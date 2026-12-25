@@ -44,13 +44,13 @@
     "@docusaurus/module-type-aliases": "^3.10.2",
     "@docusaurus/tsconfig": "^3.10.2",
     "@docusaurus/types": "^3.10.2",
-    "typescript": "~5.6.0"
+    "typescript": "~7.1.2"
   },
   "engines": {
     "node": ">=22.0"
   },
   "overrides": {
-    "postcss-selector-parser": "^7.1.6",
+    "postcss-selector-parser": "^7.2.1",
     "serialize-javascript": "^7.0.5",
     "tinypool": "^2.1.2",
     "uuid": "^11.1.1",

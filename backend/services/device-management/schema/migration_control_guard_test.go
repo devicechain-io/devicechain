@@ -131,3 +131,62 @@ func TestDeviceArmRefusesOnlyUnmarkedEnforcedSharedWrites(t *testing.T) {
 		require.Equal(t, tc.refused, refused, "%+v", tc)
 	}
 }
+
+// Run the successor predicate itself. SQLite lacks LATERAL, so select the
+// latest release for the bound tenant in a separate, uncorrelated subquery.
+func TestDeviceV20Guard(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(`ATTACH DATABASE ':memory:' AS "device-management"`).Error)
+	_, check, ok := strings.Cut(deviceControlPolicyV20Snapshot{}.ddl(), "ADD CONSTRAINT control_policy_stamp_v20 CHECK ")
+	require.True(t, ok)
+	require.NoError(t, db.Exec(`CREATE TABLE "device-management".control_admission_policies
+ (tenant_id text, requested text, effective text, activation_epoch integer, revision integer, CHECK `+check+")").Error)
+	require.Error(t, db.Exec(`INSERT INTO "device-management".control_admission_policies VALUES ('bad','ENFORCE','ENFORCE',NULL,1)`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO "device-management".control_admission_policies VALUES ('acme','ENFORCE','ENFORCE',17,3)`).Error)
+	require.NoError(t, db.Exec(`CREATE TABLE "device-management".control_activation_stages (tenant_id text)`).Error)
+	for _, table := range []string{"identities", "releases"} {
+		require.NoError(t, db.Exec(`CREATE TABLE "device-management".control_activation_`+table+`
+ (tenant_id text,incarnation integer,placement_group integer,placement_epoch integer,erasure_epoch integer,epoch integer,revision integer,request_id text,target text,binding_hash text,released_at integer,state text)`).Error)
+		require.NoError(t, db.Exec(`INSERT INTO "device-management".control_activation_`+table+` VALUES ('acme',1,0,0,0,17,3,'req','ENFORCE','hash',1,'RELEASED')`).Error)
+	}
+	require.Contains(t, deviceGuardV20Source, "ARRAY[old_tenant, new_tenant]")
+	require.Contains(t, deviceGuardV20Source, "OLD.scope = 'SHARED'")
+	require.Contains(t, deviceGuardV20Source, "NEW.scope = 'SHARED'")
+	require.Contains(t, deviceGuardV20Source, "CONTINUE WHEN TG_OP = 'DELETE' AND current_setting('devicechain.attr_purge_tenant', true) = who;")
+	require.Contains(t, deviceGuardV20Source, "IF current_setting('transaction_isolation') <> 'read committed' THEN")
+	require.Contains(t, deviceGuardV20Source, "pg_try_advisory_xact_lock_shared(hashtextextended('dm:control:' || who, 0))")
+	_, tail, ok := strings.Cut(deviceGuardV20Source, "IF EXISTS (")
+	require.True(t, ok)
+	body, _, ok := strings.Cut(tail, ") THEN")
+	require.True(t, ok)
+	body = strings.NewReplacer("SELECT FROM", "SELECT 1 FROM", "LEFT JOIN LATERAL", "LEFT JOIN", "who", "'acme'", "current_setting('devicechain.control_write', true)", "?").Replace(body)
+	checkRefused := func(marker string, want bool) {
+		t.Helper()
+		var refused bool
+		require.NoError(t, db.Raw("SELECT EXISTS ("+body+")", marker).Row().Scan(&refused))
+		require.Equal(t, want, refused, marker)
+	}
+	checkRefused("", true)
+	checkRefused("17:3:acme", false)
+	checkRefused("16:3:acme", true)
+	require.NoError(t, db.Exec(`INSERT INTO "device-management".control_activation_stages VALUES ('acme')`).Error)
+	checkRefused("17:3:acme", true)
+	require.NoError(t, db.Exec(`DELETE FROM "device-management".control_activation_stages`).Error)
+	require.NoError(t, db.Exec(`DELETE FROM "device-management".control_activation_releases`).Error)
+	checkRefused("17:3:acme", true)
+}
+
+func TestHoldIntentBoundsAndFingerprint(t *testing.T) {
+	ddl := controlHoldIntentSnapshot{}.ddl()
+	for _, part := range []string{"tenant_id varchar(128)", "length(btrim(tenant_id)) > 0", "isfinite(started_at)", "octet_length(request) BETWEEN 1 AND 1048576", "octet_length(seal) BETWEEN 1 AND 65536", "octet_length(drain) BETWEEN 1 AND 65536", "octet_length(decision) BETWEEN 1 AND 65536"} {
+		require.Contains(t, ddl, part)
+	}
+	// Missing catalog data must fail closed, even if installation reported success.
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Discard})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close() })
+	require.Error(t, CheckControlHoldIntents(db))
+}

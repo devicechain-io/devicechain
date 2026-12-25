@@ -242,6 +242,8 @@ clúster que acabas de perder. Reconstruye cada instancia con `--restore-root-ke
 
 **2. Reconstruye la instancia con su clave raíz**, y con sus datos de eventos.
 
+Antes de ejecutar bootstrap, mantén en cero las cargas de la instancia y pausa los escritores externos y los clientes del agente de mensajes, incluidos los consumidores de repetición. `dcctl` espera a los dos servidores primarios y comprueba los bloqueos por eliminación de inquilinos antes de iniciar Helm. Si algún escritor sigue en ejecución, deténlo y vuelve a ejecutar `dcctl bootstrap`. Si la restauración queda detenida por otro motivo, volver a ejecutar `dcctl bootstrap` no cambia el resultado, porque un clúster de base de datos existente nunca se restaura de nuevo. Reconstruye el almacén que va por delante desde un punto anterior: el almacén de eventos con `dcctl destroy --keep-backups` y después `dcctl bootstrap` con `--restore-tsdb-from` y `--restore-tsdb-at` (sin `--restore-root-key`); el almacén relacional con `dcctl install` y `--restore-rdb-from` y `--restore-rdb-at`. La comprobación también se ejecuta al reintentar sin las opciones de restauración.
+
 ```bash
 dcctl bootstrap local my-instance \
   --restore-root-key ~/backups/my-instance-rootkey.escrow \
@@ -258,7 +260,12 @@ reconstruida acuña unas nuevas, incluidas las claves del callout de autenticaci
 identidad del broker y la credencial propia de cada área, y se las entrega al broker y a los servicios en la misma ejecución. Ninguna de las credenciales anteriores se conserva, y una instancia reconstruida no tiene una credencial compartida del broker: cada área inicia sesión con la credencial acuñada para ella, y las de la instancia destruida no abren nada. Los dispositivos no guardan
 ninguna de ellas: inician sesión con sus propias credenciales, que vuelven con la base de datos.
 
-`dcctl bootstrap` se niega a hacerlo de otra manera; es la primera de las dos comprobaciones
+La [superposición de valores](./tuning-an-instance.md) tampoco está en el depósito ni en una copia de
+seguridad de las bases de datos. Estaba registrada en la declaración de la instancia, que se perdió
+con el clúster. Añade `--values` al comando anterior con el archivo en el que la guardas. Sin él, la
+instancia reconstruida funciona con los valores predeterminados y nada lo indica. Guarda una copia del archivo fuera del clúster, junto al artefacto de depósito.
+
+`dcctl bootstrap` se niega a reconstruir la instancia sin su clave raíz; es la primera de las dos comprobaciones
 descritas [arriba](#root-key). Antes de escribir nada, le pregunta al almacén recuperado qué
 contiene ya bajo el nombre de esa instancia, y una ejecución sin `--restore-root-key` se detiene y
 nombra la opción.
@@ -552,7 +559,9 @@ El historial de eventos sí se puede trasladar. El almacén de eventos no contie
 que sus copias de seguridad no necesitan la clave raíz. Destruye con `--keep-backups` y ejecuta
 bootstrap con `--restore-tsdb-from`, como en [Recuperar una instancia](#recover). El historial se
 guarda asociado a los tokens de tenant y de dispositivo, así que coincide con los tenants y
-dispositivos que vuelvas a crear con los mismos tokens. La telemetría de un tenant que no vuelvas a
+dispositivos originales que vuelvas a crear con los mismos tokens. Antes de hacerlo, concilia el registro
+y el historial de eliminaciones. Conserva los tokens retirados y asigna tokens nuevos a los inquilinos
+de reemplazo. La telemetría de un tenant que no vuelvas a
 crear queda en el almacén de eventos sin una fila de tenant que dirija su eliminación. Sin
 `--keep-backups`, destroy elimina las copias de seguridad del almacén de eventos guardadas en el
 almacén de objetos propio del clúster.
@@ -669,7 +678,7 @@ crean los servicios en ejecución. No se puede añadir un stream o un bucket sin
 
 ### Exportar streams y contenido de objetos {#export-streams-objects}
 
-Los siguientes comandos de `v1.6.0` están en **vista previa**. Complementan las copias de bases de datos y el depósito de la clave raíz; no exportan ninguna base de datos ni la clave raíz, no eligen puntos de recuperación de las bases de datos ni coordinan el modo de mantenimiento.
+Los comandos `dcctl backup`, `dcctl backup inspect --verify` y `dcctl restore --plan` para streams y objetos, junto con el formato legible del manifiesto de copia de seguridad, están [cubiertos desde v2.0](./versioning-policy.md#covered-interfaces). Complementan las copias de bases de datos y el depósito de la clave raíz; no exportan ninguna base de datos ni la clave raíz, no eligen puntos de recuperación de las bases de datos ni coordinan el modo de mantenimiento.
 
 Detenga productores, consumidores, cargas y eliminaciones antes de exportar. Para el backend de archivos, monte o exporte localmente el PVC de blobs en modo de solo lectura: `--blob-directory` apunta a su raíz, que contiene el directorio de la instancia (`devicechain/` en este ejemplo). El comando no crea un Job de exportación del PVC. Un directorio de instancia ausente o una carga incompleta hace fallar la exportación. Para S3, omita `--blob-directory`: se usan la configuración desplegada de bucket/endpoint y la cadena estándar de credenciales AWS del operador, no credenciales extraídas de los pods de servicio.
 

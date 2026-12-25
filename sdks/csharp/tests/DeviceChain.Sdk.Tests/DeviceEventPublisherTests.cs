@@ -4,10 +4,13 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Text.Json;
 using System.Threading.Tasks;
 using DeviceChain.Sdk.Ingest;
+using DeviceChain.Sdk.Transport;
 using Xunit;
 
 namespace DeviceChain.Sdk.Tests;
@@ -20,16 +23,61 @@ public class DeviceEventPublisherTests
         return new DeviceEventPublisher(http, new Uri("https://ingress.local"), "dc", "acme");
     }
 
+    public static TheoryData<string, int, bool, bool> AgeBoundaries()
+    {
+        using var fixtures = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "age-boundaries.json")));
+        var cases = new TheoryData<string, int, bool, bool>();
+        foreach (JsonElement fixture in fixtures.RootElement.EnumerateArray())
+        {
+            string name = fixture.GetProperty("name").GetString()!;
+            int ageSeconds = fixture.GetProperty("ageSeconds").GetInt32();
+            bool accepts = fixture.GetProperty("sdkAccepts").GetBoolean();
+            cases.Add(name, ageSeconds, accepts, false);
+            cases.Add(name, ageSeconds, accepts, true);
+        }
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(AgeBoundaries))]
+    public async Task TelemetryAgeMatchesSharedBoundaries(string name, int ageSeconds, bool accepts, bool location)
+    {
+        var now = new DateTimeOffset(2026, 10, 1, 0, 0, 0, TimeSpan.Zero);
+        DateTimeOffset occurred = now.AddSeconds(-ageSeconds).ToOffset(TimeSpan.FromHours(2));
+        var handler = new StubHandler((_, _) => (HttpStatusCode.Accepted, ""));
+        using var http = new HttpClient(handler);
+        var carrier = new HttpDeviceEventCarrier(new HttpClientTransport(http), new Uri("https://ingress.local"), "dc", "acme");
+        var publisher = new DeviceEventPublisher(carrier, () => now);
+        Task Emit() => location
+            ? publisher.EmitLocationAsync("dev-1", "cred-9", new LocationFix(1, 2), occurred)
+            : publisher.EmitMeasurementsAsync("dev-1", "cred-9", new Dictionary<string, double> { ["t"] = 1 }, occurred);
+
+        if (!accepts)
+        {
+            var error = await Assert.ThrowsAsync<ArgumentOutOfRangeException>("occurredTime", Emit);
+            Assert.Contains("365 days and 23 hours", error.Message);
+            Assert.Empty(handler.Calls);
+            return;
+        }
+
+        await Emit();
+        using var body = JsonDocument.Parse(Assert.Single(handler.Calls).Body);
+        string expected = occurred.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
+        Assert.True(expected == body.RootElement.GetProperty("occurredTime").GetString(), name);
+        Assert.Equal(expected, body.RootElement.GetProperty("payload").GetProperty("entries")[0].GetProperty("occurredTime").GetString());
+    }
+
     [Fact]
     public async Task Emits_the_device_plane_JsonEvent_shape_to_the_instance_tenant_path()
     {
         var handler = new StubHandler((_, _) => (HttpStatusCode.Accepted, ""));
         DeviceEventPublisher pub = Publisher(handler);
+        var occurred = new DateTimeOffset(DateTime.UtcNow.Date.AddHours(12));
 
         await pub.EmitMeasurementsAsync(
             "dev-1", "cred-9",
             new Dictionary<string, double> { ["temperature"] = 21.5 },
-            new DateTimeOffset(2026, 7, 8, 12, 0, 0, TimeSpan.Zero));
+            occurred);
 
         StubHandler.Call call = Assert.Single(handler.Calls);
         Assert.Equal("/dc/acme/events", call.Path);
@@ -38,7 +86,8 @@ public class DeviceEventPublisherTests
         Assert.Contains("\"credentialType\":\"ACCESS_TOKEN\"", call.Body);
         Assert.Contains("\"credentialId\":\"cred-9\"", call.Body);
         Assert.Contains("\"temperature\":\"21.5\"", call.Body); // invariant string value
-        Assert.Contains("\"occurredTime\":\"2026-07-08T12:00:00.0000000Z\"", call.Body);
+        string date = occurred.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        Assert.Contains($"\"occurredTime\":\"{date}T12:00:00.0000000Z\"", call.Body);
         // No credential SECRET is sent (a token device presents type+id only).
         Assert.DoesNotContain("credentialSecret", call.Body);
     }
@@ -54,7 +103,7 @@ public class DeviceEventPublisherTests
         var handler = new StubHandler((_, _) => (HttpStatusCode.Accepted, ""));
         DeviceEventPublisher pub = Publisher(handler);
 
-        var baseline = new DateTimeOffset(2026, 7, 8, 12, 0, 0, TimeSpan.Zero);
+        var baseline = new DateTimeOffset(DateTime.UtcNow.Date.AddHours(12));
         DateTimeOffset first = baseline.AddMilliseconds(250);
         DateTimeOffset second = baseline.AddMilliseconds(500);
 
@@ -71,8 +120,9 @@ public class DeviceEventPublisherTests
             "dev-1", "cred-9", new Dictionary<string, double> { ["temperature"] = 22.5 }, second);
 
         Assert.Equal(2, handler.Calls.Count);
-        Assert.Contains("\"occurredTime\":\"2026-07-08T12:00:00.2500000Z\"", handler.Calls[0].Body);
-        Assert.Contains("\"occurredTime\":\"2026-07-08T12:00:00.5000000Z\"", handler.Calls[1].Body);
+        string date = baseline.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        Assert.Contains($"\"occurredTime\":\"{date}T12:00:00.2500000Z\"", handler.Calls[0].Body);
+        Assert.Contains($"\"occurredTime\":\"{date}T12:00:00.5000000Z\"", handler.Calls[1].Body);
     }
 
     [Fact]

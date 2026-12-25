@@ -27,11 +27,14 @@ const quiet: WidgetDataSource = {
   isDatasourceAvailable: async () => true,
 } satisfies WidgetDataSource;
 
+vi.mock('@devicechain/widget-sdk', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@devicechain/widget-sdk')>()),
+  useDashboardHub: () => quiet,
+  useSlotCandidates: () => undefined,
+}));
 vi.mock('@devicechain/widgets', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   DashboardRenderer: () => null,
-  useDashboardHub: () => quiet,
-  useSlotCandidates: () => undefined,
 }));
 vi.mock('./VersionHistorySheet', () => ({
   VersionHistorySheet: (props: { onRolledBack: typeof h.rolledBack }) => {
@@ -43,7 +46,9 @@ vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: { authorities:
 vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ toast: (...args: unknown[]) => h.toast(...args) }) }));
 vi.mock('@/components/ui/confirm-dialog', () => ({ useConfirm: () => vi.fn(async () => false) }));
 vi.mock('@/lib/api/dashboards', () => ({
-  updateDashboard: vi.fn(async () => ({ updatedAt: '2026-10-15T00:00:00Z' })),
+  updateDashboard: vi.fn(async (token: string, { name, definition }: { name: string | null; definition: string }) => ({
+    token, name, definition, updatedAt: '2026-10-15T00:00:00Z',
+  })),
   deleteDashboard: vi.fn(),
   CONFLICT_MARKER: 'CONFLICT',
 }));
@@ -106,6 +111,25 @@ const redoButton = () => screen.getByTestId('redo');
 const saveDisabled = () => screen.getByRole('button', { name: /^save$/i }).hasAttribute('disabled');
 const titleInput = () => screen.getByPlaceholderText('Dashboard title') as HTMLInputElement;
 const announcer = () => screen.getByTestId('editor-announcer').textContent;
+
+it('previews the authored board look and resting elevation immediately, with undo', async () => {
+  const view = edit(board([card('Pump', 0, 0)]));
+  const choose = (label: string, option: string) => {
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(label) }));
+    fireEvent.click(screen.getByRole('button', { name: option }));
+  };
+  expect(view.container.querySelector('[data-dc-depth]')).toBeNull();
+  choose('Board look', 'Depth');
+  expect(view.container.querySelector('[data-dc-depth="solid"] [data-dc-resting="flat"]')).toBeTruthy();
+  fireEvent.focus(widgetEl('Pump'));
+  choose('Resting elevation', 'Floating');
+  expect(view.container.querySelector('[data-dc-resting="floating"]')).toBeTruthy();
+  fireEvent.click(undoButton());
+  expect(view.container.querySelector('[data-dc-resting="flat"]')).toBeTruthy();
+  fireEvent.click(undoButton());
+  expect(view.container.querySelector('[data-dc-depth]')).toBeNull();
+  await act(async () => {});
+});
 
 const POINTER = { pointerId: 1, isPrimary: true, pointerType: 'mouse' };
 function drag(el: Element, path: [number, number][]) {

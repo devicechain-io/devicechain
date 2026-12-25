@@ -15,10 +15,10 @@
 // is rendered in solid, and the fence's CURRENT shape sits behind it as a dashed
 // outline, so "what changed, and when" is a comparison rather than a memory.
 
+import { NumberField } from '@/components/ui/number-field';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { useQuery } from '@/lib/hooks/use-query';
@@ -115,15 +115,13 @@ export function FenceHistoryPanel({ entity }: { entity: GeoFence }) {
           >
             {t('entities:geofenceHistoryOlder')}
           </Button>
-          <Input
+          <NumberField
             id="gf-version"
-            type="number"
             min={1}
             max={latest}
             value={draft ?? String(chosen)}
             className="w-24 tabular-nums"
-            onChange={(ev) => {
-              const raw = ev.target.value;
+            onValueChange={(raw) => {
               // The draft exists for ONE case: an empty box mid-edit. Number('')
               // is 0, which clamped to 1 and yanked the operator to the oldest
               // version the moment they cleared the field to type a new number.

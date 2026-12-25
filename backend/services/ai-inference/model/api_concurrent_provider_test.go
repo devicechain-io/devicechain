@@ -15,6 +15,50 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestProviderRenameRefusesStaleSource(t *testing.T) {
+	api := newTestApi(t)
+	ctx := adminCtx()
+	original := mustProvider(t, api, "primary")
+	fired := false
+	require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("test:interleave_rename", func(tx *gorm.DB) {
+		if fired || tx.Statement.Table != "ai_providers" {
+			return
+		}
+		fired = true
+		winner, err := api.RenameAIProvider(ctx, "primary", "winner")
+		require.NoError(t, err)
+		require.Equal(t, original.ID, winner.ID)
+	}))
+	_, err := api.RenameAIProvider(ctx, "primary", "loser")
+	require.True(t, fired)
+	require.ErrorIs(t, err, ErrConflict)
+	_, winner := providerOf(t, api, ctx, "winner")
+	require.Equal(t, original.ID, winner.ID)
+}
+
+func TestProviderRenameReloadLeavesReplacement(t *testing.T) {
+	api := newTestApi(t)
+	ctx := adminCtx()
+	original := mustProvider(t, api, "primary")
+	outsideReads := 0
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:reuse_destination", func(tx *gorm.DB) {
+		_, inTx := tx.Statement.ConnPool.(gorm.TxCommitter)
+		if tx.Statement.Table != "ai_providers" || inTx {
+			return
+		}
+		outsideReads++
+		if outsideReads == 2 {
+			_, err := api.RenameAIProvider(ctx, "renamed", "moved-again")
+			require.NoError(t, err)
+			mustProvider(t, api, "renamed")
+		}
+	}))
+	got, err := api.RenameAIProvider(ctx, "primary", "renamed")
+	require.NoError(t, err)
+	require.Equal(t, original.ID, got.ID)
+	require.Equal(t, "moved-again", got.Token)
+}
+
 // Exercise the read/write gap without scheduler-dependent goroutines.
 func TestProviderUpdateDoesNotRecreateDeletedRow(t *testing.T) {
 	for _, reuseToken := range []bool{false, true} {

@@ -36,3 +36,34 @@ describe('scope claim', () => {
     expect(scopeAnchorRefs(claims)).toEqual([{ kind: 'customer', token: 'a:b' }]);
   });
 });
+
+// The console's own mark of a delegated token mirrors the server's IsAgentOrigin
+// (backend/core/auth/agent_origin.go): client_id, an OAuth scope string, an audience or a
+// ":propose" authority. A person's ordinary sign-in token carries none of them, and must never
+// be taken for an agent: that would lock the person out of every action the console withholds
+// from delegated clients.
+describe('agent origin', () => {
+  // What the issuer writes for a person signing in (IssueTenantAccess): no aud, scope or client_id.
+  const login = {
+    iss: 'devicechain', sub: 'ann@example.invalid', jti: 'j1', iat: 1, nbf: 1, exp: 4102444800,
+    tenant: 'oem', username: 'ann@example.invalid', email: 'ann@example.invalid',
+    roles: ['admin'], authorities: ['*', 'device:read', 'device:write', 'fleet:operate'], typ: 'access',
+    sid: 'session-1', amr: ['pwd', 'mfa'], mfa_time: 1,
+  };
+
+  it('does not mark an ordinary sign-in token, with or without a membership scope or the super-authority', () => {
+    expect(decodeToken(jwt(login))?.agentOrigin).toBeUndefined();
+    expect(decodeToken(jwt({ ...login, scp: ['customer:acme'] }))?.agentOrigin).toBeUndefined();
+    expect(decodeToken(jwt({ ...login, sudo: true, aud: [] }))?.agentOrigin).toBeUndefined();
+  });
+
+  it.each([
+    ['an OAuth client', { client_id: 'mcp-client' }],
+    ['an OAuth scope', { scope: 'mcp:read' }],
+    ['an audience list', { aud: ['https://mcp.example.invalid'] }],
+    ['an audience string', { aud: 'https://mcp.example.invalid' }],
+    ['a proposal authority', { authorities: ['device:read', 'alarm:propose'] }],
+  ])('marks a token minted for %s', (_name, extra) => {
+    expect(decodeToken(jwt({ ...login, ...extra }))?.agentOrigin).toBe(true);
+  });
+});

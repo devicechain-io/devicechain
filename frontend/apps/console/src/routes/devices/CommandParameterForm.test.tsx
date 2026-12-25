@@ -45,7 +45,7 @@ describe('CommandParameterForm', () => {
     expect(screen.getByText('in C · 5–30')).toBeTruthy();
     expect(screen.getByText('≤ 9')).toBeTruthy();
     expect(screen.getByText('Shown on the panel')).toBeTruthy();
-    const numbers = document.querySelectorAll('input[type="number"]');
+    const numbers = document.querySelectorAll('input[role="spinbutton"]');
     expect(numbers).toHaveLength(2);
     // DOUBLE is unconstrained, INT steps by whole numbers.
     expect((numbers[0] as HTMLInputElement).step).toBe('any');
@@ -53,7 +53,7 @@ describe('CommandParameterForm', () => {
     // The declared default shows as the placeholder, not as a value.
     expect((numbers[0] as HTMLInputElement).placeholder).toBe('21.5');
     expect((numbers[0] as HTMLInputElement).value).toBe('');
-    expect(document.querySelectorAll('input[type="text"]')).toHaveLength(1);
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
     expect(screen.getAllByRole('checkbox')).toHaveLength(1);
     expect(screen.getByText('Select a value')).toBeTruthy();
   });
@@ -65,12 +65,12 @@ describe('CommandParameterForm', () => {
 
   it('reports the exact string the operator typed, keyed by parameter name', () => {
     const { onChange } = setup();
-    const numbers = document.querySelectorAll('input[type="number"]');
+    const numbers = document.querySelectorAll('input[role="spinbutton"]');
     fireEvent.change(numbers[0], { target: { value: '22.5' } });
     expect(onChange).toHaveBeenLastCalledWith('setpoint', '22.5');
     fireEvent.change(numbers[1], { target: { value: '3' } });
     expect(onChange).toHaveBeenLastCalledWith('retries', '3');
-    fireEvent.change(document.querySelector('input[type="text"]') as HTMLInputElement, {
+    fireEvent.change(screen.getByRole('textbox', { name: 'label' }), {
       target: { value: 'Boiler' },
     });
     expect(onChange).toHaveBeenLastCalledWith('label', 'Boiler');
@@ -78,7 +78,7 @@ describe('CommandParameterForm', () => {
 
   it('shows the value it is given, and the checkbox follows it', () => {
     setup({ values: { setpoint: '19', enabled: 'true' } });
-    expect((document.querySelectorAll('input[type="number"]')[0] as HTMLInputElement).value).toBe('19');
+    expect((document.querySelectorAll('input[role="spinbutton"]')[0] as HTMLInputElement).value).toBe('19');
     expect(screen.getByRole('checkbox').getAttribute('aria-checked')).toBe('true');
   });
 

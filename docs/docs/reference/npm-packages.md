@@ -103,17 +103,15 @@ const definition = parseDashboardDefinition(json);
 The renderer draws the board over its own default time range, live, with no control. To give
 viewers the time-range picker and pause, hold the range with `useBoardTimeRange` and pass it as
 `timeRange`, and put `TimeRangeBar` wherever your header is. To show whether live data is arriving,
-render `HubConnectionBadge` with the state from `useHubConnectionState(hub)`. All of them come from
-`@devicechain/widgets`. The badge takes its words from you, as `labels`, and so does the bar (it
+render `HubConnectionBadge` with the state from `useHubConnectionState(hub)`. Both come from
+`@devicechain/widget-sdk`. The badge takes its words from you, as `labels`, and so does the bar (it
 falls back to English), so both can follow your application's language. `density` overrides the density the board was authored with, and `palette` the palette (`operator` draws the board in the
 operator palette, scoped to the board's own element; `@devicechain/widget-sdk` exports its tokens as
 `OPERATOR_THEME_TOKENS` and its class as `OPERATOR_THEME_CLASS` for a host that styles its own chrome to match).
 
 ```tsx
-import {
-  DashboardRenderer, HubConnectionBadge, TimeRangeBar,
-  useBoardTimeRange, useHubConnectionState,
-} from '@devicechain/widgets';
+import { HubConnectionBadge, useHubConnectionState } from '@devicechain/widget-sdk';
+import { DashboardRenderer, TimeRangeBar, useBoardTimeRange } from '@devicechain/widgets';
 
 function BoardWithControls() {
   const [range, controls] = useBoardTimeRange(definition.timeRange?.defaultSeconds);
@@ -139,6 +137,15 @@ receives `actions` cannot write from the board no matter what it contains, and t
 
 See [Dashboards](../concepts/dashboards.md) for what a definition is, how slots and binding
 manifests let one definition serve many devices, and how the standalone `/dash` viewer uses them.
+
+## Widget imports in v2.0 {#widget-imports-v20}
+
+Import widget authoring helpers, hooks, providers, styles and types from `@devicechain/widget-sdk`. Import ECharts components, option builders and chart theme helpers from `@devicechain/widget-sdk/echarts`. The legacy re-exports from `@devicechain/widgets` have been removed.
+
+- Import `BuiltinOptionIssue` from `@devicechain/widgets` in place of `OptionIssue`.
+- Read `builtinWidgetDescriptors[id].channel` and `builtinWidgetDescriptors[id].datasource.mode !== 'none'` in place of `WIDGET_CHANNEL[id]` and `WIDGET_BINDS_DATASOURCE[id]`.
+- Import `isTerminalCommandStatus` from `@devicechain/dashboards` in place of `isTerminalStatus`.
+- Handle `fleet` in exhaustive switches on `DatasourceSelector['kind']` or `DatasourceSelectorKind`, and `fleet-total` in switches on `WidgetType`.
 
 ## Render a map {#map-host-wiring}
 

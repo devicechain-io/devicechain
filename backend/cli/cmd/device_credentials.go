@@ -36,13 +36,7 @@ func newDeviceCredentialsCmd() *cobra.Command {
 			if page < 1 || size < 1 || size > 1000 {
 				return fmt.Errorf("--page must be positive and --page-size must be between 1 and 1000")
 			}
-			for _, name := range []string{"tenant", "email", "password"} {
-				value, _ := cmd.Flags().GetString(name)
-				if strings.TrimSpace(value) == "" {
-					return fmt.Errorf("--%s is required", name)
-				}
-			}
-			sessions, endpoint, err := tenantSessions(cmd)
+			session, _, endpoint, err := tenantSessions(cmd, false)
 			if err != nil {
 				return err
 			}
@@ -56,7 +50,7 @@ func newDeviceCredentialsCmd() *cobra.Command {
 				}
 				DeviceCertificateRenewals json.RawMessage
 			}
-			if err := sessions(otpFunc(otpFlag(cmd))).Query(cmd.Context(), endpoint, deviceCredentialsQuery, vars, &data); err != nil {
+			if err := session.Query(cmd.Context(), endpoint, deviceCredentialsQuery, vars, &data); err != nil {
 				return err
 			}
 			enc := json.NewEncoder(cmd.OutOrStdout())
@@ -70,7 +64,7 @@ func newDeviceCredentialsCmd() *cobra.Command {
 	flags := cmd.Flags()
 	flags.StringP("server", "s", "localhost", "instance host for platform API calls")
 	flags.Bool("tls", true, "use HTTPS for platform endpoints")
-	flags.StringP("tenant", "t", "", "tenant that owns the device")
+	flags.StringP("tenant", "t", "", "tenant ID or visible name of the device owner")
 	flags.String("email", "", "tenant identity with device:write")
 	flags.String("password", "", "password for the tenant identity")
 	flags.String("otp", "", otpFlagHelp)

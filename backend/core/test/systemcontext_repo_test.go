@@ -40,15 +40,20 @@ import (
 // in one file routinely carry methods of the same name.
 var sanctionedSystemContexts = map[string][]string{
 	// Lists only tenant IDs across the model; work remains scoped to each tenant.
-	"backend/core/rdb/tenant_sweep.go":           {"RdbManager.TenantsWith"},
-	"backend/core/rdb/audit.go":                  {"RdbManager.RecordAuthEventLabeled"},
-	"backend/core/rdb/rdb.go":                    {"RdbManager.ExecuteInitialize"},
-	"backend/core/secrets/selftest.go":           {"SelfTest"},
-	"backend/core/secrets/store.go":              {"gormStore.ctxDB"},
-	"backend/services/ai-inference/model/api.go": {"Api.AIProviders", "Api.sys"},
+	"backend/core/rdb/tenant_sweep.go": {"RdbManager.TenantsWithMatching"},
+	// A scrape-time count of closure records across tenants; it returns only a number per route.
+	"backend/core/controljournal/routes_left_closed.go": {"RoutesLeftClosed"},
+	"backend/core/rdb/audit.go":                         {"RdbManager.RecordAuthEventLabeled"},
+	"backend/core/rdb/rdb.go":                           {"RdbManager.ExecuteInitialize"},
+	"backend/core/secrets/selftest.go":                  {"SelfTest"},
+	"backend/core/secrets/store.go":                     {"gormStore.ctxDB"},
+	"backend/services/ai-inference/model/api.go":        {"Api.AIProviders", "Api.sys"},
 	// Reads one scalar, the device ID sequence's last value, which is instance-wide and holds no
 	// tenant row; the replay fence compares it to bound which device IDs a replay may see.
 	"backend/services/device-management/model/api.go": {"Api.ReplayDeviceIDWatermark"},
+	// Locks and reads one profile row by the id a type of this tenant already names, because a
+	// dangling reference can name another tenant's profile and the review trigger locks it by id.
+	"backend/services/device-management/model/api_automation_review_break_glass.go": {"holdDeadProfile"},
 	// One fenced registry snapshot groups balances by tenant and records the UTC cutoff.
 	"backend/services/device-management/internal/usageinventory/usage_inventory.go": {"SealUsageInventory"},
 	// Advances the single instance-wide accepted-command seal row; it reads and writes no tenant
@@ -80,6 +85,18 @@ var sanctionedSystemContexts = map[string][]string{
 	// the tenant column of the row matching the credential's keyed digest (unique instance-wide),
 	// and every read after it runs under that tenant's own core.WithTenant.
 	"backend/services/dashboard-management/model/share_links.go": {"Api.OpenShareLink"},
+	// A platform operator must see what one stopped sending process still holds in every tenant.
+	// The statement is one read limited to that boot ID, and returns tenant, incarnation, workload
+	// and a count, never command content. Its answer names tenants, so who can ask matters:
+	// ReviewPublisher is called only by the owner listener, for a request signed with
+	// user-management's instance key, and user-management asks for an instance operator, never for a
+	// tenant user.
+	"backend/services/command-delivery/model/publisher_decision.go": {"publisherScopes"},
+	// A process sends for many tenants, so ending its sends must find the next tenant with an open
+	// one: a read of one row, limited to that boot ID. Every write goes through endDispatches under
+	// that row's own core.WithTenant. endDispatches refuses a system context and nothing below it
+	// widens the context again. It has the same signed entry point as publisherScopes.
+	"backend/services/command-delivery/model/shadow_observations.go": {"Api.endStoppedSends"},
 	// The retirement pass lists gate tenants across the instance, then scopes each bounded cancel.
 	"backend/services/command-delivery/processor/HoldReconciler.go":     {"CommandDeliveryProcessor.readHeldPage", "CommandDeliveryProcessor.retireCoveredCommands"},
 	"backend/services/command-delivery/processor/StrandedReconciler.go": {"CommandDeliveryProcessor.reconcileStrandedPage"},
@@ -97,6 +114,8 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/services/device-management/model/api_group_enroll_reconcile.go": {"Api.reconcileMembershipEnrollment"},
 	// The attribute-repair drain lists the tenants that have queued repairs (no row is read), then repairs each tenant's rows under core.WithTenant.
 	"backend/services/device-management/model/api_attribute_repairs.go": {"Api.DrainAttributeRepairs"},
+	// The desired-publish read-back must cross tenants because an unproven publish attempt belongs to whichever tenant sent it and no request carries that tenant: it lists only the distinct tenant ids that have an uncleared attempt (no row content is used), bounded to the evidence stores of this placement, and then reads back and clears each tenant's attempts under that tenant's own core.WithTenant, in batches of 32, with no broker call holding a database connection.
+	"backend/services/device-management/model/desired_publish_readback.go": {"Api.SweepDesiredPublishObligations"},
 	// The configuration-report maintenance lists the tenants that have report history (no row is read), then removes orphans and expired rows under each tenant's own core.WithTenant.
 	"backend/services/device-management/model/api_configuration_report_maintenance.go": {"Api.configurationReportTenants"},
 	// Expiry discovers at most ten tenant IDs (no row is read); every operation read and transition then uses that tenant's own context.
@@ -106,7 +125,7 @@ var sanctionedSystemContexts = map[string][]string{
 	// its tenant and placement, and upserts by tenant, placement and incarnation under the
 	// purge fence. Command details and verdict writes use the owning tenant's context.
 	"backend/core/controljournal/journal.go": {
-		"Journal.pruneStores", "Journal.ControlFloorTenants", "Journal.DispatchCommandLocators", "Journal.StaleDispatchVerdictTenants",
+		"Journal.pruneStores", "Journal.ControlFloorTenants", "Journal.DispatchCommandUpperID", "Journal.DispatchCommandLocators", "Journal.StaleDispatchVerdictTenants",
 		"Journal.WithFloorRefresh", "Journal.EnforcingDispatchLocators",
 	},
 	// The claim-floor relay lists at most 64 tenant IDs per shard whose committed head is ahead of
@@ -130,7 +149,7 @@ var sanctionedSystemContexts = map[string][]string{
 	// The driver loop discovers RUNNING operations' (tenant, token) hints only (no line, intent or header field is returned); DriveFleetOperation then re-reads each header and does every write under that tenant's own core.WithTenant.
 	"backend/services/device-management/model/api_fleet_driver_loop.go": {"Api.fleetDriverCandidates"},
 	// The attribute orphan sweep takes its one-replica session lock and lists the tenants that hold device attribute or generation rows (no row content is read), then removes each tenant's orphans under its own core.WithTenant.
-	"backend/services/device-management/model/api_attribute_orphans.go": {"Api.SweepAllDeviceAttributeOrphans", "Api.attributeOrphanTenants"},
+	"backend/services/device-management/model/api_attribute_orphans.go": {"Api.attributeOrphanTenants"},
 	// The agent-effect relay lists the tenants that have queued effects, then drains each tenant's rows under core.WithTenant.
 	"backend/services/device-management/model/agent_effect_outbox.go":        {"Api.DrainAgentEffects"},
 	"backend/services/device-management/model/api_profile_decoder_health.go": {"Api.TrimDecoderHealth"},
@@ -140,8 +159,6 @@ var sanctionedSystemContexts = map[string][]string{
 	},
 	"backend/services/device-management/model/session_kick_revocation.go":     {"Api.tenantsOwingCertificateKicks"},
 	"backend/services/device-management/model/api_x509_revocation_markers.go": {"Api.tenantsOwingMarkers"},
-	// The agent-proposal reaper: one conditional update that can only move overdue PROPOSED rows to EXPIRED.
-	"backend/services/device-management/model/api_agent_proposals.go": {"Api.ExpireAgentProposals"},
 	// command-delivery's agent-command-proposal reaper (the same expiry, stop-only) and the ruled
 	// 30-day retention purge: one bounded DELETE of proposals decided more than 30 days ago,
 	// never a PROPOSED one; neither reads a row back nor writes anything but that.
@@ -193,9 +210,16 @@ var sanctionedSystemContexts = map[string][]string{
 		"Manager.rotateIfOlderThanLocked", "Manager.loadSigningKeysLocked", "Manager.rotateSigningKeyLocked",
 	},
 	"backend/services/user-management/identity/keys_follow.go": {"Manager.followSigningKeys"},
-	"backend/services/user-management/purge/coordinator.go":    {"Coordinator.observeLedger", "Coordinator.purgeTenant", "Coordinator.pass"},
-	"backend/services/user-management/purge/relational.go":     {"Relational.handle"},
-	"backend/services/user-management/settings/store.go":       {"Store.sys"},
+	"backend/services/user-management/identity/control_activation.go": {
+		"ActivationSigner.Check", "ActivationSigner.Active", "ActivationSigner.Mint", "ActivationSigner.Sign", "ActivationSigner.OwnerKeys", "ActivationSigner.writeKey",
+	},
+	// Dedicated provider accounts, enrollment and session revocations have no tenant.
+	"backend/services/user-management/identity/provider_operator.go":   {"ProviderOperator.transaction"},
+	"backend/services/user-management/identity/provider_enrollment.go": {"Manager.providerEnroll"},
+	"backend/services/user-management/identity/session.go":             {"Manager.loadSession"},
+	"backend/services/user-management/purge/coordinator.go":            {"Coordinator.observeLedger", "Coordinator.purgeTenant", "Coordinator.pass"},
+	"backend/services/user-management/purge/relational.go":             {"Relational.handle"},
+	"backend/services/user-management/settings/store.go":               {"Store.sys"},
 }
 
 // Every bypass of tenant isolation in the workspace is declared.

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { DashboardHub } from '@devicechain/dashboards';
-import { HubConnectionBadge, useHubConnectionState } from '@devicechain/widgets';
+import { HubConnectionBadge, useHubConnectionState } from '@devicechain/widget-sdk';
 import { useTranslation } from 'react-i18next';
 import '@/i18n/lazy/dashboards';
 
@@ -12,7 +12,7 @@ export function WorkspaceConnection({ hub }: { hub: DashboardHub }) {
   const { t } = useTranslation('dashboards');
   const state = useHubConnectionState(hub);
   return (
-    <span title={t('workspaceConnectionLabel')} className="shrink-0">
+    <span className="shrink-0">
       <HubConnectionBadge
         state={state}
         labels={{

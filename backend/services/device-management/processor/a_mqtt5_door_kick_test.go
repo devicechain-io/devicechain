@@ -32,13 +32,16 @@ import (
 // startPreviewListener serves a Preview listener on the rig and keeps its serving lease renewed
 // for the life of the test, so a session it closes was closed by a kick and not by a lapsed lease.
 // It returns the listener's address and its session-control subscription.
-func startPreviewListener(t *testing.T, rig *previewDoorRig) (string, *nats.Subscription) {
+func startPreviewListener(t *testing.T, rig *previewDoorRig, configure ...func(*frontend.Server) error) (string, *nats.Subscription) {
 	t.Helper()
 	cfg := frontend.DefaultConfig()
 	cfg.Instance = previewInstance
 	srv, err := frontend.New(cfg, rig.authorizer.NC, rig.authorizer)
 	require.NoError(t, err)
 	t.Cleanup(srv.Close)
+	for _, c := range configure {
+		require.NoError(t, c(srv))
+	}
 	control, err := srv.ServeSessionControl()
 	require.NoError(t, err)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -240,6 +243,12 @@ type doorReply struct {
 // mutate, and returns the reply, or nil when none arrives within wait.
 func sendDoor(t *testing.T, rig *previewDoorRig, wait time.Duration, mutate func(*messaging.MQTT5DoorRequest)) *doorReply {
 	t.Helper()
+	return sendDoorOn(t, rig, messaging.MQTT5AuthorizeSubject(previewInstance), wait, mutate)
+}
+
+// sendDoorOn is sendDoor on the given route.
+func sendDoorOn(t *testing.T, rig *previewDoorRig, subject string, wait time.Duration, mutate func(*messaging.MQTT5DoorRequest)) *doorReply {
+	t.Helper()
 	key, err := nkeys.CreateUser()
 	require.NoError(t, err)
 	defer key.Wipe()
@@ -262,7 +271,7 @@ func sendDoor(t *testing.T, rig *previewDoorRig, wait time.Duration, mutate func
 	sub, err := rig.authorizer.NC.SubscribeSync(reply)
 	require.NoError(t, err)
 	defer sub.Unsubscribe()
-	require.NoError(t, rig.authorizer.NC.PublishRequest(messaging.MQTT5AuthorizeSubject(previewInstance), reply, sealed))
+	require.NoError(t, rig.authorizer.NC.PublishRequest(subject, reply, sealed))
 	msg, err := sub.NextMsg(wait)
 	if errors.Is(err, nats.ErrTimeout) {
 		return nil

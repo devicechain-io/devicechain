@@ -120,16 +120,21 @@ describe('the shipped registries carry every namespace', () => {
   const LAZY_ENGLISH: Record<string, () => Promise<unknown>> = {
     trustAnchors: () => import('@/routes/trust-anchors/catalog'),
     adminNav: () => import('@/routes/admin/catalog'),
+    adminSettings: () => import('@/i18n/lazy/adminSettings'),
     aiProviders: () => import('@/routes/admin/ai-providers/catalog'),
     automationReview: () => import('@/i18n/lazy/automationReview'),
+    bulkChanges: () => import('@/i18n/lazy/bulkChanges'),
     commandBatches: () => import('@/i18n/lazy/commandBatches'),
+    consoleSearch: () => import('@/i18n/lazy/consoleSearch'),
     dashboards: () => import('@/i18n/lazy/dashboards'),
     deviceProfiles: () => import('@/i18n/lazy/deviceProfiles'),
     identityProviders: () => import('@/i18n/lazy/identityProviders'),
     ingestFailures: () => import('@/i18n/lazy/ingestFailures'),
     explorer: () => import('@/i18n/lazy/explorer'),
+    home: () => import('@/i18n/lazy/home'),
     integrations: () => import('@/i18n/lazy/integrations'),
     updates: () => import('@/i18n/lazy/updates'),
+    deviceEsim: () => import('@/i18n/lazy/deviceEsim'),
     alarmMaintenance: () => import('@/i18n/lazy/alarmMaintenance'),
   };
 

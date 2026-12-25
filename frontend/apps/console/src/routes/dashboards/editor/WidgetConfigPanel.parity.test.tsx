@@ -28,7 +28,7 @@ import {
   type KnownWidgetInstance,
   type WidgetType,
 } from '@devicechain/dashboards';
-import { WIDGET_BINDS_DATASOURCE, WIDGET_CHANNEL, WIDGET_OPTIONS } from '@devicechain/widgets';
+import { builtinWidgetDescriptors, WIDGET_OPTIONS } from '@devicechain/widgets';
 
 import { WidgetConfigPanel } from './WidgetConfigPanel';
 import { enumChoiceLabel, enumPlaceholder, type MessageLookup } from './optionWording';
@@ -44,6 +44,15 @@ afterEach(cleanup);
 // ---- The legacy tables, as the console held them ------------------------------
 
 const LEGACY_LABEL: Record<string, string> = {
+  exactSeed: 'widgetLabelExactSeed',
+  previousPeriodDelta: 'widgetLabelPreviousPeriod',
+  deltaPolarity: 'widgetLabelDeltaPolarity',
+  bucketStatistic: 'widgetLabelBucketStatistic',
+  seriesType: 'widgetLabelTimeSeriesType',
+  compareTo: 'widgetLabelCompareTo',
+  bucketResolution: 'widgetLabelBucketResolution',
+  fleetMaxAgeSeconds: 'widgetLabelFleetMaxAge',
+  timeBrush: 'widgetLabelTimeBrush',
   title: 'widgetLabelTitle',
   text: 'widgetLabelText',
   url: 'widgetLabelImageUrl',
@@ -56,6 +65,13 @@ const LEGACY_LABEL: Record<string, string> = {
   max: 'widgetLabelMax',
   precision: 'widgetLabelPrecision',
   measurement: 'widgetLabelMeasurement',
+  colorBy: 'widgetMapColour',
+  rotateByHeading: 'widgetMapHeading',
+  labelMeasurement: 'widgetMapLabelMeasurement',
+  showInstalledLocations: 'widgetMapInstalledLocations',
+  clusterLocations: 'widgetMapClusterLocations',
+  fixStaleAfterSeconds: 'widgetMapFixStale',
+  geofenceTokens: 'widgetMapGeofenceTokens',
   window: 'widgetLabelWindow',
   windowSeconds: 'widgetLabelWindowSeconds',
   staleAfterSeconds: 'widgetLabelStaleAfter',
@@ -103,11 +119,30 @@ const LEGACY_LABEL: Record<string, string> = {
   oldestFirst: 'widgetLabelOldestFirst',
   // Appended with the process symbol.
   symbol: 'widgetLabelScadaSymbol',
+  energySymbol: 'widgetLabelEnergySymbol',
+  showBandLabel: 'widgetLabelShowBandLabel',
+  viewerFilters: 'widgetLabelViewerFilters',
   // Appended with the status grid.
   worstFirst: 'widgetLabelWorstFirst',
+  openBoard: 'widgetLabelOpenBoard',
+  openBoardSlot: 'widgetLabelOpenBoardSlot',
+  // Appended with command review.
+  confirmBeforeSend: 'widgetLabelCommandConfirmation',
+  actualMeasurement: 'widgetLabelCommandActualMeasurement',
 };
 
 const LEGACY_HINT: Record<string, string | null> = {
+  exactSeed: 'widgetHintExactSeed',
+  confirmBeforeSend: 'widgetHintCommandConfirmation',
+  actualMeasurement: 'widgetHintCommandActualMeasurement',
+  previousPeriodDelta: 'widgetHintPreviousPeriod',
+  deltaPolarity: 'widgetHintDeltaPolarity',
+  bucketStatistic: 'widgetHintBucketStatistic',
+  seriesType: 'widgetHintTimeSeriesType',
+  compareTo: 'widgetHintCompareTo',
+  bucketResolution: 'widgetHintBucketResolution',
+  fleetMaxAgeSeconds: 'widgetHintFleetMaxAge',
+  timeBrush: 'widgetHintTimeBrush',
   title: null,
   text: null,
   url: null,
@@ -120,6 +155,12 @@ const LEGACY_HINT: Record<string, string | null> = {
   max: null,
   precision: 'widgetHintPrecision',
   measurement: 'widgetHintMeasurement',
+  rotateByHeading: 'widgetMapHeadingHint',
+  labelMeasurement: 'widgetMapLabelMeasurementHint',
+  showInstalledLocations: 'widgetMapInstalledLocationsHint',
+  clusterLocations: 'widgetMapClusterLocationsHint',
+  fixStaleAfterSeconds: 'widgetMapFixStaleHint',
+  geofenceTokens: 'widgetMapGeofenceTokensHint',
   window: 'widgetHintWindow',
   windowSeconds: 'widgetHintWindowSeconds',
   staleAfterSeconds: 'widgetHintStaleAfter',
@@ -157,6 +198,8 @@ const LEGACY_HINT: Record<string, string | null> = {
   maxSeries: 'widgetHintMaxSeries',
   oldestFirst: null,
   symbol: 'widgetHintScadaSymbol',
+  energySymbol: 'widgetHintEnergySymbol',
+  viewerFilters: 'widgetHintViewerFilters',
   worstFirst: 'widgetHintWorstFirst',
 };
 
@@ -172,6 +215,30 @@ const LEGACY_HINT_OVERRIDES: Partial<Record<WidgetType, Record<string, string>>>
 };
 
 const LEGACY_ENUM_VALUE: Record<string, string> = {
+  'deltaPolarity:higherIsBetter': 'widgetDeltaHigherIsBetter',
+  'deltaPolarity:lowerIsBetter': 'widgetDeltaLowerIsBetter',
+  'deltaPolarity:neutral': 'widgetDeltaNeutral',
+  'bucketStatistic:avg': 'widgetStatAvg',
+  'bucketStatistic:min': 'widgetStatMin',
+  'bucketStatistic:max': 'widgetStatMax',
+  'bucketStatistic:sum': 'widgetStatSum',
+  'seriesType:line': 'widgetTimeSeriesLine',
+  'seriesType:bar': 'widgetTimeSeriesBar',
+  'seriesType:area': 'widgetTimeSeriesArea',
+  'compareTo:previousPeriod': 'widgetComparePreviousPeriod',
+  'compareTo:dayAgo': 'widgetCompareDayAgo',
+  'compareTo:weekAgo': 'widgetCompareWeekAgo',
+  'bucketStatistic:count': 'widgetStatCount',
+  'bucketResolution:60': 'widgetBucketOneMinute',
+  'bucketResolution:300': 'widgetBucketFiveMinutes',
+  'bucketResolution:900': 'widgetBucketFifteenMinutes',
+  'bucketResolution:3600': 'widgetBucketOneHour',
+  'bucketResolution:21600': 'widgetBucketSixHours',
+  'bucketResolution:86400': 'widgetBucketOneDay',
+  'colorBy:none': 'widgetMapColourNone',
+  'colorBy:measurement': 'widgetMapColourMeasurement',
+  'colorBy:alarmSeverity': 'widgetMapColourAlarmSeverity',
+  'colorBy:presence': 'widgetMapColourPresence',
   'state:ACTIVE': 'widgetAlarmStateActive',
   'state:CLEARED': 'widgetAlarmStateCleared',
   'severity:CRITICAL': 'widgetAlarmSeverityCritical',
@@ -200,6 +267,15 @@ const LEGACY_ENUM_VALUE: Record<string, string> = {
   'symbol:sensor': 'widgetScadaSensor',
   'symbol:breaker': 'widgetScadaBreaker',
   'symbol:light': 'widgetScadaLight',
+  'energySymbol:solar-panel': 'widgetScadaSolarPanel',
+  'energySymbol:wind-turbine': 'widgetScadaWindTurbine',
+  'energySymbol:generator': 'widgetScadaGenerator',
+  'energySymbol:transformer': 'widgetScadaTransformer',
+  'energySymbol:inverter': 'widgetScadaInverter',
+  'energySymbol:grid': 'widgetScadaGrid',
+  'energySymbol:meter': 'widgetScadaMeter',
+  'energySymbol:heat-pump': 'widgetScadaHeatPump',
+  'energySymbol:filter': 'widgetScadaFilter',
   'readout:value': 'widgetReadoutValue',
   'readout:percent': 'widgetReadoutPercent',
   'stat:avg': 'widgetStatAvg',
@@ -222,6 +298,12 @@ const LEGACY_ENUM_VALUE: Record<string, string> = {
 };
 
 const LEGACY_ENUM_PLACEHOLDER: Record<string, string> = {
+  deltaPolarity: 'widgetPlaceholderDefault',
+  bucketStatistic: 'widgetPlaceholderDefault',
+  seriesType: 'widgetPlaceholderDefault',
+  compareTo: 'widgetPlaceholderNone',
+  bucketResolution: 'widgetBucketAuto',
+  colorBy: 'widgetPlaceholderDefault',
   state: 'widgetPlaceholderAny',
   severity: 'widgetPlaceholderAny',
   acknowledged: 'widgetPlaceholderAny',
@@ -230,6 +312,7 @@ const LEGACY_ENUM_PLACEHOLDER: Record<string, string> = {
   style: 'widgetPlaceholderDefault',
   orientation: 'widgetPlaceholderDefault',
   symbol: 'widgetPlaceholderDefault',
+  energySymbol: 'widgetPlaceholderDefault',
   readout: 'widgetPlaceholderDefault',
   stat: 'widgetPlaceholderDefault',
   sort: 'widgetPlaceholderDefault',
@@ -256,6 +339,8 @@ const HINT_OVERRIDES: Partial<Record<WidgetType, Record<string, string>>> = {
   'timeseries-chart': { groupBy: 'widgetHintSeriesBy' },
   // The process symbol's "on" covers a pump, a valve, a breaker and a light, not only a light.
   'scada-symbol': { onAt: 'widgetHintScadaOnAt' },
+  // A fleet total's statistic is a total over devices, not a figure of a time span.
+  'fleet-total': { stat: 'widgetHintFleetStat' },
 };
 const ENUM_VALUE_OVERRIDES: Partial<Record<WidgetType, Record<string, string>>> = {
   'alarm-table': { 'groupBy:none': 'widgetAlarmGroupByNone', 'groupBy:deviceType': 'widgetAlarmGroupByDeviceType' },
@@ -360,12 +445,13 @@ describe.each([...WIDGET_TYPES])('the %s settings panel matches the pre-registry
     }
   });
 
-  // The old panel's sets: a datasource block for the types WIDGET_BINDS_DATASOURCE marked,
-  // labelled by channel; measurements hidden on alarm/control/location; device kind only on control.
-  it('offers the same data-source block', () => {
-    const channel = WIDGET_CHANNEL[type];
+  // The datasource block follows the built-in descriptor's binding mode and channel. (A fleet total
+  // is newer than the pre-registry editor: it has no device kind to choose and names no measurements
+  // on its source, which WidgetConfigPanel.fleet.test.tsx pins.)
+  it.skipIf(type === 'fleet-total')('offers the same data-source block', () => {
+    const { channel, datasource } = builtinWidgetDescriptors[type];
     renderPanel(type, { kind: 'device', deviceToken: '', measurements: [] });
-    if (!WIDGET_BINDS_DATASOURCE[type]) {
+    if (datasource.mode === 'none') {
       expect(screen.queryByText(tr('widgetLabelKind'))).toBeNull();
       return;
     }

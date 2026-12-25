@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
+	"sync/atomic"
 	"time"
 )
 
@@ -39,11 +40,9 @@ import (
 //   - A refused message does not take its batch-mates with it. When the failure belongs to
 //     one message, that message goes the per-message path and the others are committed
 //     again as a batch without it. When the erasure fence refused it, the refusal is the
-//     TENANT's, so every message of that tenant is settled with it at once (dispose, which
-//     asks messaging.Dispose: an erased tenant's message is acked and reported nowhere) —
-//     none is written again on its own, because the fence would refuse each of them the
-//     same way. Only a failure no message can be blamed for (BEGIN, COMMIT, a lost
-//     connection) sends every message down the per-message path.
+//     TENANT's. One lifecycle lookup after rollback decides whether to hold its messages
+//     or settle them as erased. A failure no message can be blamed for (BEGIN, COMMIT,
+//     a lost connection) sends every message down the per-message path.
 //   - What the grouped write adds: when the database refuses a statement that carried
 //     several messages' rows, it does not say which row, so no message can be blamed yet.
 //     The same batch is then written again in a NEW transaction one message at a time
@@ -72,12 +71,14 @@ type pendingEvent struct {
 	event  *resolvedevent.ResolvedEvent
 	done   func(result string)
 	// progressAt is when the broker was last told this message is in progress while held.
-	progressAt time.Time
+	progressAt    time.Time
+	fenceConflict bool
+	acking        *atomic.Bool // shared with the retry watchdog after the first hold
 }
 
 // admit runs the checks a message must pass before it can be persisted: derive its tenant
-// from the subject and decode it. A message that fails them is disposed of here — acked
-// and recorded invalid, as it always was — and joins no batch.
+// from the subject and decode it. A message that fails them joins no batch. Its invalid
+// report, if needed, settles the delivery when publication finishes.
 //
 // done is the message's RED clock-stop, started when it was RECEIVED (see received), so its
 // duration still covers the wait for the collector token and the linger, not just what
@@ -110,11 +111,7 @@ func (ep *EventPersistenceWorker) admit(ctx context.Context, msg messaging.Messa
 	// Attempt to unmarshal event.
 	event, err := resolvedevent.UnmarshalResolvedEvent(msg.Value)
 	if err != nil {
-		ep.Invalid(err, msg)
-		// Terminal: reported on the failed-events stream (which nothing
-		// consumes — see ErrDeterministic), so ack to drop it.
-		msg.Ack()
-		done(core.ResultInvalid)
+		ep.Invalid(err, msg, completeFailure(msg, done, core.ResultInvalid))
 		return pendingEvent{}, false
 	}
 
@@ -194,9 +191,7 @@ func (ep *EventPersistenceWorker) admitInto(ctx context.Context, batch []pending
 	units, _, err := messaging.SplitEnvelope(msg, tenant, done, ep.metrics.start)
 	if err != nil {
 		// The envelope as a whole cannot be read: poison, like an undecodable message.
-		ep.Invalid(err, msg)
-		msg.Ack()
-		done(core.ResultInvalid)
+		ep.Invalid(err, msg, completeFailure(msg, done, core.ResultInvalid))
 		return batch
 	}
 	for _, u := range units {
@@ -278,22 +273,25 @@ func (ep *EventPersistenceWorker) persistBatch(ctx context.Context, batch []pend
 			}
 			return
 		}
-		// The message to blame is set aside. When the erasure fence refused it, the fence
-		// refuses every other message of that tenant too — it is per tenant, not per
-		// message — so all of them are set aside together, and settled with the refusal
-		// rather than each written again alone only to be refused the same way. Setting them
-		// aside one failed batch at a time would re-run every live batch-mate ahead of each,
-		// which for a deleted tenant still sending grows with the square of its share of the
-		// batch.
 		refused := batch[failedAt].tenant
 		wholeTenant := errors.Is(err, rdb.ErrTenantPurged)
-		log.Warn().Err(err).Int("events", len(batch)).Str("tenant", refused).Bool("tenantPurged", wholeTenant).
-			Msg("An event in a batch was refused; persisting it on its own and committing the rest without it")
+		var erased bool
+		if wholeTenant {
+			for i := range batch {
+				if batch[i].tenant == refused {
+					ep.beat(&batch[i], false)
+				}
+			}
+			erased = ep.fenceErased(batch[failedAt])
+		} else {
+			log.Warn().Err(err).Int("events", len(batch)).Str("tenant", refused).
+				Msg("An event in a batch was refused; persisting it on its own and committing the rest without it")
+		}
 		// A fresh slice: the remainder must not alias the batch it came from.
 		rest := make([]pendingEvent, 0, len(batch)-1)
 		for i, p := range batch {
 			if wholeTenant && p.tenant == refused {
-				ep.dispose(p, err)
+				ep.settleFenced(p, err, erased)
 				continue
 			}
 			if i == failedAt {
@@ -376,45 +374,49 @@ func (ep *EventPersistenceWorker) dispose(p pendingEvent, err error) {
 		return
 	}
 	err = classifyPersistFailure(err)
+	if errors.Is(err, rdb.ErrTenantPurged) {
+		ep.beat(&p, false)
+		ep.settleFenced(p, err, ep.fenceErased(p))
+		return
+	}
 	// The store cannot take writes: HOLD the message. This comes before the delivery budget
 	// is consulted on purpose. The budget is for a message that is the problem; here the
 	// store is, and acking-and-reporting an event on its fifth delivery because the disk was
 	// full for five minutes throws away data the platform already acknowledged.
-	if !errors.Is(err, ErrDeterministic) && !errors.Is(err, rdb.ErrTenantPurged) && ep.outage(p.ctx, err) {
+	if !errors.Is(err, ErrDeterministic) && ep.outage(p.ctx, err) {
+		// An event already held for a fence keeps its place: when the store is back and the
+		// fence still stands it is taken again, and a held event is never refused its place.
 		ep.hold(p, err)
 		return
 	}
 	disposition := messaging.Dispose(p.msg, err)
-	// An erased tenant's event is settled at once and reported NOWHERE: the fence refuses
-	// that tenant on every delivery, and a failed-events copy of its payload would be a new
-	// record of the very data being erased. It is decided first, so neither arm below can
-	// publish one.
-	//
-	// A deterministic failure (bad data) can never succeed on redelivery,
-	// so give up on the first failure (ADR-024). A transient failure is
-	// retried via redelivery up to the cap and then given up on the same
-	// way. Both report the event on the failed-events stream, which is a
-	// report and not a queue — see ErrDeterministic.
+	// Report deterministic failures on the first delivery and transient failures
+	// on the final delivery. Settle each only once its report is durable.
 	switch {
-	case disposition == messaging.TenantErased:
-		log.Info().Str("tenant", p.tenant).Str("correlation", p.msg.CorrelationID()).
-			Msg("Settling an event for a deleted tenant; this area's data has been erased.")
-		p.msg.Ack()
-		p.done(core.ResultErased)
 	case errors.Is(err, ErrDeterministic):
 		ep.Failed(p.tenant, uint(resolvedevent.FailureReason_Invalid), *p.event, err, p.msg.CorrelationID(),
-			p.msg.MemberDedupID(messaging.DedupKindFailed, p.tenant))
-		p.msg.Ack()
-		p.done(core.ResultFailed)
+			failedReportID(p.msg, p.tenant), completeFailure(p.msg, p.done, core.ResultFailed))
 	case disposition == messaging.Exhausted:
 		ep.Failed(p.tenant, uint(resolvedevent.FailureReason_ApiCallFailed), *p.event, err, p.msg.CorrelationID(),
-			p.msg.MemberDedupID(messaging.DedupKindFailed, p.tenant))
-		p.msg.Ack()
-		p.done(core.ResultFailed)
+			failedReportID(p.msg, p.tenant), completeFailure(p.msg, p.done, core.ResultFailed))
 	default:
 		// Transient: leave it UNACKED (do not nak) so AckWait paces redelivery —
 		// an immediate nak would burn MaxDeliver in ~1.4ms inside a Postgres
 		// outage. Reference disposition: event-sources' settler (ADR-030).
 		p.done(core.ResultRetry)
+	}
+}
+
+// completeFailure runs when reporting finishes. Leaving a delivery unacked lets
+// AckWait pace retries. At MaxDeliver the broker stops retrying and records its
+// existing no-outcome advisory.
+func completeFailure(msg messaging.Message, done func(string), result string) func(error) {
+	return func(err error) {
+		if err != nil {
+			done(core.ResultRetry)
+			return
+		}
+		msg.Ack()
+		done(result)
 	}
 }

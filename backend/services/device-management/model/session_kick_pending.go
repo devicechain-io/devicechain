@@ -148,7 +148,7 @@ func (api *Api) drainSessionKicks(ctx context.Context, tenant string, limit int,
 	if api.SessionKicker == nil {
 		return nil
 	}
-	db := api.RDB.DB(core.WithTenant(ctx, tenant))
+	db := api.passDB(core.WithTenant(ctx, tenant))
 	q := scope(db.Where("tenant_id = ?", tenant)).Order("requested_at ASC, device_token ASC, origin ASC")
 	if limit > 0 {
 		q = q.Limit(limit)
@@ -260,7 +260,7 @@ func deleteConfirmedKicks(db *gorm.DB, tenant string, rows []PendingSessionKick)
 // device's delete debt), which has no tenant on its context and no device row left to name one.
 func (api *Api) tenantsOwingKicks(ctx context.Context, scope func(*gorm.DB) *gorm.DB) ([]string, error) {
 	tenants := make([]string, 0)
-	if err := scope(api.RDB.DB(core.WithSystemContext(ctx)).Model(&PendingSessionKick{})).
+	if err := scope(api.passDB(core.WithSystemContext(ctx)).Model(&PendingSessionKick{})).
 		Distinct().Order("tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
 		return nil, err
 	}
@@ -361,7 +361,7 @@ const maxDrainPagesPerTenant = 20
 // hasDueKicks reports whether the tenant still holds a pending kick that is due.
 func (api *Api) hasDueKicks(ctx context.Context, tenant string) (bool, error) {
 	var one []PendingSessionKick
-	err := api.RDB.DB(core.WithTenant(ctx, tenant)).Where("tenant_id = ?", tenant).Limit(1).Find(&one).Error
+	err := api.passDB(core.WithTenant(ctx, tenant)).Where("tenant_id = ?", tenant).Limit(1).Find(&one).Error
 	return len(one) > 0, err
 }
 
@@ -416,7 +416,7 @@ const sessionKickDrainLockName = "device-management-session-kick-drain"
 func (api *Api) DrainSessionKicksLocked(ctx context.Context) error {
 	api.observeSessionKicks(ctx)
 	var res SessionKickDrainResult
-	err := api.RDB.SingletonPass(ctx, sessionKickDrainLockName, func() error {
+	err := api.runSingletonPass(ctx, sessionKickDrainLockName, func(ctx context.Context) error {
 		var err error
 		res, err = api.DrainSessionKicks(ctx, SessionKickDrainPageSize)
 		return err

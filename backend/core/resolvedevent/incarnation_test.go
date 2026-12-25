@@ -15,6 +15,7 @@ func TestIncarnationRoundTripsThroughLegacyAndBatchEnvelopes(t *testing.T) {
 	for _, format := range []eventtime.WireFormat{eventtime.WireCompact, eventtime.WireLegacy} {
 		e := legacyResolvedEvents()["measurement"]
 		e.DeviceIncarnation = 23001
+		e.UnitGeneration = new(uint64)
 		e.Anchors[0].EntityId = 17001
 		wire, err := MarshalResolvedEventAs(e, format)
 		require.NoError(t, err)
@@ -24,6 +25,7 @@ func TestIncarnationRoundTripsThroughLegacyAndBatchEnvelopes(t *testing.T) {
 		decoded, err := UnmarshalResolvedEvent(wire)
 		require.NoError(t, err)
 		require.Equal(t, e.DeviceIncarnation, decoded.DeviceIncarnation)
+		require.Equal(t, e.UnitGeneration, decoded.UnitGeneration)
 		require.Equal(t, e.Anchors, decoded.Anchors)
 		batch, err := eventenvelope.Encode(eventenvelope.Header{Kind: eventenvelope.KindResolved, Tenant: "a"},
 			[]eventenvelope.Event{{Index: 0, Bytes: wire}, {Index: 1, Bytes: wire}})

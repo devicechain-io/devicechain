@@ -40,22 +40,29 @@ confirm. Deleting cannot be undone.
 
 ## Creating a dashboard
 
-**New dashboard** opens a drawer with two ways to start.
+**New dashboard** opens a gallery with previews, descriptions and the devices each starter uses.
 
-<GuideShot id="dashboards-new" alt="The New dashboard drawer with Token, Name and Description fields and a Create dashboard button. Below, under Or start from a template, three templates are offered: Fleet overview, Device detail and Alarms board, each with a one-line description." />
+<GuideShot id="dashboards-new" alt="The New dashboard gallery shows starter layouts with sample data and a Start with a blank dashboard button." />
 
-- **From scratch.** Type a token, the dashboard's permanent id, or use the button beside the field
-  to generate one. The token is the only required field; a name and a description are optional. The
-  field marks a token that is already taken. Choose **Create dashboard** and the empty dashboard
-  opens.
-- **From a template.** Under **Or start from a template**, pick **Fleet overview** (alarm counts by
-  severity, an alarm table and a featured device), **Device detail** (latest values, a gauge, a
-  telemetry chart, location and alarms for one device) or **Alarms board** (alarm counts and tables
-  for the whole tenant). The template opens in the import review described below, where you bind it
-  to your own devices before it is created.
+Creating a draft needs tenant-wide `dashboard:write`.
 
-Template measurement names such as `temperature` and `humidity` are examples. Change them in the
-editor to the ones your devices report.
+- **From scratch.** Choose **Start with a blank dashboard**. Enter a unique token, the dashboard's
+  permanent ID. A name and description are optional. Choose **Create dashboard** to open it.
+- **From a template.** Pick a starter to open the import review. You can bind your own devices there
+  or create the draft first and bind them later. Previews show sample data.
+
+If your device reports different measurement keys or units, change the widget settings in the editor.
+
+| Starter | Device and measurement keys |
+| --- | --- |
+| Fleet overview | One featured device with `temperature` (°C) and optional location. |
+| Device detail | One device with `temperature` (°C), `humidity` (%) and optional location. |
+| Alarms board | Uses tenant alarms. No device binding is required. |
+| Smart building | One room thermostat with `temperature` and `setpoint` (°C), and `humidity` (%). |
+| Energy | One electricity meter with `power_kw` (kW), cumulative `energy_kwh` (kWh) and `voltage` (V). |
+| Cold chain | One cold-storage logger with `temperature` (°C) and `battery` (%). The board shows active alarms for that device. |
+| Indoor air quality | One monitor with `co2` (ppm), `pm25` (µg/m³) and `humidity` (%). |
+| Operations wallboard | Two devices whose connectivity you want to watch. Alarm widgets show tenant alarms. |
 
 ## Creating a dashboard from a device type {#from-a-device-type}
 
@@ -190,11 +197,36 @@ same span under the figure, so "is it rising?" is answered on the card itself. T
 the neutral color, whatever band the figure is in, and it is left out when the card is too small
 to keep the figure readable.
 
+With **Previous-period change** enabled, choose **Lower is better** under **Previous-period change color** for readings such as energy or water consumption. Choose **Neutral** to keep the arrows and values in the normal text color. The default, **Higher is better**, colors increases green and decreases red.
+
+The **Fleet total** widget (in the Telemetry group) totals a whole fleet. Pick a device group, a
+device type or a customer, set the measurement and a statistic (sum, average, minimum, maximum, or
+the number of devices reporting), and the card shows the latest reading of every device in that
+target **that the viewer may see**, added up, in the unit the platform reports it in (a count has
+none, and the card has no unit setting of its own). Two viewers of one board can therefore see
+different totals, and each card says what it covers once: *48 devices* when every visible device
+contributes, and *48 of 50 devices, 2 stale* as soon as some do not (a reading older than the
+card's **Maximum reading age**, or no numeric reading at all). The card also shows when the platform
+calculated the result. The text wraps and can be scrolled in a small card. When no device contributes the card says *No data*,
+never 0. If the platform refuses the total (more than 20,000 visible devices, devices that report the
+measurement in different units, no access) the card says why and shows no number; if only a refresh
+fails, the card keeps the previous result and its calculation time, and explains why the refresh failed. A fleet total
+reads once a minute, at most one at a time for your organization, and not while its tab is hidden or the
+board is paused. It shows the latest readings, so on a board with a fixed past window it carries a
+*current state* badge. It has no trend, period comparison or link to one device, a viewer on an older
+release shows it as an unsupported widget, and a board holding one cannot be published as a public link.
+
+A viewer needs `state:read` and `device:read` to load a fleet total. See [Fleet latest readings](../reference/graphql-api.md#fleet-latest-readings) for the API fields and refusal codes.
+
 <GuideShot id="dashboard-bar-pie" alt="Two bar charts of wl-sensor-01's latest temperature, humidity and battery: Latest readings with vertical bars in the data source's order, and Largest first with horizontal bars sorted largest first. Below them, two pie charts of the same readings." />
 
 Bar and pie charts compare a device's latest readings. A bar chart can instead compare one
 measurement across the devices of a group (see **One bar per** below). It draws columns in a wide
 widget and rows in a tall one.
+
+Time-series legends sit above the axis labels, wrap when needed, and use different line patterns as well as color for longer series lists. A comparison chart shows the bucket size and period ranges on one line. Hover for the full dates and times.
+
+Widget subtitles, alarm tables and comparison legends use display names when the source supplies them. Their tooltips include the original token or key. Alarm values show a unit when the source supplies one. A fleet count with no devices in an attention band shows a neutral count such as *0 of 8*.
 
 <GuideShot id="dashboard-fleet-table" alt="The Sensors in the zone fleet table for wl-zone-01: one row per device (wl-sensor-01 and wl-sensor-03) with Temperature (C), sorted by that column, Humidity (%) and Battery (%), each value with its age. Below it, a smaller fleet table and a Temperature by sensor bar chart." />
 
@@ -215,6 +247,14 @@ time range, a column per measurement. Every figure is the **average** of the rea
 not a reading, and the table says so under the rows (*avg per 5m*); the time is the start of the
 bucket. Use it to read the numbers behind a chart. Its settings are described under
 [Configuring a widget](#configuring-a-widget).
+
+### Time-series styles and comparisons {#time-series-styles}
+
+With dashboard edit access, set the time-series **Chart style** to **Bar** or **Area** to plot stored buckets for one device grouped by measurement. **Compare with** overlays the same bucket statistic from **Previous period**, **24 hours earlier** or **168 hours earlier**. Chart history requires `event:read`. Buckets and CSV use whole-minute boundaries. The earlier values keep their original timestamps in the tooltip and CSV. The chart marks gaps and partial buckets. Overlapping windows or a shift that is not a whole number of buckets show only the current period.
+
+These modes support threshold bands and CSV. They omit alarm and command markers, the time brush, exact readings and PNG export. To issue a public link, publish a board with time-series charts set to Line, no comparison, grouped by measurement, using Average and Automatic bucket resolution.
+
+Latest-value cards, gauges and stat cards can show the active threshold band label. When the editor reports a clipped label, give the widget more room or shorten its text. If you close widget settings with an invalid number, the editor reports that it kept the previous value.
 
 ### Downloading a widget's data {#downloading-a-widgets-data}
 
@@ -337,9 +377,9 @@ The settings depend on the widget. Common ones:
   inside the building chosen elsewhere on the dashboard. With a parent, **Strategy** decides whether
   it follows the parent's **First member** or a member you choose (**Manual pick**).
 - **Data source** picks the device or entity the widget reads. For a widget scoped to a parent, it
-  explains that the widget follows the parent. Only the fleet table, the fleet count, the online doughnut, a bar chart set to one bar
-  per device and a timeseries chart set to one line per device can read a device group; every other telemetry widget shows one device, and bound to a
-  group it says so rather than mixing the readings of several devices.
+  explains that the widget follows the parent. Fleet table, Fleet count and Status grid can read
+  the readings from a device group's members. A bar chart can show one bar per device and a
+  timeseries chart can show one line per device. Online doughnut shows the members' connection status.
 - **Measurement** and display options such as units, range and precision.
 - **Time span** (timeseries chart): how much history the chart draws, in seconds, from 60 to
   604800. Leave it empty and the chart follows the board's time range, which viewers can change.
@@ -379,6 +419,9 @@ The settings depend on the widget. Common ones:
   statistic the card shows (the latest-reading card draws the bucket averages). A gap in the
   readings is a gap in the line, a single point is a dot, and a span with no readings draws
   nothing. The figure is the same number with or without it.
+- **Maximum reading age** (fleet total): the oldest a device's latest reading may be, in seconds, and
+  still count toward the total. Older readings are counted as stale in the coverage line under the
+  figure. From 60 seconds to a week; the default is one hour.
 - **Order** (bar chart, pie chart): the measurements in the order the data source lists them, or
   sorted smallest or largest first. A measurement that has not reported yet comes last. A bar chart
   draws columns in a wide widget and rows in a tall one.
@@ -592,6 +635,37 @@ never keeps its data source, whatever the dashboard: devices belong to their ten
 leaves it without one and says why. A widget placed relative to another is copied onto the grid at
 its own size; choose **Relative to…** to attach it again.
 
+## Depth and broadcast {#depth-and-broadcast}
+
+Editing and publishing the board requires tenant-wide `dashboard:write`. Finish the v2.0 rollout and reload open editor tabs before saving either setting. A v1.18 editor drops both settings on save.
+
+- For layered shadows, choose **Depth** or **Depth with glass** under **Board look**. Select a widget and use **Resting elevation** to adjust its base height. Automatic lifts apply to supported panels when an alarm or threshold reading reaches major or critical severity.
+- For a timed wall display, open **Broadcast show**, turn on **Enable broadcast in kiosk mode**, and add scenes. A show holds 1–24 scenes, each lasting 3–300 seconds, with the whole board or up to four chosen widgets per scene. **Cut to new alarms on bound devices** adds an optional interruption of 3–60 seconds for alarms at or above the chosen severity. The viewer needs `alarm:read` to read those alarms.
+- Use **Preview with demo data** to try the show. Choose **Apply show**, save the draft, and [publish a version](#versions). Open it in the [signed-in kiosk viewer](./viewing-dashboards-in-dash.md#broadcast-kiosk).
+
+## Interactive floor plans {#interactive-floor-plans}
+
+Add an **Image** widget with a floor plan, then add rows under **Hotspots**. Positions use image
+fractions from 0 at the upper left to 1 at the lower right. Enter the equipment name, device token
+and measurement key for a live reading. **Label beside marker** can show the name, the reading,
+or both. Add a **Unit** for numeric readings. The default keeps the reading in the tooltip.
+
+Under **Thresholds**, enter the measurement key, the value where the band starts, and its severity.
+You can give each band a name, such as *Too hot*. The active band's name is available in the tooltip
+and to screen readers. For numeric measurements with bands, those bands set the marker color.
+Measurements without bands still use **Warn at or above**, and text readings can still use
+**Warning state text**.
+
+- To change which equipment or room linked widgets show, choose a **Target slot** on this board.
+  Choose **Device** with a device token for a device slot, or **Select anchor** with the relationship,
+  anchor type and anchor token for an anchor slot.
+- To open a published room board, choose **Board** and enter its token. To pass a hotspot's device
+  to the destination, fill in **Device slot on destination board** on the image widget as well.
+
+Select a hotspot with a click or focus it and press Enter or Space. Actions are available in live
+board view and in `/dash`. Synthetic preview leaves them inactive, and public share links do not
+include image widgets.
+
 ## Previewing with synthetic data {#previewing-with-synthetic-data}
 
 **Preview** replaces live data with generated values, so you can check scales, thresholds and layout
@@ -699,24 +773,55 @@ mutation {
 
 ## Public dashboard share links {#public-dashboard-share-links}
 
-Public dashboard share links are a v1.14 Preview, available through the API and off by default.
-With `dcctl`, set `functionalAreas.dashboard-management.shareLinks.tenants` to a YAML list of
-tenant tokens in your `--values` file and apply it with `dcctl upgrade --values`. Include any
-existing overrides in that file. With Helm directly, you can also set `DC_DASHBOARD_SHARE_LINK_TENANTS`
-as a comma-separated list through `functionalAreas.dashboard-management.extraEnv`. Follow the
-[trusted proxy and TCP 8082 requirements](../deployment/releases-and-upgrades.md#v1140-before-upgrade)
-before enabling the feature.
+Public dashboard share links are off by default (`tenants: []`). Before enabling them for named tenants:
 
-A tenant administrator can issue a read-only link for a customer the dashboard is already shared
-with. Anyone with the link can open `/dash/share.html#<credential>` and view the dashboard and its
-eligible device readings without signing in. See [Opening a public share link](./viewing-dashboards-in-dash.md#opening-a-public-share-link).
+- **Tenant allowlist.** Set `functionalAreas.dashboard-management.shareLinks.tenants` to a YAML list
+  of tenant tokens. Apply it with `dcctl upgrade --values` and include all existing overrides you
+  want to keep, including existing allowlist entries.
+  A comma-separated `DC_DASHBOARD_SHARE_LINK_TENANTS` entry in
+  `functionalAreas.dashboard-management.extraEnv` takes precedence over the YAML list.
+- **Trusted proxies.** Include the CIDR ranges of the Gateway or ingress controller and any upstream
+  proxy that forwards the client address. Dashboard-management requires these ranges at startup
+  when sharing is enabled so per-source limits can use the viewer's address. Use
+  `--trusted-proxies` with `dcctl bootstrap` or `dcctl upgrade`.
+- **Private TCP 8082.** Allow dashboard-management to reach the `internal-share` port on both
+  device-management and event-management. With `networkPolicy.enabled`, the chart admits traffic on
+  this port from the instance namespace. Keep it private and omit TCP 8082 from `extraPorts`.
+- **Root-key mount.** Dashboard-management mounts the dedicated `dci-<id>-root-key` Secret and the
+  full `instance` configuration document even with sharing disabled. Keep both mounts and retain
+  the `instance` entry if you manage `dci-<id>-config` yourself. The service derives its share-link
+  signing key from the instance root key.
+- **After a restore.** Before reopening share links, set `DC_DASHBOARD_SHARE_LINK_EPOCH` to a new
+  value (for example, `2` if the previous value was `1`) to invalidate links from the restored
+  backup. Set it through `functionalAreas.dashboard-management.extraEnv` and apply the
+  change to all dashboard-management pods.
 
-Turn share links on only after the upgrade to v1.14 has finished on every pod, and not in the same upgrade: a v1.13 dashboard-management pod that re-saves a dashboard's audience can silently end its links.
+An unscoped tenant member with `dashboard:write` and `member:write` can issue a read-only link for
+a customer the dashboard is already shared with. Anyone with the link can open
+`/dash/share.html#<credential>` and view the dashboard and its eligible device readings without
+signing in. See [Opening a public share link](./viewing-dashboards-in-dash.md#opening-a-public-share-link).
+
+### In the Console {#public-links-console}
+
+1. On the **Dashboards** list or in the dashboard editor, open **Share** for a published dashboard.
+   If it’s not already shared with the customer, add the customer and select **Save sharing**, then reopen **Share**.
+2. Select **Public link**, choose the customer and an expiry (one day by default), and select **Create public link**.
+3. Select **Copy link** before closing the drawer. The Console shows the complete link once.
+4. To end access immediately, reopen **Public link**, select **Revoke** on the link’s row, and confirm.
+
+If a widget prevents creation, the drawer shows the server’s refusal. Change the named widget,
+publish the updated dashboard, and try again.
+
+### Through the API {#public-links-api}
+
+Call `createDashboardShareLink` with the dashboard token, customer token, current published
+version, and optional expiry in seconds (300–604800, default 86400). Copy the credential from the
+response into the fragment of `/dash/share.html#<credential>` on your instance. Use
+`dashboardShareLinks` to list link metadata and `revokeDashboardShareLink` to revoke a link by ID.
 
 Publishing a new dashboard version leaves existing links active. Each link continues to show
-the version it was issued for. To remove a widget from what viewers can see, revoke the old link
-with `revokeDashboardShareLink`, publish a version without the widget, and issue a new link with
-`createDashboardShareLink`.
+the version it was issued for. To remove a widget from what viewers can see, revoke the old link,
+publish a version without the widget, and issue a new link.
 
 When a device changes owners, DeviceChain decides how far back the new owner can see by adding
 the current `maxEventFutureSkewSeconds` setting to the time ownership began. Lowering this

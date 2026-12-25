@@ -17,23 +17,29 @@ import (
 
 var bulkChangeSession = newBulkChangeSession
 
-func newBulkChangeSession(cmd *cobra.Command) (bulkchange.Client, string, error) {
-	sessions, endpoint, err := tenantSessions(cmd)
+func newBulkChangeSession(cmd *cobra.Command) (bulkchange.Client, string, string, error) {
+	writes := false
+	switch cmd.Name() {
+	case "create", "start", "pause", "resume", "abort", "resolve", "export":
+		writes = true
+	case "reverse":
+		writes, _ = cmd.Flags().GetBool("create")
+	}
+	initial, fresh, endpoint, err := tenantSessions(cmd, writes)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	versions := recordedEndpointVersions(cmd, endpoint)
-	// One otp for every sign-in: a step-up never offers the --otp code a sign-in already used,
-	// it asks a terminal for a new one or stops with an error that names --otp.
-	otp := otpFunc(otpFlag(cmd))
-	session := func() *userclient.TenantSession {
-		s := sessions(otp).WithSchemaNegotiation(apiclient.LegacySchema)
+	configure := func(s *userclient.TenantSession) *userclient.TenantSession {
+		s.WithSchemaNegotiation(apiclient.LegacySchema)
 		for _, version := range versions {
 			s.WithLegacyEndpointVersion(version.Endpoint, version.Version)
 		}
 		return s
 	}
-	return bulkchange.NewStepUpClient(session(), session), endpoint, nil
+	return bulkchange.NewStepUpClient(configure(initial), func() *userclient.TenantSession {
+		return configure(fresh())
+	}), endpoint, initial.Tenant(), nil
 }
 
 func addBulkChangeCommands(parent *cobra.Command) {
@@ -42,63 +48,63 @@ func addBulkChangeCommands(parent *cobra.Command) {
 		switch name {
 		case "plan", "create":
 			c.Use, c.Args = name, cobra.NoArgs
-			c.Short = "Preview. " + strings.ToUpper(name[:1]) + name[1:] + " a device bulk change"
+			c.Short = "" + strings.ToUpper(name[:1]) + name[1:] + " a device bulk change"
 			c.Long = c.Short + ".\n\nUse --kind config.set and --key with either --value and --type or --unset. For --kind facets.set, supply a declared device facet key, its type and a nonblank value.\nTargets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.\nThe default token is SHA-256 of tenant, exact file bytes (or the ordered JSON array of --device values), kind and canonical intent, concatenated in that order. Reusing the token with a changed request is refused.\nPlanning writes nothing. Creating freezes a READY bulk change; review its contract and present the server's contractDigest to start it."
-			c.Flags().String("kind", "", "Preview. Change kind: config.set or facets.set (required)")
-			c.Flags().String("key", "", "Preview. Declared SHARED key (required)")
-			c.Flags().String("value", "", "Preview. Value as text; use with --type, including for an empty value")
-			c.Flags().String("type", "", "Preview. Value type: STRING, LONG, DOUBLE, BOOLEAN or JSON")
-			c.Flags().Bool("unset", false, "Preview. Remove the key instead of setting a value")
-			c.Flags().StringArray("device", nil, "Preview. Device token; repeat for each device, preserving order")
-			c.Flags().String("devices-file", "", "Preview. UTF-8 file containing one device token per nonempty line")
-			c.Flags().String("token", "", "Preview. Idempotency token; defaults to the input-derived SHA-256")
-			c.Flags().String("name", "", "Preview. Display name; defaults to the bulk change token")
+			c.Flags().String("kind", "", "Change kind: config.set, or facets.set (Preview) (required)")
+			c.Flags().String("key", "", "Declared SHARED key (required)")
+			c.Flags().String("value", "", "Value as text; use with --type, including for an empty value")
+			c.Flags().String("type", "", "Value type: STRING, LONG, DOUBLE, BOOLEAN or JSON")
+			c.Flags().Bool("unset", false, "Remove the key instead of setting a value")
+			c.Flags().StringArray("device", nil, "Device token; repeat for each device, preserving order")
+			c.Flags().String("devices-file", "", "UTF-8 file containing one device token per nonempty line")
+			c.Flags().String("token", "", "Idempotency token; defaults to the input-derived SHA-256")
+			c.Flags().String("name", "", "Display name; defaults to the bulk change token")
 			addBulkChangeLimits(c)
-			c.Flags().String("settle-deadline", "24h", "Preview. Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h")
+			c.Flags().String("settle-deadline", "24h", "Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h")
 		case "start":
-			c.Short = "Preview. Start a reviewed READY bulk change"
+			c.Short = "Start a reviewed READY bulk change"
 			c.Long = c.Short + ".\n\nPresent --contract-digest exactly as returned by the server after reviewing its contract. The client never computes an approval digest."
-			c.Flags().String("contract-digest", "", "Preview. Exact server contract digest you reviewed (required)")
+			c.Flags().String("contract-digest", "", "Exact server contract digest you reviewed (required)")
 		case "status":
-			c.Short = "Preview. Inspect dispatch and evidence for a bulk change"
+			c.Short = "Inspect dispatch and evidence for a bulk change"
 			c.Long = c.Short + ".\n\nExit 0 only for DISPATCHED with CLOSED evidence, 3 for PAUSED, 4 for ABORTED, and 1 for other states or errors. DISPATCHED with OPEN evidence is still awaiting verdicts.\n--watch polls until completion, pause, abort or interruption. JSON watch output is one object per line."
-			c.Flags().Bool("watch", false, "Preview. Wait for DISPATCHED+CLOSED, pause or abort; interrupt to stop waiting")
+			c.Flags().Bool("watch", false, "Wait for DISPATCHED+CLOSED, pause or abort; interrupt to stop waiting")
 		case "lines":
-			c.Short = "Preview. List every page of a bulk change's lines"
+			c.Short = "List every page of a bulk change's lines"
 			c.Long = c.Short + ".\n\nFilter by posting or settlement. JSON includes the full line evidence; CSV quotes embedded commas, quotes and newlines."
-			c.Flags().String("posting", "", "Preview. Filter by posting state, for example POSTED")
-			c.Flags().String("settlement", "", "Preview. Filter by settlement state, for example AMBIGUOUS")
-			c.Flags().String("devices-file", "", "Preview. Original UTF-8 device input file to join by ordinal; erased identifiers stay erased")
+			c.Flags().String("posting", "", "Filter by posting state, for example POSTED")
+			c.Flags().String("settlement", "", "Filter by settlement state, for example AMBIGUOUS")
+			c.Flags().String("devices-file", "", "Original UTF-8 device input file to join by ordinal; erased identifiers stay erased")
 		case "pause", "abort":
-			c.Short = "Preview. " + strings.ToUpper(name[:1]) + name[1:] + " a bulk change"
+			c.Short = "" + strings.ToUpper(name[:1]) + name[1:] + " a bulk change"
 			c.Long = c.Short + ".\n\nPause stops new posts until resume. Abort cancels unposted lines permanently; posted lines keep settling. A fence timeout is reported as an error."
 		case "resume":
-			c.Short = "Preview. Resume a paused bulk change within its approved contract"
+			c.Short = "Resume a paused bulk change within its approved contract"
 			c.Long = c.Short + ".\n\nOmitted limits remain unchanged. Without --contract-digest, the client asks the server for a resume preview and uses its digest. A wider contract is refused in this release."
 			addBulkChangeLimits(c)
-			c.Flags().String("contract-digest", "", "Preview. Reviewed server contract digest; default: request a server resume preview")
+			c.Flags().String("contract-digest", "", "Reviewed server contract digest; default: request a server resume preview")
 		case "reverse":
-			c.Short = "Preview. Preview or create the reversal of a DISPATCHED or ABORTED bulk change"
+			c.Short = "Preview or create the reversal of a DISPATCHED or ABORTED bulk change"
 			c.Long = c.Short + ".\n\nA reversal is a new bulk change that puts back, line by line, the value each device held before the original.\nWithout --create nothing is written: the server reports how many lines would be reversed, how many changed after the original was applied, how many were erased, already reversed or never applied, and the digests.\nWith --create the reversal is created in READY; review its contract and start it like any bulk change.\nA line whose value changed after the original is refused with CHANGED_SINCE unless --override-changed (every selected line) or --override-ordinals overrides it. Creating with an override needs a second factor verified within the last five minutes: when the server asks for a fresher one, the command signs in again and asks for a new authenticator code (a recovery code does not count).\nRepeating --create with the same --token and the same request returns the first reversal."
-			c.Flags().String("token", "", "Preview. Token of the reversal, unique within the tenant (required)")
-			c.Flags().String("name", "", "Preview. Display name; defaults to the reversal token")
-			c.Flags().IntSlice("ordinals", nil, "Preview. Positions of the original's lines to reverse, starting at 1; default: every applied line")
-			c.Flags().Bool("override-changed", false, "Preview. Apply every selected line even where the value changed after the original; needs a recent second factor")
-			c.Flags().IntSlice("override-ordinals", nil, "Preview. Apply these lines even where the value changed after the original; needs a recent second factor")
-			c.Flags().Bool("create", false, "Preview. Create the reversal in READY; without it nothing is written")
+			c.Flags().String("token", "", "Token of the reversal, unique within the tenant (required)")
+			c.Flags().String("name", "", "Display name; defaults to the reversal token")
+			c.Flags().IntSlice("ordinals", nil, "Positions of the original's lines to reverse, starting at 1; default: every applied line")
+			c.Flags().Bool("override-changed", false, "Apply every selected line even where the value changed after the original; needs a recent second factor")
+			c.Flags().IntSlice("override-ordinals", nil, "Apply these lines even where the value changed after the original; needs a recent second factor")
+			c.Flags().Bool("create", false, "Create the reversal in READY; without it nothing is written")
 			addBulkChangeLimits(c)
-			c.Flags().String("settle-deadline", "24h", "Preview. Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h")
+			c.Flags().String("settle-deadline", "24h", "Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h")
 		case "resolve":
-			c.Short = "Preview. Resolve ambiguous lines of a bulk change as confirmed or failed"
+			c.Short = "Resolve ambiguous lines of a bulk change as confirmed or failed"
 			c.Long = c.Short + ".\n\nSelect lines with --ordinals or every ambiguous line with --all-ambiguous. Lines that are not ambiguous are left unchanged.\nA note of 1 to 1000 characters records why. The verdict is a person's, not device evidence: a later report that contradicts it sets the line's evidence flag.\nResolving needs a person's own sign-in with a second factor verified within the last five minutes. When the server asks for a fresher one, the command signs in again and asks for a new authenticator code (a recovery code does not count)."
-			c.Flags().IntSlice("ordinals", nil, "Preview. Positions of the lines to resolve, starting at 1")
-			c.Flags().Bool("all-ambiguous", false, "Preview. Resolve every ambiguous line instead of selecting ordinals")
-			c.Flags().String("verdict", "", "Preview. Verdict: confirmed or failed (required)")
-			c.Flags().String("note", "", "Preview. Why, from 1 to 1000 characters (required)")
+			c.Flags().IntSlice("ordinals", nil, "Positions of the lines to resolve, starting at 1")
+			c.Flags().Bool("all-ambiguous", false, "Resolve every ambiguous line instead of selecting ordinals")
+			c.Flags().String("verdict", "", "Verdict: confirmed or failed (required)")
+			c.Flags().String("note", "", "Why, from 1 to 1000 characters (required)")
 		}
-		formats := "Preview. Output format: table or json"
+		formats := "Output format: table or json"
 		if name == "lines" {
-			formats = "Preview. Output format: table, json or csv"
+			formats = "Output format: table, json or csv"
 		}
 		c.Flags().StringP("output", "o", "table", formats)
 		parent.AddCommand(c)
@@ -111,7 +117,7 @@ func addBulkChangeCommands(parent *cobra.Command) {
 // it takes no TOKEN.
 func newBulkChangeStateCommand() *cobra.Command {
 	c := &cobra.Command{Use: "state", Args: cobra.NoArgs, SilenceUsage: true, RunE: runBulkChangeState}
-	c.Short = "Preview. Count the devices of a snapshot or a group by their state"
+	c.Short = "Count the devices of a snapshot or a group by their state"
 	c.Long = c.Short + `.
 
 Name the devices with --snapshot (a fleet target snapshot's token) or --group (a device group's
@@ -128,12 +134,12 @@ Only devices you can read are counted. Requires device:read.
 A refusal is reported with the server's code first, for example SNAPSHOT_NOT_FOUND,
 SNAPSHOT_INCOMPLETE, GROUP_NOT_FOUND or TARGET_TOO_LARGE.
 A large set reads every device; run it when you need the answer, do not poll it.`
-	c.Flags().String("snapshot", "", "Preview. Token of the fleet target snapshot to count")
-	c.Flags().String("group", "", "Preview. Token of the device group to count")
-	c.Flags().Int("group-version", 0, "Preview. Published version of a dynamic --group; default: the active version")
-	c.Flags().String("by", "config-sync", "Preview. What to count by: "+strings.Join(bulkchange.StateDimensions(), " or "))
-	c.Flags().Int("first", 50, "Preview. Maximum number of values listed, from 1 to 200")
-	c.Flags().StringP("output", "o", "table", "Preview. Output format: table or json")
+	c.Flags().String("snapshot", "", "Token of the fleet target snapshot to count")
+	c.Flags().String("group", "", "Token of the device group to count")
+	c.Flags().Int("group-version", 0, "Published version of a dynamic --group; default: the active version")
+	c.Flags().String("by", "config-sync", "What to count by: "+strings.Join(bulkchange.StateDimensions(), " or "))
+	c.Flags().Int("first", 50, "Maximum number of values listed, from 1 to 200")
+	c.Flags().StringP("output", "o", "table", "Output format: table or json")
 	return c
 }
 
@@ -155,7 +161,7 @@ func runBulkChangeState(cmd *cobra.Command, _ []string) error {
 	if _, err := request.Variables(); err != nil {
 		return err
 	}
-	client, endpoint, err := bulkChangeSession(cmd)
+	client, endpoint, _, err := bulkChangeSession(cmd)
 	if err != nil {
 		return err
 	}
@@ -167,9 +173,9 @@ func runBulkChangeState(cmd *cobra.Command, _ []string) error {
 }
 
 func addBulkChangeLimits(c *cobra.Command) {
-	c.Flags().Int("max-posts-per-second", 10, "Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged")
-	c.Flags().Int("failure-threshold", 0, "Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit")
-	c.Flags().Int("ambiguity-threshold", 0, "Preview. Positive ambiguous line count that pauses dispatch; omitted on create: no limit")
+	c.Flags().Int("max-posts-per-second", 10, "Maximum posts per second, from 1 to 50; omitted on resume: unchanged")
+	c.Flags().Int("failure-threshold", 0, "Positive failed/refused line count that pauses dispatch; omitted on create: no limit")
+	c.Flags().Int("ambiguity-threshold", 0, "Positive ambiguous line count that pauses dispatch; omitted on create: no limit")
 }
 
 func bulkChangeLimits(cmd *cobra.Command) (map[string]any, error) {
@@ -262,8 +268,13 @@ func bulkChangeResolution(cmd *cobra.Command, token string) (bulkchange.Resoluti
 	return resolution, resolution.Validate()
 }
 
-func bulkChangeRequest(cmd *cobra.Command) (bulkchange.Request, error) {
-	var request bulkchange.Request
+type bulkChangeDraft struct {
+	bulkchange.Request
+	deviceBytes []byte
+}
+
+func bulkChangeRequest(cmd *cobra.Command) (bulkChangeDraft, error) {
+	var request bulkChangeDraft
 	flags := cmd.Flags()
 	request.Kind, _ = flags.GetString("kind")
 	key, _ := flags.GetString("key")
@@ -297,13 +308,11 @@ func bulkChangeRequest(cmd *cobra.Command) (bulkchange.Request, error) {
 			return request, fmt.Errorf("--type must be STRING, LONG, DOUBLE, BOOLEAN or JSON")
 		}
 	}
-	var intent any = config
 	if request.Kind == "facets.set" {
 		if strings.TrimSpace(*config.Value) == "" {
 			return request, fmt.Errorf("facets.set requires a nonblank --value")
 		}
 		request.FacetsSet = &bulkchange.FacetsSet{Key: key, ValueType: config.ValueType, Value: *config.Value}
-		intent = request.FacetsSet
 	} else {
 		request.ConfigSet = config
 	}
@@ -312,10 +321,9 @@ func bulkChangeRequest(cmd *cobra.Command) (bulkchange.Request, error) {
 	if flags.Changed("devices-file") == flags.Changed("device") {
 		return request, fmt.Errorf("use exactly one of --devices-file or repeated --device")
 	}
-	var raw []byte
 	var err error
 	if flags.Changed("devices-file") {
-		devices, raw, err = bulkchange.ReadDevices(path)
+		devices, request.deviceBytes, err = bulkchange.ReadDevices(path)
 		if err != nil {
 			return request, err
 		}
@@ -325,7 +333,7 @@ func bulkChangeRequest(cmd *cobra.Command) (bulkchange.Request, error) {
 				return request, fmt.Errorf("--device must not be empty")
 			}
 		}
-		raw = bulkchange.DeviceBytes(devices)
+		request.deviceBytes = bulkchange.DeviceBytes(devices)
 	}
 	request.DeviceTokens = devices
 	request.Safety, err = bulkChangeCreateSafety(cmd)
@@ -333,17 +341,7 @@ func bulkChangeRequest(cmd *cobra.Command) (bulkchange.Request, error) {
 		return request, err
 	}
 	request.Token, _ = flags.GetString("token")
-	if request.Token == "" {
-		tenant, _ := flags.GetString("tenant")
-		request.Token, err = bulkchange.DefaultToken(tenant, raw, request.Kind, intent)
-		if err != nil {
-			return request, err
-		}
-	}
 	request.Name, _ = flags.GetString("name")
-	if request.Name == "" {
-		request.Name = request.Token
-	}
 	return request, nil
 }
 
@@ -352,9 +350,10 @@ func runBulkChange(cmd *cobra.Command, args []string) error {
 	if format != "table" && format != "json" && (cmd.Name() != "lines" || format != "csv") {
 		return fmt.Errorf("unsupported output format %q", format)
 	}
-	var request bulkchange.Request
+	var request bulkChangeDraft
 	var err error
-	if cmd.Name() == "plan" || cmd.Name() == "create" {
+	building := cmd.Name() == "plan" || cmd.Name() == "create"
+	if building {
 		request, err = bulkChangeRequest(cmd)
 		if err != nil {
 			return err
@@ -383,15 +382,30 @@ func runBulkChange(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	}
-	client, endpoint, err := bulkChangeSession(cmd)
+	client, endpoint, tenant, err := bulkChangeSession(cmd)
 	if err != nil {
 		return err
+	}
+	if building {
+		if request.Token == "" {
+			var intent any = request.ConfigSet
+			if request.FacetsSet != nil {
+				intent = request.FacetsSet
+			}
+			request.Token, err = bulkchange.DefaultToken(tenant, request.deviceBytes, request.Kind, intent)
+			if err != nil {
+				return err
+			}
+		}
+		if request.Name == "" {
+			request.Name = request.Token
+		}
 	}
 	api := bulkchange.API{Client: client, Endpoint: endpoint}
 	ctx, w := cmd.Context(), cmd.OutOrStdout()
 	switch cmd.Name() {
 	case "plan":
-		plan, err := api.Plan(ctx, request)
+		plan, err := api.Plan(ctx, request.Request)
 		if err != nil {
 			return err
 		}
@@ -401,7 +415,7 @@ func runBulkChange(cmd *cobra.Command, args []string) error {
 		_, err = fmt.Fprintf(w, "token: %s\nadmitted: %d\nrefused: %d\nrequestDigest: %s\nplanDigest: %s\ncontractDigest: %s\nrefusalCounts: %v\nrefusals: %v\n", request.Token, plan.AdmittedCount, plan.RefusedCount, plan.RequestDigest, plan.PlanDigest, plan.ContractDigest, plan.RefusalCounts, plan.Refusals)
 		return err
 	case "create":
-		change, err := api.Create(ctx, request)
+		change, err := api.Create(ctx, request.Request)
 		if err != nil {
 			return err
 		}

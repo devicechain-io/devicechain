@@ -6,9 +6,10 @@ import { cn } from '@/lib/utils';
 
 interface HintTextProps {
   children: ReactNode;
-  /** `sm` → 10px (`text-label`), `md` → 11px (`text-label-lg`). */
+  /** `sm` → 10px (`text-label`), `md` → 12px (`text-xs`). */
   size?: 'sm' | 'md';
   className?: string;
+  id?: string;
 }
 
 /**
@@ -17,12 +18,13 @@ interface HintTextProps {
  * `text-[10px]/[11px]/xs text-muted-foreground(/70|/80)` paragraphs
  * (UI-consistency backlog #5).
  */
-export function HintText({ children, size = 'sm', className }: HintTextProps) {
+export function HintText({ children, size = 'sm', className, id }: HintTextProps) {
   return (
     <p
+      id={id}
       className={cn(
-        size === 'sm' ? 'text-label' : 'text-label-lg',
-        'text-muted-foreground/80',
+        size === 'sm' ? 'text-label' : 'text-xs',
+        'text-muted-foreground',
         className,
       )}
     >

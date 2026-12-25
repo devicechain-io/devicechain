@@ -36,6 +36,8 @@ curl -s https://docs.devicechain.io/schema/device-management.graphql
 
 ## 端点 {#endpoints}
 
+密码登录、MFA 验证、单点登录、接受邀请或调用 `identityMemberships` 时，可以在 user-management 返回的成员关系列表中同时请求 `tenantName` 和 `tenant`。界面显示租户名称，并继续将 `tenant` 作为 ID 传给 `selectTenant`。如果租户未命名、不存在、处于非活动状态，或当前登录会话无法选择它，名称就会返回 null，此时可显示 ID。租户更名后，再次调用 `identityMemberships` 即可读取新名称。
+
 控制台和仪表盘查看器在已认证的 HTTP 请求收到 401 时，会强制刷新一次租户令牌，
 并重放一次相同操作。如果服务器拒绝刷新或再次收到 401，则结束该会话。
 如果刷新暂时失败（没有响应、5xx 或 429），请求会以该错误失败，会话保持不变，因此服务中断不会让任何人退出登录。
@@ -62,9 +64,9 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 | `notification-management` | 通知渠道和策略 |
 | `update-management` | 空中升级：制品目录、设备分配和按组发布。`default` 和 `full` 配置档包含该功能区；使用 `telemetry` 或 `ingest-only` 的部署需要自行启用（见下文） |
 | `ai-inference` | 支持自然语言规则编写的单一调用 `inferRuleCandidate`；仅在启用可选推理服务时存在 |
-| `automation` | 预览。部署该功能区后，`/api/automation/graphql` 提供已声明的意图、影子评估、配置计数和意图事件 |
+| `automation` | 部署该功能区后，`/api/automation/graphql` 提供已声明的意图、影子评估、配置计数和意图事件 |
 
-在 Preview 中，`device-management` 上的 `deviceCapabilityDiscovery(deviceToken:)` 会从设备当前生效的已发布配置文件版本中读取能力绑定，需要不受范围限制的 `device:read`。启用能力编写后，`setDeviceProfileCapabilityBindings` 会基于当前修订版替换草稿绑定，需要不受范围限制的 `device:write`。
+`device-management` 上的 `deviceCapabilityDiscovery(deviceToken:)` 会从设备当前生效的已发布配置文件版本中读取能力绑定，需要不受范围限制的 `device:read`。启用能力编写后，`setDeviceProfileCapabilityBindings` 会基于当前修订版替换草稿绑定，需要不受范围限制的 `device:write`。
 
 `device-management` 的**委派告警确认（Preview）**允许你为单个客户提议确认告警。先调用 `previewDelegatedAlarmAck`，再将相同的输入、返回的摘要和唯一的请求 ID 传给 `submitDelegatedAlarmAck`。使用 `delegatedAlarmAckReceipt` 或 `delegatedAlarmAckReceipts` 查看自己的回执。另一人通过 `delegatedAlarmAckForReview` 审核后，调用 `approveDelegatedAlarmAck` 或 `rejectDelegatedAlarmAck`。只有批准后才会确认告警。
 
@@ -74,12 +76,12 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 |---|---|
 | `/api/user-management/admin/graphql` | 实例管理 API：身份目录、成员关系、角色目录、租户注册表和等级 |
 | `/api/user-management/settings/graphql` | 实例设置 |
-| `/api/ai-inference/admin/graphql` | 运维人员注册的推理提供商和每日接纳的推理请求数（`tenantInferenceUsage`，Preview） |
-| `/api/outbound-connectors/admin/graphql` | 连接器每日尝试发送的次数（`tenantConnectorUsage`，Preview） |
+| `/api/ai-inference/admin/graphql` | 运维人员注册的推理提供商和每日接纳的推理请求数（`tenantInferenceUsage`） |
+| `/api/outbound-connectors/admin/graphql` | 连接器每日尝试发送的次数（`tenantConnectorUsage`） |
 | `/api/event-management/admin/graphql` | 每个租户的事件用量（`tenantEventUsage`），只读，供运维人员使用 |
-| `/api/device-management/admin/graphql` | 批量变更证据签发者：初始化它并发布其公开信任文档（Preview） |
+| `/api/device-management/admin/graphql` | 初始化批量变更证据签发者并发布其公开信任文档 |
 
-这两项预览用量查询都需要 `usage:read` 权限。传入 `tenant`、`from` 和 `to`，最多查询 366 个 UTC 日，包含起止日期（`YYYY-MM-DD`）。每个 `count` 都是按回执日期统计的下限（`quality` 为 `LOWER_BOUND`）。计数为零也可能是因为回执缺失。
+这两项用量查询都需要 `usage:read` 权限。传入 `tenant`、`from` 和 `to`，最多查询 366 个 UTC 日，包含起止日期（`YYYY-MM-DD`）。每个 `count` 都是按回执日期统计的整数下限（`quality` 为 `LOWER_BOUND`）。计数为零也可能是因为回执缺失。
 
 每个 `tenantEventUsage` 请求都从同一个数据库快照读取每日总量和 `complete`。`complete=true` 表示 24 个小时汇总均已定稿；在其所属小时定稿之后才存储的事件不计入。
 
@@ -104,9 +106,9 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 
 `sparkplug-ingest` 和 `lwm2m-ingest` 完全不提供 GraphQL，且有意不进入 `/api` 路由。
 `event-sources` 虽有路由，但只返回占位 Schema；设备通过传输协议接入它，而不是通过该 API。
-`update-management` 同样有路由：其 API 是制品目录（`createArtifact`、`artifact`、`artifacts`、`retireArtifact`），以及将可用制品分配给设备（`assignArtifact`、`cancelUpdate`、`updateAssignment`、`updateAssignments`），或以有上限的发布方式分配给设备组（`createUpdateRollout`、`startUpdateRollout`、`pauseUpdateRollout`、`resumeUpdateRollout`、`abortUpdateRollout`、`updateRollout`、`updateRollouts`、`updateRolloutTargets`）。每个分配带有一次更新尝试，其状态从 `QUEUED` 经 `INITIATED`、`DOWNLOADING`、`DOWNLOADED`、`VERIFIED`、`UPDATING`、`REBOOTING` 到 `UPDATED`，或进入 `FAILED`、`TIMED_OUT`、`UNKNOWN`、`CANCELLED`；只有当设备报告目标版本正在运行（更新需要重启时还须是新的一次启动）时才会到达 `UPDATED`。分配一个尚无处于活动状态的签名者为其签名的制品会被拒绝，除非实例设置了 `updates.allowUnverifiedArtifacts`，该值会显示在 `updateManagementInfo` 中。签名者是公钥，用 `registerArtifactSigner` 注册、用 `revokeArtifactSigner` 吊销（均需要 `artifact:trust`）；`addArtifactSignature` 附加一个会对照制品摘要校验的签名。停在 `UNKNOWN`（设备在安装或重启期间不再出声）的更新会阻止该组件的新分配，直到设备报告它正在运行什么；如果它永远不会报告，可用 `abandonUnknownUpdate(assignmentToken, reason)` 将该更新以 `CANCELLED` 结束，并记录你填写的原因、以你的名义写入审计日志，同时通知设备。它不会查明设备实际运行什么，设备可能处于任一版本，因此在依赖任何一方之前请先查看设备的清单。[空中（OTA）更新](../concepts/over-the-air-updates.md)介绍了其生命周期和设置。制品内容本身不通过 GraphQL 传输，而是使用 `PUT /api/update-management/updates/artifacts/{token}/content` 上传，需携带具有 `artifact:write` 权限的租户访问令牌。该 Chart 会为这条路由单独创建一个 Ingress，请求体大小限制由 `ingress.uploadMaxBodySize`（默认 `1g`）设定，并关闭请求缓冲。在新安装使用的 Gateway 前端上，则由控制器自身的安装来完成这件事：Traefik 以流方式传递正文且不设上限，由服务执行它自己的上限。使用其他 Ingress 控制器时，请在该路径上设置同样两项：对 ingress-nginx，将 `nginx.ingress.kubernetes.io/proxy-body-size` 设为不小于你最大的制品，并设置 `nginx.ingress.kubernetes.io/proxy-request-buffering: "off"`。缺少后者时，nginx 会先把整个请求体读入磁盘，服务才能看到请求，因此直到整个镜像到达之后才会校验令牌。
+`update-management` 同样有路由：其 API 是制品目录（`createArtifact`、`artifact`、`artifacts`、`retireArtifact`），以及将可用制品分配给设备（`assignArtifact`、`cancelUpdate`、`updateAssignment`、`updateAssignments`），或以有上限的发布方式分配给设备组（`createUpdateRollout`、`startUpdateRollout`、`pauseUpdateRollout`、`resumeUpdateRollout`、`abortUpdateRollout`、`updateRollout`、`updateRollouts`、`updateRolloutTargets`）。每个分配带有一次更新尝试，其状态从 `QUEUED` 经 `INITIATED`、`DOWNLOADING`、`DOWNLOADED`、`VERIFIED`、`UPDATING`、`REBOOTING` 到 `UPDATED`，或进入 `FAILED`、`TIMED_OUT`、`UNKNOWN`、`CANCELLED`；只有当设备报告目标版本正在运行（更新需要重启时还须是新的一次启动）时才会到达 `UPDATED`。分配一个尚无处于活动状态的签名者为其签名的制品会被拒绝，除非实例设置了 `updates.allowUnverifiedArtifacts`，该值会显示在 `updateManagementInfo` 中。签名者是公钥，用 `registerArtifactSigner` 注册、用 `revokeArtifactSigner` 吊销（均需要 `artifact:trust`）；`addArtifactSignature` 附加一个会对照制品摘要校验的签名。停在 `UNKNOWN`（设备在安装或重启期间不再出声）的更新会阻止该组件的新分配，直到设备报告它正在运行什么；如果它永远不会报告，可用 `abandonUnknownUpdate(assignmentToken, reason)` 将该更新以 `CANCELLED` 结束，并记录你填写的原因、以你的名义写入审计日志，同时通知设备。它不会查明设备实际运行什么，设备可能处于任一版本，因此在依赖任何一方之前请先查看设备的清单。[空中（OTA）更新](../concepts/over-the-air-updates.md)介绍了其生命周期和设置。制品内容本身不通过 GraphQL 传输，而是使用 `PUT /api/update-management/updates/artifacts/{token}/content` 上传，需携带具有 `artifact:write` 权限的租户访问令牌。Gateway 对这条路由不设正文上限也不缓冲：Traefik 以流方式传递正文，由服务执行它自己的上限，因此在读取镜像之前就会校验令牌。如果你通过自己的控制器路由 API，请确保它不会在服务看到请求之前把请求体缓冲到磁盘，并且其请求体上限不小于你最大的制品。
 
-设备通过 `GET /api/update-management/updates/download/{artifact}?cap=...` 获取已分配的制品。该请求不携带任何租户凭据：`cap` 是平台通过设备已认证的 MQTT 会话发给它的一项授权，只针对某个分配下的一个设备、一个制品，并在十五分钟内过期。需要更多时间的设备可再次请求，得到同一制品的新授权。由于 `cap` 位于查询字符串中，该 Chart 会为这条路由单独创建一个关闭 ingress-nginx 访问日志的 Ingress；使用其他 Ingress 控制器时，请确保 `/api/update-management/updates/download/` 的查询字符串不会写入访问日志。该端点对 `Range` 请求返回 `206`，因此中断的下载可从中断处继续；在读取制品的任何内容之前，它就会拒绝伪造、已过期或已不再有效的授权。设备被发往的公开 URL 是 `updates.downloadBaseUrl`。除非你设置它，否则 Chart 会根据实例的 Ingress 主机将其推导为 `<来源>/api/update-management`；没有 Ingress 且未设置值的实例没有基址，此时任何设备都无法获得授权。`updateManagementInfo.downloadsConfigured` 表示是否已设置基址。将该值设为空字符串会关闭下载。
+设备通过 `GET /api/update-management/updates/download/{artifact}?cap=...` 获取已分配的制品。该请求不携带任何租户凭据：`cap` 是平台通过设备已认证的 MQTT 会话发给它的一项授权，只针对某个分配下的一个设备、一个制品，并在十五分钟内过期。需要更多时间的设备可再次请求，得到同一制品的新授权。由于 `cap` 位于查询字符串中，它不能进入访问日志。Traefik 的访问日志默认关闭；如果你打开它，或在前面放了其他代理，请确保 `/api/update-management/updates/download/` 的查询字符串不会写入其中。该端点对 `Range` 请求返回 `206`，因此中断的下载可从中断处继续；在读取制品的任何内容之前，它就会拒绝伪造、已过期或已不再有效的授权。设备被发往的公开 URL 是 `updates.downloadBaseUrl`。除非你设置它，否则 Chart 会根据实例的 Ingress 主机将其推导为 `<来源>/api/update-management`；没有 Ingress 且未设置值的实例没有基址，此时任何设备都无法获得授权。`updateManagementInfo.downloadsConfigured` 表示是否已设置基址。将该值设为空字符串会关闭下载。
 
 ### 通过 WebSocket 订阅 {#subscriptions-over-websocket}
 
@@ -616,7 +618,7 @@ token 会拼入基础设施命名空间：租户 ID 成为 NATS subject 中按 `
 一些类似的拒绝不携带 `CONFLICT`：
 
 - 因读取后记录发生变化而拒绝保存（“modified by another writer; reload and try again”）是过时写入，不是重复。
-- 已删除租户的 token 会保留到删除完成。在该 token 创建租户会被拒绝，但没有 `CONFLICT`，因为它不是由可用租户占有。
+- 已删除租户的 token 永久停用。当前服务会以 `TENANT_DELETED` 拒绝使用该 token 创建租户。与现有租户完全相同的 token 仍返回 `CONFLICT`。
 - 用已有 token 创建命令不会拒绝，而是返回原命令。参见[发送命令](../guides/sending-commands.md#issue-it)。
 - 删除仍被其他记录引用的记录会携带 `REFERENCE_VIOLATION`。参见[引用或值被拒绝](#reference-and-invalid-values)。
 
@@ -731,6 +733,13 @@ token 会拼入基础设施命名空间：租户 ID 成为 NATS subject 中按 `
 
 已删除组的令牌与客户令牌一样会被停用，因为成员的访问权限和这些记录都通过令牌指向该组。用已停用的令牌调用 `createEntityGroup` 会返回 `INVALID_VALUE`。
 
+### 创建租户 {#creating-tenants}
+
+在实例管理 API 中，省略 `createTenant.request.token` 或传入 null 会生成一个 UUIDv4。
+每次提交这类请求都可能创建一个独立的租户。如果客户端可能重试，请在首次请求前生成并保存自己的 UUID，并在重试时发送同一个值。
+与现有租户 ID 完全相同时，返回 `CONFLICT`。仅大小写不同时，返回 `TENANT_TOKEN_CASE_MISMATCH`。
+已退役的 ID 会返回 `TENANT_DELETED`。旧版本的 API Pod 仍在处理请求时，请显式指定 ID。
+
 ### 管理租户时的拒绝 {#tenant-administration-refusals}
 
 租户自己的管理员通过 user-management 的租户 API（`inviteMember`、`setMemberRoles`、`setMemberScope`、`setMemberAccess`、`setMemberEnabled`、`removeMember`、`createTenantRole`、`updateTenantRole`、`deleteTenantRole` 等）管理该租户的成员、邀请和角色。这些操作使用各自的代码拒绝请求，因此客户端无需读取消息就能判断原因：
@@ -780,7 +789,7 @@ mutation Verify($challenge: String!, $code: String!) {
 
 `verifyMfa` 返回与 `login` 相同的内容，客户端像以前一样继续调用 `selectTenant`。`code` 是六位应用代码或恢复码（`ABCD-EFGH-JKMN-PQRS`，大小写均可，带不带连字符均可）。质询有效期五分钟，允许五次尝试，只能完成一次登录。
 
-**会话内加强验证（预览：可能在次要版本中更改）。** 代理批准或放宽策略返回 `STEP_UP_REQUIRED` 时，在 `Authorization: Bearer ...` 中发送自己的租户访问令牌，并提供控制台自己的刷新令牌及新的身份验证器验证码：
+**会话内加强验证。** 代理批准或放宽策略返回 `STEP_UP_REQUIRED` 时，在 `Authorization: Bearer ...` 中发送自己的租户访问令牌，并提供控制台自己的刷新令牌及新的身份验证器验证码：
 
 ```graphql
 mutation StepUp($refreshToken: String!, $code: String!) {
@@ -1049,7 +1058,7 @@ DeviceChain 提供的每个客户端每次请求只发送一次登录，所以�
 
 `SECRET_RESUPPLY_REQUIRED` 表示更新会改变已存储凭据的目标或发送方式。使用 `updateConnector`、`updateNotificationChannel` 或 `updateAiProvider` 时，请在同一请求中重新发送 `secret`，或使用 `secret: null` 删除凭据。若连接器回滚的目标不同，请改用 `updateConnector` 并提供目标配置和凭据。
 
-## 批量变更就绪检查（Preview） {#fleet-operation-readiness}
+## 批量变更就绪检查 {#fleet-operation-readiness}
 
 从 v1.10 起，设备群操作称为**批量变更**。
 请使用 `bulkChangeReadiness: BulkChangeReadiness!` 和 `BulkChangeEnforcement`。
@@ -1057,30 +1066,30 @@ DeviceChain 提供的每个客户端每次请求只发送一次登录，所以�
 `FleetOperationEnforcement` 类型仍可供 v1.9 客户端使用。
 `dcctl fleet-op readiness` 也仍可使用，并向 stderr 输出一行弃用提示。
 
-Preview. device-management 租户数据平面提供 `bulkChangeReadiness` 查询，需要
+device-management 租户数据平面提供 `bulkChangeReadiness` 查询，需要
 `fleet:operate` 权限；具有受限范围的成员无法使用。查询返回构建遵循的写入协议版本、
 数据库当前的强制执行状态、可执行的操作类型，以及调用者租户中设备属性和代际孤立行的
 实时计数（包括软删除属性）。在 v1.9 中，状态为 `NOT_INSTALLED`，且没有可执行类型；
 这是安装强制执行机制的版本发布之前的预期结果；该版本即 v1.10，实例升级完成后状态即为 `ENFORCED`。目录读取失败时返回 `UNREADABLE`，
 并保留其余信息。只有启用 `ALWAYS` 的触发器才算 `ENFORCED`；普通启用、仅副本启用和
 禁用状态均返回 `DISABLED`。缺少或不匹配的强制执行机制返回 `NOT_INSTALLED`。
-该查询会统计行数，因此应将其视为需要答案时才运行的诊断，而不是用于轮询。预览期限从 v1.9 开始。
+该查询会统计行数，因此应将其视为需要答案时才运行的诊断，而不是用于轮询。就绪检查在 v1.9 进入预览阶段，自 v1.11 起受兼容性保障。
 
 自 v1.10 起，当强制执行状态为 `ENFORCED` 且孤立行计数为零时，`executableKinds` 会列出
-`config.set`，这正是 `startBulkChange` 和 `resumeBulkChange` 检查的两项；否则为空。批量变更的查询和
-变更操作本身（`planBulkChange`、`createBulkChange`、`startBulkChange` 等）自 v1.10 起为 Preview；
+`config.set`，这正是 `startBulkChange` 和 `resumeBulkChange` 检查的两项；否则为空。最初提供的批量变更查询和
+变更操作（包括 `planBulkChange`、`createBulkChange` 和 `startBulkChange`）自 v1.12 起受兼容性保障。
 参见[设备批量变更](../guides/bulk-changes.md)。
 
-Preview 命令显示相同的四项信息，仅在状态为 `ENFORCED` 且孤立行数为零时成功退出。
+就绪检查命令显示这些信息，仅在状态为 `ENFORCED` 且孤立行数为零时成功退出。
 v1.9 中非零退出码是预期行为。登录及实例选项与 `dcctl attr` 相同：
 
 ```bash
 dcctl bulk-change readiness --tenant acme --email ops@example.com --password <password> -o json
 ```
 
-## 设备群目标快照（Preview） {#fleet-target-snapshots}
+## 设备群目标快照 {#fleet-target-snapshots}
 
-自 v1.11 起为 Preview。设备群目标快照是某个设备组中设备的冻结列表。即使源设备组之后发生变化，快照也会保留它所捕获的设备身份。
+自 v1.13 起受兼容性保障。设备群目标快照是某个设备组中设备的冻结列表。即使源设备组之后发生变化，快照也会保留它所捕获的设备身份。
 可读取整个租户的读取方看到的是已存储的列表；带范围的读取方只会看到该列表中仍然存在、
 且当前在其范围内可读的设备。device-management 租户数据平面为它提供三个操作，
 每个操作都需要 `device:read`：
@@ -1111,11 +1120,11 @@ dcctl bulk-change readiness --tenant acme --email ops@example.com --password <pa
 当前可以读取的设备，`deviceCount` 统计的也是这些设备。快照由个人使用自己的访问令牌创建：
 代理或服务身份可以读取快照，但不能创建快照（`AGENT_NOT_PERMITTED`）。
 
-快照目前还不能被指定为批量变更、命令批次或更新发布的目标。
+通过 `bulkChangeSnapshotCapabilities` 发现快照能力的功能自 v1.18 起受兼容性保障。针对快照执行 `config.set` 批量变更仍是需要显式启用的预览功能。创建、启动或恢复变更前，请检查 `startActivated`。命令批次和更新发布不能以快照为目标。
 
-## 设备群状态汇总（Preview） {#fleet-state-summaries}
+## 设备群状态汇总 {#fleet-state-summaries}
 
-自 v1.12 起为 Preview。`fleetStateSummary` 按一个维度统计某个目标中的设备，让你在变更一批设备之前和之后
+自 v1.14 起受兼容性保障。`fleetStateSummary` 按一个维度统计某个目标中的设备，让你在变更一批设备之前和之后
 都能看到它们的状况。它由 device-management 租户数据平面提供，需要 `device:read`，并且不写入任何内容。
 
 目标必须恰好是以下之一：
@@ -1164,3 +1173,23 @@ dcctl bulk-change state --group field-sensors --by device-type --first 10 -o jso
 表格列出每个值及其设备数量；当 `--first` 省略了部分值时，还会有一行 `(other values)` 包含其余设备。
 被拒绝时命令以非零状态退出，并把服务器的代码放在最前面，例如 `SNAPSHOT_NOT_FOUND`、
 `SNAPSHOT_INCOMPLETE`、`GROUP_NOT_FOUND` 或 `TARGET_TOO_LARGE`。
+
+## 设备群最新读数 {#fleet-latest-readings}
+
+在 device-state 端点上，使用 `state:read` 和 `device:read` 调用 `fleetLatestMeasurement(target, name, maxAgeSeconds)`。只指定一个设备组、设备类型或客户，提供确切的测量名称和以秒为单位的正数最大时长。结果包含汇总统计量、计算时间，以及调用者可见设备中有贡献、过期和缺失的读数计数。没有读数参与计算时，计数为零，总和、平均值、最小值和最大值均为空。
+
+每次调用都会验证成员。可见设备超过 20,000 台、单位不一致或未知，或者成员无法验证时，请求会被拒绝。同一租户同一时间只能运行一次汇总。使用架构中记录的 `extensions.code` 处理拒绝。在滚动升级期间，旧版 device-state Pod 可能拒绝此字段。
+
+例如，可以读取一个设备组的总功率，并检查有多少条读数参与了计算。
+
+```graphql
+# schema: device-state
+query FleetPower($group: String!) {
+  fleetLatestMeasurement(target: { groupToken: $group }, name: "power", maxAgeSeconds: 60) {
+    sum
+    unit
+    asOf
+    coverage { visibleMembers contributing stale missing }
+  }
+}
+```

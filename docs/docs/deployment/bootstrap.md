@@ -109,6 +109,8 @@ be bootstrapped while it is still waiting. To follow the database, watch it with
 the same `dcctl install` again also keeps waiting, but it re-applies the prerequisites and refuses
 bootstraps while it runs.
 
+During install, upgrade or recovery, `dcctl` retries an apply only when every reported error is a chart download network failure. It makes up to three attempts, with waits of 5 and 15 seconds when they fit within ten minutes of the first attempt. Before retrying, it rechecks the cluster identity and lease. If an install still fails, rerun the same `dcctl install` command to continue.
+
 ### Where install keeps its state {#install-state}
 
 The prerequisites are applied with OpenTofu, and their state lives on the machine that ran
@@ -208,7 +210,7 @@ the areas it enables. `dcctl bootstrap` refuses an instance whose reservation do
 what is left.
 
 The default profile runs eight services that use the database, so one default-profile instance
-reserves 320 connections and `700` admits two of them. A cluster installed with an earlier
+reserves 327 connections and `700` admits two of them. A cluster installed with an earlier
 default (`600`) keeps its budget on a re-run, so a second default-profile instance, or an
 upgrade that grows an instance's reservation, can be refused: raise the budget first by re-running the `dcctl install` the cluster was installed with, adding `--max-connections 700` (for example `dcctl install local --max-connections 700`).
 
@@ -354,7 +356,7 @@ at the edge is a security control: the service-token mints (shared-secret and ar
 for them behind any controller. The shared-secret mint is protected by the shared service secret, compared in constant time; the area-bound mint by the calling area's own mounted credential.
 The chart's routes carry no configuration snippet. On a cluster that retains `ingress-nginx`, `dcctl install` disables snippets and restores the controller's default annotations risk level. It first refuses while any Ingress of that controller's class carries a `*-snippet` annotation, naming each one: upgrade its owning instance with `dcctl upgrade`, or remove the annotation, then re-run `dcctl install`. See [the v1.6.0 upgrade notes](/1.6/deployment/releases-and-upgrades#v160-nginx-snippets-off).
 
-If you bring your own controller, route the chart's five ingresses. A controller that implements the Gateway API can serve the Gateway and HTTPRoutes the chart renders instead (`ingress.controller: gateway`; the chart's README lists what such a controller must do):
+If you bring your own controller, it must implement the Gateway API and serve the Gateway and HTTPRoutes the chart renders (`ingress.controller: gateway`, the only value; the chart's README lists what such a controller must do):
 
 - `/api/<area>` to each area's Service port `graphql`, stripping the prefix.
 - `/` to the console.
@@ -1908,6 +1910,8 @@ uses — see [Trying it with simulated data](../intro.md#trying-it-with-simulate
 
 Every command that talks to an instance's platform API (`sim`, `events failed`, `dead-letters`, `attr`, `presence`, `product`, `tenant-deletion`, `test` and `device register`) takes the same selector flags. `--server` (`-s`) names the host. `--instance` (`-i`) names the instance: on `sim` it is the instance id in the event-ingress path, and on the others, when `--server` is not given, it uses the host (and TLS setting, unless `--tls` is given) the instance was declared with. For example, `dcctl events failed -i my-instance -t acme ...`.
 
+Two built-in manifests exercise different dashboards and telemetry. Use `--manifest officepulse` for a smart office with two floors, eight rooms, and electricity and water meters on a compressed 24-minute day. Use `--manifest drone-race` for a seeded eight-device race with elevation data and reference gate and lap times. Run `dc-simulator --handshake <file>` with the file printed by `dcctl sim create`. Creating the simulation requires the platform superuser. `dcctl` can read its password from the instance Secret if you have Kubernetes access to that Secret.
+
 ### Adding a functional area later {#enable-area}
 
 An instance runs the areas its profile names, plus any added with `--enable-area` at bootstrap.
@@ -1951,7 +1955,7 @@ dcctl enable-area local my-instance outbound-connectors
 
 `dcctl disable-area` takes an area out of a running instance **and keeps its data**. In this
 release it works for an area that is bound to its own database login and its own mint credential:
-`automation` (a Preview). Any other area is refused, because an area may hold data, and taking it
+`automation`. Any other area is refused, because an area may hold data, and taking it
 out of the deployment would leave that data with nothing serving it.
 
 ```bash

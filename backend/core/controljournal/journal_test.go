@@ -34,7 +34,7 @@ func journalDB(t *testing.T) *rdb.RdbManager {
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	require.NoError(t, db.AutoMigrate(&Policy{}, &Row{}))
+	require.NoError(t, db.AutoMigrate(&Policy{}, &Row{}, &ActivationStage{}))
 	return &rdb.RdbManager{Database: db}
 }
 
@@ -229,6 +229,27 @@ func TestPolicyReadsAreTenantSpecificAndFailToShadow(t *testing.T) {
 	require.Equal(t, control.ModeShadow, mode)
 }
 
+// A delayed observation of a promoted SHADOW return can see UM's COMMIT
+// before the owner. Installing it would make ACK reject its own revision.
+func TestPolicyRefreshDefersToActivationStage(t *testing.T) {
+	db := journalDB(t)
+	ctx := core.WithTenant(t.Context(), "a")
+	stage := ActivationStage{TenantId: "a", PreparedEpoch: 2, PreparedRevision: 7}
+	j := &Journal{db: db, source: func(context.Context, string) (Policy, error) {
+		return Policy{TenantId: "a", Requested: control.ModeShadow, Effective: control.ModeShadow, Revision: 7}, nil
+	}}
+	require.NoError(t, db.Database.Create(&stage).Error)
+	require.NoError(t, j.refreshPolicy(ctx, "a"))
+	var count int64
+	require.NoError(t, db.Database.Model(&Policy{}).Count(&count).Error)
+	require.Zero(t, count)
+	require.NoError(t, db.Database.Delete(&stage).Error)
+	require.NoError(t, j.refreshPolicy(ctx, "a"))
+	_, rev, err := readPolicy(ctx, db)
+	require.NoError(t, err)
+	require.EqualValues(t, 7, rev)
+}
+
 func TestJournalMaterializesCurrentPolicyWithoutDowngrading(t *testing.T) {
 	db := journalDB(t)
 	ctx := core.WithTenant(context.Background(), "a")
@@ -263,7 +284,7 @@ func TestAuditQueueSaturationAndRetryAreBounded(t *testing.T) {
 	require.Equal(t, "first", (<-queue).EffectID)
 
 	attempts := 0
-	err := retryAppend(context.Background(), func(context.Context) error {
+	err := retryAppend(context.Background(), dbTimeout, func(context.Context) error {
 		attempts++
 		return errors.New("offline")
 	})
@@ -963,7 +984,11 @@ func TestDispatchCommandLocatorsLegacyReceiptCorrelation(t *testing.T) {
 		require.NoError(t, db.DB(core.WithTenant(t.Context(), row.TenantId)).Create(&row).Error)
 	}
 	j := &Journal{live: db, stores: make(map[int]*gorm.DB)}
-	got, err := j.DispatchCommandLocators(t.Context(), 0, 0, 10, []string{"QUEUED"})
+	upper, err := j.DispatchCommandUpperID(t.Context(), 0)
+	require.NoError(t, err)
+	require.Equal(t, uint(6), upper)
+	require.NoError(t, db.Database.Exec("INSERT INTO commands (id, tenant_id, status) VALUES (7, 'b', 'QUEUED')").Error)
+	got, err := j.DispatchCommandLocators(t.Context(), 0, 0, upper, 10, []string{"QUEUED"})
 	require.NoError(t, err)
 	require.Equal(t, []DispatchCommandLocator{
 		{TenantId: "a", ID: 1}, {TenantId: "a", ID: 2}, {TenantId: "a", ID: 3},

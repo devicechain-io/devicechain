@@ -1,6 +1,14 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+// Package messaging connects DeviceChain services to the broker.
+//
+// Pattern: repair work abandoned on the last delivery
+// Use: NatsManager.RecoverFinal
+// Replaces: wrapping the dead-letter recorder and repeating its outcome checks in each service
+// Example: backend/services/device-state/main.go n.RecoverFinal(streams.DeviceOwnership, OwnershipProcessor.RecoverOwnership)
+// Not for: replay-covered readers or effects that cannot safely repeat
+// Tags: JetStream, advisory, exhaustion, recovery
 package messaging
 
 import (
@@ -40,8 +48,9 @@ import (
 // (streams.MaxDeliveries) captures subjects selected by streams.MaxDeliveriesCaptured,
 // and each area with a captured durable runs one recorder: a
 // durable on that stream whose filter is exactly its own durables' advisory subjects, which
-// makes the areas' filters disjoint. The recorder fetches the original by stream sequence
-// and hands both to the area's MaxDeliveryFunc, which writes the letter (core/deadletter).
+// makes the areas' filters disjoint. The recorder transfers the advisory to another
+// subject on the same stream before acknowledging it. A separate durable with unlimited
+// redelivery fetches the original and hands it to the area's MaxDeliveryFunc.
 //
 // The letter carries a dedup id derived from (stream, durable, sequence), and a service's
 // own arm derives the same id from the message's Origin — so a give-up that both an arm and
@@ -83,8 +92,7 @@ type MaxDelivery struct {
 	// Advisory is the capture delivery to keep InProgress during a store hold.
 	// Only the handler may acknowledge it, after the record function succeeds.
 	Advisory Message
-	// Final is true on the capture durable's own LAST delivery. An error now
-	// leaves the advisory on the work queue without automatic redelivery.
+	// Final describes a count-limited delivery. The recorder's retry durable has no final delivery.
 	Final bool
 }
 
@@ -104,7 +112,9 @@ const (
 	// MaxDeliveryNotLettered: the original was on a stream whose give-ups are never
 	// lettered (a dead-letter reader's own); counted as a loss instead.
 	MaxDeliveryNotLettered MaxDeliveryOutcome = "not-lettered"
-	// MaxDeliveryLost: the letter could not be written on the recorder's final attempt.
+	// MaxDeliveryLost: the letter could not be written on the recorder's final attempt. It stays in
+	// the metric's vocabulary, but this recorder retries without a delivery limit and no longer
+	// raises it; only pods of the previous release do, while an upgrade rolls out.
 	MaxDeliveryLost MaxDeliveryOutcome = "lost"
 	// MaxDeliveryReplayCovered: the durable is declared replay-covered for this area
 	// (streams.Stream.ReplayCovered), so nothing was lost and no letter is written; the
@@ -128,9 +138,7 @@ var maxDeliveryOutcomes = []MaxDeliveryOutcome{
 // replayCoveredOutcomes is what the handler can count for a replay-covered durable.
 var replayCoveredOutcomes = []MaxDeliveryOutcome{MaxDeliveryReplayCovered, maxDeliveryMalformed}
 
-// MaxDeliveryFunc records one max-delivery. An error leaves the advisory unacked, so it is
-// redelivered after the ack window; see MaxDelivery.Final for the one delivery on which that
-// is no longer true.
+// MaxDeliveryFunc records one max-delivery. An error leaves the advisory unacked for retry.
 type MaxDeliveryFunc func(ctx context.Context, d MaxDelivery) (MaxDeliveryOutcome, error)
 
 // RecordMaxDeliveries installs how this manager records a message whose deliveries ran out.
@@ -146,6 +154,35 @@ func (nmgr *NatsManager) RecordMaxDeliveries(build func(*NatsManager) (MaxDelive
 		panic("messaging: RecordMaxDeliveries needs a build function")
 	}
 	nmgr.recordBuild = build
+}
+
+// RecoverFinal registers a synchronous repair in OnCreate after building the reader.
+// The idempotent callback has three seconds to store the effect or establish none is due.
+func (nmgr *NatsManager) RecoverFinal(suffix string, repair func(context.Context, MaxDelivery) error) {
+	if repair == nil || nmgr.finalRepairs[suffix] != nil || !streams.MaxDeliveriesCaptured(suffix) ||
+		streams.DeadLetterKindFor(suffix) == streams.NotLettered ||
+		streams.ReplayCoveredBy(suffix, nmgr.Microservice.FunctionalArea) || !slices.Contains(nmgr.ReaderSuffixes(), suffix) {
+		panic("messaging: invalid or duplicate final repair for " + suffix)
+	}
+	if nmgr.finalRepairs == nil {
+		nmgr.finalRepairs = make(map[string]func(context.Context, MaxDelivery) error)
+	}
+	nmgr.finalRepairs[suffix] = repair
+}
+
+func withFinalRepairs(record MaxDeliveryFunc, repairs map[string]func(context.Context, MaxDelivery) error) MaxDeliveryFunc {
+	return func(ctx context.Context, d MaxDelivery) (MaxDeliveryOutcome, error) {
+		outcome, err := record(ctx, d)
+		if repair := repairs[d.Suffix]; err == nil && repair != nil && d.Original != nil &&
+			(outcome == MaxDeliveryLettered || outcome == MaxDeliveryLost) {
+			hold, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			d.Advisory.ack = progressOnly{ctx: hold, progressAcknowledger: d.Advisory}
+			_ = d.Advisory.InProgress()
+			return outcome, repair(hold, d)
+		}
+		return outcome, err
+	}
 }
 
 // ReaderSuffixes returns the declared suffix of every durable reader this manager has built,
@@ -179,6 +216,17 @@ type maxDeliveryAdvisory struct {
 	Consumer   string    `json:"consumer"`
 	StreamSeq  uint64    `json:"stream_seq"`
 	Deliveries uint64    `json:"deliveries"`
+	Generation time.Time `json:"generation,omitzero"`
+}
+
+func recorderRetryDurable(instance, area string) string {
+	return DurableName(instance, area, streams.MaxDeliveries) + "_retry"
+}
+
+// RecorderRetrySubject is covered by the capture stream's existing dead-letters advisory
+// wildcard. Its last token is reserved for this area's retry consumer.
+func RecorderRetrySubject(instance, area string) string {
+	return AdvisorySubject(StreamName(instance, streams.DeadLetters), recorderRetryDurable(instance, area))
 }
 
 // startRecorder starts this manager's recorder over the readers oncreate built. A manager
@@ -246,28 +294,47 @@ func (nmgr *NatsManager) startRecorder(ctx context.Context) error {
 		// auth provides, and an area that is not ready yet is exactly one that may be
 		// abandoning deliveries.
 	}
-	if err := nmgr.requireConsumer(streams.MaxDeliveries, rec.durable); err != nil {
-		return err
+	// Keep the old durable configuration intact so old pods can rebind throughout
+	// the rollout. Its exact filters cannot take a retry delivery.
+	retry := &natsReader{
+		nmgr: nmgr, suffix: streams.MaxDeliveries, stream: stream, fetchSize: 1,
+		durable: recorderRetryDurable(nmgr.Microservice.InstanceId, nmgr.Microservice.FunctionalArea),
+		subject: RecorderRetrySubject(nmgr.Microservice.InstanceId, nmgr.Microservice.FunctionalArea),
+	}
+	for _, reader := range []*natsReader{rec, retry} {
+		if err := nmgr.requireConsumer(streams.MaxDeliveries, reader.durable); err != nil {
+			return err
+		}
+	}
+	if err := retry.bind(); err != nil {
+		return fmt.Errorf("binding the max-delivery retry consumer: %w", err)
 	}
 	if err := rec.bind(); err != nil {
+		_ = retry.sub.Load().Unsubscribe()
 		return fmt.Errorf("binding the max-delivery recorder: %w", err)
 	}
-	h := &maxDeliveryHandler{nmgr: nmgr, record: record, suffixOf: suffixOf, replayCovered: covered}
+	h := &maxDeliveryHandler{
+		nmgr: nmgr, record: withFinalRepairs(record, nmgr.finalRepairs), suffixOf: suffixOf,
+		replayCovered: covered, filters: filters, retrySubject: retry.subject, capture: stream,
+	}
 	for s := range suffixOf {
 		nmgr.metrics.initMaxDeliveryRecords(s, covered[s])
 	}
 	rctx, cancel := context.WithCancel(ctx)
 	nmgr.recorder = rec
+	nmgr.recorderRetry = retry
 	nmgr.recorderCancel = cancel
-	nmgr.recorderWg.Add(1)
-	pacer := core.NewReadPacer(nmgr.Microservice, "max-delivery advisories")
-	go func() {
-		defer nmgr.recorderWg.Done()
-		RunConsumer(rctx, rec, pacer, func(msg Message) bool {
-			h.handle(rctx, msg)
-			return true
-		})
-	}()
+	for _, reader := range []*natsReader{rec, retry} {
+		nmgr.recorderWg.Add(1)
+		go func() {
+			defer nmgr.recorderWg.Done()
+			pacer := core.NewReadPacer(nmgr.Microservice, reader.durable)
+			RunConsumer(rctx, reader, pacer, func(msg Message) bool {
+				h.handle(rctx, msg)
+				return true
+			})
+		}()
+	}
 	log.Info().Str("durable", rec.durable).Strs("filters", filters).Msg("Started the max-delivery recorder")
 	return nil
 }
@@ -292,14 +359,18 @@ func (nmgr *NatsManager) stopRecorder(ctx context.Context) {
 			"continuing. An advisory it was handling stays unacked and is redelivered.")
 	}
 	nmgr.recorderCancel = nil
-	if rec := nmgr.recorder; rec != nil && nmgr.nc != nil && !nmgr.nc.IsClosed() {
-		if s := rec.sub.Load(); s != nil {
+	for _, reader := range []*natsReader{nmgr.recorder, nmgr.recorderRetry} {
+		if reader == nil || nmgr.nc == nil || nmgr.nc.IsClosed() {
+			continue
+		}
+		if s := reader.sub.Load(); s != nil {
 			if err := s.Unsubscribe(); err != nil {
 				log.Error().Err(err).Msg("Error unsubscribing the max-delivery recorder.")
 			}
 		}
 	}
 	nmgr.recorder = nil
+	nmgr.recorderRetry = nil
 }
 
 // maxDeliveryHandler turns one captured advisory into a MaxDelivery and records it.
@@ -312,6 +383,9 @@ type maxDeliveryHandler struct {
 	// replayCovered marks the streams on which this area's durable is declared
 	// replay-covered (streams.Stream.ReplayCovered).
 	replayCovered map[string]bool
+	filters       []string
+	retrySubject  string
+	capture       string
 }
 
 // handle records one advisory and acks it, or leaves it unacked to be redelivered when the
@@ -320,9 +394,14 @@ func (h *maxDeliveryHandler) handle(ctx context.Context, msg Message) {
 	stream, consumer, parsed := parseAdvisorySubject(msg.Subject)
 	var adv maxDeliveryAdvisory
 	decodeErr := json.Unmarshal(msg.Value, &adv)
+	retry := msg.Subject == h.retrySubject
+	if retry {
+		stream, consumer = adv.Stream, adv.Consumer
+		parsed = slices.Contains(h.filters, AdvisorySubject(stream, consumer))
+	}
 	suffix, known := h.suffixOf[stream]
 	if !parsed || decodeErr != nil || adv.Type != maxDeliveryAdvisoryType || adv.Stream != stream ||
-		adv.Consumer != consumer || adv.StreamSeq == 0 || !known {
+		adv.Consumer != consumer || adv.StreamSeq == 0 || adv.Time.IsZero() || !known {
 		label := stream
 		if !known {
 			label = "unknown"
@@ -345,45 +424,38 @@ func (h *maxDeliveryHandler) handle(ctx context.Context, msg Message) {
 		h.ack(msg)
 		return
 	}
-	final := FinalDelivery(msg)
+	if !retry {
+		if err := h.enqueue(ctx, adv, suffix); err != nil {
+			log.Warn().Err(err).Str("stream", stream).Uint64("seq", adv.StreamSeq).
+				Msg("Could not persist the max-delivery retry; its advisory is left unacked")
+			return
+		}
+		h.ack(msg)
+		return
+	}
 	var orig *nats.RawStreamMsg
 	var err error
 	// The failed-events sink only records the advisory's loss. Exact payload
 	// readback on this stream belongs to the enabled replay connections.
 	if suffix != streams.FailedEvents {
 		fctx, cancel := context.WithTimeout(ctx, originalFetchTimeout)
-		orig, err = h.nmgr.js.GetMsg(stream, adv.StreamSeq, nats.Context(fctx))
+		orig, err = h.original(fctx, adv)
 		cancel()
 	}
-	if errors.Is(err, nats.ErrMsgNotFound) {
-		orig, err = nil, nil
-	}
 	if err != nil {
-		ev := log.Warn()
-		if final {
-			// The advisory stays on the work queue, unacked and no longer redelivered, which is
-			// what the MaxDeliveryRecordsWaiting alert watches for.
-			ev = log.Error()
-		}
-		ev.Err(err).Str("stream", stream).Uint64("seq", adv.StreamSeq).Bool("final", final).
+		log.Warn().Err(err).Str("stream", stream).Uint64("seq", adv.StreamSeq).
 			Msg("Could not fetch a message whose deliveries ran out; its advisory is left unacked")
 		return
 	}
-	at := adv.Time
-	if at.IsZero() {
-		at = time.Now().UTC()
-	}
+	// Keep the advisory subject the callback expects and the retry delivery's acknowledger.
+	msg.Subject = AdvisorySubject(stream, consumer)
 	outcome, err := h.record(ctx, MaxDelivery{
 		Suffix: suffix, Stream: stream, Consumer: consumer,
 		StreamSeq: adv.StreamSeq, Deliveries: adv.Deliveries,
-		At: at, Original: orig, Advisory: msg, Final: final,
+		At: adv.Time, Original: orig, Advisory: msg,
 	})
 	if err != nil {
-		ev := log.Warn()
-		if final {
-			ev = log.Error()
-		}
-		ev.Err(err).Str("stream", stream).Uint64("seq", adv.StreamSeq).Bool("final", final).
+		log.Warn().Err(err).Str("stream", stream).Uint64("seq", adv.StreamSeq).
 			Msg("Could not record a message whose deliveries ran out; its advisory is left unacked")
 		return
 	}
@@ -398,7 +470,7 @@ func (h *maxDeliveryHandler) handle(ctx context.Context, msg Message) {
 		switch outcome {
 		case MaxDeliveryLettered, MaxDeliveryTenantDeleted:
 			if err := h.nmgr.js.SecureDeleteMsg(stream, adv.StreamSeq); err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
-				log.Warn().Err(err).Str("stream", stream).Uint64("seq", adv.StreamSeq).Bool("final", final).
+				log.Warn().Err(err).Str("stream", stream).Uint64("seq", adv.StreamSeq).
 					Msg("Could not remove a given-up message from its work-queue stream; its advisory will be redelivered")
 				return
 			}
@@ -411,6 +483,76 @@ func (h *maxDeliveryHandler) handle(ctx context.Context, msg Message) {
 	h.nmgr.metrics.countMaxDelivery(stream, outcome)
 	h.ack(msg)
 }
+
+func (h *maxDeliveryHandler) enqueue(ctx context.Context, adv maxDeliveryAdvisory, suffix string) error {
+	// Pin the generation when the source can answer. If it cannot, preserve the
+	// broker's advisory timestamp as the upper bound on the eligible generation.
+	if suffix != streams.FailedEvents {
+		fctx, cancel := context.WithTimeout(ctx, originalFetchTimeout)
+		if info, err := h.nmgr.js.StreamInfo(adv.Stream, nats.Context(fctx)); err == nil {
+			adv.Generation = info.Created
+		}
+		cancel()
+	}
+	data, err := json.Marshal(adv)
+	if err != nil {
+		return err
+	}
+	generation := adv.Generation
+	if generation.IsZero() {
+		generation = adv.Time
+	}
+	id := fmt.Sprintf("recorder.%s.%s.%d.%d", adv.Stream, adv.Consumer, generation.UnixNano(), adv.StreamSeq)
+	_, err = h.nmgr.js.Publish(h.retrySubject, data, nats.Context(ctx), nats.ExpectStream(h.capture), nats.MsgId(id))
+	return err
+}
+
+func (h *maxDeliveryHandler) original(ctx context.Context, adv maxDeliveryAdvisory) (*nats.RawStreamMsg, error) {
+	info, err := h.nmgr.js.StreamInfo(adv.Stream, nats.Context(ctx))
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if info.Created.After(adv.Time) || (!adv.Generation.IsZero() && !info.Created.Equal(adv.Generation)) {
+		return nil, nil
+	}
+	orig, err := h.nmgr.js.GetMsg(adv.Stream, adv.StreamSeq, nats.Context(ctx))
+	if errors.Is(err, nats.ErrMsgNotFound) || errors.Is(err, nats.ErrStreamNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	// A delete and recreate between StreamInfo and GetMsg can reuse the same sequence.
+	if orig.Time.After(adv.Time) {
+		return nil, nil
+	}
+	current, err := h.nmgr.js.StreamInfo(adv.Stream, nats.Context(ctx))
+	if errors.Is(err, nats.ErrStreamNotFound) || (err == nil && !current.Created.Equal(info.Created)) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return orig, nil
+}
+
+// progressOnly lets the repair renew the advisory while its attempt is active.
+type progressOnly struct {
+	ctx context.Context
+	progressAcknowledger
+}
+
+func (p progressOnly) InProgress() error {
+	if err := p.ctx.Err(); err != nil {
+		return err
+	}
+	return p.progressAcknowledger.InProgress()
+}
+
+func (progressOnly) Ack() error { return errors.New("only the recorder can acknowledge an advisory") }
 
 func (h *maxDeliveryHandler) ack(msg Message) {
 	if err := msg.Ack(); err != nil {

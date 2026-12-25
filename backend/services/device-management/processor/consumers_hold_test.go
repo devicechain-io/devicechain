@@ -41,7 +41,7 @@ func finishesWithin(t *testing.T, what string, f func()) {
 	}
 }
 
-// failingEdgeApi refuses ApplyAlarmContributorEdge with err for the first `failures` calls.
+// failingEdgeApi refuses the alarm fold with err for the first `failures` calls.
 type failingEdgeApi struct {
 	*fakeAlarmApi
 	failures int32
@@ -49,11 +49,11 @@ type failingEdgeApi struct {
 	calls    atomic.Int32
 }
 
-func (f *failingEdgeApi) ApplyAlarmContributorEdge(ctx context.Context, d uint, a, m, r, e, s string, v *float64, o time.Time, p *bool) error {
+func (f *failingEdgeApi) ApplyRaiseAlarmRequest(ctx context.Context, id uint, req *model.RaiseAlarmRequest, severity string) error {
 	if f.calls.Add(1) <= f.failures {
 		return f.err
 	}
-	return f.fakeAlarmApi.ApplyAlarmContributorEdge(ctx, d, a, m, r, e, s, v, o, p)
+	return f.fakeAlarmApi.ApplyRaiseAlarmRequest(ctx, id, req, severity)
 }
 
 // THE REGRESSION: an alarm edge is edge-TRIGGERED, so a dropped raise is never re-emitted. A
@@ -125,6 +125,13 @@ type reportsApi struct {
 	calls    atomic.Int32
 }
 
+func (a *reportsApi) ApplyDeviceESIMReport(context.Context, string, model.ESIMInventory) error {
+	if a.calls.Add(1) <= a.failures {
+		return a.err
+	}
+	return nil
+}
+
 func (a *reportsApi) SyncDeviceConfiguration(context.Context, string, int64) (*model.DeviceConfigurationRevision, error) {
 	if a.calls.Add(1) <= a.failures {
 		return nil, a.err
@@ -150,7 +157,8 @@ func reportMsg(body string, delivered int, ack *fakeAck) messaging.Message {
 // error, live store) is still lettered at the cap.
 func TestADeviceReportIsHeldThroughAStoreOutageNotLettered(t *testing.T) {
 	bodies := map[string]string{
-		"sync": `{"v":1,"kind":"sync","bootId":"b","config":{"haveRevision":0}}`,
+		"esim.inventory": `{"v":1,"kind":"esim.inventory","credentials":{"iccid":"8947010000123456784"}}`,
+		"sync":           `{"v":1,"kind":"sync","bootId":"b","config":{"haveRevision":0}}`,
 		"config.status": `{"v":1,"kind":"config.status","revision":1,"digest":"sha256:` +
 			strings.Repeat("a", 64) + `","status":"APPLIED"}`,
 	}

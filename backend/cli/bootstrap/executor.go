@@ -133,12 +133,12 @@ func readOwnedExecutorNamespace(ctx context.Context, dyn dynamic.Interface) (*un
 }
 
 func requireCompatibleExecutorEnrollment(ctx context.Context, dyn dynamic.Interface, objects []unstructured.Unstructured) error {
-	existing, err := dyn.Resource(enrollmentGVR).Get(ctx, "cluster", metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil
-	}
+	existing, err := readExecutorEnrollment(ctx, dyn)
 	if err != nil {
 		return fmt.Errorf("refusing executor enrollment: cannot read ExecutorEnrollment/cluster: %w", err)
+	}
+	if existing == nil {
+		return nil
 	}
 	for _, desired := range objects {
 		if desired.GetKind() != "ExecutorEnrollment" {

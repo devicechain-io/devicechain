@@ -165,7 +165,7 @@ export function TokenField({
           size="icon"
           disabled={disabled || !mask}
           onClick={regenerate}
-          title={t('generateToken')}
+          tooltip={t('generateToken')}
           aria-label={t('generateToken')}
         >
           <RefreshCw className="size-4" />

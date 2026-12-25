@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"testing"
 
 	"github.com/devicechain-io/dc-device-management/model"
@@ -29,8 +30,9 @@ func scopeAnchorsWireCtx(t *testing.T) context.Context {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	controltest.Tables(t, db)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.Device{}, &model.EntityRelationship{}, &model.PendingOwnershipFact{}, &model.PendingEntityDeletion{}, &model.PendingAlarmEvent{}, &model.EntityRelationshipType{},
+	require.NoError(t, db.AutoMigrate(&model.Device{}, &model.DeviceESIM{}, &model.EntityRelationship{}, &model.PendingOwnershipFact{}, &model.PendingEntityDeletion{}, &model.PendingAlarmEvent{}, &model.EntityRelationshipType{},
 		&model.EntityGroup{}, &model.EntityGroupMembership{}))
 	ctx := core.WithTenant(context.Background(), "acme")
 	api := model.NewApi(&rdb.RdbManager{Database: db})

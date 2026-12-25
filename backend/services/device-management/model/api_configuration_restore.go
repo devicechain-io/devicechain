@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -216,6 +217,9 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 			writes = append(writes, configurationWrite{request: request, removed: removed, at: now})
 			changed = append(changed, change.Key)
 		}
+		// Only actual writes count. An unchanged attribute can still be
+		// new to the device when the profile or the revision has moved.
+		admit := api.prepareConfigurationAdmission(tx, deviceId, control.Effect{Stamp: stamp, Kind: control.KindDirect}, changed)
 		// Group membership is recomputed once every attribute row is written, not between
 		// them: a recompute between two row writes would hold membership rows while waiting
 		// for the next attribute row, the reverse of the order a concurrent single attribute
@@ -252,6 +256,21 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 				"the configuration of device %q changed while it was being written; nothing was applied, try again",
 				deviceToken)}
 		}
+		if admit != nil {
+			latest, err := latestConfigurationRevision(tx, deviceId)
+			if err != nil {
+				return err
+			}
+			// With nothing written, an empty first document tells the device nothing new.
+			if len(changed) == 0 && latest == nil && document == "{}" {
+				return nil
+			}
+			if latest == nil || latest.Digest != doc.Digest {
+				if err := admit(tx, doc, latest); err != nil {
+					return err
+				}
+			}
+		}
 		rev, isNew, err := mintConfigurationRevision(tx, deviceId, doc, versionId, configurationActor(ctx))
 		if err != nil {
 			return err
@@ -261,6 +280,9 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 		}
 		return queueAccessChangeOnTx(tx, deviceType, deviceId, touched)
 	})
+	if errors.Is(err, errMembershipReplayed) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

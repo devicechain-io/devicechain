@@ -67,6 +67,10 @@ async function measure(page: Page, board: string, width: number, theme: string, 
   // A widget whose code arrives after the first frame (its feed is a chunk of its own) is waited for
   // by what it draws, or the settle below could pass before it has appeared.
   if (ready) await page.waitForSelector(ready, { timeout: 30_000 });
+  // DC_WIDE_FONT=1 draws every board in a wide face (Verdana). Not part of CI: a wide face makes text
+  // that ellipsizes by design (a clamped title, a shortened tab name) show up as findings, so this is
+  // a local probe for text that runs out of its card rather than a gate.
+  if (process.env.DC_WIDE_FONT) await page.addStyleTag({ content: '* { font-family: Verdana, "DejaVu Sans", sans-serif !important; }' });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await page.waitForLoadState('networkidle');
   await page.addScriptTag({ content: `window.__gateSignature = ${layoutSignature.toString()};` });
@@ -139,7 +143,7 @@ test.beforeEach(async ({ page, baseURL }) => {
 test('the gate covers every committed sim board', () => {
   // A board added to testdata/sim-dashboards is gated without a change here; this pins that
   // the directory was read at all (a wrong path would gate nothing and pass).
-  expect(BOARDS).toEqual(['bp-dashboard', 'hp-dashboard', 'hp-lofts-dashboard', 'sp-dashboard', 'tp-annex-dashboard', 'tp-dashboard', 'wl-gallery', 'wl-stress']);
+  expect(BOARDS).toEqual(['ap-dashboard', 'bp-dashboard', 'cp-dashboard', 'hp-dashboard', 'hp-lofts-dashboard', 'op-dashboard', 'sp-dashboard', 'tp-annex-dashboard', 'tp-dashboard', 'wl-gallery', 'wl-stress']);
 });
 
 test('every known failure names a gated board and width', () => {
@@ -200,6 +204,33 @@ for (const width of WIDTHS) {
       expect(notes.filter((n) => /(Showing )?2 of 5 devices/.test(n)).length, `${theme}: ${JSON.stringify(notes)}`).toBe(1);
       expect(notes.filter((n) => /[Tt]hresholds are (reference lines|references)/.test(n)).length, `${theme}: ${JSON.stringify(notes)}`).toBe(2);
       expect(findings.map(describeFinding), `${theme}: new readability findings`).toEqual([]);
+    }
+  });
+}
+
+// ---- The period chart ---------------------------------------------------------------
+
+for (const width of WIDTHS) {
+  test(`the period chart board at ${width} px reads cleanly and exposes its buckets to the keyboard`, async ({ page }) => {
+    for (const theme of THEMES) {
+      const bar = page.locator('[data-widget="period-bar"]');
+      const { findings } = await measure(page, 'fixture/chart-periods', width, theme,
+        '[data-widget="period-bar"] [data-echart][_echarts_instance_]');
+      await expect(page.locator('[data-widget="period-area"] [data-echart][_echarts_instance_]')).toBeVisible();
+      await expect(bar.getByRole('list', { name: 'Chart periods' }).getByRole('listitem')).toHaveCount(2);
+      expect(findings.map(describeFinding), `${theme}: new readability findings`).toEqual([]);
+
+      const values = bar.getByRole('button', { name: 'Bucket values' });
+      await values.focus();
+      await page.keyboard.press('Enter');
+      const current = bar.getByRole('button', { name: 'Current period · meter' });
+      await current.focus();
+      await page.keyboard.press('Enter');
+      const slider = bar.getByRole('slider', { name: 'Bucket' }).first();
+      await slider.focus();
+      await page.keyboard.press('ArrowRight');
+      await expect(slider).toHaveAttribute('aria-valuenow', '1');
+      expect((await page.evaluate(measureReadability)).findings.map(describeFinding)).toEqual([]);
     }
   });
 }
@@ -269,6 +300,43 @@ for (const width of WIDTHS) {
     }
   });
 }
+
+for (const width of WIDTHS) {
+  test('optional widget controls and labels are readable at ' + width + ' px', async ({ page }) => {
+    for (const theme of THEMES) {
+      const { findings } = await measure(page, 'fixture/widget-options', width, theme, '[data-stat]');
+      await expect(page.getByText('Check cooling', { exact: true })).toHaveCount(3);
+      await expect(page.locator('[data-widget^="opts-"] [data-scada-state="fault"]')).toHaveCount(9);
+      await expect(page.locator('[data-widget^="opts-"] svg animate')).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Select energy-source' })).toBeVisible();
+      await expect(page.getByRole('group', { name: 'Severity' })).toBeVisible();
+      expect(findings.map(describeFinding), theme).toEqual([]);
+    }
+  });
+}
+
+test('click and Enter select the same device and alarm chips reset on reload', async ({ page }) => {
+  const board = '/e2e/page/gate.html?board=fixture/widget-options';
+  for (const method of ['click', 'enter'] as const) {
+    await page.goto(board);
+    await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
+    const latest = page.locator('[data-widget="opts-latest"]');
+    await expect(latest.getByText('detail-initial', { exact: true })).toBeVisible();
+    const select = page.getByRole('button', { name: 'Select energy-source' });
+    if (method === 'click') await select.click();
+    else await select.press('Enter');
+    await expect(latest.getByText('energy-source', { exact: true })).toBeVisible();
+  }
+  const chip = page.getByRole('group', { name: 'Status' }).getByRole('button', { name: 'Cleared' });
+  const count = page.locator('[data-widget="opts-alarms"]').getByRole('status');
+  const unfiltered = await count.textContent();
+  await chip.press('Enter');
+  await expect(chip).toHaveAttribute('aria-pressed', 'true');
+  await expect(count).not.toHaveText(unfiltered ?? '');
+  await page.reload();
+  await expect(chip).toHaveAttribute('aria-pressed', 'false');
+  await expect(count).toHaveText(unfiltered ?? '');
+});
 
 // ---- The negative control --------------------------------------------------------
 //

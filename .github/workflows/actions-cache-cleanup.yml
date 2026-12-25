@@ -1,0 +1,54 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+name: Actions cache cleanup
+
+on:
+  schedule:
+    - cron: '38 7 * * *'
+  workflow_dispatch:
+    inputs:
+      prune:
+        description: Delete eligible closed-PR caches (default reports only)
+        type: boolean
+        default: false
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: actions-cache-cleanup
+  cancel-in-progress: false
+
+jobs:
+  report:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || !inputs.prune)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Report closed-PR caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I hack/actions-cache-cleanup.py
+
+  prune:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.prune
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - *checkout
+
+      - name: Prune closed-PR caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I hack/actions-cache-cleanup.py --prune

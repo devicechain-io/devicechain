@@ -278,6 +278,13 @@ export type UpdateManagementInfoQueryVariables = Exact<{ [key: string]: never; }
 
 export type UpdateManagementInfoQuery = { updateManagementInfo: { area: string, allowUnverifiedArtifacts: boolean, maxArtifactBytes: string, downloadsConfigured: boolean, objectStoreConfigured: boolean } };
 
+export type RolloutSummariesQueryVariables = Exact<{
+  criteria: UpdateRolloutSearchCriteria;
+}>;
+
+
+export type RolloutSummariesQuery = { updateRollouts: { results: Array<{ token: string, name: string, state: UpdateRolloutState }> } };
+
 export type ArtifactsQueryVariables = Exact<{
   criteria: ArtifactSearchCriteria;
 }>;
@@ -664,6 +671,17 @@ export const UpdateManagementInfoDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<UpdateManagementInfoQuery, UpdateManagementInfoQueryVariables>;
+export const RolloutSummariesDocument = new TypedDocumentString(`
+    query RolloutSummaries($criteria: UpdateRolloutSearchCriteria!) {
+  updateRollouts(criteria: $criteria) {
+    results {
+      token
+      name
+      state
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<RolloutSummariesQuery, RolloutSummariesQueryVariables>;
 export const ArtifactsDocument = new TypedDocumentString(`
     query Artifacts($criteria: ArtifactSearchCriteria!) {
   artifacts(criteria: $criteria) {

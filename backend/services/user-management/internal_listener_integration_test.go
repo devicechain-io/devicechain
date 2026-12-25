@@ -29,6 +29,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/natsauth/permtest"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	ucfg "github.com/devicechain-io/dc-user-management/config"
+	"github.com/devicechain-io/dc-user-management/purge"
 )
 
 func freePort(t *testing.T) int {
@@ -82,6 +83,9 @@ func TestInternalAuthListenerIsStartedByTheRealLifecycleWiring(t *testing.T) {
 
 	const secret = "it-shared-service-secret"
 	t.Setenv(ucfg.SuperuserPasswordEnv, "it-superuser-password-1234")
+	// dcctl projects the tenant purge's own login. Opening it does not dial.
+	t.Setenv(purge.EnvLoginUser, instance+"_"+purge.LoginKey)
+	t.Setenv(purge.EnvLoginPassword, "it-purge")
 	internalPort, publicPort := freePort(t), freePort(t)
 
 	Microservice = core.NewMicroservice(lifecycleCallbacks())

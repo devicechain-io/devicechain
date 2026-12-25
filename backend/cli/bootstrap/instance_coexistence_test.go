@@ -30,7 +30,7 @@ func (f declarationRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, 
 	return f(req)
 }
 
-func TestBetaDeclarationWriterCoexistsWithV1Status(t *testing.T) {
+func TestV1DeclarationWriterCoexistsWithBetaStatus(t *testing.T) {
 	env := &envtest.Environment{
 		UseExistingCluster: new(false),
 		CRDDirectoryPaths: []string{
@@ -71,22 +71,27 @@ func TestBetaDeclarationWriterCoexistsWithV1Status(t *testing.T) {
 		t.Fatal(err)
 	}
 	if seed.GetUID() == "" {
-		t.Fatal("beta create returned an empty UID")
+		t.Fatal("v1 create returned an empty UID")
 	}
 
-	v1Resource := dyn.Resource(dcv1.GroupVersion.WithResource("instances"))
+	betaResource := dyn.Resource(dcv1beta1.GroupVersion.WithResource("instances"))
+	// The path is spelled from the v1 group version, not from instanceGVR, so a dcctl that
+	// wrote through another version would never reach the interceptor and fail the test.
+	declarationPath := "/apis/" + dcv1.GroupVersion.String() + "/instances/" + name
 	const statusPatch = `{"status":{"observedGeneration":1,"version":{"requested":"v1.15.0","running":"v1.15.0"}}}`
 	var updateCodes []int
+	injected := false
 	writerCfg := rest.CopyConfig(cfg)
 	writerCfg.Wrap(func(next http.RoundTripper) http.RoundTripper {
 		return declarationRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			if req.Method != http.MethodPut || req.URL.Path != "/apis/core.devicechain.io/v1beta1/instances/"+name {
+			if req.Method != http.MethodPut || req.URL.Path != declarationPath {
 				return next.RoundTrip(req)
 			}
 			if len(updateCodes) == 0 {
-				if _, err := v1Resource.Patch(req.Context(), name, types.MergePatchType, []byte(statusPatch),
+				injected = true
+				if _, err := betaResource.Patch(req.Context(), name, types.MergePatchType, []byte(statusPatch),
 					metav1.PatchOptions{}, "status"); err != nil {
-					t.Fatalf("writing concurrent v1 status: %v", err)
+					t.Fatalf("writing concurrent v1beta1 status: %v", err)
 				}
 			}
 			res, err := next.RoundTrip(req)
@@ -106,13 +111,16 @@ func TestBetaDeclarationWriterCoexistsWithV1Status(t *testing.T) {
 		return writeInstanceDecl(ctx, writer, name, desired, "v1.15.0", dcv1beta1.PhaseUpgrading, markCarried)
 	}
 	if err := write(); err == nil || !strings.Contains(err.Error(), "changed while this run was writing it") {
-		t.Fatalf("beta declaration writer should refuse the concurrent v1 status write, got %v", err)
+		t.Fatalf("v1 declaration writer should refuse the concurrent v1beta1 status write, got %v", err)
 	}
 	if err := write(); err != nil {
-		t.Fatalf("rerunning the beta declaration write: %v", err)
+		t.Fatalf("rerunning the v1 declaration write: %v", err)
+	}
+	if !injected {
+		t.Fatal("the interceptor never saw a v1 declaration PUT, so no concurrent v1beta1 status write happened")
 	}
 	if !slices.Equal(updateCodes, []int{http.StatusConflict, http.StatusOK}) {
-		t.Fatalf("beta declaration PUT responses = %v, want [409 200]", updateCodes)
+		t.Fatalf("v1 declaration PUT responses = %v, want [409 200]", updateCodes)
 	}
 
 	got, err := readInstanceCR(ctx, dyn, name)
@@ -120,21 +128,21 @@ func TestBetaDeclarationWriterCoexistsWithV1Status(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got == nil || got.UID != seed.GetUID() || !slices.Equal(got.Finalizers, seed.GetFinalizers()) {
-		t.Fatalf("beta declaration write lost the original UID or finalizer: %+v", got)
+		t.Fatalf("v1 declaration write lost the original UID or finalizer: %+v", got)
 	}
 	desired.Recovery = recovery
 	if !reflect.DeepEqual(got.Spec, desired) {
-		t.Fatalf("beta declaration spec = %+v, want %+v", got.Spec, desired)
+		t.Fatalf("v1 declaration spec = %+v, want %+v", got.Spec, desired)
 	}
 	if got.Status.ObservedGeneration != 1 || got.Status.Version == nil || got.Status.Version.Running != initial.ImageVersion {
-		t.Fatalf("beta declaration write lost the v1 status: %+v", got.Status)
+		t.Fatalf("v1 declaration write lost the v1beta1 status: %+v", got.Status)
 	}
-	v1, err := v1Resource.Get(ctx, name, metav1.GetOptions{})
+	beta, err := betaResource.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v1.GetAPIVersion() != dcv1.GroupVersion.String() || v1.GetUID() != got.UID ||
-		v1.GetResourceVersion() != got.ResourceVersion {
-		t.Fatalf("v1 did not read the same updated declaration: %v", v1.Object)
+	if beta.GetAPIVersion() != dcv1beta1.GroupVersion.String() || beta.GetUID() != got.UID ||
+		beta.GetResourceVersion() != got.ResourceVersion {
+		t.Fatalf("v1beta1 did not read the same updated declaration: %v", beta.Object)
 	}
 }

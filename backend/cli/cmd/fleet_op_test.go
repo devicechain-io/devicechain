@@ -74,14 +74,37 @@ func TestFleetOperationReadinessCommandRegistration(t *testing.T) {
 		t.Fatalf("readiness command missing: %v %v", args, err)
 	}
 	for _, c := range []*cobra.Command{fleetOpCmd, cmd} {
-		if !strings.HasPrefix(c.Short, "Preview.") || !strings.HasPrefix(c.Long, "Preview.") {
-			t.Fatal("fleet operation command does not identify Preview")
+		if strings.HasPrefix(c.Short, "Preview.") || strings.HasPrefix(c.Long, "Preview.") {
+			t.Fatal("fleet operation command still says Preview, but readiness is covered")
 		}
 	}
 	for _, name := range []string{"tenant", "server", "tls", "email", "password", "otp"} {
 		if fleetOpCmd.PersistentFlags().Lookup(name) == nil {
 			t.Fatalf("missing session flag --%s", name)
 		}
+	}
+}
+
+func TestBulkChangeReadinessHelp(t *testing.T) {
+	for _, spelling := range []string{"bulk-change", "fleet-op"} {
+		t.Run(spelling, func(t *testing.T) {
+			var out bytes.Buffer
+			parent, _ := newBulkChangeCommand(spelling)
+			parent.SetOut(&out)
+			parent.SetArgs([]string{"readiness", "--help"})
+			if err := parent.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			help := strings.Join(strings.Fields(out.String()), " ")
+			for _, want := range []string{
+				"bulk-change command includes driverProtocol and kindAvailability when the server provides them",
+				"deprecated dcctl fleet-op readiness alias uses the original readiness query and reports only protocolVersion, enforcement, executableKinds and orphanedAttributeRows",
+			} {
+				if !strings.Contains(help, want) {
+					t.Errorf("%s readiness help does not explain %q", spelling, want)
+				}
+			}
+		})
 	}
 }
 

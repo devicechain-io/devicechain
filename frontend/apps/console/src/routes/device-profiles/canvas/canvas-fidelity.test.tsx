@@ -186,6 +186,34 @@ const canvasAuthored = (graph: object) => {
   return rule(lower(g).definition as string, { authoringGraph: g });
 };
 
+describe('canvas numeric drafts', () => {
+  it.each(['inspector', 'CEL preset'])('blocks Save with a reason for an unreadable %s number', async (editor) => {
+    compilesFaithfully();
+    open(canvasAuthored(thresholdGraph(30)));
+    await settled();
+    if (editor === 'CEL preset') {
+      addNode('Branch');
+      fireEvent.click(screen.getByRole('button', { name: 'Build an expression' }));
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: 'node threshold-0001' }));
+    }
+    await waitFor(() => expect(saveBtn().disabled).toBe(false));
+
+    const value = screen.getByRole('spinbutton', { name: 'Value' });
+    fireEvent.change(value, { target: { value: '30x' } });
+    expect(saveBtn().disabled).toBe(true);
+    expect(screen.getByRole('button', {
+      name: 'Save changes',
+      description: 'Fix the highlighted number first.',
+    })).toBe(saveBtn());
+    fireEvent.click(saveBtn());
+    expect(updateMock).not.toHaveBeenCalled();
+
+    fireEvent.change(value, { target: { value: '31' } });
+    await waitFor(() => expect(saveBtn().disabled).toBe(false));
+  });
+});
+
 // ── The defects ─────────────────────────────────────────────────────────────
 
 describe('opening a stored rule the canvas cannot show in full', () => {
@@ -462,7 +490,7 @@ describe('saving from the canvas', () => {
     await settled();
 
     fireEvent.click(screen.getByRole('button', { name: 'node condition' }));
-    fireEvent.click(screen.getByTitle('Remove node'));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove node' }));
     addNode('Threshold');
     await settled();
     fireEvent.click(saveBtn());
@@ -521,5 +549,32 @@ describe('compiler warnings on the canvas', () => {
     await settled();
 
     expect(screen.queryByTestId('graph-warnings')).toBeNull();
+  });
+});
+
+// A number box holding text that is not a number hands the node nothing, so the node keeps the
+// previous number. The canvas has no form to refuse the submit, so Save has to refuse it.
+describe('a number box holding text that is not a number', () => {
+  it('turns Save off, and a corrected number saves', async () => {
+    compilesFaithfully();
+    open(rule(JSON.stringify(threshold(30))));
+    await settled();
+    fireEvent.click(screen.getByRole('button', { name: 'node condition' }));
+    const value = document.getElementById('leaf-value') as HTMLInputElement;
+    expect(value.value).toBe('30');
+    expect(saveBtn().disabled).toBe(false);
+
+    fireEvent.change(value, { target: { value: '1e' } });
+    await settled();
+    expect(saveBtn().disabled).toBe(true);
+    fireEvent.click(saveBtn());
+    expect(updateMock).not.toHaveBeenCalled();
+
+    fireEvent.change(value, { target: { value: '45' } });
+    await settled();
+    expect(saveBtn().disabled).toBe(false);
+    fireEvent.click(saveBtn());
+    await waitFor(() => expect(updateMock).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(savedRequest().definition as string).when.threshold).toBe(45);
   });
 });

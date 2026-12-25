@@ -60,6 +60,10 @@ PALETTE = {
     "worn":       ("M_Steel_Worn",       (0.55, 0.56, 0.58),     0.32, 0.85, None),
     "rubber":     ("M_Rubber",           (0.020, 0.020, 0.021),  0.90, 0.0, None),
     "glass":      ("M_Glass",            (0.07, 0.11, 0.15),     0.06, 0.0, None),
+    # see-through cab glazing (alpha GLASS_CAB_ALPHA, glTF alphaMode BLEND): thin panes with a cab
+    # interior behind them. Unity keeps the imported transparent material for it (QuarryFleetPreview)
+    "glass_cab":  ("M_Glass_Cab",        (0.030, 0.045, 0.055),  0.05, 0.0, None),
+    "numeral":    ("M_Paint_Numeral",    (0.56, 0.55, 0.51),     0.80, 0.0, None),   # painted fleet numbers
     "beacon":     ("M_Light_Amber",      (1.00, 0.42, 0.02),     0.30, 0.0, 4.0),
     "lamp":       ("M_Light_White",      (1.00, 0.92, 0.75),     0.20, 0.0, 2.0),
     "tail":       ("M_Light_Red",        (0.80, 0.02, 0.01),     0.30, 0.0, 2.0),
@@ -95,6 +99,8 @@ PALETTE = {
     "workwear":   ("M_Workwear",         (0.030, 0.036, 0.055),  0.85, 0.0, None),
     "skin":       ("M_Skin",             (0.42, 0.26, 0.18),     0.70, 0.0, None),
 }
+
+GLASS_CAB_ALPHA = 0.42
 
 S = dict(coll=None, nodes={}, mats={}, out=None, name=None)
 NODES = S["nodes"]
@@ -179,6 +185,10 @@ def mat(key):
     if emit:
         b.inputs["Emission Color"].default_value = (*col, 1)
         b.inputs["Emission Strength"].default_value = emit
+    if key == "glass_cab":
+        b.inputs["Alpha"].default_value = GLASS_CAB_ALPHA
+        m.surface_render_method = "BLENDED"          # -> glTF alphaMode BLEND
+        m.use_backface_culling = False
     if key == "ore_belt":
         tex = nt.nodes.new("ShaderNodeTexImage"); tex.image = _ore_image(); tex.name = "Ore"
         nt.links.new(tex.outputs["Color"], b.inputs["Base Color"])

@@ -12,10 +12,12 @@ import (
 	dmcontract "github.com/devicechain-io/dc-device-management/contract"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
+	"github.com/devicechain-io/dc-microservice/egress"
 	"github.com/devicechain-io/dc-notification-management/model"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // funcAdapter delivers by calling fn, so a test can act in the middle of a send.
@@ -100,6 +102,104 @@ func TestAReleaseInFlightIsNotSentByAnotherReplica(t *testing.T) {
 	if first.calls != 1 || other.calls != 0 {
 		t.Fatalf("pages: replica 1 = %d, replica 2 = %d; want 1 and 0", first.calls, other.calls)
 	}
+}
+
+func TestHeldReleaseCannotSettleSuccessorLease(t *testing.T) {
+	for _, outcome := range []string{"sent", "refused", "retry", "exhausted", "skipped"} {
+		t.Run(outcome, func(t *testing.T) {
+			clock := insideQuiet
+			a, api, _, ctx := quietFixture(t, "Europe/Berlin", quietSlots, "", &clock)
+			holdOne(t, a, api, ctx, clock)
+			clock = quietEnds
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			policies := enabledPolicies(t, api, ctx)
+			a.attempts = 1
+			sendA := &funcAdapter{fn: func(int) error {
+				switch outcome {
+				case "retry", "exhausted":
+					return context.DeadlineExceeded
+				case "refused":
+					return egress.ErrBlocked
+				}
+				return nil
+			}}
+			a.adapters[model.ChannelTypeSMTP] = sendA
+			if outcome == "exhausted" {
+				require.NoError(t, api.RDB.DB(ctx).Model(&model.NotificationDeferral{}).
+					Where("alarm_token = ?", "a1").Update("attempts", maxReleaseAttempts-1).Error)
+			}
+			later := clock.Add(a.releaseLease() + time.Second)
+			paused, resumeA := make(chan struct{}), make(chan struct{})
+			doneA := make(chan error, 1)
+			wait := func(ch <-chan struct{}) {
+				select {
+				case <-ch:
+				case <-ctx.Done():
+				}
+			}
+			sendB := &funcAdapter{fn: func(call int) error {
+				require.Equal(t, 1, call)
+				successor := heldRows(t, api, ctx)
+				require.Len(t, successor, 1)
+				close(resumeA)
+				<-doneA
+				require.Equal(t, successor, heldRows(t, api, ctx), "A changed B's row")
+				return nil
+			}}
+			b := testNotifier(map[string]ChannelAdapter{model.ChannelTypeSMTP: sendB})
+			b.api, b.store, b.now = api, a.store, func() time.Time { return later }
+			type workerA struct{}
+			aCtx := context.WithValue(ctx, workerA{}, true)
+			if outcome == "skipped" {
+				aCtx = context.WithValue(aCtx, tenantPassKey{}, &tenantPass{deadline: time.Now().Add(time.Minute),
+					timedOut: map[uint]bool{policies[0].Rules[0].ChannelId: true}})
+			}
+			require.NoError(t, stateDB(api).Callback().Update().After("gorm:commit_or_rollback_transaction").
+				Register("test:pause-lease-owner", func(tx *gorm.DB) {
+					if tx.Statement.Context.Value(workerA{}) == true && tx.Statement.Schema != nil &&
+						tx.Statement.Schema.Name == "NotificationDeferral" && tx.RowsAffected == 1 {
+						select {
+						case <-paused: // settlement itself may also update the row
+						default:
+							close(paused)
+							wait(resumeA)
+						}
+					}
+				}))
+			go func() { doneA <- a.ReleaseHeld(aCtx, policies, clock) }()
+			wait(paused)
+			require.NoError(t, ctx.Err(), "A never acquired its lease")
+			require.NoError(t, b.ReleaseHeld(ctx, policies, later))
+			require.Equal(t, 1, sendB.calls, "B never took over")
+			require.NoError(t, b.ReleaseHeld(ctx, policies, later.Add(time.Hour)))
+			require.Equal(t, 1, sendB.calls, "the page can be sent only once more")
+		})
+	}
+}
+
+// The alarm clears while its held page is being sent, which deletes the held row under the sender.
+// The page went out, so it is still recorded: the clear that follows it depends on that record.
+func TestAPageReleasedDuringAClearIsStillRecorded(t *testing.T) {
+	clock := insideQuiet
+	n, api, _, ctx := quietFixture(t, "Europe/Berlin", quietSlots, "", &clock)
+	holdOne(t, n, api, ctx, clock)
+	clock = quietEnds
+	page := &funcAdapter{fn: func(call int) error {
+		if call == 1 {
+			require.NoError(t, n.Notify(ctx, cycleEvent(dmcontract.AlarmEventCleared, insideQuiet, quietEnds)))
+			require.Empty(t, heldRows(t, api, ctx), "the clear resolves what is held")
+		}
+		return nil
+	}}
+	n.adapters[model.ChannelTypeSMTP] = page
+	require.NoError(t, n.ReleaseHeld(ctx, enabledPolicies(t, api, ctx), quietEnds))
+	require.Equal(t, 1, page.calls)
+	rows, err := api.NotificationStatesByAlarmToken(ctx, []string{"a1"})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, 1, rows[0].NotifyCount, "a page went out and nothing recorded it")
+	require.Len(t, rows[0].PagedTargetSet(), 1)
 }
 
 func TestPolicyEditDoesNotBreakInFlightReleaseLease(t *testing.T) {

@@ -356,23 +356,31 @@ func TestDSNWithoutAPasswordIsAccepted(t *testing.T) {
 // tenant owns a row. Both directions are asserted against the REAL exemption entry,
 // not a stand-in: deleting or rewording the entry must turn this red.
 func TestAiInferenceSecretsExemptionBothDirections(t *testing.T) {
-	assertInstanceSecretsExemptionBothDirections(t, "ai-inference")
+	assertTableExemptionBothDirections(t, "ai-inference", "secrets")
 }
 
 // device-management's secret store holds only the instance evidence-signing key
 // and its registry, so its exemption must hold the same two ways.
 func TestDeviceManagementSecretsExemptionBothDirections(t *testing.T) {
-	assertInstanceSecretsExemptionBothDirections(t, "device-management")
+	assertTableExemptionBothDirections(t, "device-management", "secrets")
 }
 
-func assertInstanceSecretsExemptionBothDirections(t *testing.T, area string) {
+// The probe never opts in or publishes a draft. A seed that starts writing
+// either table must retire the corresponding exemption.
+func TestIntentReviewTableExemptions(t *testing.T) {
+	for _, name := range []string{"intent_actuation_policies", "intent_promotions"} {
+		assertTableExemptionBothDirections(t, "automation", name)
+	}
+}
+
+func assertTableExemptionBothDirections(t *testing.T, area, name string) {
 	t.Helper()
-	table := area + ".secrets"
+	table := area + "." + name
 	reason, ok := tableSweepExemptions[table]
 	if !ok {
-		t.Fatalf("%s has no exemption; no API sequence can give a tenant a row in it", table)
+		t.Fatalf("%s has no exemption for the current seed", table)
 	}
-	actionable := []tenantpurge.Entry{entry(area, "secrets", tenantpurge.ClassDirect)}
+	actionable := []tenantpurge.Entry{entry(area, name, tenantpurge.ClassDirect)}
 	exempt := map[string]string{table: reason}
 
 	empty := reconcileTableCoverage(actionable, map[string]int64{}, exempt)
@@ -612,5 +620,26 @@ func TestCommandUsageWindow(t *testing.T) {
 				t.Fatalf("totals=%v stripes=%v, want %v and %v", totals, stripes, tc.totals, tc.stripes)
 			}
 		})
+	}
+}
+
+// Every area file must be wired into the registry.
+func TestTableSweepExemptionFiles(t *testing.T) {
+	files, err := filepath.Glob("tablesweep_area_*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make(map[string]bool, len(tableSweepExemptionsByArea))
+	for area := range tableSweepExemptionsByArea {
+		want["tablesweep_area_"+strings.ReplaceAll(area, "-", "_")+".go"] = true
+	}
+	for _, file := range files {
+		if !want[file] {
+			t.Errorf("unknown or duplicate registry file %s", file)
+		}
+		delete(want, file)
+	}
+	for file := range want {
+		t.Errorf("missing registry file %s", file)
 	}
 }

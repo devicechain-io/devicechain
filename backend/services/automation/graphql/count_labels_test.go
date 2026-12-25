@@ -20,6 +20,7 @@ const reportedConfigurationPhrase = "Classified from last accepted configuration
 
 var configurationCountLabels = map[string]string{
 	"IntentConfigurationCountSnapshot.memberCount":          "Members of the observed cohort.",
+	"IntentActivationPreview.cohortSize":                    "Members of the pinned shadow cohort.",
 	"IntentConfigurationCountSnapshot.quiet":                "Members with a recorded configuration signal whose newest signal is over 72 hours old.",
 	"IntentDesiredConfigurationCounts.inSync":               currentDesiredRecordPhrase,
 	"IntentDesiredConfigurationCounts.drifted":              currentDesiredRecordPhrase,
@@ -68,6 +69,18 @@ var numericLabelExemptions = map[string]string{
 	"IntentConfigurationCounts.groupVersion":        "Frozen group version identifier.",
 	"Query.intentEvents(first:)":                    "Requested event page size ceiling.",
 	"IntentJournalEvent.version":                    "Published version identifier.",
+	"IntentActivationPreview.version":               "Published version identifier.",
+	"IntentActivationPreview.requiredApprovals":     "Human approval quorum.",
+	"IntentActivationPreview.maxDevicesPerWave":     "Reviewed wave size ceiling.",
+	"IntentActivationPreview.maxOpenWaves":          "Reviewed concurrency ceiling.",
+	"IntentActivationPreview.maxWavesPerHour":       "Reviewed wave start rate ceiling.",
+	"IntentApproval.round":                          "Review round identifier.",
+	"IntentPriorApproval.round":                     "Approved review round identifier.",
+	"IntentApproval.version":                        "Published version identifier.",
+	"Mutation.approveIntentActivation(round:)":      "Expected review round identifier.",
+	"Mutation.approveIntentActivation(version:)":    "Expected published version identifier.",
+	"Mutation.requestIntentActivation(version:)":    "Expected published version identifier.",
+	"Query.previewIntentActivation(version:)":       "Expected published version identifier.",
 }
 
 // scanNumericLabels uses the production parser and its served descriptions, not a regex or a

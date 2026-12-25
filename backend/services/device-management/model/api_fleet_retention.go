@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -33,7 +34,7 @@ func (api *Api) RetainFleetOperations(ctx context.Context, now time.Time) error 
 	}
 	var failures []error
 	var after uint
-	db := api.RDB.DB(ctx)
+	db := api.passDB(ctx)
 	operations := db.Statement.Quote(db.NamingStrategy.TableName("FleetOperation"))
 	lines := db.Statement.Quote(db.NamingStrategy.TableName("FleetOperationLine"))
 	postedLines := db.Model(&FleetOperationLine{}).Select("1").
@@ -59,7 +60,7 @@ func (api *Api) RetainFleetOperations(ctx context.Context, now time.Time) error 
 			after = hint.ID
 			var counts fleetRowCounts
 			aborted := false
-			err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+			err := api.passDB(ctx).Transaction(func(tx *gorm.DB) error {
 				counts, aborted = fleetRowCounts{}, false
 				if err := fleetSetLockTimeout(tx, fleetFenceWait); err != nil {
 					return err
@@ -75,7 +76,8 @@ func (api *Api) RetainFleetOperations(ctx context.Context, now time.Time) error 
 				if err != nil {
 					return err
 				}
-				if !fleetOperationMaintainable(&op) && !fleetRetainSnapshot(&op) {
+				tx = fleetOperationAudit(tx, op.Kind)
+				if !fleetOperationMaintainable(&op) && !fleetRetainSnapshot(&op) && !fleetOTAExplicit(&op) {
 					// A dropped snapshot plan holds no lines and no charge; only its tombstone ages out.
 					if fleetDroppedSnapshotPlan(&op) && !now.Before(op.LinesPurgedAt.Time.Add(fleetTombstoneRetention)) {
 						return fleetDeleteTombstone(tx, &op, counts)
@@ -96,18 +98,34 @@ func (api *Api) RetainFleetOperations(ctx context.Context, now time.Time) error 
 					}
 					return fleetDeleteTombstone(tx, &op, counts)
 				}
+				// A due expiry may also owe the warning. Queue both until
+				// the chunk has acquired line and accounting locks.
+				var journal []FleetOperationEvent
+				flush := func() error {
+					if len(journal) == 0 {
+						return nil
+					}
+					return tx.Create(&journal).Error
+				}
 				if op.Evidence == "OPEN" && !now.Before(op.CreatedAt.Add(fleetOpenRetention-fleetRetentionWarning)) {
 					var n int64
 					if err := tx.Model(&FleetOperationEvent{}).Where("operation_id = ? AND kind = 'RETENTION_WARNING'", op.ID).Count(&n).Error; err != nil {
 						return err
 					}
 					if n == 0 {
-						if err := tx.Create(&FleetOperationEvent{OperationId: int64(op.ID), At: now, Kind: "RETENTION_WARNING"}).Error; err != nil {
-							return err
-						}
+						journal = append(journal, FleetOperationEvent{OperationId: int64(op.ID), At: now, Kind: "RETENTION_WARNING"})
 					}
 				}
 				var posted int64
+				if fleetOTAExplicit(&op) {
+					var unresolved int64
+					if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetOTAUnresolved, op.ID).Count(&unresolved).Error; err != nil {
+						return err
+					}
+					if unresolved != 0 {
+						return flush()
+					}
+				}
 				if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = 'POSTED'", op.ID).Count(&posted).Error; err != nil {
 					return err
 				}
@@ -118,7 +136,7 @@ func (api *Api) RetainFleetOperations(ctx context.Context, now time.Time) error 
 				// that must not restart a 90-day wait for remaining line events.
 				openDue := op.PauseReason == fleetRetentionExpired || (op.Evidence == "OPEN" && !now.Before(op.CreatedAt.Add(fleetOpenRetention)))
 				if !neverPosted && !closedDue && !openDue {
-					return nil
+					return flush()
 				}
 				// Fence off a still-dispatching operation before removing its work.
 				if openDue && op.PauseReason != fleetRetentionExpired {
@@ -134,11 +152,12 @@ func (api *Api) RetainFleetOperations(ctx context.Context, now time.Time) error 
 					if err := tx.Model(&op).Updates(changes).Error; err != nil {
 						return err
 					}
-					if err := tx.Create(&FleetOperationEvent{OperationId: int64(op.ID), At: now, Kind: "EXPIRE", Reason: fleetRetentionExpired}).Error; err != nil {
-						return err
-					}
+					journal = append(journal, FleetOperationEvent{OperationId: int64(op.ID), At: now, Kind: "EXPIRE", Reason: fleetRetentionExpired})
 				}
 				if err := fleetPurgeEvidenceChunk(tx, &op, counts); err != nil {
+					return err
+				}
+				if err := flush(); err != nil {
 					return err
 				}
 				var remaining int64
@@ -191,14 +210,20 @@ func fleetPurgeEvidenceChunk(tx *gorm.DB, op *FleetOperation, counts fleetRowCou
 		Limit(fleetRetentionChunk).Pluck("id", &lines).Error; err != nil {
 		return err
 	}
-	// The chunk's lines are locked, in id order; the REVERSED journal rows for its contras are new rows,
-	// inserted after the line locks as the global order requires (lines by id, then events).
-	if err := fleetRecordPurgedContrasOnTx(tx, op, lines); err != nil {
+	// Capture contra identities before deletion, journal them only after
+	// the DELETE statement trigger has applied all accounting deltas.
+	eventsToRecord, err := fleetPurgedContras(tx, op, lines)
+	if err != nil {
 		return err
 	}
 	res := tx.Where("id IN ?", lines).Delete(&FleetOperationLine{})
 	if res.Error != nil {
 		return res.Error
+	}
+	if len(eventsToRecord) != 0 {
+		if err := tx.CreateInBatches(&eventsToRecord, fleetLinesPerInsert).Error; err != nil {
+			return err
+		}
 	}
 	counts.add("lines", res.RowsAffected)
 	// In the same transaction as the delete: admission reads the lines an operation still holds as
@@ -277,7 +302,7 @@ func fleetRetainSnapshot(op *FleetOperation) bool {
 }
 
 func fleetRetentionProtocol(db *gorm.DB) *gorm.DB {
-	return db.Where("("+fleetMaintenanceSQL()+") OR ("+fleetSnapshotV2SQL+" AND dispatch IN ('RUNNING','PAUSED','DISPATCHED','ABORTED')) OR ("+fleetSnapshotPlanSQL+" AND dispatch = ? AND lines_purged_at IS NOT NULL)", FleetDispatchAborted)
+	return db.Where("("+fleetMaintenanceSQL()+") OR ("+fleetOTASQL+") OR ("+fleetSnapshotV2SQL+" AND dispatch IN ('RUNNING','PAUSED','DISPATCHED','ABORTED')) OR ("+fleetSnapshotPlanSQL+" AND dispatch = ? AND lines_purged_at IS NOT NULL)", FleetDispatchAborted)
 }
 
 func fleetDroppedSnapshotPlan(op *FleetOperation) bool {
@@ -299,8 +324,9 @@ type fleetMaintenanceCursor struct {
 func (api *Api) MaintainFleetOperations(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	pass := func() error {
-		tenants, err := api.RDB.TenantsWith(ctx, &FleetOperation{})
+	pass := func(ctx context.Context) error {
+		store := &rdb.RdbManager{Database: api.passDB(ctx)}
+		tenants, err := store.TenantsWith(ctx, &FleetOperation{})
 		if err != nil {
 			return err
 		}
@@ -319,7 +345,7 @@ func (api *Api) MaintainFleetOperations(ctx context.Context) error {
 			api.fleetMaintenanceCursor.after = tenant
 			api.fleetMaintenanceCursor.Unlock()
 			repairErr := api.RepairFleetErasure(tctx)
-			now, err := fleetMaintenanceNow(api.RDB.DB(tctx))
+			now, err := fleetMaintenanceNow(api.passDB(tctx))
 			if err != nil {
 				return errors.Join(repairErr, err)
 			}
@@ -327,8 +353,5 @@ func (api *Api) MaintainFleetOperations(ctx context.Context) error {
 		})
 		return err
 	}
-	if api.RDB.Database.Dialector.Name() != "postgres" {
-		return pass()
-	}
-	return api.RDB.SingletonPass(ctx, "device-management-bulk-change-maintenance", pass)
+	return api.runSingletonPass(ctx, "device-management-bulk-change-maintenance", pass)
 }

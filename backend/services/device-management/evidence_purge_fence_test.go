@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -62,6 +63,7 @@ func TestProductionEvidenceRefusesActiveTenantWithPurgeFence(t *testing.T) {
 
 	db, err := gorm.Open(sqlite.Open("file::memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	require.NoError(t, err)
+	controltest.Tables(t, db)
 	pool, err := db.DB()
 	require.NoError(t, err)
 	pool.SetMaxOpenConns(1)
@@ -119,7 +121,9 @@ func TestProductionEvidenceRefusesActiveTenantWithPurgeFence(t *testing.T) {
 	require.EqualValues(t, 1, evidenceReads.Swap(0))
 	// The SQLite fixture can do the lookup. Snapshot capture itself requires PostgreSQL.
 	s.get(route, bearer)
-	require.EqualValues(t, 1, evidenceReads.Swap(0))
+	// The download reads the operation twice: once for what the caller must be allowed to read besides the
+	// export (a firmware change names its artifact), once to stage the evidence.
+	require.EqualValues(t, 2, evidenceReads.Swap(0))
 
 	fence := &rdb.PurgedTenant{Token: tenant, Epoch: now, PlantedAt: now}
 	require.NoError(t, db.WithContext(core.WithSystemContext(ctx)).Create(fence).Error)

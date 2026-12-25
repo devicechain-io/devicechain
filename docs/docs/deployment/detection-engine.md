@@ -187,6 +187,8 @@ dcctl dead-letters list --server <host> --email <you> --password <secret> \
   --tenant acme --since 2026-09-04T00:00:00Z
 ```
 
+`--tenant` takes a tenant ID or its visible name; an exact ID wins, and two tenants with the same name are listed by ID so you can choose.
+
 They are also on the instance's admin GraphQL endpoint as `deadLetters`, gated on the same
 authority as the audit journal. Records are kept for 30 days by default — longer than the
 underlying message stream, which is the point of storing them — and the retention is
@@ -708,6 +710,7 @@ on many devices at once builds a backlog behind that ceiling.
 
 | Setting (on `device-management`) | Default | What it does |
 |---|---|---|
+| `alarmCycleRetentionDays` | 30 | Whole days to keep history after a cycle clears. An ACK does not start or reset the clock. Open cycles never expire. Deleting the alarm queues its history for removal in batches. Set `functionalAreas.device-management.config.alarmCycleRetentionDays` to 1–106751 in a separate Helm upgrade once every Device Management pod supports it. Omit it or use 0 for the default. |
 | `raiseAlarm.workers` | 8, lowered so that it and `resolution.workers` leave at least 4 connections of the pool free (6 with the default pool of 20), and never below 1 | How many alarm changes are applied at once, from 1 to one below `rdbConfiguration.maxOpenConnections` (20 unless set). Anything outside that range stops the service at startup, naming the setting. Each worker holds a database connection while it writes, so a value above half the pool is logged. An explicit value is checked on its own, not against `resolution.workers`, so choose the two together. The counts in effect are logged at startup. It is read once at startup. |
 
 Within one replica, changes to **one** alarm are applied in the order they arrive, whatever the

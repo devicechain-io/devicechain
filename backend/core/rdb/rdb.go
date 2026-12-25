@@ -5,6 +5,8 @@ package rdb
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -19,6 +21,10 @@ import (
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
+
+// startupLockBudget is what a starting pod may spend on waiting for migration locks. It
+// has room for two of AlterBusyTable's longest waits on one table.
+const startupLockBudget = 75 * time.Second
 
 // Manages lifecycle of relational database interactions.
 type RdbManager struct {
@@ -45,9 +51,21 @@ type RdbManager struct {
 	// RuntimeGrants is the area's runtime grants manifest (grants.go): what its serving role may
 	// do, table by table. Required in ModeVerifyOnly and by RunMigrate; unused otherwise.
 	RuntimeGrants []Grant
+	// BeforeMigrationCommit opts a transaction-safe chain into a single
+	// transaction under the migration lock, including schema creation and
+	// grants. Returning an error rolls it all back. Leave nil for chains
+	// requiring autocommit (including Timescale and concurrent indexes).
+	BeforeMigrationCommit func(context.Context) error
+	// AfterMigrations runs under the migration lock, after the chain and the grants, on every
+	// owner-mode start. It cannot stop the service: it reports what it could not do itself.
+	AfterMigrations func(context.Context, *gorm.DB)
 	// ChainWait bounds a verify-only start's wait for the migration chain; zero means
 	// DefaultChainWait.
 	ChainWait time.Duration
+
+	// MigrationBudget overrides the table lock wait budget for an owner chain run
+	// separately before rollout. An earlier caller deadline always wins.
+	MigrationBudget time.Duration
 
 	// applyGrantsTo is the runtime role RunMigrate brings to RuntimeGrants inside the migration
 	// lock. Empty on every other path, so an ordinary owner-mode start grants nothing.
@@ -300,6 +318,16 @@ func (rdb *RdbManager) ExecuteInitialize(ctx context.Context) error {
 		return fmt.Errorf("%s: unknown relational mode %v", rdb.Microservice.FunctionalArea, rdb.Mode)
 	}
 
+	// Serving pods share 150 s with configuration, tracing and up to
+	// 60 s of NATS startup. Grant jobs supply their own lock budget.
+	if rdb.applyGrantsTo == "" && rdb.BeforeMigrationCommit == nil {
+		budget := rdb.MigrationBudget
+		if budget == 0 {
+			budget = startupLockBudget
+		}
+		ctx = WithMigrationLockBudget(ctx, budget)
+	}
+
 	// Make sure database exists before interacting with it.
 	if err := rdb.initializePostgres(ctx); err != nil {
 		return err
@@ -347,42 +375,65 @@ func (rdb *RdbManager) ExecuteInitialize(ctx context.Context) error {
 		// Every DDL statement below runs on the lock-guarded context, so losing the lock
 		// cancels the chain rather than letting it run beside the peer that takes it.
 		migrateDB := rdb.Database.WithContext(core.WithSystemContext(ctx))
-		m := gormigrate.New(migrateDB, options, rdb.Migrations)
-		// The migration job only (RunMigrate): reset the owner's default privileges first, so
-		// no table or routine the core tables or the chain create is born granting the runtime
-		// role or PUBLIC anything while pods already serve (ApplyRuntimeGrants repeats it after).
-		if rdb.applyGrantsTo != "" {
-			if err := normalizeDefaultPrivileges(ctx, migrateDB, rdb.Microservice.FunctionalArea,
-				rdb.applyGrantsTo); err != nil {
-				return err
-			}
+		if check := rdb.BeforeMigrationCommit; check != nil {
+			return migrateDB.Transaction(func(tx *gorm.DB) error {
+				if err := check(ctx); err != nil {
+					return err
+				}
+				if err := tx.Exec("CREATE SCHEMA IF NOT EXISTS " + QuoteIdentifier(rdb.Microservice.FunctionalArea)).Error; err != nil {
+					return err
+				}
+				if err := rdb.migrateLocked(ctx, tx, options); err != nil {
+					return err
+				}
+				return check(ctx)
+			})
 		}
-		// The audit journal (ADR-019) is core-owned and migrated here rather than via
-		// each service's migration list, so no per-service wiring is required. It must
-		// exist BEFORE the chain runs: a baseline that seeds rows fires the audit
-		// callbacks registered in initializePostgres, and those INSERT into it.
-		// The erasure fence (ADR-077) is core-owned for the same reason: it must exist
-		// in EVERY area's schema, and an area that forgot to create it would be an area
-		// with no fence and no error. It is migrated ahead of the chain because the
-		// fence callback registered in initializePostgres reads it on every tenant-scoped
-		// write, and a baseline that seeds tenant rows is such a write.
-		if err := migrateDB.AutoMigrate(&AuditEvent{}, &PurgedTenant{}); err != nil {
-			return err
-		}
-		if err := m.Migrate(); err != nil {
-			return err
-		}
-		// The migration job only (RunMigrate): bring the runtime role to the manifest under the
-		// same lock, after the chain, so the tables it names exist.
-		if rdb.applyGrantsTo != "" {
-			return ApplyRuntimeGrants(ctx, migrateDB, rdb.Microservice.FunctionalArea,
-				rdb.applyGrantsTo, rdb.RuntimeGrants)
-		}
-		return nil
+		return rdb.migrateLocked(ctx, migrateDB, options)
 	}); err != nil {
 		return err
 	}
+	return nil
+}
 
+func (rdb *RdbManager) migrateLocked(ctx context.Context, migrateDB *gorm.DB, options *gormigrate.Options) error {
+	m := gormigrate.New(migrateDB, options, rdb.Migrations)
+	// The migration job only (RunMigrate): reset the owner's default privileges first, so
+	// no table or routine the core tables or the chain create is born granting the runtime
+	// role or PUBLIC anything while pods already serve (ApplyRuntimeGrants repeats it after).
+	if rdb.applyGrantsTo != "" {
+		if err := normalizeDefaultPrivileges(ctx, migrateDB, rdb.Microservice.FunctionalArea,
+			rdb.applyGrantsTo); err != nil {
+			return err
+		}
+	}
+	// The audit journal (ADR-019) is core-owned and migrated here rather than via
+	// each service's migration list, so no per-service wiring is required. It must
+	// exist BEFORE the chain runs: a baseline that seeds rows fires the audit
+	// callbacks registered in initializePostgres, and those INSERT into it.
+	// The erasure fence (ADR-077) is core-owned for the same reason: it must exist
+	// in EVERY area's schema, and an area that forgot to create it would be an area
+	// with no fence and no error. It is migrated ahead of the chain because the
+	// fence callback registered in initializePostgres reads it on every tenant-scoped
+	// write, and a baseline that seeds tenant rows is such a write.
+	if err := migrateDB.AutoMigrate(&AuditEvent{}, &PurgedTenant{}); err != nil {
+		return err
+	}
+	if err := m.Migrate(); err != nil {
+		return err
+	}
+	if err := grantTenantPurge(ctx, migrateDB, rdb.Microservice); err != nil {
+		return err
+	}
+	// The migration job only (RunMigrate): bring the runtime role to the manifest under the
+	// same lock, after the chain, so the tables it names exist.
+	if rdb.applyGrantsTo != "" {
+		return ApplyRuntimeGrants(ctx, migrateDB, rdb.Microservice.FunctionalArea,
+			rdb.applyGrantsTo, rdb.RuntimeGrants)
+	}
+	if rdb.AfterMigrations != nil {
+		rdb.AfterMigrations(ctx, migrateDB)
+	}
 	return nil
 }
 
@@ -483,17 +534,9 @@ func (rdb *RdbManager) WithAdvisoryLock(ctx context.Context, key int64, fn func(
 	// unconfirmed release means fn may have finished WITHOUT the lock (the session ended
 	// between two guard checks). Report lock loss even when fn also failed.
 	defer func() {
-		released, uerr := releaseAdvisoryLock(conn, key)
-		if uerr == nil && released {
-			return
+		if uerr := releaseOrDiscard(conn, key); uerr != nil {
+			err = errors.Join(err, fmt.Errorf("%w (key %d): %w", ErrAdvisoryLockLost, key, uerr))
 		}
-		log.Warn().Err(uerr).Bool("released", released).Int64("key", key).
-			Msg("Could not confirm the advisory lock's release; discarding its connection, which ends the session.")
-		discardConn(conn)
-		if uerr == nil {
-			uerr = errors.New("the session no longer held the lock at release")
-		}
-		err = errors.Join(err, fmt.Errorf("%w (key %d): %w", ErrAdvisoryLockLost, key, uerr))
 	}()
 
 	// fn runs on a context the guard cancels if this session loses the lock while fn runs.
@@ -538,22 +581,11 @@ func (rdb *RdbManager) TryAdvisoryLock(ctx context.Context, key int64, fn func()
 	}
 	defer conn.Close()
 
-	var acquired bool
-	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", key).Scan(&acquired); err != nil {
-		return false, fmt.Errorf("try advisory lock: %w", err)
+	acquired, err := tryAdvisoryLock(ctx, conn, key, nil)
+	if err != nil || !acquired {
+		return false, err
 	}
-	if !acquired {
-		return false, nil
-	}
-	// Release on the same session before the connection returns to the pool, on a
-	// fresh short context so the unlock still runs when ctx was cancelled during fn.
-	defer func() {
-		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if _, err := conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", key); err != nil {
-			log.Warn().Err(err).Msg("Failed to release advisory lock; it clears when the session ends.")
-		}
-	}()
+	defer releaseOrDiscard(conn, key)
 
 	return true, fn()
 }
@@ -574,9 +606,13 @@ func (rdb *RdbManager) TryAdvisoryLock(ctx context.Context, key int64, fn func()
 // per-transaction memo, which wraps the pool and not a bare connection; a transaction on this
 // handle reads the fence on each write instead of once, which is slower and never wrong.
 //
-// fn must not use the handle after it returns. Session settings fn makes (SET statement_timeout)
-// persist on the connection, so it must undo them before it returns: the connection goes back
-// to the pool.
+// fn must not use the handle after it returns. Cleanup attempts an explicit unlock before it
+// discards anything, so the next holder does not wait on a discarded session's teardown when the
+// unlock runs; when it cannot (a server statement timeout, the 5 s cleanup deadline), release is
+// still left to that teardown. The session is discarded if its statement_timeout changed or if
+// cleanup cannot confirm that the lock was released. A cleanup failure is logged and counted in
+// devicechain_rdb_advisory_session_cleanup_failures_total, and never changes what fn returned.
+// fn must undo any other session settings it changes.
 func (rdb *RdbManager) TryAdvisoryLockSession(ctx context.Context, key int64, fn func(db *gorm.DB) error) (bool, error) {
 	sqldb, err := rdb.Database.DB()
 	if err != nil {
@@ -588,24 +624,53 @@ func (rdb *RdbManager) TryAdvisoryLockSession(ctx context.Context, key int64, fn
 	}
 	defer conn.Close()
 
-	var acquired bool
-	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", key).Scan(&acquired); err != nil {
-		return false, fmt.Errorf("try advisory lock: %w", err)
+	var statementTimeout string
+	acquired, err := tryAdvisoryLock(ctx, conn, key, &statementTimeout)
+	if err != nil || !acquired {
+		return false, err
 	}
-	if !acquired {
-		return false, nil
-	}
+	// cancelled is set when the pass failed with its context done. The driver may then have
+	// broken the pinned session itself, and a session that is already gone has released its
+	// lock on the server, so a cleanup that finds it gone is not a lost lock.
+	var cancelled bool
 	defer func() {
 		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if _, err := conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", key); err != nil {
-			log.Warn().Err(err).Msg("Failed to release advisory lock; it clears when the session ends.")
+		// Release the lock even if the session must be discarded. Closing the
+		// connection does not wait for Postgres to release its locks, so the next
+		// window could otherwise contend with the session that just finished.
+		var released bool
+		var currentTimeout string
+		err := conn.QueryRowContext(unlockCtx, "SELECT pg_advisory_unlock($1), current_setting('statement_timeout')", key).
+			Scan(&released, &currentTimeout)
+		if err != nil || !released || currentTimeout != statementTimeout {
+			discardConn(conn)
+		}
+		switch {
+		case err != nil && cancelled && (errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone)):
+			// The cancellation ended the session; the lock went with it.
+		case err != nil:
+			advisorySessionCleanupFailures.WithLabelValues(advisoryCleanupError).Inc()
+			log.Warn().Err(err).Msg("Could not confirm advisory session cleanup. Discarded the connection.")
+		case !released:
+			advisorySessionCleanupFailures.WithLabelValues(advisoryCleanupNotHeld).Inc()
+			log.Warn().Int64("key", key).Msg("The advisory session no longer held its lock at cleanup. Discarded the connection.")
 		}
 	}()
 
 	pinned := rdb.Database.Session(&gorm.Session{NewDB: true, Context: ctx})
 	pinned.Statement.ConnPool = conn
-	return true, fn(pinned)
+	err = fn(pinned)
+	if err != nil && ctx.Err() != nil {
+		// With the context done, the driver reports a statement it never sent as a bad
+		// connection, and database/sql closes the pinned session instead of retrying on
+		// another one. Say it was a cancellation, and keep what the driver said.
+		cancelled = true
+		if !errors.Is(err, ctx.Err()) {
+			err = fmt.Errorf("%w: %w", ctx.Err(), err)
+		}
+	}
+	return true, err
 }
 
 // Start component.

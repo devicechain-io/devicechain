@@ -248,3 +248,27 @@ describe('isIdentityArea', () => {
     expect(isIdentityArea('user-management/admin')).toBe(true);
   });
 });
+
+describe('an abort signal', () => {
+  it('goes to the fetch, and aborting it rejects the call with a status-0 request error', async () => {
+    const seen: Array<AbortSignal | null | undefined> = [];
+    vi.stubGlobal('fetch', vi.fn((_url: string, init: RequestInit) => {
+      seen.push(init.signal);
+      return new Promise<Response>((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
+    }));
+    const controller = new AbortController();
+    const call = gql('device-state', document, { id: 'one' }, { signal: controller.signal });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    expect(seen[0]).toBe(controller.signal);
+    controller.abort();
+    await expect(call).rejects.toMatchObject({ name: 'GraphQLRequestError', status: 0 });
+  });
+
+  it('is not added to a request that has none', async () => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ data: { test: 'ok' } }), { status: 200 }));
+    vi.stubGlobal('fetch', fetcher);
+    await gql('device-state', document, { id: 'one' });
+    const [, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
+    expect('signal' in init).toBe(false);
+  });
+});

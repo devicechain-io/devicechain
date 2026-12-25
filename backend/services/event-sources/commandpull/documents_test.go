@@ -64,7 +64,7 @@ func TestCommandPullPreservesTenantDeviceAndLimit(t *testing.T) {
 		{"globex", "d2", "c2", 1},
 	} {
 		r.calls = nil
-		cmds, err := b.Pull(t.Context(), tc.tenant, tc.device, tc.limit)
+		cmds, err := b.Pull(t.Context(), processor.PullDevice{Token: tc.device, Unit: processor.PullUnit{Tenant: tc.tenant}}, tc.limit)
 		require.NoError(t, err)
 		require.Equal(t, []documentCall{
 			{"command-delivery", tc.tenant, pullMutation, map[string]any{"deviceToken": tc.device, "limit": float64(tc.limit)}},
@@ -87,10 +87,11 @@ func TestCommandSettlementPreservesTenantAndDevice(t *testing.T) {
 		{"globex", processor.AnswerNotFound, processor.AnswerRecorded},
 	} {
 		r.calls = nil
-		ack, err := b.Ack(t.Context(), tc.tenant, "d1", "c1")
+		device := processor.PullDevice{Token: "d1", Unit: processor.PullUnit{Tenant: tc.tenant}}
+		ack, err := b.Ack(t.Context(), device, "c1")
 		require.NoError(t, err)
 		require.Equal(t, tc.ack, ack)
-		response, err := b.Respond(t.Context(), tc.tenant, "d1", "c1", true, nil, nil)
+		response, err := b.Respond(t.Context(), device, "c1", true, nil, nil)
 		require.NoError(t, err)
 		require.Equal(t, tc.response, response)
 		require.Equal(t, []documentCall{
@@ -158,15 +159,16 @@ func TestEveryCrossServiceDocumentValidates(t *testing.T) {
 	if _, err := b.Authenticate(ctx, "tenant", "credential"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.Pull(ctx, "tenant", "device", 10); err != nil {
+	device := processor.PullDevice{Token: "device", Unit: processor.PullUnit{Tenant: "tenant", DeviceID: "17", Generation: "0"}}
+	if _, err := b.Pull(ctx, device, 10); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.Ack(ctx, "tenant", "device", "command"); err != nil {
+	if _, err := b.Ack(ctx, device, "command"); err != nil {
 		t.Fatal(err)
 	}
 	payload, failure := "payload", "failure"
 	for _, value := range []*string{nil, &payload} {
-		if _, err := b.Respond(ctx, "tenant", "device", "command", false, value, &failure); err != nil {
+		if _, err := b.Respond(ctx, device, "command", false, value, &failure); err != nil {
 			t.Fatal(err)
 		}
 	}

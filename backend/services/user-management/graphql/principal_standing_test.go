@@ -59,6 +59,14 @@ func TestPrincipalStandingWire(t *testing.T) {
 				"principals":  []any{id.Email, "unknown@example.invalid", id.Email},
 				"authorities": []any{string(auth.DeviceWrite), string(auth.AlarmWrite)},
 			})
+			access := schema.Exec(ctx, `{controlHoldAccess(principal:"person@example.invalid",anchors:[])}`, "", nil)
+			if name == "device-management" {
+				require.Empty(t, access.Errors)
+				require.JSONEq(t, `{"controlHoldAccess":false}`, string(access.Data))
+			} else {
+				require.Len(t, access.Errors, 1)
+				require.Equal(t, "FORBIDDEN", access.Errors[0].Extensions["code"])
+			}
 			if name != "device-management" {
 				require.Len(t, res.Errors, 1)
 				require.Equal(t, "FORBIDDEN", res.Errors[0].Extensions["code"])

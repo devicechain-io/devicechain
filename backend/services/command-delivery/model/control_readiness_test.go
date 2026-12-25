@@ -209,3 +209,27 @@ func TestReadinessRequiresCurrentVerdictForSentCommand(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, current)
 }
+
+func TestCommandRouteEvidenceReadsDurableState(t *testing.T) {
+	api := newTestApi(t)
+	ctx := as(tenantCtx(), personClaims())
+	cmd := enqueueFor(t, api, ctx, "command", "pump")
+	db := api.RDB.DB(ctx)
+	check := func(want, subject string) {
+		out := controljournal.ReadinessEvidence{Tenant: "acme"}
+		require.NoError(t, commandRouteEvidence(db, &out, dispatchTenantEpoch{tenant: "acme"}))
+		require.Len(t, out.Routes, 4)
+		require.Equal(t, want, out.Routes[0].Route)
+		// An exact subject: the device token a customer chose must not be in it.
+		require.Equal(t, subject, out.Routes[0].Subject)
+		require.False(t, out.Routes[0].Excluded)
+	}
+	check("MARK_COMMAND_SENT", "command:claim (markCommandSent), commands it can take: 1")
+	_, won, err := api.MarkSentByToken(ctx, cmd.Token)
+	require.NoError(t, err)
+	require.True(t, won)
+	check("CONFIRM_COMMAND_DISPATCH", "command:claim (confirmCommandDispatch), commands it can take: 1")
+	other := controljournal.ReadinessEvidence{Tenant: "peer"}
+	require.NoError(t, commandRouteEvidence(api.RDB.DB(core.WithTenant(ctx, "peer")), &other, dispatchTenantEpoch{tenant: "peer"}))
+	require.Equal(t, []controljournal.RouteEvidence{{Route: "LORAWAN"}, {Route: "LWM2M"}, {Route: "SPARKPLUG"}}, other.Routes)
+}

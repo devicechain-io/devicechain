@@ -28,7 +28,10 @@ import (
 // release manifest stamp>. Cluster declarations and command flags cannot set it.
 var ApprovedBridgeRelease string
 
-const chartReleaseManifest = "devicechain.io/release-manifest"
+const (
+	chartReleaseManifest = "devicechain.io/release-manifest"
+	deviceWriterArea     = "device-management"
+)
 
 func isBridgeRelease(version string) bool {
 	v, ok := releaseCore(version)
@@ -110,6 +113,8 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 		return nil, bridgeEntryRefusal(st.Instance, fmt.Errorf("the deployed Helm revision cannot be attributed to this Instance"))
 	}
 	publishedV2 := isV2Release(rel.Chart.Metadata.AppVersion) && isV2Release(rel.Chart.Metadata.Version)
+	st.checkPauseWriterIsolation = false
+	st.majorPause = false
 	if st.ImageVersion != DefaultImageVersion {
 		return nil, fmt.Errorf("v2 entry requires the release images for this dcctl build (%s)", DefaultImageVersion)
 	}
@@ -126,6 +131,9 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 	}
 	targetImages := releaseInventory(target)
 	if publishedV2 {
+		if st.pause != nil {
+			return nil, fmt.Errorf("unexpected v2 release during pause preparation")
+		}
 		// A fresh v2 installation has no beta storage to rewrite. The deployed
 		// chart and live v2 inventory establish that this is already a v2 instance.
 		source, err := releasemanifest.Decode(rel.Chart.Metadata.Annotations[chartReleaseManifest], rel.Chart.Metadata.AppVersion)
@@ -157,7 +165,7 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 		return nil, err
 	}
 	attempt := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: fmt.Sprintf("dc-v2-entry-%x", sha256.Sum256([]byte(st.InstanceUID)))},
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: v2EntryName(st.InstanceUID)},
 		Data: map[string]string{
 			"schema": "1", "instanceUID": st.InstanceUID, "clusterUID": cp.Data["clusterUID"],
 			"crdUID": string(crd.UID), "rewriteID": cp.Data["rewriteID"],
@@ -172,20 +180,31 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 	} else if err != nil {
 		return nil, fmt.Errorf("reading the v2 entry attempt for Instance %q: %w", st.Instance, err)
 	}
-	resume := recorded != nil && recorded.DeletionTimestamp == nil && maps.Equal(recorded.Data, attempt.Data)
+	if st.pause != nil {
+		// Preparing still has the complete bridge. Repeat its normal checks
+		// (including the check under the claim) against the accepted plan.
+		if recorded == nil || recorded.UID != st.pause.entry.UID || recorded.ResourceVersion != st.pause.entry.ResourceVersion {
+			return nil, fmt.Errorf("v2 pause entry changed during preparation")
+		}
+		delete(recorded.Data, v2PauseKey)
+		if !maps.Equal(recorded.Data, attempt.Data) {
+			return nil, fmt.Errorf("v2 pause source or target changed during preparation")
+		}
+	}
+	if recorded != nil && recorded.Data[v2PauseKey] != "" {
+		return nil, fmt.Errorf("Instance %q has an unfinished v2 pause", st.Instance)
+	}
 	if st.AreaChange != nil {
 		return nil, fmt.Errorf("Instance %q must complete its v2 upgrade before changing areas", st.Instance)
 	}
-	images := []v2ReleaseImages{releaseInventory(bridge)}
-	if resume {
-		images = append(images, targetImages)
-	}
-	if err := checkV2Pods(ctx, typed, st.Instance, areas, !resume, images); err != nil {
+	if err := checkV2Pods(ctx, typed, st.Instance, areas, true, []v2ReleaseImages{releaseInventory(bridge)}); err != nil {
 		return nil, err
 	}
-	if resume || installing {
+	if installing {
 		return nil, nil
 	}
+	st.checkPauseWriterIsolation = slices.Contains(areas, deviceWriterArea)
+	st.majorPause = true
 	if recorded != nil {
 		// An attempt for other evidence or another target (a later v2.0 patch, say), and every
 		// Pod has just been shown to run only the approved bridge: nothing moved under the old
@@ -196,6 +215,20 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 	return attempt, nil
 }
 
+func v2EntryName(instanceUID string) string {
+	return fmt.Sprintf("dc-v2-entry-%x", sha256.Sum256([]byte(instanceUID)))
+}
+
+func writeV2EntryAttempt(ctx context.Context, typed kubernetes.Interface, entry *corev1.ConfigMap) error {
+	entries := typed.CoreV1().ConfigMaps(entry.Namespace)
+	if entry.ResourceVersion == "" {
+		_, err := entries.Create(ctx, entry, metav1.CreateOptions{})
+		return err
+	}
+	_, err := entries.Update(ctx, entry, metav1.UpdateOptions{})
+	return err
+}
+
 func bridgeEntryRefusal(instance string, err error) error {
 	return fmt.Errorf("Instance %q has not completed v1.18. Finish that rollout before v2.0: %w", instance, err)
 }
@@ -203,7 +236,7 @@ func bridgeEntryRefusal(instance string, err error) error {
 // checkV2Pods checks the approved release images for the area Deployments and Pods. With converged
 // it also requires every area's Deployment to have rolled out its current template, with no
 // Pod of an older ReplicaSet left, and every expected replica ready: that is the admission of
-// a first move. A retry of an admitted move (or a later v2 upgrade) checks identity only, so a
+// a first move. An upgrade within v2 checks identity only, so a
 // rollout that failed can be repaired by the upgrade that would repair it, which then waits
 // on readiness itself.
 func checkV2Pods(ctx context.Context, typed kubernetes.Interface, instance string, areas []string,
@@ -224,16 +257,27 @@ func checkV2Pods(ctx context.Context, typed kubernetes.Interface, instance strin
 	for _, deploy := range deployments.Items {
 		area := deploy.Labels[areaLabel]
 		if hasIndex {
-			image := areaImage(deploy.Spec.Template.Spec.Containers, area)
+			image := areaContainer(deploy.Spec.Template.Spec.Containers, area).Image
 			if !slices.ContainsFunc(approved, func(r v2ReleaseImages) bool { return r.matchesSpec(area, image) }) {
 				return bridgeEntryRefusal(instance, fmt.Errorf("Deployment %s in area %q must pin an approved multi-platform index digest; image is %q", deploy.Name, area, image))
 			}
 		}
+		// A paused Deployment makes no new ReplicaSet, so the pause would scale it back up from zero
+		// into the bridge's own ReplicaSet while the stores have moved to v2. Helm does not render
+		// spec.paused, so the field survives the crossing and is refused before anything stops.
+		if converged && deploy.Spec.Paused {
+			return fmt.Errorf("the %s Deployment is paused, so a new template could not roll out after the pause. Resume it with: kubectl -n %s rollout resume deployment/%s",
+				area, deploy.Namespace, deploy.Name)
+		}
 		replicas := int32(1)
-		if deploy.Spec.Replicas != nil && *deploy.Spec.Replicas > replicas {
+		if deploy.Spec.Replicas != nil && (area == deviceWriterArea || *deploy.Spec.Replicas > replicas) {
 			replicas = *deploy.Spec.Replicas
 		}
-		expected[area] = max(expected[area], replicas)
+		if area == deviceWriterArea && replicas == 0 {
+			expected[area] = 0
+		} else {
+			expected[area] = max(expected[area], replicas)
+		}
 		// Ready Pods alone are not convergence: a template changed a moment ago (reverted to
 		// an older release, say) still has every old Pod ready until the controller acts.
 		// The controller must have observed the current template and brought every replica
@@ -258,8 +302,14 @@ func checkV2Pods(ctx context.Context, typed kubernetes.Interface, instance strin
 			continue
 		}
 		area := pod.Labels[areaLabel]
+		if count, known := expected[area]; converged && area == deviceWriterArea && known && count == 0 {
+			return bridgeEntryRefusal(instance, fmt.Errorf("scaled-down device-management still has live pod %s", pod.Name))
+		}
 		observed := observeFencePod(pod, area, "", area)
-		if err := checkV2PodImage(ctx, typed, pod, area, observed.ImageDigest, approved, platforms); err != nil {
+		// A retry can meet a replacement that has not started: no node yet, or an image that
+		// has not been pulled. It has run nothing, so only the image it asks for is judged.
+		unstarted := !converged && pod.Status.Phase == corev1.PodPending && observed.ImageDigest == ""
+		if err := checkV2PodImage(ctx, typed, pod, area, observed.ImageDigest, unstarted, approved, platforms); err != nil {
 			return bridgeEntryRefusal(instance, fmt.Errorf("Pod %s in area %q %w", pod.Name, area, err))
 		}
 		if observed.runningReady() {
@@ -274,13 +324,13 @@ func checkV2Pods(ctx context.Context, typed kubernetes.Interface, instance strin
 	return nil
 }
 
-func areaImage(containers []corev1.Container, area string) string {
-	for _, container := range containers {
-		if container.Name == area {
-			return container.Image
+func areaContainer(containers []corev1.Container, area string) corev1.Container {
+	for i := range containers {
+		if containers[i].Name == area {
+			return containers[i]
 		}
 	}
-	return ""
+	return corev1.Container{}
 }
 
 type v2ReleaseImages struct {
@@ -310,9 +360,10 @@ func (r v2ReleaseImages) matchesSpec(area, image string) bool {
 }
 
 func checkV2PodImage(ctx context.Context, typed kubernetes.Interface, pod *corev1.Pod, area, digest string,
-	approved []v2ReleaseImages, platforms map[string]string,
+	unstarted bool, approved []v2ReleaseImages, platforms map[string]string,
 ) error {
-	image := areaImage(pod.Spec.Containers, area)
+	container := areaContainer(pod.Spec.Containers, area)
+	image := container.Image
 	specRefusal := fmt.Errorf("has an unknown or unapproved running image")
 	for _, r := range approved {
 		if !r.matchesSpec(area, image) {
@@ -322,15 +373,32 @@ func checkV2PodImage(ctx context.Context, typed kubernetes.Interface, pod *corev
 			continue
 		}
 		artifact := r.images[area]
-		if r.schema == releasemanifest.Schema {
-			if digest == artifact.Digest {
-				return nil
+		if unstarted {
+			// Nothing is running to compare with the manifest.
+		} else if r.schema == releasemanifest.Schema {
+			if digest != artifact.Digest {
+				continue
 			}
-			continue
+		} else if err := checkRunningIndex(ctx, typed, pod.Spec.NodeName, platforms, artifact, digest); err != nil {
+			return err
 		}
-		return checkRunningIndex(ctx, typed, pod.Spec.NodeName, platforms, artifact, digest)
+		// v2.0 always refuses the grant. A surviving v1.18 pod must already enforce
+		// the same rule before the pause can begin.
+		if area == "user-management" && isBridgeRelease(r.version) && !bridgeScopeEnforced(container.Env) {
+			return fmt.Errorf("must enforce the OAuth scope rule. Set functionalAreas.user-management.unscopedClientCredentials to enforce with v1.18 dcctl and wait for every user-management replica to roll out before upgrading to v2.0")
+		}
+		return nil
 	}
 	return specRefusal
+}
+
+func bridgeScopeEnforced(env []corev1.EnvVar) bool {
+	for _, entry := range slices.Backward(env) {
+		if entry.Name == "DC_UNSCOPED_CLIENT_CREDENTIALS" {
+			return entry.Value == "enforce" && entry.ValueFrom == nil
+		}
+	}
+	return false
 }
 
 // Runtimes may report the pulled index or the selected manifest. Even an
@@ -341,15 +409,9 @@ func checkRunningIndex(ctx context.Context, typed kubernetes.Interface, nodeName
 	if nodeName == "" {
 		return fmt.Errorf("has no node to verify the running image's platform")
 	}
-	platform, known := platforms[nodeName]
-	if !known {
-		node, err := typed.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
-		if err != nil {
-			return fmt.Errorf("cannot read node %q to verify the running image's platform: %w", nodeName, err)
-		}
-		info := node.Status.NodeInfo
-		platform = info.OperatingSystem + "/" + info.Architecture
-		platforms[nodeName] = platform
+	platform, err := runningNodePlatform(ctx, typed, nodeName, platforms)
+	if err != nil {
+		return fmt.Errorf("cannot read node %q to verify the running image's platform: %w", nodeName, err)
 	}
 	child, err := artifact.IndexChild(platform)
 	if err != nil {
@@ -357,6 +419,44 @@ func checkRunningIndex(ctx context.Context, typed kubernetes.Interface, nodeName
 	}
 	if digest != child && digest != artifact.Digest {
 		return fmt.Errorf("has running image digest %q; expected index %s or child %s for node platform %s", digest, artifact.Digest, child, platform)
+	}
+	return nil
+}
+
+func runningNodePlatform(ctx context.Context, typed kubernetes.Interface, name string, platforms map[string]string) (string, error) {
+	if platform, known := platforms[name]; known {
+		return platform, nil
+	}
+	node, err := typed.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return "", err
+	}
+	info := node.Status.NodeInfo
+	platform := ""
+	if info.OperatingSystem != "" && info.Architecture != "" {
+		platform = info.OperatingSystem + "/" + info.Architecture
+	}
+	platforms[name] = platform
+	return platform, nil
+}
+
+func precheckCutoverBeforeInstallClaim(ctx context.Context, kubeContext string) error {
+	dyn, typed, err := installClients(kubeContext)
+	if err != nil {
+		return fmt.Errorf("connecting to check the Gateway cutover: %w", err)
+	}
+	cfg, err := helmActionConfigFor(kubeContext)
+	if err != nil {
+		return err
+	}
+	instances, err := deviceChainReleases(cfg)
+	if err != nil {
+		return err
+	}
+	for _, instance := range instances {
+		if err := checkInstallCutover(ctx, dyn, typed, cfg, kubeContext, instance); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -410,6 +510,9 @@ func precheckV2Install(ctx context.Context, dyn dynamic.Interface, typed kuberne
 		}
 		source := &State{Instance: inst.Name, InstanceUID: string(inst.UID), ImageRegistry: st.ImageRegistry, ImageVersion: st.ImageVersion}
 		if _, err := checkV2Entry(ctx, typed, st.OperatorNamespace, cfg, crd, storage, source, areas, true); err != nil {
+			return err
+		}
+		if err := checkInstallCutover(ctx, dyn, typed, cfg, st.KubeContext, inst.Name); err != nil {
 			return err
 		}
 		checked[inst.Name] = true

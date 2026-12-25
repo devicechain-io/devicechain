@@ -9,16 +9,47 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"io"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/bulkevidence"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestFleetEvidencePostgresOTAVisibility(t *testing.T) {
+	p := postedSettlementPG(t)
+	db := p.api.RDB.DB(p.ctx)
+	var body bytes.Buffer
+	_, err := p.api.WriteFleetEvidenceBody(p.ctx, p.op.Token, fleetEvidenceTestIssuer, &body)
+	require.NoError(t, err)
+	require.NotZero(t, body.Len())
+
+	// The current exporter serves config.set. An OTA reader reaches format
+	// eligibility while a reader without the grant is refused before staging.
+	require.NoError(t, db.Model(p.op).Update("kind", FleetKindOTAAssign).Error)
+	weak := auth.WithClaims(p.ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Authorities: []string{string(auth.DeviceRead), string(auth.FleetExportEvidence)}})
+	state, err := p.api.FleetEvidenceStatus(weak, p.op.Token)
+	require.ErrorIs(t, err, auth.ErrForbidden)
+	require.Empty(t, state)
+	body.Reset()
+	_, err = p.api.WriteFleetEvidenceBody(weak, p.op.Token, fleetEvidenceTestIssuer, &body)
+	require.ErrorIs(t, err, auth.ErrForbidden)
+	require.Zero(t, body.Len())
+
+	reader := auth.WithClaims(p.ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Authorities: []string{string(auth.ArtifactRead)}})
+	state, err = p.api.FleetEvidenceStatus(reader, p.op.Token)
+	require.ErrorIs(t, err, ErrFleetEvidenceUnavailable)
+	require.Equal(t, FleetEvidenceOpen, state)
+	_, err = p.api.WriteFleetEvidenceBody(reader, p.op.Token, fleetEvidenceTestIssuer, &body)
+	require.ErrorIs(t, err, ErrFleetEvidenceUnavailable)
+	require.Zero(t, body.Len())
+}
 
 func captureFleetEvidencePG(t *testing.T, p *postPG) (fleetEvidenceTestBody, []byte) {
 	t.Helper()
@@ -53,7 +84,9 @@ func TestFleetEvidencePostgresApprovalAndSettlement(t *testing.T) {
 	require.NoError(t, db.Model(p.op).Update("dispatch", FleetDispatchDispatched).Error)
 	open, raw := captureFleetEvidencePG(t, p)
 	assertFleetEvidenceApproval(t, open, p.op.ContractDigest)
-	require.Equal(t, sptr("approved-value"), open.header.Intent.Value)
+	var intent bulkevidence.Intent
+	require.NoError(t, json.Unmarshal(open.header.Intent, &intent))
+	require.Equal(t, sptr("approved-value"), intent.Value)
 	require.NotContains(t, string(raw), alice.Session)
 	require.True(t, open.header.Unsettled)
 	require.Equal(t, "OPEN", open.header.EvidenceState)

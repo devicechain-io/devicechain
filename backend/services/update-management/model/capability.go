@@ -53,12 +53,13 @@ var (
 // Capability is what a verified download capability grants: one artifact, to one device, under one
 // assignment, until Expires, within one tenant.
 type Capability struct {
-	Tenant       string
-	DeviceToken  string
-	AssignmentID string
-	Digest       string
-	ArtifactTok  string
-	Expires      time.Time
+	Tenant         string
+	DeviceToken    string
+	AssignmentID   string
+	Digest         string
+	ArtifactTok    string
+	Expires        time.Time
+	UnitGeneration *int64
 }
 
 // capabilityPayload is the signed content, carried in the capability so the download handler can
@@ -72,6 +73,7 @@ type capabilityPayload struct {
 	G string `json:"g"`
 	X string `json:"x"`
 	E int64  `json:"e"`
+	U *int64 `json:"u,omitempty"`
 }
 
 // macInput is the exact byte string the signature covers: a domain tag, then every field
@@ -90,6 +92,9 @@ func macInput(p capabilityPayload) []byte {
 	put(p.G)
 	put(p.X)
 	b = binary.AppendVarint(b, p.E)
+	if p.U != nil {
+		b = binary.AppendVarint(b, *p.U)
+	}
 	return b
 }
 
@@ -244,15 +249,43 @@ func (api *Api) signingKey(ctx context.Context, tenant string) ([]byte, error) {
 // MintCapability signs a capability for one (device, assignment, artifact). The digest is the
 // artifact's, so a capability for one build of a component can never fetch another.
 func (api *Api) MintCapability(ctx context.Context, c Capability) (string, error) {
+	scope, err := api.issuers().capture(ctx)
+	if err != nil {
+		return "", err
+	}
+	return api.mintCapability(ctx, scope, c)
+}
+
+func (api *Api) mintCapability(ctx context.Context, scope issuerScope, c Capability) (string, error) {
 	if err := core.ValidateToken(c.Tenant); err != nil {
 		return "", err
 	}
+	if api.issuers().enabled && scope.TenantId != c.Tenant {
+		return "", errUpdateDeferred
+	}
+	var token string
+	_, err := api.runIssuerWork(ctx, scope, func() error {
+		key, err := api.signingKey(ctx, c.Tenant)
+		if err != nil {
+			return notIssued(err) // nothing was signed: the ticket is settled, not left open
+		}
+		token, err = api.signCapabilityWith(key, c)
+		return err
+	})
+	return token, err
+}
+
+func (api *Api) signCapability(ctx context.Context, c Capability) (string, error) {
 	key, err := api.signingKey(ctx, c.Tenant)
 	if err != nil {
 		return "", err
 	}
+	return api.signCapabilityWith(key, c)
+}
+
+func (api *Api) signCapabilityWith(key []byte, c Capability) (string, error) {
 	p := capabilityPayload{V: capabilityVersion, T: c.Tenant, D: c.DeviceToken, A: c.AssignmentID,
-		G: c.Digest, X: c.ArtifactTok, E: c.Expires.Unix()}
+		G: c.Digest, X: c.ArtifactTok, E: c.Expires.Unix(), U: c.UnitGeneration}
 	body, err := json.Marshal(p)
 	if err != nil {
 		return "", err
@@ -308,10 +341,15 @@ func (api *Api) VerifyCapability(ctx context.Context, raw, artifactToken string)
 		return nil, ErrCapabilityInvalid
 	}
 	exp := time.Unix(p.E, 0).UTC()
-	if !api.now().Before(exp) {
+	if api.CapabilityExpired(exp) {
 		return nil, ErrCapabilityExpired
 	}
-	return &Capability{Tenant: p.T, DeviceToken: p.D, AssignmentID: p.A, Digest: p.G, ArtifactTok: p.X, Expires: exp}, nil
+	return &Capability{Tenant: p.T, DeviceToken: p.D, AssignmentID: p.A, Digest: p.G, ArtifactTok: p.X, Expires: exp, UnitGeneration: p.U}, nil
+}
+
+// CapabilityExpired reports whether a verified grant has reached its expiry.
+func (api *Api) CapabilityExpired(expires time.Time) bool {
+	return !api.now().Before(expires)
 }
 
 // DownloadURL is the capability URL a device fetches: the configured public base, the artifact

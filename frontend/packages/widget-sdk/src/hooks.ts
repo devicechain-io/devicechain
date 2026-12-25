@@ -454,7 +454,8 @@ export function useMeasurementStream(
       update((prev) => fold(prev, queued, newest));
     };
 
-    return hub.subscribeWidget(datasource, {
+    const freshness = hub.boardRefresh?.watch();
+    const unsubscribe = hub.subscribeWidget(datasource, {
       next: (sample) => {
         if (pausedRef.current) {
           // Buffered, bounded: a pause that outlasts the ceiling keeps the newest.
@@ -462,6 +463,7 @@ export function useMeasurementStream(
           queueLatestRef.current[sample.name] = sample;
           return;
         }
+        freshness?.settle('ready');
         update((prev) => fold(prev, [sample]));
       },
       error: (err) => update((prev) => ({ ...prev, error: err })),
@@ -483,6 +485,10 @@ export function useMeasurementStream(
         onReconnectRef.current?.();
       },
     });
+    return () => {
+      unsubscribe();
+      freshness?.dispose();
+    };
     // `datasource` is intentionally read via `key` (value identity), not reference.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hub, key, windowSize]);

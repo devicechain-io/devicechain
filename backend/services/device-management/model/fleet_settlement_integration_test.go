@@ -396,7 +396,7 @@ BEGIN INSERT INTO settlement_row_writes VALUES (TG_TABLE_NAME); RETURN NULL; END
 	} {
 		require.NoError(t, db.Exec(ddl).Error)
 	}
-	for _, table := range []string{"fleet_operation_lines", "fleet_operation_counters", "fleet_operation_waves"} {
+	for _, table := range []string{"fleet_operation_lines", "fleet_operation_counters", "fleet_operation_waves", "fleet_operation_stripes"} {
 		require.NoError(t, db.Exec(`CREATE TRIGGER settlement_row_write AFTER UPDATE ON `+table+
 			` FOR EACH ROW EXECUTE FUNCTION settlement_row_write()`).Error)
 	}

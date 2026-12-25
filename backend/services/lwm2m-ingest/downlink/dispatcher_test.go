@@ -95,24 +95,28 @@ type addressedResponse struct {
 }
 
 type fakePublisher struct {
-	mu   sync.Mutex
-	sent []addressedResponse
-	fail bool
+	mu            sync.Mutex
+	sent          []addressedResponse
+	attemptNonces []string
+	fail          bool
 }
 
 func (p *fakePublisher) WriteToDevice(_ context.Context, deviceToken string, msgs ...messaging.Message) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.fail {
-		return errors.New("command-responses publish failed")
-	}
-	if deviceToken == "" {
+	if !p.fail && deviceToken == "" {
 		return errors.New("refusing to publish a response addressed to no device")
 	}
 	for _, m := range msgs {
 		var e responseEnvelope
 		_ = json.Unmarshal(m.Value, &e)
-		p.sent = append(p.sent, addressedResponse{device: deviceToken, env: e})
+		p.attemptNonces = append(p.attemptNonces, e.DispatchNonce)
+		if !p.fail {
+			p.sent = append(p.sent, addressedResponse{device: deviceToken, env: e})
+		}
+	}
+	if p.fail {
+		return errors.New("command-responses publish failed")
 	}
 	return nil
 }

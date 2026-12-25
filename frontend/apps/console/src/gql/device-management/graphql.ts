@@ -84,7 +84,7 @@ export type AlarmSearchCriteria = {
   originatorToken?: string | null | undefined;
   /** Entity type of the originator, for example device. Required when originatorToken is set. */
   originatorType?: string | null | undefined;
-  /** Page to return, starting at 1. Values below 1 are read as 1. */
+  /** Page to return when after is omitted, starting at 1. Values below 1 are read as 1. */
   pageNumber: number;
   /** Results per page. Below 1 means the default of 100; above 1000 is capped at 1000. */
   pageSize: number;
@@ -1076,6 +1076,20 @@ export type DeviceCredentialUpdateRequest = {
   metadata?: string | null | undefined;
 };
 
+/** Operator snapshot for one device. Supply at least one identifier. Omitted fields are cleared. */
+export type DeviceEsimSeedRequest = {
+  /** Active profile label, up to 128 characters. */
+  activeProfile?: string | null | undefined;
+  /** Connectivity provider label, up to 128 characters. */
+  connectivityProvider?: string | null | undefined;
+  /** Token of the device in this tenant. */
+  deviceToken: string;
+  /** The 32-digit eUICC identifier, including check digits. */
+  eid?: string | null | undefined;
+  /** The active profile identifier, including its check digit. */
+  iccid?: string | null | undefined;
+};
+
 /** A free-text classification field whose values in use facetValues can list. */
 export type DeviceFacet =
   /** The category field of device profiles. */
@@ -1234,11 +1248,37 @@ export type DeviceProfileUpdateRequest = {
 };
 
 /**
+ * An operator's confirmation of a replacement. An open command send or a device session that is not
+ * proven ended still refuses the replacement. In a tenant that does not enforce claims it covers two
+ * things: a command that was fetched over HTTP or taken by an adapter before the replacement, which may
+ * still run on the old or the new device and may be shown as failed, and what reaches the device outside
+ * its own MQTT session, for example through a gateway. A refusal without a confirmation names those
+ * routes, and warns when the instance does not require device authentication. A tenant that enforces
+ * claims gets no such warning when there is nothing to confirm.
+ */
+export type DeviceReplaceConfirmation = {
+  /**
+   * The tickets of the firmware messages accepted as still open, exactly as a refusal lists them.
+   * Every one that is still open must be named. Firmware meant for the old device may still be
+   * offered to the new one, without a time limit while the process of the listed pod could be
+   * running, so stop its node first.
+   */
+  openUpdates?: Array<string> | null | undefined;
+  /** Why the replacement goes ahead. Not blank, at most 1024 characters. */
+  reason: string;
+};
+
+/**
  * What a caller sends to swap the physical unit behind a device identity. It carries no device
  * identity fields on purpose: there is no token, external id, device type or name, so a replacement
  * cannot move the identity, the business key or the profile binding. Rotate credentials, not identity.
  */
 export type DeviceReplaceRequest = {
+  /**
+   * Accepts what the server cannot exclude about the old device. Needed when the tenant does not
+   * enforce claims, or when a refusal lists firmware messages that have not ended. Leave it out otherwise.
+   */
+  confirmation?: DeviceReplaceConfirmation | null | undefined;
   /**
    * The identifier the new unit presents at connect time. Optional only for ACCESS_TOKEN, where a
    * random token is minted and returned once in newCredential; required for every other type, since
@@ -1272,6 +1312,13 @@ export type DeviceReplaceRequest = {
   unitIdentifier?: string | null | undefined;
 };
 
+/** What the server knew, at a replacement, about work meant for the old device. */
+export type DeviceReplacementGuarantee =
+  /** Nothing meant for the old device can reach the new one. */
+  | 'FULL'
+  /** The actor accepted what the server could not exclude, see DeviceReplaceConfirmation. */
+  | 'OPERATOR_CONFIRMED';
+
 /** Criteria for listing device replacement records. */
 export type DeviceReplacementSearchCriteria = {
   /** Only the replacements of the device with this token. Omit for every device. */
@@ -1292,11 +1339,19 @@ export type DeviceSearchCriteria = {
   alias?: DeviceAliasInput | null | undefined;
   /** Return only devices of the device type with this token. An unknown token matches nothing. */
   deviceType?: string | null | undefined;
+  /** Match a full eUICC identifier of 32 digits. Requires device:esim:identifiers:read. */
+  eid?: string | null | undefined;
+  /** Match the observed connectivity provider label exactly. */
+  esimProvider?: string | null | undefined;
   /**
    * Return only devices earmarked for the provisioning profile with this token. An unknown
    * token matches nothing.
    */
   expectedProvisioningProfile?: string | null | undefined;
+  /** Filter by whether eSIM inventory has been recorded. */
+  hasEsim?: boolean | null | undefined;
+  /** Match a full active profile identifier of 18 to 20 digits. Requires device:esim:identifiers:read. */
+  iccid?: string | null | undefined;
   /**
    * Return only devices whose name or token contains this text, ignoring case (a name is
    * optional, so an unnamed device is found by its token). Blank matches all.
@@ -1536,6 +1591,13 @@ export type DeviceUpdateRequest = {
   /** New name, or null to clear it. */
   name?: string | null | undefined;
 };
+
+/** Origin of an eSIM inventory observation. */
+export type EsimInventorySource =
+  /** Inventory observed by the device. */
+  | 'DEVICE_REPORT'
+  /** Inventory seeded by an operator. */
+  | 'OPERATOR_SEED';
 
 /** Criteria for listing entity attributes. Every facet is optional and they AND together. */
 export type EntityAttributeSearchCriteria = {
@@ -2251,6 +2313,19 @@ export type UnregisteredIntegrationDeviceSearchCriteria = {
   pageSize: number;
 };
 
+/**
+ * Settings for in-place certificate renewal on a provisioning profile. Omitted fields keep
+ * their stored values. Explicit nulls are refused.
+ */
+export type X509RenewalPolicyInput = {
+  /** Enable or disable in-place certificate renewal. New profiles default to disabled. */
+  enabled?: boolean | null | undefined;
+  /** Seconds after expiry during which renewal is allowed, from 0 to 604800. Defaults to zero. */
+  graceSeconds?: number | null | undefined;
+  /** Retire the predecessor on the replacement's first successful grant. Defaults to false. */
+  retireOnFirstUse?: boolean | null | undefined;
+};
+
 export type AgentProposalsQueryVariables = Exact<{
   criteria: AgentProposalSearchCriteria;
 }>;
@@ -2287,6 +2362,20 @@ export type AlarmsQueryVariables = Exact<{
 
 
 export type AlarmsQuery = { alarms: { results: Array<{ id: string, token: string, originatorType: string, originatorId: string, originatorToken: string | null, alarmKey: string, metricKey: string, state: string, acknowledged: boolean, severity: string, raisedTime: string | null, clearedTime: string | null, acknowledgedTime: string | null, acknowledgedBy: string | null, lastValue: number | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+
+export type AlarmsNamedQueryVariables = Exact<{
+  criteria: AlarmSearchCriteria;
+}>;
+
+
+export type AlarmsNamedQuery = { alarms: { results: Array<{ id: string, token: string, originatorType: string, originatorId: string, originatorToken: string | null, alarmKey: string, alarmName: string | null, originatorName: string | null, metricKey: string, state: string, acknowledged: boolean, acknowledgedTime: string | null, clearedTime: string | null, severity: string, raisedTime: string | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+
+export type AlarmNamesQueryVariables = Exact<{
+  tokens: Array<string> | string;
+}>;
+
+
+export type AlarmNamesQuery = { alarmsByToken: Array<{ token: string, alarmName: string | null, originatorName: string | null }> };
 
 export type AcknowledgeAlarmMutationVariables = Exact<{
   token: string;
@@ -2754,6 +2843,13 @@ export type DeviceConfigurationQueryVariables = Exact<{
 
 export type DeviceConfigurationQuery = { deviceConfiguration: { pending: boolean, stale: boolean, undeclared: Array<string>, invalid: Array<string>, desired: { revision: number, digest: string, document: string, createdAt: string | null, actor: string } | null, reported: { revision: number | null, digest: string | null, status: string | null, errors: Array<string>, reportedAt: string | null, lastSyncAt: string | null } | null } | null };
 
+export type DeviceConfigurationSummaryQueryVariables = Exact<{
+  deviceToken: string;
+}>;
+
+
+export type DeviceConfigurationSummaryQuery = { deviceConfiguration: { pending: boolean, desired: { revision: number, createdAt: string | null } | null, reported: { status: string | null, reportedAt: string | null } | null } | null };
+
 export type DeviceConfigurationRevisionsQueryVariables = Exact<{
   deviceToken: string;
   pagination: PaginationInput;
@@ -2808,12 +2904,47 @@ export type DevicesQueryVariables = Exact<{
 
 export type DevicesQuery = { devices: { results: Array<{ id: string, token: string, name: string | null, description: string | null, externalId: string | null, metadata: string | null, createdAt: string | null, enabled: boolean, disabledAt: string | null, deviceType: { id: string, token: string, name: string | null, icon: string | null, backgroundColor: string | null, foregroundColor: string | null, borderColor: string | null } }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
+export type DevicesByTokenRowsQueryVariables = Exact<{
+  tokens: Array<string> | string;
+}>;
+
+
+export type DevicesByTokenRowsQuery = { devicesByToken: Array<{ id: string, token: string, name: string | null, description: string | null, externalId: string | null, metadata: string | null, createdAt: string | null, enabled: boolean, disabledAt: string | null, deviceType: { id: string, token: string, name: string | null, icon: string | null, backgroundColor: string | null, foregroundColor: string | null, borderColor: string | null } }> };
+
+export type DeviceNamesQueryVariables = Exact<{
+  tokens: Array<string> | string;
+}>;
+
+
+export type DeviceNamesQuery = { devicesByToken: Array<{ token: string, name: string | null }> };
+
 export type DeviceByTokenQueryVariables = Exact<{
   tokens: Array<string> | string;
 }>;
 
 
 export type DeviceByTokenQuery = { devicesByToken: Array<{ id: string, token: string, name: string | null, description: string | null, externalId: string | null, metadata: string | null, createdAt: string | null, enabled: boolean, disabledAt: string | null, aliases: Array<{ scheme: string, value: string }> | null, gateway: { token: string, name: string | null } | null, deviceType: { id: string, token: string, name: string | null, icon: string | null, backgroundColor: string | null, foregroundColor: string | null, borderColor: string | null } }> };
+
+export type DeviceInstalledPositionQueryVariables = Exact<{
+  tokens: Array<string> | string;
+}>;
+
+
+export type DeviceInstalledPositionQuery = { devicesByToken: Array<{ installedPosition: { latitude: number, longitude: number } | null }> };
+
+export type DeviceEsimQueryVariables = Exact<{
+  tokens: Array<string> | string;
+}>;
+
+
+export type DeviceEsimQuery = { devicesByToken: Array<{ esim: { eid: string | null, iccid: string | null, activeProfile: string | null, connectivityProvider: string | null, source: EsimInventorySource, observedAt: string } | null }> };
+
+export type SeedDeviceEsimMutationVariables = Exact<{
+  request: DeviceEsimSeedRequest;
+}>;
+
+
+export type SeedDeviceEsimMutation = { seedDeviceEsim: boolean };
 
 export type DeviceTokenQuarantineQueryVariables = Exact<{
   token: string;
@@ -3503,7 +3634,15 @@ export type ProvisioningProfileByTokenQueryVariables = Exact<{
 }>;
 
 
-export type ProvisioningProfileByTokenQuery = { provisioningProfilesByToken: Array<{ id: string, token: string, name: string | null, description: string | null, provisionKey: string, strategy: string, credentialType: string, enabled: boolean, expiresAt: string | null, maxDevices: number | null, provisionedDeviceCount: number, secretIssued: boolean, createdAt: string | null, updatedAt: string | null, deviceType: { id: string, token: string, name: string | null }, trustAnchor: { token: string, name: string | null } | null }> };
+export type ProvisioningProfileByTokenQuery = { provisioningProfilesByToken: Array<{ id: string, token: string, name: string | null, description: string | null, provisionKey: string, strategy: string, credentialType: string, enabled: boolean, expiresAt: string | null, maxDevices: number | null, provisionedDeviceCount: number, secretIssued: boolean, x509RenewalEnabled: boolean, x509RenewalGraceSeconds: number, x509RetireOnFirstUse: boolean, createdAt: string | null, updatedAt: string | null, deviceType: { id: string, token: string, name: string | null }, trustAnchor: { token: string, name: string | null } | null }> };
+
+export type SetProvisioningProfileRenewalMutationVariables = Exact<{
+  token: string;
+  input: X509RenewalPolicyInput;
+}>;
+
+
+export type SetProvisioningProfileRenewalMutation = { setProvisioningProfileRenewal: { x509RenewalEnabled: boolean, x509RenewalGraceSeconds: number, x509RetireOnFirstUse: boolean } };
 
 export type CreateProvisioningProfileMutationVariables = Exact<{
   request?: ProvisioningProfileCreateRequest | null | undefined;
@@ -3608,14 +3747,43 @@ export type DeviceReplacementsQueryVariables = Exact<{
 }>;
 
 
-export type DeviceReplacementsQuery = { deviceReplacements: { results: Array<{ id: string, occurredTime: string, actor: string, reason: string | null, unitIdentifier: string | null, retiredCredentialTokens: Array<string>, newCredentialToken: string, newCredentialType: string, device: { id: string, token: string } }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+export type DeviceReplacementsQuery = { deviceReplacements: { results: Array<{ id: string, occurredTime: string, actor: string, reason: string | null, unitIdentifier: string | null, retiredCredentialTokens: Array<string>, newCredentialToken: string, newCredentialType: string, guarantee: DeviceReplacementGuarantee | null, confirmationReason: string | null, openUpdates: Array<{ ticket: string, podUid: string }> | null, device: { id: string, token: string } }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+
+export type DeviceReplacementsPreviousQueryVariables = Exact<{
+  criteria: DeviceReplacementSearchCriteria;
+}>;
+
+
+export type DeviceReplacementsPreviousQuery = { deviceReplacements: { results: Array<{ id: string, occurredTime: string, actor: string, reason: string | null, unitIdentifier: string | null, retiredCredentialTokens: Array<string>, newCredentialToken: string, newCredentialType: string, device: { id: string, token: string } }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
 export type ReplaceDeviceMutationVariables = Exact<{
   request: DeviceReplaceRequest;
 }>;
 
 
-export type ReplaceDeviceMutation = { replaceDevice: { retiredCredentialTokens: Array<string>, device: { id: string, token: string }, replacement: { id: string, occurredTime: string, actor: string, reason: string | null, unitIdentifier: string | null }, newCredential: { id: string, token: string, credentialType: string, credentialId: string } } };
+export type ReplaceDeviceMutation = { replaceDevice: { retiredCredentialTokens: Array<string>, sessionsEnded: boolean, device: { id: string, token: string }, replacement: { id: string, occurredTime: string, actor: string, reason: string | null, unitIdentifier: string | null }, newCredential: { id: string, token: string, credentialType: string, credentialId: string } } };
+
+export type ReplaceDevicePreviousMutationVariables = Exact<{
+  request: DeviceReplaceRequest;
+}>;
+
+
+export type ReplaceDevicePreviousMutation = { replaceDevice: { retiredCredentialTokens: Array<string>, device: { id: string, token: string }, replacement: { id: string, occurredTime: string, actor: string, reason: string | null, unitIdentifier: string | null }, newCredential: { id: string, token: string, credentialType: string, credentialId: string } } };
+
+export type DeviceReplacementOperationQueryVariables = Exact<{
+  deviceToken: string;
+}>;
+
+
+export type DeviceReplacementOperationQuery = { deviceReplacementOperation: { operation: string, actor: string, committed: boolean, reason: string } | null };
+
+export type ResumeDeviceReplacementMutationVariables = Exact<{
+  operation: string;
+  request: DeviceReplaceRequest;
+}>;
+
+
+export type ResumeDeviceReplacementMutation = { resumeDeviceReplacement: { replacement: { id: string, newCredentialToken: string, retiredCredentialTokens: Array<string> }, newCredential: { id: string, token: string, credentialType: string, credentialId: string } | null } };
 
 export type DeviceTrustAnchorsQueryVariables = Exact<{
   criteria: DeviceTrustAnchorSearchCriteria;
@@ -3783,6 +3951,43 @@ export const AlarmsDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<AlarmsQuery, AlarmsQueryVariables>;
+export const AlarmsNamedDocument = new TypedDocumentString(`
+    query AlarmsNamed($criteria: AlarmSearchCriteria!) {
+  alarms(criteria: $criteria) {
+    results {
+      id
+      token
+      originatorType
+      originatorId
+      originatorToken
+      alarmKey
+      alarmName
+      originatorName
+      metricKey
+      state
+      acknowledged
+      acknowledgedTime
+      clearedTime
+      severity
+      raisedTime
+    }
+    pagination {
+      pageStart
+      pageEnd
+      totalRecords
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<AlarmsNamedQuery, AlarmsNamedQueryVariables>;
+export const AlarmNamesDocument = new TypedDocumentString(`
+    query AlarmNames($tokens: [String!]!) {
+  alarmsByToken(tokens: $tokens) {
+    token
+    alarmName
+    originatorName
+  }
+}
+    `) as unknown as TypedDocumentString<AlarmNamesQuery, AlarmNamesQueryVariables>;
 export const AcknowledgeAlarmDocument = new TypedDocumentString(`
     mutation AcknowledgeAlarm($token: String!) {
   acknowledgeAlarm(token: $token) {
@@ -5008,6 +5213,21 @@ export const DeviceConfigurationDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<DeviceConfigurationQuery, DeviceConfigurationQueryVariables>;
+export const DeviceConfigurationSummaryDocument = new TypedDocumentString(`
+    query DeviceConfigurationSummary($deviceToken: String!) {
+  deviceConfiguration(deviceToken: $deviceToken) {
+    pending
+    desired {
+      revision
+      createdAt
+    }
+    reported {
+      status
+      reportedAt
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<DeviceConfigurationSummaryQuery, DeviceConfigurationSummaryQueryVariables>;
 export const DeviceConfigurationRevisionsDocument = new TypedDocumentString(`
     query DeviceConfigurationRevisions($deviceToken: String!, $pagination: PaginationInput!) {
   deviceConfigurationRevisions(deviceToken: $deviceToken, pagination: $pagination) {
@@ -5124,6 +5344,38 @@ export const DevicesDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<DevicesQuery, DevicesQueryVariables>;
+export const DevicesByTokenRowsDocument = new TypedDocumentString(`
+    query DevicesByTokenRows($tokens: [String!]!) {
+  devicesByToken(tokens: $tokens) {
+    id
+    token
+    name
+    description
+    externalId
+    metadata
+    createdAt
+    enabled
+    disabledAt
+    deviceType {
+      id
+      token
+      name
+      icon
+      backgroundColor
+      foregroundColor
+      borderColor
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<DevicesByTokenRowsQuery, DevicesByTokenRowsQueryVariables>;
+export const DeviceNamesDocument = new TypedDocumentString(`
+    query DeviceNames($tokens: [String!]!) {
+  devicesByToken(tokens: $tokens) {
+    token
+    name
+  }
+}
+    `) as unknown as TypedDocumentString<DeviceNamesQuery, DeviceNamesQueryVariables>;
 export const DeviceByTokenDocument = new TypedDocumentString(`
     query DeviceByToken($tokens: [String!]!) {
   devicesByToken(tokens: $tokens) {
@@ -5156,6 +5408,35 @@ export const DeviceByTokenDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<DeviceByTokenQuery, DeviceByTokenQueryVariables>;
+export const DeviceInstalledPositionDocument = new TypedDocumentString(`
+    query DeviceInstalledPosition($tokens: [String!]!) {
+  devicesByToken(tokens: $tokens) {
+    installedPosition {
+      latitude
+      longitude
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<DeviceInstalledPositionQuery, DeviceInstalledPositionQueryVariables>;
+export const DeviceEsimDocument = new TypedDocumentString(`
+    query DeviceESIM($tokens: [String!]!) {
+  devicesByToken(tokens: $tokens) {
+    esim {
+      eid
+      iccid
+      activeProfile
+      connectivityProvider
+      source
+      observedAt
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<DeviceEsimQuery, DeviceEsimQueryVariables>;
+export const SeedDeviceEsimDocument = new TypedDocumentString(`
+    mutation SeedDeviceEsim($request: DeviceESIMSeedRequest!) {
+  seedDeviceEsim(request: $request)
+}
+    `) as unknown as TypedDocumentString<SeedDeviceEsimMutation, SeedDeviceEsimMutationVariables>;
 export const DeviceTokenQuarantineDocument = new TypedDocumentString(`
     query DeviceTokenQuarantine($token: String!) {
   deviceTokenQuarantine(token: $token) {
@@ -6580,6 +6861,9 @@ export const ProvisioningProfileByTokenDocument = new TypedDocumentString(`
     maxDevices
     provisionedDeviceCount
     secretIssued
+    x509RenewalEnabled
+    x509RenewalGraceSeconds
+    x509RetireOnFirstUse
     createdAt
     updatedAt
     deviceType {
@@ -6594,6 +6878,15 @@ export const ProvisioningProfileByTokenDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<ProvisioningProfileByTokenQuery, ProvisioningProfileByTokenQueryVariables>;
+export const SetProvisioningProfileRenewalDocument = new TypedDocumentString(`
+    mutation SetProvisioningProfileRenewal($token: String!, $input: X509RenewalPolicyInput!) {
+  setProvisioningProfileRenewal(token: $token, input: $input) {
+    x509RenewalEnabled
+    x509RenewalGraceSeconds
+    x509RetireOnFirstUse
+  }
+}
+    `) as unknown as TypedDocumentString<SetProvisioningProfileRenewalMutation, SetProvisioningProfileRenewalMutationVariables>;
 export const CreateProvisioningProfileDocument = new TypedDocumentString(`
     mutation CreateProvisioningProfile($request: ProvisioningProfileCreateRequest) {
   createProvisioningProfile(request: $request) {
@@ -6795,6 +7088,12 @@ export const DeviceReplacementsDocument = new TypedDocumentString(`
       retiredCredentialTokens
       newCredentialToken
       newCredentialType
+      guarantee
+      confirmationReason
+      openUpdates {
+        ticket
+        podUid
+      }
       device {
         id
         token
@@ -6808,6 +7107,31 @@ export const DeviceReplacementsDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<DeviceReplacementsQuery, DeviceReplacementsQueryVariables>;
+export const DeviceReplacementsPreviousDocument = new TypedDocumentString(`
+    query DeviceReplacementsPrevious($criteria: DeviceReplacementSearchCriteria!) {
+  deviceReplacements(criteria: $criteria) {
+    results {
+      id
+      occurredTime
+      actor
+      reason
+      unitIdentifier
+      retiredCredentialTokens
+      newCredentialToken
+      newCredentialType
+      device {
+        id
+        token
+      }
+    }
+    pagination {
+      pageStart
+      pageEnd
+      totalRecords
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<DeviceReplacementsPreviousQuery, DeviceReplacementsPreviousQueryVariables>;
 export const ReplaceDeviceDocument = new TypedDocumentString(`
     mutation ReplaceDevice($request: DeviceReplaceRequest!) {
   replaceDevice(request: $request) {
@@ -6829,9 +7153,61 @@ export const ReplaceDeviceDocument = new TypedDocumentString(`
       credentialId
     }
     retiredCredentialTokens
+    sessionsEnded
   }
 }
     `) as unknown as TypedDocumentString<ReplaceDeviceMutation, ReplaceDeviceMutationVariables>;
+export const ReplaceDevicePreviousDocument = new TypedDocumentString(`
+    mutation ReplaceDevicePrevious($request: DeviceReplaceRequest!) {
+  replaceDevice(request: $request) {
+    device {
+      id
+      token
+    }
+    replacement {
+      id
+      occurredTime
+      actor
+      reason
+      unitIdentifier
+    }
+    newCredential {
+      id
+      token
+      credentialType
+      credentialId
+    }
+    retiredCredentialTokens
+  }
+}
+    `) as unknown as TypedDocumentString<ReplaceDevicePreviousMutation, ReplaceDevicePreviousMutationVariables>;
+export const DeviceReplacementOperationDocument = new TypedDocumentString(`
+    query DeviceReplacementOperation($deviceToken: String!) {
+  deviceReplacementOperation(deviceToken: $deviceToken) {
+    operation
+    actor
+    committed
+    reason
+  }
+}
+    `) as unknown as TypedDocumentString<DeviceReplacementOperationQuery, DeviceReplacementOperationQueryVariables>;
+export const ResumeDeviceReplacementDocument = new TypedDocumentString(`
+    mutation ResumeDeviceReplacement($operation: String!, $request: DeviceReplaceRequest!) {
+  resumeDeviceReplacement(operation: $operation, request: $request) {
+    replacement {
+      id
+      newCredentialToken
+      retiredCredentialTokens
+    }
+    newCredential {
+      id
+      token
+      credentialType
+      credentialId
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<ResumeDeviceReplacementMutation, ResumeDeviceReplacementMutationVariables>;
 export const DeviceTrustAnchorsDocument = new TypedDocumentString(`
     query DeviceTrustAnchors($criteria: DeviceTrustAnchorSearchCriteria!) {
   deviceTrustAnchors(criteria: $criteria) {

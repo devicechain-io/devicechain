@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { NumberField } from '@/components/ui/number-field';
 import '@/i18n/lazy/automationReview';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -15,7 +16,6 @@ import { serverErrorCode } from '@/i18n/signInError';
 import { StepUpPrompt } from '@/routes/approvals/shared';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Input } from '@/components/ui/input';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { ErrorState } from '@/components/ui/error-state';
 import { reviewErrorKey } from './shared';
@@ -73,13 +73,13 @@ export function ProtectionSection({ profileToken }: { profileToken: string }) {
       {write && <Button disabled={busy} onClick={() => { setSettings({ ...policy.effective }); setEditing(true); }}>{t('editProtection')}</Button>}
       {write && editing && settings && <form className="space-y-3" onSubmit={e => { e.preventDefault(); void act('save'); }}>
         <label className="block"><Checkbox checked={settings.required} onCheckedChange={checked => setSettings({ ...settings, required: checked === true })} /> {t('requireReview')}</label>
-        <label className="block">{t('requiredApprovals')}<Input type="number" min={1} max={2} required value={settings.requiredApprovals}
-          onChange={e => setSettings({ ...settings, requiredApprovals: Number(e.target.value) })} /></label>
+        <label className="block">{t('requiredApprovals')}<NumberField min={1} max={2} required value={settings.requiredApprovals}
+          onValueChange={(raw) => setSettings({ ...settings, requiredApprovals: Number(raw) })} /></label>
         <label className="block"><Checkbox checked={settings.allowSelfApproval} onCheckedChange={checked => setSettings({ ...settings, allowSelfApproval: checked === true })} /> {t('allowSelfApproval')}</label>
-        <label className="block">{t('approvalHours')}<Input type="number" min={0.25} max={168} step={ANY_STEP} required value={settings.approvalTtlSeconds / 3600}
-          onChange={e => setSettings({ ...settings, approvalTtlSeconds: Math.round(Number(e.target.value) * 3600) })} /></label>
-        <label className="block">{t('factorMinutes')}<Input type="number" min={1} max={60} step={ANY_STEP} required value={settings.stepUpMaxAgeSeconds / 60}
-          onChange={e => setSettings({ ...settings, stepUpMaxAgeSeconds: Math.round(Number(e.target.value) * 60) })} /></label>
+        <label className="block">{t('approvalHours')}<NumberField min={0.25} max={168} step={ANY_STEP} required value={settings.approvalTtlSeconds / 3600}
+          onValueChange={(raw) => setSettings({ ...settings, approvalTtlSeconds: Math.round(Number(raw) * 3600) })} /></label>
+        <label className="block">{t('factorMinutes')}<NumberField min={1} max={60} step={ANY_STEP} required value={settings.stepUpMaxAgeSeconds / 60}
+          onValueChange={(raw) => setSettings({ ...settings, stepUpMaxAgeSeconds: Math.round(Number(raw) * 60) })} /></label>
         <Button type="submit" disabled={busy}>{t('saveProtection')}</Button>
         <Button type="button" variant="outline" disabled={busy} onClick={() => setEditing(false)}>{t('cancel')}</Button>
       </form>}

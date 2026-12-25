@@ -42,6 +42,8 @@ curl -s https://docs.devicechain.io/schema/device-management.graphql
 
 ## Endpoints {#endpoints}
 
+Solicita `tenantName` junto con `tenant` en la lista de membresías de user-management que devuelven el inicio de sesión con contraseña, la verificación de MFA, el inicio de sesión único, la aceptación de una invitación o `identityMemberships`. Muestra el nombre y conserva `tenant` como el ID que se pasa a `selectTenant`. Un nombre nulo indica que el tenant no tiene nombre, no existe, está inactivo o no está disponible para la sesión actual. En ese caso, muestra el ID. Vuelve a llamar a `identityMemberships` para leer el nombre actualizado de un tenant renombrado.
+
 La consola y el visor de paneles responden a un HTTP 401 autenticado con una renovación forzada
 del token de inquilino y una repetición de la misma operación. Si el servidor rechaza la renovación o
 se recibe otro 401, finalizan esa sesión. Si la renovación falla de forma transitoria (sin
@@ -71,9 +73,9 @@ son `https://<tu-host>/api/<area>/graphql`:
 | `notification-management` | canales y políticas de notificación |
 | `update-management` | actualizaciones por aire: el catálogo de artefactos, las asignaciones a dispositivos y los despliegues por grupo. Los perfiles `default` y `full` incluyen el área; los despliegues con `telemetry` o `ingest-only` deben habilitarla (consulta más abajo) |
 | `ai-inference` | una única llamada, `inferRuleCandidate`, que respalda la autoría de reglas en lenguaje natural — presente solo cuando el servicio opcional de inferencia está habilitado |
-| `automation` | Preview. Cuando el área está desplegada, `/api/automation/graphql` sirve las intenciones declaradas, las evaluaciones en sombra, los recuentos de configuración y los eventos de intención |
+| `automation` | Cuando el área está desplegada, `/api/automation/graphql` sirve las intenciones declaradas, las evaluaciones en sombra, los recuentos de configuración y los eventos de intención |
 
-En Preview, `deviceCapabilityDiscovery(deviceToken:)` en `device-management` lee los enlaces de la versión publicada y activa del perfil de un dispositivo, y requiere `device:read` sin restricción de ámbito. Cuando la autoría de capacidades está habilitada, `setDeviceProfileCapabilityBindings` reemplaza los enlaces del borrador usando la revisión actual y requiere `device:write` sin restricción de ámbito.
+`deviceCapabilityDiscovery(deviceToken:)` en `device-management` lee los enlaces de la versión publicada y activa del perfil de un dispositivo, y requiere `device:read` sin restricción de ámbito. Cuando la autoría de capacidades está habilitada, `setDeviceProfileCapabilityBindings` reemplaza los enlaces del borrador usando la revisión actual y requiere `device:write` sin restricción de ámbito.
 
 El **reconocimiento delegado de alarmas (Preview)** en `device-management` permite proponer el reconocimiento de alarmas de un solo cliente. Use `previewDelegatedAlarmAck` y pase los mismos datos y el resumen devuelto a `submitDelegatedAlarmAck` con un identificador de solicitud único. Consulte sus comprobantes con `delegatedAlarmAckReceipt` o `delegatedAlarmAckReceipts`. Otra persona usa `delegatedAlarmAckForReview` y luego `approveDelegatedAlarmAck` o `rejectDelegatedAlarmAck`. Solo la aprobación reconoce las alarmas.
 
@@ -84,12 +86,12 @@ inquilino. Están autorizados para el superusuario o el operador:
 |---|---|
 | `/api/user-management/admin/graphql` | la API de administración de instancia — directorio de identidades, membresías, catálogo de roles, registro de inquilinos y niveles |
 | `/api/user-management/settings/graphql` | ajustes de instancia |
-| `/api/ai-inference/admin/graphql` | proveedores de inferencia registrados por el operador y solicitudes de inferencia admitidas por día (`tenantInferenceUsage`, Preview) |
-| `/api/outbound-connectors/admin/graphql` | intentos diarios de envío de conectores (`tenantConnectorUsage`, Preview) |
+| `/api/ai-inference/admin/graphql` | proveedores de inferencia registrados por el operador y solicitudes de inferencia admitidas por día (`tenantInferenceUsage`) |
+| `/api/outbound-connectors/admin/graphql` | intentos diarios de envío de conectores (`tenantConnectorUsage`) |
 | `/api/event-management/admin/graphql` | uso de eventos por inquilino (`tenantEventUsage`), de solo lectura, para operadores |
-| `/api/device-management/admin/graphql` | el emisor de evidencia de cambios masivos: inicializarlo y publicar su documento de confianza público (Preview) |
+| `/api/device-management/admin/graphql` | inicialización del emisor de evidencia de cambios masivos y publicación de su documento de confianza público |
 
-Ambas consultas de uso en vista previa requieren `usage:read`. Indique `tenant`, `from` y `to` para un máximo de 366 días UTC, incluidas ambas fechas (`YYYY-MM-DD`). Cada `count` es un límite inferior por fecha de registro (`quality` vale `LOWER_BOUND`). Un cero puede indicar que faltan registros.
+Ambas consultas de uso requieren `usage:read`. Indique `tenant`, `from` y `to` para un máximo de 366 días UTC, incluidas ambas fechas (`YYYY-MM-DD`). Cada `count` es un límite inferior expresado como número entero por fecha de registro (`quality` vale `LOWER_BOUND`). Un cero puede indicar que faltan registros.
 
 Cada solicitud `tenantEventUsage` lee los totales diarios y `complete` desde la misma instantánea de la base de datos. `complete=true` significa que las 24 agregaciones horarias están finalizadas; un evento almacenado después de que su hora se finalizara no se cuenta.
 
@@ -140,23 +142,14 @@ si nunca lo hará, `abandonUnknownUpdate(assignmentToken, reason)` la cierra com
 deja constancia del cambio a su nombre y avisa al dispositivo. No averigua qué ejecuta el dispositivo, que puede estar en
 cualquiera de las dos versiones, así que comprueba su inventario antes de dar por buena una u otra. [Actualizaciones over-the-air](../concepts/over-the-air-updates.md) describe el ciclo de vida y los ajustes. El contenido del artefacto no viaja por GraphQL:
 se sube con `PUT /api/update-management/updates/artifacts/{token}/content`, autenticado con un token
-de acceso del inquilino que tenga `artifact:write`. El chart da a esa ruta un Ingress propio, con el límite de cuerpo de petición fijado por
-`ingress.uploadMaxBodySize` (por defecto `1g`) y el almacenamiento en búfer de la petición desactivado. En el front end
-Gateway, que usa una instalación nueva, lo hace en su lugar la propia instalación del controlador: Traefik transmite el
-cuerpo sin límite y el servicio aplica el suyo. Con
-cualquier otro controlador de ingress, fija lo mismo en esa ruta: para ingress-nginx,
-`nginx.ingress.kubernetes.io/proxy-body-size` igual o superior a su artefacto más grande, y
-`nginx.ingress.kubernetes.io/proxy-request-buffering: "off"`. Sin lo segundo, nginx lee todo el cuerpo a disco
-antes de que el servicio vea la petición, de modo que el token no se comprueba hasta que ha llegado la imagen
-entera.
+de acceso del inquilino que tenga `artifact:write`. El Gateway sirve esa ruta sin límite de cuerpo ni búfer: Traefik transmite el cuerpo en flujo y el servicio aplica su propio límite, de modo que el token se comprueba antes de leer la imagen. Si enrutas la API con un controlador propio, asegúrate de que no guarde el cuerpo de la petición en disco antes de que el servicio la vea, y de que su límite de cuerpo sea igual o superior a tu artefacto más grande.
 
 Un dispositivo descarga un artefacto asignado desde `GET /api/update-management/updates/download/{artifact}?cap=...`.
 La petición no lleva ninguna credencial del inquilino: `cap` es una capacidad que la plataforma envió al
 dispositivo por su sesión MQTT autenticada, que nombra un artefacto para un dispositivo bajo una asignación y
 caduca en menos de quince minutos. Un dispositivo que necesite más tiempo la pide de nuevo y recibe una capacidad
-nueva para el mismo artefacto. Como `cap` va en la cadena de consulta, el chart publica esta ruta en un Ingress propio con el
-registro de accesos de ingress-nginx desactivado; con cualquier otro controlador de ingress, asegúrate de que la cadena de
-consulta de `/api/update-management/updates/download/` no se escriba en un registro de accesos. El endpoint responde a las peticiones `Range` con `206`, de modo que una descarga
+nueva para el mismo artefacto. Como `cap` va en la cadena de consulta, no debe llegar a un registro de accesos. El registro de accesos de Traefik está desactivado por defecto; si lo activas, o pones otro proxy delante, asegúrate de que la cadena de
+consulta de `/api/update-management/updates/download/` no se escriba en él. El endpoint responde a las peticiones `Range` con `206`, de modo que una descarga
 interrumpida continúa donde se detuvo, y rechaza una capacidad falsificada, caducada o que ya no está vigente antes
 de leer nada del artefacto. La URL pública a la que se envía a un dispositivo es `updates.downloadBaseUrl`. Si no la
 fija, el chart la deriva del host del ingress de la instancia como `<origen>/api/update-management`; una instancia
@@ -792,9 +785,8 @@ Algunos rechazos parecen similares y no llevan `CONFLICT`:
 
 - Un guardado rechazado porque el registro cambió desde que lo leíste ("modified by another writer;
   reload and try again") es una escritura obsoleta, no un duplicado.
-- El token de un inquilino eliminado queda reservado hasta que termina la eliminación. Crear un
-  inquilino con él se rechaza sin `CONFLICT`, porque el token no lo tiene un inquilino que puedas
-  usar.
+- El token de un inquilino eliminado queda retirado de forma permanente. El servicio actual
+  rechaza su uso con `TENANT_DELETED`. Un duplicado exacto de un inquilino activo devuelve `CONFLICT`.
 - Crear un comando con un token que ya está en uso no se rechaza: recibes el comando original.
   Consulta [Emite un comando](../guides/sending-commands.md#issue-it).
 - Eliminar un registro al que otros registros todavía se refieren lleva `REFERENCE_VIOLATION`.
@@ -964,6 +956,14 @@ El token de un grupo eliminado queda retirado igual que el de un cliente, porque
 miembros y estos registros nombran al grupo por su token. `createEntityGroup` con un token retirado
 responde `INVALID_VALUE`.
 
+### Creación de tenants {#creating-tenants}
+
+En la API de administración de la instancia, omite `createTenant.request.token` o envía null para generar un UUIDv4.
+Cada solicitud de este tipo puede crear un tenant distinto. Si el cliente puede reintentar, genera y guarda su
+propio UUID antes de la primera solicitud y vuelve a enviar el mismo valor. Un duplicado exacto de un ID vigente devuelve
+`CONFLICT`. Una variante con otras mayúsculas o minúsculas devuelve `TENANT_TOKEN_CASE_MISMATCH`. Un ID retirado devuelve
+`TENANT_DELETED`. Usa un ID explícito mientras los pods de versiones anteriores sigan atendiendo solicitudes.
+
 ### Rechazos al administrar un tenant {#tenant-administration-refusals}
 
 Los administradores de un tenant gestionan sus miembros, invitaciones y roles a través de la API de
@@ -1024,7 +1024,7 @@ mutation Verify($challenge: String!, $code: String!) {
 
 `verifyMfa` devuelve lo mismo que `login`, y el cliente continúa con `selectTenant` como antes. `code` es el código de seis dígitos de la aplicación o un código de recuperación (`ABCD-EFGH-JKMN-PQRS`, en mayúsculas o minúsculas, con o sin guiones). Un desafío dura cinco minutos, admite cinco intentos e inicia sesión una sola vez.
 
-**Verificación adicional dentro de la sesión (Vista previa: puede cambiar en una versión menor).** Si una aprobación de agente o una relajación de política devuelve `STEP_UP_REQUIRED`, envía tu propio token de acceso del inquilino en `Authorization: Bearer ...` y tu token de actualización de la consola con un código nuevo del autenticador:
+**Verificación adicional dentro de la sesión.** Si una aprobación de agente o una relajación de política devuelve `STEP_UP_REQUIRED`, envía tu propio token de acceso del inquilino en `Authorization: Bearer ...` y tu token de actualización de la consola con un código nuevo del autenticador:
 
 ```graphql
 mutation StepUp($refreshToken: String!, $code: String!) {
@@ -1347,14 +1347,14 @@ Cuando se dispare la alerta, lo más probable es que alguien esté probando much
 
 `SECRET_RESUPPLY_REQUIRED` indica que una actualización cambiaría el destino o la presentación de una credencial almacenada. En `updateConnector`, `updateNotificationChannel` o `updateAiProvider`, vuelve a enviar `secret` en la misma solicitud o bórralo con `secret: null`. Para restaurar un conector con otro destino, usa `updateConnector` con la configuración de destino y su credencial.
 
-## Preparación de cambios masivos (Preview) {#fleet-operation-readiness}
+## Preparación de cambios masivos {#fleet-operation-readiness}
 
 En v1.10, las operaciones de flota de dispositivos se llaman **cambios masivos**. Utiliza `bulkChangeReadiness: BulkChangeReadiness!`
 y `BulkChangeEnforcement`. La consulta obsoleta `fleetOperationReadiness` y sus tipos
 `FleetOperationReadiness` / `FleetOperationEnforcement` siguen funcionando para clientes v1.9.
 `dcctl fleet-op readiness` también sigue funcionando y escribe un aviso de una línea en stderr.
 
-Preview. El plano de datos por inquilino de device-management ofrece `bulkChangeReadiness`
+El plano de datos por inquilino de device-management ofrece `bulkChangeReadiness`
 a quienes tienen `fleet:operate`; rechaza a los miembros con ámbito limitado. Informa de la
 versión del protocolo de escritura, el estado actual de cumplimiento en la base de datos, los
 tipos de operación ejecutables y un recuento actualizado de filas huérfanas de atributos y
@@ -1364,15 +1364,15 @@ la versión que instale el cumplimiento, que es v1.10: cuando una instancia term
 ella, el cumplimiento devuelve `ENFORCED`. Un error de lectura del catálogo devuelve `UNREADABLE`
 y conserva los demás datos. Solo un trigger habilitado `ALWAYS` cuenta como `ENFORCED`;
 los modos ordinario, solo réplica y deshabilitado devuelven `DISABLED`. La ausencia o falta de
-coincidencia devuelve `NOT_INSTALLED`. La consulta cuenta filas, así que trátela como un diagnóstico que se ejecuta cuando se necesita la respuesta, no como algo que consultar periódicamente. El plazo de vista previa comienza en v1.9.
+coincidencia devuelve `NOT_INSTALLED`. La consulta cuenta filas, así que trátela como un diagnóstico que se ejecuta cuando se necesita la respuesta, no como algo que consultar periódicamente. La comprobación de preparación entró en vista previa en v1.9 y está cubierta desde v1.11.
 
 Desde la v1.10, `executableKinds` incluye `config.set` cuando la aplicación es `ENFORCED` y el
 recuento de filas huérfanas es cero, los mismos dos hechos que comprueban `startBulkChange` y
-`resumeBulkChange`; en otro caso está vacío. Las consultas y mutaciones de cambios masivos
-(`planBulkChange`, `createBulkChange`, `startBulkChange` y las demás) son Preview desde la v1.10;
-consulta [Cambios masivos en dispositivos](../guides/bulk-changes.md).
+`resumeBulkChange`; en otro caso está vacío. Las consultas y mutaciones originales de cambios masivos,
+entre ellas `planBulkChange`, `createBulkChange` y `startBulkChange`, están cubiertas desde v1.12.
+Consulta [Cambios masivos en dispositivos](../guides/bulk-changes.md).
 
-El comando Preview muestra los mismos cuatro datos y solo termina con éxito si el estado es
+El comando de preparación muestra estos datos y solo termina con éxito si el estado es
 `ENFORCED` y no hay filas huérfanas. En v1.9 se espera una salida distinta de cero. Utiliza
 las mismas opciones de inicio de sesión e instancia que `dcctl attr`:
 
@@ -1380,9 +1380,9 @@ las mismas opciones de inicio de sesión e instancia que `dcctl attr`:
 dcctl bulk-change readiness --tenant acme --email ops@example.com --password <password> -o json
 ```
 
-## Instantáneas de destino de flota (Preview) {#fleet-target-snapshots}
+## Instantáneas de destino de flota {#fleet-target-snapshots}
 
-Preview desde v1.11. Una instantánea de destino de flota es una lista congelada de los dispositivos
+Cubiertas desde v1.13. Una instantánea de destino de flota es una lista congelada de los dispositivos
 de un grupo de dispositivos. La instantánea conserva las identidades de los dispositivos que capturó aunque el grupo de origen
 cambie después. Un lector de todo el inquilino ve la lista almacenada. Un lector con ámbito ve solo
 los dispositivos de esa lista que siguen existiendo y que puede leer actualmente dentro de su ámbito. El plano de datos por inquilino de
@@ -1423,12 +1423,11 @@ leer cuando se creó la instantánea, y `deviceCount` cuenta esos. Una instantá
 persona con su propio token de acceso: un agente o una identidad de servicio puede leer una y no
 puede crear una (`AGENT_NOT_PERMITTED`).
 
-Una instantánea todavía no puede indicarse como destino de un cambio masivo, un lote de comandos o
-un despliegue de actualización.
+El descubrimiento de capacidades de instantáneas mediante `bulkChangeSnapshotCapabilities` está cubierto a partir de v1.18. Ejecutar un cambio masivo `config.set` sobre una instantánea sigue siendo una función en vista previa que requiere activación explícita. Comprueba `startActivated` antes de crear, iniciar o reanudar el cambio. Los lotes de comandos y los despliegues de actualizaciones no admiten instantáneas como destino.
 
-## Resúmenes de estado de flota (Preview) {#fleet-state-summaries}
+## Resúmenes de estado de flota {#fleet-state-summaries}
 
-Preview desde v1.12. `fleetStateSummary` cuenta los dispositivos de un destino según una dimensión,
+Cubiertos desde v1.14. `fleetStateSummary` cuenta los dispositivos de un destino según una dimensión,
 para que veas cómo está un conjunto de dispositivos antes de cambiarlo y después. Lo ofrece el
 plano de datos por inquilino de device-management, requiere `device:read` y no escribe nada.
 
@@ -1491,3 +1490,23 @@ La tabla muestra cada valor con su número de dispositivos y, cuando `--first` d
 una fila `(other values)` con el resto. Un rechazo termina con un código de salida distinto de cero
 y con el código del servidor en primer lugar, por ejemplo `SNAPSHOT_NOT_FOUND`,
 `SNAPSHOT_INCOMPLETE`, `GROUP_NOT_FOUND` o `TARGET_TOO_LARGE`.
+
+## Últimas lecturas de la flota {#fleet-latest-readings}
+
+En el endpoint de device-state, llama a `fleetLatestMeasurement(target, name, maxAgeSeconds)` con `state:read` y `device:read`. Indica un solo grupo de dispositivos, tipo de dispositivo o cliente, el nombre exacto de la medición y una antigüedad máxima positiva en segundos. El resultado incluye estadísticas, la hora del cálculo y los recuentos de lecturas incluidas, caducadas y ausentes entre los dispositivos visibles para quien llama. Si no hay lecturas que contribuyan, el recuento es cero y la suma, el promedio, el mínimo y el máximo son nulos.
+
+La solicitud comprueba los miembros en cada llamada. Rechaza más de 20 000 dispositivos visibles, unidades distintas o desconocidas y grupos de dispositivos cuya composición no se puede verificar. Solo puede ejecutarse un cálculo por inquilino a la vez. Usa los valores de `extensions.code` documentados en el esquema para gestionar los rechazos. Durante una actualización gradual, un pod antiguo de device-state puede rechazar el campo.
+
+Por ejemplo, consulta la potencia total de un grupo de dispositivos y comprueba cuántas lecturas contribuyeron.
+
+```graphql
+# schema: device-state
+query FleetPower($group: String!) {
+  fleetLatestMeasurement(target: { groupToken: $group }, name: "power", maxAgeSeconds: 60) {
+    sum
+    unit
+    asOf
+    coverage { visibleMembers contributing stale missing }
+  }
+}
+```

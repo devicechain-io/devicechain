@@ -29,9 +29,11 @@ vi.mock('@devicechain/client', async (importOriginal) => ({
   gql: gqlMock,
 }));
 
+import { updateDashboard } from './dashboards';
 import { getLatestMeasurements } from './device-state';
 import { createDetectionRule, isDeviceTokenAvailable, updateDetectionRule, RuleDoorUnavailableError } from './device-management';
 import { validateDetectionRule } from './event-processing';
+import { getProvisioningProfile, setProvisioningProfileRenewal } from './provisioning';
 import { beginSsoLink } from './user-management';
 import { refusedAsUnserved, unservedField, unservedInputField } from './rolling-upgrade';
 
@@ -85,7 +87,16 @@ const AREAS = ['device-state', 'device-management', 'event-processing'] as const
 const current = Object.fromEntries(AREAS.map((a) => [a, buildASTSchema(parse(sdl(a)))]));
 const older = Object.fromEntries(AREAS.map((a) => [a, before(a)]));
 
+const renewalPolicy = { x509RenewalEnabled: false, x509RenewalGraceSeconds: 0, x509RetireOnFirstUse: false };
 const ANSWERS: Record<string, unknown> = {
+  updateDashboard: {
+    token: 'board',
+    name: 'Overview',
+    updatedAt: '2026-12-21T22:00:00Z',
+    definition: '{"schemaVersion":3,"canvas":{},"widgets":[]}',
+  },
+  provisioningProfilesByToken: [{ token: 'meter-fleet', ...renewalPolicy }],
+  setProvisioningProfileRenewal: renewalPolicy,
   devicesByToken: [],
   deviceTokenQuarantine: { quarantined: true },
   latestMeasurements: [
@@ -162,6 +173,74 @@ describe.each([
     expect(got.ok).toBe(true);
     expect(gqlMock).toHaveBeenCalledTimes(requests);
   });
+});
+
+describe('dashboard settings during a rolling upgrade', () => {
+  const expectedUpdatedAt = '2026-12-21T21:00:00Z';
+  const input = {
+    name: 'Overview',
+    definition: '{"schemaVersion":3,"canvas":{},"widgets":[]}',
+    expectedUpdatedAt,
+  };
+
+  it.each(['current', 'previous'] as const)('saves an explicit clear against the %s release SDL', async (release) => {
+    const dashboardSDL = release === 'current' ? sdl('dashboard-management') : readFileSync(resolve(process.cwd(),
+      '../../../backend/core/graphql/testdata/previous-release/dashboard-management/schema.graphql'), 'utf8');
+    serve({ 'dashboard-management': buildASTSchema(parse(dashboardSDL)) });
+
+    await expect(updateDashboard('board', { ...input, clearSettings: ['CANVAS_DEPTH', 'BROADCAST'] }))
+      .resolves.toEqual(ANSWERS.updateDashboard);
+    const variables = { token: 'board', request: { name: input.name, definition: input.definition }, expectedUpdatedAt };
+    expect(gqlMock).toHaveBeenCalledTimes(release === 'current' ? 1 : 2);
+    expect(gqlMock.mock.calls[0][2]).toEqual({ ...variables, clearSettings: ['CANVAS_DEPTH', 'BROADCAST'] });
+    if (release === 'previous') expect(gqlMock.mock.calls[1][2]).toEqual(variables);
+    expect(String(gqlMock.mock.lastCall?.[1])).toMatch(/\bname\b/);
+  });
+
+  it('sends a save with no clear directly to the previous release', async () => {
+    const previous = readFileSync(resolve(process.cwd(),
+      '../../../backend/core/graphql/testdata/previous-release/dashboard-management/schema.graphql'), 'utf8');
+    serve({ 'dashboard-management': buildASTSchema(parse(previous)) });
+
+    await expect(updateDashboard('board', input)).resolves.toEqual(ANSWERS.updateDashboard);
+    expect(gqlMock).toHaveBeenCalledTimes(1);
+  });
+
+  // ValidateWithVariables from graph-gophers/graphql-go v1.11.1 emits these against
+  // the v1.18.0 dashboard schema. Exercise each diagnostic on its own.
+  it.each([
+    'Unknown argument "clearSettings" on field "Mutation.updateDashboard".',
+    'Unknown type "DashboardSetting".',
+  ])('retries the explicit clear on the Go validator refusal %s', async (message) => {
+    gqlMock.mockRejectedValueOnce(new GraphQLRequestError(message, 200, [{ message }]))
+      .mockResolvedValueOnce({ updateDashboard: ANSWERS.updateDashboard });
+    await expect(updateDashboard('board', { ...input, clearSettings: ['CANVAS_DEPTH'] }))
+      .resolves.toEqual(ANSWERS.updateDashboard);
+    expect(gqlMock).toHaveBeenCalledTimes(2);
+    expect(gqlMock.mock.calls[1][2]).toEqual({
+      token: 'board', request: { name: input.name, definition: input.definition }, expectedUpdatedAt,
+    });
+  });
+
+  it('surfaces the server removal refusal without retrying', async () => {
+    const refusal = new GraphQLRequestError('reload or preserve the fields', 200, [
+      { message: 'reload or preserve the fields', extensions: { code: 'DASHBOARD_SETTING_CLEAR_REQUIRED' } },
+    ]);
+    gqlMock.mockRejectedValueOnce(refusal);
+    await expect(updateDashboard('board', { ...input, clearSettings: ['CANVAS_DEPTH'] })).rejects.toBe(refusal);
+    expect(gqlMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+it('reads and saves certificate renewal settings against the previous release SDL', async () => {
+  const previous = readFileSync(resolve(process.cwd(),
+    '../../../backend/core/graphql/testdata/previous-release/device-management/schema.graphql'), 'utf8');
+  serve({ 'device-management': buildASTSchema(parse(previous)) });
+
+  await expect(getProvisioningProfile('meter-fleet')).resolves.toMatchObject(renewalPolicy);
+  await expect(setProvisioningProfileRenewal('meter-fleet', { enabled: false, graceSeconds: 0 }))
+    .resolves.toEqual(renewalPolicy);
+  expect(gqlMock).toHaveBeenCalledTimes(2);
 });
 
 describe('checking device token availability', () => {

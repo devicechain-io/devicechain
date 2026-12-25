@@ -1,0 +1,29 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package provider
+
+import "github.com/devicechain-io/dc-microservice/rdb"
+
+// PendingIdentityTrust keeps the prepared Secret unusable by static-key
+// servers, including older replicas. A snapshot of the signing key would
+// outlive rotation and bypass the provider's live standing checks.
+const PendingIdentityTrust = "pending-provider-identity"
+
+// RuntimeGrants is for the provider API, without cluster observation
+// writers. Generated adoption_lock columns permit row locks only.
+func RuntimeGrants() []rdb.Grant {
+	const s, i, u, d = rdb.PrivSelect, rdb.PrivInsert, rdb.PrivUpdate, rdb.PrivDelete
+	return []rdb.Grant{
+		{Table: rdb.MigrationTableName("fleet"), Privs: []rdb.Priv{s}},
+		{Table: rdb.FenceTable, Privs: []rdb.Priv{s}},
+		{Table: "audit_events", Privs: []rdb.Priv{s, i}, Sequences: true},
+		{Table: "provider_project_grants", Privs: []rdb.Priv{s}, Columns: map[rdb.Priv][]string{u: {"adoption_lock"}}},
+		{Table: "provider_browser_states", Privs: []rdb.Priv{s, i, u, d}},
+		{Table: "provider_clusters", Privs: []rdb.Priv{s}, Columns: map[rdb.Priv][]string{u: {"adoption_lock"}}},
+		{Table: "provider_instances", Privs: []rdb.Priv{s}, Columns: map[rdb.Priv][]string{u: {"adopted"}}},
+		{Table: "provider_adoption_keys", Privs: []rdb.Priv{s}},
+		{Table: "provider_adoption_plans", Privs: []rdb.Priv{s, d}, Columns: map[rdb.Priv][]string{i: {"digest", "project_id", "cluster_id", "instance_id", "actor_incarnation", "expires_at"}, u: {"consumed_at"}}},
+		{Table: "provider_adoptions", Columns: map[rdb.Priv][]string{i: {"plan_digest", "project_id", "cluster_id", "enrollment_uid", "instance_id", "instance_name", "instance_uid", "generation", "actor_issuer", "actor_subject", "actor_incarnation", "actor_sid", "accepted_at"}}},
+	}
+}

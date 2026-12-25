@@ -304,6 +304,10 @@ type Envelope struct {
 	// one column, and a kind that needs two can join them.
 	Reference string `json:"reference,omitempty"`
 
+	// DispatchNonce is the parsed dispatch echoed by a command response.
+	// Together with Reference and Subject it survives diagnostic truncation.
+	DispatchNonce string `json:"dispatchNonce,omitempty"`
+
 	// OccurredAt is when the platform gave up, from the giving-up service's clock.
 	OccurredAt time.Time `json:"occurredAt"`
 
@@ -391,11 +395,8 @@ type Writer interface {
 
 // writeAttempts bounds the in-process retries of a dead-letter write.
 //
-// 🔴 THE RETRY IS NOT OPTIMISM, IT IS THE ONLY CHANCE LEFT. Every caller of this package
-// writes on the FINAL delivery — the redelivery cap is exhausted, which is why they are
-// giving up — so JetStream will not redeliver the original whatever the consumer does
-// with it. Leaving it unacked there does not buy another attempt; it strands the message,
-// never processed and never recorded.
+// At the redelivery cap JetStream will not redeliver the original. Settle can
+// leave it unacked so the broker's max-delivery recorder can file a fallback letter.
 const writeAttempts = 3
 
 // writeBackoff paces those attempts. Short, because the caller is holding a consumer
@@ -461,14 +462,14 @@ func NewProducer(ms *core.Microservice) *Producer {
 		ms:     ms,
 		source: ms.FunctionalArea,
 		lost: ms.NewCounter(LostCounterName,
-			"Dead letters this service gave up on and could NOT record: the work is gone with "+
-				"no letter anywhere. Either the write failed on every attempt (the broker was "+
-				"unreachable or refusing, or out of storage), or the service refused its own "+
+			"Dead letters this service gave up on and could NOT record locally. The max-delivery "+
+				"recorder may still file a letter for an unacknowledged source. Either the write failed on "+
+				"every attempt (the broker was unreachable or refusing, or out of storage), or the service refused its own "+
 				"letter as malformed, which is a defect in the service, or a service could not "+
 				"encode a record of failure it must publish (the source is acknowledged and nothing "+
 				"published says it failed, also a defect in the service), or a dead-letter reader "+
 				"(the store or the command writeback) ran out of deliveries on a letter, which then "+
-				"ages out of the stream possibly unstored. The pod's LOST error log line says which."),
+				"ages out of the stream possibly unstored. See the pod's error log for the cause."),
 	}
 }
 
@@ -630,7 +631,11 @@ func (s *Sink) Write(ctx context.Context, e Envelope) error {
 		return fmt.Errorf("dead letter LOST — %s was refused before any write, a defect in the "+
 			"producing service: %w", e.Kind, err)
 	}
-	return s.write(ctx, e, "", "")
+	if err := s.write(ctx, e, "", ""); err != nil {
+		// No consumed message stands behind this letter, so no recorder can file it later.
+		return fmt.Errorf("LOST: %w", err)
+	}
+	return nil
 }
 
 // WriteFor records one dead letter about msg, a message this service CONSUMED and is giving
@@ -691,7 +696,7 @@ func (s *Sink) writeFor(ctx context.Context, msg messaging.Message, e Envelope, 
 	}
 	if refusal != nil {
 		s.onLoss(refusal)
-		return fmt.Errorf("dead letter LOST — refused before any write, a defect in the producing "+
+		return fmt.Errorf("dead letter refused before any write, a defect in the producing "+
 			"service: %w", refusal)
 	}
 	e.Kind = Kind(kind)
@@ -765,7 +770,7 @@ func (s *Sink) writePrepared(ctx context.Context, e Envelope, dedupID string) er
 	body, err := Marshal(e)
 	if err != nil {
 		s.onLoss(err)
-		return fmt.Errorf("dead letter LOST — %s was refused before any write, a defect in "+
+		return fmt.Errorf("dead letter %s was refused before any write, a defect in "+
 			"the producing service: %w", e.Kind, err)
 	}
 	msg := messaging.Message{Value: body, DedupID: dedupID}
@@ -775,8 +780,7 @@ func (s *Sink) writePrepared(ctx context.Context, e Envelope, dedupID string) er
 	attempts, err := writeWithRetries(ctx, s.writer, msg)
 	if err != nil {
 		s.onLoss(err)
-		return fmt.Errorf("dead letter LOST — %s could not be written in %d attempt(s) and its "+
-			"source message will not redeliver: %w", e.Kind, attempts, err)
+		return fmt.Errorf("dead letter %s could not be written in %d attempt(s): %w", e.Kind, attempts, err)
 	}
 	return nil
 }

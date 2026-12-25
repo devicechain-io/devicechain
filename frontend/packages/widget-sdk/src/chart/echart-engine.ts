@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The chart engine: Apache ECharts (and zrender beneath it), registered with ONLY the chart types
-// and components the option builders emit -- line + gauge, grid/tooltip/legend, canvas renderer --
+// and components the option builders emit -- line, bar and gauge, grid/tooltip/legend, canvas --
 // so tree-shaking keeps the rest of ECharts out of the bundle.
 //
 // 🔴 THIS MODULE IS LOADED LAZILY, AND IT IS THE ONLY MODULE THAT IMPORTS ECHARTS AT RUNTIME.
@@ -17,7 +17,7 @@
 // chunk then depends on this one, which is already loaded whenever it is fetched, so the bundler
 // has no ECharts code that two independent lazy chunks share and no reason to split the engine.
 
-import { GaugeChart, LineChart } from 'echarts/charts';
+import { BarChart, GaugeChart, LineChart } from 'echarts/charts';
 import { GridComponent, LegendPlainComponent, TooltipComponent } from 'echarts/components';
 import * as echarts from 'echarts/core';
 import { CanvasRenderer } from 'echarts/renderers';
@@ -31,7 +31,7 @@ import { CanvasRenderer } from 'echarts/renderers';
 //
 // The PLAIN legend, not LegendComponent: that one also installs the scrollable legend, which
 // no builder asks for (~1.8 KB gzip).
-echarts.use([LineChart, GaugeChart, GridComponent, TooltipComponent, LegendPlainComponent, CanvasRenderer]);
+echarts.use([LineChart, BarChart, GaugeChart, GridComponent, TooltipComponent, LegendPlainComponent, CanvasRenderer]);
 
 export const init = echarts.init;
 

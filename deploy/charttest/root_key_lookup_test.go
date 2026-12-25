@@ -116,7 +116,7 @@ func TestRootKeyUpgradeLookup(t *testing.T) {
 				input = strings.Replace(input, "instance:\n", "instance:\n  existingRootKeySecret: dci-devicechain-root-key\n", 1)
 			}
 			if tc.externalConfig {
-				input = strings.Replace(input, "instance:\n", "instance:\n  existingSecret: dci-devicechain-config\n  existingSecretChecksum: "+strings.Repeat("a", 64)+"\n", 1)
+				input = strings.Replace(input, "instance:\n", "instance:\n  existingSecret: dci-devicechain-config\n  areaMigrateConfigChecksums: {device-management: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc}\n  existingSecretChecksum: "+strings.Repeat("a", 64)+"\n", 1)
 				input += "metrics:\n  natsBrokerHost: dc-nats\n"
 			}
 			secrets := map[string]string{}
@@ -289,9 +289,16 @@ func (s secretLookupTransport) RoundTrip(req *http.Request) (*http.Response, err
 	switch req.URL.Path {
 	case "/api/v1":
 		body = `{"kind":"APIResourceList","groupVersion":"v1","resources":[{"name":"secrets","kind":"Secret","namespaced":true}]}`
+	case "/apis/networking.k8s.io/v1":
+		// The chart looks for live Ingress objects before it renders; this cluster has none.
+		body = `{"kind":"APIResourceList","groupVersion":"networking.k8s.io/v1","resources":[{"name":"ingresses","kind":"Ingress","namespaced":true}]}`
+	case "/apis/networking.k8s.io/v1/namespaces/dci-devicechain/ingresses":
+		body = `{"apiVersion":"networking.k8s.io/v1","kind":"IngressList","items":[]}`
 	case prefix:
 		body = `{"apiVersion":"v1","kind":"SecretList","items":[]}`
-	case prefix + "/dci-devicechain-root-key", prefix + "/dci-devicechain-config":
+	case prefix + "/dci-devicechain-root-key", prefix + "/dci-devicechain-config",
+		prefix + "/dci-devicechain-config-automation", prefix + "/dci-devicechain-config-automation-migrate",
+		prefix + "/dc-devicechain-owner-tls":
 		name := strings.TrimPrefix(req.URL.Path, prefix+"/")
 		if data, ok := s.secrets[name]; ok {
 			body = fmt.Sprintf(`{"apiVersion":"v1","kind":"Secret","metadata":{"name":%q,"namespace":"dci-devicechain"},"data":%s}`, name, data)
@@ -484,7 +491,7 @@ func TestRootKeyChecksTheConfigMountCopy(t *testing.T) {
 		{name: "the copy is missing from a live cluster", copy: "", refusal: mount + ", named by instance.configMountSecret, does not exist"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			input := "instance:\n  existingSecret: dci-devicechain-config\n  existingSecretChecksum: " + strings.Repeat("a", 64) +
+			input := "instance:\n  existingSecret: dci-devicechain-config\n  areaMigrateConfigChecksums: {device-management: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc}\n  existingSecretChecksum: " + strings.Repeat("a", 64) +
 				"\n  configMountSecret: " + mount + "\n  existingRootKeySecret: dci-devicechain-root-key\nmetrics:\n  natsBrokerHost: dc-nats\n"
 			secrets := map[string]string{
 				configSecret:  entries("{}", key(rootKeyFixture)),
@@ -511,7 +518,7 @@ func TestRootKeyChecksTheConfigMountCopy(t *testing.T) {
 
 // Offline there is nothing to read, so a configMountSecret renders without the copy.
 func TestRootKeyConfigMountCopyRendersOffline(t *testing.T) {
-	input := "instance:\n  existingSecret: dci-devicechain-config\n  existingSecretChecksum: " + strings.Repeat("a", 64) +
+	input := "instance:\n  existingSecret: dci-devicechain-config\n  areaMigrateConfigChecksums: {device-management: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc}\n  existingSecretChecksum: " + strings.Repeat("a", 64) +
 		"\n  configMountSecret: dci-devicechain-config-mount-0123456789abcdef\n  existingRootKeySecret: dci-devicechain-root-key\nmetrics:\n  natsBrokerHost: dc-nats\n"
 	if _, err := renderWithRootKeyLookup(t, input, nil); err != nil {
 		t.Fatal(err)

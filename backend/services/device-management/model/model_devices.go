@@ -278,6 +278,9 @@ type Device struct {
 	// It is written only by SetInstalledPosition / ClearInstalledPosition (see the type).
 	InstalledPosition
 
+	// ESIM is written only by RecordESIMObservation. Exclude it from the device cache's JSON.
+	ESIM ESIMInventory `gorm:"-" json:"-"`
+
 	// ExpectedSince is when the device's membership of its current profile began — the base
 	// of the detection engine's never-reported dead-man clock. A re-type of the device, or a
 	// re-point of its type onto another profile, stamps it; NULL means "since the device was
@@ -357,7 +360,11 @@ type Device struct {
 	// return, never stored (gorm:"-"), never serialized (the device-by-token bucket holds this
 	// struct as JSON), and zero on every other read. A session must not outlive the credential
 	// that opened it, and the callout is the only place that mints the session's lifetime.
+	// ConnectCredentialID is the id of that credential, by which the callout reads the device's
+	// latest hardware replacement once the connect is authenticated (Api.ConnectReplacement).
+	ConnectCredentialID        uint         `gorm:"-" json:"-"`
 	ConnectCredentialExpiresAt sql.NullTime `gorm:"-" json:"-"`
+	ConnectUnit                ConnectUnit  `gorm:"-" json:"-"`
 }
 
 // MetadataRead reports whether the row's Metadata is what the device stores. It is false
@@ -399,7 +406,11 @@ type DeviceSearchCriteria struct {
 	ExpectedProvisioningProfile *string
 	// Alias selects the device a sender's identifier names. The value is matched in its canonical
 	// spelling, so a DevEUI in either case finds the same device.
-	Alias *DeviceAliasInput
+	Alias        *DeviceAliasInput
+	HasESIM      *bool
+	ESIMProvider *string
+	EID          *string
+	ICCID        *string
 }
 
 // Search criteria for the devices of one customer: those with a live edge of one

@@ -6,8 +6,10 @@ package model
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +22,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Bounds on the fields a caller writes beside the spec.
@@ -57,6 +60,10 @@ type Api struct {
 	// device-management client at startup), every publish and rollback that needs an answer is
 	// refused DEPENDENCY_UNAVAILABLE.
 	Seam Seam
+	// PromotionStanding checks current human review standing through user-management.
+	PromotionStanding PromotionStanding
+	// PromotionInstallation identifies this deployment of the automation area.
+	PromotionInstallation func() (string, error)
 	// Rulings are the publish core's answers to the open questions (DefaultRulings).
 	Rulings Rulings
 	// LockTimeout bounds a transaction's lock waits; zero is DefaultLockTimeout.
@@ -339,6 +346,9 @@ func (api *Api) Create(ctx context.Context, req CreateRequest, actor string) (*I
 			}
 			return err
 		}
+		if err := created.saveDraftAuthors(tx, []string{actor}); err != nil {
+			return err
+		}
 		return recordEvent(tx, &created, out.Event, actor, now, sql.NullInt32{}, nil)
 	})
 	if err != nil {
@@ -378,6 +388,54 @@ func casUpdate(tx *gorm.DB, in *Intent, set map[string]any) error {
 	return nil
 }
 
+// Missing attribution from an old writer is unknown. Read failures propagate.
+func (in *Intent) authors(tx *gorm.DB, version int32) ([]string, error) {
+	var row intentAuthorship
+	err := tx.Where("tenant_id = ? AND intent_id = ? AND version = ?", in.TenantId, in.ID, version).Limit(1).Find(&row).Error
+	if err != nil {
+		return nil, err
+	}
+	if version != 0 {
+		return decodeAuthors(row.Authors), nil
+	}
+	digest, doc, found := strings.Cut(row.DraftAuthors.String, "\n")
+	if !row.DraftAuthors.Valid || !in.DraftDigest.Valid || !found || digest != in.DraftDigest.String {
+		return nil, nil
+	}
+	return decodeAuthors(sql.NullString{String: doc, Valid: true}), nil
+}
+
+func (in *Intent) saveDraftAuthors(tx *gorm.DB, authors []string) error {
+	row := intentAuthorship{TenantId: in.TenantId, IntentId: int64(in.ID), DraftAuthors: bindDraftAuthors(in.DraftDigest.String, authors)}
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "intent_id"}, {Name: "version"}},
+		DoUpdates: clause.AssignmentColumns([]string{"draft_authors"}),
+	}).Create(&row).Error
+}
+
+func bindDraftAuthors(digest string, authors []string) sql.NullString {
+	if authors == nil {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: digest + "\n" + encodeAuthors(authors).String, Valid: true}
+}
+
+func encodeAuthors(authors []string) sql.NullString {
+	if authors == nil {
+		return sql.NullString{}
+	}
+	doc, _ := json.Marshal(authors) // A slice of strings always marshals.
+	return sql.NullString{String: string(doc), Valid: true}
+}
+
+func decodeAuthors(doc sql.NullString) []string {
+	var authors []string
+	if !doc.Valid || json.Unmarshal([]byte(doc.String), &authors) != nil {
+		return nil
+	}
+	return authors
+}
+
 // ReplaceDraft replaces the intent's draft with spec, while its draft digest is still
 // expectedDraftDigest. The lifecycle and the epoch do not move, and no event is recorded; the
 // audit journal records the edit.
@@ -409,13 +467,31 @@ func (api *Api) ReplaceDraft(ctx context.Context, token, spec, expectedDraftDige
 		if digest == in.DraftDigest.String {
 			return nil
 		}
-		if err := casUpdate(tx, in, map[string]any{"draft_spec": canonical, "draft_digest": digest, "updated_at": now}); err != nil {
+		authors, err := in.authors(tx, 0)
+		if err != nil {
+			return err
+		}
+		if authors != nil && !slices.Contains(authors, actor) {
+			authors = append(authors, actor)
+		}
+		// A draft equal to the latest published version holds no unpublished work, whoever
+		// wrote it or however its author set was lost (an older pod's publish, a rollback,
+		// an edit that returned to the published digest). The window restarts as known with
+		// this editor alone. Anything else stays as it was, unknown included.
+		if published, err := publishedDigestOf(tx, in); err != nil {
+			return err
+		} else if published != "" && published == in.DraftDigest.String {
+			authors = []string{actor}
+		}
+		if err := casUpdate(tx, in, map[string]any{
+			"draft_spec": canonical, "draft_digest": digest, "updated_at": now,
+		}); err != nil {
 			return err
 		}
 		in.DraftSpec = sql.NullString{String: canonical, Valid: true}
 		in.DraftDigest = sql.NullString{String: digest, Valid: true}
 		in.UpdatedAt = now
-		return nil
+		return in.saveDraftAuthors(tx, authors)
 	})
 	if err != nil {
 		return nil, err

@@ -1,0 +1,22 @@
+{
+  "title": "搜索控制台",
+  "placeholder": "搜索页面、名称或令牌",
+  "instructions": "输入文字搜索页面和资源。用方向键浏览结果，按回车键打开。",
+  "actions": "操作",
+  "pages": "页面",
+  "newDashboard": "新建仪表板",
+  "newDevice": "新建设备",
+  "switchTheme": "切换主题",
+  "lightTheme": "切换到浅色主题",
+  "darkTheme": "切换到深色主题",
+  "results": "搜索结果",
+  "searching": "正在搜索资源…",
+  "unavailable": "部分资源无法搜索。",
+  "limited": "部分列表可能还有更多匹配结果。",
+  "empty": "未找到匹配结果。",
+  "resultsReady": "搜索结果已更新。",
+  "moveKeys": "↑ ↓ 移动",
+  "openKey": "回车 打开",
+  "closeKey": "Esc 关闭",
+  "keywordsDeviceProfiles": "规则 指标 命令 rules metrics commands"
+}

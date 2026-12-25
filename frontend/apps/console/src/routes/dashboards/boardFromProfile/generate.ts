@@ -1,9 +1,9 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Turns what a device type's profile declares into a dashboard definition made ONLY of widgets the
-// console already ships: a device selector, one card per measurement, a chart per unit of the
-// numeric measurements, an alarm table, and a button for each command that is safe to send from a board.
+// Turns a device type's profile into a dashboard with a board-level device picker, one card per
+// measurement, a chart per unit of the numeric measurements, an alarm table, and buttons for
+// the commands that are safe to send from a board.
 //
 // Pure: no I/O, no i18n lookups (the caller passes the words), so the same input always gives the
 // same board and the tests can assert it exactly. The output is a plain JSON-able object in the
@@ -127,8 +127,7 @@ export function generateBoard(input: BoardInput): GeneratedBoard {
   // Keys are unique on a profile; a repeat here would make two cards read the same stream.
   const seen = new Set<string>();
   const metrics = input.metrics.filter((m) => m.key !== '' && !seen.has(m.key) && !!seen.add(m.key));
-  // A board of nothing but a selector and an alarm table is not what "from this profile" promises,
-  // and a silent near-empty board is the worse answer. Refuse, and let the caller say why.
+  // A profile without metrics cannot produce a measurement board.
   if (metrics.length === 0) return { ok: false, reason: 'no-measurements' };
 
   const shown = metrics.slice(0, MAX_CARDS);
@@ -145,10 +144,6 @@ export function generateBoard(input: BoardInput): GeneratedBoard {
   const slotSource = (measurements: string[]): Json => ({ kind: 'slot', slot: SELECTOR_SLOT, measurements });
 
   let row = 0;
-  add({ id: 'selector', type: 'entity-selector', title: labels.device }, [0, row, COLUMNS, 1], {
-    options: { title: labels.device, selectionTarget: SELECTOR_SLOT },
-  });
-  row += 1;
 
   const note = (id: string, text: string) => {
     add({ id, type: 'label', title: text }, [0, row, COLUMNS, 1], { options: { text, align: 'left' } });
@@ -216,6 +211,7 @@ export function generateBoard(input: BoardInput): GeneratedBoard {
       [SELECTOR_SLOT]: {
         label: labels.device,
         type: 'device',
+        boardPicker: true,
         ...(input.deviceType ? { candidates: { deviceType: input.deviceType } } : {}),
         ...(input.defaultDevice ? { defaultBinding: { kind: 'device', deviceToken: input.defaultDevice } } : {}),
       },

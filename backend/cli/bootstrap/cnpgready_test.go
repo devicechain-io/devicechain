@@ -203,7 +203,7 @@ func TestInstallHandsTheClusterLockBackBeforeItWaits(t *testing.T) {
 	}
 	st := &State{Claim: claim}
 	var leaseDuringWait []bool
-	cs.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&cs.Fake, "list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
 		// The tracker, not the clientset: a clientset call from inside a reactor deadlocks.
 		_, gerr := cs.Tracker().Get(schema.GroupVersionResource{Group: "coordination.k8s.io", Version: "v1", Resource: "leases"},
 			testClaimNS, claimLeaseName)

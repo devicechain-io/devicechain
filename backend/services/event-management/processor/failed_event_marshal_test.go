@@ -91,6 +91,7 @@ func failedItemForTest() failedItem {
 		event: *resolvedevent.NewFailedEvent(uint(resolvedevent.FailureReason_Invalid), "event-management",
 			"message could not be parsed", errors.New("boom"), []byte("payload")),
 		correlationId: "corr-1",
+		complete:      func(error) {},
 	}
 }
 
@@ -161,7 +162,7 @@ func TestPersistenceFailureProvenance(t *testing.T) {
 				OccurredTime: now, ProcessedTime: now, EventType: eventtype.Measurement,
 				Payload: &resolvedevent.ResolvedMeasurementsPayload{},
 			}
-			eproc.OnFailedEvent("tenant1", uint(tc.reason), event, errors.New("insert failed"), "", "")
+			eproc.OnFailedEvent("tenant1", uint(tc.reason), event, errors.New("insert failed"), "", "", func(error) {})
 			eproc.ProcessFailedEvent(context.Background())
 			require.Len(t, writer.messages, 1)
 			rec, err := ParseFailedRecord(writer.messages[0].Value)
@@ -207,7 +208,7 @@ func TestUnparseableResolvedPayloadCannotAuthenticateAFailure(t *testing.T) {
 	require.NoError(t, err)
 	_, err = resolvedevent.UnmarshalResolvedEvent(body)
 	require.Error(t, err, "the envelope has no required timestamps")
-	eproc.OnInvalidEvent(err, messaging.Message{Subject: "inst.tenant1.resolved-events", Value: body})
+	eproc.OnInvalidEvent(err, messaging.Message{Subject: "inst.tenant1.resolved-events", Value: body}, func(error) {})
 	eproc.ProcessFailedEvent(context.Background())
 	require.Len(t, writer.messages, 1)
 	rec, err := ParseFailedRecord(writer.messages[0].Value)

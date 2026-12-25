@@ -84,28 +84,53 @@ This list is here so that you find these things out before you adopt DeviceChain
   through LwM2M. Only the platform's MQTT broker authenticates a device by client certificate; HTTP
   uses a token or basic credential and LwM2M uses pre-shared keys. See the
   [transport capability matrix](./reference/transport-matrix.md#not-available).
-- **Commands to devices behind a network server.** Optional
-  [LoRaWAN downlink](./guides/inbound-integrations.md#lorawan-downlink) supports ChirpStack v4
-  and The Things Stack v3. When the adapter is disabled,
-  a command for a device that last reported through that integration is accepted and then
-  fails with `COMMAND_TRANSPORT_UNSUPPORTED`. With the adapter enabled, an integration without
-  a usable network-server link is refused as not sent. Generic-sender downlink is unsupported.
+- **Certificate renewal.** You can enable [in-place renewal](./guides/device-x509.md#renewal) on
+  a certificate provisioning profile in the Console. Renewal is in Preview and requires a
+  replacement certificate from your issuer and a device connection over MQTT. Changing the device
+  key or trust anchor, or using an anchor with OCSP enabled, requires a manual pin.
+- **Commands to devices behind a network server.**
+  [LoRaWAN downlink](./guides/inbound-integrations.md#lorawan-downlink) must be enabled, and the
+  inbound integration needs a working downlink connector. A generic sender can use a
+  [configurable HTTP webhook](./guides/inbound-integrations.md#lorawan-downlink-webhook) as that
+  connector. With downlink disabled, a command to a device that last reported through an
+  integration is accepted and then fails without being sent.
 - **A mobile app.** DeviceChain has a web console and dashboards that adapt to a phone screen, and
   client libraries for [JavaScript](./reference/npm-packages.md) and, in the repository's
   [`sdks/`](https://github.com/devicechain-io/devicechain/tree/main/sdks) directory, .NET and Unity.
   It has no native mobile application.
-- **Over-the-air update limits.** Rollouts have no waves, canary promotion, schedules or maintenance
-  windows. Only a device connected over MQTT can receive a managed update: a device that speaks only
-  HTTP cannot, LwM2M devices are updated with ordinary commands, and Sparkplug defines no firmware
-  update. See [Which devices can be updated](./concepts/over-the-air-updates.md#transports).
+- **eSIM profiles.** DeviceChain records eSIM inventory, including the reported active profile.
+  Provisioning or switching eSIM profiles requires separate tooling.
+- **Over-the-air update limits.** Rollouts have no built-in schedules or maintenance windows. To
+  create a [staged rollout](./concepts/over-the-air-updates.md#rollouts), an operator must enable
+  rollout safety and define the stages through GraphQL. Stages can include a canary group and
+  require manual approval to proceed. Managed updates require a regular MQTT device connection.
+  HTTP-only devices cannot use them, and LwM2M firmware updates use ordinary commands. Sparkplug
+  defines no firmware update mechanism. Its nodes need a separate ordinary MQTT device connection
+  for managed updates. See
+  [Which devices can be updated](./concepts/over-the-air-updates.md#transports).
+- **Bulk changes.** The Console supports starting, pausing, resuming, aborting and preparing a
+  reversal for review. Executing a shared-setting change against a device snapshot remains an opt-in
+  Preview. Explicit-list changes to facets, device enabled state and group membership also remain in
+  Preview. See [Bulk changes](./guides/bulk-changes.md).
+- **Dashboard broadcasts.** Broadcast playback requires the signed-in kiosk viewer. Public share
+  links open a read-only view of the saved dashboard version. See
+  [Public dashboard share links](./user-guide/dashboards.md#public-dashboard-share-links).
+- **MCP actions.** The optional [MCP server](./concepts/mcp.md) has read tools and Preview tools for
+  proposing alarm actions and commands. Those proposals require human approval before execution.
+- **Fleet provider console.** The console is in Preview. Users with the required project grants can
+  view inventory and accept plans for observation only. Instance creation and operations use
+  separate tools. For a console installed with dcctl, run `dcctl fleet-manager provider upgrade`
+  from the target release with the original plan, escrow and trust files. See
+  [upgrading the provider console](./deployment/fleet-manager.md#rerun) for supported releases and steps.
 - **Platforms other than Kubernetes.** The platform runs on Kubernetes. A local instance runs in a
   [kind](./quickstart/first-device.md) cluster, and a real one in your own cluster.
 - **An external key manager.** Secrets are sealed under an instance root key. The store is built so a
   key manager can take over, but none ships today. See
   [Secret handling](./concepts/architecture.md#secret-handling).
-- **Compatibility promises before v1.0.0.** Semantic versioning, with a promise on the device wire,
-  the GraphQL API and the npm packages, starts at v1.0.0. Releases before it may change APIs and
-  schemas. See the [versioning policy](./deployment/versioning-policy.md).
+- **Limits of the compatibility promise.** Since v1.0.0, covered interfaces such as the device
+  protocol, the stable GraphQL API and public npm exports have been protected from breaking changes
+  in minor and patch releases. Preview features and settings outside that coverage can still
+  change in a minor release. See the [versioning policy](./deployment/versioning-policy.md).
 
 ## Where to go next {#next}
 

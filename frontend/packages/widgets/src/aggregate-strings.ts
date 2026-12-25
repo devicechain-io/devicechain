@@ -76,7 +76,24 @@ export const AGGREGATE_STRINGS: Record<'en' | 'es' | 'zh-CN', AggregateStrings> 
   },
 };
 
+// German is kept beside the exported table so the published type of AGGREGATE_STRINGS is unchanged.
+const AGGREGATE_STRINGS_DE: AggregateStrings = {
+  missingCount: (bucket, name) => `Dem Intervall um ${bucket} für „${name}“ fehlt die Anzahl der Messwerte`,
+  missingFields: (bucket, name, count, fields) => `Das Intervall um ${bucket} für „${name}“ enthält ${count} Messwerte, aber kein ${fields}`,
+  stats: { avg: 'Durchschnitt', min: 'Minimum', max: 'Maximum', sum: 'Summe', count: 'Messwerte', last: 'Letzter Wert' },
+  loading: 'Wird geladen',
+  unsupported: 'Diese Datenquelle kann keine Aggregate berechnen',
+  failed: (m) => (m ? `Aggregate nicht verfügbar: ${m}` : 'Aggregate nicht verfügbar'),
+  noReadings: (span) => `Keine Messwerte in den letzten ${span}`,
+  noData: 'Keine Daten',
+  unbound: 'Wählen Sie ein Gerät für dieses Widget',
+  trend: (stat, span) => `${stat}-Verlauf der letzten ${span}`,
+  noCategories: 'Wählen Sie die anzuzeigenden Messgrößen',
+  pieNegative: 'Ein Kreisdiagramm benötigt Werte von null oder größer',
+  pieNoShare: 'Alle Werte sind null, daher gibt es keinen Anteil anzuzeigen',
+};
+
 export function aggregateStrings(locale: string | undefined = viewerLocale()): AggregateStrings {
   const language = locale?.toLowerCase().split('-')[0];
-  return language === 'es' ? AGGREGATE_STRINGS.es : language === 'zh' ? AGGREGATE_STRINGS['zh-CN'] : AGGREGATE_STRINGS.en;
+  return language === 'de' ? AGGREGATE_STRINGS_DE : language === 'es' ? AGGREGATE_STRINGS.es : language === 'zh' ? AGGREGATE_STRINGS['zh-CN'] : AGGREGATE_STRINGS.en;
 }

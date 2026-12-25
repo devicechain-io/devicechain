@@ -8,12 +8,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model/identity"
-	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -70,12 +73,8 @@ var ErrCredentialIdRequired = errors.New("credentialId is required for this cred
 // cache is evicted after the commit: on this replica before the call returns, on the others
 // by broadcast, and within 5 s on one the broadcast does not reach.
 //
-// 🔴 THAT STOPS RECONNECTION, NOT THE SESSION ALREADY IN FLIGHT, and the difference
-// matters to whoever is standing at the device. Nothing here evicts a connected
-// client: a retired unit that is still powered and still holding its session keeps
-// publishing until it drops or its device JWT expires (12h). What is guaranteed is
-// that it can never come back. An operator who needs the old unit silent NOW has to
-// power it down; the platform will not do it for them.
+// MQTT clearance runs before commit and leaves a failed attempt prepared. The eSIM writer
+// independently checks the session's replacement ID under this same lock.
 //
 // # Consequences a caller should know
 //
@@ -88,23 +87,126 @@ var ErrCredentialIdRequired = errors.New("credentialId is required for this cred
 //     the database. That is the correct answer — reuse would make the two units
 //     indistinguishable at authentication, which is the thing being prevented — and
 //     it fails loudly rather than silently rebinding.
-//   - now is supplied by the caller so the recorded instant is deterministic in
-//     tests. It is the SERVER's clock in production, never a request field.
+//   - PostgreSQL stamps the journal when the swap is applied. The caller's
+//     clock is the fallback for deterministic SQLite tests.
 //
-// Concurrent replacements of the same device are serialized by a FOR UPDATE lock on
-// the device row, taken at the top of the transaction — see the comment there for
-// what that buys and what the sqlite harness can and cannot show about it.
+// Preparation and commit both pin the same device. No DM row lock is
+// held during an owner call. Until those owners and rollout qualification
+// are available the mutation refuses before preparing anything.
 func (api *Api) ReplaceDevice(ctx context.Context, request *DeviceReplaceRequest,
 	actor string, now time.Time) (*DeviceReplaceResult, error) {
+	return api.replaceUnit(ctx, request, actor, now, nil)
+}
 
-	devices, err := api.DevicesByToken(ctx, []string{request.DeviceToken})
+// ResumeReplacement requires a named operator and the exact operation; it need
+// not be the one who prepared it (callers check device:write). A prepared swap
+// needs fresh credential input. A committed swap returns its journal entry.
+func (api *Api) ResumeReplacement(ctx context.Context, request *DeviceReplaceRequest, actor string, now time.Time, binding unitswap.Binding) (*DeviceReplaceResult, error) {
+	return api.replaceUnit(ctx, request, actor, now, &binding)
+}
+
+// ResumeReplacementByOperation resolves the operator's operation to its pinned binding.
+func (api *Api) ResumeReplacementByOperation(ctx context.Context, request *DeviceReplaceRequest, actor string, now time.Time, operation string) (*DeviceReplaceResult, error) {
+	if operation == "" {
+		return nil, errors.New("a replacement operation ID is required")
+	}
+	// The read below answers with replacement off; resuming does not.
+	if api.Replacement == nil {
+		return nil, unitswap.ErrUnavailable
+	}
+	// The lookup below is database work, so the slot is taken first.
+	release, err := api.takeReplacementSlot()
 	if err != nil {
 		return nil, err
 	}
-	if len(devices) == 0 {
+	defer release()
+	op, err := api.DeviceReplacementOperation(ctx, request.DeviceToken, operation)
+	if err != nil {
+		return nil, err
+	}
+	if op == nil {
+		return nil, errors.New("replacement operation was not found for this device")
+	}
+	binding := op.binding()
+	return api.replaceInSlot(ctx, request, actor, now, &binding)
+}
+
+// ErrReplacementBusy refuses a new attempt or resume before any database work.
+var ErrReplacementBusy = errors.New("another device replacement is running on this instance; try again when it finishes")
+
+// TryAdvisoryLockSession pins a connection across broker waits. Separate API
+// handles can share the same underlying pool.
+var replacementSlots sync.Map // *sql.DB -> struct{}, only while an attempt is running
+
+// takeReplacementSlot admits one replacement per pool, and none on a pool that
+// could not serve anything else while it runs. Without owners there is nothing
+// to wait on, and prepare refuses.
+func (api *Api) takeReplacementSlot() (func(), error) {
+	if api.Replacement == nil {
+		return func() {}, nil
+	}
+	pool, err := api.RDB.Database.DB()
+	if err != nil {
+		return nil, err
+	}
+	// database/sql reports zero for an unlimited pool.
+	if pool.Stats().MaxOpenConnections == 1 {
+		return nil, errors.New("raise maxOpenConnections to at least 2 so device replacement leaves a connection for other requests")
+	}
+	if _, busy := replacementSlots.LoadOrStore(pool, struct{}{}); busy {
+		return nil, ErrReplacementBusy
+	}
+	return func() { replacementSlots.Delete(pool) }, nil
+}
+
+func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, actor string, now time.Time, resume *unitswap.Binding) (*DeviceReplaceResult, error) {
+	release, err := api.takeReplacementSlot()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return api.replaceInSlot(ctx, request, actor, now, resume)
+}
+
+// replaceInSlot runs with the pool's replacement slot already held.
+func (api *Api) replaceInSlot(ctx context.Context, request *DeviceReplaceRequest, actor string, now time.Time, resume *unitswap.Binding) (*DeviceReplaceResult, error) {
+	var devices []*Device
+	var err error
+	pinned := resume != nil && api.Replacement != nil
+	if pinned {
+		// Never resolve, lock or read inventory from a successor under this token.
+		if err := resume.Validate(ctx); err != nil {
+			return nil, err
+		}
+		devices, err = api.DevicesById(ctx, []uint{resume.DeviceID})
+	} else {
+		devices, err = api.DevicesByToken(ctx, []string{request.DeviceToken})
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(devices) == 0 || pinned && devices[0].Token != request.DeviceToken {
 		return nil, fmt.Errorf("%w: device %q", gorm.ErrRecordNotFound, request.DeviceToken)
 	}
 	device := devices[0]
+
+	var op UnitReplacement
+	if pinned {
+		op, err = api.prepareUnit(ctx, device, actor, resume, request.Confirmation)
+		if err != nil {
+			return nil, err
+		}
+		if op.Generation != nil {
+			var recorded DeviceReplacement
+			db := api.RDB.DB(ctx)
+			if err := db.Unscoped().Where("device_id = ?", device.ID).Take(&recorded, *op.Generation).Error; err != nil {
+				return nil, err
+			}
+			recorded.Device = device
+			api.releaseReplacement(ctx, op)
+			return &DeviceReplaceResult{Device: device, Replacement: &recorded}, nil
+		}
+	}
 
 	credentialRequest, err := replacementCredentialRequest(request, device.Token)
 	if err != nil {
@@ -125,7 +227,6 @@ func (api *Api) ReplaceDevice(ctx context.Context, request *DeviceReplaceRequest
 	// the record that claims to list everything this replacement retired.
 	replacement := &DeviceReplacement{
 		DeviceId:           device.ID,
-		OccurredTime:       now,
 		Actor:              actor,
 		Reason:             rdb.NullStrOf(request.Reason),
 		UnitIdentifier:     rdb.NullStrOf(request.UnitIdentifier),
@@ -133,47 +234,69 @@ func (api *Api) ReplaceDevice(ctx context.Context, request *DeviceReplaceRequest
 		NewCredentialType:  credential.CredentialType,
 	}
 
+	if !pinned {
+		op, err = api.prepareUnit(ctx, device, actor, nil, request.Confirmation)
+		if err != nil {
+			return nil, err
+		}
+	}
+	replacement.ID = op.NextGeneration
+	if err := api.exchangeUnit(ctx, op); err != nil {
+		return nil, err
+	}
+	if err := api.checkPreparedUnit(ctx, op.binding()); err != nil {
+		return nil, err
+	}
+	open, err := api.Replacement.Drain(ctx, op.binding(), device.Token, op.activation)
+	if err != nil {
+		return nil, err
+	}
+	if err := request.Confirmation.record(replacement, op, open); err != nil {
+		return nil, err
+	}
+
 	var retired []*DeviceCredential
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		// 🔴 SERIALIZE ON THE DEVICE ROW. This is what makes the operation's one
-		// security property hold under concurrency: without it, two replacements of the
-		// same device both read the same enabled set, both disable it, and each mints
-		// its own credential — leaving TWO live units answering as one device, which is
-		// precisely the outcome the whole operation exists to prevent.
-		//
-		// With the lock, the second transaction blocks here; under READ COMMITTED its
-		// subsequent `enabled = true` read then runs on a fresh statement snapshot and
-		// sees the credential the first one minted, so it retires that too. Exactly one
-		// live credential, both swaps journalled.
-		//
-		// It is a LOCK, not a write: the devices row is read FOR UPDATE and never
-		// modified, so this does not violate the promise that a replacement leaves the
-		// identity untouched.
-		//
-		// 🔴 THE SQLITE HARNESS CANNOT MEASURE THIS, and that is a property of locks
-		// rather than a gap to be closed here. glebarez/sqlite registers a "FOR" clause
-		// builder that silently DROPS clause.Locking — the statement renders as a plain
-		// SELECT and returns no error — so the model tests exercise the read and prove
-		// nothing about the exclusion. On Postgres the identical line renders FOR UPDATE.
-		// Stated so the next reader does not mistake a green test suite for evidence
-		// that the race is covered.
-		var locked Device
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("id = ?", device.ID).First(&locked).Error; err != nil {
+	writeReplacement := func(tx *gorm.DB) error {
+		if err := clearESIMOnTx(tx, device.ID); err != nil {
 			return err
 		}
 
-		// Every live, enabled credential this device holds, with no page. This is a raw
-		// read on the replacement's own transaction rather than anything from rdb's list
-		// API — it predates rdb.ListAllOf and cannot use it, since ListAllOf binds the
-		// manager's own connection and would fall outside this tx. It is bounded by how
-		// many credentials one device holds. A page bound here would leave whatever fell
-		// past the page still able to authenticate, which is precisely the outcome this
-		// operation exists to prevent, and it would do it silently.
-		retired = retired[:0]
-		if err := tx.Where("device_id = ? AND enabled = ?", device.ID, true).
-			Order("id ASC").Find(&retired).Error; err != nil {
+		if err := tx.Model(&DeviceClaim{}).Where("device_id = ? AND status = ?", device.ID, ClaimStatusOpen).
+			Updates(map[string]any{"status": ClaimStatusCanceled, "claim_secret": nil, "claim_secret_digest": nil}).Error; err != nil {
 			return err
+		}
+		if err := deviceCertificateResetOnTx(tx, device).Delete(&DeviceCertificateReset{}).Error; err != nil {
+			return err
+		}
+
+		// Match the journal trigger's entire lock set, even disabled and
+		// soft-deleted rows. Disabling just one prior pin can already lock
+		// the previous journal entry.
+		var all []*DeviceCredential
+		if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Where("device_id = ?", device.ID).
+			Order("id ASC").Find(&all).Error; err != nil {
+			return err
+		}
+		retired = retired[:0]
+		var pending []uint
+		for _, cred := range all {
+			if cred.CertificateRenewalPending {
+				pending = append(pending, cred.ID)
+			}
+			if cred.Enabled && !cred.DeletedAt.Valid {
+				retired = append(retired, cred)
+			}
+		}
+		if len(pending) > 0 {
+			at, err := rdb.WallNow(tx, func() time.Time { return now })
+			if err != nil {
+				return err
+			}
+			if err := rdb.ForEachKeyBatch(pending, func(ids []uint) error {
+				return invalidatePendingX509Renewals(tx.Unscoped().Session(&gorm.Session{}), device.TenantId, ids, at)
+			}); err != nil {
+				return err
+			}
 		}
 
 		if len(retired) > 0 {
@@ -183,8 +306,9 @@ func (api *Api) ReplaceDevice(ctx context.Context, request *DeviceReplaceRequest
 			}
 			// Disable exactly the rows that were read, by id, so the record's retired
 			// list and the rows actually retired cannot disagree.
-			if err := tx.Model(&DeviceCredential{}).Where("id IN ?", ids).
-				Update("enabled", false).Error; err != nil {
+			if err := rdb.ForEachKeyBatch(ids, func(batch []uint) error {
+				return tx.Model(&DeviceCredential{}).Where("id IN ?", batch).Update("enabled", false).Error
+			}); err != nil {
 				return err
 			}
 			for _, cred := range retired {
@@ -208,7 +332,37 @@ func (api *Api) ReplaceDevice(ctx context.Context, request *DeviceReplaceRequest
 		if err := tx.Omit("Device").Create(credential).Error; err != nil {
 			return err
 		}
-		return tx.Omit("Device").Create(replacement).Error
+		// A truthful journal timestamp, independent of broker clocks or session expiry.
+		at, err := rdb.WallNow(tx, func() time.Time { return now })
+		if err != nil {
+			return err
+		}
+		replacement.OccurredTime = at
+		if err := tx.Omit("Device").Create(replacement).Error; err != nil {
+			return err
+		}
+		credential.ReplacementGeneration = &replacement.ID
+		return tx.Model(credential).UpdateColumn("replacement_generation", replacement.ID).Error
+	}
+	initialCredential, initialReplacement := *credential, *replacement
+	err = api.installClearedUnit(ctx, op.binding(), device.Token, func(tx *gorm.DB) error {
+		*credential, *replacement = initialCredential, initialReplacement
+		if err := api.qualifyUnit(tx, op.binding(), op.activation); err != nil {
+			return err
+		}
+		if op.activation == (control.PolicyStamp{}) {
+			routes, err := api.unitRoutesInUse(tx, device.ID)
+			if err != nil {
+				return err
+			}
+			if replacement.CoveredRoutes, err = json.Marshal(routes); err != nil {
+				return err
+			}
+		}
+		if err := boundedUnitWrite(tx, func() error { return writeReplacement(tx) }); err != nil {
+			return err
+		}
+		return commitUnit(tx, op.binding(), replacement.ID)
 	})
 	if err != nil {
 		return nil, err
@@ -216,9 +370,14 @@ func (api *Api) ReplaceDevice(ctx context.Context, request *DeviceReplaceRequest
 	// The retired credentials may be held in memory by any replica: drop them, after the
 	// commit, so the unit taken out of service stops authenticating on its next event.
 	api.evictDeviceCredentials(ctx, device.TenantId, device.ID)
-	// The unit taken out of service held a session on its old credentials: end it, so the
-	// replacement hardware is the only thing that is that device.
-	kickErr := api.endDeviceSessions(ctx, device.TenantId, messaging.SessionKickDeviceReplaced, device.Token)
+	api.evictDeviceByToken(ctx, device.Token)
+
+	// The device was read before the transaction cleared this; the caller must not be shown the
+	// retired unit's inventory as the replacement's.
+	device.ESIM = ESIMInventory{}
+
+	op.Generation = &replacement.ID
+	api.releaseReplacement(ctx, op)
 
 	// Attach the device the record points at, AFTER the transaction so no write can
 	// go through the association. The row is created with the association omitted —
@@ -236,7 +395,14 @@ func (api *Api) ReplaceDevice(ctx context.Context, request *DeviceReplaceRequest
 		Replacement:        replacement,
 		NewCredential:      credential,
 		RetiredCredentials: retired,
-	}, kickErr
+	}, nil
+}
+
+// A release failure leaves the unacknowledged slots available for recovery.
+func (api *Api) releaseReplacement(ctx context.Context, op UnitReplacement) {
+	if err := api.exchangeUnit(ctx, op); err != nil {
+		log.Error().Err(err).Str("operation", op.Operation).Msg("committed replacement awaits owner release")
+	}
 }
 
 // replacementCredentialRequest folds the replacement's optional credential fields
@@ -316,6 +482,13 @@ func (api *Api) DeviceReplacements(ctx context.Context,
 		return nil, db.Error
 	}
 
+	devices := make([]*Device, len(results))
+	for i := range results {
+		devices[i] = results[i].Device
+	}
+	if err := loadESIM(api.RDB.DB(ctx), devices...); err != nil {
+		return nil, err
+	}
 	return &DeviceReplacementSearchResults{
 		Results:    results,
 		Pagination: pag,

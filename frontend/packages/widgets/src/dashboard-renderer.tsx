@@ -36,12 +36,15 @@ import {
   resolveWidgetDatasource,
   spanLimitsOfLayout,
   UNKNOWN_WIDGET_TYPE,
+  type BoardTarget,
   type CanvasBackground,
+  type BoardRefresh,
   type CanvasDensity,
   type CanvasPalette,
   type CanvasGrid,
   type CanvasSizing,
   type DashboardDefinition,
+  type DashboardInventory,
   type GridLength,
   type GridPlacement,
   type RelativePlacement,
@@ -53,21 +56,30 @@ import {
   type WidgetFrameSpec,
   type WidgetInstance,
 } from '@devicechain/dashboards';
+import { isForbiddenError } from '@devicechain/client';
 import {
   densityScale,
   OPERATOR_THEME_CLASS,
   OperatorThemeStyles,
   tokenStyle,
   WidgetDensityProvider,
+  WidgetDepthProvider,
   WidgetFrameStyleProvider,
   WidgetTimeRangeProvider,
   WidgetTokenStyles,
   type WidgetRegistry,
 } from '@devicechain/widget-sdk';
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 
 import { measurementSpan, takesHistorySeed } from './binding-policy';
+import { readsPeriodHistory } from './period-history';
+import { chartHistory, chartPresentation, wantsExactSeed } from './reading-options';
+import { BoardDevicePicker, OpenBoardContext, PushStateContext } from './board-navigation';
+import type { StateNavigation } from './dashboard-state-view';
+import { BoardInventory } from './board-inventory';
 import { ConnectedWidget } from './connected-widget';
+import { BoardCommandAttempts, BoardCommandAttemptsContext, useCommandActionIdentity } from './command-attempt';
+import { TooltipScope } from './controls/tooltip';
 import {
   type WidgetCandidates,
   WidgetCandidatesProvider,
@@ -78,6 +90,13 @@ import {
   WidgetTimeZoneProvider,
 } from '@devicechain/widget-sdk';
 import { defaultWidgetRegistry } from './default-registry';
+import type { EventPageReader } from './event-page';
+import { DefaultImageHotspotActions } from './image-hotspot-actions';
+import { IncidentContext } from './incident-context';
+import type { TimeRangeControls } from './time-range-bar';
+import { BroadcastMotionContext } from './broadcast-motion';
+
+const DashboardStateView = lazy(() => import('./dashboard-state-view'));
 
 export interface DashboardRendererProps {
   definition: DashboardDefinition;
@@ -91,6 +110,12 @@ export interface DashboardRendererProps {
   // for a strictly read-only mount; the same instance as `hub` when the runtime provides
   // both (DashboardHub / SyntheticDataSource implement WidgetActions).
   actions?: WidgetActions;
+  /**
+   * Stable identity of this board and authenticated command context. Change it when
+   * either changes, including sign-out, if reusing the renderer and action callbacks.
+   * Omit when the definition object and action seam already identify those lifetimes.
+   */
+  commandScope?: string;
   // Whether to backfill each widget from bucketedMeasurements (a real backend call).
   // Default true; set false for offline preview, where the data source (e.g.
   // SyntheticDataSource) supplies its own history and the backend must not be hit.
@@ -114,6 +139,10 @@ export interface DashboardRendererProps {
   // target slot's options. Omit alongside `select` for a static/edit/preview mount — the
   // selector then renders inert.
   candidates?: WidgetCandidates;
+  /** Live inventory reads and the host operation that unbinds the inventory's device slot. */
+  inventory?: { source: DashboardInventory; clear: (slot: string) => void };
+  // Opens a published board in the host, with the chosen device and current range.
+  openBoard?: (target: BoardTarget, range: TimeRangeState) => void;
   // The IANA zone widgets print instants in. Omit for the viewer's own zone (every live
   // host); a host replaying a recording pins one so the board agrees with the recording.
   timeZone?: string;
@@ -136,28 +165,69 @@ export interface DashboardRendererProps {
   // host's own header. Omitted = live over the definition's default span (or one hour), with no
   // control -- a static embed, the replay page, an edit preview.
   timeRange?: TimeRangeState;
+  /** Enable opted-in chart brushes to apply a fixed time window to the board. */
+  setAbsoluteTimeRange?: TimeRangeControls['setAbsolute'];
+  /** Read one page for the event log. Omit when the host has no device event history. */
+  readEventPage?: EventPageReader;
+  /** Add motion decoration to the widgets in a visible broadcast scene. */
+  broadcastMotion?: boolean;
+  stateNavigation?: StateNavigation;
 }
 
-export function DashboardRenderer({
+export function DashboardRenderer(props: DashboardRendererProps) {
+  return props.stateNavigation && props.definition.states?.length
+    ? <Suspense fallback={null}>
+        <DashboardStateView Layout={DashboardLayout} {...props} stateNavigation={props.stateNavigation} />
+      </Suspense>
+    : <DashboardLayout {...props} />;
+}
+
+export function DashboardLayout({
   definition,
   hub,
   registry: registryProp,
   actions,
+  commandScope,
+  commandBoard = definition,
   seedHistory = true,
   bindings,
   sizing,
   select,
   candidates,
+  inventory,
+  openBoard,
   timeZone,
   themeRoot,
   density,
   palette,
   timeRange,
-}: DashboardRendererProps) {
+  setAbsoluteTimeRange,
+  readEventPage,
+  broadcastMotion = false,
+  breadcrumbs,
+  pushState,
+}: DashboardRendererProps & {
+  commandBoard?: DashboardDefinition;
+  breadcrumbs?: ReactNode;
+  pushState?: { label: string; open: (id: string, token: string) => void };
+}) {
   // Each widget with its slot resolved to a concrete selector. Recomputed per render;
   // that is cheap, and every channel keys its subscription on the selector's VALUE, so a
   // widget whose concrete selector did not change keeps its subscription.
   const widgets = useMemo(() => resolveWidgets(definition.widgets, bindings), [definition.widgets, bindings]);
+  const boardIdentity = commandScope ?? commandBoard;
+  const actionIdentity = useCommandActionIdentity(actions);
+  const commandAttempts = useMemo(
+    () => ({ boardIdentity, actionIdentity, store: new BoardCommandAttempts() }),
+    [boardIdentity, actionIdentity],
+  ).store;
+  useLayoutEffect(() => commandAttempts.retain(definition.widgets), [commandAttempts, definition.widgets]);
+  const subjectNames = useMemo(() => new Map(definition.widgets.flatMap((widget) => {
+    const ds = widget.datasource;
+    if (ds?.kind !== 'slot' || !bindings || !Object.prototype.hasOwnProperty.call(bindings, ds.slot)) return [];
+    const binding = bindings[ds.slot];
+    return binding.kind === 'anchor' && binding.displayName ? [[widget.id, binding.displayName]] as const : [];
+  })), [definition.widgets, bindings]);
   const registry = registryProp ?? defaultWidgetRegistry();
   // The default is derived, not stored: a host with no control still gets the board's own span.
   const defaultSeconds = definition.timeRange?.defaultSeconds;
@@ -165,10 +235,19 @@ export function DashboardRenderer({
     () => timeRange ?? initialTimeRange(defaultSeconds),
     [timeRange, defaultSeconds],
   );
-  const { histories, reseed } = useWidgetHistories(widgets, seedHistory, registry, range);
+  const { histories, reseed } = useWidgetHistories(widgets, seedHistory, registry, range, hub.boardRefresh);
+  const navigate = useMemo(() => openBoard && ((target: BoardTarget) => openBoard(target, range)), [openBoard, range]);
+  const hotspotActions = useMemo(() => ({ select, navigate, slots: definition.slots }), [select, navigate, definition.slots]);
   // Each fixed window is its own board state: entering, leaving or moving one remounts the widgets,
   // so no live buffer (samples from after the window) and no held snapshot carries across it.
   const windowKey = windowTag(range);
+  const incident = useMemo(() => ({ setAbsolute: setAbsoluteTimeRange, readEventPage }), [setAbsoluteTimeRange, readEventPage]);
+  const inventoryName = definition.inventorySlot;
+  const inventorySlot = inventoryName && definition.slots && Object.prototype.hasOwnProperty.call(definition.slots, inventoryName)
+    ? definition.slots[inventoryName] : undefined;
+  const showInventory = !!(inventory && select && inventoryName && inventorySlot?.type === 'device' && !inventorySlot.scope);
+  const inventoryBinding = showInventory && inventoryName && bindings && Object.prototype.hasOwnProperty.call(bindings, inventoryName)
+    ? bindings[inventoryName] : undefined;
 
   const { grid, background: bg, frame: canvasFrame } = definition.canvas;
   const effectiveSizing = sizing ?? definition.canvas.sizing;
@@ -193,32 +272,51 @@ export function DashboardRenderer({
   const { breakpoint, columns } = layout;
   const lengths = gridCss(grid, columns);
   // The board element, once mounted: an operator board is its own theme root (see `palette`).
-  // Captured only for an operator board, so a standard board's renders are exactly what they were.
+  // Operator and Depth boards resolve their scoped colours at this element.
+  const scopedTheme = operator || canvas.depth !== undefined;
   const [boardEl, setBoardEl] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
-    if (operator) setBoardEl(boardRef.current);
-  }, [operator, boardRef]);
-  const scopedRoot = operator ? (boardEl ?? themeRoot) : themeRoot;
+    if (scopedTheme) setBoardEl(boardRef.current);
+  }, [scopedTheme, boardRef]);
+  const scopedRoot = operator || (scopedTheme && boardEl && (!themeRoot || themeRoot.contains(boardEl)))
+    ? (boardEl ?? themeRoot)
+    : themeRoot;
 
   return (
-    <div
+    <TooltipScope attribute="data-widget-frame-tooltip"><div
       ref={boardRef}
       data-density={effectiveDensity}
       data-columns={columns}
       data-time-paused={range.paused ? '' : undefined}
       data-palette={effectivePalette}
+      data-dc-depth={canvas.depth}
       className={operator ? OPERATOR_THEME_CLASS : undefined}
       style={{ ...sizingStyle(effectiveSizing, bg), ...paletteStyle(operator, bg), ...tokenStyle(scale) }}
     >
       <WidgetTokenStyles />
       {operator && <OperatorThemeStyles />}
+      <WidgetDepthProvider depth={canvas.depth}>
       <WidgetDensityProvider scale={scale}>
+      <BroadcastMotionContext.Provider value={broadcastMotion}>
       <WidgetThemeRootProvider root={scopedRoot}>
       <WidgetTimeZoneProvider timeZone={timeZone}>
       <WidgetTimeRangeProvider range={range}>
+      <IncidentContext.Provider value={incident}>
       <WidgetSelectProvider select={select}>
         <WidgetCandidatesProvider candidates={candidates}>
+        <OpenBoardContext.Provider value={navigate}>
+        <PushStateContext.Provider value={pushState}>
+        <DefaultImageHotspotActions.Provider value={hotspotActions}>
         <div style={{ padding: lengths.padding }}>
+          {breadcrumbs}
+          {showInventory && inventory && inventoryName && inventorySlot && (
+            <BoardInventory key={inventoryName} name={inventoryName} slot={inventorySlot} source={inventory.source}
+              selected={inventoryBinding?.kind === 'device' ? inventoryBinding.deviceToken : undefined} clear={inventory.clear} />
+          )}
+          {select && candidates && Object.entries(definition.slots ?? {}).map(([name, slot]) => (
+            slot.boardPicker && slot.type === 'device' && !slot.scope && !(showInventory && name === inventoryName)
+              ? <BoardDevicePicker key={name} name={name} slot={slot} /> : null
+          ))}
           {/* The query container: its width is the grid's, so 100cqw below is the grid width. */}
           <div style={{ containerType: 'inline-size' }}>
             <div
@@ -233,39 +331,48 @@ export function DashboardRenderer({
                 ...({ '--dc-cell': lengths.cell } as CSSProperties),
               }}
             >
-              <PlacedWidgets
-                widgets={widgets}
-                breakpoint={breakpoint}
-                columns={columns}
-                grid={layout.grid}
-                lengths={lengths}
-                render={(widget) => (
-                  <WidgetFrameStyleProvider frame={resolveFrame(canvasFrame, widgetFrame(widget))}>
-                    <WidgetSubjectProvider label={widgetSubjectLabel(widget)}>
-                      <ConnectedWidget
-                        key={windowKey}
-                        widget={widget}
-                        hub={hub}
-                        registry={registry}
-                        actions={actions}
-                        initialSamples={histories[widget.id]?.samples}
-                        initialSamplesAsOf={histories[widget.id]?.asOf}
-                        onReconnect={() => reseed(widget.id)}
-                      />
-                    </WidgetSubjectProvider>
-                  </WidgetFrameStyleProvider>
-                )}
-              />
+              <BoardCommandAttemptsContext.Provider value={commandAttempts}>
+                <PlacedWidgets
+                  widgets={widgets}
+                  breakpoint={breakpoint}
+                  columns={columns}
+                  grid={layout.grid}
+                  lengths={lengths}
+                  render={(widget) => {
+                    const token = widgetSubjectLabel(widget);
+                    return <WidgetFrameStyleProvider frame={resolveFrame(canvasFrame, widgetFrame(widget))}>
+                      <WidgetSubjectProvider label={subjectNames.get(widget.id) ?? token} token={token}>
+                        <ConnectedWidget
+                          key={windowKey}
+                          widget={widget}
+                          hub={hub}
+                          registry={registry}
+                          actions={actions}
+                          initialSamples={histories[widget.id]?.samples}
+                          initialSamplesAsOf={histories[widget.id]?.asOf}
+                          onReconnect={() => reseed(widget.id)}
+                        />
+                      </WidgetSubjectProvider>
+                    </WidgetFrameStyleProvider>;
+                  }}
+                />
+              </BoardCommandAttemptsContext.Provider>
             </div>
           </div>
         </div>
+        </DefaultImageHotspotActions.Provider>
+        </PushStateContext.Provider>
+        </OpenBoardContext.Provider>
         </WidgetCandidatesProvider>
       </WidgetSelectProvider>
+      </IncidentContext.Provider>
       </WidgetTimeRangeProvider>
       </WidgetTimeZoneProvider>
       </WidgetThemeRootProvider>
+      </BroadcastMotionContext.Provider>
       </WidgetDensityProvider>
-    </div>
+      </WidgetDepthProvider>
+    </div></TooltipScope>
   );
 }
 
@@ -459,6 +566,7 @@ export function widgetSubjectLabel(widget: WidgetInstance): string | undefined {
   if (!ds) return undefined;
   if (ds.kind === 'device') return ds.deviceToken || undefined;
   if (ds.kind === 'anchor') return ds.anchor.targetToken;
+  if (ds.kind === 'fleet') return ds.target.token || undefined;
   return undefined;
 }
 
@@ -526,6 +634,11 @@ function seedKey(widget: WidgetInstance, registry: WidgetRegistry): string | und
   if (!descriptor || !takesHistorySeed(descriptor, widget)) {
     return undefined;
   }
+  if ('bucketStatistic' in descriptor.options) {
+    if (chartHistory(widget).selected || (readsPeriodHistory(descriptor) && chartPresentation(widget).bucketed)) return undefined;
+  } else if (wantsExactSeed(descriptor, widget)) {
+    return undefined;
+  }
   return JSON.stringify(widget.datasource ?? null);
 }
 
@@ -554,6 +667,7 @@ function useWidgetHistories(
   enabled: boolean,
   registry: WidgetRegistry,
   range: TimeRangeState,
+  boardRefresh?: BoardRefresh,
 ): { histories: Record<string, WidgetHistory | undefined>; reseed: (id: string) => void } {
   const [seeds, setSeeds] = useState<Record<string, Seed>>({});
   // widget id → the (selector, span, re-read) ask most recently REQUESTED for it. A fetch whose
@@ -564,7 +678,9 @@ function useWidgetHistories(
   // it cannot close the gap: it is handed over with the instant it was read up to, which is before
   // the interruption (useMeasurementStream).
   const reseeds = useRef<Record<string, number>>({});
+  const refreshes = useRef<Record<string, number>>({});
   const [reseedTick, bumpReseeds] = useState(0);
+  const watches = useRef(new Map<string, { key: string; feed: ReturnType<BoardRefresh['watch']> }>());
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -572,6 +688,15 @@ function useWidgetHistories(
       mounted.current = false;
     };
   }, []);
+  useEffect(() => {
+    if (!boardRefresh) return;
+    const active = watches.current;
+    return () => {
+      for (const { feed } of active.values()) feed.dispose();
+      active.clear();
+      requested.current = {};
+    };
+  }, [boardRefresh]);
 
   const reseed = useCallback((id: string) => {
     reseeds.current[id] = (reseeds.current[id] ?? 0) + 1;
@@ -593,6 +718,15 @@ function useWidgetHistories(
   const wantedKey = JSON.stringify([tag, wanted]);
 
   useEffect(() => {
+    const active = watches.current;
+    const wantedFeeds = new Map(
+      enabled && boardRefresh ? wanted.map(([id, key, span]) => [id, JSON.stringify([key, span, tag])]) : [],
+    );
+    for (const [id, watch] of active) {
+      if (wantedFeeds.get(id) === watch.key) continue;
+      watch.feed.dispose();
+      active.delete(id);
+    }
     // Preview (enabled=false) must not touch the backend; clear any prior seed so a
     // toggle from live→preview doesn't leave stale real history under synthetic data.
     if (!enabled) {
@@ -605,7 +739,8 @@ function useWidgetHistories(
     const next: Record<string, string> = {};
     for (const [id, key, span] of wanted) {
       // What was asked for: the selector, the span and the re-reads. Equal = fetched, or in flight.
-      const base = `${key}|${span ?? ''}|${tag}|`;
+      const manual = refreshes.current[id] ?? 0;
+      const base = `${key}|${span ?? ''}|${tag}|${manual}|`;
       const n = reseeds.current[id] ?? 0;
       // A read made while frozen ends at the freeze instant, so it answers no re-read: it is asked
       // as `p`, and resuming reads the outage back.
@@ -622,32 +757,44 @@ function useWidgetHistories(
       // selector with nothing, at once). That empty answer is not history across an outage, and
       // taken as one it would wipe what the chart drew before it: such a widget gets no seed.
       if (widget?.datasource?.kind !== 'device') continue;
+      const feedKey = wantedFeeds.get(id);
+      if (boardRefresh && feedKey !== undefined && !active.has(id)) {
+        const feed = boardRefresh.watch(() => {
+          refreshes.current[id] = (refreshes.current[id] ?? 0) + 1;
+          bumpReseeds((n) => n + 1);
+        });
+        active.set(id, { key: feedKey, feed });
+      }
+      const feed = active.get(id)?.feed;
       // A frozen board reads up to the freeze instant, so a range change while paused re-fetches
       // the same moment at the new span instead of sliding forward.
       const end = range.paused && range.pausedAt !== undefined ? range.pausedAt : now;
       // A widget that is not time-ranged reads its fixed hour back from the window's end under a
       // fixed window (the value AS OF that window), and back from now otherwise.
       const historyWindow =
-        span !== null ? historyWindowFor(span, end) : range.absolute ? historyWindowFor(DEFAULT_TIME_RANGE_SECONDS, end) : defaultHistoryWindow();
+        span !== null ? historyWindowFor(span, end) :
+          range.absolute || (range.paused && manual > 0) ? historyWindowFor(DEFAULT_TIME_RANGE_SECONDS, end) : defaultHistoryWindow();
       const current = () => mounted.current && requested.current[id] === asked;
-      void fetchWidgetHistory(widget, historyWindow, { rethrow: n > 0 }).then(
+      void fetchWidgetHistory(widget, historyWindow, { rethrow: n > 0 || feed !== undefined }).then(
         (samples) => {
           if (!current()) return; // superseded or unmounted
+          feed?.settle('ready');
           // `asOf`: what the read covers up to (the fixed hour reads to now, a moment after `now`).
           setSeeds((prev) => ({ ...prev, [id]: { key, window: tag, samples, asOf: end } }));
         },
-        () => {
-          // Only a re-read rejects. The seed on screen stays, the outage stays a gap, and it is
-          // read again later -- unless something newer has been asked for meanwhile, or the board
-          // has gone (current() says both).
-          setTimeout(() => current() && reseed(id), RESEED_RETRY_MS);
+        (error: unknown) => {
+          if (!current()) return;
+          const forbidden = isForbiddenError(error);
+          feed?.settle(forbidden ? 'unavailable' : 'failed');
+          // Keep the seed while a failed read is retried. The question must still be current.
+          if (n > 0 || (feed && !forbidden)) setTimeout(() => current() && reseed(id), RESEED_RETRY_MS);
         },
       );
     }
     requested.current = next;
     // `widgets`/`wanted` are read via wantedKey (value identity), not reference.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wantedKey, enabled, reseedTick, range.paused]);
+  }, [wantedKey, enabled, reseedTick, range.paused, boardRefresh]);
 
   // Hand each widget its seed ONLY if it was fetched for the selector the widget has now.
   const histories = useMemo(() => {

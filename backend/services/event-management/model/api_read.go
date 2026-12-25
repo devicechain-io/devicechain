@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -187,6 +188,28 @@ func boundedReadError(ctx context.Context, err error, bound time.Duration) error
 	return err
 }
 
+// readDeviceEvents keeps the incarnation lookup and all reads that use it on
+// one snapshot. Tenant-wide reads do not resolve an incarnation.
+func readDeviceEvents[T any](ctx context.Context, api *Api, token, anchorType *string, read func(context.Context) (T, error)) (T, error) {
+	ctx, cancel, bound := boundEventRead(ctx, anchorType)
+	defer cancel()
+	if token == nil {
+		result, err := read(ctx)
+		return result, boundedReadError(ctx, err, bound)
+	}
+	var result T
+	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{Timeout: rdb.SnapshotTimeoutForCaller(ctx)}, func(ctx context.Context, _ *gorm.DB) error {
+		var err error
+		result, err = read(ctx)
+		return err
+	})
+	if err != nil {
+		var zero T
+		return zero, boundedReadError(ctx, err, bound)
+	}
+	return result, nil
+}
+
 // AnchorsForEvent returns the anchor set of one event, addressed by its EVENT ID.
 // Backs the Event.anchors GraphQL field (ADR-013/044) — the tracked-relationship targets
 // the event is queryable by, each as a (type, token) reference. Tenant-scoped via DB(ctx).
@@ -230,11 +253,15 @@ func (api *Api) Events(ctx context.Context, criteria EventSearchCriteria) (*Even
 	if err := checkAnchorFilter(ctx, criteria.AnchorType, criteria.AnchorToken); err != nil {
 		return nil, err
 	}
-	ctx, cancel, bound := boundEventRead(ctx, criteria.AnchorType)
-	defer cancel()
+	return readDeviceEvents(ctx, api, criteria.DeviceToken, criteria.AnchorType, func(ctx context.Context) (*EventSearchResults, error) {
+		return api.readEvents(ctx, criteria)
+	})
+}
+
+func (api *Api) readEvents(ctx context.Context, criteria EventSearchCriteria) (*EventSearchResults, error) {
 	incarnation, err := api.deviceIncarnationBound(ctx, criteria.DeviceToken)
 	if err != nil {
-		return nil, boundedReadError(ctx, err, bound)
+		return nil, err
 	}
 	results := make([]Event, 0)
 	filters := func(result *gorm.DB) *gorm.DB {
@@ -249,7 +276,7 @@ func (api *Api) Events(ctx context.Context, criteria EventSearchCriteria) (*Even
 		results, pag, err = readEventPage(ctx, api.RDB, &Event{}, filters, criteria, results)
 	}
 	if err != nil {
-		return nil, boundedReadError(ctx, err, bound)
+		return nil, err
 	}
 	cursor, err := eventEndCursor(results)
 	if err != nil {
@@ -266,11 +293,15 @@ func (api *Api) LocationEvents(ctx context.Context, criteria EventSearchCriteria
 	if err := checkAnchorFilter(ctx, criteria.AnchorType, criteria.AnchorToken); err != nil {
 		return nil, err
 	}
-	ctx, cancel, bound := boundEventRead(ctx, criteria.AnchorType)
-	defer cancel()
+	return readDeviceEvents(ctx, api, criteria.DeviceToken, criteria.AnchorType, func(ctx context.Context) (*LocationEventSearchResults, error) {
+		return api.readLocationEvents(ctx, criteria)
+	})
+}
+
+func (api *Api) readLocationEvents(ctx context.Context, criteria EventSearchCriteria) (*LocationEventSearchResults, error) {
 	incarnation, err := api.deviceIncarnationBound(ctx, criteria.DeviceToken)
 	if err != nil {
-		return nil, boundedReadError(ctx, err, bound)
+		return nil, err
 	}
 	results := make([]LocationEvent, 0)
 	rows, pag, err := readEventPage(ctx, api.RDB, &LocationEvent{}, func(result *gorm.DB) *gorm.DB {
@@ -279,7 +310,7 @@ func (api *Api) LocationEvents(ctx context.Context, criteria EventSearchCriteria
 		return api.anchorFilter(ctx, criteria, result)
 	}, criteria, results)
 	if err != nil {
-		return nil, boundedReadError(ctx, err, bound)
+		return nil, err
 	}
 	results = rows
 	return &LocationEventSearchResults{Results: results, Pagination: pag}, nil
@@ -293,11 +324,15 @@ func (api *Api) MeasurementEvents(ctx context.Context, criteria EventSearchCrite
 	if err := checkAnchorFilter(ctx, criteria.AnchorType, criteria.AnchorToken); err != nil {
 		return nil, err
 	}
-	ctx, cancel, bound := boundEventRead(ctx, criteria.AnchorType)
-	defer cancel()
+	return readDeviceEvents(ctx, api, criteria.DeviceToken, criteria.AnchorType, func(ctx context.Context) (*MeasurementEventSearchResults, error) {
+		return api.readMeasurementEvents(ctx, criteria)
+	})
+}
+
+func (api *Api) readMeasurementEvents(ctx context.Context, criteria EventSearchCriteria) (*MeasurementEventSearchResults, error) {
 	incarnation, err := api.deviceIncarnationBound(ctx, criteria.DeviceToken)
 	if err != nil {
-		return nil, boundedReadError(ctx, err, bound)
+		return nil, err
 	}
 	results := make([]MeasurementEvent, 0)
 	rows, pag, err := readEventPage(ctx, api.RDB, &MeasurementEvent{}, func(result *gorm.DB) *gorm.DB {
@@ -306,7 +341,7 @@ func (api *Api) MeasurementEvents(ctx context.Context, criteria EventSearchCrite
 		return api.anchorFilter(ctx, criteria, result)
 	}, criteria, results)
 	if err != nil {
-		return nil, boundedReadError(ctx, err, bound)
+		return nil, err
 	}
 	results = rows
 	return &MeasurementEventSearchResults{Results: results, Pagination: pag}, nil
@@ -450,15 +485,19 @@ func (api *Api) BucketedMeasurements(ctx context.Context, criteria MeasurementAg
 	if err := checkAnchorFilter(ctx, criteria.AnchorType, criteria.AnchorToken); err != nil {
 		return nil, err
 	}
-	ctx, cancel, bound := boundEventRead(ctx, criteria.AnchorType)
-	defer cancel()
 	criteria, buckets, err := boundBucketedRange(criteria, time.Now())
 	if err != nil {
 		return nil, err
 	}
+	return readDeviceEvents(ctx, api, criteria.DeviceToken, criteria.AnchorType, func(ctx context.Context) ([]MeasurementBucket, error) {
+		return api.readBucketedMeasurements(ctx, criteria, buckets)
+	})
+}
+
+func (api *Api) readBucketedMeasurements(ctx context.Context, criteria MeasurementAggregationCriteria, buckets int64) ([]MeasurementBucket, error) {
 	incarnation, err := api.deviceIncarnationBound(ctx, criteria.DeviceToken)
 	if err != nil {
-		return nil, boundedReadError(ctx, err, bound)
+		return nil, err
 	}
 	// The rollup carries no receipt time, so it cannot tell a reused token's incarnations
 	// apart: a token with a recorded deletion is aggregated from the raw rows.
@@ -469,7 +508,7 @@ func (api *Api) BucketedMeasurements(ctx context.Context, criteria MeasurementAg
 		// the count stops there instead of reading every name in range.
 		enough := MaxMeasurementRows/rowBuckets(buckets) + 1
 		if names, err = api.distinctMeasurementNames(ctx, criteria, incarnation, rollup, enough); err != nil {
-			return nil, boundedReadError(ctx, err, bound)
+			return nil, err
 		}
 	}
 	if err := boundBucketedRows(buckets, names); err != nil {
@@ -482,7 +521,7 @@ func (api *Api) BucketedMeasurements(ctx context.Context, criteria MeasurementAg
 		out, err = api.bucketedMeasurementsFromRaw(ctx, criteria, incarnation)
 	}
 	if err != nil {
-		return nil, boundedReadError(ctx, err, bound)
+		return nil, err
 	}
 	if out, err = numericBucketsOnly(out, criteria.Name); err != nil {
 		return nil, err
@@ -490,7 +529,7 @@ func (api *Api) BucketedMeasurements(ctx context.Context, criteria MeasurementAg
 	if rollup && criteria.Name != nil && len(out) == 0 {
 		text, err := api.namedReadingsAreText(ctx, criteria, incarnation)
 		if err != nil {
-			return nil, boundedReadError(ctx, err, bound)
+			return nil, err
 		}
 		if text {
 			return nil, &NotAggregatableError{Name: *criteria.Name}
@@ -713,11 +752,15 @@ func (api *Api) AlertEvents(ctx context.Context, criteria EventSearchCriteria) (
 	if err := checkAnchorFilter(ctx, criteria.AnchorType, criteria.AnchorToken); err != nil {
 		return nil, err
 	}
-	ctx, cancel, bound := boundEventRead(ctx, criteria.AnchorType)
-	defer cancel()
+	return readDeviceEvents(ctx, api, criteria.DeviceToken, criteria.AnchorType, func(ctx context.Context) (*AlertEventSearchResults, error) {
+		return api.readAlertEvents(ctx, criteria)
+	})
+}
+
+func (api *Api) readAlertEvents(ctx context.Context, criteria EventSearchCriteria) (*AlertEventSearchResults, error) {
 	incarnation, err := api.deviceIncarnationBound(ctx, criteria.DeviceToken)
 	if err != nil {
-		return nil, boundedReadError(ctx, err, bound)
+		return nil, err
 	}
 	results := make([]AlertEvent, 0)
 	rows, pag, err := readEventPage(ctx, api.RDB, &AlertEvent{}, func(result *gorm.DB) *gorm.DB {
@@ -726,7 +769,7 @@ func (api *Api) AlertEvents(ctx context.Context, criteria EventSearchCriteria) (
 		return api.anchorFilter(ctx, criteria, result)
 	}, criteria, results)
 	if err != nil {
-		return nil, boundedReadError(ctx, err, bound)
+		return nil, err
 	}
 	results = rows
 	return &AlertEventSearchResults{Results: results, Pagination: pag}, nil
@@ -740,23 +783,80 @@ func (api *Api) StateChangeEvents(ctx context.Context, criteria EventSearchCrite
 	if err := checkAnchorFilter(ctx, criteria.AnchorType, criteria.AnchorToken); err != nil {
 		return nil, err
 	}
-	ctx, cancel, bound := boundEventRead(ctx, criteria.AnchorType)
-	defer cancel()
+	return readDeviceEvents(ctx, api, criteria.DeviceToken, criteria.AnchorType, func(ctx context.Context) (*StateChangeEventSearchResults, error) {
+		return api.readStateChangeEvents(ctx, criteria)
+	})
+}
+
+func (api *Api) readStateChangeEvents(ctx context.Context, criteria EventSearchCriteria) (*StateChangeEventSearchResults, error) {
 	incarnation, err := api.deviceIncarnationBound(ctx, criteria.DeviceToken)
 	if err != nil {
-		return nil, boundedReadError(ctx, err, bound)
+		return nil, err
 	}
-	results := make([]StateChangeEvent, 0)
-	rows, pag, err := readEventPage(ctx, api.RDB, &StateChangeEvent{}, func(result *gorm.DB) *gorm.DB {
+	filters := func(result *gorm.DB) *gorm.DB {
 		result = commonEventFilters(criteria)(result)
 		result = api.payloadRows(ctx, incarnation, "state_change_events", result)
 		return api.anchorFilter(ctx, criteria, result)
-	}, criteria, results)
-	if err != nil {
-		return nil, boundedReadError(ctx, err, bound)
 	}
-	results = rows
-	return &StateChangeEventSearchResults{Results: results, Pagination: pag}, nil
+	var rows []StateChangeEvent
+	var pag rdb.SearchResultsPagination
+	var next *string
+	if criteria.After == nil {
+		rows, pag, err = readEventPage(ctx, api.RDB, &StateChangeEvent{}, filters, criteria, make([]StateChangeEvent, 0))
+	} else {
+		rows, pag, next, err = rdb.FindKeysetPage(ctx, api.RDB, &StateChangeEvent{}, filters, rdb.KeysetPage{
+			After: *criteria.After, Feed: "stateChangeEvents", PageSize: criteria.PageSize,
+			Filters:      stateChangeCursorFilters(criteria, incarnation),
+			IncludeTotal: criteria.IncludeTotal == nil || *criteria.IncludeTotal,
+		}, func(row StateChangeEvent) stateChangePageKey {
+			return stateChangePageKey{row.OccurredTime.UTC(), row.EventId, row.State, row.SessionId}
+		}, func(db *gorm.DB, key stateChangePageKey) *gorm.DB {
+			// The first condition repeats the row comparison's leading column as a plain
+			// range: the device's time-ordered index can start at the boundary, which the
+			// row comparison alone (its columns are not in index order) would not allow.
+			return db.Where(`state_change_events.occurred_time <= ? AND (state_change_events.occurred_time,
+				state_change_events.event_id, state_change_events.state, state_change_events.session_id) < (?, ?, ?, ?)`,
+				key.OccurredTime, key.OccurredTime, key.EventID, key.State, key.SessionID)
+		})
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &StateChangeEventSearchResults{Results: rows, Pagination: pag, EndCursor: next}, nil
+}
+
+// stateChangeCursorFilters is every facet that selects transitions, normalized
+// (instants as UTC, event types sorted, nothing that pages or counts).
+// The receipt floor identifies the resolved incarnation of a recreated token.
+func stateChangeCursorFilters(c EventSearchCriteria, incarnation incarnationBound) any {
+	utc := func(t *time.Time) *time.Time {
+		if t == nil {
+			return nil
+		}
+		u := t.UTC()
+		return &u
+	}
+	types := make([]string, 0, len(c.EventTypes))
+	for _, t := range c.EventTypes {
+		types = append(types, fmt.Sprint(t))
+	}
+	sort.Strings(types)
+	return struct {
+		Device                  *string
+		IncarnationStart        time.Time
+		Types                   []string
+		Start, End              *time.Time
+		AnchorType, AnchorToken *string
+	}{c.DeviceToken, incarnation.deleted.UTC(), types, utc(c.StartTime), utc(c.EndTime), c.AnchorType, c.AnchorToken}
+}
+
+// The event ID belongs to the parent. State and session complete the same
+// ordering tuple used by StateChangeEvent.DefaultOrder.
+type stateChangePageKey struct {
+	OccurredTime time.Time `json:"occurredTime"`
+	EventID      []byte    `json:"eventId"`
+	State        string    `json:"state"`
+	SessionID    uint64    `json:"sessionId"`
 }
 
 // readEventPage keeps both pagination modes on the same filtered, scoped query.

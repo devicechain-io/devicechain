@@ -106,7 +106,7 @@ El renderizador dibuja el panel en vivo sobre su propio intervalo de tiempo pred
 ningún control. Para ofrecer a los espectadores el selector de intervalo y la pausa, mantén el
 intervalo con `useBoardTimeRange`, pásalo como `timeRange` y coloca `TimeRangeBar` donde esté tu
 cabecera. Para mostrar si llegan los datos en vivo, renderiza `HubConnectionBadge` con el estado de
-`useHubConnectionState(hub)`. Todos proceden de `@devicechain/widgets`. La insignia toma sus textos de
+`useHubConnectionState(hub)`. Ambos proceden de `@devicechain/widget-sdk`. La insignia toma sus textos de
 ti, como `labels`, y la barra también (si no se los pasas, usa inglés), para que ambas sigan el idioma
 de tu aplicación. `density` anula la
 densidad con la que se creó el panel, y `palette` la paleta (`operator` dibuja el panel con la paleta de
@@ -114,6 +114,9 @@ operador, limitada al propio elemento del panel; `@devicechain/widget-sdk` expor
 `OPERATOR_THEME_TOKENS` y su clase como `OPERATOR_THEME_CLASS` para un host que adapte su propia interfaz).
 
 ```tsx
+import { HubConnectionBadge, useHubConnectionState } from '@devicechain/widget-sdk';
+import { DashboardRenderer, TimeRangeBar, useBoardTimeRange } from '@devicechain/widgets';
+
 const [range, controls] = useBoardTimeRange(definition.timeRange?.defaultSeconds);
 const connection = useHubConnectionState(hub);
 
@@ -136,6 +139,15 @@ contenga, y el servidor hace valer `alarm:write` y `command:write` en cualquier 
 Consulta [Paneles](../concepts/dashboards.md) para saber qué es una definición, cómo los slots y los
 manifiestos de vinculación permiten que una definición sirva a muchos dispositivos, y cómo los usa el
 visor independiente `/dash`.
+
+## Importaciones de widgets en v2.0 {#widget-imports-v20}
+
+Importa las utilidades, hooks, proveedores, estilos y tipos para crear widgets desde `@devicechain/widget-sdk`. Importa los componentes de ECharts, los generadores de opciones y las utilidades de temas de gráficos desde `@devicechain/widget-sdk/echarts`. Se han eliminado las reexportaciones antiguas de `@devicechain/widgets`.
+
+- Importa `BuiltinOptionIssue` desde `@devicechain/widgets` en lugar de `OptionIssue`.
+- Usa `builtinWidgetDescriptors[id].channel` y `builtinWidgetDescriptors[id].datasource.mode !== 'none'` en lugar de `WIDGET_CHANNEL[id]` y `WIDGET_BINDS_DATASOURCE[id]`.
+- Importa `isTerminalCommandStatus` desde `@devicechain/dashboards` en lugar de `isTerminalStatus`.
+- Contempla `fleet` en los switch exhaustivos de `DatasourceSelector['kind']` o `DatasourceSelectorKind`, y `fleet-total` en los de `WidgetType`.
 
 ## Renderizar un mapa {#map-host-wiring}
 

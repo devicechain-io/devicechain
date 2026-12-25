@@ -43,7 +43,7 @@ export function ProgressRing({ widget, data }: WidgetProps) {
   const title = optString(widget.options, 'title') ?? reading.name;
   const percent = optString(widget.options, 'readout') !== 'value';
   return (
-    <WidgetFrame title={title} sampleTime={reading.sample?.occurredTime ?? null}>
+    <WidgetFrame title={title} severity={reading.band?.level} sampleTime={reading.sample?.occurredTime ?? null}>
       {(scale) => <RingBody reading={reading} percent={percent} scale={scale} />}
     </WidgetFrame>
   );

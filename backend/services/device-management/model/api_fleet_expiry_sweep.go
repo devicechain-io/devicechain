@@ -29,7 +29,7 @@ type fleetExpiryCursor struct {
 }
 
 func fleetExpiryCandidates(db *gorm.DB, now time.Time) *gorm.DB {
-	return db.Where("("+fleetMaintenanceSQL()+")").
+	return db.Where("(("+fleetMaintenanceSQL()+") OR ("+fleetOTASQL+" AND dispatch = 'READY'))").
 		Where("(dispatch = ? AND expires_at IS NOT NULL AND expires_at <= ?) OR (dispatch = ? AND created_at <= ?)",
 			FleetDispatchReady, now, FleetDispatchPlanning, now.Add(-ledger.PlanningAbandonedAfter))
 }
@@ -38,7 +38,7 @@ func fleetExpiryCandidates(db *gorm.DB, now time.Time) *gorm.DB {
 // then wrapping to the beginning. Only tenant IDs cross scopes. Due is judged on the database's clock.
 func (api *Api) fleetExpiryTenants(ctx context.Context) ([]string, error) {
 	system := core.WithSystemContext(ctx)
-	now, err := fleetDBNow(api.RDB.DB(system))
+	now, err := fleetDBNow(api.passDB(system))
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +51,7 @@ func (api *Api) fleetExpiryTenants(ctx context.Context) ([]string, error) {
 		var tenants []string
 		for _, candidates := range []func(*gorm.DB, time.Time) *gorm.DB{fleetExpiryCandidates, fleetSnapshotPlanExpiryCandidates} {
 			var found []string
-			if err := candidates(api.RDB.DB(system).Model(&FleetOperation{}), now).
+			if err := candidates(api.passDB(system).Model(&FleetOperation{}), now).
 				Where(where, after).Distinct("tenant_id").Order("tenant_id").Limit(limit).Pluck("tenant_id", &found).Error; err != nil {
 				return nil, err
 			}
@@ -85,7 +85,7 @@ func (api *Api) fleetExpiryTenants(ctx context.Context) ([]string, error) {
 func (api *Api) SweepExpiredFleetOperations(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, fleetExpiryPassTimeout)
 	defer cancel()
-	pass := func() error {
+	pass := func(ctx context.Context) error {
 		// Operation reads and transitions below use a fresh tenant context derived from the
 		// original non-system context.
 		tenants, err := api.fleetExpiryTenants(ctx)
@@ -108,8 +108,5 @@ func (api *Api) SweepExpiredFleetOperations(ctx context.Context) error {
 		}
 		return core.PassResult(len(tenants), failed, lastErr)
 	}
-	if api.RDB.Database.Dialector.Name() != "postgres" {
-		return pass() // SQLite exercises the bounded pass; advisory locks are PostgreSQL-only.
-	}
-	return api.RDB.SingletonPass(ctx, fleetExpirySweepLockName, pass)
+	return api.runSingletonPass(ctx, fleetExpirySweepLockName, pass)
 }

@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { TextTooltip } from '@/components/ui/tooltip';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -14,6 +15,7 @@ import {
   isScalar,
 } from '@devicechain/widgets';
 import { Button } from '@/components/ui/button';
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Combobox } from '@/components/ui/combobox';
@@ -21,6 +23,7 @@ import { HintText } from '@/components/ui/hint-text';
 import { FormField } from '@/components/ui/form-field';
 import { CommandParameterForm } from './CommandParameterForm';
 import { HeldWhileDisabledNotice } from './HeldWhileDisabledNotice';
+import { CommandReissueDetails } from './CommandReissueDetails';
 import { EMPTY_SPARKPLUG_WRITE, SparkplugWriteForm, type SparkplugWriteValues } from './SparkplugWriteForm';
 import { SparkplugOutcomeNote } from './SparkplugOutcomeNote';
 import { SPARKPLUG_WRITE_KEY, buildSparkplugWritePayload, type SparkplugWriteErrors } from './sparkplugCommands';
@@ -46,6 +49,7 @@ import { errMessage, useReload } from '@/routes/common';
 import {
   listCommands,
   getCommandByToken,
+  getCommandById,
   createCommand,
   cancelCommand,
   type Command,
@@ -65,8 +69,7 @@ export const COMMAND_HIGHLIGHT_MS = 2500;
 
 // The command a URL fragment names: `#command-<token>`, the token percent-encoded as the approvals
 // inbox writes it. Anything else, or a fragment that does not decode, names none.
-export function commandAnchor(hash: string): string | undefined {
-  const prefix = '#command-';
+export function commandAnchor(hash: string, prefix = '#command-'): string | undefined {
   if (!hash.startsWith(prefix) || hash.length === prefix.length) return undefined;
   try {
     return decodeURIComponent(hash.slice(prefix.length));
@@ -107,15 +110,26 @@ export function commandAnchor(hash: string): string | undefined {
 // loaded page is read by token and shown above the history, and one that is gone is said so.
 export function DeviceCommandsPanel({
   deviceToken,
+  deviceName = deviceToken,
+  canRead = true,
   canIssue,
   canCancel,
   anchorToken,
+  anchorId,
+  onSelectCommand,
 }: {
   deviceToken: string;
+  deviceName?: string;
+  canRead?: boolean;
   canIssue: boolean;
   canCancel: boolean;
   anchorToken?: string;
+  anchorId?: string;
+  onSelectCommand?: (token: string) => void;
 }) {
+  // A number box holding text that is not a number would be left out of the command, so the
+  // button waits until it is fixed.
+  const numbers = useNumberValidity();
   const { t } = useTranslation('devices');
   const { toast } = useToast();
   const [name, setName] = useState('');
@@ -137,15 +151,15 @@ export function DeviceCommandsPanel({
   const [pollTick, setPollTick] = useState(0);
 
   const { data, loading, error } = useQuery(
-    () => listCommands({ deviceToken, pageNumber: 1, pageSize }),
-    [deviceToken, version, pollTick],
+    () => canRead ? listCommands({ deviceToken, pageNumber: 1, pageSize }) : Promise.resolve(null),
+    [deviceToken, canRead, version, pollTick],
   );
 
   // 🔴 `data` is STICKY (see useQuery): it is the previous answer while a re-read is in
   // flight or has failed. That is what lets a poll repaint rows in place instead of
   // flashing a spinner every few seconds, but it may also be ANOTHER device's history while
   // this device's loads. Rows carry their device, so only this device's rows are shown.
-  const history = data && data.results.every((c) => c.deviceToken === deviceToken) ? data : null;
+  const history = canRead && data && data.results.every((c) => c.deviceToken === deviceToken) ? data : null;
   const commands = history?.results ?? [];
 
   // Re-read while something can still change, or while the last read FAILED over a history
@@ -173,39 +187,44 @@ export function DeviceCommandsPanel({
   // shown above the history and is not polled; a command that is not this device's, or that no
   // longer exists, is reported rather than quietly ignored.
   const [linked, setLinked] = useState<
-    { token: string; state: 'loading' | 'gone' | 'failed' } | { token: string; state: 'found'; command: Command } | null
+    { key: string; state: 'loading' | 'gone' | 'failed' } | { key: string; state: 'found'; command: Command } | null
   >(null);
   const [highlighted, setHighlighted] = useState<string | null>(null);
   const handledAnchor = useRef<string | null>(null);
-  const anchorOnPage = anchorToken != null && commands.some((c) => c.token === anchorToken);
+  const anchor = anchorId ?? anchorToken;
+  const key = anchor && JSON.stringify([deviceToken, anchorId != null, anchor]);
+  const selectedCommand = anchor ? commands.find((c) => anchorId != null ? c.id === anchorId : c.token === anchorToken) : undefined;
+  const selectedToken = selectedCommand?.token;
   useEffect(() => {
-    if (!anchorToken || !history) return;
-    // The device is part of the key: the same token on another device's page is another link.
-    const key = `${deviceToken}/${anchorToken}`;
-    if (handledAnchor.current === key) return;
-    handledAnchor.current = key;
-    if (anchorOnPage) {
-      setLinked(null);
-      setHighlighted(anchorToken);
+    if (!key || !anchor || !history) {
+      handledAnchor.current = null;
       return;
     }
-    setLinked({ token: anchorToken, state: 'loading' });
+    if (handledAnchor.current === key && (selectedToken || linked?.key === key)) return;
+    handledAnchor.current = key;
+    if (selectedToken) {
+      setLinked(null);
+      setHighlighted(selectedToken);
+      return;
+    }
+    setLinked({ key, state: 'loading' });
     // An answer that arrives after the link moved on is ignored.
     const current = () => handledAnchor.current === key;
-    getCommandByToken(anchorToken).then(
+    const lookup = anchorId != null ? getCommandById : getCommandByToken;
+    lookup(anchor).then(
       (command) => {
         if (!current()) return;
         if (command && command.deviceToken === deviceToken) {
-          setLinked({ token: anchorToken, state: 'found', command });
-          setHighlighted(anchorToken);
+          setLinked({ key, state: 'found', command });
+          setHighlighted(command.token);
         } else {
-          setLinked({ token: anchorToken, state: 'gone' });
+          setLinked({ key, state: 'gone' });
         }
       },
-      () => current() && setLinked({ token: anchorToken, state: 'failed' }),
+      () => current() && setLinked({ key, state: 'failed' }),
     );
-  }, [anchorToken, history != null, anchorOnPage, deviceToken]);
-  const shownLinked = linked && linked.token === anchorToken ? linked : null;
+  }, [key, anchor, history != null, selectedToken, deviceToken, anchorId, linked?.key]);
+  const shownLinked = !selectedCommand && linked?.key === key ? linked : null;
 
   // Scroll once the row is in the document, then let the highlight fade.
   useEffect(() => {
@@ -267,6 +286,7 @@ export function DeviceCommandsPanel({
   }, [selectedKey]);
 
   const issue = async () => {
+    if (numbers.unreadable) return;
     // Enter can arrive again before React renders the button's loading state.
     if (inFlight.current) return;
     // Unconstrained devices keep the free-text path; constrained ones send the key the
@@ -389,7 +409,12 @@ export function DeviceCommandsPanel({
             {formatTime(command.queuedTime)}
           </DataTableCell>
           <DataTableCell className="font-medium text-foreground">
-            {command.name}
+            {onSelectCommand ? (
+              <Button variant="link" size="inline" className="whitespace-normal text-left text-foreground max-sm:min-h-0 max-sm:min-w-0"
+                onClick={() => onSelectCommand(command.token)}>
+                {command.name}
+              </Button>
+            ) : command.name}
             {/* 🔴 THE LINK IS GATED ON `batchToken` BEING NON-NULL, and on nothing
                 else. That field is the service's own record of which fleet write
                 minted this command; a command issued one at a time has it null.
@@ -403,13 +428,14 @@ export function DeviceCommandsPanel({
                 that were REFUSED have no row here or on any other device page. Only
                 the batch knows they were targeted at all. */}
             {command.batchToken && (
-              <Link
-                to={`/command-batches/${encodeURIComponent(command.batchToken)}`}
-                title={t('commandFromBatchHint')}
-                className="mt-0.5 flex w-fit items-center gap-1 text-xs font-normal text-primary hover:underline"
-              >
-                {t('commandFromBatch')} <ArrowRight size={12} />
-              </Link>
+              <TextTooltip text={t('commandFromBatchHint')} showOnTouch>
+                <Link
+                  to={`/command-batches/${encodeURIComponent(command.batchToken)}`}
+                  className="mt-0.5 flex w-fit items-center gap-1 text-xs font-normal text-primary hover:underline"
+                >
+                  {t('commandFromBatch')} <ArrowRight size={12} />
+                </Link>
+              </TextTooltip>
             )}
           </DataTableCell>
           <DataTableCell>
@@ -425,6 +451,9 @@ export function DeviceCommandsPanel({
               <Button variant="outline" size="sm" onClick={() => cancel(command)}>
                 {t('cancel')}
               </Button>
+            )}
+            {(pinned || command === selectedCommand) && (
+              <CommandReissueDetails command={command} deviceName={deviceName} canIssue={canIssue} onOpenNew={reload} />
             )}
           </DataTableCell>
     </DataTableRow>
@@ -479,15 +508,17 @@ export function DeviceCommandsPanel({
                 />
               </FormField>
             ) : (
-              <CommandParameterForm
-                params={params}
-                values={paramValues}
-                errors={paramErrors}
-                disabled={submitting}
-                onChange={(paramName, value) =>
-                  setParamValues((prev) => ({ ...prev, [paramName]: value }))
-                }
-              />
+              <NumberValidityScope validity={numbers}>
+                <CommandParameterForm
+                  params={params}
+                  values={paramValues}
+                  errors={paramErrors}
+                  disabled={submitting}
+                  onChange={(paramName, value) =>
+                    setParamValues((prev) => ({ ...prev, [paramName]: value }))
+                  }
+                />
+              </NumberValidityScope>
             )}
           </>
         ) : (
@@ -532,7 +563,8 @@ export function DeviceCommandsPanel({
         <Button
           onClick={issue}
           loading={submitting}
-          disabled={submitting || vocabularyLoading || (constrained && !selectedKey)}
+          disabled={submitting || vocabularyLoading || (constrained && !selectedKey) || numbers.unreadable}
+          disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}
         >
           <Send size={14} /> {t('issueCommand')}
         </Button>
@@ -546,7 +578,7 @@ export function DeviceCommandsPanel({
               : shownLinked.state === 'gone'
                 ? 'linkedCommandGone'
                 : 'linkedCommandFailed',
-            { token: shownLinked.token },
+            { token: anchor },
           )}
         </p>
       )}
@@ -557,7 +589,7 @@ export function DeviceCommandsPanel({
       )}
 
       {/* History / audit trail. */}
-      {loading && !history ? (
+      {canRead && (loading && !history ? (
         <LoadingState description={t('loadingCommands')} />
       ) : error && !history ? (
         <ErrorState description={error} />
@@ -577,7 +609,7 @@ export function DeviceCommandsPanel({
             {commands.map((command) => renderCommandRow(command))}
           </DataTableBody>
         </DataTable>
-      )}
+      ))}
     </div>
   );
 }

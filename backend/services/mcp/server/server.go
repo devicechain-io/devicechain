@@ -229,17 +229,17 @@ func registerTools(s *mcp.Server, t *Tools) *Catalog {
 	c := NewCatalog()
 	register(s, c, &mcp.Tool{
 		Name:        "list_devices",
-		Description: "List the devices in the caller's tenant (paged). Returns each device's token and device-type token, with its name, description and external id under `untrusted`. Address devices by token in follow-up tools.",
+		Description: "List the devices in the caller's tenant (paged). Returns each device's token and device-type token, with its name, description and external id under `untrusted`. Includes recorded eSIM inventory when available, with identifiers masked according to the caller's permissions. Address devices by token in follow-up tools.",
 	}, ToolRisk{
 		Exposure: ExposureConfiguration, Scale: ScalePage,
-		Discloses: "the full inventory of a tenant's devices, a page at a time, including any external ids that tie them to the customer's own systems",
+		Discloses: "the tenant's device inventory a page at a time, including external ids and recorded eSIM identifiers subject to the caller's permissions",
 	}, t.ListDevices)
 	register(s, c, &mcp.Tool{
 		Name:        "get_device",
-		Description: "Look up one or more devices by token. Returns each device's token and device-type token, with its name, description and external id under `untrusted`. Unknown tokens are simply omitted from the result (not an error), so compare the returned tokens against the ones requested.",
+		Description: "Look up one or more devices by token. Returns each device's token and device-type token, with its name, description and external id under `untrusted`. Includes recorded eSIM inventory when available, with identifiers masked according to the caller's permissions. Unknown tokens are omitted, so compare the returned tokens against the ones requested.",
 	}, ToolRisk{
 		Exposure: ExposureConfiguration, Scale: ScaleAddressed,
-		Discloses: "the registry entry for devices the caller already names, and — because unknown tokens are omitted rather than refused — whether a guessed token exists",
+		Discloses: "the registry entry for devices the caller names, recorded eSIM identifiers subject to the caller's permissions, and whether a guessed device token exists",
 	}, t.GetDevice)
 	register(s, c, &mcp.Tool{
 		Name:        "get_device_state",
@@ -313,49 +313,49 @@ func registerTools(s *mcp.Server, t *Tools) *Catalog {
 	}, t.ListCommands)
 	register(s, c, &mcp.Tool{
 		Name:        "list_intents",
-		Description: "Preview. List automation intents in the caller's tenant, newest first, with an optional lifecycle filter. Requires the intents OAuth scope and tenant-wide intent:read.",
+		Description: "List automation intents in the caller's tenant, newest first, with an optional lifecycle filter. Requires the intents OAuth scope and tenant-wide intent:read.",
 	}, ToolRisk{
 		Exposure: ExposureIntents, Scale: ScalePage,
 		Discloses: "the tenant's intent inventory, lifecycle states, owners and current published version numbers, a page at a time",
 	}, t.ListIntents)
 	register(s, c, &mcp.Tool{
 		Name:        "get_intent",
-		Description: "Preview. Read an automation intent by token, including its lifecycle, draft and current published version number. Requires the intents OAuth scope and tenant-wide intent:read.",
+		Description: "Read an automation intent by token, including its lifecycle, draft and current published version number. Requires the intents OAuth scope and tenant-wide intent:read.",
 	}, ToolRisk{
 		Exposure: ExposureIntents, Scale: ScaleAddressed,
 		Discloses: "the named intent's draft configuration and lifecycle details",
 	}, t.GetIntent)
 	register(s, c, &mcp.Tool{
 		Name:        "get_intent_versions",
-		Description: "Preview. List one automation intent's published versions by token, newest first and paged, including published specs under untrusted. Requires the intents OAuth scope and tenant-wide intent:read.",
+		Description: "List one automation intent's published versions by token, newest first and paged, including published specs under untrusted. Requires the intents OAuth scope and tenant-wide intent:read.",
 	}, ToolRisk{
 		Exposure: ExposureIntents, Scale: ScalePage,
 		Discloses: "a page of the named intent's published configurations, version numbers and publishers",
 	}, t.GetIntentVersions)
 	register(s, c, &mcp.Tool{
 		Name:        "list_intent_plans",
-		Description: "Preview. List one automation intent's recorded plans by token, newest first and paged, across its published versions. Each plan is one shadow evaluation: the published version and epoch evaluated, any target refusal code, whether the ceiling was exceeded, the devices by outcome, and the size of the bulk change the intent would have created. Nothing in a plan was changed on a device. Counts come from the desired configuration record, and a null count was not read: treat it as unknown, never as zero. Requires the intents OAuth scope and tenant-wide intent:read.",
+		Description: "List one automation intent's recorded plans by token, newest first and paged, across its published versions. Each plan is one shadow evaluation: the published version and epoch evaluated, any target refusal code, whether the ceiling was exceeded, the devices by outcome, and the size of the bulk change the intent would have created. Nothing in a plan was changed on a device. Counts come from the desired configuration record, and a null count was not read: treat it as unknown, never as zero. Requires the intents OAuth scope and tenant-wide intent:read.",
 	}, ToolRisk{
 		Exposure: ExposureIntents, Scale: ScalePage,
 		Discloses: "a page of the named intent's recorded evaluations: how many devices its target held and how many did not hold the intended configuration, kept for up to 90 days",
 	}, t.ListIntentPlans)
 	register(s, c, &mcp.Tool{
 		Name:        "get_intent_shadow_report",
-		Description: "Preview. Read a shadow evaluation report for one automation intent. Pass RFC 3339 timestamps for from (inclusive) and optional to (exclusive). Omit to to end at the time of the answer. Returns would-be changes based on the desired configuration record. Requires the intents OAuth scope and tenant-wide intent:read.",
+		Description: "Read a shadow evaluation report for one automation intent. Pass RFC 3339 timestamps for from (inclusive) and optional to (exclusive). Omit to to end at the time of the answer. Returns would-be changes based on the desired configuration record. Requires the intents OAuth scope and tenant-wide intent:read.",
 	}, ToolRisk{
 		Exposure: ExposureIntents, Scale: ScaleWindow,
 		Discloses: "the named intent's retained shadow evaluation counts, would-be status durations and owner-standing changes over a window of up to 20,000 recorded status and lifecycle changes",
 	}, t.GetIntentShadowReport)
 	register(s, c, &mcp.Tool{
 		Name:        "get_intent_configuration_counts",
-		Description: "Preview. Read desired and reported configuration counts for a published intent's frozen group, optionally limited to one current profile. An unavailable result may include a labelled last-good snapshot. Requires the intents OAuth scope and tenant-wide intent:read and device:read.",
+		Description: "Read desired and reported configuration counts for a published intent's frozen group, optionally limited to one current profile. An unavailable result may include a labelled last-good snapshot. Requires the intents OAuth scope and tenant-wide intent:read and device:read.",
 	}, ToolRisk{
 		Exposure: ExposureIntents, Scale: ScaleAddressed,
 		Discloses: "cohort size, desired-state counts and the distribution of last accepted configuration reports for one named intent",
 	}, t.GetIntentConfigurationCounts)
 	register(s, c, &mcp.Tool{
 		Name:        "list_intent_events",
-		Description: "Preview. Pull a page of an intent's journal with an optional cursor. Requires the intents OAuth scope and tenant-wide intent:read.",
+		Description: "Pull a page of an intent's journal with an optional cursor. Requires the intents OAuth scope and tenant-wide intent:read.",
 	}, ToolRisk{
 		Exposure: ExposureIntents, Scale: ScalePage,
 		Discloses: "the named intent's lifecycle, evaluation status and owner-standing changes, a page at a time",

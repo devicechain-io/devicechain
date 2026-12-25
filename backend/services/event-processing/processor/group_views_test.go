@@ -26,7 +26,7 @@ import (
 func groupViewsFixture(t *testing.T, r *groupRig) (*ResolvedEventsProcessor, *ResolvedEventsProcessor, *dmmodel.Api, *schemaFenceSource) {
 	t.Helper()
 	p0, p1 := membershipFixture(t, r)
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "attributes.db")), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "attributes.db")+noSyncDSN), &gorm.Config{})
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)

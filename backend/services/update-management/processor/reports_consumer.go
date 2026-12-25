@@ -27,9 +27,9 @@ import (
 type UpdateReportsApi interface {
 	ApplyReport(ctx context.Context, deviceToken string, rep ota.Report) (ota.Verdict, error)
 	CurrentUpdates(ctx context.Context, deviceToken string) ([]model.UpdateAssignmentView, error)
-	PublishSyncAnswer(ctx context.Context, deviceToken string, views []model.UpdateAssignmentView)
+	PublishSyncAnswer(ctx context.Context, deviceToken string, views []model.UpdateAssignmentView) error
 	GrantDownload(ctx context.Context, deviceToken, assignmentToken string) (*model.Grant, error)
-	PublishCancelFor(ctx context.Context, deviceToken, attemptToken, assignmentToken string)
+	PublishCancelFor(ctx context.Context, deviceToken, attemptToken, assignmentToken string) error
 	PublishGrant(ctx context.Context, deviceToken, assignmentToken string, g *model.Grant) error
 }
 
@@ -220,7 +220,7 @@ func NewReportsConsumer(ms *core.Microservice, reader messaging.MessageReader, c
 		Api:                  api,
 		UpdateReportsMetrics: metrics,
 		dead:                 dead,
-		gate:                 syncGate{last: map[string]time.Time{}, cooldown: SyncCooldown, now: time.Now},
+		gate:                 syncGate{last: map[string]syncTurn{}, cooldown: SyncCooldown, now: time.Now},
 		downloadGate: requestGate{buckets: map[string]requestBucket{}, every: DownloadRequestEvery,
 			burst: DownloadRequestBurst, now: time.Now},
 	}
@@ -274,11 +274,17 @@ func (rc *ReportsConsumer) handle(ctx context.Context, msg messaging.Message) {
 		done(core.ResultInvalid)
 		return
 	}
+	// The topic a hardware replacement adds (token~replacementId) is the device's own: only a
+	// session of the unit that replacement put in the field is granted it.
+	generation := uint(0)
+	if device, id, ok := messaging.ParseDeviceReportSegment(token); ok {
+		token, generation = device, id
+	}
 
 	rep, err := ota.DecodeDeviceReport(msg.Value)
 	if err != nil {
 		// device-management sees the same bytes and dead-letters them.
-		log.Debug().Err(err).Str("device", token).Int("bytes", len(msg.Value)).Msg("Device report does not decode.")
+		log.Debug().Str("device", token).Int("bytes", len(msg.Value)).Msg("Device report does not decode.")
 		rc.rejected.WithLabelValues(rejectedMalformed).Inc()
 		msg.Ack()
 		done(core.ResultInvalid)
@@ -289,7 +295,7 @@ func (rc *ReportsConsumer) handle(ctx context.Context, msg messaging.Message) {
 	case rep.Update != nil:
 		var verdict ota.Verdict
 		err := rc.held(msgctx, msg, func(c context.Context) (e error) {
-			verdict, e = rc.Api.ApplyReport(model.WithObservedAt(c, msg.AppendTime), token, *rep.Update)
+			verdict, e = rc.Api.ApplyReport(model.WithReportUnit(model.WithObservedAt(c, msg.AppendTime), generation), token, *rep.Update)
 			return e
 		})
 		if err != nil {
@@ -322,7 +328,13 @@ func (rc *ReportsConsumer) handle(ctx context.Context, msg messaging.Message) {
 			return
 		}
 	case rep.Sync != nil:
-		if !rc.gate.allow(tenant + "/" + token) {
+		key := tenant + "/" + token
+		start, allowed := rc.gate.allow(key, msg.NumDelivered)
+		if !allowed {
+			if msg.NumDelivered > 1 {
+				rc.retryOrDrop(msgctx, msg, token, done, errors.New("sync cooldown table full"), rep.Kind)
+				return
+			}
 			rc.rejected.WithLabelValues(rejectedThrottled).Inc()
 			msg.Ack()
 			done(core.ResultInvalid)
@@ -333,21 +345,54 @@ func (rc *ReportsConsumer) handle(ctx context.Context, msg messaging.Message) {
 			views, e = rc.Api.CurrentUpdates(c, token)
 			return e
 		})
+		if err == nil {
+			// Re-read the current views on every attempt. Rotate the first
+			// component after truncation, even across successive syncs.
+			if start != 0 && len(views) > 1 {
+				i := start % len(views)
+				views = append(views[i:len(views):len(views)], views[:i]...)
+			}
+			err = withSyncProgress(msg, func() error {
+				return rc.Api.PublishSyncAnswer(msgctx, token, views)
+			})
+		}
 		if err != nil {
-			rc.gate.forget(tenant + "/" + token)
+			rc.gate.retry(key, start+1)
 			if rc.settleDisabled(err, msg, token, rep.Kind, done) {
 				return
 			}
 			rc.retryOrDrop(msgctx, msg, token, done, err, rep.Kind)
 			return
 		}
-		rc.Api.PublishSyncAnswer(msgctx, token, views)
 	default:
-		// config.status: device-management's.
+		// config.status and esim.inventory belong to device-management.
 	}
 
 	msg.Ack()
 	done(core.ResultOK)
+}
+
+// Up to 16 separate PubAck waits can outlast AckWait, even before
+// contention for the device. Join the heartbeat before settling the fact.
+func withSyncProgress(msg messaging.Message, offer func() error) error {
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(messaging.AckWait / 3)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				if err := msg.InProgress(); err != nil {
+					log.Warn().Err(err).Msg("Could not extend the acknowledgement window during an update offer")
+				}
+			}
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	return offer()
 }
 
 // held runs one store operation for msg under the consumer's store hold (core/storehold). A nil
@@ -392,7 +437,7 @@ func (rc *ReportsConsumer) grant(ctx context.Context, device, assignment string)
 				Msg("A device asked for a download but updates.downloadBaseUrl is not set; no capability can be issued.")
 		}
 		if refusal.Stale {
-			rc.Api.PublishCancelFor(ctx, device, refusal.AttemptToken, assignment)
+			return rc.Api.PublishCancelFor(ctx, device, refusal.AttemptToken, assignment)
 		}
 		return nil
 	case errors.Is(err, model.ErrDeviceDisabled):
@@ -409,8 +454,8 @@ func (rc *ReportsConsumer) grant(ctx context.Context, device, assignment string)
 	return nil
 }
 
-// retryOrDrop leaves a transiently failed message unacked for AckWait-paced redelivery, or
-// dead-letters and acks it once the redelivery cap is reached.
+// retryOrDrop leaves a transiently failed message unacked for AckWait-paced redelivery.
+// At the cap it tries to dead-letter before acking.
 //
 // The decision is messaging.Dispose's. A deleted tenant is not transient: its erasure fence
 // refuses the write on every delivery, and a dead letter would be a new row about a tenant
@@ -424,7 +469,6 @@ func (rc *ReportsConsumer) retryOrDrop(ctx context.Context, msg messaging.Messag
 	}
 	lossCtx := log.With().Str("device", token).Logger().WithContext(ctx)
 	d, _ := rc.dead.Settle(lossCtx, msg, settleErr, deadletter.Exhausted{
-		Lost:      "LOST device report: it could be neither applied nor dead-lettered.",
 		Summary:   "a device report could not be applied after every delivery attempt",
 		Reference: token, MaxPayload: maxDeadLetterPayload,
 	})
@@ -466,37 +510,49 @@ func (rc *ReportsConsumer) ExecuteTerminate(context.Context) error { return nil 
 // one replica does, and a device that lands on another replica is simply answered there.
 type syncGate struct {
 	mu       sync.Mutex
-	last     map[string]time.Time
+	last     map[string]syncTurn
 	cooldown time.Duration
 	now      func() time.Time
 }
 
-func (g *syncGate) allow(key string) bool {
+type syncTurn struct {
+	at    time.Time
+	start int
+}
+
+func (g *syncGate) allow(key string, delivery int) (int, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.now()
-	if t, ok := g.last[key]; ok && now.Sub(t) < g.cooldown {
-		return false
+	turn, ok := g.last[key]
+	if ok && now.Sub(turn.at) < g.cooldown && delivery <= 1 {
+		return 0, false
 	}
-	if len(g.last) >= maxSyncGate {
+	if !ok && len(g.last) >= maxSyncGate {
 		for k, t := range g.last {
-			if now.Sub(t) >= g.cooldown {
+			if now.Sub(t.at) >= g.cooldown {
 				delete(g.last, k)
 			}
 		}
 		if len(g.last) >= maxSyncGate {
-			return false
+			return 0, false
 		}
 	}
-	g.last[key] = now
-	return true
+	// A redelivery can reach a different replica with no local cursor.
+	if !ok {
+		turn.start = max(0, delivery-1)
+	}
+	g.last[key] = syncTurn{at: now}
+	return turn.start, true
 }
 
-// forget lets a device sync again at once, after an answer that failed and will be retried.
-func (g *syncGate) forget(key string) {
+// Return the cooldown on failure. Retain only a position, never a stale assignment.
+func (g *syncGate) retry(key string, start int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	delete(g.last, key)
+	if _, ok := g.last[key]; ok {
+		g.last[key] = syncTurn{start: start}
+	}
 }
 
 // requestGate is a per-device token bucket: burst requests at once, then one per every. Like

@@ -5,8 +5,10 @@ package rdb
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
@@ -222,4 +224,87 @@ func TestGrantsApplied(t *testing.T) {
 	if !grantsApplied(grantStamp(nil)) {
 		t.Fatal("the job's stamp must read as applied")
 	}
+}
+
+// The timing rules of the verify-only wait, against a clock the test controls. Each poll
+// below is a fake database read; time moves only when every goroutine is blocked.
+
+func TestWaitPollsOnceMoreAtTheDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var polls []time.Duration
+		err := waitUntilApplied(t.Context(), "fx-area", 7*time.Second, func(context.Context) (string, bool, error) {
+			polls = append(polls, time.Since(start))
+			return "migration 20261128000001", false, nil
+		})
+		// A budget that is not a multiple of the interval still gets its last poll at the deadline.
+		require.ErrorIs(t, err, ErrChainNotApplied)
+		require.EqualError(t, err, "fx-area: migration 20261128000001 is missing; the area's migration job has not applied this "+
+			"build's chain (run the job, `fx-area migrate`, as the instance role; a serving pod never migrates)")
+		require.Equal(t, []time.Duration{0, 5 * time.Second, 7 * time.Second}, polls)
+		require.Equal(t, 7*time.Second, time.Since(start))
+	})
+}
+
+func TestWaitAnswersAGrantThatLandedWhileASlowPollWasRunning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const landed = 5500 * time.Millisecond
+		start := time.Now()
+		var polls []time.Duration
+		err := waitUntilApplied(t.Context(), "fx-area", 7*time.Second, func(context.Context) (string, bool, error) {
+			at := time.Since(start)
+			polls = append(polls, at)
+			if at >= landed {
+				return "", false, nil
+			}
+			if at == 5*time.Second {
+				// Read before the grants landed, answered after the budget.
+				time.Sleep(2125 * time.Millisecond)
+			}
+			return "the job's runtime grants", true, nil
+		})
+		require.NoError(t, err, "the poll that saw the old state began inside the budget: take a fresh one")
+		require.Equal(t, []time.Duration{0, 5 * time.Second, 7125 * time.Millisecond}, polls)
+	})
+}
+
+func TestWaitConcludesOnlyFromAPollThatBeganAtTheDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var polls []time.Duration
+		err := waitUntilApplied(t.Context(), "fx-area", 7*time.Second, func(context.Context) (string, bool, error) {
+			at := time.Since(start)
+			polls = append(polls, at)
+			if at == 5*time.Second {
+				time.Sleep(2125 * time.Millisecond)
+			}
+			return "a migration id", false, nil
+		})
+		require.ErrorIs(t, err, ErrChainNotApplied)
+		require.Equal(t, []time.Duration{0, 5 * time.Second, 7125 * time.Millisecond}, polls,
+			"the poll that began before the deadline is followed by one that began after it")
+	})
+}
+
+func TestWaitEndsWithinTheGraceWhileAQueryIsBlocked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		err := waitUntilApplied(t.Context(), "fx-area", 3*time.Second, func(ctx context.Context) (string, bool, error) {
+			if time.Since(start) == 0 {
+				return "the job's runtime grants of this build (SELECT on widgets)", true, nil
+			}
+			<-ctx.Done() // a lock the query never gets
+			return "", false, fmt.Errorf("reading the %q migration table: %w", "fx-area", ctx.Err())
+		})
+		require.ErrorIs(t, err, ErrChainNotApplied)
+		require.ErrorContains(t, err, `fx-area: database schema verification timed out (reading the "fx-area" migration table: context deadline exceeded)`)
+		require.ErrorContains(t, err, "A lock or a busy database is likely")
+		require.ErrorContains(t, err, "Kubernetes restarts the pod to retry")
+		require.ErrorContains(t, err, "pg_stat_activity")
+		require.ErrorContains(t, err, "pg_blocking_pids(pid)")
+		require.NotContains(t, err.Error(), "SELECT on widgets")
+		require.NotContains(t, err.Error(), "is missing")
+		require.NotContains(t, err.Error(), "run the job")
+		require.Equal(t, 3*time.Second+chainQueryGrace, time.Since(start))
+	})
 }

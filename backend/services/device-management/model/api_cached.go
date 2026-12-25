@@ -52,7 +52,7 @@ import (
 type CachedApi struct {
 	*Api
 	caches *Caches
-	// fills joins concurrent profile and event graph cache reads and refills on this replica.
+	// fills joins concurrent cache reads and refills on this replica.
 	fills singleflight.Group
 	// evictionWait bounds how long a committed write waits for the evictions it owes
 	// (evictAfterCommit); zero is DefaultEvictionWait. A field only so tests can shorten it.
@@ -70,6 +70,9 @@ func NewCachedApi(api *Api, caches *Caches) *CachedApi {
 		caches: caches,
 	}
 }
+
+// ErrCredentialReadInvalidated is retryable. Both reads of a cache miss overlapped eviction.
+var ErrCredentialReadInvalidated = errors.New("credential lookup invalidated by cache eviction")
 
 // AuthenticateDevice answers a credential this replica verified within the last
 // CredentialCacheTTL from memory, and otherwise reads it from the database and keeps it
@@ -94,15 +97,49 @@ func (capi *CachedApi) AuthenticateDevice(ctx context.Context, presented *Presen
 			capi.countMisconfigured(CredentialPathEvent, err)
 			return nil, err
 		}
-		return credentialDevice(&cred)
+		device, err := credentialDevice(&cred)
+		if err != nil {
+			return nil, err
+		}
+		return capi.eventDevice(ctx, device, &cred)
 	}
-	gen, readAt := creds.readStarted()
-	cred, device, err := capi.Api.authenticateCredential(ctx, presented, now)
+	// An eviction during the read can make a successful read stale, since the credential may
+	// have been revoked meanwhile. retryCacheFill reads once more after a generation change;
+	// authentication stays closed if that fresh read did not settle either, rather than
+	// answering from the read an eviction overlapped.
+	var rereadErr error
+	var invalidated, fresh bool
+	var authenticated *DeviceCredential
+	device, err := retryCacheFill(ctx, creds.generation, func(gen uint64, retry bool) (*cacheLoadResult[*Device], error) {
+		readAt := creds.now()
+		cred, device, err := capi.Api.authenticateCredential(ctx, presented, now)
+		if err != nil {
+			// retryCacheFill keeps the first answer when its reread fails; here that answer
+			// may be the credential the reread found revoked, so the error is kept.
+			if retry {
+				rereadErr = err
+			}
+			return nil, err
+		}
+		switch {
+		case creds.fill(key, presented.CredentialType, cred, gen, readAt):
+			fresh = fresh || retry
+		case !retry:
+			invalidated = true
+		}
+		authenticated = cred
+		return &cacheLoadResult[*Device]{value: device}, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	creds.fill(key, presented.CredentialType, cred, gen, readAt)
-	return device, nil
+	if rereadErr != nil {
+		return nil, rereadErr
+	}
+	if invalidated && !fresh {
+		return nil, ErrCredentialReadInvalidated
+	}
+	return capi.eventDevice(ctx, device, authenticated)
 }
 
 // EvictDeviceCredentials satisfies model.CacheEvictor: it drops the cached credentials of
@@ -422,9 +459,35 @@ func relationshipsBySourceKey(tenant string, sourceId uint) string {
 // next event rather than waiting out the TTL. Multi-token lookups and lookups
 // without a tenant in context bypass the cache and go straight to the DB.
 func (capi *CachedApi) DevicesByToken(ctx context.Context, tokens []string) ([]*Device, error) {
+	found, err := capi.deviceRowsByToken(ctx, tokens)
+	if err != nil {
+		return nil, err
+	}
+	// Inventory is never cached. Even a replica that missed the eviction
+	// checks the device is live and reads its latest observation.
+	if err := loadESIM(capi.RDB.DB(ctx), found...); err != nil {
+		return nil, err
+	}
+	return found, nil
+}
+
+// DevicesByTokenForEvent keeps the event hot path on the cached device
+// projection. Like credential authentication it needs no eSIM observation.
+func DevicesByTokenForEvent(ctx context.Context, api DeviceManagementApi, tokens []string) ([]*Device, error) {
+	switch a := api.(type) {
+	case *CachedApi:
+		return a.deviceRowsByToken(ctx, tokens)
+	case *Api:
+		return a.deviceRowsByToken(ctx, tokens)
+	default:
+		return api.DevicesByToken(ctx, tokens)
+	}
+}
+
+func (capi *CachedApi) deviceRowsByToken(ctx context.Context, tokens []string) ([]*Device, error) {
 	tenant, hasTenant := cacheTenant(ctx)
 	if !hasTenant || len(tokens) != 1 {
-		return capi.Api.DevicesByToken(ctx, tokens)
+		return capi.Api.deviceRowsByToken(ctx, tokens)
 	}
 
 	key := deviceByTokenKey(tenant, tokens[0])
@@ -432,17 +495,25 @@ func (capi *CachedApi) DevicesByToken(ctx context.Context, tokens []string) ([]*
 		return []*Device{device}, nil
 	}
 
-	gen := capi.caches.DeviceByToken.Generation()
-	matches, err := capi.Api.DevicesByToken(ctx, tokens)
-	if err != nil {
-		return nil, err
-	}
-	// Cache positive hits only; never cache a miss/not-found. The fill is dropped if an
-	// eviction was learned of since the generation was taken (see Cache.SetIfUnchanged).
+	cache := capi.caches.DeviceByToken
+	matches, err := retryCacheFill(ctx, cache.Generation, func(gen uint64, retry bool) (*cacheLoadResult[[]*Device], error) {
+		flightKey := "device-load|" + key + "|" + strconv.FormatUint(gen, 10)
+		return joinCacheLoad(ctx, &capi.fills, flightKey, !retry, func() ([]*Device, error) {
+			if device, found, _ := readCache(ctx, cache, key, cloneCachedDevice, true); found {
+				return []*Device{device}, nil
+			}
+			matches, err := capi.Api.deviceRowsByToken(ctx, tokens)
+			// Cache positive hits only, so a new device resolves on its next event.
+			if err == nil && len(matches) == 1 && matches[0] != nil {
+				_ = cache.SetIfUnchanged(ctx, key, matches[0], gen)
+			}
+			return matches, err
+		})
+	})
 	if len(matches) == 1 && matches[0] != nil {
-		_ = capi.caches.DeviceByToken.SetIfUnchanged(ctx, key, matches[0], gen)
+		return []*Device{cloneCachedDevice(matches[0])}, nil
 	}
-	return matches, nil
+	return matches, err
 }
 
 // getDevice returns the cached device for key, or nil on a miss (or any cache
@@ -687,47 +758,29 @@ type resolutionRead struct {
 // to a caller that arrived after it (it would be the superseded version), and the leader's
 // cancellation does not fail the callers that joined it.
 func (capi *CachedApi) loadProfileResolution(ctx context.Context, key string, deviceTypeId uint) (ProfileResolution, error) {
-	res, err := capi.loadProfileResolutionOnce(ctx, key, deviceTypeId)
-	// The leader of the flight this call joined ran under ITS context: if that was cancelled, or
-	// its deadline passed, this caller (whose own is live) asks again, as a leader of its own or
-	// a joiner of the next flight. Bounded, so a run of dying leaders cannot spin it.
-	for attempt := 0; attempt < 3 && err != nil && ctx.Err() == nil &&
-		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)); attempt++ {
-		res, err = capi.loadProfileResolutionOnce(ctx, key, deviceTypeId)
-	}
-	return res, err
+	cache := capi.caches.ProfileResolutionByType
+	return retryCacheFill(ctx, cache.Generation, func(gen uint64, retry bool) (*cacheLoadResult[ProfileResolution], error) {
+		flightKey := "load|" + key + "|" + strconv.FormatUint(gen, 10)
+		return joinCacheLoad(ctx, &capi.fills, flightKey, !retry, func() (ProfileResolution, error) {
+			// A caller arriving after a fill finished can reuse its result in memory.
+			if cached, answered, _ := capi.cachedProfileResolution(ctx, key, true); answered {
+				return *cached, nil
+			}
+			if hook := profileResolutionLoadHook; hook != nil {
+				hook()
+			}
+			res, err := capi.Api.ProfileResolutionByDeviceType(ctx, deviceTypeId)
+			if err == nil {
+				_ = cache.SetIfUnchanged(ctx, key, res, gen)
+			}
+			return res, err
+		})
+	})
 }
 
 // profileResolutionLoadHook, when set by a test before it starts goroutines, runs inside a load
 // flight before it reads the database, so a test can hold a leader while others join it.
 var profileResolutionLoadHook func()
-
-func (capi *CachedApi) loadProfileResolutionOnce(ctx context.Context, key string, deviceTypeId uint) (ProfileResolution, error) {
-	gen := capi.caches.ProfileResolutionByType.Generation()
-	out, err, _ := capi.fills.Do("load|"+key+"|"+strconv.FormatUint(gen, 10), func() (any, error) {
-		// A caller that saw a miss and arrived after the fill that answered it has finished is
-		// not a joiner of that flight: it would load and compile again. The fill moved the
-		// generation, so it is a leader of its own, and asks this replica's memory first (the
-		// bucket was asked a moment ago, and a second read of it would be a second round trip
-		// on every genuine miss).
-		if cached, answered, _ := capi.cachedProfileResolution(ctx, key, true); answered {
-			return *cached, nil
-		}
-		if hook := profileResolutionLoadHook; hook != nil {
-			hook()
-		}
-		res, err := capi.Api.ProfileResolutionByDeviceType(ctx, deviceTypeId)
-		if err != nil {
-			return nil, err
-		}
-		_ = capi.caches.ProfileResolutionByType.SetIfUnchanged(ctx, key, res, gen)
-		return res, nil
-	})
-	if err != nil {
-		return ProfileResolution{}, err
-	}
-	return out.(ProfileResolution), nil
-}
 
 // PublishDeviceProfile forwards to the DB then evicts the cached resolution of
 // every device type adopting the profile: resolution serves the active PUBLISHED

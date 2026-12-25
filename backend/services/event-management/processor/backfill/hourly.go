@@ -89,11 +89,6 @@ func (s *HourlyBackfiller) RunOnce(ctx context.Context) error {
 	acquireCtx, cancel := context.WithTimeout(ctx, hourlyPassBudget)
 	defer cancel()
 	return s.rdb.SingletonPassSession(acquireCtx, lockName, func(db *gorm.DB) error {
-		defer func() {
-			cleanup, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			_ = db.WithContext(cleanup).Exec(`RESET statement_timeout`).Error
-		}()
 		// Cross-tenant by design: only time bounds and aggregate progress leave the DB.
 		// Both rollup levels group by tenant, and refreshes never return tenant rows.
 		p := &hourlyDBProgress{db: db, retentionDays: s.retentionDays, floorReached: s.floorReached}
@@ -245,12 +240,7 @@ func (p *hourlyDBProgress) refresh(ctx context.Context, start, end time.Time, bu
 	db := p.scoped(ctx)
 	// Zero allows the indivisible hour to finish; the caller's context can
 	// still cancel it. Explicitly override any session/database default.
-	timeout := "0"
-	if budget > 0 {
-		timeout = fmt.Sprintf("%d", max(1, budget.Milliseconds()))
-	}
-	if err := db.Exec(`SELECT set_config('statement_timeout', ?, false)`,
-		timeout).Error; err != nil {
+	if err := setStatementTimeout(db, budget, time.Time{}); err != nil {
 		return err
 	}
 	return db.Exec(`CALL refresh_continuous_aggregate(?::regclass, ?::timestamptz, ?::timestamptz)`,

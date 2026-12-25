@@ -27,19 +27,20 @@ export function FormField({ label, htmlFor, description, children }: FormFieldPr
     };
   }, []);
   const field = useMemo(
-    () => ({ id: generatedId, labelId: `${generatedId}-label`, controlId: htmlFor ?? controlId, register }),
-    [generatedId, htmlFor, controlId, register],
+    () => ({ id: generatedId, labelId: `${generatedId}-label`, controlId: htmlFor ?? controlId,
+      descriptionId: description ? `${generatedId}-description` : undefined, register }),
+    [generatedId, htmlFor, controlId, description, register],
   );
   // Preserve explicit associations; otherwise label the first mounted control.
   const id = htmlFor ?? controlId ?? generatedId;
   return (
-    <div>
-      <label id={field.labelId} htmlFor={id} className="block text-sm font-medium text-foreground mb-1">
+    <div className="min-w-0 space-y-1.5">
+      <label id={field.labelId} htmlFor={id} className="block text-sm font-medium text-foreground">
         {label}
       </label>
       <FormFieldContext.Provider value={field}>{children}</FormFieldContext.Provider>
       {description && (
-        <HintText size="md" className="mt-1">
+        <HintText id={field.descriptionId} size="md" className="wrap-anywhere">
           {description}
         </HintText>
       )}

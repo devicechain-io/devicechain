@@ -8,7 +8,7 @@
 // to `undefined` would produce a plausible, wrong number under a one-machine title.
 
 import { DashboardHub, type DashboardDefinition, type WidgetInstance } from '@devicechain/dashboards';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const TENANT_TOTAL = 4242;
@@ -70,7 +70,9 @@ describe('an alarm-count on an unbound slot', () => {
     await flush();
 
     expect(screen.queryByText(String(TENANT_TOTAL))).toBeNull();
-    expect(screen.getByText('0')).toBeTruthy();
+    expect(screen.queryByText('0')).toBeNull();
+    // Its words load with the other explained empty states, so they arrive a tick later.
+    await waitFor(() => expect(document.querySelector('[data-empty-state="unbound"]')).not.toBeNull());
     hub.disposeAll();
   });
 

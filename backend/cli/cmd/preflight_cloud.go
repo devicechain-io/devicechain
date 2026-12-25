@@ -498,7 +498,11 @@ var (
 // frontEnd is which ingress controllers the install's plan for this cluster keeps:
 // Traefik always, ingress-nginx while the cluster runs it (bootstrap.ClusterChartControllers).
 // known is false when the cluster's IngressClasses could not be read.
-type frontEnd struct{ known, traefik, nginx bool }
+type frontEnd struct {
+	known, traefik, nginx bool
+	// why says what could not be known, when known is false and the classes were read.
+	why string
+}
 
 // frontEndOf reads the cluster's IngressClasses through kube (the checks' guarded client,
 // nil when nothing could be asked) and resolves the install's front-end plan from them.
@@ -512,7 +516,18 @@ func frontEndOf(ctx context.Context, kube kubernetes.Interface, t cloudTarget) f
 	if err != nil || list == nil {
 		return frontEnd{}
 	}
-	traefik, nginx, err := bootstrap.ClusterChartControllers(list.Items, t.RemoveLegacyIngress)
+	// 🔴 WHETHER AN INGRESS-NGINX IS DEVICECHAIN'S IS READ FROM THE CLUSTER ROOT'S STATE, which needs the
+	// cluster's identity (the kube-system namespace UID) and the Helm release records; the guarded
+	// client may ask for neither. So on a cluster that runs an ingress-nginx the checks say plainly
+	// that they do not know, and the install decides.
+	for _, c := range list.Items {
+		if c.Spec.Controller == "k8s.io/ingress-nginx" {
+			return frontEnd{why: "this cluster runs an ingress-nginx, and whether DeviceChain installed it is read from the cluster " +
+				"prerequisites' state when the install runs, which these checks do not read"}
+		}
+	}
+	own := false
+	traefik, nginx, err := bootstrap.ClusterChartControllers(list.Items, own, t.RemoveLegacyIngress)
 	if err != nil {
 		return frontEnd{}
 	}
@@ -670,8 +685,11 @@ func (d *doctor) checkRegistries(ctx context.Context, t cloudTarget, p cloudProb
 		}
 	}
 	if !fe.known && !t.RemoveLegacyIngress {
-		d.notChecked("ingress-nginx chart repository: not checked, the cluster's IngressClasses could not be read, "+
-			"so whether the install keeps ingress-nginx is not known", "")
+		why := fe.why
+		if why == "" {
+			why = "the cluster's IngressClasses could not be read"
+		}
+		d.notChecked("ingress-nginx chart repository: not checked, "+why+", so whether the install keeps ingress-nginx is not known", "")
 	}
 }
 

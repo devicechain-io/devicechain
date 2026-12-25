@@ -121,9 +121,10 @@ var tunableValues = []string{
 	// on, every later upgrade could discard unread events.
 	"brokerAdmin.allowCeilingShrink",
 	// The token-audience policy's operator keys: whether a token bound to the wrong resource is
-	// refused (enforcement, unscopedClientCredentials) and which resource servers outside the
-	// platform the authorization server may issue for (externalResources). The two the chart
-	// derives are refused below (ownedWithinTunable).
+	// refused (enforcement) and which resource servers outside the platform the authorization
+	// server may issue for (externalResources). unscopedClientCredentials takes observe alone
+	// and decides nothing; user-management's own key below does. The two the chart derives are
+	// refused below (ownedWithinTunable).
 	"instance.config.infrastructure.tokenAudience",
 	// Default-off command proposals are enabled in a separate configuration roll.
 	"instance.config.infrastructure.mcp.commandProposals",
@@ -175,6 +176,10 @@ var tunableValues = []string{
 	// caller's ceiling (observe) or refuses it (enforce). It is user-management's alone, so
 	// the key is not tunable on any other area.
 	"functionalAreas.user-management.serviceTokenCeilingMode",
+	// Whether user-management counts (observe) or refuses (enforce) a client_credentials request
+	// that names a resource without a scope. It is on the area and not in the instance document,
+	// which v1.17 pods mount and would not start on.
+	"functionalAreas.user-management.unscopedClientCredentials",
 	// The profiler's switches: an off-by-default diagnostic that opens a loopback listener,
 	// reached only by port-forward. Its ADDRESS stays out: any non-loopback value exposes
 	// unauthenticated profiles to whatever can reach the pod, and nothing about a profiling
@@ -443,22 +448,32 @@ func refuseUnsafeOverlayValues(values map[string]interface{}, source string) err
 	areas, _ := values["functionalAreas"].(map[string]interface{})
 	identity, _ := areas["user-management"].(map[string]interface{})
 	// Helm coalesces an explicit null away before its schema sees the key.
-	if mode, present := identity["serviceTokenCeilingMode"]; present && mode == nil {
-		return fmt.Errorf("%s: functionalAreas.user-management.serviceTokenCeilingMode must be observe or enforce. A null value is refused and nothing has been changed", source)
+	for _, key := range []string{"serviceTokenCeilingMode", "unscopedClientCredentials"} {
+		if mode, present := identity[key]; present && mode == nil {
+			return fmt.Errorf("%s: functionalAreas.user-management.%s must be observe or enforce. A null value is refused and nothing has been changed", source, key)
+		}
+	}
+	if tokenAudienceValue(values, "unscopedClientCredentials") == "enforce" {
+		err := (config.TokenAudienceConfiguration{UnscopedClientCredentials: "enforce"}).Validate()
+		return fmt.Errorf("%s: %w. Nothing has been changed", source, err)
 	}
 	return refuseObserveValues(values, source)
 }
 
-func refuseObserveValues(values map[string]interface{}, source string) error {
+func tokenAudienceValue(values map[string]interface{}, key string) interface{} {
 	var current interface{} = values
-	for _, key := range []string{"instance", "config", "infrastructure", "tokenAudience", "enforcement"} {
+	for _, k := range []string{"instance", "config", "infrastructure", "tokenAudience", key} {
 		m, ok := current.(map[string]interface{})
 		if !ok {
 			return nil
 		}
-		current = m[key]
+		current = m[k]
 	}
-	if current == "observe" {
+	return current
+}
+
+func refuseObserveValues(values map[string]interface{}, source string) error {
+	if tokenAudienceValue(values, "enforcement") == "observe" {
 		err := (config.TokenAudienceConfiguration{Enforcement: "observe"}).Validate()
 		return fmt.Errorf("%s: %w. Remove instance.config.infrastructure.tokenAudience.enforcement from the values or set it to enforce; v1.4 refuses observe. Nothing has been changed", source, err)
 	}

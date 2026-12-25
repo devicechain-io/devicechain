@@ -9,8 +9,8 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-user-management/iam"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -19,13 +19,12 @@ import (
 // and the refusal says why in a sentence an administrator can act on (REFERENCE_VIOLATION
 // on the wire, like every other "this record is still referred to").
 func TestDeleteRoleRefusesARoleAnIdpMappingNames(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
+	db := sqlitetest.OpenMemory(t, &gorm.Config{})
 	require.NoError(t, db.AutoMigrate(&iam.Role{}, &iam.Identity{}, &iam.Membership{}, &iam.IdpConnection{}, &iam.IdpRoleMapping{},
 		&iam.ServiceAccount{}, &iam.ServiceAccountSecret{}, &iam.AgentPolicy{}, &iam.AgentPolicyVersion{}))
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
-	s := NewService(iam.NewStore(&rdb.RdbManager{Database: db}), testSettle, testTokenHold, nil)
+	s := withCleanHandoff(NewService(iam.NewStore(&rdb.RdbManager{Database: db}), testSettle, testTokenHold, nil))
 	ctx := context.Background()
 
 	for _, token := range []string{"mapped", "free"} {

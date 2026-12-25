@@ -14,6 +14,13 @@
 // absent alarm gets.
 
 import { css, type AlarmLevel } from '@devicechain/widget-sdk';
+import type { AlarmRow } from '@devicechain/dashboards';
+
+export function activeAlarmSeverity(alarms: readonly AlarmRow[]): 'critical' | 'major' | undefined {
+  if (alarms.some((alarm) => alarm.state === 'ACTIVE' && alarm.severity === 'CRITICAL')) return 'critical';
+  if (alarms.some((alarm) => alarm.state === 'ACTIVE' && alarm.severity === 'MAJOR')) return 'major';
+  return undefined;
+}
 
 const LEVEL_OF: Record<string, AlarmLevel> = {
   CRITICAL: 'critical',

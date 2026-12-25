@@ -103,7 +103,7 @@ describe.each([
     expect(screen.getByRole('cell', { name: 'over-temperature' })).toBeTruthy();
     expect(screen.getByRole('cell', { name: 'Thermostat' })).toBeTruthy();
     const drill = screen.getByRole('button', { name: 'thermostat-01' });
-    expect(drill.title).toBe(words.drill);
+    expect(drill.getAttribute('aria-description')).toBe(words.drill);
     fireEvent.click(drill);
     expect(select).toHaveBeenCalledWith({
       slot: 'selectedDevice', binding: { kind: 'device', deviceToken: 'thermostat-01' },
@@ -137,7 +137,7 @@ describe.each([
     render(<AlarmTable widget={widget} data={state()} actions={actions} />);
     fireEvent.click(screen.getByRole('button', { name: words.acknowledge }));
     expect(actions.acknowledgeAlarm).toHaveBeenCalledWith('alarm-1');
-    expect((await screen.findByRole('img', { name: words.failed })).title).toBe(words.failed);
+    expect((await screen.findByRole('img', { name: words.failed })).getAttribute('aria-description')).toBe(words.failed);
     fireEvent.click(screen.getByRole('button', { name: words.clear }));
     expect(actions.clearAlarm).toHaveBeenCalledWith('alarm-1');
     expect(await screen.findByRole('img', { name: words.failed })).toBeTruthy();

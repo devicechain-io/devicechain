@@ -33,6 +33,11 @@ import (
 
 func newPlacementPostgres(t *testing.T) *Store {
 	t.Helper()
+	return newPlacementPostgresThrough(t, len(schema.Migrations))
+}
+
+func newPlacementPostgresThrough(t *testing.T, end int) *Store {
+	t.Helper()
 	port := 5432
 	if raw := os.Getenv("DC_IT_PGPORT"); raw != "" {
 		p, err := strconv.Atoi(raw)
@@ -48,7 +53,7 @@ func newPlacementPostgres(t *testing.T) *Store {
 	require.NoError(t, rdbtest.EnsureDatabase(ctx, host, port, "postgres", "postgres", instance, ""))
 	mgr := &rdb.RdbManager{
 		Microservice: &core.Microservice{InstanceId: instance, FunctionalArea: "user-management"},
-		Migrations:   schema.Migrations,
+		Migrations:   schema.Migrations[:end],
 		InstanceConfig: config.DatastoreConfiguration{Type: "postgres", Configuration: map[string]interface{}{
 			"hostname": host, "port": port, "username": "postgres", "password": "postgres", "sslMode": "disable",
 		}},

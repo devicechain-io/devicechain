@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dc-microservice/config"
 	pgx "github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/chart"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -27,9 +28,9 @@ import (
 
 // The catalog's one area with a database login of its own is automation, which only the full profile
 // runs. The tests that need one on another profile stand an area in for it through the seams that
-// decide membership (isAreaBound, hasAreaLogin): device-management, a relational area every profile
-// runs, or mcp, an area-bound area that opens no pool. Nothing outside a test assigns the seams.
-const standInArea = "device-management"
+// decide membership (isAreaBound, hasAreaLogin): dashboard-management, a relational area of the
+// default profile, or mcp, an area-bound area that opens no pool. Nothing outside a test assigns the seams.
+const standInArea = "dashboard-management"
 
 func standInAreaBound(t *testing.T, area string) {
 	t.Helper()
@@ -37,6 +38,19 @@ func standInAreaBound(t *testing.T, area string) {
 	t.Cleanup(func() { isAreaBound, hasAreaLogin = prev, prevLogin })
 	isAreaBound = func(a string) bool { return a == area }
 	hasAreaLogin = func(_ *State, a string) bool { return a == area }
+}
+
+// takeServing removes the need of the areas that sign in as their schema's owner, which every
+// profile has, and returns what it was in all.
+func takeServing(need *connectionNeed) (n int) {
+	need.Areas = slices.DeleteFunc(slices.Clone(need.Areas), func(a areaLimit) bool {
+		if servingLoginArea(a.Area) == "" {
+			return false
+		}
+		n += a.Limit
+		return true
+	})
+	return n
 }
 
 var everyProfile = []functionalarea.Profile{
@@ -86,7 +100,12 @@ func TestAnInstanceWithNoAreaBoundRelationalAreaKeepsItsNumbers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := legacyInstanceLimit(t, p)
+			total := need.total()
+			serving := takeServing(&need)
+			want := legacyInstanceLimit(t, p) - serving
+			if serving == 0 || total != want+serving {
+				t.Fatalf("profile %s needs %d in all, %d of it for the schema owners' logins; before area logins it needed %d", p, total, serving, want+serving)
+			}
 			if need.Instance != want || need.total() != want || len(need.Areas) != 0 {
 				t.Fatalf("profile %s needs %+v (total %d); before area logins it needed %d for the instance's login and nothing else",
 					p, need, need.total(), want)
@@ -99,8 +118,9 @@ func TestAnInstanceWithNoAreaBoundRelationalAreaKeepsItsNumbers(t *testing.T) {
 			if err != nil || logins != nil || len(c.Actions()) != 0 {
 				t.Fatalf("an instance with no area login touched the cluster: logins %v, err %v, actions %v", logins, err, c.Actions())
 			}
-			if jobs := releaseHookJobs(st); len(jobs) != 1 || jobs[0].name != brokerAdminJobName(st.Instance) {
-				t.Fatalf("an instance with no area login reports hook Jobs %v; only the broker administrator's exists", jobs)
+			if jobs := releaseHookJobs(st); len(jobs) != 2 || jobs[0].name != brokerAdminJobName(st.Instance) ||
+				jobs[1].name != replacementPreflightHookJob(st.Instance).name {
+				t.Fatalf("an instance with no area login reports hook Jobs %v; only the broker administrator's and the replacement preflight exist", jobs)
 			}
 		})
 	}
@@ -116,7 +136,7 @@ func TestAnInstanceWithNoAreaBoundRelationalAreaKeepsItsNumbers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if need.Instance == legacyInstanceLimit(t, functionalarea.ProfileDefault) || len(need.Areas) != 1 {
+	if serving := takeServing(&need); need.Instance+serving == legacyInstanceLimit(t, functionalarea.ProfileDefault) || len(need.Areas) != 1 {
 		t.Fatalf("the control did not move: an area-bound relational area left the need at %+v", need)
 	}
 }
@@ -136,17 +156,18 @@ func TestAutomationIsSizedOnItsOwnLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	pool := servicePoolSize * rolloutSurge
+	total, serving := need.total(), takeServing(&need)
 	if !slices.Equal(need.Areas, []areaLimit{{Area: "automation", Limit: pool}}) {
 		t.Errorf("the full profile requires area logins %v, want automation at %d", need.Areas, pool)
 	}
 	allPools := legacyInstanceLimit(t, functionalarea.ProfileFull) + 2*receiptPoolSize*rolloutSurge
-	if need.Instance != allPools-pool+migrateJobConnections || need.total() != allPools+migrateJobConnections {
+	if need.Instance != allPools-serving-pool+migrateJobConnections || total != allPools+migrateJobConnections {
 		t.Errorf("the full profile needs %+v (total %d), want %d on the instance's login and %d in all",
-			need, need.total(), allPools-pool+migrateJobConnections, allPools+migrateJobConnections)
+			need, total, allPools-serving-pool+migrateJobConnections, allPools+migrateJobConnections)
 	}
 	jobs := releaseHookJobs(st)
-	if len(jobs) != 2 || jobs[1].name != areaMigrateJobName(st.Instance, "automation") {
-		t.Errorf("the full profile reports hook Jobs %v; want the broker administrator's and automation's migration Job", jobs)
+	if len(jobs) != 3 || jobs[2].name != areaMigrateJobName(st.Instance, "automation") {
+		t.Errorf("the full profile reports hook Jobs %v; want the broker administrator's, the replacement preflight and automation's migration Job", jobs)
 	}
 }
 
@@ -278,6 +299,8 @@ func TestAreaLoginComesOutOfTheInstanceBudget(t *testing.T) {
 	}
 	legacy := legacyInstanceLimit(t, functionalarea.ProfileDefault)
 	area := servicePoolSize * rolloutSurge
+	total, serving := need.total(), takeServing(&need)
+	legacy -= serving
 	if need.Instance != legacy-area+migrateJobConnections {
 		t.Errorf("the instance's login needs %d, want %d (the area's %d moved out, the Job's %d in)",
 			need.Instance, legacy-area+migrateJobConnections, area, migrateJobConnections)
@@ -285,8 +308,8 @@ func TestAreaLoginComesOutOfTheInstanceBudget(t *testing.T) {
 	if !slices.Equal(need.Areas, []areaLimit{{Area: standInArea, Limit: area}}) {
 		t.Errorf("the area logins need %v, want %s at %d", need.Areas, standInArea, area)
 	}
-	if need.total() != legacy+migrateJobConnections {
-		t.Errorf("the instance holds %d in all, want %d", need.total(), legacy+migrateJobConnections)
+	if total != legacy+serving+migrateJobConnections {
+		t.Errorf("the instance holds %d in all, want %d", total, legacy+serving+migrateJobConnections)
 	}
 
 	// 🔴 A NON-RELATIONAL AREA-BOUND AREA HAS NO DATABASE LOGIN. mcp is area-bound-eligible and opens
@@ -298,7 +321,7 @@ func TestAreaLoginComesOutOfTheInstanceBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := legacyInstanceLimit(t, functionalarea.ProfileFull) + 2*receiptPoolSize*rolloutSurge
-	if len(need.Areas) != 0 || need.Instance != want {
+	if serving := takeServing(&need); len(need.Areas) != 0 || need.Instance+serving != want {
 		t.Errorf("a non-relational area-bound area changed the need: %+v", need)
 	}
 }
@@ -330,10 +353,10 @@ func TestAreaRoleNameIsRefusedRatherThanTruncatedAndIsNoInstanceName(t *testing.
 	if slices.Contains(areaLoginNames("a"), areaRoleName("a-b", "device-management")) {
 		t.Error("instance a's area-login names include an area login of instance a-b")
 	}
-	// Admission and destroy include every relational area, the affinity bootstrap owner, the fence
-	// owner and both fence logins.
-	if got, want := len(areaLoginNames("acme")), len(relationalAreas)+4; got != want {
-		t.Errorf("instance acme has %d area-login names, want %d including the affinity owner and the fence logins", got, want)
+	// Admission and destroy include every relational area, the affinity bootstrap owner, the tenant
+	// deletion login, the fence owner and both fence logins.
+	if got, want := len(areaLoginNames("acme")), len(relationalAreas)+5+len(stagedWriterKeys)+len(config.SchemaOwnerLoginAreas()); got != want {
+		t.Errorf("instance acme has %d area-login names, want %d including the affinity owner, tenant deletion, fence, writer and serving roles", got, want)
 	}
 	if slices.Contains(areaLoginNames("pg"), "pg_monitor") || slices.Contains(areaLoginNames("dc"), rdbProvisionerUsername) {
 		t.Error("a role that only shares an instance's prefix is named as one of its area logins")
@@ -529,7 +552,7 @@ func TestAFailedAreaMigrationJobIsReportedWithItsLog(t *testing.T) {
 	st.Profile = string(functionalarea.ProfileDefault)
 	jobs := releaseHookJobs(st)
 	migrate := areaMigrateJobName(st.Instance, standInArea)
-	if len(jobs) != 2 || jobs[1].name != migrate {
+	if len(jobs) != 3 || jobs[2].name != migrate {
 		t.Fatalf("the release's hook Jobs are %v; the stand-in area's migration Job %q is missing", jobs, migrate)
 	}
 
@@ -538,7 +561,7 @@ func TestAFailedAreaMigrationJobIsReportedWithItsLog(t *testing.T) {
 		Name: migrate + "-x", Namespace: ns, Labels: map[string]string{"job-name": migrate},
 	}})
 	helmSaid := errors.New("pre-upgrade hooks failed: job " + migrate + " failed: BackoffLimitExceeded")
-	got := hookJobFailure(context.Background(), cs, st.Instance, helmSaid, jobs[1])
+	got := hookJobFailure(context.Background(), cs, st.Instance, helmSaid, jobs[2])
 	if !errors.Is(got, helmSaid) || !strings.Contains(got.Error(), "migration Job") || !strings.Contains(got.Error(), "fake logs") {
 		t.Fatalf("the failure does not carry Helm's sentence, the Job and its log: %v", got)
 	}
@@ -973,7 +996,7 @@ func TestInstanceDatabaseRoleSharingThePrefixIsNotAnAreaLogin(t *testing.T) {
 // 🔴 A RE-MINT FOLLOWED BY A FAILED RELEASE STILL RESTARTS THE AREA'S PODS. The login was given its
 // new password before the release; a release that then fails never rolls the pods through their
 // generation stamp, so they would keep a password the login no longer takes. dcctl patches the stamp
-// onto the Deployment itself and says so. Controls: a run that minted nothing, and a release that
+// onto the Deployment itself and says so. Controls: a matching generation, and a release that
 // succeeded, touch nothing; a first install (no Deployment yet) is not an error.
 func TestAFailedReleaseAfterAReMintRestartsTheAreasPods(t *testing.T) {
 	ctx := context.Background()
@@ -990,7 +1013,7 @@ func TestAFailedReleaseAfterAReMintRestartsTheAreasPods(t *testing.T) {
 	c := fake.NewClientset(dep)
 	failed := errors.New("helm: pre-upgrade hooks failed")
 
-	// The control first: the Secret already exists, so nothing is minted and nothing restarted.
+	// Control: the Deployment already carries the current generation.
 	if _, err := ensureAreaDatabaseSecrets(ctx, c, st, need.Areas); err != nil {
 		t.Fatal(err)
 	}
@@ -1000,8 +1023,8 @@ func TestAFailedReleaseAfterAReMintRestartsTheAreasPods(t *testing.T) {
 	if _, err := ensureAreaDatabaseSecrets(ctx, c, fresh, need.Areas); err != nil {
 		t.Fatal(err)
 	}
-	if got := restartAreasOnNewLogins(ctx, c, fresh, map[string]string{standInArea: "g"}, failed); got != failed {
-		t.Fatalf("a run that minted nothing changed the failure: %v", got)
+	if got := restartAreasOnNewLogins(ctx, c, fresh, map[string]string{standInArea: "old-generation"}, failed); got != failed {
+		t.Fatalf("a matching generation changed the failure: %v", got)
 	}
 
 	// The re-mint: the Secret is gone, this run mints a new password.
@@ -1013,6 +1036,7 @@ func TestAFailedReleaseAfterAReMintRestartsTheAreasPods(t *testing.T) {
 	if _, err := ensureAreaDatabaseSecrets(ctx, c, remint, need.Areas); err != nil {
 		t.Fatal(err)
 	}
+	mintPurgeSecret(t, c, remint)
 	gens, err := areaDatabaseLoginGenerations(ctx, c, remint)
 	if err != nil {
 		t.Fatal(err)
@@ -1085,4 +1109,110 @@ func TestALockLostBetweenFailedReleaseRestartPatchesStopsTheNextPatch(t *testing
 	if !errors.Is(err, failed) || !errors.Is(err, ErrClaimLost) || !slices.Equal(patched, []string{first}) {
 		t.Fatalf("restart patches %v, err %v; want only %s patched and both Helm failure and Lease loss reported", patched, err, first)
 	}
+}
+
+func TestWriterRetryAfterStagingFailure(t *testing.T) {
+	testWriterRetry(t, false)
+}
+
+func TestWriterRetryAfterActivePasswordCrash(t *testing.T) {
+	testWriterRetry(t, true)
+}
+
+func testWriterRetry(t *testing.T, crash bool) {
+	ctx := t.Context()
+	c := uidAssigningClientset()
+	fresh := func() *State {
+		st := automationChartState(t, "full")
+		st.Instance = "guide"
+		st.Install = &InstallRecord{Outputs: InstallOutputs{Rdb: ClusterRdb{MaxConnections: 600}}}
+		return st
+	}
+	st := fresh()
+	ns := InstanceNamespace(st.Instance)
+	deployments := c.AppsV1().Deployments(ns)
+	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "automation", Namespace: ns}}
+	dep.Spec.Template.Annotations = map[string]string{areaDatabaseGenerationAnnotation: "old"}
+	_, err := deployments.Create(ctx, dep, metav1.CreateOptions{})
+	require.NoError(t, err)
+	generation := func() string {
+		d, err := deployments.Get(ctx, dep.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		return d.Spec.Template.Annotations[areaDatabaseGenerationAnnotation]
+	}
+
+	q := newDropScript(t).main
+	reads := q.reads
+	q.reads = func(sql string) (scriptedRow, bool) {
+		switch {
+		case sql == grantedLimitsSQL:
+			return scriptedRow{vals: []any{[]string{}, []int32{}}}, true
+		case strings.Contains(sql, "'CONNECT'"):
+			return scriptedRow{vals: []any{true}}, true
+		case strings.Contains(sql, "$2::name, 'SET')"):
+			return scriptedRow{vals: []any{true, false}}, true
+		}
+		return reads(sql)
+	}
+	open, read := upgradeLoginSession, areaDatabaseLogins
+	t.Cleanup(func() { upgradeLoginSession, areaDatabaseLogins = open, read })
+	upgradeLoginSession = func(_ context.Context, _ *State, fn func(instanceDBQuerier) error) error { return fn(q) }
+	areaDatabaseLogins = func(ctx context.Context, st *State, want []areaLimit) ([]areaLogin, error) {
+		return ensureAreaDatabaseSecrets(ctx, c, st, want)
+	}
+
+	first, changed := true, false
+	q.execErr = func(sql string) error {
+		// A fails staging on the first run, B on the retry.
+		failStaging := (first && !crash) || (!first && crash)
+		if failStaging && strings.HasPrefix(sql, `ALTER ROLE "guide_cd-purge"`) {
+			return errors.New("staging failed")
+		}
+		if strings.HasPrefix(sql, `ALTER ROLE "guide_automation"`) && strings.Contains(sql, "PASSWORD") {
+			changed = true
+		} else if first && crash && changed && strings.HasPrefix(sql, "SET ROLE") {
+			panic("crash after ALTER ROLE")
+		}
+		return nil
+	}
+	// Stop the first process before Helm. Only the Secret and database survive.
+	grow := func() { err = resizeUpgradeLogin(ctx, st, loginResizeGrow) }
+	if crash {
+		require.PanicsWithValue(t, "crash after ALTER ROLE", grow)
+	} else {
+		grow()
+		require.ErrorContains(t, err, "cd-purge")
+		require.ErrorIs(t, restartAreasOnNewLogins(ctx, c, st, nil, err), err)
+	}
+	require.Equal(t, crash, changed)
+	require.Equal(t, "old", generation())
+	mintPurgeSecret(t, c, st)
+	gens, err := areaDatabaseLoginGenerations(ctx, c, st)
+	require.NoError(t, err)
+	pw := secretPassword(t, c, st, dep.Name)
+
+	first, st = false, fresh()
+	st.Claim, err = AcquireClaim(ctx, c, testClaimNS, st.Instance, testKubeContext)
+	require.NoError(t, err)
+	releaseOnCleanup(t, st.Claim)
+	hook := errors.New("pre-upgrade hook failed")
+	err = rolloutWithLoginResize(ctx, st, func() error {
+		require.False(t, crash, "retry should have failed staging before Helm")
+		require.True(t, changed)
+		require.Equal(t, "old", generation(), "Helm should roll the pods on success")
+		return applyRelease(ctx, c, st, nil, nil, instanceConfigSecretSet{}, map[string]interface{}{},
+			func(context.Context, map[string]interface{}) error { return hook })
+	})
+	if crash {
+		require.ErrorContains(t, err, "cd-purge")
+		inst := upgrading(t)
+		inst.Name = st.Instance
+		err = finishUpgradePhase(ctx, declaring(t, inst), st.Instance, st, st.Claim, err)
+		require.ErrorContains(t, err, "cd-purge")
+	} else {
+		require.ErrorIs(t, err, hook)
+	}
+	require.True(t, pw == secretPassword(t, c, st, dep.Name))
+	require.Equal(t, gens[dep.Name], generation(), "old pods cannot reconnect after retry")
+	require.ErrorContains(t, err, "rollout status deployment/automation")
 }

@@ -11,6 +11,7 @@
 
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ListFilters } from '@/components/ui/list-filters';
 import { FileUp, Plus, Trash2 } from 'lucide-react';
 import { useQuery } from '@/lib/hooks/use-query';
 import {
@@ -152,18 +153,22 @@ export default function FacetKeysPage() {
           (and this list) scopes to one family at a time; "All" shows every family. */}
       {/* "All" is `undefined` in state but must be an addressable option like any
           other, so it travels as the empty string and converts at this boundary. */}
-      <SegmentedControl
-        className="mb-4"
-        ariaLabel={t('familyFilter')}
-        tone="loose"
-        size="md"
-        value={filter ?? ''}
-        onValueChange={(v) => setFilter(v === '' ? undefined : v)}
-        options={[
-          { value: '', label: t('all') },
-          ...FACET_MEMBER_TYPES.map((mt) => ({ value: mt, label: familyLabel(mt) })),
-        ]}
-      />
+      <div className="max-sm:mb-4 sm:contents">
+        <ListFilters values={[filter]}>
+          <SegmentedControl
+            className="mb-4"
+            ariaLabel={t('familyFilter')}
+            tone="loose"
+            size="md"
+            value={filter ?? ''}
+            onValueChange={(v) => setFilter(v === '' ? undefined : v)}
+            options={[
+              { value: '', label: t('all') },
+              ...FACET_MEMBER_TYPES.map((mt) => ({ value: mt, label: familyLabel(mt) })),
+            ]}
+          />
+        </ListFilters>
+      </div>
 
       {loading ? (
         <LoadingState description={t('loading')} />

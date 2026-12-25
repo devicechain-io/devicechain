@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 type enqueueControlReceipt struct {
@@ -123,26 +124,20 @@ func (api *Api) journalCommandEnqueue(ctx context.Context, r *enqueueControlRece
 	if !ok || tenant == "" {
 		return
 	}
-	row := r.commandRow(tenant, cmd)
-	api.finishEnqueueRow(&row, r)
-	api.ControlJournal.Try(row)
+	api.ControlJournal.Try(api.committedEnqueueRow(r, tenant, cmd))
 }
 
 // Only a committed winner reaches this point. An enforcing writer already
 // decided before insertion, so keep its revision even if policy has moved.
-func (api *Api) finishEnqueueRow(row *controljournal.Row, r *enqueueControlReceipt) {
+func (api *Api) committedEnqueueRow(r *enqueueControlReceipt, tenant string, cmd *Command) controljournal.Row {
+	row := r.row(tenant, cmd.Token, cmd.DeviceToken, cmd.Name)
+	row.Attempt = int64(cmd.ID)
 	if r.activation.Verified {
 		row.Mode, row.Action = r.activation.Mode, control.ActionContinue
 		row.PolicyRevision, row.PolicyRevisionSource = r.activation.Revision, "DECISION"
-		return
+	} else {
+		api.controlBoundary(&row, control.Activation{}, control.PolicyStamp{})
 	}
-	api.controlBoundary(row, control.Activation{}, control.PolicyStamp{})
-}
-
-func (r *enqueueControlReceipt) commandRow(tenant string, cmd *Command) controljournal.Row {
-	row := r.row(tenant, cmd.Token, cmd.DeviceToken, cmd.Name)
-	// Keep the token for correlation and key the receipt to this committed row.
-	row.Attempt = int64(cmd.ID)
 	return row
 }
 
@@ -177,9 +172,7 @@ func (api *Api) journalBatchEnqueue(ctx context.Context, r *enqueueControlReceip
 	}
 	work := func(_ context.Context, emit func(controljournal.Row)) {
 		for _, cmd := range commands {
-			row := r.commandRow(tenant, cmd)
-			api.finishEnqueueRow(&row, r)
-			emit(row)
+			emit(api.committedEnqueueRow(r, tenant, cmd))
 		}
 	}
 	api.ControlJournal.TryWork(controljournal.StageCommandEnqueue, len(commands), work)
@@ -260,46 +253,52 @@ func (api *Api) journalCampaignFiring(ctx context.Context, members []CampaignEle
 // leaves both the decision and its provenance unknown.
 func (api *Api) projectCampaignEvidence(ctx context.Context, capture *enqueueControlReceipt, batchToken string,
 	members []CampaignElement, admitted map[string]string) (*enqueueControlReceipt, map[string]Command) {
-	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
-	defer cancel()
 	db := api.ControlJournal.EvidenceDB(ctx, capture.placement)
 	if db == nil {
 		return nil, nil
 	}
-	var batch struct{ ControlFiringEvidence *datatypes.JSON }
-	if err := db.Model(&CommandBatch{}).Select("control_firing_evidence").Where("token = ?", batchToken).Find(&batch).Error; err != nil {
-		return nil, nil
-	}
+	// Connecting comes before the 250 ms. The journal's one worker serves every tenant, so it
+	// waits for a connection for less long than a request would.
 	var stored *enqueueControlReceipt
-	if batch.ControlFiringEvidence != nil {
-		var saved campaignFiringEvidence
-		if err := json.Unmarshal(*batch.ControlFiringEvidence, &saved); err != nil {
-			return nil, nil
+	var legacy map[string]Command
+	if err := rdb.ReadOnConnection(ctx, db, 500*time.Millisecond, 250*time.Millisecond, func(db *gorm.DB) error {
+		var batch struct{ ControlFiringEvidence *datatypes.JSON }
+		if err := db.Model(&CommandBatch{}).Select("control_firing_evidence").Where("token = ?", batchToken).Find(&batch).Error; err != nil {
+			return err
 		}
-		r := *capture
-		r.effect.Writer, r.captured, r.devices = saved.Writer, saved.Captured, saved.Devices
-		if saved.Activation != nil {
-			r.activation = *saved.Activation
+		if batch.ControlFiringEvidence != nil {
+			var saved campaignFiringEvidence
+			if err := json.Unmarshal(*batch.ControlFiringEvidence, &saved); err != nil {
+				return err
+			}
+			r := *capture
+			r.effect.Writer, r.captured, r.devices = saved.Writer, saved.Captured, saved.Devices
+			if saved.Activation != nil {
+				r.activation = *saved.Activation
+			}
+			stored = &r
 		}
-		stored = &r
-	}
-	var tokens []string
-	for _, member := range members {
-		if token := admitted[member.DeviceToken]; token != "" {
-			tokens = append(tokens, token)
+		var tokens []string
+		for _, member := range members {
+			if token := admitted[member.DeviceToken]; token != "" {
+				tokens = append(tokens, token)
+			}
 		}
-	}
-	if len(tokens) == 0 {
-		return stored, nil
-	}
-	var commands []Command
-	if err := db.Select("device_token", "control_would_refuse", "control_generation", "control_writer").
-		Where("batch_token = ? AND token IN ?", batchToken, tokens).Find(&commands).Error; err != nil {
+		if len(tokens) == 0 {
+			return nil
+		}
+		var commands []Command
+		if err := db.Select("device_token", "control_would_refuse", "control_generation", "control_writer").
+			Where("batch_token = ? AND token IN ?", batchToken, tokens).Find(&commands).Error; err != nil {
+			return err
+		}
+		legacy = make(map[string]Command, len(commands))
+		for _, cmd := range commands {
+			legacy[cmd.DeviceToken] = cmd
+		}
+		return nil
+	}); err != nil {
 		return nil, nil
-	}
-	legacy := make(map[string]Command, len(commands))
-	for _, cmd := range commands {
-		legacy[cmd.DeviceToken] = cmd
 	}
 	return stored, legacy
 }

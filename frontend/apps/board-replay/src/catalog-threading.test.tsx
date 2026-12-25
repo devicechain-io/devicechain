@@ -18,7 +18,7 @@ const h = vi.hoisted(() => ({ registry: undefined as unknown }));
 // The deployment's composition, with the fixture package installed in it.
 vi.mock('@devicechain/host-widgets', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@devicechain/host-widgets')>();
-  return { ...actual, hostWidgetRegistry: () => h.registry };
+  return { ...actual, hostReplayWidgetRegistry: () => h.registry };
 });
 
 import ReplayApp from './App';

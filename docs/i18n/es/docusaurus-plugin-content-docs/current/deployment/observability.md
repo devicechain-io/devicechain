@@ -80,16 +80,34 @@ sirve las dos sondas estándar de Kubernetes:
   reintenta con una pausa creciente de hasta cinco segundos. Un bucle sobre un flujo tranquilo
   comprueba cada pocos segundos que el broker sigue respondiendo, y una reconexión al broker también
   cuenta como respuesta, así que dos fallos separados por minutos cuentan como dos y no como uno
-  largo, y una caída larga del broker no reinicia el servicio cuando el broker vuelve. Un broker
-  que simplemente no es alcanzable no cuenta como lecturas fallidas: las lecturas lo esperan, el
-  servicio sigue reconectando y continúa cuando el broker vuelve. Consulta
-  [Un contenedor que se reinició](#container-restarts).
+  largo. Esperar a un broker inaccesible no cuenta como lectura fallida. La desconexión
+  continua tiene su propio límite. Consulta [Un contenedor que se reinició](#container-restarts).
 - **`/readyz`** — disponibilidad (readiness): ¿está listo para recibir tráfico? Un servicio que no está
   listo se mantiene fuera de rotación por su Service de Kubernetes (consulta
   [Despliegue y operador](./kubernetes-operator.md)).
 
 Debido a que cada pod habla las mismas convenciones, la pila de monitoreo recolecta métricas de
 toda la instancia de manera uniforme; no hay trabajo de integración por servicio.
+
+**Durante una caída del broker**, el servicio puede seguir listo para recibir tráfico.
+Busca `Disconnected from NATS` y `Reconnected to NATS` en el registro. El cliente
+guarda las publicaciones en el búfer hasta el límite de tamaño habitual. Un mensaje
+puede llegar al reconectarse aunque haya vencido el plazo de confirmación.
+Comprueba el resultado antes de reintentar el envío.
+
+Si la conexión principal o la de identidad permanece interrumpida **durante
+aproximadamente una hora**, el servicio cierra la conexión afectada y descarta sus
+mensajes pendientes. Cada reconexión correcta reinicia el cómputo. Si solo falla
+la conexión de reproducción, el servicio sigue funcionando. Los mensajes de MQTT
+externo tienen un límite independiente de aproximadamente una hora en las colas
+locales desde su admisión para la decodificación. Esta espera se puede sumar al
+tiempo de desconexión, por lo que un mensaje puede llegar más de una hora después.
+
+Busca `NATS outage limit reached` en el registro y HTTP 503 en `/healthz`.
+Kubernetes reinicia el pod. Si el bróker sigue caído, el servicio espera hasta
+60 segundos por la conexión principal al arrancar. Si el arranque falla,
+Kubernetes vuelve a intentarlo. Los consumidores duraderos continúan desde la
+última confirmación. Las lecturas almacenadas solo en memoria pueden perderse.
 
 ### Resultados de los mensajes {#message-results}
 
@@ -832,12 +850,12 @@ no llegan al bróker de mensajería de la plataforma.
 - **`devicechain_eventsources_total_msg_not_owner{source}`**: mensajes que a un pod le seguían
   llegando después de perder la fuente, descartados en lugar de almacenados, porque el pod que la
   tomó recibe los mismos mensajes.
-- **`devicechain_eventsources_total_msg_publish_failed{source}`**: eventos de la fuente que se
-  leyeron de tu bróker y se decodificaron, pero no se almacenaron porque falló publicarlos en el
-  stream de eventos de la plataforma. Esa fuente no reintenta, así que cada uno se pierde. El
-  registro del pod tiene una línea por cada uno, con la fuente y el tenant. Una tasa mayor que 0
-  significa que el bróker propio de la plataforma rechazaba o no respondía; mira ahí, no en tu
-  bróker.
+- **`devicechain_eventsources_total_msg_publish_failed{source}`** cuenta los mensajes
+  de MQTT externo que caducan en las colas locales, incluso durante la decodificación,
+  y las publicaciones fallidas o sin confirmar en el flujo de eventos entrantes.
+  La fuente no reintenta el envío. Un mensaje caducado se descarta. Si se agota
+  el tiempo de espera de la confirmación, el bróker aún puede almacenar el evento
+  al restablecerse la conexión.
 
 La fuente publica con una ventana de eventos esperando a la vez la confirmación del bróker de la
 plataforma, de modo que no queda limitada a una confirmación a la vez por cada worker de
@@ -853,12 +871,11 @@ En 0, nadie lee la fuente y lo que tu bróker entrega mientras tanto se pierde; 
 último pod que tomó la fuente dice por qué. Una instalación sin fuentes externas no exporta esa
 serie, y la alerta no salta.
 
-`ExternalMqttSourceLosingEvents` (aviso) salta cuando una fuente lleva diez minutos perdiendo
-eventos por publicaciones fallidas (`devicechain_eventsources_total_msg_publish_failed` en aumento).
-Esos eventos ya se leyeron de tu bróker y se han perdido, así que revisa el bróker de mensajería de
-la plataforma, no el tuyo; el registro de event-sources indica la fuente y el tenant de cada uno. Una
-ráfaga aislada, como lo que estaba en vuelo cuando una parada dejó de esperar, se despeja sola y no
-la dispara.
+`ExternalMqttSourceLosingEvents` (aviso) se activa si
+`devicechain_eventsources_total_msg_publish_failed` sigue aumentando durante diez minutos.
+Busca la fuente, el inquilino y el error en el registro de event-sources. Revisa el
+bróker de la plataforma y comprueba si hubo entregas tardías antes de reenviar.
+Una ráfaga aislada no activa la alerta.
 
 `MqttIngestShedAfterAcknowledgement` (aviso) salta en cuanto una fuente MQTT ha descartado algún mensaje en
 el techo de ingesta de su tenant durante los últimos diez minutos (`devicechain_eventsources_total_msg_shed_acknowledged`
@@ -1012,6 +1029,8 @@ suyos en entradas de la cola de mensajes no entregados, con el motivo `no-outcom
 con `dcctl dead-letters list`). El stream es una cola de trabajo: un aviso registrado se borra,
 así que en una instancia sana está vacío. El contador
 `devicechain_<área>_max_delivery_records_total{stream,outcome}` dice qué se hizo con cada aviso.
+
+El grabador traslada cada aviso a un segundo consumidor sin límite de entregas antes de confirmar el primero, de modo que una caída de la base de datos o del bróker mientras se escribe un mensaje fallido deja el aviso en espera y se reintenta hasta que el mensaje se escribe. El grabador ya no tiene un último intento. El resultado `lost` se conserva en el contador y los pods nuevos ya no lo generan; los pods de la versión anterior aún pueden generarlo mientras se despliega una actualización.
 
 Hay un consumidor que es una excepción, y está declarado como tal: el motor de detección de
 `event-processing` lee `resolved-events` desde su propio punto de control guardado. Confirma un
@@ -1261,6 +1280,7 @@ esa espera una sola vez.
 | `devicechain_eventmanagement_persist_collect_full_total` | Lotes que alcanzaron `persistence.maxBatch` sin agotar la espera. Una proporción cercana al 100% de las observaciones de `persist_batch_size` indica cola acumulada. |
 | `devicechain_eventmanagement_persist_handoff_depth` | Eventos esperando en el canal de entrega cuando un escritor terminó de recibir su lote. Cerca del tamaño del canal con lotes completos indica que el límite son los escritores o el almacén de eventos; cerca de 0 con pocos lotes completos es un goteo, lo cual es sano. |
 | `devicechain_eventmanagement_persist_store_held_events` | Eventos retenidos sin confirmar porque el almacén de eventos no puede aceptar escrituras. 0 cuando todo está sano; ve [Cuando el almacén de eventos no puede aceptar escrituras](#event-store-down). |
+| `devicechain_eventmanagement_persist_fence_conflict_held_events` | Eventos retenidos sin confirmar porque sigue activo el bloqueo de escritura del inquilino y este está activo o no se pudo verificar su estado. |
 
 `persist_duration_seconds` mide cada evento desde que un escritor lo toma hasta que su lote se
 confirma, incluido el tiempo, hasta `persistence.lingerMillis`, que espera a que el lote se llene y la espera a que otro escritor termine de recibir su lote,
@@ -1293,6 +1313,7 @@ retención y deja los eventos sin confirmar para el siguiente pod.
 | Alerta | Severidad | Qué significa | Qué hacer |
 | --- | --- | --- | --- |
 | `EventStoreRefusingWrites` | crítica | `event-management` retiene desde hace 2 minutos eventos que su base de datos rechazó (`devicechain_eventmanagement_persist_store_held_events` por encima de 0). No se está almacenando nada nuevo. | Averigüe por qué la base de datos rechaza escrituras. La causa habitual es un volumen lleno (`DatabaseVolumeCritical`; busca `No space left on device` en el registro del pod de la base de datos): amplíalo, ve [Dimensionar el almacén de eventos](./tuning-an-instance.md#event-store-sizing). Si no, busca un primario de solo lectura o un límite de conexiones agotado. Evita reiniciar `event-management` mientras tanto: cada reinicio gasta una de las cinco entregas de cada evento retenido. |
+| `EventPersistenceFenceConflict` | crítica | Un conflicto con el bloqueo de escritura de un inquilino lleva 2 minutos reteniendo eventos. | Comprueba el estado del inquilino y los puntos de restauración del registro y del almacén de eventos. |
 | `EventPersistBacklogGrowing` | advertencia | El consumidor de `event-management` tiene más de 1000 eventos en espera y la acumulación ha crecido de forma constante durante 10 minutos. | O bien el almacén está caído (`EventStoreRefusingWrites`), o bien la ingesta supera a la persistencia: ve [Ajustarlo](#tuning-it-1). |
 | `ConsumerHoldingForDatabase` | crítica | Un servicio retiene desde hace 2 minutos mensajes que su base de datos rechazó (`devicechain_<servicio>_store_held_messages` por encima de 0). Ese consumidor no avanza: no se resuelven eventos de dispositivos, no se aplican flancos de alarma, no se responden comandos, no se envían notificaciones o no se registran informes de actualización, según `consumer`. | Averigüe por qué la base de datos de ese servicio rechaza escrituras. La causa habitual es un volumen lleno (`DatabaseVolumeCritical`; busca `No space left on device` en el registro del pod de la base de datos): amplíalo (`spec.storage.size`). Si no, busca un primario de solo lectura o un límite de conexiones agotado. Evita reiniciar el servicio mientras tanto: cada reinicio gasta una de las cinco entregas de cada mensaje retenido. |
 
@@ -1981,13 +2002,13 @@ Cada API comprueba la audiencia del token y el servidor de autorización comprue
 | --- | --- | --- |
 | `devicechain_<area>_token_audience_checks_total` | `plane`, `audience`, `verdict` | Una por solicitud autenticada a un servicio (para `graphql_ws`, una por conexión, cuando se autentica). `audience` es aquello a lo que está vinculado el token, visto desde ese servicio: `none`, `own_area`, `mcp`, `other_area`, `external` o `unlisted`. `verdict` es `accepted`, `would_reject` (observe (v1.2/v1.3): se cuenta y se atiende) o `rejected` (enforce: se rechaza con `401`, o cerrando un WebSocket con el código `4401`). `plane` es la superficie que recibió la solicitud: `graphql`, `graphql_ws`, `admin`, `settings`, `upload`, `branding` o `userinfo`; cada servicio informa de las que tiene. |
 | `devicechain_usermanagement_oauth_resource_checks_total` | `grant`, `resource`, `verdict` | Una por decisión sobre un recurso en el servidor de autorización. `grant` es `authorization_code`, `refresh_token` o `client_credentials`. `resource` es la clase de lo que se pidió: `none`, `area`, `mcp`, `external`, `unlisted`, `malformed` o `multiple`. También se cuenta aquí una solicitud cuyo `resource` difiere de aquel al que está vinculado su código o token de renovación. |
-| `devicechain_usermanagement_oauth_unscoped_client_credentials_total` | `verdict` | Solicitudes `client_credentials` que indicaron un recurso sin un ámbito, que están obsoletas. El veredicto es siempre `would_reject` y la solicitud se atiende. |
+| `devicechain_usermanagement_oauth_unscoped_client_credentials_total` | `verdict` | Solicitudes autenticadas `client_credentials` rechazadas con `invalid_scope` por indicar un recurso sin ámbito. v2.0 registra `rejected`. Durante una actualización, los pods de v1.x que estén en modo de observación aún pueden registrar `would_reject`. |
 | `devicechain_mcp_token_audience_registered` | ninguna | 1 si el resourceUrl de MCP figura en `infrastructure.tokenAudience.mcpResources`; 0 si falta. MCP rechaza el arranque cuando falta. |
 
-En las dos primeras filas, `rejected` indica que se rechaza a un cliente. `would_reject` corresponde a una instancia histórica `v1.2`/`v1.3` con observe. La tercera fila sigue activa en `v1.4`: las credenciales de cliente sin scope se cuentan como `would_reject` y se atienden.
+En las dos primeras filas, `rejected` indica que se rechaza a un cliente. `would_reject` corresponde a una instancia histórica `v1.2`/`v1.3` con observe.
 
 - **Cuentan solicitudes, no clientes.** Un cliente que sigue enviando el mismo token mueve una serie en cada llamada, y un plano cuenta antes de que se ejecute la autorización de GraphQL. Una serie distinta de cero responde a «¿algún cliente hace esto?», y el registro responde a «¿cuál?». Un token falsificado o caducado nunca mueve un contador de plano, porque la comprobación se hace después de verificar la firma. Los contadores del servidor de autorización se mueven después de que el cliente se haya autenticado, con una excepción: el endpoint de autorización cuenta la solicitud antes de que nadie haya iniciado sesión, con valores que son públicos, así que cualquiera que alcance esa página puede mover su serie.
-- En audiencia y recurso, `v1.4` emite `accepted` o `rejected`; `would_reject` se conserva para instancias anteriores. El contador separado de credenciales sin scope sigue emitiendo `would_reject`.
+- En audiencia y recurso, `v1.4` emite `accepted` o `rejected`; `would_reject` se conserva para instancias anteriores.
 
 Antes de actualizar a `v1.4`, corrige los clientes identificados por los contadores `would_reject` de la instancia anterior y quita `enforcement: observe` de los valores, overlays almacenados, valores del release anterior y documentos Secret. Sin definir significa enforce.
 
@@ -2084,8 +2105,8 @@ functionalAreas:
       enabled: true
 ```
 
-- **Instalada directamente con el chart de Helm:** añade el bloque a tus valores y ejecuta
-  `helm upgrade` como de costumbre.
+- **Instalación existente de Helm:** conserva el bloque junto con los demás valores al seguir
+  [el procedimiento de actualización con Helm](./releases-and-upgrades.md#chart-only-upgrade).
 - **Instalada con `dcctl`:** pon el bloque en un archivo de valores y pásalo con `--values`
   (`dcctl bootstrap` o `dcctl upgrade`). `dcctl` acepta `enabled`, `blockRate` y
   `mutexFraction` bajo `functionalAreas.<area>.profiler`; la `address` del listener no se puede

@@ -115,6 +115,16 @@ const (
 	// sign-in (identitySessionStanding on the admin plane). It has no role tier.
 	IdentitySessionStanding Authority = "identity:session-standing"
 
+	// CommandReconcile is reserved for the dispatch reconciler's reads of, and final reports on,
+	// dispatch attempts whose holder is gone. It is not command:claim: a holder of that one could
+	// otherwise discharge another process's send, and the reconciler could take a command out of
+	// delivery. It has no role tier, and the shared secret never mints it.
+	CommandReconcile Authority = "command:reconcile"
+	// OTAEligibilityRead is reserved for device-management's read-only assignment preview.
+	OTAEligibilityRead Authority = "ota:eligibility-read"
+	// OTAFleetHandoff authorizes the fleet receipt operations and exact-attempt reads.
+	OTAFleetHandoff Authority = "ota:fleet-handoff"
+
 	// Tenant control plane (user-management admin API, ADR-033).
 	TenantRead  Authority = "tenant:read"
 	TenantWrite Authority = "tenant:write"
@@ -132,6 +142,9 @@ const (
 	// services reference one canonical set.
 	DeviceRead  Authority = "device:read"
 	DeviceWrite Authority = "device:write"
+
+	// DeviceESIMIdentifiersRead permits full EID and ICCID reads and exact matching.
+	DeviceESIMIdentifiersRead Authority = "device:esim:identifiers:read"
 
 	// FleetOperate is reserved for starting, pausing, resuming and aborting fleet
 	// operations over a tenant's devices, in addition to each effect's own authority.
@@ -497,6 +510,10 @@ const (
 	// unrelated to it.
 	IntentRead  Authority = "intent:read"
 	IntentWrite Authority = "intent:write"
+
+	// IntentActuationPolicy permits a tenant administrator to opt into intent promotion.
+	// It is human-only at the resolver and carries no device or service-token authority.
+	IntentActuationPolicy Authority = "intent:actuation-policy"
 )
 
 // vocabulary maps every known authority to its tier. A Role may only grant
@@ -565,6 +582,9 @@ var vocabulary = map[Authority]Tiers{
 	DeviceWrite: tenant,
 	EventRead:   tenant,
 	StateRead:   tenant,
+
+	DeviceESIMIdentifiersRead: tenant,
+
 	// A demotion writes one tenant's own projection rows. Tenant-tier is what makes
 	// it reachable at all from the data plane the mutation is served on; the reason
 	// it is not simply state:read is on the constant.
@@ -612,8 +632,9 @@ var vocabulary = map[Authority]Tiers{
 	// The agent policy is a tenant's own governance of its own agents.
 	AgentAdmin: tenant,
 	// The intent layer's; the reasons are on the constants.
-	IntentRead:  tenant,
-	IntentWrite: tenant,
+	IntentRead:            tenant,
+	IntentWrite:           tenant,
+	IntentActuationPolicy: tenant,
 }
 
 // ValidAuthority reports whether s belongs to the ordinary role vocabulary (including the
@@ -630,7 +651,7 @@ func ValidAuthority(s string) bool {
 
 // reservedServiceAuthorities are known only to service tokens: no role grants them, and the
 // mint ceiling limits which caller may name each one.
-var reservedServiceAuthorities = []Authority{MemberVerify, ShareLinkRead, IdentitySessionStanding}
+var reservedServiceAuthorities = []Authority{MemberVerify, ShareLinkRead, IdentitySessionStanding, CommandReconcile, OTAEligibilityRead, OTAFleetHandoff}
 
 // ReservedServiceAuthorities returns the authorities reserved to service tokens.
 func ReservedServiceAuthorities() []string {

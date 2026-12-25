@@ -11,6 +11,7 @@
 // Routed page: the AreaGate in App.tsx renders the "not deployed" state on 'absent' only.
 // Everything else (including an unanswered discovery) lets the service answer.
 
+import { TextTooltip } from '@/components/ui/tooltip';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Plus } from 'lucide-react';
@@ -19,6 +20,7 @@ import { useQuery } from '@/lib/hooks/use-query';
 import { useDebouncedValue } from '@/lib/hooks/use-debounced-value';
 import { listArtifacts, type ArtifactState, type ArtifactTrustStatus } from '@/lib/api/update-management';
 import { useUpdateAccess } from '@/lib/updateAuthority';
+import { ListFilters } from '@/components/ui/list-filters';
 import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -27,13 +29,15 @@ import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
-import { rowLinkProps, useReload } from '@/routes/common';
+import { useReload } from '@/routes/common';
 import {
   DataTable,
   DataTableBody,
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
+  dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
 import { FormDrawer } from '@/components/registry';
@@ -103,22 +107,24 @@ export default function ArtifactsPage() {
             placeholder={t('searchPlaceholder')}
             aria-label={t('searchLabel')}
           />
-          <Combobox
-            className="h-9 w-40"
-            options={TRUST_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }))}
-            value={trust}
-            onChange={setTrust}
-            placeholder={t('filterAllTrust')}
-            ariaLabel={t('filterTrustLabel')}
-          />
-          <Combobox
-            className="h-9 w-40"
-            options={STATE_OPTIONS.map((s) => ({ value: s, label: artifactStateLabel(t, s) }))}
-            value={state}
-            onChange={setState}
-            placeholder={t('filterAllStates')}
-            ariaLabel={t('filterStateLabel')}
-          />
+          <ListFilters values={[trust, state]}>
+            <Combobox
+              className="h-9 w-40"
+              options={TRUST_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }))}
+              value={trust}
+              onChange={setTrust}
+              placeholder={t('filterAllTrust')}
+              ariaLabel={t('filterTrustLabel')}
+            />
+            <Combobox
+              className="h-9 w-40"
+              options={STATE_OPTIONS.map((s) => ({ value: s, label: artifactStateLabel(t, s) }))}
+              value={state}
+              onChange={setState}
+              placeholder={t('filterAllStates')}
+              ariaLabel={t('filterStateLabel')}
+            />
+          </ListFilters>
           {canWrite && (
             <Button onClick={() => setCreating(true)} data-shot="new-button">
               <Plus size={16} /> {t('newArtifact')}
@@ -175,9 +181,13 @@ export default function ArtifactsPage() {
                 {results.map((a) => (
                   <DataTableRow
                     key={a.id}
-                    {...rowLinkProps(() => navigate(`/updates/artifacts/${encodeURIComponent(a.token)}`))}
+                    {...dataTableLinkedRow}
                   >
-                    <DataTableCell className="font-medium text-foreground">{a.name}</DataTableCell>
+                    <DataTableCell className="font-medium text-foreground">
+                      <DataTableLink to={`/updates/artifacts/${encodeURIComponent(a.token)}`}>
+                        {a.name}
+                      </DataTableLink>
+                    </DataTableCell>
                     <DataTableCell className="whitespace-nowrap">{a.version}</DataTableCell>
                     <DataTableCell className="text-muted-foreground">{a.component}</DataTableCell>
                     <DataTableCell>
@@ -187,7 +197,9 @@ export default function ArtifactsPage() {
                       <ArtifactStateBadge state={a.state} />
                     </DataTableCell>
                     <DataTableCell className="whitespace-nowrap text-muted-foreground">
-                      <span title={t('exactBytes', { bytes: a.sizeBytes })}>{formatBytes(a.sizeBytes)}</span>
+                      <TextTooltip text={t('exactBytes', { bytes: a.sizeBytes })} showOnTouch>
+                        <span tabIndex={0}>{formatBytes(a.sizeBytes)}</span>
+                      </TextTooltip>
                     </DataTableCell>
                     {/* The chip is a button inside a clickable row: stop the click so
                         copying a digest does not also navigate away. */}

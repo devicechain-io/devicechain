@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	"encoding/json"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"reflect"
 	"sort"
 	"strings"
@@ -47,6 +48,7 @@ func newScopeFixture(t *testing.T) scopeFixture {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
+	controltest.Tables(t, db)
 	// ONE connection: every connection to ":memory:" is a database of its own, and a query
 	// whose field resolvers run concurrently (a relationship's source and target) would
 	// otherwise open a second, empty one.
@@ -65,7 +67,7 @@ func newScopeFixture(t *testing.T) scopeFixture {
 // registered.
 func seedScopeFixture(t *testing.T, db *gorm.DB, extra ...any) scopeFixture {
 	t.Helper()
-	if err := db.AutoMigrate(append([]any{&model.EntityGroupFacetRef{}, &model.DeviceType{}, &model.Device{}, &model.DeviceAlias{}, &model.DeviceProfile{},
+	if err := db.AutoMigrate(append([]any{&model.EntityGroupFacetRef{}, &model.DeviceType{}, &model.Device{}, &model.DeviceESIM{}, &model.DeviceReplacement{}, &model.UnitReplacement{}, &model.DeviceAlias{}, &model.DeviceProfile{},
 		&model.CustomerType{}, &model.Customer{}, &model.IssuedCustomerToken{}, &model.Area{}, &model.EntityRelationshipType{},
 		&model.EntityRelationship{}, &model.PendingOwnershipFact{}, &model.PendingEntityDeletion{}, &model.PendingAlarmEvent{}, &model.DeviceClaim{}, &model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{}, &model.DeviceProfileActivation{},
 		&model.MetricDefinition{}, &model.CommandDefinition{}, &model.Alarm{}, &model.EntityAttribute{}, &model.AttributeGeneration{},
@@ -312,6 +314,46 @@ func TestScopedDevicesReturnsOnlyAcme(t *testing.T) {
 	requireServed(t, globex, "globex's member")
 	if got := tokensAt(t, globex.data, "devices", "results"); !reflect.DeepEqual(got, []string{"globex-pump"}) {
 		t.Fatalf("globex's member listed %v", got)
+	}
+}
+
+func TestDashboardDeviceContextReadsAreScopedAndTyped(t *testing.T) {
+	f := newScopeFixture(t)
+	ctx := f.operator()
+	if _, err := f.api.CreateDeviceType(ctx, &model.DeviceTypeCreateRequest{Token: "valve"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.api.CreateDevice(ctx, &model.DeviceCreateRequest{Token: "acme-valve", DeviceTypeToken: "valve"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.api.CreateEntityRelationship(ctx, &model.EntityRelationshipCreateRequest{
+		Token: "acme-valve-to-acme", SourceType: "device", Source: "acme-valve",
+		TargetType: "customer", Target: "acme", RelationshipType: "assigned",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const list = `{ devices(criteria: {pageNumber: 1, pageSize: 50, deviceType: "pump"}) { results { token name } } }`
+	const lookup = `query ($tokens: [String!]!) { devicesByToken(tokens: $tokens) { token name deviceType { token } } }`
+	acme := f.member("customer:acme")
+	listed := serve(t, acme, list, nil)
+	requireServed(t, listed, "type-filtered picker")
+	if got := tokensAt(t, listed.data, "devices", "results"); !reflect.DeepEqual(got, []string{"acme-pump"}) {
+		t.Fatalf("type-filtered picker listed %v", got)
+	}
+	vars := map[string]any{"tokens": []any{"acme-pump", "globex-pump", "missing"}}
+	linked := serve(t, acme, lookup, vars)
+	requireServed(t, linked, "detail link device validation")
+	if got := tokensAt(t, linked.data, "devicesByToken"); !reflect.DeepEqual(got, []string{"acme-pump"}) {
+		t.Fatalf("detail lookup listed %v", got)
+	}
+	row := linked.data["devicesByToken"].([]any)[0].(map[string]any)
+	if got := row["deviceType"]; !reflect.DeepEqual(got, map[string]any{"token": "pump"}) {
+		t.Fatalf("detail lookup returned device type %v", got)
+	}
+	linked = serve(t, f.member("customer:globex"), lookup, vars)
+	requireServed(t, linked, "same link with different scope")
+	if got := tokensAt(t, linked.data, "devicesByToken"); !reflect.DeepEqual(got, []string{"globex-pump"}) {
+		t.Fatalf("detail lookup after changing scope listed %v", got)
 	}
 }
 

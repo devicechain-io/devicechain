@@ -67,9 +67,9 @@ breaks every dashboard that reads it.)
 | `command_delivery_responses_refused_total` | Device responses rejected because the publishing device does not own the command they name. Expected to be zero: either a device is answering for another device, or dispatch addressed a command to the wrong one. |
 | `command_delivery_stranded_observed_total` | Commands found sitting in SENT with no outcome for longer than the platform could still have been retrying them. |
 | `command_response_lost_not_actionable_total` | Dead-lettered command responses this consumer left alone because their reason says the platform declined to write the answer rather than tried and failed. Nothing is settled: there is no lost outcome to record, and the command named may still be live. A rising rate on a reason nobody expected is worth looking at, because this gate is deliberately closed by default. |
-| `command_response_lost_not_answerable_total` | Dead-lettered responses whose command was not in a state a response could settle: it had already reached a terminal outcome some other way, or it has gone back to being live (re-dispatched or held) since the answer was lost. Nothing is written in either case — a late dead letter must not overwrite an outcome that really happened, nor fail a command the platform still intends to deliver. |
+| `command_response_lost_not_answerable_total` | Command delivery left the command unchanged. It was outside SENT or PARKED, the device or dispatch did not match, or an older dead letter lacked a dispatch nonce. The response remains in dead letters. |
 | `command_response_lost_settled_total` | Commands driven to a terminal state because the device's answer to them was dead-lettered, so a command whose response the platform lost stops reading as though it were still in flight. |
-| `command_response_lost_unsettled_total` | Dead-lettered responses that exhausted every delivery attempt without their command's disposition being written. Those commands read as in flight until their TTL and then lapse to TIMEOUT, blaming a device that did answer. |
+| `command_response_lost_unsettled_total` | Command delivery exhausted its write attempts or could not verify the dispatch because an older dead letter had a truncated response. Check the dead letter before treating a timeout as device silence. |
 | `control_evidence_devices_total{path, outcome}` | Devices a command enqueue sought control-admission evidence for, by the enqueue path (`single`, `batch`, `retry`, `campaign`, `proposal`) and what came back: `recorded` (the answer is kept with the command), `unavailable` (no answer could be read, so the command was enqueued without one), `not_found`, or `shortcircuit` (not asked: an answer in the last two seconds showed the tenant holds no claim, so the command keeps `ADMITTED` at generation `0`). Evidence only: no answer refuses or delays a command. `unavailable` is expected while device management is still on the earlier release during a rolling upgrade; a standing share after that means command delivery cannot read its answers. See [control holds](../guides/control-holds.md#command-evidence). |
 
 ## Device management {#device-management}
@@ -101,7 +101,7 @@ bus: read them with `dcctl dead-letters`.
 | `alarm_events_quarantined` | Gauge. Stored events that cannot be decoded or encoded. Retained with their error and not retried until an operator repairs them. |
 | `callout_in_flight` | Device auth-callout requests being authorized right now. |
 | `callout_refused_busy_total` | Device auth-callout requests refused with the generic denial because the in-flight bound was reached. |
-| `config_reports_rejected_total{reason}` | Messages on the [device-reports topic](../guides/connecting-a-device.md#reserved-device-topics) that device-management refused: `malformed` (did not decode), `throttled` (a sync inside the per-device cooldown), `unattributable` (no tenant or device in the topic), `unknown_device`, `unknown_revision`, `digest_mismatch`, `stale` (older than what is recorded) and `device_disabled` (the device is [disabled](../guides/device-credentials.md#disabling-a-device)). A steady rate from one fleet is a device-side bug. |
+| `config_reports_rejected_total{reason}` | Messages on the [device-reports topic](../guides/connecting-a-device.md#reserved-device-topics) that device-management refused: `malformed` (did not decode), `throttled` (a sync inside the per-device cooldown), `unattributable` (no tenant or device in the topic), `unknown_device`, `unknown_revision`, `digest_mismatch`, `stale` (older than what is recorded) `device_disabled` (the device is [disabled](../guides/device-credentials.md#disabling-a-device)) and `replaced_unit` (an [eSIM report](../reference/device-protocol.md#esim-inventory) after a hardware replacement that does not show it came from the unit now in the field; each is also dead-lettered under the device). A steady rate from one fleet is a device-side bug. |
 | `credential_misconfigured_total{path}` | Device credential checks refused because the stored secret can never match: none is stored, or its digest was made under a different key than this instance's root key derives (most likely a database restored next to the wrong root key). path="connect" is the MQTT auth callout, path="event" the per-event check. Wrong passwords are not counted here. |
 | `device_reports_dead_lettered_total` | Device messages written to the dead-letter stream because they could not be understood or named a configuration revision the device does not have. Read them with `dcctl dead-letters`. |
 | `live_subscription_dropped_total{suffix}` | Counter. Live values dropped because a subscriber could not keep up, by the stream the subscription follows. Here `suffix` is `alarm-events`, for the `alarmStream` subscription. A slow viewer loses the live values it was too slow to take; nothing stored is affected, and an ordinary query still returns the same history. A steady rate from one viewer usually means a console tab or client that is stuck or on a poor link. A rate across many viewers means the pod is overloaded. `event-management` exports the same metric for its measurement subscription (`suffix` is `resolved-events`) and `event-processing` for detections (`derived-events`), each under its own prefix. |
@@ -325,7 +325,7 @@ although the device was not at fault.
 | --- | --- |
 | `bad_requests_total` | Malformed /rd requests (e.g. a registration-item request with no location). |
 | `coap_requests_total{code}` | Transport-level CoAP requests handled by the L0 health probe, by response code. The /rd registration outcomes are metered by the registrations/updates/deregistrations/expiries counters. |
-| `command_drain_claim_errors_total` | Backlogged commands NOT dispatched because ownership could not be established with command-delivery (fail-closed; retried shortly, in order). |
+| `command_drain_claim_errors_total` | Backlogged commands NOT dispatched because ownership could not be established with command-delivery (fail-closed; retried shortly). |
 | `command_drain_claims_lost_total` | Backlogged commands another dispatcher or the delivery sweep claimed first, so this drain did not dispatch them — a duplicate actuation avoided, not a fault. |
 | `command_drain_errors_total` | Drain fetches that failed; retried after a short delay while the device stays live. |
 | `command_park_errors_total` | Undeliverable commands that could NOT be handed back to command-delivery; left unacked to retry on redelivery, and stuck in SENT until one succeeds. |
@@ -333,7 +333,7 @@ although the device was not at fault.
 | `command_park_skipped_total` | Undeliverable commands NOT handed back because no parker is wired or the delivery envelope carried no dispatch nonce; they stay SENT and ride their TTL. |
 | `command_response_publish_failures_total` | Command outcomes that could not be published to command-responses after local retries (the op already ran, so the command is not redelivered; it will TIMEOUT). |
 | `commands_attempted_total{op}` | LwM2M commands dispatched to a live device (= succeeded + failed), by operation. |
-| `commands_drained_total` | Backlogged (held or parked) commands dispatched to a live device by a drain, oldest first. |
+| `commands_drained_total` | Backlogged (held or parked) commands dispatched to a live device by a drain. |
 | `commands_poison_total` | Commands dropped as unprocessable (no parseable tenant in the subject, or an undecodable envelope). |
 | `commands_served_offline_total` | Commands for a device this adapter serves that had no live connection — parked in command-delivery and drained on the device's next wake, or EXPIRED at their TTL if it never wakes. |
 | `commands_succeeded_total{op}` | LwM2M commands the device acknowledged with a 2.xx, by operation. |
@@ -408,7 +408,7 @@ the store could not take is recorded nowhere, and `DeadLetterStoreLosing` fires 
 | `dead_letters_unstorable_total` | Dead-letter messages this consumer could not make sense of — no parseable tenant, or a body that is not an envelope. They are ACKED and counted rather than retried, because no redelivery makes a malformed message parse. |
 | `dead_letters_unstored_total` | Dead letters that exhausted every delivery attempt without being stored — the store was unreachable for longer than the retries last. The failure they described is now recorded nowhere, which is the one thing this consumer exists to prevent. |
 
-These count the tenant-deletion coordinator, which erases a deleted tenant's data from every storage system and then releases its token. None carries a tenant label. See [Tenant deletion](./tenant-deletion.md#blocked-store) for how to read them.
+These count the tenant-deletion coordinator, which erases a deleted tenant's data from every storage system and then records completion. None carries a tenant label. See [Tenant deletion](./tenant-deletion.md#blocked-store) for how to read them.
 
 | Metric | Means |
 | --- | --- |
@@ -417,10 +417,10 @@ These count the tenant-deletion coordinator, which erases a deleted tenant's dat
 | `tenant_purge_store_blocked{store,reason}` | Open deletions each storage system is holding back, by store (`rdb`, `tsdb`, `broker`, `kv`, `detect`, `blob`, `other`) and reason (`deferred`: data still present or arriving; `error`: the store could not be asked). `TenantPurgeStoreFailing` and `TenantPurgeStoreHolding` watch it. |
 | `tenant_purge_store_rows_erased_total{store}` | Rows, objects, messages or keys each store has erased for tenant deletions: the progress signal for a store that is blocked. |
 | `tenant_purge_store_erase_duration_seconds{store}` | Histogram of how long one store's erase call took. |
-| `tenant_purge_completed_total` | Tenant deletions completed: every store clean, settled and held, fences lifted, token released. |
+| `tenant_purge_completed_total` | Counts completed tenant deletions. Every store is clean, both waiting windows have elapsed, and the retired token stays blocked for database writes. |
 | `tenant_purge_erased_total` | Tenant erasure claims established: every storage system clean and settled, before the token hold elapses. A claim withdrawn because a store reported data again, and later re-established, counts again. |
 | `tenant_purge_failures_total` | Times the coordinator could not carry one tenant's deletion through a pass. It retries on the next pass, so this counts attempts. `TenantPurgeCoordinatorFailing` watches it. |
-| `tenant_purge_duration_seconds` | Histogram of seconds from a tenant's deletion to its token being released. Includes the token hold. |
+| `tenant_purge_duration_seconds` | Histogram of seconds from a tenant's deletion to completion. Includes the quarantine period. |
 | `tenant_purge_clean_duration_seconds` | Histogram of seconds from a tenant's deletion to the last store reporting clean. Excludes the settle and token-hold waits that follow: the time the erasure itself took. |
 
 These count [two-factor authentication](../guides/two-factor-authentication.md). The first and last are what the `MfaVerificationFailuresSustained` and `MfaIdentityLocked` alerts watch. None carries an account or a tenant label.
@@ -459,7 +459,7 @@ Prefix: `devicechain_updatemanagement_`. The service runs in the `default` and `
 
 ## Automation {#automation}
 
-Prefix: `devicechain_automation_`. The service is opt-in: it runs in the `full` profile, or with `--enable-area automation`. It serves declared intents (Preview) and runs the reconciler that observes them. No intent acts on a device in this release, so nothing here measures a change made to a device.
+Prefix: `devicechain_automation_`. The service runs in the `full` profile or with `--enable-area automation`. The [versioning policy](./versioning-policy.md#preview-interfaces) covers enabling the automation area, the `automationInfo` query, and intent management and observation, including plans, shadow reports, and events. Intent promotion review and activation remain in Preview. Intent activation is unavailable in v2.0. These metrics describe observation and service health.
 
 Every 15 seconds each automation pod makes a pass: it claims the published intents that are due and evaluates each one, at most two at a time per pod. `intent_evaluations_total` counts every evaluation by how it ended; all its series exist at zero from the pod's start. `AutomationBrokerAcceptedAnonymousClient`, `IntentReconcilerBoundaryNotHeld`, `IntentEvaluationClaimsLost` and `IntentEvaluationsStalled` watch these; each is described in the [alert runbook](./alert-runbook.md). An automation pod that finds the broker accepting an anonymous client when it starts refuses to start, but first serves its metrics, not ready, for 90 seconds, so the admission is scraped and the alert is raised; it then exits and keeps restarting, with the reason in its log. The reconciler's passes are the [maintenance task](./observability.md#maintenance-passes) `intent_reconciler`. A second task, `intent_plan_prune`, deletes recorded evaluations past their retention once an hour.
 
@@ -527,6 +527,18 @@ them alongside the service's own latency.
 | `db_pool_wait_duration_seconds_total{pool}` | Counter. Total time callers spent waiting for a connection. Its rate is the average number of callers waiting at once. |
 | `db_pool_closed_max_idle_total{pool}` | Counter. Connections closed because the pool already held as many idle connections as it may. A steady rate means the idle limit is below the open limit and the pool reconnects after each burst. |
 | `db_pool_closed_max_lifetime_total{pool}` | Counter. Connections closed after reaching their maximum lifetime of one hour. A slow, steady rate is expected. |
+
+### Session advisory locks {#advisory-session-locks}
+
+Background passes that must run on one replica at a time hold a session lock in the database. When a
+pass ends, the service releases that lock and confirms the release before it returns the connection to
+the pool. If it cannot confirm the release, it closes the connection instead, and the database frees
+the lock when that session ends. The pass still reports its own result, so a completed pass whose
+cleanup failed still counts as completed in its task metrics. This counter is what records the failure.
+
+| Metric | Means |
+| --- | --- |
+| `devicechain_rdb_advisory_session_cleanup_failures_total{reason}` | Counter. Lock releases at the end of a pass that could not be confirmed. `reason` is `error` when the release statement failed or ran out of time, and `not_held` when the session no longer held the lock. Expected to be zero. For `error`, the lock may remain held until the database session ends. Other replicas can skip their pass while it is held. If `error` keeps increasing, check the service log for release timeouts or connection errors. |
 
 ### Cross-service client {#cross-service-client}
 

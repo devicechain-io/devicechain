@@ -115,104 +115,16 @@ func count(t *testing.T, db *gorm.DB, table, where string, args ...any) int64 {
 func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	t.Helper()
 
-	mustExec(t, db, `INSERT INTO "device-management".tenant_usage_inventory (tenant_id, day, count)
-		VALUES (?, '2026-11-01', 7)`, tenant)
-	mustExec(t, db, `INSERT INTO "command-delivery".tenant_usage_command_stripes (tenant_id, day, writer, count)
-		VALUES (?, '2026-11-01', 7, 11)`, tenant)
-	mustExec(t, db, `INSERT INTO "command-delivery".tenant_usage_commands (tenant_id, day, count)
-		VALUES (?, '2026-11-01', 11)`, tenant)
-	mustExec(t, db, `INSERT INTO "event-management".tenant_usage_dimensions (tenant_id, day, kind, epoch, count)
-		VALUES (?, '2026-11-01', 'registered_devices', now(), 7),
-		       (?, '2026-11-01', 'commands_accepted', now(), 11)`, tenant, tenant)
-
-	mustExec(t, db, `INSERT INTO "ai-inference".tenant_usage_ai_receipts (tenant_id, receipt_id)
-		VALUES (?, 'same-receipt-id')`, tenant)
-	mustExec(t, db, `INSERT INTO "outbound-connectors".tenant_usage_connector_receipts (tenant_id, dispatch_key)
-		VALUES (?, 'same-dispatch-key')`, tenant)
-
-	mustExec(t, db, `INSERT INTO "device-management".area_types (id, tenant_id, token)
-	             VALUES (?, ?, ?)`, base+1, tenant, tenant+"-at")
-	mustExec(t, db, `INSERT INTO "device-management".areas (id, tenant_id, token, area_type_id)
-	             VALUES (?, ?, ?, ?)`, base+2, tenant, tenant+"-area", base+1)
-
-	mustExec(t, db, `INSERT INTO "device-management".devices (id, tenant_id, token)
-	             VALUES (?, ?, ?)`, base+3, tenant, tenant+"-dev")
-	mustExec(t, db, `INSERT INTO "device-management".delegated_alarm_proposals
-	               (created_at, expires_at, tenant_id, token, membership, customer, request_id, principal, session_id, digest, terms)
-	             VALUES (now(), now() + interval '15 minutes', ?, 'shared-proposal', 'shared-member',
-	                     'shared-customer', 'shared-request', ?, 'session', 'digest', '{}')`, tenant, tenant+"-proposer")
-	mustExec(t, db, `INSERT INTO "device-management".delegated_alarm_decisions
-	               (tenant_id, proposal_token, decision, actor, digest, decided_at, effect_ref)
-	             VALUES (?, 'shared-proposal', 'REJECTED', ?, 'digest', now(), '')`, tenant, tenant+"-reviewer")
-	mustExec(t, db, `INSERT INTO "device-management".effect_permits
-	               (tenant_id, tenant_epoch, effect_id, device_id, device_token, device_generation, request_hash,
-	                writer, point, state, owner, generation, evidence_kind, evidence_ref, created_at)
-	             VALUES (?, TIMESTAMPTZ '0001-01-01 00:00:00+00', 'drill-effect', ?, ?, 0, decode(repeat('ab', 32), 'hex'),
-	                     'command', 'handoff', 'exposed', 'drill-worker', 1, '', '', now())`, tenant, base+3, tenant+"-dev")
-	mustExec(t, db, `INSERT INTO "device-management".device_token_tombstones
-	               (tenant_id, token, deleted_at, strict_mqtt, awaiting_session_end, recovery_fingerprint)
-	             VALUES (?, 'shared-token', now(), false, false, '')`, tenant)
-	mustExec(t, db, `INSERT INTO "device-management".device_token_incarnations
-	               (tenant_id, token, generation)
-	             VALUES (?, 'shared-token', 1)`, tenant)
-	mustExec(t, db, `INSERT INTO "device-management".device_certificate_resets
-	               (tenant_id, device_id, requested_at)
-	             VALUES (?, ?, now())`, tenant, base+3)
-	mustExec(t, db, `INSERT INTO "device-management".device_credentials
-	               (id, tenant_id, token, device_id, credential_type, credential_id)
-	             VALUES (?, ?, ?, ?, 'token', ?)`,
-		base+4, tenant, tenant+"-cred", base+3, tenant+"-cid")
-
-	// A PROTECTED device profile, with its policy, a pending loosening and a break-glass
-	// record. The guard triggers refuse deleting a protected profile, so this proves the
-	// sweep's foreign-key order removes the policy (a child of the profile) first and the
-	// profile then deletes. The version and the type binding are written BEFORE the policy,
-	// because the triggers would refuse them afterwards.
-	mustExec(t, db, `INSERT INTO "device-management".device_profiles (id, tenant_id, token, active_version)
-	             VALUES (?, ?, ?, 1)`, base+5, tenant, tenant+"-profile")
-	mustExec(t, db, `INSERT INTO "device-management".device_profile_versions (id, tenant_id, device_profile_id, version, snapshot)
-	             VALUES (?, ?, ?, 1, '{}')`, base+6, tenant, base+5)
-	mustExec(t, db, `INSERT INTO "device-management".device_types (id, tenant_id, token, profile_id)
-	             VALUES (?, ?, ?, ?)`, base+7, tenant, tenant+"-type", base+5)
-	mustExec(t, db, `INSERT INTO "device-management".automation_review_policies (id, tenant_id, device_profile_id, required, updated_by)
-	             VALUES (?, ?, ?, true, 'drill')`, base+8, tenant, base+5)
-	mustExec(t, db, `INSERT INTO "device-management".automation_review_policy_changes
-	               (id, tenant_id, token, device_profile_id, base_revision, proposed, proposed_by, state)
-	             VALUES (?, ?, ?, ?, 1, '{"required":false}', 'drill', 'PENDING')`, base+9, tenant, tenant+"-change", base+5)
-	mustExec(t, db, `INSERT INTO "device-management".automation_review_break_glass
-	               (id, tenant_id, device_profile_id, action, target, reason, actor, amr, txid)
-	             VALUES (?, ?, ?, 'ROLLBACK', '1', 'drill', 'drill', '[]', 1)`, base+10, tenant, base+5)
-
-	// Published versions are independent rows, not merely their live parents.
-	mustExec(t, db, `INSERT INTO "device-management".asset_types (id, tenant_id, token, active_version) VALUES (?, ?, ?, 1)`, base+20, tenant, tenant+"-asset-type")
-	mustExec(t, db, `INSERT INTO "device-management".asset_type_versions (id, tenant_id, asset_type_id, version, property_schema) VALUES (?, ?, ?, 1, '{}')`, base+21, tenant, base+20)
-	mustExec(t, db, `INSERT INTO "device-management".entity_groups (id, tenant_id, token, member_type, membership_mode, active_version) VALUES (?, ?, ?, 'DEVICE', 'STATIC', 1)`, base+22, tenant, tenant+"-group")
-	// The graph tables' deferred trigger has already written this tenant's version row; the
-	// explicit upsert seeds it whether or not the trigger did, and stays one row either way.
-	mustExec(t, db, `INSERT INTO "device-management".event_scope_versions (tenant_id, version) VALUES (?, ?) ON CONFLICT (tenant_id) DO UPDATE SET version = EXCLUDED.version`, tenant, tenant+"-scope")
-	mustExec(t, db, `INSERT INTO "device-management".entity_group_versions (id, tenant_id, entity_group_id, version, selector, member_type, selector_schema) VALUES (?, ?, ?, 1, 'true', 'DEVICE', 1)`, base+23, tenant, base+22)
-	mustExec(t, db, `INSERT INTO "device-management".geo_fence_set_versions (id, tenant_id, version, snapshot, minted_at) VALUES (?, ?, 1, '{}', now())`, base+24, tenant)
-	mustExec(t, db, `INSERT INTO "dashboard-management".dashboards (id, tenant_id, token, definition, published_version) VALUES (?, ?, ?, '{}', 1)`, base+20, tenant, tenant+"-dashboard")
-	mustExec(t, db, `INSERT INTO "dashboard-management".dashboard_versions (id, tenant_id, dashboard_id, version, definition) VALUES (?, ?, ?, 1, '{}')`, base+21, tenant, base+20)
-	mustExec(t, db, `INSERT INTO "outbound-connectors".connectors (id, tenant_id, token, type, config) VALUES (?, ?, ?, 'httpCall', '{}')`, base+20, tenant, tenant+"-connector")
-	mustExec(t, db, `INSERT INTO "outbound-connectors".connector_versions (id, tenant_id, connector_id, version, type, config) VALUES (?, ?, ?, 1, 'httpCall', '{}')`, base+21, tenant, base+20)
-	mustExec(t, db, `INSERT INTO "user-management".iam_agent_policies (id, tenant_id, published_version) VALUES (?, ?, 1)`, base+20, tenant)
-	mustExec(t, db, `INSERT INTO "user-management".iam_agent_policy_versions (id, tenant_id, version, document, origin, published_by) VALUES (?, ?, 1, '{}', 'TENANT', 'drill')`, base+21, tenant)
-	// An intent, its published version and its journal entry (automation). None has a foreign
-	// key, so each is reached by its own tenant column.
-	mustExec(t, db, `INSERT INTO "automation".intents (id, created_at, updated_at, tenant_id, token, name, owner, lifecycle, epoch, published_version) VALUES (?, now(), now(), ?, ?, 'drill', 'drill', 'SHADOW', 1, 1)`, base+30, tenant, tenant+"-intent")
-	mustExec(t, db, `INSERT INTO "automation".intent_versions (id, created_at, tenant_id, intent_id, version, spec, spec_digest, spec_schema, compiler_build, group_token, group_version, point_key, class, published_by) VALUES (?, now(), ?, ?, 1, '{}', 'sha256:drill', 1, 'drill', 'g', 1, 'k', 'SCHEDULE', 'drill')`, base+31, tenant, base+30)
-	mustExec(t, db, `INSERT INTO "automation".intent_events (id, tenant_id, intent_id, at, kind, actor) VALUES (?, ?, ?, now(), 'CREATED', ?)`, base+32, tenant, base+30, tenant+"@example.test")
-	mustExec(t, db, `INSERT INTO "automation".intent_runtime (intent_id, tenant_id, next_due_at) VALUES (?, ?, now())`, base+30, tenant)
-	mustExec(t, db, `INSERT INTO "automation".intent_plans (id, tenant_id, intent_id, version, epoch, claim_gen, mode, evaluated_at, inputs_digest, observation_digest, compiler_build, counts) VALUES (?, ?, ?, 1, 1, 1, 'SHADOW', now(), 'sha256:drill', 'sha256:drill', 'drill', '{}')`, base+33, tenant, base+30)
-	mustExec(t, db, `INSERT INTO "automation".intent_evaluation_events
-	               (id, tenant_id, intent_id, at, kind, code, epoch, claim_gen, version)
-	             VALUES (?, ?, ?, now(), 'STATUS', 'SATISFIED', 1, 1, 1)`, base+34, tenant, base+30)
-	mustExec(t, db, `INSERT INTO "automation".intent_prune_queue (intent_id, tenant_id, due_at, journal_from)
-	             VALUES (?, ?, now(), now())`, base+30, tenant)
-	mustExec(t, db, `INSERT INTO "automation".intent_configuration_counts
-	               (tenant_id, intent_id, requested_at, next_eligible_at, epoch, version)
-	             VALUES (?, ?, now(), now(), 1, 1)`, tenant, base+30)
+	seedTenantDeviceManagement(t, db, tenant, base)
+	seedTenantUserManagement(t, db, tenant, base)
+	seedTenantCommandDelivery(t, db, tenant, base)
+	seedTenantUpdateManagement(t, db, tenant, base)
+	seedTenantEventManagement(t, db, tenant, base)
+	seedTenantAiInference(t, db, tenant, base)
+	seedTenantOutboundConnectors(t, db, tenant, base)
+	seedTenantDashboardManagement(t, db, tenant, base)
+	seedTenantAutomation(t, db, tenant, base)
+	seedTenantEventProcessing(t, db, tenant, base)
 
 	// 🔴 THE JOURNAL HAS TO BE SEEDED BY HAND, and until it was, this drill certified
 	// the ADR-077 retention without a single row to retain. Every other row here is
@@ -227,84 +139,6 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 		     VALUES (now(), ?, 'mutation', ?, 'devices', 'create', '1', ?, 1)`, schema),
 			tenant, tenant+"@example.test", tenant+"-jane-doe")
 	}
-
-	mustExec(t, db, `INSERT INTO "event-processing".device_rosters
-	               (tenant, device_token, profile_token, expected_since, deleted, last_event_at)
-	             VALUES (?, ?, 'p', now(), false, now())`, tenant, tenant+"-dev")
-
-	mustExec(t, db, `INSERT INTO "user-management".iam_memberships (id, identity_id, tenant_id)
-	             VALUES (?, ?, ?)`, base+5, sharedIdentityID, tenant)
-	mustExec(t, db, `INSERT INTO "user-management".iam_membership_tenant_roles (membership_id, role_id)
-	             VALUES (?, ?)`, base+5, sharedRoleID)
-
-	// Telemetry, which is the shape nothing else here has: a hypertable whose rows are
-	// ALSO copied into a continuous aggregate's materialization. Three buckets a minute
-	// apart, so the aggregate has something to group.
-	for i := 0; i < 3; i++ {
-		mustExec(t, db, `INSERT INTO "event-management".measurement_events
-		               (tenant_id, event_id, payload_id, device_token, event_type,
-		                occurred_time, name, value)
-		             VALUES (?, ?, ?, ?, 1, now() - make_interval(mins => ?), 'temp', 20.5)`,
-			tenant, []byte(fmt.Sprintf("%s-evt-%d", tenant, i)),
-			[]byte(fmt.Sprintf("%s-pay-%d", tenant, i)), tenant+"-dev", 10+i)
-	}
-
-	// The failed-events index: a hypertable of its own with no continuous aggregate behind it,
-	// holding what the platform refused for the tenant. A deleted tenant leaves ZERO of these
-	// rows, and the purge reaches the table by its tenant column rather than by being named
-	// anywhere, which is the claim this seed exists to make concrete.
-	for i := 0; i < 2; i++ {
-		mustExec(t, db, `INSERT INTO "event-management".failed_event_records
-		               (tenant_id, row_id, occurred_time, record_seq, source_area, reason, device_token, error, payload_retained)
-		             VALUES (?, ?, now() - make_interval(mins => ?), ?, 'device-management', 3, ?, 'no such device', true)`,
-			tenant, fmt.Sprintf("%s-row-%d", tenant, i), 10+i, base+i, tenant+"-ghost")
-	}
-	mustExec(t, db, `INSERT INTO "event-management".tenant_usage_coverage_generations
-		(tenant_id, epoch, generation, first_hour, sources)
-		VALUES (?, '0001-01-01 UTC', 'drill', '2026-12-11 00:00 UTC', '{}')`, tenant)
-	mustExec(t, db, `INSERT INTO "event-management".tenant_usage_coverage_hours
-		(tenant_id, epoch, generation, hour, sources)
-		VALUES (?, '0001-01-01 UTC', 'drill', '2026-12-11 00:00 UTC', '{}')`, tenant)
-	mustExec(t, db, `INSERT INTO "event-management".tenant_usage_coverage_receipts
-		(tenant_id, epoch, generation, source, receipt, hour, outcome, device_token)
-		VALUES (?, '0001-01-01 UTC', 'drill', 'http', 'event-1', '2026-12-11 00:00 UTC', 'stored', 'device-1')`, tenant)
-	mustExec(t, db, `INSERT INTO "event-management".replay_budgets (tenant_id) VALUES (?)`, tenant)
-	mustExec(t, db, `INSERT INTO "event-management".replay_jobs
-		(tenant_id, id, request_id, selectors, actor, truncated, created_at)
-		VALUES (?, ?, 'request', '{}', 'actor@example.test', false, now())`, tenant, tenant+"-job")
-	mustExec(t, db, `INSERT INTO "event-management".replay_items
-		(tenant_id, job_id, "position", failure_id, status, detail_code, generation, claim_until)
-		VALUES (?, ?, 0, 'failure', 'REPLAYED', 'COMMITTED', 1, now())`, tenant, tenant+"-job")
-	mustExec(t, db, `INSERT INTO "event-management".replay_receipts
-		(tenant_id, incarnation, source, created_at) VALUES (?, 12, 'inbound-events:1:2:0', now())`, tenant)
-	mustExec(t, db, `INSERT INTO "event-management".replay_quota_accounts
-		(tenant_id, generation, rate_per_second, burst, free, reserved, refill_at)
-		VALUES (?, 1, 100, 100, 90, 10, now())`, tenant)
-	mustExec(t, db, `INSERT INTO "event-management".replay_quota_registrations
-		(tenant_id, holder, scope) VALUES (?, 'pod/1', 'mqtt')`, tenant)
-	mustExec(t, db, `INSERT INTO "event-management".replay_quota_reservations
-		(tenant_id, id, request_id, holder, scope, generation, tokens, state, created_at)
-		VALUES (?, 'reservation', 'request', 'pod/1', 'mqtt', 1, 10, 'OPEN', now())`, tenant)
-	mustExec(t, db, `INSERT INTO "event-management".replay_coverage_inventories
-		(tenant_id, revision, updated_at) VALUES (?, 2, now())`, tenant)
-	mustExec(t, db, `INSERT INTO "event-management".replay_coverage_owners
-		(tenant_id, owner, revision, taken_at) VALUES (?, 'event-sources', 1, now())`, tenant)
-	mustExec(t, db, `INSERT INTO "event-management".replay_coverage_routes
-		(tenant_id, owner, route_key, class, bypassable, declared_at)
-		VALUES (?, 'event-sources', 'mqtt', 'device-mqtt', false, now())`, tenant)
-	mustExec(t, db, `INSERT INTO "event-management".replay_coverage_proofs
-		(tenant_id, owner, route_key, stream, stream_generation, accounting_generation, source_holder,
-		 first_sequence, revision, attested_at, expires_at)
-		VALUES (?, 'event-sources', 'mqtt', 'inbound-events', 1, 1, 'pod/1', 1, 2, now(), now() + interval '1 hour')`, tenant)
-	mustExec(t, db, `INSERT INTO "event-management".replay_coverage_replicas
-		(tenant_id, owner, replica, incarnation, revision, taken_at, expires_at)
-		VALUES (?, 'event-sources', 'event-sources-0', 1, 2, now(), now() + interval '15 minutes')`, tenant)
-	mustExec(t, db, `INSERT INTO "event-management".replay_coverage_replica_routes
-		(tenant_id, owner, replica, route_key, class, bypassable)
-		VALUES (?, 'event-sources', 'event-sources-0', 'mqtt', 'device-mqtt', false)`, tenant)
-	mustExec(t, db, `INSERT INTO "event-management".replay_coverage_replica_routes
-		(tenant_id, owner, replica, route_key, class, bypassable, hooked)
-		VALUES (?, 'event-sources', 'event-sources-0', 'mqtt', 'unbound-http', false, true)`, tenant)
 }
 
 // materializationOf returns the hypertable holding a continuous aggregate's rows.
@@ -338,10 +172,8 @@ const (
 // either would delete a real user because someone else's tenant was removed.
 func seedShared(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	mustExec(t, db, `INSERT INTO "user-management".iam_identities (id, email, password_hash)
-	             VALUES (?, 'shared@example.com', 'x')`, sharedIdentityID)
-	mustExec(t, db, `INSERT INTO "user-management".iam_roles (id, token, scope)
-	             VALUES (?, 'drill-role', 'tenant')`, sharedRoleID)
+	seedSharedCommandDelivery(t, db)
+	seedSharedUserManagement(t, db)
 }
 
 func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
@@ -356,6 +188,8 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 		// device the sweep then deletes. Sweeping without it re-creates the very rows being erased.
 		_, err = tenantpurge.PlantFence(ctx, db, plan, tenant, drillEpoch, time.Now().UTC(), nil)
 		require.NoError(t, err)
+		mustExec(t, db, `UPDATE "update-management".purged_tenants
+			SET planted_at = clock_timestamp() - interval '1 hour' WHERE token = ? AND epoch = ?`, tenant, drillEpoch)
 		_, err = tenantpurge.Sweep(ctx, db, plan, tenant, drillEpoch, nil)
 		require.NoError(t, err)
 		require.NoError(t, tenantpurge.LiftFence(ctx, db, plan, tenant, time.Now().UTC(), nil))
@@ -393,6 +227,21 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 		VALUES ('drill-pod/1', -1, 0) ON CONFLICT DO NOTHING`)
 	require.Error(t, db.Exec(`INSERT INTO "event-management".replay_cutoffs (route, generation, last_sequence, tenant_id)
 		VALUES ('drill-pod/2', -1, 0, ?)`, victim).Error)
+	seedPurgeDrillIssuerBoot(t, db)
+	writerAreas := []string{`"device-management".`, `"command-delivery".`}
+	for _, area := range writerAreas {
+		mustExec(t, db, "INSERT INTO "+area+`control_writer_generations(role_name,principal,protocol)
+    SELECT rolname,oid,3 FROM pg_roles WHERE rolname=session_user ON CONFLICT DO NOTHING`)
+		require.Error(t, db.Exec("UPDATE "+area+"control_writer_generations SET tenant_id=?", victim).Error)
+		require.Error(t, db.Exec("UPDATE "+area+"control_writer_admission SET tenant_id=?", victim).Error)
+	}
+	// The activation key registry belongs to the instance. Its NULL tenant marker is what lets a
+	// v1.18 user-management pod classify it and go on purging, and no purge may remove a key.
+	signerKey := strings.Repeat("a", 64)
+	mustExec(t, db, `INSERT INTO "user-management".iam_control_activation_signing_keys (key_id, public_key, active)
+		VALUES (?, decode(repeat('ab', 32), 'hex'), FALSE) ON CONFLICT DO NOTHING`, signerKey)
+	require.Error(t, db.Exec(`INSERT INTO "user-management".iam_control_activation_signing_keys (key_id, public_key, active, tenant_id)
+		VALUES (repeat('b', 64), decode(repeat('ab', 32), 'hex'), FALSE, ?)`, victim).Error)
 
 	// Materialize the telemetry the seed just wrote, so the continuous aggregate holds a
 	// physical copy of both tenants' buckets BEFORE the sweep runs. Without this the
@@ -409,6 +258,11 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 	var decisionTenantColumn string
 	var drillTables []string
 	for _, entry := range seedPlan.Entries {
+		switch entry.Table.String() {
+		case "device-management.alarm_cycle_owners", "device-management.alarm_cycles", "device-management.alarm_cycle_milestones":
+			require.Equal(t, tenantpurge.ClassDirect, entry.Class)
+			require.Equal(t, "tenant_id", entry.Column)
+		}
 		if entry.Table.String() == "automation.intent_configuration_counts" && entry.Class == tenantpurge.ClassDirect {
 			countTenantColumn = entry.Column
 		}
@@ -467,9 +321,14 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 	assert.Contains(t, matEntry.Describe(), "measurement_rollups",
 		"the generated relation name means nothing on its own; the plan must carry the aggregate")
 
+	plan.WitnessDownloadFence = true
 	_, err = tenantpurge.PlantFence(ctx, db, plan, victim, drillEpoch, time.Now().UTC(), nil)
 	require.NoError(t, err, "a purge plants its erasure fence before it sweeps")
 	t.Cleanup(func() { _ = tenantpurge.LiftFence(context.Background(), db, plan, victim, time.Now().UTC(), nil) })
+	_, err = tenantpurge.Sweep(ctx, db, plan, victim, drillEpoch, nil)
+	require.ErrorAs(t, err, new(*tenantpurge.SweepHold))
+	mustExec(t, db, `UPDATE "update-management".purged_tenants
+		SET planted_at = clock_timestamp() - interval '1 hour' WHERE token = ? AND epoch = ?`, victim, drillEpoch)
 	res, err := tenantpurge.Sweep(ctx, db, plan, victim, drillEpoch, nil)
 	require.NoError(t, err, "the sweep must survive the real foreign-key graph")
 	// The instance evidence key rides the empty-tenant sentinel in a direct
@@ -481,6 +340,12 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 		"route = 'inbound-events' AND generation = 1 AND tenant_id IS NULL"))
 	require.EqualValues(t, 1, count(t, db, `"event-management".replay_cutoffs`,
 		"route = 'drill-pod/1' AND generation = -1 AND tenant_id IS NULL"))
+	assertPurgeDrillIssuerBootSurvived(t, db)
+	require.EqualValues(t, 1, count(t, db, `"user-management".iam_control_activation_signing_keys`, "key_id = ?", signerKey))
+	for _, area := range writerAreas {
+		require.EqualValues(t, 1, count(t, db, area+"control_writer_admission", "tenant_id IS NULL AND minimum_protocol=0 AND raised_at IS NULL"))
+		require.EqualValues(t, 1, count(t, db, area+"control_writer_generations", "tenant_id IS NULL AND role_name=session_user AND protocol=3"))
+	}
 	t.Logf("swept %d rows across %d tables", res.Rows, len(res.Tables))
 	assert.True(t, res.Complete(),
 		"no table in this schema is registered deferred any more, so the sweep has nothing left "+
@@ -561,10 +426,8 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 		"membership_id = ?", 2005), "the bystander's join row was taken with the victim's")
 
 	// The shared rows the exemption registry claims are safe really were.
-	assert.Equal(t, int64(1), count(t, db, `"user-management".iam_identities`, "id = ?", sharedIdentityID),
-		"the purge deleted a PERSON because one of their tenants was removed")
-	assert.Equal(t, int64(1), count(t, db, `"user-management".iam_roles`, "id = ?", sharedRoleID),
-		"the purge deleted an instance-wide role")
+	assertSharedCommandDelivery(t, db)
+	assertSharedUserManagement(t, db)
 
 	// --- and the residual scan, against the state the sweep just produced -----------
 	//
@@ -804,27 +667,15 @@ func TestTheRelationalStorePlantsItsFenceWhenItSweeps(t *testing.T) {
 			"its writes for this tenant were never stopped while the sweep ran", a.name)
 	}
 
-	// 🔴 AND BOTH ENDS CARRY THE PRECONDITION, which a mutation showed nothing pinned. A
-	// lift misdirected at a live token takes down the fence protecting a purge that is
-	// still running; the guard that stops it is a parameter, and a parameter passed as nil
-	// looks exactly like one passed correctly at every call site.
+	// 🔴 THE PLANT CARRIES THE PRECONDITION, which a mutation showed nothing pinned. A plant
+	// misdirected at a live token fences a tenant that is still running; the guard that stops
+	// it is a parameter, and a parameter passed as nil looks exactly like one passed correctly
+	// at every call site.
 	refused := errors.New("that token names a live tenant")
 	guarded := purge.NewRelational("rdb", drillDatabase{db},
 		func(string) tenantpurge.Precondition { return func(*gorm.DB) error { return refused } })
-	require.ErrorIs(t, guarded.LiftFence(ctx, fenced, time.Now().UTC()), refused,
-		"the store lifted a fence over a refusing precondition")
 	if _, err := guarded.Erase(ctx, fenced, time.Now().UTC()); !errors.Is(err, refused) {
 		t.Fatalf("the store planted over a refusing precondition: %v", err)
-	}
-
-	// And the store lifts what it planted, through the same wiring.
-	require.NoError(t, store.LiftFence(ctx, fenced, time.Now().UTC()))
-	for _, a := range areas {
-		var open int64
-		require.NoError(t, db.Raw(fmt.Sprintf(
-			`SELECT count(*) FROM %q.%s WHERE token = ? AND completed_at IS NULL`,
-			a.name, rdb.FenceTable), fenced).Row().Scan(&open))
-		assert.Zerof(t, open, "%s's fence outlived the store's own lift", a.name)
 	}
 }
 

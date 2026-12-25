@@ -1,0 +1,7 @@
+# Reviewed evidence for removals without a directly readable source marker.
+# Tab-separated fields (the first four identify the declaration):
+# surface    scope    coordinate    kind    first-stable-release    exact-upgrade-note-line
+# Quote a full Markdown line from that release's section in
+# docs/docs/deployment/releases-and-upgrades.md as it stood at that tag.
+# Reviewers confirm that the line actually deprecates this element and that the cited
+# release was the first to deprecate it. The check verifies the tagged line and the window.

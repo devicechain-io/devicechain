@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1119,4 +1120,130 @@ func TestApplyUpgradeInfraFailsWhenTheClaimCheckFails(t *testing.T) {
 	if s != 0 {
 		t.Fatal("the store was waited on after the claims check failed")
 	}
+}
+
+func TestPlanningFailureReportsLocalChanges(t *testing.T) {
+	t.Run("tofu init", func(t *testing.T) {
+		fakeHome(t)
+		testKube(t)
+		bin := fakeTofu(t)
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", filepath.Dir(bin))
+		creds, err := existingCredentials()
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := &State{Instance: "prod", KubeContext: "test", Values: map[string]string{
+			"natsCA": "ca", "natsCalloutIssuerSeed": creds.IssuerSeed, "natsServicePassword": creds.ServicePassword}}
+		stubUpgradeReads(t, clusterArchiveState{Exists: true}, healthyInfra("16Gi", "32Gi"), natsauth.DeployedHashes{})
+		base, err := instanceRoot(st.Instance)
+		if err != nil {
+			t.Fatal(err)
+		}
+		infra := filepath.Join(base, "infra")
+		st.DryRun = true
+		scratch := t.TempDir()
+		t.Setenv("TMPDIR", scratch)
+		if _, err := planUpgradeInfraNow(t.Context(), st); err == nil || !strings.Contains(err.Error(), "tofu init") ||
+			!strings.Contains(err.Error(), "temporary rehearsal directory was removed") {
+			t.Fatalf("dry run did not rehearse init: %v", err)
+		}
+		if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 {
+			t.Fatalf("rehearsal cleanup: %v, %v", entries, err)
+		}
+		if _, err := os.Stat(infra); !os.IsNotExist(err) {
+			t.Error("the lock-free rehearsal wrote to the persistent infrastructure directory")
+		}
+		st.DryRun = false
+		if err := os.MkdirAll(infra, stateDirMode); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"terraform.tfstate", "old.tf"} {
+			if err := os.WriteFile(filepath.Join(infra, name), []byte("{}"), stateFileMode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err = planUpgradeInfraNow(t.Context(), st)
+		if _, statErr := os.Stat(filepath.Join(infra, "modules")); statErr != nil {
+			t.Fatal(statErr)
+		}
+		if err == nil || !strings.Contains(err.Error(), "tofu init") || !strings.Contains(err.Error(), strconv.Quote(infra)) ||
+			strings.Contains(strings.ToLower(err.Error()), "nothing has been changed") || !strings.Contains(err.Error(), "no saved plan") {
+			t.Fatalf("init failure after extraction: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(infra, "terraform.tfstate"), []byte("{}"), stateFileMode); err != nil {
+			t.Fatal(err)
+		}
+		for _, dryRun := range []bool{true, false} {
+			st.DryRun = dryRun
+			before := filesUnder(t, infra)
+			_, err := planUpgradeInfraNow(t.Context(), st)
+			if err == nil || !strings.Contains(err.Error(), "two terraform.tfstate files") ||
+				strings.Contains(strings.ToLower(err.Error()), "nothing has been changed") {
+				t.Errorf("duplicate state during open (dry run %v): %v", dryRun, err)
+			}
+			if dryRun && !reflect.DeepEqual(before, filesUnder(t, infra)) {
+				t.Error("rehearsal changed the original state")
+			}
+		}
+	})
+
+	t.Run("destructive plan", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "infra", "instance")
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		tf := &fakeUpgradeTofu{plans: []*tfjson.Plan{{ResourceChanges: []*tfjson.ResourceChange{{
+			Address: natsReleaseAddress, Type: "helm_release", Change: &tfjson.Change{Actions: tfjson.Actions{tfjson.ActionDelete}},
+		}}}}}
+		_, err := planGated(t.Context(), tf, root, nil, "prod")
+		if err == nil || strings.Contains(strings.ToLower(err.Error()), "nothing has been changed") {
+			t.Fatalf("rejected plan: %v", err)
+		}
+		for _, want := range []string{"would delete or replace", strconv.Quote(filepath.Dir(root)), "modules", "*.tf", "state", "variable files", "removed the saved plan"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("missing %q in %v", want, err)
+			}
+		}
+		if _, err := os.Stat(tf.shown[0]); !os.IsNotExist(err) {
+			t.Errorf("rejected plan left on disk: %v", err)
+		}
+	})
+
+	t.Run("cleanup failed", func(t *testing.T) {
+		root := t.TempDir()
+		path := filepath.Join(root, "nonempty")
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "keep"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		p := &upgradeInfraPlan{rootdir: root, planPath: path}
+		cause := errors.New("reservation refused. Nothing has been changed")
+		err := p.closeAfterUpgrade(t.Context(), &plannedLocallyError{err: cause, rootdir: root})
+		if !errors.Is(err, cause) || !strings.Contains(err.Error(), "could not remove") || !strings.Contains(err.Error(), strconv.Quote(path)) ||
+			strings.Contains(err.Error(), "removed on the way out") {
+			t.Fatalf("cleanup failure: %v", err)
+		}
+	})
+
+	t.Run("already absent", func(t *testing.T) {
+		root := t.TempDir()
+		p := &upgradeInfraPlan{rootdir: root, planPath: filepath.Join(root, "missing.tfplan")}
+		err := p.closeAfterUpgrade(t.Context(), &plannedLocallyError{err: errors.New("refused"), rootdir: root})
+		if !strings.Contains(err.Error(), "already absent") || strings.Contains(err.Error(), "removed the saved plan") {
+			t.Fatalf("missing plan: %v", err)
+		}
+	})
+
+	t.Run("control characters in path", func(t *testing.T) {
+		dir := filepath.Join("bad\nFORGED\x1b", "infra")
+		err := &plannedLocallyError{err: errors.New("opening " + dir), rootdir: filepath.Join(dir, "instance")}
+		if !strings.Contains(err.Error(), strconv.Quote(dir)) || strings.Contains(err.Error(), "\nFORGED") {
+			t.Fatalf("unsafe local path: %q", err)
+		}
+	})
 }

@@ -67,7 +67,7 @@
         },
         "additionalProperties": false
       },
-      "description": "Extra Opaque Secrets an operator wants rendered into the instance namespace (templates/extra-secrets.yaml), projected into a functional area via its extraEnv secretKeyRef. Values are held by the Helm release, so prefer a Secret managed outside the chart for anything sensitive. dcctl does not use this."
+      "description": "Extra Opaque Secrets an operator wants rendered into the instance namespace (templates/extra-secrets.yaml), projected into a functional area via its extraEnv secretKeyRef. Values are held by the Helm release, so prefer a Secret managed outside the chart for anything sensitive. The chart refuses the name of a Secret that holds the instance's configuration or root key, or an enabled area's configuration. dcctl does not use this."
     },
     "instance": {
       "type": "object",
@@ -119,7 +119,7 @@
         },
         "areaMintSecrets": {
           "type": "object",
-          "description": "Area-bound mint credentials: a map of area name to the name of the Secret holding that area's service-token mint credential (key `credential`). Only areas that mint through the area-bound endpoint have one; each is mounted into that area ALONE and into user-management, which checks it, at /etc/dci-mint/<area>/credential. An area not listed uses dci-<id>-mint-<area>, the Secret dcctl writes. The area-bound endpoint enforces the area's authority ceiling on every token minted through it, and the area's pod mounts a reduced instance document that carries no shared credential, the shared service secret included.",
+          "description": "Area-bound mint credentials: a map of area name to the name of the Secret holding that area's service-token mint credential (key `credential`). Only areas that mint through the area-bound endpoint have one; each is mounted into that area ALONE and into user-management, which checks it, at /etc/dci-mint/<area>/credential. An area not listed uses dci-<id>-mint-<area>, the Secret dcctl writes. The area-bound endpoint enforces the area's authority ceiling on every token minted through it, and the area's pod mounts a reduced instance document that carries no shared credential, the shared service secret included. With update-management installed, the fleet-ota entry names the credential mounted only by device-management and user-management when its stamp is set.",
           "additionalProperties": {
             "type": "string"
           }
@@ -135,6 +135,18 @@
             "device-state-owner": {
               "type": "string",
               "description": "Secret for the <id>_device-state-owner schema owner used only by the device-state affinity bootstrap Job. This login needs CONNECT and CREATE on the instance database. dcctl names the Secret dci-<id>-rdb-device-state-owner."
+            },
+            "dm-serve": {
+              "type": "string",
+              "description": "Secret for the <id>_dm-serve login, which device-management signs in as. The login acts as the role that owns the device-management schema. dcctl names the Secret dci-<id>-rdb-dm-serve."
+            },
+            "cd-serve": {
+              "type": "string",
+              "description": "Secret for the <id>_cd-serve login, which command-delivery signs in as. The login acts as the role that owns the command-delivery schema. dcctl names the Secret dci-<id>-rdb-cd-serve."
+            },
+            "tenant-purge": {
+              "type": "string",
+              "description": "Secret for the <id>_tenant-purge login, which user-management signs in as to erase deleted tenants and for nothing else. The login inherits the instance login's rights and cannot act as it. dcctl names the Secret dci-<id>-rdb-tenant-purge."
             }
           },
           "additionalProperties": {
@@ -150,10 +162,15 @@
         },
         "areaMintCredentialStamps": {
           "type": "object",
-          "description": "Per-area stamp of each area-bound area's mint credential Secret: a map of area name to a non-secret stamp that changes whenever that Secret is re-created or its value is edited. It is written onto the pod template of every Deployment that mounts the credential (user-management and the area) as checksum/area-mint-<area>, so a new credential rolls the pods still holding the old one. dcctl sets it from the Secret's identity and version.",
+          "description": "Stamp of each bound mint credential Secret: a map of mint subject to a non-secret stamp that changes whenever that Secret is re-created or its value is edited. It is written onto the pod template of every Deployment that mounts the credential (user-management and the caller) as checksum/area-mint-<subject>, so a new credential rolls the pods still holding the old one. dcctl sets it from the Secret's identity and version.",
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "fleetOTAAdmission": {
+          "type": "string",
+          "enum": ["", "prepared", "open"],
+          "description": "dcctl records preparation and opens admission after compatible workloads roll out."
         },
         "areaConfigChecksums": {
           "type": "object",
@@ -165,7 +182,7 @@
         },
         "areaMigrateConfigChecksums": {
           "type": "object",
-          "description": "Required under existingSecret for each enabled area whose migration Job mounts a reduced document (automation): a map of area name to the sha256 of the `instance` document in dci-<id>-config-<area>-migrate, the instance document reduced to its database configuration, as 64 lowercase hex characters. The chart cannot create or read that Secret, so the release states it; without the value the chart refuses to render, naming the Secret. dcctl writes both the Secret and this value. Ignored with inline config, where the chart renders the document itself.",
+          "description": "Required under existingSecret for each enabled area whose migration Job mounts a reduced document (automation), and for device-management, whose replacement preflight Job mounts one and checks it against this digest before connecting: a map of area name to the sha256 of the `instance` document in dci-<id>-config-<area>-migrate, the instance document reduced to its database configuration, as 64 lowercase hex characters. The chart cannot create or read that Secret, so the release states it; without the value the chart refuses to render, naming the Secret. dcctl writes both the Secret and this value. Ignored with inline config, where the chart renders the document itself.",
           "additionalProperties": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$"
@@ -298,7 +315,7 @@
                         "",
                         "observe"
                       ],
-                      "description": "What happens to a client_credentials request that names a resource but no scope. observe counts and logs it and serves it as before. Refusing it arrives in the next major release, so enforce is not accepted yet. Unset means observe."
+                      "description": "Accepts observe only for shared-document compatibility."
                     },
                     "externalResources": {
                       "type": "array",
@@ -596,7 +613,12 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Grant only user-management permission to list pods in the instance namespace for control-admission readiness."
+          "description": "Allow user-management to list pods for readiness. With a release catalogue it can also get individual pods and the dc-nats StatefulSet in the instance namespace, get nodes and their leases in kube-node-lease, and create TokenReviews. Needs Kubernetes 1.30 or newer."
+        },
+        "release": {
+          "type": "string",
+          "maxLength": 65536,
+          "description": "The candidate release's image catalogue (canonical JSON), written by dcctl from its stamped release record. Not an operator setting. Empty: the census recognises no pod by image digest."
         }
       }
     },
@@ -787,27 +809,27 @@
     },
     "ingress": {
       "type": "object",
-      "description": "Optional routing + cert-manager TLS exposing the GraphQL/HTTP surface: Ingress objects (controller nginx) or a Gateway API Gateway with HTTPRoutes (controller gateway). Requires the OpenTofu controller + cert-manager.",
+      "description": "Optional routing + cert-manager TLS exposing the GraphQL/HTTP surface: a Gateway API Gateway with HTTPRoutes. Requires the OpenTofu controller + cert-manager.",
       "additionalProperties": false,
       "properties": {
         "enabled": {
           "type": "boolean",
           "description": "Render the routing objects: the API, the well-known discovery route and the web console. Each enabled area is reachable at https://<host>/api/<area>/graphql and the console at https://<host>/."
         },
+        "removeLegacyRoutes": {
+          "type": "boolean",
+          "default": false,
+          "description": "Acknowledge that this release can delete old Ingress objects. When false, an upgrade with live cluster access stops if it finds legacy Ingress objects. Renders without a cluster lookup, such as `helm template` and client-side dry runs, skip this check. A tool that prunes can still delete the old routes. Move traffic to the Gateway before applying with pruning. `dcctl upgrade --drop-legacy-ingress` sets this value after checking the Gateway."
+        },
         "controller": {
           "type": "string",
-          "enum": ["nginx", "gateway"],
+          "enum": ["gateway"],
           "default": "gateway",
-          "description": "Which front end serves the host: gateway (the default) renders a Gateway API Gateway and HTTPRoutes for any conformant controller, nginx renders Ingress objects for the ingress-nginx controller. nginx is deprecated: the Kubernetes project has retired ingress-nginx, and the value stays for one more minor so an existing instance can be moved off it. Exactly one is rendered, and both serve the same hosts, paths and backends."
-        },
-        "className": {
-          "type": "string",
-          "minLength": 1,
-          "description": "IngressClass the controller registered (the OpenTofu ingress_class). Used when controller is nginx (deprecated)."
+          "description": "The front end that serves the host: gateway renders a Gateway API Gateway and HTTPRoutes for any conformant controller. It is the only front end; the Ingress objects for ingress-nginx were removed in v2.0."
         },
         "gateway": {
           "type": "object",
-          "description": "The Gateway API front end, used when controller is gateway.",
+          "description": "The Gateway API front end.",
           "additionalProperties": false,
           "properties": {
             "className": {
@@ -821,33 +843,14 @@
             },
             "tlsSecretName": {
               "type": "string",
-              "description": "The certificate Secret the Gateway's https listener names; empty is ingress.tls.secretName. It must differ from ingress.tls.secretName while ingress.legacy.enabled, so two cert-manager shims never issue into one Secret."
-            }
-          }
-        },
-        "legacy": {
-          "type": "object",
-          "description": "The cutover window from the Ingress front end to the Gateway one: with controller gateway and enabled true, the Ingress objects are rendered beside the Gateway so a cluster still running ingress-nginx keeps serving the host there. dcctl computes it; it is not set by hand.",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": {
-              "type": "boolean",
-              "description": "Also render the Ingress objects (class ingress.className). Needs controller gateway."
+              "description": "The certificate Secret the Gateway's https listener names; empty is ingress.tls.secretName."
             }
           }
         },
         "host": {
           "type": "string",
           "minLength": 1,
-          "description": "Host name the Ingress objects route. The chart renders up to three: the API (https://<host>/api/<area>/graphql), the well-known discovery route for OAuth and MCP, and the web console (https://<host>/)."
-        },
-        "annotations": {
-          "type": "object",
-          "description": "Extra annotations merged onto the Ingress objects (body size, timeouts and so on). Used when controller is nginx; with gateway they must be empty and the render refuses them."
-        },
-        "uploadMaxBodySize": {
-          "type": "string",
-          "description": "Largest request body the update-artifact upload route accepts at the edge, as an nginx size (for example 1g). That route is rendered on its own Ingress with this limit and request buffering off. Keep it at or above the update-management artifact ceiling. Used by the nginx front end and by the legacy Ingress set of a cutover window; a Gateway API controller of the shipped kind caps no request body."
+          "description": "Host name the routes serve. The chart renders the API (https://<host>/api/<area>/graphql), the well-known discovery route for OAuth and MCP, and the web console (https://<host>/)."
         },
         "tls": {
           "type": "object",
@@ -855,7 +858,7 @@
           "properties": {
             "enabled": {
               "type": "boolean",
-              "description": "Terminate TLS at the Ingress or the Gateway."
+              "description": "Terminate TLS at the Gateway."
             },
             "selfSigned": {
               "type": "boolean",
@@ -863,7 +866,7 @@
             },
             "issuerName": {
               "type": "string",
-              "description": "Base name of the Issuers the chart renders when selfSigned is true. The Issuer named <issuerName>-signer signs the host certificate, and the Ingress and Gateway name it for issuance."
+              "description": "Base name of the Issuers the chart renders when selfSigned is true. The Issuer named <issuerName>-signer signs the host certificate, and the Gateway names it for issuance."
             },
             "clusterIssuer": {
               "type": "string",
@@ -874,7 +877,7 @@
               "description": "Name of the Secret that holds the TLS certificate."
             }
           },
-          "description": "TLS for the Ingress, using cert-manager."
+          "description": "TLS for the Gateway, using cert-manager."
         }
       }
     },
@@ -1079,6 +1082,15 @@
             "default": "enforce",
             "description": "user-management only. Startup mode for shared-secret service-token mints: observe counts all verdicts and preserves issuance; enforce refuses requests outside the caller's authority ceiling before signing."
           },
+          "unscopedClientCredentials": {
+            "type": "string",
+            "enum": [
+              "observe",
+              "enforce"
+            ],
+            "default": "observe",
+            "description": "Bridge setting for v1.18 user-management pods. Set enforce and finish the v1.18 rollout before upgrading to v2.0. v2.0 pods always refuse resource-bound client_credentials requests without a scope with invalid_scope."
+          },
           "evidenceSpoolMiB": {
             "type": "integer",
             "minimum": 288,
@@ -1174,6 +1186,13 @@
                   }
                 }
               },
+              "alarmCycleRetentionDays": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 106751,
+                "default": 30,
+                "description": "device-management only. Retain alarm history for this many days after clearance. Open cycles do not expire. Omitted or 0 uses 30. Set only once all device-management pods support this key."
+              },
               "ingestRateLimit": {
                 "type": "object",
                 "description": "event-sources, lwm2m-ingest and sparkplug-ingest: the platform-default per-tenant ingest ceiling. A tenant's tier overrides it.",
@@ -1257,7 +1276,7 @@
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 9223372036,
-                    "description": "user-management: how long, in seconds, a deleted tenant's token stays reserved after the purge went clean. 0 or absent takes the service default (43200); a negative value, or one above 9223372036 (the longest a duration can hold), is refused here and by the service at startup."
+                    "description": "user-management: how long, in seconds, the purge waits for pre-deletion credentials to expire. 0 or absent takes the service default (43200); a negative value, or one above 9223372036 (the longest a duration can hold), is refused here and by the service at startup."
                   }
                 }
               },

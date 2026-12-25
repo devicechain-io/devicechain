@@ -24,7 +24,7 @@ func deviceConfigurationCtx(t *testing.T) context.Context {
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Device{}, &model.DeviceType{}, &model.DeviceCredential{},
+	if err := db.AutoMigrate(&model.Device{}, &model.DeviceESIM{}, &model.DeviceType{}, &model.DeviceCredential{},
 		&model.DeviceReplacement{}, &model.DeviceAlias{}, &model.EntityAttribute{}, &model.AttributeGeneration{}, &model.EntityGroup{}, &model.IssuedGroupToken{},
 		&model.EntityGroupVersion{}, &model.EntityGroupMembership{}, &model.EntityGroupFacetRef{},
 		&model.EntityRelationship{}, &model.PendingOwnershipFact{}, &model.PendingEntityDeletion{}, &model.PendingAlarmEvent{}, &model.Alarm{}, &model.DeviceProfile{}, &model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{}, &model.DeviceProfileActivation{},

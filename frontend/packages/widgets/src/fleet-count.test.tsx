@@ -196,7 +196,7 @@ describe('the attention count', () => {
     expect(s.figure).toBe('0of 3');
     expect(s.card?.getAttribute('data-threshold-level')).toBeNull();
     expect(s.figureColor).toBe('hsl(var(--foreground))');
-    expect(s.caption).toBe('need attention');
+    expect(s.caption).toBeUndefined();
   });
 
   it('notes the devices that report nothing, and does not count them as healthy or flagged', () => {
@@ -341,4 +341,15 @@ describe('at 390 px', () => {
     expect(card.style.flexDirection).toBe('column');
     expect(s.figure).toBe('1of 3');
   });
+});
+
+it('shows a calm zero of eight without the warning caption', () => {
+  const members = Array.from({ length: 8 }, (_, i) => member(String(i), 50));
+  const zero = show(fleet(members));
+  expect(zero.figure).toBe('0of 8');
+  expect(zero.caption).toBeUndefined();
+  expect(zero.figureColor).toBe('hsl(var(--foreground))');
+  const flagged = show(fleet([member('0', 5), ...members.slice(1)]));
+  expect(flagged.caption).toBe('Low');
+  expect(flagged.figureColor).not.toBe(zero.figureColor);
 });

@@ -5,12 +5,8 @@
 # them, and resets them every night. The policy is in backend/tools/playground; this file
 # is where it runs.
 #
-# HOW A NIGHTLY RESET WORKS, because the obvious design cannot. A deleted tenant's token
-# is held for at least 12 hours, so "delete the tenants and create them again" is refused
-# by the platform. The driver rotates through `slots` sets of tenants instead: at each
-# reset it creates today's slot from the fixed seed, then destroys every other slot. A
-# visitor's changes live in yesterday's tenants, which are destroyed. The reset CronJob's
-# only job is to roll the driver Deployment; a freshly started driver rotates.
+# A nightly reset tears down stale tenants and creates seeded tenants with fresh tokens.
+# The reset CronJob rolls the driver Deployment, whose startup handles the rotation.
 
 locals {
   reset_schedule = "5 ${var.reset_hour_utc} * * *"
@@ -234,10 +230,6 @@ resource "kubernetes_deployment_v1" "driver" {
           env {
             name  = "DC_PLAYGROUND_SCENARIOS"
             value = join(",", var.scenarios)
-          }
-          env {
-            name  = "DC_PLAYGROUND_SLOTS"
-            value = tostring(var.slots)
           }
           env {
             name  = "DC_PLAYGROUND_RESET_HOUR"

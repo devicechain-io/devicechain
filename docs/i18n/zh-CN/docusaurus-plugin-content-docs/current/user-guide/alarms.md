@@ -29,6 +29,10 @@ import GuideShot from '@site/src/components/GuideShot';
 
 一条告警始终是一行。如果条件停止后又重新出现，同一条告警会再次变为活动，而不会新增一行。共用同一告警键的规则还可以提高或降低同一条告警的严重程度。[告警生命周期](/concepts/event-processing#the-alarm-lifecycle)对这两点都有说明。
 
+控制台首页会显示可用的告警名称和设备名称。设备概览使用告警名称，仪表板上的告警表格和时间线还可以显示设备名称及读数单位。缺少告警名称时，这些视图会显示告警键。滚动升级期间，旧版 Pod 触发告警后，名称或读数详情可能为空，直到 v2.0 再次触发告警并提供相关信息。控制台刷新时会重试读取新字段。告警表格组件的严重程度和状态筛选仅应用于已加载的行。
+
+在 device-management GraphQL 中，可在告警字段选择中加入 `alarmName`、`originatorName`、`lastValueMetricKey` 和 `unit`。这些字段允许为空，除告警访问权限外，还需要租户范围的 `device:read`。较早的记录和未包含读数详情的告警可能返回空值。
+
 ## 筛选 {#filtering}
 
 表格上方有三个筛选器：状态（**Active** 或 **Cleared**）、严重程度，以及确认情况（**Unacknowledged**（未确认）或 **Acknowledged**）。每个筛选器都会打开一个可搜索的简短列表。

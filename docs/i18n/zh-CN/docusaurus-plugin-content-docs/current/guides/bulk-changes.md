@@ -4,17 +4,63 @@ title: 设备批量变更
 
 # 设备批量变更
 
-**Preview.** 使用 `dcctl bulk-change` 为多个设备规划、创建、启动、查询、暂停、恢复、中止或撤销 `config.set` 变更，并对结果不明确的行作出裁定。它设置或移除一个已声明的 SHARED 配置键。
+使用 `dcctl bulk-change` 为多个设备规划、创建、启动、查询、暂停、恢复、中止或撤销 `config.set` 变更，并对结果不明确的行作出裁定。它设置或移除一个已声明的 SHARED 配置键。
 
-批量变更自 v1.10 起提供，可通过 device-management GraphQL API（`createBulkChange`、`startBulkChange`、`bulkChange` 等操作列于 [GraphQL 模式参考](/reference/graphql/)）以及这些命令使用。两者均为 Preview：可能在次版本中变更。v1.10 之前的服务器返回 **this instance does not serve bulk changes**。滚动升级到 v1.10 期间，发现的模式与处理请求的 Pod 可能不同，且只有已升级的 Pod 会应用行；**still upgrading; retry** 表示应等待后重试。API 不可用不会被报告为令牌不存在。
+批量变更自 v1.10 起提供，可通过 device-management GraphQL API（`createBulkChange`、`startBulkChange`、`bulkChange` 等操作列于 [GraphQL 模式参考](/reference/graphql/)）以及这些命令使用。自 v1.12 起，最初提供的 GraphQL 操作和 `dcctl bulk-change` 命令均受[兼容性策略](../deployment/versioning-policy.md#covered-interfaces)保障。连接到 v1.10 之前的服务器时，`dcctl` 会显示 **this instance does not serve bulk changes**。滚动升级到 v1.10 期间，发现的模式与处理请求的 Pod 可能不同，且只有已升级的 Pod 会应用行；**still upgrading; retry** 表示应等待后重试。API 不可用不会被报告为令牌不存在。
+
+通过 `bulkChangeSnapshotCapabilities` 发现快照能力的功能自 v1.18 起受兼容性保障。
+
+**预览功能。**针对快照执行 `config.set` 仍是需要显式启用的预览功能。`facets.set`、`devices.setEnabled` 和 `groups.membership` 也仍处于预览阶段。这些功能的分级说明不会改变现有操作和命令行选项的兼容性保障。
 
 只有实例已为其启用时变更才会执行：当数据库强制执行设备属性写入协议、且你的租户没有孤立属性行时，`dcctl bulk-change readiness` 会在可执行类型中列出 `config.set`。启动和恢复检查的正是这两项。
+
+在 device-management 滚动部署（包括设置 `DC_FLEET_STRIPED_ACCOUNTING=true` 的部署）之后，创建基于快照的批量变更时，GraphQL 可能会返回错误码 `BULK_CHANGES_NOT_ACTIVATED`，消息为 `snapshot writers have not converged`。每个副本大约每 5 秒检查一次 Pod，检查结果必须连续 30 秒符合要求。所有 device-management Pod 都运行同一构建版本并启用 10 万设备快照预览功能后，等待约 35 秒，再提交同一请求即可。
+
+要启用快照预览，请使用 `dcctl upgrade --values` 应用实例设置 `fleetSnapshotScalePreview.enabled: true`。所有 device-management 写入者均须使用相同的镜像引用和运行时镜像 ID。恢复快照变更时同样需要等待副本达成一致。如果旧副本返回 `OPERATION_NEWER_THAN_SERVER`，请等滚动升级完成后再试。控制台的进度计数 `BulkChangeProgress.retrying` 包含正在等待重试的设备。
 
 ## 访问权限 {#access}
 
 通过 `--tenant`、`--email` 和 `--password` 以租户成员身份登录；需要第二因素时使用 `--otp`。通过 `--server` 和 `--tls` 选择主机，或使用 `--instance` 读取已声明的主机与 TLS 设置。
 
 规划、创建、启动、恢复、撤销和裁定需要 `device:write` 与 `fleet:operate`。暂停和中止需要 `device:write`；读取需要 `device:read`。代理身份、服务身份及受范围限制的成员无法使用这些操作。已弃用的 `dcctl fleet-op` 名称仅保留 `readiness`。
+
+## 在控制台发起变更 {#console}
+
+使用可访问整个租户的个人账户登录。拥有 `device:read` 权限即可打开**设备 → 批量变更**。执行变更还需同时拥有 `device:write` 和 `fleet:operate`。可通过自定义角色授予这两项权限，通配符 `*` 也包含这两项权限。
+
+1. 选择**发起变更**。搜索设备或粘贴最多 10,000 个令牌，每行一个。输入变更名称和一个已声明的 SHARED 配置键。选择值类型并输入值，或选择**移除设置**。
+2. 设置下发速率、可选的暂停阈值和响应期限。选择**预览计划**，核对目标、接纳和拒绝总数以及拒绝示例。可以返回修改列表或设置，再次预览。
+3. 选择**创建变更**，将目标固定并进入 READY 状态。如果没有收到响应，请在同一预览中重试，以复用请求令牌。如果已离开页面，请先检查列表，再决定是否创建其他变更。
+4. 审核已封存的合约、摘要和设备明细。如果计划自预览后发生变化，请在批准前重新核对结果。勾选审核确认框并选择**启动变更**。控制台会提交所显示的服务器摘要。仅创建变更不会开始执行。
+
+在详情页选择**暂停**可停止正在运行的变更继续下发。暂停后，检查限制，选择**预览恢复**，再选择**恢复**。如果放宽了合约限制或仍达到暂停阈值，则无法恢复。对于就绪、运行中或已暂停的变更，选择**中止**并确认后，将永久取消尚未下发的明细。即使失去 `fleet:operate`，只要仍有 `device:write` 就能暂停和中止。
+
+对于已下发或已中止的原变更，选择**撤销变更**并预览受影响的明细。默认保护后续更改。覆盖这些更改需要近期完成第二因素验证。出现提示时，输入身份验证器中的验证码，验证成功后会重试一次。取消则不重试。如果尚未启用第二因素，请先设置身份验证器应用。选择**创建撤销变更**会生成一项独立的 READY 变更。按上述步骤审核并启动。撤销变更本身不能再撤销。
+
+上述配置流程使用明确列出的设备。如果尚未激活或升级期间某个副本无法执行变更，请在激活或部署完成后刷新并重试。下文的终端示例适用于配置变更。
+
+## 按设备列表顺序更新固件 {#firmware}
+
+1. 在**设备 → 批量变更**中，当该类型可用时选择**发起变更 → 更新固件**。使用覆盖整个租户的个人账户，并具备 `device:read`、`device:write`、`fleet:operate`、`artifact:read` 和 `artifact:write`。如果你的配置档不包含 `update-management` 区域（`default` 和 `full` 配置档包含它），请使用 `--enable-area update-management` 启用。
+2. 输入可用制品的令牌，再按发布顺序输入设备令牌。设置下发速率和并发上限。若需在预留其余设备前先确认第一台设备更新成功，请启用试运行选项。发布从试运行设备开始；其余设备开始的顺序不作保证。
+3. 预览制品摘要、记录的签名者和目标。创建变更后审核封存的合约。如果创建响应丢失，用相同的请求和令牌重试。如果摘要或签名者发生变化，请先审核重新封存的合约，再批准变更。启动时使用封存合约的摘要。
+4. 查看预留明细和每次尝试的确切结果。暂停和中止会停止新的预留。预留已经提交的明细仍可下发和结算。中止会取消仍处于计划状态的明细。控制操作的响应丢失后，请重新读取变更。结果未知的尝试仍占用一个名额。运维人员取消尝试后会释放名额，无需扣减失败预算。首台设备试运行失败时，变更会暂停并显示原因。要更新其余设备，请创建新的变更并批准其合约。
+5. 当更新结果未知，或更新服务连续 7 天未就某条明细作出应答时，该明细会变为 `AMBIGUOUS`。检查设备后，按[处理结果不明确的明细](#resolve)记录你的裁定。如果首台（试运行）设备的明细结果不明确，变更会暂停。请先裁定该明细（还需要 `artifact:write` 和最近验证过的第二因素），然后恢复变更。裁定为已确认时，其余设备继续更新。裁定为失败时，恢复会被拒绝：请创建新的变更。如果设备被更换，控制台会显示该明细因此停止。本次变更不会更新替换后的设备。如果不想继续等待结果未知的更新，还要在 update-management 中调用 `abandonUnknownUpdate`，把该明细的 `otaAssignmentToken` 作为 `assignmentToken`，并填写 `reason`（需要 `artifact:write`）。在依赖结果之前，请先核对设备正在运行的版本。
+
+设备管理 GraphQL API 提供相同的流程。请在 `bulkChangeReadiness.kindAvailability` 中确认 `ota.assign` 已启用且协议为 4。预览和创建使用相同的 `request` 变量，例如：
+
+```json
+{"request":{"token":"meter-firmware-1","name":"Meter firmware","kind":"ota.assign","deviceTokens":["meter-001","meter-002"],"otaAssign":{"artifactToken":"meter-fw-2","maxInFlight":1,"canaryFirst":true},"safety":{"maxPostsPerSecond":1}}}
+```
+
+```graphql
+query Preview($request: BulkChangeCreateRequest!) { planBulkChange(request: $request) { otaContract planDigest contractDigest admittedCount refusedCount } }
+mutation Create($request: BulkChangeCreateRequest!) { createBulkChange(request: $request) { token contract planDigest contractDigest } }
+mutation Start($token: String!, $digest: String!) { startBulkChange(token: $token, contractDigest: $digest) { dispatch } }
+query Lines($token: String!) { bulkChangeLines(token: $token, criteria: {pageNumber: 1, pageSize: 20}) { results { ordinal posting code detail otaAssignmentToken otaAttemptToken } } }
+```
+
+创建后请比较两个摘要。使用 `bulkChange` 查询当前状态，使用 `pauseBulkChange` 或 `abortBulkChange` 停止下发。恢复时先调用 `previewBulkChangeResume`，再使用预览合约摘要调用 `resumeBulkChange`。查看 OTA 明细需要 `artifact:read`。调用 `bulkChangeEvidenceExport` 检查签名证据或下载证据，还需要同时具备常规导出权限和 `artifact:read`。
 
 ## 规划与创建 {#plan-and-create}
 
@@ -57,6 +103,12 @@ dcctl bulk-change status <token> --watch --tenant acme --email operator@example.
 DISPATCHED 且证据为 OPEN 表示仍在等待设备结论。Watch 持续轮询，直到证据关闭、变更暂停或中止，或你中断等待。使用 `-o json` 时，每次采样在独立的一行输出一个 JSON 对象。
 
 ## 查询行 {#inspect-lines}
+
+即使下发已经完成，控制台仍会显示操作的**最近一次错误**及其发生时间。**正在重试**单独统计等待重试的行数。对应的 GraphQL 字段是 `lastErrorCode`、`lastErrorAt` 和 `progress.retrying`。
+
+等待重试的行显示**当前待重试的错误**。发生可重试错误后成功下发的行显示**已恢复的错误**。被拒绝、跳过、取消或处于其他状态的行，如果有可重试错误记录，则显示**最近可重试的错误**。如果有该行的错误时间，控制台也会显示。旧版 GraphQL 服务以及开始按行记录错误时间之前的重试可能只提供错误代码。
+
+`RATE_LIMIT` 等待显示为**速率控制**。当操作、租户或实例达到下发速率上限时，下发会等待额度恢复。
 
 客户端按输入序号读取所有页面。筛选由服务器执行。JSON 包含应用状态、结论、证据依据、修订号、错误和标识符擦除信息；CSV 会正确引用逗号、引号和换行符。
 
@@ -111,7 +163,9 @@ dcctl bulk-change resolve <token> --all-ambiguous --verdict failed --note "devic
 
 dcctl 在命令开始时登录，因此通过 `--otp` 提供的代码通常足够新。如果服务器仍要求更新的验证（例如登录时使用了恢复码，此处不算数），命令会重新登录一次，并在终端中请求新的身份验证器代码。没有终端时，命令会停止并提示 `--otp`：请使用新代码重新运行命令。只有在该拒绝之后才会重新发送请求，而该拒绝不会写入任何内容。
 
-## 签名证据（Preview） {#signed-evidence}
+## 签名证据 {#signed-evidence}
+
+签名证据自 v1.16 起受兼容性策略保障。
 
 批量变更的证据可以导出为一个已签名的文件：其中包含它的合约和审批、每个目标的投递与结算结果以及它的日志，取自实例所记录内容的同一个一致视图。审计人员无需访问实例即可离线验证该文件。处于 `DISPATCHED` 或 `ABORTED` 状态的变更，在其证据保留期内都可以导出；`OPEN` 证据表示部分结果仍可能结算，之后再次导出即可包含它们。文件中含有已审批的配置值以及提出和审批该变更的人员姓名，请像保管这些记录一样保管它。
 

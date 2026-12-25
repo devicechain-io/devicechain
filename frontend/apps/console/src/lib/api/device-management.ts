@@ -5,10 +5,11 @@
 import { tenantSession } from '@/auth/tenantSession';
 import { listAll } from './list-all';
 import { refusedAsUnserved, unservedField, unservedInputField } from './rolling-upgrade';
-import { gql, type RequestOptions } from '@devicechain/client';
+import { gql, GraphQLRequestError, type RequestOptions } from '@devicechain/client';
 import { graphql } from '@/gql/device-management';
 import type {
   DevicesQuery,
+  DeviceSearchCriteria,
   DeviceTypesQuery,
   DeviceTypeCreateRequest,
   DeviceTypeUpdateRequest,
@@ -18,6 +19,7 @@ import type {
   DeviceImportRow,
   DeviceImportMode,
   DeviceImportOutcome,
+  DeviceEsimSeedRequest,
   EntityGroupsQuery,
   EntityGroupCreateRequest,
   EntityGroupUpdateRequest,
@@ -53,6 +55,8 @@ import type {
 } from '@/gql/device-management/graphql';
 
 export type { DeviceFacet };
+
+export type DeviceESIMFilters = Pick<DeviceSearchCriteria, 'hasEsim' | 'esimProvider' | 'eid' | 'iccid'>;
 
 // Public types are derived from the generated operation results so they always
 // reflect the actual selection sets and can never drift from the schema.
@@ -142,6 +146,12 @@ const DEVICES = graphql(`
   }
 `);
 
+const ESIM_FILTER_REFUSALS = ['hasEsim', 'esimProvider', 'eid', 'iccid'].map(
+  (field) => unservedInputField('DeviceSearchCriteria', field),
+);
+
+export class ESIMFiltersUnavailable extends Error {}
+
 export async function listDevices(opts: {
   pageNumber: number;
   pageSize: number;
@@ -152,21 +162,75 @@ export async function listDevices(opts: {
   provisioningProfile?: string;
   /** Only devices earmarked for this provisioning profile (unscoped callers). */
   expectedProvisioningProfile?: string;
+  esim?: DeviceESIMFilters;
 }): Promise<DeviceSearchResults> {
-  const data = await gql('device-management', DEVICES, {
-    criteria: {
-      pageNumber: opts.pageNumber,
-      pageSize: opts.pageSize,
-      deviceType: opts.deviceType ?? null,
-      ...(opts.nameContains?.trim() ? { nameContains: opts.nameContains.trim() } : {}),
-      // Omitted, not null, when unset: a scoped caller's request must not name the fields at all.
-      ...(opts.provisioningProfile ? { provisioningProfile: opts.provisioningProfile } : {}),
-      ...(opts.expectedProvisioningProfile
-        ? { expectedProvisioningProfile: opts.expectedProvisioningProfile }
-        : {}),
-    },
-  });
-  return data.devices;
+  try {
+    const data = await gql('device-management', DEVICES, {
+      criteria: {
+        pageNumber: opts.pageNumber,
+        pageSize: opts.pageSize,
+        deviceType: opts.deviceType ?? null,
+        ...(opts.nameContains?.trim() ? { nameContains: opts.nameContains.trim() } : {}),
+        // Omitted, not null, when unset: a scoped caller's request must not name the fields at all.
+        ...(opts.provisioningProfile ? { provisioningProfile: opts.provisioningProfile } : {}),
+        ...(opts.expectedProvisioningProfile
+          ? { expectedProvisioningProfile: opts.expectedProvisioningProfile }
+          : {}),
+        ...opts.esim,
+      },
+    });
+    return data.devices;
+  } catch (err) {
+    // Keep the selected filters authoritative, including for an in-progress export.
+    if (refusedAsUnserved(err, ESIM_FILTER_REFUSALS)) throw new ESIMFiltersUnavailable();
+    throw err;
+  }
+}
+
+const DEVICES_BY_TOKEN_ROWS = graphql(`
+  query DevicesByTokenRows($tokens: [String!]!) {
+    devicesByToken(tokens: $tokens) {
+      id
+      token
+      name
+      description
+      externalId
+      metadata
+      createdAt
+      enabled
+      disabledAt
+      deviceType {
+        id
+        token
+        name
+        icon
+        backgroundColor
+        foregroundColor
+        borderColor
+      }
+    }
+  }
+`);
+
+/** Device rows shaped like a list page's, for the tokens given (those that no longer exist are omitted). */
+export async function getDeviceRows(tokens: string[]): Promise<DeviceSearchResults['results']> {
+  if (tokens.length === 0) return [];
+  const data = await gql('device-management', DEVICES_BY_TOKEN_ROWS, { tokens });
+  return data.devicesByToken;
+}
+
+const DEVICE_NAMES = graphql(`
+  query DeviceNames($tokens: [String!]!) {
+    devicesByToken(tokens: $tokens) {
+      token
+      name
+    }
+  }
+`);
+
+export async function getDeviceNames(tokens: string[]) {
+  const data = await gql('device-management', DEVICE_NAMES, { tokens });
+  return data.devicesByToken;
 }
 
 const DEVICE_BY_TOKEN = graphql(`
@@ -205,9 +269,78 @@ const DEVICE_BY_TOKEN = graphql(`
 // A device as the detail page reads it: the listing's fields plus the gateway it is behind.
 export type DeviceDetail = NonNullable<DeviceByTokenQuery['devicesByToken'][number]>;
 
+const DEVICE_INSTALLED_POSITION = graphql(`
+  query DeviceInstalledPosition($tokens: [String!]!) {
+    devicesByToken(tokens: $tokens) {
+      installedPosition {
+        latitude
+        longitude
+      }
+    }
+  }
+`);
+
+export async function getDeviceInstalledPosition(token: string) {
+  const data = await gql('device-management', DEVICE_INSTALLED_POSITION, { tokens: [token] });
+  return data.devicesByToken[0]?.installedPosition ?? null;
+}
+
 export async function getDevice(token: string): Promise<DeviceDetail | null> {
   const data = await gql('device-management', DEVICE_BY_TOKEN, { tokens: [token] });
   return data.devicesByToken[0] ?? null;
+}
+
+const DEVICE_ESIM = graphql(`
+  query DeviceESIM($tokens: [String!]!) {
+    devicesByToken(tokens: $tokens) {
+      esim {
+        eid
+        iccid
+        activeProfile
+        connectivityProvider
+        source
+        observedAt
+      }
+    }
+  }
+`);
+const DEVICE_ESIM_REFUSALS = [unservedField('Device', 'esim')];
+
+export async function getDeviceESIM(token: string) {
+  try {
+    const data = await gql('device-management', DEVICE_ESIM, { tokens: [token] });
+    const device = data.devicesByToken[0];
+    return device ? { inventory: device.esim ?? null } : null;
+  } catch (err) {
+    // The base device query remains usable even when this optional panel is unavailable.
+    if (refusedAsUnserved(err, DEVICE_ESIM_REFUSALS) ||
+        (err instanceof GraphQLRequestError && err.errors?.some(({ extensions }) => extensions?.code === 'FORBIDDEN'))) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+export type DeviceESIMInventory = NonNullable<Awaited<ReturnType<typeof getDeviceESIM>>>['inventory'];
+
+const SEED_DEVICE_ESIM = graphql(`
+  mutation SeedDeviceEsim($request: DeviceESIMSeedRequest!) {
+    seedDeviceEsim(request: $request)
+  }
+`);
+const SEED_ESIM_REFUSALS = [
+  unservedField('Mutation', 'seedDeviceEsim'),
+  /Unknown type "DeviceESIMSeedRequest"/,
+];
+
+export async function seedDeviceESIM(request: DeviceEsimSeedRequest) {
+  try {
+    const data = await gql('device-management', SEED_DEVICE_ESIM, { request });
+    return data.seedDeviceEsim ? 'recorded' : 'skipped';
+  } catch (err) {
+    if (refusedAsUnserved(err, SEED_ESIM_REFUSALS)) return 'unavailable';
+    throw err;
+  }
 }
 
 const DEVICE_TOKEN_QUARANTINE = graphql(`
@@ -317,8 +450,9 @@ export async function importDevices(
   rows: DeviceImportRow[],
   mode: DeviceImportMode,
   dryRun: boolean,
+  options?: RequestOptions,
 ): Promise<DeviceImportRowResult[]> {
-  const data = await gql('device-management', IMPORT_DEVICES, { rows, mode, dryRun });
+  const data = await gql('device-management', IMPORT_DEVICES, { rows, mode, dryRun }, options);
   return data.importDevices.rows;
 }
 
@@ -448,8 +582,8 @@ const DELETE_DEVICE = graphql(`
   }
 `);
 
-export async function deleteDevice(token: string): Promise<boolean> {
-  const data = await gql('device-management', DELETE_DEVICE, { token });
+export async function deleteDevice(token: string, options?: RequestOptions): Promise<boolean> {
+  const data = await gql('device-management', DELETE_DEVICE, { token }, options);
   return data.deleteDevice;
 }
 
@@ -575,8 +709,8 @@ const CREATE_DEVICE_TYPE = graphql(`
   }
 `);
 
-export async function createDeviceType(request: DeviceTypeCreateRequest): Promise<DeviceType> {
-  const data = await gql('device-management', CREATE_DEVICE_TYPE, { request });
+export async function createDeviceType(request: DeviceTypeCreateRequest, options?: RequestOptions): Promise<DeviceType> {
+  const data = await gql('device-management', CREATE_DEVICE_TYPE, { request }, options);
   return data.createDeviceType;
 }
 
@@ -630,8 +764,8 @@ const DELETE_DEVICE_TYPE = graphql(`
   }
 `);
 
-export async function deleteDeviceType(token: string): Promise<boolean> {
-  const data = await gql('device-management', DELETE_DEVICE_TYPE, { token });
+export async function deleteDeviceType(token: string, options?: RequestOptions): Promise<boolean> {
+  const data = await gql('device-management', DELETE_DEVICE_TYPE, { token }, options);
   return data.deleteDeviceType;
 }
 
@@ -1115,8 +1249,9 @@ const CREATE_DEVICE_PROFILE = graphql(`
 
 export async function createDeviceProfile(
   request: DeviceProfileCreateRequest,
+  options?: RequestOptions,
 ): Promise<DeviceProfile> {
-  const data = await gql('device-management', CREATE_DEVICE_PROFILE, { request });
+  const data = await gql('device-management', CREATE_DEVICE_PROFILE, { request }, options);
   return data.createDeviceProfile;
 }
 
@@ -1190,8 +1325,8 @@ const DELETE_DEVICE_PROFILE = graphql(`
   }
 `);
 
-export async function deleteDeviceProfile(token: string): Promise<boolean> {
-  const data = await gql('device-management', DELETE_DEVICE_PROFILE, { token });
+export async function deleteDeviceProfile(token: string, options?: RequestOptions): Promise<boolean> {
+  const data = await gql('device-management', DELETE_DEVICE_PROFILE, { token }, options);
   return data.deleteDeviceProfile;
 }
 
@@ -1276,13 +1411,14 @@ export async function publishDeviceProfile(
   label?: string,
   description?: string,
   automationReviewToken?: string,
+  options?: RequestOptions,
 ): Promise<number> {
   const data = await gql('device-management', PUBLISH_DEVICE_PROFILE, {
     token,
     label: label ?? null,
     description: description ?? null,
     ...(automationReviewToken !== undefined && { automationReviewToken }),
-  });
+  }, options);
   return data.publishDeviceProfile.version;
 }
 
@@ -1346,8 +1482,8 @@ const CREATE_METRIC_DEFINITION = graphql(`
   }
 `);
 
-export async function createMetricDefinition(request: MetricDefinitionCreateRequest): Promise<void> {
-  await gql('device-management', CREATE_METRIC_DEFINITION, { request });
+export async function createMetricDefinition(request: MetricDefinitionCreateRequest, options?: RequestOptions): Promise<void> {
+  await gql('device-management', CREATE_METRIC_DEFINITION, { request }, options);
 }
 
 const UPDATE_METRIC_DEFINITION = graphql(`
@@ -1416,8 +1552,8 @@ const DELETE_METRIC_DEFINITION = graphql(`
   }
 `);
 
-export async function deleteMetricDefinition(token: string): Promise<boolean> {
-  const data = await gql('device-management', DELETE_METRIC_DEFINITION, { token });
+export async function deleteMetricDefinition(token: string, options?: RequestOptions): Promise<boolean> {
+  const data = await gql('device-management', DELETE_METRIC_DEFINITION, { token }, options);
   return data.deleteMetricDefinition;
 }
 
@@ -1701,9 +1837,12 @@ const CREATE_DETECTION_RULE = graphql(`
   }
 `);
 
-export async function createDetectionRule(request: DetectionRuleCreateRequest): Promise<void> {
-  await withDoorFallback(request, (r, options) =>
-    gql('device-management', CREATE_DETECTION_RULE, { request: r }, options));
+export async function createDetectionRule(request: DetectionRuleCreateRequest, options?: RequestOptions): Promise<void> {
+  await withDoorFallback(request, (r, fallbackOptions) =>
+    gql('device-management', CREATE_DETECTION_RULE, { request: r }, {
+      ...options,
+      ownsSession: () => fallbackOptions.ownsSession?.() !== false && options?.ownsSession?.() !== false,
+    }));
 }
 
 // ── The save door on an older device-management ───────────────────────────
@@ -1769,8 +1908,8 @@ const DELETE_DETECTION_RULE = graphql(`
   }
 `);
 
-export async function deleteDetectionRule(token: string): Promise<boolean> {
-  const data = await gql('device-management', DELETE_DETECTION_RULE, { token });
+export async function deleteDetectionRule(token: string, options?: RequestOptions): Promise<boolean> {
+  const data = await gql('device-management', DELETE_DETECTION_RULE, { token }, options);
   return data.deleteDetectionRule;
 }
 

@@ -175,6 +175,12 @@ describe('the breakdown', () => {
     expect(container.querySelector('[data-alarm-severity="message"]')?.textContent).toBe('The alarm counts could not be read.');
   });
 
+  it('shows a read error when a severity refresh failed after a successful count', () => {
+    const { container } = render(<AlarmSeverity widget={widget()} data={state([{ severity: 'MAJOR', count: 7 }], { error: new Error('failed') })} />);
+    expect(container.querySelector('[data-alarm-severity="message"]')?.textContent).toBe('The alarm counts could not be read.');
+    expect(container.querySelector('[data-alarm-severity="breakdown"]')).toBeNull();
+  });
+
   it('says it is loading until the first answer', () => {
     const { container } = render(<AlarmSeverity widget={widget()} data={state(undefined, { loading: true })} />);
     expect(container.querySelector('[data-alarm-severity="message"]')?.textContent).toBe('Loading alarms…');
@@ -193,12 +199,13 @@ describe('at a phone width', () => {
     // `min(100%, ...)` keeps one column from overflowing a narrower box. jsdom has no layout, so the
     // contract is the declared one.
     expect(list.style.gridTemplateColumns).toBe('repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr))');
-    expect(list.style.overflow).toBe('hidden');
+    expect(list.style.flexShrink).toBe('0');
+    expect(list.parentElement?.style.overflow).toBe('auto');
     for (const li of container.querySelectorAll<HTMLElement>('li')) {
       expect(li.style.minWidth).toBe('0px');
       expect(li.style.width).toBe('');
-      // The label truncates instead of pushing the count out of the row.
-      expect((li.children[1] as HTMLElement).style.textOverflow).toBe('ellipsis');
+      // A long severity wraps inside its cell while leaving room for the count.
+      expect((li.children[1] as HTMLElement).style.overflowWrap).toBe('anywhere');
     }
   });
 

@@ -1,6 +1,9 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Disclosure } from '@/components/ui/disclosure';
+import { NumberField } from '@/components/ui/number-field';
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -19,11 +22,11 @@ export function CelPresetFields({ context, math = false, onApply }: { context: C
   const [metric, setMetric] = useState('');
   const [op, setOp] = useState(math ? '*' : '>');
   const [number, setNumber] = useState('');
+  const numbers = useNumberValidity();
   const selectedContext = math ? mathContext : context;
   const expression = buildCelPreset(kind, selectedContext, metric, op, number);
   return (
-    <details className="space-y-3 rounded-md border border-dashed p-3">
-      <summary>{t('celPresetSummary')}</summary>
+    <Disclosure className="rounded-md border border-dashed p-3" keepMounted summary={t('celPresetSummary')} contentClassName="mt-3 space-y-3">
       {math && <FormField label={t('celPresetSource')} htmlFor={`${id}-source`}>
         <Select id={`${id}-source`} value={mathContext} onChange={(v) => setMathContext(v as CelContext)}>
           <SelectItem value="event">{t('celPresetEvent')}</SelectItem>
@@ -46,11 +49,20 @@ export function CelPresetFields({ context, math = false, onApply }: { context: C
           </Select>
         </FormField>
         <FormField label={t('inspectorValueLabel')} htmlFor={`${id}-number`}>
-          <Input id={`${id}-number`} type="number" value={number} onChange={(e) => setNumber(e.target.value)} />
+          <NumberValidityScope validity={numbers}>
+            <NumberField emptyOnInvalid inputMode="decimal" id={`${id}-number`} value={number} onValueChange={(raw) => setNumber(raw)} />
+          </NumberValidityScope>
         </FormField>
       </>}
       {expression && <pre className="overflow-auto text-xs">{expression}</pre>}
-      <Button type="button" disabled={expression === null} onClick={() => { if (expression !== null) onApply(expression); }}>{t('celPresetApply')}</Button>
-    </details>
+      <Button
+        type="button"
+        disabled={expression === null || numbers.unreadable}
+        disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}
+        onClick={() => { if (expression !== null && !numbers.unreadable) onApply(expression); }}
+      >
+        {t('celPresetApply')}
+      </Button>
+    </Disclosure>
   );
 }

@@ -31,6 +31,34 @@ export type DashboardSearchCriteria = {
   pageSize: number;
 };
 
+/** A setting that updateDashboard can explicitly remove from a draft definition. */
+export type DashboardSetting =
+  /** The top-level broadcast setting. */
+  | 'BROADCAST'
+  /** The canvas.depth setting. */
+  | 'CANVAS_DEPTH';
+
+/** What a public share link shows, and for how long. */
+export type DashboardShareLinkInput = {
+  /**
+   * Token of a customer the dashboard is already
+   * shared with. The link shows only that customer's devices.
+   */
+  customerToken: string;
+  /** Token of the dashboard. */
+  dashboardToken: string;
+  /**
+   * Seconds until the link stops working: at least
+   * 300 and at most 604800 (seven days). Omitted means 86400 (one day).
+   */
+  expiresInSeconds?: number | null | undefined;
+  /**
+   * The version the link shows. It must be the
+   * version viewers are served now; publishing later does not move the link.
+   */
+  version: number;
+};
+
 /**
  * A partial update to a dashboard's draft. Omit a field to leave the stored value alone,
  * send a value to set it, or send an explicit null to clear it. The dashboard is named by
@@ -70,6 +98,30 @@ export type DashboardsQueryVariables = Exact<{
 
 export type DashboardsQuery = { dashboards: { results: Array<{ token: string, name: string | null, description: string | null, createdAt: string | null, updatedAt: string | null, publishedVersion: number | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
+export type DashboardShareLinkMetadataFragment = { id: string, customerToken: string, version: number, createdAt: string, expiresAt: string, revokedAt: string | null };
+
+export type ListDashboardShareLinksQueryVariables = Exact<{
+  token: string;
+  offset: number;
+}>;
+
+
+export type ListDashboardShareLinksQuery = { dashboardShareLinks: Array<{ id: string, customerToken: string, version: number, createdAt: string, expiresAt: string, revokedAt: string | null }> };
+
+export type IssueDashboardShareLinkMutationVariables = Exact<{
+  input: DashboardShareLinkInput;
+}>;
+
+
+export type IssueDashboardShareLinkMutation = { createDashboardShareLink: { credential: string, link: { id: string, customerToken: string, version: number, createdAt: string, expiresAt: string, revokedAt: string | null } } };
+
+export type RevokeDashboardShareLinkMutationVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type RevokeDashboardShareLinkMutation = { revokeDashboardShareLink: { id: string, customerToken: string, version: number, createdAt: string, expiresAt: string, revokedAt: string | null } };
+
 export type DashboardQueryVariables = Exact<{
   token: string;
 }>;
@@ -105,7 +157,17 @@ export type UpdateDashboardMutationVariables = Exact<{
 }>;
 
 
-export type UpdateDashboardMutation = { updateDashboard: { token: string, updatedAt: string | null } };
+export type UpdateDashboardMutation = { updateDashboard: { token: string, name: string | null, updatedAt: string | null, definition: string } };
+
+export type UpdateDashboardWithClearSettingsMutationVariables = Exact<{
+  token: string;
+  request: DashboardUpdateRequest;
+  expectedUpdatedAt?: string | null | undefined;
+  clearSettings?: Array<DashboardSetting> | DashboardSetting | null | undefined;
+}>;
+
+
+export type UpdateDashboardWithClearSettingsMutation = { updateDashboard: { token: string, name: string | null, updatedAt: string | null, definition: string } };
 
 export type DashboardVersionsQueryVariables = Exact<{
   token: string;
@@ -162,7 +224,7 @@ export type DashboardSharingQueryVariables = Exact<{
 }>;
 
 
-export type DashboardSharingQuery = { dashboard: { token: string, sharedWith: Array<{ kind: ScopeAnchorKind, token: string }> } | null };
+export type DashboardSharingQuery = { dashboard: { publishedVersion: number | null, token: string, sharedWith: Array<{ kind: ScopeAnchorKind, token: string }> } | null };
 
 export type ShareDashboardMutationVariables = Exact<{
   token: string;
@@ -190,7 +252,16 @@ export class TypedDocumentString<TResult, TVariables>
     return this.value;
   }
 }
-
+export const DashboardShareLinkMetadataFragmentDoc = new TypedDocumentString(`
+    fragment DashboardShareLinkMetadata on DashboardShareLink {
+  id
+  customerToken
+  version
+  createdAt
+  expiresAt
+  revokedAt
+}
+    `, {"fragmentName":"DashboardShareLinkMetadata"}) as unknown as TypedDocumentString<DashboardShareLinkMetadataFragment, unknown>;
 export const DashboardsDocument = new TypedDocumentString(`
     query Dashboards($criteria: DashboardSearchCriteria!) {
   dashboards(criteria: $criteria) {
@@ -210,6 +281,51 @@ export const DashboardsDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<DashboardsQuery, DashboardsQueryVariables>;
+export const ListDashboardShareLinksDocument = new TypedDocumentString(`
+    query ListDashboardShareLinks($token: String!, $offset: Int!) {
+  dashboardShareLinks(token: $token, offset: $offset) {
+    ...DashboardShareLinkMetadata
+  }
+}
+    fragment DashboardShareLinkMetadata on DashboardShareLink {
+  id
+  customerToken
+  version
+  createdAt
+  expiresAt
+  revokedAt
+}`) as unknown as TypedDocumentString<ListDashboardShareLinksQuery, ListDashboardShareLinksQueryVariables>;
+export const IssueDashboardShareLinkDocument = new TypedDocumentString(`
+    mutation IssueDashboardShareLink($input: DashboardShareLinkInput!) {
+  createDashboardShareLink(input: $input) {
+    link {
+      ...DashboardShareLinkMetadata
+    }
+    credential
+  }
+}
+    fragment DashboardShareLinkMetadata on DashboardShareLink {
+  id
+  customerToken
+  version
+  createdAt
+  expiresAt
+  revokedAt
+}`) as unknown as TypedDocumentString<IssueDashboardShareLinkMutation, IssueDashboardShareLinkMutationVariables>;
+export const RevokeDashboardShareLinkDocument = new TypedDocumentString(`
+    mutation RevokeDashboardShareLink($id: ID!) {
+  revokeDashboardShareLink(id: $id) {
+    ...DashboardShareLinkMetadata
+  }
+}
+    fragment DashboardShareLinkMetadata on DashboardShareLink {
+  id
+  customerToken
+  version
+  createdAt
+  expiresAt
+  revokedAt
+}`) as unknown as TypedDocumentString<RevokeDashboardShareLinkMutation, RevokeDashboardShareLinkMutationVariables>;
 export const DashboardDocument = new TypedDocumentString(`
     query Dashboard($token: String!) {
   dashboard(token: $token) {
@@ -256,10 +372,27 @@ export const UpdateDashboardDocument = new TypedDocumentString(`
     expectedUpdatedAt: $expectedUpdatedAt
   ) {
     token
+    name
     updatedAt
+    definition
   }
 }
     `) as unknown as TypedDocumentString<UpdateDashboardMutation, UpdateDashboardMutationVariables>;
+export const UpdateDashboardWithClearSettingsDocument = new TypedDocumentString(`
+    mutation UpdateDashboardWithClearSettings($token: String!, $request: DashboardUpdateRequest!, $expectedUpdatedAt: String, $clearSettings: [DashboardSetting!]) {
+  updateDashboard(
+    token: $token
+    request: $request
+    expectedUpdatedAt: $expectedUpdatedAt
+    clearSettings: $clearSettings
+  ) {
+    token
+    name
+    updatedAt
+    definition
+  }
+}
+    `) as unknown as TypedDocumentString<UpdateDashboardWithClearSettingsMutation, UpdateDashboardWithClearSettingsMutationVariables>;
 export const DashboardVersionsDocument = new TypedDocumentString(`
     query DashboardVersions($token: String!, $limit: Int) {
   dashboardVersions(token: $token, limit: $limit) {
@@ -322,6 +455,7 @@ export const DeleteDashboardDocument = new TypedDocumentString(`
 export const DashboardSharingDocument = new TypedDocumentString(`
     query DashboardSharing($token: String!) {
   dashboard(token: $token) {
+    publishedVersion
     token
     sharedWith {
       kind

@@ -1,0 +1,482 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Tests that cannot pass on the shipped build once control.Enforced is on; they still run with the
+# claims_dormant tag (hack/claims-enforced-tests.py). Only a test whose setup writes an ENFORCE
+# policy or stage, that checks the switched-off build, or that needs PostgreSQL (the update issuer,
+# or cause needs-pg:<Wrapper>) belongs here. The list can only shrink.
+#
+# <module> <package dir> <TestName> <cause>  # reason
+backend/core control TestBuildGateDoesNotApplyAnEnforceFixture off-build  # checks the switched-off build
+backend/core controljournal TestOwnerTransportCompiledOff off-build  # checks the switched-off build
+backend/services/command-delivery . TestAStopRetriesAndReportsABootItCannotRemove needs-pg  # stop ORDER is covered only by the claims_dormant run; the drain itself by model TestClaimsV20CDBrokerDormantPostgres
+backend/services/command-delivery . TestBrokerWiringOff off-build  # checks the switched-off build
+backend/services/command-delivery . TestGraphQLServerStopsBeforeTheNatsConnection needs-pg  # stop ORDER is covered only by the claims_dormant run; the drain itself by model TestClaimsV20CDBrokerDormantPostgres
+backend/services/command-delivery graphql TestGraphQLExecutionDeadlineAllowsShadowEvidence off-build  # checks the switched-off build
+backend/services/command-delivery model TestALostFloorPageCostsNoOtherPage enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestARefusedFloorFailsAlone enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestASlowStoreIsNoFailedTurn enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestATurnCutShortIsNoFailure enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestBrokerProofs enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestBrokerProofsFollowTheServersIssuerName enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestBrokerProofsRefuseAnotherProducerOperationAndKey enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestBrokerProofsTrustAReplayAfterTheCredentialEnds enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestBrokerProveSettlementRefusals enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestBrokerPublishErrorKeepsNoDefiniteRecord enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestBrokerPublishPanicClearsTheRunningMark enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestBrokerRefusedAuthorizationSettlesNotSent enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestBrokerSendRightRefusesAfterReconciliation enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestBrokerSendStoppedBeforeTheWireSettlesNotSent enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestBrokerSettlementProof enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestBrokerSettlementRenewsANearlyExpiredCredential enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestBrokerSettlementRequeuesProvenNoSend enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestBrokerSettlementRetriesExactReceiptAfterWriteFailure enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestBrokerSettlementSurvivesLostStatus enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestCampaignRecoversEnforcedDecision enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestCampaignReplicaLockFailureAbortsDispatchDeleteAndDisable needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/command-delivery model TestCancelledBatchStopsEveryHandOutOfTheDevice enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestClaimsV20CDDrainLegacySentAndSettlement enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestClaimsV20CDEnqueueMarker enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestClaimsV20CDEvidenceAtAdmission enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestClaimsV20CDLostRaceIsRetryable enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestCommandInterlockBeforeEnqueueAndDispatch enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestConsumeBoundsConnectionWaitByStartBudget enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestConsumeRechecksGateBeforeWire enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestConsumeRefusesChangedDevice enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestControlBeforeEnqueue enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestCoverageLockPrecedesPeerRead enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchAdapterForgoneSendRequeues enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchAuthenticationAndRollback enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchAuthorizationReachesTheHolder enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchBrokerBeforeConfirmation enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchCancellationOfALostSeal enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchCancelledBatchStopsEveryHandOut enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchComparesInstants enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchCompensationHonoursCancelledBatch enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchDecisionSignedAgain enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchExpectsStoredValues enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchExpiredSealResumes enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchGateSerializesAndRevokes enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchGrantInspection enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchInspectAttempt enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchLimitsUnderGate enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchListIsCompleteOnlyOnASealedGate enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchListUnresolvedAttempts enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchLostBeginSurvivesExpiryAndCancellation enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchNonceIsTransactionLocal enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchOnlyTheHolderSettles enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchOutstandingCommandIsLeftAlone enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchPendingDrainNamesTheAttempt enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchPrimaryRequiredDespiteCachedVerdict enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchPullAtomicBegin enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchPullRightRechecksEveryMember enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchReconcileAttempt enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchReconcileJudgesTheWholeSendAndItsSiblingsAgree enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchRefusesAnOperatorDecision enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchRejectedSendWaitsForItsAnswer enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchRejectedThenAnswered enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchRejectionNeedsItsSend enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchReopenCoverageOnly enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchRepairRefusesAChangedCommand enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchRepullBeginsAndCompensates enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchReservationJournal enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchReserveReplayCountsDown enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchReviewBegin enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchSendRightKeepsItsOriginalStartDeadline enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestDispatchSettleAfterRevocation enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestEnforcingBuildStillRefreshesShadowVerdicts enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestEnforcingFloorBatchBeyondOnePage enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestEnforcingFloorBatchFullPage enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestEnforcingFloorBatchNeedsTheTenantsOwnEvidence enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestEnforcingFloorBatchTenantContinuity enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestEnforcingFloorKeepsAStoredFloorAhead enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestEnforcingFloorLegacyReaderRefusesAnotherPlacement enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestEnforcingFloorRotationPassesALostPage enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestEnforcingFloorRotationReachesEveryTenant enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestEnforcingFloorRotationReachesHealthyTenantAfterReadTimeouts enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestEnforcingFloorsFitOneTick enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestEnforcingFloorsResumeAcrossPages enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestEnforcingVerdictTurnIsBoundedAndNotRepeated enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestEnforcingVerdictsShareATurnPerTenant enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestEveryEnforcedClaimLeavesAReservation enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestExcludedResponseClaims enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestExcludedSitesCannotReserveOrBegin enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestFailedReadKeepsAPeersVerdict enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestGateAnswersDeviceManagementWithLiveEvidence enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestGateAnswersRefuseTheWrongPrincipal enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestGateAnswersServeTheStore enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestHTTPPullDormantPartialAnswer off-build  # checks the switched-off build
+backend/services/command-delivery model TestHTTPPullDormantReservedQueries off-build  # checks the switched-off build
+backend/services/command-delivery model TestHandoffRechecksAfterBudgetWait enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestInterruptedVerdictTurnResumesFirst enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestLegacyPullHandsNothingToAnEnforcingTenant enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestLiveSendOverARealBroker enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestLostDispatchRollsBackBudget enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestPartialBatchRecordsInterlockRefusalBeforeCeiling enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestPartialControlAdmissionBeforeCeiling enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestPartialInterlockRefusal enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestPreparedCommandGrantsMustSettle enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestProposalControlAdmission enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestPullAdmissionFailure enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestPullBoundsBackgroundScan enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestPullKeepsAdmittedCommands enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestPullKeepsCommittedPrefixOnDatabaseError enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestPullNeedsNoPostCommitReload enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestPullPastHeldPage enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestPullReservesResponseTime enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestPullStopsAtInitialBacklog enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestReplacementCountsAPullAfterTheTypeLeavesHTTPPull enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestReplacementSettlesOnlyOnceSendsEnd enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestReservationAcrossPlacementAdvance enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestReservedPullNeedsTheCurrentActivation enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestReservedPullThroughTheDispatchStore enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestRetiredBootIsRefusedOnAFreshRequest enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestSameTickEnqueueInterlocks enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestScopedCommandInterlock enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestSettleControlFloorFollowsTheSignedRoute enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestShadowBacklogCannotSpendEnforcingVerdictTick enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestShadowSchedulerMatchesV118Overlap enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestSignedDispatchRecoverySurvivesTakeoverAndLostReplies enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestStalledQuestionCannotStarveItsTenant enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestStalledTenantsCannotStarveAVerdict enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestStampedDispatchClaims enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestUnenforcedClaimsObeyTheReplacementGate enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestUnenforcedSettleReadsTheToken enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestUnresolvedHandoffIsNeverCalledUndelivered enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestV112CommandJournalKeepsBaselineWithEnforceAndTimeout enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestVerdictTailAfter512Stalls enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery processor TestAClaimRefusedForADisabledDeviceIsNotCountedAsLost needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestACommandThatCanNeverBePublishedStopsAtTheBoundAndBlamesThePlatform needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestACommandThatSucceedsOnItsSecondAttemptIsNotTreatedAsPoison needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestAFailingTenantReadHoldsOnlyThatTenant needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestAO4PushDispatchIsInert needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestAParkedCommandsWakesAreNotCountedAsFailedDispatches needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestARestartDuringAnOutageDoesNotCloseTheGateOnASyncedTenant needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestAStaleBatchCannotDispatchToADeviceDisabledSinceItWasRead needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestAnAnswerNamingNoDispatchIsRefusedAndRecorded needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestAnAnswerToADispatchedCommandStillSettlesIt needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestAnAnswerToAReleasedCommandSettlesItByTheNonceItNames needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestAnAnswerToASupersededDispatchDoesNotSettleTheOneThatReplacedIt needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestAnEnableIsRecognisedFromTheRecordWhenTheToggleFlagIsLost needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestBrokerHandoffBuildGateKeepsShadowPath off-build  # checks the switched-off build
+backend/services/command-delivery processor TestCancelledNudgeRemainsQueuedAndAFreshNudgeSendsItOnce needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestCommandSendConformance pg-unrunnable  # cannot run in the wrapper; behaviour covered by TestShippedDispatchOnPostgres/TestPublishTimeoutCannotReleaseAConfirmedDispatch
+backend/services/command-delivery processor TestCommandSweepDeliversExactlyOnceAfterBrokerRestart pg-unrunnable  # cannot run in the wrapper; behaviour covered by TestShippedDispatchOnPostgres/TestACommandThatSucceedsOnItsSecondAttemptIsNotTreatedAsPoison
+backend/services/command-delivery processor TestDispatchEntryPointCoverage pg-unrunnable  # cannot run in the wrapper; behaviour covered by TestShippedDispatchOnPostgres/TestTransportHandoffIsRecheckedAfterClaim
+backend/services/command-delivery processor TestEnablingADeviceDispatchesItsHeldCommandsInOrder needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestLateResponseAfterTenantTokenReuse needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestLostResponseBeforeReplacementDispatch needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestNudgeClaimedBeforeCancellationFinishesWithoutResending needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestPrevReleaseLPWANLateAcknowledgementIgnored needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestPrevReleaseLPWANResponses needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestPrevReleaseLPWANStaleRefusalThenAcknowledgement needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestPublishTimeoutCannotReleaseAConfirmedDispatch needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestQueuedDownlinkResponsesRecordNoDeliveryEvidence needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestRefusedCommandKeepsItsPlaceAcrossReconnect needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestResumeCannotDispatchADeletedWindowsCommand needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestResumeDeviceDoesNotPublishExpiredUnsweptCommand needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestResumeDeviceVerifiesDeviceIncarnation needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestShadowDispatchQueriesMatchMain pg-unrunnable  # counts switched-off queries; cannot run in the wrapper; behaviour covered by TestShippedDispatchOnPostgres
+backend/services/command-delivery processor TestShadowDispatchesDoNotWaitForEachOther needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestShadowFirstSendBeforeLinkConnectsCanClear pg-unrunnable  # cannot run in the wrapper; behaviour covered by TestShippedDispatchOnPostgres/TestShadowWireExit
+backend/services/command-delivery processor TestShadowPublishDrain pg-unrunnable  # runs a migration itself; cannot run in the wrapper; behaviour covered by TestShippedDispatchOnPostgres/TestShadowWireExit
+backend/services/command-delivery processor TestShadowWireExit needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestStartupHoldsADeviceDisabledBeforeTheServiceStarted needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestStrandedRoute needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestTheSweepHoldsADisabledDevicesCommands needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestTheSweepPublishesNothingForAHeldCommandUntilItsWindowOpens needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestTheSyncCancelsWhatADeletedDeviceWasHolding needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestTheSyncResumesADeviceItFindsEnabled needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestTheWritebackDoesNotSettleACommandItsProducerDeclinedToSettle needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestTheWritebackStillSettlesAnExhaustedLetter needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestTransportHandoffIsRecheckedAfterClaim needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestWithoutASourceDispatchDoesNotWaitForASync needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestWritebackRequiresOriginalResponse needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestWritebackTruncatedResponse needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestWritebackWithoutNonce needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management graphql TestALiveHoldRefusesNoEffect off-build  # checks the switched-off build
+backend/services/device-management graphql TestControlAdmissionChangesNothing off-build  # checks the switched-off build
+backend/services/device-management graphql TestShadowAttributeWriteWireAndCost off-build  # checks the switched-off build
+backend/services/device-management model TestARestoredRevisionIsDeliveredOnlyAfterItCommits needs-pg:TestShippedDesiredPublishOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management model TestAttributeWriteRechecksFloorAtCommit enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestCapturedBulkLineDoesNotSendAnotherHeldKey enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsActivationRequiresReadCommitted enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsDeferredDependencyClock enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsDeviceDeleteRespectsPrepare enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsEvidenceRoundTrip enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsFacetProtocolRemainsClosed enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsMissingActivationRetries enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsOldWriterReservationSurvivesProjectionLoss enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsPatchPreflightAndHoldConversion enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsPostAndSettle enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsPostgresCleanup enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsRefuseAndNeverSettle enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsReplacementChecksTheRoutesAgainAtTheSwap enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsReplacementNeedsRequiredDeviceAuthentication enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsReplacementRefusesATenantThatDoesNotEnforce off-build  # checks the switched-off build
+backend/services/device-management model TestClaimsRequirementByOperation enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsStageFenceBeforeFirstPolicy enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsUncertaintyRetriesLegacyLine enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsWriterPostgresBoundary enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestCleanupRequiresCurrentPlacement enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestCommandRoutesCannotReopenAfterActivation off-build  # checks the switched-off build
+backend/services/device-management model TestConfigurationMintControlAdmission enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestConfigurationMintWaitsForPendingHold enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestDesiredConfigurationExclusion enforce  # its setup activates ENFORCE
+backend/services/device-management model TestDesiredPublishOffOnlyCallsPublisher off-build  # checks the switched-off build
+backend/services/device-management model TestDispatchFactsAreOneSnapshotAndTellNothingByDefault enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestDormantRepairDrainTakesOneBatch off-build  # checks the switched-off build
+backend/services/device-management model TestDormantWritesSkipConfigurationAdmission off-build  # checks the switched-off build
+backend/services/device-management model TestEnabledFleetPostAndReplay needs-pg:TestShippedDesiredPublishOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management model TestEnablingADeviceRedeliversItsLatestRevisionOnce needs-pg:TestShippedDesiredPublishOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management model TestFacetBulkPostDeliversCommittedDesiredConfiguration needs-pg:TestShippedDesiredPublishOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management model TestFacetDeclarationAndImportShareTransactionLock needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/device-management model TestFleetBudgetReservationFollowsPostingOutcome enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestFleetInterlockAllowsFreshFact enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestFleetInterlockBeforeEffect enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHeldKeyCheckAllowsAnEmptyFirstDocument enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHeldManualKeySideEffect enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldCancellationWinsLateProof enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldChangeReplay enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldChangedCoordinates enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldCommittedWriterEffects enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldContentionRetriesTheLine enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldDecisionBeforeLineClaim enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldDecisionCrashReplay enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldDecisionWaitsForItsCredential enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldFinalTransactionRetries enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldJoinLapsedOnRetry enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldJoinRefusals enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldMembershipJoinNeedsDrain enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldPreviewDefers enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldProofBeforeWrite enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldPrune enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldQueuedAttributeRepair enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldRefusesInvalidDrain enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldRepairEvictsOnLostReopen enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldScopedCancel enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldScopedJoin enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldShadowNeverWaits enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldShadowQueriesAndID enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldSystemPrivate enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldVerifierExpiry enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestHoldWindowLossAndStanding enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestMQTT5DownlinksStopUnderADeliveryHold off-build  # checks the switched-off build
+backend/services/device-management model TestMembershipFamilyLockPrecedesMaintenance needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/device-management model TestMintedRevisionIsDeliveredAfterCommit needs-pg:TestShippedDesiredPublishOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management model TestOwnerCommitsAReturnAnOldWriterAlreadyCopied enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestOwnerHolderLossSweep enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestOwnerHolderSweepSurvivesABadHold enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestOwnerRefusesACallersTransaction enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestOwnerRequiresDurableRelease enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestOwnerReturnToShadowDoesNotRefuseAHeldDevice enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestOwnerStageAndReturn enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestPendingHoldResumesExactSealAndFencesBulk enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestPlacementMustReturnToken enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestRefusedRepairKeepsMembership enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestReplacementConfirmationCoversTheRoutesOfTheDevice enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestReplacementConfirmationReadsTheUpdatesAgain enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestReplacementConfirmsOnlyNamedOpenUpdates enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestReplacementOfADeviceAnAdapterRegistered enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestRestoreAndCopyAdmission enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestRestoringARevisionMintsANewOneWithItsContent needs-pg:TestShippedDesiredPublishOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management model TestRevisionMintedWhileDisabledIsHeldUntilEnable needs-pg:TestShippedDesiredPublishOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management model TestRevisionsArePublishedOnlyOnceCommitted pg-unrunnable  # opens a second SQLite handle; cannot run in the wrapper; behaviour covered by TestShippedDesiredPublishOnPostgres/TestMintedRevisionIsDeliveredAfterCommit
+backend/services/device-management model TestSnapshotPostClaims enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestSnapshotPostKeyedImagesAndPublication needs-pg:TestShippedDesiredPublishOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management model TestSyncInsideTheCooldownDoesNothing needs-pg:TestShippedDesiredPublishOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management model TestSyncMintsWhatAProfilePublishLeftStaleAndDelivers needs-pg:TestShippedDesiredPublishOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management model TestWriteDoesNotSendAnotherHeldKey enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestWriteThatJoinsAHeldGroup enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management processor TestMQTT5ConnectDoorRefusesAClosedRoute off-build  # checks the switched-off build
+backend/services/event-sources mqtt5frontend TestDormantConnectIsUnchanged off-build  # checks the switched-off build
+backend/services/event-sources mqtt5frontend TestDrainReportIsSilentWhereTheListenerCannotDrain off-build  # checks the switched-off build
+backend/services/event-sources mqtt5frontend TestTenantDrainRejectsOldListener off-build  # checks the switched-off build
+backend/services/outbound-connectors lpwan TestCommandSendConformance off-build  # checks the switched-off build
+backend/services/outbound-connectors lpwan TestLoRaWANDormantCounts off-build  # checks the switched-off build
+backend/services/outbound-connectors lpwan TestReservationStartBudgetDoesNotCancelStartedEnqueue off-build  # checks the switched-off build
+backend/services/outbound-connectors lpwan TestReservedEnqueueClassifiesNetworkOutcome off-build  # checks the switched-off build
+backend/services/outbound-connectors lpwan TestReservedEnqueueDoesNotAnswerOnAnotherTenantsSettlement off-build  # checks the switched-off build
+backend/services/outbound-connectors lpwan TestReservedEnqueueDoesNotRepeatAfterLostAcknowledgements off-build  # checks the switched-off build
+backend/services/outbound-connectors lpwan TestReservedEnqueuePartialHeaderWriteIsUnknown off-build  # checks the switched-off build
+backend/services/outbound-connectors lpwan TestReservedEnqueueRechecksExpiry off-build  # checks the switched-off build
+backend/services/outbound-connectors lpwan TestReservedEnqueueRefusesASettlementReplyWithANonce off-build  # checks the switched-off build
+backend/services/outbound-connectors lpwan TestReservedEnqueueRefusesAnAuthorizationForAnotherSend off-build  # checks the switched-off build
+backend/services/outbound-connectors lpwan TestReservedEnqueueRequiresFreshBegin off-build  # checks the switched-off build
+backend/services/outbound-connectors lpwan TestReservedEnqueueReturnsALiveCommandItNeverStarted off-build  # checks the switched-off build
+backend/services/outbound-connectors lpwan TestReservedEnqueueSendsOnceWhenTheAuthorizationCallsTwice off-build  # checks the switched-off build
+backend/services/outbound-connectors lpwan TestReservedEnqueueSettlesBeforeWaitingForDeviceAck off-build  # checks the switched-off build
+backend/services/outbound-connectors lpwan TestReservedEnqueueStartDeadlineHoldsThroughTheDial off-build  # checks the switched-off build
+backend/services/sparkplug-ingest downlink TestSparkplugShadowBroker off-build  # checks the switched-off build
+backend/services/update-management . TestACorruptedSignatureFailsWithSignatureInvalid needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAIssuerLifecyclePostgres
+backend/services/update-management . TestACutDownloadResumesAfterARestartAndCompletes needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAIssuerLifecyclePostgres
+backend/services/update-management . TestADeviceUpdatesEndToEndOverTheBroker needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAIssuerLifecyclePostgres
+backend/services/update-management . TestADeviceWithoutTheSignersKeyFailsWithUnknownSigner needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAIssuerLifecyclePostgres
+backend/services/update-management . TestARebootWithoutConfirmationIsUnknownUntilTheDeviceSaysWhatItRuns needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAIssuerLifecyclePostgres
+backend/services/update-management . TestARevokeMidFlightLeavesTheInFlightUpdateAloneAndRefusesNewAssignments needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAIssuerLifecyclePostgres
+backend/services/update-management . TestASignedUpdateCompletesWithTheFlagOff needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAIssuerLifecyclePostgres
+backend/services/update-management . TestASyncDeliversAnAssignmentMadeWhileTheDeviceWasOffline needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAIssuerLifecyclePostgres
+backend/services/update-management . TestAnotherDeviceOrTenantCannotDownloadSomeoneElsesAssignment needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAIssuerLifecyclePostgres
+backend/services/update-management . TestConfiguredCapabilityLifetime needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAIssuerLifecyclePostgres
+backend/services/update-management . TestTimeoutAndCancelReachTheDevice needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAIssuerLifecyclePostgres
+backend/services/update-management download TestACapabilityDiesWithItsAssignment needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTADownloadJoinPostgres
+backend/services/update-management download TestACapabilityExpires needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTADownloadJoinPostgres
+backend/services/update-management download TestACapabilityIsRefusedBeforeAnyBytesAreOpened needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTADownloadJoinPostgres
+backend/services/update-management download TestACapabilityIsRefusedWhileItsDeviceIsDisabled needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTADownloadJoinPostgres
+backend/services/update-management download TestADeclaredMediaTypeIsNeverServedAsTheContentType needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTADownloadJoinPostgres
+backend/services/update-management download TestADeviceStillResumesARenderableArtifact needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTADownloadJoinPostgres
+backend/services/update-management download TestADownloadStreamsInBoundedChunks needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTADownloadJoinPostgres
+backend/services/update-management download TestADownloadThatRunsPastItsWindowIsCut needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTADownloadJoinPostgres
+backend/services/update-management download TestAGrantedDownloadServesTheWholeArtifact needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTADownloadJoinPostgres
+backend/services/update-management download TestARefusalIsInert needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTADownloadJoinPostgres
+backend/services/update-management download TestARetiredArtifactIsGone needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTADownloadJoinPostgres
+backend/services/update-management download TestAStoredNonASCIIMediaTypeIsServedAsOctetStream needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTADownloadJoinPostgres
+backend/services/update-management download TestDownloadAcrossV116RollingUpgrade needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTADownloadJoinPostgres
+backend/services/update-management download TestDownloadRechecksGrantAfterBlobOpen needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTADownloadJoinPostgres
+backend/services/update-management download TestDownloadRefusalReleasesIdentity needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAdmissionPostgres
+backend/services/update-management download TestEveryRefusalStatusIsInert needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTADownloadJoinPostgres
+backend/services/update-management download TestRangeResumeReassemblesTheArtifactExactly needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTADownloadJoinPostgres
+backend/services/update-management download TestTooManyConcurrentDownloadsAreRefusedBeforeAnyWork needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTADownloadJoinPostgres
+backend/services/update-management download TestUnsatisfiableAndIgnoredRanges needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTADownloadJoinPostgres
+backend/services/update-management download TestVerifiedDownloadShares needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAdmissionPostgres
+backend/services/update-management graphql TestARolloutRoundTripsThroughTheSchema needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management graphql TestAbandonUnknownThroughTheSchema needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management graphql TestAssignRefusalsCarryTheirCodes needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management graphql TestAssignRoundTripThroughTheSchema needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management graphql TestAssignmentsCarryTheArtifactsDerivedTrust needs-pg  # update issuer needs PostgreSQL; counterpart TestARevokeWaitsForAnOpenPinningTransactionOnPostgres
+backend/services/update-management graphql TestConsolePromoteDocumentValidatesAndRuns needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTARolloutClosurePostgres
+backend/services/update-management graphql TestFailedCohortNeedsExplicitPromotionOverrideOnTheWire needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTARolloutClosurePostgres
+backend/services/update-management graphql TestManualPromotionUsesTheFrozenCohortOnTheWire needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTARolloutClosurePostgres
+backend/services/update-management graphql TestOtherTenantsCannotSeeOrCancelAnAssignment needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management graphql TestSignedByNamesThePinnedSignerAndIsNullWhenNothingIsPinned needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management graphql TestUnitExchangeRefusesTheCloseWithoutTickets needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAReplacementPostgres
+backend/services/update-management model TestACancelRacingAReportLosesNothing needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestACancelStillReachesADisabledDeviceButNothingElseDoes needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestADeletedTenantCannotResolveADownload needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestADeletedTenantsRolloutIsNotStepped needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestADeviceDisabledMidUpdateIsCutOffAndRestoredByEnabling needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestADuplicateInFlightReportRecordsNothing needs-pg  # update issuer needs PostgreSQL; counterpart TestInstalledVersionUpsertOnPostgres
+backend/services/update-management model TestAFailedDeviceLookupFailsTheDeviceFacingOperationClosed needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestAMissingKeyIsRememberedBriefly needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestAPauseDuringTheLookupsStopsTheStep needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestAPinNamingAnotherArtifactsSignatureIsNotSent needs-pg  # update issuer needs PostgreSQL; counterpart TestAPinWaitsForAnUncommittedRevokeAndThenSeesRevokedOnPostgres
+backend/services/update-management model TestAPredecessorsQueuedInventoryCannotUpdateTheReplacement needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAReplacementPostgres
+backend/services/update-management model TestAReCreatedDeviceIsNotOfferedTheDeletedDevicesUpdate needs-pg  # update issuer needs PostgreSQL; counterpart TestDeletionWorkOnPostgres
+backend/services/update-management model TestARepairDoesNotOutrankANewerBrokerObservationUnderClockSkew needs-pg  # update issuer needs PostgreSQL; counterpart TestInstalledVersionUpsertOnPostgres
+backend/services/update-management model TestARepairOfAnAttemptWithNoStoredCompletionTimeFallsBackToItsLastReportTime needs-pg  # update issuer needs PostgreSQL; counterpart TestInstalledVersionUpsertOnPostgres
+backend/services/update-management model TestAReportCannotReachAnotherDevicesOrTenantsAttempt needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestAReportRacingASweepTickWinsAndTheSweepDoesNothing needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestAResentUpdatedReportDoesNotOverwriteANewerInstalledVersion needs-pg  # update issuer needs PostgreSQL; counterpart TestInstalledVersionUpsertOnPostgres
+backend/services/update-management model TestAResentUpdatedReportForASupersededAssignmentDoesNotOverwriteANewerVersionUnderClockSkew needs-pg  # update issuer needs PostgreSQL; counterpart TestInstalledVersionUpsertOnPostgres
+backend/services/update-management model TestARestartedServiceResumesTheRolloutWithoutRedispatching needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestARetiredArtifactPausesTheRollout needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestARetriedUpdatedReportRestoresAnInstalledVersionThatFailedToWrite needs-pg  # update issuer needs PostgreSQL; counterpart TestInstalledVersionUpsertOnPostgres
+backend/services/update-management model TestARevokeAfterThePinLeavesTheInFlightWireIdenticalAndRefusesNewAssignments needs-pg  # update issuer needs PostgreSQL; counterpart TestAPinWaitsForAnUncommittedRevokeAndThenSeesRevokedOnPostgres
+backend/services/update-management model TestARevokedSignersSignatureIsSkippedWhenPinning needs-pg  # update issuer needs PostgreSQL; counterpart TestAPinWaitsForAnUncommittedRevokeAndThenSeesRevokedOnPostgres
+backend/services/update-management model TestARosterFactDropsTheCachedDisabledAnswer needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestAStaleAssignmentIsStillAnsweredWithDownloadsOff needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWorkPostgres
+backend/services/update-management model TestAStaleWriteLosesTheCompareAndSet needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestAStartedRolloutDispatchesExactlyTheCapAndPublishesEachAssignment needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestAStepWhoseEveryDeviceLookupFailedIsAFailedStep needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWorkPostgres
+backend/services/update-management model TestASupersededUpdatedDuplicateDoesNotRepairAMissingInstalledVersion needs-pg  # update issuer needs PostgreSQL; counterpart TestInstalledVersionUpsertOnPostgres
+backend/services/update-management model TestAbortCancelsThePendingAndLeavesTheInFlightToFinish needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestAcknowledgedUnknownVersionBumpDoesNotRehalt needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestAnEnableFactReOffersTheCurrentAssignment needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestAnEnableFactWithNothingAssignedOffersNothingAndAFailedLookupIsRetried needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestAnErasedTenantsKeyIsNotTrustedFromTheCache needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestAnInventoryWhileUnknownRecordsAndReconciles needs-pg  # update issuer needs PostgreSQL; counterpart TestInstalledVersionUpsertOnPostgres
+backend/services/update-management model TestAnUnknownOutcomeCountsTowardTheThreshold needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestAnUnknownOutcomeHoldsItsSlot needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestAnUnpinnedAssignmentIsNotSentWhileTheInstanceRefusesUnverifiedArtifacts needs-pg  # update issuer needs PostgreSQL; counterpart TestAPinWaitsForAnUncommittedRevokeAndThenSeesRevokedOnPostgres
+backend/services/update-management model TestAnUnreadablePinIsNeverDowngradedToUnverified needs-pg  # update issuer needs PostgreSQL; counterpart TestAPinWaitsForAnUncommittedRevokeAndThenSeesRevokedOnPostgres
+backend/services/update-management model TestAssignArtifactAllowsSameIncarnationAndLegacyTerminalReplacement needs-pg  # update issuer needs PostgreSQL; counterpart TestStaleWriterCannotSupersedeReplacementBetweenHistoryAndCurrentReadOnPostgres
+backend/services/update-management model TestAssignArtifactHoldsUnknownIncarnation needs-pg  # update issuer needs PostgreSQL; counterpart TestStaleWriterCannotSupersedeReplacementBetweenHistoryAndCurrentReadOnPostgres
+backend/services/update-management model TestAssignArtifactRefusesOlderIncarnationFromHistoryWithEmptySlot needs-pg  # update issuer needs PostgreSQL; counterpart TestStaleWriterCannotSupersedeReplacementBetweenHistoryAndCurrentReadOnPostgres
+backend/services/update-management model TestAssignArtifactRefusesPausedOlderIncarnation needs-pg  # update issuer needs PostgreSQL; counterpart TestStaleWriterCannotSupersedeReplacementBetweenHistoryAndCurrentReadOnPostgres
+backend/services/update-management model TestAssignCreatesAQueuedAttemptAndTellsTheDevice needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestAssignRefusesADisabledDevice needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestAssignmentInsertFailureIsNotReportedAsUpdateInProgress needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentPublishPostgres
+backend/services/update-management model TestAssignmentPinsTheOldestActiveSignatureAndSendsItAsSigned needs-pg  # update issuer needs PostgreSQL; counterpart TestAPinWaitsForAnUncommittedRevokeAndThenSeesRevokedOnPostgres
+backend/services/update-management model TestAssignmentSupersedesOnlyAFinishedAttemptAndKeepsHistory needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestCancelFollowsTheContract needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestCohortsGateOnSuccessAndManualPromotionIsIdempotent needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTARolloutClosurePostgres
+backend/services/update-management model TestConcurrentFirstMintKeepsOneKey needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAIssuerLifecyclePostgres
+backend/services/update-management model TestDeadlineSweepCountsFailedWritesAndKeepsTheLastError needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestDeadlineSweepMovesOneAttemptOfEveryTenantInOnePass needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestDeadlineSweepRotatesWhenOneTenantFillsThePass needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestDeadlinesTimeOutBeforeInstallAndLeaveUnknownAfter needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestDeletionRetriesTargetAfterAttemptCancellation needs-pg  # update issuer needs PostgreSQL; counterpart TestDeletionWorkOnPostgres
+backend/services/update-management model TestDeletionSupersedesAttemptsThatCannotFinishCancellationAndCancelsRolloutTargets needs-pg  # update issuer needs PostgreSQL; counterpart TestDeletionWorkOnPostgres
+backend/services/update-management model TestDeviceDeletedVoidsOnlyCoveredAssignmentsAndForgetsCachedFacts needs-pg  # update issuer needs PostgreSQL; counterpart TestDeletionWorkOnPostgres
+backend/services/update-management model TestDeviceFactsAndInvalidationAreTenantScoped needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestDirectAssignmentClassifiesOnlyCurrentIndexConflict needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentPublishPostgres
+backend/services/update-management model TestDirectPublicationRechecksCommittedAssignmentAndDevice needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAReplacementPostgres
+backend/services/update-management model TestDispatchDatabaseFailureDoesNotRetryAsSameArtifactRace needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentPublishPostgres
+backend/services/update-management model TestDispatchDatabaseFailureDoesNotSkipCanary needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentPublishPostgres
+backend/services/update-management model TestDispatchRechecksAvailabilityInAssignmentTransaction needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestDownloadsRejectRecreatedDeviceWithWarmFactsCache needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAReplacementPostgres
+backend/services/update-management model TestDriverPassesReachEveryRunningRolloutInTurn needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestEqualTimeInventoryReconciliation needs-pg  # update issuer needs PostgreSQL; counterpart TestInstalledVersionUpsertOnPostgres
+backend/services/update-management model TestFailedAndUnknownCanariesPauseVisibly needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestFailureRateHaltsBeforeDispatchAndNeedsExplicitIdempotentOverride needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTARolloutClosurePostgres
+backend/services/update-management model TestFinishedAttemptsFreeSlotsAndTheLastOneCompletesTheRollout needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestGroupChangesAfterTheStartDoNotChangeTheTargetSet needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestHaltResumeRetryAfterCompletionIsIdempotent needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTARolloutClosurePostgres
+backend/services/update-management model TestIllegalTransitionsAreRefusedAndChangeNothing needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestInventoryOvertakenBeforeAttemptWriteCannotReconcile needs-pg  # update issuer needs PostgreSQL; counterpart TestInstalledVersionUpsertOnPostgres
+backend/services/update-management model TestIssuerDormant off-build  # checks the switched-off build
+backend/services/update-management model TestLegacyAssignmentIsFencedByDeviceCreationTime needs-pg  # update issuer needs PostgreSQL; counterpart TestDeletionWorkOnPostgres
+backend/services/update-management model TestMissingDeviceHasNoAssignments needs-pg  # update issuer needs PostgreSQL; counterpart TestDeletionWorkOnPostgres
+backend/services/update-management model TestOTAReceiptHoldsForApprovedTrustAndRefusesReplacement needs-pg  # update issuer needs PostgreSQL; counterpart TestOTAReceiptReplacementOnPostgres
+backend/services/update-management model TestOTAReceiptPersistsRetiredArtifactRefusal needs-pg  # update issuer needs PostgreSQL; counterpart TestOTAReceiptReplacementOnPostgres
+backend/services/update-management model TestOTAReceiptReplaysLostReplyAfterTerminalAttempt needs-pg  # update issuer needs PostgreSQL; counterpart TestOTAReceiptReplacementOnPostgres
+backend/services/update-management model TestOTAWorkAcrossPhysicalReplacement needs-pg  # update issuer needs PostgreSQL; counterpart TestUnitAdmissionPostgres
+backend/services/update-management model TestOlderInventoryCannotReconcileUnknownAttempt needs-pg  # update issuer needs PostgreSQL; counterpart TestInstalledVersionUpsertOnPostgres
+backend/services/update-management model TestOnlyAnEnableToggleReOffersAndOtherFactsCostNoLookup needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestPauseStopsNewDispatchAndResumeRestartsIt needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestRateHaltCanResumeWhenTheCountThresholdAlsoNeedsRaising needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTARolloutClosurePostgres
+backend/services/update-management model TestRateWindowMinimumSampleAndUnknownDenominator needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTARolloutClosurePostgres
+backend/services/update-management model TestReachingUpdatedRecordsTheArtifactsVersion needs-pg  # update issuer needs PostgreSQL; counterpart TestInstalledVersionUpsertOnPostgres
+backend/services/update-management model TestReassigningTheSameArtifactKeepsThePinAndTheMessage needs-pg  # update issuer needs PostgreSQL; counterpart TestAPinWaitsForAnUncommittedRevokeAndThenSeesRevokedOnPostgres
+backend/services/update-management model TestRefusedDevicesAreSkippedWithTheAssignmentPlanesCodeAndHoldNoSlot needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestRetirementCommittedBeforeDispatchPreventsAssignment needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestRolloutDelayedDeletionCannotTargetReplacement needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestRolloutFreezeRechecksMembershipAfterIdentityLookup needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestRolloutFrozenIdentityCompareAndHold needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestRolloutHeldWindowDoesNotStarveLaterTargets needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestRolloutHoldsUnknownIncarnationWithoutAdoptingOrSkipping needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestRolloutInvalidFrozenIdentityHolds needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestRolloutLegacyCreationFence needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestRolloutOldDeletionPreservesNewerFrozenTarget needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestRolloutPendingDeletionCannotTargetReplacement needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestRolloutSkipsPausedOlderIncarnation needs-pg  # update issuer needs PostgreSQL; counterpart TestStaleWriterCannotSupersedeReplacementBetweenHistoryAndCurrentReadOnPostgres
+backend/services/update-management model TestRolloutsAreTenantIsolated needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestSkippedAndCancelledCanariesReleaseLaterCohorts needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestSlowRosterFirstPass needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestSlowSyncFirstPass needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestStaleCohortCandidateCannotClaimADeviceTwice needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTARolloutClosurePostgres
+backend/services/update-management model TestStaleWriterCannotSupersedeReplacementBetweenHistoryAndCurrentRead needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentPublishPostgres
+backend/services/update-management model TestSweepIsNotStarvedBySkippedRows needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAIssuerLifecyclePostgres
+backend/services/update-management model TestSyncFindsLiveAssignmentBehindFinishedComponents needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestTheCapIsRecountedUnderTheLockAfterTheLookups needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestTheDisabledAnswerIsCachedForTheTTLAndErrorsAreNot needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestTheDownloadTargetCarriesDerivedTrust needs-pg  # update issuer needs PostgreSQL; counterpart TestARevokeWaitsForAnOpenPinningTransactionOnPostgres
+backend/services/update-management model TestTheFailureThresholdPausesAndResumeDoesNotResetTheCount needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestTheHappyPathEndsUpdatedOnlyOnTheInstallBootEvidence needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestTheSameIncarnationCanDownloadAfterDisableAndEnable needs-pg  # update issuer needs PostgreSQL; counterpart TestDeletionWorkOnPostgres
+backend/services/update-management model TestTheSweepSelectsByEachPhasesOwnDeadline needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestTheTrustPolicyIsAppliedAtEveryDispatch needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management model TestUnknownAtCapPausesBeforePendingCanariesStall needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestUnknownBlocksANewAssignmentUntilAnOperatorAbandonsIt needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestUnsignedArtifactIsRefusedByTheGateAndASignedOneIsNot needs-pg  # update issuer needs PostgreSQL; counterpart TestARevokeWaitsForAnOpenPinningTransactionOnPostgres
+backend/services/update-management model TestUnverifiedAssignmentUnderTheFlagPinsNothingAndStaysUnverified needs-pg  # update issuer needs PostgreSQL; counterpart TestAPinWaitsForAnUncommittedRevokeAndThenSeesRevokedOnPostgres
+backend/services/update-management model TestUpdateControlGrantDrain needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAdmissionPostgres
+backend/services/update-management model TestUpdateControlRechecksPublicationAndRolloutAdoption needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAdmissionPostgres
+backend/services/update-management model TestV116CapabilitySignature needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAIssuerLifecyclePostgres
+backend/services/update-management model TestWithNoDeviceLookupDeviceFacingOperationsFailClosed needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
+backend/services/update-management model TestWithoutAThresholdFailuresDoNotPause needs-pg  # update issuer needs PostgreSQL; counterpart TestTwoReplicasDriveARolloutToCompletionWithinTheCapOnPostgres
+backend/services/update-management processor TestDeadlineSweepRunOnceClassifiesWriteFailures needs-pg  # update issuer needs PostgreSQL; counterpart TestDeadlineSweepIgnoresFastReplicaClockOnPostgres
+backend/services/update-management processor TestFailedOfferIsSentAtNextSync needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAReceiptPreflightPostgres
+backend/services/user-management iam TestDiscoveryDormant off-build  # checks the switched-off build
+backend/services/user-management internal/claimreadiness TestOwnerReview off-build  # checks the switched-off build
+backend/services/user-management internal/claimreadiness TestOwnersAreNotBuiltWhenEnforcementIsOff off-build  # checks the switched-off build

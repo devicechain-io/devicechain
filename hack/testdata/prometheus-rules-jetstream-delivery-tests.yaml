@@ -1381,8 +1381,8 @@ tests:
               stream: devicechain_max-deliveries
             exp_annotations:
               runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#maxdeliveryrecordswaiting"
-              summary: "Messages that ran out of delivery attempts are waiting to be recorded"
-              description: "2 notice(s) of messages whose every delivery attempt ran out have been waiting on devicechain_max-deliveries for 15 minutes without being turned into dead letters. Each service records its own; one that is down or crash-looping records late, so first check that every service is running and look in its logs for errors from the max-delivery recorder. A notice that stays after every service is healthy names a consumer no running service reads any more (a reader removed by an upgrade); it will not be recorded, and can be deleted from the stream."
+              summary: "Notices of exhausted deliveries are awaiting acknowledgement"
+              description: "devicechain_max-deliveries has had pending notices for 15 minutes. 2 remain. Check service health and recorder logs. A repair may have failed even if the dead letter exists. Delete a notice only after confirming that the consumer was retired and no recording or repair is pending."
 
   # ------------------------------------------------------------------
   # 🔴 A healthy instance: the capture exists and is empty, and a busy
@@ -1987,6 +1987,36 @@ tests:
               description: "event-management is holding 128 events its database refused. They are not lost: they stay unacknowledged in the message broker and are stored once the database accepts writes again. Nothing new is being stored meanwhile, and the longer this lasts the larger the backlog behind it; once the backlog fills 90% of the resolved-events stream the platform refuses new events (JetStreamIngestBackpressureEngaged), and MQTT events the broker has already acknowledged wait in the capture stream, which discards its oldest once full. The usual cause is a full volume: check DatabaseVolumeCritical and the event-store claim (kubectl get pvc, and the database pod's log for 'No space left on device'), and expand it (spec.storage.size on the dc-tsdb Cluster; online where the storage class allows it) or lower the event retention. Otherwise look for a read-only primary or an exhausted connection limit. Avoid restarting the service while this fires: a shutdown releases what it is holding and each restart uses one of the five deliveries a message has, so repeated restarts can still exhaust them."
       - eval_time: 20m
         alertname: EventStoreRefusingWrites
+        exp_alerts: []
+
+  # ------------------------------------------------------------------
+  # EventPersistenceFenceConflict: event-management is HOLDING events a tenant write fence
+  # refused while the tenant is active or its lifecycle cannot be verified. Zero normally.
+  # ------------------------------------------------------------------
+  - name: events held by a tenant write fence page, and release clears the alert
+    interval: 1m
+    input_series:
+      - series: 'devicechain_eventmanagement_persist_fence_conflict_held_events{namespace="dci-devicechain", pod="dc-event-management-7c9f-aaaaa", job="devicechain/event-management"}'
+        values: '0x3 3x10 0x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: EventPersistenceFenceConflict
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: EventPersistenceFenceConflict
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: EventPersistenceFenceConflict
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#eventpersistencefenceconflict"
+              summary: "A tenant write fence is holding events"
+              description: "event-management is holding 3 events for tenants that are active or whose lifecycle could not be verified. Find tenant_token and, when present, fence_epoch in the conflict log. Check registry availability and verify that the registry and event store were restored to consistent points. Follow the disaster recovery guide and leave the fence in place while establishing which deletion decision is authoritative. Avoid restarting the consumer. JetStream retention and remaining deliveries bound recovery."
+      - eval_time: 20m
+        alertname: EventPersistenceFenceConflict
         exp_alerts: []
 
   # ------------------------------------------------------------------

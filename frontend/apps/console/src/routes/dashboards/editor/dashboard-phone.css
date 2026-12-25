@@ -1,0 +1,37 @@
+/* Copyright The DeviceChain Authors */
+/* SPDX-License-Identifier: Apache-2.0 */
+
+[data-full-page] {
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  translate: none;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+}
+
+[data-full-page] > button:last-child {
+  display: none;
+}
+
+@media (width < 40rem) {
+  :root {
+    --dc-font-floor: var(--text-xs);
+    --dc-font-xs: var(--text-xs);
+    --dc-font-sm: var(--text-xs);
+    --dc-time-range-target: 2.5rem;
+    --dc-widget-export-size: 2.5rem;
+  }
+
+  /* Widget density sets these variables inline on the board root. */
+  [data-density] {
+    --dc-font-xs: max(var(--dc-font-floor), 11px * var(--dc-scale)) !important;
+    --dc-font-sm: max(var(--dc-font-floor), 12px * var(--dc-scale)) !important;
+    --dc-font-md: max(var(--dc-font-floor), 13px * var(--dc-scale)) !important;
+  }
+}

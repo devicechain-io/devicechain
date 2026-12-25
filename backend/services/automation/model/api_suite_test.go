@@ -103,6 +103,7 @@ func sqliteStorage(t *testing.T) storage {
 	require.NoError(t, schema.NewIntentReconcileSchema().Migrate(db))
 	require.NoError(t, schema.NewIntentStatusEpochSchema().Migrate(db))
 	require.NoError(t, schema.NewShadowStorageSchema().Migrate(db))
+	require.NoError(t, schema.NewIntentPromotionSchema().Migrate(db))
 	mgr := &rdb.RdbManager{Database: db}
 	return storage{
 		api: func(seam Seam) *Api { return NewApi(mgr, seam) },
@@ -178,6 +179,7 @@ func runStorageSuite(t *testing.T, open storageOpener) {
 	runStatusSuite(t, open)
 	runPruneSuite(t, open)
 	runHistorySuite(t, open)
+	t.Run("reviewed promotion stays in SHADOW", func(t *testing.T) { promotionWorkflow(t, open(t)) })
 }
 
 func lifecycleWalk(t *testing.T, st storage) {

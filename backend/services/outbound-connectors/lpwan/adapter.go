@@ -15,7 +15,10 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/deadletter"
+	"github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/integrationcodec"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/payloadencode"
@@ -118,16 +121,13 @@ type Devices interface {
 	TTSDeviceID(ctx context.Context, tenant, deviceToken string) (string, error)
 }
 
-// Claimer confirms a dispatch on the live path (cmddownlink.Claimer.ClaimDispatch).
-type Claimer interface {
-	ClaimDispatch(ctx context.Context, tenant, commandToken, dispatchNonce string) (string, bool, error)
-}
-
 // Metrics counts results; a nil Metrics counts nothing.
 type Metrics interface{ Count(result string) }
 
 // Options are the adapter's tuning and optional collaborators.
 type Options struct {
+	// DeadLetters records commands refused for a forbidden webhook header. Required.
+	DeadLetters *deadletter.Sink
 	// Workers is the number of concurrent downlinks. At least 1.
 	Workers int
 	// Rate, when set, charges one outbound call per downlink to the tenant's egress ceiling. A
@@ -158,13 +158,19 @@ type Options struct {
 type Adapter struct {
 	reader    messaging.MessageReader
 	responses cmddownlink.ResponseWriter
-	claimer   Claimer
+	claimer   cmddownlink.DispatchConfirmer
 	links     Links
 	devices   Devices
 	sender    Enqueuer
 	metrics   Metrics
 	opts      Options
 	inFlight  *tenantflight.Limit
+
+	// The draft reservation path requires the authenticated CD client and
+	// proofs. New keeps the shipped SHADOW adapter on the existing claimer.
+	reservations *reservationDispatch
+	// Set by the build. Tests can exercise the enforcing path per adapter.
+	fenceCommands bool
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -176,11 +182,11 @@ type Adapter struct {
 
 // New builds the adapter. Every collaborator except metrics is required: a nil one is a startup
 // bug, not a mode.
-func New(reader messaging.MessageReader, responses cmddownlink.ResponseWriter, claimer Claimer, links Links,
+func New(reader messaging.MessageReader, responses cmddownlink.ResponseWriter, claimer cmddownlink.DispatchConfirmer, links Links,
 	devices Devices, sender Enqueuer, metrics Metrics, opts Options) *Adapter {
 	if reader == nil || responses == nil || claimer == nil || links == nil || devices == nil || sender == nil ||
-		opts.ReadPacer == nil {
-		panic("lpwan: New needs a reader, response writer, claimer, links, devices, sender and read pacer")
+		opts.ReadPacer == nil || opts.DeadLetters == nil {
+		panic("lpwan: New needs a reader, response writer, claimer, links, devices, sender, read pacer and dead-letter sink")
 	}
 	if opts.Workers < 1 {
 		opts.Workers = 1
@@ -201,7 +207,8 @@ func New(reader messaging.MessageReader, responses cmddownlink.ResponseWriter, c
 		opts.ResponseBackoff = 200 * time.Millisecond
 	}
 	return &Adapter{reader: reader, responses: responses, claimer: claimer, links: links, devices: devices,
-		sender: sender, metrics: metrics, opts: opts, inFlight: tenantflight.New(opts.Workers), ctx: context.Background()}
+		fenceCommands: control.Enforced,
+		sender:        sender, metrics: metrics, opts: opts, inFlight: tenantflight.New(opts.Workers), ctx: context.Background()}
 }
 
 func (a *Adapter) count(result string) {
@@ -388,6 +395,9 @@ func (a *Adapter) handle(ctx context.Context, msg messaging.Message) {
 		a.refuse(msg, j, ResultRefusedNoLink, ReasonAmbiguousLink,
 			"more than one lorawan_downlink connector names this device's integration; keep one")
 		return
+	case errors.Is(err, connectorspec.ErrWebhookHeader):
+		a.refuseWebhookHeader(ctx, msg, j)
+		return
 	case errors.Is(err, ErrBadLink):
 		a.refuse(msg, j, ResultRefusedNoLink, ReasonLinkUnreadable,
 			"the network-server link for this device's integration is not usable: "+clipText(err.Error()))
@@ -433,7 +443,65 @@ func (a *Adapter) handle(ctx context.Context, msg messaging.Message) {
 		return
 	}
 
-	nonce, won, err := a.claimer.ClaimDispatch(ctx, tenant, j.token, j.nonce)
+	if a.reservations != nil {
+		queueID, sendErr, err := a.enqueueReserved(ctx, j, target, ident, params)
+		if err != nil {
+			a.count(ResultClaimFailed)
+			log.Warn().Err(err).Str("tenant", tenant).Str("command", j.token).
+				Msg("LPWAN reservation dispatch could not complete.")
+			return
+		}
+		if errors.Is(sendErr, errSendForgone) {
+			// CD holds the settled attempt and may dispatch the live command again
+			// under a new nonce. This envelope's nonce is spent, so a redelivery
+			// could only be refused, and an answer would fail the command for good.
+			a.count(ResultClaimFailed)
+			log.Debug().Str("tenant", tenant).Str("command", j.token).
+				Msg("Did not start an LPWAN enqueue inside its authorization; returned the command to command-delivery.")
+			ack(msg)
+			return
+		}
+		a.finishEnqueue(ctx, msg, j, params, integration, pendEUI, deviceRef, queueID, sendErr)
+		return
+	}
+
+	// Class A and C have the same boundary. The server may transmit on
+	// receipt. Finish rendering (including the correlation ID) and remove
+	// HTTP replays before acquiring the one grant for this request.
+	var request preparedEnqueue
+	var confirmed *cmddownlink.ConfirmedDispatch
+	var lost bool
+	if a.fenceCommands {
+		ref := cmddownlink.DispatchRef{Tenant: tenant, Token: j.token, PriorNonce: j.nonce}
+		preparer, ok := a.sender.(enqueuePreparer)
+		if !ok || !ref.Valid() {
+			a.count(ResultClaimFailed)
+			return
+		}
+		request, err = preparer.prepareEnqueue(ctx, target, ident, params, j.expires)
+		if err != nil {
+			a.finishEnqueue(ctx, msg, j, params, integration, pendEUI, deviceRef, "", err)
+			return
+		}
+		if err := request.restrictToOneRequest(); err != nil {
+			a.count(ResultClaimFailed)
+			return
+		}
+		confirmed, err = cmddownlink.ConfirmOnce(ctx, a.claimer, ref)
+		lost = err == cmddownlink.ErrDispatchLost
+		if err == nil {
+			j.nonce = confirmed.Nonce()
+		}
+	} else {
+		var won bool
+		j.nonce, won, err = a.claimer.ClaimDispatch(ctx, tenant, j.token, j.nonce)
+		lost = err == nil && !won
+	}
+	if lost {
+		a.count(ResultClaimLost)
+		ack(msg)
+		return
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			a.count(ResultClaimFailed)
@@ -442,12 +510,6 @@ func (a *Adapter) handle(ctx context.Context, msg messaging.Message) {
 		}
 		return
 	}
-	if !won {
-		a.count(ResultClaimLost)
-		ack(msg)
-		return
-	}
-	j.nonce = nonce
 
 	// Expiry again, now that the lookups and the claim have taken their time: a downlink queued after
 	// the platform gave up would actuate late. The row is claimed, so the answer quotes the claim's
@@ -466,11 +528,36 @@ func (a *Adapter) handle(ctx context.Context, msg messaging.Message) {
 		sendCtx, c2 = context.WithDeadline(sendCtx, j.expires)
 		defer c2()
 	}
-	queueID, err := a.sender.Enqueue(sendCtx, target, ident, params, j.expires)
+	var queueID string
+	if a.fenceCommands {
+		// CD has already recorded exposure in the confirmation transaction.
+		// Neither a successful HTTP response nor losing the pending row can
+		// discharge it. Never retry the request under this confirmation.
+		_, err = confirmed.Send(sendCtx, func(ctx context.Context) (handoff.Outcome, error) {
+			var sendErr error
+			queueID, sendErr = request.send(ctx, true, j.expires)
+			outcome, _, _ := enqueueObservation(queueID, sendErr)
+			return outcome, sendErr
+		})
+	} else {
+		queueID, err = a.sender.Enqueue(sendCtx, target, ident, params, j.expires)
+	}
 	cancel()
+	a.finishEnqueue(ctx, msg, j, params, integration, pendEUI, deviceRef, queueID, err)
+}
+
+func (a *Adapter) finishEnqueue(ctx context.Context, msg messaging.Message, j *job, params Params, integration, pendEUI, deviceRef, queueID string, err error) {
+	if errors.Is(err, errWebhookHeader) {
+		a.refuseWebhookHeader(ctx, msg, j)
+		return
+	}
+	if errors.Is(err, errEnqueueExpired) {
+		a.refuse(msg, j, ResultRefusedExpired, ReasonExpired, errEnqueueExpired.Error())
+		return
+	}
 	if err != nil {
 		var se *SendError
-		if !errors.As(err, &se) {
+		if !errors.As(err, &se) || (se.Reach != cmddownlink.ReachUnsent && se.Reach != cmddownlink.ReachUnanswered) {
 			// An implementation that did not classify: it may have reached the wire.
 			se = &SendError{Reach: cmddownlink.ReachUnanswered, Text: "the downlink could not be completed"}
 		}
@@ -528,9 +615,20 @@ func (a *Adapter) awaitAck(ctx context.Context, msg messaging.Message, j *job, i
 	ack(msg)
 }
 
-// refuse answers a command UNSENT before any claim, quoting the envelope's own nonce, and acks.
-// If the answer cannot be published nothing was sealed: the message stays unacked and is refused
-// again on redelivery.
+func (a *Adapter) refuseWebhookHeader(ctx context.Context, msg messaging.Message, j *job) {
+	// Keep tenant-supplied header names and values out of both records.
+	text := connectorspec.ErrWebhookHeader.Error()
+	if err := a.opts.DeadLetters.WriteFor(core.WithTenant(ctx, j.tenant), msg, deadletter.Envelope{
+		Reason: deadletter.ReasonUnprocessable, Summary: text, Reference: j.token,
+		OccurredAt: a.opts.Now().UTC(), Payload: msg.Value,
+	}); err != nil {
+		// The sink has retried and counted the loss. Still answer the command.
+		log.Error().Err(err).Str("command", j.token).Msg("Could not dead-letter a refused LoRaWAN webhook command.")
+	}
+	a.refuse(msg, j, ResultRefusedNoLink, ReasonLinkUnreadable, text)
+}
+
+// refuse answers UNSENT with the current dispatch nonce and acks only after publication.
 func (a *Adapter) refuse(msg messaging.Message, j *job, result string, reason Reason, text string) {
 	a.count(result)
 	a.finish(msg, j, cmddownlink.ResponseEnvelope{

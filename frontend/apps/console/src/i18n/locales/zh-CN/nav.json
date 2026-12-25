@@ -1,4 +1,7 @@
 {
+  "search": "搜索",
+  "searchKey": "Ctrl K",
+  "searchMacKey": "⌘ K",
   "approvals": "审批",
   "home": "首页",
   "dashboards": "仪表板",
@@ -10,6 +13,7 @@
   "deviceProfiles": "设备配置",
   "deviceGroups": "设备组",
   "commandBatches": "命令批次",
+  "bulkChanges": "批量变更",
   "ingestFailures": "数据接收失败",
   "assets": "资产",
   "assetTypes": "资产类型",

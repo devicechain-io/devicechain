@@ -13,6 +13,7 @@
 // the feature is broken. A non-compiling draft comes back with the compiler's diagnostics + the
 // model's raw attempt, so the author can refine the description and try again.
 
+import { Disclosure } from '@/components/ui/disclosure';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -183,12 +184,11 @@ export function DetectionRuleNLDraft({
             </ul>
           </div>
           {result?.rawCandidate && (
-            <details className="text-xs text-muted-foreground">
-              <summary className="cursor-pointer select-none">{t('nlRawCandidateSummary')}</summary>
+            <Disclosure className="text-xs text-muted-foreground" keepMounted summary={t('nlRawCandidateSummary')} triggerClassName="select-none">
               <pre className="mt-2 max-h-64 overflow-auto rounded-md border bg-muted/40 p-3 text-xs">
                 {result.rawCandidate}
               </pre>
-            </details>
+            </Disclosure>
           )}
           {result?.provider && (
             <p className="text-xs text-muted-foreground">

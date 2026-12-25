@@ -191,11 +191,11 @@ namespace DeviceChain.Sitepulse.EditorTools
             m.SetTexture("_ColorMapCore", core);
             var info = JsonUtility.FromJson<FeatureTerrain>(File.ReadAllText(Terrain + "quarry_features.json")).terrain;
             m.SetVector("_CoreRect", new Vector4(info.core.x0, info.core.z0, info.core.size, 0f));
-            // the ground cut into flat facets like the rocks, all of about the same size (a metre)
-            // so piles and ground read as one material at one scale: gentle on worked ground,
-            // steeper on the crushed products, as the loose rock
-            m.SetVector("_GroundFacet", new Vector4(1.0f, 0.045f, 0.02f, 0f));
-            m.SetVector("_PileFacet", new Vector4(1.0f, 0.28f, 0.045f, 0f));
+            // the worked ground and roads are packed dirt: no facets, a soft fine grain, so the
+            // trucks sit on earth (machine-height cameras read any facet as a polygon); the crushed
+            // products keep gentler facets and the loose rock and rock faces keep theirs
+            m.SetVector("_GroundFacet", new Vector4(1.0f, 0f, 0f, 0.07f));
+            m.SetVector("_PileFacet", new Vector4(1.0f, 0.16f, 0.03f, 0f));
             m.SetFloat("_FacetFar", 190f);
             // the rock: strata of warm light, warm dark and cool grey bands about a bench face's
             // tenth high, broken into flat facets a few metres across; loose rock in smaller ones
@@ -298,6 +298,24 @@ namespace DeviceChain.Sitepulse.EditorTools
             EditorUtility.SetDirty(ringMat);
             AssetDatabase.SaveAssets();
             return (line, ringMat);
+        }
+
+        /// <summary>The ground fence: boundary paint (a bright site blue that reads on dirt and rock, with a little emission so it holds
+        /// in shadow from a wide aerial) and the marker posts' dark stakes.</summary>
+        static (Material paint, Material post) FenceMaterials()
+        {
+            var paint = LoadOrCreateMaterial(Materials + "M_FencePaint.mat", "Universal Render Pipeline/Lit");
+            paint.SetColor("_BaseColor", new Color(0.16f, 0.58f, 0.86f));
+            paint.SetFloat("_Smoothness", 0.25f);
+            paint.EnableKeyword("_EMISSION");
+            paint.SetColor("_EmissionColor", new Color(0.04f, 0.16f, 0.26f));
+            paint.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
+            var post = LoadOrCreateMaterial(Materials + "M_FencePost.mat", "Universal Render Pipeline/Lit");
+            post.SetColor("_BaseColor", new Color(0.13f, 0.13f, 0.14f));
+            post.SetFloat("_Smoothness", 0.2f);
+            EditorUtility.SetDirty(paint);
+            EditorUtility.SetDirty(post);
+            return (paint, post);
         }
 
         static Material HoseMaterial()
@@ -472,6 +490,7 @@ namespace DeviceChain.Sitepulse.EditorTools
             fleet.loaderLod1 = Model("loader_LOD1");
             fleet.hauler = Model("hauler");
             fleet.haulerLod1 = Model("hauler_LOD1");
+            fleet.fleetDigits = Model("Props/fleet_digits");
             fleet.effects = AssetDatabase.LoadAssetAtPath<QuarryEffects>(EffectsPath);
             fleet.machineMaterial = MachineMaterial();
             fleet.time = 30f;
@@ -490,6 +509,15 @@ namespace DeviceChain.Sitepulse.EditorTools
                 pfx.effects = fleet.effects;
                 pfxGo.SetActive(true);
             }
+
+            // the pit geofence painted on the ground, for the story look (the data layer draws its own line)
+            var gfGo = new GameObject("Ground Fence");
+            gfGo.SetActive(false);
+            var gf = gfGo.AddComponent<GroundFence>();
+            gf.terrain = qt;
+            gf.features = qt.features;
+            (gf.paint, gf.post) = FenceMaterials();
+            gfGo.SetActive(true);
 
             // the refuel bay at work: the attendant and the hose while a truck is in the bay
             var tank = props.transform.Cast<Transform>().FirstOrDefault(t => t.name.StartsWith("fuel_tank", StringComparison.Ordinal));
@@ -691,7 +719,7 @@ namespace DeviceChain.Sitepulse.EditorTools
 
         /// <summary>The sun's elevation above the horizon (degrees). Low enough that the bench faces
         /// carry shadow lines, high enough that the pit floor is still in the sun.</summary>
-        public static float SunElevation = 30f;
+        public static float SunElevation = 24f;
 
         /// <summary>The compass bearing the sun shines from (degrees clockwise from north): the
         /// south-east, so its light rakes across the pit's north wall from the side.</summary>
@@ -856,11 +884,11 @@ namespace DeviceChain.Sitepulse.EditorTools
             tm.mode.Override(Tonemap);
             var bloom = Get<Bloom>(p);
             bloom.threshold.Override(1.1f);
-            bloom.intensity.Override(0.25f);
+            bloom.intensity.Override(0.12f);
             bloom.scatter.Override(0.6f);
             var ca = Get<ColorAdjustments>(p);
             ca.postExposure.Override(Tonemap == TonemappingMode.Neutral ? 0.05f : 0.25f);
-            ca.contrast.Override(14f);
+            ca.contrast.Override(8f);
             ca.saturation.Override(Tonemap == TonemappingMode.Neutral ? -4f : 0f);
             // a light grade: cooler shadows, warmer highlights
             var smh = Get<ShadowsMidtonesHighlights>(p);
@@ -868,7 +896,7 @@ namespace DeviceChain.Sitepulse.EditorTools
             smh.midtones.Override(new Vector4(1f, 1f, 1f, 0f));
             smh.highlights.Override(new Vector4(1.04f, 1.01f, 0.95f, 0f));
             var vig = Get<Vignette>(p);
-            vig.intensity.Override(0.18f);
+            vig.intensity.Override(0.06f);
             vig.smoothness.Override(0.5f);
             EditorUtility.SetDirty(p);
             AssetDatabase.SaveAssets();

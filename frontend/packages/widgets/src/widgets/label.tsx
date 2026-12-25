@@ -50,6 +50,7 @@ export function Label({ widget }: WidgetProps<null>) {
         }}
       >
         <span
+          data-label-text
           style={{
             fontSize,
             color: css('foreground'),

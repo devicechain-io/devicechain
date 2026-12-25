@@ -127,12 +127,9 @@ describe('the MapLibre lazy boundary', () => {
   it('the scan actually reaches the file that loads the library', () => {
     expect(FILES.length).toBeGreaterThan(50);
 
-    const fenceMap = FILES.find(([path]) => path.endsWith('/geofences/FenceMap.tsx'));
-    expect(fenceMap, 'the console file that loads MapLibre was not found by the scan').toBeTruthy();
-
-    const source = fenceMap![1];
-    expect(source).toMatch(/import\(\s*['"]maplibre-gl['"]\s*\)/); // the dynamic load
-    expect(source).toMatch(/import type .*from 'maplibre-gl'/); // erased, so allowed
+    const runtime = FILES.find(([path]) => path === './map-runtime.ts');
+    expect(runtime, 'the console file that loads MapLibre was not found by the scan').toBeTruthy();
+    expect(runtime![1]).toMatch(/^\s+import\(\s*['"]maplibre-gl['"]\s*\)/m);
   });
 
   // 🔴 THE SIBLING RULE, AND THE ONE WITH NO RUNTIME TEST BEHIND IT.
@@ -163,7 +160,7 @@ describe('the MapLibre lazy boundary', () => {
     // An absence claim over an empty list again: name the loaders, so a rotted glob
     // or a moved file reports a failure rather than a clean sweep of nothing.
     expect(loaders.map(([path]) => path)).toEqual([
-      './routes/geofences/FenceMap.tsx',
+      './map-runtime.ts',
     ]);
 
     for (const [path, source] of loaders) {
@@ -247,7 +244,7 @@ describe('the console supplies the map runtime that @devicechain/widgets require
   // a while this app wrote `?worker&url` twice — once for the widget host, once inside
   // FenceMap. Two copies of a bundler incantation in one app is one copy too many: when
   // they drift, one surface goes blank and the other keeps working, which is the hardest
-  // version of this bug to find. FenceMap now reads the app's single runtime.
+  // version of this bug to find. Both standalone maps now use the app's shared loader.
   //
   // This also replaces a redundant "the scan reached these files" test. Its assertions were
   // implied by the presence claims above — anything that failed it failed those first — so
@@ -280,12 +277,13 @@ describe('the console supplies the map runtime that @devicechain/widgets require
     expect(DIALECT_IMPORT.test("import { a } from '@devicechain/widgets/vite';")).toBe(false);
   });
 
-  it('the fence editor shares that one runtime instead of importing a worker entry again', () => {
-    const fence = FILES.find(([path]) => path === './routes/geofences/FenceMap.tsx');
-    expect(fence, 'the fence editor has moved or gone').toBeTruthy();
-
-    const [, source] = fence as [string, string];
-    expect(source).toMatch(/MAP_RUNTIME/);
-    expect(source).toMatch(/setWorkerUrl\(/);
-  });
+  it.each(['./routes/geofences/FenceMap.tsx', './routes/devices/DeviceOverviewMap.tsx'])(
+    '%s uses the shared map loader',
+    (path) => {
+      const source = SOURCES[path];
+      expect(source, `${path} has moved or gone`).toBeTruthy();
+      expect(source).toMatch(/import \{ loadMapLibre \} from '@\/map-runtime'/);
+      expect(source).toMatch(/loadMapLibre\(\)/);
+    },
+  );
 });

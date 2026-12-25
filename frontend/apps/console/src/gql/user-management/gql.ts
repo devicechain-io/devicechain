@@ -55,6 +55,7 @@ type Documents = {
     "\n  mutation BeginSsoLinkStepUp(\n    $identityToken: String!\n    $returnTo: String!\n    $password: String!\n    $mfaCode: String\n  ) {\n    beginSsoLink(\n      identityToken: $identityToken\n      returnTo: $returnTo\n      password: $password\n      mfaCode: $mfaCode\n    ) {\n      authorizationUrl\n    }\n  }\n": typeof types.BeginSsoLinkStepUpDocument,
     "\n  mutation SelectTenant($identityToken: String!, $tenant: String!) {\n    selectTenant(identityToken: $identityToken, tenant: $tenant) {\n      accessToken\n      refreshToken\n      expiresAt\n    }\n  }\n": typeof types.SelectTenantDocument,
     "\n  query IdentityMemberships($identityToken: String!) {\n    identityMemberships(identityToken: $identityToken) {\n      tenant\n      roles\n      ssoRequired\n    }\n  }\n": typeof types.IdentityMembershipsDocument,
+    "\n  query IdentityMembershipNames($identityToken: String!) {\n    identityMemberships(identityToken: $identityToken) {\n      tenant\n      tenantName\n    }\n  }\n": typeof types.IdentityMembershipNamesDocument,
     "\n  mutation Refresh($refreshToken: String!) {\n    refresh(refreshToken: $refreshToken) {\n      accessToken\n      refreshToken\n      expiresAt\n    }\n  }\n": typeof types.RefreshDocument,
     "\n  mutation Logout($token: String!) {\n    logout(token: $token, returnTo: CONSOLE) {\n      providerSignOutUrl\n    }\n  }\n": typeof types.LogoutDocument,
     "\n  fragment TenantFields on Tenant {\n    token\n    name\n    description\n    branding {\n      title\n      logo\n      logoMaxHeight\n      primary\n      background\n      foreground\n      accent\n      updatedAt\n    }\n    brandingOverride {\n      title\n      logo\n      logoMaxHeight\n      primary\n      background\n      foreground\n      accent\n      updatedAt\n    }\n    basemap {\n      tileUrl\n      attribution\n      centerLat\n      centerLon\n      zoom\n    }\n    basemapOverride {\n      tileUrl\n      attribution\n      centerLat\n      centerLon\n      zoom\n    }\n    locale\n    localeOverride\n  }\n": typeof types.TenantFieldsFragmentDoc,
@@ -110,6 +111,7 @@ const documents: Documents = {
     "\n  mutation BeginSsoLinkStepUp(\n    $identityToken: String!\n    $returnTo: String!\n    $password: String!\n    $mfaCode: String\n  ) {\n    beginSsoLink(\n      identityToken: $identityToken\n      returnTo: $returnTo\n      password: $password\n      mfaCode: $mfaCode\n    ) {\n      authorizationUrl\n    }\n  }\n": types.BeginSsoLinkStepUpDocument,
     "\n  mutation SelectTenant($identityToken: String!, $tenant: String!) {\n    selectTenant(identityToken: $identityToken, tenant: $tenant) {\n      accessToken\n      refreshToken\n      expiresAt\n    }\n  }\n": types.SelectTenantDocument,
     "\n  query IdentityMemberships($identityToken: String!) {\n    identityMemberships(identityToken: $identityToken) {\n      tenant\n      roles\n      ssoRequired\n    }\n  }\n": types.IdentityMembershipsDocument,
+    "\n  query IdentityMembershipNames($identityToken: String!) {\n    identityMemberships(identityToken: $identityToken) {\n      tenant\n      tenantName\n    }\n  }\n": types.IdentityMembershipNamesDocument,
     "\n  mutation Refresh($refreshToken: String!) {\n    refresh(refreshToken: $refreshToken) {\n      accessToken\n      refreshToken\n      expiresAt\n    }\n  }\n": types.RefreshDocument,
     "\n  mutation Logout($token: String!) {\n    logout(token: $token, returnTo: CONSOLE) {\n      providerSignOutUrl\n    }\n  }\n": types.LogoutDocument,
     "\n  fragment TenantFields on Tenant {\n    token\n    name\n    description\n    branding {\n      title\n      logo\n      logoMaxHeight\n      primary\n      background\n      foreground\n      accent\n      updatedAt\n    }\n    brandingOverride {\n      title\n      logo\n      logoMaxHeight\n      primary\n      background\n      foreground\n      accent\n      updatedAt\n    }\n    basemap {\n      tileUrl\n      attribution\n      centerLat\n      centerLon\n      zoom\n    }\n    basemapOverride {\n      tileUrl\n      attribution\n      centerLat\n      centerLon\n      zoom\n    }\n    locale\n    localeOverride\n  }\n": types.TenantFieldsFragmentDoc,
@@ -285,6 +287,10 @@ export function graphql(source: "\n  mutation SelectTenant($identityToken: Strin
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
 export function graphql(source: "\n  query IdentityMemberships($identityToken: String!) {\n    identityMemberships(identityToken: $identityToken) {\n      tenant\n      roles\n      ssoRequired\n    }\n  }\n"): typeof import('./graphql').IdentityMembershipsDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query IdentityMembershipNames($identityToken: String!) {\n    identityMemberships(identityToken: $identityToken) {\n      tenant\n      tenantName\n    }\n  }\n"): typeof import('./graphql').IdentityMembershipNamesDocument;
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */

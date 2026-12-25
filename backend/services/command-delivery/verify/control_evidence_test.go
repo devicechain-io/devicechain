@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	h "github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 
@@ -419,9 +421,10 @@ func newEvidenceApi(t *testing.T, dmURL string) *model.Api {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	controltest.Tables(t, db)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
-	require.NoError(t, db.AutoMigrate(&model.Command{}, &model.CommandBatch{}, &model.DeviceGate{}, &model.DeviceGateSync{}))
+	require.NoError(t, db.AutoMigrate(&model.CommandDispatchAttempt{}, &model.Command{}, &model.CommandBatch{}, &model.DeviceGate{}, &model.DeviceGateSync{}))
 	for _, m := range []any{&model.Command{}, &model.CommandBatch{}} {
 		require.NoError(t, rdb.CreateTenantTokenIndex(db, m))
 	}
@@ -537,4 +540,27 @@ func TestCommandsAreCreatedWithoutEvidenceWhenDeviceManagementCannotGiveAny(t *t
 			}
 		})
 	}
+}
+
+func TestDispatchPrimary(t *testing.T) {
+	now := time.Now().UTC()
+	req := h.ReserveRequest{Binding: h.Binding{Activation: control.PolicyStamp{Tenant: "tenant-a"}}, CommandToken: "on"}
+	cmd := model.Command{Token: "on", DeviceToken: "pump", Name: "start"}
+	reply := func(field string) string {
+		return fmt.Sprintf(`{"data":{"controlAdmission":{"claimGeneration":"4","floorCoverageEpoch":"1","observedAt":%q,
+  "dispatchFloor":{"presence":"PRESENT","generation":"4","coverageEpoch":"1","observedAt":%q,"group":0,"placement":"0","incarnation":"0"},
+  "entries":[{"deviceToken":"pump","state":"EVALUATED","outcome":"ADMITTED","membershipVersion":"2:5","coverageEpoch":"v","validUntil":%q}]%s}}}`,
+			now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), now.Add(time.Minute).Format(time.RFC3339Nano), field)
+	}
+	reader, _ := evidenceReaderAgainst(t, func(admissionRequest) string { return reply("") })
+	_, err := reader.ReadDispatch(tenantA(), req, cmd)
+	require.ErrorIs(t, err, ErrDispatchClearance)
+	reader, _ = evidenceReaderAgainst(t, func(admissionRequest) string { return reply(`,"dispatchClear":true`) })
+	got, err := reader.ReadDispatch(tenantA(), req, cmd)
+	require.NoError(t, err)
+	require.True(t, got.Clear)
+	require.EqualValues(t, 5, got.Decision.DeviceCoverage.Generation)
+	reader.url = "http://127.0.0.1:0"
+	_, err = reader.ReadDispatch(tenantA(), req, cmd)
+	require.Error(t, err)
 }

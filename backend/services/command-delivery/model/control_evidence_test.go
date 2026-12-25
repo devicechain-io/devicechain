@@ -623,10 +623,10 @@ func TestV112DispatchObservesHoldPlacedAfterEnqueue(t *testing.T) {
 	api.ControlEvidence = dispatchTestReader{ControlEvidenceReader: reader, floor: control.ClaimFloor{
 		Tenant: "A", Presence: control.FloorPresent, Generation: 7, ObservedAt: time.Now(),
 	}}
-	var after string
+	var after controlFloorScan
 	populated, complete, ok := api.syncControlFloors(context.Background(), 0, &after)
 	require.True(t, populated && complete && ok, "correction discovers a hold whose fact was dropped")
-	var cursor uint
+	var cursor dispatchScan
 	api.syncDispatchEvidence(context.Background(), 0, &cursor)
 	require.Len(t, reader.asked(), 1, "the floor learns about the hold before the first dispatch")
 	nonce, won, err := api.MarkSent(ctx, cmd.ID)
@@ -776,7 +776,7 @@ func TestDispatchFloorStaysFreshAcrossHealthy129TenantScan(t *testing.T) {
 		tenants[i] = fmt.Sprintf("floor-%03d", i)
 	}
 	api.ControlFloorTenants = func(context.Context) ([]string, error) { return tenants, nil }
-	var cursor string
+	var cursor controlFloorScan
 	for page := range 3 {
 		populated, complete, ok := api.syncControlFloors(ctx, 0, &cursor)
 		require.True(t, populated && ok)
@@ -875,10 +875,10 @@ func TestLateDispatchVerdictLeavesTheClaimReceiptAndRecordsTheConfirmation(t *te
 	api.ControlEvidence = dispatchTestReader{ControlEvidenceReader: read, floor: control.ClaimFloor{
 		Tenant: "A", Presence: control.FloorPresent, Generation: generation, ObservedAt: time.Now(),
 	}}
-	var after string
+	var after controlFloorScan
 	_, _, ok := api.syncControlFloors(context.Background(), 0, &after)
 	require.True(t, ok)
-	var cursor uint
+	var cursor dispatchScan
 	api.syncDispatchEvidence(context.Background(), 0, &cursor)
 	second, won, err := api.ConfirmDispatch(ctx, cmd.Token, first)
 	require.NoError(t, err)
@@ -1303,7 +1303,7 @@ func TestSyncReportsLegacyEvidenceGapWithoutDispatch(t *testing.T) {
 	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.Row{},
 		&commandControlFloor{}, &commandControlVerdict{}))
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
-	var cursor uint
+	var cursor dispatchScan
 	api.syncDispatchEvidence(context.Background(), 0, &cursor)
 	require.NoError(t, api.ControlJournal.Close(context.Background()))
 	var row controljournal.Row
@@ -1343,7 +1343,7 @@ func TestDispatchPageLoadsDetailsUnderEachOwningTenant(t *testing.T) {
 	defer func() { require.NoError(t, callbacks.Remove(hook)) }()
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
 	defer func() { require.NoError(t, api.ControlJournal.Close(ctx)) }()
-	var cursor uint
+	var cursor dispatchScan
 	api.syncDispatchEvidence(ctx, 0, &cursor)
 	require.ElementsMatch(t, []string{"A", "B"}, loaded)
 }
@@ -1357,6 +1357,9 @@ func TestDispatchExpiryDeletesOnlyTheSelectedTenantsVerdicts(t *testing.T) {
 	// SQLite compares timestamps as text. Use the same UTC clock for the fixtures and the cutoff.
 	now := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
 	api.dispatchNow = func() time.Time { return now }
+	// The order of deletes is under test, not the 50ms cleanup budget, which a loaded
+	// machine can spend on the first tenant.
+	api.dispatchCleanup = time.Minute
 	var page []commandControlVerdict
 	for id := 1; id <= dispatchFloorPage; id++ {
 		page = append(page, commandControlVerdict{TenantId: "A", CommandId: uint(id), Token: strconv.Itoa(id),
@@ -1381,18 +1384,23 @@ func TestDispatchExpiryDeletesOnlyTheSelectedTenantsVerdicts(t *testing.T) {
 		assertions.False(core.IsSystemContext(tx.Statement.Context))
 		assertions.Contains(tx.Statement.SQL.String(), "tenant_id = ?", "bind the owning tenant explicitly")
 		deleteTenants = append(deleteTenants, tenant)
+		if tenant == "A" {
+			assertions.EqualValues(dispatchFloorPage, tx.RowsAffected)
+		} else {
+			assertions.EqualValues(1, tx.RowsAffected, "A's expiry must leave B's stale row for the next page")
+		}
 	}))
 	defer func() { require.NoError(t, callbacks.Remove(hook)) }()
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
 	defer func() { require.NoError(t, api.ControlJournal.Close(ctx)) }()
-	var cursor uint
+	var cursor dispatchScan
 	api.syncDispatchEvidence(ctx, 0, &cursor)
-	require.Equal(t, []string{"A"}, deleteTenants)
+	require.Equal(t, []string{"A", "B"}, deleteTenants)
 	var count int64
 	require.NoError(t, api.RDB.DB(a).Model(&commandControlVerdict{}).Count(&count).Error)
 	require.Zero(t, count)
 	require.NoError(t, api.RDB.DB(b).Model(&commandControlVerdict{}).Count(&count).Error)
-	require.EqualValues(t, 1, count, "A's expiry must leave B's stale row for a later page")
+	require.Zero(t, count)
 }
 
 func TestLegacyEnqueueScanKeepsItsReadBeforeErasure(t *testing.T) {
@@ -1402,15 +1410,26 @@ func TestLegacyEnqueueScanKeepsItsReadBeforeErasure(t *testing.T) {
 	pool.SetMaxOpenConns(1)
 	db := api.RDB.DB(core.WithSystemContext(context.Background()))
 	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}, &rdb.PurgedTenant{}))
-	checkLegacyEnqueueScanErasure(t, api, "A", func(tenant string) {
+	checkLegacyEnqueueScanErasure(t, api, "A", func(tenant string, completed time.Time) {
 		require.NoError(t, db.Unscoped().Where("tenant_id = ?", tenant).Delete(&Command{}).Error)
-		now := time.Now()
-		require.NoError(t, db.Create(&rdb.PurgedTenant{Token: tenant, Epoch: now, PlantedAt: now, CompletedAt: &now}).Error)
+		require.NoError(t, db.Create(&rdb.PurgedTenant{Token: tenant, Epoch: completed, PlantedAt: completed, CompletedAt: &completed}).Error)
 	})
 }
 
-func checkLegacyEnqueueScanErasure(t *testing.T, api *Api, tenant string, erase func(string)) {
+// checkLegacyEnqueueScanErasure drives the scan's clock, because the cutoff it judges is a comparison of
+// instants: a capture survives an erasure only if it is strictly AFTER the erasure's completion. On the wall
+// clock the successor's capture can land on the very tick the erasure completed on (a coarse clock, or two
+// reads in one microsecond), and the scan then rejects the fresh command, so the exact-row assertion at the
+// end saw zero rows. Three distinct instants, anchored near real time (the journal also checks receipt
+// expiry): the old command's capture, the erasure's completion (handed to erase), and the successor's
+// capture. The assertion is unchanged.
+func checkLegacyEnqueueScanErasure(t *testing.T, api *Api, tenant string, erase func(tenant string, completed time.Time)) {
 	t.Helper()
+	base := time.Now().UTC().Truncate(time.Microsecond)
+	completedAt := base.Add(time.Second)
+	var clock atomic.Int64
+	clock.Store(base.UnixNano())
+	api.dispatchNow = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
 	ctx := as(core.WithTenant(context.Background(), tenant), personClaims())
 	create := func(token, device, point string) {
 		t.Helper()
@@ -1433,10 +1452,11 @@ func checkLegacyEnqueueScanErasure(t *testing.T, api *Api, tenant string, erase 
 		if tx.Statement.Table == "commands" && slices.Contains(tx.Statement.Selects, "dispatch_nonce") &&
 			!erased && tx.Error == nil && tx.RowsAffected == 1 {
 			erased = true
-			erase(tenant)
+			erase(tenant, completedAt)
+			clock.Store(completedAt.Add(time.Second).UnixNano())
 		}
 	}))
-	var cursor uint
+	var cursor dispatchScan
 	api.syncDispatchEvidence(context.Background(), 0, &cursor)
 	require.True(t, erased, "erase the tenant after the scan reads the old command")
 
@@ -1445,7 +1465,7 @@ func checkLegacyEnqueueScanErasure(t *testing.T, api *Api, tenant string, erase 
 	api.ControlJournal = nil
 	create("fresh-token", "fresh-device", "fresh-point")
 	api.ControlJournal = journal
-	cursor = 0
+	cursor.after = 0
 	api.syncDispatchEvidence(context.Background(), 0, &cursor)
 	require.NoError(t, journal.Close(context.Background()))
 	require.NoError(t, callbacks.Remove(hook))
@@ -2218,6 +2238,10 @@ func TestEveryCommandWriteSiteStampsControlEvidence(t *testing.T) {
 			continue
 		}
 		fn = strings.TrimSuffix(fn, ".func")
+		if fn == "prepareBatchCommands" {
+			// The insert site stamps only the admitted children.
+			fn = "insertBatchCommands"
+		}
 		if !calls["stampControlEvidence"][fn] {
 			missing = append(missing, fn)
 		}
@@ -2245,9 +2269,9 @@ func TestCommandEntryPointCoverage(t *testing.T) {
 		"decideCommandBatch":    {"CreateCommandBatch", "decideRetry", "dispatchCampaignBatch"},
 		"decideRetry":           {"RetryCommandBatch"},
 		"journalCampaignFiring": {"settleElements"},
-		"journalDispatch":       {"MarkSent", "MarkSentByToken", "ConfirmDispatch", "claimForPull"},
+		"journalDispatch":       {"MarkSent", "MarkSentByToken", "ConfirmDispatch", "claimForPull", "ReserveDispatch"},
 		"rotateDispatch":        {"ConfirmDispatch"},
-		"newDispatchNonce":      {"MarkSent", "MarkSentByToken", "rotateDispatch", "claimForPull"},
+		"newDispatchNonce":      {"MarkSent", "MarkSentByToken", "rotateDispatch", "claimForPull", "ReserveDispatch"},
 		"claimForPull":          {"PullCommands"},
 	}
 	names := make([]string, 0, len(inventory))

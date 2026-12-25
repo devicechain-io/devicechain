@@ -3,13 +3,13 @@
 
 package bootstrap
 
-// testdata/area_config_keys_v1.16.0.json freezes the per-area decoding schema at
-// v1.16.0: {"areas":{"<area>":{"retired":{path:reason},"tree":NODE}}}, using
+// testdata/area_config_keys_v1.18.0.json freezes the per-area decoding schema at
+// v1.18.0: {"areas":{"<area>":{"retired":{path:reason},"tree":NODE}}}, using
 // the same NODE shape as the instance snapshot. The per-area documents are the
 // dct-<instance>-config ConfigMap entries, each decoded strictly by its area's
 // typed config. An old pod must START against the new release's rendered config.
 //
-// REGENERATION RECIPE: git worktree add <temp-dir> v1.16.0 (or the new snapshot
+// REGENERATION RECIPE: git worktree add <temp-dir> v1.18.0 (or the new snapshot
 // tag). In that worktree, add a throwaway main package importing every
 // backend/services/*/config package. Reflect over each area's root
 // New<X>Configuration() type following encoding/json decoding rules: use the json
@@ -31,21 +31,21 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"helm.sh/helm/v3/pkg/chart"
-	"helm.sh/helm/v3/pkg/releaseutil"
 	"sigs.k8s.io/yaml"
 )
 
-const areaConfigSnapshotTag = "v1.16.0"
+const areaConfigSnapshotTag = "v1.18.0"
 
-// instanceConfigSnapshotTag names the tag of instance_config_keys_v1.16.0.json.
-const instanceConfigSnapshotTag = "v1.16.0"
+// instanceConfigSnapshotTag names the tag of instance_config_keys_v1.18.0.json.
+const instanceConfigSnapshotTag = "v1.18.0"
 
 func loadV130AreaConfigSnapshot(t *testing.T) map[string]v130ConfigSnapshot {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/area_config_keys_v1.16.0.json")
+	raw, err := os.ReadFile("testdata/area_config_keys_v1.18.0.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,13 +56,18 @@ func loadV130AreaConfigSnapshot(t *testing.T) map[string]v130ConfigSnapshot {
 		t.Fatal(err)
 	}
 	if len(snapshot.Areas) == 0 {
-		t.Fatal("v1.16.0 area config snapshot has no areas")
+		t.Fatal("v1.18.0 area config snapshot has no areas")
 	}
 	return snapshot.Areas
 }
 
+// The compatibility matrices share parsing for the same chart and values.
+// The cached strings stay private and callers get their own bytes.
+var areaConfigMemo sync.Map // renderMemoKey -> func() (map[string]string, error)
+
 func renderAreaConfigDocuments(t *testing.T, ch *chart.Chart, vals map[string]interface{}) map[string][]byte {
 	t.Helper()
+	key, keyable := renderMemoKey(ch, vals)
 	manifest, err := renderChartClientSide(t.Context(), ch, vals)
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +82,26 @@ func renderAreaConfigDocuments(t *testing.T, ch *chart.Chart, vals map[string]in
 		}
 	}
 	want := fmt.Sprintf("dct-%s-config", id)
-	for _, doc := range releaseutil.SplitManifests(manifest) {
+	parse := func() (map[string]string, error) {
+		return areaConfigData(manifest, want)
+	}
+	if keyable {
+		memo, _ := areaConfigMemo.LoadOrStore(key, sync.OnceValues(parse))
+		parse = memo.(func() (map[string]string, error))
+	}
+	data, err := parse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(map[string][]byte, len(data))
+	for area, raw := range data {
+		out[area] = []byte(raw)
+	}
+	return out
+}
+
+func areaConfigData(manifest, want string) (map[string]string, error) {
+	for _, doc := range splitManifests(manifest) {
 		var obj struct {
 			Kind     string `json:"kind"`
 			Metadata struct {
@@ -86,19 +110,13 @@ func renderAreaConfigDocuments(t *testing.T, ch *chart.Chart, vals map[string]in
 			Data map[string]string `json:"data"`
 		}
 		if err := yaml.Unmarshal([]byte(doc), &obj); err != nil {
-			t.Fatalf("decoding rendered manifest: %v", err)
+			return nil, fmt.Errorf("decoding rendered manifest: %w", err)
 		}
-		if obj.Kind != "ConfigMap" || obj.Metadata.Name != want {
-			continue
+		if obj.Kind == "ConfigMap" && obj.Metadata.Name == want {
+			return obj.Data, nil
 		}
-		out := make(map[string][]byte, len(obj.Data))
-		for area, raw := range obj.Data {
-			out[area] = []byte(raw)
-		}
-		return out
 	}
-	t.Fatalf("no rendered area configuration ConfigMap %q", want)
-	return nil
+	return nil, fmt.Errorf("no rendered area configuration ConfigMap %q", want)
 }
 
 func TestAreaConfigDocumentsDecodeOnV130(t *testing.T) {
@@ -114,7 +132,7 @@ func TestAreaConfigDocumentsDecodeOnV130(t *testing.T) {
 		for name, raw := range renderAreaConfigDocuments(t, ch, vals) {
 			area, ok := snapshot[name]
 			if !ok {
-				t.Logf("skipping post-v1.16.0 area %q: no v1.16.0 pod exists for it", name)
+				t.Logf("skipping post-v1.18.0 area %q: no v1.18.0 pod exists for it", name)
 				continue
 			}
 			seen[name] = true
@@ -131,7 +149,7 @@ func TestAreaConfigDocumentsDecodeOnV130(t *testing.T) {
 				nonEmpty++
 			}
 			if paths := unknownV130ConfigPaths(doc, area.Tree, area.Retired, ""); len(paths) != 0 {
-				t.Errorf("area %q has unknown v1.16.0 configuration keys: %s; a v1.16.0 pod of that area decodes the document strictly and refuses an unknown key, so a key added after v1.16.0 must be left out of the document while at its default", name, strings.Join(paths, ", "))
+				t.Errorf("area %q has unknown v1.18.0 configuration keys: %s; a v1.18.0 pod of that area decodes the document strictly and refuses an unknown key, so a key added after v1.18.0 must be left out of the document while at its default", name, strings.Join(paths, ", "))
 			}
 		}
 	}

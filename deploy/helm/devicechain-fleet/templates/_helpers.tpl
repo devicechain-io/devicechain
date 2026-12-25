@@ -2,7 +2,7 @@
 Copyright The DeviceChain Authors
 SPDX-License-Identifier: Apache-2.0
 
-Named templates for the Preview devicechain-fleet chart.
+Named templates for the devicechain-fleet chart.
 
 Every object this chart renders has a FIXED name rather than one derived from the
 release name. The fleet manager is a per-cluster singleton: its FleetManager
@@ -20,11 +20,15 @@ app.kubernetes.io/component: fleet-manager
 {{- end -}}
 
 {{- define "dcfleet.labels" -}}
+{{- $version := .Chart.Version -}}
+{{- with .Values.observerImage -}}
+{{- $version = trimPrefix "v" .tag -}}
+{{- end -}}
 {{ include "dcfleet.selectorLabels" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/part-of: devicechain
-helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name $version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
 {{- end -}}
 
 {{/*
@@ -35,7 +39,7 @@ different binary from the one that was installed. The schema already restricts t
 shape of each part; this refuses the one case a schema default cannot, an omitted tag.
 */}}
 {{- define "dcfleet.image" -}}
-{{- $img := .Values.image -}}
+{{- $img := .Values.observerImage | default .Values.image -}}
 {{- if not $img.tag -}}
 {{- fail "image.tag is required: set it to the release tag of the operator image, for example --set image.tag=v1.17.0" -}}
 {{- end -}}

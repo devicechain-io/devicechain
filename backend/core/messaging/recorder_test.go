@@ -5,7 +5,6 @@ package messaging
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -404,47 +403,43 @@ func TestTheCaptureListsEveryCapturedStreamOfItsInstance(t *testing.T) {
 	require.False(t, ok)
 }
 
-// GUARD: kills "Final is never true". The record func is told, on each delivery of an
-// advisory, whether it is the capture durable's LAST: that is the one delivery on which an
-// error is no longer retried, so the func must turn a failure into a counted loss. Here the
-// func fails on every delivery it is not told is final — so the advisory is redelivered
-// MaxDeliver times, Final is false on the first MaxDeliver-1 and true on the MaxDeliver-th,
-// and the "lost" it returns then is counted and the advisory acked off the work queue.
-func TestTheCaptureDurablesLastDeliveryIsFinal(t *testing.T) {
+func TestRecorderRetryCoexistsWithOldConsumer(t *testing.T) {
 	srv := startEmbeddedServer(t)
-	var mu sync.Mutex
-	var finals []bool
-	build := func(*NatsManager) (MaxDeliveryFunc, error) {
-		return func(_ context.Context, d MaxDelivery) (MaxDeliveryOutcome, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			finals = append(finals, d.Final)
-			if !d.Final {
-				return "", errors.New("the dead-letter stream is refusing writes")
-			}
-			return MaxDeliveryLost, nil
-		}, nil
-	}
-	seen := func() []bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(finals)
-	}
-	nmgr, readers := recorderRig(t, srv, uniqueArea("final"), build, streams.RaiseAlarm)
-	exhaust(t, nmgr, readers[0], streams.RaiseAlarm)
-	keepPulling(t, readers[0])
-
-	waitWithin(t, 20*time.Second, "every delivery of the advisory", func() bool {
-		return len(seen()) >= MaxDeliver
+	area := uniqueArea("rolling")
+	capture := StreamName("test", streams.MaxDeliveries)
+	durable := DurableName("test", area, streams.MaxDeliveries)
+	subject := AdvisorySubject(StreamName("test", streams.RaiseAlarm), DurableName("test", area, streams.RaiseAlarm))
+	old, err := nats.Connect(srv.ClientURL())
+	require.NoError(t, err)
+	defer old.Close()
+	js, err := old.JetStream()
+	require.NoError(t, err)
+	_, err = js.AddStream(&nats.StreamConfig{
+		Name: capture, Subjects: StreamSubjects("test", streams.MaxDeliveries), Retention: nats.WorkQueuePolicy,
 	})
-	want := make([]bool, MaxDeliver)
-	want[MaxDeliver-1] = true
-	require.Equal(t, want, seen(), "Final must be false on every delivery but the MaxDeliver-th")
-	waitWithin(t, 3*time.Second, "the capture stream to empty", func() bool { return captureHeld(t, nmgr) == 0 })
-	stream := StreamName("test", streams.RaiseAlarm)
-	require.Equal(t, 1.0, testutil.ToFloat64(nmgr.metrics.maxDeliveryRecords.WithLabelValues(stream, "lost")))
-	time.Sleep(1500 * time.Millisecond)
-	require.Len(t, seen(), MaxDeliver, "the advisory was delivered again after its final delivery was acked")
+	require.NoError(t, err)
+	oldConfig := nats.ConsumerConfig{
+		Durable: durable, AckPolicy: nats.AckExplicitPolicy, AckWait: time.Second, MaxDeliver: MaxDeliver,
+		MaxAckPending: readerMaxAckPending, FilterSubjects: []string{subject},
+	}
+	created, err := js.AddConsumer(capture, &oldConfig)
+	require.NoError(t, err)
+	warm, err := js.PullSubscribe("", durable, nats.Bind(capture, durable))
+	require.NoError(t, err)
+	defer warm.Unsubscribe()
+
+	nmgr, _ := recorderRig(t, srv, area, recordNothing, streams.RaiseAlarm)
+	rebound, err := js.AddConsumer(capture, &oldConfig)
+	require.NoError(t, err, "an old pod must still be able to provision the shared durable")
+	require.Equal(t, created.Created, rebound.Created)
+	require.Equal(t, created.Config, rebound.Config)
+	cold, err := js.PullSubscribe("", durable, nats.Bind(capture, durable))
+	require.NoError(t, err)
+	defer cold.Unsubscribe()
+	retry, err := js.ConsumerInfo(capture, nmgr.recorderRetry.durable)
+	require.NoError(t, err)
+	require.Equal(t, -1, retry.Config.MaxDeliver)
+	require.Equal(t, RecorderRetrySubject("test", area), retry.Config.FilterSubject)
 }
 
 // GUARD: kills "ExecuteStop does not stop the recorder". Stop must join the recorder — before
@@ -521,4 +516,52 @@ func TestAFinalDeliveryKeptInProgressIsNotExhausted(t *testing.T) {
 	time.Sleep(2500 * time.Millisecond)
 	require.Empty(t, rec.all(), "an acked final delivery is not recorded")
 	require.Zero(t, captureHeld(t, nmgr))
+}
+
+func TestRecoverFinal(t *testing.T) {
+	for _, tc := range []struct {
+		outcome              MaxDeliveryOutcome
+		recordErr, repairErr error
+		missing, wantRepair  bool
+	}{
+		{outcome: MaxDeliveryLettered, wantRepair: true},
+		{outcome: MaxDeliveryLost, wantRepair: true},
+		{outcome: MaxDeliveryLost, repairErr: context.Canceled, wantRepair: true},
+		{outcome: MaxDeliveryLettered, recordErr: context.Canceled},
+		{outcome: MaxDeliveryLettered, missing: true},
+		{outcome: MaxDeliveryGone, missing: true},
+		{outcome: MaxDeliveryTenantDeleted}, {outcome: MaxDeliveryUnattributable},
+		{outcome: MaxDeliveryNotLettered}, {outcome: MaxDeliveryReplayCovered}, {outcome: maxDeliveryMalformed},
+	} {
+		ack := &progressAck{}
+		d := MaxDelivery{Suffix: streams.DeviceOwnership, Final: true,
+			Advisory: NewConsumedMessage("advisory", nil, MaxDeliver, nil, ack)}
+		if !tc.missing {
+			d.Original = &nats.RawStreamMsg{}
+		}
+		recorded, repaired := false, false
+		record := func(context.Context, MaxDelivery) (MaxDeliveryOutcome, error) {
+			recorded = true
+			return tc.outcome, tc.recordErr
+		}
+		repair := func(ctx context.Context, d MaxDelivery) error {
+			repaired = true
+			require.True(t, recorded)
+			_, bounded := ctx.Deadline()
+			require.True(t, bounded)
+			require.Positive(t, ack.progress, "the first store call must have a fresh ACK window")
+			require.Error(t, d.Advisory.Ack())
+			require.Zero(t, ack.acks, "advisory acknowledged before storage")
+			return tc.repairErr
+		}
+		run := withFinalRepairs(record, map[string]func(context.Context, MaxDelivery) error{d.Suffix: repair})
+		outcome, err := run(t.Context(), d)
+		if tc.recordErr != nil {
+			require.ErrorIs(t, err, tc.recordErr)
+		} else {
+			require.ErrorIs(t, err, tc.repairErr)
+		}
+		require.Equal(t, tc.outcome, outcome)
+		require.Equal(t, tc.wantRepair, repaired, "outcome %q", tc.outcome)
+	}
 }

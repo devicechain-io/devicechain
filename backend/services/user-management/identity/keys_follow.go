@@ -26,6 +26,10 @@ const (
 // its row snapshot and its secret resolve. It does not diagnose a broken seal.
 var errSigningKeyChanged = errors.New("the active signing key changed while following; retry")
 
+// ErrSigningKeysUnconfirmed is the provider realm's answer when its last read of the key
+// store failed. The keys it holds may have been rotated out since.
+var ErrSigningKeysUnconfirmed = errors.New("the signing keys could not be confirmed")
+
 // followSigningKeys shares one minimum interval across tokens, JWKS and the periodic
 // pass. It only reads: a missing or corrupt row must never trigger a mint or prune.
 func (m *Manager) followSigningKeys(ctx context.Context) (changed bool, err error) {
@@ -38,6 +42,7 @@ func (m *Manager) followSigningKeys(ctx context.Context) (changed bool, err erro
 	m.lastFollowAttempt = now
 	missingKid := ""
 	defer func() {
+		m.lastFollowErr = err
 		if err != nil {
 			if m.followFailures != nil {
 				m.followFailures.Inc()

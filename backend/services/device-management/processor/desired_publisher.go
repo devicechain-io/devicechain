@@ -8,7 +8,6 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/messaging"
-	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
 )
@@ -36,19 +35,31 @@ func NewDesiredConfigurationWriter(writer messaging.MessageWriter, failures prom
 
 // PublishDesiredConfiguration implements model.DeviceDesiredPublisher.
 func (w *DesiredConfigurationWriter) PublishDesiredConfiguration(ctx context.Context, deviceToken string,
-	rev *model.DeviceConfigurationRevision) {
-	body, err := ota.EncodeConfigRevision(rev.Revision, rev.Digest, rev.Document)
+	rev *model.DeviceConfigurationRevision) model.DesiredPublishOutcome {
+	msg, err := model.DesiredConfigurationMessage(ctx, rev)
 	if err != nil {
 		// A revision that cannot be framed intact (a stored document that no longer hashes to its
 		// digest, or one over the wire cap) is never sent in a form the device would mis-handle.
 		log.Error().Err(err).Str("device", deviceToken).Int64("revision", rev.Revision).
 			Msg("Not delivering a configuration revision that cannot be framed intact.")
 		countFactFailure(w.failures)
-		return
+		return model.DesiredNotSent
 	}
-	if err := w.writer.WriteToDevice(ctx, deviceToken, messaging.Message{Value: body}); err != nil {
+	// The writer owns the turn, the connection wait and the request.
+	_, notSent, err := messaging.WriteTracked(ctx, w.writer, deviceToken, msg)
+	if err != nil {
 		log.Error().Err(err).Str("device", deviceToken).Int64("revision", rev.Revision).
 			Msg("Unable to publish a configuration revision; the device picks it up at its next sync.")
 		countFactFailure(w.failures)
+		if notSent {
+			return model.DesiredNotSent
+		}
+		return model.DesiredPublishUnknown
 	}
+	// WriteToDevice waits for JetStream's PubAck. A cancelled caller
+	// alone neither stops that write nor counts as a publish failure.
+	if ctx.Err() != nil {
+		return model.DesiredPublishUnknown
+	}
+	return model.DesiredSentAndFlushed
 }

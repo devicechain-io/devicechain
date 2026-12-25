@@ -233,7 +233,7 @@ PASS  the read-only customer user cannot send a command (refused: FORBIDDEN)
 ./tour.sh sites/site-b.env down
 ```
 
-会停止模拟设备。租户保留。删除租户会立即撤销访问权限，但它的令牌至少会被保留 12 小时才能再次使用，并且仍有成员的租户会被拒绝删除。参见[租户删除](../deployment/tenant-deletion.md)。要立即从零重新运行导览，请用 `dcctl destroy local <instance>` 销毁实例并重新引导一个新的，或者给站点文件换上新的租户令牌。
+会停止模拟设备。租户保留。删除租户会立即撤销访问权限，并永久停用其令牌。仍有成员的租户无法删除。参见[租户删除](../deployment/tenant-deletion.md)。要立即从零重新运行导览，请用 `dcctl destroy local <instance>` 销毁实例并重新引导一个新的，或者给站点文件换上新的租户令牌。
 
 ## 下一步 {#where-to-go-next}
 

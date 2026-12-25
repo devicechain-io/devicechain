@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -16,6 +17,7 @@ import (
 // pagingResolver is a fake GroupTargetResolver that serves a fixed member list in keyset
 // pages, recording how it was walked.
 type pagingResolver struct {
+	mu      sync.Mutex // Tenant workers and concurrent passes share the call record.
 	members []string
 	pages   int
 	// rejectWith, when set, makes the FIRST call answer a decided refusal.
@@ -34,9 +36,11 @@ type pagingResolver struct {
 
 func (r *pagingResolver) ResolveGroupTargets(ctx context.Context, groupToken string,
 	version *int32, afterCursor string, limit int) (*GroupTargetPage, error) {
+	r.mu.Lock()
 	r.pages++
 	r.lastVersionAsked = version
 	r.versionSeen = true
+	r.mu.Unlock()
 	if r.rejectWith != "" {
 		return &GroupTargetPage{Rejected: true, Code: "GROUP_NOT_A_DEVICE_GROUP", Reason: r.rejectWith}, nil
 	}

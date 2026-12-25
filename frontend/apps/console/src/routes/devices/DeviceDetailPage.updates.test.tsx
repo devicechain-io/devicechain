@@ -32,7 +32,7 @@ vi.mock('@devicechain/client', async (importOriginal) => {
 });
 vi.mock('react-router-dom', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-router-dom')>();
-  return { ...actual, useNavigate: () => vi.fn(), useParams: () => ({ token: 'dev-1' }) };
+  return { ...actual, useParams: () => ({ token: 'dev-1' }) };
 });
 vi.mock('@/auth/AuthProvider', () => ({
   useAuth: () => ({
@@ -114,14 +114,14 @@ describe('the Updates tab', () => {
   it('is absent while the area is not known to be deployed', async () => {
     setAccess({ status: 'unknown', present: false, canRead: false, canWrite: false });
     renderPage();
-    await screen.findByRole('tab', { name: 'Commands' });
+    await screen.findByRole('tab', { name: 'Overview' });
     expect(screen.queryByRole('tab', { name: 'Updates' })).toBeNull();
   });
 
   it('is absent for a caller who cannot read artifacts', async () => {
     setAccess({ canRead: false, canWrite: false });
     renderPage();
-    await screen.findByRole('tab', { name: 'Commands' });
+    await screen.findByRole('tab', { name: 'Overview' });
     expect(screen.queryByRole('tab', { name: 'Updates' })).toBeNull();
   });
 });

@@ -47,9 +47,9 @@ title: 指标参考
 | `command_delivery_responses_refused_total` | 因发布的设备并不拥有其所指指令而被拒绝的设备响应。预期为零：要么某设备在替另一设备应答，要么分发把指令发给了错误的设备。 |
 | `command_delivery_stranded_observed_total` | 发现停留在 SENT 且没有结果的指令，其停留时间超过平台仍可能在重试的时长。 |
 | `command_response_lost_not_actionable_total` | 此消费者不予处理的死信指令响应，因为其原因表明平台拒绝写入该应答，而不是尝试后失败。没有任何内容被结算：没有需要记录的丢失结果，所指指令可能仍然有效。若某个无人预料的原因出现速率上升，值得关注，因为此门默认刻意关闭。 |
-| `command_response_lost_not_answerable_total` | 死信响应所对应的指令所处状态已无法被响应结算：它已经通过其他方式到达终态，或在应答丢失后已重新变为活跃（重新分发或被扣留）。两种情况都不会写入任何内容，因为迟到的死信不得覆盖真实发生的结果，也不得使平台仍打算投递的指令失败。 |
+| `command_response_lost_not_answerable_total` | 指令状态未变。指令不处于 SENT 或 PARKED 状态，设备或下发标识不匹配，或旧版死信缺少下发标识。响应仍可在死信中查看。 |
 | `command_response_lost_settled_total` | 因设备对其的应答被死信化而被驱动到终态的指令，使平台丢失了响应的指令不再看起来仍在进行中。 |
-| `command_response_lost_unsettled_total` | 耗尽所有投递尝试，但其指令的处置未被写入的死信响应。这些指令在 TTL 之前一直显示为进行中，随后过期为 TIMEOUT，错误地归咎于确实应答了的设备。 |
+| `command_response_lost_unsettled_total` | 写入尝试次数已用尽，或旧版死信中的响应被截断，无法核实下发标识。将超时归因于设备未响应之前，请先检查死信。 |
 | `control_evidence_devices_total{path, outcome}` | 命令入队时向控制准入询问过的设备数，按入队路径（`single`、`batch`、`retry`、`campaign`、`proposal`）和得到的结果统计：`recorded`（回答已随命令保存）、`unavailable`（无法读取任何回答，命令在没有回答的情况下入队）、`not_found`，或 `shortcircuit`（未询问：最近两秒内的回答表明租户没有任何声明，因此命令保存 `ADMITTED` 和代数 `0`）。仅为证据：任何回答都不会拒绝或延迟命令。在滚动升级期间设备管理仍是旧版本时，出现 `unavailable` 属于正常情况；此后如果占比持续存在，说明命令投递无法读取其回答。参见[控制保持](../guides/control-holds.md#command-evidence)。 |
 
 ## 设备管理 {#device-management}
@@ -77,7 +77,7 @@ title: 指标参考
 | `alarm_events_quarantined` | Gauge。无法解码或编码的已存储事件数。事件及错误保留在数据库中，在操作员修复前不会重试。 |
 | `callout_in_flight` | 此刻正在授权的设备认证标注请求。 |
 | `callout_refused_busy_total` | 因达到并发上限而以通用拒绝回应的设备认证标注请求。 |
-| `config_reports_rejected_total{reason}` | device-management 拒绝的 [device-reports 主题](../guides/connecting-a-device.md#reserved-device-topics)消息：`malformed`（无法解码）、`throttled`（在单设备冷却期内的 sync）、`unattributable`（主题中没有租户或设备）、`unknown_device`、`unknown_revision`、`digest_mismatch`、`stale`（比已记录的更旧）和 `device_disabled`（设备已被[停用](../guides/device-credentials.md#disabling-a-device)）。某一批设备持续产生此类拒绝，说明设备端存在缺陷。 |
+| `config_reports_rejected_total{reason}` | device-management 拒绝的 [device-reports 主题](../guides/connecting-a-device.md#reserved-device-topics)消息：`malformed`（无法解码）、`throttled`（在单设备冷却期内的 sync）、`unattributable`（主题中没有租户或设备）、`unknown_device`、`unknown_revision`、`digest_mismatch`、`stale`（比已记录的更旧）`device_disabled`（设备已被[停用](../guides/device-credentials.md#disabling-a-device)）和 `replaced_unit`（更换硬件后，无法证明来自当前在役设备的 [eSIM 报告](../reference/device-protocol.md#esim-inventory)；每条也会以该设备的名义写入死信）。某一批设备持续产生此类拒绝，说明设备端存在缺陷。 |
 | `credential_misconfigured_total{path}` | 因存储的密钥永远无法匹配而被拒绝的设备凭据检查：未存储任何密钥，或其摘要由与本实例根密钥所派生的不同密钥生成（最可能是数据库被恢复到了错误的根密钥旁）。path="connect" 是 MQTT 认证标注，path="event" 是逐事件检查。错误密码不在此计数。 |
 | `device_reports_dead_lettered_total` | 因无法理解或引用了设备没有的配置修订而写入死信流的设备消息。使用 `dcctl dead-letters` 查看。 |
 | `live_subscription_dropped_total{suffix}` | 计数器。因订阅者跟不上而被丢弃的实时值，按订阅所跟随的流区分。此处 `suffix` 为 `alarm-events`，对应 `alarmStream` 订阅。速度慢的查看者会丢失它来不及接收的实时值；已存储的内容不受影响，普通查询仍会返回同样的历史。来自单个查看者的稳定速率通常意味着某个控制台标签页或客户端卡住了，或网络链路较差。许多查看者同时出现，则说明该 Pod 过载。`event-management` 为其测量订阅导出同一指标（`suffix` 为 `resolved-events`），`event-processing` 为检测订阅导出（`derived-events`），各自使用自己的前缀。 |
@@ -278,7 +278,7 @@ title: 指标参考
 | --- | --- |
 | `bad_requests_total` | 格式错误的 /rd 请求（例如没有位置的注册项请求）。 |
 | `coap_requests_total{code}` | 由 L0 健康探针处理的传输层 CoAP 请求，按响应码区分。/rd 注册结果由注册/更新/注销/过期计数器计量。 |
-| `command_drain_claim_errors_total` | 因无法与指令投递确立所有权而未分发的积压指令（失败即关闭；稍后按顺序重试）。 |
+| `command_drain_claim_errors_total` | 因无法与指令投递确立所有权而未分发的积压指令（失败即关闭；稍后重试）。 |
 | `command_drain_claims_lost_total` | 被另一个分发器或投递扫描先领取，因此此次排空没有分发的积压指令：避免了一次重复驱动，不是故障。 |
 | `command_drain_errors_total` | 失败的排空获取；设备保持在线期间，短暂延迟后重试。 |
 | `command_park_errors_total` | 无法投递且无法交还给指令投递的指令；保持未确认以便重投递时重试，并一直停留在 SENT，直到某次成功。 |
@@ -286,7 +286,7 @@ title: 指标参考
 | `command_park_skipped_total` | 因没有接入暂存器，或投递信封没有携带分发 nonce 而未被交还的无法投递指令；它们保持 SENT 并等到 TTL。 |
 | `command_response_publish_failures_total` | 本地重试后仍无法发布到 command-responses 的指令结果（操作已执行，因此指令不会被重投递；它将 TIMEOUT）。 |
 | `commands_attempted_total{op}` | 分发到在线设备的 LwM2M 指令（= 成功 + 失败），按操作区分。 |
-| `commands_drained_total` | 由一次排空按从旧到新的顺序分发到在线设备的积压（被扣留或暂存）指令。 |
+| `commands_drained_total` | 由一次排空分发到在线设备的积压（被扣留或暂存）指令。 |
 | `commands_poison_total` | 因无法处理而丢弃的指令（主题中没有可解析的租户，或信封无法解码）。 |
 | `commands_served_offline_total` | 发给此适配器所服务设备、但没有在线连接的指令：暂存在指令投递中并在设备下次唤醒时排空，或在设备始终不唤醒时于 TTL 处 EXPIRED。 |
 | `commands_succeeded_total{op}` | 设备以 2.xx 确认的 LwM2M 指令，按操作区分。 |
@@ -356,7 +356,7 @@ title: 指标参考
 | `dead_letters_unstorable_total` | 此消费者无法理解的死信消息：没有可解析的租户，或正文不是信封。它们被确认并计数而不重试，因为重投递不会让格式错误的消息变得可解析。 |
 | `dead_letters_unstored_total` | 耗尽所有投递尝试仍未被存储的死信：存储不可达的时间超过了重试持续的时间。它们所描述的失败现在不被记录在任何地方，而这正是此消费者存在要防止的唯一一件事。 |
 
-这些指标统计租户删除协调器，它从每个存储系统中擦除已删除租户的数据，然后释放其令牌。它们都不带租户标签。如何解读请参阅[租户删除](./tenant-deletion.md#blocked-store)。
+这些指标统计租户删除协调器，它从每个存储系统中擦除已删除租户的数据，然后记录删除完成。它们都不带租户标签。如何解读请参阅[租户删除](./tenant-deletion.md#blocked-store)。
 
 | 指标 | 含义 |
 | --- | --- |
@@ -365,10 +365,10 @@ title: 指标参考
 | `tenant_purge_store_blocked{store,reason}` | 各存储系统阻塞的未完成删除数量，按存储（`rdb`、`tsdb`、`broker`、`kv`、`detect`、`blob`、`other`）和原因（`deferred`：数据仍然存在或仍在写入；`error`：无法向该存储发出请求）区分。`TenantPurgeStoreFailing` 和 `TenantPurgeStoreHolding` 监控它。 |
 | `tenant_purge_store_rows_erased_total{store}` | 各存储为租户删除而擦除的行、对象、消息或键数量：被阻塞存储的进展信号。 |
 | `tenant_purge_store_erase_duration_seconds{store}` | 单次存储擦除调用耗时的直方图。 |
-| `tenant_purge_completed_total` | 已完成的租户删除：所有存储已清空、已稳定并已保留，屏障已解除，令牌已释放。 |
+| `tenant_purge_completed_total` | 统计已完成的租户删除。所有存储均已清空，两个等待期均已结束，数据库仍会拒绝使用已停用令牌的写入。 |
 | `tenant_purge_erased_total` | 已确立的租户数据清除声明：所有存储已清空并已稳定，早于令牌保留期结束。若某个存储再次报告有数据而使声明被撤回，之后又重新确立，则再次计数。 |
 | `tenant_purge_failures_total` | 协调器未能在一轮中推进某个租户删除的次数。下一轮会重试，因此统计的是尝试次数。`TenantPurgeCoordinatorFailing` 监控它。 |
-| `tenant_purge_duration_seconds` | 从租户删除到其令牌被释放的秒数直方图。包含令牌保留时间。 |
+| `tenant_purge_duration_seconds` | 从租户删除到删除完成的秒数直方图。包含隔离期。 |
 | `tenant_purge_clean_duration_seconds` | 从租户删除到最后一个存储报告已清空的秒数直方图。不含随后的稳定等待和令牌保留等待：即擦除本身所用时间。 |
 
 这些指标统计[双重身份验证](../guides/two-factor-authentication.md)。第一个和最后一个是 `MfaVerificationFailuresSustained` 与 `MfaIdentityLocked` 两条告警所监视的。都不带账号或租户标签。
@@ -407,7 +407,7 @@ title: 指标参考
 
 ## 自动化 {#automation}
 
-前缀：`devicechain_automation_`。该服务为可选：运行于 `full` 配置档，或通过 `--enable-area automation` 启用。它提供声明式意图（预览），并运行观察这些意图的协调器。在此版本中，任何意图都不会对设备执行操作，因此这里的指标都不衡量对设备所做的更改。
+前缀：`devicechain_automation_`。该服务随 `full` 配置档运行，也可以通过 `--enable-area automation` 启用。[版本策略](./versioning-policy.md#preview-interfaces)涵盖启用自动化区域、`automationInfo` 查询以及意图管理和观察，包括计划、影子报告和事件。意图升级审核和激活仍处于预览阶段。v2.0 不提供意图激活。这些指标反映观察活动和服务运行状况。
 
 每个自动化 Pod 每 15 秒执行一轮：认领到期的已发布意图并逐个评估，每个 Pod 同时最多评估两个。`intent_evaluations_total` 按结束方式统计每次评估；它的所有序列从 Pod 启动起就以零值存在。`AutomationBrokerAcceptedAnonymousClient`、`IntentReconcilerBoundaryNotHeld`、`IntentEvaluationClaimsLost` 和 `IntentEvaluationsStalled` 监视这些指标；每条告警都在[告警手册](./alert-runbook.md)中说明。自动化 Pod 启动时如果发现代理接受匿名客户端，就会拒绝启动，但会先以未就绪状态提供 90 秒的指标，使这次放行被抓取并触发告警；随后它退出并不断重启，原因记录在其日志中。协调器的各轮执行即[维护任务](./observability.md#maintenance-passes) `intent_reconciler`。第二个任务 `intent_plan_prune` 每小时删除一次超过保留期限的已记录评估。
 
@@ -469,6 +469,14 @@ title: 指标参考
 | `db_pool_wait_duration_seconds_total{pool}` | 计数器。调用方等待连接所花的总时间。其速率是同时等待的平均调用方数。 |
 | `db_pool_closed_max_idle_total{pool}` | 计数器。因连接池已持有允许的最多空闲连接而关闭的连接。持续的速率表示空闲上限低于打开上限，连接池在每次突发后都会重新连接。 |
 | `db_pool_closed_max_lifetime_total{pool}` | 计数器。达到一小时最长存活时间后关闭的连接。缓慢而稳定的速率是正常的。 |
+
+### 会话级咨询锁 {#advisory-session-locks}
+
+必须一次只在一个副本上运行的后台任务，会在数据库中持有一个会话锁。一次运行结束时，服务释放该锁，并在把连接归还连接池之前确认已释放。如果无法确认，服务会改为关闭该连接，数据库在该会话结束时释放锁。该次运行仍报告其自身结果，因此清理失败但已完成的运行，在其任务指标中仍计为已完成。此计数器负责记录这类失败。
+
+| 指标 | 含义 |
+| --- | --- |
+| `devicechain_rdb_advisory_session_cleanup_failures_total{reason}` | 计数器。运行结束时无法确认的锁释放次数。释放语句失败或超时时 `reason` 为 `error`，会话已不再持有该锁时为 `not_held`。预期为零。出现 `error` 时，锁可能要等到数据库会话结束才会释放。锁仍被持有时，其他副本可能跳过本次运行。如果 `error` 持续增加，请查看服务日志中是否有释放锁超时或连接错误。 |
 
 ### 跨服务客户端 {#cross-service-client}
 

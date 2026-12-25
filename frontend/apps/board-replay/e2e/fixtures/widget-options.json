@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 2,
+  "title": "Widget options",
+  "canvas": {
+    "grid": {
+      "columns": 12,
+      "minCellSize": 56,
+      "gutter": 8,
+      "padding": 0
+    },
+    "breakpoints": {
+      "base": 0
+    },
+    "sizing": "fill"
+  },
+  "slots": {
+    "source": {
+      "type": "device",
+      "defaultBinding": {
+        "kind": "device",
+        "deviceToken": "energy-source"
+      }
+    },
+    "detail": {
+      "type": "device",
+      "defaultBinding": {
+        "kind": "device",
+        "deviceToken": "detail-initial"
+      }
+    }
+  },
+  "widgets": [
+    {"id": "opts-latest", "type": "latest-card", "layout": {"base": {"mode": "grid", "col": 0, "row": 0, "cols": 4, "rows": 3}}, "options": {"title": "Latest power", "showBandLabel": true, "thresholds": [{"value": 500, "level": "major", "label": "Check cooling"}]}, "datasource": {"kind": "slot", "slot": "detail", "measurements": ["power"]}},
+    {"id": "opts-gauge", "type": "gauge", "layout": {"base": {"mode": "grid", "col": 4, "row": 0, "cols": 4, "rows": 3}}, "options": {"title": "Power gauge", "min": 0, "max": 1000, "showBandLabel": true, "thresholds": [{"value": 500, "level": "major", "label": "Check cooling"}]}, "datasource": {"kind": "slot", "slot": "detail", "measurements": ["power"]}},
+    {"id": "opts-stat", "type": "stat-card", "layout": {"base": {"mode": "grid", "col": 8, "row": 0, "cols": 4, "rows": 3}}, "options": {"title": "Power statistic", "stat": "last", "showBandLabel": true, "thresholds": [{"value": 500, "level": "major", "label": "Check cooling"}]}, "datasource": {"kind": "slot", "slot": "detail", "measurements": ["power"]}},
+    {"id": "opts-solar-panel", "type": "scada-symbol", "layout": {"base": {"mode": "grid", "col": 0, "row": 3, "cols": 4, "rows": 3}}, "options": {"title": "Solar panel", "energySymbol": "solar-panel", "thresholds": [{"value": 500, "level": "major"}], "selectionTarget": "detail"}, "datasource": {"kind": "slot", "slot": "source", "measurements": ["power"]}},
+    {"id": "opts-wind-turbine", "type": "scada-symbol", "layout": {"base": {"mode": "grid", "col": 4, "row": 3, "cols": 4, "rows": 3}}, "options": {"title": "Wind turbine", "energySymbol": "wind-turbine", "thresholds": [{"value": 500, "level": "major"}]}, "datasource": {"kind": "slot", "slot": "source", "measurements": ["power"]}},
+    {"id": "opts-generator", "type": "scada-symbol", "layout": {"base": {"mode": "grid", "col": 8, "row": 3, "cols": 4, "rows": 3}}, "options": {"title": "Generator", "energySymbol": "generator", "thresholds": [{"value": 500, "level": "major"}]}, "datasource": {"kind": "slot", "slot": "source", "measurements": ["power"]}},
+    {"id": "opts-transformer", "type": "scada-symbol", "layout": {"base": {"mode": "grid", "col": 0, "row": 6, "cols": 4, "rows": 3}}, "options": {"title": "Transformer", "energySymbol": "transformer", "thresholds": [{"value": 500, "level": "major"}]}, "datasource": {"kind": "slot", "slot": "source", "measurements": ["power"]}},
+    {"id": "opts-inverter", "type": "scada-symbol", "layout": {"base": {"mode": "grid", "col": 4, "row": 6, "cols": 4, "rows": 3}}, "options": {"title": "Inverter", "energySymbol": "inverter", "thresholds": [{"value": 500, "level": "major"}]}, "datasource": {"kind": "slot", "slot": "source", "measurements": ["power"]}},
+    {"id": "opts-grid", "type": "scada-symbol", "layout": {"base": {"mode": "grid", "col": 8, "row": 6, "cols": 4, "rows": 3}}, "options": {"title": "Grid", "energySymbol": "grid", "thresholds": [{"value": 500, "level": "major"}]}, "datasource": {"kind": "slot", "slot": "source", "measurements": ["power"]}},
+    {"id": "opts-meter", "type": "scada-symbol", "layout": {"base": {"mode": "grid", "col": 0, "row": 9, "cols": 4, "rows": 3}}, "options": {"title": "Meter", "energySymbol": "meter", "thresholds": [{"value": 500, "level": "major"}]}, "datasource": {"kind": "slot", "slot": "source", "measurements": ["power"]}},
+    {"id": "opts-heat-pump", "type": "scada-symbol", "layout": {"base": {"mode": "grid", "col": 4, "row": 9, "cols": 4, "rows": 3}}, "options": {"title": "Heat pump", "energySymbol": "heat-pump", "thresholds": [{"value": 500, "level": "major"}]}, "datasource": {"kind": "slot", "slot": "source", "measurements": ["power"]}},
+    {"id": "opts-filter", "type": "scada-symbol", "layout": {"base": {"mode": "grid", "col": 8, "row": 9, "cols": 4, "rows": 3}}, "options": {"title": "Filter", "energySymbol": "filter", "thresholds": [{"value": 500, "level": "major"}]}, "datasource": {"kind": "slot", "slot": "source", "measurements": ["power"]}},
+    {"id": "opts-alarms", "type": "alarm-table", "layout": {"base": {"mode": "grid", "col": 0, "row": 12, "cols": 12, "rows": 6}}, "options": {"title": "Alarm filters", "viewerFilters": true, "maxRows": 3}}
+  ]
+}

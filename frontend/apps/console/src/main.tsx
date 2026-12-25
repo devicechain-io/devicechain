@@ -5,6 +5,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import { ThemeProvider } from '@/components/ThemeProvider';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import { ToastProvider } from '@/components/ui/toast';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
 import { enableSchemaNegotiation } from '@devicechain/client';
@@ -53,19 +54,21 @@ if (!i18n.hasLoadedNamespace('common')) {
 void i18nReady.then(() => root.render(
   <StrictMode>
     <ThemeProvider defaultTheme="dark">
-      <ToastProvider>
-        <AuthProvider>
-          <ConfirmProvider>
-            <BrowserRouter>
-              {/* Inside the router because it retries on navigation, and inside
-                  AuthProvider because it asks over the caller's own session. */}
-              <AreaCapabilityProvider>
-                <App />
-              </AreaCapabilityProvider>
-            </BrowserRouter>
-          </ConfirmProvider>
-        </AuthProvider>
-      </ToastProvider>
+      <TooltipProvider>
+        <ToastProvider>
+          <AuthProvider>
+            <ConfirmProvider>
+              <BrowserRouter>
+                {/* Inside the router because it retries on navigation, and inside
+                    AuthProvider because it asks over the caller's own session. */}
+                <AreaCapabilityProvider>
+                  <App />
+                </AreaCapabilityProvider>
+              </BrowserRouter>
+            </ConfirmProvider>
+          </AuthProvider>
+        </ToastProvider>
+      </TooltipProvider>
     </ThemeProvider>
   </StrictMode>,
 ));

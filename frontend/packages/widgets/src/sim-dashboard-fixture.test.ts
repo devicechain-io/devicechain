@@ -20,7 +20,7 @@ import {
 import { describe, expect, it } from 'vitest';
 
 import { validateDefinitionOptions } from './definition-options';
-import { WIDGET_BINDS_DATASOURCE, WIDGET_CHANNEL } from './registry';
+import { builtinWidgetDescriptors } from './builtin-descriptors';
 
 // ---- The cross-workspace gate --------------------------------------------------
 //
@@ -55,6 +55,10 @@ const TOWERPULSE_ANNEX = 'tp-annex-dashboard';
 // by the generic per-board block and have no pathology of their own.
 const HARBORPULSE = 'hp-dashboard';
 const HARBORPULSE_LOFTS = 'hp-lofts-dashboard';
+// Officepulse's smart-office board. The generic per-board block covers it; the block at the end of
+// this file holds the options that make it that board.
+const OFFICEPULSE = 'op-dashboard';
+const CAMPUSPULSE = 'cp-dashboard';
 
 // Every fixture on disk. The per-board block below walks THIS list rather than a
 // hand-written one, so a board added by any scenario is covered by every generic
@@ -124,7 +128,7 @@ describe('the sim dashboard fixtures', () => {
   // side's manifest/disk equality and by the named tests below failing to read a file
   // that moved.
   it('are exactly the boards this file knows about', () => {
-    expect(fixtureTokens()).toEqual([BUILDINGPULSE, GALLERY, HARBORPULSE, HARBORPULSE_LOFTS, SITEPULSE, STRESS, TOWERPULSE, TOWERPULSE_ANNEX].sort());
+    expect(fixtureTokens()).toEqual(['ap-dashboard', BUILDINGPULSE, CAMPUSPULSE, GALLERY, HARBORPULSE, HARBORPULSE_LOFTS, OFFICEPULSE, SITEPULSE, STRESS, TOWERPULSE, TOWERPULSE_ANNEX].sort());
   });
 
   it('parse without throwing', () => {
@@ -341,12 +345,10 @@ describe('the parsed sim boards', () => {
       // nothing, which is the parser's most quietly degraded case.
       //
       // The check could not be a blanket requirement, because label, image and
-      // entity-selector legitimately carry none. WIDGET_BINDS_DATASOURCE answers it
-      // per type and is exhaustive over WidgetType — it existed one PR later, built
-      // for the config panel, and nobody wired it back here.
+      // entity-selector legitimately carry none. The descriptor declares the policy per widget type.
       it('gives a datasource to every widget type that binds one, and none to the rest', () => {
         for (const widget of parsed(token).widgets) {
-          if (WIDGET_BINDS_DATASOURCE[widget.type]) {
+          if (builtinWidgetDescriptors[widget.type].datasource.mode !== 'none') {
             expect(
               widget.datasource,
               `${widget.id} (${widget.type}) binds no datasource; it renders its frame and ` +
@@ -364,7 +366,7 @@ describe('the parsed sim boards', () => {
 
       it('gives a selection widget the slot it drives', () => {
         for (const widget of parsed(token).widgets) {
-          if (WIDGET_CHANNEL[widget.type] !== 'selection') continue;
+          if (builtinWidgetDescriptors[widget.type].channel !== 'selection') continue;
           expect(widget.options?.selectionTarget, `${widget.id} drives no slot`).toBeTruthy();
         }
       });
@@ -403,12 +405,176 @@ describe('the towerpulse annex board', () => {
 
   it('carries no command widget, so it offers a read-only member no write affordance', () => {
     for (const widget of def().widgets) {
-      expect(WIDGET_CHANNEL[widget.type], `${widget.id} (${widget.type}) is a control (command) widget`).not.toBe('control');
+      expect(builtinWidgetDescriptors[widget.type].channel, `${widget.id} (${widget.type}) is a control (command) widget`).not.toBe('control');
       expect(widget.options?.commandName, `${widget.id} carries a command`).toBeUndefined();
     }
   });
 
   it('is not the operator board re-opened', () => {
     expect(def().widgets.length).toBeLessThan(parsed(TOWERPULSE).widgets.length);
+  });
+});
+
+// The smart-office board is what a facilities manager opens: the options it leans on are the ones
+// that make it that board, so each is held here, and the option schema that gates it is shown to fail
+// on a planted defect (a gate that cannot fail is checking nothing).
+describe('the officepulse board', () => {
+  const def = () => parsed(OFFICEPULSE);
+  const widget = (id: string) => {
+    const found = def().widgets.find((w) => w.id === id);
+    if (!found) throw new Error(`the officepulse board has no widget ${id}`);
+    return found;
+  };
+
+  it('draws electricity and water as hourly sums beside the period before', () => {
+    for (const id of ['op-energy-by-hour', 'op-water-by-hour']) {
+      expect(widget(id).type).toBe('timeseries-chart');
+      expect(widget(id).options).toMatchObject({
+        seriesType: 'bar', bucketStatistic: 'sum', bucketResolution: '60', compareTo: 'previousPeriod',
+      });
+    }
+  });
+
+  it('says in words what each reading means, and lets a viewer narrow and open the alarms', () => {
+    for (const id of ['op-room-temp', 'op-room-air']) {
+      expect(widget(id).options?.showBandLabel, `${id} prints no band`).toBe(true);
+    }
+    expect(widget('op-alarms').options).toMatchObject({ viewerFilters: true, selectionTarget: 'room' });
+  });
+
+  it('opens a room from a row: a table row picks the room slot, and there is no picker to spend a row on', () => {
+    expect(widget('op-rooms').options?.selectionTarget).toBe('room');
+    const room = def().slots?.room;
+    expect(room?.type).toBe('device');
+    expect(room?.scope).toBeUndefined();
+    expect(def().widgets.some((w) => w.type === 'entity-selector')).toBe(false);
+  });
+
+  it('draws one plan with a dot for every room, each reading that room', () => {
+    const spots = widget('op-plan').options?.hotspots as Array<Record<string, unknown>>;
+    expect(spots.length).toBe(8);
+    for (const spot of spots) {
+      expect(spot.deviceToken).toMatch(/^office-/);
+      expect(spot.measurement).toBe('co2');
+      expect(spot).toMatchObject({ labelMode: 'value', unit: 'ppm', action: 'device' });
+      expect(spot.warningAt).toBeUndefined();
+    }
+    expect(widget('op-plan').options).toMatchObject({ selectionTarget: 'room' });
+    expect((widget('op-plan').options?.thresholds as Array<Record<string, unknown>>).every((t) => t.measurement === 'co2' && t.label)).toBe(true);
+  });
+
+  it('counts the people in the building as a total over the room sensors, and reads the energy change as better when lower', () => {
+    expect(widget('op-people-total').type).toBe('fleet-total');
+    expect(widget('op-people-total').datasource).toMatchObject({ kind: 'fleet', target: { kind: 'deviceType' }, measurements: ['occupancy'] });
+    expect(widget('op-energy-total').options?.deltaPolarity).toBe('lowerIsBetter');
+  });
+
+  it('shows no internal token as a title, and gives wide screens their own whole arrangement', () => {
+    for (const w of def().widgets) {
+      expect(String(w.options?.title ?? ''), w.id).not.toMatch(/\bop-|_kwh|_l\b/);
+      expect(w.layout.wide, `${w.id} has no wide placement`).toBeDefined();
+      expect(w.layout.laptop, `${w.id} has no laptop placement`).toBeDefined();
+    }
+    expect(def().canvas.breakpoints.wide).toBeGreaterThan(0);
+    const rows = (bp: string) => Math.max(...def().widgets.map((w) => {
+      const p = (w.layout[bp] ?? w.layout.base) as { row?: number; rows?: number };
+      return (p.row ?? 0) + (p.rows ?? 0);
+    }));
+    expect(rows('laptop')).toBeLessThanOrEqual(13);
+    expect(rows('wide')).toBeLessThanOrEqual(rows('laptop'));
+    expect(rows('base')).toBeGreaterThan(rows('laptop'));
+    expect(widget('op-rooms').layout.wide).not.toEqual(widget('op-rooms').layout.laptop);
+  });
+
+  // The negative control: the same gate the generic block above uses, fed the board with one
+  // planted defect each, must name it.
+  it('fails the option gate on an option no widget reads, and on a wrong type', () => {
+    type OfficeBoard = { widgets: Array<{ id: string; options: Record<string, unknown> }> };
+    const issues = (mutate: (board: OfficeBoard) => void) => {
+      const board = JSON.parse(JSON.stringify(raw(OFFICEPULSE))) as OfficeBoard;
+      mutate(board);
+      return validateDefinitionOptions(parseDashboardDefinition(board)).map((issue) => `${issue.widgetId}:${issue.key}`);
+    };
+    expect(issues(() => {})).toEqual([]);
+    expect(issues((b) => { b.widgets.find((w) => w.id === 'op-energy-by-hour')!.options.compareTooo = 'previousPeriod'; }))
+      .toContain('op-energy-by-hour:compareTooo');
+    expect(issues((b) => { b.widgets.find((w) => w.id === 'op-room-air')!.options.showBandLabel = 'yes'; }))
+      .toContain('op-room-air:showBandLabel');
+  });
+});
+
+describe('the campus energy board', () => {
+  const def = () => parsed(CAMPUSPULSE);
+  const widget = (id: string) => {
+    const found = def().widgets.find((w) => w.id === id);
+    if (!found) throw new Error(`the campus energy board has no widget ${id}`);
+    return found;
+  };
+
+  it('totals only building demand and compares hourly electricity with the previous day', () => {
+    expect(def().canvas.depth).toBe('solid');
+    expect(widget('cp-demand')).toMatchObject({
+      frame: { header: 'hide', elevation: 'raised' },
+      type: 'fleet-total', datasource: { kind: 'fleet', target: { kind: 'deviceType', token: 'cp-building-meter' } },
+    });
+    expect(widget('cp-electricity').options).toMatchObject({
+      seriesType: 'bar', bucketResolution: '60', bucketStatistic: 'sum', compareTo: 'previousPeriod', unit: 'kWh',
+    });
+    expect(widget('cp-electricity-change').options).toMatchObject({ previousPeriodDelta: true, deltaPolarity: 'lowerIsBetter' });
+  });
+
+  it('selects the same building from the plan, ranked list and alarms', () => {
+    for (const id of ['cp-plan', 'cp-buildings', 'cp-alarms']) {
+      expect(widget(id).options?.selectionTarget).toBe('building');
+    }
+    expect(widget('cp-buildings').options).toMatchObject({ sortBy: 'electric_demand', sortDescending: true });
+    const spots = widget('cp-plan').options?.hotspots as Array<Record<string, unknown>>;
+    expect(new Set(spots.map((spot) => spot.deviceToken)).size).toBe(8);
+    for (const spot of spots) {
+      expect(spot).toMatchObject({ action: 'device', measurement: 'building_status' });
+      expect(spot.label).not.toMatch(/^cp-/);
+    }
+    expect(widget('cp-building-load').datasource).toMatchObject({
+      kind: 'slot', slot: 'building', measurements: ['electric_demand', 'demand_limit'],
+    });
+  });
+
+  it('fits two laptop screens and rejects a misspelled chart option', () => {
+    for (const w of def().widgets) {
+      expect(w.layout.wide, w.id).toBeDefined();
+      for (const bp of ['base', 'wide']) {
+        const p = w.layout[bp] as { row: number; rows: number };
+        expect(p.row + p.rows).toBeLessThanOrEqual(16);
+      }
+    }
+    const board = JSON.parse(JSON.stringify(raw(CAMPUSPULSE))) as {
+      widgets: Array<{ id: string; options: Record<string, unknown> }>;
+    };
+    board.widgets.find((w) => w.id === 'cp-electricity')!.options.compareTooo = 'previousPeriod';
+    expect(validateDefinitionOptions(parseDashboardDefinition(board)).map((issue) => `${issue.widgetId}:${issue.key}`))
+      .toContain('cp-electricity:compareTooo');
+  });
+});
+
+describe('the airpulse board', () => {
+  it('selects the same station to compare the last simulated day with demo limits', () => {
+    const board = parsed('ap-dashboard');
+    const widget = (id: string) => board.widgets.find((w) => w.id === id);
+    expect(board.canvas.depth).toBe('solid');
+    expect(board.slots?.station?.type).toBe('device');
+    for (const id of ['ap-map', 'ap-ranking', 'ap-alarms']) {
+      expect(widget(id)?.options?.selectionTarget).toBe('station');
+    }
+    expect(widget('ap-ranking')?.options).toMatchObject({ sortBy: 'air_score', sortDescending: true, pageSize: 12 });
+    expect(widget('ap-alarms')?.options?.viewerFilters).toBe(true);
+    expect(widget('ap-reporting')?.options).toMatchObject({ stat: 'count', fleetMaxAgeSeconds: 60 });
+    expect(widget('ap-score')?.options).toMatchObject({ showBandLabel: true });
+    expect(board.timeRange?.defaultSeconds).toBe(24 * 60);
+    for (const [metric, value] of Object.entries({ ozone: 120, no2: 100, pm25: 25, pm10: 50 })) {
+      const chart = widget(`ap-history-${metric}`);
+      expect(chart?.datasource).toMatchObject({ kind: 'slot', slot: 'station', measurements: [metric] });
+      expect(chart?.options).toMatchObject({ groupBy: 'device', unit: 'µg/m³', thresholds: [{ value }] });
+      expect(chart?.options?.windowSeconds).toBeUndefined();
+    }
   });
 });

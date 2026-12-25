@@ -6,18 +6,24 @@
 // and a widget this console cannot resolve survives as a placeholder that blocks publishing.
 
 import {
-  PALETTE_SCHEMA_VERSION,
+  STATES_SCHEMA_VERSION,
+  duplicateWidget,
+  effectiveLayout,
+  gridFootprintsOverlap,
   lintLayout,
   parseDashboardDefinition,
   serializeDefinition,
   spanLimitsOfLayout,
-  UNKNOWN_WIDGET_TYPE,
   unresolvedWidgets,
 } from '@devicechain/dashboards';
 import { describe, expect, it } from 'vitest';
 import { defaultWidgetRegistry } from '../editor/widgetRegistry';
-import { exportDefinitionJson } from '../editor/exportDefinition';
-import { DASHBOARD_TEMPLATES } from './templates';
+import { exportDefinitionJson, exportTemplate } from '../editor/exportDefinition';
+import en from '@/i18n/locales/en/dashboards.json';
+import de from '@/i18n/locales/de/dashboards.json';
+import es from '@/i18n/locales/es/dashboards.json';
+import zhCN from '@/i18n/locales/zh-CN/dashboards.json';
+import { DASHBOARD_TEMPLATES, templateJson } from './templates';
 import {
   applyBindingChoices,
   buildImportPayload,
@@ -65,6 +71,19 @@ const board = {
 const parsed = () => parseDashboardDefinition(board, { catalog });
 const exists = (have: string[]) => async (_kind: string, token: string) => have.includes(token);
 
+const futureWidget = { deviceToken: 'future-widget-device' };
+const futureBoard = {
+  ...board,
+  futureBoard: { deviceToken: 'future-board-device' },
+  canvas: { futureCanvas: ['future-canvas-device'] },
+  broadcast: {
+    scenes: [{ title: 'Plant', durationSeconds: 10, transition: 'push' }],
+    futureBroadcast: { targetToken: 'future-broadcast-device' },
+  },
+  widgets: [{ ...board.widgets[0], futureWidget }, board.widgets[1]],
+};
+const { schemaVersion: _version, ...futureBoardShape } = futureBoard;
+
 describe('import round trip', () => {
   it('imports an export back to the identical definition', () => {
     const original = parsed();
@@ -91,6 +110,44 @@ describe('import round trip', () => {
     const statuses = await checkBindingRefs(refs, exists([]));
     const bound = applyBindingChoices(prepared.definition, statuses, { press: 'press-9' });
     expect(bound.slots?.press.defaultBinding).toEqual({ kind: 'device', deviceToken: 'press-9' });
+  });
+
+  it('FutureFieldsSurviveImportExportClone', async () => {
+    const imported = prepareImport(JSON.stringify(futureBoard), catalog);
+    const exported = exportDefinitionJson(imported.definition, false);
+    expect(JSON.parse(exported)).toMatchObject(futureBoardShape);
+
+    // Both clone entry points feed stored JSON back into this import flow.
+    const clone = prepareImport(serializeDefinition(imported.definition), catalog);
+    const bindings = await checkBindingRefs(collectBindingRefs(clone.definition), exists(['press-7', 'plant-1']));
+    const ready = applyBindingChoices(clone.definition, bindings, {});
+    const duplicate = duplicateWidget(ready, 'w1')!;
+    const payload = JSON.parse(buildImportPayload(duplicate.definition, 'Plant copy'));
+    expect(payload).toMatchObject({ ...futureBoardShape, title: 'Plant copy', widgets: expect.any(Array) });
+    expect(payload.widgets).toEqual([
+      expect.objectContaining(futureBoard.widgets[0]), expect.objectContaining(futureBoard.widgets[1]),
+      expect.objectContaining({ id: duplicate.id, futureWidget }),
+    ]);
+  });
+
+  it('template export strips unrecognized data and reports the omission', () => {
+    const original = parseDashboardDefinition({
+      ...futureBoard,
+      widgets: [
+        { ...futureBoard.widgets[0], options: { title: 'Temperature', futureOption: 'future-option-device' } },
+        { ...board.widgets[1], type: 'future-widget', opaque: 'future-unresolved-device' },
+      ],
+    }, { catalog });
+    const { json, omittedUnknown } = exportTemplate(original, catalog);
+    expect(omittedUnknown).toBe(true);
+    expect(json).not.toMatch(/future|press-7|plant-1/);
+    const { definition } = prepareImport(json, catalog);
+    expect(definition.widgets).toHaveLength(1);
+    expect(definition.widgets[0].options).toEqual({ title: 'Temperature' });
+    expect(definition.slots?.press.defaultBinding).toBeUndefined();
+    expect(definition.broadcast?.scenes).toEqual(futureBoard.broadcast.scenes);
+    expect(exportDefinitionJson(original, false)).toContain('future-unresolved-device');
+    expect(exportTemplate(parsed(), catalog).omittedUnknown).toBe(false);
   });
 });
 
@@ -170,7 +227,7 @@ describe('foreign bindings', () => {
 
 describe('refusals', () => {
   it('refuses a definition saved by a newer version, with its own code', () => {
-    const text = JSON.stringify({ schemaVersion: PALETTE_SCHEMA_VERSION + 1, title: 'T', widgets: [] });
+    const text = JSON.stringify({ schemaVersion: STATES_SCHEMA_VERSION + 1, title: 'T', widgets: [] });
     expect(() => prepareImport(text, catalog)).toThrow(expect.objectContaining({ code: 'tooNew' }));
   });
 
@@ -342,32 +399,75 @@ describe('the new dashboard', () => {
 });
 
 describe('starter templates', () => {
-  it.each(DASHBOARD_TEMPLATES.map((t) => [t.id, t.json]))('%s is a clean board with no stored entity', (_id, json) => {
-    const prepared = prepareImport(json, catalog);
+  const english = (key: string) => en[key as keyof typeof en];
+  const expectedSlots = {
+    'fleet-overview': ['focus'],
+    'device-detail': ['device'],
+    'alarms-board': [],
+    'smart-building': ['thermostat'],
+    energy: ['meter'],
+    'cold-chain': ['logger'],
+    'indoor-air-quality': ['monitor'],
+    'operations-wallboard': ['primary', 'backup'],
+  };
+
+  it('ships all eight starters', () => {
+    expect(DASHBOARD_TEMPLATES.map((t) => t.id).sort()).toEqual(Object.keys(expectedSlots).sort());
+  });
+
+  it.each(DASHBOARD_TEMPLATES)('$id imports cleanly and can be saved unbound', async (template) => {
+    const prepared = prepareImport(templateJson(template, english), catalog);
     expect(prepared.unresolved).toEqual([]);
     expect(prepared.optionIssues).toEqual([]);
     expect(prepared.concreteSelectors).toBe(0);
     expect(prepared.externalOrigins).toEqual([]);
     expect(prepared.definition.widgets.length).toBeGreaterThan(0);
-    // A template names no entity of its own tenant.
-    for (const ref of collectBindingRefs(prepared.definition)) expect(ref.token).toBeNull();
+    const refs = collectBindingRefs(prepared.definition);
+    expect(refs.map((ref) => ref.slot)).toEqual(expectedSlots[template.id]);
+    const statuses = await checkBindingRefs(refs, () => {
+      throw new Error('unbound template slots must not look up tenant entities');
+    });
+    for (const status of statuses) expect(status.token).toBeNull();
+    const saved = buildImportPayload(applyBindingChoices(prepared.definition, statuses, {}), prepared.definition.title);
+    expect(collectBindingRefs(prepareImport(saved, catalog).definition)).toEqual(refs);
   });
 
-  it.each(DASHBOARD_TEMPLATES.map((t) => [t.id, t.json]))('%s passes the layout lint with no error', (_id, json) => {
-    const { definition } = prepareImport(json, catalog);
+  it.each(DASHBOARD_TEMPLATES)('$id has all gallery and starter text in every locale', (template) => {
+    for (const locale of [en, es, de, zhCN]) {
+      const translate = (key: string) => {
+        const value = locale[key as keyof typeof locale];
+        expect(value, key).toBeTruthy();
+        return value;
+      };
+      translate('template' + template.copy + 'Description');
+      translate('template' + template.copy + 'Devices');
+      const { definition } = prepareImport(templateJson(template, translate), catalog);
+      expect(definition.title).toBe(translate(template.definition.title));
+    }
+  });
+
+  it.each(DASHBOARD_TEMPLATES)('$id fits at 1440, 1024 and 390 pixels', (template) => {
+    const { definition } = prepareImport(templateJson(template, english), catalog);
     const registry = defaultWidgetRegistry();
-    const findings = lintLayout(definition, {
+    const limits = (w: (typeof definition.widgets)[number]) =>
+      spanLimitsOfLayout(registry.descriptor(w.type)?.layout);
+    expect(lintLayout(definition, {
       columns: definition.canvas.grid.columns,
-      spanLimitsOf: (w) => (w.type === UNKNOWN_WIDGET_TYPE ? undefined : spanLimitsOfLayout(registry.descriptor(w.type)?.layout)),
-    }).filter((f) => f.severity === 'error');
-    expect(findings).toEqual([]);
-  });
+      spanLimitsOf: limits,
+    }).filter((f) => f.severity === 'error')).toEqual([]);
 
-  it('device detail and fleet overview ask for a device to bind; the alarms board asks for none', () => {
-    const slotsOf = (id: string) =>
-      collectBindingRefs(prepareImport(DASHBOARD_TEMPLATES.find((t) => t.id === id)!.json, catalog).definition).map((r) => r.slot);
-    expect(slotsOf('device-detail')).toEqual(['device']);
-    expect(slotsOf('fleet-overview')).toEqual(['focus']);
-    expect(slotsOf('alarms-board')).toEqual([]);
+    for (const width of [1440, 1024, 390]) {
+      const layout = effectiveLayout(definition, width, { limitsOf: limits });
+      const places = [...layout.grid.values()];
+      expect(places).toHaveLength(definition.widgets.length);
+      expect(layout.stacked).toBe(width === 390);
+      for (const [index, place] of places.entries()) {
+        expect(place.col + place.cols).toBeLessThanOrEqual(layout.columns);
+        if (width === 390) expect(place.col).toBe(0);
+        for (const earlier of places.slice(0, index)) {
+          expect(gridFootprintsOverlap(place, earlier)).toBe(false);
+        }
+      }
+    }
   });
 });

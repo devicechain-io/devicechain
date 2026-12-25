@@ -70,7 +70,7 @@ func (api *Api) SetEntityAttribute(ctx context.Context,
 	stamp := attributeStampFor(ctx)
 	read := api.prefetchAttributeControl(ctx, request.EntityType, request.Scope, entityId)
 	api.awaitAttributeControl(ctx, read)
-	if err := api.writeAttrThenRecompute(ctx, request.EntityType, entityId, request.AttrKey, request.Scope,
+	if err := api.writeAttrThenRecompute(ctx, request.EntityType, entityId, request.AttrKey, request.Scope, stamp,
 		func(db *gorm.DB) error {
 			*created = EntityAttribute{}
 			receipt, err := api.applyAttributePatchTx(ctx, db, request.EntityType, entityId, AttributePatch{{
@@ -82,6 +82,10 @@ func (api *Api) SetEntityAttribute(ctx context.Context,
 			}
 			return err
 		}); err != nil {
+		if errors.Is(err, errMembershipReplayed) {
+			err = api.RDB.DB(controlFactContext(ctx)).Where("entity_type = ? AND entity_id = ? AND scope = ? AND attr_key = ?", request.EntityType, entityId, request.Scope, request.AttrKey).Take(created).Error
+			return created, err
+		}
 		return nil, err
 	}
 	api.observeControlAttributeEffect(ctx, ControlPathSet, request.EntityType, request.Scope, entityId, []string{request.AttrKey}, stamp, audit)
@@ -302,6 +306,10 @@ func (api *Api) DeleteEntityAttribute(ctx context.Context, entityType string,
 	// runs in a transaction, because it takes the per-device attribute lock first.
 	err = api.runAttributeEntityTx(ctx, entityType, "unset", func(tx *gorm.DB) error {
 		rowsAffected, recomputed, minted = 0, membershipChange{}, nil
+		tx, err := api.scopedAttributeWrite(tx, entityType, scope, entityId)
+		if err != nil {
+			return err
+		}
 		receipt, err := api.applyAttributePatchTx(ctx, tx, entityType, entityId, AttributePatch{{Scope: scope, Key: attrKey, Unset: true}}, stamp,
 			attributeControlAttempt{kind: control.KindDirect, read: read})
 		if err != nil {
@@ -312,18 +320,25 @@ func (api *Api) DeleteEntityAttribute(ctx context.Context, entityType string,
 		if rowsAffected == 0 {
 			return nil
 		}
+		var admit configurationAdmission
+		if configurationScopeEligible(entityType, scope) {
+			admit = api.prepareConfigurationAdmission(tx, entityId, control.Effect{Stamp: stamp, Kind: control.KindDirect}, []string{attrKey})
+		}
 		if membershipScopeEligible(entityType, scope) {
 			recomputed, err = api.recomputeMembershipForAttr(ctx, tx, entityType, entityId, attrKey)
 			if err != nil {
 				return err
 			}
 		}
-		minted, err = api.reconcileDeviceConfigurationOnTx(ctx, tx, entityType, entityId, scope, attrKey, false)
+		minted, err = api.reconcileDeviceConfigurationOnTx(ctx, tx, entityType, entityId, scope, attrKey, false, admit)
 		if err != nil {
 			return err
 		}
 		return queueAccessChangeOnTx(tx, entityType, entityId, recomputed)
 	})
+	if errors.Is(err, errMembershipReplayed) {
+		return true, nil
+	}
 	if err != nil {
 		return false, err
 	}

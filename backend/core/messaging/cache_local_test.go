@@ -30,6 +30,9 @@ type countingStore struct {
 	// one on a channel to hold the call in flight.
 	beforeGet    func()
 	beforeDelete func()
+	// afterGet, when set, runs once the value has been read and before Get returns it: the
+	// moment a test makes what the read returned the last stale answer the bucket gives.
+	afterGet func()
 
 	gets, puts, deletes atomic.Int64
 }
@@ -44,8 +47,11 @@ func (s *countingStore) Get(_ context.Context, key string) (jetstream.KeyValueEn
 		s.beforeGet()
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	v, ok := s.values[key]
+	s.mu.Unlock()
+	if s.afterGet != nil {
+		s.afterGet()
+	}
 	if !ok {
 		return nil, jetstream.ErrKeyNotFound
 	}
@@ -346,8 +352,69 @@ func TestTwoCallersNeverShareAValue(t *testing.T) {
 	}
 }
 
-// A Get that read the bucket before a Delete landed does not put what it read back into
-// memory: the next Get asks the bucket.
+func TestReadRetriesAfterInvalidation(t *testing.T) {
+	for _, typed := range []bool{false, true} {
+		name := "ordinary"
+		if typed {
+			name = "typed"
+		}
+		t.Run(name, func(t *testing.T) {
+			const key = "acme|dev"
+			ctx := t.Context()
+			bucket := newCountingStore()
+			bucket.seed(key, `"old"`)
+			fetched, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			store := &scriptedStore{
+				get: func(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
+					entry, err := bucket.Get(ctx, key)
+					once.Do(func() {
+						close(fetched)
+						<-release
+					})
+					return entry, err
+				},
+				delete: func(ctx context.Context, key string) error { return bucket.Delete(ctx, key) },
+			}
+			c, _ := localCacheOver(store)
+			type result struct {
+				value string
+				found bool
+				err   error
+			}
+			done := make(chan result, 1)
+			go func() {
+				var r result
+				if typed {
+					value, found, err := GetCloned(ctx, c, key, func(v *string) *string {
+						copy := *v
+						return &copy
+					})
+					r.found, r.err = found, err
+					if value != nil {
+						r.value = *value
+					}
+				} else {
+					r.found, r.err = c.Get(ctx, key, &r.value)
+				}
+				done <- r
+			}()
+			<-fetched
+			err := c.Delete(ctx, key)
+			bucket.seed(key, `"new"`)
+			close(release)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r := <-done; r.err != nil || !r.found || r.value != "new" {
+				t.Fatalf("read overlapping invalidation = (%q, %v, %v), want (new, true, nil)", r.value, r.found, r.err)
+			}
+		})
+	}
+}
+
+// A Get that read the bucket before a Delete landed neither puts what it read back into
+// memory nor returns it: it reads again and finds the key gone.
 func TestAFillRacingADeleteIsDropped(t *testing.T) {
 	store := newCountingStore()
 	store.seed("acme|dev", `"old"`)
@@ -359,6 +426,14 @@ func TestAFillRacingADeleteIsDropped(t *testing.T) {
 		once.Do(func() {
 			close(entered)
 			<-release
+		})
+	}
+	var gone sync.Once
+	store.afterGet = func() { // the read returns the pre-delete value; the bucket has none after it
+		gone.Do(func() {
+			store.mu.Lock()
+			delete(store.values, kvKey("acme|dev"))
+			store.mu.Unlock()
 		})
 	}
 	done := make(chan string)
@@ -378,12 +453,9 @@ func TestAFillRacingADeleteIsDropped(t *testing.T) {
 	}
 	store.seed("acme|dev", string(old)) // the in-flight read still sees the pre-delete value
 	close(release)
-	if v := <-done; v != "old" {
-		t.Fatalf("the in-flight Get returned %q, want old", v)
+	if v := <-done; v != "" {
+		t.Fatalf("the in-flight Get returned %q after the Delete, want nothing", v)
 	}
-	store.mu.Lock()
-	delete(store.values, kvKey("acme|dev"))
-	store.mu.Unlock()
 
 	before := store.gets.Load()
 	if v, found := mustGet(t, c, "acme|dev"); found {
@@ -446,24 +518,32 @@ func TestAFillRacingASetIsDropped(t *testing.T) {
 	store.mu.Lock()
 	v1 := store.values[kvKey("acme|dev")]
 	store.mu.Unlock()
-	done := make(chan struct{})
+	var v2 []byte
+	var stale sync.Once
+	store.afterGet = func() { // v1 is the last stale answer; the bucket holds v2 after it
+		stale.Do(func() {
+			store.mu.Lock()
+			store.values[kvKey("acme|dev")] = v2
+			store.mu.Unlock()
+		})
+	}
+	done := make(chan string)
 	go func() {
 		var v string
 		_, _ = c.Get(context.Background(), "acme|dev", &v)
-		close(done)
+		done <- v
 	}()
 	<-entered
 	mustSet(t, c, "acme|dev", "v2")
 	// The in-flight read returns what it would have seen before the Set.
 	store.mu.Lock()
-	v2 := store.values[kvKey("acme|dev")]
+	v2 = store.values[kvKey("acme|dev")]
 	store.values[kvKey("acme|dev")] = v1
 	store.mu.Unlock()
 	close(release)
-	<-done
-	store.mu.Lock()
-	store.values[kvKey("acme|dev")] = v2
-	store.mu.Unlock()
+	if v := <-done; v != "v2" {
+		t.Errorf("the Get in flight across a Set of v2 returned %q, want v2", v)
+	}
 
 	if v, _ := mustGet(t, c, "acme|dev"); v != "v2" {
 		t.Errorf("after a Set of v2 raced by a read of v1, this replica reads %q, want v2", v)

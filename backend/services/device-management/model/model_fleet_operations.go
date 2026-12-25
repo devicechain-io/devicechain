@@ -170,9 +170,16 @@ type FleetOperationLine struct {
 	ReversesLineId  sql.NullInt64 `gorm:"type:bigint"`
 	OverrideChanged bool          `gorm:"not null;default:false"`
 
-	Attempts      int32 `gorm:"not null;default:0"`
-	NextAttemptAt sql.NullTime
-	LastErrorCode string `gorm:"not null;size:64;default:''"`
+	Attempts         int32 `gorm:"not null;default:0"`
+	NextAttemptAt    sql.NullTime
+	LastErrorCode    string `gorm:"not null;size:64;default:''"`
+	LastErrorAt      sql.NullTime
+	LastErrorAttempt sql.NullInt32 // Attempt that wrote LastErrorAt. Older writers only increment Attempts.
+
+	OTATenantEpoch     sql.NullTime
+	OTASourceInstance  sql.NullString `gorm:"size:128"`
+	OTAAssignmentToken sql.NullString `gorm:"size:128"`
+	OTAAttemptToken    sql.NullString `gorm:"size:128"`
 
 	PostedAt   sql.NullTime
 	SettleBy   sql.NullTime
@@ -205,6 +212,23 @@ type FleetOperationCountBuckets struct {
 	Failures         int64 `gorm:"not null;default:0"`
 	Ambiguities      int64 `gorm:"not null;default:0"`
 }
+
+type FleetOperationFormat struct {
+	TenantId    string `gorm:"primaryKey;size:128"`
+	OperationId int64  `gorm:"primaryKey;autoIncrement:false"`
+}
+
+func (FleetOperationFormat) TableName() string { return "fleet_operation_formats" }
+
+type FleetOperationStripe struct {
+	TenantId    string `gorm:"primaryKey;size:128"`
+	OperationId int64  `gorm:"primaryKey;autoIncrement:false"`
+	Stripe      int16  `gorm:"primaryKey;autoIncrement:false;type:smallint;check:chk_fleet_stripe_id,stripe BETWEEN 0 AND 15"`
+	WaveNo      int32  `gorm:"primaryKey;autoIncrement:false;check:chk_fleet_stripe_wave,wave_no BETWEEN -1 AND 19"`
+	FleetOperationCountBuckets
+}
+
+func (FleetOperationStripe) TableName() string { return "fleet_operation_stripes" }
 
 type FleetOperationWave struct {
 	TenantId    string `gorm:"primaryKey;size:128"`

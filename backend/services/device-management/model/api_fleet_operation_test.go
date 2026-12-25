@@ -23,7 +23,7 @@ func fleetFixture(t *testing.T, devices int) (*Api, context.Context) {
 	t.Helper()
 	db := sqlitetest.OpenDSN(t, sqlitetest.MemoryDSN(t), nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&Device{}, &DeviceType{}, &FleetOperation{}, &FleetOperationRuntime{},
+	require.NoError(t, db.AutoMigrate(&Device{}, &DeviceESIM{}, &DeviceType{}, &FleetOperation{}, &FleetOperationFormat{}, &FleetOperationRuntime{},
 		&FleetOperationContract{}, &FleetOperationLine{}, &FleetOperationEvent{}, &DeviceConfigurationReport{}, &EntityAttribute{}, &AttributeGeneration{}))
 	api := NewApi(&rdb.RdbManager{Database: db})
 	ctx := core.WithTenant(context.Background(), "acme")
@@ -381,11 +381,13 @@ func TestAdmissionLineBudgetCountsPlannedLines(t *testing.T) {
 		RequestDigest: "d", Intent: "{}", DriverProtocol: 1, TargetKind: fleetTargetKindDeviceList, TargetCount: 1, MaxPostsPerSecond: 1,
 		EffPostsPerSecond: 1, SettleDeadlineS: 60, Initiator: "x", ContractVersion: 1}
 	require.NoError(t, db.Create(filler).Error)
-	rows := make([]FleetOperationLine, ledger.TenantUnpostedLines)
-	for i := range rows {
-		rows[i] = FleetOperationLine{OperationId: int64(filler.ID), Ordinal: int32(i + 1), Posting: FleetPostingPlanned}
-	}
-	require.NoError(t, db.CreateInBatches(&rows, 500).Error)
+	seed := db.Exec(`WITH RECURSIVE ordinals(n) AS (
+		SELECT 1 UNION ALL SELECT n + 1 FROM ordinals WHERE n < ?
+	)
+	INSERT INTO fleet_operation_lines (tenant_id, operation_id, ordinal, posting)
+	SELECT ?, ?, n, ? FROM ordinals`, ledger.TenantUnpostedLines, filler.TenantId, filler.ID, FleetPostingPlanned)
+	require.NoError(t, seed.Error)
+	require.EqualValues(t, ledger.TenantUnpostedLines, seed.RowsAffected)
 	_, err := api.CreateFleetOperation(ctx, setReq("t", "d1"), "alice")
 	var fe *FleetOperationError
 	require.True(t, errors.As(err, &fe), "%v", err)

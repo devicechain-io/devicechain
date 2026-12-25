@@ -447,6 +447,7 @@ func buildWidgetlabGallery(devices []DeviceInstance) (string, error) {
 	def.Widgets = append(def.Widgets, widgetlabHistory(onSensor())...)
 	def.Widgets = append(def.Widgets, widgetlabScadaSymbols(onSensor())...)
 	def.Widgets = append(def.Widgets, widgetlabStateViews(onZone, onSensor(WidgetlabTemperatureKey))...)
+	def.Widgets = append(def.Widgets, widgetlabFleetTotal()...)
 
 	raw, err := json.Marshal(def)
 	if err != nil {
@@ -888,6 +889,27 @@ func widgetlabStateViews(onZone, onSensor widgetSubject) []dashboardWidget {
 					{Value: 32, Level: "critical", Label: "Hot"},
 				},
 			},
+		},
+	}
+}
+
+// widgetlabFleetTotalRow is the first row of the fleet-total block (rows 76-78), under the scada block.
+const widgetlabFleetTotalRow = 76
+
+// widgetlabFleetTotal places the fleet total over every sensor of the widget-lab device type: the
+// sum of their latest temperatures, in the unit the server reports. It names a device type, not a
+// slot, so it follows no context: a total over a fleet is not one subject's reading.
+func widgetlabFleetTotal() []dashboardWidget {
+	const r = widgetlabFleetTotalRow
+	return []dashboardWidget{
+		{
+			Id: "wl-fleet-total", Type: "fleet-total", Layout: box{0, 3, r, 3}.layout(),
+			Datasource: &dashboardDatasource{
+				Kind:         "fleet",
+				Target:       &dashboardFleetTarget{Kind: "deviceType", Token: WidgetlabDeviceTypeToken},
+				Measurements: []string{WidgetlabTemperatureKey},
+			},
+			Options: map[string]any{"title": "Sensor temperatures, summed", "stat": "sum", "precision": 1},
 		},
 	}
 }

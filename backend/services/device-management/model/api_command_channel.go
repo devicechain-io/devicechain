@@ -7,7 +7,69 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/unitswap"
+	"gorm.io/gorm"
 )
+
+// requireShadowRoute checks the durable owner under its shared stage
+// lock. A caller changing a setting keeps the lock through commit.
+func (api *Api) requireShadowRoute(tx *gorm.DB) error {
+	active, err := api.attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
+	if err != nil {
+		return err
+	}
+	if active.Verified {
+		return errControlDeferred
+	}
+	return nil
+}
+
+// CheckMQTT5Session prevents a new Preview CONNECT from reopening the
+// route: a tenant whose route is closing or closed is refused, as one that
+// left SHADOW is. It cannot retract an existing session, a queued downlink
+// or a grant already issued; the listener asks DownlinkMode again before it
+// opens a session on one.
+func (api *Api) CheckMQTT5Session(ctx context.Context) error {
+	db := api.RDB.DB(ctx)
+	return db.Transaction(func(tx *gorm.DB) error {
+		// Admission shares the route row that eligibility pins, before taking the owner lock.
+		if err := fenceDeviceRoute(tx, RouteMQTT5); err != nil {
+			return err
+		}
+		return api.requireShadowRoute(tx)
+	}, fencedTxOptions(db, attributeClaimsEnabled)...)
+}
+
+// DownlinkMode answers an MQTT 5 listener that is about to write a downlink. A staged or
+// unreadable policy is an error, never SHADOW. It reads the policy in every build, because a
+// listener that can enforce may ask a pod that cannot during an upgrade.
+//
+// In a build that closes device routes it is also the MQTT5 route's only opener, and takes its
+// fence first: a tenant whose route is closing or closed gets no answer, so its listeners write
+// nothing more once the answers they hold run out (mqtt5RouteDrainWait).
+func (api *Api) DownlinkMode(ctx context.Context) (control.Mode, error) {
+	mode := control.ModeShadow
+	db := api.RDB.DB(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		// The route lock comes before the owner lock that the policy read takes.
+		if err := fenceDeviceRoute(tx, RouteMQTT5); err != nil {
+			return err
+		}
+		// The delivery hold is checked only by a build that can enforce: a dormant build never
+		// writes one, and its policy read must not depend on the hold's table.
+		active, err := api.readAttributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context), attributeClaimsEnabled)
+		if active.Verified {
+			mode = active.Mode
+		}
+		return err
+	}, fencedTxOptions(db, true)...)
+	if err != nil {
+		return "", err
+	}
+	return mode, nil
+}
 
 // CommandChannelAccess is what the HTTP command endpoints learn about a device that presented an
 // access token: who it is and how its type delivers commands.
@@ -16,6 +78,7 @@ type CommandChannelAccess struct {
 	DeviceTypeToken string
 	// CommandChannel is the type's command channel, empty for the default.
 	CommandChannel string
+	Unit           *unitswap.ResolvedUnit
 }
 
 // AuthenticateCommandChannel proves an access token on behalf of the HTTP command endpoints
@@ -24,14 +87,20 @@ type CommandChannelAccess struct {
 // or a device an operator has disabled), which the caller turns into one 401 for all of them, and
 // an error for anything that is the platform's own failure.
 //
-// 🔴 IT READS THE DATABASE EVERY TIME, THROUGH AuthenticateDeviceConnect AND NEVER THE CACHED
+// 🔴 IT READS THE DATABASE EVERY TIME, THROUGH authenticateCredential AND NEVER THE CACHED
 // CHECK. A poll that is answered with a command is an actuation, so a revoked token must stop
 // receiving commands on the next request on every replica, not when a cached copy ages out.
 func (api *Api) AuthenticateCommandChannel(ctx context.Context, credentialId string,
 	now time.Time) (*CommandChannelAccess, error) {
-	device, err := api.AuthenticateDeviceConnect(ctx, &PresentedCredential{
+	cred, device, err := api.authenticateCredential(ctx, &PresentedCredential{
 		CredentialType: string(CredentialAccessToken), CredentialId: credentialId,
 	}, now)
+	var unit *unitswap.ResolvedUnit
+	if err == nil && api.Replacement != nil {
+		var generation uint
+		generation, err = api.connectUnit(ctx, withConnectExpiry(device, cred))
+		unit = &unitswap.ResolvedUnit{Tenant: device.TenantId, DeviceID: device.ID, Generation: generation}
+	}
 	if err != nil {
 		if IsCredentialRefusal(err) {
 			return nil, nil
@@ -52,6 +121,7 @@ func (api *Api) AuthenticateCommandChannel(ctx context.Context, credentialId str
 		DeviceToken:     device.Token,
 		DeviceTypeToken: types[0].Token,
 		CommandChannel:  types[0].CommandChannel.String,
+		Unit:            unit,
 	}, nil
 }
 

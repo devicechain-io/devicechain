@@ -15,15 +15,24 @@ import (
 
 // This file is also copied into the released baseline by the activation gate.
 func TestFoundationProbe(t *testing.T) {
-	for _, phase := range []string{"", "Refused"} {
-		t.Run("phase="+phase, func(t *testing.T) {
+	for _, tc := range []struct {
+		protocol int64
+		phase    string
+		live     bool
+	}{
+		{1, "Refused", false},
+		{2, "", true}, {2, "Pending", true}, {2, "Running", true}, {2, "Unknown", true},
+		{2, "Refused", false}, {2, "Succeeded", false}, {2, "Failed", false},
+		{3, "Running", true}, {3, "Succeeded", true},
+	} {
+		t.Run("phase="+tc.phase, func(t *testing.T) {
 			op := &unstructured.Unstructured{Object: map[string]interface{}{
 				"apiVersion": "core.devicechain.io/v1beta1", "kind": "InstanceOperation",
 				"metadata": map[string]interface{}{"name": "probe-operation"},
-				"spec":     map[string]interface{}{"instance": "probe", "action": "Upgrade"},
+				"spec":     map[string]interface{}{"instance": "probe", "action": "Upgrade", "protocolVersion": tc.protocol},
 			}}
-			if phase != "" {
-				op.Object["status"] = map[string]interface{}{"phase": phase}
+			if tc.phase != "" {
+				op.Object["status"] = map[string]interface{}{"phase": tc.phase}
 			}
 			gvr := schema.GroupVersionResource{Group: "core.devicechain.io", Version: "v1beta1", Resource: "instanceoperations"}
 			// Refer to the released request API as well as exercising its refusal.
@@ -33,8 +42,8 @@ func TestFoundationProbe(t *testing.T) {
 			_ = api.InstanceOperationList{}
 			dyn := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "InstanceOperationList"}, op)
 			err := RefuseForPendingOperation(t.Context(), dyn, "probe", "an upgrade")
-			if (err != nil) != (phase == "") {
-				t.Fatalf("phase %q: refusal error = %v", phase, err)
+			if (err != nil) != tc.live {
+				t.Fatalf("protocol %d phase %q: refusal error = %v", tc.protocol, tc.phase, err)
 			}
 		})
 	}

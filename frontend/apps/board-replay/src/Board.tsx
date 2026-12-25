@@ -18,12 +18,11 @@
 
 import { effectiveBindings, type DashboardDefinition, type SlotBinding, type WidgetDataSource } from '@devicechain/dashboards';
 import type { DeviceResolver, EntityCandidateLister, SelectionTarget } from '@devicechain/dashboards';
+import { useResolvedBindings, useSlotCandidates } from '@devicechain/widget-sdk';
 import {
   DashboardRenderer,
   MapRuntimeProvider,
   TenantBasemapProvider,
-  useResolvedBindings,
-  useSlotCandidates,
 } from '@devicechain/widgets';
 import type { WidgetRegistry } from '@devicechain/host-widgets';
 import { memo, useCallback, useMemo, useState } from 'react';

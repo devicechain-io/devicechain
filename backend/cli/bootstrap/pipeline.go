@@ -85,6 +85,8 @@ type State struct {
 	RecoveryHold     bool
 	recoveryPassword string
 	recoveryHash     string
+	observerPassword string
+	observerHash     string
 
 	// ClusterUID identifies the CLUSTER this instance is being built on — the
 	// kube-system namespace's UID, which survives a rebuild under the same context
@@ -108,6 +110,11 @@ type State struct {
 	ImageVersion     string
 	BuildImages      bool
 	releaseImagePins map[string]releasemanifest.Artifact
+	// The writer census's release catalogue (claimReadinessCatalogue), set with
+	// releaseImagePins and empty exactly when they are.
+	releaseCatalogue    string
+	livePublisherCensus bool
+	livePublisherOwners bool
 	// The Helm release's last deployed revision, read beside the latest one so a failed
 	// revision cannot hide the digest pins still running (see carriedPinSource).
 	deployedReleaseValues map[string]interface{}
@@ -121,14 +128,17 @@ type State struct {
 	IngressHost string
 	NoTLS       bool
 	// IngressControllerOverride is --ingress-controller as given ("" decides from the cluster)
-	// and DropLegacyIngress is `dcctl upgrade --drop-legacy-ingress`. IngressController and
-	// LegacyIngress are what the run settled (settleFrontEnd) and helmValues renders: which
-	// front end serves the host, and whether the Ingress objects are rendered beside the
-	// Gateway while DNS moves. An empty IngressController renders the Gateway, the default.
+	// and DropLegacyIngress is `dcctl upgrade --drop-legacy-ingress`. IngressController is what
+	// the run settled (settleFrontEnd) and helmValues renders: the Gateway, the only front end.
+	// An empty IngressController renders the Gateway too.
 	IngressControllerOverride string
 	DropLegacyIngress         bool
-	IngressController         string
-	LegacyIngress             bool
+	// LegacyRoutesChecked is set once the checked drop has passed its preconditions: the one
+	// reason a render may carry ingress.removeLegacyRoutes.
+	LegacyRoutesChecked bool
+	// GatewayNodePortOnly: see frontEndChoice.NodePortOnly.
+	GatewayNodePortOnly bool
+	IngressController   string
 	// GatewayTLSSecret is the certificate Secret the Gateway names (ingress.gateway.tlsSecretName):
 	// empty for the chart's own. It is the existing Gateway's, kept for good, or the new name while
 	// an instance moves off its Ingress objects. See gatewaySecretFor.
@@ -290,6 +300,15 @@ type State struct {
 	// switched on. Both are read for the downgrade precheck (envelopedowngrade.go).
 	FromImageVersion    string
 	EnvelopesResolvedOn bool
+
+	// v1.18 bridge admission for the planned pause.
+	checkPauseWriterIsolation bool // Device-management is enabled on the admitted bridge.
+	pause                     *upgradePause
+	pauseTarget               pauseTarget
+	majorPause                bool
+	// openFleetOTA is set by an upgrade that crosses the v2 pause after it submitted the release with
+	// OTA admission prepared; it opens admission once the pause has recorded done.
+	openFleetOTA func(context.Context) error
 	// EnvelopeSwitches names the envelope switches that are on (resolved, inbound).
 	EnvelopeSwitches []string
 	// EnvelopesEnabledAt and EnvelopesOffMarks are the Instance's envelope annotations.
@@ -478,9 +497,9 @@ type State struct {
 	Claim  *Claim
 	Values map[string]string
 
-	// mintedAreaLogins are the areas whose database login this run minted a NEW password for
-	// (ensureAreaDatabaseSecrets): the login was re-passworded before the release, so a release
-	// that then fails must still restart those areas' pods (restartAreasOnNewLogins). Not saved.
+	// Fresh mints may still be waiting for writer staging. Exclude those
+	// from pre-release recovery until active logins are reached. Pending restarts
+	// are determined by Secret and Deployment generations across runs.
 	mintedAreaLogins map[string]bool
 }
 
@@ -507,6 +526,11 @@ func (p Pipeline) Run(ctx context.Context, st *State) error {
 	total := len(p.Steps)
 	run, c := runFrom(ctx), out(ctx)
 	for i, step := range p.Steps {
+		if step.ID == installflow.StepBootstrapHelm {
+			if err := checkRestoreFences(ctx, st); err != nil {
+				return err
+			}
+		}
 		if err := run.enterPipelineStep(step.Name); err != nil {
 			return err
 		}

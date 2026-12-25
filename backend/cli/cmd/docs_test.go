@@ -40,9 +40,14 @@ func TestOperatorHelp(t *testing.T) {
 			want: []string{"Even with MQTT 5 Preview off", "broker configuration, Secrets, Helm history and workloads", "If a required read fails, the upgrade stops before making changes"},
 		},
 		{
-			name: "chart-only upgrade",
+			name: "instance install and existing Helm upgrade",
 			cmd:  upgradeCmd,
-			want: []string{"installed directly with the Helm chart, use 'helm upgrade'", "keep the external configuration Secret and its checksum current", "Create any versioned mount copy yourself before setting instance.configMountSecret"},
+			want: []string{
+				"For a new instance, use 'dcctl install' and 'dcctl bootstrap' or their terminal UI",
+				"https://docs.devicechain.io/deployment/bootstrap",
+				"If you already installed the instance directly with Helm, follow the upgrade procedure for existing Helm installations",
+				"https://docs.devicechain.io/deployment/releases-and-upgrades#chart-only-upgrade",
+			},
 		},
 		{
 			name: "usage export purge",
@@ -181,14 +186,14 @@ func TestReferenceDocumentsStorageRewriteBulkChangesAndUsage(t *testing.T) {
 			"Si el CRD se creó con almacenamiento `v1`, el punto de control que registra `dcctl install` ya aporta esa prueba.",
 			"Contexto de kubeconfig del clúster que se reescribirá (obligatorio)",
 			"Para `--kind facets.set`, indica la clave de una faceta declarada del dispositivo",
-			"Tipo de cambio: config.set o facets.set (obligatorio)",
+			"Tipo de cambio: config.set, o facets.set (vista previa) (obligatorio)",
 			"el resultado puede omitir esos eventos incluso si `complete=true`",
 		},
 		"zh-CN": {
 			"如果 CRD 从创建起就使用 `v1` 存储，`dcctl install` 写入的检查点即可提供该证明。",
 			"要重写的集群的 kubeconfig 上下文（必填）",
 			"使用 `--kind facets.set` 时，请提供已声明的设备分面键",
-			"变更类型：config.set 或 facets.set（必填）",
+			"变更类型：config.set，或 facets.set（预览）（必填）",
 			"即使 `complete=true`，结果仍可能遗漏这些事件",
 		},
 	}

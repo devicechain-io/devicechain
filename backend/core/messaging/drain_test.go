@@ -28,6 +28,7 @@ func startedManager(t *testing.T, srv *natsserver.Server, area string, oncreate 
 	if err := nmgr.Initialize(ctx); err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
+	withTestJetStreamWait(t, nmgr)
 	if err := nmgr.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}

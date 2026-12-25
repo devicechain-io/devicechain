@@ -47,3 +47,77 @@
 .board-replay-root * {
   box-sizing: border-box;
 }
+
+.board-replay-root .replay-button {
+  appearance: none;
+  padding: 4px 10px;
+  border: 1px solid hsl(var(--input));
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.board-replay-root .replay-button[aria-pressed="true"],
+.board-replay-root .replay-button:hover {
+  background: hsl(var(--muted));
+}
+
+.board-replay-root .replay-button:focus-visible,
+.board-replay-root .replay-slider:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+
+.board-replay-root .replay-slider {
+  appearance: none;
+  flex: 1 1 240px;
+  min-width: 120px;
+  height: 28px;
+  margin: 0;
+  background: linear-gradient(hsl(var(--input)), hsl(var(--input))) center / 100% 4px no-repeat;
+  cursor: pointer;
+}
+
+.board-replay-root .replay-slider::-webkit-slider-runnable-track {
+  border: 0;
+  background: transparent;
+}
+
+.board-replay-root .replay-slider::-moz-range-track,
+.board-replay-root .replay-slider::-moz-range-progress {
+  border: 0;
+  background: transparent;
+}
+
+.board-replay-root .replay-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: hsl(var(--primary));
+}
+
+.board-replay-root .replay-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 50%;
+  background: hsl(var(--primary));
+}
+
+.board-replay-root .replay-tooltip-anchor { position: relative; }
+.board-replay-root .replay-tooltip {
+  position: absolute;
+  z-index: 1;
+  inset-block-end: 100%;
+  inset-inline-start: 0;
+  width: max-content;
+  max-width: min(18rem, 55vw);
+  padding: 4px 8px;
+  border: 1px solid hsl(var(--input));
+  border-radius: 6px;
+  background: hsl(var(--card));
+  color: hsl(var(--foreground));
+}

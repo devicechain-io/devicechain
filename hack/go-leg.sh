@@ -105,7 +105,7 @@ self_test() {
   listing_test
   local list n i got union fails=0
   list="$(printf 'Test%03d\n' $(seq 1 47))"
-  for n in 1 2 3 4; do
+  for n in 1 2 3 4 6; do
     union=""
     for i in $(seq 1 "$n"); do
       got="$(shard_names "$i" "$n" <<<"$list")"

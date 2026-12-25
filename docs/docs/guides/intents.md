@@ -4,7 +4,7 @@ title: Read and change intents
 
 # Read and change intents
 
-**Preview.** Read intents with `dcctl intent list`, `get TOKEN` and `versions TOKEN`, and change them with `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`. Intents are managed through GraphQL and `dcctl`, command line only. These commands require the automation area to be enabled. Intents observe and report what they would change; in this release they do not write to devices. A published intent is evaluated, and what it would change is served as its [status, plans and shadow report](#shadow-evaluation). To run the area they live in, see [Running the automation area](../deployment/automation-area.md).
+Read intents with `dcctl intent list`, `get TOKEN` and `versions TOKEN`, and change them with `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`. Intents are managed through GraphQL and `dcctl`, command line only. These commands require the automation area to be enabled. Intents observe and report what they would change; in this release they do not write to devices. A published intent is evaluated, and what it would change is served as its [status, plans and shadow report](#shadow-evaluation). To run the area they live in, see [Running the automation area](../deployment/automation-area.md).
 
 ## What an intent is, and is not {#what-an-intent-is}
 
@@ -50,7 +50,7 @@ dcctl intent versions harbor-mode --server localhost --tenant harbor --email rea
 The JSON listings contain `results`, `totalRecords` and `countBasis`; `get` returns one intent object. A listing is printed only after all pages succeed. `this instance does not serve intents` means consecutive discovery samples found no automation route or no required field; the message distinguishes these cases. `still upgrading; retry` means support is mixed or unknown: wait and retry. Earlier evidence of support is kept through later old-pod answers. These conditions never become a missing token or a zero result. An actual `NOT_FOUND` refusal is preserved.
 
 
-### Read shadow evaluations (Preview) {#read-shadow-evaluations}
+### Read shadow evaluations {#read-shadow-evaluations}
 
 Use the same tenant credentials as for the other read commands. All three commands support `-o table` (default) and `-o json`.
 
@@ -151,7 +151,7 @@ query Report($token: String!, $from: String!) {
 
 The **desired record** is the configuration DeviceChain holds for each device. A `driftedCount` of 0 means that record matches the intent. The device counts in `dcctl intent plans`, `dcctl intent shadow-report` and the corresponding GraphQL evaluation fields come from the desired record. To check whether devices applied the configuration, use their reported state. Listing totals count records, such as intents, versions or plans. Version numbers and epochs identify revisions. The `list` and `versions` JSON outputs label `countBasis` as `desired-record`.
 
-## Configuration counts (Preview) {#configuration-counts}
+## Configuration counts {#configuration-counts}
 
 Use `dcctl intent counts lamps` to read the published intent's frozen group. Add
 `--profile dock-sensor` to count only members with that active profile at observation time.
@@ -175,7 +175,7 @@ per intent every five minutes while the intent has been requested in the previou
 `observedAt` records when device-management read the data. A snapshot expires after ten minutes.
 An unavailable observation returns `UNKNOWN` and a reason. A prior success for that scope can
 appear as a separately labelled last-good snapshot. Draft, suspended, and retired intents
-return `NOT_OBSERVING`. Counts are read-only Preview data with no freshness SLO.
+return `NOT_OBSERVING`. Counts are read-only data with no freshness SLO.
 
 The observation bound is 10,000 members for standard intents and up to 100,000 for compatible
 larger published intents. The observation has a 20-second processing budget, reads at most
@@ -242,9 +242,9 @@ Two live intents may not hold the same configuration key on the same class for a
 An intent that reaches `SHADOW` is not acting on devices in this release, and `lifecycle` never becomes `ACTIVE`.
 
 
-See [Running the automation area](../deployment/automation-area.md) for enabling the area, its database login and broker check, the bulk-change alert, and `dcctl disable-area`. See the [command reference](../reference/dcctl.md#dcctl-intent) and [Preview policy](../deployment/versioning-policy.md#compatibility-surfaces).
+See [Running the automation area](../deployment/automation-area.md) for enabling the area, its database login and broker check, the bulk-change alert, and `dcctl disable-area`. See the [command reference](../reference/dcctl.md#dcctl-intent) and [compatibility policy](../deployment/versioning-policy.md#compatibility-surfaces).
 
-## Watch intent events (Preview)
+## Watch intent events
 
 Run `dcctl intent status TOKEN --watch` with your tenant sign-in flags to print the current lifecycle and evaluation status, then pull new events. Use `-o json` for JSON Lines with `snapshot`, `event`, and `checkpoint` records. Save the cursor after consuming its record and resume with `--watch --after CURSOR`. Deduplicate retried events by their event IDs. Diagnostics go to stderr.
 
@@ -253,3 +253,15 @@ GraphQL clients can pull a page with `intentEvents(token: "TOKEN", first: 25)` t
 The feed reports lifecycle, evaluation status, and owner-standing changes. It requires tenant-wide `intent:read`. A cursor has a 24-hour resume lease. If it expires or the journal no longer covers it, the server returns `CURSOR_EXPIRED`. Explicitly start a new watch for the current snapshot or request history again for the available replay window. Keep the cursor with the intent and tenant that issued it.
 
 `dcctl` provisions the cursor key in the automation runtime Secret and replaces it during relational recovery. If you manage the runtime Secret yourself, store a random 32-byte key encoded in hex under `intent-event-keys`. To rotate with overlap, publish both keys separated by a comma, with the current key first. After all replicas can read both keys, put the new key first. Keep the previous key for 24 hours after its last use. When restoring the relational store yourself, replace the entire keyring with a fresh key before serving traffic. Previously issued cursors then require a fresh start.
+
+## Review a published intent {#intent-promotion-review}
+
+Promotion review is a Preview on the automation GraphQL endpoint. It is off for each tenant by default. Use a personal, tenant-wide session with `intent:actuation-policy` to call `setIntentActuationPolicy(enabled: true)`. Read the policy with `intentActuationPolicy` and `intent:read`. Re-enable review after reinstalling the automation area or rotating its mint credential. The policy allows review only. `activationServed` is false and reviewed intents stay in `SHADOW`.
+
+1. With tenant-wide `intent:read` and `device:read`, call `previewIntentActivation(token, version)` for the current publication. It needs a fresh completed observation and a journal covering 24 continuous hours in `SHADOW` on the same version and epoch.
+2. With a personal, tenant-wide session with `intent:write` and `device:read`, pass the preview's `digest` as `evidenceDigest` to `requestIntentActivation` with the same token and version. Reviewers can read the pinned evidence using `previewIntentActivation` with `approvalDigest`.
+3. Each reviewer calls `approveIntentActivation` with the token, version, `approvalDigest` and the current review `round`. Each needs tenant-wide `fleet:operate`, `intent:read`, `device:read` and `device:write` and a personal session with TOTP verified in the last hour. Reviewers must differ from the requesters, owner, publisher, draft authors and each other. A cohort larger than 100 needs two reviewers.
+
+The review round allows 24 hours for votes. Approval lasts seven days. During its final day, use `requestIntentActivation` with `renew: true` and the same digest while the approved plan is still current. Renewal needs new votes and cannot extend approval beyond 90 days from the original request. With personal, tenant-wide `intent:write`, use `revokeIntentApproval(token, approvalDigest)` to revoke all rounds.
+
+Wait for automation and user-management to finish upgrading before granting the policy permission or using the review. Publish outstanding v1.18 drafts first. If a publication has unknown draft authors, make a fresh edit and publish again before requesting review.

@@ -14,8 +14,10 @@ import {
   type AdminAuditEvent,
 } from '@/lib/api/admin';
 import { tenantFilterOptions } from './auditTenantOptions';
+import { TenantName } from './tenants/TenantName';
 import { isoTime, type CsvColumn } from '@/lib/csv';
 import { ExportCsvButton } from '@/components/ExportCsvButton';
+import { ListFilters } from '@/components/ui/list-filters';
 import { PageShell } from '@/components/ui/page-shell';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -107,8 +109,10 @@ export default function AdminAuditPage() {
     () => listTenantDeletions({ pageNumber: 1, pageSize: 1000, completed: true }),
     [],
   );
+  const liveById = new Map(tenants?.map((tr) => [tr.token, tr.name]));
+  const retainedByKey = new Map(deletions?.results.map((d) => [d.retainedAuditTenant, d]));
   const tenantOptions = tenantFilterOptions(
-    (tenants ?? []).map((tr) => tr.token),
+    tenants ?? [],
     deletions?.results ?? [],
     (token, completedAt) =>
       t('deletedTenantOption', { token, date: formatDate(completedAt) }),
@@ -151,20 +155,24 @@ export default function AdminAuditPage() {
       description={t('description')}
       action={
         <div className="flex items-center gap-2">
-          <Combobox
-            className="h-9 w-56"
-            placeholder={t('allTenantsPlaceholder')}
-            value={tenant}
-            onChange={setTenant}
-            options={tenantOptions}
-          />
-          <Combobox
-            className="h-9 w-44"
-            placeholder={t('allCategoriesPlaceholder')}
-            value={category}
-            onChange={setCategory}
-            options={categoryOptions}
-          />
+          <ListFilters values={[tenant, category]}>
+            <Combobox
+              className="h-9 w-56"
+              placeholder={t('allTenantsPlaceholder')}
+              ariaLabel={t('colTenant')}
+              value={tenant}
+              onChange={setTenant}
+              options={tenantOptions}
+            />
+            <Combobox
+              className="h-9 w-44"
+              placeholder={t('allCategoriesPlaceholder')}
+              ariaLabel={t('colCategory')}
+              value={category}
+              onChange={setCategory}
+              options={categoryOptions}
+            />
+          </ListFilters>
           <Input
             className="h-9 w-48"
             placeholder={t('filterByActorPlaceholder')}
@@ -208,28 +216,40 @@ export default function AdminAuditPage() {
                 <DataTableHeaderCell>{t('colTarget')}</DataTableHeaderCell>
               </DataTableHead>
               <DataTableBody>
-                {results.map((row) => (
-                  <DataTableRow key={row.id}>
-                    <DataTableCell className="whitespace-nowrap text-muted-foreground">
-                      {formatTime(row.occurredTime)}
-                    </DataTableCell>
-                    <DataTableCell>
-                      <Badge variant={row.category === 'auth' ? 'secondary' : 'outline'}>
-                        {CATEGORY_LABEL_KEY[row.category] ? t(CATEGORY_LABEL_KEY[row.category]) : row.category}
-                      </Badge>
-                    </DataTableCell>
-                    <DataTableCell className="font-medium text-foreground">
-                      {row.actor || '—'}
-                    </DataTableCell>
-                    <DataTableCell>
-                      <Badge variant={operationVariant(row.operation)}>
-                        {OPERATION_LABEL_KEY[row.operation] ? t(OPERATION_LABEL_KEY[row.operation]) : row.operation}
-                      </Badge>
-                    </DataTableCell>
-                    <DataTableCell className="text-muted-foreground">{row.tenant || '—'}</DataTableCell>
-                    <DataTableCell className="text-foreground">{target(row)}</DataTableCell>
-                  </DataTableRow>
-                ))}
+                {results.map((row) => {
+                  const retained = row.tenant ? retainedByKey.get(row.tenant) : undefined;
+                  return (
+                    <DataTableRow key={row.id}>
+                      <DataTableCell className="whitespace-nowrap text-muted-foreground">
+                        {formatTime(row.occurredTime)}
+                      </DataTableCell>
+                      <DataTableCell>
+                        <Badge variant={row.category === 'auth' ? 'secondary' : 'outline'}>
+                          {CATEGORY_LABEL_KEY[row.category] ? t(CATEGORY_LABEL_KEY[row.category]) : row.category}
+                        </Badge>
+                      </DataTableCell>
+                      <DataTableCell className="font-medium text-foreground">
+                        {row.actor || '—'}
+                      </DataTableCell>
+                      <DataTableCell>
+                        <Badge variant={operationVariant(row.operation)}>
+                          {OPERATION_LABEL_KEY[row.operation] ? t(OPERATION_LABEL_KEY[row.operation]) : row.operation}
+                        </Badge>
+                      </DataTableCell>
+                      <DataTableCell>
+                        {retained ? (
+                          <div>
+                            <TenantName token={retained.token} />
+                            <div className="whitespace-nowrap text-xs text-muted-foreground">{retained.epoch}</div>
+                          </div>
+                        ) : row.tenant ? (
+                          <TenantName token={row.tenant} name={liveById.get(row.tenant)} />
+                        ) : '—'}
+                      </DataTableCell>
+                      <DataTableCell className="text-foreground">{target(row)}</DataTableCell>
+                    </DataTableRow>
+                  );
+                })}
               </DataTableBody>
             </DataTable>
             <Pagination

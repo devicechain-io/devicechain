@@ -55,7 +55,7 @@ const SAME_IN_LOCALE: Readonly<Record<string, ReadonlySet<string>>> = {
   de: new Set([
     'widgetLabelText', 'widgetLinearStyleThermometer', 'widgetStatMin', 'widgetStatMax', 'widgetLabelParameter',
     'widgetControlModeStepper', 'widgetLabelMin', 'widgetLabelMax', 'widgetSeverityNormal', 'widgetCategoryNavigation',
-    'widgetLabelScadaSymbol', 'widgetScadaTank',
+    'widgetLabelScadaSymbol', 'widgetScadaTank', 'widgetScadaGenerator', 'widgetScadaFilter',
   ]),
 };
 

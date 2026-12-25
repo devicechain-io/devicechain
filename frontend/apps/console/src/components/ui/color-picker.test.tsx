@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { fireEvent, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ColorPicker } from './color-picker';
 
@@ -20,7 +20,8 @@ describe('ColorPicker swatch', () => {
     render(<ColorPicker ariaLabel="Primary" value="#000000" empty emptyLabel="inherit" onChange={() => {}} />);
     const btn = screen.getByRole('button', { name: 'Primary' });
     expect(btn.getAttribute('data-empty')).toBe('true');
-    expect(btn.getAttribute('title')).toBe('inherit');
+    fireEvent.focus(btn);
+    expect(screen.getByRole('tooltip').textContent).toBe('inherit');
     const swatch = screen.getByTestId('color-swatch-empty');
     expect(swatch.style.backgroundColor).toBe('');
   });

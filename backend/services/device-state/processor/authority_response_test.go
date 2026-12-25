@@ -40,7 +40,7 @@ func TestOrphanSweepRejectsUnexpectedAndDuplicateDeviceIdentities(t *testing.T) 
 			db := sqlitetest.OpenMemory(t, nil)
 			require.NoError(t, rdb.RegisterTenantScoping(db))
 			tables := []any{&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}}
-			require.NoError(t, db.AutoMigrate(tables...))
+			require.NoError(t, db.AutoMigrate(append([]any{&model.PendingOwnership{}}, tables...)...))
 			api := model.NewApi(&rdb.RdbManager{Database: db})
 			ctx := core.WithTenant(t.Context(), "a")
 			at := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)

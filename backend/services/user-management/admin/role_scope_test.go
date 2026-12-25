@@ -154,3 +154,12 @@ func TestTheSelfAdministrationAuthoritiesAtTheGrant(t *testing.T) {
 		}
 	}
 }
+
+// The bound OTA peer's grant authorizes the replacement exchange, so no role at either scope names it.
+func TestNoRoleCanGrantTheFleetHandoff(t *testing.T) {
+	for _, scope := range []iam.RoleScope{iam.ScopeTenant, iam.ScopeSystem} {
+		if validateAuthorities(scope, []string{string(auth.OTAFleetHandoff)}) == nil {
+			t.Errorf("a %s role was allowed to grant it", scope)
+		}
+	}
+}

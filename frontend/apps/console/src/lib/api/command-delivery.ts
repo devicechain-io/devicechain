@@ -5,6 +5,7 @@
 // persistent, two-way command dispatch with a guarded lifecycle.
 import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/command-delivery';
+import { refusedAsUnserved, unservedField } from './rolling-upgrade';
 import type {
   CommandsQuery,
   CommandCreateRequest,
@@ -100,27 +101,60 @@ const COMMANDS = graphql(`
   }
 `);
 
-// One command by token, for a link that names a command the history's first page does not hold.
-// The same selection as the history, so a row paints identically wherever it came from.
+// A link can name a command outside the history page, by token or immutable ID.
 const COMMAND_BY_TOKEN = graphql(`
   query CommandByToken($tokens: [String!]!) {
     commandsByToken(tokens: $tokens) {
-      id
-      token
-      deviceToken
-      batchToken
-      name
-      payload
-      status
-      queuedTime
-      sentTime
-      respondedTime
-      expiresAt
-      dispatchAfter
-      maintenanceWindowToken
-      responsePayload
-      error
-      outcome
+      ...LinkedCommand
+    }
+  }
+`);
+
+const COMMAND_BY_ID = graphql(`
+  query CommandById($ids: [String!]!) {
+    commandsById(ids: $ids) {
+      ...LinkedCommand
+    }
+  }
+`);
+
+graphql(`
+  fragment LinkedCommand on Command {
+    id
+    token
+    deviceToken
+    batchToken
+    name
+    payload
+    status
+    queuedTime
+    sentTime
+    respondedTime
+    expiresAt
+    dispatchAfter
+    maintenanceWindowToken
+    responsePayload
+    error
+    outcome
+  }
+`);
+
+// Read only for the selected command. Keep this separate from the linked command
+// query so the history and deep links still work while older pods are serving.
+const COMMAND_REISSUE_DETAILS = graphql(`
+  query CommandReissueDetails($ids: [String!]!, $checkEligibility: Boolean!) {
+    commandsById(ids: $ids) {
+      canReissue @include(if: $checkEligibility)
+      reissuedFromId
+    }
+  }
+`);
+
+const REISSUE_COMMAND = graphql(`
+  mutation ReissueCommand($of: ID!, $token: String!, $includeUnknown: Boolean) {
+    reissueCommand(of: $of, token: $token, includeUnknown: $includeUnknown) {
+      command { token }
+      rejection { code reason }
     }
   }
 `);
@@ -332,6 +366,7 @@ export async function listCommands(opts: {
   deviceToken: string;
   pageNumber: number;
   pageSize: number;
+  statuses?: string[];
 }): Promise<CommandSearchResults> {
   return (
     await gql('command-delivery', COMMANDS, {
@@ -339,6 +374,7 @@ export async function listCommands(opts: {
         pageNumber: opts.pageNumber,
         pageSize: opts.pageSize,
         deviceToken: opts.deviceToken,
+        ...(opts.statuses ? { statuses: opts.statuses } : {}),
       },
     })
   ).commands;
@@ -349,6 +385,31 @@ export async function listCommands(opts: {
 export async function getCommandByToken(token: string): Promise<Command | null> {
   const found = (await gql('command-delivery', COMMAND_BY_TOKEN, { tokens: [token] })).commandsByToken;
   return found[0] ?? null;
+}
+
+export async function getCommandById(id: string): Promise<Command | null> {
+  const { commandsById } = await gql('command-delivery', COMMAND_BY_ID, { ids: [id] });
+  return commandsById[0] ?? null;
+}
+
+// An older pod does not serve these fields and refuses the whole details document. That is read as
+// "no details": the history and deep links use their own queries, and the reissue action (the only
+// sender of the ReissueCommand mutation) is shown only when this query says canReissue is true.
+const REISSUE_UNSERVED = [unservedField('Command', 'canReissue'), unservedField('Command', 'reissuedFromId')];
+
+export async function getCommandReissueDetails(id: string, checkEligibility: boolean) {
+  try {
+    const { commandsById } = await gql('command-delivery', COMMAND_REISSUE_DETAILS, { ids: [id], checkEligibility });
+    return commandsById[0] ?? null;
+  } catch (err) {
+    if (refusedAsUnserved(err, REISSUE_UNSERVED)) return null;
+    throw err;
+  }
+}
+
+export async function reissueCommand(of: string, token: string, includeUnknown?: true) {
+  const variables = { of, token, ...(includeUnknown && { includeUnknown }) };
+  return (await gql('command-delivery', REISSUE_COMMAND, variables)).reissueCommand;
 }
 
 // List the per-device commands ONE BATCH created, paged. Requires command:read.

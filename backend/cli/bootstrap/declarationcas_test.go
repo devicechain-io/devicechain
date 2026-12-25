@@ -156,16 +156,16 @@ func TestTheOverlayRecordGivesUpOnEndlessStatusWrites(t *testing.T) {
 	}
 }
 
-// The front-end choice is the other annotation-only declaration write, and it lost the same
-// race the same way.
-func TestTheFrontEndRecordSurvivesAnOperatorStatusWrite(t *testing.T) {
+// The development egress allowance is the other annotation-only declaration write, and it lost
+// the same race the same way.
+func TestTheDevEgressRecordSurvivesAnOperatorStatusWrite(t *testing.T) {
 	dyn := declarationClient(declaredInstance(t, "prod", nil))
 	raceOnFirstUpdate(t, dyn, operatorStatusWrite)
-	if err := recordIngressController(t.Context(), dyn, "prod", "nginx", noFence); err != nil {
-		t.Fatalf("a status-only write failed the front-end record: %v", err)
+	if err := recordDevAllowEgress(t.Context(), dyn, "prod", []string{"10.0.0.0/8"}, noFence); err != nil {
+		t.Fatalf("a status-only write failed the egress record: %v", err)
 	}
-	if got := readBack(t, dyn, "prod").Annotations[AnnotationIngressController]; got != "nginx" {
-		t.Errorf("front-end choice = %q, want nginx", got)
+	if got := readBack(t, dyn, "prod").Annotations[AnnotationDevAllowEgress]; got != "10.0.0.0/8" {
+		t.Errorf("egress allowance = %q, want 10.0.0.0/8", got)
 	}
 }
 

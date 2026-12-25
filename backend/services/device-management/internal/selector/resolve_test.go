@@ -6,6 +6,7 @@ package selector
 import (
 	"context"
 	"database/sql"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"sort"
 	"strconv"
 	"testing"
@@ -71,6 +72,7 @@ func newOracleDB(t *testing.T) (*gorm.DB, context.Context) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
+	controltest.Tables(t, db)
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}

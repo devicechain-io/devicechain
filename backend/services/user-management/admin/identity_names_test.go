@@ -21,7 +21,7 @@ import (
 // the assertion is about the column rather than about a Go type's rendering.
 func TestCreateIdentityStoresAnOmittedNameAsNull(t *testing.T) {
 	db := putest.NewSQLiteDB(t, &iam.Identity{}, &iam.Role{}, &iam.Membership{})
-	s := NewService(iam.NewStore(&rdb.RdbManager{Database: db}), 300*time.Second, 12*time.Hour, nil)
+	s := withCleanHandoff(NewService(iam.NewStore(&rdb.RdbManager{Database: db}), 300*time.Second, 12*time.Hour, nil))
 	ctx := putest.TenantContext(partialUpdateTenant)()
 	read := func(email, column string) sql.NullString {
 		var out sql.NullString

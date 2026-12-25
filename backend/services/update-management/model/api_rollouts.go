@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -121,7 +123,7 @@ func (api *Api) rolloutByToken(db *gorm.DB, token string) (*UpdateRollout, error
 // exact: the in-flight count is taken and spent under it, and every operator transition takes
 // it too, so a pause that has committed is seen by every later step and a step in progress
 // finishes before the pause does. Lock order, everywhere: this row, then the rollout's target
-// rows, then (per device) the assignment plane's rows.
+// rows, then (per device) the assignment plane's rows. Physical-unit gates precede all three.
 func (api *Api) lockRollout(tx *gorm.DB, id uint, skip bool) (*UpdateRollout, bool, error) {
 	q := tx
 	if tx.Dialector.Name() == "postgres" && !api.noRolloutLock {
@@ -379,8 +381,30 @@ func (api *Api) StartRollout(ctx context.Context, token string) (*UpdateRolloutV
 	if err != nil {
 		return nil, err
 	}
+	generations := make(map[string]sql.NullInt64)
+	units := make(map[uint]unitswap.ResolvedUnit)
+	if api.PhysicalUnits {
+		for _, device := range devices {
+			id, known := identities[device]
+			facts, found, err := api.deviceOf(ctx, tenant, device)
+			if err != nil || known != found || found && facts.Incarnation != id {
+				return nil, refuse(CodeRolloutGroupUnavailable, "could not freeze the physical unit of %q", device)
+			}
+			if found {
+				generations[device] = facts.unitGeneration()
+				units[facts.Unit.DeviceID] = *facts.Unit
+			}
+		}
+	}
 	now := api.now()
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		blocked, err := admitRolloutUnits(tx, units)
+		if err != nil {
+			return err
+		}
+		if len(blocked) > 0 {
+			return unitswap.ErrBlocked
+		}
 		cur, ok, err := api.lockRollout(tx, r.ID, false)
 		if err != nil {
 			return err
@@ -390,7 +414,7 @@ func (api *Api) StartRollout(ctx context.Context, token string) (*UpdateRolloutV
 		}
 		targets := make([]UpdateRolloutTarget, 0, len(devices))
 		for _, d := range devices {
-			t := UpdateRolloutTarget{RolloutId: r.ID, DeviceToken: d, Status: TargetPending, Cohort: cohorts[d]}
+			t := UpdateRolloutTarget{RolloutId: r.ID, DeviceToken: d, Status: TargetPending, Cohort: cohorts[d], UnitGeneration: generations[d]}
 			if id, found := identities[d]; found {
 				t.DeviceIncarnation = sql.NullInt64{Int64: int64(id), Valid: true}
 			} else {
@@ -399,7 +423,11 @@ func (api *Api) StartRollout(ctx context.Context, token string) (*UpdateRolloutV
 			}
 			targets = append(targets, t)
 		}
-		if err := tx.CreateInBatches(&targets, 500).Error; err != nil {
+		insert := tx
+		if !api.PhysicalUnits {
+			insert = tx.Omit("UnitGeneration")
+		}
+		if err := insert.CreateInBatches(&targets, 500).Error; err != nil {
 			return err
 		}
 		cols := map[string]any{
@@ -776,8 +804,7 @@ func (api *Api) Rollouts(ctx context.Context, c RolloutSearchCriteria) (*Rollout
 
 // outcomeFilter is the SQL predicate (over the targets joined to their attempts) for one outcome.
 func outcomeFilter(q *gorm.DB, outcome string) *gorm.DB {
-	finished := []string{string(ota.StateUpdated), string(ota.StateFailed), string(ota.StateTimedOut),
-		string(ota.StateCancelled), string(ota.StateUnknown)}
+	finished := append(terminalAttemptStates(), ota.StateUnknown)
 	dispatched := "update_rollout_targets.status = '" + TargetDispatched + "'"
 	switch outcome {
 	case OutcomePending:
@@ -857,6 +884,19 @@ var errTargetTaken = errors.New("the rollout target is no longer pending")
 // errTargetHeld is an undecidable identity, not a dispatch or a rollout failure.
 var errTargetHeld = errors.New("the rollout target identity is not yet known")
 
+// Acquire all admission gates before any rollout row, in the same order on every replica.
+func admitRolloutUnits(tx *gorm.DB, units map[uint]unitswap.ResolvedUnit) (map[uint]bool, error) {
+	blocked := make(map[uint]bool)
+	for _, id := range slices.Sorted(maps.Keys(units)) {
+		if err := unitswap.AdmitResolved(tx, units[id]); errors.Is(err, unitswap.ErrBlocked) {
+			blocked[id] = true
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	return blocked, nil
+}
+
 // StepRollout advances one rollout by one step. ctx carries the rollout's tenant.
 //
 //  1. Outside any lock: read the rollout and some of its PENDING targets, and look each device up
@@ -882,6 +922,11 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 	if err := api.requireUpdatePlane(); err != nil {
 		return res, err
 	}
+	issuers := api.issuers()
+	scope, err := issuers.capture(ctx)
+	if err != nil {
+		return res, err
+	}
 	var pre []UpdateRollout
 	if err := rdb.FindByKeys(api.RDB.DB(ctx), &pre, "id", []uint{id}); err != nil {
 		return res, err
@@ -900,6 +945,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 		want = min(free+rolloutLookupSpare, rolloutDispatchPerStep)
 	}
 	var cands []candidate
+	units := make(map[uint]unitswap.ResolvedUnit)
 	// lookupErr is the last device-lookup failure of a step in which EVERY lookup failed. A step that
 	// looked up nothing dispatches nothing, and read as a silent success it would hide an
 	// unreachable device-management behind a rollout that reads as running; it is returned as the
@@ -932,12 +978,16 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 		}
 		var lastErr error
 		for _, t := range pending {
-			facts, found, err := api.Devices.DeviceOf(ctx, tenant, t.DeviceToken)
+			facts, found, err := api.deviceOf(ctx, tenant, t.DeviceToken)
 			if err != nil {
 				lastErr = err
 				log.Warn().Err(err).Str("device", t.DeviceToken).Uint("rollout", id).
 					Msg("A rollout target could not be looked up; it is tried again at the next step.")
 				continue
+			}
+			if api.PhysicalUnits && found && t.UnitGeneration == facts.unitGeneration() &&
+				t.DeviceIncarnation.Valid && uint64(t.DeviceIncarnation.Int64) == facts.Incarnation {
+				units[facts.Unit.DeviceID] = *facts.Unit
 			}
 			cands = append(cands, candidate{target: t, facts: facts, found: found})
 		}
@@ -956,6 +1006,13 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 
 	var toPublish []*UpdateAssignmentView
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := issuers.admitInTx(tx, api.issuerBoot, scope); err != nil {
+			return err
+		}
+		blocked, err := admitRolloutUnits(tx, units)
+		if err != nil {
+			return err
+		}
 		r, locked, err := api.lockRollout(tx, id, true)
 		if err != nil || !locked || r.State != RolloutRunning {
 			return err
@@ -1034,7 +1091,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 			return fmt.Errorf("artifact %q has an unreadable compatibleProfiles document: %w", artifact.Token, err)
 		}
 		for _, c := range cands {
-			if len(plan) > 0 && c.target.Cohort != r.CurrentCohort {
+			if blocked[uint(c.facts.Incarnation)] || len(plan) > 0 && c.target.Cohort != r.CurrentCohort {
 				continue
 			}
 			if slots == 0 {
@@ -1081,7 +1138,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 		api.rolloutTargetAfter.Delete(id)
 	}
 	for _, v := range toPublish {
-		api.publishCurrentAssignment(ctx, v)
+		api.publishCurrentAssignment(ctx, v, scope)
 	}
 	if lookupErr != nil {
 		return res, lookupErr
@@ -1105,6 +1162,9 @@ func currentAssignmentConflict(err error) bool {
 // assignment plane's rows.
 func (api *Api) dispatchOne(ctx context.Context, tx *gorm.DB, artifact *Artifact, compatible []string,
 	c candidate, startedAt sql.NullTime) (*UpdateAssignmentView, string, string, error) {
+	if api.PhysicalUnits && (!c.target.UnitGeneration.Valid || !c.target.DeviceIncarnation.Valid) {
+		return nil, "", "", errTargetHeld
+	}
 	// Unknown identity cannot justify either adoption or a permanent skip; retry without writes.
 	if c.found && c.facts.Incarnation == 0 {
 		log.Warn().Str("device", c.target.DeviceToken).Uint("rollout", c.target.RolloutId).
@@ -1156,7 +1216,7 @@ func (api *Api) dispatchOne(ctx context.Context, tx *gorm.DB, artifact *Artifact
 			return err
 		}
 		if assignmentID == 0 {
-			v, err := api.assignInTx(ctx, sp, c.target.DeviceToken, artifact, c.facts)
+			v, err := api.assignInTx(ctx, sp, c.target.DeviceToken, artifact, c.facts, assignmentReuseCurrent)
 			if err != nil {
 				return err
 			}
@@ -1373,6 +1433,13 @@ func rolloutTargetIdentity(target UpdateRolloutTarget, facts DeviceFacts, starte
 		}
 		frozen := uint64(target.DeviceIncarnation.Int64)
 		if facts.Incarnation == frozen {
+			if target.UnitGeneration.Valid {
+				live := facts.unitGeneration()
+				if live.Valid && live.Int64 > target.UnitGeneration.Int64 {
+					return CodeDeviceReplaced, "the frozen physical unit was replaced", false
+				}
+				return "", "", live != target.UnitGeneration
+			}
 			return "", "", false
 		}
 		if facts.Incarnation > frozen {

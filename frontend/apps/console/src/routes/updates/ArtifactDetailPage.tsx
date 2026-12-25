@@ -13,6 +13,7 @@
 // area to be known present AND artifact:write (useUpdateAccess().canWrite); the service
 // re-authorizes every call regardless.
 
+import { TextTooltip } from '@/components/ui/tooltip';
 import { useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -226,7 +227,9 @@ function DetailsPanel({ artifact }: { artifact: Artifact }) {
         <Fact label={t('colComponent')}>{artifact.component}</Fact>
         <Fact label={t('colVersion')}>{artifact.version}</Fact>
         <Fact label={t('colSize')}>
-          <span title={t('exactBytes', { bytes: artifact.sizeBytes })}>{formatBytes(artifact.sizeBytes)}</span>
+          <TextTooltip text={t('exactBytes', { bytes: artifact.sizeBytes })} showOnTouch>
+            <span tabIndex={0}>{formatBytes(artifact.sizeBytes)}</span>
+          </TextTooltip>
         </Fact>
         <Fact label={t('fieldMediaType')}>{artifact.mediaType}</Fact>
         <Fact label={t('colDigest')}>

@@ -266,6 +266,23 @@ area_repair_selftest() {
   # An id nobody declared is red, never a silent pass.
   area_ev_fixture_good
   if area_repair_judgement r9 >/dev/null; then fail "selftest: an unknown judgement id passed"; fi
+  # The mint probe never pairs a fresh status with a stale body: a probe that answers 200 while its body
+  # cannot be written reports NO status (the body path is made a directory so the write fails).
+  local saved_tmp="${rig_tmp:-}" saved_probe
+  saved_probe="$(declare -f mint_probe 2>/dev/null || true)"
+  rig_tmp="$(mktemp -d "${TMPDIR:-/tmp}/dc-mint-selftest.XXXXXX")"
+  mint_probe() { printf '200\n{"token":"fresh"}\n'; }
+  [[ "$(mint_status /dev/null)" == 200 && "$(mint_body)" == '{"token":"fresh"}' ]] || fail "selftest: a clean mint probe did not give its own status and body"
+  printf 'stale\n' >"$rig_tmp/mint-body"
+  mint_probe() { return 1; }
+  [[ -z "$(mint_status /dev/null)" && -z "$(mint_body)" ]] || fail "selftest: a failed mint probe kept the previous attempt's body"
+  rm -f "$rig_tmp/mint-body"
+  mkdir "$rig_tmp/mint-body"
+  mint_probe() { printf '200\n{"token":"fresh"}\n'; }
+  [[ -z "$(mint_status /dev/null)" ]] || fail "selftest: a 200 was reported although its body could not be recorded"
+  rm -rf "${rig_tmp:?}"
+  rig_tmp="$saved_tmp"
+  if [[ -n "$saved_probe" ]]; then eval "$saved_probe"; else unset -f mint_probe; fi
   echo "area repair judgements: ${#AREA_REPAIR_IDS[@]} judgements green on the good record, $((n + 2)) recorded defects each red on exactly its own judgement, the empty record red on all"
 }
 
@@ -541,9 +558,12 @@ mint_probe() {
 # mint_status <credential file> [path] prints the HTTP status; the body goes to a file (a variable set inside
 # the $(...) that captures the status would never reach the caller).
 mint_status() {
-  local out path="${2:-/auth/area-service-token}"
+  local out path="${2:-/auth/area-service-token}" body="$rig_tmp/mint-body"
+  # One attempt, one body: an earlier attempt's body is removed first and a failed write prints NO status, so a
+  # fresh status is never paired with a stale body (mint_body then reads empty and every judge is red).
+  rm -f "$body" 2>/dev/null || true
   out="$(mint_probe "$path" "$1")" || out=""
-  sed '1d' <<<"$out" >"$rig_tmp/mint-body"
+  sed '1d' <<<"$out" 2>/dev/null >"$body" || { rm -f "$body" 2>/dev/null || true; return 0; }
   head -n1 <<<"$out" | tr -d '\r'
 }
 mint_body() { cat "$rig_tmp/mint-body" 2>/dev/null || true; }

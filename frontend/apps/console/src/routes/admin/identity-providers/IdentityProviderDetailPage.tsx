@@ -166,7 +166,7 @@ function Editor({
               variant="outline"
               size="sm"
               disabled={locked || !canEnable}
-              title={canEnable ? undefined : t('enableNeedsApproval')}
+              disabledReason={canEnable ? null : t('enableNeedsApproval')}
               onClick={() => void setEnabled(true)}
             >
               <Power size={14} /> {t('enableButton')}

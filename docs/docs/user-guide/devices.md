@@ -36,6 +36,16 @@ The list shows 20 devices per page. Select a row to open that device's page. The
 How DeviceChain decides whether a device is online is explained in
 [Device presence](/concepts/device-presence).
 
+## eSIM inventory {#esim-inventory}
+
+On a device page, open **eSIM** to see the connectivity provider, active profile, EID, ICCID, source, and observation time. The inventory appears after the device sends an MQTT eSIM report or an operator records it. EID and ICCID show only the last four digits unless you have `device:esim:identifiers:read`.
+
+If you have tenant-wide `device:write` and `device:esim:identifiers:read`, choose **Record eSIM** and enter at least one identifier. Blank fields clear values from an earlier operator entry. A device report takes priority, including one received while the dialog is open.
+
+In the device list, set **Has eSIM** or enter a connectivity provider and choose **Apply eSIM filters**. The provider matches the recorded label exactly. With identifier access, you can also search by a full EID or ICCID. Exact identifiers stay out of the page URL and browser history. **Export CSV** uses the applied filters.
+
+After every user-management replica has upgraded, grant `device:esim:identifiers:read` to roles that need exact identifiers. GraphQL clients can read `Device.esim` with normal device access. With the same permissions as **Record eSIM**, call `seedDeviceEsim` for one device. It returns false when no inventory was written, including when the device has already reported. The MCP device tools read eSIM inventory with the same identifier restrictions as the signed-in caller. Replacing the hardware clears the previous unit's inventory. For refused writes or exact filters, see [database checks](../deployment/troubleshooting.md#database-checks-v20).
+
 ## Adding one device
 
 Choose **New device**.
@@ -155,7 +165,7 @@ Its data, credentials and configuration are kept. A disabled device has a **Disa
 its page and in the device list.
 
 When commands are being held, the device's **Commands** tab shows how many, for example
-"2 queued commands held while this device is disabled". They go out, oldest first, when you
+"2 queued commands held while this device is disabled". They can go out after you
 enable the device, or lapse at their own expiry time. If they should never be sent, choose
 **Cancel all**. A command that was already sent cannot be recalled.
 
@@ -239,6 +249,12 @@ The page is organized in tabs. You may not see all of them: **Credentials**, **S
 **Replacement** need permission to change devices, and **Updates** appears only when your installation runs the
 update service and you are allowed to see updates. **Alarms** needs `alarm:read`. Members limited
 to part of the tenant do not see **Assignment**, **Gateway**, **Facets** or **Configuration**.
+
+### Overview {#device-overview}
+
+Open a device with `device:read`. **Overview** shows its connection state, latest readings, active alarms, location, pending work and recent activity as your role permits. Readings need `state:read` and their history needs `event:read`. Commands need `command:read`, configuration needs tenant-wide `device:read`, and updates need `artifact:read` and the update area. Reported locations need `location:read`. Either `location:read` or `location:installed:read` permits the installed position.
+
+The summary starts with four readings and shows up to six recent activity items. Open the corresponding tab for more detail. With `alarm:read` you can see the active alarms. With `alarm:write` you can also choose **Acknowledge** on an unacknowledged alarm.
 
 ### Basic
 
@@ -483,22 +499,29 @@ See [Connecting a Device](/guides/connecting-a-device).
 ### Replacement
 
 **Replacement** is for swapping the hardware: a unit has failed and a new one takes its place.
-The device keeps its identity, history, alarms, assignments and group membership. Only the
-credentials change.
+The device keeps its identity, history, alarms, assignments and group membership. Two things
+change: every credential the old unit could use is disabled and a new one is issued for the new
+unit, and the old unit's [eSIM inventory](#esim-inventory) is cleared until the new unit reports
+its own or an operator records it.
 
-<GuideShot id="device-detail-replacement" alt="The Replacement tab for Boiler room thermostat. The explanation reads 'Bind a new physical unit to this device. Its identity, external id, type, history, alarms, assignments and group membership all carry forward — only the credentials change.' The Reason field holds 'Display unreadable after a power surge' and the New unit identifier field holds SN-5180-C, above a Replace unit button. Below, a history table with the columns Replaced, By, Reason, New unit and Credentials retired shows one earlier replacement, with its time hidden in this screenshot: by dana.okafor@acme-properties.example, reason 'Failed sensor, swapped for the stockroom spare', new unit SN-4471-B, 1 credential retired." />
+**A supported replacement is not available in this release.** The tab shows a notice and the
+**Replace unit** button is disabled, and the API refuses the request. Replacement comes back once
+every service that can still act on the old unit, such as command delivery and updates, can close
+its work for the swap first.
 
-1. Enter the **Reason**. It is recorded on the maintenance history.
-2. Enter the **New unit identifier**: the new hardware's own serial number or IMEI. It is recorded
-   on the history. The device's external id does not change.
-3. Choose **Replace unit** and confirm.
+Do not put new hardware behind an existing device by issuing it new credentials yourself. That
+skips the closure a replacement performs: commands and updates meant for the old unit can still
+reach the new one, and the old unit's eSIM inventory stays on the device. To contain a failed or
+lost unit, disable its credentials on the **Credentials** tab. That stops it from connecting and
+does nothing else.
 
-Every credential the old unit could use is disabled, and a new credential is issued for the new
-unit. The new credential is shown once, so copy it before you choose **Done**. It cannot be read
-back from the history.
+After a replacement, a reading that the old device sent with QoS 2, or that your own broker held back,
+can still start a rule for the new device.
 
-The table below lists earlier replacements: when, by whom, why, the new unit and how many
-credentials were retired.
+<GuideShot id="device-detail-replacement" alt="The Replacement tab for Boiler room thermostat. A notice reads 'Replacing the physical unit is not available in this release.' above a disabled Replace unit button. Below it, the history reads 'This device has never been replaced.'" />
+
+The table lists earlier replacements: when, by whom, why, the new unit and how many credentials
+were retired.
 
 ## Related
 

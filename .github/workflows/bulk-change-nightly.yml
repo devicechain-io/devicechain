@@ -10,6 +10,17 @@ on:
   schedule:
     - cron: '37 4 * * *'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      writer_ref:
+        type: string
+        required: true
+      bridge_writer_ref:
+        type: string
+        required: true
+      artifact_session:
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -21,9 +32,11 @@ concurrency:
 jobs:
   controls:
     if: >-
-      github.repository == 'devicechain-io/devicechain' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event_name == 'schedule' && vars.F6L_NIGHTLY == 'true'))
+      github.repository == 'devicechain-io/devicechain' &&
+      (inputs.artifact_session != '' ||
+       (github.ref == 'refs/heads/main' &&
+        (github.event_name == 'workflow_dispatch' ||
+         (github.event_name == 'schedule' && vars.F6L_NIGHTLY == 'true'))))
     runs-on: dc-drill-perf
     timeout-minutes: 120
     env:
@@ -32,36 +45,45 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Check the candidate preflight before running nightly controls
+        if: inputs.artifact_session != ''
+        env:
+          ARTIFACT_SESSION: ${{ inputs.artifact_session }}
+        run: bash hack/stamped-candidate.sh preflight "$ARTIFACT_SESSION"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.work
       - name: Prove the judges independently
         run: |
           go test -count=1 -timeout 10m -run '^TestF6L' ./backend/tools/apiprobe
-          go build -o "$RUNNER_TEMP/apiprobe" ./backend/tools/apiprobe
+          go build -buildvcs=true -o "$RUNNER_TEMP/apiprobe" ./backend/tools/apiprobe
           F6L_PROBE="$RUNNER_TEMP/apiprobe" bash hack/bulk-change-f6l.sh --self-test
       - name: Require both pinned PostgreSQL suites
         run: |
           DC_F6M_REPORT_DIR="$PWD/pg16" bash hack/migration-diff.sh verify
-          deploy/images/timescaledb/build.sh operand:ci
+          # Pull the published operand by digest; build only if the tag is unpublished (hack/operand-image-ci.sh).
+          bash hack/operand-image-ci.sh operand:ci
           DC_F6M_REPORT_DIR="$PWD/pg17" MDIFF_LAUNCH=operand MDIFF_IMAGE=operand:ci bash hack/migration-diff.sh verify
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: planner-${{ github.sha }}
+          overwrite: ${{ inputs.artifact_session != '' }}
           path: pg1*/report.json
           if-no-files-found: error
 
   measure:
     needs: controls
     if: >-
-      github.repository == 'devicechain-io/devicechain' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      github.repository == 'devicechain-io/devicechain' &&
+      (inputs.artifact_session != '' ||
+       (github.ref == 'refs/heads/main' &&
+        (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')))
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        platform: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["kind","gke"]' || '["kind"]') }}
+        platform: ${{ fromJSON((inputs.artifact_session != '' || github.event_name == 'workflow_dispatch') && '["kind","gke"]' || '["kind"]') }}
     runs-on: dc-drill-perf
     timeout-minutes: 90
     steps:
@@ -71,24 +93,62 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.work
+      - uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2
+        if: inputs.artifact_session != ''
+        with:
+          version: 1.4.0
       - name: Measure previous-release overlap and converged dispatch
         env:
           PLATFORM: ${{ matrix.platform }}
+          ARTIFACT_SESSION: ${{ inputs.artifact_session }}
+          WRITER_REF: ${{ inputs.writer_ref }}
+          BRIDGE_WRITER_REF: ${{ inputs.bridge_writer_ref }}
           F6L_SUPPORTED_MQTT: ${{ vars.F6L_SUPPORTED_MQTT }}
           F6L_SUPPORTED_HTTP: ${{ vars.F6L_SUPPORTED_HTTP }}
         run: |
-          go build -o "$RUNNER_TEMP/apiprobe" ./backend/tools/apiprobe
+          if [[ -n "$ARTIFACT_SESSION" ]]; then
+            bash hack/stamped-candidate.sh preflight "$ARTIFACT_SESSION"
+          fi
+          go build -buildvcs=true -o "$RUNNER_TEMP/apiprobe" ./backend/tools/apiprobe
           # Private runner fixtures contain kubeconfig and receipt paths.
           set -a
           # shellcheck source=/dev/null
           source "$HOME/.devicechain/f6l/$PLATFORM.env"
           set +a
           [[ "$F6L_IMAGE" == *":$GITHUB_SHA" ]]
+          if [[ -n "$ARTIFACT_SESSION" ]]; then
+            export F6L_WRITER_REF="${WRITER_REF:?}" F6L_BRIDGE_WRITER_REF="${BRIDGE_WRITER_REF:?}"
+            f6l_dir="$HOME/.devicechain/f6l"
+            bash hack/f6l-candidate-fixture.sh check "$GITHUB_SHA" "$PLATFORM" "$f6l_dir"
+            fixture="$f6l_dir/$PLATFORM/$GITHUB_SHA"
+            set -a
+            # shellcheck source=/dev/null
+            source "$fixture/tenant.env"
+            set +a
+            export F6L_RECEIPT="$fixture/receipt.json"
+          fi
+          export F6L_COMMIT="$GITHUB_SHA"
           F6L_PROBE="$RUNNER_TEMP/apiprobe" bash hack/bulk-change-f6l.sh "$PLATFORM" evidence
+      - name: Record this candidate's completed measurement
+        if: inputs.artifact_session != ''
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: bash hack/stamped-candidate.sh record "bulk-nightly-$PLATFORM"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: inputs.artifact_session != ''
+        with:
+          name: rc-receipts-bulk-nightly-${{ matrix.platform }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rc-receipts/*.receipt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
         with:
           name: bulk-change-${{ matrix.platform }}-${{ github.sha }}
+          overwrite: ${{ inputs.artifact_session != '' }}
           if-no-files-found: error
           path: |
+            evidence.request.json
             evidence/*.json
+            evidence/judge.log
             evidence/*/summary.json
+            evidence/*/raw/report-*.json

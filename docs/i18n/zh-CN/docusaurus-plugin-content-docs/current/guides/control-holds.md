@@ -4,7 +4,7 @@ title: 控制保持
 
 # 控制保持
 
-**预览。** 控制保持是某个人对一台设备、或对动态设备组的某个已发布版本所做的有记录的声明：*此人出于此原因保持这些点位，直到此时刻*。控制保持自 v1.11 起由 device-management 的 GraphQL API 提供，可能在次要版本中变更。
+控制保持是某个人对一台设备、或对动态设备组的某个已发布版本所做的有记录的声明：*此人出于此原因保持这些点位，直到此时刻*。自 v1.13 起，原有的控制保持记录操作受[版本策略](../deployment/versioning-policy.md#preview-interfaces)保障。GraphQL 架构提供了待处理控制保持的预览字段。此版本会立即记录控制保持，不会创建待处理记录。
 
 :::warning 保持只做记录。在此版本中它不拒绝任何操作。
 
@@ -134,7 +134,7 @@ query {
 
 ## 命令记录了什么 {#command-evidence}
 
-从 v1.11 起，命令投递会在现有检查通过后记录控制准入证据。此预览功能涵盖单条命令、批次及其重试、活动周期，以及已批准的智能体提案中的命令。
+从 v1.11 起，命令投递会在现有检查通过后记录控制准入证据。单条命令、批次及其重试、活动周期和已批准的智能体提案中的命令均会记录此证据。命令和批次记录的 `originClass` [自 v2.0 起受兼容性保障](../deployment/versioning-policy.md#covered-interfaces)。控制准入的强制执行仍处于预览阶段。
 
 - **询问的对象**是命令自身的效果：命令键、命令所记录的来源类别，单条命令为 `DIRECT`，批次、重试或活动为 `BULK`。活动的命令按 `SCHEDULE` 询问。已批准的智能体提案按 `OPTIMIZATION` 询问，并以提出该提案的智能体的身份询问，绝不以批准它的人的身份询问。
 - **保存的内容**是 `ADMITTED`、`MANUAL_OVER_HOLD`，或后续版本将给出的拒绝代码（`CONTROL_HOLD` 或 `CONTROL_CLAIM`），以及评估该回答时所依据的声明代数。
@@ -153,3 +153,9 @@ v1.13 的所有租户均使用 `SHADOW`。同一优先级的保留会为人员�
 平台运维人员可以在管理 GraphQL 端点使用 `tenantControlAdmissionPolicy` 查看请求模式、生效模式和修订号。`setTenantControlAdmissionPolicy` 接受 `INHERIT` 或 `SHADOW`，以及当前修订号和变更原因。证据处理进程会在处理观察结果时刷新本地策略副本。
 
 日志分别记录控制决策和命令入队或属性提交的实际结果。仅在读到世代号或命中两秒入队缓存时才记录该值。超时记录为 `UNKNOWN / TIMEOUT`。控制声明存储不可用时记录为 `UNKNOWN / CLAIM_STORE_UNAVAILABLE`。日志覆盖命令入队和现有的属性提交后观察。旧版本的 Pod 不会留下条目，进程崩溃或长时间中断也可能造成缺失。每小时的属性计数和命令入队摘要仍然可用。
+
+## 检查租户就绪状态 {#control-readiness}
+
+使用带有 `tenant:read` 的实例管理员身份令牌，在管理 GraphQL 端点查询 `tenantControlAdmissionReadiness(tenant: ...)`。通过 `effectiveMode` 和 `blockers` 检查当前状态。就绪检查的结果不会启用强制执行，此版本仍关闭强制执行。请等 user-management 完成滚动升级后，再判断短暂出现的 `DATABASE_GUARD_MISSING` 结果。
+
+受支持的安装方式下，写入者清单保持关闭。在 `--values` 文件中，无论将 `claimReadinessCensus.enabled` 设为 `true` 还是 `false`，`dcctl` 都会拒绝。请省略该键。没有清单时，就绪检查无法排除旧版写入者。SHADOW 模式下的控制保留不会阻止操作。

@@ -143,6 +143,50 @@ func TestStartRefusesAnExpiredOperation(t *testing.T) {
 	requireFleetCode(t, err, FleetCodeExpired)
 }
 
+func TestStartRollsBackWhenExpiryCrossesAWrite(t *testing.T) {
+	for _, table := range []string{"fleet_operation_contracts", "fleet_operations", "fleet_operation_events"} {
+		t.Run(table, func(t *testing.T) {
+			armed(t)
+			api, ctx := fleetFixture(t, 2)
+			op := readyOp(t, api, ctx, "late-start", FleetSafetyRequest{}, "d1")
+			now := op.ExpiresAt.Time.Add(-time.Second)
+			old := fleetClock
+			fleetClock = func() time.Time { return now }
+			t.Cleanup(func() { fleetClock = old })
+
+			db := api.RDB.DB(ctx)
+			const hook = "test:expire-start-during-write"
+			crossExpiry := func(tx *gorm.DB) {
+				if tx.Statement.Table == table && tx.Error == nil && tx.RowsAffected == 1 {
+					now = op.ExpiresAt.Time
+				}
+			}
+			require.NoError(t, db.Callback().Update().After("gorm:update").Register(hook, crossExpiry))
+			t.Cleanup(func() { require.NoError(t, db.Callback().Update().Remove(hook)) })
+			require.NoError(t, db.Callback().Create().After("gorm:create").Register(hook, crossExpiry))
+			t.Cleanup(func() { require.NoError(t, db.Callback().Create().Remove(hook)) })
+
+			_, err := api.StartFleetOperation(ctx, op.Token, op.ContractDigest, alice)
+			require.Equal(t, op.ExpiresAt.Time, now, "the test must cross expiry during the selected write")
+			current, readErr := api.FleetOperationByToken(ctx, op.Token)
+			require.NoError(t, readErr)
+			require.Equal(t, FleetDispatchReady, current.Dispatch)
+			requireFleetCode(t, err, FleetCodeExpired)
+			require.Equal(t, op.ExecutionEpoch, current.ExecutionEpoch)
+			require.False(t, current.StartedAt.Valid)
+			require.False(t, current.GrantBoundAt.Valid)
+			var contract FleetOperationContract
+			require.NoError(t, db.Where("operation_id = ?", op.ID).First(&contract).Error)
+			require.False(t, contract.ApprovedAt.Valid)
+			require.False(t, contract.ActivatedAt.Valid)
+			require.Equal(t, []string{"CREATE"}, events(t, api, ctx, op))
+			runtime, err := api.FleetOperationRuntimeOf(ctx, current)
+			require.NoError(t, err)
+			require.False(t, runtime.ControlRequestedAt.Valid)
+		})
+	}
+}
+
 func TestDispatchingBudgetBoundsStartedAndPausedOperations(t *testing.T) {
 	armed(t)
 	api, ctx := fleetFixture(t, 2)

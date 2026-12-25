@@ -219,6 +219,9 @@ func streamGrant(g *grant, instance, area string, st streams.Stream) {
 	// the writers' backpressure read its state. Looking is all an area does to a stream's
 	// configuration; the broker administrator creates and changes it.
 	g.api("STREAM.INFO." + name)
+	if st.Suffix == streams.MaxDeliveries && len(mine) != 0 {
+		g.publish(messaging.RecorderRetrySubject(instance, area))
+	}
 
 	if writes || (st.Suffix == streams.DeviceEventsCapture && area == mqttGatewayArea) {
 		// Writers follow stream leaders; event-sources also samples capture elections.
@@ -234,6 +237,10 @@ func streamGrant(g *grant, instance, area string, st streams.Stream) {
 		// read: no consumer, no delete.
 		if streams.ReadsBack(st.Suffix, area) {
 			g.api("STREAM.MSG.GET."+name, "DIRECT.GET."+name, "DIRECT.GET."+name+".>")
+		}
+		// Desired-publish recovery reads individual records from this stream.
+		if st.Suffix == streams.DeviceDesired && area == "device-management" {
+			g.api("STREAM.MSG.GET."+name, "DIRECT.GET."+name)
 		}
 		if streams.AppliesBackpressure(st.Suffix) {
 			for _, reader := range streams.BackpressureReadersFor(st.Suffix) {
@@ -590,6 +597,23 @@ func SysPermissions() Permissions {
 	}
 }
 
+// ObserverUser belongs only to device-management's publisher census.
+const ObserverUser = "dc_observer"
+
+// PublisherCensusPermissions grants the scan its reports and reply inboxes.
+// It cannot kick connections or consume the presence tap's advisories.
+func PublisherCensusPermissions() Permissions {
+	return Permissions{
+		Publish: &Rules{Allow: sortedCopy([]string{
+			"$SYS.REQ.SERVER.PING", "$SYS.REQ.SERVER.*.CONNZ",
+			"$SYS.REQ.SERVER.*.LEAFZ", "$SYS.REQ.SERVER.*.GATEWAYZ", "$SYS.REQ.SERVER.*.ROUTEZ",
+		})},
+		// Keep dc_sys on the default inbox for v1.18 issuer pins. The
+		// observer's prefix must be a sibling, never a child of _INBOX.
+		Subscribe: &Rules{Allow: []string{messaging.InboxPrefix(ObserverUser) + ".>"}},
+	}
+}
+
 func sortedCopy(in []string) []string {
 	out := slices.Clone(in)
 	slices.Sort(out)
@@ -652,7 +676,8 @@ func ServiceUsersWithSharedLogin(instanceId string, areas []string) (map[string]
 	shared.Publish.Deny = append(shared.Publish.Deny, messaging.ReplayResolveSubject(instanceId),
 		messaging.IngestReadingAdmissionSubject(instanceId),
 		messaging.InboxPrefix(config.NatsReplayRequester)+".>", messaging.InboxPrefix(config.NatsReplayResolver)+".>")
-	shared.Subscribe = &Rules{Deny: []string{messaging.InboxPrefix(config.NatsReplayRequester) + ".>", messaging.ReplayResolveSubject(instanceId), messaging.IngestReadingAdmissionSubject(instanceId)}}
+	shared.Subscribe = &Rules{Deny: []string{messaging.InboxPrefix(config.NatsReplayRequester) + ".>", messaging.ReplayResolveSubject(instanceId),
+		messaging.IngestReadingAdmissionSubject(instanceId)}}
 	users[AppAccount][ServiceUser] = shared
 	return users, nil
 }

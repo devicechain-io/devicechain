@@ -113,6 +113,8 @@ Map surfaces then fall back to a **bundled world basemap**: public-domain Natura
 
 It is honestly schematic, with continents and borders and nothing at street zoom, so it reads as "configure a provider" rather than "this is broken". Everything else works exactly as it does on tiles. You can still draw a geofence, and the coordinates you place are still exact, because the projection is the same one a tiled map uses.
 
+The built-in world map follows the light or dark theme in map widgets and the geofence editor. Switching themes keeps the current view, markers and fence edits. A configured tile source continues to supply its own tiles.
+
 ## The API key in the tile URL is not a secret {#the-api-key-is-not-a-secret}
 
 :::warning It is visible to anyone using the tenant

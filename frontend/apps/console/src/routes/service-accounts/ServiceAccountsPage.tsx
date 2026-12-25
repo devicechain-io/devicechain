@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
+import { NumberField } from '@/components/ui/number-field';
 import { listAll } from '@/lib/api/list-all';
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -495,6 +497,9 @@ export function AccountForm({
 }
 
 function RotateForm({ account, onIssued }: { account: ServiceAccount; onIssued: (c: ServiceAccountCredentials) => void }) {
+  // A number box holding text that is not a number reads as blank, which would clear the
+  // setting. This editor has no form to refuse the submit, so Save waits until it is fixed.
+  const numbers = useNumberValidity();
   const { t } = useTranslation('members');
   const [overlap, setOverlap] = useState(String(DEFAULT_OVERLAP_HOURS));
   const [formError, setFormError] = useState<string | null>(null);
@@ -502,6 +507,7 @@ function RotateForm({ account, onIssued }: { account: ServiceAccount; onIssued: 
   const hours = Number(overlap);
   const valid = overlap.trim() !== '' && Number.isInteger(hours) && hours >= 0 && hours <= MAX_OVERLAP_HOURS;
   const submit = async () => {
+    if (numbers.unreadable) return;
     setFormError(null);
     setBusy(true);
     try {
@@ -513,19 +519,22 @@ function RotateForm({ account, onIssued }: { account: ServiceAccount; onIssued: 
     }
   };
   return (
-    <div className="space-y-4">
-      {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
-      <FormField
-        label={t('saOverlapLabel')}
-        htmlFor="sa-overlap"
-        description={t('saOverlapDescription', { max: MAX_OVERLAP_HOURS })}
-      >
-        <Input id="sa-overlap" type="number" min={0} max={MAX_OVERLAP_HOURS} value={overlap} onChange={(e) => setOverlap(e.target.value)} />
-      </FormField>
-      <Button onClick={submit} loading={busy} disabled={busy || !valid}>
-        {t('saRotate')}
-      </Button>
-    </div>
+    <NumberValidityScope validity={numbers}>
+      <div className="space-y-4">
+        {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
+        <FormField
+          label={t('saOverlapLabel')}
+          htmlFor="sa-overlap"
+          description={t('saOverlapDescription', { max: MAX_OVERLAP_HOURS })}
+        >
+          <NumberField emptyOnInvalid id="sa-overlap" min={0} max={MAX_OVERLAP_HOURS} value={overlap} onValueChange={(raw) => setOverlap(raw)} />
+        </FormField>
+        <Button onClick={submit} loading={busy} disabled={busy || !valid || numbers.unreadable}
+      disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
+          {t('saRotate')}
+        </Button>
+      </div>
+    </NumberValidityScope>
   );
 }
 

@@ -54,6 +54,9 @@ var ErrAcceptNeedsOneProof = integrity.NewRefusal(integrity.ClassInvalid,
 // from signing in with the new password) and the identity's memberships, the accepted one
 // now among them.
 func (m *Manager) AcceptInvitation(ctx context.Context, code string, password, identityToken *string) (*IdentityAuth, error) {
+	if m.providerOnly {
+		return nil, errInstanceOnly
+	}
 	hasPassword := password != nil && *password != ""
 	hasToken := identityToken != nil && *identityToken != ""
 	if hasPassword == hasToken {
@@ -97,7 +100,6 @@ func (m *Manager) AcceptInvitation(ctx context.Context, code string, password, i
 	digest := admin.InvitationDigest(code)
 	var email string
 	err := m.iam.InTransaction(ctx, func(tx *iam.Store) error {
-		now := time.Now().UTC()
 		// 🔴 LOCK ORDER: IDENTITY, THEN INVITATION. Deleting an identity locks the identity
 		// and then deletes its memberships, which cascades to their invitations. A redemption
 		// that locked the invitation first and then waited for the identity would close a
@@ -132,8 +134,8 @@ func (m *Manager) AcceptInvitation(ctx context.Context, code string, password, i
 		if err != nil {
 			return err
 		}
-		if inv.State(now) != iam.InvitationPending {
-			return admin.ErrInvalidInvitation
+		if _, err := pendingAt(ctx, tx, inv); err != nil {
+			return err
 		}
 		mem, err := tx.MembershipByID(ctx, inv.MembershipID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -211,6 +213,12 @@ func (m *Manager) AcceptInvitation(ctx context.Context, code string, password, i
 		if err := tx.SetMembershipEnabled(ctx, mem, true); err != nil {
 			return err
 		}
+		// The writes above can wait too, and hashing a password takes time. An invitation that
+		// ran out meanwhile rolls all of it back.
+		now, err := pendingAt(ctx, tx, inv)
+		if err != nil {
+			return err
+		}
 		if err := tx.MarkInvitationAccepted(ctx, inv, now); err != nil {
 			return err
 		}
@@ -242,6 +250,20 @@ func (m *Manager) AcceptInvitation(ctx context.Context, code string, password, i
 		Superuser:     isSuperuser(id),
 		Memberships:   memberships,
 	}, nil
+}
+
+// pendingAt reads the time now, after whatever this transaction waited for, and refuses an
+// invitation that is not pending at it. A time read before a wait would accept an invitation
+// that ran out during the wait.
+func pendingAt(ctx context.Context, tx *iam.Store, inv *iam.Invitation) (time.Time, error) {
+	now, err := tx.WallNow(ctx)
+	if err != nil {
+		return now, err
+	}
+	if inv.State(now) != iam.InvitationPending {
+		return now, admin.ErrInvalidInvitation
+	}
+	return now, nil
 }
 
 // neverUsed reports whether an identity has never been usable: no password, no system

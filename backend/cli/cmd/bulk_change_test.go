@@ -19,20 +19,20 @@ import (
 	"github.com/spf13/pflag"
 )
 
-func TestBulkChangeCommandsArePreviewAndNeverLegacy(t *testing.T) {
+func TestBulkChangeCommandsAreCoveredAndNeverLegacy(t *testing.T) {
 	for _, name := range []string{"plan", "create", "start", "status", "lines", "pause", "resume", "abort", "reverse", "resolve", "state"} {
 		c, rest, err := rootCmd.Find([]string{"bulk-change", name})
 		if err != nil || len(rest) != 0 || c.Name() != name {
 			t.Errorf("bulk-change %s missing: %v %v", name, rest, err)
 			continue
 		}
-		if !strings.HasPrefix(c.Short, "Preview.") || !strings.HasPrefix(c.Long, "Preview.") {
-			t.Errorf("%s help must start Preview.", name)
+		if strings.HasPrefix(c.Short, "Preview.") || strings.HasPrefix(c.Long, "Preview.") {
+			t.Errorf("%s help must not say Preview: the command is covered by the compatibility policy", name)
 		}
 		c.InheritedFlags()
 		check := func(f *pflag.Flag) {
-			if !strings.HasPrefix(f.Usage, "Preview.") {
-				t.Errorf("%s --%s help must start Preview.", name, f.Name)
+			if strings.HasPrefix(f.Usage, "Preview.") {
+				t.Errorf("%s --%s help must not say Preview: the flag is covered by the compatibility policy", name, f.Name)
 			}
 		}
 		c.Flags().VisitAll(check)
@@ -77,14 +77,14 @@ func TestBulkChangeCommandRequestsAndExitCodes(t *testing.T) {
 	var query string
 	var variables map[string]any
 	dispatch, evidence := "READY", "OPEN"
-	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, error) {
+	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, string, error) {
 		return bulkCommandClient(func(q string, vars map[string]any) (any, error) {
 			query, variables = q, vars
 			if strings.Contains(q, "planBulkChange(") {
 				return map[string]any{"plan": map[string]any{"admittedCount": 1, "contractDigest": "server-digest"}}, nil
 			}
 			return map[string]any{"change": bulkchange.Change{Token: "chosen", Dispatch: dispatch, Evidence: evidence, ContractDigest: "server-digest"}}, nil
-		}), "test", nil
+		}), "test", "tenant", nil
 	}
 	for _, action := range []string{"plan", "create"} {
 		out, err := executeBulkCommand(t, action, "--kind", "config.set", "--key", "mode", "--value", "", "--type", "STRING", "--device", "d,1", "--device", "d2", "--tenant", "tenant", "--token", "chosen", "--name", "review", "--max-posts-per-second", "2", "--failure-threshold", "3", "--ambiguity-threshold", "4", "--settle-deadline", "5m", "-o", "json")
@@ -129,9 +129,9 @@ func TestBulkChangeCommandRequestsAndExitCodes(t *testing.T) {
 func TestBulkChangeRejectsInvalidInputBeforeAuthentication(t *testing.T) {
 	previous := bulkChangeSession
 	t.Cleanup(func() { bulkChangeSession = previous })
-	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, error) {
+	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, string, error) {
 		t.Error("invalid local input reached authentication")
-		return nil, "", fmt.Errorf("should not authenticate")
+		return nil, "", "tenant", fmt.Errorf("should not authenticate")
 	}
 	valid := []string{"create", "--kind", "config.set", "--key", "k", "--unset", "--device", "d"}
 	for _, args := range [][]string{
@@ -157,7 +157,7 @@ func TestBulkChangeRejectsInvalidInputBeforeAuthentication(t *testing.T) {
 func TestBulkChangeFacetRequestSendsOnlyFacetArm(t *testing.T) {
 	previous := bulkChangeSession
 	t.Cleanup(func() { bulkChangeSession = previous })
-	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, error) {
+	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, string, error) {
 		return bulkCommandClient(func(_ string, vars map[string]any) (any, error) {
 			request := vars["request"].(bulkchange.Request)
 			want := bulkchange.FacetsSet{Key: "score", ValueType: "LONG", Value: "3"}
@@ -168,7 +168,7 @@ func TestBulkChangeFacetRequestSendsOnlyFacetArm(t *testing.T) {
 				t.Fatalf("wrong facet request: %s (%v)", raw, err)
 			}
 			return map[string]any{"change": bulkchange.Change{Token: request.Token}}, nil
-		}), "test", nil
+		}), "test", "tenant", nil
 	}
 	if _, err := executeBulkCommand(t, "create", "--tenant", "tenant", "--kind", "facets.set", "--key", "score", "--value", "3", "--type", "LONG", "--device", "d"); err != nil {
 		t.Fatal(err)
@@ -183,7 +183,7 @@ func TestBulkChangeFileTokenDefaultsAndUnset(t *testing.T) {
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, error) {
+	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, string, error) {
 		return bulkCommandClient(func(_ string, vars map[string]any) (any, error) {
 			request := vars["request"].(bulkchange.Request)
 			want, _ := bulkchange.DefaultToken("tenant", raw, "config.set", bulkchange.ConfigSet{Key: "k", Unset: true})
@@ -191,9 +191,9 @@ func TestBulkChangeFileTokenDefaultsAndUnset(t *testing.T) {
 				t.Errorf("wrong default request: %+v", request)
 			}
 			return map[string]any{"change": bulkchange.Change{Token: request.Token}}, nil
-		}), "test", nil
+		}), "test", "tenant", nil
 	}
-	if _, err := executeBulkCommand(t, "create", "--tenant", "tenant", "--kind", "config.set", "--key", "k", "--unset", "--devices-file", path); err != nil {
+	if _, err := executeBulkCommand(t, "create", "--tenant", "Tenant Name", "--kind", "config.set", "--key", "k", "--unset", "--devices-file", path); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -205,7 +205,7 @@ func TestBulkChangeLinesCommandJoinsFileAndPreservesRedaction(t *testing.T) {
 	if err := os.WriteFile(path, []byte("missing\nerased\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, error) {
+	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, string, error) {
 		return bulkCommandClient(func(query string, vars map[string]any) (any, error) {
 			if strings.Contains(query, "bulkChangeLines(") {
 				criteria := vars["criteria"].(map[string]any)
@@ -218,7 +218,7 @@ func TestBulkChangeLinesCommandJoinsFileAndPreservesRedaction(t *testing.T) {
 				}}, nil
 			}
 			return map[string]any{"change": bulkchange.Change{Token: "t"}}, nil
-		}), "test", nil
+		}), "test", "tenant", nil
 	}
 	for _, format := range []string{"json", "csv", "table"} {
 		out, err := executeBulkCommand(t, "lines", "t", "--posting", "REFUSED", "--devices-file", path, "-o", format)
@@ -244,7 +244,7 @@ func TestBulkChangeReversePreviewsByDefaultAndCreatesOnlyWhenAsked(t *testing.T)
 	t.Cleanup(func() { bulkChangeSession = previous })
 	var queries []string
 	var request bulkchange.ReversalRequest
-	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, error) {
+	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, string, error) {
 		return bulkCommandClient(func(q string, vars map[string]any) (any, error) {
 			queries = append(queries, q)
 			request = vars["request"].(bulkchange.ReversalRequest)
@@ -252,7 +252,7 @@ func TestBulkChangeReversePreviewsByDefaultAndCreatesOnlyWhenAsked(t *testing.T)
 				return map[string]any{"preview": map[string]any{"reversibleCount": 2, "changedSinceCount": 1, "contractDigest": "server-digest"}}, nil
 			}
 			return map[string]any{"change": bulkchange.Change{Token: "undo-1", Dispatch: "READY", Evidence: "OPEN", ContractDigest: "server-digest"}}, nil
-		}), "test", nil
+		}), "test", "tenant", nil
 	}
 	out, err := executeBulkCommand(t, "reverse", "change-1", "--token", "undo-1", "--ordinals", "1,2", "--override-ordinals", "2", "--max-posts-per-second", "3", "--settle-deadline", "2m", "-o", "json")
 	if err != nil || len(queries) != 1 || !strings.Contains(queries[0], "previewBulkChangeReversal(") || strings.Contains(queries[0], "reverseBulkChange(") {
@@ -281,7 +281,7 @@ func TestBulkChangeResolveSendsTheVerdictAndStepsUp(t *testing.T) {
 	t.Cleanup(func() { bulkChangeSession = previous })
 	var resolution bulkchange.Resolution
 	calls, stepUps := 0, 0
-	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, error) {
+	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, string, error) {
 		return bulkStepUpClient{bulkCommandClient(func(q string, vars map[string]any) (any, error) {
 			calls++
 			if !strings.Contains(q, "resolveAmbiguousBulkChangeLines(") {
@@ -292,7 +292,7 @@ func TestBulkChangeResolveSendsTheVerdictAndStepsUp(t *testing.T) {
 				return nil, &userclient.GraphQLError{Messages: []string{"stale"}, Codes: []string{"STEP_UP_REQUIRED"}}
 			}
 			return map[string]any{"change": bulkchange.Change{Token: "change-1", Dispatch: "DISPATCHED", Evidence: "OPEN"}}, nil
-		}), &stepUps}, "test", nil
+		}), &stepUps}, "test", "tenant", nil
 	}
 	out, err := executeBulkCommand(t, "resolve", "change-1", "--ordinals", "3", "--ordinals", "5", "--verdict", "confirmed", "--note", "checked on site", "-o", "json")
 	if err != nil || calls != 2 || stepUps != 1 || !json.Valid([]byte(out)) {
@@ -311,9 +311,9 @@ func TestBulkChangeResolveSendsTheVerdictAndStepsUp(t *testing.T) {
 func TestBulkChangeReverseAndResolveRejectInvalidInputBeforeAuthentication(t *testing.T) {
 	previous := bulkChangeSession
 	t.Cleanup(func() { bulkChangeSession = previous })
-	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, error) {
+	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, string, error) {
 		t.Error("invalid local input reached authentication")
-		return nil, "", fmt.Errorf("should not authenticate")
+		return nil, "", "tenant", fmt.Errorf("should not authenticate")
 	}
 	for _, args := range [][]string{
 		{"reverse"}, {"reverse", "c"}, {"reverse", "c", "--token", ""},

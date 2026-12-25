@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -34,9 +35,11 @@ import (
 )
 
 var (
-	Microservice  *core.Microservice
-	Configuration *config.CommandDeliveryConfiguration
-	servicePeers  *svcclient.Peers
+	ownerTransport *controljournal.OwnerTransport
+	ownerProcess   *controljournal.OwnerProcess
+	Microservice   *core.Microservice
+	Configuration  *config.CommandDeliveryConfiguration
+	servicePeers   *svcclient.Peers
 
 	// Svc owns the three managers below and the order of all four of their lifecycle
 	// phases. They stay named here because the rest of this service refers to them
@@ -179,6 +182,9 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		DeviceCommandsWriter, core.NewNoOpLifecycleCallbacks(), Api,
 		tenantLifecycleGate(servicePeers, safetyGates),
 		withPullChannels(presenceGate), deadLetters, DeliveryMetrics)
+	if err := wireBrokerDispatch(); err != nil {
+		return err
+	}
 	// What switched the presence gate off, if anything: the processor counts and re-warns every
 	// dispatch made without it, so the off state is not one WARN line at startup.
 	CommandDeliveryProcessor.PresenceGateOff = presenceMissing
@@ -501,7 +507,9 @@ func wireDeviceManagementGates(infra mscfg.InfrastructureConfiguration, peers *s
 	// on the command row and acted on nowhere. Asked on the same client as the gates above (it
 	// needs device:read and nothing newer), under a deadline of its own, and every failure of it
 	// records no evidence and leaves the enqueue as it was.
-	Api.ControlEvidence = verify.NewControlEvidenceReader(client, url)
+	reader := verify.NewControlEvidenceReader(client, url)
+	reader.OwnerTransport = Api.OwnerTransport
+	Api.ControlEvidence = reader
 	Api.ServiceWriter = control.WriterServicePrefix + peers.Area()
 	log.Info().Str("deviceManagement", url).Msg("Command enqueue will be validated against device-management (device existence + published command vocabulary + payload schema, ADR-043), for single commands and for fleet batches; entity groups will be resolved there as batch targets; disruptive commands will be held for their device type's maintenance window.")
 }
@@ -545,6 +553,7 @@ func wireHeldCeilingResolver(infra mscfg.InfrastructureConfiguration, peers *svc
 var safetyGates *governance.SafetyGates
 
 func afterMicroserviceInitialized(ctx context.Context) error {
+	ownerProcess = controljournal.NewOwner(Microservice, controljournal.CommandDelivery)
 	infra := Microservice.InstanceConfiguration.Infrastructure
 	peers := svcclient.NewPeers(infra, Microservice.FunctionalArea)
 	servicePeers = peers
@@ -580,6 +589,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			Instance:   Microservice.InstanceConfiguration.Persistence.Rdb,
 			Migrations: model.Migrations,
 			Config:     Configuration.RdbConfiguration,
+
+			AfterMigrations: model.ControlWriterFloor.AfterMigrations(Microservice.InstanceId),
 		},
 		// Runs once the rdb manager is initialized and before the other two are built. The
 		// Api wraps that manager, the oncreate callback binds into the Api, and the GraphQL
@@ -599,6 +610,18 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// ApplyDefaults) gives every enqueued command a terminal horizon when its creator
 			// supplies no explicit expiresAt (ADR-075 L4b).
 			Api = model.NewApi(RdbManager)
+			ownerTransport = controljournal.NewOwnerTransport(ownerProcess, Api)
+			ownerTransport.RouteOperation = Api.AnswerRouteOperation
+			ownerTransport.Routes = Api.AnswerRoutes
+			if control.Enforced {
+				Microservice.NewScrapedGaugeVec("control_routes_left_closed",
+					"Command routes a claims request closed whose tenant does not enforce, by route.",
+					[]string{"route"}, Api.SampleRoutesLeftClosed)
+			}
+			Api.OwnerTransport = ownerTransport
+			Api.PlacementMirror = ownerTransport.Mirror
+			// Names the broker connection. The registry row itself waits for start.
+			Microservice.BrokerBootID = ownerProcess.KeyID()
 			wireCommandProposals(infra)
 			if err := initAgentProposalReaper(); err != nil {
 				return err
@@ -624,6 +647,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// dispatch evidence workers reuses them.
 			DispatchFloorMetrics = model.NewDispatchFloorMetrics(Microservice)
 			Api.ControlJournal = controljournal.New(Microservice, RdbManager, controljournal.StageCommandEnqueue, controljournal.PolicySourceFromSeam(peers.UserManagement(auth.TenantRead)))
+			Api.ControlJournal.OpenStores()
 
 			// The delivery processor's and write-back's instruments, built here for the same
 			// reason and NOT where those two components are: they are constructed in
@@ -695,7 +719,66 @@ var stopDispatchEvidence func()
 // DispatchFloorMetrics holds the claim floor sync gauges, built once in the initializer.
 var DispatchFloorMetrics *model.DispatchFloorMetrics
 
-func afterMicroserviceStarted(ctx context.Context) error {
+// retireShadowBoot removes this process's registration once every broker send is accounted
+// for, and leaves it otherwise. Call it only when nothing can claim any more: after the
+// processor and the GraphQL server have stopped, or when startup failed and the process exits.
+//
+// A row kept for an unproven send is right, and is only logged. A row that should have gone is
+// an error, because it blocks a later activation. What ctx has left bounds the attempts, less
+// shadowBootReserve for the broker, the database and the journal, which stop after this.
+func retireShadowBoot(ctx context.Context) error {
+	if Api == nil {
+		return nil
+	}
+	wait := shadowBootReserve
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = max(time.Until(deadline)-shadowBootReserve, time.Second)
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wait)
+	defer cancel()
+	err := Api.StopShadowSends(ctx)
+	if errors.Is(err, model.ErrShadowBootRemains) {
+		return err
+	}
+	if err != nil {
+		log.Warn().Err(err).Msg("Unable to drain SHADOW broker senders")
+	}
+	return nil
+}
+
+const shadowBootReserve = 5 * time.Second
+
+func afterMicroserviceStarted(ctx context.Context) (err error) {
+	// The last step before anything can claim a command: the broker consumers, the processor
+	// and the GraphQL server all start below. A process that fails earlier leaves no row, so a
+	// crash loop during initialization adds none. A start that fails exits without the stop
+	// callbacks, so it takes its own row back here, also when the failure is a shutdown that
+	// arrived during startup. A process killed after this point leaves its row, and so does one
+	// that cannot reach the database again. Nothing may remove those by age: it could have claimed.
+	if err := Microservice.FinishStartupBeforeExit(); err != nil {
+		return err
+	}
+	if err := Api.RegisterShadowBoot(ctx, Microservice, ownerProcess); err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			// Join the requests a half-started server accepted, as an ordinary stop does. If
+			// that fails, one could still be claiming, and the row stays.
+			stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			if stopErr := GraphQLManager.Stop(stop); stopErr != nil {
+				log.Warn().Err(stopErr).Msg("Unable to join requests after a failed start")
+				return
+			}
+			if bootErr := retireShadowBoot(context.WithoutCancel(ctx)); bootErr != nil {
+				err = errors.Join(err, core.ErrStartupNotUndone, bootErr)
+			}
+		}
+	}()
+	if err := ownerProcess.Start(ctx); err != nil {
+		return err
+	}
 	Api.StartControlEvidenceRefreshes(ctx)
 	// Rdb, then NATS, then the GraphQL server. That order, and the reason the broker has to
 	// be up before the HTTP server accepts traffic, now live in core/service. For this
@@ -708,7 +791,7 @@ func afterMicroserviceStarted(ctx context.Context) error {
 
 	// Both of these are built by the NATS manager's oncreate callback, so they do not
 	// exist until the line above has run.
-	err := CommandDeliveryProcessor.Start(ctx)
+	err = CommandDeliveryProcessor.Start(ctx)
 	if err != nil {
 		return err
 	}
@@ -740,11 +823,16 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		stopFacts()
 		stopWorkers()
 	}
+	ownerTransport.Start(ctx, NatsManager)
 	return nil
 }
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	// An owner request still running would use the boot row and the database closed below.
+	if err := errors.Join(ownerTransport.Stop(ctx), ownerProcess.Stop(ctx)); err != nil {
+		return err
+	}
 	if err := Api.StopControlEvidenceRefreshes(ctx); err != nil {
 		return err
 	}
@@ -802,7 +890,15 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	if stopDispatchEvidence != nil {
 		stopDispatchEvidence()
 	}
-	err = Svc.Stop(ctx)
+	// GraphQL and pull requests can still be claiming until the server has joined them, so the
+	// registration goes after that and before the broker connection and the database close.
+	var remains error
+	Svc.OnGraphQLStopped(func(ctx context.Context) {
+		remains = retireShadowBoot(ctx)
+		ownerTransport.StopPlacement(ctx)
+	})
+	err = errors.Join(Svc.Stop(ctx), remains)
+	ownerTransport.StopPlacement(ctx) // when the GraphQL server failed to stop
 	if Api != nil {
 		journalCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
@@ -854,4 +950,25 @@ func beforeMicroserviceTerminated(ctx context.Context) error {
 	// thing that moved is a no-op, and NATS still terminates before Rdb — which is the pair
 	// that actually closes handles, and which the write-back above still precedes.
 	return Svc.Terminate(ctx)
+}
+
+func wireBrokerDispatch() error {
+	if !control.Enforced {
+		return nil
+	}
+	if servicePeers == nil {
+		return controljournal.ErrOwnerProof
+	}
+	proofs := model.NewBrokerProofs(Microservice, ownerProcess, servicePeers.Client(auth.DeviceRead, auth.TenantRead))
+	primary, ok := Api.ControlEvidence.(model.DispatchPrimary)
+	if proofs == nil || !ok {
+		return controljournal.ErrOwnerProof
+	}
+	store := &model.DispatchStore{API: Api, Authority: model.NewSignedDispatchAuthority(proofs), Primary: primary}
+	broker, err := processor.NewBrokerHandoff(store, proofs)
+	if err == nil {
+		Api.Dispatch, Api.DispatchGate = store, store
+		CommandDeliveryProcessor.BrokerHandoff = broker
+	}
+	return err
 }

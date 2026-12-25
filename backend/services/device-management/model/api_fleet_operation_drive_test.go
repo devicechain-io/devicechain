@@ -517,6 +517,11 @@ func TestAHoldKeepsItsStartAcrossPassesAndIsClearedOnlyByAPassThatIsNotHeld(t *t
 
 func TestAnUndecidedPostErrorBacksOffWithoutAbortingThePass(t *testing.T) {
 	e := driveFixture(t, 4, FleetSafetyRequest{})
+	progress, err := e.api.FleetOperationProgressOf(e.ctx, e.op)
+	require.NoError(t, err)
+	require.Equal(t, int32(4), progress.Planned)
+	require.Zero(t, progress.Retrying, "first attempts are not retries")
+
 	var first FleetOperationLine
 	require.NoError(t, e.api.RDB.DB(e.ctx).Where("operation_id = ?", e.op.ID).Order("ordinal").First(&first).Error)
 	undecided := errors.New("undecided posting failure")
@@ -540,6 +545,9 @@ func TestAnUndecidedPostErrorBacksOffWithoutAbortingThePass(t *testing.T) {
 	require.Equal(t, "POST_ERROR", r.Hold)
 	require.False(t, r.Dispatched)
 	require.Equal(t, FleetDispatchRunning, e.current(t).Dispatch)
+	progress, err = e.api.FleetOperationProgressOf(e.ctx, e.op)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), progress.Retrying)
 	l := e.reloadLine(t, first.ID)
 	require.Equal(t, FleetPostingPlanned, l.Posting)
 	require.Equal(t, "POST_ERROR", l.LastErrorCode, "an undecided failure has its own code, distinct from retryable errors and refusals")
@@ -576,6 +584,9 @@ func TestAnUndecidedPostErrorBacksOffWithoutAbortingThePass(t *testing.T) {
 	r = e.drive(t)
 	require.Equal(t, 1, r.Posted)
 	require.True(t, r.Dispatched)
+	progress, err = e.api.FleetOperationProgressOf(e.ctx, e.op)
+	require.NoError(t, err)
+	require.Zero(t, progress.Retrying, "a posted line's retained retry record does not count")
 	rt, err = e.api.FleetOperationRuntimeOf(e.ctx, e.op)
 	require.NoError(t, err)
 	require.Empty(t, rt.HoldCode)

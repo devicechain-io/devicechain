@@ -15,9 +15,9 @@ import (
 // direction, so a test can keep a protocol message a client believes it has sent off
 // the server for as long as it needs.
 //
-// # Why only one direction
+// # Default direction
 //
-// Server→client is always copied straight through, which keeps the connection healthy
+// Unless DropReplies is set, server→client is copied straight through, which keeps the connection healthy
 // in exactly the way a client's own liveness checks measure it. That is the point: the
 // arrangement under test is a client that believes it is connected and subscribed, not
 // a broken link. Delaying both directions would produce a connection that looks sick,
@@ -40,9 +40,11 @@ import (
 // checks can notice. Connections accepted AFTER Freeze relay normally, which stands in
 // for the network routing a reconnect to a server that is still up.
 type TCPProxy struct {
-	ln    net.Listener
-	delay atomic.Int64 // nanoseconds applied per chunk, client→server
-	drop  atomic.Bool  // discard client→server entirely
+	ln          net.Listener
+	pending     atomic.Int64 // bytes delayed on the way to the server
+	dropReplies atomic.Bool
+	delay       atomic.Int64 // nanoseconds applied per chunk, client→server
+	drop        atomic.Bool  // discard client→server entirely
 
 	stop  chan struct{} // closed when the test ends; frozen pumps park on it
 	mu    sync.Mutex
@@ -127,9 +129,11 @@ func (p *TCPProxy) pump(pr *proxyPair, from, to net.Conn, held bool) {
 			<-p.stop
 			return
 		}
-		if n > 0 && !(held && p.drop.Load()) {
+		if n > 0 && !(held && p.drop.Load()) && !(!held && p.dropReplies.Load()) {
 			if d := time.Duration(p.delay.Load()); held && d > 0 {
+				p.pending.Add(int64(n))
 				time.Sleep(d)
+				p.pending.Add(-int64(n))
 			}
 			if _, werr := to.Write(buf[:n]); werr != nil {
 				_ = to.Close()
@@ -181,5 +185,12 @@ func (p *TCPProxy) Sever() {
 // Release restores straight-through relaying in both directions.
 func (p *TCPProxy) Release() {
 	p.drop.Store(false)
+	p.dropReplies.Store(false)
 	p.delay.Store(0)
 }
+
+// Pending reports client bytes the proxy is holding back from the server.
+func (p *TCPProxy) Pending() int64 { return p.pending.Load() }
+
+// DropReplies discards server traffic while still delivering requests.
+func (p *TCPProxy) DropReplies() { p.dropReplies.Store(true) }

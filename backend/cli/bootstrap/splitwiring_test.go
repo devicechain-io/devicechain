@@ -397,7 +397,7 @@ func TestTheClusterApplyRecordsItsOutputs(t *testing.T) {
 func TestEachApplyExtractsOnlyItsOwnRoot(t *testing.T) {
 	for _, tc := range []struct{ file, fn, root string }{
 		{"tofu.go", "openInstanceRoot", "InstanceRootDir"},
-		{"clusterprereqs.go", "applyClusterPrereqs", "ClusterRootDir"},
+		{"clusterprereqs.go", "openClusterPrereqs", "ClusterRootDir"},
 	} {
 		t.Run(tc.fn, func(t *testing.T) {
 			fset := token.NewFileSet()

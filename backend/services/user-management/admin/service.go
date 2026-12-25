@@ -16,6 +16,7 @@ package admin
 
 import (
 	"context"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"time"
 
@@ -36,6 +37,11 @@ type TenantActuation interface {
 // SetTenantActuation installs the tenant lifecycle notifier during startup.
 func (s *Service) SetTenantActuation(notifier TenantActuation) { s.tenantActuation = notifier }
 
+// SetTenantCreationInitializer installs the Command Delivery handoff at startup.
+func (s *Service) SetTenantCreationInitializer(initialize iam.TenantCreationInitializer) {
+	s.initializeTenant = initialize
+}
+
 // requireTenantActuation refuses incomplete wiring when agent actions can be in flight.
 func (s *Service) requireTenantActuation() error {
 	if s.tenantActuation == nil && s.agentActuation {
@@ -52,8 +58,12 @@ type Service struct {
 
 	// agentActuation is the instance flag for agent actions (SetAgentActuation): whether an OAuth
 	// client may be registered for an act:* scope.
-	agentActuation  bool
-	tenantActuation TenantActuation
+	agentActuation   bool
+	tenantActuation  TenantActuation
+	initializeTenant iam.TenantCreationInitializer
+	// restrictCreation is control.Enforced, held so tests can create as an
+	// enforcing build does.
+	restrictCreation bool
 
 	delegatedAlarmAck bool
 
@@ -109,7 +119,8 @@ func (s *Service) SetViewerBaseline(authorities []string) {
 // two windows so deletion progress can be reported from the same values it decides on.
 func NewService(store *iam.Store, settle, tokenHold time.Duration,
 	dead *deadletters.Store) *Service {
-	return &Service{iam: store, settle: settle, tokenHold: tokenHold, dead: dead}
+	return &Service{iam: store, settle: settle, tokenHold: tokenHold, dead: dead,
+		restrictCreation: control.Enforced}
 }
 
 // DeadLetters returns a page of work the platform gave up on (ADR-024).

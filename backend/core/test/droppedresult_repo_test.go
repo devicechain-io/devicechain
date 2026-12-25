@@ -28,8 +28,6 @@ var droppedResultLedger = map[string]droppedResultEntry{
 	"backend/services/device-state/processor/StateProcessor.go:StateProcessor.dispose":                                       {1, "Give-up after the delivery cap; discard the rebuildable projection, not a policy refusal."},
 	"backend/services/device-state/processor/batch_integration_test.go:contendSweepWithBatches":                              {1, "Asserts no give-up during contention, not a policy refusal."},
 	"backend/services/device-state/processor/batch_integration_test.go:waitDispositions":                                     {1, "Counts give-up dispositions while waiting for settlement, not policy refusals."},
-	"backend/services/device-state/processor/batch_poison_test.go:TestAPoisonWriteDoesNotFailItsBatchMates":                  {1, "Asserts give-up at the delivery cap, not a policy refusal."},
-	"backend/services/device-state/processor/envelope_merge_test.go:TestAPoisonMemberDoesNotBlockItsEnvelopeMates":           {1, "Asserts a member's give-up at the delivery cap, not a policy refusal."},
 	"backend/services/device-state/processor/single_event_tx_test.go:TestABatchOfOneLeavesTheProjectionThePerMessagePathDid": {1, "Compares give-up counts between projection paths, not policy refusals."},
 }
 

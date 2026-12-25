@@ -378,10 +378,21 @@ automation
 {{- end -}}
 
 {{/*
-The Secret holding one area-bound area's mint credential (key `credential`), mounted into that
-area's Deployment and into user-management (which checks it) at /etc/dci-mint/<area>, and into
-nothing else. dcctl writes it under dci-<id>-mint-<area>; instance.areaMintSecrets (area to name)
-overrides one for an install that manages its Secrets itself.
+devicechain.migrateDocumentAreas — the areas that are NOT area-bound and still mount a REDUCED
+document for purpose "migrate" alone, in a pre-upgrade Job that applies the area's schema and needs
+the relational store and nothing else: device-management's replacement preflight. Their serving
+pods mount the instance document as before. The Go side is config.MigrateDocumentAreas
+(backend/core/config/areadoc.go); a test holds the two together.
+*/}}
+{{- define "devicechain.migrateDocumentAreas" -}}
+device-management
+{{- end -}}
+
+{{/*
+The Secret holding a bound mint credential (key `credential`), mounted into the caller's
+Deployment and user-management at /etc/dci-mint/<subject>. Device-management hosts fleet-ota.
+dcctl writes it under dci-<id>-mint-<subject>; instance.areaMintSecrets can name a Secret for
+an install that manages its own credentials.
 
 Takes (dict "root" . "area" <area>). The name is spelled in Go too (areaMintSecretName in
 backend/cli/bootstrap/areamintsecret.go); TestTheChartMountsAreaMintCredentials holds the two together.
@@ -403,8 +414,43 @@ areaLoginWired; tests render the chart and hold all three together.
 automation
 {{- end -}}
 
+{{/*
+devicechain.areaDatabaseLoginKey — the key of the login one area's SERVING pods sign in to the
+relational store as, or empty when they use the instance's. device-management and command-delivery
+sign in as a login that acts as the owner of their schema and migrate it themselves; dcctl creates
+both. The Go side is config.SchemaOwnerLoginKey. Takes (dict "areas" <login areas> "area" <area>).
+*/}}
+{{- define "devicechain.areaDatabaseLoginKey" -}}
+{{- $key := get (dict "device-management" "dm-serve" "command-delivery" "cd-serve") .area -}}
+{{- if $key -}}{{ $key }}{{- else if has .area .areas -}}{{ .area }}{{- end -}}
+{{- end -}}
+
 {{- define "devicechain.claimReadinessCensusName" -}}
 {{- printf "dc-%s-claim-readiness" .Values.instance.id -}}
+{{- end -}}
+
+{{- /* The census's release catalogue ConfigMap, named by the digest of its content: it is
+immutable, a new catalogue is a new object, and the user-management pod template names it, so a
+changed catalogue rolls user-management and no pod ever reads a catalogue it was not started with.
+Empty when the census is off or dcctl supplied no catalogue. */}}
+{{- define "devicechain.claimReadinessReleaseName" -}}
+{{- $census := .Values.claimReadinessCensus | default dict }}
+{{- if and $census.enabled $census.release }}
+{{- printf "%s-release-%s" (include "devicechain.claimReadinessCensusName" .) ($census.release | sha256sum | trunc 20) -}}
+{{- end }}
+{{- end -}}
+
+{{- /* Enrolment needs the optional census AND its dcctl-supplied image pins. */}}
+{{- define "devicechain.ownerAccount" -}}
+{{- if and (eq .area "device-management") ((.root.Values.fleetSnapshotScalePreview | default dict).enabled) -}}
+{{- include "devicechain.snapshotScaleCensusName" .root -}}
+{{- else -}}
+{{- printf "dc-%s-owner-%s" .root.Values.instance.id .area -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "devicechain.ownerRPCPort" -}}
+8445
 {{- end -}}
 
 {{- define "devicechain.snapshotScaleCensusName" -}}
@@ -579,7 +625,8 @@ expected, and on a result with no keys. Only for inline config: under instance.e
 chart cannot read the document, and dcctl (or whoever supplies the Secrets) writes the reduction.
 */}}
 {{- define "devicechain.areaDocument" -}}
-{{- if not (has .area (splitList "," (include "devicechain.areaBoundAreas" .root))) -}}
+{{- $migrateOnly := and (eq .purpose "migrate") (has .area (splitList "," (include "devicechain.migrateDocumentAreas" .root))) -}}
+{{- if not (or $migrateOnly (has .area (splitList "," (include "devicechain.areaBoundAreas" .root)))) -}}
   {{- fail (printf "devicechain.areaDocument: %q is not an area-bound area" .area) -}}
 {{- end -}}
 {{- $tree := dict -}}
@@ -968,7 +1015,7 @@ ingress, as JSON, so the area comes up on a profile that ships it rather than
 CrashLooping on config the operator had no way to know it owed. An explicit
 functionalAreas.mcp.config value always wins over these.
 
-The /api/<area> prefix is the ingress convention (see ingress.yaml), and issuerUrl
+The /api/<area> prefix is the ingress convention (see gateway.yaml), and issuerUrl
 MUST equal user-management's auth.issuerUrl byte-for-byte — an RFC 8414 issuer is
 compared exactly, not parsed — so both derive from the one origin above rather than
 being spelled out twice. Renders {} with no ingress: there is no origin to derive
@@ -1057,7 +1104,7 @@ dict, so the explicit config wins and .Values is never mutated.
 
 🔴 It is ONE definition because two templates now depend on it and they must not
 disagree. microserviceConfig hands resourceUrl to the service as its token audience and
-as the `resource` field of its metadata document; ingress.yaml routes the path that
+as the `resource` field of its metadata document; gateway.yaml routes the path that
 document is fetched at, which is derived from the same identifier. Two derivations would
 let the routed path drift away from the identifier with nothing to notice — and a
 metadata document reachable at a path that does not match its own `resource` field is
@@ -1276,7 +1323,7 @@ would edit the values themselves, and every later template would see the edit.
 devicechain.updateManagementMergedConfig is the config update-management actually receives, as
 JSON: the operator's explicit value with updates.downloadBaseUrl filled in from the public origin
 when the operator set none. It is the URL a device is sent to fetch an assigned image from, so it
-is derived from the same host the download route is served on (ingress-download.yaml for the
+is derived from the same host the download route is served on (gateway.yaml for the
 Ingress front end; the update-management rule of the API route for the Gateway front end, which
 share ingress.host and the /api/<area> prefix): <origin>/api/update-management.
 
@@ -1375,10 +1422,16 @@ Check each spelling: lower folds the Kelvin sign (U+212A) to k, and the long s (
 lower leaves alone, is folded to s first. */}}
 {{- define "devicechain.configRootKeys" -}}
 {{- $keys := list -}}
-{{- range $infrastructure, $infra := . -}}
+{{- range $infrastructure, $infra := .config -}}
   {{- if eq (lower (replace "\u017f" "s" $infrastructure)) "infrastructure" -}}
+    {{- if not (kindIs "map" $infra) -}}
+      {{- fail (printf "%s: infrastructure must be a JSON object" $.where) -}}
+    {{- end -}}
     {{- range $secrets, $entries := $infra -}}
       {{- if eq (lower (replace "\u017f" "s" $secrets)) "secrets" -}}
+        {{- if not (kindIs "map" $entries) -}}
+          {{- fail (printf "%s: infrastructure.secrets must be a JSON object" $.where) -}}
+        {{- end -}}
         {{- range $key, $value := $entries -}}
           {{- if eq (lower (replace "\u017f" "s" $key)) "rootkey" -}}
             {{- $keys = append $keys $value -}}
@@ -1389,6 +1442,27 @@ lower leaves alone, is folded to s first. */}}
   {{- end -}}
 {{- end -}}
 {{- $keys | toJson -}}
+{{- end -}}
+
+{{/* Run on valid JSON. fromJson keeps only the last value of a repeated member.
+Walk the original string tokens and braces to match dcctl's duplicate-member check.
+Decode each member name so an escaped spelling counts as the same name. */}}
+{{- define "devicechain.refuseRepeatedConfigKeys" -}}
+{{- $objects := list -}}
+{{- range $token := regexFindAll `"(?:[^"\\]|\\.)*"[ \t\r\n]*:?|\{|\}` .document -1 -}}
+  {{- if eq $token "{" -}}
+    {{- $objects = append $objects (dict) -}}
+  {{- else if eq $token "}" -}}
+    {{- $objects = initial $objects -}}
+  {{- else if hasSuffix ":" $token -}}
+    {{- $key := printf "[%s]" (trimSuffix ":" $token) | fromJsonArray | first -}}
+    {{- $object := last $objects -}}
+    {{- if hasKey $object $key -}}
+      {{- fail (printf "%s has a repeated JSON member. Remove the duplicate key and keep the deployed key unchanged." $.where) -}}
+    {{- end -}}
+    {{- $_ := set $object $key true -}}
+  {{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "devicechain.validateRootKeyExtraEnv" -}}
@@ -2238,6 +2312,60 @@ so a restarting v1.11 pod can still read them during the roll. */}}
 {{- end -}}
 {{- end -}}
 
+{{/* Refuse an instance document that asks for the OAuth scope rule. Every pod mounts the
+document, and a v1.17 pod refuses to start on tokenAudience.unscopedClientCredentials=enforce. The
+decoder folds case at every level, so every spelling of the path is checked. The schema refuses the
+exact spelling only, and not at all when schema validation is skipped. Called with config (the
+document) and where (what holds it). */}}
+{{- define "devicechain.refuseScopeRuleInDocument" -}}
+{{- $where := .where -}}
+{{- range $infraKey, $infra := .config | default dict -}}
+  {{- if and (regexMatch "(?i)^infrastructure$" $infraKey) (kindIs "map" $infra) -}}
+    {{- range $taKey, $ta := $infra -}}
+      {{- if and (regexMatch "(?i)^tokenAudience$" $taKey) (kindIs "map" $ta) -}}
+        {{- range $key, $value := $ta -}}
+          {{- if and (regexMatch "(?i)^unscopedClientCredentials$" $key) (not (has (toJson $value) (list "null" "\"\"" "\"observe\""))) -}}
+            {{- fail (printf "%s sets %s.%s.%s to %s. Every pod reads that document, and a v1.17 pod does not start on any value but observe. Remove it, and set functionalAreas.user-management.unscopedClientCredentials to enforce instead." $where $infraKey $taKey $key (toJson $value)) -}}
+          {{- end -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The OAuth scope rule, functionalAreas.user-management.unscopedClientCredentials. Anywhere else
+it would leave the rule off and say nothing: under another area, under a misspelled one, in another
+case, inside an area's config, in instance.config (which instance.existingSecret leaves unrendered),
+or as a null. An absent key is the default: a values file reused from an earlier release does
+not have it. values.yaml sets no default for it on purpose, because Helm drops a null that has a
+chart default before this template could see it. */}}
+{{- define "devicechain.validateScopeRule" -}}
+{{- $path := "functionalAreas.user-management.unscopedClientCredentials" -}}
+{{- include "devicechain.refuseScopeRuleInDocument" (dict "config" .Values.instance.config "where" "instance.config") -}}
+{{- range $area, $cfg := .Values.functionalAreas | default dict -}}
+  {{- if kindIs "map" $cfg -}}
+    {{- range $key, $value := $cfg -}}
+      {{- if and (regexMatch "(?i)^config$" $key) (kindIs "map" $value) -}}
+        {{- range $inner, $_ := $value -}}
+          {{- if regexMatch "(?i)^unscopedClientCredentials$" $inner -}}
+            {{- fail (printf "functionalAreas.%s.%s.%s is not a setting: no area's configuration has it. Set %s and remove this one." $area $key $inner $path) -}}
+          {{- end -}}
+        {{- end -}}
+      {{- end -}}
+      {{- if regexMatch "(?i)^unscopedClientCredentials$" $key -}}
+        {{- if or (ne $area "user-management") (ne $key "unscopedClientCredentials") -}}
+          {{- fail (printf "functionalAreas.%s.%s has no effect. Only user-management reads this setting: set %s and remove this one." $area $key $path) -}}
+        {{- end -}}
+        {{- if not (has (toJson $value) (list "\"observe\"" "\"enforce\"")) -}}
+          {{- fail (printf "%s must be observe or enforce, not %s. Remove the key for the default, observe." $path (toJson $value)) -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "devicechain.instanceConfigDocument" -}}
 {{- $runtime := .runtime -}}
 {{- with .root -}}
@@ -2368,33 +2496,6 @@ land. As a JSON array; decode with fromJsonArray.
 {{- else -}}
 {{- list "user-management" "update-management" | toJson -}}
 {{- end -}}
-{{- end -}}
-
-{{/*
-devicechain.legacyIngress is "true" when the Ingress objects (ingress.yaml, ingress-upload.yaml,
-ingress-download.yaml) are to be rendered: the nginx front end, or the gateway front end with
-ingress.legacy.enabled, which is the cutover window in which the Gateway and the Ingress set
-serve one host side by side (dcctl computes it; see ingress.legacy in values.yaml).
-
-It also refuses the two settings that would make the window misbehave rather than render them:
-legacy.enabled without the gateway front end has nothing to be "legacy" beside, and a Gateway
-that names the Ingress objects' own certificate Secret would put two cert-manager shims on one
-Certificate, which is the race the distinct name exists to avoid.
-
-THE INGRESS OBJECTS KEEP ingress.tls.secretName AND THE GATEWAY TAKES THE NEW NAME. During the
-window DNS still points at the controller serving the Ingress objects, so it is the Gateway,
-which serves nothing yet, that moves onto a Secret that does not exist yet. Moving the serving
-side would have it present a default certificate until the new one was issued.
-*/}}
-{{- define "devicechain.legacyIngress" -}}
-{{- $legacy := .Values.ingress.legacy -}}
-{{- if and .Values.ingress.enabled $legacy.enabled (ne .Values.ingress.controller "gateway") -}}
-{{- fail "ingress.legacy.enabled renders the Ingress objects BESIDE the Gateway and so needs ingress.controller: gateway. With controller nginx the Ingress objects are the only front end; remove ingress.legacy.enabled." -}}
-{{- end -}}
-{{- if and .Values.ingress.enabled .Values.ingress.controller (eq .Values.ingress.controller "gateway") $legacy.enabled .Values.ingress.tls.enabled (eq (include "devicechain.gatewayTlsSecret" .) .Values.ingress.tls.secretName) -}}
-{{- fail (printf "ingress.gateway.tlsSecretName must differ from ingress.tls.secretName (%q) while the Gateway and the Ingress objects serve one host: both would ask cert-manager to issue into one Secret." .Values.ingress.tls.secretName) -}}
-{{- end -}}
-{{- if and .Values.ingress.enabled (or (eq .Values.ingress.controller "nginx") $legacy.enabled) -}}true{{- end -}}
 {{- end -}}
 
 {{/*

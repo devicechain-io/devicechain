@@ -42,9 +42,11 @@ const PROFILE = {
 };
 
 let sent: { op: string; variables: any }[] = [];
+let filteredProfilesReady: Promise<void> | undefined;
 
 beforeEach(() => {
   sent = [];
+  filteredProfilesReady = undefined;
   gqlMock.mockReset();
   gqlMock.mockImplementation((service: string, doc: unknown, variables: any) => {
     if (service === 'user-management/settings') return Promise.resolve({ tokenMasks: '{}' });
@@ -53,10 +55,15 @@ beforeEach(() => {
     switch (op) {
       case 'DeviceTypes':
         return Promise.resolve({ deviceTypes: { results: [TYPE], pagination: { pageStart: 1, pageEnd: 1, totalRecords: 1 } } });
-      case 'ProvisioningProfiles':
-        return Promise.resolve({
+      case 'ProvisioningProfiles': {
+        const response = {
           provisioningProfiles: { results: [PROFILE], pagination: { pageStart: 1, pageEnd: 1, totalRecords: 1 } },
-        });
+        };
+        if (variables.criteria?.deviceType === TYPE.token && filteredProfilesReady) {
+          return filteredProfilesReady.then(() => response);
+        }
+        return Promise.resolve(response);
+      }
       case 'DeviceByToken':
         return Promise.resolve({ devicesByToken: [] });
       default:
@@ -84,13 +91,22 @@ async function save() {
 
 describe('the expected provisioning profile on device create', () => {
   it('sends the chosen profile as the earmark, offering only the profiles of the chosen type', async () => {
+    let releaseProfiles!: () => void;
+    filteredProfilesReady = new Promise<void>((resolve) => { releaseProfiles = resolve; });
     render(<DeviceForm offerEarmark onDone={vi.fn()} />);
     await fillDevice();
     await waitFor(() =>
       expect(sent.some((s) => s.op === 'ProvisioningProfiles' && s.variables.criteria.deviceType === 'gateway')).toBe(true),
     );
 
-    fireEvent.click(document.getElementById('dev-earmark') as HTMLButtonElement);
+    const picker = document.getElementById('dev-earmark') as HTMLButtonElement;
+    expect(picker.disabled).toBe(true);
+    fireEvent.click(picker);
+    expect(picker.getAttribute('aria-expanded')).toBe('false');
+
+    releaseProfiles();
+    await waitFor(() => expect(picker.disabled).toBe(false));
+    fireEvent.click(picker);
     fireEvent.click(await screen.findByText('Acme fleet'));
 
     const request = await save();

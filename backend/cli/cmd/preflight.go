@@ -40,8 +40,8 @@ type doctor struct {
 	// an install hands the observations to its engine, which reports them through
 	// the run's event stream to whichever presenter is drawing it.
 	observe func(installflow.PreflightObservation)
-	// ctx, when set, bounds every command the checks run (the terminal UI's screen).
-	// Nil runs them exactly as they have always been run.
+	// The terminal UI can also cancel a check before its own deadline.
+	// Plain checks have independent deadlines even if the install is interrupted.
 	ctx context.Context
 }
 
@@ -77,84 +77,55 @@ func (d *doctor) section(code installflow.MessageCode) {
 	d.record(installflow.PreflightObservation{Observation: installflow.ObserveSection, Section: code})
 }
 
-// run executes a command and returns trimmed stdout (empty on error). It is the
-// doctor's command as it has always been run: `dcctl preflight`, and every install's
-// own preflight stage, plain or not, run their commands this way and print what they
-// always printed, whatever happens to the run around them.
-func run(name string, args ...string) string {
-	out, err := exec.Command(name, args...).Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
-}
-
-// commandWaitDelay bounds how long a context-run command is waited for once its
-// context has ended: a killed tool whose descendant (an exec credential plugin, say)
-// still holds its output open is given up on after this, rather than waited on forever.
+// Allow a bounded join after cancellation, including a pipe held by a descendant.
 const commandWaitDelay = 2 * time.Second
 
-// runContext is run for a check that can be abandoned: the terminal UI's preflight
-// screen, which an Exit or an interrupt ends. The command is killed when ctx ends,
-// and waited for at most commandWaitDelay after that. Only the screen uses it; see
-// doctorRunner.
-//
-// 🔴 ENDING THE CONTEXT ENDS THE COMMAND'S WHOLE PROCESS TREE, NOT ONLY THE COMMAND.
-// kubectl's exec credential plugin, docker's credential helper: a descendant the
-// command started would otherwise outlive the kill as an orphan, still running after
-// the screen (and dcctl) had gone. proctree.RunWith binds the command and everything it
-// spawns to ctx: a session (and so a process group) of its own on Unix, a job object
-// on Windows.
-//
-// Stdin and stderr are left nil, so the command reads the null device and its
-// diagnostics go to the null device, as Output's did for a caller that discards them:
-// nothing a check runs reads the terminal the screen owns.
-//
-// 🔴 A SCREEN COMMAND CAN NEVER PROMPT, AND NEVER RUNS UNBOUNDED. kubectl runs the
-// context's exec credential plugin, and a plugin that asks for an MFA code opens the
-// terminal itself, whatever its stdin is. In a process group of dcctl's session it
-// would be a background group touching the terminal, stopped by SIGTTOU where it stands,
-// and the check would wait on it for ever; on Windows it would read the console the
-// screen is reading. So the command runs in a session of its own (Unix: no controlling
-// terminal, so opening /dev/tty fails at once; Windows: no console of dcctl's), and
-// under hostCommandTimeout besides, so nothing it runs can hold a check open past it.
+// Each host command gets a fresh budget. A variable for tests.
+var hostCommandTimeout = 30 * time.Second
+
+// run returns trimmed stdout, discarding even partial answers on error. Keep a
+// timeout distinct from an empty answer: the check decides how serious it is.
+func (d *doctor) run(name string, args ...string) (out string, timedOut bool) {
+	if runCmd != nil {
+		return runCmd(name, args...), false
+	}
+	ctx := d.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	run := hostCommand
+	out, err := within(ctx, hostCommandTimeout, func(ctx context.Context) (string, error) {
+		out := run(ctx, name, args...)
+		return out, ctx.Err()
+	})
+	if err != nil {
+		return "", errors.Is(err, context.DeadlineExceeded)
+	}
+	return out, false
+}
+
+func timeoutMessage(check string) string {
+	return fmt.Sprintf("%s did not answer within %g s", check, hostCommandTimeout.Seconds())
+}
+
+// runContext runs under the deadline from doctor.run. Like the cloud credential
+// probe, isolate the terminal and end descendants even if the leader exits first
+// (a credential helper can inherit stdout). Linux sweeps through a subreaper and
+// Windows confines the command to a job before it can spawn anything.
 func runContext(ctx context.Context, name string, args ...string) string {
-	ctx, cancel := context.WithTimeout(ctx, hostCommandTimeout)
-	defer cancel()
 	cmd := exec.Command(name, args...)
 	cmd.WaitDelay = commandWaitDelay
 	var out bytes.Buffer
 	cmd.Stdout = &out
-	if err := proctree.RunWith(ctx, cmd, proctree.Options{NewSession: true}); err != nil {
+	opts := proctree.Options{NewSession: true, EndTreeOnExit: true, Sweep: proctree.CanSweep}
+	if err := proctree.RunWith(ctx, cmd, opts); err != nil {
 		return ""
 	}
 	return strings.TrimSpace(out.String())
 }
 
-// hostCommandTimeout bounds each of the screen's host commands: generous for a slow
-// `docker info` or an API server across the world, and still an end to one that will
-// never answer. A command cut off by it reads as one that failed. A variable only so a
-// test can bound a command in milliseconds.
-var hostCommandTimeout = 30 * time.Second
-
-// run is a host command: under the doctor's context when it has one (the screen's
-// checks), and exactly as always when it does not.
-func (d *doctor) run(name string, args ...string) string {
-	if runCmd != nil {
-		return runCmd(name, args...)
-	}
-	if d.ctx == nil {
-		return plainCommand(name, args...)
-	}
-	return hostCommand(d.ctx, name, args...)
-}
-
-// plainCommand and hostCommand are run and runContext; a test replaces them to see
-// which way, and under which context, each check runs.
-var (
-	plainCommand = run
-	hostCommand  = runContext
-)
+// hostCommand lets tests exercise the deadline with a stand-in command.
+var hostCommand = runContext
 
 func haveTool(name string) bool { _, err := lookPath(name); return err == nil }
 
@@ -293,13 +264,19 @@ func (d *doctor) checkDockerEngine(opts doctorOpts) string {
 		d.fail("docker not installed", dockerInstallHint)
 		return ""
 	}
-	if d.run("docker", "info", "--format", "{{.ServerVersion}}") == "" {
-		d.fail("docker daemon not reachable", "start Docker Desktop, or on Linux start dockerd (e.g. 'sudo service docker start') and make sure your user is in the 'docker' group")
+	if version, timeout := d.run("docker", "info", "--format", "{{.ServerVersion}}"); version == "" {
+		msg := "docker daemon not reachable"
+		if timeout {
+			msg = timeoutMessage("docker info")
+		}
+		d.fail(msg, "start Docker Desktop, or on Linux start dockerd (e.g. 'sudo service docker start') and make sure your user is in the 'docker' group")
 		return ""
 	}
 	d.pass("docker daemon reachable")
 
-	if ctx := d.run("docker", "context", "show"); ctx != "" {
+	if ctx, timeout := d.run("docker", "context", "show"); timeout {
+		d.warn(timeoutMessage("docker context show"), "check the active Docker context")
+	} else if ctx != "" {
 		switch {
 		case ctx == "default":
 			d.pass("docker context = default (native engine)")
@@ -317,19 +294,27 @@ func (d *doctor) checkDockerEngine(opts doctorOpts) string {
 		capacityIssue = d.fail
 	}
 	const capacityFix = "give Docker >= 4 CPUs and >= 8Gi, or re-run install with --compact for the small-footprint preset"
-	if n, err := strconv.Atoi(d.run("docker", "info", "--format", "{{.NCPU}}")); err == nil && n > 0 {
+	cpus, timeout := d.run("docker", "info", "--format", "{{.NCPU}}")
+	if n, err := strconv.Atoi(cpus); err == nil && n > 0 {
 		if n >= 4 {
 			d.pass(fmt.Sprintf("engine CPUs: %d", n))
 		} else {
 			capacityIssue(fmt.Sprintf("engine CPUs: %d", n), capacityFix)
 		}
 	} else {
-		d.check(installflow.CheckUnknown, "engine CPUs: could not be read", "check 'docker info' reports a positive CPU count, then re-run preflight")
+		msg := "engine CPUs: could not be read"
+		if timeout {
+			msg = timeoutMessage("engine CPUs: docker info")
+		}
+		d.check(installflow.CheckUnknown, msg, "check 'docker info' reports a positive CPU count, then re-run preflight")
 		// Missing capacity has never blocked either footprint. Keep it advisory,
 		// but include it in the tally so unknown cannot become "all checks passed".
 		d.warns++
 	}
-	if b, _ := strconv.ParseInt(d.run("docker", "info", "--format", "{{.MemTotal}}"), 10, 64); b > 0 {
+	memory, timeout := d.run("docker", "info", "--format", "{{.MemTotal}}")
+	if timeout {
+		d.warn(timeoutMessage("engine memory: docker info"), "check Docker has at least 8Gi of memory")
+	} else if b, _ := strconv.ParseInt(memory, 10, 64); b > 0 {
 		gi := b / (1 << 30)
 		switch {
 		case gi >= 8:
@@ -340,7 +325,9 @@ func (d *doctor) checkDockerEngine(opts doctorOpts) string {
 			d.warn(fmt.Sprintf("engine memory: %.1fGi", float64(b)/(1<<30)), capacityFix)
 		}
 	}
-	if drv := d.run("docker", "info", "--format", "{{.Driver}}"); drv != "" {
+	if drv, timeout := d.run("docker", "info", "--format", "{{.Driver}}"); timeout {
+		d.warn(timeoutMessage("storage driver: docker info"), "check the Docker storage driver")
+	} else if drv != "" {
 		// "overlayfs" is the containerd image store's snapshotter, the default engine
 		// since Docker 29; kind runs on it as it does on overlay2.
 		if drv == "overlay2" || drv == "overlayfs" {
@@ -349,7 +336,11 @@ func (d *doctor) checkDockerEngine(opts doctorOpts) string {
 			d.warn("storage driver: "+drv, "overlay2 is recommended for kind")
 		}
 	}
-	return d.run("docker", "info", "--format", "{{.DockerRootDir}}")
+	root, timeout := d.run("docker", "info", "--format", "{{.DockerRootDir}}")
+	if timeout {
+		d.warn(timeoutMessage("docker data-root: docker info"), "check free space on Docker's data volume")
+	}
+	return root
 }
 
 // checkDocker runs the engine check only when the run needs a daemon, and says so
@@ -363,21 +354,55 @@ func (d *doctor) checkDocker(opts doctorOpts) string {
 	return d.checkDockerEngine(opts)
 }
 
+// checkDockerDiskUsage reports what Docker says it is already holding. Docker does
+// not expose the free space inside Docker Desktop's VM, so this is information, and
+// the fix text points at the setting that bounds it.
+func checkDockerDiskUsage(d *doctor) {
+	out, timeout := d.run("docker", "system", "df", "--format", "{{.Type}}: {{.Size}} ({{.Reclaimable}} reclaimable)")
+	if out == "" {
+		msg := "could not read Docker disk usage"
+		if timeout {
+			msg = timeoutMessage("docker system df")
+		}
+		d.warn(msg, "check Docker Desktop > Settings > Resources > Virtual disk limit; the install needs ~40Gi free inside it")
+		return
+	}
+	d.info("docker disk usage: " + strings.ReplaceAll(out, "\n", "; "))
+	d.info("Docker Desktop's virtual disk limit is not readable from the CLI; confirm >= 40Gi is free in Settings > Resources")
+}
+
 // ---- ports -----------------------------------------------------------------
 
 func (d *doctor) checkPorts() {
 	d.section(installplain.SectionPorts)
-	registryUp := strings.Contains(d.run("docker", "ps", "--format", "{{.Names}}"), "kind-registry")
+	containers, registryTimeout := d.run("docker", "ps", "--format", "{{.Names}}")
+	if registryTimeout {
+		d.warn(timeoutMessage("registry: docker ps"), "check whether kind-registry is running")
+	}
+	registryUp := strings.Contains(containers, "kind-registry")
 	// A cluster dcctl is about to CREATE publishes 80, 443 and 1883-1885 on the host (ingress
 	// HTTP, ingress HTTPS, and one MQTT port for each of up to three local instances). If
 	// something else holds one, the create dies on Docker's bind error, so say so here; a
 	// cluster that already exists holds them itself.
-	clusterExists := d.cluster != "" && containsLine(d.run("kind", "get", "clusters"), d.cluster)
+	var clusterExists, clusterTimeout bool
+	if d.cluster != "" {
+		var clusters string
+		clusters, clusterTimeout = d.run("kind", "get", "clusters")
+		if clusterTimeout {
+			d.warn(timeoutMessage("kind get clusters"), "check whether the kind cluster already exists")
+		}
+		clusterExists = containsLine(clusters, d.cluster)
+	}
 	// A cluster created before the extra MQTT maps does not publish 1884 or 1885, so a holder of
 	// either is not that cluster: it is noted, and it blocks nothing, since no cluster is created.
 	publishes := map[int]bool{}
+	var portsTimeout bool
 	if clusterExists {
-		if out := d.run("docker", "port", d.cluster+"-control-plane"); out != "" {
+		var out string
+		out, portsTimeout = d.run("docker", "port", d.cluster+"-control-plane")
+		if portsTimeout {
+			d.warn(timeoutMessage("docker port"), "check the kind cluster's published MQTT ports")
+		} else if out != "" {
 			for _, p := range []int{1884, 1885} {
 				publishes[p] = strings.Contains(out, fmt.Sprintf(":%d\n", p)) || strings.HasSuffix(strings.TrimSpace(out), fmt.Sprintf(":%d", p))
 			}
@@ -391,6 +416,9 @@ func (d *doctor) checkPorts() {
 			d.pass("port 5000 in use by the kind-registry container (expected)")
 		case inUse && p == 5000:
 			d.warn("port 5000 already in use", "free it or it may conflict with the local image registry")
+		case extraMQTT && portsTimeout:
+			// Whether the existing cluster publishes this port is unknown.
+			continue
 		case inUse && clusterExists && extraMQTT && !publishes[p]:
 			d.warn(d.portHolderMessage(p)+fmt.Sprintf(", and not by the existing kind cluster %q, which does not publish it", d.cluster),
 				"nothing needs it on this cluster; a new local cluster would, for a second or third instance's MQTT port")
@@ -398,6 +426,8 @@ func (d *doctor) checkPorts() {
 			d.pass(fmt.Sprintf("port %d in use (by the existing kind cluster %q, expected)", p, d.cluster))
 		case inUse:
 			d.fail(d.portHolderMessage(p), fmt.Sprintf("stop what holds port %d and re-run: creating the kind cluster publishes it on the host and fails while it is taken", p))
+		case p == 5000 && registryTimeout, p != 5000 && clusterTimeout:
+			continue
 		default:
 			d.pass(fmt.Sprintf("port %d free", p))
 		}
@@ -407,7 +437,11 @@ func (d *doctor) checkPorts() {
 // portHolderMessage names the Docker container publishing a port when there is one,
 // which is the usual holder on a machine that already runs another kind cluster.
 func (d *doctor) portHolderMessage(p int) string {
-	holder := strings.TrimSpace(d.run("docker", "ps", "--filter", fmt.Sprintf("publish=%d", p), "--format", "{{.Names}}"))
+	holder, timeout := d.run("docker", "ps", "--filter", fmt.Sprintf("publish=%d", p), "--format", "{{.Names}}")
+	if timeout {
+		return timeoutMessage(fmt.Sprintf("port %d already in use, docker ps", p))
+	}
+	holder = strings.TrimSpace(holder)
 	if holder != "" {
 		return fmt.Sprintf("port %d already in use by container %s", p, strings.ReplaceAll(holder, "\n", ", "))
 	}
@@ -544,7 +578,11 @@ const (
 func (d *doctor) checkKubeServerVersion(kubeContext string) {
 	d.section(installplain.SectionKubeServerVersion)
 
-	out := d.run("kubectl", kubectlVersionArgs(kubeContext)...)
+	out, timeout := d.run("kubectl", kubectlVersionArgs(kubeContext)...)
+	if timeout {
+		d.warn(timeoutMessage("kubectl version"), "check connectivity to the Kubernetes API server")
+		return
+	}
 	if out == "" {
 		// Not a failure. The local provider is allowed to run before a cluster
 		// exists, and an unreachable server is already reported by the context

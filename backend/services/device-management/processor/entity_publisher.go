@@ -6,6 +6,7 @@ package processor
 import (
 	"context"
 	"fmt"
+
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/entityevent"
@@ -22,12 +23,13 @@ import (
 // The drain deletes a row only after an acknowledged publish. Errors must be returned
 // so a broker outage leaves the fact queued for retry under its own tenant.
 type EntityDeletedWriter struct {
-	writer messaging.MessageWriter
+	writer    messaging.MessageWriter
+	connected func() bool
 }
 
 // NewEntityDeletedWriter builds an entity-event publisher over the given writer.
-func NewEntityDeletedWriter(writer messaging.MessageWriter) *EntityDeletedWriter {
-	return &EntityDeletedWriter{writer: writer}
+func NewEntityDeletedWriter(writer messaging.MessageWriter, connected func() bool) *EntityDeletedWriter {
+	return &EntityDeletedWriter{writer: writer, connected: connected}
 }
 
 // EntityDeletedDedupID is stable across retries and scoped to a tenant and entity identity.
@@ -49,6 +51,7 @@ func (w *EntityDeletedWriter) PublishEntityDeleted(ctx context.Context, event *e
 	err = w.writer.WriteMessages(ctx, messaging.Message{Value: bytes, DedupID: EntityDeletedDedupID(tenant, event.EntityType, event.EntityId)})
 	if err != nil {
 		log.Error().Err(err).Str("entityType", string(event.EntityType)).Str("entity", event.EntityToken).Msg("Unable to publish entity-deletion event")
+		return classifyOutboxPublishError(err, w.connected)
 	}
-	return err
+	return nil
 }

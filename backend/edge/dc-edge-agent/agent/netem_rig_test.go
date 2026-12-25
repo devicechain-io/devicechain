@@ -294,14 +294,14 @@ func runNetemScenarioWith(t *testing.T, retireOn string, noDedup bool) (*modelPl
 
 	a := newAgent(t, config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: freePort(t), StoreDir: dctest.JetStreamStoreDir(t)},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t)},
 		Uplink: config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1",
 			BrokerURL: "tcp://" + proxy.addr(), ConnectTimeoutSeconds: 2, BackoffMinSeconds: 1, BackoffMaxSeconds: 2,
 			RetireOn: retireOn, AcceptTimeoutSeconds: 4},
 	}, func(a *Agent) { a.overCeilingRetry = 2 * time.Second })
 	t.Cleanup(runReady(t, a))
 
-	local := fmt.Sprintf("127.0.0.1:%d", a.cfg.Local.ListenPort)
+	local := a.mqttAddr(t)
 	publish := func(from, to int, occurred time.Time) {
 		for i := from; i < to; i++ {
 			devicePublish(t, local, fmt.Sprintf("dev-%d", i), fmt.Sprintf("test/tenant1/devices/dev%d/events", i%5), eventBody(i, occurred))

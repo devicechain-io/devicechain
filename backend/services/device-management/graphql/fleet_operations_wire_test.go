@@ -60,9 +60,9 @@ func fleetWireCtx(t *testing.T, claims *auth.Claims) (context.Context, *model.Ap
 	t.Helper()
 	db := sqlitetest.OpenDSN(t, sqlitetest.MemoryDSN(t), nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.EntityGroupFacetRef{}, &model.Device{}, &model.DeviceAlias{}, &model.DeviceType{}, &model.DeviceProfile{},
+	require.NoError(t, db.AutoMigrate(&model.EntityGroupFacetRef{}, &model.Device{}, &model.DeviceESIM{}, &model.DeviceAlias{}, &model.DeviceType{}, &model.DeviceProfile{},
 		&model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{},
-		&model.DeviceProfileActivation{}, &model.DeviceCredential{}, &model.ProvisioningProfile{},
+		&model.DeviceProfileActivation{}, &model.DeviceCredential{}, &model.DeviceReplacement{}, &model.ProvisioningProfile{},
 		&model.FleetOperation{}, &model.FleetOperationRuntime{}, &model.FleetOperationContract{}, &model.FleetOperationLine{}, &model.FleetOperationEvent{},
 		&model.EntityAttribute{}, &model.AttributeGeneration{}, &model.DeviceConfigurationState{}))
 	api := keyedApi(db)
@@ -112,7 +112,7 @@ func withEngine(t *testing.T) {
 // bulkChangeSection is the served schema's bulk-change type definitions, from their marker to the end.
 func bulkChangeSection(t *testing.T) string {
 	t.Helper()
-	_, section, found := strings.Cut(SchemaContent, "\n# Bulk changes (Preview)\n")
+	_, section, found := strings.Cut(SchemaContent, "\n# Bulk changes\n")
 	require.True(t, found, "the bulk-change section marker is missing from schema.graphql")
 	require.Contains(t, section, "enum BulkChangeDispatch")
 	return section

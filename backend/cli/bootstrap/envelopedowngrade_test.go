@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/streams"
 	nats "github.com/nats-io/nats.go"
+	"k8s.io/client-go/dynamic"
 )
 
 func marks(inbound, resolved uint64) string {
@@ -90,6 +91,13 @@ func TestEnvelopeDowngradeIsExact(t *testing.T) {
 	}
 }
 
+func recordEnvelopes(ctx context.Context, dyn dynamic.Interface, instance string, turningOn bool) error {
+	return mutateInstanceAnnotations(ctx, dyn, instance, noFence, func(a map[string]string) bool {
+		setEnvelopesEnabled(a, turningOn)
+		return true
+	})
+}
+
 // The records the exact rule rests on: turning envelopes on is recorded (clearing an earlier off
 // record), a switch found on without a record is recorded as set outside dcctl, and once the
 // switch is off the marks are taken from the streams exactly once.
@@ -97,7 +105,7 @@ func TestTheEnvelopeSwitchLeavesTheRecordsTheRuleReads(t *testing.T) {
 	ctx := context.Background()
 	dyn := declarationClient(declaredInstance(t, "prod", nil))
 
-	if err := recordEnvelopesEnabled(ctx, dyn, "prod", true, noFence); err != nil {
+	if err := recordEnvelopes(ctx, dyn, "prod", true); err != nil {
 		t.Fatal(err)
 	}
 	a := readBack(t, dyn, "prod").Annotations
@@ -143,21 +151,21 @@ func TestTheEnvelopeSwitchLeavesTheRecordsTheRuleReads(t *testing.T) {
 	}
 
 	// Found on with no record (set outside dcctl): recorded as such; a record that exists is kept.
-	if err := recordEnvelopesEnabled(ctx, other, "fresh", false, noFence); err != nil {
+	if err := recordEnvelopes(ctx, other, "fresh", false); err != nil {
 		t.Fatal(err)
 	}
 	if v := readBack(t, other, "fresh").Annotations[AnnotationEnvelopesEnabledAt]; !strings.Contains(v, "set outside dcctl") {
 		t.Fatalf("enabled-at = %q", v)
 	}
 	before := readBack(t, other, "fresh").Annotations[AnnotationEnvelopesEnabledAt]
-	if err := recordEnvelopesEnabled(ctx, other, "fresh", false, noFence); err != nil {
+	if err := recordEnvelopes(ctx, other, "fresh", false); err != nil {
 		t.Fatal(err)
 	}
 	if readBack(t, other, "fresh").Annotations[AnnotationEnvelopesEnabledAt] != before {
 		t.Fatal("an existing record was rewritten")
 	}
 	// Turning it on AGAIN clears the marks of the earlier off.
-	if err := recordEnvelopesEnabled(ctx, dyn, "prod", true, noFence); err != nil {
+	if err := recordEnvelopes(ctx, dyn, "prod", true); err != nil {
 		t.Fatal(err)
 	}
 	if readBack(t, dyn, "prod").Annotations[AnnotationEnvelopesOffMarks] != "" {

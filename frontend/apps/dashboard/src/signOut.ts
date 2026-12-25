@@ -9,11 +9,10 @@
 // the sign-in server-side.
 //
 // A failure must not trap the viewer in a session they asked to leave, so the caller
-// clears its local state regardless - but it must not be SILENT either: the server-side
-// session is still open, and the viewer should know to try again. This returns whether the
-// server confirmed, and logs the cause.
+// clears its local state first. If the server never confirmed that the session ended,
+// the viewer should know to try again.
 
-import { gql } from '@devicechain/client';
+import { requestLogout } from '@devicechain/client';
 
 import { LOGOUT } from './queries';
 
@@ -30,15 +29,12 @@ export interface SignOutOutcome {
 
 /**
  * Asks the server to end the sign-in `refreshToken` belongs to. `ended` is true when the
- * server confirmed (or there was nothing to end), false when it could not be reached or
- * refused; the cause is logged either way.
+ * server confirmed (or there was nothing to end). If confirmation fails or times out,
+ * logs the cause and returns false.
  */
 export async function endServerSession(refreshToken: string | null): Promise<SignOutOutcome> {
-  if (!refreshToken) return { ended: true, providerSignOut: null };
   try {
-    const r = await gql('user-management', LOGOUT, { token: refreshToken }, { anonymous: true });
-    if (!r.logout) throw new Error('The server did not confirm the sign-out');
-    return { ended: true, providerSignOut: providerSignOutTarget(r.logout.providerSignOutUrl) };
+    return { ended: true, providerSignOut: await requestLogout(LOGOUT, refreshToken ? [refreshToken] : []) };
   } catch (err) {
     console.error('Sign-out: the server did not confirm the session ended', err);
     return { ended: false, providerSignOut: null };
@@ -59,18 +55,4 @@ export async function finishSignOut(
   const { ended, providerSignOut } = await endServerSession(refreshToken);
   reportFailed(!ended);
   if (ended && providerSignOut) leave(providerSignOut);
-}
-
-/**
- * The provider address, if it is one a browser may be sent to: an absolute http(s) URL.
- * Anything else is dropped, so a malformed answer degrades to signing out here only.
- */
-export function providerSignOutTarget(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  try {
-    const u = new URL(raw);
-    return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : null;
-  } catch {
-    return null;
-  }
 }

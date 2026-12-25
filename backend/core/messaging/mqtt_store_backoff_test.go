@@ -166,7 +166,7 @@ func TestAnUnreadableStoreLiftsTheBackoff(t *testing.T) {
 	// Its own connection, so closing it makes every later sample fail.
 	nc, err := nats.Connect(b.srv.ClientURL())
 	require.NoError(t, err)
-	js, err := nc.JetStream()
+	js, err := testJetStream(nc)
 	require.NoError(t, err)
 	nmgr := failClosedManager(t, nc, js, guardInstance, true)
 	m := backoffMetrics()

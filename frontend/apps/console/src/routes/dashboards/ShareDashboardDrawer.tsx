@@ -11,6 +11,7 @@ import { MultiSelect } from '@/components/ui/multi-select';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import type { ComboboxOption } from '@/components/ui/combobox';
 import { useQuery } from '@/lib/hooks/use-query';
 import { errorCode } from '@devicechain/client';
@@ -18,6 +19,10 @@ import { listCustomers } from '@/lib/api/customers';
 import { listAccessScopeGroups } from '@/lib/api/device-management';
 import { getDashboardSharing, shareDashboard, type DashboardShareTargets } from '@/lib/api/dashboards';
 import { errMessage } from '@/routes/common';
+import { useAuth } from '@/auth/AuthProvider';
+import { mayWrite } from '@/lib/scope';
+import { listDashboardShareLinks } from '@/lib/api/dashboard-share-links';
+import { PublicDashboardLinks } from './PublicDashboardLinks';
 import '@/i18n/lazy/dashboards';
 
 
@@ -30,14 +35,13 @@ import '@/i18n/lazy/dashboards';
 export function ShareDashboardDrawer({
   token,
   name,
-  published,
+  trigger,
   onClose,
   onShared,
 }: {
   token: string;
   name: string;
-  /** Whether the dashboard has a published version; a shared but unpublished one shows its viewers nothing. */
-  published: boolean;
+  trigger: HTMLButtonElement | null;
   onClose: () => void;
   onShared: (count: number) => void;
 }) {
@@ -47,15 +51,21 @@ export function ShareDashboardDrawer({
       shot="dashboard-share"
       open
       onOpenChange={(open) => !open && onClose()}
+      onCloseAutoFocus={(event) => {
+        if (trigger?.isConnected) {
+          event.preventDefault();
+          trigger.focus();
+        }
+      }}
       title={t('shareTitle', { name })}
-      description={t('shareDescription')}
+      description={t('sharePublishedDescription')}
     >
-      <ShareForm token={token} published={published} onShared={onShared} />
+      <ShareForm token={token} onShared={onShared} />
     </FormDrawer>
   );
 }
 
-function ShareForm({ token, published, onShared }: { token: string; published: boolean; onShared: (count: number) => void }) {
+function ShareForm({ token, onShared }: { token: string; onShared: (count: number) => void }) {
   const { t } = useTranslation('dashboards');
   const { data: current, loading, error } = useQuery(() => getDashboardSharing(token), [token]);
   if (loading) return <LoadingState description={t('shareLoading')} />;
@@ -64,8 +74,7 @@ function ShareForm({ token, published, onShared }: { token: string; published: b
   return (
     <ShareEditor
       token={token}
-      initial={current ?? { customers: [], groups: [] }}
-      published={published}
+      initial={current ?? { customers: [], groups: [], publishedVersion: null }}
       onShared={onShared}
     />
   );
@@ -74,15 +83,33 @@ function ShareForm({ token, published, onShared }: { token: string; published: b
 function ShareEditor({
   token,
   initial,
-  published,
   onShared,
 }: {
   token: string;
-  initial: DashboardShareTargets;
-  published: boolean;
+  initial: DashboardShareTargets & { publishedVersion: number | null };
   onShared: (count: number) => void;
 }) {
   const { t } = useTranslation('dashboards');
+  const { claims } = useAuth();
+  const publishedVersion = initial.publishedVersion;
+  const canManageLinks = !!claims?.username && !!claims.tenant && claims.typ === 'access' && !claims.agentOrigin &&
+    mayWrite(claims, 'dashboard:write') && mayWrite(claims, 'member:write');
+  const checkPublicLinks = publishedVersion != null && canManageLinks;
+  // Listing also checks the operator's tenant allowlist and the member's current standing.
+  // Keep it independent of the signed-in sharing query so a refusal cannot break that form.
+  const identity = [token, claims?.tenant, claims?.username];
+  const { current: publicLinks } = useQuery(async () => {
+    if (!checkPublicLinks) return null;
+    try {
+      return { available: true, links: await listDashboardShareLinks(token) } as const;
+    } catch (err) {
+      switch (errorCode(err)) {
+        case 'SHARE_LINKS_DISABLED': return { available: false, reason: 'publicLinksDisabled' } as const;
+        case 'FORBIDDEN': return { available: false, reason: 'publicLinksPermission' } as const;
+        default: return { available: false, reason: 'publicLinksUnavailable' } as const;
+      }
+    }
+  }, [checkPublicLinks], identity);
   const [customers, setCustomers] = useState<string[]>(initial.customers);
   const [groups, setGroups] = useState<string[]>(initial.groups);
   const [formError, setFormError] = useState<string | null>(null);
@@ -114,12 +141,13 @@ function ShareEditor({
     }
   };
 
-  return (
+  const signedInForm = (
     <div className="space-y-4">
+      <p className="text-sm text-muted-foreground">{t('shareDescription')}</p>
       {customersError && <p role="alert" className="text-sm text-destructive">{customersError}</p>}
       {groupsError && <p role="alert" className="text-sm text-destructive">{groupsError}</p>}
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
-      {!published && <p className="text-sm text-muted-foreground">{t('shareNotPublished')}</p>}
+      {publishedVersion == null && <p className="text-sm text-muted-foreground">{t('shareNotPublished')}</p>}
       <FormField label={t('shareCustomersLabel')} htmlFor="share-customers" description={t('shareCustomersDescription')}>
         <MultiSelect
           id="share-customers"
@@ -145,6 +173,35 @@ function ShareEditor({
       <Button onClick={save} loading={busy} disabled={busy}>
         {t('shareSave')}
       </Button>
+    </div>
+  );
+
+  if (publishedVersion != null && canManageLinks && publicLinks?.available) {
+    return (
+      <Tabs defaultValue="signed-in">
+        <TabsList aria-label={t('shareMethods')}>
+          <TabsTrigger value="signed-in">{t('shareSignedIn')}</TabsTrigger>
+          <TabsTrigger value="public-link">{t('publicLink')}</TabsTrigger>
+        </TabsList>
+        <TabsContent value="signed-in">{signedInForm}</TabsContent>
+        <TabsContent value="public-link" forceMount className="data-[state=inactive]:hidden">
+          <PublicDashboardLinks
+            token={token}
+            version={publishedVersion}
+            initialLinks={publicLinks.links}
+            customers={initial.customers}
+            customerOptions={customerOptions}
+          />
+        </TabsContent>
+      </Tabs>
+    );
+  }
+
+  const reason = !canManageLinks ? 'publicLinksPermission' : publicLinks?.reason;
+  return (
+    <div className="space-y-4">
+      {signedInForm}
+      {publishedVersion != null && reason && <p className="text-sm text-muted-foreground">{t(reason)}</p>}
     </div>
   );
 }

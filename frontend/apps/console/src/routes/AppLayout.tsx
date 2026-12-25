@@ -3,8 +3,9 @@
 
 import { Outlet, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
-import { AppSidebar } from '@/routes/AppSidebar';
+import { SidebarInset, SidebarPage, SidebarProvider, SidebarSkipLink, SidebarTrigger } from '@/components/ui/sidebar';
+import { AppSidebar, navLeaves, useVisibleNav } from '@/routes/AppSidebar';
+import { SearchButton } from '@/components/console-search/SearchButton';
 import { TenantChip } from '@/routes/TenantChip';
 import { TenantProvider } from '@/auth/TenantProvider';
 import { useAuth } from '@/auth/AuthProvider';
@@ -39,6 +40,7 @@ export const NAV_SECTION_KEY: Record<string, string> = {
   integrations: 'integrations',
   'trust-anchors': 'trustAnchors',
   'device-groups': 'deviceGroups',
+  'bulk-changes': 'bulkChanges',
   'maintenance-windows': 'maintenanceWindows',
   dashboards: 'dashboards',
   alarms: 'alarms',
@@ -92,28 +94,42 @@ export default function AppLayout() {
   return (
     <TenantProvider key={`${claims?.tenant ?? ''}:${claims?.username ?? ''}`}>
       <CurrentUserProvider>
-        <SidebarProvider>
-          <AppSidebar />
-          <SidebarInset className="min-w-0">
-            <header className="flex h-14 shrink-0 items-center gap-1 border-b border-border px-4">
-              <SidebarTrigger className="-ml-1 h-9 w-9" />
-              <span className="text-base font-semibold text-foreground">{title}</span>
-              <div className="ml-auto flex items-center gap-3">
-                {back && <BackLink to={back.to}>{back.label}</BackLink>}
-                <TenantChip />
-              </div>
-            </header>
-            <div data-shot="page" className="app-gradient flex min-h-0 flex-1 flex-col">
-              {/* Key the boundary by route so a page crash auto-clears on navigation. */}
-              <ErrorBoundary key={pathname}>
-                <RouteSuspense>
-                  <Outlet />
-                </RouteSuspense>
-              </ErrorBoundary>
-            </div>
-          </SidebarInset>
-        </SidebarProvider>
+        <TenantShell title={title} back={back} />
       </CurrentUserProvider>
     </TenantProvider>
+  );
+}
+
+function TenantShell({ title, back }: { title: string; back: { to: string; label: string } | null }) {
+  const { pathname } = useLocation();
+  const nav = useVisibleNav();
+  return (
+    <SidebarProvider>
+      <SidebarSkipLink />
+      <AppSidebar nav={nav} />
+      <SidebarInset className="min-w-0">
+        <header className="flex min-h-14 shrink-0 items-center gap-1 border-b border-border px-3 py-1 sm:px-4">
+          <SidebarTrigger className="-ml-1 h-9 w-9" />
+          <span className="min-w-0 truncate text-sm font-semibold text-foreground sm:text-base">{title}</span>
+          <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-3">
+            {back && (
+              <div className="shrink-0">
+                <BackLink to={back.to}>{back.label}</BackLink>
+              </div>
+            )}
+            <SearchButton pages={navLeaves(nav)} tenant />
+            <TenantChip />
+          </div>
+        </header>
+        <SidebarPage>
+          {/* Key the boundary by route so a page crash auto-clears on navigation. */}
+          <ErrorBoundary key={pathname}>
+            <RouteSuspense>
+              <Outlet />
+            </RouteSuspense>
+          </ErrorBoundary>
+        </SidebarPage>
+      </SidebarInset>
+    </SidebarProvider>
   );
 }

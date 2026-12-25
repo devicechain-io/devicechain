@@ -50,6 +50,16 @@ check_inventory() {
   [[ "$got" == "$INVENTORY" ]] || die "package identity or inventory changed"
 }
 
+check_unpublished() {
+  local existing
+  # The writer's token can see drafts too, including an interrupted upload.
+  existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+    --jq ".[] | select(.tag_name == \"$tag\") | .id")" ||
+    die "could not check GitHub Releases for $tag; restore API access before retrying"
+  [[ -z "$existing" ]] ||
+    die "a GitHub Release already exists for $tag. Stop rerunning this tag. Have the release maintainer review the existing release. If a rebuild is required, use a new RC tag."
+}
+
 stage_files() {
   local dist=backend/cli/dist
   mkdir -p "$assets" "$stage/meta"
@@ -142,6 +152,7 @@ check_pair() {
     echo "bridge_commit=$commit"
     echo "bridge_sha=$want"
     echo "candidate_sha=$candidate_sha"
+    echo "candidate_manifest=${stamps[2]}"
   } >> "$GITHUB_OUTPUT"
 }
 
@@ -166,6 +177,25 @@ handoff() {
   } >> "$GITHUB_ENV"
 }
 
+v117_control_cli() {
+  local ref=v1.17.0 dir="$RUNNER_TEMP/v117" archive commit want info
+  archive="$(linux_archive "$ref")"
+  commit="$(peel "$ref")"
+  mkdir "$dir"
+  gh release download "$ref" --repo "$GITHUB_REPOSITORY" --dir "$dir" --pattern "$archive" --pattern checksums.txt
+  want="$(awk -v name="$archive" '$2==name || $2=="*"name {print $1}' "$dir/checksums.txt")"
+  [[ "$want" =~ ^[0-9a-f]{64}$ && "$(sha "$dir/$archive")" == "$want" ]] || die "v1.17 checksum mismatch"
+  verify_archive "$dir/$archive" "$ref" "$commit"
+  unset GH_TOKEN
+  tar -xOzf "$dir/$archive" dcctl > "$dir/dcctl"
+  chmod 700 "$dir/dcctl"
+  info="$("$dir/dcctl" version)"
+  [[ "$(awk '$1=="dcctl" {print $2}' <<<"$info")" == "${ref#v}" &&
+     "$(awk '$1=="commit:" {print $2}' <<<"$info")" == "${commit:0:12}" &&
+     "$(awk '$1=="images:" {print $2}' <<<"$info")" == "$ref" ]] || die "v1.17 CLI stamp mismatch"
+  echo "DC_V117_REFUSAL_CLI=$dir/dcctl" >> "$GITHUB_ENV"
+}
+
 if [[ ${1:-} == --self-test ]]; then
   exec bash "$(dirname "$0")/release-cli-candidate-test.sh"
 fi
@@ -184,9 +214,21 @@ case "$1" in
   inventory) check_inventory ;;
   check) check_pair ;;
   handoff) handoff ;;
+  verify-stamp)
+    # Recheck the handoff at point of use, before running the CLI.
+    archive="$pair/$(linux_archive "$tag")"
+    [[ ${CANDIDATE_SHA:?} =~ ^[a-f0-9]{64}$ && "$(sha "$archive")" == "$CANDIDATE_SHA" &&
+       ${CANDIDATE_MANIFEST:?} =~ ^sha256:[a-f0-9]{64}$ ]] || die "invalid candidate stamp"
+    tar -xOzf "$archive" dcctl | cmp - "${DC_RIG_STAMPED_CLI:?}"
+    info="$("$DC_RIG_STAMPED_CLI" version)"
+    check_version "$info" "$tag" "$GITHUB_SHA" "$CANDIDATE_MANIFEST"
+    ;;
+  v117-control) v117_control_cli ;;
+  check-unpublished) check_unpublished ;;
   publish)
     check_inventory
     [[ "$(peel "$tag")" == "$GITHUB_SHA" ]] || die "candidate tag moved"
+    if [[ "${GITHUB_RUN_ATTEMPT:?}" != 1 ]]; then check_unpublished; fi
     gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
       --title "$tag" --notes-file "$stage/meta/CHANGELOG.md" "$assets"/*
     ;;

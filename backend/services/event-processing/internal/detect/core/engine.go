@@ -87,10 +87,19 @@ type Receipt struct {
 	Stored   time.Time
 }
 
+// received is the earlier known time of the Receipt, zero when neither is known.
+func (r Receipt) received() time.Time {
+	if r.Received.IsZero() || (!r.Stored.IsZero() && r.Stored.Before(r.Received)) {
+		return r.Stored
+	}
+	return r.Received
+}
+
 // Event is one resolved measurement fed to the core. Match is the result of the rule's
 // CEL predicate (set by the predicate layer in the real service; set directly in tests).
 // For Absence, any event is a heartbeat and Match is ignored.
 type Event struct {
+	Unit  *SourceUnit `json:",omitempty"`
 	Seq   uint64
 	Key   SeriesKey
 	Time  time.Time
@@ -112,6 +121,19 @@ type Event struct {
 	// idx is the event's position in its message, set by the sharded engine so a detection can be
 	// ordered among the message's others (ord.go). Unset, and unused, for the single engine.
 	idx int32
+}
+
+// SourceUnit is the physical source, with zero generation naming the original hardware.
+type SourceUnit struct {
+	DeviceID   uint64 `json:"deviceId"`
+	Generation uint64 `json:"generation"`
+}
+
+func sharedUnit(a, b *SourceUnit) *SourceUnit {
+	if a != nil && b != nil && *a == *b {
+		return a
+	}
+	return nil
 }
 
 // PresenceEdge is the payload of a Connectivity Event: the transition's session epoch (the
@@ -227,6 +249,12 @@ type Detection struct {
 	ord      emitOrd
 	Value    float64
 	HasValue bool
+	Unit     *SourceUnit `json:",omitempty"`
+	// Armed marks an absence with no known unit whose timer a reading armed (or may have), and
+	// ArmedAt is when the platform received that reading, zero when that is not held. It dates the
+	// absence for a command, in place of the firing time. NOT part of the dedup identity.
+	Armed   bool      `json:",omitempty"`
+	ArmedAt time.Time `json:",omitzero"`
 }
 
 // Engine is the single-writer detection core for one partition. It is fed Events (and
@@ -249,6 +277,9 @@ type Engine struct {
 	slides   map[SeriesKey]*slidingState    // SlidingAgg: trailing sliding-window state per series
 	corr     map[SeriesKey]map[string]int64 // Correlation: anchor → member → last unix-nanos seen
 	expected map[SeriesKey]expectedState    // Absence: dead-man arming for never-seen devices (ADR-051 slice 4c-2b)
+	// absUnits is what the heartbeat holding each armed absence deadline left behind (heldBeat). A
+	// series with no entry has no reading behind its timer (UndateAbsences covers older snapshots).
+	absUnits map[SeriesKey]heldBeat
 	// newest is the per-series newest event time, matching or not, for the kinds that read a
 	// series as of its newest reading. For the trailing-window kinds (Repeating, SlidingAgg,
 	// Correlation) it is the evaluation instant: a sample older than it is folded into the window
@@ -271,6 +302,9 @@ type Engine struct {
 	// (Receipt.redelivered): an unraised Threshold series refuses a match behind msgFloor only
 	// then. Transient and per message, exactly like msgFloor, so it is not snapshotted either.
 	msgRedelivered bool
+	// msgReceived is when the platform received the message being applied: the earlier known time
+	// of its Receipt, zero when there is none. Transient and per message, like msgFloor.
+	msgReceived time.Time
 	// pending holds the samples of the sample-pairing kinds (DeltaRate, CountWindow) the frontier
 	// is not yet past, per series, in event-time order; pendHeap orders those runs by their
 	// earliest sample so advance flushes them deterministically (reorder.go).
@@ -387,6 +421,7 @@ func NewEngine(rules []Rule, allowedLateness time.Duration) *Engine {
 		slides:        map[SeriesKey]*slidingState{},
 		corr:          map[SeriesKey]map[string]int64{},
 		expected:      map[SeriesKey]expectedState{},
+		absUnits:      map[SeriesKey]heldBeat{},
 		newest:        map[SeriesKey]time.Time{},
 		pending:       map[SeriesKey]*pendingRun{},
 		raised:        map[SeriesKey]time.Time{},
@@ -481,6 +516,7 @@ func (e *Engine) RemoveMatching(match func(ruleID string) bool) int {
 	n += deleteSeriesKeysMatching(e.slides, match)
 	n += deleteSeriesKeysMatching(e.corr, match)
 	n += deleteSeriesKeysMatching(e.expected, match)
+	n += deleteSeriesKeysMatching(e.absUnits, match)
 	n += deleteSeriesKeysMatching(e.newest, match)
 	n += deleteSeriesKeysMatching(e.raised, match)
 	n += deleteSeriesKeysMatching(e.raiseInputs, match)
@@ -651,6 +687,9 @@ func (e *Engine) SeriesKeys() []SeriesKey {
 	for k := range e.expected {
 		add(k)
 	}
+	for k := range e.absUnits {
+		add(k)
+	}
 	for k := range e.newest {
 		add(k)
 	}
@@ -705,6 +744,7 @@ func (e *Engine) dropSeriesKey(key SeriesKey, kind RuleKind) bool {
 	n += dropOneKey(e.slides, key)
 	n += dropOneKey(e.corr, key)
 	n += dropOneKey(e.expected, key)
+	n += dropOneKey(e.absUnits, key)
 	n += dropOneKey(e.newest, key)
 	n += dropOneKey(e.fell, key)
 	n += dropOneKey(e.lastFall, key)
@@ -790,6 +830,7 @@ func (e *Engine) LiveKeyCounts() map[string]int {
 	countSeriesKeys(counts, e.session)
 	countSeriesKeys(counts, e.slides)
 	countSeriesKeys(counts, e.expected)
+	countSeriesKeys(counts, e.absUnits)
 	countSeriesKeys(counts, e.newest)  // newest-reading instant: one per sliding-kind series active within its window of the frontier, or raised
 	countSeriesKeys(counts, e.pending) // a sample-pairing kind's open reorder run (reorder.go)
 	countSeriesKeys(counts, e.raiseInputs)
@@ -930,6 +971,7 @@ func (e *Engine) SetExpected(key SeriesKey, since time.Time) {
 // fire one last false absence. A key with neither an entry nor a live timer is a clean no-op.
 func (e *Engine) RemoveExpected(key SeriesKey) {
 	delete(e.expected, key)
+	delete(e.absUnits, key)
 	e.wheel.cancel(key)
 	// A device leaving an absence rule's scope ends any absence currently raised for it: resolve so
 	// the latch clears (review H1/D6). Clearing is what matters for correctness — otherwise a reused/
@@ -1050,6 +1092,7 @@ func (e *Engine) ProcessEvent(ev Event) {
 	}
 	e.msgFloor = e.wm.now
 	e.msgRedelivered = Receipt{}.redelivered() // a bare event carries no receipt
+	e.msgReceived = time.Time{}
 	e.advance(ev.Time)
 	e.apply(ev)
 	e.lastSeq = ev.Seq
@@ -1115,6 +1158,7 @@ func (e *Engine) ProcessReceived(seq uint64, t time.Time, r Receipt, evs []Event
 	}
 	e.msgFloor = e.wm.now
 	e.msgRedelivered = r.redelivered()
+	e.msgReceived = r.received()
 	e.advanceClamped(t, r)
 	for i := range evs {
 		e.apply(evs[i])
@@ -1143,6 +1187,7 @@ func (e *Engine) ProcessReceivedMember(seq uint64, t time.Time, r Receipt, evs [
 	}
 	e.msgFloor = e.wm.now
 	e.msgRedelivered = r.redelivered()
+	e.msgReceived = r.received()
 	e.advanceClamped(t, r)
 	for i := range evs {
 		e.apply(evs[i])
@@ -1249,7 +1294,7 @@ func (e *Engine) apply(ev Event) {
 		// heartbeat is the natural falling edge for absence (ADR-057): the device reporting again is
 		// precisely the condition ceasing.
 		e.resolve(r, ev.Key, ev.Time)
-		e.wheel.scheduleForward(ev.Key, ev.Time.Add(r.Timeout))
+		e.armAbsence(ev, ev.Time.Add(r.Timeout))
 	case Duration:
 		e.applyDuration(ev, r)
 	case Repeating:
@@ -1357,8 +1402,32 @@ func (e *Engine) applyConnectivity(ev Event, r Rule) {
 		e.resolveLatched(r, ev.Key, ev.Time)
 	} else {
 		// Went offline → raise the offline alarm (idempotent via the latch: a re-raise is a no-op).
-		e.emit(r, ev.Key, ev.Time)
+		e.emitDetection(r, ev.Key, ev.Time, 0, false, ev.Unit)
 	}
+}
+
+// heldBeat is the heartbeat holding one series' absence deadline: its unit, or, when it carried
+// none, when the platform received it. Neither means a reading armed it at an unknown time.
+type heldBeat struct {
+	Unit     *SourceUnit
+	Received time.Time
+}
+
+// armAbsence moves a series' absence timer forward and keeps the holder with the deadline: the
+// heartbeat that holds the latest deadline names the unit, and one with no unit clears it, so a
+// unit cannot outlive the reading that carried it. A late heartbeat changes neither.
+func (e *Engine) armAbsence(ev Event, deadline time.Time) {
+	if held, armed := e.wheel.live[ev.Key]; !armed || !deadline.Before(held.deadline) {
+		if ev.Unit != nil {
+			unit := *ev.Unit
+			e.absUnits[ev.Key] = heldBeat{Unit: &unit}
+		} else if !e.msgReceived.IsZero() {
+			e.absUnits[ev.Key] = heldBeat{Received: e.msgReceived}
+		} else {
+			delete(e.absUnits, ev.Key) // only a bare event has no receipt; no service applies one
+		}
+	}
+	e.wheel.scheduleForward(ev.Key, deadline)
 }
 
 func (e *Engine) fire(key SeriesKey, deadline time.Time) {
@@ -1374,7 +1443,13 @@ func (e *Engine) fire(key SeriesKey, deadline time.Time) {
 		// and is a no-op when the latch was cleared meanwhile (ClearRaised).
 		e.resolveLatched(r, key, e.newest[key])
 	case Absence:
-		e.emit(r, key, deadline) // stamped at the deadline the silence elapsed
+		held, beaten := e.absUnits[key]
+		before := len(e.out)
+		e.emitDetection(r, key, deadline, 0, false, held.Unit) // stamped at the deadline the silence elapsed
+		if beaten && held.Unit == nil && len(e.out) > before {
+			d := &e.out[len(e.out)-1]
+			d.Armed, d.ArmedAt = true, held.Received
+		}
 		// NOTHING is latched here, deliberately. Restart reconciliation (slice 4c-2b-2b) must not
 		// re-arm and re-fire this epoch — the wheel already consumed the timer, so a reconcile-driven
 		// SetExpected at the same, now-elapsed grace base would schedule a fresh timer that fires
@@ -1392,7 +1467,7 @@ func (e *Engine) fire(key SeriesKey, deadline time.Time) {
 		// opens a fresh session (re-arms the wheel).
 		if pa, ok := e.session[key]; ok {
 			if cmp(r.Op, pa.value(r.Agg), r.Thresh) {
-				e.emitValue(r, key, deadline, pa.value(r.Agg))
+				e.emitValue(r, key, deadline, pa.value(r.Agg), pa.unit)
 			} else {
 				e.resolve(r, key, deadline)
 			}
@@ -1491,23 +1566,19 @@ func (e *Engine) raiseInput(key SeriesKey) time.Time {
 // a sustained breach is one alarm, not a flood. The falling edge (resolve) emits the matching
 // Resolved.
 func (e *Engine) emit(r Rule, key SeriesKey, at time.Time) {
-	var ok bool
-	at, ok = e.latch(key, at)
-	if !ok {
-		return
-	}
-	e.out = append(e.out, e.stamp(Detection{RuleID: r.ID, Series: key.Series, Kind: r.Kind, At: at}))
+	e.emitDetection(r, key, at, 0, false, nil)
 }
 
 // emitValue raises a detection carrying a COMPUTED scalar the fire is about (the delta/rate, or a
 // window/session aggregate) — always present, so HasValue is true. Latched exactly like emit.
-func (e *Engine) emitValue(r Rule, key SeriesKey, at time.Time, value float64) {
-	var ok bool
-	at, ok = e.latch(key, at)
-	if !ok {
-		return
+func (e *Engine) emitValue(r Rule, key SeriesKey, at time.Time, value float64, unit *SourceUnit) {
+	e.emitDetection(r, key, at, value, true, unit)
+}
+
+func (e *Engine) emitDetection(r Rule, key SeriesKey, at time.Time, value float64, hasValue bool, unit *SourceUnit) {
+	if at, ok := e.latch(key, at); ok {
+		e.out = append(e.out, e.stamp(Detection{RuleID: r.ID, Series: key.Series, Kind: r.Kind, At: at, Value: value, HasValue: hasValue, Unit: unit}))
 	}
-	e.out = append(e.out, e.stamp(Detection{RuleID: r.ID, Series: key.Series, Kind: r.Kind, At: at, Value: value, HasValue: true}))
 }
 
 // emitSample raises a detection carrying the triggering EVENT's own sample value (Threshold,
@@ -1527,16 +1598,11 @@ func (e *Engine) emitSample(r Rule, ev Event) { e.emitSampleAt(r, ev, ev.Time) }
 // Repeating run completed by a late sample raises at the series' newest instant (trailingWindow),
 // still carrying the sample that completed it.
 func (e *Engine) emitSampleAt(r Rule, ev Event, at time.Time) {
-	var ok bool
-	at, ok = e.latch(ev.Key, at)
-	if !ok {
-		return
-	}
 	value, hasValue := ev.Value, ev.HasValue
 	if hasValue && (math.IsNaN(value) || math.IsInf(value, 0)) {
 		value, hasValue = 0, false
 	}
-	e.out = append(e.out, e.stamp(Detection{RuleID: r.ID, Series: ev.Key.Series, Kind: r.Kind, At: at, Value: value, HasValue: hasValue}))
+	e.emitDetection(r, ev.Key, at, value, hasValue, ev.Unit)
 }
 
 // resolve emits a Resolved detection (ADR-057 falling edge) for a series that is currently raised,
@@ -1639,6 +1705,14 @@ type snapExpected struct {
 	Since  time.Time `json:"since"`
 }
 
+// snapAbsUnit persists the heartbeat holding one series' absence deadline (heldBeat).
+type snapAbsUnit struct {
+	Rule     string      `json:"rule"`
+	Series   string      `json:"series"`
+	Unit     *SourceUnit `json:"unit,omitempty"`
+	Received time.Time   `json:"received,omitzero"`
+}
+
 // snapRaised persists one entry of the ADR-057 two-edge latch: a (rule, series) currently in its
 // raised (alarming) state, with the event time of its rising edge. Without it a restart would lose
 // the level and re-raise an already-active alarm (a duplicate Raised, never balanced by the Resolved
@@ -1700,8 +1774,11 @@ type snapshot struct {
 	Slides    []snapSlide    `json:"slides"`
 	Corr      []snapCorr     `json:"corr"`
 	Expected  []snapExpected `json:"expected"`
-	Raised    []snapRaised   `json:"raised"`
-	Fell      []snapFell     `json:"fell,omitempty"`
+	// AbsUnits is additive: an older binary ignores it, and a checkpoint without it restores
+	// absence timers with no known unit.
+	AbsUnits []snapAbsUnit `json:"absUnits,omitempty"`
+	Raised   []snapRaised  `json:"raised"`
+	Fell     []snapFell    `json:"fell,omitempty"`
 	// LastFall is each series' last emitted falling edge (Engine.lastFall), written only where the
 	// fall memo no longer carries it: a series whose memo is held restores its floor from the memo.
 	// Additive: a binary that predates it ignores the section and loses only the floor.
@@ -1748,6 +1825,13 @@ func (e *Engine) snapshotState() snapshot {
 			return expected[i].Rule < expected[j].Rule
 		}
 		return expected[i].Series < expected[j].Series
+	})
+	var absUnits []snapAbsUnit
+	for k, u := range e.absUnits {
+		absUnits = append(absUnits, snapAbsUnit{Rule: k.Rule, Series: k.Series, Unit: u.Unit, Received: u.Received})
+	}
+	sort.Slice(absUnits, func(i, j int) bool {
+		return ruleSeriesLess(absUnits[i].Rule, absUnits[i].Series, absUnits[j].Rule, absUnits[j].Series)
 	})
 	raised := make([]snapRaised, 0, len(e.raised))
 	for k, at := range e.raised {
@@ -1812,6 +1896,7 @@ func (e *Engine) snapshotState() snapshot {
 		Slides:    e.snapshotSlides(),
 		Corr:      e.snapshotCorr(),
 		Expected:  expected,
+		AbsUnits:  absUnits,
 		Raised:    raised,
 		Fell:      fell,
 		LastFall:  lastFall,
@@ -1866,6 +1951,9 @@ func restoreState(rules []Rule, allowedLateness time.Duration, s snapshot) *Engi
 			memo.input = *x.Input
 		}
 		e.fell[SeriesKey{Rule: x.Rule, Series: x.Series}] = memo
+	}
+	for _, x := range s.AbsUnits {
+		e.absUnits[SeriesKey{Rule: x.Rule, Series: x.Series}] = heldBeat{Unit: x.Unit, Received: x.Received}
 	}
 	for _, x := range s.LastFall {
 		e.lastFall[SeriesKey{Rule: x.Rule, Series: x.Series}] = x.At

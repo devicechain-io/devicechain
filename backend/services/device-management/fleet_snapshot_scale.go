@@ -35,6 +35,9 @@ const snapshotScaleMount = "/var/run/devicechain/snapshot-scale"
 // opted-in replica without its credential still starts: its census fails every read and
 // activation stays closed.
 func configureSnapshotScalePreview(api *model.Api, getenv func(string) string) error {
+	if err := api.ConfigureFleetStriping(getenv); err != nil {
+		return err
+	}
 	enabled, err := model.SnapshotScalePreviewEnabled(getenv)
 	if err != nil || !enabled {
 		return err

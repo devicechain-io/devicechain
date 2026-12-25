@@ -1,0 +1,35 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+
+name: Stamped candidate CLI handoff
+description: Check this attempt's preflight and rehash both attested archives
+inputs:
+  session:
+    description: Session that verified the OCI artifacts and CLI pair
+    required: true
+  handoff:
+    description: CLI check job outputs
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        SESSION: ${{ inputs.session }}
+        PAIR_ID: ${{ fromJSON(inputs.handoff).pair_id }}
+      run: |
+        bash hack/stamped-candidate.sh preflight "$SESSION"
+        [[ "$PAIR_ID" =~ ^[1-9][0-9]*$ ]]
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ fromJSON(inputs.handoff).pair_id }}
+        merge-multiple: true
+        path: ${{ runner.temp }}/pair
+    - shell: bash
+      env:
+        PAIR_ID: ${{ fromJSON(inputs.handoff).pair_id }}
+        BRIDGE: ${{ fromJSON(inputs.handoff).bridge }}
+        BRIDGE_COMMIT: ${{ fromJSON(inputs.handoff).bridge_commit }}
+        BRIDGE_SHA: ${{ fromJSON(inputs.handoff).bridge_sha }}
+        CANDIDATE_SHA: ${{ fromJSON(inputs.handoff).candidate_sha }}
+      run: bash hack/release-cli-candidate.sh handoff

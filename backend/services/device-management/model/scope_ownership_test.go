@@ -22,7 +22,7 @@ import (
 // captureOwnership records every ownership fact, and what the context it was handed
 // carried. Facts reach it only through the ownership drain, so every read of what it holds
 // drains first (when api is set): the facts a write queued are then the facts it records,
-// in the order the drain publishes them. fail, when set, refuses every publish with it.
+// in the order the drain publishes them. fail can be limited to one device.
 type captureOwnership struct {
 	mu     sync.Mutex
 	facts  []DeviceOwnershipChangedEvent
@@ -32,6 +32,8 @@ type captureOwnership struct {
 	// attempts counts every publish asked of it, refused or not.
 	attempts int
 
+	failDevice string // empty applies fail to all devices
+
 	api *Api
 	t   *testing.T
 }
@@ -40,7 +42,7 @@ func (c *captureOwnership) PublishDeviceOwnershipChanged(ctx context.Context, e 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.attempts++
-	if c.fail != nil {
+	if c.fail != nil && (c.failDevice == "" || c.failDevice == e.DeviceToken) {
 		return c.fail
 	}
 	c.facts = append(c.facts, *e)

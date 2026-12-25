@@ -24,8 +24,8 @@ import (
 // and drop it. Under their own manager, a re-enroll leaves them alone.
 const executorReleasesFieldManager = "dcctl-executor-releases"
 
-// approvedReleaseFrom is the enrollment entry for a release manifest: the release, its chart's
-// digest and every image it published, by digest.
+// approvedReleaseFrom binds the executor to the instance chart digest and every
+// image published by the release. The fleet chart has no role in this approval.
 func approvedReleaseFrom(m releasemanifest.Manifest) dcapi.ApprovedRelease {
 	entry := dcapi.ApprovedRelease{Release: m.Release, ChartDigest: m.Chart().Digest}
 	for _, image := range m.Images() {
@@ -62,12 +62,12 @@ func AllowExecutorRelease(ctx context.Context, kubeContext string, dryRun bool, 
 	if err != nil {
 		return err
 	}
-	enrollment, err := dyn.Resource(enrollmentGVR).Get(ctx, "cluster", metav1.GetOptions{})
-	if ns == nil || apierrors.IsNotFound(err) || executorResourceAbsent(err) {
-		return errors.New("refusing to approve a release: no executor is enrolled on this cluster; run dcctl executor enroll first")
-	}
+	enrollment, err := readExecutorEnrollment(ctx, dyn)
 	if err != nil {
 		return fmt.Errorf("reading ExecutorEnrollment/cluster: %w", err)
+	}
+	if ns == nil || enrollment == nil {
+		return errors.New("refusing to approve a release: no executor is enrolled on this cluster; run dcctl executor enroll first")
 	}
 	// An enrollment below this release's protocol is still decided by an executor that has no
 	// allowlist: an approval written there would be recorded and never consulted.

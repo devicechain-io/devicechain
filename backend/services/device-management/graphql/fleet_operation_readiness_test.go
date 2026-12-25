@@ -21,7 +21,7 @@ const readinessQuery = `{ fleetOperationReadiness { protocolVersion enforcement 
 func TestFleetOperationReadinessAuthorizationAndCatalogFailure(t *testing.T) {
 	base := profileLocationCtx(t)
 	api := (&SchemaResolver{}).GetApi(base)
-	require.NoError(t, api.RDB.Database.WithContext(core.WithSystemContext(base)).AutoMigrate(&model.Device{}, &model.EntityAttribute{}, &model.AttributeGeneration{}))
+	require.NoError(t, api.RDB.Database.WithContext(core.WithSystemContext(base)).AutoMigrate(&model.Device{}, &model.DeviceESIM{}, &model.EntityAttribute{}, &model.AttributeGeneration{}))
 	schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
 	for _, tc := range []struct {
 		name   string
@@ -47,7 +47,7 @@ func TestFleetOperationReadinessAuthorizationAndCatalogFailure(t *testing.T) {
 func TestBulkChangeReadinessCompatibility(t *testing.T) {
 	base := profileLocationCtx(t)
 	api := (&SchemaResolver{}).GetApi(base)
-	require.NoError(t, api.RDB.Database.WithContext(core.WithSystemContext(base)).AutoMigrate(&model.Device{}, &model.EntityAttribute{}, &model.AttributeGeneration{}))
+	require.NoError(t, api.RDB.Database.WithContext(core.WithSystemContext(base)).AutoMigrate(&model.Device{}, &model.DeviceESIM{}, &model.EntityAttribute{}, &model.AttributeGeneration{}))
 	schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
 	for _, field := range []string{"bulkChangeReadiness", "fleetOperationReadiness"} {
 		query := strings.ReplaceAll(readinessQuery, "fleetOperationReadiness", field)
@@ -145,7 +145,8 @@ func TestBulkChangeKindAvailability(t *testing.T) {
 			{"kind":"config.set","requiredDriverProtocol":1,"available":false},
 			{"kind":"devices.setEnabled","requiredDriverProtocol":2,"available":false},
 			{"kind":"facets.set","requiredDriverProtocol":2,"available":false},
-			{"kind":"groups.membership","requiredDriverProtocol":2,"available":false}
+			{"kind":"groups.membership","requiredDriverProtocol":2,"available":false},
+			{"kind":"ota.assign","requiredDriverProtocol":4,"available":false}
 		]
 	}}`, string(data))
 
@@ -161,4 +162,17 @@ func TestBulkChangeKindAvailability(t *testing.T) {
 	for _, kind := range r.KindAvailability() {
 		require.Equal(t, kind.Kind() == model.FleetKindConfigSet || kind.Kind() == model.FleetKindDevicesSetEnabled || kind.Kind() == model.FleetKindFacetsSet, kind.Available(), kind.Kind())
 	}
+}
+
+func TestBulkChangeOTAReadiness(t *testing.T) {
+	ctx, api := fleetWireCtx(t, person(auth.FleetOperate))
+	withEngine(t)
+	query := `{bulkChangeReadiness{driverProtocol enforcement executableKinds}}`
+	data, errs := execFleet(t, ctx, query, nil)
+	require.Empty(t, errs)
+	require.JSONEq(t, `{"bulkChangeReadiness":{"driverProtocol":2,"enforcement":"UNREADABLE","executableKinds":[]}}`, string(data))
+	api.OTAHandoff = model.FleetOTAPeer{}
+	data, errs = execFleet(t, ctx, query, nil)
+	require.Empty(t, errs)
+	require.JSONEq(t, `{"bulkChangeReadiness":{"driverProtocol":4,"enforcement":"UNREADABLE","executableKinds":["ota.assign"]}}`, string(data))
 }

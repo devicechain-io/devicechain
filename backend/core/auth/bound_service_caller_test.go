@@ -8,11 +8,16 @@ import (
 	"testing"
 )
 
-// The bound service list is closed and holds exactly the fleet manager. Adding a caller is a
-// decision of its own, made with the deployment that mounts its credential.
-func TestBoundServiceCallersAreExactlyTheFleetManager(t *testing.T) {
-	if got := BoundServiceCallerNames(); !slices.Equal(got, []string{FleetManagerCaller}) {
-		t.Fatalf("BoundServiceCallerNames() = %v, want [%s]", got, FleetManagerCaller)
+// The bound service list is closed. Adding a caller is a decision of its own. The dispatch
+// reconciler is listed before the deployment that will mount its credential, so that the shared
+// secret can never mint it.
+func TestBoundServiceCallersAreExactlyTheListed(t *testing.T) {
+	want := []string{DispatchReconcilerCaller, FleetManagerCaller, FleetOTACaller}
+	if got := BoundServiceCallerNames(); !slices.Equal(got, want) {
+		t.Fatalf("BoundServiceCallerNames() = %v, want %v", got, want)
+	}
+	if !IsBoundServiceCaller(DispatchReconcilerCaller) || !IsBoundCaller(DispatchReconcilerCaller) {
+		t.Fatal("the dispatch reconciler is not a bound service caller")
 	}
 	if !IsBoundServiceCaller(FleetManagerCaller) || !IsBoundCaller(FleetManagerCaller) {
 		t.Fatal("the fleet manager is not a bound service caller")
@@ -54,6 +59,22 @@ func TestBoundCallersAreTheUnion(t *testing.T) {
 	}
 }
 
+// Recovery and ordinary dispatch never share an authority: the reconciler holds only its own, and
+// no other caller's ceiling contains it.
+func TestOnlyTheReconcilerMayReconcile(t *testing.T) {
+	if c, _ := ServiceCeiling(DispatchReconcilerCaller); !slices.Equal(c, []Authority{CommandReconcile}) {
+		t.Fatalf("dispatch-reconciler ceiling = %v, want [%s]", c, CommandReconcile)
+	}
+	for _, name := range ServiceCallerNames() {
+		if c, _ := ServiceCeiling(name); name != DispatchReconcilerCaller && slices.Contains(c, CommandReconcile) {
+			t.Errorf("%s may request %s", name, CommandReconcile)
+		}
+	}
+	if ValidAuthority(string(CommandReconcile)) || !ValidServiceAuthority(string(CommandReconcile)) {
+		t.Fatal("command:reconcile must be reserved to service tokens, never grantable to a role")
+	}
+}
+
 // A bound service caller's ceiling is what its credential can ever become. It must exist (or the
 // mint refuses everything and the caller is pointless) and hold only authorities reserved to service
 // tokens, never one a role can carry.
@@ -76,5 +97,21 @@ func TestBoundServiceCeilingsHoldOnlyReservedServiceAuthorities(t *testing.T) {
 	}
 	if c, _ := ServiceCeiling(FleetManagerCaller); !slices.Equal(c, []Authority{IdentitySessionStanding}) {
 		t.Fatalf("fleet-manager ceiling = %v, want [%s]", c, IdentitySessionStanding)
+	}
+}
+
+// The fleet handoff grant stands in for a boot proof on the replacement exchange: no role can name
+// it, and only the bound OTA peer's ceiling holds it.
+func TestOnlyTheOTAPeerMayHoldTheFleetHandoff(t *testing.T) {
+	if ValidAuthority(string(OTAFleetHandoff)) || slices.Contains(Authorities(), string(OTAFleetHandoff)) {
+		t.Fatal("ota:fleet-handoff must never be grantable to a role")
+	}
+	for _, name := range ServiceCallerNames() {
+		if c, _ := ServiceCeiling(name); slices.Contains(c, OTAFleetHandoff) != (name == FleetOTACaller) {
+			t.Errorf("%s: ceiling %v", name, c)
+		}
+	}
+	if !IsBoundServiceCaller(FleetOTACaller) {
+		t.Fatal("the shared secret must not mint the OTA peer")
 	}
 }

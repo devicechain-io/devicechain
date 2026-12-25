@@ -131,6 +131,18 @@ type ConfigIntent struct {
 	OverrideAll bool    `json:"overrideAll,omitempty"`
 }
 
+// OTAIntent is the sealed artifact identity and concurrency policy.
+type OTAIntent struct {
+	ArtifactID    string `json:"artifactId"`
+	ArtifactToken string `json:"artifactToken"`
+	Digest        string `json:"digest"`
+	Component     string `json:"component"`
+	MinimumTrust  string `json:"minimumTrust"`
+	SignerToken   string `json:"signerToken"`
+	MaxInFlight   int32  `json:"maxInFlight"`
+	CanaryFirst   bool   `json:"canaryFirst,omitempty"`
+}
+
 type Limits struct {
 	MaxPostsPerSecond     *int64 `json:"maxPostsPerSecond"`
 	FailureThreshold      *int64 `json:"failureThreshold"`
@@ -146,7 +158,6 @@ type Header struct {
 	CapturedAt       Timestamp  `json:"capturedAt"`
 	Name             string     `json:"name"`
 	Kind             string     `json:"kind"`
-	Intent           Intent     `json:"intent"`
 	RequestDigest    string     `json:"requestDigest"`
 	PlanDigest       string     `json:"planDigest"`
 	ContractVersion  int64      `json:"contractVersion"`
@@ -169,18 +180,22 @@ type Header struct {
 	DispatchedAt     *Timestamp `json:"dispatchedAt"`
 	ClosedAt         *Timestamp `json:"closedAt"`
 	ExpiresAt        *Timestamp `json:"expiresAt"`
+
+	// Use the kind's wire shape. The verifier validates the encoded intent.
+	Intent json.RawMessage `json:"intent"`
 }
 
 // ContractBody mirrors the persisted H05 digest envelope, including the exact
 // stored omission and null rules. V identifies the digest envelope version.
 type ContractBody struct {
-	V          int64        `json:"v"`
-	Kind       string       `json:"kind"`
-	Intent     ConfigIntent `json:"intent"`
-	PlanDigest string       `json:"planDigest"`
-	Safety     Limits       `json:"safety"`
-	Overrides  Overrides    `json:"overrides"`
-	Approval   Approval     `json:"approval"`
+	V          int64     `json:"v"`
+	Kind       string    `json:"kind"`
+	PlanDigest string    `json:"planDigest"`
+	Safety     Limits    `json:"safety"`
+	Overrides  Overrides `json:"overrides"`
+	Approval   Approval  `json:"approval"`
+
+	Intent json.RawMessage `json:"intent"`
 }
 
 type Overrides struct {
@@ -232,6 +247,10 @@ type Target struct {
 	ResolvedBy       *string    `json:"resolvedBy"`
 	ResolvedAt       *Timestamp `json:"resolvedAt"`
 	ResolutionEvent  *int64     `json:"resolutionEvent"`
+
+	OTAAssignmentToken *string `json:"otaAssignmentToken,omitempty"`
+	OTAAttemptToken    *string `json:"otaAttemptToken,omitempty"`
+	OTAReason          *string `json:"otaReason,omitempty"`
 }
 
 type Event struct {

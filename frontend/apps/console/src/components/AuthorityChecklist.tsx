@@ -85,7 +85,6 @@ export function AuthorityChecklist({
         key={authority}
         htmlFor={id}
         className={`flex items-start gap-2 text-sm ${disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}
-        title={!grantable ? t('authorityNotHeld') : undefined}
       >
         <Checkbox
           id={id}
@@ -97,6 +96,7 @@ export function AuthorityChecklist({
         <span className="flex flex-col">
           <span className="font-mono text-xs">{label}</span>
           {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
+          {disabled && !grantable && <span className="text-xs text-muted-foreground">{t('authorityNotHeld')}</span>}
         </span>
       </label>
     );

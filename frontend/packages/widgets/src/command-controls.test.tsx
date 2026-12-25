@@ -5,6 +5,7 @@
 // what they show (the LAST VALUE SENT and its delivery status, never device state), and that a
 // viewer without the permission gets a read-only control.
 
+import { keySlider, moveSlider, releaseSlider } from '../tools/test-slider';
 import type { CommandDispatch, CommandRow, WidgetActions, WidgetInstance } from '@devicechain/dashboards';
 import type { CommandStreamState } from '@devicechain/widget-sdk';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -15,11 +16,11 @@ import { CommandToggle } from './widgets/command-toggle';
 
 afterEach(cleanup);
 
-const widget = (type: 'command-slider' | 'command-toggle', options: Record<string, unknown>): WidgetInstance => ({
+const widget = (type: 'command-slider' | 'command-toggle', options: Record<string, unknown>, deviceToken = 'therm-1'): WidgetInstance => ({
   id: 'w',
   type,
   layout: { base: { mode: 'grid' as const, col: 0, row: 0, cols: 4, rows: 2 } },
-  datasource: { kind: 'device', deviceToken: 'therm-1', measurements: [] },
+  datasource: { kind: 'device', deviceToken, measurements: [] },
   options,
 });
 
@@ -57,17 +58,60 @@ const SETPOINT = JSON.stringify([
   { name: 'target', dataType: 'DOUBLE', unit: 'C', required: true, minValue: 15, maxValue: 35 },
   { name: 'mode', dataType: 'STRING', enum: ['heat', 'cool', 'auto'], default: 'auto' },
 ]);
-const slider = (extra: Record<string, unknown> = {}) =>
+const slider = (extra: Record<string, unknown> = {}, deviceToken?: string) =>
   widget('command-slider', {
     commandName: 'setSetpoint',
     commandLabel: 'Setpoint',
     parameterSchema: SETPOINT,
     parameter: 'target',
     ...extra,
-  });
-const input = () => screen.getByRole('slider') as HTMLInputElement;
+  }, deviceToken);
+const input = () => screen.getByRole('slider');
+const valueOf = () => input().getAttribute('aria-valuenow');
 
 describe('command subject changes', () => {
+  it('keeps the rebound send pending and retains its token when the old send answers', async () => {
+    let answerFirst!: (value: CommandDispatch) => void;
+    let rejectRebound!: (reason: Error) => void;
+    const first = new Promise<CommandDispatch>((resolve) => { answerFirst = resolve; });
+    const rebound = new Promise<CommandDispatch>((_, reject) => { rejectRebound = reject; });
+    const send = makeSend().mockReturnValueOnce(first).mockReturnValueOnce(rebound);
+    const actions = actionsWith(send);
+    const control = (deviceToken: string, target: number) => {
+      const data = state([row({
+        token: `${deviceToken}-history`, status: 'SUCCESSFUL', payload: JSON.stringify({ target, mode: 'auto' }),
+      })]);
+      return <CommandSlider widget={slider({}, deviceToken)} data={{ ...data, deviceToken }} actions={actions} />;
+    };
+    const submit = (target: number) => {
+      moveSlider(input(), target);
+      releaseSlider(input());
+    };
+    const view = render(control('A', 21));
+    submit(30);
+    view.rerender(control('B', 19));
+    submit(23);
+
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenNthCalledWith(1, 'A', 'setSetpoint', '{"target":30,"mode":"auto"}', { token: expect.any(String) });
+    expect(send).toHaveBeenNthCalledWith(2, 'B', 'setSetpoint', '{"target":23,"mode":"auto"}', { token: expect.any(String) });
+    expect(input().getAttribute('aria-busy')).toBe('true');
+    await act(async () => { answerFirst({ status: 'sent', token: 'A-send' }); });
+    expect(input().getAttribute('aria-busy')).toBe('true');
+    expect(screen.getByRole('status').textContent).toMatch(/sending/i);
+    expect(valueOf()).toBe('19');
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    await act(async () => { rejectRebound(new Error('answer lost')); });
+    expect(screen.getByRole('alert').textContent).toMatch(/couldn.t send the command/i);
+    expect(input().getAttribute('aria-busy')).toBeNull();
+    expect(valueOf()).toBe('19');
+    await act(async () => { submit(23); });
+
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls[2]).toEqual(send.mock.calls[1]);
+  });
+
   for (const kind of ['slider', 'toggle'] as const) {
     for (const late of [false, true]) {
       it(`${kind} discards device A's ${late ? 'late' : 'accepted'} send when rebound to B`, async () => {
@@ -80,8 +124,8 @@ describe('command subject changes', () => {
         const view = render(control('A'));
         await act(async () => {
           if (kind === 'slider') {
-            fireEvent.change(input(), { target: { value: '30' } });
-            fireEvent.pointerUp(input());
+            moveSlider(input(), 30);
+            releaseSlider(input());
           } else fireEvent.click(screen.getByRole('switch'));
         });
         if (!late) await act(async () => resolve({ status: 'sent', token: 'A-send' }));
@@ -89,7 +133,7 @@ describe('command subject changes', () => {
         if (late) await act(async () => resolve({ status: 'sent', token: 'A-send' }));
         expect(screen.getByRole('status').textContent).toMatch(/delivered/i);
         expect(screen.getByRole('status').textContent).not.toMatch(/pending|sending/i);
-        if (kind === 'slider') expect(input().value).toBe('21');
+        if (kind === 'slider') expect(valueOf()).toBe('21');
         else expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false');
       });
     }
@@ -100,19 +144,19 @@ describe('command-slider', () => {
   it('sends nothing while the thumb is dragged, and one command, with defaults filled, on release', () => {
     const send = makeSend();
     render(<CommandSlider widget={slider()} data={state()} actions={actionsWith(send)} />);
-    fireEvent.change(input(), { target: { value: '18' } });
-    fireEvent.change(input(), { target: { value: '20' } });
-    fireEvent.change(input(), { target: { value: '22' } });
+    moveSlider(input(), 18);
+    moveSlider(input(), 20);
+    moveSlider(input(), 22);
     expect(send).not.toHaveBeenCalled();
-    fireEvent.pointerUp(input());
+    releaseSlider(input());
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith('therm-1', 'setSetpoint', '{"target":22,"mode":"auto"}');
+    expect(send).toHaveBeenCalledWith('therm-1', 'setSetpoint', '{"target":22,"mode":"auto"}', { token: expect.any(String) });
   });
 
   it('sends on Enter for a keyboard user, but not on an arrow key', () => {
     const send = makeSend();
     render(<CommandSlider widget={slider()} data={state()} actions={actionsWith(send)} />);
-    fireEvent.change(input(), { target: { value: '19' } });
+    keySlider(input(), 18.8);
     fireEvent.keyDown(input(), { key: 'ArrowRight' });
     expect(send).not.toHaveBeenCalled();
     fireEvent.keyDown(input(), { key: 'Enter' });
@@ -123,7 +167,7 @@ describe('command-slider', () => {
   it('does not send when the thumb was never moved', () => {
     const send = makeSend();
     render(<CommandSlider widget={slider()} data={state()} actions={actionsWith(send)} />);
-    fireEvent.pointerUp(input());
+    releaseSlider(input());
     fireEvent.keyDown(input(), { key: 'Enter' });
     expect(send).not.toHaveBeenCalled();
   });
@@ -131,11 +175,12 @@ describe('command-slider', () => {
   it('clamps to the command definition range and snaps to the step', () => {
     const send = makeSend();
     render(<CommandSlider widget={slider({ step: 0.5 })} data={state()} actions={actionsWith(send)} />);
-    expect(input().min).toBe('15');
-    expect(input().max).toBe('35');
-    expect(input().step).toBe('0.5');
-    fireEvent.change(input(), { target: { value: '99' } });
-    fireEvent.pointerUp(input());
+    expect(input().getAttribute('aria-valuemin')).toBe('15');
+    expect(input().getAttribute('aria-valuemax')).toBe('35');
+    fireEvent.keyDown(input(), { key: 'ArrowRight' });
+    expect(valueOf()).toBe('15.5');
+    moveSlider(input(), 99);
+    releaseSlider(input());
     expect(JSON.parse(send.mock.calls[0][2]!).target).toBe(35);
   });
 
@@ -148,9 +193,10 @@ describe('command-slider', () => {
         actions={actionsWith()}
       />,
     );
-    expect(input().min).toBe('0');
-    expect(input().max).toBe('10');
-    expect(input().step).toBe('1');
+    expect(input().getAttribute('aria-valuemin')).toBe('0');
+    expect(input().getAttribute('aria-valuemax')).toBe('10');
+    fireEvent.keyDown(input(), { key: 'ArrowRight' });
+    expect(valueOf()).toBe('1');
   });
 
   it('refuses to render a range nobody chose', () => {
@@ -169,16 +215,16 @@ describe('command-slider', () => {
   it('sends one command while one is in flight, however many releases follow', () => {
     const send = makeSend(() => new Promise<CommandDispatch>(() => {}));
     render(<CommandSlider widget={slider()} data={state()} actions={actionsWith(send)} />);
-    fireEvent.change(input(), { target: { value: '22' } });
-    fireEvent.pointerUp(input());
-    fireEvent.change(input(), { target: { value: '25' } });
-    fireEvent.pointerUp(input());
+    moveSlider(input(), 22);
+    releaseSlider(input());
+    moveSlider(input(), 25);
+    releaseSlider(input());
     fireEvent.keyDown(input(), { key: 'Enter' });
     expect(send).toHaveBeenCalledTimes(1);
     // In flight it is aria-disabled and ignores input, but stays focusable: `disabled` would
     // throw a keyboard user's focus onto the page body right after Enter.
     expect(input().getAttribute('aria-disabled')).toBe('true');
-    expect(input().disabled).toBe(false);
+    expect((input().tabIndex < 0)).toBe(false);
     expect(input().dataset.staged).toBeUndefined();
   });
 
@@ -188,32 +234,31 @@ describe('command-slider', () => {
     const texts = described.map((id) => document.getElementById(id)?.textContent ?? '');
     expect(texts.join(' ')).toMatch(/press Enter to send/i);
     expect(input().getAttribute('aria-valuetext')).toBe('21 C');
-    fireEvent.change(input(), { target: { value: '23' } });
+    keySlider(input(), 23);
     expect(input().getAttribute('aria-valuetext')).toBe('23 C');
     expect(screen.getByRole('status').textContent).toMatch(/not sent yet/i);
   });
 
   // 🔴 A staged value that was not committed is DISCARDED, never sent by a later stray release.
   for (const [how, abandon] of [
-    ['the pointer is cancelled', () => fireEvent.pointerCancel(input())],
-    ['the pointer capture is lost mid-drag', () => fireEvent.lostPointerCapture(input())],
-    ['the pointer is released off the slider', () => fireEvent.pointerUp(document.body)],
+    ['the pointer is cancelled', () => fireEvent.pointerCancel(input(), { pointerId: 1 })],
+    ['the pointer capture is lost mid-drag', () => fireEvent.lostPointerCapture(input(), { pointerId: 1 })],
+    ['the pointer is released off the slider', () => fireEvent.pointerUp(document.body, { pointerId: 1 })],
     ['Escape is pressed', () => fireEvent.keyDown(input(), { key: 'Escape' })],
     ['focus leaves the slider', () => fireEvent.blur(input())],
   ] as const) {
     it(`discards the staged value, and sends nothing, when ${how}`, () => {
       const send = makeSend();
       render(<CommandSlider widget={slider()} data={state([row({ status: 'SUCCESSFUL' })])} actions={actionsWith(send)} />);
-      fireEvent.pointerDown(input());
-      fireEvent.change(input(), { target: { value: '30' } });
-      expect(input().value).toBe('30');
+      moveSlider(input(), 30);
+      expect(valueOf()).toBe('30');
       abandon();
-      expect(input().value).toBe('21');
+      expect(valueOf()).toBe('21');
       expect(input().dataset.staged).toBeUndefined();
       expect(screen.getByRole('status').textContent).toMatch(/last sent.*21/i);
       // Nothing is left behind for a later Enter or release to send.
       fireEvent.keyDown(input(), { key: 'Enter' });
-      fireEvent.pointerUp(input());
+      releaseSlider(input());
       expect(send).not.toHaveBeenCalled();
     });
   }
@@ -221,10 +266,9 @@ describe('command-slider', () => {
   it('a capture lost AFTER the release on the slider does not undo the send', () => {
     const send = makeSend();
     render(<CommandSlider widget={slider()} data={state()} actions={actionsWith(send)} />);
-    fireEvent.pointerDown(input());
-    fireEvent.change(input(), { target: { value: '26' } });
-    fireEvent.pointerUp(input());
-    fireEvent.lostPointerCapture(input());
+    moveSlider(input(), 26);
+    releaseSlider(input());
+    fireEvent.lostPointerCapture(input(), { pointerId: 1 });
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0][2]).toBe('{"target":26,"mode":"auto"}');
   });
@@ -274,15 +318,15 @@ describe('command-slider', () => {
   it('is read-only without the command permission, or without a send seam', () => {
     const send = makeSend();
     const { unmount } = render(<CommandSlider widget={slider()} data={state()} actions={actionsWith(send, false)} />);
-    expect(input().disabled).toBe(true);
-    fireEvent.change(input(), { target: { value: '22' } });
-    fireEvent.pointerUp(input());
+    expect((input().tabIndex < 0)).toBe(true);
+    moveSlider(input(), 22);
+    releaseSlider(input());
     fireEvent.keyDown(input(), { key: 'Enter' });
     expect(send).not.toHaveBeenCalled();
     expect(screen.getByText(/permission/i)).toBeTruthy();
     unmount();
     render(<CommandSlider widget={slider()} data={state()} actions={undefined} />);
-    expect(input().disabled).toBe(true);
+    expect((input().tabIndex < 0)).toBe(true);
     expect(screen.getByText(/aren.t available/i)).toBeTruthy();
   });
 
@@ -293,7 +337,7 @@ describe('command-slider', () => {
       const ids = (el.getAttribute('aria-describedby') ?? '').split(' ');
       const described = ids.map((id) => document.getElementById(id)?.textContent ?? '').join(' ');
       expect(described).toMatch(/permission to send commands/);
-      expect(caption.getAttribute('title')).toMatch(/permission to send commands/);
+      expect(caption.getAttribute('aria-description')).toMatch(/permission to send commands/);
       // The long sentence is never the visible text.
       expect(caption.textContent).not.toMatch(/permission/);
     };
@@ -332,7 +376,7 @@ describe('command-slider', () => {
     ];
     const view = render(<CommandSlider widget={slider()} data={state(rows)} actions={actionsWith()} />);
     expect(screen.getByRole('status').textContent).toMatch(/27/);
-    expect(input().value).toBe('27');
+    expect(valueOf()).toBe('27');
     view.rerender(<CommandSlider widget={slider()} data={state()} actions={actionsWith()} />);
     expect(screen.getByRole('status').textContent).toMatch(/nothing sent/i);    // A history longer than the page, with none of this command on it, proves nothing was sent
     // only within the page: it says so rather than "nothing sent".
@@ -346,11 +390,26 @@ describe('command-slider', () => {
   it('shows a Pending last-sent value as soon as the dispatch is accepted', async () => {
     const send = makeSend();
     render(<CommandSlider widget={slider()} data={state()} actions={actionsWith(send)} />);
-    fireEvent.change(input(), { target: { value: '24' } });
+    moveSlider(input(), 24);
     await act(async () => {
-      fireEvent.pointerUp(input());
+      releaseSlider(input());
     });
     expect(screen.getByRole('status').textContent).toMatch(/24.*pending|pending.*24/i);
+  });
+
+  it('sends 20 again as a new command after 20 (reply lost) and 25 (accepted)', async () => {
+    const send = makeSend(async () => ({ status: 'sent', token: 'accepted' }));
+    send.mockRejectedValueOnce(new Error('answer lost'));
+    render(<CommandSlider widget={slider()} data={state()} actions={actionsWith(send)} />);
+    for (const target of [20, 25, 20]) {
+      moveSlider(input(), target);
+      await act(async () => { releaseSlider(input()); });
+    }
+    expect(send).toHaveBeenCalledTimes(3);
+    const tokens = send.mock.calls.map((call) => (call as unknown[])[3] && ((call as unknown[])[3] as { token: string }).token);
+    expect(tokens[1]).not.toBe(tokens[0]);
+    expect(tokens[2]).not.toBe(tokens[0]);
+    expect(tokens[2]).not.toBe(tokens[1]);
   });
 
   it('does not wait on delivery: a second send while the first is still pending is the one shown', async () => {
@@ -361,9 +420,9 @@ describe('command-slider', () => {
       <CommandSlider widget={slider()} data={state([row({ token: 'c-1', status: 'SENT' })])} actions={actionsWith(send)} />,
     );
     expect(screen.getByRole('status').textContent).toMatch(/21.*pending/i);
-    fireEvent.change(input(), { target: { value: '25' } });
+    moveSlider(input(), 25);
     await act(async () => {
-      fireEvent.pointerUp(input());
+      releaseSlider(input());
     });
     expect(send).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('status').textContent).toMatch(/25.*pending/i);
@@ -373,9 +432,9 @@ describe('command-slider', () => {
   it('shows the server reason for a refusal, and a fixed message for a failure', async () => {
     const refusing = makeSend(async () => ({ status: 'rejected', code: 'invalid', reason: 'target above ceiling' }));
     const { unmount } = render(<CommandSlider widget={slider()} data={state()} actions={actionsWith(refusing)} />);
-    fireEvent.change(input(), { target: { value: '30' } });
+    moveSlider(input(), 30);
     await act(async () => {
-      fireEvent.pointerUp(input());
+      releaseSlider(input());
     });
     expect(screen.getByRole('alert').textContent).toBe('target above ceiling');
     // A refused value is not "last sent".
@@ -385,12 +444,12 @@ describe('command-slider', () => {
       throw new Error('nats: no responders on 10.0.0.7');
     });
     render(<CommandSlider widget={slider()} data={state()} actions={actionsWith(failing)} />);
-    fireEvent.change(input(), { target: { value: '30' } });
+    moveSlider(input(), 30);
     await act(async () => {
-      fireEvent.pointerUp(input());
+      releaseSlider(input());
     });
     expect(screen.getByRole('alert').textContent).not.toMatch(/nats|10\.0/);
-    expect(input().disabled).toBe(false);
+    expect((input().tabIndex < 0)).toBe(false);
   });
 });
 
@@ -465,7 +524,7 @@ describe('command-slider, stepper mode', () => {
     expect(screen.getByRole('status').textContent).toMatch(/Press Send/);
     press('send');
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith('therm-1', 'setSetpoint', '{"target":17,"mode":"auto"}');
+    expect(send).toHaveBeenCalledWith('therm-1', 'setSetpoint', '{"target":17,"mode":"auto"}', { token: expect.any(String) });
     press('send');
     expect(send).toHaveBeenCalledTimes(1);
   });
@@ -533,6 +592,27 @@ describe('command-slider, stepper mode', () => {
     expect(JSON.parse(send.mock.calls[0][2]!).target).toBe(22);
   });
 
+  it('sends a staged value once when Enter is followed immediately by clicking Send', async () => {
+    const send = makeSend();
+    send.mockRejectedValueOnce(new Error('reply lost'));
+    render(<CommandSlider widget={stepper()} data={state()} actions={actionsWith(send)} />);
+    press('up');
+    await act(async () => {
+      fireEvent.keyDown(spin(), { key: 'Enter' });
+      press('send');
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(send.mock.calls[0][2]!).target).toBe(16);
+
+    expect(screen.getByRole('alert').textContent).toMatch(/couldn.t send/i);
+    await act(async () => { press('send'); });
+    expect(send).toHaveBeenCalledTimes(1);
+    press('up');
+    await act(async () => { press('send'); });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(send.mock.calls[1][2]!).target).toBe(16);
+  });
+
   it('is inert without the command permission', () => {
     const send = makeSend();
     render(<CommandSlider widget={stepper()} data={state()} actions={actionsWith(send, false)} />);
@@ -570,7 +650,7 @@ describe('command-slider, stepper mode', () => {
     press('up');
     expect(num()).toBe(1);
     press('send');
-    expect(send).toHaveBeenCalledWith('therm-1', 'dim', '{"level":1}');
+    expect(send).toHaveBeenCalledWith('therm-1', 'dim', '{"level":1}', { token: expect.any(String) });
   });
 
   it('says there is no value, rather than announcing the minimum, before anything was sent', () => {
@@ -615,7 +695,7 @@ describe('command-toggle', () => {
     expect(send).not.toHaveBeenCalled();
     fireEvent.click(sw());
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send.mock.calls[0]).toEqual(['therm-1', 'setPower', '{"enabled":false}']);
+    expect(send.mock.calls[0]).toEqual(['therm-1', 'setPower', '{"enabled":false}', { token: expect.any(String) }]);
     expect(JSON.parse(send.mock.calls[0][2]!).enabled).toBe(false);
   });
 

@@ -1,0 +1,22 @@
+{
+  "title": "Search console",
+  "placeholder": "Search pages, names, or tokens",
+  "instructions": "Type to find pages and resources. Use the arrow keys to move through results and Enter to open one.",
+  "actions": "Actions",
+  "pages": "Pages",
+  "newDashboard": "New dashboard",
+  "newDevice": "New device",
+  "switchTheme": "Switch theme",
+  "lightTheme": "Switch to light theme",
+  "darkTheme": "Switch to dark theme",
+  "results": "Search results",
+  "searching": "Searching resources…",
+  "unavailable": "Some resources could not be searched.",
+  "limited": "Some lists may have more matches.",
+  "empty": "No matches found.",
+  "resultsReady": "Results updated.",
+  "moveKeys": "↑ ↓ Move",
+  "openKey": "Enter Open",
+  "closeKey": "Esc Close",
+  "keywordsDeviceProfiles": "rules, metrics, commands"
+}

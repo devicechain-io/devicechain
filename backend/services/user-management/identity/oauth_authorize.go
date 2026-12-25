@@ -27,6 +27,7 @@ type AuthorizeParams struct {
 	RedirectURI         string
 	Scope               string
 	State               string
+	Nonce               string `json:",omitempty"`
 	CodeChallenge       string
 	CodeChallengeMethod string
 	Resource            string // RFC 8707 resource indicator (optional) → aud
@@ -47,12 +48,17 @@ func (p AuthorizeParams) resourceCount() int {
 
 // ParseAuthorizeParams reads the authorize parameters from a query/form value set.
 func ParseAuthorizeParams(v url.Values) AuthorizeParams {
+	var nonce string
+	if strings.TrimSpace(v.Get("scope")) == openIDScope && len(v["nonce"]) == 1 && len(v["scope"]) == 1 {
+		nonce = v.Get("nonce")
+	}
 	return AuthorizeParams{
 		ResponseType:        v.Get("response_type"),
 		ClientID:            v.Get("client_id"),
 		RedirectURI:         v.Get("redirect_uri"),
 		Scope:               v.Get("scope"),
 		State:               v.Get("state"),
+		Nonce:               nonce,
 		CodeChallenge:       v.Get("code_challenge"),
 		CodeChallengeMethod: v.Get("code_challenge_method"),
 		Resource:            v.Get("resource"),
@@ -118,16 +124,8 @@ func ValidateAuthorizeRequest(client *iam.OAuthClient, p AuthorizeParams, rp *re
 // is actuation: with it on, the act:* scopes are supported too. Whether THIS tenant and THIS client
 // may receive them is decided once the tenant is chosen (IssueAuthorizationCode).
 func validateAuthorizeRequest(client *iam.OAuthClient, p AuthorizeParams, rp *resourcePolicy, actuation bool) (ResourceCheck, error) {
-	if p.ResponseType != "code" {
-		return ResourceCheck{}, &authorizeRedirectError{"unsupported_response_type", "only response_type=code is supported"}
-	}
-	if p.CodeChallenge == "" {
-		return ResourceCheck{}, &authorizeRedirectError{"invalid_request", "code_challenge is required (PKCE is mandatory)"}
-	}
-	// An absent method defaults to "plain" in RFC 7636, which we do not support, so
-	// require S256 explicitly.
-	if p.CodeChallengeMethod != "S256" {
-		return ResourceCheck{}, &authorizeRedirectError{"invalid_request", "code_challenge_method must be S256"}
+	if err := validateCodeRequest(p); err != nil {
+		return ResourceCheck{}, err
 	}
 	// Guard on the parsed token count, not the raw string, so a whitespace-only
 	// scope ("   ") is rejected here rather than passing to a code that can't be
@@ -148,6 +146,21 @@ func validateAuthorizeRequest(client *iam.OAuthClient, p AuthorizeParams, rp *re
 		return rc, err
 	}
 	return rc, nil
+}
+
+func validateCodeRequest(p AuthorizeParams) error {
+	if p.ResponseType != "code" {
+		return &authorizeRedirectError{"unsupported_response_type", "only response_type=code is supported"}
+	}
+	if p.CodeChallenge == "" {
+		return &authorizeRedirectError{"invalid_request", "code_challenge is required (PKCE is mandatory)"}
+	}
+	// An absent method defaults to "plain" in RFC 7636, which we do not support, so
+	// require S256 explicitly.
+	if p.CodeChallengeMethod != "S256" {
+		return &authorizeRedirectError{"invalid_request", "code_challenge_method must be S256"}
+	}
+	return nil
 }
 
 // checkAuthorizeResource is the ONE resource check of the authorization endpoint. The request
@@ -179,6 +192,9 @@ func (c ResourceCheck) authorizeError() error {
 
 // ValidateAuthorize is ValidateAuthorizeRequest over this instance's resource allowlist.
 func (m *Manager) ValidateAuthorize(client *iam.OAuthClient, p AuthorizeParams) (ResourceCheck, error) {
+	if m.providerOnly {
+		return ResourceCheck{}, errInstanceOnly
+	}
 	return validateAuthorizeRequest(client, p, m.resourcePolicy(), m.agentActuation)
 }
 
@@ -188,6 +204,65 @@ func (m *Manager) ValidateAuthorize(client *iam.OAuthClient, p AuthorizeParams) 
 // request-volume signal and its warning says sender_authenticated=false. No tenant is known yet.
 func (m *Manager) RecordAuthorizeResource(client *iam.OAuthClient, rc ResourceCheck) {
 	m.resourcePolicy().recordAs(GrantAuthorizationCode, client.ClientId, "", false, rc)
+}
+
+// authorizeTenantListMax is the most tenants the consent page lists for an unrestricted
+// superuser; above it the page offers only the Tenant ID field.
+const authorizeTenantListMax = 100
+
+// AuthorizeSuperuserTenants lists live tenants for an unrestricted break-glass sign-in.
+// A password set by invitation keeps the membership roster already projected at sign-in.
+func (m *Manager) AuthorizeSuperuserTenants(ctx context.Context, identityToken string) (choices []MembershipInfo, unrestricted bool, err error) {
+	if m.providerOnly {
+		return nil, false, errInstanceOnly
+	}
+	subject, err := m.IdentitySubject(identityToken)
+	if err != nil {
+		return nil, false, err
+	}
+	rec, err := m.loadSession(subject.SessionID, subject.Email)
+	if err != nil {
+		return nil, false, err
+	}
+	err = m.iam.ReadSnapshot(ctx, func(ctx context.Context) error {
+		id, err := m.identityAtSessionEpoch(ctx, subject.Email, subject.SessionEpoch)
+		if err != nil {
+			return err
+		}
+		if !isSuperuser(id) {
+			return errTenantAccessDenied
+		}
+		if rec.Method == SessionMethodSso {
+			conn, err := m.admitSsoSession(ctx, rec, id)
+			if err != nil {
+				return err
+			}
+			if conn.Kind != iam.IdpKindInstance {
+				return errTenantAccessDenied
+			}
+		} else if id.PasswordFromInvitation {
+			return nil
+		}
+		tenants, err := m.iam.LiveTenantChoices(ctx, authorizeTenantListMax+1)
+		if err != nil {
+			return err
+		}
+		unrestricted = true
+		if len(tenants) > authorizeTenantListMax {
+			// Too many to choose from on a page: the Tenant ID field stays, the list does not.
+			return nil
+		}
+		for i := range tenants {
+			tenant := &tenants[i]
+			info := MembershipInfo{Tenant: tenant.Token}
+			info.setTenantChoice(tenant, nil, true)
+			if info.canChooseTenant() {
+				choices = append(choices, info)
+			}
+		}
+		return nil
+	})
+	return choices, unrestricted, err
 }
 
 // IssueAuthorizationCode mints a one-time authorization code for an authenticated,
@@ -202,6 +277,9 @@ func (m *Manager) RecordAuthorizeResource(client *iam.OAuthClient, rc ResourceCh
 // was minted) returns ErrInvalidToken, so the consent step can tell the user their
 // sign-in expired rather than report a denial to the client.
 func (m *Manager) IssueAuthorizationCode(ctx context.Context, client *iam.OAuthClient, p AuthorizeParams, subject IdentitySubject, tenant string) (string, error) {
+	if m.providerOnly {
+		return "", errInstanceOnly
+	}
 	// Belt-and-suspenders: re-assert the redirect_uri belongs to this resolved
 	// client, so a code can never be minted for an unvalidated destination even if a
 	// caller reordered the resolve/validate/issue steps. This is the single most

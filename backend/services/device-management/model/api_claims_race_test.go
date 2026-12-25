@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,15 +32,30 @@ func claimRaceFixture(t *testing.T) (*Api, context.Context) {
 	return api, ctx
 }
 
-// Run a real redemption after the first claim read has populated its destination,
-// including preloads, but before the caller can use that snapshot to write.
+func TestClaimWithReplacementOffUsesExistingAdmission(t *testing.T) {
+	api, ctx := claimRaceFixture(t)
+	require.Nil(t, api.Replacement)
+	stmts := countQueries(t, api)
+	_, err := api.ClaimDevice(ctx, &DeviceClaimRequest{
+		DeviceToken: "race-device", ClaimSecret: "old-secret", CustomerToken: "race-customer",
+	}, time.Now())
+	require.NoError(t, err)
+	sql := strings.Join(stmts.taken(), "\n")
+	require.Equal(t, 1, strings.Count(sql, "FROM `unit_replacements`"), "one existing admission read")
+	require.Equal(t, 2, strings.Count(sql, "FROM `device_replacements`"), "initial and locked generation")
+	require.NotContains(t, sql, "advisory")
+}
+
+// Park cancellation after its claim read, or reopening after it resolves
+// the device but before its transaction locks the device and reads the claim.
 func redeemAfterClaimRead(t *testing.T, api *Api, ctx context.Context) *bool {
 	t.Helper()
 	fired := false
 	queries := api.RDB.Database.Callback().Query()
 	const name = "test:redeem_after_claim_read"
 	require.NoError(t, queries.After("gorm:after_query").Register(name, func(tx *gorm.DB) {
-		if fired || tx.Statement.Table != "device_claims" {
+		_, binding := tx.Statement.Dest.(*unitDevice)
+		if fired || (!binding && tx.Statement.Table != "device_claims") {
 			return
 		}
 		fired = true

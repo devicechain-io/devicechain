@@ -54,7 +54,9 @@ type FleetPostOutcome string
 
 const (
 	// FleetPosted: the effect and the claim committed together.
-	FleetPosted FleetPostOutcome = "POSTED"
+	FleetPosted       FleetPostOutcome = "POSTED"
+	FleetPostReserved FleetPostOutcome = "DISPATCHING"
+	FleetPostCapacity FleetPostOutcome = "AT_CAPACITY"
 	// FleetPostRefused: a gate refused the line (REFUSED), and that is recorded.
 	FleetPostRefused FleetPostOutcome = "REFUSED"
 	// FleetPostSkipped: the target is gone or already in the requested state (SKIPPED).
@@ -226,7 +228,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if err := rdb.ReadFenceIfEnforced(tx.Statement.Context, tx, tenant); err != nil {
 			return err
 		}
-		if err := fleetActivationCheck(tx); err != nil {
+		if err := fleetCheckWriterActivation(tx, &op); err != nil {
 			if errors.Is(err, ErrFleetOperationNotActivated) {
 				return abandon(FleetPostNotActivated)
 			}
@@ -240,8 +242,30 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if line.OperationId != int64(opID) {
 			return errors.New("the line does not belong to the operation")
 		}
+		if attributeClaimsEnabled && fleetRequiresControlClaims(&op) {
+			state := tx.Statement.Context.Value(attributeTxContextKey{}).(*attributeTxState)
+			state.barrier.request.Line = lineID
+			if line.Posting != FleetPostingPlanned {
+				row, err := outstandingHold(tx.WithContext(controlFactContext(postCtx)))
+				if err != nil {
+					return err
+				}
+				var req holdRequest
+				if row.Phase == "COMMITTED" && json.Unmarshal(row.Request, &req) == nil && req.Operation == holdJoin && req.Line == lineID {
+					state.barrier.delivery = &row
+				}
+			}
+		}
 		if line.Posting != FleetPostingPlanned || line.RedactedAt.Valid {
 			return abandon(FleetPostLostRace)
+		}
+		if fleetOTAExplicit(&op) {
+			outcome, err := api.reserveFleetOTA(tx, &op, &line)
+			result.Outcome = outcome
+			if err != nil {
+				return err
+			}
+			return fleetCheckPostLease(lease, tx)
 		}
 		if fleetPostHook != nil {
 			fleetPostHook("read", tx)
@@ -438,7 +462,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		}
 		var refusal *ConfigurationRefusal
 		receipt, err := api.applyAttributePatchTx(postCtx, tx, "device", devID, patch, stamp,
-			attributeControlAttempt{kind: control.KindBulk, read: read, requireClaims: fleetRequiresControlClaims(&op)})
+			attributeControlAttempt{kind: control.KindBulk, read: read, requireClaims: fleetRequiresControlClaims(&op), facet: facetPost})
 		if err != nil {
 			if errors.Is(err, errControlDeferred) {
 				return err
@@ -462,7 +486,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if err != nil {
 			return err
 		}
-		change, minted, err = api.reconcileAttributePatchOnTx(postCtx, tx, "device", devID, string(AttributeScopeShared), effectKeys, declared)
+		change, minted, err = api.reconcileAttributePatchOnTx(postCtx, tx, "device", devID, string(AttributeScopeShared), effectKeys, declared, control.Effect{Stamp: stamp, Kind: control.KindBulk})
 		if errors.As(err, &refusal) {
 			decided = &fleetDecision{FleetPostingRefused, refusal.Code, refusal.Message}
 			return errPostDecided
@@ -835,20 +859,14 @@ func fleetRetryDelay(attempts int) time.Duration {
 	return d
 }
 
-// fleetLineRetryStamp is a line's retry record read back with the database time at which it was written.
-type fleetLineRetryStamp struct {
-	FleetOperationLine
-	RecordedAt sql.NullTime `gorm:"->;-:migration"`
-}
-
-// RecordFleetLineRetry notes a retryable failure on a line: one more attempt, the code, and when it may be
-// tried again (a jittered backoff). It never changes the line's posting, and its predicate keeps it from
+// RecordFleetLineRetry notes a retryable failure on a line: one more attempt, its code and time, and
+// when it may be tried again (a jittered backoff). Its predicate keeps it from
 // touching a line that was cancelled, refused or redacted meanwhile.
 // The operation's runtime row carries the same code and when it was met: the last error the engine met
-// on this operation, which BulkChange.lastErrorCode serves. Each is its own autocommit statement, so the
-// runtime row stays outside every lock order. The time is the one the line's statement read, after its
-// row lock, so a replica that stalls between the two statements cannot overwrite a newer error with its
-// older one: the runtime row only moves forward.
+// on this operation, which BulkChange serves as lastErrorCode and lastErrorAt. Each write is its own
+// autocommit statement, so the runtime row stays outside every lock order. The line's statement reads
+// the time after its row lock, so a replica that stalls between the two statements cannot overwrite a
+// newer error with its older one: the runtime row only moves forward.
 // now is a SQLite fixture input only; PostgreSQL schedules and stamps from its own clock.
 func (api *Api) RecordFleetLineRetry(ctx context.Context, lineID uint, code string, now time.Time) error {
 	db := api.RDB.DB(ctx)
@@ -859,26 +877,40 @@ func (api *Api) RecordFleetLineRetry(ctx context.Context, lineID uint, code stri
 	delay := fleetRetryDelay(int(line.Attempts) + 1)
 	delay += time.Duration(rand.Int64N(int64(delay)/4 + 1))
 	postgres := db.Dialector.Name() == "postgres"
-	var stamp fleetLineRetryStamp
+	var stamp FleetOperationLine
 	drivable := db.Model(&FleetOperation{}).Scopes(api.fleetExecutableScope).Select("id")
-	record := db.Model(&stamp).Where("id = ? AND posting = ?", lineID, FleetPostingPlanned).
+	predicate := fleetPlannedPredicate
+	if api.OTAHandoff != nil {
+		predicate += " OR (" + fleetOTAPendingSQL + ")"
+	}
+	record := db.Model(&stamp).Where("id = ? AND ("+predicate+")", lineID).
 		Where("operation_id IN (?)", drivable)
 	if postgres {
-		record = record.Clauses(clause.Returning{Columns: []clause.Column{{Name: "clock_timestamp() AS recorded_at", Raw: true}}})
+		// PostgreSQL can evaluate SET expressions before waiting for an UPDATE's row lock.
+		// Lock the eligible line first so both retry timestamps are sampled after that wait.
+		locked := record.Session(&gorm.Session{}).Select("id").
+			Clauses(clause.Locking{Strength: "NO KEY UPDATE"})
+		record = record.Session(&gorm.Session{}).Where("id = (?)", locked).
+			Clauses(clause.Returning{Columns: []clause.Column{{Name: "last_error_at"}}})
+	} else if now.IsZero() {
+		now = fleetClock()
 	}
-	recorded := record.Updates(map[string]any{"attempts": gorm.Expr("attempts + 1"), "last_error_code": code,
-		"next_attempt_at": fleetTimestampAfter(db, delay, now)})
+	nextAttempt := gorm.Expr("attempts + 1")
+	recorded := record.Updates(map[string]any{
+		"attempts":           nextAttempt,
+		"last_error_code":    code,
+		"last_error_at":      rdb.WallNowExpr(db, func() time.Time { return now }),
+		"last_error_attempt": nextAttempt,
+		"next_attempt_at":    fleetTimestampAfter(db, delay, now),
+	})
 	if recorded.Error != nil || recorded.RowsAffected == 0 {
 		return recorded.Error
 	}
 	if fleetRetryHook != nil {
 		fleetRetryHook()
 	}
-	at := stamp.RecordedAt
+	at := stamp.LastErrorAt
 	if !postgres {
-		if now.IsZero() {
-			now = fleetClock()
-		}
 		at = sql.NullTime{Time: now, Valid: true}
 	}
 	if !at.Valid {

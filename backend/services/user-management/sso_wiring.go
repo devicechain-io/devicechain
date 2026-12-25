@@ -47,7 +47,8 @@ func newIdentityManager(ms *core.Microservice, db *rdb.RdbManager, lock *messagi
 	}
 	m.SetSsoClientFactory(factory)
 	// The authorization server's resource allowlist (rule 1) is built from the SAME instance
-	// document every API plane reads. A Microservice-less build (a test) counts nothing.
+	// document every API plane reads.
+	// A Microservice-less build (a test) counts nothing.
 	var metrics *identity.OAuthResourceMetrics
 	if ms != nil {
 		metrics = identity.NewOAuthResourceMetrics(ms.MetricsRegisterer(), ms.MetricsSubsystem())

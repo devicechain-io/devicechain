@@ -96,12 +96,26 @@ export interface BindCheck {
 
 // validateBinds asks the resolver (device-management, under the caller's own token) whether
 // each named device is visible. It never throws: a failure is reported per device as `failed`.
-export async function validateBinds(binds: Record<string, string>, resolver: Pick<DeviceResolver, 'deviceExists'>): Promise<BindCheck> {
+export async function validateBinds(binds: Record<string, string>, resolver: Pick<DeviceResolver, 'deviceExists'>): Promise<BindCheck>;
+// With the board's definition, a slot that carries a picker device type also requires the device to be of that type.
+export async function validateBinds(
+  binds: Record<string, string>,
+  resolver: Pick<DeviceResolver, 'deviceExists'> & Pick<DeviceResolver, 'deviceType'>,
+  definition: DashboardDefinition,
+): Promise<BindCheck>;
+export async function validateBinds(
+  binds: Record<string, string>,
+  resolver: Pick<DeviceResolver, 'deviceExists'> & Pick<DeviceResolver, 'deviceType'>,
+  definition?: DashboardDefinition,
+): Promise<BindCheck> {
   const out: BindCheck = { ok: {}, missing: [], failed: [] };
   await Promise.all(
     Object.entries(binds).map(async ([slot, token]) => {
       try {
-        if (await resolver.deviceExists(token)) Object.defineProperty(out.ok, slot, { value: token, enumerable: true, writable: true, configurable: true });
+        const target = definition && ownSlot(definition, slot);
+        const type = target?.boardPicker ? target.candidates?.deviceType : undefined;
+        const visible = type ? await resolver.deviceType?.(token) === type : await resolver.deviceExists(token);
+        if (visible) Object.defineProperty(out.ok, slot, { value: token, enumerable: true, writable: true, configurable: true });
         else out.missing.push({ slot, token });
       } catch {
         out.failed.push({ slot, token });

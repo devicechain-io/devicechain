@@ -21,6 +21,8 @@ type UnresolvedEvent struct {
 	LiveReadingCredit func() error                `json:"-"`
 	LiveReadingUnits  int                         `json:"-"`
 	ReadingAdmission  *messaging.ReadingAdmission `json:"-"`
+	// External MQTT admission time, local to the decode and publish queues.
+	PublishQueuedAt time.Time `json:"-"`
 	// TraceContext is local pipeline metadata; it is never serialized.
 	TraceContext context.Context `json:"-"`
 	Source       string

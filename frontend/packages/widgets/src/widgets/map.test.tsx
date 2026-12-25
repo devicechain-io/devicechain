@@ -7,8 +7,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import type { LocationSample, WidgetInstance } from '@devicechain/dashboards';
-import { cleanup, render as rtlRender, screen, waitFor } from '@testing-library/react';
+import { parseDashboardDefinition, type AlarmRow, type LocationSample, type WidgetDataSource, type WidgetInstance } from '@devicechain/dashboards';
+import { act, cleanup, render as rtlRender, screen, waitFor } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { fireEvent } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,27 +18,54 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // marker's [lng, lat]), so the map's CONFIGURATION is exercised even though nothing is
 // painted. `m` is the recording registry the stub writes into.
 const m = vi.hoisted(() => ({
-  maps: [] as Array<{ style: unknown; removed: boolean }>,
+  maps: [] as Array<{ style: unknown; removed: boolean; paint: ReturnType<typeof vi.fn> }>,
   markers: [] as Array<{ lngLat: [number, number]; element: HTMLElement; removed: boolean }>,
   // The worker URL the loader handed MapLibre. Recorded rather than ignored: see
   // the test at the bottom of this file for why a fake that swallowed this call
   // would be hiding the one failure mode nothing else here can see.
   workerUrls: [] as string[],
+  fit: vi.fn(),
+  jump: vi.fn(),
+  projectionScale: 1000,
+  events: new Map<string, Set<() => void>>(),
+  fenceData: vi.fn(),
 }));
 
 vi.mock('maplibre-gl', () => {
   class FakeMap {
     style: unknown;
+    container: HTMLElement;
+    setPaintProperty = vi.fn();
+    sources = new Map<string, { type: string; setData: typeof m.fenceData }>();
     constructor(options: { container: HTMLElement; style: unknown }) {
       this.style = options.style;
-      m.maps.push({ style: options.style, removed: false });
+      this.container = options.container;
+      m.maps.push({ style: options.style, removed: false, paint: this.setPaintProperty });
       // Attach something to the container so a "the map mounted" assertion is possible.
       const canvas = document.createElement('div');
       canvas.setAttribute('data-testid', 'fake-maplibre-canvas');
       options.container.appendChild(canvas);
     }
-    jumpTo() {}
-    fitBounds() {}
+    jumpTo() { m.jump(); }
+    fitBounds() { m.fit(); }
+    getBearing() { return 0; }
+    getCenter() { return { lng: 0 }; }
+    project([lng, lat]: [number, number]) { return { x: lng * m.projectionScale, y: -lat * m.projectionScale }; }
+    getContainer() { return this.container; }
+    on(event: string, handler: () => void) {
+      if (event === 'load') queueMicrotask(handler);
+      const handlers = m.events.get(event) ?? new Set();
+      handlers.add(handler);
+      m.events.set(event, handlers);
+    }
+    off(event: string, handler: () => void) { m.events.get(event)?.delete(handler); }
+    isStyleLoaded() { return true; }
+    getSource(id: string) { return this.sources.get(id); }
+    addSource(id: string, source: { type: string; data: unknown }) {
+      m.fenceData(source.data);
+      this.sources.set(id, { type: source.type, setData: m.fenceData });
+    }
+    addLayer() {}
     remove() {
       const entry = m.maps.find((x) => x.style === this.style);
       if (entry) entry.removed = true;
@@ -54,12 +81,13 @@ vi.mock('maplibre-gl', () => {
       this.entry.lngLat = lngLat;
       return this;
     }
-    addTo(map: { style: unknown }) {
-      void map;
+    addTo(map: FakeMap) {
+      map.container.appendChild(this.entry.element);
       return this;
     }
     remove() {
       this.entry.removed = true;
+      this.entry.element.remove();
     }
   }
   class FakeLngLatBounds {
@@ -75,9 +103,11 @@ vi.mock('maplibre-gl', () => {
   };
 });
 
-import { type LocationStreamState, WidgetSelectProvider } from '@devicechain/widget-sdk';
+import { css, SEVERITY_TOKENS, type LocationStreamState, WidgetSelectProvider, WidgetTimeRangeProvider } from '@devicechain/widget-sdk';
 import { TenantBasemapProvider } from '../basemap-context';
-import { MapRuntimeProvider, type MapRuntime } from '../map-runtime-context';
+import { ConnectedWidget } from '../connected-widget';
+import { MapDataSourceContext, MapRuntimeProvider, type MapRuntime } from '../map-runtime-context';
+import { OpenBoardContext } from '../board-navigation';
 import { MapWidget } from './map';
 import { BUNDLED_BASEMAP_ATTRIBUTION, landStyleFrom, rasterStyleFor } from './map-geometry';
 
@@ -162,6 +192,9 @@ let xhrOpenSpy: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   m.maps.length = 0;
   m.markers.length = 0;
+  m.projectionScale = 1000;
+  m.events.clear();
+  m.fenceData.mockClear();
   fetchSpy = vi.fn(() => Promise.reject(new Error('no test may reach the network')));
   vi.stubGlobal('fetch', fetchSpy);
   xhrOpenSpy = vi.spyOn(XMLHttpRequest.prototype, 'open');
@@ -391,6 +424,66 @@ describe('the projection is the same on both styles', () => {
     // The one that matters: not "each is mercator" checked twice, but that the two
     // AGREE. This is what fails if a later edit gives one of them a globe.
     expect(bundled.projection).toEqual(tiled.projection);
+  });
+});
+
+describe('MapWidget basemap theme', () => {
+  const renderMap = (tileUrl?: string) => {
+    const view = render(
+      <section data-testid="map-board" data-theme="light" data-dc-depth="solid">
+        <TenantBasemapProvider basemap={tileUrl ? { tileUrl, attribution: 'Provider credit' } : null}>
+          <MapWidget widget={widget()} data={twoDevices()} />
+        </TenantBasemapProvider>
+      </section>,
+    );
+    return { ...view, board: screen.getByTestId('map-board'), scope: screen.getByTestId('map-canvas').parentElement! };
+  };
+
+  it('starts with the board theme inside a dark page and resolves tenant tokens', async () => {
+    document.documentElement.classList.add('dark');
+    try {
+      const { scope } = renderMap();
+      scope.style.setProperty('--background', '200 20% 97%');
+      scope.style.setProperty('--muted', '42 20% 93%');
+      await waitFor(() => expect(m.maps).toHaveLength(1));
+      expect(m.maps[0].style).toMatchObject({ layers: [
+        { id: 'ocean', paint: { 'background-color': 'hsl(200, 30%, 85%)' } },
+        { id: 'land', paint: { 'fill-color': 'hsl(42, 20%, 93%)' } },
+        { id: 'boundaries' },
+      ] });
+    } finally {
+      document.documentElement.classList.remove('dark');
+    }
+  });
+
+  it('repaints in place when the board theme switches and keeps the map and markers', async () => {
+    m.fit.mockClear();
+    const { board } = renderMap();
+    await waitFor(() => expect(m.markers).toHaveLength(2));
+    const markers = m.markers.map(({ element }) => element);
+    const map = m.maps[0];
+    expect(map.style).toMatchObject({ layers: [
+      { id: 'ocean', paint: { 'background-color': '#dce7f1' } }, { id: 'land' }, { id: 'boundaries' },
+    ] });
+    board.dataset.theme = 'dark';
+    await waitFor(() => expect(map.paint).toHaveBeenCalledWith('ocean', 'background-color', '#0b1220'));
+    expect(map.paint).toHaveBeenCalledWith('land', 'fill-color', '#1e293b');
+    expect(m.maps).toEqual([map]);
+    expect(map.removed).toBe(false);
+    expect(m.markers.map(({ element }) => element)).toEqual(markers);
+    expect(m.markers.every(({ removed }) => !removed)).toBe(true);
+    expect(m.fit).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the tenant provider style and never paints it on a theme switch', async () => {
+    const { board } = renderMap(TILE_URL);
+    await waitFor(() => expect(m.markers).toHaveLength(2));
+    const map = m.maps[0];
+    expect(map.style).toEqual(rasterStyleFor(TILE_URL, 'Provider credit'));
+    await act(async () => { board.dataset.theme = 'dark'; });
+    expect(map.paint).not.toHaveBeenCalled();
+    expect(m.maps).toEqual([map]);
+    expect(map.removed).toBe(false);
   });
 });
 
@@ -829,6 +922,20 @@ describe('the bundled-geometry lazy boundary', () => {
 // at that device, so the widgets bound to the slot follow. Only when the author named a slot AND
 // the host wires selection; otherwise a marker is only a mark.
 describe('MapWidget — marker click selects the device', () => {
+  it('opens the linked board with Enter on the selected marker', async () => {
+    const openBoard = vi.fn();
+    render(
+      <OpenBoardContext.Provider value={openBoard}>
+        <MapWidget widget={widget({ tileUrl: TILE_URL, openBoard: 'machine-detail', openBoardSlot: 'device' })} data={twoDevices()} />
+      </OpenBoardContext.Provider>,
+    );
+    await waitFor(() => expect(m.markers).toHaveLength(2));
+    const marker = m.markers[1].element;
+    expect(marker.getAttribute('aria-label')).toMatch(/Open board.*truck-4/i);
+    fireEvent.keyDown(marker, { key: 'Enter' });
+    expect(openBoard).toHaveBeenCalledWith({ boardToken: 'machine-detail', slot: 'device', deviceToken: 'truck-4' });
+  });
+
   const picked = () => {
     const select = vi.fn();
     return select;
@@ -882,5 +989,397 @@ describe('MapWidget — marker click selects the device', () => {
     render(<MapWidget widget={widget({ tileUrl: TILE_URL, selectionTarget: 'machine' })} data={twoDevices()} />);
     await waitFor(() => expect(m.markers).toHaveLength(2));
     expect(m.markers[0].element.getAttribute('role')).toBeNull();
+  });
+});
+
+function mapSource() {
+  return {
+    subscribeWidget: vi.fn<WidgetDataSource['subscribeWidget']>(() => () => {}),
+    subscribeAlarms: vi.fn<WidgetDataSource['subscribeAlarms']>(() => () => {}),
+    subscribePresence: vi.fn<NonNullable<WidgetDataSource['subscribePresence']>>(() => () => {}),
+    subscribeCommands: () => () => {},
+    subscribeLocations: vi.fn<WidgetDataSource['subscribeLocations']>(() => () => {}),
+    isDatasourceAvailable: async () => true,
+    readMapEntityLocations: vi.fn<NonNullable<WidgetDataSource['readMapEntityLocations']>>(),
+    readMapGeofences: vi.fn<NonNullable<WidgetDataSource['readMapGeofences']>>(),
+  } satisfies WidgetDataSource;
+}
+
+const marker = (token: string) => screen.getAllByTestId('map-marker').find((el) => el.dataset.device === token)!;
+const dot = (token: string) => marker(token).firstElementChild as HTMLElement;
+const background = (color: string) => Object.assign(document.createElement('span').style, { background: color }).background;
+const majorBackground = (theme: 'light' | 'dark') => background(`hsl(${SEVERITY_TOKENS.major[theme]})`);
+
+const alarm = (token: string, severity: string, over: Partial<AlarmRow> = {}): AlarmRow => ({
+  token, severity, originatorType: 'device', originatorToken: 'dozer-1', state: 'ACTIVE',
+  alarmKey: token, acknowledged: false, metricKey: 'fuel', raisedTime: null, clearedTime: null,
+  acknowledgedTime: null, acknowledgedBy: null, lastValue: null, ...over,
+});
+
+describe('opt-in map markers', () => {
+  it('keeps stored SitePulse map defaults and performs no supplemental reads', async () => {
+    const fixture = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../../../testdata/sim-dashboards/sp-dashboard.json'), 'utf8');
+    const stored = parseDashboardDefinition(JSON.parse(fixture)).widgets.find((entry) => entry.type === 'map');
+    expect(stored).toBeDefined();
+    const source = mapSource();
+    render(<MapDataSourceContext.Provider value={source}><MapWidget widget={stored!} data={twoDevices()} /></MapDataSourceContext.Provider>);
+
+    await screen.findAllByTestId('map-marker');
+    expect(marker('dozer-1').style.background).toBe(background(css('primary')));
+    expect(marker('dozer-1').style.width).toBe('12px');
+    expect(marker('dozer-1').getAttribute('tabindex')).toBeNull();
+    expect(marker('dozer-1').getAttribute('aria-label')).toContain('271.5°');
+    expect(screen.queryByTestId('map-heading-arrow')).toBeNull();
+    expect(screen.queryByTestId('map-marker-label')).toBeNull();
+    expect(source.subscribeWidget).not.toHaveBeenCalled();
+    expect(source.subscribeAlarms).not.toHaveBeenCalled();
+    expect(source.subscribePresence).not.toHaveBeenCalled();
+    expect(source.readMapEntityLocations).not.toHaveBeenCalled();
+    expect(source.readMapGeofences).not.toHaveBeenCalled();
+  });
+
+  it('opens a dense cluster by keyboard and preserves focus and camera on a fix update', async () => {
+    const pick = vi.fn();
+    const configured = widget({ clusterLocations: true, tileUrl: TILE_URL, selectionTarget: 'machine' });
+    const [dozer, truck] = twoDevices().locations;
+    const oldFix = new Date(Date.now() - 20 * 60_000).toISOString();
+    const fleet = state({
+      deviceTokens: ['dozer-1', 'truck-4', 'remote', 'outside-scope'],
+      locations: [{ ...dozer, occurredTime: oldFix }, { ...truck, occurredTime: null },
+        sample({ deviceToken: 'remote', latitude: 34 })],
+    });
+    const board = (data: LocationStreamState) => (
+      <MapRuntimeProvider runtime={TEST_RUNTIME}>
+        <WidgetSelectProvider select={pick}><MapWidget widget={configured} data={data} /></WidgetSelectProvider>
+      </MapRuntimeProvider>
+    );
+    const view = rtlRender(board(fleet));
+    const group = await screen.findByRole('button', { name: 'Devices in this cluster (2)' });
+    expect(screen.getAllByTestId('map-marker')).toHaveLength(2);
+    group.focus();
+    fireEvent.keyDown(group, { key: 'Enter' });
+    const member = screen.getByRole('button', { name: /dozer-1.*Stale fix/ });
+    expect(document.activeElement).toBe(member);
+    expect(screen.getByRole('button', { name: /truck-4.*Fix time unknown/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /outside-scope/ })).toBeNull();
+    const fits = m.fit.mock.calls.length;
+    view.rerender(board({ ...fleet, locations: [{ ...fleet.locations[0], latitude: 33.747 }, ...fleet.locations.slice(1)] }));
+    expect(document.activeElement).toBe(member);
+    expect(member.textContent).toContain('33.747000');
+    expect(m.fit.mock.calls).toHaveLength(fits);
+    expect(m.maps).toHaveLength(1);
+    fireEvent.click(member);
+    expect(pick).toHaveBeenCalledWith({ slot: 'machine', binding: { kind: 'device', deviceToken: 'dozer-1' } });
+    fireEvent.keyDown(member, { key: 'Escape' });
+    expect(document.activeElement).toBe(group);
+
+    // The same fixes spread into separate markers as the camera zooms in.
+    m.projectionScale = 20_000;
+    act(() => { for (const handler of m.events.get('moveend') ?? []) handler(); });
+    expect(screen.queryByRole('button', { name: 'Devices in this cluster (2)' })).toBeNull();
+    expect(document.activeElement).toBe(marker('dozer-1'));
+    expect(screen.getAllByTestId('map-marker')).toHaveLength(3);
+    expect(m.fit.mock.calls).toHaveLength(fits);
+    view.rerender(board({ ...fleet, forbidden: true }));
+    expect(screen.queryByTestId('map-marker')).toBeNull();
+  });
+
+  it('closes an open cluster list when zooming dissolves the cluster', async () => {
+    const fleet = twoDevices();
+    const view = rtlRender(
+      <MapRuntimeProvider runtime={TEST_RUNTIME}>
+        <MapWidget widget={widget({ clusterLocations: true, tileUrl: TILE_URL })} data={fleet} />
+      </MapRuntimeProvider>,
+    );
+    const group = await screen.findByRole('button', { name: 'Devices in this cluster (2)' });
+    fireEvent.keyDown(group, { key: 'Enter' });
+    expect(screen.getByRole('region', { name: 'Devices in this cluster (2)' })).toBeTruthy();
+    m.projectionScale = 20_000;
+    act(() => { for (const handler of m.events.get('moveend') ?? []) handler(); });
+    expect(screen.queryByRole('region', { name: 'Devices in this cluster (2)' })).toBeNull();
+    expect(screen.getAllByTestId('map-marker')).toHaveLength(2);
+    expect(document.activeElement).toBe(marker('dozer-1'));
+    view.unmount();
+  });
+
+  it('ages a fix against the wall clock under an absolute window, and against the pause otherwise', async () => {
+    const now = Date.now();
+    const fleet = state({
+      deviceTokens: ['dozer-1'],
+      locations: [sample({ occurredTime: new Date(now - 6 * 3_600_000).toISOString() })],
+    });
+    const board = (range: Parameters<typeof WidgetTimeRangeProvider>[0]['range']) => (
+      <MapRuntimeProvider runtime={TEST_RUNTIME}>
+        <WidgetTimeRangeProvider range={range}>
+          <MapWidget widget={widget({ clusterLocations: true, tileUrl: TILE_URL })} data={fleet} />
+        </WidgetTimeRangeProvider>
+      </MapRuntimeProvider>
+    );
+    // A window that ended just after the fix: the fix was recent THEN, but it is six hours old now.
+    const absolute = { spanSeconds: 3600, paused: true, pausedAt: now - 6 * 3_600_000 + 60_000,
+      absolute: { fromMs: now - 7 * 3_600_000, toMs: now - 6 * 3_600_000 + 60_000 } };
+    const view = rtlRender(board(absolute));
+    await screen.findAllByTestId('map-marker');
+    fireEvent.click(marker('dozer-1'));
+    expect(screen.getByText(/Stale fix/)).toBeTruthy();
+    // An ordinary pause freezes the clock at the pause instant, so the same fix is fresh there.
+    view.rerender(board({ spanSeconds: 3600, paused: true, pausedAt: now - 6 * 3_600_000 + 60_000 }));
+    expect(screen.queryByText(/Stale fix/)).toBeNull();
+    view.unmount();
+  });
+
+  it('describes ordinary markers through the shared tooltip, never a native title', async () => {
+    render(<MapWidget widget={widget({ tileUrl: TILE_URL })} data={twoDevices()} />);
+    await screen.findAllByTestId('map-marker');
+    for (const el of screen.getAllByTestId('map-marker')) {
+      expect(el.hasAttribute('title')).toBe(false);
+      expect(el.dataset.widgetTooltip).toBeTruthy();
+    }
+  });
+
+  it('applies the clustering setting to an already mounted preview', async () => {
+    const data = twoDevices();
+    const board = (clusterLocations: boolean) => (
+      <MapRuntimeProvider runtime={TEST_RUNTIME}>
+        <MapWidget widget={widget({ clusterLocations })} data={data} />
+      </MapRuntimeProvider>
+    );
+    const view = rtlRender(board(false));
+    expect(await screen.findAllByTestId('map-marker')).toHaveLength(2);
+    const canvas = screen.getByTestId('map-canvas');
+    view.rerender(board(true));
+    expect(await screen.findByRole('button', { name: 'Devices in this cluster (2)' })).toBeTruthy();
+    expect(screen.getByTestId('map-canvas')).toBe(canvas);
+    view.rerender(board(false));
+    expect(await screen.findAllByTestId('map-marker')).toHaveLength(2);
+    expect(screen.getByTestId('map-canvas')).toBe(canvas);
+    expect(m.maps).toHaveLength(1);
+  });
+
+  it('draws only selected readable geofences and reports missing geometry independently of fix age', async () => {
+    const source = mapSource();
+    const geometry = JSON.stringify({
+      kind: 'POLYGON_2D', geometry: { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [0, 1], [0, 0]]] },
+    });
+    source.readMapGeofences.mockResolvedValueOnce([
+      { token: 'yard', name: 'Main yard', geometry },
+      { token: 'invalid', name: 'Broken fence', geometry: 'invalid' },
+      { token: 'unrequested', name: 'Unrequested fence', geometry },
+    ]).mockRejectedValueOnce(new Error('scope unsupported'));
+    const board = (geofenceTokens: string) => (
+      <MapRuntimeProvider runtime={TEST_RUNTIME}>
+        <MapDataSourceContext.Provider value={source}>
+          <MapWidget widget={widget({ clusterLocations: true, geofenceTokens })} data={twoDevices()} />
+        </MapDataSourceContext.Provider>
+      </MapRuntimeProvider>
+    );
+    const view = rtlRender(board('yard, missing, invalid, yard'));
+    await screen.findByText(/Geofences · Main yard/);
+    expect(source.readMapGeofences).toHaveBeenCalledWith(['invalid', 'missing', 'yard']);
+    expect(screen.getByText('Some selected geofences are unavailable')).toBeTruthy();
+    // The layer is written by a passive effect that can flush after the text it accompanies is visible.
+    await waitFor(() => expect(m.fenceData).toHaveBeenLastCalledWith({
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', geometry: JSON.parse(geometry).geometry, properties: { name: 'Main yard' } }],
+    }));
+
+    view.rerender(board('other'));
+    // The layer can clear while the replacement read is still pending.
+    await waitFor(() => {
+      expect(screen.queryByText(/Main yard/)).toBeNull();
+      expect(m.fenceData).toHaveBeenLastCalledWith({ type: 'FeatureCollection', features: [] });
+      expect(screen.getByText('Some selected geofences are unavailable')).toBeTruthy();
+    });
+    expect(screen.getAllByTestId('map-marker').length).toBeGreaterThan(0);
+    expect(m.maps).toHaveLength(1);
+  });
+
+  it('colours by the bound measurement band, announces it, and follows light and dark palettes', async () => {
+    const source = mapSource();
+    const configured = widget({ colorBy: 'measurement', measurement: 'fuel', thresholds: [
+      { value: 0, level: 'normal' }, { value: 30, level: 'major', label: 'Refuel soon' },
+    ] });
+    render(<MapDataSourceContext.Provider value={source}><MapWidget widget={configured} data={twoDevices()} /></MapDataSourceContext.Provider>);
+
+    expect(source.subscribeWidget.mock.calls[0][0].measurements).toEqual(['fuel']);
+    act(() => source.subscribeWidget.mock.calls[0][1].next({
+      id: 'm', eventType: 0, name: 'fuel', deviceToken: 'dozer-1', value: 30,
+      occurredTime: '2026-08-09T12:00:00Z', classifier: null,
+    }));
+    await waitFor(() => expect(dot('dozer-1').style.background).toBe(majorBackground('light')));
+    expect(marker('dozer-1').getAttribute('aria-label')).toContain('fuel 30 · Refuel soon · Major');
+    expect(marker('truck-4').getAttribute('aria-label')).toContain('No reading');
+    document.documentElement.classList.add('dark');
+    try {
+      await waitFor(() => expect(dot('dozer-1').style.background).toBe(majorBackground('dark')));
+      expect(dot('dozer-1').style.background).not.toBe(majorBackground('light'));
+    } finally {
+      document.documentElement.classList.remove('dark');
+    }
+  });
+
+  it('uses the highest active device alarm and shows unavailability for a capped page', async () => {
+    const source = mapSource();
+    render(<MapDataSourceContext.Provider value={source}>
+      <MapWidget widget={widget({ colorBy: 'alarmSeverity' })} data={twoDevices()} />
+    </MapDataSourceContext.Provider>);
+
+    const [subscription, sink] = source.subscribeAlarms.mock.calls[0];
+    expect(subscription).toMatchObject({ state: 'ACTIVE', datasource: { deviceToken: 'dozer-1' } });
+    const alarms = [
+      alarm('warning', 'WARNING'), alarm('major', 'MAJOR'),
+      alarm('cleared', 'CRITICAL', { state: 'CLEARED' }), alarm('asset', 'CRITICAL', { originatorType: 'asset' }),
+    ];
+    act(() => sink.next({ alarms, total: alarms.length }));
+    await waitFor(() => expect(dot('dozer-1').style.background).toBe(majorBackground('light')));
+    expect(marker('dozer-1').getAttribute('aria-label')).toContain('Major');
+    expect(marker('truck-4').getAttribute('aria-label')).toContain('No alarms');
+
+    act(() => sink.next({ alarms, total: 201 }));
+    await waitFor(() => expect(marker('dozer-1').getAttribute('aria-label')).toContain('Alarm severity unavailable'));
+    expect(dot('dozer-1').style.backgroundColor).toBe('transparent');
+  });
+
+  it('draws offline devices hollow and distinguishes absent presence from offline', async () => {
+    const source = mapSource();
+    render(<MapDataSourceContext.Provider value={source}><MapWidget widget={widget({ colorBy: 'presence' })} data={twoDevices()} /></MapDataSourceContext.Provider>);
+
+    const sink = source.subscribePresence.mock.calls[0][1];
+    act(() => sink.next([{ deviceToken: 'dozer-1', active: false, lastActivityTime: null, inactivityTimeout: 60 }]));
+    await waitFor(() => expect(marker('dozer-1').getAttribute('aria-label')).toContain('Offline'));
+    expect(dot('dozer-1').style.backgroundColor).toBe('transparent');
+    expect(marker('truck-4').getAttribute('aria-label')).toContain('No status yet');
+
+    act(() => sink.next([{ deviceToken: 'dozer-1', active: true, lastActivityTime: null, inactivityTimeout: 60 }]));
+    await waitFor(() => expect(marker('dozer-1').getAttribute('aria-label')).toContain('Online'));
+    expect(dot('dozer-1').style.background).toBe(background(css('primary')));
+    act(() => sink.forbidden?.());
+    await waitFor(() => expect(marker('dozer-1').getAttribute('aria-label')).toContain('Status could not be read'));
+  });
+
+  it('draws reported heading, including north, and omits the arrow for a missing heading', async () => {
+    const data = twoDevices();
+    data.locations[0].heading = 0;
+    data.locations[1].heading = null;
+    const configured = widget({ rotateByHeading: true });
+    const { rerender } = render(<MapWidget widget={configured} data={data} />);
+
+    const arrow = await screen.findByTestId('map-heading-arrow');
+    expect(arrow.parentElement).toBe(marker('dozer-1'));
+    expect(arrow.style.transform).toContain('0deg');
+    data.locations[0].heading = 137;
+    rerender(<MapRuntimeProvider runtime={TEST_RUNTIME}><MapWidget widget={configured} data={data} /></MapRuntimeProvider>);
+    await waitFor(() => expect(screen.getByTestId('map-heading-arrow').style.transform).toContain('137deg'));
+  });
+
+  it('labels each marker from its own selected measurement, including zero', async () => {
+    const source = mapSource();
+    render(<MapDataSourceContext.Provider value={source}><MapWidget widget={widget({ labelMeasurement: 'level' })} data={twoDevices()} /></MapDataSourceContext.Provider>);
+
+    const [request, sink] = source.subscribeWidget.mock.calls[0];
+    expect(request.measurements).toEqual(['level']);
+    const base = { id: '1', eventType: 0, name: 'level', occurredTime: '2026-08-09T12:00:00Z', classifier: null };
+    act(() => {
+      sink.next({ ...base, deviceToken: 'dozer-1', value: 0 });
+      sink.next({ ...base, deviceToken: 'truck-4', value: 12 });
+      sink.next({ ...base, deviceToken: 'dozer-1', name: 'unbound', value: 99 });
+    });
+    await waitFor(() => expect(screen.getAllByTestId('map-marker-label').map((el) => el.textContent)).toEqual(['0', '12']));
+    expect(marker('dozer-1').getAttribute('aria-label')).toContain('level 0');
+  });
+
+  it('identifies a stored minute average and replaces it with a newer live reading', async () => {
+    const source: ReturnType<typeof mapSource> & Pick<WidgetDataSource, 'now' | 'readMemberSeeds'> = {
+      ...mapSource(),
+      now: () => Date.parse('2026-08-09T12:02:00Z'),
+      readMemberSeeds: async (_tokens, plan, onSeed) => {
+        const stored = await plan.seed('dozer-1', async () => [
+          { name: 'level', bucketStart: '2026-08-09T12:00:00Z', avg: 23, min: 22, max: 24, sum: 46, count: 2 },
+        ]);
+        onSeed('dozer-1', stored);
+      },
+    };
+    render(<MapDataSourceContext.Provider value={source}><MapWidget widget={widget({ labelMeasurement: 'level' })} data={twoDevices()} /></MapDataSourceContext.Provider>);
+
+    expect(await screen.findByText('≈23')).toBeTruthy();
+    expect(marker('dozer-1').getAttribute('aria-label')).toContain('one-minute average');
+    act(() => source.subscribeWidget.mock.calls[0][1].next({
+      id: 'live', eventType: 0, name: 'level', deviceToken: 'dozer-1', value: 24,
+      occurredTime: '2026-08-09T12:01:00Z', classifier: null,
+    }));
+    expect(await screen.findByText('24')).toBeTruthy();
+    expect(marker('dozer-1').getAttribute('aria-label')).not.toContain('one-minute average');
+  });
+
+  it('keeps keyboard focus, selection and camera across moving fixes', async () => {
+    const select = vi.fn();
+    const configured = widget({ rotateByHeading: true, selectionTarget: 'machine' });
+    const data = twoDevices();
+    const view = () => <WidgetSelectProvider select={select}><MapWidget widget={configured} data={data} /></WidgetSelectProvider>;
+    const { rerender } = render(view());
+    await screen.findAllByTestId('map-marker');
+    m.fit.mockClear();
+    m.jump.mockClear();
+    const original = marker('dozer-1');
+    original.focus();
+    fireEvent.keyDown(original, { key: ' ' });
+    expect(select).toHaveBeenCalledWith({ slot: 'machine', binding: { kind: 'device', deviceToken: 'dozer-1' } });
+    expect(screen.getByTestId('map-marker-detail').textContent).toContain('dozer-1');
+
+    data.locations[0] = { ...data.locations[0], latitude: 33.75, heading: 12 };
+    rerender(<MapRuntimeProvider runtime={TEST_RUNTIME}>{view()}</MapRuntimeProvider>);
+    await waitFor(() => expect(m.markers.find((entry) => entry.element === original)?.lngLat[1]).toBe(33.75));
+    expect(marker('dozer-1')).toBe(original);
+    expect(document.activeElement).toBe(original);
+    expect(original.getAttribute('aria-pressed')).toBe('true');
+    expect(m.fit).not.toHaveBeenCalled();
+    expect(m.jump).not.toHaveBeenCalled();
+  });
+
+  it('draws the independently authorized asset and area layer beside device fixes', async () => {
+    const source = mapSource();
+    source.readMapEntityLocations.mockResolvedValue({
+      status: 'ready', locations: [
+        { kind: 'asset', token: 'dozer-1', name: 'Store', latitude: 0, longitude: 1 },
+        { kind: 'area', token: 'north', name: 'North yard', latitude: 2, longitude: 3 },
+      ],
+    });
+    const data = twoDevices();
+    const view = () => <MapDataSourceContext.Provider value={source}>
+      <MapWidget widget={widget({ showInstalledLocations: true })} data={data} />
+    </MapDataSourceContext.Provider>;
+    const { rerender } = render(view());
+    const area = await screen.findByRole('button', { name: /North yard.*Area boundary/ });
+    expect(m.markers.find((entry) => entry.element === area)?.lngLat).toEqual([3, 2]);
+    expect(screen.getByRole('button', { name: /Store.*Installed asset/ })).toBeTruthy();
+    expect(marker('dozer-1')).toBeTruthy();
+
+    data.forbidden = true;
+    rerender(<MapRuntimeProvider runtime={TEST_RUNTIME}>{view()}</MapRuntimeProvider>);
+    await waitFor(() => expect(marker('dozer-1')).toBeUndefined());
+    expect(screen.getByRole('button', { name: /Store/ })).toBeTruthy();
+    expect(screen.getByText('You do not have permission to view device locations.')).toBeTruthy();
+  });
+
+  it('reports an unavailable optional layer on an older host', async () => {
+    render(<MapWidget widget={widget({ showInstalledLocations: true })} data={twoDevices()} />);
+    expect(screen.getByText('Asset and area locations unavailable')).toBeTruthy();
+    await screen.findAllByTestId('map-marker');
+  });
+
+  it('uses the connected board source for marker signals and the installed layer', async () => {
+    const source = mapSource();
+    source.readMapEntityLocations.mockResolvedValue({
+      status: 'ready', locations: [{ kind: 'asset', token: 'store', name: 'Store', latitude: 4, longitude: 5 }],
+    });
+    render(<ConnectedWidget widget={widget({ colorBy: 'presence', showInstalledLocations: true })} hub={source} />);
+
+    const { locations, deviceTokens } = twoDevices();
+    act(() => source.subscribeLocations.mock.calls[0][1].next({ kind: 'positions', locations, deviceTokens }));
+    act(() => source.subscribePresence.mock.calls[0][1].next([
+      { deviceToken: 'dozer-1', active: false, lastActivityTime: null, inactivityTimeout: 60 },
+    ]));
+    expect(await screen.findByRole('button', { name: /dozer-1.*Offline/ })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /Store.*Installed asset/ })).toBeTruthy();
   });
 });

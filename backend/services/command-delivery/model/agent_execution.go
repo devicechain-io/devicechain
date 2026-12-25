@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -25,6 +26,12 @@ var errRefusedAtCommitPoint = errors.New("agent proposal refused at commit point
 
 // errProposalAlreadyAdmitted refuses a second admission of one proposal. It is not retryable.
 var errProposalAlreadyAdmitted = actiongate.Refusal("ALREADY_ADMITTED", "this proposal's command was already admitted; it is never admitted twice", false)
+
+var errProposalControlUnavailable = func() *actiongate.Error {
+	err := actiongate.Refusal("CONTROL_ADMISSION_UNAVAILABLE", errControlDeferred.Error(), false)
+	err.Retryable = true
+	return err
+}()
 
 func (api *Api) executeCommandProposal(ctx context.Context, a actiongate.Approver, p *AgentProposal, next []actiongate.Approval, required int, _ bool) (*AgentProposal, error) {
 	return api.executeCommandProposalAttempt(ctx, a, p, next, required, false)
@@ -38,27 +45,47 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 	if !api.agentNow().Before(cutoff) {
 		return api.refuseCommandCutoff(ctx, p, a.Principal)
 	}
+	incarnation, _ := strconv.ParseUint(f.Effective.Incarnation, 10, 63)
+	generation := f.Effective.UnitGeneration
+	var unit unitswap.ResolvedUnit
+	if api.Replacement != nil {
+		// Legacy proposals can still target the original unit. An explicitly bound
+		// proposal must match both the device row and its approved hardware.
+		var expected uint
+		if generation != nil {
+			expected = *generation
+		}
+		unit, err = api.Replacement.ValidateUnitEnqueue(ctx, f.Intent.DeviceToken, f.Intent.Command, f.Intent.payloadForValidation())
+		if unit.Tenant == p.TenantId && unit.DeviceID != 0 && (uint64(unit.DeviceID) != incarnation || unit.Generation != expected) {
+			return api.endProposal(ctx, p.Token, actiongate.StateRefused, a.Principal, nil, []string{string(RejectDeviceReplaced)}, time.Now().UTC())
+		}
+		if err != nil || unit.Tenant != p.TenantId || unit.DeviceID == 0 {
+			return nil, errProposalControlUnavailable
+		}
+	} else if generation != nil {
+		return nil, errProposalControlUnavailable
+	}
 	// Ruling 3: this fresh caller-token read checks the frozen snapshot. The
 	// remote read is NOT a lock: a remote republish can still overtake COMMIT.
 	target, err := api.readProposalTarget(ctx, f.Intent, cutoff)
 	if err != nil {
 		return nil, err
 	}
-	incarnation, _ := strconv.ParseUint(f.Effective.Incarnation, 10, 63)
 	if !target.Exists || target.Incarnation != incarnation || !target.Constrained || !target.Found || target.DefinitionFingerprint != f.Effective.Definition || target.Impact != f.Effective.Impact || !target.Allowed {
 		return api.endProposal(ctx, p.Token, actiongate.StateRefused, a.Principal, nil, []string{actiongate.ReasonDependencyChanged}, time.Now().UTC())
 	}
 	if target.ScheduleRefusal != nil {
 		return api.endProposal(ctx, p.Token, actiongate.StateRefused, a.Principal, nil, []string{targetRefusal(target)}, time.Now().UTC())
 	}
-	// Control-admission evidence, asked after the target checks above and BEFORE the transaction
-	// below takes the proposal's row lock: a network call never runs inside it. The effect is the
-	// agent's proposal, so it is asked about as OPTIMIZATION and as the proposer, never as the
-	// approver whose token this request carries. It returns no error and decides nothing. The
-	// enqueue validator does not run on this path, so the question is always asked.
+	// As in direct enqueue, gather remote evidence before opening the transaction and
+	// validate it under the local policy and claim-floor locks before inserting.
+	// Use the proposal's origin and proposer, independent of who approves it.
 	const proposalClass = control.ClassOptimization
 	effect := ControlEffect{Class: proposalClass, Kind: control.KindDirect, Writer: principalWriter(p.ProposerSub)}
-	receipt := api.controlEnqueueReceipt(ctx, effect)
+	receipt, err := api.beginEnqueue(ctx, effect)
+	if err != nil {
+		return nil, errProposalControlUnavailable
+	}
 	if receipt != nil {
 		ctx, receipt.incarnation = rdb.ObserveTenantIncarnation(ctx)
 	}
@@ -123,20 +150,43 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 				return err
 			}
 		}
-		created = &Command{TokenReference: rdb.TokenReference{Token: p.EffectToken}, DeviceToken: f.Intent.DeviceToken, Name: f.Intent.Command, DeviceIncarnation: nullableIncarnation(incarnation), ScopeAnchors: rdb.Anchors(target.Anchors), Status: CommandQueued.String(), QueuedTime: api.agentNow(), ExpiresAt: sql.NullTime{Time: cutoff, Valid: true}, CauseKind: sql.NullString{String: CauseKindProposal, Valid: true}, ProposalToken: sql.NullString{String: p.Token, Valid: true},
+		cmd := &Command{TokenReference: rdb.TokenReference{Token: p.EffectToken}, DeviceToken: f.Intent.DeviceToken, Name: f.Intent.Command, DeviceIncarnation: nullableIncarnation(incarnation), ScopeAnchors: rdb.Anchors(target.Anchors), Status: CommandQueued.String(), ExpiresAt: sql.NullTime{Time: cutoff, Valid: true}, CauseKind: sql.NullString{String: CauseKindProposal, Valid: true}, ProposalToken: sql.NullString{String: p.Token, Valid: true},
 			// OPTIMIZATION, never derived from the approver: the effect is the agent's proposal.
 			OriginClass:   originClassOf(proposalClass),
 			ControlWriter: effect.writerValue(),
 			ControlKind:   sql.NullString{String: string(effect.Kind), Valid: true}}
-		stampControlEvidence(created, evidence)
+		stampControlEvidence(cmd, evidence)
 		if f.Intent.PayloadPresent {
 			payload := datatypes.JSON(append([]byte(nil), f.Intent.Payload...))
-			created.Payload = &payload
+			cmd.Payload = &payload
 		}
-		if target.Hold != nil {
-			stampHold(created, *target.Hold)
+		prepared := []enqueueTarget{{Command: cmd, unit: unit, hold: target.Hold}}
+		if _, err := api.admitEnqueue(tx, receipt, prepared, nil); err != nil {
+			if errors.Is(err, unitswap.ErrBlocked) {
+				reasons = []string{string(RejectDeviceReplaced)}
+				return errRefusedAtCommitPoint
+			}
+			var refusal *EnqueueRejected
+			if !errors.As(err, &refusal) {
+				return errProposalControlUnavailable
+			}
+			raw, err := json.Marshal([]string{string(refusal.Code)})
+			if err != nil {
+				return err
+			}
+			now = time.Now().UTC()
+			return actiongate.Transition(tx, &AgentProposal{}, p.Token, actiongate.StateProposed, actiongate.StateRefused, now,
+				map[string]any{"decided_at": now, "decided_by": a.Principal, "reasons": datatypes.JSON(raw)})
+		}
+		cmd.QueuedTime = api.agentNow()
+		created = cmd
+		if err := markCommandEnqueue(tx, receipt, "direct", created.Token); err != nil {
+			return errProposalControlUnavailable
 		}
 		if err := api.insertProposalCommandTx(attrCtx, tx, created); err != nil {
+			return err
+		}
+		if err := api.bindCommandUnits(tx, prepared); err != nil {
 			return err
 		}
 		raw, err := json.Marshal(next)
@@ -210,7 +260,7 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 			return err
 		}
 		return nil
-	})
+	}, api.activationTx(api.RDB.DB(attrCtx))...)
 	if rdb.IsIdleInTransactionTimeout(err) || (decisionAsked && actiongate.ConnectionLost(err)) {
 		return nil, actiongate.ErrPolicyUnavailable
 	}
@@ -234,8 +284,10 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 	}
 	// Only the successful OUTER COMMIT permits a dispatch hint. Never nudge on
 	// rollback, token collision, refusal, or a lost/ambiguous COMMIT response.
-	api.nudgeDispatch(ctx, created)
-	api.journalCommandEnqueue(ctx, receipt, created)
+	if created != nil {
+		api.nudgeDispatch(ctx, created)
+		api.journalCommandEnqueue(ctx, receipt, created)
+	}
 	return api.AgentProposalByToken(ctx, p.Token, nil)
 }
 

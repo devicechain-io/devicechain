@@ -15,13 +15,17 @@ import (
 	"testing"
 	"time"
 
+	detectcore "github.com/devicechain-io/dc-event-processing/internal/detect/core"
 	"github.com/devicechain-io/dc-event-processing/internal/react"
 	"github.com/devicechain-io/dc-event-processing/internal/rules"
 	"github.com/devicechain-io/dc-event-processing/internal/runtime"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/eventtype"
+	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/devicechain-io/dc-microservice/svcclient"
+	"github.com/stretchr/testify/require"
 )
 
 // newCommandSink wires a real send-command sink — real svcclient, real HTTP, real JSON
@@ -72,7 +76,7 @@ func sendOne(t *testing.T, sink react.CommandSink) error {
 func TestSendClassifiesAPermanentRejection(t *testing.T) {
 	for _, code := range []string{
 		"DEVICE_NOT_FOUND", "COMMAND_NOT_IN_VOCABULARY", "PAYLOAD_SCHEMA_VIOLATION", "DEVICE_DISABLED",
-		"COMMAND_DESTRUCTIVE_REFUSED", "PAYLOAD_NOT_JSON", "METADATA_NOT_JSON", "EXPIRES_AT_INVALID", "TOKEN_IN_USE",
+		"COMMAND_DESTRUCTIVE_REFUSED", "PAYLOAD_NOT_JSON", "METADATA_NOT_JSON", "EXPIRES_AT_INVALID", "TOKEN_IN_USE", "DEVICE_REPLACED",
 		"PAYLOAD_TOO_LARGE", "METADATA_TOO_LARGE", "COMMAND_NAME_TOO_LONG", "WINDOW_AFTER_EXPIRY",
 		"CONTROL_HOLD", "CONTROL_CLAIM",
 	} {
@@ -269,6 +273,53 @@ func TestRuleExpiryReachesTheWire(t *testing.T) {
 	if _, present := dispatch(ruleWith(``))["expiresAt"]; present {
 		t.Fatal("a rule without expiresAfter must not send expiresAt")
 	}
+
+	t.Run("source unit and legacy action", func(t *testing.T) {
+		rule := sendCmdRule()
+		threshold := float64(1)
+		rule.When = rules.Condition{Metric: "temp", Op: rules.OpGt, Threshold: &threshold}
+		cr, err := rules.Compile(rule, rules.Limits{})
+		require.NoError(t, err)
+		reg := runtime.NewRuleRegistry([]runtime.ScopedRule{{Tenant: "acme", ProfileVersionToken: "p@1", Compiled: cr}})
+		pub := runtime.NewPublisher(nil, reg, nil)
+		rd := newTestReactDispatcher(reactFakeResolver{rule: rule, found: true}, sink)
+		es, ack := sendCmdEvent(), &fakeAck{}
+		msg := derivedMsg(t, "acme", es, 1, ack)
+		msg.Value = []byte(`{"ruleId":"acme/p@1/r1","tenant":"acme","kind":"threshold","series":"device-1","occurredTime":"2026-07-11T12:00:00Z"}`)
+		gotVars = nil
+		rd.handle(msg)
+		require.Equal(t, 1, ack.acks)
+		// A detection with no known unit says so rather than leaving the source out.
+		require.Equal(t, map[string]any{"deviceId": "0", "generation": "0"}, gotVars["request"].(map[string]any)["sourceUnit"])
+
+		ev := &resolvedevent.ResolvedEvent{EventType: eventtype.Measurement, SourceDeviceToken: es.Series,
+			ProfileVersionToken: "p@1", DeviceIncarnation: 42, UnitGeneration: new(uint64), OccurredTime: es.OccurredTime,
+			Payload: &resolvedevent.ResolvedMeasurementsPayload{Entries: []resolvedevent.ResolvedMeasurementsEntry{
+				{Entries: []resolvedevent.ResolvedMeasurementEntry{{Name: "temp", Value: "2"}}},
+			}}}
+		var first runtime.PreparedOutput
+		var request map[string]any
+		for i := range 2 {
+			engine := detectcore.NewEngine([]detectcore.Rule{cr.Core}, 0)
+			plan := reg.Plan(1, "acme", ev, ev.OccurredTime, nil, nil)
+			engine.ProcessResolved(1, ev.OccurredTime, plan.Events)
+			got := engine.Drain()
+			require.Len(t, got, 1)
+			out, ok := pub.Prepare(got[0], es.OccurredTime, false)
+			require.True(t, ok)
+			msg.Value = out.Payload
+			gotVars = nil
+			rd.handle(msg)
+			require.Equal(t, 2+i, ack.acks)
+			require.Equal(t, map[string]any{"deviceId": "42", "generation": "0"}, gotVars["request"].(map[string]any)["sourceUnit"])
+			if i == 0 {
+				first, request = out, gotVars
+			} else {
+				require.Equal(t, first, out)
+				require.Equal(t, request, gotVars)
+			}
+		}
+	})
 }
 
 type stubResolver struct{ rule rules.Rule }

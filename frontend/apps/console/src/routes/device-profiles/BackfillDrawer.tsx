@@ -18,6 +18,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { FormField } from '@/components/ui/form-field';
 import { HintText } from '@/components/ui/hint-text';
 import { Input } from '@/components/ui/input';
+import { DateTimePicker } from '@/components/ui/date-time-field';
 import { Select, SelectItem } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { FormDrawer } from '@/components/registry';
@@ -102,11 +103,13 @@ export function BackfillDrawer({
     setPicked(new Set(current.calculated.filter((m) => m.newInVersion).map((m) => m.key)));
   }, [current]);
 
+  const [fromInvalid, setFromInvalid] = useState(false);
+  const [toInvalid, setToInvalid] = useState(false);
   const selected = picked ?? new Set<string>();
   const range = backfillRangeProblem(new Date(from), new Date(to), new Date());
   const deviceTokens = parseDeviceTokens(devices);
   const tooManyDevices = deviceTokens.length > BACKFILL_MAX_DEVICES;
-  const ready = !busy && !unavailable && current != null && selected.size > 0 && range === null;
+  const ready = !busy && !unavailable && !fromInvalid && !toInvalid && current != null && selected.size > 0 && range === null;
 
   const toggle = (key: string, on: boolean) => {
     const next = new Set(selected);
@@ -203,10 +206,10 @@ export function BackfillDrawer({
         <div className="space-y-2">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <FormField label={t('backfillFrom')} htmlFor="bf-from">
-              <Input id="bf-from" type="datetime-local" value={from} onChange={(e) => setFrom(e.target.value)} />
+              <DateTimePicker id="bf-from" value={from} onChange={setFrom} onInvalidChange={setFromInvalid} />
             </FormField>
             <FormField label={t('backfillTo')} htmlFor="bf-to">
-              <Input id="bf-to" type="datetime-local" value={to} onChange={(e) => setTo(e.target.value)} />
+              <DateTimePicker id="bf-to" value={to} onChange={setTo} onInvalidChange={setToInvalid} />
             </FormField>
           </div>
           <HintText size="md">{t('backfillRangeHint', { days: BACKFILL_MAX_DAYS })}</HintText>

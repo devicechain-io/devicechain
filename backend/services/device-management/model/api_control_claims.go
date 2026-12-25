@@ -16,6 +16,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/integrity"
@@ -89,6 +90,7 @@ type ControlScope struct {
 
 // ControlHoldPlaceRequest is one hold to place. The holder is the caller.
 type ControlHoldPlaceRequest struct {
+	RequestID string
 	Scope     ControlScope
 	Points    []control.Point
 	Reason    string
@@ -116,8 +118,27 @@ type controlClaimTxKey struct{}
 // controlClaimTxState is what one claim transaction holds. It rides on the transaction's
 // context so the lock helpers can refuse an order the transaction must not take.
 type controlClaimTxState struct {
-	claims   bool
-	families map[string]bool
+	outbox     func() error
+	activation *control.Activation
+	drained    bool
+	claims     bool
+	families   map[string]bool
+}
+
+func (api *Api) claimActivation(tx *gorm.DB) (control.Activation, error) {
+	state := controlClaimTxStateOf(tx)
+	if state != nil && state.activation != nil {
+		return *state.activation, nil
+	}
+	var active control.Activation
+	var err error
+	if attributeClaimsEnabled {
+		active, err = api.readAttributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context), false)
+	}
+	if err == nil && state != nil {
+		state.activation = &active
+	}
+	return active, err
 }
 
 func controlClaimTxStateOf(tx *gorm.DB) *controlClaimTxState {
@@ -194,16 +215,18 @@ func controlClaimNow(db *gorm.DB) (time.Time, error) {
 func (api *Api) runControlClaimTx(ctx context.Context, group bool, fn func(tx *gorm.DB, now time.Time) error) error {
 	state := &controlClaimTxState{families: map[string]bool{}}
 	txCtx := context.WithValue(ctx, controlClaimTxKey{}, state)
-	err := api.RDB.DB(txCtx).Transaction(func(tx *gorm.DB) error {
-		if err := fleetSetLockTimeout(tx, controlClaimLockTimeout); err != nil {
+	db := api.passDB(txCtx)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		fact := tx.WithContext(controlFactContext(txCtx))
+		if err := fleetSetLockTimeout(fact, controlClaimLockTimeout); err != nil {
 			return err
 		}
 		if group {
-			if err := api.lockMembershipFamily(txCtx, tx, string(entity.TypeDevice)); err != nil {
+			if err := api.lockMembershipFamily(txCtx, fact, string(entity.TypeDevice)); err != nil {
 				return err
 			}
 		}
-		if err := lockControlClaims(txCtx, tx); err != nil {
+		if err := lockControlClaims(txCtx, fact); err != nil {
 			return err
 		}
 		now, err := controlClaimNow(tx)
@@ -211,7 +234,7 @@ func (api *Api) runControlClaimTx(ctx context.Context, group bool, fn func(tx *g
 			return err
 		}
 		return fn(tx, now)
-	})
+	}, attributeActivationTx(db, attributeClaimsEnabled)...)
 	if rdb.IsLockNotAvailable(err) {
 		return fmt.Errorf("%w: %v", ErrControlClaimsBusy, err)
 	}
@@ -422,6 +445,23 @@ func controlHoldReferencesOnTx(tx *gorm.DB, groupToken string, version int32) (i
 	return n, err
 }
 
+// Immediate releases and expiry must never perform a restrictive repair
+// as a side effect. In ENFORCE the sweep drains those repairs separately.
+func (api *Api) immediateHoldScopes(tx *gorm.DB, refs []string, now time.Time) ([]string, error) {
+	if !attributeClaimsEnabled || len(refs) == 0 || controlClaimTxStateOf(tx).drained {
+		return refs, nil
+	}
+	active, err := api.claimActivation(tx)
+	if err != nil || active.Mode != control.ModeEnforce {
+		return refs, err
+	}
+	var live []string
+	if err := tx.Model(&ControlClaim{}).Where("scope_kind = ? AND released_at IS NULL AND lease_until > ?", ControlScopeGroupVersion, now).Distinct().Pluck("scope_ref", &live).Error; err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(refs, func(ref string) bool { return slices.Contains(live, ref) }), nil
+}
+
 // reconcileControlHoldScopesOnTx brings the membership enrollment of each group-version scope
 // into line after its hold reference changed: materialized while a claim or anything else
 // references it, torn down when the last reference went. A scope whose group or version no
@@ -470,7 +510,9 @@ func (api *Api) reconcileControlHoldScopesOnTx(ctx context.Context, tx *gorm.DB,
 		}
 	}
 	// LAST: no more locks after taking ownership outbox row locks.
-	if err := api.queueAccessMembershipChangesOnTx(tx, before); err != nil {
+	if state := controlClaimTxStateOf(tx); state != nil && state.drained {
+		state.outbox = func() error { return api.queueAccessMembershipChangesOnTx(tx, before) }
+	} else if err := api.queueAccessMembershipChangesOnTx(tx, before); err != nil {
 		return nil, false, err
 	}
 	return evictions, changed, nil
@@ -488,6 +530,12 @@ func (api *Api) PlaceControlHold(ctx context.Context, req *ControlHoldPlaceReque
 	if req == nil {
 		return nil, fmt.Errorf("%w: no request", ErrInvalidControlHold)
 	}
+	if req.RequestID != "" {
+		id, err := uuid.Parse(req.RequestID)
+		if err != nil || id == uuid.Nil || id.String() != req.RequestID {
+			return nil, ErrInvalidControlHold
+		}
+	}
 	holder, actor, err := controlHoldActor(ctx)
 	if err != nil {
 		return nil, err
@@ -501,14 +549,21 @@ func (api *Api) PlaceControlHold(ctx context.Context, req *ControlHoldPlaceReque
 		return nil, err
 	}
 	// Before any lock: a request naming nothing fails without queueing on the family.
-	scope, err := api.resolveControlScope(ctx, api.RDB.DB(ctx), req.Scope)
-	if err != nil {
-		return nil, err
+	scope, scopeErr := api.resolveControlScope(ctx, api.RDB.DB(ctx), req.Scope)
+	if scopeErr != nil && (!attributeClaimsEnabled || !errors.Is(scopeErr, ErrControlScopeUnresolved)) {
+		return nil, scopeErr
 	}
+	input := holdRequest{Operation: holdPlace, Target: req.Scope, Points: points, Reason: reason, Lease: req.ExpiresAt.UTC().Truncate(time.Microsecond)}
 	var claim *ControlClaim
 	var evictions []membershipEviction
 	var changed bool
-	err = api.runControlClaimTx(ctx, scope.group(), func(tx *gorm.DB, now time.Time) error {
+	round, err := api.runHold(ctx, req.Scope.Kind == ControlScopeGroupVersion, req.RequestID, func(tx *gorm.DB, now time.Time, round *holdRound) error {
+		if done, err := round.resume(tx, input); done || err != nil {
+			return err
+		}
+		if scopeErr != nil {
+			return scopeErr
+		}
 		factCtx := controlFactContext(tx.Statement.Context)
 		fact := tx.WithContext(factCtx)
 		lease, err := controlLease(req.ExpiresAt, now, now.Add(MaxControlHoldDuration))
@@ -535,6 +590,29 @@ func (api *Api) PlaceControlHold(ctx context.Context, req *ControlHoldPlaceReque
 		if live >= MaxLiveControlClaims {
 			return limit.Exceeded("live control claims", int(live)+1, MaxLiveControlClaims)
 		}
+		active, err := api.claimActivation(tx)
+		if err != nil {
+			return err
+		}
+		if active.Mode == control.ModeEnforce && !scope.group() {
+			var d Device
+			if err := tx.Select("id").Where("token = ?", req.Scope.Token).Take(&d).Error; err != nil {
+				return err
+			}
+			if controlDeviceScopeRef(d.ID) != scope.ref {
+				return errHoldChanged
+			}
+			anchors, err := api.deviceScopeAnchorsOnTx(fact, d.ID)
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(anchors, scope.anchors) {
+				return errHoldChanged
+			}
+		}
+		if ok, err := round.admit(tx, now, holdRequest{Operation: holdPlace, Target: req.Scope, ScopeKind: string(scope.kind), ScopeRef: scope.ref, Points: points, Reason: reason, Lease: lease, Anchors: scope.anchors}); err != nil || !ok {
+			return err
+		}
 		generation, err := bumpControlClaimHeadTx(fact, now)
 		if err != nil {
 			return err
@@ -547,6 +625,7 @@ func (api *Api) PlaceControlHold(ctx context.Context, req *ControlHoldPlaceReque
 			AcquiredAt: now, LeaseUntil: lease, MaxUntil: now.Add(MaxControlHoldDuration),
 			AcquiredGeneration: generation, ScopeAnchors: scope.anchors, CreatedBy: actor,
 		}
+		round.token = claim.Token
 		if err := tx.Create(claim).Error; err != nil {
 			return err
 		}
@@ -556,7 +635,13 @@ func (api *Api) PlaceControlHold(ctx context.Context, req *ControlHoldPlaceReque
 		return err
 	})
 	if err != nil {
+		if round != nil && round.row.Phase == "COMMITTED" {
+			api.fireScopingEvictions(ctx, evictions, changed)
+		}
 		return nil, err
+	}
+	if claim == nil {
+		return api.ControlClaimByToken(ctx, round.token)
 	}
 	api.fireScopingEvictions(ctx, evictions, changed)
 	return claim, nil
@@ -584,7 +669,7 @@ func (api *Api) ControlClaimByToken(ctx context.Context, token string) (*Control
 // whether it is group-scoped (a claim's scope never changes, and the family lock has to be
 // taken before the claims lock), then re-read it under the locks and apply change. change
 // returns the columns to write, or nil to leave the claim exactly as it is.
-func (api *Api) changeControlHold(ctx context.Context, token string,
+func (api *Api) changeControlHold(ctx context.Context, token string, retry holdRequest,
 	change func(tx *gorm.DB, claim *ControlClaim, now time.Time) (map[string]any, error)) (*ControlClaim, error) {
 	seen, err := api.ControlClaimByToken(ctx, token)
 	if err != nil {
@@ -594,7 +679,12 @@ func (api *Api) changeControlHold(ctx context.Context, token string,
 	var claim *ControlClaim
 	var evictions []membershipEviction
 	var changed bool
-	err = api.runControlClaimTx(ctx, group, func(tx *gorm.DB, now time.Time) error {
+	round, err := api.runHold(ctx, group, "", func(tx *gorm.DB, now time.Time, round *holdRound) error {
+		if retry.Operation != "" {
+			if done, err := round.resume(tx, retry); done || err != nil {
+				return err
+			}
+		}
 		factCtx := controlFactContext(tx.Statement.Context)
 		fact := tx.WithContext(factCtx)
 		var err error
@@ -607,6 +697,17 @@ func (api *Api) changeControlHold(ctx context.Context, token string,
 		updates, err := change(tx, claim, now)
 		if err != nil || updates == nil {
 			return err
+		}
+		request := holdRequest{Token: claim.Token, ScopeKind: claim.ScopeKind, ScopeRef: claim.ScopeRef, Points: claim.Points, Previous: claim.LeaseUntil.UTC(), Lease: claim.LeaseUntil.UTC(), Anchors: claim.ScopeAnchors}
+		if lease, ok := updates["lease_until"].(time.Time); ok && lease.After(claim.LeaseUntil) {
+			request.Operation, request.Lease = holdExtend, lease
+		} else if _, loss := updates["holder_kind"]; loss {
+			request.Operation, request.Actor = holdLoss, claim.HolderRef
+		}
+		if request.Operation != "" {
+			if ok, err := round.admit(tx, now, request); err != nil || !ok {
+				return err
+			}
 		}
 		generation, err := bumpControlClaimHeadTx(fact, now)
 		if err != nil {
@@ -626,12 +727,22 @@ func (api *Api) changeControlHold(ctx context.Context, token string,
 			return err
 		}
 		if group {
-			evictions, changed, err = api.reconcileControlHoldScopesOnTx(factCtx, fact, []string{claim.ScopeRef})
+			refs, filterErr := api.immediateHoldScopes(fact, []string{claim.ScopeRef}, now)
+			if filterErr != nil {
+				return filterErr
+			}
+			evictions, changed, err = api.reconcileControlHoldScopesOnTx(factCtx, fact, refs)
 		}
 		return err
 	})
 	if err != nil {
+		if round != nil && round.row.Phase == "COMMITTED" {
+			api.fireScopingEvictions(ctx, evictions, changed)
+		}
 		return nil, err
+	}
+	if claim == nil {
+		return api.ControlClaimByToken(ctx, token)
 	}
 	api.fireScopingEvictions(ctx, evictions, changed)
 	return claim, nil
@@ -649,7 +760,7 @@ func (api *Api) convertControlHoldOnAccessLoss(ctx context.Context, token, princ
 	if principal == "" {
 		return nil, ErrInvalidControlHold
 	}
-	return api.changeControlHold(ctx, token, func(_ *gorm.DB, claim *ControlClaim, now time.Time) (map[string]any, error) {
+	return api.changeControlHold(ctx, token, holdRequest{Operation: holdLoss, Token: token, Actor: control.WriterPrincipalPrefix + principal}, func(_ *gorm.DB, claim *ControlClaim, now time.Time) (map[string]any, error) {
 		if !claim.LiveAt(now) || claim.HolderKind != ControlHolderPrincipal ||
 			claim.HolderRef != control.WriterPrincipalPrefix+principal {
 			return nil, nil
@@ -670,7 +781,7 @@ func (api *Api) RenewControlHold(ctx context.Context, token string, expiresAt ti
 	if _, _, err := controlHoldActor(ctx); err != nil {
 		return nil, err
 	}
-	return api.changeControlHold(ctx, token, func(tx *gorm.DB, claim *ControlClaim, now time.Time) (map[string]any, error) {
+	return api.changeControlHold(ctx, token, holdRequest{Operation: holdExtend, Token: token, Lease: expiresAt.UTC().Truncate(time.Microsecond)}, func(tx *gorm.DB, claim *ControlClaim, now time.Time) (map[string]any, error) {
 		if !claim.LiveAt(now) {
 			return nil, fmt.Errorf("%w: %q", ErrControlHoldNotLive, token)
 		}
@@ -705,7 +816,7 @@ func (api *Api) ReleaseControlHold(ctx context.Context, token string) (*ControlC
 	if err != nil {
 		return nil, err
 	}
-	return api.changeControlHold(ctx, token, func(_ *gorm.DB, claim *ControlClaim, now time.Time) (map[string]any, error) {
+	return api.changeControlHold(ctx, token, holdRequest{}, func(_ *gorm.DB, claim *ControlClaim, now time.Time) (map[string]any, error) {
 		if claim.ReleasedAt.Valid {
 			return nil, nil
 		}
@@ -780,7 +891,15 @@ func (api *Api) SweepExpiredControlClaims(ctx context.Context) (int, error) {
 				refs = append(refs, ref)
 			}
 		}
-		restored = len(torn)
+		refs, err = api.immediateHoldScopes(tx, refs, now)
+		if err != nil {
+			return err
+		}
+		for _, ref := range torn {
+			if slices.Contains(refs, ref) {
+				restored++
+			}
+		}
 		evictions, changed, err = api.reconcileControlHoldScopesOnTx(tx.Statement.Context, tx, refs)
 		if err != nil || !changed || len(lapsed) > 0 {
 			return err
@@ -807,21 +926,33 @@ func (api *Api) restoreHeldGroupVersions(ctx context.Context) (int, error) {
 	var restored int
 	var evictions []membershipEviction
 	var changed bool
-	err := api.runControlClaimTx(controlFactContext(ctx), true, func(tx *gorm.DB, _ time.Time) error {
+	round, err := api.runHold(controlFactContext(ctx), true, "", func(tx *gorm.DB, now time.Time, round *holdRound) error {
+		if done, err := round.resume(tx, holdRequest{Operation: holdRepair, Actor: "membership-repair"}); done || err != nil {
+			return err
+		}
 		restored, evictions, changed = 0, nil, false
 		torn, err := api.tornDownHeldScopesOnTx(tx.Statement.Context, tx)
 		if err != nil || len(torn) == 0 {
 			return err
 		}
+		data, err := json.Marshal(torn)
+		if err != nil {
+			return err
+		}
+		if ok, err := round.admit(tx, now, holdRequest{Operation: holdRepair, Actor: "membership-repair", Points: data}); err != nil || !ok {
+			return err
+		}
 		restored = len(torn)
 		evictions, changed, err = api.reconcileControlHoldScopesOnTx(tx.Statement.Context, tx, torn)
+		if round.final && !changed && err == nil {
+			return errHoldChanged
+		}
 		return err
 	})
-	if err != nil {
-		return 0, err
+	if err == nil || round != nil && round.row.Phase == "COMMITTED" {
+		api.fireScopingEvictions(ctx, evictions, changed)
 	}
-	api.fireScopingEvictions(ctx, evictions, changed)
-	return restored, nil
+	return restored, err
 }
 
 // heldGroupScopeRefs returns the scope_ref of every group version an unreleased claim holds.
@@ -928,4 +1059,68 @@ func (api *Api) ControlClaims(ctx context.Context, criteria ControlClaimSearchCr
 		return nil, db.Error
 	}
 	return &ControlClaimSearchResults{Results: results, Pagination: pag}, nil
+}
+
+// maxClaimsLookBytes keeps a page of claims inside one signed owner answer.
+const maxClaimsLookBytes = 32 << 10
+
+// LookAtClaims shows user-management the tenant's live claims and the generation they were
+// read at, in one snapshot. The answer is signed for the operator who confirms a return.
+func (api *Api) LookAtClaims(ctx context.Context, q controljournal.ClaimsLook) (controljournal.ClaimsSeen, error) {
+	ctx = controlFactContext(core.WithTenant(ctx, q.Tenant))
+	var out controljournal.ClaimsSeen
+	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{Timeout: rdb.SnapshotTimeoutForCaller(ctx)}, func(ctx context.Context, tx *gorm.DB) error {
+		var err error
+		if out.Generation, err = api.ControlClaimGeneration(ctx); err != nil {
+			return err
+		}
+		now, err := controlClaimNow(tx)
+		if err != nil {
+			return err
+		}
+		live := func() *gorm.DB {
+			return tx.Model(&ControlClaim{}).Where("released_at IS NULL AND lease_until > ?", now)
+		}
+		if err := live().Count(&out.Live).Error; err != nil {
+			return err
+		}
+		var rows []ControlClaim
+		if err := live().Where("id > ?", q.After).Order("id").Limit(controljournal.MaxClaimsPage + 1).Find(&rows).Error; err != nil {
+			return err
+		}
+		var ids []uint
+		for _, c := range rows {
+			if id, err := strconv.ParseUint(c.ScopeRef, 10, strconv.IntSize); err == nil && c.ScopeKind == string(ControlScopeDevice) {
+				ids = append(ids, uint(id))
+			}
+		}
+		devices, err := api.DevicesById(ctx, ids)
+		if err != nil {
+			return err
+		}
+		tokens := make(map[string]string, len(devices))
+		for _, d := range devices {
+			tokens[controlDeviceScopeRef(d.ID)] = d.Token
+		}
+		size := 0
+		for i, c := range rows {
+			seen := controljournal.LiveClaim{ID: uint64(c.ID), Token: c.Token, Holder: c.HolderRef, ScopeKind: c.ScopeKind,
+				Scope: c.ScopeRef, Reason: c.Reason, ExpiresAt: c.LeaseUntil.UTC()}
+			if token, ok := tokens[c.ScopeRef]; ok && c.ScopeKind == string(ControlScopeDevice) {
+				seen.Scope = token
+			}
+			raw, err := json.Marshal(seen)
+			if err != nil {
+				return err
+			}
+			size += len(raw)
+			if i == controljournal.MaxClaimsPage || i > 0 && size > maxClaimsLookBytes {
+				out.Next = uint64(rows[i-1].ID)
+				break
+			}
+			out.Claims = append(out.Claims, seen)
+		}
+		return nil
+	})
+	return out, err
 }

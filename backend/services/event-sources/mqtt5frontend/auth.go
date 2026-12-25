@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/nats-io/jwt/v2"
@@ -44,6 +45,8 @@ type authReply struct {
 	Probe       string `json:"probe,omitempty"`
 	JWT         string `json:"jwt,omitempty"`
 	Error       string `json:"error,omitempty"`
+	// Mode answers a policy question. Probe echoes the question's key beside it.
+	Mode control.Mode `json:"mode,omitempty"`
 }
 
 // CalloutAuthorizer asks device-management's callout responder (the same decision the broker's auth
@@ -127,6 +130,10 @@ func (a *CalloutAuthorizer) ask(ctx context.Context, req messaging.MQTT5DoorRequ
 	}
 	subject := messaging.MQTT5AuthorizeSubject(a.Instance)
 	switch {
+	// A policy question has a route of its own, whichever CONNECT door this listener uses: no
+	// responder that predates the question subscribes to it, and CONNECTs cannot crowd it out.
+	case req.PolicyTenant != "":
+		subject = messaging.MQTT5PolicySubject(a.Instance)
 	case a.Stamped && req.Probe:
 		subject = natsauth.MQTT5StampedHealthSubject(a.Instance)
 	case a.Stamped:

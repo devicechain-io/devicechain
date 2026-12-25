@@ -17,6 +17,8 @@
 //
 // Drawn as SVG strokes with the figures as DOM text (the readability gate sees it).
 
+import { DeviceDrill } from '../device-drill';
+
 import {
   css,
   FIT_MIN_FONT_PX,
@@ -57,11 +59,14 @@ export function OnlineDoughnut({ widget, data }: WidgetProps) {
       {kind ? <Explained kind={kind} message={message} /> : <LevelEmpty message={message} />}
     </WidgetFrame>
   );
-  if (!feed || feed.status === 'loading') return empty(fleet.loading);
+  if (!feed || feed.status === 'loading') return empty(data.error != null ? strings.failed : fleet.loading);
   if (feed.status === 'unbound') return empty(fleet.unbound, 'unbound');
   if (feed.status === 'forbidden') return empty(fleet.forbidden, 'forbidden');
   if (feed.status === 'unsupported') return empty(strings.unsupported);
-  if (feed.members.length === 0) return empty(fleet.noMembers);
+  if (feed.members.length === 0) {
+    if (data.error != null) return empty(strings.failed);
+    return empty(feed.truncated ? fleet.truncated(0, feed.total) : fleet.noMembers);
+  }
   const tally = tallyPresence(feed.members);
   // A share over the members read so far would be an undercount that looks like an answer.
   if (tally.pending > 0) return empty(fleet.loading);
@@ -85,9 +90,10 @@ export function OnlineDoughnut({ widget, data }: WidgetProps) {
   const legend = arcs.filter((a) => a.kind !== 'unknown' || a.count > 0);
   const notes: string[] = [];
   if (tally.failed > 0) notes.push(strings.notRead(tally.failed));
+  else if (data.error != null) notes.push(strings.failed);
   if (feed.truncated) notes.push(fleet.truncated(feed.members.length, feed.total));
 
-  return (
+  const frame = (
     <WidgetFrame title={title}>
       {({ size, scale }) => {
         const legendRoom = Math.round(LEGEND_LINE_PX * scale) * (legend.length + notes.length);
@@ -170,4 +176,5 @@ export function OnlineDoughnut({ widget, data }: WidgetProps) {
       }}
     </WidgetFrame>
   );
+  return <DeviceDrill widget={widget}>{frame}</DeviceDrill>;
 }

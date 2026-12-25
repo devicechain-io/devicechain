@@ -131,6 +131,8 @@ func TestFleetExecutionV2TenantKeysUseVarchar(t *testing.T) {
 		keys  []string
 	}{
 		{&fleetExecutionV2Counter{}, []string{"tenant_id", "operation_id"}},
+		{&fleetStripedFormat{}, []string{"tenant_id", "operation_id"}},
+		{&fleetStripedRow{}, []string{"tenant_id", "operation_id", "stripe", "wave_no"}},
 		{&fleetExecutionV2Wave{}, []string{"tenant_id", "operation_id", "wave_no"}},
 	} {
 		stmt := &gorm.Statement{DB: db}

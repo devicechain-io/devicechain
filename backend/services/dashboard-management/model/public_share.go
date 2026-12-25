@@ -86,7 +86,7 @@ type publicHistory struct {
 	Buckets  []sharelink.Point `json:"buckets"`
 }
 
-// PublicShareHandler serves the anonymous viewer of public share links (Preview), at
+// PublicShareHandler serves the anonymous viewer of public share links, at
 // sharelink.PublicPath on the public listener. trusted are the proxies whose X-Forwarded-For is
 // believed when rationing by source; with none, the connection peer is the source.
 //

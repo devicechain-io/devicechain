@@ -87,14 +87,17 @@ frontend/                     npm workspace (React 19 + Vite + Tailwind + shadcn
                               external embedder with its own login) + packages/{client,dashboards,widgets}
                               (SDK, dashboard runtime + slot/binding-manifest model, ECharts widgets; ADR-039)
 docs/                         Docusaurus site
-hack/                         license headers, dev scripts, and the nine VALIDATION RIGS — `ha-rig.sh`
+hack/                         license headers, dev scripts, and the VALIDATION RIGS — `ha-rig.sh`
                               (ADR-020 messaging HA), `dr-rig.sh` (ADR-028 root-key restore;
                               `DC_DRRIG_AREAS=automation` adds the area-enabled variant: a DRAFT seeded
                               before the disaster, the area's four Secrets, login, readiness, draft and
                               mint judged straight after the recovery bootstrap, then its credentials
                               removed and repaired by `dcctl upgrade`, with a no-upgrade control and a
                               recovery bootstrap whose area repair is planted out; it shares its judges
-                              with `intent-rig.sh` through `hack/lib/area-rig.sh`),
+                              with `intent-rig.sh` through `hack/lib/area-rig.sh`; its opt-in
+                              `fences` stage restores a pre-deletion registry beside the latest
+                              events, which bootstrap must hold before Helm, with a planted-out
+                              check that must turn it red; run it when restore_fences.go changes),
                               `tofu-rerun-rig.sh` (a failed install recovers on re-run; run it when
                               the kubernetes provider pin moves — needs kind, no DeviceChain images),
                               `ota-rig.sh` (the reference device in examples/ota-device takes a
@@ -143,24 +146,50 @@ hack/                         license headers, dev scripts, and the nine VALIDAT
                               area's role or Secrets, the intent lifecycle or the reconciler change, and on
                               every release candidate)
                               and `sharelink-rig.sh` (dashboard share links on their own kind cluster:
-                              S-ROLL installs v1.13.0 with its own dcctl and upgrades under an old-pod
+                              S-ROLL installs the previous minor with its own dcctl and upgrades under an old-pod
                               overlap, then enables links and reads a board, readings and history
                               through one; S-LOG walks the viewer and every public status and proves no
                               credential reaches the ingress, frontend or service logs; S-HDR judges the
                               security headers on the viewer and on every API status, 429 and 503
-                              included; six planted defects N1-N6, the dashboard-management and frontend
+                              included; seven planted defects N1-N7, the dashboard-management and frontend
                               ones built from a patched copy in the work dir, each judged by the clean
                               run's function, and `selftest` with no cluster. Run it on every release
                               candidate and whenever share links, the viewer, nginx.conf or the ingress
                               change).
-                              All are manual, all need a real cluster, and all carry a NEGATIVE
+                              `unit-swap-rig.sh` (device replacement on its own kind cluster, from a
+                              patched copy of the tree with the feature switched on: a queued and an
+                              unanswered command, a campaign element, an open firmware assignment and an
+                              absence rule's command from before the swap must never reach the new unit,
+                              whose one unbroken subscription must then receive a fresh command and
+                              update; device-management is killed in the middle and both owners close
+                              twice; two planted swaps. A stage whose piece is missing, or a run that used
+                              a rig stand-in, is BLOCKED, never passed; `selftest` with no cluster. Run it
+                              whenever the replacement, its owners or the unit checks change).
+                              `claims-release-qualification-rig.sh` (#4363: the release-candidate gate for
+                              claims enforcement, manual on the Linux/amd64 drill VM: one fresh install of the
+                              exact candidate on its own kind cluster, two tenants; one uses the SHADOW paths
+                              readiness asks for and is activated, the same held command batch is refused there
+                              and accepted in the other tenant, succeeds after the hold is released, and the
+                              tenant returns to SHADOW; ten judges, each with planted defects that turn only it
+                              red, all offline in `selftest`. Only `run` writes the receipt and its companion,
+                              which the release workflow's `claims-qualification` phase reads from
+                              DC_CLAIMS_QUALIFICATION_DIR; `rehearse` takes the same steps on an installed
+                              instance up to an activation request the build refuses as compiled off, and
+                              while it is compiled off no receipt exists, so the gate stays blocked, never
+                              passing. Run it on every release candidate and whenever claims enforcement, its
+                              judges or the stamped verdict change).
+                              `provider-console-rig.sh` checks the stamped private rollout, enrollment,
+                              publication, both sign-ins, project isolation, revocation, databases and
+                              unchanged observer and ordinary instance on its own kind cluster.
+                              All need a real cluster for live runs, and all carry a NEGATIVE
                               CONTROL: a check is worth nothing until it has been shown to fail
 _legacy/                      archived pre-migration SiteWhere code — NOT in the workspace, not built; do not edit
 ```
 
 ## Shared patterns — check before you write a helper
 
-Before writing a helper, retry loop, chunking loop, cache or lock sequence, look the need up in
+Read the matching practice in [backend/PRACTICES.md](backend/PRACTICES.md) before you choose or write a
+helper. For a helper, retry loop, chunking loop, cache or lock sequence, look the need up in
 [`backend/core/PATTERNS.md`](backend/core/PATTERNS.md): SQL `IN` lists and batch lookups, row locking,
 consistent reads, stale writes, the database clock, per-tenant sweeps, Postgres error classification. The
 project skill `devicechain-shared-patterns` (`.claude/skills/`) carries the same catalog and loads on those tasks.
@@ -328,9 +357,14 @@ about the derived matrix: an empty or truncated module list would run *zero* job
 so the discover step cross-checks its count and exact membership against a second, independent
 parse of `go.work`. `hack/ci-go-batch.py` also proves the full batches partition that module list
 without omissions or duplicates, before narrowing them to ci-select's selected legs. The checked-in
-`hack/ci-go-durations.json` uses successful push timings; regenerate it with the command in its
-`regenerate` field. Split, envtest, slow and unmeasured modules keep independent jobs; small modules
+`hack/ci-go-durations.json` uses historical full-race timings. Regenerate it from successful nightly or dispatched
+run timing records with the command in its `regenerate` field, then review and install `durations.new`.
+The queue keeps the same batches and runs their plain tests without the race phase. Split, envtest, slow and unmeasured modules keep independent jobs; small modules
 share deterministic batches within their cache groups, with per-module log groups and summaries.
+Bootstrap uses six shards. To generate its longest-first weights, run `python3 -I hack/ci-go-batch.py bootstrap /path/to/timings.jsonl`
+with complete nightly or dispatch artifacts and review the result before installing `hack/ci-bootstrap-ms.json`.
+Selected slow PR legs run D23 on a separate runner. `ci-complete` checks the plain and race receipts against discovery's plan.
+Successful Go jobs publish setup, cache outcome, planned race scope and phase durations in `go-timings.jsonl`.
 
 Other areas:
 

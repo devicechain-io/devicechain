@@ -20,13 +20,13 @@ afterEach(() => {
 });
 
 // Every observed element reports this content-box size on observe().
-function stubElementSize(width: number, height: number) {
+function stubElementSize(width: number, height: number, captionHeight = 14) {
   vi.stubGlobal(
     'ResizeObserver',
     class {
       constructor(private cb: (entries: unknown[]) => void) {}
-      observe() {
-        this.cb([{ contentRect: { width, height } }]);
+      observe(target: Element) {
+        this.cb([{ contentRect: { width, height: target.hasAttribute('data-alarm-count-caption') ? captionHeight : height } }]);
       }
       disconnect() {}
     },
@@ -118,6 +118,12 @@ describe('alarm-count', () => {
     const font = parseInt(screen.getByText('1').style.fontSize, 10);
     // lineHeight is 1, so the count's line is its font size; the caption sits under it.
     expect(font + ALARM_COUNT_CAPTION_ROOM_PX).toBeLessThanOrEqual(40);
+  });
+
+  it('reserves space for the measured caption when it wraps', () => {
+    stubElementSize(100, 72, 32);
+    render(<AlarmCount widget={widget('alarm-count')} data={alarms} />);
+    expect(parseInt(screen.getByText('1').style.fontSize, 10)).toBeLessThanOrEqual(72 - 32);
   });
 
   it('grows the count past the old 56 px cap in a large box', () => {

@@ -5,10 +5,12 @@ package graphql
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/devicechain-io/dc-device-management/model"
 	util "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	gql "github.com/graph-gophers/graphql-go"
 )
 
@@ -114,6 +116,46 @@ func (r *DeviceReplacementResolver) NewCredentialType() string {
 	return r.M.NewCredentialType
 }
 
+// Guarantee is null when the record does not say.
+func (r *DeviceReplacementResolver) Guarantee() *string {
+	return util.NullStr(r.M.Guarantee)
+}
+
+func (r *DeviceReplacementResolver) ConfirmationReason() *string {
+	return util.NullStr(r.M.ConfirmationReason)
+}
+
+// OpenUpdates fails on a value it cannot read: an empty list would say that nothing was open.
+func (r *DeviceReplacementResolver) OpenUpdates() (*[]DeviceReplacementOpenUpdateResolver, error) {
+	if len(r.M.OpenUpdates) == 0 {
+		return nil, nil
+	}
+	var open []unitswap.OpenUpdate
+	if err := json.Unmarshal(r.M.OpenUpdates, &open); err != nil {
+		return nil, err
+	}
+	out := make([]DeviceReplacementOpenUpdateResolver, 0, len(open))
+	for _, u := range open {
+		out = append(out, DeviceReplacementOpenUpdateResolver{u})
+	}
+	return &out, nil
+}
+
+// CoveredRoutes fails on a value it cannot read, like OpenUpdates.
+func (r *DeviceReplacementResolver) CoveredRoutes() (*[]string, error) {
+	if len(r.M.CoveredRoutes) == 0 {
+		return nil, nil
+	}
+	var routes []string
+	err := json.Unmarshal(r.M.CoveredRoutes, &routes)
+	return &routes, err
+}
+
+type DeviceReplacementOpenUpdateResolver struct{ m unitswap.OpenUpdate }
+
+func (r DeviceReplacementOpenUpdateResolver) Ticket() string { return r.m.Ticket }
+func (r DeviceReplacementOpenUpdateResolver) PodUid() string { return r.m.PodUID }
+
 type DeviceReplacementSearchResultsResolver struct {
 	M model.DeviceReplacementSearchResults
 	S *SchemaResolver
@@ -140,6 +182,8 @@ type DeviceReplaceResultResolver struct {
 	M model.DeviceReplaceResult
 	S *SchemaResolver
 	C context.Context
+	// Ended is whether the outgoing unit's live sessions were confirmed ended.
+	Ended bool
 }
 
 // 🔴 THE THREE FIELDS BELOW ANSWER nil ON A NIL COMPONENT RATHER THAN A ZERO VALUE,
@@ -152,8 +196,8 @@ type DeviceReplaceResultResolver struct {
 // itself and nil, and every SDL field here is non-null (`device: Device!`,
 // `replacement: DeviceReplacement!`, `newCredential: DeviceCredential!`).
 //
-// api.ReplaceDevice sets all three or returns an error, so none of these branches has
-// a caller today. They are written this way because a second construction path is
+// api.ReplaceDevice sets all three or returns an error. A committed resume can return
+// a nullable newCredential. The nil checks matter because a second construction path is
 // exactly what recreated the empty-token answer once already: a zero value renders as
 // a successful response full of blanks — an empty device token, a replacement with no
 // actor and no occurred time, a credential with an empty token — which reads as a swap
@@ -176,8 +220,7 @@ func (r *DeviceReplaceResultResolver) Replacement() *DeviceReplacementResolver {
 // NewCredential exposes the credential minted for the incoming unit — including its
 // credentialId, which for an ACCESS_TOKEN is the bearer the new unit will present.
 //
-// 🔴 THIS IS THE ONE FIELD OUTSIDE THE GATED CREDENTIAL QUERIES THAT RETURNS
-// CREDENTIAL MATERIAL, and it is only correct because replaceDevice is gated on
+// Both replacement payloads expose credential material. Both mutations are gated on
 // device:write — the same authority those queries and createDeviceCredential
 // require, so it confers nothing a caller could not already obtain. It carries an
 // entry in the allowlist of TestDeviceCredentialIsReachableOnlyThroughTheGatedQueries;
@@ -202,3 +245,7 @@ func (r *DeviceReplaceResultResolver) RetiredCredentialTokens() []string {
 	}
 	return tokens
 }
+
+// SessionsEnded is whether the outgoing unit's live broker sessions were confirmed ended. The
+// replacement and its new credential stand either way.
+func (r *DeviceReplaceResultResolver) SessionsEnded() bool { return r.Ended }

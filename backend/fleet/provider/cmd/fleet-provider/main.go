@@ -6,9 +6,14 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
 	"errors"
+	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -16,6 +21,8 @@ import (
 	"github.com/devicechain-io/dc-fleet/provider"
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -34,38 +41,71 @@ type clusterReader struct {
 }
 
 func main() {
-	if err := serve(); err != nil {
+	if err := serve(serverRuntime{
+		open: openDatabase, listen: (*http.Server).ListenAndServeTLS,
+		assets: os.DirFS("/srv/fleet"), trust: os.DirFS("/etc/fleet-provider/trust"),
+		standingURL: "https://devicechain-fleet-identity:9443",
+	}); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func serve() error {
+type serverRuntime struct {
+	open          func(string) (*gorm.DB, func(), error)
+	listen        func(*http.Server, string, string) error
+	assets, trust fs.FS
+	standingURL   string
+}
+
+func openDatabase(dsn string) (*gorm.DB, func(), error) {
+	connConfig, err := parseFleetDBConfig(dsn)
+	if err != nil {
+		return nil, nil, err
+	}
+	pool := stdlib.OpenDB(*connConfig)
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		pool.Close()
+		return nil, nil, errors.New("opening the fleet database failed")
+	}
+	// API-only chart installations have their own database contract.
+	if os.Getenv("DC_PROVIDER_ORIGIN") != "" {
+		if err := verifyConsoleDatabase(db); err != nil {
+			pool.Close()
+			return nil, nil, err
+		}
+	}
+	return db, func() { pool.Close() }, nil
+}
+
+func serve(runtime serverRuntime) error {
 	issuer := os.Getenv("DC_PROVIDER_ISSUER")
 	release, dsn := os.Getenv("DC_PROVIDER_RELEASE"), os.Getenv("DC_PROVIDER_DB_DSN")
 	cert, key := os.Getenv("DC_PROVIDER_TLS_CERT"), os.Getenv("DC_PROVIDER_TLS_KEY")
 	if issuer == "" || release == "" || dsn == "" || cert == "" || key == "" {
 		return errors.New("provider issuer, release, database and TLS settings are required")
 	}
-	pem, err := os.ReadFile(os.Getenv("DC_PROVIDER_AUTH_PUBLIC_KEY"))
+	validator, err := apiValidator()
 	if err != nil {
-		return errors.New("reading the provider token verification key failed")
+		return err
 	}
-	validator, err := auth.NewValidatorFromPEM(pem)
+	adoptionKeys, err := loadAdoptionKeys()
 	if err != nil {
-		return errors.New("invalid provider token verification key")
+		return err
 	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	db, closeDB, err := runtime.open(dsn)
 	if err != nil {
-		return errors.New("opening the fleet database failed")
+		return err
 	}
-	store := provider.NewPostgresStore(db)
-	handler, err := provider.NewStockHandler(store, validator.ValidateIdentity, issuer, release, 3*pollInterval)
+	defer closeDB()
+	store := provider.NewPostgresStore(db).WithAdoptionKeys(adoptionKeys)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	handler, err := packagedHandler(ctx, db, store, validator, issuer, release, runtime.assets, runtime.trust, runtime.standingURL)
 	if err != nil {
 		return err
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	launch := func(target clusterReader, reader client.Reader) {
 		go observeCluster(ctx, store, target, reader)
 	}
@@ -80,7 +120,75 @@ func serve() error {
 		Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute,
 	}
-	return server.ListenAndServeTLS(cert, key)
+	if pin, ok := os.LookupEnv("DC_PROVIDER_SERVING_PIN"); ok {
+		pair, err := tls.LoadX509KeyPair(cert, key)
+		if err != nil {
+			return errors.New("provider serving key pair unavailable")
+		}
+		leaf, err := x509.ParseCertificate(pair.Certificate[0])
+		origin, e := url.Parse(os.Getenv("DC_PROVIDER_ORIGIN"))
+		if err != nil || e != nil || leaf.VerifyHostname(origin.Hostname()) != nil {
+			return errors.New("provider serving hostname mismatch")
+		}
+		_, external := os.LookupEnv("DC_PROVIDER_EXTERNAL_ISSUER")
+		if err = verifyServingPin(issuer, leaf.Raw, runtime.trust, external, pin); err != nil {
+			return err
+		}
+		// Serve the checked pair from memory. Passing paths to ServeTLS
+		// would open them a second time after verification.
+		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}
+		server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			now := time.Now()
+			if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			handler.ServeHTTP(w, r)
+		})
+		cert, key = "", ""
+	}
+	return runtime.listen(server, cert, key)
+}
+
+func parseFleetDBConfig(dsn string) (*pgx.ConnConfig, error) {
+	config, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, errors.New("invalid fleet database connection string")
+	}
+	// Keep the adoption keys in bind parameters even if the DSN asks pgx
+	// to interpolate parameters into the SQL visible to other sessions.
+	if config.DefaultQueryExecMode == pgx.QueryExecModeSimpleProtocol {
+		config.DefaultQueryExecMode = pgx.QueryExecModeExec
+	}
+	return config, nil
+}
+
+func loadAdoptionKeys() (map[string]string, error) {
+	keys, err := parseAdoptionKeys(os.Getenv("DC_PROVIDER_ADOPTION_KEYS"))
+	if err != nil {
+		return nil, err
+	}
+	if len(keys) == 0 {
+		log.Print("WARNING: adoption-keys.json is missing or empty. Adoption requests will be refused once database row-level security is enabled.")
+	}
+	return keys, nil
+}
+
+func parseAdoptionKeys(raw string) (map[string]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var keys map[string]string
+	if issues, err := json.UnmarshalStrict([]byte(raw), &keys); err != nil || len(issues) != 0 || keys == nil {
+		return nil, errors.New("invalid provider adoption key configuration")
+	}
+	for project, key := range keys {
+		decoded, err := hex.DecodeString(key)
+		if err != nil || len(decoded) != 32 || strings.TrimSpace(project) == "" {
+			return nil, errors.New("each provider adoption key must name a project and contain 32 hex-encoded bytes")
+		}
+	}
+	return keys, nil
 }
 
 func startReaders(path string, build func(clusterReader, *runtime.Scheme) (client.Reader, error), launch func(clusterReader, client.Reader)) error {
@@ -147,4 +255,28 @@ func observeCluster(ctx context.Context, store *provider.PostgresStore, target c
 		case <-tick.C:
 		}
 	}
+}
+
+func apiValidator() (*auth.Validator, error) {
+	_, console := os.LookupEnv("DC_PROVIDER_ORIGIN")
+	var validator *auth.Validator
+	if !console {
+		for _, name := range []string{"DC_PROVIDER_SESSION_KEY", "DC_PROVIDER_PREVIOUS_KEY", "DC_PROVIDER_STANDING", "DC_PROVIDER_OIDC_CLIENT_ID", "DC_PROVIDER_EXTERNAL_ISSUER", "DC_PROVIDER_EXTERNAL_CLIENT_ID"} {
+			if _, set := os.LookupEnv(name); set {
+				return nil, errors.New("partial console configuration: DC_PROVIDER_ORIGIN is required")
+			}
+		}
+		pem, err := os.ReadFile(os.Getenv("DC_PROVIDER_AUTH_PUBLIC_KEY"))
+		if err != nil {
+			return nil, errors.New("reading the provider token verification key failed")
+		}
+		if string(pem) == provider.PendingIdentityTrust {
+			return nil, errors.New("provider identity requires browser sign-in and key trust configuration")
+		}
+		validator, err = auth.NewValidatorFromPEM(pem)
+		if err != nil {
+			return nil, errors.New("invalid provider token verification key")
+		}
+	}
+	return validator, nil
 }

@@ -223,6 +223,8 @@ each instance with `--restore-root-key` in step 2.
 
 **2. Rebuild the instance with its root key**, and with its event data.
 
+Before bootstrapping, keep instance workloads at zero and pause external writers and broker clients, including replay consumers. `dcctl` waits for both database primaries and checks tenant deletion fences before starting Helm. If a writer is still running, stop it and rerun `dcctl bootstrap`. If the restore is held for another reason, rerunning `dcctl bootstrap` cannot change the result, because an existing database cluster is never restored again. Rebuild the store that is ahead from an earlier point: the event store with `dcctl destroy --keep-backups`, then `dcctl bootstrap` with `--restore-tsdb-from` and `--restore-tsdb-at` (no `--restore-root-key`); the relational store with `dcctl install` and `--restore-rdb-from` and `--restore-rdb-at`. The check also runs on retries without restore flags.
+
 ```bash
 dcctl bootstrap local my-instance \
   --restore-root-key ~/backups/my-instance-rootkey.escrow \
@@ -241,7 +243,12 @@ and the services in the same run. None of the old logins is carried over, and a 
 shared broker login: every area signs in with the login minted for it, and the destroyed instance's logins open nothing. Devices do not hold any of them: they sign in with their own
 credentials, which come back with the database.
 
-`dcctl bootstrap` refuses to do it any other way; this is the first of the two checks described
+The [values overlay](./tuning-an-instance.md) is not in the escrow or in a database backup either. It
+was recorded on the instance's declaration, which was lost with the cluster. Add `--values` with the
+file you keep it in to the command above. Without it the rebuilt instance runs on the defaults, and
+nothing says so. Keep a copy of the file off the cluster, beside the escrow artifact.
+
+`dcctl bootstrap` refuses to rebuild the instance without its root key; this is the first of the two checks described
 [above](#root-key). Before it writes anything, it asks the recovered store what it already holds
 under that instance's name, and a run with no `--restore-root-key` stops, naming the flag.
 
@@ -519,8 +526,9 @@ is created again.
 
 Event history can be carried across. The event store holds no ciphertext, so its backups do not
 need the root key. Destroy with `--keep-backups` and bootstrap with `--restore-tsdb-from`, as in
-[Recovering an instance](#recover). History is stored against tenant and device tokens, so it lines
-up with the tenants and devices you create again under the same tokens. Telemetry of a tenant you
+[Recovering an instance](#recover). History is stored against tenant and device tokens. Reconcile the registry and retirement history
+before recreating the original tenants and devices at their former addresses. Keep retired tokens
+reserved and assign fresh tokens to replacement tenants. Telemetry of a tenant you
 do not create again stays in the event store with no tenant row to drive its deletion. Without
 `--keep-backups`, destroy deletes event-store backups kept in the cluster's own object store.
 
@@ -630,7 +638,7 @@ create. A stream or bucket cannot be added without a class.
 
 ### Exporting streams and object content {#export-streams-objects}
 
-The following `v1.6.0` commands are **Preview**. They supplement database backups and root-key escrow; they do not export either database or the root key, choose database recovery cutoffs, or orchestrate maintenance mode.
+The stream and object commands `dcctl backup`, `dcctl backup inspect --verify` and `dcctl restore --plan`, along with the readable backup manifest format, are [covered from v2.0](./versioning-policy.md#covered-interfaces). They supplement database backups and root-key escrow; they do not export either database or the root key, choose database recovery cutoffs, or orchestrate maintenance mode.
 
 Freeze producers, consumers, uploads and deletes before export. For the filesystem backend, mount or export the blob PVC read-only locally: `--blob-directory` points to its root, containing the instance directory (`devicechain/` in this example). The command does not create a PVC export Job. A missing instance directory or incomplete upload fails the export. For S3, omit `--blob-directory`: the deployed bucket/endpoint configuration and the operator's standard AWS credential chain are used, not credentials fetched from service pods.
 

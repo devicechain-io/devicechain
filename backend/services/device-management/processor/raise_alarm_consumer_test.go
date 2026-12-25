@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/contract"
 	"github.com/devicechain-io/dc-device-management/model"
 	dmtest "github.com/devicechain-io/dc-device-management/test"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -39,6 +40,7 @@ type edgeArgs struct {
 	value                       *float64
 	occurredTime                time.Time
 	requiresPosition            *bool
+	displaySource               *contract.AlarmDisplaySource
 }
 
 func fptr(v float64) *float64 { return &v }
@@ -47,15 +49,9 @@ func (f *fakeAlarmApi) DevicesByToken(_ context.Context, _ []string) ([]*model.D
 	return f.devices, f.devErr
 }
 
-// RaiseAlarm is unused by the consumer post-6d-pre-2c (it routes to ApplyAlarmContributorEdge), kept
-// only to satisfy the interface.
-func (f *fakeAlarmApi) RaiseAlarm(context.Context, uint, string, string, string, *float64, time.Time) error {
-	return nil
-}
-
-func (f *fakeAlarmApi) ApplyAlarmContributorEdge(_ context.Context, deviceId uint, alarmKey, metricKey, ruleID, edge, severity string, value *float64, occurredTime time.Time, requiresPosition *bool) error {
+func (f *fakeAlarmApi) ApplyRaiseAlarmRequest(_ context.Context, deviceId uint, req *model.RaiseAlarmRequest, severity string) error {
 	f.edgeCalls++
-	f.lastEdge = edgeArgs{deviceId, alarmKey, metricKey, ruleID, edge, severity, value, occurredTime, requiresPosition}
+	f.lastEdge = edgeArgs{deviceId, req.AlarmKey, req.MetricKey, req.RuleID, req.Edge, severity, req.Value, req.OccurredTime, req.RequiresPosition, req.DisplaySource}
 	return f.edgeErr
 }
 
@@ -105,10 +101,14 @@ func TestRaiseAlarmConsumerApplies(t *testing.T) {
 	api.devices[0].ID = 42
 	rc := newTestConsumer(api)
 	ack := &fakeAck{}
-	rc.handle(context.Background(), raiseMsg(t, "acme", validReq(), 0, ack))
+	request := validReq()
+	request.DisplaySource = &contract.AlarmDisplaySource{
+		ProfileVersionToken: "p@1", TriggeredAt: request.OccurredTime, ValueMetricKey: "temperature", UsesMetricUnit: true,
+	}
+	rc.handle(context.Background(), raiseMsg(t, "acme", request, 0, ack))
 
 	if api.edgeCalls != 1 {
-		t.Fatalf("expected one ApplyAlarmContributorEdge call, got %d", api.edgeCalls)
+		t.Fatalf("expected one alarm fold, got %d", api.edgeCalls)
 	}
 	e := api.lastEdge
 	if e.deviceId != 42 || e.severity != "CRITICAL" || e.alarmKey != "acme/p@1/r1" || e.ruleID != "acme/p@1/r1" || e.edge != model.AlarmEdgeRaised {
@@ -116,6 +116,9 @@ func TestRaiseAlarmConsumerApplies(t *testing.T) {
 	}
 	if e.value == nil || *e.value != 91 {
 		t.Fatalf("the triggering value must flow through; got %v", e.value)
+	}
+	if e.displaySource == nil || *e.displaySource != *request.DisplaySource {
+		t.Fatalf("display source must flow through: %+v", e.displaySource)
 	}
 	if ack.acks != 1 {
 		t.Fatalf("a successful apply must ack once: acks=%d", ack.acks)

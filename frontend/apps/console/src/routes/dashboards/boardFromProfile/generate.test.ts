@@ -77,11 +77,12 @@ const widgetsOf = (b: ReturnType<typeof generated>, type: string) =>
 const notesOf = (b: ReturnType<typeof generated>) => widgetsOf(b, 'label');
 
 describe('a small profile', () => {
-  it('gets a selector, a card per measurement with its unit, a chart and an alarm table', () => {
+  it('gets a board picker, a card per measurement with its unit, a chart and an alarm table', () => {
     const b = generated({ defaultDevice: 'boiler-1' });
     const def = assertValid(b.definition);
     expect(def.title).toBe('Boiler board');
-    expect(widgetsOf(b, 'entity-selector')).toHaveLength(1);
+    expect(def.slots?.device.boardPicker).toBe(true);
+    expect(widgetsOf(b, 'entity-selector')).toHaveLength(0);
     expect(widgetsOf(b, 'latest-card').map((w) => [w.options.measurement, w.options.unit])).toEqual([
       ['temperature', 'C'],
       ['humidity', '%'],
@@ -103,7 +104,7 @@ describe('a small profile', () => {
     expect(unbound.device.defaultBinding).toBeUndefined();
     // Every data widget reads the one slot the selector re-points.
     for (const w of widgetsOf(generated(), 'latest-card')) expect(w.datasource.slot).toBe('device');
-    expect(widgetsOf(generated(), 'entity-selector')[0].options.selectionTarget).toBe('device');
+    expect(unbound.device.boardPicker).toBe(true);
   });
 
   it('narrows the selector to devices of the type, so it cannot land on another type', () => {

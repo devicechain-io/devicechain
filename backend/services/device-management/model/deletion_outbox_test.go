@@ -18,16 +18,20 @@ import (
 )
 
 type deletionPublisher struct {
-	events        []entityevent.EntityDeletedEvent
-	tenants       []string
-	calls, failAt int
-	fail          bool
+	events      []entityevent.EntityDeletedEvent
+	tenants     []string
+	calls       int
+	fail        bool
+	rejectToken string
 }
 
 func (p *deletionPublisher) PublishEntityDeleted(ctx context.Context, e *entityevent.EntityDeletedEvent) error {
 	p.calls++
-	if p.fail || p.calls == p.failAt {
-		return errors.New("broker unavailable")
+	if p.fail {
+		return ErrOutboxBrokerUnavailable
+	}
+	if e.EntityToken == p.rejectToken {
+		return errors.New("rejected deletion payload")
 	}
 	tenant, _ := core.TenantFromContext(ctx)
 	p.tenants = append(p.tenants, tenant)
@@ -92,7 +96,7 @@ func TestADeleteThatRollsBackQueuesNothing(t *testing.T) {
 	api.EntityDeletedPublisher = pub
 	d := deletionDevice(t, api, ctx, "device")
 	failure := errors.New("cascade failed")
-	_, err := api.deleteEdgeEntity(ctx, entity.TypeDevice, &Device{}, d.Token, func(*gorm.DB, uint) ([]uint, error) { return nil, failure })
+	_, err := deleteEdgeEntity(api, ctx, entity.TypeDevice, &Device{}, d.Token, 0, func(*gorm.DB, uint) ([]uint, error) { return nil, failure })
 	require.ErrorIs(t, err, failure)
 	var count int64
 	require.NoError(t, api.RDB.DB(ctx).Model(&Device{}).Where("id = ?", d.ID).Count(&count).Error)
@@ -116,7 +120,7 @@ func TestAFailureAfterTheFactIsQueuedRollsBackTheFactWithTheDelete(t *testing.T)
 	// The cascade names a device whose ownership fact will be queued last; dropping the
 	// ownership queue makes that final statement fail after the deletion fact was written.
 	require.NoError(t, api.RDB.Database.Migrator().DropTable(&PendingOwnershipFact{}))
-	_, err := api.deleteEdgeEntity(ctx, entity.TypeDevice, &Device{}, d.Token,
+	_, err := deleteEdgeEntity(api, ctx, entity.TypeDevice, &Device{}, d.Token, 0,
 		func(*gorm.DB, uint) ([]uint, error) { return []uint{other.ID}, nil })
 	require.Error(t, err)
 	var count int64
@@ -135,7 +139,7 @@ func TestADeleteUnderASystemContextQueuesTheEntitysTenant(t *testing.T) {
 	pub := &deletionPublisher{}
 	api.EntityDeletedPublisher = pub
 	d := deletionDevice(t, api, acme, "device")
-	_, err := api.deleteEdgeEntity(core.WithSystemContext(context.Background()), entity.TypeDevice, &Device{}, d.Token, nil)
+	_, err := deleteEdgeEntity(api, core.WithSystemContext(context.Background()), entity.TypeDevice, &Device{}, d.Token, 0, nil)
 	require.NoError(t, err)
 	rows := deletionRows(t, api, acme)
 	require.Len(t, rows, 1, "the fact was not queued under the entity's tenant")
@@ -190,11 +194,11 @@ func TestTheDeletionDrainPublishesEachTenantUnderItsOwnTenantInOrder(t *testing.
 	require.Equal(t, expected, actual)
 }
 
-// Pins overtaking a failed fact and losing an already acknowledged prefix.
-func TestAPublishFailureStopsThePassAndKeepsLaterRows(t *testing.T) {
+// A rejection keeps the failed fact and its successors in order within that tenant.
+func TestDeletionDrainIsolatesPublishRejection(t *testing.T) {
 	api := newDeleteEmitTestApi(t)
 	ctx := core.WithTenant(context.Background(), "a")
-	pub := &deletionPublisher{failAt: 2}
+	pub := &deletionPublisher{fail: true, rejectToken: "d1"}
 	api.EntityDeletedPublisher = pub
 	var ids []uint
 	for i := range 3 {
@@ -206,18 +210,24 @@ func TestAPublishFailureStopsThePassAndKeepsLaterRows(t *testing.T) {
 	d := deletionDevice(t, api, other, "other")
 	deleteForOutbox(t, api, other, d.Token)
 	res, err := api.DrainEntityDeletions(ctx, EntityDeletionDrainPageSize)
-	require.Error(t, err)
-	require.Equal(t, 1, res.Published)
-	require.Equal(t, 2, pub.calls)
+	require.ErrorIs(t, err, ErrOutboxBrokerUnavailable)
+	require.Zero(t, res.Published)
+	require.Equal(t, 1, pub.calls, "a broker outage must stop the pass after one try")
+
+	pub.fail = false
+	res, err = api.DrainEntityDeletions(ctx, EntityDeletionDrainPageSize)
+	require.Equal(t, []string{"a", "b"}, pub.tenants, "a rejected tenant A fact blocked tenant B")
+	require.ErrorIs(t, err, core.ErrPassPartial)
+	require.Equal(t, EntityDeletionDrainResult{Tenants: 2, Failed: 1, Published: 2}, res)
 	rows := deletionRows(t, api, ctx)
 	require.Len(t, rows, 2)
 	require.Equal(t, ids[1], rows[0].EntityId)
 	require.Equal(t, ids[2], rows[1].EntityId)
-	require.Len(t, deletionRows(t, api, other), 1)
-	pub.failAt = 0
+	require.Empty(t, deletionRows(t, api, other))
+	pub.rejectToken = ""
 	drainDeletions(t, api, ctx)
-	require.Equal(t, ids[1], pub.events[1].EntityId)
-	require.Equal(t, ids[2], pub.events[2].EntityId)
+	require.Equal(t, ids[1], pub.events[2].EntityId)
+	require.Equal(t, ids[2], pub.events[3].EntityId)
 }
 
 // Pins stamping at drain time: a fact published after an outage must carry the time of the

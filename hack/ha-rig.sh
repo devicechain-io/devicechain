@@ -85,7 +85,7 @@ ha_http_port="${DC_HA_RIG_HTTP_PORT:-8080}"
 ha_https_port="${DC_HA_RIG_HTTPS_PORT:-8443}"
 ha_mqtt_port="${DC_HA_RIG_MQTT_PORT:-11883}"
 # GOEXE is ".exe" on Windows and empty elsewhere, matching backend/cli/Makefile.
-dcctl="$repo_root/backend/cli/build/dcctl$(go env GOEXE)"
+dcctl="${DC_RIG_STAMPED_CLI:-$repo_root/backend/cli/build/dcctl$(go env GOEXE)}"
 
 # instance_namespace is the one place this rig spells an instance's namespace, mirroring
 # instanceNamespace() in backend/cli/bootstrap/instancenamespace.go: the instance id behind
@@ -147,7 +147,7 @@ fi
 
 build_dcctl() {
   say "building dcctl"
-  make -C "$repo_root/backend/cli" build >/dev/null
+  [[ -n "${DC_RIG_STAMPED_CLI:-}" ]] || make -C "$repo_root/backend/cli" build >/dev/null
   [[ -x "$dcctl" ]] || fail "dcctl was not built at $dcctl"
 }
 

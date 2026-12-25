@@ -18,7 +18,7 @@ import (
 func shareReaderPolicyValues(networkPolicy bool) map[string]interface{} {
 	return map[string]interface{}{
 		"profile":       "full",
-		"ingress":       map[string]interface{}{"enabled": true, "controller": "nginx"},
+		"ingress":       map[string]interface{}{"enabled": true, "controller": "gateway"},
 		"networkPolicy": map[string]interface{}{"enabled": networkPolicy},
 		"functionalAreas": map[string]interface{}{"device-management": map[string]interface{}{
 			"extraPorts": []interface{}{map[string]interface{}{"name": "lns-uplink", "port": 8090}},

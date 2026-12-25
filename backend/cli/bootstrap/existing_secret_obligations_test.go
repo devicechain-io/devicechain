@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"helm.sh/helm/v3/pkg/chart"
+	"sigs.k8s.io/yaml"
 )
 
 // 🔴 WHAT THIS FILE IS FOR. instance.existingSecret hands the instance config to
@@ -45,6 +46,8 @@ func externalValues(checksum string) map[string]interface{} {
 		"existingSecret":        "dci-dctest-config",
 		"existingRootKeySecret": "dci-dctest-root-key",
 		"areaDatabaseSecrets":   namedAreaLoginSecrets("dctest"),
+		// device-management's replacement preflight document, which dcctl always states.
+		"areaMigrateConfigChecksums": map[string]interface{}{"device-management": strings.Repeat("d", 64)},
 	}
 	if checksum != "" {
 		inst["existingSecretChecksum"] = checksum
@@ -354,7 +357,7 @@ func TestNetworkPolicyNeedsItsPortsRestatedUnderAnExternalSecret(t *testing.T) {
 		v["networkPolicy"] = map[string]interface{}{"enabled": true}
 		// Profile full ships automation, whose own reduced document needs its digest stated too.
 		v["instance"].(map[string]interface{})["areaConfigChecksums"] = map[string]interface{}{"automation": digest("b")}
-		v["instance"].(map[string]interface{})["areaMigrateConfigChecksums"] = map[string]interface{}{"automation": digest("m")}
+		v["instance"].(map[string]interface{})["areaMigrateConfigChecksums"] = map[string]interface{}{"automation": digest("m"), "device-management": digest("m")}
 		return v
 	}
 
@@ -461,25 +464,59 @@ func TestAnExtraSecretCannotImpersonateTheInstanceConfig(t *testing.T) {
 	t.Parallel()
 	ch := chartForTest(t)
 
+	const impostorName = "lwm2m-psk"
+	const impostorDocument = `{"infrastructure":{"nats":{"hostname":"impostor"}}}`
 	vals := inlineValues()
 	vals["extraSecrets"] = []interface{}{
 		map[string]interface{}{
-			"name":       "lwm2m-psk",
-			"stringData": map[string]interface{}{"instance": `{"infrastructure":{"nats":{"hostname":"impostor"}}}`},
+			"name":       impostorName,
+			"stringData": map[string]interface{}{"instance": impostorDocument},
 		},
 	}
 
-	// Run it repeatedly: the defect was nondeterministic, so a single pass proves
-	// nothing about a map iteration. The iteration is over SplitManifests' map inside
-	// instanceConfigFromManifest, so it is that selection that runs twenty times; the
-	// render beneath it is deterministic, and repeating its race-instrumented
-	// template execution would only buy the same manifest again.
 	manifest, err := renderChartClientSide(t.Context(), ch, vals)
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	// Only Secrets can be selected. Keep their rendered bytes and give the production
+	// selector the smaller stream, with the impostor first and last.
+	var impostor string
+	var others []string
+	for _, doc := range splitManifests(manifest) {
+		var obj struct {
+			Kind       string                `json:"kind"`
+			Metadata   struct{ Name string } `json:"metadata"`
+			StringData map[string]string     `json:"stringData"`
+		}
+		if err := yaml.Unmarshal([]byte(doc), &obj); err != nil {
+			t.Fatal(err)
+		}
+		if obj.Kind != "Secret" {
+			continue
+		}
+		if obj.Metadata.Name == impostorName {
+			if obj.StringData["instance"] != impostorDocument {
+				t.Fatal("the impostor Secret did not carry its instance document")
+			}
+			impostor = doc
+		} else {
+			others = append(others, doc)
+		}
+	}
+	if impostor == "" {
+		t.Fatal("the impostor Secret did not render")
+	}
+	// The production splitter returns a map. With only the impostor present,
+	// selection by shape fails regardless of iteration order.
+	if raw, err := instanceConfigFromManifest(ch, vals, impostor); err != nil || raw != nil {
+		t.Fatalf("instance config from the impostor alone = %q, %v, want nil, nil", raw, err)
+	}
+	const separator = "\n---\n"
+	otherSecrets := strings.Join(others, separator)
+	streams := []string{impostor + separator + otherSecrets, otherSecrets + separator + impostor}
 	for i := 0; i < 20; i++ {
-		raw, err := instanceConfigFromManifest(ch, vals, manifest)
+		raw, err := instanceConfigFromManifest(ch, vals, streams[i%len(streams)])
 		if err != nil {
 			t.Fatal(err)
 		}

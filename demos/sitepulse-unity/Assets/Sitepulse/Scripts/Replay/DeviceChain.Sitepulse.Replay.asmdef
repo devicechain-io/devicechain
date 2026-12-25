@@ -6,7 +6,10 @@
         "DeviceChain.Sitepulse.Recording",
         "Unity.InputSystem",
         "DeviceChain.Demos.Core",
-        "DeviceChain.Demos.Recording"
+        "DeviceChain.Demos.Recording",
+        "DeviceChain.Demos.Hud",
+        "DeviceChain.Demos.Hud.Model",
+        "Unity.ugui"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

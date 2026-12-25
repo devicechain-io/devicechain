@@ -21,15 +21,22 @@ var (
 	gatewayAnswersAlive chan struct{}
 )
 
+// startGatewayFeedback builds the feedback and runs it until stopGatewayFeedback.
+//
+// 🔑 THE RUN OWNS ITS VALUES. The goroutine is handed the feedback, its context and its own
+// done channel, and never reads the package variables, which the next start rewrites. A start
+// that finds a previous run (a start retried after a failed one) ends it first, so a run is
+// never orphaned with its stop func lost.
 func startGatewayFeedback(nmgr *messaging.NatsManager) {
-	GatewayAnswers = messaging.NewGatewayFeedback(messaging.NewGatewayNoticePublisher(
+	stopGatewayFeedback()
+	feedback := messaging.NewGatewayFeedback(messaging.NewGatewayNoticePublisher(
 		func() *nats.Conn { return nmgr.Conn() }, Microservice.InstanceId))
 	ctx, cancel := context.WithCancel(context.Background())
-	gatewayAnswersStop = cancel
-	gatewayAnswersAlive = make(chan struct{})
+	alive := make(chan struct{})
+	GatewayAnswers, gatewayAnswersStop, gatewayAnswersAlive = feedback, cancel, alive
 	go func() {
-		defer close(gatewayAnswersAlive)
-		GatewayAnswers.Run(ctx)
+		defer close(alive)
+		feedback.Run(ctx)
 	}()
 }
 

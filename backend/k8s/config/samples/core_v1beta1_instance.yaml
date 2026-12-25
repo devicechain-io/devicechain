@@ -2,7 +2,7 @@
 # cluster it created. dcctl writes and reads this resource; an operator rarely needs to. provider,
 # cluster and managed are immutable once set (the API server refuses a change), because
 # `dcctl destroy` reads them to decide which cluster to act on and whether it may delete it.
-apiVersion: core.devicechain.io/v1beta1
+apiVersion: core.devicechain.io/v1
 kind: Instance
 metadata:
   name: instance-sample

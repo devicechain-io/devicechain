@@ -1,0 +1,22 @@
+{
+  "title": "Konsole durchsuchen",
+  "placeholder": "Seiten, Namen oder Tokens suchen",
+  "instructions": "Geben Sie einen Suchbegriff ein. Wählen Sie mit den Pfeiltasten ein Ergebnis und öffnen Sie es mit der Eingabetaste.",
+  "actions": "Aktionen",
+  "pages": "Seiten",
+  "newDashboard": "Neues Dashboard",
+  "newDevice": "Neues Gerät",
+  "switchTheme": "Farbschema wechseln",
+  "lightTheme": "Zum hellen Farbschema wechseln",
+  "darkTheme": "Zum dunklen Farbschema wechseln",
+  "results": "Suchergebnisse",
+  "searching": "Ressourcen werden durchsucht…",
+  "unavailable": "Einige Ressourcen konnten nicht durchsucht werden.",
+  "limited": "In einigen Listen kann es weitere Treffer geben.",
+  "empty": "Keine Treffer gefunden.",
+  "resultsReady": "Ergebnisse aktualisiert.",
+  "moveKeys": "↑ ↓ Auswählen",
+  "openKey": "Eingabe Öffnen",
+  "closeKey": "Esc Schließen",
+  "keywordsDeviceProfiles": "Regeln, Metriken, Befehle"
+}

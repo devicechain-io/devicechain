@@ -36,7 +36,18 @@ NAME   PROVIDER   CLUSTER           PROFILE   REQUESTED   OPERATION   READY   RU
 prod   local      kind-devicechain  default   v1.0.3      Ready       True    v1.0.3    12d
 ```
 
-## Desplegando con Helm
+<a id="desplegando-con-helm"></a>
+
+## Instalación con dcctl {#deploying-with-helm}
+
+Sigue la [guía de instalación](./bootstrap.md) para preparar el clúster y crear una
+instancia. El [instalador de terminal](./install-terminal-ui.md) te guía por los
+mismos comandos.
+
+```bash
+dcctl install local --compact
+dcctl bootstrap local devicechain --host localhost --no-tls
+```
 
 El chart en `deploy/helm/devicechain` renderiza:
 
@@ -53,7 +64,7 @@ Eliges qué servicios ejecutar con un perfil con nombre o con un conjunto explí
 | Perfil | Áreas funcionales |
 |---|---|
 | `default` | user-management, device-management, event-sources, event-management, device-state, dashboard-management, command-delivery, notification-management, event-processing, update-management — el sistema estándar, y a lo que resuelve un perfil sin establecer |
-| `full` | todo lo que incluye esta compilación: `default`, más `ai-inference`, `outbound-connectors`, `mcp`, `sparkplug-ingest`, `lwm2m-ingest`, `automation` — las áreas que `default` deja fuera porque cada una conlleva una decisión que conviene tomar deliberadamente (una clave de proveedor de pago, una superficie de salida, una API orientada a agentes, un transporte de dispositivos Sparkplug B o LwM2M que abre su propio puerto de entrada, una vista previa) |
+| `full` | todo lo que incluye esta compilación: `default`, más `ai-inference`, `outbound-connectors`, `mcp`, `sparkplug-ingest`, `lwm2m-ingest`, `automation` — las áreas que `default` deja fuera porque cada una conlleva una decisión que conviene tomar deliberadamente (una clave de proveedor de pago, una superficie de salida, una API orientada a agentes, un transporte de dispositivos Sparkplug B o LwM2M que abre su propio puerto de entrada, la habilitación de la gestión de intenciones) |
 | `telemetry` | user-management, device-management, event-sources, event-management, device-state, dashboard-management |
 | `ingest-only` | user-management, device-management, event-sources |
 
@@ -65,16 +76,14 @@ tokens de inicio de sesión. Las áreas que almacenan credenciales de integraci�
 las suyas con ella. Sin la clave, el chart falla el renderizado en lugar de dejar que
 `user-management` entre en crash-loop.
 
-Genera un valor (`openssl rand -base64 32`), consérvalo y pasa el **mismo** valor en cada
-instalación y actualización. Una clave nueva vuelve ilegibles los secretos ya almacenados bajo
-la anterior, e impide que nadie inicie sesión. `dcctl bootstrap` acuña esta clave y la deposita
-en escrow por ti; solo tienes que suministrarla tú cuando manejas el chart directamente.
+En una instalación nueva, `dcctl bootstrap` genera la clave y, de forma predeterminada, guarda una copia en custodia (`--no-escrow` lo desactiva). `dcctl upgrade`
+reutiliza la misma clave. Cambiarla impide leer los secretos almacenados e iniciar sesión.
 
 El chart guarda la clave en `dci-<id>-root-key`. Solo montan ese Secret las áreas habilitadas
-que abren el almacén de secretos o derivan claves para credenciales. Si proporcionas la configuración
-en línea, el chart crea el Secret con el valor de los ejemplos de abajo. Para gestionar el Secret
-tú mismo, créalo en `dci-<id>` con `immutable: true` y una entrada `rootKey` que contenga la misma clave de 32 bytes
-codificada en base64 y establece `instance.existingRootKeySecret=dci-<id>-root-key`.
+que abren el almacén de secretos o derivan claves de credenciales. El chart puede generar
+el Secret de `instance.config.infrastructure.secrets.rootKey`. Una clave externa usa
+`instance.existingRootKeySecret=dci-<id>-root-key`, con `immutable: true` y la clave original
+de 32 bytes codificada en base64 bajo `rootKey` en el espacio de nombres de la instancia.
 
 El chart necesita conectarse al clúster para comparar la clave proporcionada con las copias
 desplegadas. Argo CD, `helm template | kubectl apply` y `--dry-run` del lado del cliente
@@ -99,46 +108,13 @@ Las áreas que usan la clave raíz leen `instance`. Las demás áreas que montan
 leen `instance-runtime`, que contiene la misma configuración sin la clave raíz. Las áreas con su
 propio Secret de configuración reducida, como `automation`, se configuran por separado. Una edición
 manual no reinicia los pods, así que reinicia los Deployments afectados. Si la configuración está
-administrada por dcctl o Helm, usa preferentemente `dcctl upgrade` o `helm upgrade` para volver a
-generar ambas entradas y reiniciar los pods de forma gradual.
+administrada por `dcctl`, usa `dcctl upgrade` para volver a generar ambas entradas y reiniciar los pods de forma gradual.
 
-```bash
-DC_ROOT_KEY="$(openssl rand -base64 32)"   # genérala UNA vez, y consérvala
+### Versiones publicadas {#released-version}
 
-helm install dc deploy/helm/devicechain \
-  --set instance.id=devicechain \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY"
+Elige una versión siguiendo los [pasos para instalar una versión específica](./releases-and-upgrades.md#installing-a-specific-version).
 
-# Ejecuta un conjunto menor de servicios. Todos los perfiles necesitan la clave
-# raíz, también los más pequeños.
-helm install dc deploy/helm/devicechain --set profile=telemetry \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY"
-```
-
-### Instalar una versión publicada {#released-version}
-
-Para instalar una versión publicada, fija la etiqueta de imagen a una versión. Las imágenes
-publicadas son públicas en `ghcr.io/devicechain-io`, así que no hace falta construir nada
-localmente. Sustituye `<version>` por una etiqueta realmente publicada; la
-[página de versiones](https://github.com/devicechain-io/devicechain/releases) las lista.
-
-```bash
-helm install dc deploy/helm/devicechain \
-  --set instance.id=devicechain \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY" \
-  --set image.tag=<version>
-```
-
-[Versiones y actualizaciones](./releases-and-upgrades.md) explica el modelo de versionado y el
-procedimiento de actualización. Cómo actualizas depende de cómo se creó la instancia:
-
-- **Una instancia que arrancaste con bootstrap** requiere dos comandos. `dcctl install` mueve el
-  operador, que pertenece al clúster. `dcctl upgrade` mueve el bróker y el almacén de eventos de
-  la instancia, su documento de configuración y su versión desplegada, que pertenecen a la
-  instancia. El operador no forma parte del chart, así
-  que algo externo al chart tiene que moverlo.
-- **Una instancia gobernada solo desde el chart** requiere `helm upgrade`, con tus valores
-  [trasladados a mano](./releases-and-upgrades.md#chart-only-upgrade).
+Para actualizar, consulta [Actualizaciones progresivas](./releases-and-upgrades.md#rolling-upgrades). Si instalaste la instancia directamente con Helm, consulta [Actualizar una instalación existente de Helm](./releases-and-upgrades.md#chart-only-upgrade).
 
 ### Reglas de selección de servicios {#selection-rules}
 
@@ -151,11 +127,11 @@ instalación, no después de que los pods entren en crash-loop. Los valores se v
 
 ## Ejecutor dentro del clúster (Preview) {#in-cluster-executor}
 
-Preview: el ejecutor se instala y verifica, pero no ejecuta operaciones en esta versión.
-Cada solicitud ejecutable se rechaza con `NotExecutableInThisBuild`. Las instancias existentes
-no cambian. `dcctl install` añade las definiciones `ExecutorEnrollment` e `InstanceOperation`;
-no registra ni despliega un ejecutor. Como en cada versión, un dcctl anterior rechaza un clúster
-cuyas definiciones haya actualizado un `dcctl install` de la versión 1.9.
+`dcctl install` añade las definiciones en vista previa `ExecutorEnrollment` e `InstanceOperation`.
+Para desplegar el ejecutor hay que registrarlo expresamente. En esta versión, DeviceChain no
+envía solicitudes `InstanceOperation` y el ejecutor no ejecuta ninguna acción. Si una solicitud
+supera las demás comprobaciones, se rechaza con `NotExecutableInThisBuild`. Como en cada versión,
+un dcctl anterior rechaza un clúster cuyas definiciones haya actualizado un `dcctl install` de la versión 1.9.
 
 Un administrador del proveedor puede registrar un propietario y una imagen fijada por su
 resumen SHA-256. El registro exige un archivo de custodia cuya huella coincide con la clave raíz
@@ -207,9 +183,9 @@ dcctl executor releases allow --kube-context prod
 
 Un `dcctl` publicado lleva el digest del chart de su versión y de cada imagen que la versión
 publicó; `dcctl version` muestra el digest de esa lista en su línea `manifest:`. La aprobación
-los registra en `ExecutorEnrollment/cluster` bajo `spec.approvedReleases`, de modo que el
-ejecutor despliega por digest y nunca por etiqueta. Un `dcctl` que no es una compilación de
-versión no lleva esa lista y se niega a aprobar nada. Una aprobación no se puede editar ni
+los registra en `ExecutorEnrollment/cluster` bajo `spec.approvedReleases`. El ejecutor consulta
+esas aprobaciones al validar las solicitudes. Una compilación de desarrollo de `dcctl` carece de
+digests de publicación y rechaza las aprobaciones de versiones. Una aprobación no se puede editar ni
 eliminar: aprobar de nuevo la misma versión con los mismos digests no cambia nada, y con
 digests distintos se rechaza. Para empezar de cero, cancela el registro y vuelve a registrar.
 Volver a registrar conserva las aprobaciones.
@@ -223,12 +199,32 @@ rechazado en el registro, pero puede haber apuntado ya el ejecutor a su propia i
 marca `ProtocolUnsupported`; vuelve a ejecutar el `dcctl executor enroll` de esta versión para
 restaurarlo.
 
-`bootstrap` y `upgrade` rechazan una instancia con una InstanceOperation no terminal;
-`destroy` avisa y continúa para permitir la recuperación. Espere la decisión del ejecutor
-o use `dcctl executor unenroll --force`, que también cierra solicitudes pendientes si no hay un
-ejecutor registrado. El rechazo indica `kubectl delete instanceoperation <name>` para cada solicitud
-como otra solución. Es detección, no un bloqueo. AB6 no cubre `dcctl install`: prepara un clúster,
-y esta Preview rechaza las solicitudes Install de todos modos.
+`bootstrap`, `upgrade`, los cambios de área, `destroy`, `instances release` e `instances reclaim`
+se detienen ante operaciones InstanceOperation incompatibles, incluso sin registro. Solo `Refused`,
+`Failed` y `Succeeded` en los protocolos 1 y 2 son estados finales, y solo cuando el protocolo del
+ejecutor registrado en la decisión también es 1 o 2. `dcctl install` no está exento: sustituye
+requisitos previos que comparten todas las instancias, así que se detiene ante una InstanceOperation
+incompatible en cualquier instancia y ante cualquier instancia cuyo estado de infraestructura
+controla el destino. Detén el envío de solicitudes antes de cancelar el registro. `dcctl executor unenroll --force` solo puede rechazar solicitudes
+de esos protocolos con fase vacía o `Pending`. Si el protocolo es más reciente o el destino
+controla el estado de la infraestructura, usa la versión correspondiente.
+
+Si el ejecutor ha desaparecido definitivamente, sigue las instrucciones de `dcctl executor unenroll --help`.
+Impide los reinicios, verifica que todo se haya detenido y concilia el estado antes de retirar una
+operación huérfana. Archívala y exige que coincidan su UID y resourceVersion al eliminarla.
+El vencimiento del Lease por sí solo no demuestra que se haya detenido el trabajo.
+
+Estos comandos también leen el ConfigMap `dcctl-infra-custody` del espacio de nombres del
+operador (`dc-k8s-system`). Ninguna versión lo escribe todavía. Su formato es `version: "1"` más
+una entrada `instance.<nombre>: target` por cada instancia cuyo estado de infraestructura controla
+el destino. Si el ConfigMap no existe, nada cambia. Si incluye la instancia, indica una versión,
+clave o propietario que esta versión no conoce, contiene `binaryData` o no se puede leer, el
+comando se detiene. No lo crees ni lo edites a mano.
+
+Un clúster sin la definición `InstanceOperation` solo supera estas comprobaciones después de que
+dcctl confirme que la definición no existe, lo que requiere el permiso `get` sobre
+`customresourcedefinitions`. Si la definición existe pero no se sirve la versión de la API de este
+dcctl, o no se puede leer la confirmación, el comando se detiene.
 
 ### Solicitudes Bootstrap {#executor-bootstrap-requests}
 
@@ -259,8 +255,8 @@ rastrea ese espacio de nombres, así que configura tú el rastreo si las quieres
 
 | Métrica | Significado |
 | --- | --- |
-| `dc_executor_decisions_total{verdict,reason}` | Veredictos que el ejecutor escribió en una `InstanceOperation`. `verdict` es la fase escrita: `Refused` o `Running`. `reason` es `Executable`, o el motivo del rechazo: `StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget` (la solicitud nombra un registro o una instancia que ha sido sustituida, o cuya existencia no encaja con la acción), `ReleaseNotAllowed` (un Bootstrap o Upgrade cuya versión falta o no está aprobada; consulta [versiones aprobadas](#executor-approved-releases)), `BootstrapInputInvalid` o `BootstrapDigestMismatch` (un Bootstrap cuyo bloque falta, nombra algo que el ejecutor no conoce o no es el que nombra su digest declarado; consulta [solicitudes Bootstrap](#executor-bootstrap-requests)) o `NotExecutableInThisBuild`. En esta versión Preview ninguna acción es ejecutable, así que toda solicitud válida termina `Refused` con `NotExecutableInThisBuild`: es el estado estable esperado, no un fallo. Un aumento de `ReleaseNotAllowed` significa que las solicitudes nombran una versión no aprobada, o cuyo `imageVersion` nombra otra versión; aprueba la versión o corrige la solicitud. Un aumento de `BootstrapInputInvalid` o `BootstrapDigestMismatch` significa que las solicitudes Bootstrap llevan opciones que este ejecutor no acepta, u opciones distintas de las que nombra su digest; envía una nueva solicitud con el bloque deseado. Un aumento de cualquier otro motivo de rechazo significa que se envían solicitudes contra un registro o una instancia obsoletos; envía una nueva. |
-| `dc_executor_operations_skipped_total{reason}` | Operaciones que el ejecutor dejó intactas porque debe atenderlas un ejecutor más nuevo: `protocol` (la solicitud exige un protocolo más reciente que el de este ejecutor) o `action` (una acción que este ejecutor no conoce). Cero en un clúster con la imagen del ejecutor al día. Un aumento significa que solicitudes de un `dcctl` más reciente esperan a que se actualice el ejecutor: vuelve a ejecutar `dcctl executor enroll` con la imagen nueva. |
+| `dc_executor_decisions_total{verdict,reason}` | Cuenta los veredictos `Refused` que esta versión escribe en los recursos `InstanceOperation`. La etiqueta `reason` indica si falló la comprobación del registro o de la instancia de destino (`StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget`), la de [aprobación de la versión](#executor-approved-releases) (`ReleaseNotAllowed`) o la de [los parámetros de Bootstrap](#executor-bootstrap-requests) (`BootstrapInputInvalid`, `BootstrapDigestMismatch`). Las solicitudes que superan la validación se rechazan con `NotExecutableInThisBuild`. |
+| `dc_executor_operations_skipped_total{reason}` | Operaciones que el ejecutor dejó intactas porque la solicitud indica un protocolo más reciente (`protocol`) o una acción desconocida (`action`). |
 | `dc_executor_status_writes_total{kind,result}` | Intentos de escribir el estado de una `InstanceOperation` o una `ExecutorEnrollment` (`kind`), por `result`: `success`, `conflict` (otro escritor se adelantó; el ejecutor reintenta de inmediato) o `error`. Algún conflicto ocasional es normal. Una tasa sostenida de `error` significa que el ejecutor no puede escribir el estado, por lo que las operaciones quedan sin veredicto; revisa el registro del ejecutor y su RBAC. |
 
 ## Recursos personalizados {#custom-resources}
@@ -311,8 +307,6 @@ versión las puso, así que esas se dejan pasar con una nota que nombra el mismo
 lugar de rechazarse.
 
 ### Estado de la instancia {#instance-status}
-
-El estado del despliegue basado en Pods y ReplicaSets que se describe a continuación forma parte de v1.12, actualmente en desarrollo. En v1.11 el operador deriva el estado de las cargas a partir de los Deployments.
 
 El operador escribe el `status` de una `Instance` a partir de sus Deployments, ReplicaSets y
 Pods. Al observar cambios en estas cargas, el estado sigue el despliegue mientras avanza.
@@ -472,13 +466,17 @@ capas rechazan esa edición:
 
 ### Referencias de políticas de recuperación {#recovery-references}
 
-El CRD de Instance instalado sirve `core.devicechain.io/v1` y `v1beta1`, usa `v1` para las escrituras nuevas, y el operador observa `v1`. Ambas versiones admiten los campos opcionales `spec.recovery.backupPolicyRef` y `spec.recovery.escrowPolicyRef`. Cada referencia tiene un `name` y una `version` que identifican una revisión de política. Los campos solo registran referencias. Instala el CRD de Instance actualizado y usa el `dcctl` de esta versión antes de definirlos: `dcctl` conserva el bloque cuando reescribe la declaración, pero el `dcctl` de la versión anterior rechaza las escrituras de la declaración, incluidas las del bootstrap y la actualización, cuando esta contiene `spec.recovery`.
+La versión `v1beta1` de Instance está obsoleta desde v2.0 y sigue disponible durante toda la serie v2.x. Usa `core.devicechain.io/v1` en los manifiestos de Instance. Kubernetes devuelve una advertencia de obsolescencia en las solicitudes a `v1beta1`. El operador observa `v1`, la única versión de almacenamiento.
+
+Ambas versiones admiten los campos opcionales `spec.recovery.backupPolicyRef` y `spec.recovery.escrowPolicyRef`. Cada referencia tiene un `name` y una `version` que identifican una revisión de política. Los campos solo registran referencias. Instala el CRD de Instance actualizado y usa el `dcctl` de esta versión antes de definirlos: `dcctl` conserva el bloque cuando reescribe la declaración, pero el `dcctl` de la versión anterior rechaza las escrituras de la declaración, incluidas las del bootstrap y la actualización, cuando esta contiene `spec.recovery`.
 
 ### Inventario del proveedor y planificación de adopción (Preview) {#provider-inventory}
 
-El proveedor de flota con alcance de proyecto ofrece inventario y planes de adopción de solo observación. Su contrato está en `/provider/v1/openapi.yaml`. Cada elemento del inventario indica `desiredGeneration`, `ready`, `stale` y, si existe una observación, `observedAt` y `observationAgeSeconds`. `ready` es `Unknown` cuando no hay una observación de disponibilidad vigente para la generación declarada, y el proveedor estándar considera obsoleta una observación de más de 45 segundos. La planificación de adopción entiende la versión registrada de la Instance cuando es la versión con la que se compiló el proveedor, y el catálogo de la versión anterior (`v1.14.0`). La Preview no expone acciones ejecutables.
+El proveedor de flota con alcance de proyecto ofrece inventario y planes de adopción de solo observación. Su contrato está en `/provider/v1/openapi.yaml`. Cada elemento del inventario indica `desiredGeneration`, `ready`, `stale` y, si existe una observación, `observedAt` y `observationAgeSeconds`. `ready` es `Unknown` cuando no hay una observación de disponibilidad vigente para la generación declarada, y el proveedor estándar considera obsoleta una observación de más de 45 segundos. La versión preliminar no ofrece acciones ejecutables.
 
-Para probar la Preview, compila el comando independiente `fleet-provider` desde el árbol de código fuente y sigue el README que lo acompaña. No forma parte de los artefactos de la versión y todavía no está empaquetado para su instalación.
+Para planificar una adopción, el proveedor estándar admite instancias cuya versión registrada coincide exactamente con la de su compilación, incluida la misma versión candidata. También admite `v1.14.0`, `v1.15.0`, `v1.16.0`, `v1.17.0` y `v1.18.0` si son anteriores a la versión del proveedor. Para cualquier otra versión, la planificación devuelve HTTP 422 con `ReleaseCatalogUnavailable`. Una compilación candidata devuelve ese error para otra candidata de la misma versión o para su futura versión final.
+
+A partir de v2.0, la versión preliminar se distribuye como la imagen firmada `fleet-provider`. Sigue los [pasos de instalación del chart de flota](https://github.com/devicechain-io/devicechain/tree/main/deploy/helm/devicechain-fleet#install-the-provider-api) para habilitar la API HTTPS.
 
 Una solicitud lleva un token de identidad del emisor configurado del proveedor, y la identidad necesita un permiso de proyecto como `inventory:read` o `adoption:plan`. Un token sin la reclamación `sid` se rechaza con HTTP 401, también cuando el actor de un verificador personalizado la omite. Un permiso indica la encarnación actual de la identidad, así que vuelve a conceder el acceso después de que la cuenta se elimine y se vuelva a crear, se deshabilite y se rehabilite, se cierren todas sus sesiones o se establezca o restablezca su contraseña o su segundo factor. Un token emitido antes del cambio conserva su encarnación anterior y funciona hasta que caduca.
 

@@ -81,11 +81,9 @@
 // accepted. Every other adopter's components stop wholly before or wholly after the three,
 // which is why a single Stop call fits them and not this one.
 //
-// It was left on its own wiring rather than converted, and the alternative is written down
-// here because it will be proposed again: hooks in the downward gaps, symmetric with
-// AfterRdb and AfterNats. That is a real design, but today it would have one caller for one
-// of the two hooks and none for the other — and the way to earn it is a second service that
-// wants the same gap, not a first one that can be made to fit.
+// It was left on its own wiring rather than converted. command-delivery needs the same gap
+// after GraphQL, for a record that must outlive the last request, so that gap has a hook
+// (OnGraphQLStopped). The other one, between NATS and Rdb, has no caller and no hook.
 package service
 
 import (
@@ -95,6 +93,7 @@ import (
 	"time"
 
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
+	"gorm.io/gorm"
 
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -112,6 +111,9 @@ type RdbSpec struct {
 
 	// Migrations is the service's own migration chain.
 	Migrations []*gormigrate.Migration
+
+	// AfterMigrations is rdb.RdbManager.AfterMigrations.
+	AfterMigrations func(context.Context, *gorm.DB)
 
 	// Instance is the instance-level datastore this manager opens.
 	//
@@ -264,6 +266,9 @@ type Service struct {
 	// probes is the HTTP surface when the Spec asked for no GraphQL plane, and nil
 	// otherwise. It is not in Managers because nothing outside this package drives it.
 	probes *probeServer
+
+	// graphQLStopped is the step OnGraphQLStopped set, or nil.
+	graphQLStopped func(context.Context)
 
 	safetyGatesOnce sync.Once
 	safetyGates     *governance.SafetyGates
@@ -434,10 +439,27 @@ func (s *Service) Start(ctx context.Context) error {
 	})
 }
 
+// OnGraphQLStopped sets one step for the first downward gap of Stop: it runs once the GraphQL
+// server has stopped, so every request it accepted has finished, and while the broker and the
+// database are still up. It is for state that must outlive the last request. If the GraphQL
+// server could not join its requests, Stop returns that error and the step does not run. A
+// service without a GraphQL server has no such gap, and the step does not run there either.
+// Call it before Stop, from the same callback.
+func (s *Service) OnGraphQLStopped(step func(context.Context)) { s.graphQLStopped = step }
+
 // Stop stops the managers in the reverse order.
 func (s *Service) Stop(ctx context.Context) error {
 	return s.reverse(ctx, "stopping", func(c core.LifecycleComponent) func(context.Context) error {
-		return c.Stop
+		if s.graphQLStopped == nil || c != core.LifecycleComponent(s.GraphQL) {
+			return c.Stop
+		}
+		return func(ctx context.Context) error {
+			if err := c.Stop(ctx); err != nil {
+				return err
+			}
+			s.graphQLStopped(ctx)
+			return nil
+		}
 	})
 }
 
@@ -530,6 +552,7 @@ func newRdbManager(ms *core.Microservice, spec *RdbSpec) *rdb.RdbManager {
 	m := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), spec.Migrations, spec.Instance, spec.Config)
 	m.Mode = spec.Mode
 	m.RuntimeGrants = spec.RuntimeGrants
+	m.AfterMigrations = spec.AfterMigrations
 	return m
 }
 

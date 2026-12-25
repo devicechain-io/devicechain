@@ -7,8 +7,8 @@ title: Tenant Deletion
 
 Deleting a tenant is a lifecycle, not a single action. The delete immediately disables the tenant
 and marks it as deleting, preventing ordinary users from obtaining new tenant access tokens. The
-tenant's data is reclaimed afterwards, in the background, and the tenant's token does not become
-available for reuse until that finishes.
+tenant's data is erased in the background. **Deletion permanently retires the tenant token.**
+A replacement needs a fresh token, regardless of capitalization. It can keep the display name.
 
 Removing the required memberships blocks those users' tenant sign-in and refresh-token exchanges;
 it does not end their instance-wide sign-in sessions. Already-issued human access tokens (JWTs)
@@ -31,7 +31,7 @@ Before deleting a tenant, export any billing history you need with `dcctl usage 
 | **Immediately** | The tenant is disabled and marked as deleting, and the deletion time is recorded. Ordinary tenant sign-in and refresh-token exchanges are blocked; already-issued human JWTs can remain valid until expiry (15 minutes from issuance by default). A kill event is published for automated actions. New device connections, new ingest and new command dispatch are refused within about a minute. |
 | **Within a minute or two** | A background coordinator begins reclaiming the tenant's data from every storage system that holds it, and keeps going until each one reports that it holds nothing. |
 | **Once every storage system has stayed clean for the settle window** (five minutes by default) | The deletion is recorded as [erased](#erased-signal): the platform stands behind the statement that the tenant's data is gone. The token is still held. |
-| **After at least 12 hours** | The tenant's record is removed and its token becomes available again. |
+| **After at least 12 hours** | The tenant row is removed. The deletion record keeps the token reserved. |
 
 The delete itself is idempotent. Deleting a tenant that does not exist, or one that is already
 being deleted, succeeds and changes nothing, so you can re-run a teardown script that half failed.
@@ -42,10 +42,9 @@ tenant. Removing a membership blocks new tenant sign-in and token refresh for th
 does not invalidate an already-issued access token.
 :::
 
-## Why the token is held for 12 hours {#token-hold}
+## Why completion takes at least 12 hours by default {#token-hold}
 
-The tenant's data is typically gone within the first minute or two. The **token** is what stays
-reserved, and two separate waits must pass before the platform reports the deletion finished.
+The coordinator keeps sweeping through two waits before it reports the deletion finished.
 
 **Every storage system must report clean, and keep reporting clean.** One clean answer is not
 enough: a sweep can finish just as a write that was already in flight lands behind it. The platform
@@ -54,14 +53,8 @@ whenever a pass still finds something to erase.
 
 **No connection from before the delete may still be able to write.** A device that was already
 connected keeps its broker credential until that credential expires, up to 12 hours. Its credentials
-have been erased, so it cannot reconnect, but the existing connection survives. Releasing the token
-before then would let a straggler's writes land under a name that a *new* tenant could then be
-created at, and inherit. Preventing that is the point of the whole process, so the wait matches the
-credential lifetime and is measured from when the last storage system finished erasing the tenant's
-data, after which no new credential can be issued for it.
-
-Until both waits have passed, the token stays taken. Creating a tenant at it returns an error saying
-so.
+have been erased, so it cannot reconnect, but the existing connection survives. The hold covers
+late writes and starts when the last store finishes erasing the tenant's data.
 
 ## What is erased {#erased}
 
@@ -87,8 +80,7 @@ data, so a deletion does not touch them.
 **LwM2M device identities.** Each LwM2M DTLS-PSK identity is bound to a tenant and an external id in
 the lwm2m-ingest configuration. After deleting a tenant, remove its identities from that
 configuration: for an instance installed with `dcctl`, remove them from the file passed as
-`--lwm2m-identities` and run `dcctl upgrade --lwm2m-identities` with it (or `--withdraw-lwm2m-identities` if none remain). Otherwise the bindings stay in place and
-apply to any tenant later created at the same token.
+`--lwm2m-identities` and run `dcctl upgrade --lwm2m-identities` with it (or `--withdraw-lwm2m-identities` if none remain). Otherwise the obsolete bindings remain configured.
 
 ## What is deliberately kept {#retained}
 
@@ -113,6 +105,9 @@ are also subject to that store's own lifecycle rules. With
 provider are pruned to the same window while the cluster runs; if the cluster is deleted before
 it has deleted them, they stay at the provider, with that data, until you delete them there.
 
+**After a restore**, a token first used after the recovery point may be missing. Keep creation
+paused until you reconcile the registry, reservations and deletion history for the same storage.
+
 ### The audit journal {#audit}
 
 Every change to an entity is recorded in an audit journal: when it happened, which table, which
@@ -132,17 +127,15 @@ match a hash back to one, which would be erasure in name only.
 After a deletion, a journal entry for that tenant still shows the shape of what happened ("three
 devices deleted at 14:02") with nobody named. That is the retention working, not data missing.
 
-The kept entries are filed under the deletion rather than under the tenant's token, so a new tenant
-created later with the same token starts with an empty journal. The deletion record's
+The kept entries are filed under their deletion. The deletion record's
 `retainedAuditTenant` field is the value they are filed under: pass it as the `tenant` filter of the
 admin API's `auditEvents` query to read that deletion's entries in the administrative journal.
 
 In the console, open **Admin → Audit** and use the tenant filter. It lists each completed deletion as
 `<token> (deleted <date>)`, and choosing one shows the entries kept for that deletion.
 
-A tenant created with a deleted tenant's token also does not inherit that tenant's sessions. A refresh
-token issued in an earlier second than the new tenant was created is refused, for every caller, so someone who was signed
-in to the earlier tenant has to sign in again.
+For tokens reused before the upgrade, refresh tokens issued in a second before the current
+tenant was created are refused.
 
 :::warning Sign-in records belong to no tenant, and are not reached
 A former member's sign-in history survives a tenant deletion. If your obligations extend to sign-in
@@ -157,7 +150,7 @@ deletion. What a deletion does cover is everything a member did *inside* the ten
 Two smaller limits, for completeness:
 
 - A former member who tries to sign in to the tenant *after* its deletion completes creates a new
-  record naming them, under a token that may by then belong to someone else.
+  record naming them under the retired token.
 - A journal entry about a person's own profile still records which account was changed. Accounts are
   not owned by a tenant and are not deleted with it, so an operator with access to both can still
   connect the two. What is destroyed is the name in the journal, not the existence of the account it
@@ -172,9 +165,8 @@ record.
   clean, continuously for the whole settle window. This is the platform's statement that the
   tenant's data is gone, and `lastVerifiedAt` is the last pass that confirmed it. It is the moment to
   quote when someone asks when an erasure request was fulfilled, with the caveat below.
-- **Complete** (`completedAt`): the token has also been held for the full token hold and has been
-  released. This follows `erasedAt` by roughly the token hold, 12 hours by default. **Only
-  `completedAt` is final.**
+- **Complete** (`completedAt`) means both waits have elapsed and the tenant row is gone.
+  The hold defaults to 12 hours. **Only `completedAt` is final.**
 
 `erasedAt` is a standing claim, not a log entry, and it is made only when everything agrees. If any
 one storage system still holds data, is unreachable, or has erased something on the latest pass, the
@@ -205,8 +197,8 @@ dcctl tenant-deletion status acme --email ops@example.com --password "$PASSWORD"
 ```
 
 `--wait` polls until the claim stands and fails when `--timeout` passes first. `--until complete`
-waits for the token release instead. A token with no deletion record is an error, never a success.
-Because a token can be reused, the command never reports "the newest record for the token": a tenant
+waits for completion. A token with no deletion record is an error. Older versions allowed
+reuse, so the command checks the registry first. A tenant
 that is being deleted is bound to its own deletion (its current epoch, which exists from the moment
 of the delete), a tenant that is not being deleted is an error, and once the tenant is gone the
 newest completed deletion is reported with its epoch printed. `--epoch` binds to one specific
@@ -279,7 +271,7 @@ with no tenant label, because a series named for a tenant would outlive the eras
 - `devicechain_usermanagement_tenant_purge_completed_total`, `tenant_purge_failures_total`,
   `tenant_purge_duration_seconds` and `tenant_purge_clean_duration_seconds`: deletions completed;
   times the coordinator could not carry a deletion through a pass (it retries on the next one); the
-  time from deletion to token release; and the time from deletion to the last store reporting clean.
+  time from deletion request to completion, and the time from deletion to the last store reporting clean.
   The last excludes the settle and token-hold waits, so it measures the erasure itself.
 
 Three alerts use them. `TenantPurgeStoreFailing` fires when a store has returned an error for an
@@ -329,8 +321,7 @@ time spent inside the stores. They leave out three things:
 - **The waiting.** The data is established as [erased](#erased-signal) once every system has
   been clean for the settle window, so with the defaults the time from the delete to `erasedAt` is
   the coordinator's first pass (it runs every minute) plus the 16 seconds plus five minutes. The
-  token is released 12 hours after the last system went clean. Both waits are configuration, not
-  work.
+  deletion completes 12 hours after the last system went clean. Both waits are configurable.
 - **A real cluster.** This was one server of each kind with no replication. Replicated streams,
   remote storage and other tenants' traffic will cost more. The broker and key-value figures are
   best read as lower bounds.
@@ -348,17 +339,15 @@ the default".
 |---|---|---|
 | `intervalSeconds` | `60` | How often the coordinator runs. A **negative value disables it** entirely. |
 | `settleSeconds` | `300` | How long every storage system must keep reporting clean. Must be greater than 140. |
-| `tokenHoldSeconds` | `43200` | How long a deleted token stays reserved, measured from when the last storage system finished erasing the tenant's data. |
+| `tokenHoldSeconds` | `43200` | Minimum wait before completion, measured from the last storage system finishing erasure. |
 
 Disabling the coordinator is a supported operational lever, for example during a maintenance window
 in which nothing should be deleting rows. It is safe: pending deletions stay pending rather than being
-lost, and no token is released while it is off.
+lost.
 
 **The two windows cannot be disabled.** A negative value for either is rejected when the
 configuration loads, rather than taking effect. Turning off the settle window would mean declaring data erased without ever
-having observed it gone. Turning off the token hold would release a name while a pre-existing session
-could still write under it. Lowering `tokenHoldSeconds` is a real choice, since a deleted tenant's
-name is unavailable for that long, but it is a choice about correctness, not tidiness.
+having observed it gone. Shortening `tokenHoldSeconds` risks missing writes from existing sessions.
 
 ## During a deletion {#during}
 
@@ -385,9 +374,8 @@ transaction as the write it refuses.
 
 This is what makes the guarantee an erasure rather than a cleanup: reclaimed rows cannot come back to
 stay, even if everything that was supposed to stop the traffic earlier failed. A late write is swept
-again, and the deletion does not complete until the writes have stopped. The refusal is lifted only
-when the deletion completes, which is also when the token is released, so a new tenant created at
-that token writes normally from its first request.
+again, and the deletion does not complete until the writes have stopped. Both databases keep
+refusing writes for the retired token after the deletion completes.
 
 A refused write is not retried. A service that meets the refusal while handling a message from a
 stream acknowledges the message on the delivery it arrived on and records nothing about it: no dead

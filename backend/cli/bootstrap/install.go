@@ -133,6 +133,10 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 			return err
 		}
 	}
+	catalogue, err := claimReadinessCatalogue(opts.ImageRegistry, pins)
+	if err != nil {
+		return err
+	}
 	run := runFrom(ctx)
 	opts.CreateCluster = true
 	run.enter(installflow.StepInstallCluster)
@@ -142,7 +146,7 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	}
 
 	st := installState(binding, provider.Name(), opts)
-	st.releaseImagePins = pins
+	st.releaseImagePins, st.releaseCatalogue = pins, catalogue
 	settings := installSettingsFor(st)
 
 	// 🔴 CHECKED BEFORE THE FIRST LINE IS PRINTED, INCLUDING UNDER --dry-run. The
@@ -184,6 +188,13 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	// The cluster stage may have written new credentials (kind's client key).
 	if err := run.refreshKubeconfigSecrets(ctx); err != nil {
 		return err
+	}
+	// The claim itself can create a namespace and writes a Lease. Check the cutover
+	// before taking it, then check again under the claim with the other v2 prerequisites.
+	if !st.DryRun && isV2Build(st.DcctlVersion) {
+		if err := precheckCutoverBeforeInstallClaim(ctx, st.KubeContext); err != nil {
+			return err
+		}
 	}
 	run.enter(installflow.StepInstallClaim)
 	if err := claimForInstall(ctx, st); err != nil {
@@ -287,15 +298,6 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	}
 	run.recordIs(installflow.RecordUnchanged)
 	run.enter(installflow.StepInstallCredentials)
-	// After the refusals, so a refused install (an older dcctl over a newer cluster) does not
-	// restamp this machine's record of the cluster with the dcctl it refused.
-	if err := WriteClusterRecord(ClusterRecord{
-		UID: uid, Cluster: binding.Cluster, KubeContext: binding.KubeContext, Managed: binding.Managed,
-		FirstSeenAt: time.Now().UTC(), DcctlVersion: opts.DcctlVersion,
-	}); err != nil {
-		c.println(color.YellowString("warning: could not record what is known about cluster %s (%v).",
-			binding.Describe(), err))
-	}
 
 	c.doing("settling the cluster's credentials")
 	live, err := clusterArchivePath(ctx, dyn, infraNamespace, RdbClusterName)
@@ -322,6 +324,19 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	if err := checkRelationalStoreOwner(ctx, st.KubeContext); err != nil {
 		return err
 	}
+	tf, err := prepareClusterPrereqs(ctx, st, clusterVars)
+	if err != nil {
+		return err
+	}
+	// After the refusals, so a refused install (an older dcctl over a newer cluster) does not
+	// restamp this machine's record of the cluster with the dcctl it refused.
+	if err := WriteClusterRecord(ClusterRecord{
+		UID: uid, Cluster: binding.Cluster, KubeContext: binding.KubeContext, Managed: binding.Managed,
+		FirstSeenAt: time.Now().UTC(), DcctlVersion: opts.DcctlVersion,
+	}); err != nil {
+		c.println(color.YellowString("warning: could not record what is known about cluster %s (%v).",
+			binding.Describe(), err))
+	}
 	// 🔴 BUILT BEFORE THE INSTALL RECORD IS OPENED, not inside it. On --build this
 	// is a ko build measured in minutes, and the preflight treats `ko` as OPTIONAL
 	// — so a developer without it fails here. Inside the applying→installed bracket
@@ -336,20 +351,24 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	if err := buildOperatorImageForInstall(ctx, st); err != nil {
 		return err
 	}
-	if err := stillHoldsTheCluster(ctx, st, "preparing the infrastructure namespace"); err != nil {
-		return err
-	}
-	if err := ensureInfraNamespace(ctx, typed, infraNamespace); err != nil {
+	// Image preparation can take minutes. The Lease does not stop dispatch.
+	if err := RefuseForPendingOperation(ctx, dyn, "", "an install"); err != nil {
 		return err
 	}
 	// A move to v2 repeats its whole entry gate once the preparation (an image build, minutes
-	// on --build) is done, and BEFORE the credentials and the alert routing are written: a gate
+	// on --build) is done, and BEFORE the namespace, credentials and alert routing are written: a gate
 	// refusing after those would leave the cluster changed by a run that was refused. The
 	// storage recheck below still holds the apply to the CRD judged here.
 	if isV2Build(st.DcctlVersion) {
 		if _, err := precheckV2Install(ctx, dyn, typed, st, st.instanceStorageNewInstall); err != nil {
 			return err
 		}
+	}
+	if err := stillHoldsTheCluster(ctx, st, "preparing the infrastructure namespace"); err != nil {
+		return err
+	}
+	if err := ensureInfraNamespace(ctx, typed, infraNamespace); err != nil {
+		return err
 	}
 	run.enter(installflow.StepInstallWriteIntent)
 	if err := stillHoldsTheCluster(ctx, st, "writing this cluster's credentials"); err != nil {
@@ -387,7 +406,8 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	if err := stillHoldsTheCluster(ctx, st, "recording that the install is applying"); err != nil {
 		return err
 	}
-	if err := markInstallApplying(ctx, typed, st.ClusterUID, st.DcctlVersion, time.Now, st.RelationalStoreMaxWALMiB); err != nil {
+	rec, err := markInstallApplying(ctx, typed, st, live, time.Now)
+	if err != nil {
 		return err
 	}
 	run.recordIs(installflow.RecordApplying)
@@ -435,7 +455,7 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	}
 	var outputs InstallOutputs
 	if err := c.runStreamed("applying cluster prerequisites (OpenTofu)", "cluster prerequisites", func() error {
-		outputs, err = applyClusterPrereqs(ctx, st, st.ClusterUID, clusterVars, infraNamespace)
+		outputs, err = applyClusterPrereqs(ctx, st, tf, clusterVars, infraNamespace)
 		return err
 	}); err != nil {
 		return err
@@ -471,18 +491,35 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	}
 	c.doing("creating the base database identity")
 	if err := withProvisionerSession(ctx, st, outputs.Rdb, func(q instanceDBQuerier) error {
-		return storeRunsWithBudget(ctx, q, outputs.Rdb.MaxConnections)
+		if err := storeRunsWithBudget(ctx, q, outputs.Rdb.MaxConnections); err != nil {
+			return err
+		}
+		d := checkpointDatabases{kubeContext: st.KubeContext, dyn: dyn, typed: typed}
+		claim := st.Claim
+		rec.resetRestoredHistory(ctx, claim, q, func(ctx context.Context, db, sql string) error {
+			rdb := outputs.Rdb
+			cl, err := dyn.Resource(clusterGVR).Namespace(rdb.Namespace).Get(ctx, rdb.ClusterName, metav1.GetOptions{})
+			if err != nil {
+				return err
+			}
+			run, err := d.primaryPSQL(cl, db)
+			if err != nil {
+				return err
+			}
+			if !canResetHistory(ctx, claim) {
+				return ErrClaimLost
+			}
+			_, err = run(ctx, sql)
+			return err
+		})
+		return nil
 	}); err != nil {
 		return c.fail("creating the base database identity", err)
 	}
 	c.done()
 
-	return finishInstall(ctx, st, provider.Name(), typed, dyn, InstallRecord{
-		ClusterUID:   st.ClusterUID,
-		DcctlVersion: st.DcctlVersion,
-		Settings:     installSettingsFor(st),
-		Outputs:      outputs,
-	}, cnpgClusterReadyTimeout, rolloutPollInterval)
+	rec.Settings, rec.Outputs = installSettingsFor(st), outputs
+	return finishInstall(ctx, st, provider.Name(), typed, dyn, rec, cnpgClusterReadyTimeout, rolloutPollInterval)
 }
 
 // finishInstall is Install's tail: record the install, wait for the relational store, and
@@ -712,7 +749,7 @@ func rehearseInstallRefusals(ctx context.Context, st *State, settings InstallSet
 		if errors.Is(ctx.Err(), context.Canceled) || errors.As(err, &status) {
 			return false, identityReadError(st.Binding.Describe(), err)
 		}
-		notRehearsed := "an install from another machine, changed settings under running instances"
+		notRehearsed := "an install from another machine, changed settings under running instances, executor operations and infrastructure state custody"
 		if backupSnapshotClass(st) != "" {
 			notRehearsed += ", an unusable VolumeSnapshotClass"
 		}
@@ -745,6 +782,9 @@ func connectAndRefuse(ctx context.Context, st *State, settings InstallSettings,
 	if err != nil {
 		return nil, nil, fmt.Errorf("connecting to cluster %s: %w", st.Binding.Describe(), err)
 	}
+	if err := precheckInstallReleases(ctx, typed, st); err != nil {
+		return nil, nil, err
+	}
 	prev, err := previousInstall(ctx, typed)
 	if err != nil {
 		return nil, nil, err
@@ -763,6 +803,11 @@ func connectAndRefuse(ctx context.Context, st *State, settings InstallSettings,
 		}
 	}
 	if err := refuseAReinstallThatWouldHurt(ctx, st, prev, settings, stateExists); err != nil {
+		return nil, nil, err
+	}
+	// Install replaces shared prerequisites. Recheck every instance under
+	// the claim, and make the same check on a connected dry run.
+	if err := RefuseForPendingOperation(ctx, dyn, "", "an install"); err != nil {
 		return nil, nil, err
 	}
 	// 🔴 BEFORE THE FIRST WRITE. A class that is missing, keeps the provider's
@@ -996,8 +1041,8 @@ func InstallCommand(provider string, b ClusterBinding) string {
 // reportInstall prints what the install left in place.
 func reportInstall(c console, st *State, provider string) {
 	c.println(color.HiGreenString("\nDeviceChain prerequisites installed"))
-	c.printf("  %s %s\n", color.WhiteString("Cluster:"), color.GreenString(st.Binding.Describe()))
-	c.printf("  %s %s\n", color.WhiteString("Kube context:"), color.GreenString(st.KubeContext))
+	c.printf("  %s %s\n", color.WhiteString("Cluster:"), color.GreenString("%s", st.Binding.Describe()))
+	c.printf("  %s %s\n", color.WhiteString("Kube context:"), color.GreenString("%s", operatorValue(st.KubeContext)))
 	c.printf("  %s %s\n", color.WhiteString("Connection budget:"),
 		color.GreenString("%d (each instance reserves its own share when it is bootstrapped)", st.MaxConnections))
 	printBackups(c, "instances on this cluster", databaseBackupsEnabled(st), backupsAreExternal(st))
@@ -1091,7 +1136,7 @@ func describeInstances(names []string) string {
 func upgradeTargetFlags(st *State) string {
 	var f string
 	if !st.Binding.Managed && st.Binding.KubeContext != "" {
-		f += " --kube-context " + st.Binding.KubeContext
+		f += " --kube-context " + operatorValue(st.Binding.KubeContext)
 	}
 	if st.ImageRegistry != "" {
 		f += " --registry " + installflow.RedactURL(st.ImageRegistry)
@@ -1110,7 +1155,7 @@ func upgradeTargetFlags(st *State) string {
 func clusterTargetFlag(b ClusterBinding) string {
 	switch {
 	case !b.Managed:
-		return " --kube-context " + b.KubeContext
+		return " --kube-context " + operatorValue(b.KubeContext)
 	case b.Cluster != "" && b.Cluster != DefaultClusterName:
 		return " --cluster " + b.Cluster
 	}

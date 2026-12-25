@@ -62,6 +62,21 @@ beforeEach(() => {
   vi.useFakeTimers();
   document.documentElement.lang = 'en';
 });
+
+it('recovers without operator input when the playlist opens during a connection loss', async () => {
+  const results: Record<string, Result | Error> = { a: new Error('network'), b: new Error('network') };
+  setup({ tokens: ['a', 'b'], results });
+  await flush();
+  expect(document.querySelector('[data-rotate-failed]')).not.toBeNull();
+
+  results.a = { loaded: boardOf('Board A') };
+  results.b = { loaded: boardOf('Board B') };
+  act(() => window.dispatchEvent(new Event('online')));
+  await flush();
+  expect(shownToken()).toBe('a');
+  await advance(30_000);
+  expect(shownToken()).toBe('b');
+});
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -117,6 +132,25 @@ describe('the rotation', () => {
     await advance(9_000);
     expect(load).toHaveBeenCalledTimes(2); // switching used the board that was already read
     expect(shownToken()).toBe('b');
+  });
+
+  it('retries an opted-in wallboard’s failed preload at the cut after the connection returns', async () => {
+    const a = boardOf('Board A');
+    a.definition.wallboardEvidence = true;
+    const results: Record<string, Result | Error> = {
+      a: { loaded: a }, b: new Error('network'), c: { loaded: boardOf('Board C') },
+    };
+    const { load } = setup({ results });
+    await flush();
+    await advance(21_000);
+    expect(load.mock.calls).toEqual([['a'], ['b']]);
+    expect(shownToken()).toBe('a');
+
+    results.b = { loaded: boardOf('Board B') };
+    await advance(9_000);
+    expect(load.mock.calls).toEqual([['a'], ['b'], ['b']]);
+    expect(shownToken()).toBe('b');
+    expect(document.querySelector('[data-rotate-note]')).toBeNull();
   });
 
   it('reads a short interval at once, since the whole of it is inside the lead', async () => {

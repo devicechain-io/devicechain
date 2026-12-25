@@ -83,7 +83,7 @@ func (st *State) ResolveInstanceImagePins() error {
 		return err
 	}
 	if images == nil {
-		st.releaseImagePins = nil
+		st.releaseImagePins, st.releaseCatalogue = nil, ""
 		return nil
 	}
 	areas := st.EnabledAreas
@@ -102,7 +102,11 @@ func (st *State) ResolveInstanceImagePins() error {
 		}
 		pins[name] = artifact
 	}
-	st.releaseImagePins = pins
+	catalogue, err := claimReadinessCatalogue(st.ImageRegistry, pins)
+	if err != nil {
+		return err
+	}
+	st.releaseImagePins, st.releaseCatalogue = pins, catalogue
 	return nil
 }
 

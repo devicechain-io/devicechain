@@ -5,10 +5,13 @@ package model
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-microservice/rolloutfence"
 	"github.com/stretchr/testify/require"
@@ -55,6 +58,139 @@ level INTEGER, last_seen INTEGER, PRIMARY KEY(instance,area,pod_uid,incarnation)
 	require.NoError(t, a.reader.Refresh(ctx))
 	require.True(t, api.snapshotActivated())
 	return in, p
+}
+
+func TestSnapshotLongExactnessAndSealedReplay(t *testing.T) {
+	for _, field := range []string{"configSet", "snapshotKeys"} {
+		t.Run(field, func(t *testing.T) {
+			armed(t)
+			f := newSnapshotCopyFixture(t, 1)
+			activateSnapshotFixture(t, f.api)
+			create := func(value string) (*FleetOperation, error) {
+				req := *f.req
+				key := FleetConfigSetIntent{Key: "count", ValueType: "LONG", Value: &value}
+				var keys []FleetConfigSetIntent
+				if field == "snapshotKeys" {
+					keys = []FleetConfigSetIntent{*req.ConfigSet, key}
+					req.ConfigSet = nil
+				} else {
+					req.ConfigSet = &key
+				}
+				return f.api.CreateFleetSnapshotOperation(f.ctx, &f.snap.Token, &req, keys, nil, "creator")
+			}
+			for raw := range inexactLongs {
+				_, err := create(raw)
+				requireFleetCode(t, err, FleetCodeInvalidRequest)
+				require.ErrorContains(t, err, "exact signed 64-bit integer")
+				require.Nil(t, f.op(), "rejection must leave the token free")
+			}
+			// Seal the canonical bytes an older writer stored for this spelling.
+			const raw = "9007199254740993.0"
+			op, err := create(inexactLongs[raw])
+			require.NoError(t, err)
+			replay, err := create(raw)
+			require.NoError(t, err)
+			require.Equal(t, op.ID, replay.ID)
+			require.Equal(t, op.ContractDigest, replay.ContractDigest)
+			_, err = create("9007199254740993")
+			requireFleetCode(t, err, FleetCodeConflict)
+		})
+	}
+}
+
+func TestExplicitCreateAfterSnapshotOptOut(t *testing.T) {
+	armed(t)
+	for _, state := range []string{FleetDispatchPlanning, FleetDispatchReady} {
+		t.Run(state, func(t *testing.T) {
+			api, ctx := admissionFixture(t)
+			db := api.RDB.DB(ctx)
+			// Leave one ordinary slot. A snapshot reservation or a sealed
+			// PLANNED line would consume it under shared accounting.
+			for i, n := range []int32{ledger.MaxLinesPerOperation, ledger.TenantUnpostedLines - ledger.MaxLinesPerOperation - 1} {
+				op := FleetOperation{Token: fmt.Sprint(i), Dispatch: FleetDispatchPlanning,
+					DriverProtocol: 1, TargetKind: fleetTargetKindDeviceList, TargetCount: n}
+				require.NoError(t, db.Create(&op).Error)
+			}
+			snap := FleetOperation{Token: "snapshot", Kind: FleetKindConfigSet, Dispatch: state,
+				DriverProtocol: 2, TargetKind: fleetTargetKindSnapshot, TargetCount: 1,
+				SnapshotId: sql.NullInt64{Int64: 1, Valid: true}}
+			require.NoError(t, db.Create(&snap).Error)
+			if state == FleetDispatchReady {
+				require.NoError(t, db.Create(&FleetOperationLine{OperationId: int64(snap.ID), Ordinal: 1, Posting: FleetPostingPlanned}).Error)
+			}
+
+			api.EnableSnapshotScalePreview("self", nil)
+			_, err := api.CreateFleetOperation(ctx, setReq("list", "d1"), "creator")
+			requireAdmissionQuota(t, err, "tenant.unpostedLines") // Even while waiting for the census.
+			off := NewApi(api.RDB)
+			readyOp(t, off, ctx, "list", FleetSafetyRequest{}, "d1")
+			_, err = off.CreateFleetOperation(ctx, setReq("overflow", "d1"), "creator")
+			requireAdmissionQuota(t, err, "tenant.unpostedLines")
+		})
+	}
+}
+
+// Snapshot headers also leave the tenant's unstarted and create-rate counts on an
+// opted-out replica: a full set of parked snapshot reservations, all created in the
+// last hour, refuses a list create where snapshots share budgets and admits it here.
+func TestExplicitCreateAfterSnapshotOptOutIgnoresSnapshotHeaders(t *testing.T) {
+	armed(t)
+	api, ctx := admissionFixture(t)
+	db := api.RDB.DB(ctx)
+	for i := range ledger.TenantUnstartedOperations {
+		require.NoError(t, db.Create(&FleetOperation{Token: fmt.Sprint("snapshot", i), Kind: FleetKindConfigSet,
+			Dispatch: FleetDispatchPlanning, DriverProtocol: 2, TargetKind: fleetTargetKindSnapshot, TargetCount: 1,
+			SnapshotId: sql.NullInt64{Int64: 1, Valid: true}}).Error)
+	}
+	api.EnableSnapshotScalePreview("self", nil)
+	_, err := api.CreateFleetOperation(ctx, setReq("list", "d1"), "creator")
+	requireAdmissionQuota(t, err, "tenant.unstartedOperations")
+	readyOp(t, NewApi(api.RDB), ctx, "list", FleetSafetyRequest{}, "d1")
+}
+
+// The instance ceilings are physical, so an opted-out replica still counts
+// snapshot work against them even though the tenant's ordinary budget does not.
+func TestExplicitCreateAfterSnapshotOptOutKeepsInstanceCeilings(t *testing.T) {
+	armed(t)
+	api, ctx := admissionFixture(t)
+	db := api.RDB.DB(ctx)
+	snap := FleetOperation{Token: "snapshot", Kind: FleetKindConfigSet, Dispatch: FleetDispatchPlanning,
+		DriverProtocol: 2, TargetKind: fleetTargetKindSnapshot, TargetCount: ledger.InstanceUnpostedLines,
+		SnapshotId: sql.NullInt64{Int64: 1, Valid: true}}
+	require.NoError(t, db.Create(&snap).Error)
+	_, err := api.CreateFleetOperation(ctx, setReq("list", "d1"), "creator")
+	requireAdmissionQuota(t, err, "instance.unpostedLines")
+	// The control: without the snapshot reservation the same create is admitted.
+	require.NoError(t, db.Delete(&snap).Error)
+	readyOp(t, api, ctx, "list", FleetSafetyRequest{}, "d1")
+}
+
+// An interrupted copy reserved by an earlier writer resumes under the request it
+// was admitted with, even a LONG spelling a new reservation would now refuse.
+func TestSnapshotInterruptedCopyResumesItsOwnRequest(t *testing.T) {
+	armed(t)
+	f := newSnapshotCopyFixture(t, 1)
+	activateSnapshotFixture(t, f.api)
+	const raw = "9007199254740993.0"
+	value := raw
+	keys := []FleetConfigSetIntent{{Key: "count", ValueType: "LONG", Value: &value}}
+	input := *f.req
+	input.ConfigSet = nil
+	patch := &fleetSnapshotPatch{V: ledger.SnapshotPlanContractVersion, Keys: keys}
+	// What a pre-fix writer did: plan without the exactness check, and stop mid-copy.
+	_, err := f.api.planSnapshot(f.ctx, f.api.snapshotActivated, f.snap.ID, &input, "creator", patch,
+		fleetSnapshotPlanHooks{beforeCommit: func(*gorm.DB) error { return errSnapshotTestInterrupted }})
+	require.ErrorIs(t, err, errSnapshotTestInterrupted)
+	reserved := f.op()
+	require.NotNil(t, reserved)
+	require.Equal(t, FleetDispatchPlanning, reserved.Dispatch)
+
+	req := *f.req
+	req.ConfigSet = &FleetConfigSetIntent{Key: "count", ValueType: "LONG", Value: &value}
+	op, err := f.api.CreateFleetSnapshotOperation(f.ctx, &f.snap.Token, &req, nil, nil, "creator")
+	require.NoError(t, err)
+	require.Equal(t, reserved.ID, op.ID)
+	require.Equal(t, FleetDispatchReady, op.Dispatch)
 }
 
 func TestSnapshotWriterConvergence(t *testing.T) {
@@ -246,9 +382,9 @@ func TestSnapshotInterruptedUpgrade(t *testing.T) {
 	_, err = api.planSnapshot(f.ctx, api.snapshotActivated, f.snap.ID, f.req, "creator", nil, fleetSnapshotPlanHooks{})
 	require.NoError(t, err)
 	legacy := f.op()
-	require.False(t, api.fleetCanControl(legacy, fleetEventStart))
-	require.False(t, api.fleetCanControl(legacy, fleetEventResume))
-	require.False(t, api.fleetCanControl(legacy, fleetEventAbort))
+	requireFleetCode(t, api.fleetControlRefusal(legacy, fleetEventStart), FleetCodeNewerThanServer)
+	requireFleetCode(t, api.fleetControlRefusal(legacy, fleetEventResume), FleetCodeNewerThanServer)
+	requireFleetCode(t, api.fleetControlRefusal(legacy, fleetEventAbort), FleetCodeNewerThanServer)
 	// Losing evidence while waiting for admission cannot leave a reservation.
 	f.req.Token = "v2"
 	interrupt()
@@ -272,7 +408,7 @@ func TestSnapshotInterruptedUpgrade(t *testing.T) {
 	require.Equal(t, []uint{list.ID}, ordinary)
 	require.NoError(t, fleetSnapshotPlanExpiryCandidates(f.db.Model(&FleetOperation{}), after).Pluck("id", &planned).Error)
 	require.ElementsMatch(t, []uint{legacy.ID, op.ID}, planned)
-	require.False(t, api.fleetCanControl(op, fleetEventExpire))
+	requireFleetCode(t, api.fleetControlRefusal(op, fleetEventExpire), FleetCodeNewerThanServer)
 	reviews := 0
 	require.NoError(t, f.db.Callback().Query().Before("gorm:query").Register("test:reviews", func(tx *gorm.DB) {
 		if _, ok := tx.Statement.Dest.(*FleetOperationContract); ok {
@@ -284,7 +420,7 @@ func TestSnapshotInterruptedUpgrade(t *testing.T) {
 	requireFleetCode(t, err, FleetCodeContractDigestMismatch)
 	interrupt()
 	_, err = api.StartFleetOperation(f.ctx, op.Token, op.ContractDigest, alice)
-	require.Error(t, err)
+	requireFleetCode(t, err, FleetCodeNewerThanServer)
 	require.Equal(t, FleetDispatchReady, f.op().Dispatch)
 	restore()
 	op, err = api.StartFleetOperation(f.ctx, op.Token, op.ContractDigest, alice)
@@ -304,7 +440,31 @@ func TestSnapshotInterruptedUpgrade(t *testing.T) {
 	_, err = api.PauseFleetOperation(f.ctx, op.Token, alice.Name)
 	require.NoError(t, err)
 	_, err = api.ResumeFleetOperation(f.ctx, op.Token, op.ContractDigest, nil, alice)
-	require.Error(t, err)
+	requireFleetCode(t, err, FleetCodeNotActivated)
+	require.Equal(t, FleetDispatchPaused, f.op().Dispatch)
+	_, err = api.PreviewFleetOperationResume(f.ctx, op.Token, nil)
+	requireFleetCode(t, err, FleetCodeNotActivated)
+	version := op.ContractVersion
+	require.NoError(t, f.db.Model(op).Update("contract_version", version+1).Error)
+	_, err = api.PreviewFleetOperationResume(f.ctx, op.Token, nil)
+	requireFleetCode(t, err, FleetCodeNewerThanServer)
+	_, err = api.ResumeFleetOperation(f.ctx, op.Token, op.ContractDigest, nil, alice)
+	requireFleetCode(t, err, FleetCodeNewerThanServer)
+	require.NoError(t, f.db.Model(op).Update("contract_version", version).Error)
+	restore()
+	_, err = api.PreviewFleetOperationResume(f.ctx, op.Token, nil)
+	require.NoError(t, err)
+	withdrawn := false
+	require.NoError(t, f.db.Callback().Query().After("gorm:query").Register("test:withdraw-during-resume", func(tx *gorm.DB) {
+		if _, locked := tx.Statement.Clauses["FOR"]; locked && !withdrawn {
+			withdrawn = true
+			interrupt()
+		}
+	}))
+	t.Cleanup(func() { _ = f.db.Callback().Query().Remove("test:withdraw-during-resume") })
+	_, err = api.ResumeFleetOperation(f.ctx, op.Token, op.ContractDigest, nil, alice)
+	require.True(t, withdrawn, "resume reached the locked operation read")
+	requireFleetCode(t, err, FleetCodeNotActivated)
 	require.Equal(t, FleetDispatchPaused, f.op().Dispatch)
 	restore()
 	_, err = api.ResumeFleetOperation(f.ctx, op.Token, op.ContractDigest, nil, alice)

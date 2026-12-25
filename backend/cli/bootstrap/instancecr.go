@@ -22,9 +22,14 @@ import (
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 )
 
-// instanceGVR addresses the cluster-scoped Instance resource.
+// instanceGVR addresses the cluster-scoped Instance resource through v1.
+//
+// Instance v1beta1 is deprecated (still served): every dcctl read and write goes through
+// v1, so no run provokes the API server's deprecation warning. A v2 dcctl only ever acts
+// on a cluster the v1.18 bridge has taken through install, whose Instance CRD the preflight
+// has proved to serve v1 and v1beta1 with v1 storage, so there is no v1beta1 fallback to keep.
 var instanceGVR = schema.GroupVersionResource{
-	Group: "core.devicechain.io", Version: "v1beta1", Resource: "instances",
+	Group: "core.devicechain.io", Version: "v1", Resource: "instances",
 }
 
 // InstanceSpecFrom builds the declaration this run would write.
@@ -334,6 +339,10 @@ func readInstanceCRObject(ctx context.Context, dyn dynamic.Interface, id string)
 // The two are separable by the Details the API server attaches: a missing OBJECT
 // names the object and its group, a missing RESOURCE TYPE names neither.
 func isInstanceNotFound(err error, id string) bool {
+	return isNamedObjectNotFound(err, instanceGVR.Group, id)
+}
+
+func isNamedObjectNotFound(err error, group, id string) bool {
 	if !apierrors.IsNotFound(err) {
 		return false
 	}
@@ -342,7 +351,7 @@ func isInstanceNotFound(err error, id string) bool {
 		return false
 	}
 	d := se.Status().Details
-	return d != nil && d.Name == id && d.Group == instanceGVR.Group
+	return d != nil && d.Name == id && d.Group == group
 }
 
 // instanceToUnstructured converts the typed object for the dynamic client.
@@ -351,7 +360,7 @@ func isInstanceNotFound(err error, id string) bool {
 // what keeps the closed list closed: a field that is not on InstanceSpec cannot
 // reach the cluster by being spelled correctly in a map literal.
 func instanceToUnstructured(inst *dcv1beta1.Instance) (*unstructured.Unstructured, error) {
-	inst.APIVersion = dcv1beta1.GroupVersion.String()
+	inst.APIVersion = instanceGVR.GroupVersion().String()
 	inst.Kind = "Instance"
 	raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(inst)
 	if err != nil {
@@ -464,17 +473,20 @@ func writeInstanceDecl(ctx context.Context, dyn dynamic.Interface, id string, sp
 	if err != nil {
 		return err
 	}
-	return writeValidatedInstanceDecl(ctx, dyn, id, existing, spec, dcctlVersion, phase, mark, hold...)
+	write, err := prepareValidatedInstanceDecl(dyn, id, existing, spec, dcctlVersion, phase, mark, hold...)
+	if err != nil {
+		return err
+	}
+	return write(ctx)
 }
 
-// writeValidatedInstanceDecl writes against the snapshot its caller used to prepare
-// the spec. An upgrade can retry a conflict by fetching that snapshot and rebuilding
-// the spec together. A bootstrap supplies a fixed spec and does not retry.
-func writeValidatedInstanceDecl(ctx context.Context, dyn dynamic.Interface, id string, existing *dcv1beta1.Instance,
-	spec dcv1beta1.InstanceSpec, dcctlVersion, phase string, mark firstBootstrapMark, hold ...*Writers) error {
+// prepareValidatedInstanceDecl builds the request against the caller's snapshot
+// so an upgrade can confirm the lease after preparation and before dispatch.
+func prepareValidatedInstanceDecl(dyn dynamic.Interface, id string, existing *dcv1beta1.Instance,
+	spec dcv1beta1.InstanceSpec, dcctlVersion, phase string, mark firstBootstrapMark, hold ...*Writers) (instanceWrite, error) {
 	recovery := len(hold) > 0
 	if err := checkRecoveryDeclaration(existing, recovery); err != nil {
-		return err
+		return nil, err
 	}
 	if existing != nil && existing.Annotations[dcv1beta1.AnnotationPhase] == dcv1beta1.PhaseDestroying {
 		// 🔴 THIS IS THE READER THE PHASE ANNOTATION EXISTS FOR. Writing it and
@@ -485,7 +497,7 @@ func writeValidatedInstanceDecl(ctx context.Context, dyn dynamic.Interface, id s
 		// finish, so the cluster holds some part of an instance and no longer holds
 		// the rest. Bootstrapping over that produces a half-old, half-new instance
 		// whose failures are attributed to the new run.
-		return fmt.Errorf("instance %q was part-way through being destroyed and the destroy did not finish; "+
+		return nil, fmt.Errorf("instance %q was part-way through being destroyed and the destroy did not finish; "+
 			"the cluster still holds some of it. Finish the teardown with `dcctl destroy %s` and bootstrap "+
 			"afterwards, or, if you are certain nothing of it remains, drop the declaration with "+
 			"`dcctl instances release %s`", id, id, id)
@@ -497,7 +509,7 @@ func writeValidatedInstanceDecl(ctx context.Context, dyn dynamic.Interface, id s
 		// "adopt" here would write a spec into an object that is going to vanish
 		// the moment its finalizer clears — a bootstrap that reports success over
 		// a declaration with a delete already committed against it.
-		return fmt.Errorf("instance %q is being destroyed (its declaration is marked for deletion); "+
+		return nil, fmt.Errorf("instance %q is being destroyed (its declaration is marked for deletion); "+
 			"finish it with `dcctl destroy %s`, or release the declaration without destroying "+
 			"anything with `dcctl instances release %s`", id, id, id)
 	}
@@ -505,7 +517,7 @@ func writeValidatedInstanceDecl(ctx context.Context, dyn dynamic.Interface, id s
 	inst := &dcv1beta1.Instance{}
 	if existing != nil {
 		if err := ValidateInstanceSpecChange(existing.Spec, spec); err != nil {
-			return err
+			return nil, err
 		}
 		inst = existing.DeepCopy()
 	}
@@ -541,7 +553,7 @@ func writeValidatedInstanceDecl(ctx context.Context, dyn dynamic.Interface, id s
 
 	obj, err := instanceToUnstructured(inst)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	write := func(ctx context.Context) error {
 		if existing == nil {
@@ -551,31 +563,34 @@ func writeValidatedInstanceDecl(ctx context.Context, dyn dynamic.Interface, id s
 		_, err := dyn.Resource(instanceGVR).Update(ctx, obj, metav1.UpdateOptions{})
 		return err
 	}
-	if recovery {
-		err = hold[0].Attempt(ctx, "writing the held instance declaration", 0, write)
-	} else {
-		err = write(ctx)
-	}
-	if existing == nil {
+	return func(ctx context.Context) error {
+		var err error
+		if recovery {
+			err = hold[0].Attempt(ctx, "writing the held instance declaration", 0, write)
+		} else {
+			err = write(ctx)
+		}
+		if existing == nil {
+			if err != nil {
+				return fmt.Errorf("recording the instance declaration %q: %w", id, err)
+			}
+			return nil
+		}
+		// The object carries the resourceVersion the read returned, which makes this
+		// Update a compare-and-swap: a declaration that changed underneath us is
+		// refused with a Conflict rather than overwritten.
+		//
+		// The claim Lease excludes other dcctl runs. The precondition also protects
+		// writes from other clients, including the operator and direct CR edits.
 		if err != nil {
-			return fmt.Errorf("recording the instance declaration %q: %w", id, err)
+			if apierrors.IsConflict(err) {
+				return fmt.Errorf("the declaration for instance %q changed while this run was writing it; "+
+					"something else is editing it — re-run once you know what: %w", id, err)
+			}
+			return fmt.Errorf("updating the instance declaration %q: %w", id, err)
 		}
 		return nil
-	}
-	// The object carries the resourceVersion the read returned, which makes this
-	// Update a compare-and-swap: a declaration that changed underneath us is
-	// refused with a Conflict rather than overwritten.
-	//
-	// The claim Lease excludes other dcctl runs. The precondition also protects
-	// writes from other clients, including the operator and direct CR edits.
-	if err != nil {
-		if apierrors.IsConflict(err) {
-			return fmt.Errorf("the declaration for instance %q changed while this run was writing it; "+
-				"something else is editing it — re-run once you know what: %w", id, err)
-		}
-		return fmt.Errorf("updating the instance declaration %q: %w", id, err)
-	}
-	return nil
+	}, nil
 }
 
 // setPhase records what this run is TRYING to do. See AnnotationPhase: it is
@@ -725,7 +740,9 @@ func ReleaseInstanceDeclaration(ctx context.Context, kubeContext, id string) (re
 // releaseInstanceDeclaration is ReleaseInstanceDeclaration with the client supplied, so the
 // writes it makes can be watched by a test.
 func releaseInstanceDeclaration(ctx context.Context, dyn dynamic.Interface, id string) (released bool, err error) {
-	return releaseDeclaration(ctx, dyn, id, nil, func(context.Context) error { return nil })
+	return releaseDeclaration(ctx, dyn, id, nil, func(ctx context.Context) error {
+		return RefuseForPendingOperation(ctx, dyn, id, "a declaration release")
+	})
 }
 
 func releaseDeclaration(ctx context.Context, dyn dynamic.Interface, id string, original *dcv1beta1.Instance,

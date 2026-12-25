@@ -66,12 +66,18 @@ func requireCalls(t *testing.T, fn string, want ...string) {
 }
 
 func TestTheLifecycleStartsTheConsumerAndTheSweep(t *testing.T) {
-	requireCalls(t, "afterMicroserviceStarted", "Svc.Start", "ReportsConsumer.Start", "RosterConsumer.Start", "DeletionConsumer.Start", "startSweeper")
+	requireCalls(t, "afterMicroserviceStarted", "Svc.Start", "ReportsConsumer.Start", "RosterConsumer.Start", "DeletionConsumer.Start", "startSweeper", "startDeletionSweep")
 	requireCalls(t, "startSweeper", "processor.NewDeadlineSweeper", "Sweeper.Start")
-	requireCalls(t, "beforeMicroserviceStopped", "Sweeper.Stop", "DeletionConsumer.Stop", "RosterConsumer.Stop", "ReportsConsumer.Stop", "Svc.Stop")
+	requireCalls(t, "beforeMicroserviceStopped", "Sweeper.Stop", "DeletionSweep.Stop", "DeletionConsumer.Stop", "RosterConsumer.Stop", "ReportsConsumer.Stop", "Svc.Stop")
 	requireCalls(t, "beforeMicroserviceTerminated", "DeletionConsumer.Terminate", "RosterConsumer.Terminate", "ReportsConsumer.Terminate", "Svc.Terminate")
-	requireCalls(t, "createNatsComponents", "ReportsConsumer.Initialize", "RosterConsumer.Initialize", "DeletionConsumer.Initialize", "processor.NewDesiredWriter")
+	requireCalls(t, "createNatsComponents", "ReportsConsumer.Initialize", "RosterConsumer.Initialize", "DeletionConsumer.Initialize", "processor.NewDesiredWriter", "recorder.RecoverFinal")
 	requireCalls(t, "afterMicroserviceInitialized", "buildMetrics", "registerUploadHandler", "registerDownloadHandler")
+}
+
+func TestControlIssuerWiring(t *testing.T) {
+	requireCalls(t, "buildApi", "api.SetControlPolicySource", "controljournal.PolicySourceFromSeam", "peers.UserManagement")
+	requireCalls(t, "afterMicroserviceStarted", "Api.StartControlIssuer")
+	requireCalls(t, "beforeMicroserviceStopped", "Svc.OnGraphQLStopped", "Api.RetireControlIssuer")
 }
 
 // startSweeper builds the sweep from the configured cadence and starts it; stopping it ends it.
@@ -88,6 +94,7 @@ func TestStartSweeperAndRolloutDriverRegisterPassOutcomes(t *testing.T) {
 	prevMs, prevRollouts := Microservice, Rollouts
 	prevRolloutStats, prevDownloads := RolloutStats, DownloadStats
 	prevSweepPass, prevRolloutPass := SweepPassMetrics, RolloutPassMetrics
+	prevDeletion, prevDeletionPass := DeletionSweep, DeletionPassMetrics
 	t.Cleanup(func() {
 		if Sweeper != nil {
 			Sweeper.Stop(context.Background())
@@ -99,6 +106,7 @@ func TestStartSweeperAndRolloutDriverRegisterPassOutcomes(t *testing.T) {
 		Microservice, Rollouts = prevMs, prevRollouts
 		RolloutStats, DownloadStats = prevRolloutStats, prevDownloads
 		SweepPassMetrics, RolloutPassMetrics = prevSweepPass, prevRolloutPass
+		DeletionSweep, DeletionPassMetrics = prevDeletion, prevDeletionPass
 	})
 	Configuration = config.NewUpdateManagementConfiguration()
 	Configuration.Updates.SweepIntervalSeconds = 3600
@@ -114,6 +122,8 @@ func TestStartSweeperAndRolloutDriverRegisterPassOutcomes(t *testing.T) {
 	for range 2 {
 		require.NoError(t, startSweeper())
 		require.NoError(t, startRolloutDriver())
+		require.NoError(t, startDeletionSweep())
+		require.NoError(t, DeletionSweep.Stop(context.Background()))
 		require.NotNil(t, Sweeper, "startSweeper started nothing")
 		require.NotNil(t, Rollouts, "startRolloutDriver started nothing")
 		require.NoError(t, Sweeper.Stop(context.Background()))
@@ -122,7 +132,7 @@ func TestStartSweeperAndRolloutDriverRegisterPassOutcomes(t *testing.T) {
 
 	families, err := reg.Gather()
 	require.NoError(t, err)
-	for _, task := range []string{"deadline_sweep", "rollout_driver"} {
+	for _, task := range []string{"deadline_sweep", "deletion_sweep", "rollout_driver"} {
 		name := "devicechain_updatemanagement_" + task + "_passes_total"
 		outcomes := map[string]float64{}
 		for _, family := range families {

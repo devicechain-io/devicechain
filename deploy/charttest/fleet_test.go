@@ -4,6 +4,7 @@
 package charttest
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"helm.sh/helm/v3/pkg/engine"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	netv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/yaml"
@@ -242,6 +244,211 @@ func TestFleetChartPinsDigest(t *testing.T) {
 	want := "registry.example.com:5000/mirror/operator:v1.17.0-rc.1@" + fleetDigest
 	if got := dep.Spec.Template.Spec.Containers[0].Image; got != want {
 		t.Fatalf("image = %q, want %q", got, want)
+	}
+}
+
+func TestFleetChartProvider(t *testing.T) {
+	const (
+		name    = "devicechain-fleet-provider"
+		image   = "image:\n  registry: mirror.example/devicechain\n  tag: v2.0.0-rc.1\n  digest: " + fleetDigest + "\n"
+		enabled = "provider:\n  enabled: true\n"
+		digest  = "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+		config  = "  imageDigest: " + digest + "\n  issuer: https://identity.example/um\n" +
+			"  databaseSecretName: fleet-db\n  authSecretName: fleet-auth\n  tlsSecretName: fleet-tls\n"
+	)
+	off, err := renderFleet(t, image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := renderFleet(t, image+enabled); err == nil {
+		t.Fatal("provider rendered without its digest, issuer and Secret names")
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(config, "\n"), "\n") {
+		if _, err := renderFleet(t, image+enabled+strings.Replace(config, line+"\n", "", 1)); err == nil {
+			t.Errorf("provider rendered without %s", strings.TrimSpace(line))
+		}
+	}
+	if _, err := renderFleet(t, image+enabled+config+"  args: [--executor]\n"); err == nil {
+		t.Fatal("provider accepted extra command arguments")
+	}
+	on, err := renderFleet(t, image+enabled+config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline, installed := fleetObjects(t, off), fleetObjects(t, on)
+	if len(installed) != len(baseline)+2 {
+		t.Fatalf("provider changed inventory by %d objects, want two", len(installed)-len(baseline))
+	}
+	for key, old := range baseline {
+		if !reflect.DeepEqual(installed[key], old) {
+			t.Errorf("provider changed observer object %s", key)
+		}
+	}
+	dep := convert[appsv1.Deployment](t, installed["Deployment/"+name])
+	svc := convert[corev1.Service](t, installed["Service/"+name])
+	pod := dep.Spec.Template.Spec
+	if dep.Namespace != fleetNamespace || svc.Namespace != fleetNamespace || pod.AutomountServiceAccountToken == nil ||
+		*pod.AutomountServiceAccountToken || pod.ServiceAccountName != "" || len(pod.Containers) != 1 || len(pod.InitContainers) != 0 {
+		t.Fatalf("provider needs one container and no Kubernetes API credentials: %+v", pod)
+	}
+	if svc.Spec.Type != corev1.ServiceTypeClusterIP || len(svc.Spec.Ports) != 1 || svc.Spec.Ports[0].Port != 9443 ||
+		svc.Spec.Ports[0].TargetPort.StrVal != "https" || !reflect.DeepEqual(svc.Spec.Selector, dep.Spec.Template.Labels) {
+		t.Fatalf("expected private HTTPS Service targeting the provider pod: %+v", svc.Spec)
+	}
+	c := pod.Containers[0]
+	if c.Image != "mirror.example/devicechain/fleet-provider:v2.0.0-rc.1@"+digest || len(c.Args) != 0 || len(c.Command) != 0 {
+		t.Fatalf("unexpected provider image or entrypoint: %+v", c)
+	}
+	optionalKey := true
+	wantEnv := []corev1.EnvVar{
+		{Name: "DC_PROVIDER_LISTEN", Value: ":9443"},
+		{Name: "DC_PROVIDER_RELEASE", Value: "v2.0.0-rc.1"},
+		{Name: "DC_PROVIDER_ISSUER", Value: "https://identity.example/um"},
+		{Name: "DC_PROVIDER_DB_DSN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "fleet-db"}, Key: "dsn",
+		}}},
+		{Name: "PGSSLROOTCERT", Value: "/etc/fleet-provider/db/ca.crt"},
+		{Name: "DC_PROVIDER_ADOPTION_KEYS", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "fleet-auth"}, Key: "adoption-keys.json", Optional: &optionalKey,
+		}}},
+		{Name: "DC_PROVIDER_AUTH_PUBLIC_KEY", Value: "/etc/fleet-provider/auth/public.pem"},
+		{Name: "DC_PROVIDER_TLS_CERT", Value: "/etc/fleet-provider/tls/tls.crt"},
+		{Name: "DC_PROVIDER_TLS_KEY", Value: "/etc/fleet-provider/tls/tls.key"},
+	}
+	if !reflect.DeepEqual(c.Env, wantEnv) || len(c.EnvFrom) != 0 {
+		t.Fatalf("unexpected provider environment: %+v", c.Env)
+	}
+	wantMounts := []corev1.VolumeMount{
+		{Name: "db", MountPath: "/etc/fleet-provider/db", ReadOnly: true},
+		{Name: "auth", MountPath: "/etc/fleet-provider/auth", ReadOnly: true},
+		{Name: "tls", MountPath: "/etc/fleet-provider/tls", ReadOnly: true},
+	}
+	wantVolumes := []corev1.Volume{
+		{Name: "db", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: "fleet-db", Items: []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}},
+		}}},
+		{Name: "auth", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: "fleet-auth", Items: []corev1.KeyToPath{{Key: "public.pem", Path: "public.pem"}},
+		}}},
+		{Name: "tls", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: "fleet-tls", Items: []corev1.KeyToPath{{Key: "tls.crt", Path: "tls.crt"}, {Key: "tls.key", Path: "tls.key"}},
+		}}},
+	}
+	if !reflect.DeepEqual(c.VolumeMounts, wantMounts) || !reflect.DeepEqual(pod.Volumes, wantVolumes) {
+		t.Fatalf("unexpected provider Secret mounts: %+v, %+v", c.VolumeMounts, pod.Volumes)
+	}
+}
+
+func TestFleetBrowserConsole(t *testing.T) {
+	const settings = identityValues + `
+  login:
+    clientId: console
+    callback: https://provider.example/auth/callback/builtin
+provider:
+  enabled: true
+  issuer: https://login.example.org
+  databaseSecretName: fleet-db
+  authSecretName: fleet-auth
+  tlsSecretName: fleet-tls
+  imageDigest: ` + fleetDigest + `
+  console:
+    replicasReady: true
+    origin: https://provider.example
+    clientId: console
+    frontendDigest: ` + fleetDigest
+	files, err := renderFleet(t, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "Deployment/devicechain-fleet-provider"
+	pod := convert[appsv1.Deployment](t, fleetObjects(t, files)[name]).Spec.Template.Spec
+	if len(pod.InitContainers) != 1 || pod.InitContainers[0].Image != "ghcr.io/devicechain-io/frontend:v2.0.0@"+fleetDigest ||
+		len(pod.InitContainers[0].VolumeMounts) != 1 || pod.InitContainers[0].VolumeMounts[0].Name != "console" ||
+		pod.Volumes[0].EmptyDir == nil || !pod.Containers[0].VolumeMounts[0].ReadOnly ||
+		pod.Volumes[1].Secret.Items[1].Key != "managed.json" {
+		t.Fatalf("unexpected console installation: %+v", pod)
+	}
+	external := settings + `
+    external:
+      issuer: https://external.example
+      clientId: external-console`
+	both, err := renderFleet(t, external)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dual := convert[appsv1.Deployment](t, fleetObjects(t, both)[name]).Spec.Template.Spec
+	for _, test := range []struct {
+		env      []corev1.EnvVar
+		external string
+	}{{pod.Containers[0].Env, ""}, {dual.Containers[0].Env, "external-console"}} {
+		values := make(map[string]string)
+		for _, v := range test.env {
+			values[v.Name] = v.Value
+		}
+		if values["DC_PROVIDER_OIDC_CLIENT_ID"] != "console" || values["DC_PROVIDER_EXTERNAL_CLIENT_ID"] != test.external {
+			t.Fatal("wrong browser client registration")
+		}
+	}
+	objects := fleetObjects(t, files)
+	um := convert[appsv1.Deployment](t, objects["Deployment/devicechain-fleet-identity"]).Spec.Template.Spec
+	for _, container := range []corev1.Container{um.Containers[0], pod.Containers[0]} {
+		found := false
+		for _, v := range container.Env {
+			if v.Name == "DC_PROVIDER_STANDING" && v.ValueFrom.SecretKeyRef.Name == "fleet-standing" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("missing private standing credential")
+		}
+	}
+	const route = "TLSRoute/devicechain-fleet-console"
+	want := map[string]any{
+		"parentRefs": []any{map[string]any{"name": "fleet-login-gateway", "sectionName": "fleet-console"}},
+		"hostnames":  []any{"provider.example"},
+		"rules":      []any{map[string]any{"backendRefs": []any{map[string]any{"name": "devicechain-fleet-provider", "port": int64(9443)}}}},
+	}
+	if objects[route] == nil {
+		t.Fatal("missing browser route")
+	}
+	gotSpec, err := json.Marshal(objects[route].Object["spec"])
+	wantSpec, _ := json.Marshal(want)
+	if err != nil || string(gotSpec) != string(wantSpec) {
+		t.Fatalf("missing or incorrect browser route: %v", objects[route])
+	}
+	for _, ready := range []string{"", "replicasReady: false"} {
+		staged, err := renderFleet(t, strings.Replace(settings, "replicasReady: true", ready, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := fleetObjects(t, staged)
+		if before[route] != nil || !reflect.DeepEqual(before[name], objects[name]) {
+			t.Fatal("staging must install the same console pods without publishing a route")
+		}
+	}
+	policy := convert[netv1.NetworkPolicy](t, objects["NetworkPolicy/devicechain-fleet-identity"])
+	rules := policy.Spec.Ingress
+	if len(rules) != 1 || len(rules[0].From) != 2 || len(rules[0].Ports) != 1 || rules[0].Ports[0].Port.IntVal != 9443 {
+		t.Fatal("missing gateway ingress on the identity HTTPS port")
+	}
+	peer := rules[0].From[1]
+	const label = "devicechain.io/fleet-login-gateway"
+	if peer.NamespaceSelector == nil || peer.NamespaceSelector.MatchLabels[label] != "true" ||
+		peer.PodSelector == nil || peer.PodSelector.MatchLabels[label] != "true" {
+		t.Fatal("gateway ingress must require both namespace and pod labels")
+	}
+	for _, bad := range []string{
+		strings.Replace(settings, "/callback/builtin", "/callback/external", 1),
+		strings.ReplaceAll(settings, "provider.example", "provider.example:443"),
+		strings.Replace(settings, "clientId: console", "clientId: wrong", 1),
+		strings.Replace(settings, "https://provider.example", "http://provider.example", 1),
+		strings.Replace(external, "clientId: external-console", "", 1),
+		strings.Replace(settings, "frontendDigest: "+fleetDigest, "", 1),
+		strings.Replace(settings, "clientId: console", "", 1),
+	} {
+		if _, err := renderFleet(t, bad); err == nil {
+			t.Fatal("incomplete or insecure console settings accepted")
+		}
 	}
 }
 

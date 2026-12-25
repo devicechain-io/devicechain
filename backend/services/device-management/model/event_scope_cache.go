@@ -6,7 +6,6 @@ package model
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strconv"
 
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -60,7 +59,7 @@ func readScopeCache[T any](ctx context.Context, fills *singleflight.Group, cache
 	if !settled && !memoryOnly {
 		// Read-ahead shares the KV read on a cold key. SQL is deferred until the
 		// resolver uses the lookup, so speculative reads never start a refill.
-		out, err, _ := joinScopeFlight(ctx, fills, "scope-read|"+eventScopeFlightKey(k, version), func() (any, error) {
+		out, err, _ := joinCacheFlight(ctx, fills, "scope-read|"+eventScopeFlightKey(k, version), func() (any, error) {
 			entry, _ := readScopeEntry[T](ctx, cache, k.key, version, false)
 			if entry == nil && ctx.Err() != nil {
 				// The leader's event ended: its miss says nothing about the bucket.
@@ -102,69 +101,36 @@ func readScopeEntry[T any](ctx context.Context, cache *messaging.Cache, key, ver
 
 func loadScopeCache[T any](ctx context.Context, fills *singleflight.Group, cache *messaging.Cache, k heldKey,
 	clone func(*T) *T, load func() (*T, error)) (*T, error) {
-	refill := func() (*T, error) {
-		gen := cache.Generation()
-		value, err := load()
-		if err == nil && value != nil {
-			storeScopeCache(ctx, cache, k.key, *value, gen)
+	value, err := retryCacheFill(ctx, cache.Generation, func(gen uint64, retry bool) (*cacheLoadResult[*T], error) {
+		storeCtx := ctx
+		if retry && eventScopeVersion(ctx) != "" {
+			// The graph may have moved past this event's version. Share the
+			// ordinary unversioned load without writing to the versioned key.
+			storeCtx = WithEventScopeVersion(ctx, "")
 		}
-		if err != nil && ctx.Err() != nil {
-			// Name the leader's ended context whatever the driver wrapped it in, so a
-			// joiner whose own context is live retries rather than inheriting the failure.
-			err = errors.Join(err, ctx.Err())
-		}
-		return value, err
-	}
-	version := eventScopeVersion(ctx)
-	if version == "" {
-		return refill()
-	}
-	flightKey := "scope-load|" + eventScopeFlightKey(k, version)
-	loadOnce := func() (any, error) {
-		// A caller whose read-ahead missed may arrive after the flight completed.
-		// Check memory again for its version without a second KV round trip.
-		if entry, _ := readScopeEntry[T](ctx, cache, k.key, version, true); entry != nil {
-			return &entry.Value, nil
-		}
-		return refill()
-	}
-	// Only an ended leader is retried. Any other failure is the database's answer for this
-	// key now, and every joiner takes it: retrying each joiner would turn one database error
-	// into the per-event stampede this flight exists to prevent, at the moment the database
-	// is least able to take it.
-	out, err, shared := joinScopeFlight(ctx, fills, flightKey, loadOnce)
-	// As with profile fills, a live waiter can retry under its own context if
-	// the leader's context ended. Keep retries bounded.
-	for attempt := 0; attempt < 3 && shared && ctx.Err() == nil &&
-		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)); attempt++ {
-		out, err, shared = joinScopeFlight(ctx, fills, flightKey, loadOnce)
-	}
-	if err != nil {
-		return nil, err
-	}
-	value := out.(*T)
+		version := eventScopeVersion(storeCtx)
+		flightKey := "scope-load|" + eventScopeFlightKey(k, version) + "|" + strconv.FormatUint(gen, 10)
+		return joinCacheLoad(ctx, fills, flightKey, !retry, func() (*T, error) {
+			// Bare entries may predate the event's graph version. Only a
+			// matching version can answer a refill from memory.
+			if version != "" {
+				if entry, _ := readScopeEntry[T](ctx, cache, k.key, version, true); entry != nil {
+					return &entry.Value, nil
+				}
+			}
+			value, err := load()
+			if err == nil && value != nil {
+				storeScopeCache(storeCtx, cache, k.key, *value, gen)
+			}
+			return value, err
+		})
+	})
 	if value != nil {
 		// The flight and the cache can both share this value. Give every caller
 		// its own copy, just as on a cache hit.
 		return clone(value), nil
 	}
-	return nil, nil
-}
-
-// joinScopeFlight leads or joins the flight for key and waits for it under the caller's
-// OWN context: an event that ends stops waiting at once, and the flight carries on for the
-// callers still waiting. singleflight forgets a key when its flight returns, so the group
-// holds only flights in progress, never one entry per tenant or key served. A caller that
-// stopped waiting leaves its one-slot result channel registered until that flight returns,
-// which the database's statement timeout bounds.
-func joinScopeFlight(ctx context.Context, fills *singleflight.Group, key string,
-	fn func() (any, error)) (any, error, bool) {
-	select {
-	case r := <-fills.DoChan(key, fn):
-		return r.Val, r.Err, r.Shared
-	case <-ctx.Done():
-		return nil, ctx.Err(), false
-	}
+	return nil, err
 }
 
 func storeScopeCache[T any](ctx context.Context, cache *messaging.Cache, key string, value T, generation uint64) {

@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// intent:read and intent:write are reserved a minor before anything checks them. What
+// Intent authorities are reserved a minor before anything checks them. What
 // the reservation buys is that THIS release accepts a role naming them, on every path a
 // role is written by — including an unrelated edit of a role that already holds one,
 // since every write revalidates the whole authority set. A system role refuses them:
@@ -22,6 +22,7 @@ func TestIntentAuthoritiesAreAcceptedOnTenantRoles(t *testing.T) {
 	for _, authorities := range [][]string{
 		{string(auth.IntentRead)},
 		{string(auth.IntentWrite)},
+		{string(auth.IntentActuationPolicy)},
 		{string(auth.IntentRead), string(auth.IntentWrite)},
 	} {
 		t.Run(authorities[len(authorities)-1], func(t *testing.T) {
@@ -65,8 +66,13 @@ func TestIntentAuthoritiesAreAcceptedOnTenantRoles(t *testing.T) {
 func TestIntentAuthoritiesCannotBeGrantedByAMemberWhoLacksThem(t *testing.T) {
 	e := newPlaneEnv(t)
 	e.member(t, "dave@acme.example", "acme", []string{iam.TenantAdminRoleToken})
-	_, err := e.s.CreateTenantRole(as("dave@acme.example", "acme", "role:write", "intent:read"), TenantRoleInput{
-		Token: "escalate", Authorities: []string{string(auth.IntentWrite)},
-	})
-	require.Error(t, err)
+	for _, authority := range []auth.Authority{auth.IntentWrite, auth.IntentActuationPolicy} {
+		t.Run(string(authority), func(t *testing.T) {
+			_, err := e.s.CreateTenantRole(as("dave@acme.example", "acme", "role:write", "intent:read"), TenantRoleInput{
+				Token: "escalate", Authorities: []string{string(authority)},
+			})
+			require.Error(t, err)
+			require.Equal(t, CodeEscalation, refusalCode(err), "%v", err)
+		})
+	}
 }

@@ -8,11 +8,15 @@
 // cell-snapped canvas + the widget config panel. Editing is gated on dashboard:write
 // (the server enforces it too — this just hides a button the caller can't use).
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { NumberField } from '@/components/ui/number-field';
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, ClipboardPaste, Download, FlaskConical, History, Redo2, Trash2, Undo2 } from 'lucide-react';
+import { ArrowLeft, ClipboardPaste, Download, Ellipsis, FlaskConical, History, Redo2, Share2, Trash2, Undo2 } from 'lucide-react';
 import { mayWrite } from '@/lib/scope';
 import {
   addWidget,
@@ -20,6 +24,7 @@ import {
   clearWidgetDatasource,
   copyWidget,
   createEntityLister,
+  liveDashboardInventory,
   duplicateWidget,
   DEFAULT_CANVAS_DENSITY,
   DEFAULT_CANVAS_PALETTE,
@@ -41,7 +46,14 @@ import {
   setBoardTimeRange,
   setCanvasSizing,
   setSlotScope,
+  setBoardPicker,
+  setInventorySlot,
   setSlotCandidates,
+  boardSpanFromSearch,
+  boardTargetParams,
+  withBoardRange,
+  withStateStack,
+  readStateStack,
   setTitle,
   UNKNOWN_WIDGET_TYPE,
   isResolvedWidget,
@@ -60,6 +72,7 @@ import {
   type CanvasPalette,
   type CanvasSizing,
   type ConcreteSelector,
+  type FleetSelector,
   type DashboardDefinition,
   type DeviceResolver,
   type SlotBinding,
@@ -68,6 +81,7 @@ import {
   type WidgetDescriptor,
   type WidgetInstance,
 } from '@devicechain/dashboards';
+import { useDashboardHub, useSlotCandidates, useViewerBindings } from '@devicechain/widget-sdk';
 import {
   type AbsoluteLabels,
   rejectedLinkNote,
@@ -75,17 +89,17 @@ import {
   DashboardRenderer,
   TimeRangeBar,
   describeBoundDevicesProblems,
+  readDeviceEventPage,
   useBoundDevices,
   stripUnknownOptions,
   useBoardTimeRange,
-  useDashboardHub,
-  useViewerBindings,
-  useSlotCandidates,
 } from '@devicechain/widgets';
 import { ErrorState } from '@/components/ui/error-state';
 import { PageShell } from '@/components/ui/page-shell';
 import { CopyToken } from '@/components/ui/copy-token';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import './dashboard-phone.css';
 import { Input } from '@/components/ui/input';
 import { Select, SelectItem } from '@/components/ui/select';
 import { Combobox } from '@/components/ui/combobox';
@@ -94,11 +108,20 @@ import {
   DropdownMenuTrigger,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
+  DropdownMenuSubContent,
+  DropdownMenuCheckboxItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
 } from '@/components/ui/dropdown-menu';
+import { useIsMobile } from '@/lib/hooks/use-mobile';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useAuth } from '@/auth/AuthProvider';
 import { updateDashboard, deleteDashboard } from '@/lib/api/dashboards';
+import type { DashboardSetting } from '@/gql/dashboard-management/graphql';
 import { isStaleWrite } from '@devicechain/client';
 import { errMessage } from '@/routes/common';
 import { DashboardCanvas } from './DashboardCanvas';
@@ -107,13 +130,26 @@ import { VersionHistorySheet } from './VersionHistorySheet';
 import { AddWidgetMenu } from './AddWidgetMenu';
 import { inlineFindings, layoutFindingsOf, LAYOUT_FINDING_KEYS, publishLayoutBlockers, spanLimitsFor } from './layoutFindings';
 import { WorkspaceConnection } from './WorkspaceConnection';
-import { exportDefinitionJson } from './exportDefinition';
+import { exportDefinitionJson, exportTemplate } from './exportDefinition';
 import { DashboardImportDrawer } from '../import/DashboardImportDrawer';
+import { ShareDashboardDrawer } from '../ShareDashboardDrawer';
 import { defaultWidgetRegistry, type EditorWidgetRegistry } from './widgetRegistry';
-import { useEditHistory, type EditAction, type EditLabel } from './useEditHistory';
+import { useEditHistory, type EditAction, type EditHistoryControls, type EditLabel } from './useEditHistory';
 import { editorShortcut, isEditorSurfaceTarget } from './editorShortcuts';
 import { readWidgetClipboard, writeWidgetClipboard } from './widgetClipboard';
 import '@/i18n/lazy/dashboards';
+
+const BroadcastEditor = lazy(() => import('./BroadcastEditor'));
+const StateEditor = lazy(() => import('./StateEditor'));
+
+// PostgreSQL's JSONB can reorder object keys in the definition returned by a save.
+function comparableDefinition(definition: string): string {
+  return JSON.stringify(JSON.parse(definition), (_key, value: unknown) => {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
+    const object = value as Record<string, unknown>;
+    return Object.fromEntries(Object.keys(object).sort().map((key) => [key, object[key]]));
+  });
+}
 
 type SaveState = { kind: 'clean' } | { kind: 'saving' } | { kind: 'error'; message: string };
 
@@ -165,25 +201,25 @@ function CanvasSettings({
 
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-      <NumberField
+      <WorkspaceNumberField
         label={t('workspaceColumns')}
         value={grid.columns}
         min={1}
         onChange={(v) => commit(setCanvasGrid(definition, { columns: v }), 'columns')}
       />
-      <NumberField
+      <WorkspaceNumberField
         label={t('workspaceMinCellSize')}
         value={grid.minCellSize}
         min={1}
         onChange={(v) => commit(setCanvasGrid(definition, { minCellSize: v }), 'minCellSize')}
       />
-      <NumberField
+      <WorkspaceNumberField
         label={t('workspaceGutter')}
         value={gutter}
         min={0}
         onChange={(v) => commit(setCanvasGrid(definition, { gutter: v }), 'gutter')}
       />
-      <NumberField
+      <WorkspaceNumberField
         label={t('workspacePadding')}
         value={padding}
         min={0}
@@ -208,7 +244,7 @@ function CanvasSettings({
           className="h-9 w-36"
         />
         {mode !== 'fill' && (
-          <NumberField label={t('workspacePx')} value={fixedPx} min={1} onChange={setFixedPx} />
+          <WorkspaceNumberField label={t('workspacePx')} value={fixedPx} min={1} onChange={setFixedPx} />
         )}
       </div>
       <div className="flex items-center gap-2">
@@ -260,13 +296,55 @@ function CanvasSettings({
           className="h-9 w-36"
         />
       </div>
+      <div className="flex items-center gap-2">
+        <label htmlFor="board-look" className="text-sm text-muted-foreground">{t('workspaceLook')}</label>
+        <Combobox
+          id="board-look"
+          options={[
+            // The values are stored look settings. The labels are translated.
+            // eslint-disable-next-line i18next/no-literal-string
+            { value: 'flat', label: t('workspaceLookFlat') },
+            // eslint-disable-next-line i18next/no-literal-string
+            { value: 'solid', label: t('workspaceLookDepth') },
+            // eslint-disable-next-line i18next/no-literal-string
+            { value: 'glass', label: t('workspaceLookGlass') },
+          ]}
+          value={definition.canvas.depth ?? 'flat'}
+          onChange={(value) => {
+            const canvas = { ...definition.canvas };
+            if (value === 'solid' || value === 'glass') canvas.depth = value;
+            else delete canvas.depth;
+            commit({ ...definition, canvas }, 'look');
+          }}
+          allowClear={false}
+          className="h-9 w-40"
+        />
+      </div>
+      <label className="flex items-center gap-2 text-sm text-muted-foreground">
+        <Checkbox
+          checked={definition.wallboardEvidence === true}
+          onCheckedChange={(on) => commit({ ...definition, wallboardEvidence: on === true }, 'wallboard-evidence')}
+        />
+        {t('workspaceWallboardEvidence')}
+      </label>
+      <div className="flex items-center gap-2">
+        <label htmlFor="board-page-layout" className="text-sm text-muted-foreground">{t('statePageLayout')}</label>
+        <Select id="board-page-layout" value={definition.canvas.fullPage ? 'full' : 'standard'}
+          onChange={(value) => {
+            const { fullPage: _previous, ...canvas } = definition.canvas;
+            commit({ ...definition, canvas: value === 'full' ? { ...canvas, fullPage: true } : canvas }, 'page-layout');
+          }}>
+          <SelectItem value="standard">{t('stateStandardPage')}</SelectItem>
+          <SelectItem value="full">{t('stateFullPage')}</SelectItem>
+        </Select>
+      </div>
     </div>
   );
 }
 
-// NumberField — a labelled compact integer input that only commits finite values (a
+// WorkspaceNumberField — a labelled compact integer input that only commits finite values (a
 // transient empty/NaN input keeps the last good value rather than writing a 0/NaN box).
-function NumberField({
+function WorkspaceNumberField({
   label,
   value,
   min,
@@ -279,17 +357,17 @@ function NumberField({
 }) {
   return (
     <div className="flex items-center gap-2">
-      <label className="whitespace-nowrap text-sm text-muted-foreground">{label}</label>
-      <Input
-        type="number"
+      <span className="whitespace-nowrap text-sm text-muted-foreground">{label}</span>
+      <NumberField
+        aria-label={label}
         min={min}
         value={value}
-        onChange={(e) => {
+        onValueChange={(raw) => {
           // An empty field is a transient edit state, not a value — committing it
           // would read `Number('') === 0` and (for a min-0 field like Gap) snap 0 back
           // into the box the user just cleared. Only commit a real in-range number.
-          if (e.target.value === '') return;
-          const v = Number(e.target.value);
+          if (raw === '') return;
+          const v = Number(raw);
           if (Number.isFinite(v) && v >= min) onChange(v);
         }}
         className="h-9 w-20"
@@ -354,6 +432,16 @@ function applyDatasource(
   // into the slot selector with the measurement names: slotting moves the ENTITY onto a
   // slot, and must not change WHAT the widget reads from it.
   return pruneSlots(bindWidgetSlot(def, widgetId, binding, ds.measurements, ds.location));
+}
+
+// applyFleet stores a fleet source as the widget's own datasource. A fleet names no device and is no
+// slot binding, so it leaves no slot behind: the widget's slot (if it had one) is released and pruned.
+function applyFleet(def: DashboardDefinition, widgetId: string, ds: FleetSelector): DashboardDefinition {
+  const cleared = clearWidgetDatasource(def, widgetId);
+  const widgets = cleared.widgets.map((w) =>
+    w.id === widgetId && w.type !== UNKNOWN_WIDGET_TYPE ? { ...w, datasource: ds } : w,
+  );
+  return pruneSlots({ ...cleared, widgets });
 }
 
 // The custom-window strings for the shared time-range bar.
@@ -440,6 +528,8 @@ export function DashboardWorkspace({
   updatedAt,
   loaded,
   resolver,
+  publishedOnly = false,
+  drilled = false,
   registry = defaultWidgetRegistry(),
 }: {
   token: string;
@@ -447,6 +537,8 @@ export function DashboardWorkspace({
   updatedAt: string | null;
   loaded: DashboardDefinition;
   resolver: DeviceResolver;
+  publishedOnly?: boolean;
+  drilled?: boolean;
   // The widgets this console can author. Defaults to the built-ins; a host composing extra
   // widgets passes the registry it composed, and the menu and settings follow it.
   registry?: EditorWidgetRegistry;
@@ -455,14 +547,49 @@ export function DashboardWorkspace({
   const navigate = useNavigate();
   const { toast } = useToast();
   const confirm = useConfirm();
+  const compact = useIsMobile(640);
+  const actionsTrigger = useRef<HTMLButtonElement>(null);
+  const afterActionsClose = useRef<(() => void) | null>(null);
   const { claims } = useAuth();
+  const commandScope = JSON.stringify([
+    token, claims?.tenant, claims?.username, [...(claims?.scopeAnchors ?? [])].sort(), claims?.agentOrigin,
+  ]);
   // A member limited to part of the tenant is served only the published version, so they
   // view even when their role names dashboard:write.
-  const canEdit = mayWrite(claims, 'dashboard:write');
+  const canEdit = !publishedOnly && mayWrite(claims, 'dashboard:write');
 
   const [mode, setMode] = useState<'view' | 'edit'>('view');
+  const editTrigger = useRef<HTMLButtonElement>(null);
+  const addWidgetTrigger = useRef<HTMLButtonElement>(null);
+  const returnModeFocus = useRef(false);
+  useEffect(() => {
+    if (!returnModeFocus.current) return;
+    returnModeFocus.current = false;
+    const target = mode === 'edit' ? addWidgetTrigger : compact ? actionsTrigger : editTrigger;
+    target.current?.focus();
+  }, [mode, compact]);
   // The working copy, as an undo/redo history (see useEditHistory for when it resets).
-  const [working, history] = useEditHistory(loaded);
+  const [board, boardHistory] = useEditHistory(loaded);
+  const [editingState, setEditingState] = useState('');
+  const [statesOpen, setStatesOpen] = useState(false);
+  const activeState = mode === 'edit' ? board.states?.find(({ id }) => id === editingState) : undefined;
+  const working = useMemo(() => activeState ? { ...board, widgets: activeState.widgets } : board, [board, activeState]);
+  const history: EditHistoryControls = {
+    ...boardHistory,
+    commit: (edit, label, key) => boardHistory.commit((current) => {
+      if (!activeState) return typeof edit === 'function' ? edit(current) : edit;
+      const state = current.states?.find(({ id }) => id === activeState.id);
+      if (!state) return current;
+      const projection = { ...current, widgets: state.widgets };
+      const next = typeof edit === 'function' ? edit(projection) : edit;
+      return pruneSlots({
+        ...next,
+        ...(current.slots || next.slots ? { slots: { ...current.slots, ...next.slots } } : {}),
+        widgets: current.widgets,
+        states: next.states?.map((entry) => entry.id === state.id ? { ...entry, widgets: next.widgets } : entry),
+      });
+    }, label, key && activeState ? `${activeState.id}:${key}` : key),
+  };
   // What the last undo, redo, duplicate, copy or paste did, for a screen reader.
   const [announcement, setAnnouncement] = useState('');
   // Widgets pasted without their binding, and why: shown until each is bound (see stillUnbound).
@@ -471,9 +598,12 @@ export function DashboardWorkspace({
   // page header; it starts at the board's own default span and follows the author changing it.
   // A `?from=&to=` link opens the preview on that fixed window (the picker offers the same); an
   // unusable one is ignored with a note in the bar. Read once, like the rest of the range state.
-  const [rangeLink] = useState(() => timeRangeLinkFromSearch(window.location.search));
+  const location = useLocation();
+  const [rangeLink] = useState(() => timeRangeLinkFromSearch(location.search || window.location.search));
   const [timeRange, timeRangeControls] = useBoardTimeRange(working.timeRange?.defaultSeconds, {
     absolute: rangeLink.absolute,
+    spanSeconds: rangeLink.spanSeconds ?? boardSpanFromSearch(location.search),
+    paused: rangeLink.paused,
   });
   // The view-driven selection overlay (ADR-039 selection amendment): an alarm-originator
   // drill (and, in PR2b, a context-selector) accumulates slot→binding picks here.
@@ -482,32 +612,31 @@ export function DashboardWorkspace({
   // It also follows the address: a `?bind.<slot>=<device>` link opens the board with that device
   // bound (checked against the caller's own scope first), and a pick rewrites the address by
   // REPLACING the history entry. See useBoundDevices for the reasoning.
-  const location = useLocation();
   const address = useMemo(
     () => ({
       search: location.search,
-      replaceSearch: (search: string) => navigate({ search: search ? `?${search}` : '' }, { replace: true }),
+      replaceSearch: (search: string) => navigate({ search: search ? `?${search}` : '' }, { replace: true, state: location.state }),
     }),
-    [location.search, navigate],
+    [location.search, location.state, navigate],
   );
   const {
     selection,
     select,
+    clear: clearInventorySlot,
+    withoutClears,
     reset: resetSelection,
     phase: linkPhase,
     problems: linkProblems,
     dismiss: dismissLink,
     retry: retryLink,
   } = useBoundDevices({ definition: working, resolver, address, enabled: mode === 'view' });
-  const [saved, setSaved] = useState<DashboardDefinition>(loaded);
+  const [{ saved, expectedUpdatedAt }, setBaseline] = useState({ saved: loaded, expectedUpdatedAt: updatedAt });
   const [saveState, setSaveState] = useState<SaveState>({ kind: 'clean' });
   // Selection is owned here (not in the canvas) so the config panel and the canvas
   // stay in sync; leaving edit mode clears it.
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  // The optimistic-concurrency baseline: the updatedAt the editor last observed.
-  // Advanced after every save/rollback so a subsequent save doesn't self-conflict.
-  const [expectedUpdatedAt, setExpectedUpdatedAt] = useState<string | null>(updatedAt);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [shareTrigger, setShareTrigger] = useState<HTMLButtonElement | null>(null);
   // A rollback landed on a board saved by a newer release: nothing here may draw or save it.
   const [newerBoard, setNewerBoard] = useState(false);
   // Clone hands the board on screen to the import flow: a new token, checked, saved as a draft.
@@ -516,6 +645,20 @@ export function DashboardWorkspace({
   // can validate layout/scales/thresholds before any device reports. It's a view
   // concern only — it never touches the definition, so it can't affect dirty/save.
   const [preview, setPreview] = useState(false);
+  const [broadcastOpen, setBroadcastOpen] = useState(false);
+  const [leftFullPage, setLeftFullPage] = useState(false);
+  const fullPage = mode === 'view' && board.canvas.fullPage && !leftFullPage;
+  const navigateState = (params: URLSearchParams) => {
+    const delta = (readStateStack(params.toString())?.length ?? 0) - (readStateStack(location.search)?.length ?? 0);
+    const pushed = location.state?.stateDrillDepth ?? 0;
+    if (delta < 0 && pushed >= -delta) {
+      navigate(delta);
+      return;
+    }
+    navigate({ search: params.size ? `?${params}` : '' }, {
+      replace: delta <= 0, state: { ...location.state, stateDrillDepth: delta > 0 ? pushed + 1 : 0 },
+    });
+  };
   // Local display state: changing the preview never enters the definition or undo history.
   const [viewportWidth, setViewportWidth] = useState<number | undefined>();
   const viewportFindings = useMemo(
@@ -534,7 +677,8 @@ export function DashboardWorkspace({
   // a drill selection re-subscribes only the widgets bound to the re-pointed slot.
   const base = useMemo(() => effectiveBindings(working), [working]);
   const entityLister = useMemo(() => createEntityLister(), []);
-  const bindings = useViewerBindings(working, base, selection, resolver, entityLister);
+  const settledBindings = useViewerBindings(working, base, selection, resolver, entityLister);
+  const bindings = useMemo(() => withoutClears(settledBindings), [withoutClears, settledBindings]);
   const bindingsKey = useMemo(() => JSON.stringify(bindings), [bindings]);
   // The context/entity-selector candidate provider (ADR-039 selection amendment): a
   // scoped slot's members come from the resolver, a root slot's from the tenant entity
@@ -552,7 +696,10 @@ export function DashboardWorkspace({
   const liveHub = useDashboardHub(resolver, claims?.authorities);
   const dataHub = preview ? synthetic : liveHub;
 
-  const dirty = isDirty(working, saved);
+  const dirty = isDirty(board, saved);
+  // A number box holding text that is not a number leaves the board on its previous value, so
+  // Save waits until it is fixed rather than storing a number the person has already replaced.
+  const numbers = useNumberValidity();
   // The board was stored in the previous grid format and its layout was mapped onto the current
   // one approximately when it loaded. Saving writes the current format, which is what retires the
   // notice, so a converted board can be saved even before anything else is edited.
@@ -588,11 +735,11 @@ export function DashboardWorkspace({
 
   // In-app navigation (BackLink / sidebar) unmounts this workspace and drops
   // unsaved edits — beforeunload only covers tab close. The console mounts a
-  // BrowserRouter (no data router → no useBlocker), so guard the one back-nav this
+  // BrowserRouter (no data router → no useBlocker), so guard the navigation this
   // component owns with a confirm. Sidebar nav mid-edit is the residual gap
   // (needs a data-router migration) — mitigated by keeping the unsaved indicator
   // and Save reachable in view mode below.
-  const leaveGuarded = async (to: string) => {
+  const leaveGuarded = async (leave: () => void) => {
     if (
       dirty &&
       !(await confirm({
@@ -602,7 +749,7 @@ export function DashboardWorkspace({
       }))
     )
       return;
-    navigate(to);
+    leave();
   };
 
   const addWidgetOfType = (descriptor: WidgetDescriptor) => {
@@ -753,29 +900,45 @@ export function DashboardWorkspace({
   useEffect(() => seal(), [selectedId, seal]);
 
   const toggleMode = () => {
+    returnModeFocus.current = true;
     setSelectedId(null);
     resetSelection(); // drop any drill selection so the other mode starts from the defaults
     setMode(mode === 'edit' ? 'view' : 'edit');
+    setLeftFullPage(false);
   };
 
   const save = () => {
-    const snapshot = working; // persist exactly what we serialize; later edits stay dirty
+    if (numbers.unreadable) return;
+    const snapshot = board; // persist exactly what we serialize; later edits stay dirty
+    // Dashboard names use the server's whitespace-trimmed, blank-as-null form.
+    const name = snapshot.title.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '') || null;
+    const definition = serializeDefinition(snapshot);
+    // Compare the saved board with this history snapshot so undoing a clear withdraws its intent.
+    const clearSettings: DashboardSetting[] = [];
+    if (saved.canvas.depth !== undefined && snapshot.canvas.depth === undefined) clearSettings.push('CANVAS_DEPTH');
+    if (saved.broadcast !== undefined && snapshot.broadcast === undefined) clearSettings.push('BROADCAST');
     setSaveState({ kind: 'saving' });
     // name tracks the (editable) title so a save never orphans the list label. The
     // description is deliberately NOT named: the editor does not own it, and an omitted
     // field is left exactly as stored. expectedUpdatedAt is the optimistic-concurrency
     // precondition — a stale one fails with CONFLICT.
     updateDashboard(token, {
-      name: snapshot.title || null,
-      definition: serializeDefinition(snapshot),
+      name,
+      definition,
       expectedUpdatedAt,
+      ...(clearSettings.length > 0 ? { clearSettings } : {}),
     })
       .then((result) => {
-        // The save wrote the current format: neither copy is a conversion any more.
-        setSaved(withoutConversionMark(snapshot));
+        // An older pod can reload a later writer's draft after saving. Only adopt its
+        // version if the fields this editor writes still match the save.
+        if (result.name !== name || comparableDefinition(result.definition) !== comparableDefinition(definition)) {
+          setSaveState({ kind: 'error', message: t('workspaceConflictMessage') });
+          return;
+        }
+        // Keep the editor's key order for dirty checks. The returned document is equivalent.
+        setBaseline({ saved: withoutConversionMark(snapshot), expectedUpdatedAt: result.updatedAt });
         // In every state the history holds, or an undo would bring the conversion notice back.
         history.rebase(withoutConversionMark);
-        setExpectedUpdatedAt(result.updatedAt); // advance the baseline for the next save
         setSaveState({ kind: 'clean' });
         toast(t('workspaceSaved'));
       })
@@ -795,15 +958,15 @@ export function DashboardWorkspace({
   // DELETES authored values, so the author gets the same review-then-save (or discard)
   // they get for any other change, and the same conflict precondition on the way out.
   const stripUnknown = () => {
-    const next = stripUnknownOptions(working, { catalog: registry.catalog });
+    const next = stripUnknownOptions(board, { catalog: registry.catalog });
     // Identity is the no-op signal (see stripUnknownOptions). Not a dirty-state concern:
     // isDirty compares serializations, so an equal-but-new object would not read as an
     // edit either way — this just distinguishes "nothing to remove" from "removed".
-    if (next === working) {
+    if (next === board) {
       toast(t('workspaceNoUnknownOptions'));
       return;
     }
-    history.commit(next, { action: 'strip' });
+    boardHistory.commit(next, { action: 'strip' });
     toast(t('workspaceUnknownOptionsRemoved'));
   };
 
@@ -811,17 +974,22 @@ export function DashboardWorkspace({
   // the repair above it lands as an ordinary unsaved edit, so the author reviews it before saving.
   // `fitToLimits` returns the same object when nothing needed fixing.
   const fitLimits = () => {
-    const next = fitToLimits(working, spanLimitsFor(registry));
-    if (next === working) {
+    const limits = spanLimitsFor(registry);
+    const next = fitToLimits(board, limits);
+    const states = board.states?.map((state) => {
+      const widgets = fitToLimits({ ...board, widgets: state.widgets }, limits).widgets;
+      return widgets === state.widgets ? state : { ...state, widgets };
+    });
+    if (next === board && !states?.some((state, i) => state !== board.states?.[i])) {
       toast(t('layoutAlreadyFits'));
       return;
     }
-    history.commit(next, { action: 'fit' });
+    boardHistory.commit(states ? { ...next, states } : next, { action: 'fit' });
     toast(t('layoutFitted'));
   };
   // Whether the board has anything the publish would refuse on layout: offers the repair in the
   // toolbar as soon as it exists, not only once the publish drawer is open.
-  const layoutBlocked = useMemo(() => publishLayoutBlockers(working, registry).length > 0, [working, registry]);
+  const layoutBlocked = useMemo(() => publishLayoutBlockers(board, registry).length > 0, [board, registry]);
 
   // After a rollback the server draft IS the chosen version; re-baseline working +
   // saved to it (seeding the title from the name like the initial load) so the
@@ -839,9 +1007,8 @@ export function DashboardWorkspace({
       // Replaced from outside the editor: the history before it no longer leads here.
       history.reset(def);
       setPasteNotices([]);
-      setSaved(def);
+      setBaseline({ saved: def, expectedUpdatedAt: result.updatedAt });
       setSelectedId(null);
-      setExpectedUpdatedAt(result.updatedAt);
       setSaveState({ kind: 'clean' });
     } catch (err) {
       // The server's draft is now a board this console cannot read. Keeping the editor open on
@@ -860,6 +1027,7 @@ export function DashboardWorkspace({
         title: t('deleteTitle'),
         description: t('deleteConfirm', { token }),
         confirmLabel: t('delete'),
+        returnFocusTo: actionsTrigger.current,
       }))
     )
       return;
@@ -883,22 +1051,21 @@ export function DashboardWorkspace({
     ) : null;
 
   const saveButton = (
-    <Button size="sm" onClick={save} disabled={!(dirty || converted) || saveState.kind === 'saving'}>
+    <Button size="sm" onClick={save} disabled={!(dirty || converted) || saveState.kind === 'saving' || numbers.unreadable}
+      disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
       {saveState.kind === 'saving' ? t('workspaceSaving') : t('common:save')}
     </Button>
   );
 
   // Version history is read through endpoints a member limited to part of the tenant is refused,
   // so the button is not offered to one.
-  const historyButton = !mayWrite(claims, 'dashboard:read') ? null : (
+  const canReadHistory = mayWrite(claims, 'dashboard:read');
+  const historyButton = canReadHistory && (
     <Button variant="outline" size="sm" onClick={() => setHistoryOpen(true)} data-shot="dashboard-history">
       <History size={14} /> {t('workspaceHistory')}
     </Button>
   );
 
-  // Export the current definition. A plain export keeps the slot default bindings (renders
-  // as-is); "as template" strips them so an importer must supply a binding per slot.
-  const exportJson = (template: boolean) => exportDefinitionJson(working, template);
   const copyExport = async (template: boolean) => {
     // navigator.clipboard is undefined on a non-secure context (plain http over a LAN
     // IP) — the optional chain would resolve silently and falsely claim "copied".
@@ -907,14 +1074,16 @@ export function DashboardWorkspace({
       return;
     }
     try {
-      await navigator.clipboard.writeText(exportJson(template));
-      toast(template ? t('workspaceTemplateCopied') : t('workspaceDefinitionCopied'));
+      const exported = template ? exportTemplate(board, registry.catalog) : undefined;
+      await navigator.clipboard.writeText(exported?.json ?? exportDefinitionJson(board, false));
+      toast(exported?.omittedUnknown ? t('workspaceTemplateCopiedOmittingUnknown')
+        : template ? t('workspaceTemplateCopied') : t('workspaceDefinitionCopied'));
     } catch (err) {
       toast(errMessage(err), 'error');
     }
   };
   const downloadExport = () => {
-    const blob = new Blob([exportJson(false)], { type: 'application/json' });
+    const blob = new Blob([exportDefinitionJson(board, false)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -922,6 +1091,17 @@ export function DashboardWorkspace({
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  const exportItems = (clone: () => void) => (
+    <>
+      <DropdownMenuItem onSelect={downloadExport}>{t('workspaceDownloadJson')}</DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => void copyExport(false)}>{t('workspaceCopyJson')}</DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => void copyExport(true)}>{t('workspaceCopyTemplate')}</DropdownMenuItem>
+      {canEdit && (
+        <DropdownMenuItem onSelect={clone}>{t('workspaceClone')}</DropdownMenuItem>
+      )}
+    </>
+  );
 
   const exportMenu = (
     <DropdownMenu>
@@ -931,25 +1111,22 @@ export function DashboardWorkspace({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={downloadExport}>{t('workspaceDownloadJson')}</DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => void copyExport(false)}>{t('workspaceCopyJson')}</DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => void copyExport(true)}>{t('workspaceCopyTemplate')}</DropdownMenuItem>
-        {canEdit && (
-          <DropdownMenuItem onSelect={() => setCloneOpen(true)}>{t('workspaceClone')}</DropdownMenuItem>
-        )}
+        {exportItems(() => setCloneOpen(true))}
       </DropdownMenuContent>
     </DropdownMenu>
   );
 
   // Preview toggle + (when on) a generator picker. Shown in both modes so an author
   // can lay out against synthetic data or review it.
+  const viewportValue = viewportWidth === undefined ? 'container' : String(viewportWidth);
+  const changeViewport = (value: string) => setViewportWidth(value === 'container' ? undefined : Number(value));
   const previewControl = (
     <div className="flex items-center gap-2">
       <div className="w-40">
         <Select
           ariaLabel={t('workspaceViewportLabel')}
-          value={viewportWidth === undefined ? 'container' : String(viewportWidth)}
-          onChange={(value) => setViewportWidth(value === 'container' ? undefined : Number(value))}
+          value={viewportValue}
+          onChange={changeViewport}
         >
           <SelectItem value="container">{t('workspaceViewportContainer')}</SelectItem>
           {PREVIEW_WIDTHS.map((width) => (
@@ -972,7 +1149,8 @@ export function DashboardWorkspace({
         aria-pressed={preview}
         data-shot="dashboard-preview"
         onClick={() => setPreview((p) => !p)}
-        title={t('workspacePreviewHint')}
+        tooltip={t('workspacePreviewHint')}
+        tooltipOnTouch
       >
         <FlaskConical size={14} /> {t('workspacePreview')}
       </Button>
@@ -989,8 +1167,107 @@ export function DashboardWorkspace({
     absolute: timeRangeAbsoluteLabels(t),
   };
 
+  const shareButton = (
+    <Button variant="outline" size="sm" onClick={(event) => setShareTrigger(event.currentTarget)}>
+      <Share2 size={14} /> {t('share')}
+    </Button>
+  );
+
+  // Return focus before opening a second modal so its focus scope starts at the button.
+  const restoreActionsFocus = (event: Event) => {
+    const trigger = actionsTrigger.current;
+    if (!trigger?.isConnected) return;
+    event.preventDefault();
+    trigger.focus();
+  };
+  const mobileActions = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button ref={actionsTrigger} variant="outline" size="sm">
+          <Ellipsis size={16} aria-hidden /> {t('common:colActions')}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        className="max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto [&>[role=menuitem]]:min-h-10"
+        onCloseAutoFocus={(event) => {
+          const next = afterActionsClose.current;
+          afterActionsClose.current = null;
+          if (next) {
+            restoreActionsFocus(event);
+            next();
+          }
+        }}
+      >
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger><Download /> {t('workspaceExport')}</DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className="[&>[role=menuitem]]:min-h-10">
+            {exportItems(() => { afterActionsClose.current = () => setCloneOpen(true); })}
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+        {canReadHistory && (
+          <DropdownMenuItem onSelect={() => { afterActionsClose.current = () => setHistoryOpen(true); }}>
+            <History /> {t('workspaceHistory')}
+          </DropdownMenuItem>
+        )}
+        {canEdit && (
+          <DropdownMenuItem onSelect={() => {
+            afterActionsClose.current = () => setShareTrigger(actionsTrigger.current);
+          }}>
+            <Share2 /> {t('share')}
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuCheckboxItem checked={preview} onCheckedChange={setPreview}>
+          <FlaskConical /> {t('workspacePreview')}
+        </DropdownMenuCheckboxItem>
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>{t('workspacePreviewSettings')}</DropdownMenuSubTrigger>
+          <DropdownMenuSubContent>
+            <DropdownMenuLabel>{t('workspaceViewportLabel')}</DropdownMenuLabel>
+            <DropdownMenuRadioGroup
+              aria-label={t('workspaceViewportLabel')}
+              value={viewportValue}
+              onValueChange={changeViewport}
+            >
+              <DropdownMenuRadioItem value="container">{t('workspaceViewportContainer')}</DropdownMenuRadioItem>
+              {PREVIEW_WIDTHS.map((width) => (
+                <DropdownMenuRadioItem key={width} value={String(width)}>
+                  {t('workspaceViewportWidth', { width })}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+            {preview && (
+              <>
+                <DropdownMenuLabel>{t('workspacePreviewPattern')}</DropdownMenuLabel>
+                <DropdownMenuRadioGroup
+                  aria-label={t('workspacePreviewPattern')}
+                  value={generator}
+                  onValueChange={(value) => setGenerator(value as SyntheticGenerator)}
+                >
+                  {SYNTHETIC_GENERATORS.map((value) => (
+                    <DropdownMenuRadioItem key={value} value={value}>
+                      {t(`syntheticGenerator_${value}`)}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </>
+            )}
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+        {canEdit && mode !== 'edit' && (
+          <>
+            <DropdownMenuItem onSelect={() => { afterActionsClose.current = toggleMode; }}>{t('workspaceEdit')}</DropdownMenuItem>
+            <DropdownMenuItem className="text-destructive" onSelect={() => { afterActionsClose.current = remove; }}>
+              <Trash2 /> {t('delete')}
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
   const viewActions = (
-    <div className="flex flex-wrap items-center justify-end gap-2">
+    <>
       <TimeRangeBar
         state={timeRange}
         controls={timeRangeControls}
@@ -1002,28 +1279,33 @@ export function DashboardWorkspace({
       {/* Reachable so edits carried into view mode can be persisted without
           re-entering the editor. */}
       {dirty && saveButton}
-      {previewControl}
-      {exportMenu}
-      {historyButton}
-      {/* Editing, cloning and deleting are refused to a member limited to part of the tenant and to
-          a member without dashboard:write, so neither is offered (not merely disabled). Export and
-          Preview stay: they act on the published definition the caller was already served, in the
-          browser, and make no request of their own. */}
-      {canEdit && (
+      {!compact && (
         <>
-          <Button variant="outline" size="sm" onClick={toggleMode} data-shot="dashboard-edit">
-            {t('workspaceEdit')}
-          </Button>
-          <Button variant="destructive" size="sm" onClick={remove}>
-            <Trash2 size={14} /> {t('delete')}
-          </Button>
+          {previewControl}
+          {exportMenu}
+          {historyButton}
+          {/* Editing, cloning and deleting are refused to a member limited to part of the tenant and to
+              a member without dashboard:write, so neither is offered (not merely disabled). Export and
+              Preview stay: they act on the published definition the caller was already served, in the
+              browser, and make no request of their own. */}
+          {canEdit && (
+            <>
+              {shareButton}
+              <Button ref={editTrigger} variant="outline" size="sm" onClick={toggleMode} data-shot="dashboard-edit">
+                {t('workspaceEdit')}
+              </Button>
+              <Button variant="destructive" size="sm" onClick={remove}>
+                <Trash2 size={14} /> {t('delete')}
+              </Button>
+            </>
+          )}
         </>
       )}
-    </div>
+    </>
   );
 
   const editActions = (
-    <div className="flex flex-wrap items-center justify-end gap-2">
+    <>
       {!preview && <WorkspaceConnection hub={liveHub} />}
       {statusEl}
       <div role="group" aria-label={t('workspaceHistoryControls')} className="flex gap-1">
@@ -1033,7 +1315,7 @@ export function DashboardWorkspace({
           onClick={undo}
           disabled={!history.canUndo}
           aria-label={t('workspaceUndo')}
-          title={t('workspaceUndoHint')}
+          tooltip={t('workspaceUndoHint')}
           data-testid="undo"
         >
           <Undo2 size={14} />
@@ -1044,14 +1326,15 @@ export function DashboardWorkspace({
           onClick={redo}
           disabled={!history.canRedo}
           aria-label={t('workspaceRedo')}
-          title={t('workspaceRedoHint')}
+          tooltip={t('workspaceRedoHint')}
           data-testid="redo"
         >
           <Redo2 size={14} />
         </Button>
       </div>
-      <AddWidgetMenu registry={registry} onAdd={addWidgetOfType} />
-      <Button variant="outline" size="sm" onClick={pasteFromToolbar} title={t('workspacePasteHint')} data-testid="paste">
+      <AddWidgetMenu registry={registry} onAdd={addWidgetOfType} triggerRef={addWidgetTrigger} />
+      <Button variant="outline" size="sm" onClick={() => setBroadcastOpen(true)}>{t('broadcastEdit')}</Button>
+      <Button variant="outline" size="sm" onClick={pasteFromToolbar} tooltip={t('workspacePasteHint')} tooltipOnTouch data-testid="paste">
         <ClipboardPaste size={14} /> {t('workspacePaste')}
       </Button>
       {layoutBlocked && (
@@ -1059,20 +1342,19 @@ export function DashboardWorkspace({
           variant="outline"
           size="sm"
           onClick={fitLimits}
-          title={t('layoutFitToLimitsHint')}
+          tooltip={t('layoutFitToLimitsHint')}
+          tooltipOnTouch
           data-testid="fit-to-limits"
         >
           {t('layoutFitToLimits')}
         </Button>
       )}
-      {previewControl}
-      {exportMenu}
-      {historyButton}
+      {!compact && <>{previewControl}{exportMenu}{historyButton}{shareButton}</>}
       {saveButton}
       <Button variant="outline" size="sm" onClick={toggleMode}>
         {t('workspaceDone')}
       </Button>
-    </div>
+    </>
   );
 
   if (newerBoard) {
@@ -1083,8 +1365,81 @@ export function DashboardWorkspace({
     );
   }
 
+  const boardView = (
+        // The runtime measures the selected width even when it exceeds this pane.
+        // Only fixed previews need an outer horizontal scroll region.
+        <div className={fullPage ? 'h-full min-h-0' : viewportWidth === undefined ? 'h-full min-h-0 p-4' : 'h-full min-h-0 min-w-0 overflow-auto p-4'}>
+          <div
+            data-testid={viewportWidth === undefined ? undefined : 'viewport-surface'}
+            className="h-full"
+            style={fullPage || viewportWidth === undefined ? undefined : { width: viewportWidth }}
+          >
+          {/* A deep link that cannot be honoured replaces the board: showing the board's default
+              device under a link that names another would be showing the wrong device. */}
+          {linkPhase === 'checking' ? (
+            <p className="p-4 text-sm text-muted-foreground" role="status">
+              {t('linkChecking')}
+            </p>
+          ) : linkPhase === 'refused' && linkProblems ? (
+            <BoundDevicesNotice
+              title={t('linkBlockedTitle')}
+              lines={describeBoundDevicesProblems(linkProblems, {
+                unknownSlot: (slot) => t('linkUnknownSlot', { slot }),
+                notADeviceSlot: (slot) => t('linkNotDeviceSlot', { slot }),
+                duplicateSlot: (slot) => t('linkDuplicateSlot', { slot }),
+                derivedSlot: (slot) => t('linkDerivedSlot', { slot }),
+                invalidToken: (slot, token) => t('linkInvalidToken', { slot, token }),
+                missing: (slot, token) => t('linkMissing', { slot, token }),
+                failed: (slot, token) => t('linkFailed', { slot, token }),
+              })}
+              dismissLabel={t('linkOpenWithout')}
+              onDismiss={dismissLink}
+              retryLabel={linkProblems.failed.length > 0 ? t('linkRetry') : undefined}
+              onRetry={retryLink}
+            />
+          ) : (
+          <DashboardRenderer
+            definition={working}
+            // eslint-disable-next-line i18next/no-literal-string
+            sizing={fullPage ? 'fill' : undefined}
+            stateNavigation={mode === 'view' ? {
+              search: location.search,
+              navigate: navigateState,
+              resolver: !preview ? resolver : undefined,
+            } : undefined}
+            hub={dataHub}
+            registry={registry}
+            actions={viewportWidth === undefined ? dataHub : undefined}
+            commandScope={commandScope}
+            seedHistory={!preview}
+            timeRange={timeRange}
+            setAbsoluteTimeRange={viewportWidth === undefined && mode === 'view' ? timeRangeControls.setAbsolute : undefined}
+            readEventPage={!preview && viewportWidth === undefined && mode === 'view' ? readDeviceEventPage : undefined}
+            bindings={mode === 'edit' ? editBindings : bindings}
+            // No drill in preview: synthetic alarm rows carry fabricated originator
+            // tokens, and a drill would poison the live selection overlay with a token
+            // that's not a real member (blanking the widgets after preview is turned off).
+            select={preview || viewportWidth !== undefined || mode === 'edit' ? undefined : select}
+            openBoard={preview || viewportWidth !== undefined || mode === 'edit' ? undefined : (target, range) => void leaveGuarded(() => {
+              navigate({ pathname: location.pathname, search: `?${withBoardRange(location.search, range)}` }, { replace: true, state: location.state });
+              const next = boardTargetParams(location.search, target, range);
+              next.set('published', '1');
+              navigate({ pathname: `/dashboards/${encodeURIComponent(target.boardToken)}`, search: `?${next}` }, { state: { boardDrill: location.key } });
+            })}
+            // Selector candidates likewise off in preview — synthetic data has no real
+            // entities to offer, and a pick would poison the live overlay.
+            candidates={preview || viewportWidth !== undefined || mode === 'edit' ? undefined : candidates}
+            inventory={working.inventorySlot && !preview && viewportWidth === undefined && mode === 'view'
+              ? { source: liveDashboardInventory, clear: clearInventorySlot } : undefined}
+          />
+          )}
+          </div>
+        </div>
+  );
+
   return (
-    <>
+    <NumberValidityScope validity={numbers}>
+    <div className="contents" data-console-shortcuts={mode === 'edit' ? 'editor' : undefined}>
     <PageShell
       title={heading}
       titleAdornment={displayName ? <CopyToken value={token} /> : undefined}
@@ -1095,13 +1450,18 @@ export function DashboardWorkspace({
             variant="quiet"
             size="inline"
             className="gap-1 text-sm"
-            onClick={() => void leaveGuarded('/dashboards')}
+            onClick={() => drilled ? navigate(-1 - (location.state?.stateDrillDepth ?? 0)) : void leaveGuarded(() => navigate('/dashboards'))}
           >
-            <ArrowLeft size={14} /> {t('title')}
+            <ArrowLeft size={14} /> {drilled ? t('boardBack') : t('title')}
           </Button>
         </div>
       }
-      action={mode === 'edit' ? editActions : viewActions}
+      action={(mode === 'edit' || !publishedOnly) && (
+        <div className="flex flex-wrap items-center justify-end gap-2 max-sm:justify-start">
+          {mode === 'edit' ? editActions : viewActions}
+          {compact && mobileActions}
+        </div>
+      )}
       // Both modes are full-bleed: the dashboard surface manages its own single
       // scroll region. A non-full-bleed body (padding + its own overflow-auto)
       // around a fixed-height renderer that ALSO scrolls produced a spurious
@@ -1122,8 +1482,8 @@ export function DashboardWorkspace({
               />
             </div>
             <CanvasSettings
-              definition={working}
-              onChange={(next, field) => history.commit(next, { action: 'canvas' }, `canvas:${field}`)}
+              definition={board}
+              onChange={(next, field) => boardHistory.commit(next, { action: 'canvas' }, `canvas:${field}`)}
             />
             {notices.length > 0 && (
               <div
@@ -1161,7 +1521,7 @@ export function DashboardWorkspace({
               </div>
             )}
           </div>
-        ) : undefined
+        ) : publishedOnly ? <div className="px-4 py-2 sm:px-6">{viewActions}</div> : undefined
       }
       fullBleed
     >
@@ -1177,6 +1537,34 @@ export function DashboardWorkspace({
               ))}
             </ul>
           )}
+        </div>
+      )}
+      {mode === 'edit' && (
+        <div className="shrink-0">
+          <Button className="m-2" size="sm" variant="outline" aria-expanded={statesOpen}
+            onClick={() => setStatesOpen((open) => !open)}>{t('states')}</Button>
+          {statesOpen && <Suspense fallback={<p role="status">{t('states')}</p>}>
+            <StateEditor
+              board={board}
+              stateId={activeState?.id ?? ''}
+              choose={(id) => { history.seal(); setEditingState(id); setSelectedId(null); setPasteNotices([]); }}
+              commit={(next) => boardHistory.commit(next, { action: 'states' })}
+              selected={selected}
+              changeWidget={(widget) => history.commit(
+                pruneSlots(updateWidget(working, widget.id, widget)),
+                { action: 'options', name: widgetName(widget) },
+              )}
+              preview={() => {
+                const search = withStateStack(location.search, []).toString();
+                navigate({ search: search ? `?${search}` : '' }, {
+                  replace: true, state: { ...location.state, stateDrillDepth: 0 },
+                });
+                setPreview(true);
+                setViewportWidth(undefined);
+                toggleMode();
+              }}
+            />
+          </Suspense>}
         </div>
       )}
       {mode === 'edit' && viewportWidth === undefined ? (
@@ -1215,6 +1603,7 @@ export function DashboardWorkspace({
               // onto the next when both take the same datasource branch.
               key={selected.id}
               widget={selected}
+              depth={working.canvas.depth !== undefined}
               registry={registry}
               datasource={resolveConcrete(working, selected)}
               slotName={widgetSlotName(selected)}
@@ -1234,6 +1623,13 @@ export function DashboardWorkspace({
                   `datasource:${selected.id}`,
                 )
               }
+              onFleet={(ds) =>
+                history.commit(
+                  applyFleet(working, selected.id, ds),
+                  { action: 'datasource', name: widgetName(selected) },
+                  `datasource:${selected.id}`,
+                )
+              }
               // Scope the selected widget's slot (parent + strategy), or clear it. setSlotScope
               // validates (parent exists/anchor/no cycle) and no-ops an invalid change. Prune
               // afterwards is unnecessary — scope never orphans a slot.
@@ -1246,72 +1642,54 @@ export function DashboardWorkspace({
                 const slot = widgetSlotName(selected);
                 if (slot) history.commit((w) => setSlotCandidates(w, slot, candidates), { action: 'candidates', name: widgetName(selected) }, `candidates:${selected.id}`);
               }}
+              onBoardPicker={(enabled) => {
+                const slot = widgetSlotName(selected);
+                if (slot) history.commit((w) => setBoardPicker(w, slot, enabled), { action: 'candidates', name: widgetName(selected) });
+              }}
+              inventorySlot={working.inventorySlot}
+              onInventorySlot={(enabled) => {
+                const slot = widgetSlotName(selected);
+                if (slot) history.commit((w) => setInventorySlot(w, slot, enabled), { action: 'candidates', name: widgetName(selected) });
+              }}
               onClose={() => setSelectedId(null)}
             />
           )}
         </div>
       ) : (
-        // The runtime measures the selected width even when it exceeds this pane.
-        // Only fixed previews need an outer horizontal scroll region.
-        <div className={viewportWidth === undefined ? 'h-full min-h-0 p-4' : 'h-full min-h-0 min-w-0 overflow-auto p-4'}>
-          <div
-            data-testid={viewportWidth === undefined ? undefined : 'viewport-surface'}
-            className="h-full"
-            style={viewportWidth === undefined ? undefined : { width: viewportWidth }}
-          >
-          {/* A deep link that cannot be honoured replaces the board: showing the board's default
-              device under a link that names another would be showing the wrong device. */}
-          {linkPhase === 'checking' ? (
-            <p className="p-4 text-sm text-muted-foreground" role="status">
-              {t('linkChecking')}
-            </p>
-          ) : linkPhase === 'refused' && linkProblems ? (
-            <BoundDevicesNotice
-              title={t('linkBlockedTitle')}
-              lines={describeBoundDevicesProblems(linkProblems, {
-                unknownSlot: (slot) => t('linkUnknownSlot', { slot }),
-                notADeviceSlot: (slot) => t('linkNotDeviceSlot', { slot }),
-                duplicateSlot: (slot) => t('linkDuplicateSlot', { slot }),
-                derivedSlot: (slot) => t('linkDerivedSlot', { slot }),
-                invalidToken: (slot, token) => t('linkInvalidToken', { slot, token }),
-                missing: (slot, token) => t('linkMissing', { slot, token }),
-                failed: (slot, token) => t('linkFailed', { slot, token }),
-              })}
-              dismissLabel={t('linkOpenWithout')}
-              onDismiss={dismissLink}
-              retryLabel={linkProblems.failed.length > 0 ? t('linkRetry') : undefined}
-              onRetry={retryLink}
-            />
-          ) : (
-          <DashboardRenderer
-            definition={working}
-            hub={dataHub}
-            registry={registry}
-            actions={viewportWidth === undefined ? dataHub : undefined}
-            seedHistory={!preview}
-            timeRange={timeRange}
-            bindings={mode === 'edit' ? editBindings : bindings}
-            // No drill in preview: synthetic alarm rows carry fabricated originator
-            // tokens, and a drill would poison the live selection overlay with a token
-            // that's not a real member (blanking the widgets after preview is turned off).
-            select={preview || viewportWidth !== undefined || mode === 'edit' ? undefined : select}
-            // Selector candidates likewise off in preview — synthetic data has no real
-            // entities to offer, and a pick would poison the live overlay.
-            candidates={preview || viewportWidth !== undefined || mode === 'edit' ? undefined : candidates}
-          />
-          )}
-          </div>
-        </div>
+        fullPage ? (
+          <Dialog open onOpenChange={(open) => { if (!open) setLeftFullPage(true); }}>
+            <DialogContent aria-describedby={undefined} data-full-page="">
+              <DialogTitle className="sr-only">{heading}</DialogTitle>
+              {boardView}
+              <Button className="absolute right-2 bottom-2" size="sm"
+                onClick={() => setLeftFullPage(true)}>{t('stateExitFullPage')}</Button>
+            </DialogContent>
+          </Dialog>
+        ) : boardView
       )}
     </PageShell>
+    {mode === 'edit' && broadcastOpen && (
+      <Suspense fallback={<p role="status">{t('broadcastLoading')}</p>}>
+        <BroadcastEditor
+          renderer={{ definition: board, bindings: editBindings, hub: synthetic, registry, seedHistory: false }}
+          close={() => setBroadcastOpen(false)}
+          apply={(broadcast) => {
+            const { broadcast: _previous, ...rest } = board;
+            boardHistory.commit(broadcast ? { ...rest, broadcast } : rest, { action: 'broadcast' });
+            setBroadcastOpen(false);
+          }}
+        />
+      </Suspense>
+    )}
     {cloneOpen && (
       <DashboardImportDrawer
         open
         onOpenChange={setCloneOpen}
+        onCloseAutoFocus={compact ? restoreActionsFocus : undefined}
         title={t('workspaceClone')}
         // Compact, as a save writes it: the pretty-printed export form can be larger than
         // the size limit for a board that is well inside it.
-        source={{ text: serializeDefinition(working), name: t('cloneName', { name: heading }) }}
+            source={{ text: serializeDefinition(board), name: t('cloneName', { name: heading }) }}
         onCreated={(created) => {
           toast(t('created', { token: created }));
           setCloneOpen(false);
@@ -1319,10 +1697,23 @@ export function DashboardWorkspace({
         }}
       />
     )}
+    {canEdit && shareTrigger && (
+      <ShareDashboardDrawer
+        token={token}
+        name={heading}
+        trigger={shareTrigger}
+        onClose={() => setShareTrigger(null)}
+        onShared={(count) => {
+          toast(count === 0 ? t('sharedWithNobody', { name: heading }) : t('sharedToast', { name: heading, count }));
+          setShareTrigger(null);
+        }}
+      />
+    )}
     <VersionHistorySheet
       token={token}
       open={historyOpen}
       onOpenChange={setHistoryOpen}
+      onCloseAutoFocus={compact ? restoreActionsFocus : undefined}
       // `saved`, not `working`: publish freezes the server draft, which is what
       // `saved` mirrors (and what expectedUpdatedAt is the baseline for).
       saved={saved}
@@ -1335,6 +1726,7 @@ export function DashboardWorkspace({
       onFitToLimits={fitLimits}
       registry={registry}
     />
-    </>
+    </div>
+    </NumberValidityScope>
   );
 }

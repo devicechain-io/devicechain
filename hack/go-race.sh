@@ -13,7 +13,7 @@
 # 🔴 WHY A SCRIPT AND NOT `run: go test -race ./...` BEHIND AN `if:`.
 #
 # The race step rides the per-module `go` matrix, so it is asked about every
-# workspace module and runs on every one the exempt set does not name. A step that
+# selected module and runs according to the event and the exempt set. A step that
 # skips renders in the GitHub UI as the same green tick as a step that ran, which
 # makes "this module was race checked" and "this module was never race checked"
 # indistinguishable at exactly the moment somebody wants to know. So the step is
@@ -35,7 +35,7 @@
 # fails on everything proves nothing either. Both go through do_module, the same
 # entry point the step calls, against a throwaway go.work holding the probes, so
 # the self-test proves the step's own call and not a copy of it. It runs in
-# `discover`, before the matrix fans out.
+# the CI self-tests job.
 #
 # This replaced backend/services/device-management/.github/workflows/test.yaml,
 # a workflow inherited from that service's pre-monorepo repository. It ran
@@ -129,7 +129,9 @@ race_test() { "${RACE_TEST[@]}" "$@"; }
 # not depend on how fast the binary runs, and never exempt the module for it.
 #
 # Not covered here whatever this set says: `//go:build integration` tests. They run
-# in the `integration` job (hack/integration-tests.sh), never under -race.
+# in the `integration` job (hack/integration-tests.sh), never under -race. The unit tests
+# behind `claimsfixture` ARE raced, by --claims-fixture: hack/go-ci-race.sh runs it once
+# per module that has them, on the leg ci-select marks claims_fixture.
 #
 # 🔴 A SLOW RACE STEP IS USUALLY PAYING FOR A FIXTURE, NOT FOR CONCURRENCY. The
 # instrumentation covers everything in the test binary, embedded servers and fixture
@@ -253,6 +255,8 @@ EOF
 # --self-test — the standing negative control
 # ---------------------------------------------------------------------------
 do_self_test() {
+  # The synthetic runs choose their own event regardless of which workflow started this probe.
+  local GITHUB_EVENT_NAME=pull_request
   local tmp
   tmp="$(mktemp -d)"
   # shellcheck disable=SC2064 # expand tmp now, not at trap time
@@ -509,7 +513,7 @@ PREMISE
   fi
   echo "  ok: passed through"
 
-  echo "==> Self-test: a pull request's narrowed scope says so, and nothing else may narrow"
+  echo "==> Self-test: the verdict and the work match the event's scope"
   set +e
   out="$(DC_RACE_SCOPE=changed GITHUB_EVENT_NAME=pull_request probe_padded "" stub_race do_module clean ./a/ ./b/ 2>&1)"
   rc=$?
@@ -531,7 +535,7 @@ PREMISE
   fi
   echo "  ok: SKIPPED, nothing run"
   local ev sc
-  for ev in push schedule workflow_dispatch merge_group; do
+  for ev in push schedule workflow_dispatch; do
     for sc in changed none; do
       set +e
       out="$(DC_RACE_SCOPE=$sc GITHUB_EVENT_NAME=$ev probe_padded "" stub_race do_module clean ./a/ 2>&1)"
@@ -552,7 +556,15 @@ PREMISE
       return 1
     fi
   done
-  echo "  ok: push, schedule, dispatch and merge_group refuse a narrowed scope and race in full without one"
+  echo "  ok: push, schedule and dispatch refuse a narrowed scope and race in full without one"
+  out="$(DC_RACE_SCOPE=none GITHUB_EVENT_NAME=merge_group probe_padded "" stub_race do_module clean 2>&1)"
+  [[ "$out" == *"race: SKIPPED clean -- merge queue:"* && "$out" != *"race_test stubbed"* ]] || return 1
+  for sc in all changed; do
+    if DC_RACE_SCOPE=$sc GITHUB_EVENT_NAME=merge_group probe_padded "" stub_race do_module clean; then
+      echo "  FAIL: merge_group accepted $sc" >&2
+      return 1
+    fi
+  done
   for sc in bogus ""; do
     set +e
     out="$(DC_RACE_SCOPE=$sc GITHUB_EVENT_NAME=pull_request probe_padded "" stub_race do_module clean 2>&1)"
@@ -672,7 +684,78 @@ EOF
   echo "==> Self-test: the exempt set names only modules go.work declares, each with a reason"
   check_set_is_sane
   echo "  ok: $(exempt_modules | wc -l | tr -d ' ') exempt entries, each in go.work with a reason"
-  return 0
+  fixture_self_test "$ws" "$tmp"
+}
+
+# fixture_self_test <probe workspace> <scratch dir>: --claims-fixture on a probe module. Uses probe,
+# which do_self_test defines.
+fixture_self_test() {
+  local ws="$1" tmp="$2" dir="$1/fixture/model" want got case_name expect out rc
+  mkdir -p "$dir"
+  printf 'module racecheckprobe/fixture\n\ngo 1.26\n' > "$ws/fixture/go.mod"
+  printf 'go 1.26\n\nuse ./fixture\n' > "$ws/go.work"
+  # An untagged test that races: it must not be run again beside the tagged ones.
+  sed 's/^package racy$/package model/' "$ws/racy/racy_test.go" > "$dir/plain_test.go"
+  printf '//go:build integration && claimsfixture\n\npackage model\n\nimport "testing"\n\nfunc TestOwnerPostgres(t *testing.T) {}\n' > "$dir/pg_test.go"
+
+  # fixture_owner <body>: the tagged unit test file, and the list that names its test.
+  fixture_owner() {
+    printf '//go:build claimsfixture\n\npackage model\n\nimport "testing"\n\nfunc TestOwner(t *testing.T) {%s}\n' "$1" > "$dir/owner_test.go"
+    printf 'fixture unit TestOwner\nfixture postgres TestOwnerPostgres\n' > "$tmp/fixture-tests"
+  }
+
+  echo "==> Self-test: the claimsfixture race pass runs every listed test and nothing else"
+  while IFS='|' read -r case_name expect; do
+    fixture_owner ''
+    case "$case_name" in
+      race) fixture_owner ' n := 0; done := make(chan bool); go func() { n++; done <- true }(); n++; <-done; _ = n ' ;;
+      empty) printf 'fixture postgres TestOwnerPostgres\n' > "$tmp/fixture-tests" ;;
+      unlisted) printf '\nfunc TestUnlisted(t *testing.T) {}\n' >> "$dir/owner_test.go" ;;
+      unnamed) printf '\nfunc TestUnnamed(*testing.T) {}\n' >> "$dir/owner_test.go" ;;
+      absent) printf 'fixture unit TestRenamed\n' >> "$tmp/fixture-tests" ;;
+      skip) fixture_owner ' t.Skip("planted") ' ;;
+      skipped-subtest) fixture_owner ' t.Run("part", func(t *testing.T) { t.Skip("planted") }) ' ;;
+    esac
+    set +e
+    out="$(CLAIMS_FIXTURE_MANIFEST="$tmp/fixture-tests" probe "" do_claims_fixture fixture 2>&1)"
+    rc=$?
+    set -e
+    if [ "$case_name" = clean ]; then
+      [ "$rc" -eq 0 ] || rc=failed
+    elif [ "$rc" -eq 0 ]; then
+      rc=failed
+    fi
+    if [ "$rc" = failed ] || [[ "$out" != *"$expect"* ]]; then
+      echo "  FAIL: claimsfixture case '$case_name' did not end as it must (want '$expect'):" >&2
+      echo "$out" >&2
+      return 1
+    fi
+    echo "  ok: $case_name"
+  done <<'EOF_CASES'
+clean|exactly 1 expected top-level tests accounted for
+race|DATA RACE
+empty|refusing an empty run
+unlisted|> model TestUnlisted
+unnamed|> model TestUnnamed
+absent|< model TestRenamed
+skip|skipped under the race detector: TestOwner
+skipped-subtest|skipped under the race detector: TestOwner/part
+EOF_CASES
+
+  echo "==> Self-test: every module with claimsfixture tests is in the list"
+  # shellcheck source=hack/lib/claims-fixture.sh
+  want="$(. "$HACK/lib/claims-fixture.sh"; claims_fixture_modules)" || return 1
+  # shellcheck disable=SC2031 # the probe's subshell override is meant not to leak here
+  got="$(git -C "$ROOT" grep -lE '^//go:build ([^!]*[^!a-z])?claimsfixture' -- '*_test.go' | while IFS= read -r file; do
+    while [[ "$file" == */* && ! -f "$ROOT/$file/go.mod" ]]; do file="${file%/*}"; done
+    printf '%s\n' "$file"
+  done | LC_ALL=C sort -u)" || return 1
+  if [ "$want" != "$got" ]; then
+    echo "  FAIL: modules listed and modules with tagged tests differ (< listed, > tagged):" >&2
+    diff <(echo "$want") <(echo "$got") >&2 || true
+    return 1
+  fi
+  echo "  ok: ${got//$'\n'/ }"
 }
 
 # ---------------------------------------------------------------------------
@@ -717,18 +800,25 @@ do_module() {
     return 0
   fi
 
-  # 🔴 DC_RACE_SCOPE: ON A PULL REQUEST ONLY, the race step may cover less than its leg.
+  # The merge queue skips race. A pull request can race a subset of its leg.
   # hack/ci-select.py plans, per leg, `all` (the leg's own packages: the default, and the only
-  # value any other event may use), `changed` (the packages given, which are the leg's packages
+  # value on a nightly, dispatch or push), `changed` (the packages given, which are the leg's packages
   # holding a changed Go file or directly importing one) or `none` (no such package in this leg).
   # Each says so in its own verdict word, so a partial or skipped race can never read as COVERED:
   #
   #   race: PARTIAL <module> -- go test -race ... <packages> (...)
   #   race: SKIPPED <module> -- pull request: ...
   #
-  # A narrowed scope on any event but a pull request is refused: the merge queue's full race is the net
-  # that catches what a pull request's narrowed one did not reach, so it must never narrow.
+  # Full runs must catch races outside the pull request scope.
   local scope="${DC_RACE_SCOPE:-all}"
+  if [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
+    if [ "$scope" != none ]; then
+      echo "::error::merge_group requires DC_RACE_SCOPE=none for $module" >&2
+      return 1
+    fi
+    echo "race: SKIPPED $module -- merge queue: full race runs nightly and before tagging"
+    return 0
+  fi
   case "$scope" in
     all) ;;
     changed | none)
@@ -743,7 +833,7 @@ do_module() {
       ;;
   esac
   if [ "$scope" = none ]; then
-    echo "race: SKIPPED $module -- pull request: no package of this leg contains, or directly imports, a changed Go file (hack/ci-select.py); main runs it in full"
+    echo "race: SKIPPED $module -- pull request: no package of this leg contains, or directly imports, a changed Go file (hack/ci-select.py); the nightly runs it in full"
     return 0
   fi
   if [ "$scope" = changed ] && [ "$#" -eq 0 ]; then
@@ -757,7 +847,7 @@ do_module() {
   local shown="${targets[*]}"
   if [ "${#shown}" -gt 300 ]; then shown="${shown:0:300}... (${#targets[@]} args)"; fi
   if [ "$scope" = changed ]; then
-    echo "race: PARTIAL $module -- ${RACE_TEST[*]} $shown (pull request: the packages holding a changed Go file and their direct importers; main runs the rest)"
+    echo "race: PARTIAL $module -- ${RACE_TEST[*]} $shown (pull request: the packages holding a changed Go file and their direct importers; the nightly runs the rest)"
   else
     echo "race: COVERED $module -- ${RACE_TEST[*]} $shown"
   fi
@@ -766,10 +856,45 @@ do_module() {
   race_test "${targets[@]}"
 }
 
+# ---------------------------------------------------------------------------
+# --claims-fixture <module> — the unit tests only the claimsfixture tag compiles
+# ---------------------------------------------------------------------------
+# The module's own race run is untagged and cannot see them. This runs exactly those tests, by
+# name, so nothing the untagged run covers is raced twice. Every name must be compiled, must pass
+# and must skip nothing, subtests included.
+do_claims_fixture() (
+  module="$1"
+  # shellcheck source=hack/lib/claims-fixture.sh
+  . "$HACK/lib/claims-fixture.sh"
+  names="$(claims_fixture_names "$module" unit)" || exit 1
+  # -race, so that the list and the run below link the same test binary.
+  GOFLAGS="${GOFLAGS:-} -race" claims_fixture_inventory "$module" unit || exit 1
+  # shellcheck disable=SC2031 # the self-test's subshell override is meant not to leak here
+  cd "$ROOT/$module"
+  package="$(go list -tags claimsfixture ./model | tr -d '\r')" || exit 1
+  out="$(mktemp -d)"
+  trap 'rm -rf "$out"' EXIT
+  printf '%s\n' "$package" "$names" > "$out/expected"
+  echo "race fixture: $module -- ${RACE_TEST[*]} -tags claimsfixture ./model ($(grep -c . <<<"$names") tests by name)"
+  set +e
+  race_test -json -tags claimsfixture -run "^($(paste -sd'|' <<<"$names"))\$" ./model |
+    tee "$out/race.json" | jq -rj 'select(.Action == "output" or .Action == "build-output") | .Output // empty'
+  statuses=("${PIPESTATUS[@]}")
+  set -e
+  for status in "${statuses[@]}"; do [ "$status" -eq 0 ] || exit "$status"; done
+  skipped="$(jq -r 'select(.Action == "skip" and .Test != null) | .Test' "$out/race.json")"
+  if [ -n "$skipped" ]; then
+    echo "::error::$module: claims fixture tests skipped under the race detector: ${skipped//$'\n'/ }" >&2
+    exit 1
+  fi
+  bash "$HACK/check-no-silent-skips.sh" "$out/race.json" --expected "$out/expected"
+)
+
 case "${1:-}" in
   --self-test) do_self_test ;;
+  --claims-fixture) do_claims_fixture "${2:?usage: $0 --claims-fixture <module>}" ;;
   --list)      do_list ;;
-  "")          echo "usage: $0 <module> | --list | --self-test" >&2; exit 2 ;;
-  -*)          echo "usage: $0 <module> | --list | --self-test" >&2; exit 2 ;;
+  "")          echo "usage: $0 <module> | --claims-fixture <module> | --list | --self-test" >&2; exit 2 ;;
+  -*)          echo "usage: $0 <module> | --claims-fixture <module> | --list | --self-test" >&2; exit 2 ;;
   *)           do_module "$@" ;;
 esac

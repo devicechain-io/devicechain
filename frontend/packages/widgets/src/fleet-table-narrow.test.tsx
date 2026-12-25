@@ -6,7 +6,7 @@
 // narrow layout carries every device, measurement, reason and control the table does, and the same
 // sorting and drill, without a row wider than the widget.
 
-import type { FleetMember, FleetState, KnownWidgetInstance, MeasurementSample } from '@devicechain/dashboards';
+import type { FleetMember, FleetState, KnownWidgetInstance, MeasurementSample, WidgetDataSource } from '@devicechain/dashboards';
 import { WidgetSelectProvider, type WidgetSelect } from '@devicechain/widget-sdk';
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,6 +19,7 @@ vi.mock('@devicechain/widget-sdk', async (importOriginal) => {
 });
 
 import { FleetTable, STACK_BELOW_PX } from './widgets/fleet-table';
+import { DeviceInfoSource } from './device-info-source';
 
 beforeEach(() => {
   h.width = 390;
@@ -73,6 +74,27 @@ const show = (options: Record<string, unknown> = {}, extra?: { select: WidgetSel
 const devices = (c: HTMLElement) => [...c.querySelectorAll('[data-fleet-stacked] > [data-device]')].map((e) => e.getAttribute('data-device'));
 
 describe('the narrow layout', () => {
+  it('keeps device fields and their sort controls in the narrow cards', () => {
+    const source: Pick<WidgetDataSource, 'subscribeDevicePresence'> = {
+      subscribeDevicePresence: (_tokens, sink) => {
+        sink.next([
+          { deviceToken: 'a', active: true, lastActivityTime: null, inactivityTimeout: 600 },
+          { deviceToken: 'b', active: false, lastActivityTime: null, inactivityTimeout: 600 },
+        ]);
+        return () => undefined;
+      },
+    };
+    const { container, getByRole } = render(
+      <DeviceInfoSource.Provider value={source}>
+        <FleetTable widget={widget({ deviceColumns: [{ source: 'presence' }] })} data={{ latest: {}, samples: [], error: null, members: state }} />
+      </DeviceInfoSource.Provider>,
+    );
+    expect(container.querySelector('[data-device="a"] [data-fleet-field="presence"]')?.textContent).toContain('Online');
+    const sort = getByRole('button', { name: 'Presence' });
+    fireEvent.click(sort);
+    expect(sort.getAttribute('aria-pressed')).toBe('true');
+    expect(devices(container)).toEqual(['b', 'a', 'c']);
+  });
   it('drops the age line under readings that keep up with the fleet, as the table does', () => {
     // Every reading here is stamped together, so none lags the newest: with the option, no ages.
     expect(show().container.querySelectorAll('[data-cell-age]').length).toBeGreaterThan(0);

@@ -21,6 +21,8 @@ import (
 type Api struct {
 	RDB *rdb.RdbManager
 
+	FleetMembership FleetMembershipReader
+
 	affinityMutation AffinityMutation
 	// demotions publishes operator presence demotions onto the inbound-events stream.
 	// It is wired during startup rather than at construction because it needs an
@@ -235,20 +237,36 @@ func (api *Api) MergeDeviceState(ctx context.Context, deviceToken string, occurr
 				// and errors out (redelivered), rather than producing a duplicate.
 				found = newDeviceState(deviceToken, occurredAt, pt, id)
 				found.Incarnation = eventIncarnation(id.Incarnation)
-				return tx.Create(found).Error
+				if err := tx.Create(found).Error; err != nil {
+					return err
+				}
+				if _, err := settlePendingOwnership(tx, map[string]sql.NullInt64{deviceToken: found.Incarnation}); err != nil {
+					return err
+				}
+				// The settled stamp, if any, is the row's now, not the one Create wrote.
+				return deviceStateQuery(tx).Where("id = ?", found.ID).First(found).Error
 			}
 			return result.Error
 		}
 		devices := map[string][]int{deviceToken: {0}}
 		updates := []ProjectionUpdate{{Incarnation: id.Incarnation, OccurredAt: occurredAt, Presence: pt, Identity: id}}
-		changed, err := foldIncarnations(tx, found, devices, updates)
+		changed, reset, err := foldIncarnations(tx, found, devices, updates)
 		if err != nil {
 			return err
 		}
-		if !changed {
+		if changed {
+			if err := tx.Save(found).Error; err != nil {
+				return err
+			}
+		}
+		if !reset {
 			return nil
 		}
-		return tx.Save(found).Error
+		if _, err := settlePendingOwnership(tx, map[string]sql.NullInt64{deviceToken: found.Incarnation}); err != nil {
+			return err
+		}
+		// Save wrote the stamp the fold held; the settled one, if any, is the row's now.
+		return deviceStateQuery(tx).Where("id = ?", found.ID).First(found).Error
 	})
 	if err != nil {
 		return nil, err
@@ -587,10 +605,16 @@ func (api *Api) AssertedStatesForDemotion(ctx context.Context, source string, to
 
 // Search for device states that meet criteria.
 func (api *Api) DeviceStates(ctx context.Context, criteria DeviceStateSearchCriteria) (*DeviceStateSearchResults, error) {
+	if criteria.PresenceSource != nil && *criteria.PresenceSource != PresenceSourceAsserted && *criteria.PresenceSource != PresenceSourceInferred {
+		return nil, fmt.Errorf("presenceSource must be %s or %s, got %q", PresenceSourceAsserted, PresenceSourceInferred, *criteria.PresenceSource)
+	}
 	results := make([]DeviceState, 0)
 	db, pag := api.RDB.ListOfDB(deviceStateQuery(api.RDB.DB(ctx)), &DeviceState{}, func(result *gorm.DB) *gorm.DB {
 		if criteria.Active != nil {
 			result = result.Where("active = ?", *criteria.Active)
+		}
+		if criteria.PresenceSource != nil {
+			result = result.Where("presence_source = ?", *criteria.PresenceSource)
 		}
 		return result
 	}, criteria.Pagination)

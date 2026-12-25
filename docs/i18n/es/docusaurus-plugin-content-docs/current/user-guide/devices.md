@@ -40,6 +40,16 @@ dispositivo. Las columnas son:
 Cómo decide DeviceChain si un dispositivo está en línea se explica en
 [Presencia de dispositivo](../concepts/device-presence.md).
 
+## Inventario de eSIM {#esim-inventory}
+
+En la página de un dispositivo, abre **eSIM** para ver el proveedor de conectividad, el perfil activo, el EID, el ICCID, el origen y la fecha de observación. El inventario aparece cuando el dispositivo envía un informe de eSIM por MQTT o un operador lo registra. El EID y el ICCID solo muestran sus cuatro últimos dígitos, salvo que tengas el permiso `device:esim:identifiers:read`.
+
+Si tienes los permisos `device:write` y `device:esim:identifiers:read` para todo el inquilino, elige **Registrar eSIM** e introduce al menos un identificador. Los campos vacíos borran valores de un registro anterior del operador. El informe del dispositivo tiene prioridad, incluso si llega mientras el diálogo está abierto.
+
+En la lista de dispositivos, configura **Tiene eSIM** o introduce un proveedor de conectividad y elige **Aplicar filtros de eSIM**. El proveedor debe coincidir exactamente con la etiqueta registrada. Si tienes acceso a los identificadores, también puedes buscar un EID o ICCID completo. Los identificadores exactos se mantienen fuera de la URL y del historial del navegador. **Exportar CSV** usa los filtros aplicados.
+
+Cuando todas las réplicas de user-management se hayan actualizado, concede `device:esim:identifiers:read` a los roles que necesitan los identificadores exactos. Los clientes GraphQL pueden leer `Device.esim` con el acceso normal al dispositivo. Con los mismos permisos que para registrar la eSIM, llama a `seedDeviceEsim` para un dispositivo. Devuelve false cuando no se ha guardado inventario, incluso si el dispositivo ya ha enviado un informe. Las herramientas de dispositivos de MCP leen el inventario de eSIM con las mismas restricciones de identificadores que quien inició sesión. Al sustituir el hardware se borra el inventario de la unidad anterior. Si se rechazan escrituras o filtros exactos, consulta las [comprobaciones de base de datos](../deployment/troubleshooting.md#database-checks-v20).
+
 ## Añadir un dispositivo
 
 Elige **Nuevo dispositivo**.
@@ -166,10 +176,9 @@ Sus datos, credenciales y configuración se conservan. Un dispositivo deshabilit
 distintivo **Deshabilitado** en su página y en la lista de dispositivos.
 
 Cuando hay comandos retenidos, la pestaña **Comandos** del dispositivo indica cuántos, por ejemplo
-«2 comandos en cola retenidos mientras este dispositivo está deshabilitado». Salen, del más
-antiguo al más reciente, cuando habilitas el dispositivo, o caducan a su propia hora de
-vencimiento. Si no deben enviarse nunca, elige **Cancelar todos**. Un comando que ya se envió no
-se puede recuperar.
+«2 comandos en cola retenidos mientras este dispositivo está deshabilitado». Pueden salir después de
+que habilites el dispositivo, o caducar a su propia hora de vencimiento. Si no deben enviarse nunca,
+elige **Cancelar todos**. Un comando que ya se envió no se puede recuperar.
 
 Para recuperar el dispositivo, elige **Habilitar**. Sus eventos vuelven a almacenarse y puede
 conectarse y recibir comandos.
@@ -264,6 +273,12 @@ La página se organiza en pestañas. Puede que no las veas todas: **Credenciales
 cuando tu instalación ejecuta el servicio de actualizaciones y tienes permiso para verlas. **Alarmas**
 requiere `alarm:read`. Los miembros limitados a una parte del inquilino no ven **Asignación**,
 **Pasarela**, **Facetas** ni **Configuración**.
+
+### Resumen {#device-overview}
+
+Abre un dispositivo con `device:read`. **Resumen** muestra su estado de conexión, últimas lecturas, alarmas activas, ubicación, tareas pendientes y actividad reciente según tu rol. Las lecturas requieren `state:read` y su historial requiere `event:read`. Los comandos requieren `command:read`, la configuración requiere `device:read` en todo el inquilino y las actualizaciones requieren `artifact:read` y el área de actualizaciones. Las ubicaciones informadas requieren `location:read`. Puedes ver la posición de instalación con `location:read` o `location:installed:read`.
+
+Al principio se muestran cuatro lecturas y hasta seis elementos de actividad reciente. Abre la pestaña correspondiente para ver más detalles. Con `alarm:read` puedes ver las alarmas activas. Con `alarm:write` también puedes elegir **Reconocer** en una alarma sin reconocer.
 
 ### Básico
 
@@ -521,21 +536,28 @@ Consulta [Conectar un dispositivo](../guides/connecting-a-device.md).
 
 **Sustitución** sirve para cambiar el hardware: una unidad falló y otra ocupa su lugar. El
 dispositivo conserva su identidad, su historial, sus alarmas, sus asignaciones y su pertenencia a
-grupos. Solo cambian las credenciales.
+grupos. Cambian dos cosas: se deshabilitan todas las credenciales que podía usar la unidad anterior
+y se emite una nueva para la unidad nueva, y se borra el [inventario eSIM](#esim-inventory) de la
+unidad anterior hasta que la unidad nueva informe el suyo o un operador lo registre.
 
-<GuideShot id="device-detail-replacement" alt="La pestaña Sustitución de Boiler room thermostat. Una explicación indica que se vincula una unidad física nueva al dispositivo y que todo se conserva salvo las credenciales. El campo Motivo contiene 'Display unreadable after a power surge' y el campo Identificador de la unidad nueva contiene SN-5180-C, sobre un botón Sustituir unidad. Debajo, una tabla de historial muestra una sustitución anterior, con la hora oculta en esta captura: hecha por dana.okafor@acme-properties.example, con el motivo 'Failed sensor, swapped for the stockroom spare', unidad nueva SN-4471-B, 1 credencial retirada." />
+**Una sustitución compatible no está disponible en esta versión.** La pestaña muestra un aviso,
+el botón **Sustituir unidad** está deshabilitado y la API rechaza la solicitud. La sustitución
+volverá cuando todos los servicios que todavía pueden actuar sobre la unidad anterior, como la
+entrega de comandos y las actualizaciones, puedan cerrar antes su trabajo para el cambio.
 
-1. Escribe el **Motivo**. Queda registrado en el historial de mantenimiento.
-2. Escribe el **Identificador de la unidad nueva**: el número de serie o el IMEI del hardware
-   nuevo. Queda registrado en el historial. El ID externo del dispositivo no cambia.
-3. Elige **Sustituir unidad** y confirma.
+No coloques hardware nuevo detrás de un dispositivo existente emitiéndole credenciales nuevas por
+tu cuenta. Eso omite el cierre que realiza una sustitución: los comandos y las actualizaciones
+destinados a la unidad anterior todavía pueden llegar a la nueva, y el inventario eSIM de la unidad
+anterior permanece en el dispositivo. Para aislar una unidad averiada o perdida, deshabilita sus
+credenciales en la pestaña **Credenciales**. Eso le impide conectarse y no hace nada más.
 
-Todas las credenciales que podía usar la unidad anterior se deshabilitan, y se emite una
-credencial nueva para la unidad nueva. La credencial nueva se muestra una sola vez, así que cópiala
-antes de elegir **Listo**. No se puede recuperar desde el historial.
+Tras una sustitución, una lectura que la unidad anterior envió con QoS 2, o que tu propio broker
+retuvo, todavía puede activar una regla para la unidad nueva.
 
-La tabla de abajo enumera las sustituciones anteriores: cuándo, quién, por qué, la unidad nueva y
-cuántas credenciales se retiraron.
+<GuideShot id="device-detail-replacement" alt="La pestaña Sustitución de Boiler room thermostat. Un aviso indica que la sustitución de la unidad física no está disponible en esta versión, sobre un botón Sustituir unidad deshabilitado. Debajo, el historial indica que no hay sustituciones registradas." />
+
+La tabla enumera las sustituciones anteriores: cuándo, quién, por qué, la unidad nueva y cuántas
+credenciales se retiraron.
 
 ## Relacionado
 

@@ -6,6 +6,7 @@ package processor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"hash/fnv"
 	"strings"
 	"sync"
@@ -473,6 +474,9 @@ func (rd *ReactDispatcher) dispatch(msg messaging.Message, behind func() int) {
 	rd.metrics.observeDispatchLag(msg.AppendTime, time.Now())
 
 	at, clk := core.MeteringTime(ev.TriggeredAt, msg.AppendTime)
+	if clk == core.ClockStamped {
+		ev.StampedAt = at
+	}
 	ev.TriggeredAt = at
 	rd.metrics.recordClockFallback(clk)
 
@@ -515,53 +519,26 @@ func (rd *ReactDispatcher) dispatch(msg messaging.Message, behind func() int) {
 		log.Error().Str("rule", ev.RuleID).Str("series", ev.Series).Int("attempts", msg.NumDelivered).
 			Str("undispatched", undispatchedDetail(res)).
 			Msg("Dead-lettering derived event after the redelivery cap; the actions it names failed on the final attempt.")
-		rd.deadLetter(tctx, msg, ev, res)
-		rd.metrics.recordPoisonDropped()
-		rd.ack(msg)
+		// A letter that cannot be written leaves the message unacked for the max-delivery recorder,
+		// which keeps retrying until the letter is stored; it is acked only once it is. A nil sink
+		// is a TEST shape: main fails startup if it cannot create the stream.
+		d, lettered := rd.dead.Settle(tctx, msg, errors.New(undispatchedDetail(res)), deadletter.Exhausted{
+			Summary: "a detection fired and one or more of its authored actions could not be " +
+				"dispatched after every delivery attempt",
+			Reference: ev.RuleID,
+		})
+		if lettered {
+			rd.metrics.recordDeadLettered()
+		}
+		if lettered || (rd.dead == nil && d == messaging.Exhausted) {
+			rd.metrics.recordPoisonDropped()
+		}
 		return
 	}
 	// Transient: leave it UNACKED (do not nak) so AckWait paces redelivery — an
 	// immediate nak would burn MaxDeliver in ~1.4ms inside an outage, and the
 	// derived event redelivers on ack timeout. Reference: event-sources' settler
 	// (ADR-030).
-}
-
-// deadLetter records an un-dispatchable derived event on the dead-letter stream.
-//
-// 🔴 THE ACK HAPPENS EITHER WAY, and that is deliberate rather than sloppy. This runs only
-// at the redelivery cap, so JetStream will not redeliver whatever the consumer does —
-// leaving the message unacked here would not buy another attempt, it would leave it
-// dangling. So the write gets its own bounded in-process retries (core/deadletter), and a
-// write that still fails is counted as a LOSS rather than logged as something that will
-// be retried.
-//
-// A nil sink is a TEST shape, not a deployment one: main fails startup if it cannot create
-// the stream, so no running service reaches here with one. It is tolerated because every
-// other test in this package builds a dispatcher without it, and a nil check is cheaper
-// than making them all care about a sink they are not testing.
-func (rd *ReactDispatcher) deadLetter(tctx context.Context, msg messaging.Message, ev runtime.DerivedEvent, res react.Result) {
-	if rd.dead == nil {
-		return
-	}
-	// WriteFor fills the kind (derived-events' declared one), subject, sequence, attempts and
-	// correlation from msg, and the dedup id the max-delivery recorder shares.
-	err := rd.dead.WriteFor(tctx, msg, deadletter.Envelope{
-		Reason: deadletter.ReasonExhausted,
-		Summary: "a detection fired and one or more of its authored actions could not be " +
-			"dispatched after every delivery attempt",
-		Detail:     undispatchedDetail(res),
-		Reference:  ev.RuleID,
-		OccurredAt: time.Now().UTC(),
-		Payload:    msg.Value,
-	})
-	if err != nil {
-		// The loss is already counted, on dead_letter_lost_total, by the sink — see
-		// deadletter.Producer.NewSink.
-		log.Error().Err(err).Str("rule", ev.RuleID).
-			Msg("LOST derived event: it could be neither dispatched nor dead-lettered.")
-		return
-	}
-	rd.metrics.recordDeadLettered()
 }
 
 // undispatchedDetail names what the final attempt could not carry out, for the exhausted dead

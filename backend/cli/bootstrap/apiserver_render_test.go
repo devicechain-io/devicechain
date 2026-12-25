@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -55,17 +57,17 @@ const envtestVersionHint = `cd backend/k8s && make envtest && ` +
 //
 // It FAILS, never skips, when the binaries are missing: a skip would turn every run
 // without them green while checking nothing, which is the gap this exists to close.
-func renderAPIServer(t *testing.T) (client.Client, string) {
+func renderAPIServer(t *testing.T, extraCRDPaths ...string) (client.Client, string) {
 	t.Helper()
 	env := &envtest.Environment{
 		// The stubs, and the REAL Gateway API CRDs the OpenTofu install applies (v1.6.3, standard
 		// channel), so the Gateway and HTTPRoutes the chart renders are validated against the
 		// schema a cluster enforces: the 16-rule limit, hostname format, redirect status codes and
 		// the rewrite-filter pairing. The other kinds' stubs preserve unknown fields instead.
-		CRDDirectoryPaths: []string{
+		CRDDirectoryPaths: append([]string{
 			filepath.Join("testdata", "apiserver-crds"),
 			filepath.Join("..", "..", "..", "deploy", "opentofu", "modules", "gateway-api-crds", "chart", "templates"),
-		},
+		}, extraCRDPaths...),
 		ErrorIfCRDPathMissing: true,
 	}
 	cfg, err := env.Start()
@@ -261,11 +263,20 @@ func upgradeRelease(t *testing.T, c client.Client, cfg *action.Configuration, na
 // a new custom kind needs its stub CRD in testdata/apiserver-crds, not a skip.
 func everyObjectIsThere(t *testing.T, c client.Client, manifest string) []string {
 	t.Helper()
-	var missing []string
+	return missingReleaseObjects(t, c, manifest, 1)
+}
+
+func missingReleaseObjects(t *testing.T, c client.Client, manifest string, maxReads int) []string {
+	t.Helper()
 	docs := splitManifests(manifest)
 	if len(docs) == 0 {
 		t.Fatal("the release manifest holds no documents: nothing was installed to check")
 	}
+	type objectRef struct {
+		gvk schema.GroupVersionKind
+		key client.ObjectKey
+	}
+	objects := make([]objectRef, 0, len(docs))
 	for _, doc := range docs {
 		var u unstructured.Unstructured
 		if err := yaml.Unmarshal([]byte(doc), &u.Object); err != nil {
@@ -282,14 +293,32 @@ func everyObjectIsThere(t *testing.T, c client.Client, manifest string) []string
 				ns = helmReleaseNamespace
 			}
 		}
-		got := &unstructured.Unstructured{}
-		got.SetGroupVersionKind(u.GroupVersionKind())
-		if err := c.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: u.GetName()}, got); err != nil {
-			if apierrors.IsNotFound(err) {
-				missing = append(missing, fmt.Sprintf("%s %s/%s", u.GetKind(), ns, u.GetName()))
-				continue
-			}
-			t.Fatalf("reading %s %s/%s back from the server: %v", u.GroupVersionKind(), ns, u.GetName(), err)
+		objects = append(objects, objectRef{u.GroupVersionKind(), client.ObjectKey{Namespace: ns, Name: u.GetName()}})
+	}
+
+	// Join the reads before reporting failures or tearing down the server.
+	ctx := t.Context()
+	slots := make(chan struct{}, maxReads)
+	results := make([]error, len(objects))
+	var reads sync.WaitGroup
+	for i, obj := range objects {
+		slots <- struct{}{}
+		reads.Go(func() {
+			defer func() { <-slots }()
+			got := &unstructured.Unstructured{}
+			got.SetGroupVersionKind(obj.gvk)
+			results[i] = c.Get(ctx, obj.key, got)
+		})
+	}
+	reads.Wait()
+
+	var missing []string
+	for i, err := range results {
+		obj := objects[i]
+		if apierrors.IsNotFound(err) {
+			missing = append(missing, fmt.Sprintf("%s %s/%s", obj.gvk.Kind, obj.key.Namespace, obj.key.Name))
+		} else if err != nil {
+			t.Fatalf("reading %s %s/%s back from the server: %v", obj.gvk, obj.key.Namespace, obj.key.Name, err)
 		}
 	}
 	return missing
@@ -721,6 +750,94 @@ func TestInlineRootKeyHelmUpgradeAcceptsMetadataChanges(t *testing.T) {
 	}
 	if secret.Immutable == nil || !*secret.Immutable || string(secret.Data[rootKeySecretKey]) != testRootKey {
 		t.Fatal("the dedicated Secret must still be immutable and hold the original key")
+	}
+}
+
+// A release from before the refusal can own an area's configuration Secret through extraSecrets.
+// The refusal tells its operator to annotate the live Secrets and remove the entries. Follow
+// that on one instance and leave the annotation out on the other, checking both documents.
+func TestAnAreaSecretLeavesExtraSecretsOnlyWithTheKeepAnnotation(t *testing.T) {
+	t.Parallel()
+	c, kubeconfig := renderAPIServer(t)
+	cfg := helmInto(t, kubeconfig)
+	for instance, annotate := range map[string]bool{"kept": true, "dropped": false} {
+		namespace := InstanceNamespace(instance)
+		runtimeName := "dci-" + instance + "-config-automation"
+		names := []string{runtimeName, runtimeName + "-migrate"}
+		older := chartOfItsOwn(t)
+		allowed := 0
+		for _, template := range older.Templates {
+			if template.Name == "templates/extra-secrets.yaml" {
+				const refusal = "{{- if has $name $areaSecrets }}"
+				allowed = strings.Count(string(template.Data), refusal)
+				template.Data = []byte(strings.Replace(string(template.Data), refusal, "{{- if false }}", 1))
+			}
+		}
+		if allowed != 1 {
+			t.Fatalf("the refusal was found %d times in extra-secrets.yaml", allowed)
+		}
+		vals, _, err := releaseValues(t.Context(), older, profileState(false, false, "full")(instance), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var entries []interface{}
+		for _, name := range names {
+			entries = append(entries, map[string]interface{}{
+				"name": name, "stringData": map[string]interface{}{"instance": "{}"},
+			})
+		}
+		vals["extraSecrets"] = entries
+		if _, err := installProfile(t, cfg, c, older, instance, vals); err != nil {
+			t.Fatalf("%s: installing the older release: %v", instance, err)
+		}
+
+		before := make(map[string]*corev1.Secret, len(names))
+		for i, name := range names {
+			vals["extraSecrets"] = entries[i : i+1]
+			_, err = upgradeRelease(t, nil, cfg, helmReleaseNameFor(instance), chartOfItsOwn(t), vals)
+			command := "kubectl -n " + namespace + " annotate secret " + name + " helm.sh/resource-policy=keep"
+			if err == nil || !strings.Contains(err.Error(), command) {
+				t.Fatalf("%s: upgrading with the entry: want a refusal naming `%s`, got %v", name, command, err)
+			}
+			secret := &corev1.Secret{}
+			if err := c.Get(t.Context(), client.ObjectKey{Namespace: namespace, Name: name}, secret); err != nil {
+				t.Fatalf("%s: the older release did not write the Secret: %v", name, err)
+			}
+			if annotate {
+				if secret.Annotations == nil {
+					secret.Annotations = map[string]string{}
+				}
+				secret.Annotations["helm.sh/resource-policy"] = "keep"
+			}
+			// The live data differs from the release manifest. Preserving a Secret
+			// reconstructed from that manifest would lose the operator's edit.
+			secret.Data["instance"] = []byte(`{"infrastructure":{"tokenAudience":{"unscopedClientCredentials":"observe"}}}`)
+			if err := c.Update(t.Context(), secret); err != nil {
+				t.Fatal(err)
+			}
+			before[name] = secret
+		}
+		delete(vals, "extraSecrets")
+		if _, err := upgradeRelease(t, nil, cfg, helmReleaseNameFor(instance), chartOfItsOwn(t), vals); err != nil {
+			t.Fatalf("%s: upgrading without the entry: %v", instance, err)
+		}
+		for _, name := range names {
+			var after corev1.Secret
+			err := c.Get(t.Context(), client.ObjectKey{Namespace: namespace, Name: name}, &after)
+			if !annotate {
+				if !apierrors.IsNotFound(err) {
+					t.Errorf("%s: helm should delete the Secret without the annotation, got %v", name, err)
+				}
+				continue
+			}
+			if err != nil {
+				t.Errorf("%s: the annotated Secret did not survive the upgrade: %v", name, err)
+				continue
+			}
+			if after.UID != before[name].UID || !reflect.DeepEqual(after.Data, before[name].Data) {
+				t.Errorf("%s: the upgrade replaced the live Secret or rewrote its data", name)
+			}
+		}
 	}
 }
 

@@ -90,6 +90,17 @@ func newPostgresRdbManager(t testing.TB) *rdb.RdbManager {
 
 func postgresRdbManagerWithMigrations(t testing.TB, instance string, migrations []*gormigrate.Migration) *rdb.RdbManager {
 	t.Helper()
+	mgr := postgresRdbManagerUnstarted(t, instance, migrations)
+	if err := mgr.ExecuteInitialize(context.Background()); err != nil {
+		t.Fatalf("run the device-management migrations on the real server: %v", err)
+	}
+	return mgr
+}
+
+// postgresRdbManagerUnstarted leaves startup to the caller, for a test whose
+// subject is a startup that must refuse.
+func postgresRdbManagerUnstarted(t testing.TB, instance string, migrations []*gormigrate.Migration) *rdb.RdbManager {
+	t.Helper()
 	port, err := strconv.Atoi(itEnv("DC_IT_PGPORT", "5432"))
 	if err != nil {
 		t.Fatalf("DC_IT_PGPORT must be numeric: %v", err)
@@ -117,10 +128,10 @@ func postgresRdbManagerWithMigrations(t testing.TB, instance string, migrations 
 		},
 		MicroserviceConfig: config.MicroserviceDatastoreConfiguration{},
 	}
-	if err := mgr.ExecuteInitialize(context.Background()); err != nil {
-		t.Fatalf("run the device-management migrations on the real server: %v", err)
-	}
 	t.Cleanup(func() {
+		if mgr.Database == nil {
+			return
+		}
 		if sqldb, err := mgr.Database.DB(); err == nil {
 			_ = sqldb.Close()
 		}

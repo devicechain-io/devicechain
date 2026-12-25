@@ -15,7 +15,7 @@
 //
 // Every operation needs device:read (reads) or device:write (writes) and an UNSCOPED caller:
 // the server refuses the lot to a member limited to part of the tenant.
-import { gql } from '@devicechain/client';
+import { gql, type RequestOptions } from '@devicechain/client';
 import { graphql } from '@/gql/device-management';
 import type {
   IntegrationsQuery,
@@ -148,8 +148,8 @@ const CREATE_INTEGRATION = graphql(`
 `);
 
 /** Creates an integration. The returned token is the only time it can be seen. */
-export async function createIntegration(request: IntegrationCreateRequest): Promise<IssuedIntegrationToken> {
-  const data = await gql('device-management', CREATE_INTEGRATION, { request });
+export async function createIntegration(request: IntegrationCreateRequest, options?: RequestOptions): Promise<IssuedIntegrationToken> {
+  const data = await gql('device-management', CREATE_INTEGRATION, { request }, options);
   return data.createIntegration;
 }
 
@@ -185,8 +185,8 @@ const ROTATE_TOKEN = graphql(`
 `);
 
 /** Replaces the bearer token. The old one stops working at once, with no overlap. */
-export async function rotateIntegrationToken(token: string): Promise<IssuedIntegrationToken> {
-  const data = await gql('device-management', ROTATE_TOKEN, { token });
+export async function rotateIntegrationToken(token: string, options?: RequestOptions): Promise<IssuedIntegrationToken> {
+  const data = await gql('device-management', ROTATE_TOKEN, { token }, options);
   return data.rotateIntegrationToken;
 }
 
@@ -237,8 +237,8 @@ const DELETE_INTEGRATION = graphql(`
 `);
 
 /** The sender stops being accepted at once. Aliases on devices are not touched. */
-export async function deleteIntegration(token: string): Promise<boolean> {
-  const data = await gql('device-management', DELETE_INTEGRATION, { token });
+export async function deleteIntegration(token: string, options?: RequestOptions): Promise<boolean> {
+  const data = await gql('device-management', DELETE_INTEGRATION, { token }, options);
   return data.deleteIntegration;
 }
 

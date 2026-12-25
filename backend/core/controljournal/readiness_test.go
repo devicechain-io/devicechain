@@ -16,33 +16,77 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	putest "github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
+func TestRouteSubjectCountsWithoutReadingAWholeFleet(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	type holder struct {
+		ID    uint
+		Token string
+	}
+	require.NoError(t, db.AutoMigrate(&holder{}))
+	for _, tc := range []struct {
+		add  int
+		want string
+	}{{0, ""}, {1, "setting: 1"}, {routeCountLimit - 2, "setting: 999"}, {1, "setting: 1000 or more"}, {5, "setting: 1000 or more"}} {
+		if tc.add > 0 {
+			rows := make([]holder, tc.add)
+			for i := range rows {
+				rows[i].Token = "customer-chosen"
+			}
+			require.NoError(t, db.CreateInBatches(rows, 100).Error)
+		}
+		got, err := RouteSubject("setting", db.Model(&holder{}))
+		require.NoError(t, err)
+		require.Equal(t, tc.want, got)
+	}
+	require.NoError(t, db.Migrator().DropTable(&holder{}))
+	_, err = RouteSubject("setting", db.Model(&holder{}))
+	require.Error(t, err, "an unreadable store must not read as no route")
+}
+
+// The area is formatted into the statement, so only the two owners may name one.
+func TestProveComponentsAcceptsOnlyTheOwners(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	part := RouteComponentEvidence{Route: "HTTP_PULL", Part: "TYPES_CLOSED"}
+	for _, area := range []string{DeviceManagement, CommandDelivery} {
+		require.NoError(t, new(ReadinessEvidence).ProveComponents(db, area, part))
+	}
+	for _, area := range []string{"", UserManagement, UpdateManagement, `device-management".x; --`} {
+		require.ErrorContains(t, new(ReadinessEvidence).ProveComponents(db, area, part), "unknown owner", area)
+	}
+}
+
 func TestWriterCapabilities(t *testing.T) {
 	t.Setenv("DC_POD_UID", "pod")
 	probe := ReadinessProbe("acme")
-	require.Equal(t, int32(1), probe.WriterProtocol)
+	require.Equal(t, int32(3), probe.WriterProtocol)
 	require.False(t, probe.CanEnforce)
 	require.Empty(t, probe.Transports)
 	require.Equal(t, "WRITER_ENFORCEMENT_UNAVAILABLE", probe.WriterBlocker(DeviceManagement))
 	probe.CanEnforce = true
 	require.Empty(t, probe.WriterBlocker(DeviceManagement))
 	require.Equal(t, "WRITER_UNVERIFIED", probe.WriterBlocker("other"))
-	for _, protocol := range []int32{0, 2} {
+	for _, protocol := range []int32{1, 2} {
+		probe.WriterProtocol = protocol
+		require.Equal(t, "LIVE_OLD_WRITER", probe.WriterBlocker(DeviceManagement))
+	}
+	for _, protocol := range []int32{0, 4} {
 		probe.WriterProtocol = protocol
 		require.Equal(t, "WRITER_PROTOCOL_UNSUPPORTED", probe.WriterBlocker(DeviceManagement))
 	}
 	probe.WriterProtocol = WriterProtocol
-	all := []string{"mqtt", "lwm2m", "http_pull", "sparkplug", "lpwan"}
-	for i, missing := range all {
-		probe.Transports = append([]string{"unknown"}, all[:i]...)
-		probe.Transports = append(probe.Transports, all[i+1:]...)
-		require.Equal(t, "WRITER_TRANSPORT_UNSUPPORTED", probe.WriterBlocker(CommandDelivery), missing)
+	for _, without := range [][]string{nil, {"unknown"}, {"lwm2m", "http_pull", "sparkplug", "lpwan"}} {
+		probe.Transports = without
+		require.Equal(t, "WRITER_TRANSPORT_UNSUPPORTED", probe.WriterBlocker(CommandDelivery), without)
 	}
-	probe.Transports = all
+	probe.Transports = []string{"mqtt"} // the manifest excludes every other one
 	require.Empty(t, probe.WriterBlocker(CommandDelivery))
 }
 
@@ -94,6 +138,10 @@ func TestAssessReadiness(t *testing.T) {
 			ReadinessBlocker{Area: CommandDelivery, Code: "CLAIM_FLOOR_STALE"}},
 		{"stale command verdict", CommandDelivery, func(e *ReadinessEvidence) { e.VerdictsCurrent = false },
 			ReadinessBlocker{Area: CommandDelivery, Code: "COMMAND_VERDICT_STALE"}},
+		{"device-management floor not raised", DeviceManagement, func(e *ReadinessEvidence) { e.WriterFloorRaised = false },
+			ReadinessBlocker{Area: DeviceManagement, Code: "WRITER_FLOOR_NOT_RAISED"}},
+		{"command-delivery floor not raised", CommandDelivery, func(e *ReadinessEvidence) { e.WriterFloorRaised = false },
+			ReadinessBlocker{Area: CommandDelivery, Code: "WRITER_FLOOR_NOT_RAISED"}},
 		{"wrong tenant", CommandDelivery, func(e *ReadinessEvidence) { e.Tenant = "another" },
 			ReadinessBlocker{Area: CommandDelivery, Code: "STORE_EVIDENCE_UNAVAILABLE"}},
 		{"missing DM evidence", DeviceManagement, nil, ReadinessBlocker{Area: DeviceManagement, Code: "STORE_EVIDENCE_UNAVAILABLE"}},
@@ -101,8 +149,8 @@ func TestAssessReadiness(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			evidence := map[string]ReadinessEvidence{
-				DeviceManagement: {Tenant: "acme", Guard: GuardDormant, Paths: []string{SharedAttribute, BulkAttribute}, PolicyRevision: "3", Floor: "floor"},
-				CommandDelivery: {Tenant: "acme", Guard: GuardDormant, PolicyRevision: "3", Floor: "floor",
+				DeviceManagement: {Tenant: "acme", Guard: GuardDormant, Paths: []string{SharedAttribute, BulkAttribute}, PolicyRevision: "3", WriterFloorRaised: true, Floor: "floor"},
+				CommandDelivery: {Tenant: "acme", Guard: GuardDormant, PolicyRevision: "3", WriterFloorRaised: true, Floor: "floor",
 					Paths:        []string{string(StageCommandEnqueue), string(StageCommandDispatch), string(StageCampaignFiring)},
 					FloorCurrent: true, VerdictsCurrent: true},
 			}
@@ -342,4 +390,12 @@ func TestArmCatalogRequiresEveryTriggerAndValidatedChecks(t *testing.T) {
 	} {
 		require.Contains(t, query, required)
 	}
+}
+
+// The rule is on WriterFloorProtocol. previousReleaseProtocol is what the newest release that a rolling
+// upgrade may start from speaks. Change it only when that release changes.
+func TestWriterFloorNeverLocksOutThePreviousRelease(t *testing.T) {
+	const previousReleaseProtocol = 3 // v2.0: its own upgrade stops every older pod
+	require.LessOrEqual(t, WriterFloorProtocol, int64(previousReleaseProtocol))
+	require.LessOrEqual(t, WriterFloorProtocol, int64(WriterProtocol), "a service must pass its own floor")
 }

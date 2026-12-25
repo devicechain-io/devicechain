@@ -5,15 +5,21 @@ package host
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/rs/zerolog/log"
 
+	"github.com/devicechain-io/dc-microservice/cmddownlink"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-sparkplug-ingest/config"
 )
 
@@ -39,7 +45,19 @@ var (
 	// the command that was about to go out is stale. Nothing was published; the caller retracts
 	// its record and asks again against the new table.
 	ErrTableMoved = errors.New("the node's BIRTH table changed while the command was being recorded")
+	// ErrCommandAuthorization: a guarded command has no usable send right. Nothing was published.
+	ErrCommandAuthorization = errors.New("Sparkplug command has no fresh send authorization")
 )
+
+// CommandBegin obtains a fresh one-shot authorization for the recorded bytes.
+// The Host calls it after checking the current session, BIRTH table and breaker.
+type CommandBegin func(CommandWire) (CommandPermit, error)
+
+// CommandPermit is the part the Host consumes. Only the reservation path
+// has a signed authorization, verified by the dispatcher before this point.
+type CommandPermit interface {
+	Consume(func(startBy time.Time) error) error
+}
 
 // PublishIndeterminateError is a publish that failed in a way that does not say whether the bytes
 // reached the broker (a timeout waiting for the client library, a token error). The command may
@@ -61,7 +79,8 @@ func (e *BeforeWireError) Unwrap() error { return e.Err }
 // CommandWire describes one command exactly as it goes on the wire: what the operator and the
 // confirmation need to see, without parsing the protobuf again.
 type CommandWire struct {
-	Topic string
+	session int64
+	Topic   string
 	// Alias is set when the BIRTH aliased the metric, and then Name is empty: an NCMD/DCMD carries
 	// the alias only, never both.
 	Alias    *uint64
@@ -231,6 +250,50 @@ func (c *Client) Commands() config.SourceCommands { return c.commands }
 // SetCommandHooks attaches the dispatcher's callbacks. Set at wiring time before Connect.
 func (c *Client) SetCommandHooks(h CommandHooks) { c.hooks = h }
 
+// SetRepairBegin sets the issuer for automatic rebirth on this tenant-bound source.
+// Set before Connect. The issuer must bind its one-shot permit to this source and the wire.
+func (c *Client) SetRepairBegin(begin func(context.Context, CommandWire) (CommandPermit, error)) {
+	c.repairBegin = begin
+}
+
+type repairPermit struct {
+	used     atomic.Bool
+	ctx      context.Context
+	deadline time.Time
+}
+
+func (p *repairPermit) Consume(send func(time.Time) error) error {
+	if p.used.Swap(true) || p.ctx.Err() != nil || !time.Now().Before(p.deadline) {
+		return ErrCommandAuthorization
+	}
+	return send(p.deadline)
+}
+
+// RepairIssuer asks once, after encoding and pinning the connection. The
+// send budget includes the RPC and the wait for the session lock.
+func (c *Client) RepairIssuer(cd cmddownlink.Querier, url string) func(context.Context, CommandWire) (CommandPermit, error) {
+	return func(ctx context.Context, w CommandWire) (CommandPermit, error) {
+		if w.session == 0 || w.Name != nodeControlRebirthMetric || w.Value != true {
+			return nil, ErrCommandAuthorization
+		}
+		r := cmddownlink.SparkplugRepair{Tenant: c.tenant, Source: c.SourceID(), Topic: w.Topic,
+			Session: fmt.Sprintf("%d/%d", w.session, w.Gen), PayloadHash: w.SHA256, Challenge: rand.Text()}
+		rpc, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		deadline, _ := rpc.Deadline()
+		var reply struct {
+			Grant string `json:"authorizeSparkplugRepair"`
+		}
+		if err := cd.Query(rpc, url, c.tenant, cmddownlink.RepairMutation, map[string]any{"repair": r}, &reply); err != nil {
+			return nil, err
+		}
+		if reply.Grant != r.Binding() {
+			return nil, ErrCommandAuthorization
+		}
+		return &repairPermit{ctx: ctx, deadline: deadline}, nil
+	}
+}
+
 // SetTokenResolver binds the resolver that builds the reverse index. Set at wiring time before
 // Connect. A client with no resolver keeps no index, and every command to it reads as not located.
 func (c *Client) SetTokenResolver(r TokenResolver) { c.resolver = r }
@@ -319,7 +382,7 @@ func (c *Client) commandReady(ctx context.Context) error {
 // once with the command exactly as it will go out, after that last check and immediately before
 // the publish, and the publish does not happen if it returns an error. That is where the caller
 // records what it is about to send, so a record exists for every command that reaches the wire.
-func (c *Client) PublishMetric(ctx context.Context, ref MetricRef, value any, beforeWire func(CommandWire) error) (CommandWire, error) {
+func (c *Client) PublishMetric(ctx context.Context, ref MetricRef, value any, beforeWire func(CommandWire) error, begin ...CommandBegin) (CommandWire, error) {
 	if err := c.commandReady(ctx); err != nil {
 		return CommandWire{}, err
 	}
@@ -343,14 +406,14 @@ func (c *Client) PublishMetric(ctx context.Context, ref MetricRef, value any, be
 			}
 		}
 	}
-	return c.putOnWire(ctx, cur.Target, &cur, payload, wire, beforeWire)
+	return c.putOnWire(ctx, cur.Target, &cur, payload, wire, beforeWire, begin)
 }
 
 // PublishRebirth asks a node to rebirth (NCMD "Node Control/Rebirth"), addressed by name as the
 // protocol requires of this one command. The node of a device target is used. It marks the rebirth
 // as commanded (in putOnWire, immediately BEFORE the bytes go out), so the NBIRTH that answers it is
 // taken as the answer it is even when the node answers before the publish call returns.
-func (c *Client) PublishRebirth(ctx context.Context, target CommandTarget, beforeWire func(CommandWire) error) (CommandWire, error) {
+func (c *Client) PublishRebirth(ctx context.Context, target CommandTarget, beforeWire func(CommandWire) error, begin ...CommandBegin) (CommandWire, error) {
 	node := CommandTarget{Group: target.Group, Node: target.Node}
 	if err := c.commandReady(ctx); err != nil {
 		return CommandWire{}, err
@@ -361,13 +424,29 @@ func (c *Client) PublishRebirth(ctx context.Context, target CommandTarget, befor
 		return CommandWire{}, err
 	}
 	ref := MetricRef{Target: node, Name: nodeControlRebirthMetric, Datatype: datatypeBoolean}
+	if len(begin) != 0 {
+		// A guarded rebirth is addressed by name but answers for the BIRTH the node had now.
+		ref.Gen = c.sessions.rebirthGeneration(node)
+	}
 	wire := wireOf(node.Topic(), payload, ref, true, at)
-	return c.putOnWire(ctx, node, nil, payload, wire, beforeWire)
+	return c.putOnWire(ctx, node, nil, payload, wire, beforeWire, begin)
 }
 
 // putOnWire is the shared tail of every command publish: the before-wire hook, the last checks, and
 // the publish itself.
-func (c *Client) putOnWire(ctx context.Context, target CommandTarget, ref *MetricRef, payload []byte, wire CommandWire, beforeWire func(CommandWire) error) (CommandWire, error) {
+func (c *Client) putOnWire(ctx context.Context, target CommandTarget, ref *MetricRef, payload []byte, wire CommandWire, beforeWire func(CommandWire) error, begin []CommandBegin) (CommandWire, error) {
+	guarded := len(begin) != 0
+	if guarded && (len(begin) != 1 || begin[0] == nil || beforeWire == nil) || !guarded && control.Enforced {
+		return wire, ErrCommandAuthorization
+	}
+	// Pin the connection across both the KV write and the begin RPC. Rebirth by
+	// name has no table reference that could detect a replacement session.
+	var client mqtt.Client
+	if guarded {
+		c.mu.Lock()
+		client, wire.session = c.mc, c.sessionTs
+		c.mu.Unlock()
+	}
 	if beforeWire != nil {
 		if err := beforeWire(wire); err != nil {
 			return wire, &BeforeWireError{Err: err}
@@ -382,15 +461,69 @@ func (c *Client) putOnWire(ctx context.Context, target CommandTarget, ref *Metri
 	if !c.hostOnline.Load() {
 		return wire, ErrSessionDown
 	}
+	if guarded && (client == nil || client != c.commandClient() || !client.IsConnected()) {
+		return wire, ErrSessionDown
+	}
 	// And the table the alias came from must still be the node's current one: a rebirth can land
 	// while the record is written, and the check is taken under the tracker's lock, after the
 	// record and immediately before the publish. A rebirth is addressed by name and has no table.
-	if ref != nil && !c.sessions.Current(*ref) {
+	if ref != nil && !c.sessions.Current(*ref) || ref == nil && guarded && c.sessions.rebirthGeneration(target) != wire.Gen {
 		return wire, ErrTableMoved
 	}
 	if !c.breaker.Admit() {
 		return wire, ErrBreakerOpen
 	}
+	if guarded {
+		permit, err := begin[0](wire)
+		if err != nil || permit == nil {
+			c.breaker.Release()
+			return wire, errors.Join(ErrCommandAuthorization, err)
+		}
+		// Closed by the first call, or by Consume returning without one, so no
+		// second or late callback can publish.
+		var closed atomic.Bool
+		started := false
+		var publishErr error
+		err = permit.Consume(func(deadline time.Time) error {
+			if !closed.CompareAndSwap(false, true) || !time.Now().Before(deadline) {
+				return ErrCommandAuthorization
+			}
+			if err := c.commandReady(ctx); err != nil {
+				return err
+			}
+			if client != c.commandClient() || !client.IsConnected() {
+				return ErrSessionDown
+			}
+			if ref != nil && !c.sessions.Current(*ref) || ref == nil && c.sessions.rebirthGeneration(target) != wire.Gen {
+				return ErrTableMoved
+			}
+			if !time.Now().Before(deadline) {
+				return ErrCommandAuthorization
+			}
+			started = true
+			publishErr = c.sendCommand(target, ref, payload, client, deadline)
+			return publishErr
+		})
+		if closed.CompareAndSwap(false, true) {
+			err = errors.Join(ErrCommandAuthorization, err)
+		}
+		if started {
+			return wire, publishErr
+		}
+		c.breaker.Release()
+		if err == nil {
+			err = ErrCommandAuthorization
+		}
+		return wire, err
+	}
+	return wire, c.sendCommand(target, ref, payload, nil, time.Time{})
+}
+
+// A guarded send passes the start deadline of its right (zero for none). It is
+// checked again after the rebirth mark, which waits on the session tracker's
+// lock, and immediately before the publish: the last point this process
+// controls. A send that finds it passed publishes nothing.
+func (c *Client) sendCommand(target CommandTarget, ref *MetricRef, payload []byte, client mqtt.Client, startBy time.Time) error {
 	// A rebirth (the only command with no table ref) is marked as commanded BEFORE the publish: a
 	// node can answer with its same-bdSeq NBIRTH before the publish call returns, and an answer that
 	// finds no mark is dropped as a QoS-1 redelivery, so the rebirth would never confirm. It is
@@ -401,19 +534,35 @@ func (c *Client) putOnWire(ctx context.Context, target CommandTarget, ref *Metri
 	if rebirth {
 		prevPending = c.sessions.MarkCommandedRebirth(target.Group, target.Node)
 	}
-	if err := c.publishCommand(target, payload, c.breaker.Published); err != nil {
+	var err error
+	switch {
+	case !startBy.IsZero() && !time.Now().Before(startBy):
+		err = errCommandStartExpired
+	case client == nil:
+		err = c.publishCommand(target, payload, c.breaker.Published)
+	default:
+		err = writeCommand(client, target, payload, c.breaker.Published)
+	}
+	if errors.Is(err, errCommandStartExpired) {
+		if rebirth {
+			c.sessions.RestoreRebirthPending(target.Group, target.Node, prevPending)
+		}
+		c.breaker.Release()
+		return ErrCommandAuthorization
+	}
+	if err != nil {
 		if errors.Is(err, errCommandNotConnected) {
 			if rebirth {
 				c.sessions.RestoreRebirthPending(target.Group, target.Node, prevPending)
 			}
 			c.breaker.Release()
-			return wire, ErrSessionDown
+			return ErrSessionDown
 		}
 		// Anything else leaves the outcome unknown: the bytes may have reached the broker. It
 		// counts as a publish for the breaker's watch, and a half-open probe slot stays taken.
-		return wire, &PublishIndeterminateError{Err: err}
+		return &PublishIndeterminateError{Err: err}
 	}
-	return wire, nil
+	return nil
 }
 
 // noteSessionLost is called when a Host session ends. A session that ends right after a command

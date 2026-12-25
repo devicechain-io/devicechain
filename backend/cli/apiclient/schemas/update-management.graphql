@@ -567,8 +567,74 @@ type UpdateRolloutTargetSearchResults {
     pagination: SearchResultsPagination!
 }
 
+"""The immutable source, tenant epoch, device and approved artifact of an OTA reservation."""
+input OtaFleetRequest {
+    """Local source instance."""
+    sourceInstance: String!
+    """Decimal fleet operation ID."""
+    operationId: String!
+    """Decimal fleet line ID."""
+    lineId: String!
+    """Captured tenant purge epoch in RFC 3339, including the explicit zero for a first incarnation."""
+    tenantEpoch: String!
+    """Frozen device token."""
+    deviceToken: String!
+    """Decimal logical device incarnation."""
+    deviceIncarnation: String!
+    """Decimal artifact row ID."""
+    artifactId: String!
+    """Sealed artifact token."""
+    artifactToken: String!
+    """Approved content digest."""
+    digest: String!
+    """Approved device component."""
+    component: String!
+    """Approved minimum trust."""
+    minimumTrust: String!
+    """Approved signer token, or empty for an unsigned artifact."""
+    signerToken: String!
+}
+
+"""Durable decision for one reserved OTA line."""
+type OtaFleetDecision {
+    """Assignment token, or empty for a refusal."""
+    assignmentToken: String!
+    """Attempt token, or empty for a refusal."""
+    attemptToken: String!
+    """Machine-readable refusal, or empty for an assignment."""
+    refusalCode: String!
+    """Refusal detail, or empty for an assignment."""
+    refusalDetail: String!
+}
+
+"""Versioned reducer evidence for an exact OTA attempt."""
+type OtaFleetStatus {
+    """Current attempt state."""
+    state: String!
+    """Decimal evidence version."""
+    version: String!
+    """Receiver failure code, if present."""
+    failureCode: String!
+    """Receiver failure detail, if present."""
+    failureDetail: String!
+}
+
 """The update-management read operations."""
 type Query {
+    """Bound OTA peer only. Read the original attempt identified by a receipt."""
+    otaFleetAttemptStatus(
+        """The original sealed reservation."""
+        request: OtaFleetRequest!
+        """Assignment token from the receipt."""
+        assignmentToken: String!
+        """Attempt token from the receipt."""
+        attemptToken: String!
+    ): OtaFleetStatus
+    """Bound OTA peer only. Read a receipt without assigning an update."""
+    otaFleetReceipt(
+        """The original sealed reservation."""
+        request: OtaFleetRequest!
+    ): OtaFleetDecision
     """Non-sensitive service identity (the deployed functional area)."""
     updateManagementInfo: ServiceInfo!
     """Look up an artifact by token. Requires artifact:read. Null when there is none in the caller's tenant."""
@@ -642,6 +708,11 @@ type Query {
 
 """The update-management write operations."""
 type Mutation {
+    """Bound OTA peer only. Record or replay the decision for a committed reservation."""
+    otaFleetHandoff(
+        """The original sealed reservation."""
+        request: OtaFleetRequest!
+    ): OtaFleetDecision!
     """
     Declare an artifact in the UPLOADING state. Requires artifact:write. The compatible
     profiles are checked against device-management, and the size against the artifact and

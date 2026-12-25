@@ -21,11 +21,17 @@ The page opens the published dashboard version and the device readings allowed b
 asking you to sign in. See [Public dashboard share links](./dashboards.md#public-dashboard-share-links)
 for setup and how to issue or revoke a link.
 
+A new share link captures the published dashboard’s **Depth** or **Depth with glass** setting.
+The viewer follows your light, dark and reduced-motion preferences when Depth is enabled.
+Links created before Depth support keep the flat look. Create a new link to share the Depth look.
+
 ## Signing in
 
 The viewer has its own sign-in form, with **Email**, **Password**, **Sign in** and **Sign in with
 SSO**, and a language switch. For single sign-on, type your email address first, then choose **Sign
 in with SSO**. If your account belongs to several tenants, the viewer asks you to choose one.
+Each choice shows the tenant name with the tenant ID below it. If two names match, use the IDs
+to tell them apart. A tenant without a name appears by its ID.
 
 <GuideShot id="dash-signin" alt="The /dash sign-in card with an Email field holding sam.rivera@widgetlab.example, an empty Password field, a Sign in button, a Sign in with SSO button, and EN English and ES Español language buttons." />
 
@@ -165,13 +171,18 @@ time range controls names the values and the reason, so the board is never silen
 something else. The board opens live.
 
 In kiosk mode the board takes the whole page. The connection indicator sits in the top left corner.
-The only control is **Fullscreen** in the top right corner, which turns into **Exit fullscreen**; it
-is hidden if the browser cannot go full screen.
+With kiosk controls visible, you can **Download board data** and, on boards that support it,
+**Refresh data**. If the browser supports fullscreen, **Fullscreen** appears in the top right
+and changes to **Exit fullscreen** when active. Set `chrome=0` to hide these controls.
 There is no sign-out control in kiosk mode, so a wall display stays on its board. Kiosk mode has no
 time-range or pause controls either, but a board opened with `paused=1` still shows its **Paused**
 badge beside the connection indicator, so a frozen wall display says so.
 
 <GuideShot id="dash-kiosk" alt="The Widget Lab board in kiosk mode: no header, a Live indicator in the top left corner, a Fullscreen button in the top right corner, and the title card and the same live widgets below." />
+
+### Play a dashboard broadcast {#broadcast-kiosk}
+
+Sign in with `dashboard:read` and open `/dash/?dashboard=<token>&kiosk=1` for a published dashboard with [broadcast enabled](./dashboards.md#depth-and-broadcast). The show plays in scene order. With alarm cuts enabled and `alarm:read`, new matching alarms from bound devices can interrupt a scene and the show then resumes. Feed problems appear on screen. The viewer honors the display’s reduced-motion preference. Move the pointer, touch the screen, press a key or focus a playback control to reveal the previous, pause and next buttons.
 
 ## Rotating through several boards {#rotating-boards}
 

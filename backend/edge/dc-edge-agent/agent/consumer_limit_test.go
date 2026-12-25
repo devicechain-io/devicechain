@@ -54,10 +54,9 @@ func TestEdgeBrokerGrantsMoreThanAThousandQoS1Subscriptions(t *testing.T) {
 	if testing.Short() {
 		t.Skip("opens 1,050 JetStream consumers")
 	}
-	agentPort := freePort(t)
 	cfg := config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: agentPort, StoreDir: dctest.JetStreamStoreDir(t)},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t)},
 		Uplink:     config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: "tcp://127.0.0.1:1"},
 	}
 	a := newAgent(t, cfg, nil)
@@ -67,7 +66,7 @@ func TestEdgeBrokerGrantsMoreThanAThousandQoS1Subscriptions(t *testing.T) {
 	}
 	t.Cleanup(srv.Shutdown)
 
-	granted, refused := subscribeQoS1(t, fmt.Sprintf("127.0.0.1:%d", agentPort), "edge", qos1Subscriptions)
+	granted, refused := subscribeQoS1(t, fmt.Sprintf("127.0.0.1:%d", dctest.MQTTPort(t, srv)), "edge", qos1Subscriptions)
 	if granted != qos1Subscriptions || refused != 0 {
 		t.Fatalf("edge broker granted %d and refused %d of %d QoS 1 subscriptions; all must be granted "+
 			"(nats-server 2.15 caps a stream at 1,000 consumers unless JetStreamLimits.DefaultMaxConsumers is -1)",

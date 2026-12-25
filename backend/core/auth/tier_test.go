@@ -143,11 +143,12 @@ func TestEveryAuthorityDeclaresATier(t *testing.T) {
 	expected := []Authority{
 		UserRead, UserWrite, RoleRead, RoleWrite, TenantRead, TenantWrite, UsageRead,
 		DeviceRead, DeviceWrite, FleetOperate, FleetExportEvidence, ControlHold, EventRead, StateRead, StateDemote, LocationRead, LocationInstalledRead, AlarmRead, AlarmWrite,
+		DeviceESIMIdentifiersRead,
 		CommandRead, CommandWrite, CommandClaim, CommandWake, CommandPark,
 		DashboardRead, DashboardWrite,
 		NotificationRead, NotificationWrite, AuditRead, SettingsRead, SettingsWrite,
 		ClientRead, ClientWrite, ConnectorRead, ConnectorWrite, ArtifactRead, ArtifactWrite, ArtifactTrust, BrandingWrite,
-		BasemapWrite, LocaleWrite, AIAdmin, AIInfer, MemberRead, MemberWrite, AgentAdmin, IntentRead, IntentWrite,
+		BasemapWrite, LocaleWrite, AIAdmin, AIInfer, MemberRead, MemberWrite, AgentAdmin, IntentRead, IntentWrite, IntentActuationPolicy,
 	}
 	for _, a := range expected {
 		tiers, known := TiersOf(a)

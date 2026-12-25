@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,13 +17,19 @@ import (
 	"github.com/plgd-dev/go-coap/v3/message"
 	"github.com/plgd-dev/go-coap/v3/message/codes"
 	"github.com/plgd-dev/go-coap/v3/mux"
+	"github.com/plgd-dev/go-coap/v3/options"
+	"github.com/plgd-dev/go-coap/v3/udp"
 	udpclient "github.com/plgd-dev/go-coap/v3/udp/client"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-event-sources/adapter"
 	"github.com/devicechain-io/dc-lwm2m-ingest/config"
 	"github.com/devicechain-io/dc-lwm2m-ingest/decode"
+	"github.com/devicechain-io/dc-lwm2m-ingest/downlink"
+	"github.com/devicechain-io/dc-lwm2m-ingest/observe"
 	"github.com/devicechain-io/dc-lwm2m-ingest/server"
 )
 
@@ -64,7 +71,11 @@ func startIntegrationOpts(t *testing.T, limit messageLimiter, leaderCtx context.
 	// D1 tenancy recovery; the Observe/Notify telemetry lifecycle is exercised by the observe
 	// package's own tests against a fake conn.
 	handlers := NewHandlers(reg, itBindings, Metrics{}, nil, conns, decode.DefaultObjectAllowlist, limit, leaderCtx)
+	return serveIntegration(t, handlers), res, em
+}
 
+func serveIntegration(t *testing.T, handlers *Handlers) string {
+	t.Helper()
 	srv, err := server.New(server.Config{
 		Addr:        "127.0.0.1:0",
 		Credentials: map[string][]byte{"dev-1": itPSK, "dev-2": itPSK},
@@ -74,18 +85,18 @@ func startIntegrationOpts(t *testing.T, limit messageLimiter, leaderCtx context.
 	require.NoError(t, err)
 	go func() { _ = srv.Serve() }()
 	t.Cleanup(srv.Stop)
-	return srv.Addr().String(), res, em
+	return srv.Addr().String()
 }
 
 // dial opens a DTLS-PSK CoAP client presenting the given identity.
-func dial(t *testing.T, addr, identity string) *udpclient.Conn {
+func dial(t *testing.T, addr, identity string, opts ...udp.Option) *udpclient.Conn {
 	t.Helper()
 	ccfg := &piondtls.Config{
 		PSK:             func([]byte) ([]byte, error) { return itPSK, nil },
 		PSKIdentityHint: []byte(identity),
 		CipherSuites:    []piondtls.CipherSuiteID{piondtls.TLS_PSK_WITH_AES_128_CCM_8},
 	}
-	conn, err := coapdtls.Dial(addr, ccfg)
+	conn, err := coapdtls.Dial(addr, ccfg, opts...)
 	require.NoError(t, err, "DTLS-PSK dial for %q", identity)
 	t.Cleanup(func() { _ = conn.Close() })
 	return conn
@@ -167,6 +178,89 @@ func TestRegisterUpdateDeregisterRoundTrip(t *testing.T) {
 	again, err := conn.Post(ctx, "/rd/"+regId, message.TextPlain, nil, query("lt=300")...)
 	require.NoError(t, err)
 	assert.Equal(t, codes.NotFound, again.Code())
+}
+
+func TestRegistrationRoutesDuringTenantPurge(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		registered bool
+		update     bool
+		sweep      bool
+		want       codes.Code
+	}{
+		{name: "fresh", want: codes.Forbidden},
+		{name: "rapid", registered: true, want: codes.Forbidden},
+		{name: "update", registered: true, update: true, want: codes.NotFound},
+		{name: "sweep", registered: true, update: true, sweep: true, want: codes.NotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var deleted atomic.Bool
+			res, em := okResolver(), &fakeEmitter{}
+			clk := &testClock{t: time.Unix(1_700_000_000, 0)}
+			conns := downlink.NewConnTable()
+			active := prometheus.NewGauge(prometheus.GaugeOpts{Name: "active_observations"})
+			obs := observe.NewManager(nil, nil, observe.Metrics{ActiveObservations: active}, observe.Options{})
+			reg := newTestRegistry(res, em, clk, func(o *Options) {
+				o.TenantDeleted = func(tenant string) bool { return tenant == "acme" && deleted.Load() }
+				o.OnSessionEnd = func(identity string, epoch uint64) {
+					obs.Cancel(identity, epoch)
+					conns.End(identity, epoch)
+				}
+			})
+			t.Cleanup(reg.Stop)
+			handlers := NewHandlers(reg, itBindings, Metrics{}, obs, conns, decode.DefaultObjectAllowlist, nil, nil)
+			device := mux.NewRouter()
+			require.NoError(t, device.Handle("/3303/0", mux.HandlerFunc(func(w mux.ResponseWriter, r *mux.Message) {
+				reply, err := r.Observe()
+				var opts []message.Option
+				if err == nil && reply == 0 {
+					opts = append(opts, message.Option{ID: message.Observe})
+				}
+				_ = w.SetResponse(codes.Content, message.AppSenmlJSON, strings.NewReader("[]"), opts...)
+			})))
+			conn := dial(t, serveIntegration(t, handlers), "dev-1", options.WithMux(device))
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			var regId string
+			if tc.registered {
+				resp, err := conn.Post(ctx, "/rd", message.AppLinkFormat, strings.NewReader("</3303/0>"))
+				require.NoError(t, err)
+				defer conn.ReleaseMessage(resp)
+				require.Equal(t, codes.Created, resp.Code())
+				regId = locationRegID(t, resp)
+				require.Eventually(t, func() bool { return testutil.ToFloat64(active) == 1 }, 2*time.Second, 5*time.Millisecond)
+				_, reach := conns.Lookup("acme", "tok-1")
+				require.Equal(t, downlink.ReachLive, reach)
+			}
+
+			// The clock stays inside the rapid window and device-management still reports enabled.
+			deleted.Store(true)
+			if tc.sweep {
+				reg.SweepDeletedTenants()
+				require.Zero(t, testutil.ToFloat64(active), "the sweep must cancel observations before any Update")
+			}
+			path := "/rd"
+			if tc.update {
+				path += "/" + regId
+			}
+			resp, err := conn.Post(ctx, path, message.AppLinkFormat, strings.NewReader("</3303/0>"))
+			require.NoError(t, err)
+			defer conn.ReleaseMessage(resp)
+			assert.Equal(t, tc.want, resp.Code())
+			assert.Zero(t, testutil.ToFloat64(active), "the registry must cancel observations")
+			_, reach := conns.Lookup("acme", "tok-1")
+			assert.Equal(t, downlink.ReachNotServed, reach)
+			_, found := reg.DeviceToken("dev-1")
+			assert.False(t, found, "the registry must remove the session")
+			assert.Empty(t, em.disconnects(), "purge cleanup must not write presence")
+			if tc.registered {
+				assert.Len(t, em.connects(), 1, "only the pre-purge CONNECTED may be written")
+			} else {
+				assert.Empty(t, em.connects(), "no CONNECTED may be written during purge")
+			}
+		})
+	}
 }
 
 // TestForeignIdentityCannotDeregisterOverTheWire pins per-op authz end to end: a second

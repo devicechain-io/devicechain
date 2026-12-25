@@ -4,6 +4,7 @@ openapi: 3.1.0
 info:
   title: DeviceChain Provider Preview API
   version: v1
+  description: Observe-only inventory and adoption. Launch and operations return NotExecutableInThisBuild.
 servers:
   - url: /provider/v1/projects/{project}
     variables:
@@ -13,9 +14,22 @@ servers:
 security:
   - bearer: []
 paths:
+  /openapi.yaml:
+    get:
+      operationId: getOpenAPI
+      servers:
+        - url: /provider/v1
+      security: []
+      responses:
+        '200':
+          description: This OpenAPI document.
+          content:
+            application/yaml:
+              schema: {type: string}
   /instances:
     get:
       operationId: listInstances
+      x-project-permission: inventory:read
       parameters:
         - name: cluster
           in: query
@@ -42,26 +56,39 @@ paths:
                     type: array
                     items: {$ref: '#/components/schemas/Instance'}
                   nextAfter: {type: string}
+        '400': {description: Invalid limit or readiness filter.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
     post:
       operationId: launchInstance
+      x-project-permission: adoption:plan
       responses:
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
         '501': {$ref: '#/components/responses/Disabled'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /instances/{id}:
     parameters:
       - $ref: '#/components/parameters/Id'
     get:
       operationId: getInstance
+      x-project-permission: inventory:read
       responses:
         '200':
           description: The last Instance observation and its current readiness verdict.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Instance'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /instances/{id}/capabilities:
     parameters:
       - $ref: '#/components/parameters/Id'
     get:
       operationId: getCapabilities
+      x-project-permission: inventory:read
       responses:
         '200':
           description: Preview capabilities for the requested Instance.
@@ -77,16 +104,24 @@ paths:
                     maxItems: 0
                     items: {type: string}
                   reason: {const: NotExecutableInThisBuild}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /instances/{id}/operations:
     parameters:
       - $ref: '#/components/parameters/Id'
     post:
       operationId: runInstanceOperation
+      x-project-permission: adoption:plan
       responses:
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
         '501': {$ref: '#/components/responses/Disabled'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /releases/{release}/profiles:
     get:
       operationId: getReleaseProfiles
+      x-project-permission: inventory:read
       parameters:
         - name: release
           in: path
@@ -103,10 +138,36 @@ paths:
                 additionalProperties:
                   type: array
                   items: {type: string}
-        '404': {description: The release catalog is unavailable.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {description: The project grant was denied or the release catalog is unknown.}
+        '503': {description: The grant store or release catalog is unavailable.}
+  /instance-adoptions:
+    post:
+      operationId: acceptAdoption
+      x-project-permission: adoption:accept
+      description: Requires adoption:accept in this project and an unexpired plan issued to this identity. Adoption grants no execution rights.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [digest]
+              properties:
+                digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+      responses:
+        '204': {description: The Instance is now observeOnly.}
+        '400': {description: Invalid plan digest.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {description: No matching plan or grant is available in this project.}
+        '409': {description: 'The plan expired, the binding or review changed, the plan was already accepted, or the Instance was already adopted.'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /instance-plans:
     post:
       operationId: planAdoption
+      x-project-permission: adoption:plan
+      description: Issues a review with a receipt that expires after 15 minutes.
       requestBody:
         required: true
         content:
@@ -120,11 +181,13 @@ paths:
                 binding: {$ref: '#/components/schemas/Binding'}
       responses:
         '200':
-          description: A read-only adoption plan for review.
+          description: An observe-only adoption plan for review.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/AdoptionPlan'}
-        '404': {description: No matching target is visible in this project.}
+        '400': {description: Invalid plan request or incomplete binding.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
         '409': {description: The requested Instance or enrollment binding is stale.}
         '422':
           description: The Instance's recorded release catalog is unavailable or cannot resolve the declaration.
@@ -142,13 +205,15 @@ paths:
                     properties:
                       code: {const: DeclarationCannotBeResolved}
         '501': {$ref: '#/components/responses/Disabled'}
+        '503': {$ref: '#/components/responses/Unavailable'}
 components:
   securitySchemes:
     bearer:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: A console identity token from the provider's own user-management (the configured issuer), with no audience, OAuth client, scope or proposal authority. It must carry a session epoch; project grants bind its subject and the identity incarnation that epoch names.
+      description: A console identity token from the provider's own user-management (the configured issuer), with no audience, OAuth client, scope or proposal authority. It must carry a subject, a session epoch (sep) and a sign-in ID (sid). Project grants bind the subject and the identity incarnation named by the epoch. Adoption acceptance also records the sign-in ID.
+      x-required-claims: [iss, sub, sep, sid]
   parameters:
     Id:
       name: id
@@ -156,6 +221,36 @@ components:
       required: true
       schema: {type: string}
   responses:
+    Unauthorized:
+      description: Missing or invalid console identity token.
+      headers:
+        WWW-Authenticate:
+          schema: {type: string, const: Bearer}
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code]
+            properties:
+              code: {const: Unauthorized}
+    NotFound:
+      description: The project grant was denied or the requested resource is unavailable in this project.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code]
+            properties:
+              code: {const: NotFound}
+    Unavailable:
+      description: The inventory, adoption or grant store is unavailable.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code]
+            properties:
+              code: {const: InventoryUnavailable}
     Disabled:
       description: This Preview build executes no operations.
       content:
@@ -192,14 +287,160 @@ components:
         ready: {$ref: '#/components/schemas/Ready'}
         stale: {type: boolean}
         connected: {type: boolean}
-        spec:
-          type: object
-          description: The shared core.devicechain.io/v1 Instance spec with public configuration only.
-        status:
-          type: object
-          description: The last observed core.devicechain.io/v1 Instance status.
+        spec: {$ref: '#/components/schemas/InstanceSpec'}
+        status: {$ref: '#/components/schemas/InstanceStatus'}
         observedAt: {type: string, format: date-time}
         observationAgeSeconds: {type: integer, minimum: 0}
+    InstanceSpec:
+      description: Public configuration from the last observed core.devicechain.io/v1 Instance. Unsafe S3 endpoint URLs are omitted.
+      type: object
+      required: [provider, managed]
+      properties:
+        shardGroups: {$ref: '#/components/schemas/ShardGroupsSpec'}
+        provider: {type: string}
+        cluster: {type: string}
+        managed: {type: boolean}
+        profile: {type: string}
+        extraFunctionalAreas: {type: array, items: {type: string}}
+        ha: {type: boolean}
+        compact: {type: boolean}
+        size: {type: string}
+        sharding: {type: string}
+        monitoring: {type: boolean}
+        cnpg: {type: boolean}
+        grafanaSSO: {type: boolean}
+        host: {type: string}
+        tls: {type: boolean}
+        imageRegistry: {type: string}
+        imageVersion: {type: string}
+        recovery: {$ref: '#/components/schemas/RecoverySpec'}
+        restored: {type: boolean}
+        restoredAt: {type: string, format: date-time}
+        mqttDeviceUplinks: {type: boolean}
+        mqttFailClosed: {type: boolean}
+        mqttExposure: {type: string}
+        mqttHost: {type: string}
+        brokerMaxConnections: {type: integer, format: int32}
+        trustedProxies: {type: array, items: {type: string}}
+        trustedProxiesExplicit: {type: boolean}
+        objectStore: {$ref: '#/components/schemas/ObjectStoreSpec'}
+    ShardGroupsSpec:
+      type: object
+      required: [count, suffixes]
+      properties:
+        count: {type: integer}
+        suffixes: {type: array, items: {type: string}}
+        placementTags:
+          type: object
+          additionalProperties: {type: array, items: {type: string}}
+    RecoverySpec:
+      type: object
+      properties:
+        backupPolicyRef: {$ref: '#/components/schemas/RecoveryPolicyReference'}
+        escrowPolicyRef: {$ref: '#/components/schemas/RecoveryPolicyReference'}
+    RecoveryPolicyReference:
+      type: object
+      required: [name, version]
+      properties:
+        name: {type: string}
+        version: {type: string}
+    ObjectStoreSpec:
+      type: object
+      required: [backend]
+      properties:
+        backend: {type: string}
+        size: {type: string}
+        storageClass: {type: string}
+        accessMode: {type: string}
+        s3: {$ref: '#/components/schemas/S3ObjectStoreSpec'}
+    S3ObjectStoreSpec:
+      type: object
+      required: [bucket]
+      properties:
+        bucket: {type: string}
+        region: {type: string}
+        endpoint: {type: string}
+        usePathStyle: {type: boolean}
+        credentialsSecret:
+          description: Reference to the credentials Secret.
+          type: object
+          required: [namespace, name]
+          properties:
+            namespace: {type: string}
+            name: {type: string}
+    InstanceStatus:
+      description: The last observed core.devicechain.io/v1 Instance status.
+      type: object
+      properties:
+        observedGeneration: {type: integer, format: int64}
+        conditions:
+          type: array
+          items: {$ref: '#/components/schemas/Condition'}
+        version: {$ref: '#/components/schemas/ObservedVersion'}
+        lastUpgrade: {$ref: '#/components/schemas/ObservedUpgrade'}
+        areas:
+          type: array
+          items: {$ref: '#/components/schemas/AreaStatus'}
+    Condition:
+      type: object
+      required: [type, status, lastTransitionTime, reason, message]
+      properties:
+        type: {type: string}
+        status: {$ref: '#/components/schemas/Ready'}
+        observedGeneration: {type: integer, format: int64}
+        lastTransitionTime:
+          oneOf:
+            - {type: string, format: date-time}
+            - {type: 'null'}
+        reason: {type: string}
+        message: {type: string}
+    ObservedVersion:
+      type: object
+      properties:
+        requested: {type: string}
+        running: {type: string}
+        runningVersions: {type: array, items: {type: string}}
+    ObservedUpgrade:
+      type: object
+      properties:
+        from: {type: string}
+        to: {type: string}
+        startedAt: {type: string, format: date-time}
+        completedAt: {type: string, format: date-time}
+        result: {type: string}
+        participants:
+          type: array
+          items: {$ref: '#/components/schemas/UpgradeParticipant'}
+    UpgradeParticipant:
+      type: object
+      required: [name, from, to, deployment]
+      properties:
+        name: {type: string}
+        from: {type: string}
+        to: {type: string}
+        deployment: {$ref: '#/components/schemas/DeploymentRevision'}
+    DeploymentRevision:
+      type: object
+      required: [uid, generation]
+      properties:
+        uid: {type: string}
+        generation: {type: integer, format: int64}
+        revision: {type: integer, format: int64}
+    AreaStatus:
+      type: object
+      required: [name, desiredReplicas, readyReplicas, availableReplicas, updatedReplicas]
+      properties:
+        name: {type: string}
+        enabled: {type: boolean}
+        present: {type: boolean}
+        ready: {type: boolean}
+        desiredReplicas: {type: integer, format: int32}
+        readyReplicas: {type: integer, format: int32}
+        availableReplicas: {type: integer, format: int32}
+        updatedReplicas: {type: integer, format: int32}
+        image: {type: string}
+        deployment: {$ref: '#/components/schemas/DeploymentRevision'}
+        runningVersion: {type: string}
     AdoptionPlan:
       type: object
       required: [action, project, actor, binding, expectedGeneration, release, resolvedAreas, mode, expiresAt, digest]

@@ -5,15 +5,20 @@ package purge
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
 	"github.com/devicechain-io/dc-microservice/attrprotocol"
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"github.com/devicechain-io/dc-user-management/iam"
 )
 
 // Relational erases a tenant from a Postgres database, across every functional area's
@@ -34,9 +39,13 @@ import (
 // is classified and swept like any other table rather than being a step this file knows
 // to run. See Telemetry for what genuinely IS different about that store.
 type Relational struct {
-	name string
-	db   Database
-	pre  func(tenant string) tenantpurge.Precondition
+	name                 string
+	db                   Database
+	pre                  func(tenant string) tenantpurge.Precondition
+	witnessDownloadFence bool
+	// drainSends is set where claims enforcement is compiled in: only then can
+	// command-delivery hold open sends.
+	drainSends bool
 }
 
 // NewRelational builds the store for a database. name keys the ledger and is persisted.
@@ -50,7 +59,7 @@ type Relational struct {
 // the coordinator's re-read alone, and saying so is better than implying otherwise.
 func NewRelational(name string, db Database,
 	pre func(tenant string) tenantpurge.Precondition) *Relational {
-	return &Relational{name: name, db: db, pre: pre}
+	return &Relational{name: name, db: db, pre: pre, drainSends: control.Enforced}
 }
 
 func (r *Relational) Name() string { return r.name }
@@ -89,10 +98,18 @@ func (r *Relational) Erase(ctx context.Context, tenant string, epoch time.Time) 
 	}
 
 	attrprotocol.RegisterPurge(plan)
+	plan.WitnessDownloadFence = r.witnessDownloadFence
 
 	var pre tenantpurge.Precondition
 	if r.pre != nil {
 		pre = r.pre(tenant)
+	}
+
+	// Open command sends end before the fence, which would refuse their end.
+	if r.drainSends && hasDispatchReservations(plan) {
+		if err := controljournal.CloseDeliveryForDeletion(db, tenant, deletedTenant(tenant, pre)); err != nil {
+			return Outcome{}, fmt.Errorf("closing command delivery in %s: %w", r.name, err)
+		}
 	}
 
 	// 🔴 PLANT THE FENCE BEFORE SWEEPING, IN ITS OWN COMMITTED TRANSACTION. Every pass
@@ -107,6 +124,10 @@ func (r *Relational) Erase(ctx context.Context, tenant string, epoch time.Time) 
 	}
 
 	swept, err := tenantpurge.Sweep(ctx, db, plan, tenant, epoch, pre)
+	var hold *tenantpurge.SweepHold
+	if errors.As(err, &hold) {
+		return Outcome{Deferred: append(deferrals(swept), hold.Error())}, nil
+	}
 	if err != nil {
 		return Outcome{}, fmt.Errorf("sweeping %s: %w", r.name, err)
 	}
@@ -135,6 +156,30 @@ func (r *Relational) Erase(ctx context.Context, tenant string, epoch time.Time) 
 	return out, nil
 }
 
+func hasDispatchReservations(plan *tenantpurge.Plan) bool {
+	return slices.ContainsFunc(plan.Entries, func(e tenantpurge.Entry) bool {
+		return e.Table.Schema == "command-delivery" && e.Table.Name == "command_dispatch_reservations"
+	})
+}
+
+// deletedTenant runs the sweep's precondition and reads the incarnation of the
+// tenant being deleted, both in the caller's transaction.
+func deletedTenant(tenant string, pre tenantpurge.Precondition) func(*gorm.DB) (uint, error) {
+	return func(tx *gorm.DB) (uint, error) {
+		if pre == nil {
+			return 0, fmt.Errorf("closing command delivery for %q needs the tenant's lifecycle check", tenant)
+		}
+		if err := pre(tx); err != nil {
+			return 0, err
+		}
+		var row iam.Tenant
+		if err := tx.Select("id").Where("token = ?", tenant).Take(&row).Error; err != nil {
+			return 0, fmt.Errorf("reading the incarnation of %q: %w", tenant, err)
+		}
+		return row.ID, nil
+	}
+}
+
 // retainedError turns a residual scan's retained count into the store's refusal, or nil.
 //
 // It is a named function so the decision can be exercised without a database, and the
@@ -158,29 +203,6 @@ func retainedError(store, tenant string, res tenantpurge.Result) error {
 		"after it was erased (%s) — the journal is kept as the evidence of the deletion, and it may "+
 		"not keep the identifiers the deletion was of, nor stay readable by a later tenant created "+
 		"with the same token", kept, store, tenant, describeRetained(res))
-}
-
-// LiftFence stamps this database's standing fence rows for a tenant as completed, in
-// every functional-area schema, so a successor at the released token can write.
-//
-// It re-classifies rather than remembering the plan from Erase, for the reason Erase
-// gives: a plan is a snapshot of the catalog, and this call can be a pass — or a
-// deploy — later than the sweep that planted the fence. A schema added since would
-// otherwise keep a fence nothing lifts.
-func (r *Relational) LiftFence(ctx context.Context, tenant string, at time.Time) error {
-	db := r.handle(ctx)
-	plan, err := tenantpurge.Classify(ctx, db)
-	if err != nil {
-		return fmt.Errorf("classifying %s to lift its fence: %w", r.name, err)
-	}
-	var pre tenantpurge.Precondition
-	if r.pre != nil {
-		pre = r.pre(tenant)
-	}
-	if err := tenantpurge.LiftFence(ctx, db, plan, tenant, at, pre); err != nil {
-		return fmt.Errorf("lifting the fence in %s: %w", r.name, err)
-	}
-	return nil
 }
 
 // handle returns a gorm handle in the system context.

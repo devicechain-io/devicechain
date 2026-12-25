@@ -6,7 +6,7 @@
 
 import '@/i18n/config';
 import { GraphQLRequestError } from '@devicechain/client';
-import { cleanup, fireEvent, screen } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import i18n from '@/i18n/config';
@@ -65,12 +65,31 @@ describe('TenantsPage', () => {
     expect(screen.queryByRole('table')).toBeNull();
   });
 
-  it('lists a row that opens its detail route', async () => {
-    h.list.mockResolvedValue([row()]);
+  it('distinguishes duplicate names by their copyable IDs and detail links', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    try {
+      h.list.mockResolvedValue([row(), { ...row(), id: 't-2', token: 'acme-west' }]);
+      renderListPage(<TenantsPage />);
+      const links = await screen.findAllByRole('link', { name: 'Acme Corp' });
+      expect(links.map((link) => link.getAttribute('href'))).toEqual(['/admin/tenants/acme', '/admin/tenants/acme-west']);
+      const west = within(links[1].closest('tr')!);
+      fireEvent.click(west.getByRole('button', { name: i18n.t('common:copyAria', { value: 'acme-west' }) }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('acme-west'));
+      expect(screen.getByTestId('where').textContent).toBe('/');
+      fireEvent.click(links[1]);
+      expect(screen.getByTestId('where').textContent).toBe('/admin/tenants/acme-west');
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
+  it('links an unnamed tenant by its ID', async () => {
+    h.list.mockResolvedValue([{ ...row(), name: '   ' }]);
     renderListPage(<TenantsPage />);
-    const rowEl = await screen.findByRole('button', { name: /acme/ });
-    expect(screen.getByRole('table')).toBeTruthy();
-    fireEvent.click(rowEl);
-    expect(screen.getByTestId('where').textContent).toBe('/admin/tenants/acme');
+    const link = await screen.findByRole('link', { name: 'acme' });
+    expect(link.getAttribute('href')).toBe('/admin/tenants/acme');
   });
 });

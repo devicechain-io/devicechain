@@ -6,15 +6,18 @@
 package bootstrap
 
 import (
-	"bytes"
 	"context"
 	"io"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/chart"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -39,10 +42,9 @@ func fleetHelmInto(t *testing.T, kubeconfig, namespace string) *action.Configura
 	return cfg
 }
 
-// TestFleetManagerLifecycleOnAnAPIServer installs the embedded fleet manager chart into a real
-// API server through the same code path `dcctl fleet-manager install` takes, so the CRD from the
-// chart's crds/ is established and the FleetManager is admitted (or refused) by its real schema.
-// Waits are off only because envtest runs no controllers.
+// TestFleetManagerLifecycleOnAnAPIServer seeds the v1.18 release with its rendered defaults
+// and CRD, then uses dcctl's install and uninstall paths against that release. Waits are off
+// because envtest runs no controllers.
 func TestFleetManagerLifecycleOnAnAPIServer(t *testing.T) {
 	c, kubeconfig := renderAPIServer(t)
 	restCfg, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
@@ -54,14 +56,31 @@ func TestFleetManagerLifecycleOnAnAPIServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	const ns = DefaultFleetManagerNamespace
-	img := fleetImage{Registry: DefaultImageRegistry, Tag: "v1.17.0", Digest: testOperatorDigest}
-	opts := FleetManagerInstallOptions{KubeContext: "envtest", Namespace: ns, noWait: true}
+	const ns = "dc-fleet"
+	raw, err := clientcmd.LoadFromFile(kubeconfig)
+	require.NoError(t, err)
+	t.Setenv("KUBECONFIG", kubeconfig)
+	t.Setenv("HELM_KUBEAPISERVER", "https://127.0.0.1:1")
+	opts := FleetManagerInstallOptions{KubeContext: raw.CurrentContext, Namespace: ns, noWait: true}
 	cluster := dynamicFleetCluster{dyn}
 
-	var out bytes.Buffer
-	if err := installFleetManager(ctx, fleetHelmInto(t, kubeconfig, ns), cluster, testFleetChart(t, img.Tag), img, opts, &out); err != nil {
-		t.Fatalf("install: %v\n%s", err, out.String())
+	manifest, err := os.ReadFile("testdata/fleet-observer-v1.18.0/manifest.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	crd, err := os.ReadFile("testdata/fleet-observer-v1.18.0/crd.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := &chart.Chart{
+		Metadata:  &chart.Metadata{APIVersion: "v2", Name: "devicechain-fleet", Version: "1.18.0", AppVersion: "v1.18.0"},
+		Templates: []*chart.File{{Name: "templates/observer.yaml", Data: manifest}},
+		Files:     []*chart.File{{Name: "crds/core.devicechain.io_fleetmanagers.yaml", Data: crd}},
+	}
+	seed := action.NewInstall(fleetHelmInto(t, kubeconfig, ns))
+	seed.ReleaseName, seed.Namespace, seed.CreateNamespace = "devicechain-fleet", ns, true
+	if _, err := seed.RunWithContext(ctx, previous, nil); err != nil {
+		t.Fatalf("install v1.18 observer: %v", err)
 	}
 
 	fm, err := dyn.Resource(fleetManagerGVR).Get(ctx, fleetManagerObjectName, metav1.GetOptions{})
@@ -74,9 +93,6 @@ func TestFleetManagerLifecycleOnAnAPIServer(t *testing.T) {
 	var dep appsv1.Deployment
 	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "devicechain-fleet-manager"}, &dep); err != nil {
 		t.Fatalf("the Deployment was not created: %v", err)
-	}
-	if got := dep.Spec.Template.Spec.Containers[0].Image; got != img.ref() {
-		t.Fatalf("Deployment image = %q, want %q", got, img.ref())
 	}
 	var role rbacv1.ClusterRole
 	if err := c.Get(ctx, client.ObjectKey{Name: "devicechain-fleet-manager"}, &role); err != nil {
@@ -104,12 +120,24 @@ func TestFleetManagerLifecycleOnAnAPIServer(t *testing.T) {
 		t.Fatalf("moving the FleetManager's namespace was not refused: %v", err)
 	}
 
-	// A re-run upgrades the same release; another namespace is refused.
-	if err := installFleetManager(ctx, fleetHelmInto(t, kubeconfig, ns), cluster, testFleetChart(t, img.Tag), img, opts, io.Discard); err != nil {
+	// A re-run upgrades the same release and preserves the observer pod defaults.
+	img := fleetImage{Registry: DefaultImageRegistry, Tag: "v2.0.0", Digest: testOperatorDigest}
+	opts.ImageTag, opts.ImageDigest = img.Tag, img.Digest
+	if err := InstallFleetManager(ctx, opts, io.Discard); err != nil {
 		t.Fatalf("re-run: %v", err)
 	}
 	if rel, err := fleetHelmInto(t, kubeconfig, ns).Releases.Last(FleetManagerReleaseName); err != nil || rel.Version != 2 {
 		t.Fatalf("re-run should leave revision 2: %v %v", rel, err)
+	}
+	var upgraded appsv1.Deployment
+	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "devicechain-fleet-manager"}, &upgraded); err != nil {
+		t.Fatal(err)
+	}
+	wantPod := dep.Spec.Template.Spec.DeepCopy()
+	wantPod.Containers[0].Image = img.ref()
+	if upgraded.UID != dep.UID || !reflect.DeepEqual(wantPod, &upgraded.Spec.Template.Spec) ||
+		!reflect.DeepEqual(dep.Spec.Replicas, upgraded.Spec.Replicas) {
+		t.Fatalf("rerun changed the observer identity or pod defaults: %+v", upgraded.Spec)
 	}
 	elsewhere := opts
 	elsewhere.Namespace = "ops"
@@ -119,7 +147,10 @@ func TestFleetManagerLifecycleOnAnAPIServer(t *testing.T) {
 	}
 
 	// Uninstall removes the release's objects and keeps the CRD.
-	if err := uninstallFleetManager(ctx, fleetHelmInto(t, kubeconfig, ns), cluster, ns, false, io.Discard); err != nil {
+	if err := runFleetObserver(ctx, opts.KubeContext, ns, false, io.Discard,
+		func(work context.Context, cfg *action.Configuration, cluster dynamicFleetCluster) error {
+			return uninstallFleetManager(work, cfg, cluster, ns, false, io.Discard)
+		}); err != nil {
 		t.Fatalf("uninstall: %v", err)
 	}
 	if _, err := dyn.Resource(fleetManagerGVR).Get(ctx, fleetManagerObjectName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
@@ -131,8 +162,101 @@ func TestFleetManagerLifecycleOnAnAPIServer(t *testing.T) {
 	if present, unusable, err := cluster.crd(ctx); err != nil || !present || unusable != "" {
 		t.Fatalf("the CRD must be kept, usable, after uninstall: present=%v unusable=%q err=%v", present, unusable, err)
 	}
+	if err := c.Get(ctx, client.ObjectKey{Name: ns}, &corev1.Namespace{}); err != nil {
+		t.Fatalf("the namespace must be kept: %v", err)
+	}
 	// And a second uninstall is a no-op.
 	if err := uninstallFleetManager(ctx, fleetHelmInto(t, kubeconfig, ns), cluster, ns, false, io.Discard); err != nil {
 		t.Fatalf("second uninstall: %v", err)
 	}
+}
+
+// v1.18.0 and v2.0 use the same Helm library. With an owned FleetManager
+// and a deployed latest revision, v1.18 calls NewUninstall directly.
+func TestProviderV118UninstallOnAPIServer(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := newRolloutFixture(t, h)
+	f.judge("")
+	r := f.r
+	ctx, ns := t.Context(), h.p.Namespace
+	c, kubeconfig := renderAPIServer(t)
+	cfg := fleetHelmInto(t, kubeconfig, ns)
+	inst := action.NewInstall(cfg)
+	inst.Namespace, inst.ReleaseName, inst.CreateNamespace = ns, FleetManagerReleaseName, true
+	_, err := inst.RunWithContext(ctx, r.chart, r.phases[providerPrivatePhase].values)
+	require.NoError(t, err)
+	// Use the actual deployed manifest, including the kept console route.
+	require.NoError(t, cfg.Releases.Create(r.last))
+	var routes []*unstructured.Unstructured
+	for i := range r.routes {
+		obj := r.route(i)
+		r.stamp(obj, r.last.Version)
+		require.NoError(t, c.Create(ctx, obj))
+		routes = append(routes, obj)
+	}
+	before := map[string]*corev1.Secret{}
+	for _, name := range append([]string{"fleet-provider-operator", "fleet-tls", "fleet-identity-tls", "fleet-identity-broker-tls"}, providerOutputs...) {
+		secret := h.secret(t, name)
+		secret.UID, secret.ResourceVersion = "", ""
+		require.Empty(t, secret.OwnerReferences)
+		require.NoError(t, c.Create(ctx, secret))
+		before[name] = secret
+	}
+	last, err := cfg.Releases.Last(FleetManagerReleaseName)
+	require.NoError(t, err)
+	require.Equal(t, "deployed", string(last.Info.Status))
+	require.Equal(t, r.last.Version, last.Version)
+	// Both PostgreSQL databases (including the signing_keys table) are
+	// external. No delete hook or database resource can retire them.
+	require.Empty(t, last.Hooks)
+	objects, err := manifestObjects(last.Manifest)
+	require.NoError(t, err)
+	console := objects["TLSRoute/"+consoleRoute]
+	require.NotNil(t, console)
+	require.Equal(t, "keep", console.GetAnnotations()["helm.sh/resource-policy"])
+	for _, obj := range objects {
+		require.Contains(t, []string{"FleetManager", "ClusterRole", "ClusterRoleBinding", "ServiceAccount", "Deployment", "NetworkPolicy", "Service", "ConfigMap", "StatefulSet", "TLSRoute"}, obj.GetKind())
+	}
+	// Replay every intermediate latest status through real Helm storage.
+	// v1.18 ignores the lease and calls uninstall unless IsPending holds.
+	var replayed []int
+	for _, step := range handoffRevisions(t) {
+		if step.Version > last.Version {
+			require.NoError(t, cfg.Releases.Create(step))
+			replayed = append(replayed, step.Version)
+		} else {
+			require.NoError(t, cfg.Releases.Update(step))
+		}
+		last, err = cfg.Releases.Last(FleetManagerReleaseName)
+		require.NoError(t, err)
+		require.Equal(t, step.Version, last.Version)
+		if !last.Info.Status.IsPending() {
+			_, err = action.NewUninstall(cfg).Run(FleetManagerReleaseName)
+			t.Fatalf("v1.18 entered uninstall during handoff at %d: %v", last.Version, err)
+		}
+		require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "devicechain-fleet-manager"}, &appsv1.Deployment{}))
+	}
+	// Positive control: the original deployed publication permits it.
+	for _, v := range replayed {
+		_, err = cfg.Releases.Delete(FleetManagerReleaseName, v)
+		require.NoError(t, err)
+	}
+	un := action.NewUninstall(cfg)
+	un.Wait, un.Timeout = true, helmTimeout
+	_, err = un.Run(FleetManagerReleaseName)
+	require.NoError(t, err)
+	for _, old := range routes {
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(old.GroupVersionKind())
+		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(old), live), old.GetName())
+		require.Equal(t, old.GetUID(), live.GetUID())
+	}
+	for name, old := range before {
+		var live corev1.Secret
+		require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &live))
+		require.Equal(t, old.UID, live.UID)
+		require.True(t, reflect.DeepEqual(old.Data, live.Data), "Secret %s changed", name)
+	}
+	require.True(t, apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Namespace: ns, Name: providerService}, &appsv1.Deployment{})))
 }

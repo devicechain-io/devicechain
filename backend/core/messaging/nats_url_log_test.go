@@ -4,9 +4,14 @@
 package messaging
 
 import (
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
 	"net"
 	"strings"
 	"testing"
+
+	nats "github.com/nats-io/nats.go"
 )
 
 func TestVerifiedConnectivityLogsStructuredRedactedURL(t *testing.T) {
@@ -57,14 +62,26 @@ func TestVerifiedConnectivityLogsStructuredRedactedURL(t *testing.T) {
 	}
 }
 
-func TestRedactedNatsURLReportsOnlyTheAddressOfAnUnparseableURL(t *testing.T) {
-	// A '%' that is not a valid escape makes url.Parse fail; the credential must not survive
-	// into the fallback, and the operator still learns which broker it was.
-	got := redactedNatsURL("nats://tenant:s3cr%zzet@broker.internal:4222")
-	if strings.Contains(got, "s3cr") || strings.Contains(got, "tenant") {
-		t.Fatalf("redactedNatsURL leaked userinfo: %q", got)
+func TestRedactedNatsURLUsesFixedMessageForAmbiguousURLs(t *testing.T) {
+	for _, raw := range []string{"nats://tenant:s3cr%zzet@broker.internal:4222", "nats://secret/token@broker.internal:4222"} {
+		if got := redactedNatsURL(raw); got != invalidNatsURL || natsBrokerAddresses(raw) != invalidNatsURL {
+			t.Errorf("expected the fixed invalid URL message, got %q", got)
+		}
 	}
-	if got != "broker.internal:4222" {
-		t.Fatalf("redactedNatsURL = %q, want the broker address", got)
+}
+
+func TestSanitizeNATSErrorDistinguishesCertificateFailures(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{x509.CertificateInvalidError{Reason: x509.Expired, Detail: "secret"}, "NATS broker TLS certificate expired or not yet valid"},
+		{x509.UnknownAuthorityError{}, "NATS broker TLS certificate signed by unknown authority"},
+		{x509.HostnameError{Host: "secret"}, "NATS broker TLS certificate hostname mismatch"},
+	} {
+		err := fmt.Errorf("%w: %w", nats.ErrTLS, &tls.CertificateVerificationError{Err: tc.err})
+		if got := SanitizeNATSError(err).Error(); got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
 	}
 }

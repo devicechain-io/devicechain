@@ -32,12 +32,24 @@ v1.0.0 之前，本页内容均不适用。v1.0.0 之前的发布可能改变什
 | **npm 包** | `@devicechain/client`、`@devicechain/dashboards`、`@devicechain/widgets`、`@devicechain/widget-sdk` 和 `@devicechain/brand` 的公开导出。控件 SDK 还有自己的 `sdkApiVersion`，决定已保存的控件是否仍能渲染；参见[控件版本与兼容性](../guides/widget-versions-and-compatibility.md)。 |
 | **C# SDK** | NuGet 包 `DeviceChain.Sdk` 的公开 API，Unity 包基于它构建。 |
 | **`dcctl`** | 其命令、子命令和标志。次版本不会移除标志，也不会改变标志的含义。 |
-| **Instance API（从 v2.0 起）** | `core.devicechain.io/v1 Instance`：spec 和 status 字段、条件类型和原因，以及已记录的注解和终结器。从 v2.0 起纳入保障；v1 目前为预览，详见下文。 |
+| **Instance API（从 v2.0 起）** | `core.devicechain.io/v1 Instance`：spec 和 status 字段、条件类型和原因，以及已记录的注解和终结器。 |
 
 次版本可以添加的内容适用两条规则，请把客户端写成能容忍它们：
 
 - GraphQL 响应中会出现**新字段和新类型**。忽略你不认识的。
 - 枚举中可能出现**新值**。把未知值视为“我还不处理的情形”，而不是错误。
+
+以下接口**自 v2.0 起受兼容性保障**：
+
+- **会话内加强验证。** `stepUp(refreshToken, code)` 及其 `AuthToken` 结果。调用者必须使用本人符合条件的密码会话，并已注册身份验证器。
+- **命令来源记录。** `Command.originClass`、`CommandBatch.originClass` 及 `OriginClass` 的分类含义。旧记录可返回空值。`EMERGENCY` 和 `SAFETY` 为保留值。控制准入的强制执行仍处于预览阶段。
+- **流和对象备份。** `dcctl backup`、`dcctl backup inspect --verify` 和 `dcctl restore --plan`、其选项和结果含义，以及可读取的备份清单格式。验证检查清单所列的字节。规划检查身份和清单覆盖范围，不进行更改。这些操作不会建立协调的恢复检查点。
+- **MCP 技能。** 技能名称、`skill://` 资源 URI 和提示名称。技能文本可在任何版本中更改。
+- **按需启用和发现自动化区域。** 按需启用入口（`--enable-area automation` 以及通过 `dcctl enable-area` 启用 `automation`）、`automationInfo` 及其专用类型，涵盖各项限制、`compilerBuild` 和 `activationServed` 的含义。`activationServed` 表示运行版本中是否提供激活。意图升级审核和激活仍处于预览阶段。
+- **X.509 证书就地续期。** `setProvisioningProfileRenewal`、`X509RenewalPolicyInput`、`x509RenewalEnabled`、`x509RenewalGraceSeconds`、`x509RetireOnFirstUse` 字段和文档所述的 MQTT 续期行为。续期须按需启用，并要求信任锚关闭 OCSP。宽限期仅用于续期。
+- **控制台德语支持。** 德语区域设置及持久保存的 `de` 选项。翻译文案可在任何版本中更改。
+- **配置文件能力。** `deviceCapabilityDiscovery`、`setDeviceProfileCapabilityBindings`、绑定字段及专用类型、`SETPOINT` 和 `MEASURE` 角色，以及 `DEVICECHAIN_LIGHTING` 词汇包标识符。写入绑定仍要求启用能力编写。
+- **MCP 意图读取。** `list_intents`、`get_intent`、`get_intent_versions` 和 `get_intent_shadow_report`，包括各自的参数、结果字段、分页、生命周期筛选、`untrusted` 包装字段和报告时间窗口。它们与 `list_intent_events`、`get_intent_configuration_counts` 和 `list_intent_plans` 一同受保障。仍须启用自动化区域，并具备所需的 OAuth 作用域和租户权限。
 
 ### 不受保障：在发布说明中描述 {#best-effort-interfaces}
 
@@ -45,7 +57,7 @@ v1.0.0 之前，本页内容均不适用。v1.0.0 之前的发布可能改变什
 
 - Helm chart 的值和实例配置文档
 - 指标名称和告警名称
-- MCP 工具目录（工具名称、输入和结果结构）
+- MCP 工具目录（工具名称、输入和结果结构），上文列出的受保障工具除外
 
 ### 预览：在有限时间内可能在次版本中变更 {#preview-interfaces}
 
@@ -58,9 +70,9 @@ v1.0.0 之前，本页内容均不适用。v1.0.0 之前的发布可能改变什
 
 #### Instance API 兼容性 {#instance-api-compatibility}
 
-**Instance v1 在 v1.10 中为预览；从 v2.0 起受保障。** 这是一项面向未来的承诺。
+**Instance `v1` 从 v2.0 起受兼容性保障。** `v1` 是存储版本。
 现有的 status 承诺继续有效：所有 status 字段均可选，只允许添加内容，读取方将未知的条件类型和原因视为 Unknown。
-Instance `v1beta1` 将在整个 v2.x 系列继续提供服务，并计划在 v2.0 中弃用。
+Instance `v1beta1` 自 v2.0 起弃用，并在整个 v2.x 系列中继续提供服务。请在 Instance 清单中使用 `core.devicechain.io/v1`。
 v2.0 不会移除 `spec.grafanaSSO`、`spec.compact` 和 `InstanceConfiguration` 类型。
 它们在弃用期间仍然可用；移除属于 v3 的工作，且必须满足[弃用](#deprecation)章节规定的两个次版本的弃用期。
 自 v1.16 起，`dcctl install` 会以 `v1` 存储 Instance 的新写入；现有 Instance 会在下一次写入时转为 `v1` 存储，两个版本均继续提供服务。
@@ -78,13 +90,13 @@ v2.0 不会移除 `spec.grafanaSSO`、`spec.compact` 和 `InstanceConfiguration`
 规则测试包括 event-processing API 的 `evaluateRules` 操作、场景文件和测试文件的格式，以及读取它们的 `dcctl test` 命令（参见[测试你的规则](../guides/testing-your-rules.md)）。
 产品即代码包括 `dcctl product export`、`plan` 和 `apply` 命令及其包格式（参见[产品即代码](../guides/product-as-code.md)）；这两类接口均在 v1.3 进入预览。
 
-其他预览接口包括代理操作：`act:*` OAuth 作用域及其派生的提议权限；代理策略操作（`agentPolicy`、`agentPolicyVersions`、`saveAgentPolicyDraft`、`publishAgentPolicy`、`rollbackAgentPolicy`、`setAgentActuation`）及其文档（格式 `v1alpha1`）；`agentActuationDecision` 和 `agentExecutionDecision` 查询；运维人员的按租户控制（`tenantAgentActuation`、`setTenantAgentActuationSuspended`）；代理服务账户的创建（`ServiceAccountCreateRequest.agent`）和 `ServiceAccount.roles` 中描述的代理令牌权限；以及代理提议操作（`proposeAlarmAction`、`approveAgentProposal`、`rejectAgentProposal`、`agentProposals`、`agentProposal`）和 command-delivery 的 `proposeCommand`、`approveAgentProposal`、`rejectAgentProposal`、`agentProposals`、`agentProposal`（参见[代理操作](../concepts/mcp.md#agent-actions)）；提升条件：**从 v2.0 起受兼容性承诺保障，届时审批将采用通用审批模型**。
+其他预览接口包括代理操作：`act:*` OAuth 作用域及其派生的提议权限；代理策略操作（`agentPolicy`、`agentPolicyVersions`、`saveAgentPolicyDraft`、`publishAgentPolicy`、`rollbackAgentPolicy`、`setAgentActuation`）及其文档（格式 `v1alpha1`）；`agentActuationDecision` 和 `agentExecutionDecision` 查询；运维人员的按租户控制（`tenantAgentActuation`、`setTenantAgentActuationSuspended`）；代理服务账户的创建（`ServiceAccountCreateRequest.agent`）和 `ServiceAccount.roles` 中描述的代理令牌权限；以及代理提议操作（`proposeAlarmAction`、`approveAgentProposal`、`rejectAgentProposal`、`agentProposals`、`agentProposal`）和 command-delivery 的 `proposeCommand`、`approveAgentProposal`、`rejectAgentProposal`、`agentProposals`、`agentProposal`（参见[代理操作](../concepts/mcp.md#agent-actions)）；提升条件：**目标为 v2.1，须待审批采用通用审批模型之后**。
 启用后，MCP 提供预览提议工具 `propose_alarm_action` 和 `propose_command`（调用 `proposeCommand`），以及读取提议的 `get_proposal` 和 `list_my_proposals`。
-它们的提升条件为**从 v2.0 起受兼容性承诺保障，届时审批将采用通用审批模型**。由人在控制台批准；MCP 不提供批准、拒绝或执行工具。普通 MCP 读取工具仍属于上述不受保障的工具目录。
+它们的提升条件为**目标 v2.1，须待审批采用通用审批模型之后**。由人在控制台批准；MCP 不提供批准、拒绝或执行工具。普通 MCP 读取工具仍属于上述不受保障的工具目录。
 
-自动化审查：device-management 的 `automationReviewPolicy`、`automationReviewBreakGlass`、`automationReview`、`automationReviews`、`setAutomationReviewPolicy`、`approveAutomationReviewPolicyChange`、`cancelAutomationReviewPolicyChange`、`runAutomationReview`、`approveAutomationReview`、`rejectAutomationReview`，以及 event-processing 的 `compareRuleVersions`（仅限服务身份；参见[自动化变更审查](../concepts/automation-change-review.md)）；提升条件：**从 v2.0 起受兼容性承诺保障，届时审批将采用通用审批模型**。
+自动化审查：device-management 的 `automationReviewPolicy`、`automationReviewBreakGlass`、`automationReview`、`automationReviews`、`setAutomationReviewPolicy`、`approveAutomationReviewPolicyChange`、`cancelAutomationReviewPolicyChange`、`runAutomationReview`、`approveAutomationReview`、`rejectAutomationReview`，以及 event-processing 的 `compareRuleVersions`（仅限服务身份；参见[自动化变更审查](../concepts/automation-change-review.md)）；提升条件：**目标为 v2.1，须待审批采用通用审批模型之后**。
 
-**委派告警确认（Preview）。** user-management 的 `delegatedAlarmAckProposalAuthority` 和 `delegatedAlarmAckReviewAuthority` 查询在未启用时返回 null。在 device-management 中，提案人通过 `previewDelegatedAlarmAck` 和 `submitDelegatedAlarmAck` 预览并提交提案，通过 `delegatedAlarmAckReceipt` 或 `delegatedAlarmAckReceipts` 查看自己的回执。审核人使用 `delegatedAlarmAckForReview`、`approveDelegatedAlarmAck` 和 `rejectDelegatedAlarmAck`。整个流程**从 v2.0 起受兼容性承诺保障，届时审批将采用通用审批模型**。
+**委派告警确认（Preview）。** user-management 的 `delegatedAlarmAckProposalAuthority` 和 `delegatedAlarmAckReviewAuthority` 查询在未启用时返回 null。在 device-management 中，提案人通过 `previewDelegatedAlarmAck` 和 `submitDelegatedAlarmAck` 预览并提交提案，通过 `delegatedAlarmAckReceipt` 或 `delegatedAlarmAckReceipts` 查看自己的回执。审核人使用 `delegatedAlarmAckForReview`、`approveDelegatedAlarmAck` 和 `rejectDelegatedAlarmAck`。整个流程**目标为 v2.1，须待审批采用通用审批模型之后**。
 
 GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及枚举值，提升条件与所属操作相同。`ServiceAccount.agent` 字段不属于预览：从引入它的版本起即受兼容性承诺保护。普通服务账户的角色仍受保障。
 
@@ -93,63 +105,75 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 `BulkChangeReadiness` 和 `BulkChangeEnforcement` 类型及其字段和枚举值，以及
 `dcctl bulk-change readiness` 命令。已弃用的 `fleetOperationReadiness`、
 `FleetOperationReadiness`、`FleetOperationEnforcement` 和 `dcctl fleet-op readiness`
-仍可使用，以兼容包括 v1.9 在内的客户端。更名不会重新计算预览期限。提升条件：**进入预览后经过两个次版本（默认）**。
+仍可使用，以兼容包括 v1.9 在内的客户端。更名不会重新计算预览期限。按默认的两个次版本规则，自 **v1.11** 起受兼容性保障。
 它们需要 `fleet:operate` 权限；具有受限范围的成员无法使用。
 
-在 **v1.10** 中，批量变更本身进入预览阶段：查询 `bulkChange`、`bulkChanges`、
+在 **v1.10** 中，最初的批量变更操作进入预览阶段：查询 `bulkChange`、`bulkChanges`、
 `bulkChangeLines`、`planBulkChange`、`previewBulkChangeResume` 和 `previewBulkChangeReversal`，
 变更操作 `createBulkChange`、`startBulkChange`、`pauseBulkChange`、`resumeBulkChange`、
 `abortBulkChange`、`reverseBulkChange` 和 `resolveAmbiguousBulkChangeLines`，以及它们专用的类型、
-输入、枚举值和错误码，还有除 `readiness` 和 `evidence` 之外的 `dcctl bulk-change` 命令。提升条件：**进入预览后经过两个次版本（默认）**。
+输入、枚举值和错误码，还有最初的 `dcctl bulk-change` 命令（不含 `readiness`、`state` 和 `evidence`）。按默认的两个次版本规则，自 **v1.12** 起受兼容性保障。
 规划、创建、启动、恢复、撤销和裁定需要 `device:write` 和 `fleet:operate`；暂停和中止需要
 `device:write`；读取需要 `device:read`。代理和服务身份以及具有受限范围的成员会被拒绝。
 
-在 **v1.11** 中，device-management 的意图观测查询进入预览层级：`configurationKeyStateDigest`、`configurationKeyState`、`groupTargetsIntersect`、`previewIntentBulkChange`、`bulkChangeGranteeStanding` 和 `intentBulkChangeReadiness`，以及它们专用的输入和结果类型与拒绝代码。它们供平台的自动化服务内部使用：每个查询只响应主体为该服务的服务令牌，个人、具有受限范围的成员和代理会被拒绝。提升条件：**进入预览后经过两个次版本（默认）**。
+在 **v1.11** 中，device-management 的意图观测查询进入预览层级：`configurationKeyStateDigest`、`configurationKeyState`、`groupTargetsIntersect`、`previewIntentBulkChange`、`bulkChangeGranteeStanding` 和 `intentBulkChangeReadiness`，以及它们专用的输入和结果类型与拒绝代码。它们供平台的自动化服务内部使用：每个查询只响应主体为该服务的服务令牌，个人、具有受限范围的成员和代理会被拒绝。按默认的两个次版本规则，自 **v1.13** 起受兼容性保障。
 
-在 **v1.11** 中，设备群目标快照进入预览层级：查询 `fleetTargetSnapshot` 和 `fleetTargetSnapshotMembers`，变更操作 `createFleetTargetSnapshot`，以及它们专用的类型、输入和错误代码（参见[设备群目标快照](../reference/graphql-api.md#fleet-target-snapshots)）。提升条件：**进入预览后经过两个次版本（默认）**。三者都需要 `device:read`；具有受限范围的成员只能使用其访问权限所指定的组，代理和服务身份不能创建快照。
+在 **v1.11** 中，设备群目标快照进入预览层级：查询 `fleetTargetSnapshot` 和 `fleetTargetSnapshotMembers`，变更操作 `createFleetTargetSnapshot`，以及它们专用的类型、输入和错误代码（参见[设备群目标快照](../reference/graphql-api.md#fleet-target-snapshots)）。按默认的两个次版本规则，自 **v1.13** 起受兼容性保障。三者都需要 `device:read`；具有受限范围的成员只能使用其访问权限所指定的组，代理和服务身份不能创建快照。
 
-在 **v1.12** 中，设备群状态汇总进入预览层级：查询 `fleetStateSummary` 及其专用的类型、输入和枚举，以及 `dcctl bulk-change state` 命令及其参数和输出（参见[设备群状态汇总](../reference/graphql-api.md#fleet-state-summaries)）。提升条件：**进入预览后经过两个次版本（默认）**。该查询需要 `device:read`；对具有受限范围的成员，只统计它可以读取的设备。
+在 **v1.12** 中，设备群状态汇总进入预览层级：查询 `fleetStateSummary` 及其专用的类型、输入和枚举，以及 `dcctl bulk-change state` 命令及其参数和输出（参见[设备群状态汇总](../reference/graphql-api.md#fleet-state-summaries)）。按默认的两个次版本规则，自 **v1.14** 起受兼容性保障。该查询需要 `device:read`；对具有受限范围的成员，只统计它可以读取的设备。
 
-在 **v1.11** 中，自动化区域的 `previewIntent` 查询进入预览层级，以及它的 `IntentPreview` 和 `IntentPreviewDeclaration` 类型与资格代码。它需要同时具备 `intent:write` 和 `device:read`；代理和服务身份以及具有受限范围的成员会被拒绝。提升条件：**进入预览后经过两个次版本（默认）**。
+在 **v1.11** 中，自动化区域的 `previewIntent` 查询进入预览层级，以及它的 `IntentPreview` 和 `IntentPreviewDeclaration` 类型与资格代码。它需要同时具备 `intent:write` 和 `device:read`；代理和服务身份以及具有受限范围的成员会被拒绝。按默认的两个次版本规则，自 **v1.13** 起受兼容性保障。
 
-在 **v1.12** 中，自动化区域的 `Intent.status` 字段及其 `intentPlans` 和 `intentShadowReport` 查询进入预览层级，以及它们专用的类型（`IntentStatus`、`IntentPlan`、`IntentState`、`IntentHealth`、`IntentPlanSearchCriteria`、`IntentPlanSearchResults`、`IntentShadowReport`、`IntentShadowStatusTime`、`IntentShadowCodeCount`）、它们提供的状态代码，以及拒绝代码 `INVALID_WINDOW` 和 `WINDOW_TOO_LARGE`。它们需要 `intent:read`；服务令牌和有范围限制的成员会被拒绝。提升条件：**进入预览后经过两个次版本（默认）**。
+在 **v1.12** 中，自动化区域的 `Intent.status` 字段及其 `intentPlans` 和 `intentShadowReport` 查询进入预览层级，以及它们专用的类型（`IntentStatus`、`IntentPlan`、`IntentState`、`IntentHealth`、`IntentPlanSearchCriteria`、`IntentPlanSearchResults`、`IntentShadowReport`、`IntentShadowStatusTime`、`IntentShadowCodeCount`）、它们提供的状态代码，以及拒绝代码 `INVALID_WINDOW` 和 `WINDOW_TOO_LARGE`。它们需要 `intent:read`；服务令牌和有范围限制的成员会被拒绝。按默认的两个次版本规则，自 **v1.14** 起受兼容性保障。
 
-在 **v1.13** 中，另外三个意图相关接口进入预览层级。意图事件源：自动化区域的 `intentEvents` 查询及其专用类型和游标、MCP 工具 `list_intent_events`，以及带 `--after` 标志的 `dcctl intent status TOKEN --watch`；需要 `intent:read`，范围受限的成员和服务令牌会被拒绝。意图配置计数：`intentConfigurationCounts` 查询及其专用类型、`dcctl intent counts` 及其标志和输出，以及 MCP 工具 `get_intent_configuration_counts`；需要租户范围的 `intent:read` 和 `device:read`。MCP 工具 `list_intent_plans`。晋升：**加入后两个次要版本（默认）**。
+在 **v1.13** 中，另外三个意图相关接口进入预览层级。意图事件源：自动化区域的 `intentEvents` 查询及其专用类型和游标、MCP 工具 `list_intent_events`，以及带 `--after` 标志的 `dcctl intent status TOKEN --watch`；需要 `intent:read`，范围受限的成员和服务令牌会被拒绝。意图配置计数：`intentConfigurationCounts` 查询及其专用类型、`dcctl intent counts` 及其标志和输出，以及 MCP 工具 `get_intent_configuration_counts`；需要租户范围的 `intent:read` 和 `device:read`。MCP 工具 `list_intent_plans`。按默认的两个次版本规则，自 **v1.15** 起受兼容性保障。
 
-在 **v1.13** 中，发布围栏（rollout fence）的读取侧进入预览层级：`dcctl rollout-fence status` 及其标志（`--instance`、`--kube-context`、`--output`）、带稳定原因码的 JSON 输出，以及它的退出状态（0、1 和 2）。该围栏处于休眠状态：目前没有任何功能读取协议下限，提升下限的命令是隐藏的，不在覆盖范围内。晋升：**加入后两个次要版本（默认）**。
+在 **v1.13** 中，发布围栏（rollout fence）的读取侧进入预览层级：`dcctl rollout-fence status` 及其标志（`--instance`、`--kube-context`、`--output`）、带稳定原因码的 JSON 输出，以及它的退出状态（0、1 和 2）。该围栏处于休眠状态：目前没有任何功能读取协议下限，提升下限的命令是隐藏的，不在覆盖范围内。按默认的两个次版本规则，自 **v1.15** 起受兼容性保障。
 
-在 **v1.11** 中，`dcctl doctor` 进入预览层级：该命令、它的标志（`--instance`、`--kube-context`、`--json`、`--expect-fail`、`--timeout`）、它输出的检查标识（`db-secret`、`migration`、`privileges`、`serving-pods`、`config-wiring`、`config-document`、`runtime-load`、`broker-anonymous`）、它们的状态以及退出状态（0、1 和 2）。它不新增平台的任何对外服务接口：它读取集群。提升条件：**进入预览后经过两个次版本（默认）**。
+在 **v1.11** 中，`dcctl doctor` 进入预览层级：该命令、它的标志（`--instance`、`--kube-context`、`--json`、`--expect-fail`、`--timeout`）、它输出的检查标识（`db-secret`、`migration`、`privileges`、`serving-pods`、`config-wiring`、`config-document`、`runtime-load`、`broker-anonymous`）、它们的状态以及退出状态（0、1 和 2）。它不新增平台的任何对外服务接口：它读取集群。按默认的两个次版本规则，自 **v1.13** 起受兼容性保障。
 
-在 **v1.11** 中，设备群目标快照进入预览层级：查询 `fleetTargetSnapshot` 和 `fleetTargetSnapshotMembers`，变更操作 `createFleetTargetSnapshot`，以及它们专用的类型、输入和错误代码（参见[设备群目标快照](../reference/graphql-api.md#fleet-target-snapshots)）。提升条件：**进入预览后经过两个次版本（默认）**。三者都需要 `device:read`；具有受限范围的成员只能使用其访问权限所指定的组，代理和服务身份不能创建快照。
 
-在 **v1.10** 中，`dcctl setup local` 进入预览层级：`dcctl setup` 和 `dcctl setup local` 命令、它们的标志（`--kube-context`、`--cluster`、`--compact`、`--ha`、`--expose-lan`、`--no-splash`）、它们的屏幕以及退出状态（参见[引导式设置](./install-terminal-ui.md#setup-local)）。提升条件：**进入预览后经过两个次版本（默认）**。它所运行的 `dcctl install` 和 `dcctl bootstrap` 仍受覆盖，且不受其影响。
+在 **v1.10** 中，`dcctl setup local` 进入预览层级：`dcctl setup` 和 `dcctl setup local` 命令、它们的标志（`--kube-context`、`--cluster`、`--compact`、`--ha`、`--expose-lan`、`--no-splash`）、它们的屏幕以及退出状态（参见[引导式设置](./install-terminal-ui.md#setup-local)）。按默认的两个次版本规则，自 **v1.12** 起受兼容性保障。它所运行的 `dcctl install` 和 `dcctl bootstrap` 仍受覆盖，且不受其影响。
 
-`dcctl intent list`、`dcctl intent get` 和 `dcctl intent versions` 命令及其标志和输出加入 Preview 层级。需要 `intent:read`；范围受限的成员和服务令牌会被拒绝。更改意图的命令 `dcctl intent create`、`edit`、`publish`、`rollback`、`suspend`、`resume`、`retire` 和 `dcctl intent preview` 也连同其标志、输出和意图文件格式（`apiVersion: automation.devicechain.io/v1alpha1`、`kind: Intent`）加入该层级。需要 `intent:write`；范围受限的成员、代理和服务令牌会被拒绝。晋升：**加入后两个次要版本（默认）**。参阅[读取意图](../guides/intents.md)。
+`dcctl intent list`、`dcctl intent get` 和 `dcctl intent versions` 命令及其标志和输出加入 Preview 层级。需要 `intent:read`；范围受限的成员和服务令牌会被拒绝。更改意图的命令 `dcctl intent create`、`edit`、`publish`、`rollback`、`suspend`、`resume`、`retire` 和 `dcctl intent preview` 也连同其标志、输出和意图文件格式（`apiVersion: automation.devicechain.io/v1alpha1`、`kind: Intent`）加入该层级。需要 `intent:write`；范围受限的成员、代理和服务令牌会被拒绝。按默认的两个次版本规则，自 **v1.13** 起受兼容性保障。参阅[读取意图](../guides/intents.md)。
 
-在 **v1.11** 中，控制保持加入 Preview 层级：device-management 的 `controlClaim` 和 `controlClaims` 查询，以及 `placeControlHold`、`renewControlHold` 和 `releaseControlHold` 变更，连同它们专用的类型、输入和枚举值，以及它们全部需要的 `control:hold` 权限。只读查询 `controlAdmission` 与它们一同加入，它需要的是 `device:read`：它回答控制准入对某个效果会给出什么结论，仅作为证据。在此版本中，保持只做记录，不拒绝任何操作（`enforced` 始终为 false）。只有直接登录的人员可以放置、续期或释放保持；范围受限的成员只能操作其范围内的保持。晋升：**加入后两个次要版本（默认）**。参阅[控制保持](../guides/control-holds.md)。
+在 **v1.11** 中，控制保持加入 Preview 层级：device-management 的 `controlClaim` 和 `controlClaims` 查询，以及 `placeControlHold`、`renewControlHold` 和 `releaseControlHold` 变更，连同它们专用的类型、输入和枚举值，以及它们全部需要的 `control:hold` 权限。只读查询 `controlAdmission` 与它们一同加入，它需要的是 `device:read`：它回答控制准入对某个效果会给出什么结论，仅作为证据。在此版本中，保持只做记录，不拒绝任何操作（`enforced` 始终为 false）。只有直接登录的人员可以放置、续期或释放保持；范围受限的成员只能操作其范围内的保持。按默认的两个次版本规则，自 **v1.13** 起受兼容性保障。参阅[控制保持](../guides/control-holds.md)。
 
 在 **v1.14** 中，签名批量变更证据加入预览层级：device-management 的 `bulkChangeEvidenceExport`
 查询及其专用类型和代码、证据下载路径和证据文件格式、管理 API 的 `initializeBulkChangeEvidenceIssuer`
 和 `bulkChangeEvidenceTrust`，以及 `dcctl bulk-change evidence` 及其子命令、标志和输出。
-提升条件：**进入预览后经过两个次版本（默认）**。参见[签名证据](../guides/bulk-changes.md#signed-evidence)。
+按默认的两个次版本规则，自 **v1.16** 起受兼容性保障。参见[签名证据](../guides/bulk-changes.md#signed-evidence)。
 
-在 **v1.14** 中，仪表板公开分享链接加入预览层级：dashboard-management 的 `dashboardShareLinks`
+公开仪表板分享链接于 **v1.14** 推出，两个次版本后自 **v1.16** 起纳入兼容性承诺。覆盖范围包括 dashboard-management 的 `dashboardShareLinks`
 查询及其 `createDashboardShareLink`、`revokeDashboardShareLink` 和 `revokeDashboardShareLinks`
 变更和专用类型、公开查看器页面 `/dash/share.html`，以及公开端点的 `sharedDashboard`、`sharedLatest`
-和 `sharedHistory` 操作。提升条件：**进入预览后经过两个次版本（默认）**。参见
+和 `sharedHistory` 操作。参见
 [公开仪表板分享链接](../user-guide/dashboards.md#public-dashboard-share-links)。
 
 在 **v1.16** 中，快照批量变更能力发现加入预览层级：device-management 的
 `bulkChangeSnapshotCapabilities` 查询及其 `BulkChangeSnapshotCapabilities` 类型。它将审查契约版本、
 驱动协议、支持的变更种类和各项上限与快照启动是否已激活分开报告。需要 `fleet:operate`；
-带范围的成员会被拒绝。提升条件：**进入预览后经过两个次版本（默认）**。
+带范围的成员会被拒绝。能力发现在 v1.17 中仍处于预览阶段。按默认的两个次版本规则，它自 **v1.18** 起受兼容性保障。
 
-在 **v1.17** 中，两项管理查询进入预览阶段。ai-inference 的 `tenantInferenceUsage` 统计已接纳的推理请求，outbound-connectors 的 `tenantConnectorUsage` 统计尝试发送的次数。两者都需要 `usage:read` 权限。这些查询及其每日结果（`TenantInferenceUsageDay` 和 `TenantConnectorUsageDay`）在**进入预览后经过两个次版本（默认）**即受兼容性承诺保障。
+以下[批量变更](../guides/bulk-changes.md)新增功能处于预览阶段，目前没有晋升日期。现有操作和命令行选项的兼容性保障保持不变。
+
+| 新增功能 | 进入预览的版本 |
+| --- | --- |
+| 对显式设备列表使用 `facets.set`，包括通过 `dcctl bulk-change` 使用该功能 | v1.16 |
+| 对显式设备列表使用 `devices.setEnabled` 和 `groups.membership`，包括对应的 `devicesSetEnabled` 和 `groupsMembership` 输入 | v1.17 |
+| 显式启用后，使用 `createBulkChange` 的 `snapshotToken`、`snapshotKeys` 和 `snapshotWaves` 对快照执行 `config.set` | v1.17 |
+| `tenantGovernance` 中按租户层级设置的快照限额（`fleetTargetsPerOperation`、`fleetUnpostedLines`、`fleetEvidenceOpenLines`、`fleetRetainedLines` 和 `fleetAttemptsPerSecond`） | v1.17 |
+
+这些新增功能适用默认两个次版本规则的例外。发布说明宣布某项功能结束预览时，该功能开始受兼容性保障。
+
+在 **v1.17** 中，两项管理查询进入预览阶段。ai-inference 的 `tenantInferenceUsage` 统计已接纳的推理请求，outbound-connectors 的 `tenantConnectorUsage` 统计尝试发送的次数。两者都需要 `usage:read` 权限。自 **v2.0** 起受兼容性保障，这是默认的两个次版本之后的第一个版本。
 
 在 **v1.17** 中，舰队管理器加入预览层级：`FleetManager` 类型（`core.devicechain.io/v1alpha1`）、
 `devicechain-fleet` chart 及其值，以及 `dcctl fleet-manager install` 和 `dcctl fleet-manager uninstall`
-命令及其标志和输出。在本版本中舰队管理器只做观察。提升条件：**进入预览后经过两个次版本（默认）**。
+命令及其标志和输出。在本版本中舰队管理器只做观察。自 **v2.0** 起受兼容性保障，这是默认的两个次版本之后的第一个版本。
 参见[舰队管理器](./fleet-manager.md)。
+
+**在 v2.0 中仍为预览。** 上述四类审批接口（代理操作及 MCP 提议工具、自动化审查、委派告警确认）以及针对快照的可选 `config.set` 执行，目标为 v2.1：审批在采用通用审批模型之后，快照执行在通过资格验证之后。在此之前两者都不受保障。上表中其余的批量变更类型和层级限制、舰队提供方、意图激活、待处理的控制保持及其强制执行，以及发布围栏的写入，继续保持预览，并在 v2.2 评审是否提升。`dcctl usage export --include-admissions` 也继续保持预览。
 
 ## 支持的升级路径 {#upgrade-paths}
 
@@ -157,7 +181,7 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 - **跳过次版本**不是经过测试的路径。要从 `1.4.x` 升级到 `1.7.0`，请先依次升级到 `1.5.x` 和 `1.6.x`。某个发布的升级章节会说明它是否要求先升级到特定发布，就像目前[事件线路格式](./releases-and-upgrades.md#event-wire-format)一节那样。`dcctl upgrade` 会强制执行这一点：如果目标版本比实例工作负载正在运行的版本（从运行中的镜像读取，而不是声明的版本）高出不止一个次版本，它会拒绝升级；跨越主版本时，只允许升级到该主版本的第一个次版本（`x.0`）。`--allow-skipped-minor` 选项可以覆盖此拒绝；该路径不受支持且未经测试，并且该选项绝不会禁用数据库强制执行的任何保护。
 - **数据库迁移始终可以升级。** 从 v1.0.0 起，不会为了采用新发布而重建实例。Schema 变更是追加到该功能区迁移链末尾的迁移，绝不修改已有迁移，并且每个迁移在失败后都可以重新运行。v1.0.0 之前，有些发布完全无法升级进入；这一情况随 v1.0.0 结束。
 - **升级用真实数据检查。** 每个发布的升级都会这样演练：在较早发布上写入一个实例的数据，升级它，再读回每一行。发布流程会从上一个稳定发布运行这项检查。检查未通过时发布会中止：不会为它发布 GitHub 发布、`dcctl` 二进制文件或 SDK 包。它的容器镜像和 chart 可能已在镜像仓库中，但它们不构成一个发布。
-- **不支持降级。** 新发布可能以较早发布无法读取的方式迁移数据库。dcctl 会强制执行这一点：`dcctl upgrade`，以及在现有实例上重新运行的 `dcctl bootstrap`，会拒绝早于实例所声明版本的发布；`dcctl install` 会拒绝使用比上一次安装该集群的 dcctl 更旧的 dcctl 运行。发布标签在任何镜像仓库中都代表同一个发布，因此从镜像拉取的实例同样适用。这两项检查都没有覆盖选项。早于此策略的 dcctl 不包含这些检查，因此请使用当前发布的 dcctl。如果升级出错，请向前升级到修复后的发布，或按[灾难恢复](./disaster-recovery.md)流程从备份恢复。不要用 `helm rollback` 回退。
+- **不支持降级。** 新发布可能以较早发布无法读取的方式迁移数据库。dcctl 会强制执行这一点：`dcctl upgrade`，以及在现有实例上重新运行的 `dcctl bootstrap`，会拒绝早于实例所声明版本的发布；`dcctl install` 会拒绝使用比上一次安装该集群的 dcctl 更旧的 dcctl 运行。发布标签在任何镜像仓库中都代表同一个发布，因此从镜像拉取的实例同样适用。这两项检查都没有覆盖选项。早于此策略的 dcctl 不包含这些检查，因此请使用当前发布的 dcctl。如果升级出错，请向前升级到修复后的发布，或按[灾难恢复](./disaster-recovery.md)流程从备份恢复。不要用 `helm rollback` 回退。如果任何版本的 Helm 升级卡住，请遵循[待处理 release 的恢复流程](./releases-and-upgrades.md#v1170-before-upgrade)。
 
 运行升级之前，请先阅读目标发布的升级章节。其中列出升级会检查什么、会拒绝什么，以及你必须先做什么。
 

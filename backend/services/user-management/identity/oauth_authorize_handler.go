@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-user-management/iam"
@@ -38,6 +39,7 @@ type AuthorizeService interface {
 	// IdentitySubject validates the identity token carried across steps → the subject
 	// (email + session epoch) it names.
 	IdentitySubject(identityToken string) (IdentitySubject, error)
+	AuthorizeSuperuserTenants(ctx context.Context, identityToken string) ([]MembershipInfo, bool, error)
 	// ValidateAuthorize checks the request parameters against the resolved client, resource rule
 	// included (ValidateAuthorizeRequest over the instance's allowlist). The ResourceCheck is the
 	// resource outcome, zero when the request failed an earlier check.
@@ -61,10 +63,11 @@ type AuthorizeService interface {
 }
 
 // AuthorizeHandler builds the OAuth 2.1 authorization endpoint (ADR-047 / RFC 6749
-// §4.1.1). It is a browser-facing, server-rendered flow (no JS, no cookies): GET
+// §4.1.1). It is a browser-facing, server-rendered flow (no JS): GET
 // shows the login form; the login POST authenticates and shows the tenant-select +
 // consent form; the consent POST issues a code and 302-redirects back to the
-// client. State is carried statelessly in hidden form fields — including a
+// client. Provider login uses a one-time browser-bound continuation instead of
+// exposing a bearer. On instances, state is carried statelessly in hidden form fields — including a
 // short-lived identity token as the proof of authentication across the two POSTs —
 // so no server-side session is needed. Every request re-resolves the client and
 // re-validates the parameters, so tampering a hidden field cannot bypass a check.
@@ -79,6 +82,11 @@ func AuthorizeHandler(svc AuthorizeService) http.Handler {
 		values, err := authorizeValues(w, r)
 		if err != nil {
 			renderAuthorizeError(w, http.StatusBadRequest, "Invalid request", "The request could not be parsed.")
+			return
+		}
+
+		if op, ok := svc.(*providerIssuer); ok && !op.acceptStep(r, values) {
+			renderAuthorizeError(w, http.StatusBadRequest, "Invalid request", "Start sign-in again.")
 			return
 		}
 
@@ -197,7 +205,7 @@ func handleAuthorizeSsoReturn(w http.ResponseWriter, r *http.Request, svc Author
 	res, err := svc.ResumeAuthorizeSso(r.Context(), values.Get(authorizeResumeParam), secret)
 	switch {
 	case err == nil:
-		renderAuthorizeConsentFor(w, res.Params, res.Client, res.Identity, res.Email)
+		renderAuthorizeConsentFor(w, r, svc, res.Params, res.Client, res.Identity, res.Email)
 	case errors.Is(err, ErrAuthorizeClientUnknown), errors.Is(err, ErrAuthorizeRedirectUnregistered):
 		renderAuthorizeError(w, http.StatusBadRequest, "Invalid request",
 			"The client or redirect URI is not recognized. Do not proceed.")
@@ -264,7 +272,7 @@ func handleAuthorizeLogin(w http.ResponseWriter, r *http.Request, svc AuthorizeS
 		renderAuthorizeLogin(w, p, authorizeLoginError(err), svc.SsoReady())
 		return
 	}
-	renderAuthorizeConsentFor(w, p, client, ident, "")
+	renderPasswordConsent(w, r, svc, p, client, ident)
 }
 
 // authorizeLoginError is the message the authorize login form shows for a failed login.
@@ -304,7 +312,7 @@ func handleAuthorizeMfa(w http.ResponseWriter, r *http.Request, svc AuthorizeSer
 	ident, err := svc.VerifyMfa(r.Context(), challenge, r.PostFormValue("code"), gqlcore.RequestSourceAddr(r))
 	switch {
 	case err == nil:
-		renderAuthorizeConsentFor(w, p, client, ident, "")
+		renderPasswordConsent(w, r, svc, p, client, ident)
 	case errors.Is(err, ErrMfaInvalidCode):
 		// The challenge survives a wrong code (it allows a few), so the same form is shown again.
 		renderAuthorizeMfa(w, p, challenge, "That code is not valid. Check it and try again.")
@@ -323,21 +331,35 @@ func handleAuthorizeMfa(w http.ResponseWriter, r *http.Request, svc AuthorizeSer
 	}
 }
 
-// handleAuthorizeConsent handles the consent POST: a denial redirects back with
-// access_denied; an approval validates the carried identity token, issues the code,
-// and redirects back with it.
+// handleAuthorizeConsent consumes the provider continuation or validates the
+// instance identity token before issuing a code. A denial returns access_denied.
 func handleAuthorizeConsent(w http.ResponseWriter, r *http.Request, svc AuthorizeService, client *iam.OAuthClient, p AuthorizeParams) {
+	var subject IdentitySubject
+	var err error
+	op, provider := svc.(*providerIssuer)
+	if provider {
+		subject, err = op.consumeConsent(r, p)
+	} else if r.PostFormValue("action") == "allow" {
+		subject, err = svc.IdentitySubject(r.PostFormValue("identity_token"))
+	}
+	if provider && err != nil && !errors.Is(err, ErrInvalidToken) {
+		renderSignInUnavailable(w)
+		return
+	}
 	if r.PostFormValue("action") != "allow" {
 		redirectAuthorizeError(w, r, p.RedirectURI, "access_denied", "the user denied the request", p.State)
 		return
 	}
-	subject, err := svc.IdentitySubject(r.PostFormValue("identity_token"))
 	if err != nil {
 		renderAuthorizeError(w, http.StatusBadRequest, "Session expired",
 			"Your sign-in session expired. Start the authorization again.")
 		return
 	}
-	code, err := svc.IssueAuthorizationCode(r.Context(), client, p, subject, r.PostFormValue("tenant"))
+	tenant := r.PostFormValue("tenant")
+	if override := r.PostFormValue("tenant_override"); !provider && override != "" {
+		tenant = override
+	}
+	code, err := svc.IssueAuthorizationCode(r.Context(), client, p, subject, tenant)
 	var rerr *authorizeRedirectError
 	if errors.As(err, &rerr) {
 		// The mint-time re-assert refused the request (the resource): the client is told why.
@@ -363,6 +385,11 @@ func handleAuthorizeConsent(w http.ResponseWriter, r *http.Request, svc Authoriz
 	if errors.Is(err, errMfaRequired) {
 		renderAuthorizeError(w, http.StatusForbidden, "Two-factor authentication required",
 			"This tenant requires a second factor for this sign-in. Start the authorization again and enter your code.")
+		return
+	}
+	if provider && err != nil && !errors.Is(err, ErrAuthorizeClientUnknown) {
+		// No tenant is involved here, so what is left is a store or key that did not answer.
+		redirectAuthorizeError(w, r, p.RedirectURI, "server_error", "sign-in is temporarily unavailable", p.State)
 		return
 	}
 	if err != nil {
@@ -408,15 +435,24 @@ func authorizeValues(w http.ResponseWriter, r *http.Request) (url.Values, error)
 // return true, so they are load-bearing rather than decorative. If you weaken
 // redirectURIMatches, this endpoint becomes the classic code-stealing open redirect.
 func redirectAuthorizeCode(w http.ResponseWriter, r *http.Request, redirectURI, code, state string) {
+	authorizeRedirectHeaders(w)
 	http.Redirect(w, r, buildRedirect(redirectURI, map[string]string{"code": code, "state": state}), http.StatusFound)
 }
 
 // redirectAuthorizeError 302-redirects to the (already validated) redirect_uri with
 // an error code + state (RFC 6749 §4.1.2.1).
 func redirectAuthorizeError(w http.ResponseWriter, r *http.Request, redirectURI, code, desc, state string) {
+	authorizeRedirectHeaders(w)
 	http.Redirect(w, r, buildRedirect(redirectURI, map[string]string{
 		"error": code, "error_description": desc, "state": state,
 	}), http.StatusFound)
+}
+
+// authorizeRedirectHeaders keeps the address, which carries the code or the request's state,
+// out of caches and of any Referer.
+func authorizeRedirectHeaders(w http.ResponseWriter) {
+	setNoReferrer(w)
+	w.Header().Set("Pragma", "no-cache")
 }
 
 // buildRedirect appends the given (non-empty) params to a redirect URI, preserving
@@ -460,8 +496,9 @@ type authorizeConsentData struct {
 	// SignedInAs is shown for a single sign-on, where nobody typed the address.
 	SignedInAs    string
 	IdentityToken string
+	Continuation  string
 	Memberships   []MembershipInfo
-	Superuser     bool
+	AllowTenantID bool
 	// Scopes carries a sentence per requested scope, not the raw token. See
 	// auth.ScopeDescription: asking a person to approve the word "location" is asking
 	// them to approve a category rather than a consequence.
@@ -502,28 +539,47 @@ func authorizePageHeaders(w http.ResponseWriter) {
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 }
 
-func renderAuthorizeLogin(w http.ResponseWriter, p AuthorizeParams, errMsg string, sso bool) {
+func authorizeFormHeaders(w http.ResponseWriter, p AuthorizeParams) {
 	authorizePageHeaders(w)
-	_ = authorizeLoginTmpl.Execute(w, authorizeFormData{Params: p, Error: errMsg, Sso: sso})
+	if p.Nonce != "" {
+		// Preserve Origin for same-origin provider form POSTs. Never send
+		// the authorization URL to the external callback.
+		w.Header().Set("Referrer-Policy", "same-origin")
+	}
+}
+
+func renderAuthorizeLogin(w http.ResponseWriter, p AuthorizeParams, errMsg string, sso bool) {
+	authorizeFormHeaders(w, p)
+	_ = authorizeLoginTmpl.Execute(w, authorizeFormData{Params: p, Error: errMsg, Sso: sso && p.Nonce == ""})
 }
 
 func renderAuthorizeMfa(w http.ResponseWriter, p AuthorizeParams, challenge, errMsg string) {
-	authorizePageHeaders(w)
+	authorizeFormHeaders(w, p)
 	_ = authorizeMfaTmpl.Execute(w, authorizeMfaData{Params: p, Challenge: challenge, Error: errMsg})
 }
 
-func renderAuthorizeConsentFor(w http.ResponseWriter, p AuthorizeParams, client *iam.OAuthClient, ident *IdentityAuth, signedInAs string) {
+func renderAuthorizeConsentFor(w http.ResponseWriter, r *http.Request, svc AuthorizeService, p AuthorizeParams, client *iam.OAuthClient, ident *IdentityAuth, signedInAs string) {
 	name := client.ClientId
 	if client.Name.Valid && client.Name.String != "" {
 		name = client.Name.String
 	}
-	// A tenant that requires single sign-on is listed to a password sign-in only so a client
-	// can explain the refusal; consent would be refused for it, so it is not offered here.
-	// (This page's own single sign-on branch is a separate change.)
 	offered := make([]MembershipInfo, 0, len(ident.Memberships))
 	for _, m := range ident.Memberships {
-		if !m.SsoRequired {
+		// A superuser keeps the choice of a tenant they hold a membership in even when it is
+		// disabled or being deleted (break-glass, by ID; its name is not shown).
+		if m.canChooseTenant() || (ident.Superuser && !m.SsoRequired && core.ValidateToken(m.Tenant) == nil) {
 			offered = append(offered, m)
+		}
+	}
+	var allowTenantID bool
+	if ident.Superuser {
+		choices, unrestricted, err := svc.AuthorizeSuperuserTenants(r.Context(), ident.IdentityToken)
+		if err != nil {
+			renderSignInUnavailable(w)
+			return
+		}
+		if unrestricted {
+			offered, allowTenantID = choices, true
 		}
 	}
 	authorizePageHeaders(w)
@@ -533,7 +589,7 @@ func renderAuthorizeConsentFor(w http.ResponseWriter, p AuthorizeParams, client 
 		SignedInAs:    signedInAs,
 		IdentityToken: ident.IdentityToken,
 		Memberships:   offered,
-		Superuser:     ident.Superuser,
+		AllowTenantID: allowTenantID,
 		Scopes:        consentScopes(p.Scope),
 	})
 }
@@ -553,7 +609,8 @@ const hiddenParamsPartial = `
 <input type="hidden" name="client_id" value="{{.ClientID}}">
 <input type="hidden" name="redirect_uri" value="{{.RedirectURI}}">
 <input type="hidden" name="scope" value="{{.Scope}}">
-<input type="hidden" name="state" value="{{.State}}">
+<input type="hidden" name="state" value="{{.State}}">{{if .Nonce}}
+<input type="hidden" name="nonce" value="{{.Nonce}}">{{end}}
 <input type="hidden" name="code_challenge" value="{{.CodeChallenge}}">
 <input type="hidden" name="code_challenge_method" value="{{.CodeChallengeMethod}}">
 {{if .Resource}}<input type="hidden" name="resource" value="{{.Resource}}">{{end}}
@@ -564,7 +621,7 @@ body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#
 .card{background:#1e293b;padding:2rem;border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.4);width:100%;max-width:380px}
 h1{font-size:1.25rem;margin:0 0 1rem}
 label{display:block;font-size:.8rem;margin:.75rem 0 .25rem;color:#94a3b8}
-input[type=email],input[type=password],input[type=text],select{width:100%;box-sizing:border-box;padding:.6rem;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#e2e8f0}
+input[type=email],input[type=password],input[type=text]{width:100%;box-sizing:border-box;padding:.6rem;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#e2e8f0}
 button{margin-top:1.25rem;padding:.6rem 1rem;border:0;border-radius:8px;background:#6366f1;color:#fff;font-weight:600;cursor:pointer}
 button.secondary{background:#334155}
 .err{background:#7f1d1d;color:#fecaca;padding:.5rem .75rem;border-radius:8px;font-size:.85rem;margin-bottom:.5rem}
@@ -572,6 +629,9 @@ button.secondary{background:#334155}
 .scopes li{font-size:.85rem}
 .muted{color:#94a3b8;font-size:.8rem}
 .row{display:flex;gap:.5rem}
+.tenant-choices{border:0;padding:0;margin:0;min-width:0;max-height:16rem;overflow-y:auto}
+.tenant-choice{display:flex;align-items:flex-start;gap:.5rem;color:inherit;font-size:1rem;overflow-wrap:anywhere}
+.tenant-id{display:block}
 </style>`
 
 var authorizeLoginTmpl = template.Must(template.New("login").Parse(hiddenParamsPartial + `
@@ -618,17 +678,27 @@ var authorizeConsentTmpl = template.Must(template.New("consent").Parse(hiddenPar
 {{if .SignedInAs}}<p class="muted">Signed in as {{.SignedInAs}}</p>{{end}}
 {{template "hidden" .Params}}
 <input type="hidden" name="step" value="consent">
-<input type="hidden" name="identity_token" value="{{.IdentityToken}}">
+{{if .Continuation}}<input type="hidden" name="continuation" value="{{.Continuation}}">
+<p>Share your sign-in name, account identifier, session and authentication details with the provider console.</p>{{else}}<input type="hidden" name="identity_token" value="{{.IdentityToken}}">
 <div class="scopes"><strong>This will grant:</strong><ul>{{range .Scopes}}<li>{{.Description}}</li>{{end}}</ul></div>
-<label>Tenant</label>
 {{if .Memberships}}
-<select name="tenant" required>{{range .Memberships}}<option value="{{.Tenant}}">{{.Tenant}}</option>{{end}}</select>
+<fieldset class="tenant-choices"><legend>Tenant</legend>
+{{range $i, $m := .Memberships}}<label class="tenant-choice">
+<input type="radio" name="tenant" value="{{.Tenant}}"{{if not $i}} checked{{end}}>
+<span>{{if .TenantName}}{{.TenantName}}<span class="muted tenant-id">{{.Tenant}}</span>{{else}}{{.Tenant}}{{end}}</span>
+</label>{{end}}
+</fieldset>
+{{if .AllowTenantID}}<label for="tenant-override">Or enter a tenant ID</label>
+<input id="tenant-override" type="text" name="tenant_override">{{end}}
+{{else if .AllowTenantID}}
+<label for="tenant-id">Tenant ID</label>
+<input id="tenant-id" type="text" name="tenant" required>
 {{else}}
-<input type="text" name="tenant" placeholder="tenant" required>
-{{end}}
+<p>No tenants are available for this sign-in.</p>
+{{end}}{{end}}
 <div class="row">
-<button type="submit" name="action" value="allow">Allow</button>
-<button type="submit" name="action" value="deny" class="secondary">Deny</button>
+<button type="submit" name="action" value="allow"{{if not (or .Continuation .Memberships .AllowTenantID)}} disabled{{end}}>Allow</button>
+<button type="submit" name="action" value="deny" class="secondary" formnovalidate>Deny</button>
 </div>
 </form></body></html>`))
 

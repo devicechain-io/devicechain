@@ -5,6 +5,7 @@ package purge
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -18,20 +19,26 @@ import (
 	"github.com/devicechain-io/dc-user-management/iam"
 )
 
+// openPurgeIsolation is the isolation of every transaction under the open-purge lock. Completion
+// removes the tenant's placement pin, and the placement guard refuses a pin change from any
+// transaction stricter than READ COMMITTED: a pinned tenant's purge would otherwise retry forever
+// on a database whose default isolation is stricter. Each step locks what it reads, so READ
+// COMMITTED is what it needs anyway.
+var openPurgeIsolation = sql.LevelReadCommitted
+
 // coordinatorLockName namespaces the advisory lock this coordinator holds while a pass
 // runs. Namespaced per concern so it never blocks the migration lock or any other job's.
 const coordinatorLockName = "user-management-tenant-purge"
 
-// Coordinator drives every purging tenant towards erasure and then releases its token.
+// Coordinator drives every purging tenant towards erasure and finalizes the deletion.
 //
 // # Why the tenant row is the work list
 //
 // There is no queue and no fact to lose. A purge is "there is a row in iam_tenants whose
 // purge_state is purging", so a dropped message, a coordinator that died mid-sweep, a
 // store that was down for a week, and a replica that was rescheduled all converge on the
-// next pass. The work list ends when the row is removed, which is the same act that
-// releases the token — so there is no state in which the platform believes a purge is
-// finished and the row still says otherwise.
+// next pass. The work list ends when the registry stamps completion and removes the row
+// in the same transaction. The token remains retired.
 //
 // # Why a try-lock rather than a claim
 //
@@ -60,11 +67,8 @@ type Coordinator struct {
 	// complete — see iam.TenantPurgeStore.CleanSince for why one clean observation is not
 	// the claim it looks like.
 	settle time.Duration
-	// tokenHold is how long the token stays reserved after the purge went clean (never
-	// counted from earlier than the cut; see Waiting). It covers what settling cannot: a
-	// device session whose broker credential was minted before the sweep removed the rows it
-	// was minted from can keep writing until that credential expires, and completion is what
-	// removes the fence that was refusing it. See config.defaultTenantPurgeTokenHoldSeconds.
+	// tokenHold gives pre-deletion broker credentials time to expire and late writes time
+	// to reach the stores. It is measured from the last clean store, no earlier than the cut.
 	tokenHold time.Duration
 
 	// now is time.Now, replaced in tests. The settle window is a comparison between two
@@ -74,7 +78,7 @@ type Coordinator struct {
 	// tryLock runs fn under the pass's advisory lock if no peer holds it. A field so a test
 	// on SQLite, which has no advisory lock, can drive RunOnce down the path where a peer
 	// does — the path that refreshes this replica's gauges from the ledger.
-	tryLock func(ctx context.Context, fn func() error) (bool, error)
+	tryLock func(ctx context.Context, fn func(*gorm.DB) error) (bool, error)
 
 	// inFlight and oldestAge are what an ALERT can be written against. See observe.
 	inFlight  prometheus.Gauge
@@ -85,8 +89,7 @@ type Coordinator struct {
 }
 
 // NewCoordinator builds the purge loop. interval is the tick period; settle is how long
-// every store must stay clean, and tokenHold how old the purge must be, before the token
-// is released.
+// every store must stay clean, and tokenHold is the quarantine before completion.
 func NewCoordinator(ms *core.Microservice, store *iam.Store, db *rdb.RdbManager,
 	stores []Store, interval, settle, tokenHold time.Duration,
 	callbacks core.LifecycleCallbacks) *Coordinator {
@@ -98,15 +101,15 @@ func NewCoordinator(ms *core.Microservice, store *iam.Store, db *rdb.RdbManager,
 		tokenHold: tokenHold,
 		now:       time.Now,
 	}
-	c.tryLock = func(ctx context.Context, fn func() error) (bool, error) {
-		return db.TryAdvisoryLock(ctx, rdb.AdvisoryLockKey(coordinatorLockName), fn)
+	c.tryLock = func(ctx context.Context, fn func(*gorm.DB) error) (bool, error) {
+		return db.TryAdvisoryLockSession(ctx, rdb.AdvisoryLockKey(coordinatorLockName), fn)
 	}
 	c.PeriodicTask = core.NewPeriodicTask(ms.FunctionalArea, "tenant-purge", interval,
 		c.RunOnce, callbacks, ms.NewPeriodicTaskMetrics("tenant_purge"), core.WithImmediateFirstPass())
 	c.inFlight = ms.NewGauge("tenant_purge_in_flight",
 		"Tenant deletions currently open (a row in iam_tenants whose purge_state is purging)")
 	c.oldestAge = ms.NewGauge("tenant_purge_oldest_age_seconds",
-		"Age of the oldest open tenant deletion, measured from its cut; 0 when none are open")
+		"Age of the oldest open tenant deletion, measured from its cut; 0 when none are open or the oldest cut is in the future")
 	c.metrics = newMetrics(ms, tokenHold)
 	return c
 }
@@ -152,14 +155,18 @@ func (c *Coordinator) observe(tenants []iam.Tenant) {
 		c.oldestAge.Set(0)
 		return
 	}
-	c.oldestAge.Set(c.now().Sub(oldest).Seconds())
+	c.oldestAge.Set(max(0, c.now().Sub(oldest).Seconds()))
 }
 
 // RunOnce makes one pass over every purging tenant, if no peer replica is already doing
 // so. Exported so a test drives the real pass rather than a reconstruction of it.
 func (c *Coordinator) RunOnce(ctx context.Context) error {
-	ran, err := c.tryLock(ctx, func() error {
-		return c.pass(ctx)
+	ran, err := c.tryLock(ctx, func(session *gorm.DB) error {
+		// Only the stores use the lock session. Keep c.iam on the pool so the
+		// ledger holds its row lock across the independent fence and sweep commits.
+		pass := *c
+		pass.stores = c.storesOnSession(session)
+		return pass.pass(ctx)
 	})
 	if !ran && err == nil {
 		// Report a skip, not success: otherwise the last-success timestamp would
@@ -288,23 +295,19 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 	// 🔴 AN EMPTY STORE SET COMPLETES INSTANTLY IF THIS IS NOT HERE, and it does so
 	// through the most reassuring path in the function: no store reports anything unclean,
 	// so every check below passes, and the settle window is measured from a zero-value
-	// timestamp that is always long elapsed. The purge would release the token and record
-	// an erasure having asked nobody. That is precisely the silence this design is built
-	// to make impossible, arriving through the coordinator instead of through a store.
+	// timestamp that is always long elapsed. The purge would record an erasure having
+	// asked nobody.
 	if len(c.stores) == 0 {
 		return fmt.Errorf("refusing to purge %q: no stores are registered, so nothing would be "+
-			"asked and nothing erased — but the purge would complete and release the token",
+			"asked and nothing erased — but the purge would report completion",
 			tenant.Token)
 	}
 
 	// 🔴 RE-READ THE ROW; DO NOT TRUST THE ONE THE PASS CARRIED IN. The struct was loaded
 	// when the pass listed its work, and between then and here a peer replica can have
-	// completed this purge and an operator can have created a NEW tenant at the reclaimed
-	// token — at which point the token in hand names a live tenant and the struct still
-	// says `purging`. That is not hypothetical: the advisory lock guarding a pass is a
-	// session lease, so a replica that loses its lock connection keeps going while a peer
-	// starts. Below, withOpenPurge also guards each operation against token reuse
-	// after this read, including stores that can address data only by token.
+	// completed this purge after the original pass lost its advisory lock connection.
+	// Below, withOpenPurge guards each operation against a stale epoch, including for
+	// stores that can address data only by token.
 	t, err := c.iam.TenantByToken(sys, tenant.Token)
 	if err != nil {
 		return fmt.Errorf("re-reading %q before purging it: %w", tenant.Token, err)
@@ -356,7 +359,7 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 	}
 
 	withOpenPurge := func(fn func(*iam.Store) error) error {
-		return c.iam.InTransaction(sys, func(tx *iam.Store) error {
+		return c.iam.InTransactionAt(sys, openPurgeIsolation, func(tx *iam.Store) error {
 			if err := tx.LockOpenPurge(sys, rec); err != nil {
 				return fmt.Errorf("locking open purge for %q at %v: %w", rec.Token, rec.Epoch, err)
 			}
@@ -493,7 +496,7 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 	}
 
 	// Re-read all evidence and keep the deletion record locked through
-	// the decision, fence lift and release. A peer cannot restart a window
+	// the completion decision. A peer cannot restart a window
 	// between the last read and completion.
 	var lines []iam.TenantPurgeStore
 	var total int64
@@ -517,10 +520,7 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 		if p.Awaiting != WaitNone {
 			return nil
 		}
-		// Release only after every area can accept a successor's writes.
-		if err := c.liftFences(ctx, t.Token); err != nil {
-			return err
-		}
+		// Leave the stores' write fences standing after registry completion.
 		for _, line := range lines {
 			total += line.Rows
 		}
@@ -538,13 +538,13 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 		return nil
 	case WaitTokenHold:
 		log.Info().Str("tenant", t.Token).Time("elapsesAt", *p.ElapsesAt).Dur("tokenHold", c.tokenHold).
-			Msg("Tenant purge is clean and settled, holding the token until no pre-deletion session can write")
+			Msg("Tenant purge is clean and settled, waiting for pre-deletion sessions to expire")
 		return nil
 	}
 
 	c.recordCompletion(epoch, lines)
 	log.Info().Str("tenant", t.Token).Time("epoch", epoch).Int64("rows", total).
-		Msg("Tenant purge complete; token released")
+		Msg("Tenant purge complete, token permanently retired")
 	return nil
 }
 
@@ -667,26 +667,9 @@ func (c *Coordinator) recordCompletion(epoch time.Time, lines []iam.TenantPurgeS
 		}
 	}
 	if !lastClean.IsZero() {
-		c.metrics.clean.Observe(lastClean.Sub(epoch).Seconds())
+		// A clock correction can put even the last clean pass before the cut.
+		c.metrics.clean.Observe(max(0, lastClean.Sub(epoch).Seconds()))
 	}
-}
-
-// liftFences lifts every erasure fence a store planted, so a successor tenant at the
-// released token can write. Stores that plant no fence are not asked.
-func (c *Coordinator) liftFences(ctx context.Context, tenant string) error {
-	for _, store := range c.stores {
-		lifter, ok := store.(FenceLifter)
-		if !ok {
-			continue
-		}
-		if err := lifter.LiftFence(ctx, tenant, c.now()); err != nil {
-			return fmt.Errorf("refusing to complete the purge of %q: %s could not lift its "+
-				"erasure fence, and releasing the token behind a standing fence would leave the "+
-				"successor unable to write with nothing missing to say why: %w",
-				tenant, store.Name(), err)
-		}
-	}
-	return nil
 }
 
 // eraseOne runs one store and builds its ledger line, carrying the clean-since timestamp

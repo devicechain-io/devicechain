@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	h "github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 
 	"github.com/devicechain-io/dc-command-delivery/model"
@@ -27,8 +28,9 @@ import (
 // CLOSED TOWARDS "NO EVIDENCE", never towards an answer: an entry it cannot read in full is
 // counted unavailable rather than guessed at, and above all is never read as ADMITTED.
 type ControlEvidenceReader struct {
-	client *svcclient.Client
-	url    string
+	OwnerTransport *controljournal.OwnerTransport
+	client         *svcclient.Client
+	url            string
 }
 
 // NewControlEvidenceReader binds a reader to a service client and device-management's GraphQL
@@ -43,6 +45,17 @@ const commandControlFloor = `query {
   commandControlFloor { presence generation coverageEpoch observedAt group placement incarnation }
 }`
 
+// ReadControlFloorWithContinuity captures local CD evidence before the DM
+// observation. The batch validates both again against database time.
+func (r *ControlEvidenceReader) ReadControlFloorWithContinuity(ctx context.Context) (control.ClaimFloor, context.Context, error) {
+	bound, err := r.OwnerTransport.Released(ctx)
+	if err != nil {
+		return control.ClaimFloor{}, nil, err
+	}
+	floor, err := r.ReadControlFloor(ctx)
+	return floor, bound, err
+}
+
 // ReadControlFloor reads the service-only current-primary observation. Older
 // peers and malformed responses provide no observation of absence.
 func (r *ControlEvidenceReader) ReadControlFloor(ctx context.Context) (control.ClaimFloor, error) {
@@ -51,23 +64,28 @@ func (r *ControlEvidenceReader) ReadControlFloor(ctx context.Context) (control.C
 		return control.ClaimFloor{}, errors.New("verify: no tenant for claim floor")
 	}
 	var out struct {
-		Floor *struct {
-			Presence      string
-			Generation    string
-			CoverageEpoch string
-			ObservedAt    time.Time
-			Group         *int
-			Placement     string
-			Incarnation   string
-		} `json:"commandControlFloor"`
+		Floor *claimFloorResponse `json:"commandControlFloor"`
 	}
 	if err := r.client.QueryOnBehalfOfScopedCaller(ctx, r.url, tenant, commandControlFloor, nil, &out); err != nil {
 		return control.ClaimFloor{}, err
 	}
-	if out.Floor == nil || out.Floor.Group == nil {
+	return parseFloor(tenant, out.Floor)
+}
+
+type claimFloorResponse struct {
+	Presence      string
+	Generation    string
+	CoverageEpoch string
+	ObservedAt    time.Time
+	Group         *int
+	Placement     string
+	Incarnation   string
+}
+
+func parseFloor(tenant string, f *claimFloorResponse) (control.ClaimFloor, error) {
+	if f == nil || f.Group == nil {
 		return control.ClaimFloor{}, errors.New("verify: missing claim floor")
 	}
-	f := out.Floor
 	generation, generationErr := strconv.ParseInt(f.Generation, 10, 64)
 	coverage, coverageErr := strconv.ParseInt(f.CoverageEpoch, 10, 64)
 	placement, placementErr := strconv.ParseUint(f.Placement, 10, 64)
@@ -151,16 +169,16 @@ func classifyControlAdmissionError(err error) error {
 // was already allowed to create, after the device's ownership was decided.
 func (r *ControlEvidenceReader) ReadControlEvidence(ctx context.Context, deviceTokens []string, pointKey string,
 	effect model.ControlEffect) (model.ControlEvidenceAnswer, error) {
-	return r.readControlEvidence(ctx, deviceTokens, pointKey, effect, false)
+	return r.readControlEvidence(ctx, deviceTokens, pointKey, effect, false, nil)
 }
 
 func (r *ControlEvidenceReader) ReadDispatchEvidence(ctx context.Context, deviceTokens []string, pointKey string,
 	effect model.ControlEffect) (model.ControlEvidenceAnswer, error) {
-	return r.readControlEvidence(ctx, deviceTokens, pointKey, effect, true)
+	return r.readControlEvidence(ctx, deviceTokens, pointKey, effect, true, nil)
 }
 
 func (r *ControlEvidenceReader) readControlEvidence(ctx context.Context, deviceTokens []string, pointKey string,
-	effect model.ControlEffect, dispatch bool) (model.ControlEvidenceAnswer, error) {
+	effect model.ControlEffect, dispatch bool, primary *model.DispatchObservation) (model.ControlEvidenceAnswer, error) {
 	none := model.ControlEvidenceAnswer{}
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok {
@@ -190,6 +208,8 @@ func (r *ControlEvidenceReader) readControlEvidence(ctx context.Context, deviceT
 	// outcome must never decode to a value.
 	var out struct {
 		ControlAdmission *struct {
+			DispatchFloor      *claimFloorResponse
+			DispatchClear      *bool
 			Reason             string  `json:"reason"`
 			ClaimGeneration    *string `json:"claimGeneration"`
 			FloorCoverageEpoch *string `json:"floorCoverageEpoch"`
@@ -211,7 +231,15 @@ func (r *ControlEvidenceReader) readControlEvidence(ctx context.Context, deviceT
 		query = strings.NewReplacer("input: $input)", "input: $input, dispatch: true)", "coverageEpoch", "coverageEpoch membershipVersion",
 			"claimGeneration", "claimGeneration floorCoverageEpoch").Replace(query)
 	}
+	if primary != nil {
+		// Require both facts in the admission snapshot. A separate floor read
+		// or the absence of a visible hold is insufficient.
+		query = strings.Replace(query, "floorCoverageEpoch", "floorCoverageEpoch dispatchClear dispatchFloor { presence generation coverageEpoch observedAt group placement incarnation }", 1)
+	}
 	if err := r.client.QueryOnBehalfOfScopedCaller(ctx, r.url, tenant, query, vars, &out); err != nil {
+		if primary != nil && strings.Contains(err.Error(), "dispatch") {
+			return none, errors.Join(ErrDispatchClearance, err)
+		}
 		return none, classifyControlAdmissionError(err)
 	}
 	if response := out.ControlAdmission; response != nil && response.Reason != "" {
@@ -228,6 +256,16 @@ func (r *ControlEvidenceReader) readControlEvidence(ctx context.Context, deviceT
 	}
 	if out.ControlAdmission == nil || out.ControlAdmission.ClaimGeneration == nil || out.ControlAdmission.Entries == nil {
 		return none, fmt.Errorf("%w: device-management returned no control-admission answer", controljournal.ErrInvalidEvidence)
+	}
+	if primary != nil {
+		if out.ControlAdmission.DispatchClear == nil || !*out.ControlAdmission.DispatchClear {
+			return none, ErrDispatchClearance
+		}
+		f, err := parseFloor(tenant, out.ControlAdmission.DispatchFloor)
+		if err != nil {
+			return none, err
+		}
+		primary.Floor = f
 	}
 	generation, err := strconv.ParseInt(*out.ControlAdmission.ClaimGeneration, 10, 64)
 	if err != nil || generation < 0 {
@@ -361,4 +399,28 @@ func storedEvidence(outcome, code *string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+var ErrDispatchClearance = errors.New("device-management: no affirmative primary clearance for pending holds")
+
+func (r *ControlEvidenceReader) ReadDispatch(ctx context.Context, req h.ReserveRequest, c model.Command) (model.DispatchObservation, error) {
+	var out model.DispatchObservation
+	b := req.Binding
+	if tenant, ok := core.TenantFromContext(ctx); !ok || tenant != b.Activation.Tenant || core.IsSystemContext(ctx) || c.Token != req.CommandToken || c.DeviceToken == "" {
+		return out, controljournal.ErrInvalidEvidence
+	}
+	e := c.DispatchEffect()
+	answer, err := r.readControlEvidence(ctx, []string{c.DeviceToken}, c.Name, model.ControlEffect{Class: e.Stamp.Class, Kind: e.Kind, Writer: e.Stamp.Writer}, true, &out)
+	if err != nil {
+		return model.DispatchObservation{}, err
+	}
+	d, f := answer.Decisions[c.DeviceToken], out.Floor
+	if f.Group != int(b.PlacementGroup) || f.Incarnation != b.DMErasureEpoch || d.DeviceCoverage == nil || d.ValidUntil == nil ||
+		d.Generation == nil || *d.Generation != f.Generation || d.FloorCoverageEpoch == nil || *d.FloorCoverageEpoch != f.CoverageEpoch ||
+		d.ObservedAt == nil || !d.ObservedAt.Equal(f.ObservedAt) || !d.ValidUntil.After(time.Now()) ||
+		d.Result != control.OutcomeAdmitted && d.Result != control.OutcomeManualOverHold {
+		return model.DispatchObservation{}, controljournal.ErrInvalidEvidence
+	}
+	out.Binding, out.Clear, out.Decision = b, true, d
+	return out, nil
 }

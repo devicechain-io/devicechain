@@ -30,7 +30,7 @@ export function Pagination({
   const { t } = useTranslation('common');
   const { pageStart, pageEnd, totalRecords, hasMore } = pagination;
 
-  const hasResults = pageEnd != null && pageStart != null && pageEnd >= pageStart;
+  const hasResults = totalRecords !== 0 && pageEnd != null && pageStart != null && pageEnd >= pageStart;
   const prevDisabled = pageNumber <= 1;
   const nextDisabled =
     hasMore != null
@@ -38,17 +38,17 @@ export function Pagination({
       : !hasResults || (totalRecords != null && pageEnd != null && pageEnd >= totalRecords);
 
   return (
-    <div className={cn('flex items-center justify-between gap-4 py-1', className)}>
+    <div className={cn('flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-1', className)}>
       <span className="text-sm text-muted-foreground">
         {hasResults && totalRecords != null
           ? // `count` drives the i18next plural selection (…_one / …_other) as well
             // as the {{count}} interpolation; {{start}}/{{end}} fill the range.
             t('paginationShowing', { start: pageStart, end: pageEnd, count: totalRecords })
-          : hasResults && hasMore != null
+          : hasResults
             ? t('paginationRange', { start: pageStart, end: pageEnd })
             : t('paginationNoResults')}
       </span>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Button
           variant="outline"
           size="sm"

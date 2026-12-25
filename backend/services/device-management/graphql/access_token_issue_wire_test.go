@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	"encoding/json"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"testing"
 	"time"
 
@@ -54,11 +55,12 @@ func TestAClientSetAccessTokenIsEchoedOnceAndRotatesAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	controltest.Tables(t, db)
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&model.EntityGroupFacetRef{}, &model.Device{}, &model.DeviceType{}, &model.DeviceProfile{},
-		&model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{}, &model.DeviceProfileActivation{}, &model.DeviceCredential{}); err != nil {
+	if err := db.AutoMigrate(&model.EntityGroupFacetRef{}, &model.Device{}, &model.DeviceESIM{}, &model.DeviceType{}, &model.DeviceProfile{},
+		&model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{}, &model.DeviceProfileActivation{}, &model.DeviceCredential{}, &model.DeviceReplacement{}, &model.UnitReplacement{}); err != nil {
 		t.Fatal(err)
 	}
 	api := model.NewApi(&rdb.RdbManager{Database: db})

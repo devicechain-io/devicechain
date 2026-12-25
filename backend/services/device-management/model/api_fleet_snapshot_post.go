@@ -17,7 +17,7 @@ import (
 // Called under the posting fence, including the refusal transaction.
 func (api *Api) fleetCanPost(op *FleetOperation) bool {
 	if op.TargetKind != fleetTargetKindSnapshot {
-		return fleetOperationDrivable(op)
+		return fleetOperationDrivable(op) || api.FleetOTAActive() && fleetOTAExplicit(op)
 	}
 	caps := api.SnapshotCapabilities()
 	return caps.CanStart(op.Kind) && fleetIsSnapshotPlan(op) && op.SnapshotId.Int64 > 0 &&

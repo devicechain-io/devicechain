@@ -70,8 +70,9 @@ pid_running() {
 self_test() {
   local d rc=0 out code
   d="$(mktemp -d)"
+  # A background job can receive TERM before exec. Only this shell owns $d.
   # shellcheck disable=SC2064 # expand now: $d is local
-  trap "rm -rf '$d'" EXIT
+  trap "[[ \$BASHPID != $BASHPID ]] || rm -rf '$d'" EXIT
   mkdir -p "$d/bin"
   for b in loadtest loadtest-mqtt loadtest-detection; do
     # STUB_<name>="<exit code> <seconds>": record the pid, sleep, exit. TERM ends it at once.
@@ -99,20 +100,39 @@ STUB
 
   # The liveness check itself is under test, both ways. It must call a running process running
   # (or "still running" can never fire) and an exited-but-uncollected one (a zombie) not running
-  # (or the self-test fails without a reaper). The zombie control runs on Linux, the only place a zombie outlives its parent.
+  # (or the self-test fails without a reaper). The zombie control uses Linux /proc.
   sleep 30 & local live=$!
   pid_running "$live" || { echo "self-test: pid_running did not see a running process" >&2; rc=1; }
   kill "$live" 2>/dev/null; wait "$live" 2>/dev/null || true
   ! pid_running "$live" || { echo "self-test: pid_running saw a collected process as running" >&2; rc=1; }
-  if [[ "$(uname -s)" == Linux && -r /proc/self/status ]]; then
-    # `sleep 0` exits at once; its parent execs into `sleep 5`, which never collects it.
-    bash -c 'sleep 0 & echo $! >"$1"; exec sleep 5' _ "$d/zombie.pid" &
-    local zparent=$!
-    for _ in $(seq 50); do [[ -s "$d/zombie.pid" ]] && break; sleep 0.1; done
-    sleep 0.5
-    if ! kill -0 "$(cat "$d/zombie.pid")" 2>/dev/null; then
+  if [[ "$(uname -s)" == Linux && -r /proc/self/stat ]]; then
+    # Bash reaps exited jobs even without an explicit wait. Keep this child waitable
+    # until the judge finishes, then collect it on TERM or if the test disappears.
+    python3 - >"$d/zombie.pid" <<'PY' &
+import os
+import signal
+
+signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+pid = os.fork()
+if pid == 0:
+    os._exit(0)
+print(pid, flush=True)
+signal.sigtimedwait({signal.SIGTERM}, 10)
+os.waitpid(pid, 0)
+PY
+    local zparent=$! zpid stat zombie=false
+    for _ in $(seq 50); do
+      if [[ -s "$d/zombie.pid" ]] && read -r zpid <"$d/zombie.pid" && [[ "$zpid" =~ ^[0-9]+$ ]] &&
+          { read -r stat <"/proc/$zpid/stat"; } 2>/dev/null && [[ "${stat##*) }" == Z\ * ]]; then
+        zombie=true
+        break
+      fi
+      sleep 0.1
+    done
+    if [[ "$zombie" != true ]]; then
       echo "self-test: the zombie control did not produce a zombie, so the check was not exercised" >&2; rc=1
-    elif pid_running "$(cat "$d/zombie.pid")"; then
+    elif pid_running "$zpid"; then
       echo "self-test: pid_running counted a zombie as running" >&2; rc=1
     fi
     kill "$zparent" 2>/dev/null; wait "$zparent" 2>/dev/null || true

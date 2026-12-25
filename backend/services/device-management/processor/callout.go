@@ -166,8 +166,9 @@ type CalloutResponder struct {
 
 	// pin, when set, refuses a certificate connect whose request was not signed by a live broker
 	// server. See WithIssuerPin.
-	pin           *IssuerPin
-	renewalBroker *nats.Conn
+	pin               *IssuerPin
+	renewalBroker     *nats.Conn
+	publisherObserver *nats.Conn
 
 	// sessions caps the distinct client-id discriminators one device may connect with, and
 	// connects how often one device may connect; both nil when off. See WithSessionBounds and
@@ -791,6 +792,7 @@ const (
 	grantRefusedDevice  grantRefusal = "device_disabled"
 	grantRefusedClient  grantRefusal = "client_id_mismatch"
 	grantRefusedFence   grantRefusal = "tenant_fenced"
+	grantRefusedSwap    grantRefusal = "replacement_pending"
 	grantRefusedExpiry  grantRefusal = "expires_too_soon"
 	grantRefusedFailure grantRefusal = "error"
 	// grantRefusedSessionBound: a per-device session bound refused the connect (the connect
@@ -806,7 +808,13 @@ const (
 // contract (see the notes on each check).
 func (c *CalloutResponder) grantSession(ctx context.Context, req jwt.AuthorizationRequest, tenant string, device *model.Device,
 	options ...natsauth.GrantOption) (string, grantRefusal) {
-	// The per-device connect rate, first: it is the cheapest check and the one that keeps a
+	unit := device.ConnectUnit
+	if unit.Pending {
+		log.Debug().Str("tenant", tenant).Str("device", device.Token).
+			Msg("Auth-callout refused a device connect: physical replacement is pending.")
+		return "", grantRefusedSwap
+	}
+	// The per-device connect rate is the cheapest remaining check and keeps a
 	// device reconnecting in a tight loop from costing everything below on every attempt. It is
 	// charged here, after the credential has named the device, because the device is its key.
 	if c.connects != nil && !c.connects.allow(tenant, device.Token, c.now()) {
@@ -910,7 +918,25 @@ func (c *CalloutResponder) grantSession(ctx context.Context, req jwt.Authorizati
 			return "", grantRefusedSessionBound
 		}
 	}
-	options = append(options, natsauth.WithDeviceUplink(c.deviceUplinks))
+	var generation uint
+	if !unit.Checked {
+		generation = c.api.ConnectReplacement(ctx, device)
+	} else {
+		// A credential lookup can precede prepare, even if signing follows it.
+		// The broker's authorization deadline bounds the remaining race after
+		// this read. Clearance waits out that window before its final scan.
+		if err := c.api.CheckConnectUnit(ctx, device); err != nil {
+			c.logAuthFailure(tenant, err)
+			return "", grantRefusedSwap
+		}
+		if device.ConnectUnit != unit || ctx.Err() != nil {
+			return "", grantRefusedSwap
+		}
+		if !unit.Prior {
+			generation = unit.Generation
+		}
+	}
+	options = append(options, natsauth.WithReplacement(generation), natsauth.WithDeviceUplink(c.deviceUplinks))
 	signed, err := natsauth.SignDeviceUserJWT(c.issuerSeed, req.UserNkey, c.instanceId, tenant, device.Token, c.now(), ttl, options...)
 	if err != nil {
 		log.Error().Err(err).Msg("Auth-callout failed to sign a device user JWT.")
@@ -984,6 +1010,9 @@ func (c *CalloutResponder) checkPassword(ctx context.Context, tenant string, pre
 	})
 	switch {
 	case err == nil:
+		if err := c.api.CheckConnectUnit(ctx, device); err != nil {
+			return nil, err
+		}
 		return device, nil
 	case reason != nil:
 		// The lookup already said why; the Checker's mismatch adds nothing.

@@ -137,20 +137,45 @@ export interface UnboundSelector {
   location?: LocationSelection;
 }
 
+// fleet -- ONE measurement totalled across the devices of a device group, a device type or a
+// customer that the VIEWER may see (a sum, average, minimum, maximum or count of each device's
+// latest reading). It is read by the hub's fleetLatest, never streamed and never resolved to
+// devices in the browser, so it has no per-device samples, no history and no live feed.
+//
+// Only the fleet-total widget takes it. 🔴 That is a widget TYPE of its own, not a mode of the stat
+// card: a viewer that predates it has no such type in its catalog and shows the unsupported-widget
+// placeholder, live and in the synthetic preview, so it can never draw a single device's reading
+// (or a made-up one) for a fleet. A public share link refuses it when the link is created.
+export type FleetTargetKind = 'group' | 'deviceType' | 'customer';
+
+export interface FleetTarget {
+  kind: FleetTargetKind;
+  token: string;
+}
+
+export interface FleetSelector {
+  kind: 'fleet';
+  target: FleetTarget;
+  // The one measurement totalled (the widget's own `measurement` option, when set, names it instead).
+  measurements: string[];
+  location?: undefined;
+}
+
 export type DatasourceSelector =
   | DeviceSelector
   | AnchorSelector
   | DevicesSelector
   | RelatedTraversalSelector
   | SlotSelector
-  | UnboundSelector;
+  | UnboundSelector
+  | FleetSelector;
 
 // ---- Canvas + widgets -------------------------------------------------------
 
 // The built-in widget types. Kept as a runtime array so parse/validation and the
 // widget registry share one source of truth (WidgetType is derived from it).
 //
-// Widgets fall into data CHANNELS (see WIDGET_CHANNEL in @devicechain/widgets): the
+// Widgets fall into data CHANNELS (see the built-in widget descriptors in @devicechain/widgets): the
 // measurement widgets stream telemetry samples; the alarm widgets consume the raised-
 // alarm surface (ADR-041) via the hub's alarm channel; the control widget (command-
 // button) issues commands and tracks their delivery lifecycle via the command channel;
@@ -179,6 +204,7 @@ export const WIDGET_TYPES = [
   'command-slider',
   'command-toggle',
   'stat-card',
+  'fleet-total',
   'bar-chart',
   'pie-chart',
   'fleet-table',
@@ -337,6 +363,8 @@ export const FRAME_BORDER_WIDTHS = [0, 1, 2, 3] as const;
 export type FrameBorderWidth = (typeof FRAME_BORDER_WIDTHS)[number];
 export const FRAME_HEADERS = ['auto', 'show', 'hide'] as const;
 export type FrameHeader = (typeof FRAME_HEADERS)[number];
+export type FrameElevation = 'flat' | 'raised' | 'floating';
+export type CanvasDepth = 'solid' | 'glass';
 
 export interface FrameBorder {
   width?: FrameBorderWidth;
@@ -356,6 +384,8 @@ export interface WidgetFrameSpec {
   padding?: SpaceTokenName;
   background?: ThemeColorToken | 'transparent';
   header?: FrameHeader;
+  /** Resting elevation on a Depth board. */
+  elevation?: FrameElevation;
 }
 
 // A frame with every field decided: what the renderer hands the widget frame.
@@ -365,6 +395,7 @@ export interface ResolvedFrame {
   padding: SpaceTokenName;
   background: ThemeColorToken | 'transparent';
   header: FrameHeader;
+  elevation?: FrameElevation;
 }
 
 // The type a widget is given when its stored type is not one this build knows — one a
@@ -400,6 +431,8 @@ export interface KnownWidgetInstance {
   // Widget-specific options (series colors, unit, thresholds, …). Owned by the
   // widget package; opaque here.
   options?: Record<string, unknown>;
+  /** State to open when the viewer clicks a device on this widget. */
+  pushState?: string;
   // This widget's frame overrides, field by field over canvas.frame. Absent = the canvas's.
   frame?: WidgetFrameSpec;
   raw?: undefined;
@@ -552,6 +585,10 @@ export interface Canvas {
   density?: CanvasDensity;
   // Absent = `standard`.
   palette?: CanvasPalette;
+  /** Optional presentation hint. Older viewers can draw the board without it. */
+  depth?: CanvasDepth;
+  /** Viewer presentation. Absent uses the host's standard page layout. */
+  fullPage?: true;
   grid: CanvasGrid;
   sizing: CanvasSizing;
   breakpoints: Breakpoints;
@@ -566,7 +603,7 @@ export interface Canvas {
 // override it (see effectiveBindings).
 export type SlotBinding =
   | { kind: 'device'; deviceToken: string }
-  | { kind: 'anchor'; anchor: AnchorTarget };
+  | { kind: 'anchor'; anchor: AnchorTarget; displayName?: string };
 
 // A slot's dependency on a PARENT slot — the scoped-slot context hierarchy (ADR-039
 // selection amendment). A scoped slot resolves RELATIVE to its parent's current
@@ -593,6 +630,8 @@ export interface SlotScope {
 // the host rebinds).
 export interface SlotDefinition {
   type: 'device' | 'anchor';
+  // Show a board-level picker for this root device slot in interactive viewers.
+  boardPicker?: boolean;
   // Human-readable name shown in the binding UI, e.g. 'Primary thermostat'.
   label?: string;
   // The slot's default entity binding (the author's tenant); a host manifest overrides.
@@ -604,7 +643,7 @@ export interface SlotDefinition {
   scope?: SlotScope;
   // A ROOT anchor slot's picker may list only the areas of one area type, or the assets of one
   // asset type (a Floor picker that does not offer buildings and plants). Absent = every one the
-  // viewer may see. Ignored for a customer anchor, a device slot and a scoped slot.
+  // viewer may see. A root device slot can specify a device type.
   candidates?: SlotCandidates;
 }
 
@@ -653,6 +692,8 @@ export interface SelectionTarget {
 // modes; 3 is the time span (a time-series widget draws a span, `windowSeconds`, not a sample
 // count, and the board carries a `timeRange`). A stored document below it is converted on load
 // (see ./legacy-grid and ./legacy-window).
+// An additive field an older editor can safely carry through an edit needs no format bump.
+// Raise the format for a change an older editor must not edit or save.
 export const CURRENT_SCHEMA_VERSION = 3;
 
 // The format of a board that carries a palette other than `standard`, and the newest format this
@@ -664,6 +705,14 @@ export const CURRENT_SCHEMA_VERSION = 3;
 // palette stays in CURRENT_SCHEMA_VERSION, readable by every release that reads it today, and a
 // board set back to `standard` is written in that format again.
 export const PALETTE_SCHEMA_VERSION = 4;
+
+// The format of a board that carries detail states, a widget's `pushState`, or `canvas.fullPage`.
+// It is the palette format plus those additions, and ONLY such a board is written in it, for the
+// same reason as the palette: a release that predates them rebuilds the board from the fields it
+// knows, so in format 3 or 4 its editor would open the board, drop the states and save the loss
+// on the first unrelated edit. A format it does not know it refuses whole ('schemaTooNew'). A
+// board that carries none of them keeps the format it has today.
+export const STATES_SCHEMA_VERSION = 5;
 
 // schemaVersionFor is the format a board with this canvas is written in (see above).
 export function schemaVersionFor(canvas: Pick<Canvas, 'palette'>): number {
@@ -678,16 +727,32 @@ export interface BoardTimeRange {
   defaultSeconds: number;
 }
 
+export interface DashboardState {
+  /** Stable URL identifier. Renaming the state only changes its display name. */
+  id: string;
+  name: string;
+  widgets: WidgetInstance[];
+  /** Unscoped device slot overridden by the device clicked to enter this state. */
+  deviceSlot?: string;
+}
+
 export interface DashboardDefinition {
   schemaVersion: number;
   title: string;
   canvas: Canvas;
   widgets: WidgetInstance[];
+  states?: DashboardState[];
   // Named entity roles bound at mount (ADR-039 runtime binding). Optional — absent
   // on a dashboard that uses no slots.
   slots?: Record<string, SlotDefinition>;
+  /** Root device slot driven by the optional fleet inventory browser. */
+  inventorySlot?: string;
   // The board's time range (D-1). Optional: a board that names none draws the default hour.
   timeRange?: BoardTimeRange;
+  /** Optional presentation for the kiosk viewer. The authored board layout remains independent. */
+  broadcast?: import('./broadcast').BroadcastShow;
+  /** Include the displayed board context in downloads and enable wallboard feedback. */
+  wallboardEvidence?: boolean;
   // Set by the parser, NEVER stored: the schemaVersion of the document this definition was
   // converted from, when it was stored in an older format and its layout was mapped onto the
   // current grid approximately. An editor shows a "review the layout" notice while it is set;
@@ -722,6 +787,8 @@ export interface MeasurementSample {
   // Stored history is drawn (and exported) per bucket, and a point read live is the reading itself;
   // this is how a consumer tells them apart. Absent on a reading.
   bucketSeconds?: number;
+  /** Display name supplied with the sample. The name field remains the metric key. */
+  displayName?: string | null;
 }
 
 // A raised alarm as an alarm widget sees it (ADR-041). Mirrors device-management's
@@ -745,6 +812,12 @@ export interface AlarmRow {
   acknowledgedTime: string | null;
   acknowledgedBy: string | null;
   lastValue: number | null;
+  /** Display metadata provided by the source when already known. */
+  originatorName?: string | null;
+  alarmName?: string | null;
+  unit?: string | null;
+  /** Metric behind lastValue, when the service knows it. */
+  lastValueMetricKey?: string | null;
   // The originating device's type, present only on a row read for a subscription that asked for it
   // (AlarmSubscription.enrichDeviceType / deviceType). `undefined` means "not asked for or not
   // resolvable"; `null` means the originator is not a device. Additive: every other source omits it.
@@ -763,8 +836,24 @@ export interface DevicePresence {
   deviceToken: string;
   active: boolean;
   lastActivityTime: string | null;
+  lastConnectTime?: string | null;
+  lastDisconnectTime?: string | null;
   // Seconds without activity after which an INFERRED device is marked inactive.
   inactivityTimeout: number;
+}
+
+// The device-management fields used by the fleet table and identity card.
+export interface DeviceInfo {
+  token: string;
+  name: string | null;
+  description: string | null;
+  externalId: string | null;
+  deviceType: { token: string; name: string | null };
+  metadata: string | null;
+  installedPosition: { latitude: number; longitude: number } | null;
+  positionWithheld: boolean;
+  // Tracked area and customer references are available only to unscoped readers.
+  anchors?: { status: 'ready'; values: readonly string[] } | { status: 'forbidden' | 'failed' };
 }
 
 // How many matching alarms are at one severity (a severity-count read).

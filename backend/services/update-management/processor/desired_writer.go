@@ -10,6 +10,7 @@ import (
 	"context"
 
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-update-management/model"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -17,10 +18,8 @@ import (
 // context and the device token is spliced into the subject by the underlying writer, which
 // validates it.
 //
-// Delivery is best-effort and at-most-once, and deliberately carries no dedup id: a device that
-// syncs again must be sent its current assignment again, and a dedup window would swallow exactly
-// that resend. A message that never reaches the stream is repaired by the device's next sync, which
-// is why the caller logs a failure and does not fail the operation that caused it.
+// No broker dedup ID: a device that syncs again must be able to receive its current assignment
+// again, and a dedup window would swallow that resend.
 type DesiredWriter struct {
 	writer messaging.MessageWriter
 	// failures counts messages this writer could not put on the wire. Nil-safe.
@@ -32,13 +31,14 @@ func NewDesiredWriter(writer messaging.MessageWriter, failures prometheus.Counte
 	return &DesiredWriter{writer: writer, failures: failures}
 }
 
-// PublishDesired implements model.DesiredPublisher.
+// PublishDesired implements model.DesiredPublisher. A failure says which connection carried it.
 func (w *DesiredWriter) PublishDesired(ctx context.Context, deviceToken string, body []byte) error {
-	if err := w.writer.WriteToDevice(ctx, deviceToken, messaging.Message{Value: body}); err != nil {
+	barrier, notSent, err := messaging.WriteTracked(ctx, w.writer, deviceToken, messaging.Message{Value: body})
+	if err != nil {
 		if w.failures != nil {
 			w.failures.Inc()
 		}
-		return err
+		return model.PublishFailure(barrier, notSent, err)
 	}
 	return nil
 }

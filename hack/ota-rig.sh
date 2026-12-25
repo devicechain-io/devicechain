@@ -22,9 +22,11 @@
 #                           was derived from the ingress host
 #   hack/ota-rig.sh run     provision, build the device images, start the device, then the
 #                           positive update, N1-N7, the four-device rollout and the failure
-#                           matrix M1-M7
+#                           matrix M1-M7, then the fleet ledger on a fresh tenant
+#   hack/ota-rig.sh ledger  the fleet ledger stage alone on an instance from 'up'
 #   hack/ota-rig.sh matrix  the failure matrix alone, on a fresh tenant with four devices on
-#                           1.0.0 (DC_OTA_RIG_CASES="m3 m7" narrows it while a case is worked on)
+#                           1.0.0 (DC_OTA_RIG_CASES="m3 m7" narrows it while a case is worked on;
+#                           a narrowed run ends PARTIAL with status 3, never green)
 #   hack/ota-rig.sh all     up + run
 #   hack/ota-rig.sh down    remove the device container, destroy the instance, delete the cluster
 #                           and dcctl's local state for it
@@ -80,10 +82,14 @@
 #      bytes that do not hash, an offline period mid-download and one before the assignment,
 #      cancellation (in flight and queued), a deadline, and a rollout that pauses at its
 #      failure threshold with one device unable to take the image
+#   9  FLEET LEDGER: bulk-change OTA, with a committed reservation across a device-management
+#      kill, canary-first cap-one delivery, signed evidence, an unknown device that holds its
+#      slot, abort while in flight, and a reader without artifact:read. Evidence is kept under
+#      DC_OTA_RIG_STATE/<ledger-tenant>.
 #
 # OFFLINE CONTROLS run first, with no cluster: the rollout-overlap check must reject a fabricated
 # overlapping timeline (including one a naive string compare of timestamps would pass) and accept
-# a fabricated sequential one.
+# a fabricated sequential one. The ledger judges also run on good evidence and seven defects.
 #
 # EVIDENCE. `run` prints the git HEAD, the number of dirty paths, `git hash-object` of this script
 # and the update-management image, and refuses an image whose tag is not the one `up` recorded.
@@ -151,7 +157,7 @@ dtype="ota-rig-type"
 group="ota-rig-fleet"
 product="ota-device-example"
 exe="$(go env GOEXE)"
-dcctl="$repo_root/backend/cli/build/dcctl$exe"
+dcctl="${DC_RIG_STAMPED_CLI:-$repo_root/backend/cli/build/dcctl$exe}"
 
 # Windows binaries (kind, kubectl, helm, dcctl) are handed paths in the mixed C:/... form, which
 # Git Bash's own tools read too. dx, dxi and dk set MSYS_NO_PATHCONV so Git Bash does not rewrite
@@ -176,10 +182,15 @@ n4_watcher=""
 n7_restore_rev=""
 cleanup() {
   local rc=$?
-  # N7 holds the release with downloads disabled; a failure while it does must not leave the
-  # instance that way.
+  if [[ -n "${ledger_peer_replicas:-}" ]]; then
+    k -n "$namespace" scale deploy/update-management --replicas="$ledger_peer_replicas" >/dev/null ||
+      echo "cleanup: restore update-management to $ledger_peer_replicas replicas"
+  fi
+  if [[ -n "${ledger_stopped:-}" ]]; then dx kill -KILL "$ledger_stopped" 2>/dev/null || true; fi
+  if [[ -n "${ledger_stopped2:-}" ]]; then dx kill -KILL "$ledger_stopped2" 2>/dev/null || true; fi
+  # N7, M6 and the ledger use temporary Helm overrides.
   if [[ -n "$n7_restore_rev" ]]; then
-    echo "cleanup: rolling $helm_release back to revision $n7_restore_rev (N7 did not finish)"
+    echo "cleanup: rolling $helm_release back to revision $n7_restore_rev (rig override did not finish)"
     helm --kubeconfig "$kubeconfig" --kube-context "$kube_context" -n "$helm_ns" rollback "$helm_release" "$n7_restore_rev" >/dev/null 2>&1 ||
       echo "cleanup: the rollback FAILED; restore it by hand: helm -n $helm_ns rollback $helm_release $n7_restore_rev"
   fi
@@ -225,7 +236,7 @@ dk() { MSYS_NO_PATHCONV=1 docker "$@"; }
 
 build_dcctl() {
   say "building dcctl"
-  make -C "$repo_root/backend/cli" build >/dev/null
+  [[ -n "${DC_RIG_STAMPED_CLI:-}" ]] || make -C "$repo_root/backend/cli" build >/dev/null
   [[ -x "$dcctl" ]] || fail "dcctl was not built at $dcctl"
 }
 
@@ -289,7 +300,12 @@ cmd_up() {
   build_dcctl
   # A unique tag: the chart pulls IfNotPresent, so a reused tag serves a node's cached layer.
   local tag
+  local image_args=(--build)
   tag="ota-$(git -C "$repo_root" rev-parse --short=8 HEAD)-$(date -u +%Y%m%dT%H%M%SZ)"
+  if [[ -n "${DC_RIG_STAMPED_CLI:-}" ]]; then
+    tag="${DC_RIG_STAMPED_TAG:?}"
+    image_args=()
+  fi
   printf '%s\n' "$tag" >"$state_dir/image-tag"
   say "installing the cluster prerequisites (operator image $tag built from this tree)"
   # --no-monitoring: the rig reads the service's own /metrics through the API server, and the
@@ -300,7 +316,7 @@ cmd_up() {
   # did not create": the object store defaults to none (every artifact upload refused) and an
   # explicit filesystem store is refused because two pods mount its ReadWriteOnce claim, which
   # dcctl colocates only on a cluster it owns.
-  "$dcctl" install local --yes --cluster "$cluster" --no-monitoring --build --version "$tag" 2>&1 | redact
+  "$dcctl" install local --yes --cluster "$cluster" --no-monitoring "${image_args[@]}" --version "$tag" 2>&1 | redact
   local area_args=()
   case "$bootstrap_mode" in
     profile-default) say "bootstrapping $instance on the default profile (update-management comes with it)" ;;
@@ -311,7 +327,7 @@ cmd_up() {
     *) fail "DC_OTA_RIG_BOOTSTRAP_MODE must be profile-default or enable-area, got '$bootstrap_mode'" ;;
   esac
   # --no-escrow: this instance exists to be torn down.
-  "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster"     --host "$host" --build --version "$tag" ${area_args[@]+"${area_args[@]}"} 2>&1 | redact
+  "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster"     --host "$host" "${image_args[@]}" --version "$tag" ${area_args[@]+"${area_args[@]}"} 2>&1 | redact
   say "UP COMPLETE: run 'hack/ota-rig.sh run'"
 }
 
@@ -383,8 +399,8 @@ curl_revoke=()
 [[ "$(curl -V 2>/dev/null)" != *[Ss]channel* ]] || curl_revoke=(--ssl-no-revoke)
 curl_api() { curl -sS "${curl_revoke[@]}" --resolve "$host:$https_port:127.0.0.1" --cacert "$(winpath "$ingress_ca")" "$@"; }
 
-# gql <url> <token|-> <query> [variables-json] prints .data; a GraphQL error prints to stderr, returns 1.
-gql() {
+# gql_response preserves the full envelope for checks that must inspect both errors and data.
+gql_response() {
   local url="$1" token="$2" query="$3" vars="${4:-}" body resp auth=()
   [[ -n "$vars" ]] || vars='{}'
   [[ "$token" == "-" ]] || auth=(-H "Authorization: Bearer $token")
@@ -394,6 +410,13 @@ gql() {
     echo "transport: no GraphQL response from $url: ${resp:0:200}" >&2
     return 1
   fi
+  printf '%s\n' "$resp"
+}
+
+# gql prints .data; a GraphQL error prints to stderr and returns 1.
+gql() {
+  local resp
+  resp="$(gql_response "$@")" || return
   if jq -e '.errors' >/dev/null 2>&1 <<<"$resp"; then
     jq -c '.errors' <<<"$resp" >&2
     return 1
@@ -457,7 +480,7 @@ um_metric() {
 
 assignment_json() {
   updq 'query($t:String!){updateAssignment(token:$t){token current deviceToken artifact{token version}
-    attempt{state targetVersion targetDigest cancelRequested progress{bytes total} failure{stage code detail platform}}}}' \
+    attempt{token state targetVersion targetDigest cancelRequested progress{bytes total} failure{stage code detail platform}}}}' \
     "$(jq -n --arg t "$1" '{t:$t}')" | jq -c '.updateAssignment'
 }
 
@@ -1187,7 +1210,7 @@ n7_downloads_disabled() {
 # dispatched just ahead of it made its last report (two updates overlapping in time). Instants are
 # compared as RFC 3339 values, [epoch seconds, nanoseconds], never as strings: "...:05Z" sorts
 # after "...:05.1Z" as text although it is the earlier instant.
-OVERLAP_JQ='
+RFC3339_JQ='
 def inst:
   if . == null then error("a missing timestamp") else
   (capture("^(?<b>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.(?<f>[0-9]{1,9}))?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")
@@ -1195,7 +1218,8 @@ def inst:
   | (($c.b + "Z") | fromdateiso8601) as $s
   | ($c.z | if . == "Z" then 0 else (((.[1:3] | tonumber) * 3600 + (.[4:6] | tonumber) * 60) * (if .[0:1] == "+" then -1 else 1 end)) end) as $off
   | [$s + $off, ((($c.f // "") + "000000000")[0:9] | tonumber)]
-  end;
+  end;'
+OVERLAP_JQ="$RFC3339_JQ"'
 [ (if length != 4 then "expected 4 targets, got \(length)" else empty end),
   (.[] | select(.dispatchedAt == null or .lastReportAt == null) | "\(.device) has no dispatchedAt or lastReportAt"),
   ( [.[] | select(.dispatchedAt != null and .lastReportAt != null)] | sort_by(.dispatchedAt | inst) | . as $t
@@ -1243,6 +1267,29 @@ offline_controls() {
   [[ "$p" == *"expected 4 targets, got 3"* && "$p" == *"d1 has no dispatchedAt or lastReportAt"* ]] ||
     fail "the overlap check accepted a missing timestamp or a short list (got: '${p:-nothing}')"
   red "overlap check: three targets, one with no lastReportAt -> rejected on both counts"
+  # The matrix's completeness: only all seven cases is FULL, and a narrowing names what did not run.
+  [[ "$(mx_verdict "${MX_CASES[@]}")" == FULL ]] || fail "the matrix verdict refused a run of all seven cases"
+  [[ "$(mx_verdict m7_partial_rollout m6_timeout m5_cancellation m4_offline_before_assign m3_offline_midflight m2_hash_mismatch_at_upload m1_bad_signature)" == FULL ]] ||
+    fail "the matrix verdict depends on the order the cases ran in"
+  p="$(mx_verdict m3_offline_midflight m7_partial_rollout)"
+  [[ "$p" == "PARTIAL not run: m1 m2 m4 m5 m6" ]] || fail "the matrix verdict took a run of m3 and m7 for '$p'"
+  red "matrix verdict: m3 and m7 alone -> $p"
+  p="$(mx_verdict)"
+  [[ "$p" == "PARTIAL not run: m1 m2 m3 m4 m5 m6 m7" ]] || fail "the matrix verdict took an empty run for '$p'"
+  red "matrix verdict: no case ran -> PARTIAL"
+  mx_check_cases "m3 m7" >/dev/null || fail "the case check refused m3 m7"
+  mx_check_cases "" >/dev/null || fail "the case check refused an unset narrowing"
+  if p="$(mx_check_cases "m3 m8")"; then fail "the case check accepted m8, which is no case"; fi
+  [[ "$p" == *" m8 "* ]] || fail "the case check did not name m8: '$p'"
+  red "case check: m8 -> refused"
+  local frc=0
+  (mx_ran=(m3_offline_midflight m7_partial_rollout); mx_finish "GREEN") >/dev/null 2>&1 || frc=$?
+  [[ "$frc" == 3 ]] || fail "a run of m3 and m7 alone closed with status $frc, not 3 (PARTIAL)"
+  (mx_ran=("${MX_CASES[@]}"); mx_finish "GREEN") >/dev/null 2>&1 || fail "a run of all seven cases did not close green"
+  red "closing banner: a narrowed matrix exits 3, never green"
+  local ledger_fixtures="$state_dir/ledger-controls"
+  mkdir -p "$ledger_fixtures"
+  ledger_controls "$repo_root/hack/testdata/ota-ledger.json" "$ledger_fixtures"
 }
 
 # last_report_at <assignment> prints the attempt's lastReportAt, or nothing.
@@ -1873,12 +1920,56 @@ m7_partial_rollout() {
 # worked on; unset, every case runs, and the evidence for a release is always a full run.
 mx_want() { [[ -z "${DC_OTA_RIG_CASES:-}" || " $DC_OTA_RIG_CASES " == *" $1 "* ]]; }
 
+# 🔴 A NARROWED MATRIX IS NEVER A GREEN RUN. The cases, every one of which a full run executes, and the
+# record of which ran: the closing banner names all seven as held, so it is printed only when all seven
+# ran, and a run narrowed by DC_OTA_RIG_CASES ends PARTIAL with a non-zero status instead.
+MX_CASES=(m1_bad_signature m2_hash_mismatch_at_upload m3_offline_midflight m4_offline_before_assign m5_cancellation m6_timeout m7_partial_rollout)
+mx_ran=()
+
+# mx_check_cases <DC_OTA_RIG_CASES>: every named case exists (a typo would run nothing and say so only by
+# omission). Status 1, the unknown names printed, otherwise.
+mx_check_cases() {
+  local want c known bad=""
+  for want in $1; do
+    known=0
+    for c in "${MX_CASES[@]}"; do [[ "${c%%_*}" == "$want" ]] && known=1; done
+    ((known)) || bad+=" $want"
+  done
+  [[ -z "$bad" ]] || { echo "DC_OTA_RIG_CASES names unknown case(s):$bad (known: m1-m7)"; return 1; }
+}
+
+# mx_verdict <ran cases...>: prints FULL when every case in MX_CASES ran (in any order), otherwise
+# PARTIAL and the cases that did not run. Pure, so the self-test can feed it.
+mx_verdict() {
+  local c missing=""
+  for c in "${MX_CASES[@]}"; do
+    [[ " $* " == *" $c "* ]] || missing+=" ${c%%_*}"
+  done
+  if [[ -z "$missing" ]]; then echo FULL; else echo "PARTIAL not run:$missing"; fi
+}
+
+# mx_finish <banner>: the closing line of a run that reached the matrix. FULL prints the banner; anything
+# else says what did not run and exits 3, so neither a reader nor a caller can take it for green.
+mx_finish() {
+  local v
+  v="$(mx_verdict "${mx_ran[@]+"${mx_ran[@]}"}")"
+  if [[ "$v" != FULL ]]; then
+    printf '\n\033[1;33mOTA RIG PARTIAL — NOT RELEASE EVIDENCE: the failure matrix was narrowed (DC_OTA_RIG_CASES=%s); %s\033[0m\n' "${DC_OTA_RIG_CASES:-}" "$v" >&2
+    exit 3
+  fi
+  say "$1"
+}
+
 step8_matrix() {
-  local c
+  local c out
+  out="$(mx_check_cases "${DC_OTA_RIG_CASES:-}")" || fail "$out"
   offline_controls_resume
   build_matrix_images
-  for c in m1_bad_signature m2_hash_mismatch_at_upload m3_offline_midflight m4_offline_before_assign m5_cancellation m6_timeout m7_partial_rollout; do
-    if mx_want "${c%%_*}"; then "$c"; fi
+  for c in "${MX_CASES[@]}"; do
+    if mx_want "${c%%_*}"; then
+      "$c"
+      mx_ran+=("$c")
+    fi
   done
 }
 
@@ -1906,7 +1997,7 @@ cmd_matrix() {
   for n in 1 2 3 4; do wait_payload "$n" >/dev/null; done
   wait_heard "$r0" 4
   step8_matrix
-  say "MATRIX GREEN: M1-M7 each showed the platform's state and the device's, and each checker was shown red against a state it must refuse."
+  mx_finish "MATRIX GREEN: M1-M7 each showed the platform's state and the device's, and each checker was shown red against a state it must refuse."
 }
 
 # cmd_noobject checks what an operator who evaluates the product on an instance built with
@@ -1977,14 +2068,19 @@ cmd_run() {
   n7_downloads_disabled
   step7_fleet
   step8_matrix
-  say "OTA RIG GREEN: a separately built device took 1.0.1 over the instance's broker and ingress,
+  step9_ledger
+  mx_finish "OTA RIG GREEN: a separately built device took 1.0.1 over the instance's broker and ingress,
 proved by three discriminating sources (the platform's UPDATED, the confirmed slot's hash, the
 running binary's describe) and three liveness signals (PID, bootId, applied reports). Every
 planted defect (N1-N7) turned its verdict red for the reason it was planted, while the device
 kept running what it ran before; the four-device rollout completed 4/4 and was serial by its
 own timestamps; and the failure matrix (M1-M7: bad signature, bad hash, offline mid-update and
-before assignment, cancellation, timeout, a rollout paused by one failed device) held."
+before assignment, cancellation, timeout, a rollout paused by one failed device) held.
+The fleet ledger passed L1-L7."
 }
+
+# shellcheck source=hack/lib/ota-ledger.sh
+source "$repo_root/hack/lib/ota-ledger.sh"
 
 rig_cmd="${1:-}"
 case "$rig_cmd" in
@@ -1993,7 +2089,8 @@ case "$rig_cmd" in
   all) cmd_up; cmd_run ;;
   down) cmd_down ;;
   matrix) cmd_matrix ;;
+  ledger) cmd_ledger ;;
   noobject) cmd_noobject ;;
   controls) offline_controls; offline_controls_resume ;;
-  *) fail "usage: hack/ota-rig.sh up | run | matrix | noobject | all | down | controls" ;;
+  *) fail "usage: hack/ota-rig.sh up | run | matrix | ledger | noobject | all | down | controls" ;;
 esac

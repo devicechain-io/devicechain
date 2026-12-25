@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Copy, Plus, Share2, Trash2, Upload } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Copy, Share2, Trash2, Upload } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { isScoped } from '@devicechain/client';
 import { mayWrite } from '@/lib/scope';
@@ -29,11 +29,11 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
-import { errMessage, rowLinkProps, useReload } from '@/routes/common';
+import { errMessage, useReload } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 import { FormDrawer } from '@/components/registry';
 import { DashboardImportDrawer, type ImportSource } from './import/DashboardImportDrawer';
-import { DASHBOARD_TEMPLATES } from './import/templates';
+import { DashboardTemplateGallery } from './import/DashboardTemplateGallery';
 import { defaultWidgetRegistry } from './editor/widgetRegistry';
 import { type DashboardDefinitionError, migrateToSlots, parseDashboardDefinition, serializeDefinition } from '@devicechain/dashboards';
 import {
@@ -42,7 +42,9 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
   DataTableRow,
+  dataTableLinkedRow,
 } from '@/components/ui/data-table';
 import '@/i18n/lazy/dashboards';
 
@@ -63,9 +65,21 @@ export default function DashboardsPage() {
   // offered no authoring at all — whatever their role says.
   const canWrite = mayWrite(claims, 'dashboard:write');
   const scoped = isScoped(claims);
-  const [sharing, setSharing] = useState<{ token: string; name: string; published: boolean } | null>(null);
+  const [sharing, setSharing] = useState<{ token: string; name: string; trigger: HTMLButtonElement } | null>(null);
   const [pageNumber, setPageNumber] = useState(1);
   const [creating, setCreating] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const createRequested = params.get('new') === '1';
+  // The gallery is the "new dashboard" door; /dashboards?new=1 (search, shortcuts) opens it.
+  const [galleryOpen, setGalleryState] = useState(false);
+  const setGalleryOpen = (open: boolean) => {
+    setGalleryState(open);
+    if (!open && createRequested) {
+      const next = new URLSearchParams(params);
+      next.delete('new');
+      setParams(next, { replace: true });
+    }
+  };
   // The import drawer's input: pasted/uploaded JSON (no text), a template, or a clone.
   const [importing, setImporting] = useState<ImportSource | null>(null);
   const [version, reload] = useReload();
@@ -130,14 +144,12 @@ export default function DashboardsPage() {
       banner="dashboard"
       action={
         canWrite && (
-          <div className="flex items-center gap-2">
+          <>
             <Button variant="outline" onClick={() => setImporting({})} data-shot="dashboard-import-button">
               <Upload size={16} /> {t('importDashboard')}
             </Button>
-            <Button onClick={() => setCreating(true)} data-shot="new-button">
-              <Plus size={16} /> {t('newDashboard')}
-            </Button>
-          </div>
+            <DashboardTemplateGallery open={canWrite && (galleryOpen || createRequested)} onOpenChange={setGalleryOpen} onBlank={() => setCreating(true)} onTemplate={setImporting} />
+          </>
         )
       }
     >
@@ -145,7 +157,7 @@ export default function DashboardsPage() {
         <ShareDashboardDrawer
           token={sharing.token}
           name={sharing.name}
-          published={sharing.published}
+          trigger={sharing.trigger}
           onClose={() => setSharing(null)}
           onShared={(count) => {
             toast(count === 0 ? t('sharedWithNobody', { name: sharing.name }) : t('sharedToast', { name: sharing.name, count }));
@@ -167,7 +179,7 @@ export default function DashboardsPage() {
           navigate(`/dashboards/${encodeURIComponent(token)}`);
         }}
       />
-      <FormDrawer shot="dashboard-new" open={creating} onOpenChange={setCreating} title={t('newDashboard')}>
+      <FormDrawer shot="dashboard-blank" open={canWrite && creating} onOpenChange={setCreating} title={t('templateStartBlank')}>
         <DashboardCreateForm
           onDone={(token) => {
             toast(t('created', { token }));
@@ -176,25 +188,6 @@ export default function DashboardsPage() {
             navigate(`/dashboards/${encodeURIComponent(token)}`);
           }}
         />
-        <div className="mt-8 space-y-2 border-t border-border pt-4">
-          <p className="text-sm font-medium">{t('templatesHeading')}</p>
-          <p className="text-sm text-muted-foreground">{t('templatesNote')}</p>
-          {DASHBOARD_TEMPLATES.map((template) => (
-            <Button
-              key={template.id}
-              data-shot="dashboard-template"
-              variant="outline"
-              className="h-auto w-full flex-col items-start gap-0 whitespace-normal py-2 text-left"
-              onClick={() => {
-                setCreating(false);
-                setImporting({ text: template.json, name: t(template.nameKey) });
-              }}
-            >
-              <span className="font-medium">{t(template.nameKey)}</span>
-              <span className="text-xs font-normal text-muted-foreground">{t(template.descriptionKey)}</span>
-            </Button>
-          ))}
-        </div>
       </FormDrawer>
       {loading ? (
         <LoadingState description={t('loading')} />
@@ -213,14 +206,11 @@ export default function DashboardsPage() {
             </DataTableHead>
             <DataTableBody>
               {results.map((dashboard) => (
-                <DataTableRow
-                  key={dashboard.token}
-                  {...rowLinkProps(() =>
-                    navigate(`/dashboards/${encodeURIComponent(dashboard.token)}`),
-                  )}
-                >
+                <DataTableRow key={dashboard.token} {...dataTableLinkedRow}>
                   <DataTableCell className="font-medium text-foreground">
-                    {dashboard.name || dashboard.token}
+                    <DataTableLink to={`/dashboards/${encodeURIComponent(dashboard.token)}`}>
+                      {dashboard.name || dashboard.token}
+                    </DataTableLink>
                   </DataTableCell>
                   <DataTableCell className="max-w-xs truncate text-muted-foreground">
                     {dashboard.description || '—'}
@@ -229,22 +219,18 @@ export default function DashboardsPage() {
                     {formatTime(dashboard.updatedAt)}
                   </DataTableCell>
                   <DataTableCell className="text-right">
-                    {/* This cell hosts an interactive control, so it must swallow
-                        the row's click/keyboard activation rather than navigate. */}
                     {canWrite && (
                       <Button
                         variant="ghost"
                         size="sm"
                         data-shot="dashboard-share-button"
                         onClick={(e) => {
-                          e.stopPropagation();
                           setSharing({
                             token: dashboard.token,
                             name: dashboard.name || dashboard.token,
-                            published: dashboard.publishedVersion != null,
+                            trigger: e.currentTarget,
                           });
                         }}
-                        onKeyDown={(e) => e.stopPropagation()}
                       >
                         <Share2 size={14} /> {t('share')}
                       </Button>
@@ -253,11 +239,7 @@ export default function DashboardsPage() {
                       <Button
                         variant="ghost"
                         size="sm"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void clone(dashboard.token);
-                        }}
-                        onKeyDown={(e) => e.stopPropagation()}
+                        onClick={() => void clone(dashboard.token)}
                       >
                         <Copy size={14} /> {t('clone')}
                       </Button>
@@ -266,11 +248,7 @@ export default function DashboardsPage() {
                       <Button
                         variant="ghost"
                         size="sm"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void remove(dashboard.token);
-                        }}
-                        onKeyDown={(e) => e.stopPropagation()}
+                        onClick={() => void remove(dashboard.token)}
                       >
                         <Trash2 size={14} /> {t('delete')}
                       </Button>

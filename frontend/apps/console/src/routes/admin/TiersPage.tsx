@@ -45,6 +45,8 @@ import {
   DataTableBody,
   DataTableRow,
   DataTableCell,
+  DataTableLink,
+  dataTableLinkedRow,
 } from '@/components/ui/data-table';
 import { useToast } from '@/components/ui/toast';
 import { useQuery } from '@/lib/hooks/use-query';
@@ -145,7 +147,7 @@ export default function TiersPage() {
                       key={tr.token}
                       tier={tr}
                       saving={saving}
-                      onOpen={() => navigate(`/admin/tiers/${encodeURIComponent(tr.token)}`)}
+                      to={`/admin/tiers/${encodeURIComponent(tr.token)}`}
                     />
                   ))}
                 </DataTableBody>
@@ -161,11 +163,11 @@ export default function TiersPage() {
 function TierRow({
   tier,
   saving,
-  onOpen,
+  to,
 }: {
   tier: AdminTenantTierDetail;
   saving: boolean;
-  onOpen: () => void;
+  to: string;
 }) {
   const { t } = useTranslation('tiers');
   const {
@@ -178,13 +180,6 @@ function TierRow({
     isDragging,
   } = useSortable({ id: tier.token, disabled: saving });
 
-  const openOnKey = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      onOpen();
-    }
-  };
-
   return (
     <DataTableRow
       ref={setNodeRef}
@@ -193,10 +188,7 @@ function TierRow({
         transition,
         ...(isDragging ? { position: 'relative', zIndex: 10 } : {}),
       }}
-      role="button"
-      tabIndex={0}
-      onClick={onOpen}
-      onKeyDown={openOnKey}
+      {...dataTableLinkedRow}
       className={`cursor-pointer ${isDragging ? 'bg-muted shadow' : ''}`}
     >
       <DataTableCell>
@@ -219,7 +211,9 @@ function TierRow({
       <DataTableCell>
         <div className="flex items-center gap-3">
           <TierPill label={tier.token} color={tier.color} />
-          <span className="font-medium">{tier.name ?? tier.token}</span>
+          <DataTableLink to={to} className="font-medium">
+            {tier.name ?? tier.token}
+          </DataTableLink>
         </div>
       </DataTableCell>
       <DataTableCell className="max-w-md truncate text-muted-foreground">

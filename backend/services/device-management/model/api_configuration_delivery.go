@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/rs/zerolog/log"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -31,8 +32,17 @@ import (
 // revision, which is the source of truth; it logs and counts instead. It must be safe for
 // concurrent use.
 type DeviceDesiredPublisher interface {
-	PublishDesiredConfiguration(ctx context.Context, deviceToken string, rev *DeviceConfigurationRevision)
+	PublishDesiredConfiguration(ctx context.Context, deviceToken string, rev *DeviceConfigurationRevision) DesiredPublishOutcome
 }
+
+// DesiredPublishOutcome reports a pre-request refusal, a PubAck, or an unknown result.
+type DesiredPublishOutcome uint8
+
+const (
+	DesiredPublishUnknown DesiredPublishOutcome = iota
+	DesiredNotSent
+	DesiredSentAndFlushed
+)
 
 // Reasons a device's configuration report is refused. They are the label values of the
 // rejected-reports counter, so they are a closed vocabulary.
@@ -52,6 +62,10 @@ const (
 	// open is not ended by that, so its syncs and reports are refused here, per message, until it
 	// is enabled again.
 	ReportRejectedDeviceDisabled = "device_disabled"
+	// ReportRejectedReplacedUnit: the device's hardware has been replaced and the eSIM report does
+	// not show that the unit now in the field sent it: it came on the device's ordinary topic
+	// while a session of the outgoing unit could still be open, or named another replacement.
+	ReportRejectedReplacedUnit = "replaced_unit"
 )
 
 // ConfigurationReportRefusal is a device report that was understood and refused. It is not a
@@ -81,6 +95,54 @@ var syncClock = func() time.Time { return time.Now().UTC() }
 // SystemActorDeviceSync is the actor recorded on a revision minted because a device synced.
 const SystemActorDeviceSync = "system:device-sync"
 
+// A sync or re-enable can deliver an old revision without a new write.
+// Check the current owner at the last common boundary and keep its shared
+// stage fence through publication. Unknown or staged policies, a refused route and a standing
+// delivery hold all defer delivery; the caller decides whether that is logged or returned.
+//
+// The handoff transaction ignores caller cancellation so it can hold the fence
+// until the detached writer returns. The publish deadline precedes the transaction's.
+func (api *Api) sendDesiredConfiguration(ctx context.Context, token string, rev *DeviceConfigurationRevision) error {
+	if !attributeClaimsEnabled && !routeExclusionEnabled {
+		api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, token, rev)
+		return nil
+	}
+	txCtx, publishCtx, cancel := desiredHandoffContexts(ctx)
+	defer cancel()
+	if routeExclusionEnabled {
+		return api.sendObligatedDesired(txCtx, publishCtx, token, rev)
+	}
+	db := api.RDB.DB(txCtx)
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := api.requireShadowRoute(tx); err != nil {
+			return err
+		}
+		api.DeviceDesiredPublisher.PublishDesiredConfiguration(publishCtx, token, rev)
+		return nil
+	}, fencedTxOptions(db, true)...)
+}
+
+// A fenced delivery's publish gets at most desiredHandoffWindow (the broker writer's own
+// ceiling), less if its caller's deadline is sooner; its transaction ends desiredHandoffMargin
+// after that, so it is still open when the publish gives up.
+const (
+	desiredHandoffWindow = 5 * time.Second
+	desiredHandoffMargin = 2 * time.Second
+)
+
+// desiredHandoffContexts carries ctx's values, not its cancellation, into the fenced
+// transaction and the publish inside it, each with its own deadline.
+func desiredHandoffContexts(ctx context.Context) (txCtx, publishCtx context.Context, cancel context.CancelFunc) {
+	deadline := time.Now().Add(desiredHandoffWindow)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	base := context.WithoutCancel(ctx)
+	publishCtx, cancelPublish := context.WithDeadline(base, deadline)
+	txCtx, cancelTx := context.WithDeadline(base, deadline.Add(desiredHandoffMargin))
+	return txCtx, publishCtx, func() { cancelPublish(); cancelTx() }
+}
+
 // publishMintedConfiguration delivers a freshly minted revision after its transaction has
 // committed. A nil revision (nothing minted) or a missing publisher is a no-op.
 //
@@ -101,7 +163,9 @@ func (api *Api) publishMintedConfiguration(ctx context.Context, deviceId uint, r
 	if rows[0].IsDisabled() {
 		return
 	}
-	api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, rows[0].Token, rev)
+	if err := api.sendDesiredConfiguration(ctx, rows[0].Token, rev); err != nil {
+		log.Warn().Err(err).Uint("device", deviceId).Msg("Configuration delivery deferred until sync.")
+	}
 }
 
 // publishLatestConfiguration delivers a device's latest stored configuration revision on its
@@ -136,10 +200,50 @@ func (api *Api) publishLatestConfiguration(ctx context.Context, device *Device) 
 	if latest == nil {
 		return
 	}
-	api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, device.Token, latest)
+	if err := api.sendDesiredConfiguration(ctx, device.Token, latest); err != nil {
+		log.Warn().Err(err).Str("device", device.Token).Msg("Configuration delivery deferred until sync.")
+	}
+}
+
+// redeliverWindow bounds one redelivery of a tenant's configurations.
+const redeliverWindow = 5 * time.Minute
+
+// redeliverConfiguration sends every device of the context's tenant its latest
+// revision, the way an enable does. A closed route published nothing, so a
+// revision saved meanwhile would otherwise wait for the device's next sync. It
+// runs beside the request that reopened the route; a sync repairs a miss.
+func (api *Api) redeliverConfiguration(ctx context.Context) {
+	if api.DeviceDesiredPublisher == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), redeliverWindow)
+	go func() {
+		defer cancel()
+		db := api.RDB.DB(ctx)
+		var devices []Device
+		err := db.Select("id", "token").Where("id IN (?)", db.Model(&DeviceConfigurationRevision{}).Select("device_id")).
+			FindInBatches(&devices, 200, func(*gorm.DB, int) error {
+				for i := range devices {
+					api.publishLatestConfiguration(ctx, &devices[i])
+				}
+				return ctx.Err()
+			}).Error
+		if err != nil {
+			log.Warn().Err(err).Msg("Configurations not all redelivered; the other devices get theirs at their next sync.")
+		}
+	}()
 }
 
 type deviceReportAppendTimeKey struct{}
+
+type deviceReportPublishTimeKey struct{}
+
+// WithDeviceReportPublishTime carries when the broker accepted the device's publish, where the
+// message proves it (messaging.DevicePublishedAt). The append time orders reports; only this one
+// says a report was sent after a given moment.
+func WithDeviceReportPublishTime(ctx context.Context, at time.Time) context.Context {
+	return context.WithValue(ctx, deviceReportPublishTimeKey{}, at)
+}
 
 // WithDeviceReportAppendTime carries the broker's append time through every attempt to apply
 // a report, including attempts held in process after the stream copy has expired.
@@ -150,8 +254,8 @@ func WithDeviceReportAppendTime(ctx context.Context, at time.Time) context.Conte
 // reportingDeviceId resolves the device a sync or a report names, and refuses it when an operator
 // has disabled it (a *ConfigurationReportRefusal, ReportRejectedDeviceDisabled). It reads the
 // column on every call: a disabled device keeps whatever session it had open, so the check is
-// per message, never per connect, and enabling the device takes effect on its next message. The
-// refusal comes before the cooldown, the lock and any write, so a refused message leaves no trace.
+// per message, never per connect, and enabling the device takes effect on its next message.
+// lockConfigurationParent rechecks under the transaction lock before either path writes.
 func (api *Api) reportingDeviceId(ctx context.Context, token string) (uint, error) {
 	var rows []Device
 	if err := api.RDB.DB(ctx).Select("id", "tenant_id", "disabled_at").Where("token = ?", token).Limit(1).Find(&rows).Error; err != nil {
@@ -199,10 +303,20 @@ func (api *Api) SyncDeviceConfiguration(ctx context.Context, deviceToken string,
 		return nil, ErrSyncThrottled
 	}
 	var current *DeviceConfigurationRevision
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	run := func(fn func(*gorm.DB) error) error { return api.RDB.DB(ctx).Transaction(fn) }
+	if attributeClaimsEnabled {
+		run = func(fn func(*gorm.DB) error) error { return api.runDeviceAttributeTx(ctx, "sync", fn) }
+	}
+	err = run(func(tx *gorm.DB) error {
+		if attributeClaimsEnabled {
+			if err := lockAttributeOwnerTx(ctx, tx, "device", deviceId); err != nil {
+				return err
+			}
+		}
 		if err := lockConfigurationParent(tx, deviceId); err != nil {
 			return err
 		}
+		admit := api.prepareConfigurationAdmission(tx, deviceId, control.Effect{}, nil)
 		if err := lockDeviceConfiguration(ctx, tx, deviceId); err != nil {
 			return err
 		}
@@ -224,6 +338,15 @@ func (api *Api) SyncDeviceConfiguration(ctx context.Context, deviceToken string,
 			log.Warn().Str("device", deviceToken).Int("bytes", len(doc.Canonical)).
 				Msg("Not minting a configuration revision at sync: the document is over its size limit.")
 		default:
+			if admit != nil {
+				if err := admit(tx, doc, latest); err != nil {
+					var refusal *ConfigurationRefusal
+					if errors.As(err, &refusal) {
+						return touchConfigurationSync(tx, deviceId, syncClock())
+					}
+					return err
+				}
+			}
 			rev, _, err := mintConfigurationRevision(tx, deviceId, doc, versionId, SystemActorDeviceSync)
 			if err != nil {
 				return err
@@ -236,7 +359,9 @@ func (api *Api) SyncDeviceConfiguration(ctx context.Context, deviceToken string,
 		return nil, err
 	}
 	if current != nil && api.DeviceDesiredPublisher != nil {
-		api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, deviceToken, current)
+		if err := api.sendDesiredConfiguration(ctx, deviceToken, current); err != nil {
+			log.Warn().Err(err).Str("device", deviceToken).Msg("Deferred desired configuration delivery at the tenant control fence.")
+		}
 	}
 	return current, nil
 }

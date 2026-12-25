@@ -33,7 +33,7 @@
 #   2. SHAPE. The workflow still has a `pull_request` trigger, and that trigger declares
 #      NO `paths:`/`paths-ignore:`. A filter reintroduced up there would AND with the
 #      decision below, invisibly, and the decision would never see the files it filtered
-#      out — the two-lists failure this file exists to avoid, wearing a disguise.
+#      out. Only scope may call the baseline picker, so all drills share its selection.
 #   3. THE DECISION ITSELF (`--match-pr-files`), which is what the workflow calls.
 #
 # The most likely way claim 1 fires: a NEW functional area lands, with its schema under
@@ -44,6 +44,7 @@
 #   hack/check-upgrade-gate-paths.sh                  # claims 1 and 2
 #   hack/check-upgrade-gate-paths.sh --match-pr-files # gh api --paginate --slurp on stdin
 #   hack/check-upgrade-gate-paths.sh --match-changed  # paths on stdin -> run=true|false
+#   hack/check-upgrade-gate-paths.sh --match-merge-group HEAD MAINREF # everything in the group not on main
 #   hack/check-upgrade-gate-paths.sh --self-test      # prove all three can fail
 
 set -euo pipefail
@@ -203,7 +204,14 @@ GATE_PATHS=(
   # workflow reaches forty of them, mostly through comments, so a hand list of the
   # "real" ones would be a judgement nobody can check. All of hack/ runs it instead.
   'hack/**'
+  'backend/tools/drdrill/cmd/upgradeverdict/**'
   '.github/workflows/upgrade-gate.yml'
+  '.github/actions/download-artifact-retry/**'
+  '.github/actions/docker-mirror/**'
+  # The drill's OpenTofu: the action that installs it, and the Dockerfile that is the one place its
+  # version and SHA-256 are pinned (the action reads both from there).
+  '.github/actions/setup-tofu/**'
+  'backend/fleet/tofurun/image/Dockerfile'
 )
 
 # Inside the paths above, files that can never reach a drill: the drill compiles no test
@@ -246,7 +254,7 @@ NOT_UPGRADE=(
 )
 
 usage() {
-  echo "usage: $0 [--match-changed | --match-pr-files | --self-test]" >&2
+  echo "usage: $0 [--match-changed | --match-pr-files | --match-merge-group HEAD MAINREF | --self-test]" >&2
   exit 2
 }
 
@@ -315,7 +323,7 @@ check_completeness() {
 check_workflow_shape() {
   local workflow="$1" verdict
   verdict="$(python3 -I - "$workflow" <<'PY'
-import sys, yaml
+import re, sys, yaml
 doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
 # `on:` parses as the boolean True in YAML 1.1, which is a trap worth naming: the key
 # is not the string "on" and a doc["on"] lookup returns nothing at all.
@@ -328,7 +336,14 @@ if not {"opened", "synchronize", "reopened", "ready_for_review"}.issubset(pr.get
 if "checks_requested" not in (triggers.get("merge_group") or {}).get("types", []):
     print("missing-merge-group"); raise SystemExit
 bad = [k for k in ("paths", "paths-ignore") if k in pr]
-print("filtered:" + ",".join(bad) if bad else "ok")
+if bad:
+    print("filtered:" + ",".join(bad)); raise SystemExit
+# --check-crd validates an already selected tag and does not pick a baseline.
+picker = re.compile(r"""pick-upgrade-baseline\.sh\b(?!['"]?[ \t]+--check-crd(?:[ \t]|$))""")
+for name, job in doc["jobs"].items():
+    if name != "scope" and any(picker.search(step.get("run", "")) for step in job.get("steps", [])):
+        print("picker:" + name); raise SystemExit
+print("ok")
 PY
 )"
 
@@ -346,6 +361,9 @@ PY
       echo "    change GATE_PATHS says needs it. The workflow must fire on every PR and"
       echo "    let this script decide. Delete the filter, or move its patterns into"
       echo "    GATE_PATHS if they belong there."
+      return 1 ;;
+    picker:*)
+      echo "::error::${workflow}'s ${verdict#picker:} job calls the baseline picker outside scope."
       return 1 ;;
     *)
       echo "::error::could not read ${workflow}'s triggers (got '${verdict}')"
@@ -374,6 +392,12 @@ match_changed() {
 import json, os, re, sys
 
 def paths():
+    if sys.argv[1] == "--match-git":
+        entries = sys.stdin.buffer.read().decode("utf-8").split("\0")
+        if entries.pop() or any(name.splitlines() != [name] for name in entries):
+            sys.exit("::warning::invalid Git path list")
+        yield from entries
+        return
     if sys.argv[1] != "--match-pr-files":
         yield from (line.strip() for line in sys.stdin)
         return
@@ -437,7 +461,7 @@ for f in paths():
 
 err = lambda *a: print(*a, file=sys.stderr)
 if total == 0:
-    err("::warning::no changed files were supplied, which cannot be true of a pull request; running the drill rather than assuming there is nothing to drill")
+    err("::warning::no changed files were supplied; running the drill")
     print("run=true"); sys.exit(0)
 if gated:
     err("%d of %d changed file(s) can change what an existing instance holds, how it is read, or how it is upgraded:" % (len(gated), total))
@@ -487,10 +511,65 @@ check() {
 # to notice an absence, and a check for an absence that has never been seen to fire is
 # indistinguishable from one that always passes. Each defect is planted ALONE — a
 # self-test that plants all of them at once is satisfied by a checker that finds any one.
+# A merge group is scoped on EVERYTHING in it that is not on the target branch yet:
+# the diff runs from merge-base(<main ref>, <group head>), never from the event's base_sha.
+# base_sha is the PREVIOUS QUEUE ENTRY, not main: the queue stacks up to five entries and
+# merges a whole batch when its last entry is green, so an inert entry B stacked on a
+# gated entry A would see only its own diff, skip the drill, and carry A into main without
+# a passing drill. Measured from main, B's group still contains A, so the drill runs.
+#
+# Why a stale or advancing main is safe. The caller refreshes the main ref right before;
+# if it cannot, or the ref does not resolve, or there is no merge base, the drill runs.
+# An OLDER main only makes the diff LARGER (more commits count as "not on main yet"), and
+# a larger diff can only turn a skip into a run. The reverse race, main advancing to
+# include A after this group began, shrinks the diff, but a commit reaches main only
+# through a merge group whose own diff (from main at that time) held it, so its drill
+# passed on a tree containing it, or it was inert. Either way what main now holds has
+# been judged, and the part this group adds on top is still in the diff.
+match_merge_group() {
+  local head="${1:-}" mainref="${2:-}" base verdict
+  if [[ "$head" =~ ^[0-9a-f]{40}$ && -n "$mainref" ]] &&
+     git rev-parse --verify --quiet "$mainref^{commit}" >/dev/null &&
+     base="$(git merge-base "$mainref" "$head")" && [[ "$base" =~ ^[0-9a-f]{40}$ ]] &&
+     verdict="$(git diff --no-renames --ignore-submodules=none --name-only -z "$base" "$head" -- | match_changed --match-git)"; then
+    printf '%s\n' "$verdict"
+  else
+    echo "::warning::could not classify the complete merge group; running the drill" >&2
+    echo "run=true"
+  fi
+}
+
 self_test() {
   local tmp rc out
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' RETURN
+
+  # Run the receipt wrapper against a no-op drill. Only the two release
+  # runners own receipts, even if a queue shard runs the same command.
+  (
+    local wrapper="$PWD/hack/stamped-candidate.sh"
+    export LC_ALL=C
+    cd "$tmp"
+    mkdir hack
+    printf 'exit 0\n' > hack/upgrade-rig.sh
+    # shellcheck disable=SC2329 # invoked by the exported-function child shell
+    git() { echo "$GITHUB_SHA"; }
+    export -f git
+    export GITHUB_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa GITHUB_RUN_ID=11 GITHUB_RUN_ATTEMPT=2
+    export GITHUB_REF_NAME=v2.0.0-rc.1 RUNNER_TEMP="$tmp" DC_UPGRADE_CANDIDATE=1
+    for job in drill claims; do
+      GITHUB_JOB="$job" bash "$wrapper" upgrade roll upgrade
+    done
+    GITHUB_JOB=claims bash "$wrapper" upgrade claims claims
+    GITHUB_JOB=claims bash "$wrapper" upgrade claims-complete ranwhat
+    for job in attributes bulkchange claims_cd claims_store; do
+      DC_UPGRADE_CANDIDATE=0 GITHUB_JOB="$job" bash "$wrapper" upgrade claims claims
+      if GITHUB_JOB="$job" bash "$wrapper" upgrade roll upgrade 2>/dev/null; then
+        echo "queue shard $job admitted to release layout"; exit 1
+      fi
+    done
+    [[ "$(printf '%s\n' rc-receipts/*.receipt | sed 's|rc-receipts/||')" == $'upgrade-claims-complete.receipt\nupgrade-claims.receipt\nupgrade-roll.receipt' ]]
+  )
 
   # --- claim 1: completeness -------------------------------------------------
   local without_migrations=()
@@ -545,26 +624,105 @@ PY
     echo "FAIL: accepted a workflow that never wakes up on ready_for_review"; exit 1
   fi
 
+  python3 -I - "$WORKFLOW" "$tmp/repick.yml" <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+job = doc["jobs"]["bulkchange"] = dict(doc["jobs"]["bulkchange"])
+job["steps"] = [*job["steps"], {"run": "bash hack/pick-upgrade-baseline.sh"}]
+yaml.safe_dump(doc, open(sys.argv[2], "w"))
+PY
+  rc=0; out="$(check_workflow_shape "$tmp/repick.yml")" || rc=$?
+  if [[ "$rc" -ne 1 || "$out" != *"bulkchange job calls the baseline picker outside scope." ]]; then
+    echo "SELF-TEST FAILED: the planted bulkchange picker was not rejected: $out" >&2
+    return 1
+  fi
+  echo "    a second baseline pick in bulkchange is REFUSED"
+
   # Exercise the real scope and reporter on the same migration, changing only
   # draft state. No network calls, including on a rerun with stale event data.
   python3 -I - "$WORKFLOW" "$tmp" "$BASH" <<'PY'
-import os, pathlib, subprocess, sys, yaml
+import os, pathlib, re, subprocess, sys, yaml
 jobs = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]
-decide = jobs["scope"]["steps"][-1]
-report = jobs["upgrade-gate"]["steps"][0]["run"]
-if jobs["drill"]["if"] != "needs.scope.outputs.run == 'true'" or jobs["upgrade-gate"]["if"] != "always()":
-    sys.exit("unexpected drill or reporter condition")
+decide = next(step for step in jobs["scope"]["steps"] if step.get("id") == "decide")
+gate = jobs["upgrade-gate"]
+queue_jobs = {"target", "claims_cd", "claims_store", "attributes", "bulkchange"}
+if gate["if"] != "always()" or set(gate["needs"]) != {"scope", "drill", "claims"} | queue_jobs:
+    sys.exit("required check must judge scope and every upgrade runner")
+report = gate["steps"][-1]
+if report["env"]["NEEDS"] != "${{ toJSON(needs) }}" or "cmd/upgradeverdict/main.go" not in report["run"]:
+    sys.exit("reporter must receive the actual direct dependencies")
+for runner in sorted(queue_jobs | {"drill", "claims"}):
+    condition = "needs.scope.outputs.run == 'true'"
+    if runner in queue_jobs:
+        condition += " && needs.scope.outputs.layout == 'queue'"
+    job = jobs[runner]
+    if job["needs"] != "scope" or job["if"] != condition or job["runs-on"] != "ubuntu-latest":
+        sys.exit(f"{runner} must start directly after scope on a standard runner when selected")
+
+# Pin where each phase is actually selected. The cluster verdict separately
+# requires successful outcomes for the selected phases.
+data = "env.DC_UPGRADE_MODE == 'data'"
+drill = "github.job == 'drill'"
+claims = "startsWith(github.job, 'claims')"
+standard = "env.UPGRADE_LAYOUT == 'standard'"
+selectors = {
+    "seed": f"{drill} || {data}",
+    "egress": drill,
+    "shadow_seed": f"inputs.candidate && {drill}",
+    "shadow_verify": f"inputs.candidate && {drill}",
+    "bulkroll": "inputs.candidate",
+    **dict.fromkeys(("before", "roll", "logins", "after", "verify_rows"), data),
+    **dict.fromkeys(("readsweep", "tablesweep"), f"{data} && ({drill} || {claims})"),
+    "claims_phase": f"{claims} && {data}",
+    **dict.fromkeys(("controls", "operator", "infra", "oldpods", "executor", "stringmetric"), f"{drill} && {data}"),
+    **dict.fromkeys(("review_seed", "attrlock", "attrguard", "reviewroll"),
+                    f"{data} && (github.job == 'attributes' || ({drill} && {standard}))"),
+    "bulkchange": f"{data} && (github.job == 'bulkchange' || ({drill} && {standard}))",
+    **dict.fromkeys(("recreate", "controlverify"), f"{drill} && env.DC_UPGRADE_MODE == 'recreate'"),
+    "rig_selftest": f"{drill} || {standard}",
+}
+by_id = {step.get("id"): step for step in jobs["drill"]["steps"]}
+for phase, condition in selectors.items():
+    if by_id.get(phase, {}).get("if") != condition:
+        sys.exit(f"phase {phase} must run under {condition}")
+
+# 🔴 A STEP'S OWN `env:` IS IN SCOPE WHEN ITS OWN `if:` IS EVALUATED. A step that sets
+# UPGRADE_LAYOUT: '' for its command and gates itself on `env.UPGRADE_LAYOUT == 'standard'`
+# reads its own empty value, so the gate is false on every job that would have passed it
+# (the standard-layout `claims` job skipped rig_selftest and the gate went red). Clear a
+# variable inside the command (`env NAME= cmd`), never in the step env, when the step's
+# condition reads it.
+for name, job in jobs.items():
+    for step in job.get("steps", []):
+        own = set((step.get("env") or {}).keys())
+        read = set(re.findall(r"\benv\.([A-Za-z_][A-Za-z0-9_]*)", f"{step.get('if', '')} {step.get('continue-on-error', '')}"))
+        if own & read:
+            sys.exit(f"{name}: step {step.get('name') or step.get('id')!r} sets {sorted(own & read)} in its own env, "
+                     "which its own if/continue-on-error reads; the step would see its own value")
+
+# A job that runs the drill's steps must run them under the drill's job-level env: the steps read
+# KIND_SHA256, KIND_VERSION and DC_CI_KO_RETRY from it, and an empty one fails the kind checksum.
+for name, job in jobs.items():
+    if name != "drill" and job.get("steps") == jobs["drill"]["steps"] and job.get("env") != jobs["drill"].get("env"):
+        sys.exit(f"{name} runs the drill's steps without the drill's job-level env")
 if not any("DC_UPGRADE_PREBUILD=head-" in step.get("run", "") for step in jobs["drill"]["steps"]):
     sys.exit("source builds must hand off the run-specific target")
-stub = """
-gh() {
-    if [[ "$*" == */files ]]; then
-        echo '[[{"status":"modified","filename":"backend/services/example/schema/migration.go"}]]'
-    else
-        echo "$LIVE"
-    fi
-}
-"""
+# The scope calls `hack/ci-retry.sh gh ...`, which execs a gh from PATH and so never sees a shell
+# function: stub gh as an executable first on PATH, and answer nothing else.
+bindir = pathlib.Path(sys.argv[2]) / "bin"
+bindir.mkdir(exist_ok=True)
+fake = bindir / "gh"
+fake.write_text("""#!/usr/bin/env bash
+if [[ "$*" == */files ]]; then
+    echo '[[{"status":"modified","filename":"backend/services/example/schema/migration.go"}]]'
+elif [[ "$*" == *pulls/* ]]; then
+    echo "$LIVE"
+else
+    echo "unexpected gh call: $*" >&2; exit 1
+fi
+""", encoding="utf-8", newline="\n")
+fake.chmod(0o755)
+stub = ""
 out = pathlib.Path(sys.argv[2]) / "scope"
 for event, payload, live, call, want in [
     ("pull_request", "true", "true", "", "deferred"),
@@ -573,20 +731,65 @@ for event, payload, live, call, want in [
     ("pull_request", "true", "unknown", "", "true"),
     ("pull_request", "true", "true", "false", "true"),
     ("merge_group", "true", "true", "", "true"),
+    ("merge_group", "true", "true", "false", "true"),
+    ("workflow_dispatch", "true", "true", "", "true"),
+    ("push", "true", "true", "", "true"),
 ]:
     env = dict(os.environ, EVENT=event, PR="1", GITHUB_REPOSITORY="test/repo", LIVE=live,
-               PAYLOAD_DRAFT=payload, CALL_BUILD=call, GITHUB_OUTPUT=str(out), RUNNER_TEMP=sys.argv[2])
+               PAYLOAD_DRAFT=payload, CALL_BUILD=call, GITHUB_OUTPUT=str(out), RUNNER_TEMP=sys.argv[2],
+               MERGE_HEAD="", MERGE_REF="",
+               PATH=str(bindir) + os.pathsep + os.environ["PATH"])
     out.write_text("")
     subprocess.run([sys.argv[3], "-c", stub + decide["run"]], env=env, check=True,
                    stdin=subprocess.DEVNULL, timeout=30)
-    if out.read_text().strip() != "run=" + want:
+    layout = "queue" if event == "merge_group" and not call else "standard"
+    if sorted(out.read_text().splitlines()) != ["layout=" + layout, "run=" + want]:
         sys.exit(f"wrong drill plan for {event}/{payload}/{live}/{call}: {out.read_text()}")
-for wanted, result, code in [("deferred", "skipped", 1), ("true", "failure", 1),
-                             ("true", "skipped", 1), ("true", "success", 0), ("false", "skipped", 0)]:
-    env = dict(os.environ, SCOPE="success", WANTED=wanted, DRILL=result)
-    if subprocess.run([sys.argv[3], "-c", report], env=env, stdout=subprocess.PIPE,
-                      stdin=subprocess.DEVNULL, timeout=30).returncode != code:
-        sys.exit(f"wrong upgrade verdict for {wanted}/{result}")
+
+# The claims runner's wait for the image handoff: one "<builder status> <artifacts>" answer a round.
+wait = next(s["run"] for s in jobs["claims"]["steps"] if s.get("name", "").startswith("Wait for this attempt"))
+stub = """
+set -e
+sleep() { printf x >> "$ROUNDS"; }
+gh() {
+    local n; n="$(wc -c < "$ROUNDS")"
+    [[ "$n" -lt 30 ]] || { echo "still waiting" >&2; kill "$$"; }
+    set -- "$*" $(sed -n "$((n + 1))p" <<<"$ANSWERS")
+    case "$1" in
+        *"/attempts/$GITHUB_RUN_ATTEMPT/jobs"*"$BUILDER"*) set -- "$2" ;;
+        *"artifacts?name=target-1-$GITHUB_RUN_ATTEMPT "*) set -- "$3" ;;
+        *) echo "wrong request: $1" >&2; kill "$$" ;;
+    esac
+    case "$1" in
+        error) return 1 ;;
+        absent) return 0 ;;
+        *) echo "$1" ;;
+    esac
+}
+"""
+rounds = pathlib.Path(sys.argv[2]) / "rounds"
+for layout, builder in [("queue", "target"), ("standard", "drill")]:
+    for attempt, answers, code, waits, reason in [
+        ("1", "absent 0\nin_progress 1", 0, 1, ""),
+        ("2", "in_progress 0\nin_progress 1", 0, 1, ""),
+        ("2", "completed 1", 0, 0, ""),
+        ("2", "error 0\nin_progress error\nerror 1", 0, 2, ""),
+        ("2", "in_progress 0\ncompleted 0", 1, 1, "ended without handing over a target"),
+        ("2", "in_progress 2", 1, 0, "Unexpected artifact count"),
+        # A builder that is merely slow to be listed is waited for; only a lasting absence fails.
+        ("2", "\n".join(["absent 0"] * 11 + ["in_progress 1"]), 0, 11, ""),
+        ("2", "\n".join(["absent 0"] * 11 + ["error error"] + ["absent 0"] * 11 + ["in_progress 1"]), 0, 23, ""),
+        ("2", "\n".join(["absent 0"] * 12), 1, 11, f"The {builder} job is absent from attempt 2"),
+        ("1", "\n".join(["absent 0"] * 12 + ["in_progress 1"]), 0, 12, ""),
+    ]:
+        rounds.write_text("")
+        env = dict(os.environ, GITHUB_REPOSITORY="test/repo", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT=attempt,
+                   ANSWERS=answers, ROUNDS=str(rounds), UPGRADE_LAYOUT=layout, BUILDER=builder)
+        result = subprocess.run([sys.argv[3], "-c", stub + wait], env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=30)
+        if (result.returncode, len(rounds.read_text())) != (code, waits) or reason not in result.stdout:
+            sys.exit(f"wrong {layout} image wait for {answers!r}: exit {result.returncode} after "
+                     f"{len(rounds.read_text())} waits\n{result.stdout}{result.stderr}")
 PY
 
   # --- claim 3: the decision -------------------------------------------------
@@ -651,7 +854,10 @@ JSON
 
   # Each added class must RUN as itself (one file per call, so nothing else can carry it).
   local f
-  for f in backend/services/mcp/go.mod go.work.sum backend/k8s/controllers/instance_controller.go \
+  for f in .github/workflows/upgrade-gate.yml .github/actions/docker-mirror/action.yml \
+           .github/actions/download-artifact-retry/download.mjs \
+           .github/actions/setup-tofu/action.yml backend/fleet/tofurun/image/Dockerfile hack/ci-setup-tofu.sh \
+           hack/check-upgrade-gate-paths.sh backend/services/mcp/go.mod go.work.sum backend/k8s/controllers/instance_controller.go \
            backend/core/config/instance.go backend/services/device-state/config/config.go \
            backend/core/kv/buckets.go backend/services/user-management/schema/seed.go \
            backend/core/secrets/escrow/escrow.go backend/core/natsauth/x.go \
@@ -684,12 +890,79 @@ JSON
   [ "$out" = "run=true" ] || { echo "SELF-TEST FAILED: a failed classifier did not fail safe (got '$out')" >&2; return 1; }
   echo "    a classifier that fails FAILS SAFE and runs the drill"
 
+  out="$(printf 'backend/services/mcp/odd\nname.go\0' | match_changed --match-git 2>/dev/null)"
+  [[ "$out" == run=true ]] || { echo "SELF-TEST FAILED: unusual Git filename skipped the drill" >&2; exit 1; }
+
+  # The queue's real shapes, built as commits: main M, a gated entry A stacked on it, an
+  # inert entry B stacked on A (B's event base_sha is A's head). Invalid refs, a partial
+  # diff and a main that cannot be read must all run the drill.
+  (
+    cd "$tmp"
+    git init -q -b main
+    git config user.name self-test
+    git config user.email self-test@example.invalid
+    git config commit.gpgsign false
+    mkdir -p docs hack
+    touch hack/upgrade-rig.sh
+    git add hack
+    git commit -qm main-base
+    M="$(git rev-parse HEAD)"
+    git checkout -q -b queue
+    git rm -q hack/upgrade-rig.sh
+    git commit -qm gated-A
+    A="$(git rev-parse HEAD)"
+    touch docs/example.md
+    git add docs
+    git commit -qm inert-B
+    B="$(git rev-parse HEAD)"
+    # THE STACKED CASE. B alone (base_sha = A) is inert, which is the hole; from main the
+    # group holds A, so the drill must run.
+    [[ "$(git diff --no-renames --name-only -z "$A" "$B" | match_changed --match-git 2>/dev/null)" == run=false ]] ||
+      { echo "SELF-TEST FAILED: the stacked fixture is not inert beyond base_sha" >&2; exit 1; }
+    [[ "$(match_merge_group "$B" main 2>/dev/null)" == run=true ]] ||
+      { echo "SELF-TEST FAILED: an inert entry stacked on a gated one skipped the drill" >&2; exit 1; }
+    # Docs-only group directly on main skips.
+    git checkout -q -b docsonly "$M"
+    mkdir -p docs
+    echo x > docs/only.md
+    git add docs
+    git commit -qm docs-only
+    [[ "$(match_merge_group "$(git rev-parse HEAD)" main 2>/dev/null)" == run=false ]] ||
+      { echo "SELF-TEST FAILED: docs-only merge group on main did not skip" >&2; exit 1; }
+    # Main advanced to include A (A merged elsewhere): only B's own change is left, so it skips.
+    git branch -f main "$A"
+    [[ "$(match_merge_group "$B" main 2>/dev/null)" == run=false ]] ||
+      { echo "SELF-TEST FAILED: a group whose gated entry already merged still ran" >&2; exit 1; }
+    git branch -f main "$M"
+    # Cannot decide: bad head, empty or unknown main ref, no merge base, partial diff.
+    for args in "" "1111111111111111111111111111111111111111 main" "$B" "$B nosuchref" "main main"; do
+      # shellcheck disable=SC2086
+      [[ "$(match_merge_group $args 2>/dev/null)" == run=true ]] ||
+        { echo "SELF-TEST FAILED: undecidable merge group ('$args') skipped" >&2; exit 1; }
+    done
+    git checkout -q --orphan unrelated
+    git commit -qm unrelated --allow-empty
+    [[ "$(match_merge_group "$(git rev-parse HEAD)" main 2>/dev/null)" == run=true ]] ||
+      { echo "SELF-TEST FAILED: a group with no merge base with main skipped" >&2; exit 1; }
+    # Return a plausible harmless path and then fail, as a partial diff can do.
+    git() {
+      if [[ "$1" == diff ]]; then
+        printf 'docs/example.md\0'
+        return 1
+      fi
+      command git "$@"
+    }
+    [[ "$(match_merge_group "$B" main 2>/dev/null)" == run=true ]] ||
+      { echo "SELF-TEST FAILED: partial git diff skipped the drill" >&2; exit 1; }
+  )
+  echo "    whole merge groups use the same path list and fail toward running"
   echo "SELF-TEST PASSED"
 }
 
 case "${1:-}" in
   "")               check ;;
   --match-changed|--match-pr-files) match_changed "$1" ;;
+  --match-merge-group) match_merge_group "${2:-}" "${3:-}" ;;
   --self-test)      self_test ;;
   *)                usage ;;
 esac

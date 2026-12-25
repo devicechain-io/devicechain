@@ -7,6 +7,8 @@
 // severity is also spelled out as text/aria so the signal never reads on hue alone (a
 // color-blind or screen-reader viewer still gets it). At zero it stays muted.
 
+import { DeviceDrill } from '../device-drill';
+
 import {
   type AlarmStreamState,
   css,
@@ -16,6 +18,7 @@ import {
   fontVar,
   optString,
   spaceVar,
+  useElementSize,
   useSeverityColors,
   useStickyChars,
   useWidgetScale,
@@ -23,8 +26,9 @@ import {
   type WidgetProps,
 } from '@devicechain/widget-sdk';
 
-import { highestSeverity, severityColor, severityLabel } from './severity';
+import { activeAlarmSeverity, highestSeverity, severityColor, severityLabel } from './severity';
 import { alarmStrings } from '../alarm-strings';
+import { LevelEmpty } from '../level-readout';
 
 // The caption under the count (11 px text plus its 6 px margin). It always shows -- it names
 // the worst severity -- so the count is fitted to what is left rather than pushing it out.
@@ -33,9 +37,11 @@ export const ALARM_COUNT_CAPTION_ROOM_PX = 20;
 // Rendered INSIDE the frame: the widget scale is the frame's content column, which is only in
 // context below the frame.
 function AlarmCountBody({ data }: { data: AlarmStreamState }) {
-  const { size, scale } = useWidgetScale();
+  const { size, scale, px } = useWidgetScale();
+  const [captionRef, captionSize] = useElementSize<HTMLDivElement>();
   const severity = useSeverityColors();
   const { total, alarms, loading } = data;
+  const partial = total > alarms.length;
 
   const worst = highestSeverity(alarms.map((a) => a.severity));
   // At zero (or before any alarm is loaded) stay neutral; otherwise take the worst
@@ -47,9 +53,10 @@ function AlarmCountBody({ data }: { data: AlarmStreamState }) {
   const chars = useStickyChars(display.length);
   const floor = Math.round(FIT_MIN_FONT_PX * scale);
   const measured = size.width > 0 && size.height > 0;
+  const captionRoom = Math.max(ALARM_COUNT_CAPTION_ROOM_PX * scale, captionSize.height + px('space-1'));
   const valueFont = measured
     ? fitValueFont(
-        { width: size.width, height: Math.max(1, size.height - ALARM_COUNT_CAPTION_ROOM_PX * scale) },
+        { width: size.width, height: Math.max(1, size.height - captionRoom) },
         chars,
         { floor },
       )
@@ -59,7 +66,10 @@ function AlarmCountBody({ data }: { data: AlarmStreamState }) {
   const strings = alarmStrings();
   const unit = strings.countUnit(total);
   const worstLabel = worst ? strings.severity[worst] ?? severityLabel(worst) : undefined;
-  const ariaLabel = strings.countLabel(total, alerting ? worstLabel : undefined);
+  const worstCaption = alerting && worstLabel
+    ? partial ? strings.worstLoaded(worstLabel) : strings.worst(worstLabel)
+    : undefined;
+  const ariaLabel = strings.countLabel(total, alerting ? worstLabel : undefined, partial ? worstCaption : undefined);
 
   return (
     <div
@@ -70,7 +80,7 @@ function AlarmCountBody({ data }: { data: AlarmStreamState }) {
         alignItems: 'center',
         height: '100%',
         boxSizing: 'border-box',
-        overflow: 'hidden',
+        overflow: measured && size.height < captionRoom + floor ? 'auto' : 'hidden',
         textAlign: 'center',
       }}
     >
@@ -88,7 +98,12 @@ function AlarmCountBody({ data }: { data: AlarmStreamState }) {
         {display}
       </div>
       <div
+        ref={captionRef}
+        data-alarm-count-caption=""
         style={{
+          maxWidth: '100%',
+          flexShrink: 0,
+          overflowWrap: 'anywhere',
           fontSize: fontVar('xs'),
           color: css('muted-foreground'),
           marginTop: spaceVar(1),
@@ -97,16 +112,17 @@ function AlarmCountBody({ data }: { data: AlarmStreamState }) {
         }}
       >
         <span>{unit}</span>
-        {alerting && worstLabel ? <span>{` · ${strings.worst(worstLabel)}`}</span> : null}
+        {worstCaption ? <span>{` · ${worstCaption}`}</span> : null}
       </div>
     </div>
   );
 }
 
 export function AlarmCount({ widget, data }: WidgetProps<AlarmStreamState>) {
-  return (
-    <WidgetFrame title={optString(widget.options, 'title')}>
-      <AlarmCountBody data={data} />
+  const frame = (
+    <WidgetFrame title={optString(widget.options, 'title')} severity={data.error == null && data.total > 0 ? activeAlarmSeverity(data.alarms) : undefined}>
+      {data.error != null ? <LevelEmpty message={alarmStrings().breakdown.failed} /> : <AlarmCountBody data={data} />}
     </WidgetFrame>
   );
+  return <DeviceDrill widget={widget}>{frame}</DeviceDrill>;
 }

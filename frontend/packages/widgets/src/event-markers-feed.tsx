@@ -61,6 +61,7 @@ import {
 import { eventMarkerStrings, type EventKind } from './event-markers-strings';
 import type { EventMarkersView } from './event-markers-types';
 import { useHeld } from './use-held';
+import { Disclosure } from './controls/disclosure';
 
 const DAY_MS = 86_400_000;
 
@@ -234,10 +235,7 @@ function EventList({
   other?: boolean;
 }) {
   return (
-    // A native disclosure: reachable and operable from the keyboard, with the canvas's tooltips
-    // as its pointer-and-touch counterpart.
-    <details data-chart-events-other={other ? '' : undefined}>
-      <summary style={{ cursor: 'pointer' }}>{label}</summary>
+    <Disclosure data-chart-events-other={other ? '' : undefined} label={label}>
       {/* The list scrolls past a few rows, so it takes focus: a keyboard can only scroll what it can reach. */}
       <ul tabIndex={0} aria-label={label} style={{ margin: 0, padding: 0, listStyle: 'none', maxHeight: 96, overflowY: 'auto' }}>
         {[...events].reverse().map((e) => (
@@ -258,6 +256,6 @@ function EventList({
           </li>
         ))}
       </ul>
-    </details>
+    </Disclosure>
   );
 }

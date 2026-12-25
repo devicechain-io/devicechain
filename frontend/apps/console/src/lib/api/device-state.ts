@@ -5,7 +5,7 @@
 import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/device-state';
 import { isForbiddenError } from '@/lib/api/errors';
-import { refusedAsUnserved, unservedField } from '@/lib/api/rolling-upgrade';
+import { refusedAsUnserved, unservedField, unservedInputField } from '@/lib/api/rolling-upgrade';
 import type {
   DeviceStatesByDeviceTokenQuery,
   LatestMeasurementsQuery,
@@ -201,9 +201,56 @@ const DEVICE_STATE_COUNT = graphql(`
 // countDeviceStates counts the device-state rows whose active flag equals `active`, reading only
 // the pagination total of a one-row page. Devices that have never reported have no row and are
 // in neither count. Requires state:read.
-export async function countDeviceStates(active: boolean): Promise<number> {
+export async function countDeviceStates(active: boolean): Promise<number | undefined> {
   const data = await gql('device-state', DEVICE_STATE_COUNT, {
     criteria: { pageNumber: 1, pageSize: 1, active },
   });
-  return data.deviceStates.pagination.totalRecords ?? 0;
+  return data.deviceStates.pagination.totalRecords ?? undefined;
+}
+
+/** Which devices a presence-filtered list keeps: see {@link listDeviceStates}. */
+export type PresenceFilter = 'online' | 'offline' | 'disconnected';
+
+/** Thrown when the device-state that answered is older than the disconnected filter. */
+export class PresenceFilterUnavailable extends Error {}
+
+const DEVICE_STATES_PAGE = graphql(`
+  query DeviceStatesPage($criteria: DeviceStateSearchCriteria!) {
+    deviceStates(criteria: $criteria) {
+      results {
+        deviceToken
+      }
+      pagination {
+        pageStart
+        pageEnd
+        totalRecords
+      }
+    }
+  }
+`);
+
+const PRESENCE_SOURCE_REFUSAL = [unservedInputField('DeviceStateSearchCriteria', 'presenceSource')];
+
+/**
+ * One page of the device-state rows matching a presence filter, newest first, with the SERVER's
+ * total. Online is active; offline is inactive (silence and reported disconnects alike);
+ * disconnected is inactive and ASSERTED, a transport's own report. The filter runs where the
+ * rows live, so a page and its total are right at any page. Requires state:read.
+ */
+export async function listDeviceStates(opts: { pageNumber: number; pageSize: number; presence: PresenceFilter }) {
+  const { pageNumber, pageSize, presence } = opts;
+  const criteria = {
+    pageNumber,
+    pageSize,
+    active: presence === 'online',
+    // Omitted unless asked for, so every other filter still works against an older service.
+    ...(presence === 'disconnected' ? { presenceSource: 'ASSERTED' } : {}),
+  };
+  try {
+    const data = await gql('device-state', DEVICE_STATES_PAGE, { criteria });
+    return data.deviceStates;
+  } catch (err) {
+    if (refusedAsUnserved(err, PRESENCE_SOURCE_REFUSAL)) throw new PresenceFilterUnavailable();
+    throw err;
+  }
 }

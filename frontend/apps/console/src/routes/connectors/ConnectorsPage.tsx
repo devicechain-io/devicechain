@@ -31,7 +31,7 @@ import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useAuth } from '@/auth/AuthProvider';
 import { hasAuthority } from '@devicechain/client';
-import { errMessage, rowLinkProps, useReload } from '@/routes/common';
+import { errMessage, useReload } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 import { FormDrawer } from '@/components/registry';
 import {
@@ -40,6 +40,8 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
+  dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
 import { specForType } from './connectorSpec';
@@ -136,10 +138,12 @@ export default function ConnectorsPage() {
               {results.map((c) => (
                 <DataTableRow
                   key={c.token}
-                  {...rowLinkProps(() => navigate(`/connectors/${encodeURIComponent(c.token)}`))}
+                  {...dataTableLinkedRow}
                 >
                   <DataTableCell className="font-medium text-foreground">
-                    {c.name || c.token}
+                    <DataTableLink to={`/connectors/${encodeURIComponent(c.token)}`}>
+                      {c.name || c.token}
+                    </DataTableLink>
                   </DataTableCell>
                   <DataTableCell className="text-muted-foreground">{typeLabel(c.type)}</DataTableCell>
                   <DataTableCell className="max-w-xs truncate text-muted-foreground">

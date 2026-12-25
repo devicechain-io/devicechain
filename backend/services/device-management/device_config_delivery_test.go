@@ -79,7 +79,7 @@ func startDeliveryFixture(t *testing.T) *deliveryFixture {
 
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.Device{}, &model.DeviceType{}, &model.DeviceCredential{}, &model.DeviceReplacement{},
+	require.NoError(t, db.AutoMigrate(&model.Device{}, &model.DeviceESIM{}, &model.DeviceType{}, &model.DeviceCredential{}, &model.DeviceReplacement{},
 		&model.EntityAttribute{}, &model.AttributeGeneration{}, &model.EntityGroup{}, &model.IssuedGroupToken{}, &model.EntityGroupVersion{}, &model.EntityGroupMembership{},
 		&model.EntityGroupFacetRef{}, &model.EntityRelationship{}, &model.PendingOwnershipFact{}, &model.PendingEntityDeletion{}, &model.PendingAlarmEvent{}, &model.Alarm{},
 		&model.DeviceProfile{}, &model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{}, &model.DeviceProfileActivation{}, &model.MetricDefinition{}, &model.CommandDefinition{},
@@ -320,6 +320,38 @@ func TestConfigurationDeliveryLoop(t *testing.T) {
 	require.Eventually(t, func() bool { return !configState(t, ctx, "dev").Pending }, 10*time.Second, 20*time.Millisecond)
 	require.NotNil(t, configState(t, ctx, "dev").Reported.LastSyncAt)
 	require.Empty(t, f.letters(t), "a healthy loop wrote a dead letter")
+}
+
+// The timestamp comes from JetStream even when the first transaction fails and
+// the consumer has to rerun the operation under a store hold.
+func TestESIMInventoryKeepsBrokerTimeAcrossHold(t *testing.T) {
+	f := startDeliveryFixture(t)
+	ctx := seedConfiguredDevice(t, "acme", "dev")
+	db := Api.RDB.DB(ctx)
+	var blocked atomic.Bool
+	blocked.Store(true)
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:hold_esim", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*model.DeviceESIM); ok && blocked.Load() {
+			tx.AddError(holdtest.DiskFull)
+		}
+	}))
+	js, err := f.nc.JetStream()
+	require.NoError(t, err)
+	subject := messaging.DeviceScopedSubject(f.instance, "acme", streams.DeviceReports, "dev")
+	ack, err := js.Publish(subject, []byte(`{"v":1,"kind":"esim.inventory","credentials":{"iccid":"8947010000123456784"}}`))
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		return testutil.ToFloat64(DeviceReportsConsumer.Hold.Held.(prometheus.Gauge)) == 1
+	}, 10*time.Second, 20*time.Millisecond)
+	original, err := js.GetMsg(ack.Stream, ack.Sequence)
+	require.NoError(t, err)
+	blocked.Store(false)
+	require.Eventually(t, func() bool {
+		rows, err := Api.DevicesByToken(ctx, []string{"dev"})
+		return err == nil && len(rows) == 1 && rows[0].ESIM.ObservedAt != nil &&
+			rows[0].ESIM.ObservedAt.Equal(original.Time.Truncate(time.Microsecond))
+	}, 10*time.Second, 20*time.Millisecond)
+	require.Empty(t, f.letters(t))
 }
 
 func TestAForwardedReportHeldThroughReuseCannotUpdateTheReplacement(t *testing.T) {

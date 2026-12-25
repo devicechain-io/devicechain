@@ -28,9 +28,19 @@ import (
 // its path opens. A statement that fails is still counted: a fence read that errors
 // (an unreadable fence) is still a trip to the database.
 //
+// One statement is NOT counted: sqlite's read of the keys a column-array upsert is about to
+// write (rdb.ColumnTable.UpsertFresh), which begins with SQLiteFreshRead. It stands in for
+// what Postgres answers inside the upsert itself (RETURNING xmax), so the production path
+// never issues it, and counting it would make every sqlite count a statement more than the
+// Postgres one it is a proxy for.
+//
 // It starts ARMED. A disarmed counter returns from Trace without rendering the SQL,
 // because rendering it (the fc callback, which runs the dialect's Explain) is CPU that
 // must not land inside a timed benchmark loop.
+// SQLiteFreshRead begins sqlite's stand-in read for UpsertFresh (core/rdb keeps the same
+// text, and a test there pins the two together).
+const SQLiteFreshRead = "/* sqlite stand-in for RETURNING xmax */"
+
 type StatementCounter struct {
 	// Marker is the substring that makes a statement "marked".
 	Marker string
@@ -71,8 +81,12 @@ func (c *StatementCounter) Trace(_ context.Context, _ time.Time, fc func() (stri
 	if !c.armed.Load() {
 		return
 	}
+	sql, _ := fc()
+	if strings.HasPrefix(sql, SQLiteFreshRead) {
+		return
+	}
 	c.all.Add(1)
-	if sql, _ := fc(); c.Marker != "" && strings.Contains(sql, c.Marker) {
+	if c.Marker != "" && strings.Contains(sql, c.Marker) {
 		c.marked.Add(1)
 		if c.recording.Load() {
 			c.mu.Lock()

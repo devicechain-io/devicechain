@@ -30,7 +30,7 @@ func queueBroker(t *testing.T) (*nats.Conn, nats.JetStreamContext) {
 	nc, err := nats.Connect(srv.ClientURL())
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
-	js, err := nc.JetStream()
+	js, err := testJetStream(nc)
 	require.NoError(t, err)
 	return nc, js
 }

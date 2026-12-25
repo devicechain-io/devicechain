@@ -14,7 +14,7 @@ import (
 func TestControlAdmissionPolicyRevisionAndTenantIsolation(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
-	require.NoError(t, s.sys(ctx).AutoMigrate(&ControlAdmissionPolicyRevision{}))
+	require.NoError(t, s.sys(ctx).AutoMigrate(&ControlAdmissionPolicyRevision{}, &journalRequest{}))
 	for _, tenant := range []string{"a", "b"} {
 		require.NoError(t, s.sys(ctx).Create(&Tenant{Token: tenant, Enabled: true}).Error)
 	}

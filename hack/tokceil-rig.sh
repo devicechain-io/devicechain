@@ -129,14 +129,16 @@ https_port="${DC_TOKCEIL_RIG_HTTPS_PORT:-19643}"
 interval="${DC_TOKCEIL_RIG_INTERVAL:-10}"
 [[ "$interval" =~ ^[1-9][0-9]*$ ]] || fail 'sampling interval must be a positive number of seconds'
 [[ "$https_port" =~ ^[0-9]{1,5}$ ]] || fail 'invalid HTTPS port'
-state="${DC_TOKCEIL_RIG_STATE:-$root/.run/tokceil-rig}"
+state="$root/.run/tokceil-rig"
+[[ "$cluster" == dc-tokceil ]] || state+="-$cluster"
+state="${DC_TOKCEIL_RIG_STATE:-$state}"
 mkdir -p "$state"
 state="$(cd "$state" && pwd)"
 kubeconfig="$(winpath "$state/kubeconfig")"
 export KUBECONFIG="$kubeconfig"
 exe=""
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) exe=.exe ;; esac
-dcctl="$root/backend/cli/build/dcctl$exe"
+dcctl="${DC_RIG_STAMPED_CLI:-$root/backend/cli/build/dcctl$exe}"
 rec="${HOME:?}/.devicechain/instances/$instance/instance.json"
 python_image="python:3.12-slim@sha256:aa943ce411423c7582288f18707ff66eddcbaeb510502d747a72aeb34f30d159"
 mosquitto_image="eclipse-mosquitto:2@sha256:860aeb5d63ce509508f6dcfb2bc8a1c1dd2bc60555b562b45ce90e52d8dabb0f"
@@ -144,12 +146,14 @@ mosquitto_image="eclipse-mosquitto:2@sha256:860aeb5d63ce509508f6dcfb2bc8a1c1dd2b
 # Reuse the existing curl pin and output scrubbing conventions.
 # shellcheck source=lib/area-rig.sh
 source "$root/hack/lib/area-rig.sh"
+# shellcheck source=lib/rig-registry.sh
+source "$root/hack/lib/rig-registry.sh"
 # shellcheck source=lib/instance-storage-receipt.sh
 source "$root/hack/lib/instance-storage-receipt.sh"
 k() { MSYS_NO_PATHCONV=1 kubectl --kubeconfig "$kubeconfig" --context "$context" "$@"; }
 ns() { k -n "$namespace" "$@"; }
 cluster_uid() { k --request-timeout=10s get ns kube-system -o jsonpath='{.metadata.uid}'; }
-cluster_exists() { grep -Fxq -- "$cluster" <<<"$1"; }
+cluster_exists() { grep -Fxq -- "$cluster" <<<"${1//$'\r'/}"; }
 own_cluster() {
   local uid
   [[ -s "$state/cluster-uid" && -s "$state/kubeconfig" ]] || fail 'missing rig private cluster identity'
@@ -253,23 +257,16 @@ EOF
 }
 
 init_cluster() {
-  local clusters uid
-  clusters="$(kind get clusters)"
-  if cluster_exists "$clusters"; then
-    own_cluster
-    if k get ns "$namespace" >/dev/null 2>&1; then
-      own_instance
-      return
-    fi
-  else
-    [[ ! -e "$rec" ]] || fail "dcctl already has a record for $instance; pick another instance name"
-    cat >"$state/kind.yaml" <<EOF
+  local uid
+  rig_registry_prepare "$cluster"
+  [[ ! -e "$rec" ]] || fail "dcctl already has a record for $instance; pick another instance name"
+  kind create cluster --name "$cluster" --kubeconfig "$kubeconfig" --config - --wait 120s --retain <<EOF
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 containerdConfigPatches:
   - |-
     [plugins."io.containerd.grpc.v1.cri".registry.mirrors."localhost:5000"]
-      endpoint = ["http://kind-registry:5000"]
+      endpoint = ["http://$cluster-registry:5000"]
 nodes:
   - role: control-plane
     extraPortMappings:
@@ -277,11 +274,13 @@ nodes:
         hostPort: $https_port
         listenAddress: "127.0.0.1"
 EOF
-    kind create cluster --name "$cluster" --kubeconfig "$kubeconfig" --config "$(winpath "$state/kind.yaml")" --wait 120s
-    uid="$(cluster_uid)"
-    [[ -n "$uid" ]] || fail 'cannot identify the new cluster'
-    printf '%s\n' "$uid" >"$state/cluster-uid"
-  fi
+  uid="$(cluster_uid)"
+  [[ -n "$uid" ]] || fail 'cannot identify the new cluster'
+  printf '%s
+' "$uid" >"$state/cluster-uid"
+  rig_registry_start "$cluster" "$root"
+  rig_registry_attach "$cluster"
+  rig_registry_load "$cluster"
 }
 
 stage_fixtures() {
@@ -333,27 +332,24 @@ cmd_up() {
   [[ -z "$(git -C "$root" status --porcelain --untracked-files=all -- backend deploy go.work go.work.sum)" ]] ||
     fail 'commit the instance build inputs before bringing up this rig'
   init_cluster
-  if k get ns "$namespace" >/dev/null 2>&1; then
-    [[ -s "$state/image-tag" && -s "$state/commit" && "$(cat "$state/commit")" == "$commit" ]] ||
-      fail 'existing instance is incomplete or belongs to another commit; use down then up'
-    green "$instance already built from $commit"
-    return
-  fi
-  [[ ! -e "$rec" ]] || fail "dcctl already has a record for $instance"
-  make -C "$(winpath "$root/backend/cli")" build >/dev/null
+  [[ -n "${DC_RIG_STAMPED_CLI:-}" ]] || make -C "$(winpath "$root/backend/cli")" build >/dev/null
+  # shellcheck disable=SC2154 # assigned by lib/rig-registry.sh
+  local image_args=(--registry "$rig_registry_ref")
   tag="tc-$(head_commit | cut -c1-8)-$(date -u +%Y%m%dT%H%M%SZ)"
-  # A bootstrap that failed after the prerequisites went in is retried without reinstalling them.
-  if [[ "$(cat "$state/installed" 2>/dev/null)" != "$(cat "$state/cluster-uid")" ]]; then
-    "$dcctl" install local --yes --cluster "$cluster" --no-monitoring --build --version "$tag" 2>&1 | scrub
-    cp "$state/cluster-uid" "$state/installed"
+  if [[ -n "${DC_RIG_STAMPED_CLI:-}" ]]; then
+    tag="${DC_RIG_STAMPED_TAG:?}"
+    image_args=()
+  else
+    rig_registry_build "$root" "$tag"
   fi
+  "$dcctl" install local --yes --cluster "$cluster" --no-monitoring "${image_args[@]}" --version "$tag" 2>&1 | scrub
   stage_fixtures
   ensure_clients
   ip="$(sink_ip)"
   for attempt in 1 2; do
     rc=0
     "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host "$instance.devicechain.test" \
-      --build --version "$tag" --profile full --enable-area lwm2m-ingest,sparkplug-ingest,ai-inference,outbound-connectors \
+      "${image_args[@]}" --version "$tag" --profile full --enable-area lwm2m-ingest,sparkplug-ingest,ai-inference,outbound-connectors \
       --values "$(winpath "$state/values.yaml")" --sparkplug-source "$(winpath "$state/sparkplug.json")"       --lwm2m-identities "$(winpath "$state/lwm2m-identities.json")" \
       --dev-allow-egress "$ip" 2>&1 | scrub | tee "$state/bootstrap.log" || rc=$?
     (( rc != 0 )) || break
@@ -367,7 +363,11 @@ cmd_up() {
   say "UP COMPLETE: sink http://echo.tokceil-sink.svc.cluster.local:8080 (/ai/ for provider calls)"
 }
 
-cmd_down() {
+cmd_down() (
+  need docker
+  local registry
+  registry="$(rig_registry_owned "$cluster")"
+  trap 'rig_registry_remove "$cluster" "$registry" || exit 1' EXIT
   local clusters
   need kind; need kubectl; need jq
   clusters="$(kind get clusters)"
@@ -375,14 +375,15 @@ cmd_down() {
     own_cluster
     if [[ -f "$rec" ]]; then
       own_instance
-      [[ -x "$dcctl" ]] || fail 'built dcctl is required to destroy the instance'
-      "$dcctl" destroy local "$instance" --yes 2>&1 | scrub
+      if [[ -x "$dcctl" ]]; then
+        "$dcctl" destroy local "$instance" --yes 2>&1 | scrub || say 'destroy failed; deleting the cluster anyway'
+      fi
     fi
     kind delete cluster --name "$cluster" --kubeconfig "$kubeconfig"
   fi
-  rm -f "$state/cluster-uid" "$state/kubeconfig" "$state/commit" "$state/image-tag" "$state/installed" "$state/lwm2m-identities.json"
+  rm -f "$state/cluster-uid" "$state/kubeconfig" "$state/commit" "$state/image-tag" "$state/lwm2m-identities.json"
   green 'cluster removed'
-}
+)
 
 out="" sites="" area_json="" batch_root="" leg_start="" sampler_pid="" probe_job="" scaled_from=""
 watch_pid="" watch_marker="" overlap_restore=""
@@ -436,6 +437,7 @@ prepare() {
   commit="$(build_inputs)"
   [[ -s "$state/image-tag" && -s "$state/commit" && "$(cat "$state/commit")" == "$commit" ]] ||
     fail 'instance build inputs differ from HEAD; use down then up'
+  rig_registry_load "$cluster"
   prepare_evidence
   tag="$(cat "$state/image-tag")"
   ns get deploy -o json | jq -e --argjson areas "$area_json" --arg tag "$tag" '
@@ -1028,29 +1030,27 @@ workflows_json() {
     group_by(.key) | map({key: .[0].key, value: all(.[]; .value)}) | from_entries' "$1"
 }
 
+# shellcheck disable=SC2154 # rig_registry_host is assigned by lib/rig-registry.sh
 client_ref() { # <name>: the local registry's digest for the rig-built client image
   local digest
   digest="$(curl -fsSI \
       -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
       -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
-      "http://$client_registry/v2/dc-tokceil-$1/manifests/local" |
+      "http://$rig_registry_host/v2/dc-tokceil-$1/manifests/local" |
     tr -d '\r' | awk -F': ' 'tolower($1) == "docker-content-digest" { print $2 }')"
-  [[ "$digest" == sha256:* ]] || fail "no digest for the rig-built $1 client image in $client_registry"
+  [[ "$digest" == sha256:* ]] || fail "no digest for the rig-built $1 client image in $rig_registry_host"
   printf '%s/dc-tokceil-%s@%s' "$client_registry" "$1" "$digest"
 }
 
 ensure_clients() {
   local name dir
   for name in tahu leshan; do
-    if curl -fsS "http://$client_registry/v2/dc-tokceil-$name/tags/list" 2>/dev/null | jq -e '.tags | index("local")' >/dev/null; then
-      continue
-    fi
     case "$name" in
       tahu) dir="$root/hack/conformance/client" ;;
       leshan) dir="$root/backend/services/lwm2m-ingest/interop/leshan-client" ;;
     esac
-    docker build -q -t "$client_registry/dc-tokceil-$name:local" "$(winpath "$dir")" >/dev/null
-    docker push -q "$client_registry/dc-tokceil-$name:local" >/dev/null
+    docker build -q -t "$rig_registry_host/dc-tokceil-$name:local" "$(winpath "$dir")" >/dev/null
+    docker push -q "$rig_registry_host/dc-tokceil-$name:local" >/dev/null
   done
   tahu_image="$(client_ref tahu)"
   leshan_image="$(client_ref leshan)"

@@ -35,7 +35,7 @@ func priorityAgent(t *testing.T) *Agent {
 	cfg := config.Configuration{
 		InstanceId: "test",
 		Local: config.LocalConfiguration{
-			ListenHost: "127.0.0.1", ListenPort: freePort(t), StoreDir: dctest.JetStreamStoreDir(t),
+			ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t),
 			SpoolMaxBytes: config.SpoolMinBytes,
 			Priority: config.PriorityConfiguration{
 				Rules: []config.PriorityRule{
@@ -56,7 +56,7 @@ func fill(t *testing.T, a *Agent, device string, n int) {
 	t.Helper()
 	body := fmt.Sprintf(`{"eventType":"measurement","values":{"blob":"%s"}}`, strings.Repeat("x", 60*1024))
 	for i := 0; i < n; i++ {
-		devicePublish(t, fmt.Sprintf("127.0.0.1:%d", a.cfg.Local.ListenPort), fmt.Sprintf("%s-%d", device, i),
+		devicePublish(t, a.mqttAddr(t), fmt.Sprintf("%s-%d", device, i),
 			"test/tenant1/devices/"+device+"/events", []byte(body))
 	}
 }

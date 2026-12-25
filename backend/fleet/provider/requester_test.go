@@ -25,15 +25,14 @@ import (
 )
 
 type memoryDelivery struct {
-	mu       sync.Mutex
-	op       opjournal.Operation
-	dispatch commitpoint.Dispatch
-	target   InventoryRecord
-	d        delivery
-	events   []opjournal.Change
-	saveErr  error
-	// Locked flags can differ from target (the unlocked eligibility read).
-	atReserve reservationFlags
+	mu        sync.Mutex
+	op        opjournal.Operation
+	dispatch  commitpoint.Dispatch
+	target    InventoryRecord
+	d         delivery
+	events    []opjournal.Change
+	saveErr   error
+	atReserve InventoryRecord
 }
 
 func (m *memoryDelivery) load(context.Context, string, string) (opjournal.Operation, commitpoint.Dispatch, delivery, error) {
@@ -67,9 +66,9 @@ func (m *memoryDelivery) save(_ context.Context, op opjournal.Operation, d *deli
 	return nil
 }
 
-func (m *memoryDelivery) reserve(ctx context.Context, op opjournal.Operation, d *delivery) error {
+func (m *memoryDelivery) reserve(ctx context.Context, op opjournal.Operation, d *delivery, target InventoryRecord) error {
 	m.mu.Lock()
-	blocked := m.atReserve.blocked()
+	blocked := !m.atReserve.stillManaged(target)
 	m.mu.Unlock()
 	if blocked {
 		return ErrStaleBinding
@@ -201,8 +200,9 @@ func newDelivery(t *testing.T, action string) *deliveryFixture {
 	dispatch := commitpoint.Dispatch{Operation: f.op.ID, DispatchedAt: at}
 	dispatch.Record, dispatch.RecordDigest, err = opjournal.CanonicalRequest(record)
 	require.NoError(t, err)
+	f.target.Adopted, f.target.managementDigest = true, "accepted-plan"
 	return &deliveryFixture{
-		memoryDelivery: &memoryDelivery{op: f.op, target: f.target, dispatch: dispatch},
+		memoryDelivery: &memoryDelivery{op: f.op, target: f.target, atReserve: f.target, dispatch: dispatch},
 		kube:           &scriptedAPI{enrollment: f.enrollment, instance: f.instance},
 		now:            at,
 	}
@@ -334,7 +334,6 @@ func TestDeliveryPreflight(t *testing.T) {
 	}{
 		{"disconnected", func(f *deliveryFixture) { f.target.Connected = false }},
 		{"unregistered", func(f *deliveryFixture) { f.target.EnrollmentVerified = false }},
-		{"observe only", func(f *deliveryFixture) { f.target.Adopted = true }},
 		{"deleting", func(f *deliveryFixture) { f.target.Deleting = true }},
 		{"expired", func(f *deliveryFixture) { f.now = f.now.Add(2 * time.Minute) }},
 		{"moving", func(f *deliveryFixture) { f.kube.moving = true }},
@@ -656,7 +655,7 @@ func TestDeliverySettlementOutlivesEligibility(t *testing.T) {
 	}{
 		{"deleting", func(f *deliveryFixture) { f.target.Deleting = true }},
 		{"disconnected", func(f *deliveryFixture) { f.target.Connected = false }},
-		{"observe only", func(f *deliveryFixture) { f.target.Adopted = true }},
+		{"observe only", func(f *deliveryFixture) { f.target.managementDigest = "" }},
 		{"expired", func(f *deliveryFixture) { f.now = f.now.Add(2 * time.Minute) }},
 		{"capability", func(f *deliveryFixture) {
 			f.kube.enrollment.Status.Capability.ExecutableActions = nil
@@ -689,13 +688,36 @@ func TestDeliverySettlementOutlivesEligibility(t *testing.T) {
 	require.Empty(t, f.events)
 }
 
-// Adoption or deletion after the unlocked eligibility read must stop the reservation.
+func TestDeliveryRequiresBothDecisionsBeforeClusterRead(t *testing.T) {
+	for _, action := range []string{"Upgrade", "Bootstrap"} {
+		for _, edit := range []func(*InventoryRecord){
+			func(r *InventoryRecord) { r.Adopted = false },
+			func(r *InventoryRecord) { r.managementDigest = "" },
+		} {
+			f := newDelivery(t, action)
+			edit(&f.target)
+			require.ErrorIs(t, f.reconcile(t.Context()), ErrStaleBinding)
+			require.Zero(t, f.kube.reads)
+			require.Zero(t, f.kube.creates)
+		}
+	}
+}
+
+// Losing either decision after the unlocked read must stop the reservation.
 func TestDeliveryReservationRechecksAdoption(t *testing.T) {
-	f := newDelivery(t, "Upgrade")
-	f.atReserve.Adopted = true
-	require.ErrorIs(t, f.reconcile(t.Context()), ErrStaleBinding)
-	require.Zero(t, f.kube.creates)
-	require.Zero(t, f.d.Revision)
+	for _, edit := range []func(*InventoryRecord){
+		func(r *InventoryRecord) { r.Adopted = false },
+		func(r *InventoryRecord) { r.managementDigest = "" },
+		func(r *InventoryRecord) { r.managementDigest = "another-plan" },
+		func(r *InventoryRecord) { r.Binding.InstanceUID = "replacement" },
+		func(r *InventoryRecord) { r.Generation++ },
+	} {
+		f := newDelivery(t, "Upgrade")
+		edit(&f.atReserve)
+		require.ErrorIs(t, f.reconcile(t.Context()), ErrStaleBinding)
+		require.Zero(t, f.kube.creates)
+		require.Zero(t, f.d.Revision)
+	}
 }
 
 func TestDeliveryReservationRechecksDeletion(t *testing.T) {

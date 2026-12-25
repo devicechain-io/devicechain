@@ -639,8 +639,124 @@ type UpdateRolloutTargetSearchResults {
     pagination: SearchResultsPagination!
 }
 
+"""Preview. Available artifact and the minimum trust for one assignment plan."""
+type OtaAssignmentEligibility {
+    """Immutable artifact row identifier, in decimal."""
+    artifactId: String!
+    """Token of the requested artifact."""
+    artifactToken: String!
+    """Verified content digest."""
+    digest: String!
+    """Device component to update."""
+    component: String!
+    """SIGNED or UNVERIFIED under the current assignment policy."""
+    minimumTrust: String!
+    """Token of the active signer recorded for approval, or empty for unsigned artifacts."""
+    signerToken: String!
+    """Profile tokens eligible for this artifact."""
+    compatibleProfiles: [String!]!
+}
+
+"""The immutable source, tenant epoch, device and approved artifact of an OTA reservation."""
+input OtaFleetRequest {
+    """Local source instance."""
+    sourceInstance: String!
+    """Decimal fleet operation ID."""
+    operationId: String!
+    """Decimal fleet line ID."""
+    lineId: String!
+    """Captured tenant purge epoch in RFC 3339, including the explicit zero for a first incarnation."""
+    tenantEpoch: String!
+    """Frozen device token."""
+    deviceToken: String!
+    """Decimal logical device incarnation."""
+    deviceIncarnation: String!
+    """Decimal physical unit generation, including zero for the original unit."""
+    unitGeneration: String
+    """Decimal artifact row ID."""
+    artifactId: String!
+    """Sealed artifact token."""
+    artifactToken: String!
+    """Approved content digest."""
+    digest: String!
+    """Approved device component."""
+    component: String!
+    """Approved minimum trust."""
+    minimumTrust: String!
+    """Approved signer token, or empty for an unsigned artifact."""
+    signerToken: String!
+}
+
+"""Durable decision for one reserved OTA line."""
+type OtaFleetDecision {
+    """Assignment token, or empty for a refusal."""
+    assignmentToken: String!
+    """Attempt token, or empty for a refusal."""
+    attemptToken: String!
+    """Machine-readable refusal, or empty for an assignment."""
+    refusalCode: String!
+    """Refusal detail, or empty for an assignment."""
+    refusalDetail: String!
+}
+
+"""Versioned reducer evidence for an exact OTA attempt."""
+type OtaFleetStatus {
+    """Current attempt state."""
+    state: String!
+    """Decimal evidence version."""
+    version: String!
+    """Receiver failure code, if present."""
+    failureCode: String!
+    """Receiver failure detail, if present."""
+    failureDetail: String!
+}
+
+"""
+Internal, and not for tenant use: update-management's reply to a replacement step, returned only
+after the step has committed.
+"""
+type OtaFleetUnitReceipt {
+    """Tenant of the step."""
+    tenant: String!
+    """Tenant purge epoch of the step, RFC 3339."""
+    tenantEpoch: String!
+    """Decimal logical device ID."""
+    deviceId: String!
+    """Decimal journal ID of the outgoing unit."""
+    expected: String!
+    """Decimal journal ID of the incoming unit."""
+    next: String!
+    """The replacement operation's UUID."""
+    operation: String!
+    """The service that answered."""
+    owner: String!
+    """Zero for a close, the incoming unit's journal ID for a release."""
+    generation: String!
+    """The physical routes the step covers."""
+    routes: [String!]!
+}
+
 """The update-management read operations."""
 type Query {
+    """Bound OTA peer only. Read the original attempt identified by a receipt."""
+    otaFleetAttemptStatus(
+        """The original sealed reservation."""
+        request: OtaFleetRequest!
+        """Assignment token from the receipt."""
+        assignmentToken: String!
+        """Attempt token from the receipt."""
+        attemptToken: String!
+    ): OtaFleetStatus
+    """Bound OTA peer only. Read a receipt without assigning an update."""
+    otaFleetReceipt(
+        """The original sealed reservation."""
+        request: OtaFleetRequest!
+    ): OtaFleetDecision
+    """Preview. Read-only assignment eligibility for device-management only."""
+    otaAssignmentEligibility(
+        """Token of the artifact to check."""
+        artifactToken: String!
+    ): OtaAssignmentEligibility!
     """Non-sensitive service identity (the deployed functional area)."""
     updateManagementInfo: ServiceInfo!
     """Look up an artifact by token. Requires artifact:read. Null when there is none in the caller's tenant."""
@@ -710,10 +826,59 @@ type Query {
         """
         criteria: UpdateRolloutTargetSearchCriteria!
     ): UpdateRolloutTargetSearchResults
+    """This store's claims readiness answer: whether firmware updates are closed for the tenant.
+    Only the platform's readiness caller may use it."""
+    controlAdmissionReadinessEvidence(
+        """Check this writer's evidence protocol without reading its store."""
+        probeOnly: Boolean!
+    ): ControlAdmissionReadinessEvidence!
 }
 
 """The update-management write operations."""
 type Mutation {
+    """
+    Internal, and not for tenant use: a step of device replacement between DeviceChain's own
+    services. Only the bound OTA peer may call it, and it is refused while unit enforcement is off.
+    Closes the outgoing unit's update work.
+    """
+    otaFleetUnitClose(
+        """The tenant of the replaced device. It must be the request's tenant."""
+        tenant: String!
+        """Captured tenant purge epoch in RFC 3339, including the explicit zero for a first incarnation."""
+        tenantEpoch: String!
+        """Decimal logical device ID."""
+        deviceId: String!
+        """Decimal journal ID of the outgoing unit, zero for the original unit."""
+        expected: String!
+        """Decimal journal ID of the incoming unit."""
+        next: String!
+        """The replacement operation's UUID."""
+        operation: String!
+    ): OtaFleetUnitReceipt!
+    """
+    Internal, and not for tenant use: a step of device replacement between DeviceChain's own
+    services. Only the bound OTA peer may call it, and it is refused while unit enforcement is off.
+    Admits the incoming unit after the replacement has committed.
+    """
+    otaFleetUnitRelease(
+        """The tenant of the replaced device. It must be the request's tenant."""
+        tenant: String!
+        """Captured tenant purge epoch in RFC 3339, including the explicit zero for a first incarnation."""
+        tenantEpoch: String!
+        """Decimal logical device ID."""
+        deviceId: String!
+        """Decimal journal ID of the outgoing unit, zero for the original unit."""
+        expected: String!
+        """Decimal journal ID of the incoming unit."""
+        next: String!
+        """The replacement operation's UUID."""
+        operation: String!
+    ): OtaFleetUnitReceipt!
+    """Bound OTA peer only. Record or replay the decision for a committed reservation."""
+    otaFleetHandoff(
+        """The original sealed reservation."""
+        request: OtaFleetRequest!
+    ): OtaFleetDecision!
     """
     Declare an artifact in the UPLOADING state. Requires artifact:write. The compatible
     profiles are checked against device-management, and the size against the artifact and
@@ -912,4 +1077,80 @@ type Mutation {
         """
         token: String!
     ): UpdateRollout!
+    """Report, close or reopen firmware updates for the request's tenant. Only the platform's
+    readiness caller may use it."""
+    controlFirmwareRoute(
+        """CHECK, CLOSE or OPEN."""
+        verb: String!
+        """Who asked."""
+        actor: String!
+        """Why."""
+        reason: String!
+    ): ControlFirmwareRoute!
+}
+
+"""One route outside per-process command send accounting."""
+type ControlRouteEvidence {
+    """Route checked by the owning store."""
+    route: String!
+    """Tenant setting requiring attention, and how many objects hold it. Never names one."""
+    subject: String!
+    """Whether previous sends have drained and the route is fenced against reopening."""
+    excluded: Boolean!
+}
+
+"""Proof of one part of a closed route, reported only while the closure stands."""
+type ControlRouteComponent {
+    """Route the part belongs to."""
+    route: String!
+    """Part of the route this store proves closed or clear."""
+    part: String!
+    """Generation of the closure or history record, as a decimal number."""
+    generation: String!
+    """SHA-256 digest of that record, base64 encoded."""
+    digest: String!
+    """Generation of the writer floor that keeps older releases out, as a decimal number."""
+    admissionGeneration: String!
+}
+
+"""Evidence for the platform's observe-only control admission readiness check."""
+type ControlAdmissionReadinessEvidence {
+    """Durable route observations from the full read. Empty on a capability probe."""
+    routes: [ControlRouteEvidence!]!
+    """Proven parts of closed routes, from the same read. Empty on a capability probe."""
+    routeComponents: [ControlRouteComponent!]!
+    """Tenant whose store was examined."""
+    tenant: String!
+    """Identity of the probed Kubernetes pod, when available."""
+    writerUID: String!
+    """Version of the writer's control admission capability protocol."""
+    writerProtocol: Int!
+    """Whether this writer supports enforcement across its write paths."""
+    canEnforce: Boolean!
+    """Command transports covered by enforcement, including retries and final handoff."""
+    transports: [String!]!
+    """Catalog status of this store's dormant claim guard."""
+    guard: String!
+    """Write paths with retained committed SHADOW observations."""
+    paths: [String!]!
+    """Locally observed policy revision, or empty when unavailable or stale."""
+    policyRevision: String!
+    """Identity of the current claim floor, or empty when unavailable."""
+    floor: String!
+    """Whether the command floor has a fresh corrective observation. Applies to command-delivery."""
+    floorCurrent: Boolean!
+    """Whether live dispatch effects have current verdicts. Applies to command-delivery."""
+    verdictsCurrent: Boolean!
+    """Whether the database refuses older writers. Applies to device-management and command-delivery; false here."""
+    writerFloorRaised: Boolean!
+}
+
+"""The state of the tenant's firmware route."""
+type ControlFirmwareRoute {
+    """OPEN, CLOSED, or WITHDRAWN: still refusing firmware work, but no longer evidence."""
+    state: String!
+    """Why a close or a reopen did not happen yet, or empty."""
+    note: String!
+    """When a route that is not open was closed, in RFC 3339 form, or empty."""
+    since: String!
 }

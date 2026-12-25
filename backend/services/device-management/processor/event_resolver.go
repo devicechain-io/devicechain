@@ -498,7 +498,7 @@ func (rez *EventResolver) deviceConstants(ctx context.Context, device *model.Dev
 	}
 	metadata := device.Metadata
 	if !device.MetadataRead() {
-		matches, err := rez.Api.DevicesByToken(ctx, []string{device.Token})
+		matches, err := model.DevicesByTokenForEvent(ctx, rez.Api, []string{device.Token})
 		if err != nil {
 			return nil, fmt.Errorf("reading the metadata of device %q for its calculated metrics: %w", device.Token, err)
 		}
@@ -538,7 +538,7 @@ func (rez *EventResolver) ResolveMeasurementsEventPayload(ctx context.Context, d
 		return nil, fmt.Errorf("can not resolve measurements payload. invalid unresolved payload type")
 	}
 	rmpayload := &resolvedevent.ResolvedMeasurementsPayload{}
-	rmsentries := make([]resolvedevent.ResolvedMeasurementsEntry, 0)
+	rmsentries := make([]resolvedevent.ResolvedMeasurementsEntry, 0, len(mpayload.Entries))
 	// Calculated metrics (ADR-082). A version with none — every profile without formulas —
 	// pays this one compare per event and nothing else: no sample is taken, no value parsed.
 	calculated := profile.CalculatedCount() > 0
@@ -573,6 +573,10 @@ func (rez *EventResolver) ResolveMeasurementsEventPayload(ctx context.Context, d
 		if calculated {
 			grp = findCalcGroup(&groups, occurred, len(rmsentries), profile, constants)
 		}
+		// What the sample's declared readings are stamped with, held in one allocation the
+		// entries point into rather than up to three per reading. Sized once, so no pointer
+		// into it is ever left behind by a growth.
+		var stamps []readingStamp
 		for mxkey, mxvalue := range umsentry.Measurements {
 			rmentry := resolvedevent.ResolvedMeasurementEntry{Name: mxkey, Value: mxvalue}
 			if def, declared := profile.Metric(mxkey); declared {
@@ -608,14 +612,17 @@ func (rez *EventResolver) ResolveMeasurementsEventPayload(ctx context.Context, d
 				// type are denormalized from that same snapshot definition here, so
 				// the persisted measurement is self-describing without ever resolving
 				// the classifier back to a (possibly edited/deleted) live definition.
-				id := uint64(def.ID())
-				rmentry.Classifier = &id
-				dataType := def.DataType()
-				rmentry.DataType = &dataType
-				if unit, ok := def.Unit(); ok {
-					rmentry.Unit = &unit
+				if stamps == nil {
+					stamps = make([]readingStamp, 0, len(umsentry.Measurements))
 				}
-				if model.MetricDataType(dataType) == model.MetricBoolean {
+				stamps = append(stamps, readingStamp{classifier: uint64(def.ID()), dataType: def.DataType()})
+				stamp := &stamps[len(stamps)-1]
+				rmentry.Classifier, rmentry.DataType = &stamp.classifier, &stamp.dataType
+				if unit, ok := def.Unit(); ok {
+					stamp.unit = unit
+					rmentry.Unit = &stamp.unit
+				}
+				if model.MetricDataType(stamp.dataType) == model.MetricBoolean {
 					rmentry.Value = normalizeBool(mxvalue)
 				}
 				if calculated {
@@ -700,6 +707,13 @@ func (rez *EventResolver) ResolveMeasurementsEventPayload(ctx context.Context, d
 	}
 	rmpayload.Entries = rmsentries
 	return rmpayload, nil
+}
+
+// readingStamp is what resolution stamps onto one declared reading from the published metric
+// definition.
+type readingStamp struct {
+	classifier     uint64
+	dataType, unit string
 }
 
 // instantKey is a sample's instant as a comparable map key.
@@ -1327,8 +1341,12 @@ func (rez *EventResolver) resolveDevice(ctx context.Context, unrez *esmodel.Unre
 			return nil, resolvedevent.PrincipalKind_UNKNOWN, uint(resolvedevent.FailureReason_Unauthenticated), perr
 		}
 		if presented != nil {
-			device, err := rez.Api.AuthenticateDevice(ctx, presented, time.Now())
-			if err != nil {
+			device, err := rez.Api.AuthenticateDevice(model.WithEventSourceUnit(ctx), presented, time.Now())
+			switch {
+			case err == nil:
+			case errors.Is(err, model.ErrCredentialReadInvalidated):
+				return nil, resolvedevent.PrincipalKind_UNKNOWN, uint(resolvedevent.FailureReason_ApiCallFailed), err
+			default:
 				return nil, resolvedevent.PrincipalKind_UNKNOWN, uint(resolvedevent.FailureReason_Unauthenticated), err
 			}
 			if unrez.Device != "" && unrez.Device != device.Token {
@@ -1343,7 +1361,7 @@ func (rez *EventResolver) resolveDevice(ctx context.Context, unrez *esmodel.Unre
 		}
 	}
 
-	matches, err := rez.Api.DevicesByToken(ctx, []string{unrez.Device})
+	matches, err := model.DevicesByTokenForEvent(ctx, rez.Api, []string{unrez.Device})
 	if err != nil {
 		return nil, resolvedevent.PrincipalKind_UNKNOWN, uint(resolvedevent.FailureReason_ApiCallFailed), err
 	}
@@ -1548,6 +1566,10 @@ func (rez *EventResolver) resolveEvent(ctx context.Context, unrez *esmodel.Unres
 		if result.Resolved != nil {
 			result.Resolved.SenderPrincipalKind = &kind
 			result.Resolved.SenderPrincipalId = principalId
+			if kind == resolvedevent.PrincipalKind_DEVICE_DIRECT && device.ConnectUnit.Bound {
+				generation := uint64(device.ConnectUnit.Generation)
+				result.Resolved.UnitGeneration = &generation
+			}
 			if disabled {
 				result.Resolved.SourceDeviceDisabled = true
 			}

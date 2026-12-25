@@ -8,14 +8,19 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	gql "github.com/graph-gophers/graphql-go"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // replaceDevice's guarantees split across layers, and these are the ones only the
@@ -47,8 +52,8 @@ func newReplacementWireCtx(t *testing.T, authorities ...auth.Authority) context.
 	if err := rdb.RegisterTokenGrammar(db); err != nil {
 		t.Fatalf("register token grammar: %v", err)
 	}
-	if err := db.AutoMigrate(&model.EntityGroupFacetRef{}, &model.DeviceType{}, &model.Device{},
-		&model.DeviceCredential{}, &model.DeviceReplacement{}, &model.DeviceAlias{}); err != nil {
+	if err := db.AutoMigrate(&rdb.PurgedTenant{}, &model.EntityGroupFacetRef{}, &model.DeviceType{}, &model.Device{}, &model.DeviceESIM{},
+		&model.DeviceCredential{}, &model.DeviceReplacement{}, &model.UnitReplacement{}, &model.DeviceConfigurationRevision{}, &model.DeviceClaim{}, &model.DeviceCertificateReset{}, &model.DeviceAlias{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 
@@ -58,7 +63,79 @@ func newReplacementWireCtx(t *testing.T, authorities ...auth.Authority) context.
 		Username:    "tech@acme.example",
 		Authorities: authorityStrings(authorities),
 	})
-	return context.WithValue(ctx, gqlcore.ContextApiKey, keyedApi(db))
+	api := keyedApi(db)
+	api.Replacement = wireBoundary{}
+	return context.WithValue(ctx, gqlcore.ContextApiKey, api)
+}
+
+type wireBoundary struct{ clear func() }
+
+func (wireBoundary) Exchange(_ context.Context, owner string, b unitswap.Binding, g uint) (unitswap.Receipt, error) {
+	return unitswap.NewReceipt(b, owner, g), nil
+}
+func (wireBoundary) Admit(*gorm.DB) (control.PolicyStamp, error) {
+	return control.PolicyStamp{Epoch: 1, Revision: 1}, nil
+}
+func (wireBoundary) Drain(context.Context, unitswap.Binding, string, control.PolicyStamp) ([]unitswap.OpenUpdate, error) {
+	return nil, nil
+}
+func (w wireBoundary) ClearMQTT(context.Context, unitswap.Binding, string, func(context.Context) error) error {
+	if w.clear != nil {
+		w.clear()
+	}
+	return nil
+}
+func (wireBoundary) ClosedRoutes(*gorm.DB, string, bool) (bool, bool, error)       { return true, true, nil }
+func (wireBoundary) Qualify(*gorm.DB, unitswap.Binding, control.PolicyStamp) error { return nil }
+
+func TestReplaceDeviceBusyRefusal(t *testing.T) {
+	ctx := newReplacementWireCtx(t, auth.DeviceRead, auth.DeviceWrite)
+	seedReplacementWireDevice(t, ctx)
+	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
+	api.Replacement = wireBoundary{clear: func() {
+		result := serve(t, ctx, `mutation { replaceDevice(request:{deviceToken:"dozer-01"}) { device { token } } }`, nil)
+		require.Len(t, result.errs, 1)
+		require.Equal(t, model.ErrReplacementBusy.Error(), result.errs[0].Message)
+		require.Contains(t, result.errs[0].Message, "try again")
+		// A resume by operation is refused before it looks the operation up.
+		resumed := serve(t, ctx, `mutation { resumeDeviceReplacement(operation:"none", request:{deviceToken:"dozer-01"}) { replacement { id } } }`, nil)
+		require.Len(t, resumed.errs, 1)
+		require.Equal(t, model.ErrReplacementBusy.Error(), resumed.errs[0].Message)
+	}}
+	_, err := api.ReplaceDevice(ctx, &model.DeviceReplaceRequest{DeviceToken: "dozer-01"}, "tech", time.Now())
+	require.NoError(t, err)
+}
+
+func TestReplaceDeviceRequiresQualifiedOwners(t *testing.T) {
+	ctx := newReplacementWireCtx(t, auth.DeviceRead, auth.DeviceWrite)
+	seedReplacementWireDevice(t, ctx)
+	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
+	pool, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	const mutation = `mutation { replaceDevice(request:{deviceToken:"dozer-01"}) { device { token } } }`
+	result := serve(t, ctx, mutation, nil)
+	require.Len(t, result.errs, 1)
+	require.Contains(t, result.errs[0].Message, "maxOpenConnections")
+	var rows int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.UnitReplacement{}).Count(&rows).Error)
+	require.Zero(t, rows)
+
+	api.Replacement = nil
+	result = serve(t, ctx, mutation, nil)
+	// Exactly the message: the harborpulse scenario recognizes the withheld refusal by it.
+	if len(result.errs) != 1 || result.errs[0].Message != unitswap.ErrUnavailable.Error() {
+		t.Fatalf("expected replacement to fail closed, got %v", result.errs)
+	}
+	// Reading does not need the replacement services: the upgrade drill reads every query with
+	// the feature off and takes an error for a failure.
+	read := serve(t, ctx, `{ deviceReplacementOperation(deviceToken: "dozer-01") { operation } }`, nil)
+	require.Empty(t, read.errs)
+	require.Equal(t, map[string]any{"deviceReplacementOperation": nil}, any(read.data))
+	api.RDB = nil // Resuming must stop before accessing storage.
+	run := serve(t, ctx, `mutation { resumeDeviceReplacement(operation:"unavailable", request:{deviceToken:"dozer-01"}) { replacement { id } } }`, nil)
+	require.Len(t, run.errs, 1)
+	require.Equal(t, unitswap.ErrUnavailable.Error(), run.errs[0].Message)
 }
 
 func authorityStrings(authorities []auth.Authority) []string {
@@ -179,6 +256,35 @@ func TestReplaceDeviceRoundTrips(t *testing.T) {
 	// useless without it.
 	if got.NewCredential.CredentialId == "" {
 		t.Error("replaceDevice returned no credential id: the new unit cannot be programmed")
+	}
+}
+
+// unenforcedWireBoundary serves a tenant that does not enforce claims, with one firmware message open.
+type unenforcedWireBoundary struct{ wireBoundary }
+
+func (unenforcedWireBoundary) Admit(*gorm.DB) (control.PolicyStamp, error) {
+	return control.PolicyStamp{}, nil
+}
+func (unenforcedWireBoundary) Drain(context.Context, unitswap.Binding, string, control.PolicyStamp) ([]unitswap.OpenUpdate, error) {
+	return []unitswap.OpenUpdate{{Ticket: "t-1", PodUID: "pod-1"}}, nil
+}
+
+func TestReplaceDeviceConfirmationRoundTrips(t *testing.T) {
+	ctx := newReplacementWireCtx(t, auth.DeviceRead, auth.DeviceWrite)
+	seedReplacementWireDevice(t, ctx)
+	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
+	api.Replacement = unenforcedWireBoundary{}
+	if err := api.RDB.DB(ctx).Model(&model.DeviceType{}).Where("token = ?", "excavator").Update("command_channel", model.CommandChannelHTTPPull).Error; err != nil {
+		t.Fatal(err)
+	}
+	const fields = `{ guarantee confirmationReason openUpdates { ticket podUid } coveredRoutes }`
+	res := gql.MustParseSchema(SchemaContent, &SchemaResolver{}).Exec(ctx, `mutation($request: DeviceReplaceRequest!) {
+		replaceDevice(request: $request) { replacement `+fields+` } }`, "", map[string]any{"request": map[string]any{"deviceToken": "dozer-01",
+		"confirmation": map[string]any{"reason": "burnt out", "openUpdates": []any{"t-1"}}}})
+	const want = `{"replaceDevice":{"replacement":{"guarantee":"OPERATOR_CONFIRMED","confirmationReason":"burnt out",` +
+		`"openUpdates":[{"ticket":"t-1","podUid":"pod-1"}],"coveredRoutes":["HTTP_PULL"]}}}`
+	if len(res.Errors) != 0 || string(res.Data) != want {
+		t.Fatalf("got %s %v, want %s", res.Data, res.Errors, want)
 	}
 }
 
@@ -367,4 +473,155 @@ func TestReplaceDeviceAndDeviceReplacementsAgreeOnTheDevice(t *testing.T) {
 			mutated.ReplaceDevice.Replacement.Device.Token,
 			read.DeviceReplacements.Results[0].Device.Token)
 	}
+}
+
+// Once the pre-commit proof succeeds, the old broad kicker must not run.
+func TestReplaceDeviceReturnsClearanceWithoutPostCommitKick(t *testing.T) {
+	ctx := newReplacementWireCtx(t, auth.DeviceRead, auth.DeviceWrite)
+	seedReplacementWireDevice(t, ctx)
+	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
+	api.SessionKicker = &wireKicker{} // any call fails
+	result := serve(t, ctx, `mutation { replaceDevice(request:{deviceToken:"dozer-01"}) {
+		newCredential { credentialId } sessionsEnded
+	} }`, nil)
+	require.Empty(t, result.errs)
+	swap := result.data["replaceDevice"].(map[string]any)
+	require.NotEmpty(t, swap["newCredential"].(map[string]any)["credentialId"])
+	require.Equal(t, true, swap["sessionsEnded"])
+}
+
+func TestUnitCredentialMoveRefusalCode(t *testing.T) {
+	ctx := newReplacementWireCtx(t, auth.DeviceRead, auth.DeviceWrite)
+	seedReplacementWireDevice(t, ctx)
+	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
+	_, err := api.CreateDevice(ctx, &model.DeviceCreateRequest{Token: "destination", DeviceTypeToken: "excavator"})
+	require.NoError(t, err)
+	_, err = api.ReplaceDevice(ctx, &model.DeviceReplaceRequest{DeviceToken: "destination"}, "operator", time.Now())
+	require.NoError(t, err)
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.DeviceCredential{}).Where("token = ?", "dozer-01-cred").UpdateColumn("replacement_generation", nil).Error)
+	const move = `mutation { updateDeviceCredential(token:"dozer-01-cred", request:{deviceToken:"destination"}) {token} }`
+	result := serve(t, ctx, move, nil)
+	require.Len(t, result.errs, 1)
+	require.Equal(t, "INVALID_VALUE", result.errs[0].Extensions["code"])
+	// A unit test can deliberately bypass the startup guard. Even when
+	// qualification data exists the off branch must still execute main's move.
+	api.Replacement = nil
+	require.Empty(t, serve(t, ctx, move, nil).errs)
+}
+
+type waitingUpdatesBoundary struct{ wireBoundary }
+
+func (b waitingUpdatesBoundary) Exchange(ctx context.Context, owner string, binding unitswap.Binding, generation uint) (unitswap.Receipt, error) {
+	if owner == unitswap.Updates {
+		return unitswap.Receipt{}, unitswap.ErrUnavailable
+	}
+	return b.wireBoundary.Exchange(ctx, owner, binding, generation)
+}
+
+func TestResumeDeviceReplacementWire(t *testing.T) {
+	ctx := newReplacementWireCtx(t, auth.DeviceRead, auth.DeviceWrite)
+	seedReplacementWireDevice(t, ctx)
+	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&rdb.AuditEvent{}))
+	require.NoError(t, rdb.RegisterAuditJournal(api.RDB.Database))
+	api.Replacement = waitingUpdatesBoundary{}
+	run := serve(t, ctx, replaceDeviceMutation, map[string]any{"request": map[string]any{"deviceToken": "dozer-01"}})
+	require.Len(t, run.errs, 1)
+
+	const status = `{ deviceReplacementOperation(deviceToken:"dozer-01") { operation actor committed reason } }`
+	run = serve(t, ctx, status, nil)
+	require.Empty(t, run.errs)
+	pending, ok := run.data["deviceReplacementOperation"].(map[string]any)
+	require.True(t, ok, "prepared swap must be visible: %v", run)
+	require.Equal(t, false, pending["committed"])
+	require.Equal(t, "tech@acme.example", pending["actor"])
+	require.Contains(t, pending["reason"], "Waiting for the update service")
+	operation, ok := pending["operation"].(string)
+	require.True(t, ok)
+	require.NotEmpty(t, operation)
+
+	api.Replacement = wireBoundary{}
+	resume := func(c context.Context, request map[string]any) served {
+		t.Helper()
+		return serve(t, c, `mutation($op: String!, $request: DeviceReplaceRequest!) {
+			resumeDeviceReplacement(operation: $op, request: $request) {
+				replacement { id newCredentialToken retiredCredentialTokens }
+				newCredential { token credentialId credentialValue }
+			}
+		}`, map[string]any{"op": operation, "request": request})
+	}
+	request := map[string]any{"deviceToken": "dozer-01", "credentialType": "MQTT_BASIC"}
+	run = resume(ctx, request)
+	require.Len(t, run.errs, 1)
+	require.Contains(t, run.errs[0].Message, "credentialId is required")
+	request["credentialId"] = "replacement-unit"
+	request["credentialValue"] = "replacement-test-password"
+	run = resume(withAuthorities(ctx, auth.DeviceRead), request)
+	require.Len(t, run.errs, 1)
+	require.Equal(t, auth.ErrForbidden.Error(), run.errs[0].Message)
+	as := func(c context.Context, username string, authorities ...auth.Authority) context.Context {
+		return auth.WithClaims(c, &auth.Claims{Username: username, Authorities: authorityStrings(authorities)})
+	}
+	run = resume(as(ctx, "", auth.DeviceWrite), request)
+	require.Len(t, run.errs, 1)
+	require.Contains(t, run.errs[0].Message, "named operator")
+	run = resume(as(core.WithTenant(ctx, "globex"), "other@globex.example", auth.DeviceRead, auth.DeviceWrite), request)
+	require.Len(t, run.errs, 1)
+	require.Contains(t, run.errs[0].Message, "not found for this device")
+	resumed := func() (n int64) {
+		require.NoError(t, api.RDB.DB(ctx).Model(&rdb.AuditEvent{}).
+			Where("table_name = ? AND operation = ? AND actor = ?", "unit_replacements", "update", "second@acme.example").
+			Count(&n).Error)
+		return n
+	}
+	require.Zero(t, resumed())
+
+	second := as(ctx, "second@acme.example", auth.DeviceRead, auth.DeviceWrite)
+	run = resume(second, request)
+	require.Empty(t, run.errs)
+	committed := run.data["resumeDeviceReplacement"].(map[string]any)
+	credential := committed["newCredential"].(map[string]any)
+	require.Equal(t, "replacement-unit", credential["credentialId"])
+	require.Nil(t, credential["credentialValue"])
+
+	// The journal names who resumed; the operation still names who prepared.
+	require.Positive(t, resumed())
+	var journal model.DeviceReplacement
+	require.NoError(t, api.RDB.DB(ctx).Take(&journal).Error)
+	require.Equal(t, "second@acme.example", journal.Actor)
+	run = serve(t, ctx, status, nil)
+	require.Equal(t, "tech@acme.example", run.data["deviceReplacementOperation"].(map[string]any)["actor"])
+
+	// A retry after commit by a third operator is recorded too.
+	before := resumed()
+	run = resume(second, map[string]any{"deviceToken": "dozer-01"})
+	require.Empty(t, run.errs)
+	require.Greater(t, resumed(), before)
+
+	run = resume(ctx, map[string]any{"deviceToken": "dozer-01", "credentialType": "invalid"})
+	require.Empty(t, run.errs)
+	replayed := run.data["resumeDeviceReplacement"].(map[string]any)
+	require.Equal(t, committed["replacement"], replayed["replacement"])
+	require.Nil(t, replayed["newCredential"])
+	var count int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.DeviceCredential{}).Count(&count).Error)
+	require.EqualValues(t, 2, count)
+}
+
+func TestReplaceDeviceRefusesPreUnitHistory(t *testing.T) {
+	ctx := newReplacementWireCtx(t, auth.DeviceRead, auth.DeviceWrite)
+	seedReplacementWireDevice(t, ctx)
+	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
+	db := api.RDB.DB(ctx)
+	var device model.Device
+	require.NoError(t, db.Where("token = ?", "dozer-01").Take(&device).Error)
+	old := model.DeviceReplacement{DeviceId: device.ID, RetiredCredentialTokens: []byte("[]")}
+	require.NoError(t, db.Create(&old).Error)
+
+	run := serve(t, ctx, replaceDeviceMutation, map[string]any{"request": map[string]any{"deviceToken": device.Token}})
+	require.Len(t, run.errs, 1)
+	require.Contains(t, run.errs[0].Message, "cannot be replaced again yet")
+	var count int64
+	require.NoError(t, db.Model(&model.UnitReplacement{}).Count(&count).Error)
+	require.Zero(t, count)
 }

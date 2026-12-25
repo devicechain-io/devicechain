@@ -6,8 +6,10 @@
 // faked: the renderer because a chart library has no business in these assertions, the fetch
 // because it needs a server.
 
-import { GraphQLRequestError } from '@devicechain/client';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { getAuthSessionGeneration, GraphQLRequestError } from '@devicechain/client';
+import { DashboardHub, FLEET_REFRESH_MS, type BoardTarget, type SlotBinding, type TimeRangeState, type WidgetInstance } from '@devicechain/dashboards';
+import { createBuiltinWidgetRegistry, preloadWidgets } from '@devicechain/widgets';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -15,34 +17,48 @@ const h = vi.hoisted(() => ({
   load: vi.fn(),
   getter: null as null | (() => Promise<string | null>),
   // The props the board renderer was last mounted with.
-  rendered: null as null | { timeRange?: { spanSeconds: number; paused: boolean; pausedAt?: number } },
+  rendered: null as null | {
+    timeRange?: TimeRangeState;
+    openBoard?: (target: BoardTarget, range: TimeRangeState) => void;
+    bindings?: Record<string, SlotBinding>;
+  },
   // What the hub says of its socket.
   connection: 'live' as 'live' | 'reconnecting' | 'offline',
+  fleetHub: null as DashboardHub | null,
 }));
 
-vi.mock('@devicechain/client', async (orig) => ({
-  ...(await orig<typeof import('@devicechain/client')>()),
-  gql: (...a: unknown[]) => h.gql(...a),
-  setAuthTokenGetter: (g: null | (() => Promise<string | null>)) => {
-    h.getter = g;
-  },
+vi.mock('@devicechain/client', async (orig) => {
+  const actual = await orig<typeof import('@devicechain/client')>();
+  return {
+    ...actual,
+    gql: (...a: unknown[]) => h.gql(...a),
+    setAuthTokenGetter: (g: null | (() => Promise<string | null>)) => {
+      h.getter = g;
+      actual.setAuthTokenGetter(g);
+    },
+  };
+});
+vi.mock('@devicechain/widget-sdk', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@devicechain/widget-sdk')>()),
+  useDashboardHub: () => h.fleetHub ?? {},
+  useHubConnectionState: () => h.connection,
+  useSlotCandidates: () => undefined,
 }));
 vi.mock('@devicechain/widgets', async (orig) => {
   const React = await import('react');
+  const actual = await orig<typeof import('@devicechain/widgets')>();
   return {
-    ...(await orig<Record<string, unknown>>()),
-    DashboardRenderer: (props: { timeRange?: { spanSeconds: number; paused: boolean; pausedAt?: number } }) => {
+    ...actual,
+    DashboardRenderer: (props: NonNullable<typeof h.rendered>) => {
       h.rendered = props;
+      if (h.fleetHub) return React.createElement(actual.ConnectedWidget, { hub: h.fleetHub, widget: fleetWidget });
       return React.createElement('div', { 'data-testid': 'board' });
     },
-    useDashboardHub: () => ({}),
-    useHubConnectionState: () => h.connection,
-    useSlotCandidates: () => undefined,
   };
 });
 vi.mock('@devicechain/dashboards', async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
-  createDeviceResolver: () => ({}),
+  createDeviceResolver: () => ({ deviceExists: async () => true }),
   createEntityLister: () => ({}),
 }));
 vi.mock('./load', async (orig) => ({
@@ -52,15 +68,23 @@ vi.mock('./load', async (orig) => ({
 
 import App from './App';
 import i18n from './i18n/config';
-import { LOGIN, REFRESH, SELECT_TENANT } from './queries';
+import { LOGIN, REFRESH, SELECT_TENANT, TENANT_BASEMAP } from './queries';
 import { leaveSsoReturn, resetSsoStateForTests, startSso } from './sso';
 
 const t = (key: string) => i18n.t(key);
 const HANDOFF = 'dc-dash-sso-session';
 const NOW = Date.UTC(2026, 9, 14, 12, 0, 0);
+const fleetWidget: WidgetInstance = {
+  id: 'fleet', type: 'fleet-total',
+  layout: { base: { mode: 'grid', col: 0, row: 0, cols: 3, rows: 3 } },
+  datasource: { kind: 'fleet', target: { kind: 'group', token: 'tanks' }, measurements: ['fuel'] },
+  options: { stat: 'sum' },
+};
 
-function jwt(expSecondsFromNow: number): string {
-  return `h.${btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + expSecondsFromNow }))}.s`;
+function jwt(expSecondsFromNow: number, scp?: string[]): string {
+  return `h.${btoa(JSON.stringify({
+    exp: Math.floor(Date.now() / 1000) + expSecondsFromNow, scp,
+  })).replace(/=+$/, '')}.s`;
 }
 
 function landOn(search: string) {
@@ -109,6 +133,7 @@ beforeEach(async () => {
   h.load.mockReset();
   h.load.mockResolvedValue(board);
   h.getter = null;
+  h.fleetHub = null;
   resetSsoStateForTests();
   window.sessionStorage.clear();
   window.localStorage.clear();
@@ -122,7 +147,70 @@ afterEach(() => {
   landOn('');
 });
 
+it('loads the published board opened by a widget, binds the device, and returns to the source', async () => {
+  landOn('?dashboard=fleet');
+  serve();
+  h.load.mockResolvedValueOnce(board).mockResolvedValueOnce({
+    loaded: { ...board.loaded, definition: { ...board.loaded.definition, title: 'Device detail', slots: { device: { type: 'device' } } } },
+  });
+  render(<App />);
+  await signIn();
+  expect(screen.getByText('Wall board')).toBeTruthy();
+  expect(h.rendered?.openBoard).toBeDefined();
+  await act(async () => {
+    h.rendered?.openBoard?.({ boardToken: 'detail', slot: 'device', deviceToken: 'pump-2' }, { spanSeconds: 21600, paused: false });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(h.load).toHaveBeenLastCalledWith('detail', '');
+  expect(screen.getByText('Device detail')).toBeTruthy();
+  expect(h.rendered?.bindings).toEqual({ device: { kind: 'device', deviceToken: 'pump-2' } });
+  expect(h.rendered?.timeRange?.spanSeconds).toBe(21600);
+
+  vi.useRealTimers();
+  fireEvent.click(screen.getByRole('button', { name: t('view:boardBack') }));
+  await waitFor(() => expect(screen.getByText('Wall board')).toBeTruthy());
+});
+
+it('opens the dashboard at the current URL after sign-in', async () => {
+  landOn('?dashboard=fleet');
+  serve();
+  render(<App />);
+  landOn('?dashboard=detail');
+  await signIn();
+  expect(h.load).toHaveBeenCalledExactlyOnceWith('detail', '');
+});
+
 describe('kiosk mode', () => {
+  it('keeps the original board render and chrome until its author enables a show', async () => {
+    landOn('?dashboard=wall&kiosk=1&chrome=0');
+    serve();
+    const { container } = render(<App />);
+    await signIn();
+    const view = container.querySelector('[data-shot="dash-view"]');
+    expect(view?.firstElementChild?.tagName).toBe('DIV');
+    expect(view?.querySelector('main')?.innerHTML).toBe('<div data-testid="board"></div>');
+    expect(container.querySelector('.broadcast')).toBeNull();
+    expect(h.rendered).toMatchObject({ definition: board.loaded.definition });
+  });
+
+  it('opens the authored show in kiosk mode and keeps the standard viewer outside kiosk', async () => {
+    const show = { scenes: [{ title: 'Intake pressure', durationSeconds: 10, transition: 'pan' }] };
+    h.load.mockResolvedValue({ loaded: { ...board.loaded, definition: { ...board.loaded.definition, broadcast: show } } });
+    serve();
+    landOn('?dashboard=wall');
+    const standard = render(<App />);
+    await signIn();
+    expect(screen.getByTestId('board')).toBeTruthy();
+    expect(screen.queryByText('Intake pressure')).toBeNull();
+    standard.unmount();
+    window.sessionStorage.clear();
+    landOn('?dashboard=wall&kiosk=1&chrome=0');
+    render(<App />);
+    await signIn();
+    vi.useRealTimers();
+    expect(await screen.findByRole('heading', { name: 'Intake pressure' })).toBeTruthy();
+    expect(document.querySelector('[data-shot="dash-view"]')).toBeNull();
+  });
   it('hides the chrome and keeps only the fullscreen control', async () => {
     landOn('?dashboard=wall&kiosk=1');
     Object.defineProperty(document, 'fullscreenEnabled', { configurable: true, value: true });
@@ -321,6 +409,48 @@ describe('access-token refresh', () => {
     );
   }
 
+  it('clears a fleet total on a scope refresh during its read, then shows the fresh total', async () => {
+    landOn('?dashboard=wall');
+    await preloadWidgets(createBuiltinWidgetRegistry(), ['fleet-total']);
+    window.sessionStorage.setItem(HANDOFF, JSON.stringify({
+      accessToken: jwt(181, ['customer:old']), refreshToken: jwt(86400),
+    }));
+    h.fleetHub = new DashboardHub({ resolver: { devicesForAnchor: async () => [], deviceExists: async () => true } });
+    const total = (sum: number) => ({ fleetLatestMeasurement: {
+      sum, average: sum, min: sum, max: sum, count: 1, unit: 'L', asOf: new Date(NOW).toISOString(),
+      coverage: { visibleMembers: 1, contributing: 1, stale: 0, missing: 0 },
+    } });
+    let resolveOld!: (value: ReturnType<typeof total>) => void;
+    let resolveNew!: (value: ReturnType<typeof total>) => void;
+    const oldRead = new Promise<ReturnType<typeof total>>((resolve) => { resolveOld = resolve; });
+    const newRead = new Promise<ReturnType<typeof total>>((resolve) => { resolveNew = resolve; });
+    const fleet = vi.fn().mockResolvedValueOnce(total(480))
+      .mockReturnValueOnce(oldRead).mockReturnValueOnce(newRead);
+    const refresh = vi.fn(() => ({ refresh: { accessToken: jwt(900, ['customer:new']), refreshToken: jwt(86400) } }));
+    h.gql.mockImplementation(async (_area, doc) => {
+      if (doc === REFRESH) return refresh();
+      if (String(doc).includes('DashboardFleetLatestMeasurement')) return fleet();
+      if (doc === TENANT_BASEMAP) return { tenant: { basemap: null } };
+      throw new Error('unexpected document');
+    });
+    render(<App />);
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await advance(0);
+    const readout = () => document.querySelector('[data-level-readout]')?.textContent;
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(readout()).toBe('480L');
+    await advance(FLEET_REFRESH_MS);
+    expect(fleet).toHaveBeenCalledTimes(2);
+
+    await advance(1_001);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await act(async () => { resolveOld(total(999)); });
+    expect(readout()).toBeUndefined();
+    expect(fleet).toHaveBeenCalledTimes(3);
+    await act(async () => { resolveNew(total(7)); });
+    expect(readout()).toBe('7L');
+  });
+
   it('refreshes before the access token expires and hands the new one to the transport', async () => {
     landOn('?dashboard=wall&kiosk=1');
     signedInWith(300);
@@ -337,6 +467,7 @@ describe('access-token refresh', () => {
       await vi.advanceTimersByTimeAsync(170_000);
     });
     expect(refresh).not.toHaveBeenCalled(); // 130 s of life left: outside the 120 s skew
+    const generation = getAuthSessionGeneration();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15_000); // 115 s of life left: refreshed ahead of expiry
@@ -344,6 +475,7 @@ describe('access-token refresh', () => {
     expect(refresh).toHaveBeenCalledTimes(1);
     // The websocket path resolves its token through this getter on every (re)connect.
     expect(await h.getter!()).toBe(next.accessToken);
+    expect(getAuthSessionGeneration()).toBe(generation);
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(screen.getByTestId('board')).toBeTruthy();
   });
@@ -538,7 +670,7 @@ describe('the time range', () => {
     });
     const pill = document.querySelector('[data-time-range-absolute]') as HTMLElement;
     expect(pill.textContent).toContain(t('view:absFixed'));
-    expect(pill.getAttribute('title')).toContain('(UTC)');
+    expect(pill.getAttribute('aria-description')).toContain('(UTC)');
     expect(document.querySelector('[data-time-range-paused]')).toBeNull();
     expect(document.querySelector('[data-time-range-notice]')).toBeNull();
 

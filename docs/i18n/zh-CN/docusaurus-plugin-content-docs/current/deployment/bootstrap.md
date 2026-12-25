@@ -67,6 +67,8 @@ install 还创建基础数据库身份，用于创建各实例自己的数据库
 
 `install` 还会最多等待 15 分钟，直到关系数据库的每个实例都已加入；若仍有实例未加入，它会以错误退出，并指出该数据库及其已就绪的实例数。此时安装已经记录，集群锁也已释放，因此在它仍在等待时就可以初始化实例。要跟踪数据库，请用 `kubectl` 观察它；再次运行同一条 `dcctl install` 也会继续等待，但它会重新应用前置组件，并在运行期间拒绝初始化。
 
+在安装、升级或恢复时，仅当所有报告的错误都是 chart 下载网络故障时，`dcctl` 才会重试应用操作。最多尝试三次。如果等待仍处于首次尝试开始后的十分钟内，则分别等待 5 秒和 15 秒。每次重试前会重新检查集群身份和租约。如果安装仍失败，请重新运行相同的 `dcctl install` 命令继续。
+
 ### 安装状态存放位置 {#install-state}
 
 前置组件通过 OpenTofu 应用，其状态保存在运行 `dcctl install` 的机器上，位于 `~/.devicechain/clusters/<cluster-uid>/infra`。
@@ -127,7 +129,7 @@ kind 对 `~/.devicechain/clusters/` 一无所知，因此用这种方式删除�
 
 关系数据库有固定连接数，由 `--max-connections` 设置，默认 `700`。各实例按启用领域，为自己的数据库登录预留连接上限。预留超过剩余量时，bootstrap 拒绝。
 
-`default` 配置档运行八个使用数据库的服务，因此一个 `default` 实例预留 320 个连接，`700` 可容纳两个。以较早默认值（`600`）安装的集群在重跑时保留原预算，所以第二个 `default` 实例，或使实例预留增加的升级，可能被拒绝：请先重新运行安装该集群时使用的 `dcctl install` 并加上 `--max-connections 700`（例如 `dcctl install local --max-connections 700`）来提高预算。
+`default` 配置档运行八个使用数据库的服务，因此一个 `default` 实例预留 327 个连接，`700` 可容纳两个。以较早默认值（`600`）安装的集群在重跑时保留原预算，所以第二个 `default` 实例，或使实例预留增加的升级，可能被拒绝：请先重新运行安装该集群时使用的 `dcctl install` 并加上 `--max-connections 700`（例如 `dcctl install local --max-connections 700`）来提高预算。
 
 检查在**写入任何实例内容之前**执行，不创建命名空间、数据库或登录，因此被拒绝后无需清理。承载多个实例或大量领域的集群需更大预算。
 
@@ -194,7 +196,7 @@ Operator 无法接管 StatefulSet 的数据目录，因此不支持原地升级�
 
 集群安装会部署一个 Ingress 控制器，每个实例的路由由 Chart 提供。边缘不承担任何安全控制：服务令牌签发端点（共享密钥和区域绑定两种）和签名密钥集由 `user-management` 在一个没有任何 Ingress 路由指向的内部端口上提供，因此无论使用哪种控制器，公开端口对它们都返回 404。共享密钥签发端点由共享的服务密钥保护，该密钥以恒定时间比较；区域绑定签发端点由调用区域自己挂载的凭据保护。Chart 的路由不带任何配置 snippet。在保留 `ingress-nginx` 的集群上，`dcctl install` 会关闭配置片段，并恢复控制器默认的注解风险级别。只要该控制器类的任何 Ingress 带有 `*-snippet` 注解，它就会先拒绝继续，并列出每一项：请使用 `dcctl upgrade` 升级所属实例，或移除该注解，然后重新运行 `dcctl install`。参见 [v1.6.0 升级说明](/1.6/deployment/releases-and-upgrades#v160-nginx-snippets-off)。
 
-如果你自带控制器，请路由 Chart 的五个 Ingress。实现了 Gateway API 的控制器也可以改为提供 Chart 渲染出的 Gateway 和 HTTPRoute（`ingress.controller: gateway`；Chart 的 README 列出了这类控制器必须做到的事）：
+如果你自带控制器，它必须实现 Gateway API，并提供 Chart 渲染出的 Gateway 和 HTTPRoute（`ingress.controller: gateway`，也是唯一的取值；Chart 的 README 列出了这类控制器必须做到的事）：
 
 - 将 `/api/<area>` 路由到各功能区 Service 的 `graphql` 端口并去掉前缀。
 - 将 `/` 路由到控制台。
@@ -883,6 +885,8 @@ dcctl sim create demo --instance my-instance --server localhost
 
 所有与实例平台 API 通信的命令（`sim`、`events failed`、`dead-letters`、`attr`、`presence`、`product`、`tenant-deletion`、`test` 和 `device register`）都接受相同的选择器参数。`--server`（`-s`）指定主机；`--instance`（`-i`）指定实例：在 `sim` 中它是事件接入路径中的实例 id，在其他命令中，未给出 `--server` 时，它会使用该实例声明时的主机（以及 TLS 设置，除非给出了 `--tls`）。例如 `dcctl events failed -i my-instance -t acme ...`。
 
+两个内置清单可用于体验不同的仪表板和遥测。使用 `--manifest officepulse` 可模拟两层楼、八个房间以及电表和水表组成的智能办公室，一天压缩为 24 分钟。使用 `--manifest drone-race` 可运行由种子确定的八设备竞赛，包含高度数据以及过门和单圈参考时间。使用 `dcctl sim create` 输出的文件运行 `dc-simulator --handshake <file>`。创建模拟需要平台超级用户身份。如果你能访问实例的 Kubernetes Secret，`dcctl` 可以从该 Secret 读取超级用户密码。
+
 ### 稍后添加功能领域 {#enable-area}
 
 实例运行其配置档所列的功能领域，以及初始化时通过 `--enable-area` 添加的领域。要为已在运行的实例添加领域（例如在 `default` 实例上添加出站连接器、AI 推理或 MCP），使用 `dcctl enable-area`：
@@ -902,7 +906,7 @@ dcctl enable-area local my-instance outbound-connectors
 
 ### 再次移除领域 {#disable-area}
 
-`dcctl disable-area` 从运行中的实例移除一个领域，**并保留其数据**。在此版本中，它适用于绑定了专属数据库登录和专属签发凭据的领域：`automation`（预览功能）。其他任何领域都会被拒绝，因为领域可能保存数据，将其从部署中移除会使这些数据无服务可用。
+`dcctl disable-area` 从运行中的实例移除一个领域，**并保留其数据**。在此版本中，它适用于绑定了专属数据库登录和专属签发凭据的领域：`automation`。其他任何领域都会被拒绝，因为领域可能保存数据，将其从部署中移除会使这些数据无服务可用。
 
 ```bash
 dcctl disable-area local my-instance automation --dry-run

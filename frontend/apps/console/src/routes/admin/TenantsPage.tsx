@@ -6,6 +6,7 @@ import { Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
+import { CopyToken } from '@/components/ui/copy-token';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -13,6 +14,8 @@ import {
   DataTable,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
+  dataTableLinkedRow,
   DataTableBody,
   DataTableRow,
   DataTableCell,
@@ -20,7 +23,8 @@ import {
 import { useQuery } from '@/lib/hooks/use-query';
 import { listTenants } from '@/lib/api/admin';
 import { TierPill } from '@/components/tiers/TierPill';
-import { PurgeBadge, StatusBadge, rowLinkProps } from '@/routes/common';
+import { PurgeBadge, StatusBadge } from '@/routes/common';
+import { tenantName } from './tenants/TenantName';
 
 export default function TenantsPage() {
   const { t } = useTranslation('tenants');
@@ -47,8 +51,8 @@ export default function TenantsPage() {
         ) : (
           <DataTable>
             <DataTableHead>
-              <DataTableHeaderCell>{t('common:colToken')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('common:colName')}</DataTableHeaderCell>
+              <DataTableHeaderCell>{t('tenantIdLabel')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('colTier')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('common:colStatus')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('colConfig')}</DataTableHeaderCell>
@@ -57,10 +61,14 @@ export default function TenantsPage() {
               {tenants.map((tr) => (
                 <DataTableRow
                   key={tr.id}
-                  {...rowLinkProps(() => navigate(`/admin/tenants/${encodeURIComponent(tr.token)}`))}
+                  {...dataTableLinkedRow}
                 >
-                  <DataTableCell className="font-medium">{tr.token}</DataTableCell>
-                  <DataTableCell>{tr.name ?? '—'}</DataTableCell>
+                  <DataTableCell className="font-medium">
+                    <DataTableLink to={`/admin/tenants/${encodeURIComponent(tr.token)}`}>
+                      {tenantName(tr)}
+                    </DataTableLink>
+                  </DataTableCell>
+                  <DataTableCell><CopyToken value={tr.token} /></DataTableCell>
                   {/* Never blank: the tier is a required FK (ADR-065). The pill carries
                       the tier token in the tier's color (S5c) — presentation, so a tenant
                       reads at a glance as its packaging. */}
@@ -69,9 +77,9 @@ export default function TenantsPage() {
                   </DataTableCell>
                   <DataTableCell>
                     <div className="flex items-center gap-1.5">
-          <StatusBadge enabled={tr.enabled} />
-          <PurgeBadge state={tr.purgeState} epoch={tr.purgeEpoch} />
-        </div>
+                      <StatusBadge enabled={tr.enabled} />
+                      <PurgeBadge state={tr.purgeState} epoch={tr.purgeEpoch} />
+                    </div>
                   </DataTableCell>
                   <DataTableCell className="max-w-xs truncate font-mono text-xs text-muted-foreground">
                     {tr.config ?? '—'}

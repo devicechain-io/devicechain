@@ -73,6 +73,7 @@ describe('formatVersion 2: positions', () => {
     expect(rec.converter).toEqual({ version: 1, name: 'fixture' });
     expect(rec.locations.t).toEqual([0, 5_000, 10_000, 30_000]);
     expect(rec.locations.hdg).toEqual([90, null, 95.5, 180]);
+    expect(rec.locations.elev).toBeUndefined();
   });
 
   it('still reads version 1, as a recording with no positions', () => {
@@ -90,6 +91,8 @@ describe('formatVersion 2: positions', () => {
     expect(v2Refusal((d) => (d.locations.lon[0] = -181)).path).toBe('$.locations.lon[0]');
     expect(v2Refusal((d) => (d.locations.hdg[0] = 361)).path).toBe('$.locations.hdg[0]');
     expect(v2Refusal((d) => (d.locations.spd[0] = -1)).path).toBe('$.locations.spd[0]');
+    expect(v2Refusal((d) => (d.locations.elev = [null])).path).toBe('$.locations.elev');
+    expect(v2Refusal((d) => (d.locations.elev = [null, null, '12', 0])).path).toBe('$.locations.elev[2]');
     expect(v2Refusal((d) => (d.locations.d[2] = 3)).path).toBe('$.locations.d[2]');
     expect(v2Refusal((d) => d.locations.lat.pop()).path).toBe('$.locations.lat');
     expect(v2Refusal((d) => (d.locations.t[2] = 1_000)).path).toBe('$.locations.t[2]');
@@ -118,6 +121,26 @@ describe('formatVersion 2: positions', () => {
       ['sp-hauler-02', 39.0005, -117.0005, null, null],
     ]);
     expect(snap.locations[0].occurredTime).toBe(new Date(FIXTURE_START_MS + 10_000).toISOString());
+    expect(snap.locations.map((l) => l.elevation)).toEqual([null, null]);
+  });
+
+  it('plays recorded ellipsoid height, including zero and negative elevations', async () => {
+    const doc = fixtureJsonV2();
+    doc.locations.elev = [null, 0, -12.25, 30];
+    const { clock, source } = sourceAt(parseBoardRecording(doc), 5_000);
+    const snaps: LocationSnapshot[] = [];
+    source.subscribeLocations({ datasource: site() }, { next: (s) => snaps.push(s) });
+    await settle();
+    const initial = snaps[snaps.length - 1];
+    if (initial?.kind !== 'positions') throw new Error('expected positions');
+    expect(initial.locations.map((l) => l.elevation)).toEqual([null, 0]);
+
+    clock.play();
+    clock.advance(5_000);
+    await settle();
+    const next = snaps[snaps.length - 1];
+    if (next?.kind !== 'positions') throw new Error('expected positions');
+    expect(next.locations.map((l) => l.elevation)).toEqual([-12.25, 0]);
   });
 
   it('moves a device on when the cursor passes its next fix, and only then', async () => {

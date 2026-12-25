@@ -34,11 +34,11 @@ import (
 
 // credentialTables is what a credential check reads, plus what seeding a device needs.
 func credentialTables() []any {
-	return []any{&model.Device{}, &model.DeviceType{}, &model.DeviceProfile{}, &model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{}, &model.DeviceProfileActivation{},
+	return []any{&model.Device{}, &model.DeviceESIM{}, &model.DeviceType{}, &model.DeviceProfile{}, &model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{}, &model.DeviceProfileActivation{},
 		&model.MetricDefinition{}, &model.CommandDefinition{}, &model.DetectionRule{},
 		// Device creation checks the empty-match enrollment index even with no groups.
 		&model.EntityGroupFacetRef{}, &model.DeviceTokenTombstone{},
-		&model.DetectionRuleScopeRef{}, &model.DeviceCredential{}, &model.ProvisioningProfile{}, &model.DeviceClaim{}}
+		&model.DetectionRuleScopeRef{}, &model.DeviceCredential{}, &model.DeviceReplacement{}, &model.UnitReplacement{}, &model.ProvisioningProfile{}, &model.DeviceClaim{}}
 }
 
 // credentialStatements counts the query statements that read device_credentials on db.

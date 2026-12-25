@@ -6,6 +6,7 @@ package identity
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 )
@@ -19,6 +20,7 @@ const (
 	// location for an issuer that carries NO path — and the suffix MetadataPathFor
 	// builds the path-carrying location from.
 	MetadataPath  = auth.AuthorizationServerMetadataSuffix
+	OpenIDPath    = "/.well-known/openid-configuration"
 	AuthorizePath = "/oauth/authorize"
 	TokenPath     = "/oauth/token"
 	// UserinfoPath is the OIDC-style userinfo endpoint (advertised as
@@ -127,6 +129,29 @@ func RegisterMetadataHandlersFor(mux *http.ServeMux, issuer string, scopes []str
 	}
 }
 
+func registerOpenIDDiscovery(mux *http.ServeMux, issuer string) {
+	// OIDC Discovery appends the suffix to the issuer path. The ingress
+	// strips that prefix, while direct callers retain it.
+	md := buildAuthorizationServerMetadata(issuer, []string{openIDScope})
+	md.GrantTypesSupported = []string{"authorization_code"}
+	md.TokenEndpointAuthMethodsSupported = []string{"none"}
+	discovery := BoundRequests(metadataHandler(struct {
+		AuthorizationServerMetadata
+		Subjects []string `json:"subject_types_supported"`
+		Algs     []string `json:"id_token_signing_alg_values_supported"`
+		Claims   []string `json:"claims_supported"`
+	}{
+		AuthorizationServerMetadata: md,
+		Subjects:                    []string{"public"},
+		Algs:                        []string{"RS256"},
+		Claims:                      []string{"iss", "sub", "aud", "iat", "exp", "nonce", "auth_time", "amr", "sep", "sid", "dc_principal", "mfa_time"},
+	}), MaxSmallBodyBytes)
+	mux.Handle(OpenIDPath, discovery)
+	if u, err := url.Parse(issuer); err == nil && u.Path != "" {
+		mux.Handle(u.EscapedPath()+OpenIDPath, discovery)
+	}
+}
+
 // AuthorizationServerMetadataHandler serves the RFC 8414 metadata document. It is
 // registered only when an issuer URL is configured (OAuth enabled), so issuer is
 // always a validated absolute origin here. The document is public (unauthenticated
@@ -136,7 +161,11 @@ func AuthorizationServerMetadataHandler(issuer string) http.Handler {
 }
 
 func authorizationServerMetadataHandler(issuer string, scopes []string) http.Handler {
-	body, err := json.Marshal(buildAuthorizationServerMetadata(issuer, scopes))
+	return metadataHandler(buildAuthorizationServerMetadata(issuer, scopes))
+}
+
+func metadataHandler(document any) http.Handler {
+	body, err := json.Marshal(document)
 	if err != nil {
 		// The struct has no marshaler-bearing fields, so this is unreachable today;
 		// panic rather than silently serve an empty 200 if a future field breaks it.

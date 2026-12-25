@@ -17,9 +17,11 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/admin"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/internal/concurrencytest"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -476,6 +478,57 @@ func lockIdentityIn(t *testing.T, tx *gorm.DB, id uint) {
 	var held []iam.Identity
 	require.NoError(t, tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ?", id).Find(&held).Error)
 	require.Len(t, held, 1)
+}
+
+func TestPostgresInvitationExpiresWhileWaitingForIdentityLock(t *testing.T) {
+	e := newMfaPgEnv(t)
+	const email = "new@example.com"
+	_, code, _ := inviteTwoTenants(t, e, email)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	var workers sync.WaitGroup
+	defer func() {
+		cancel()
+		workers.Wait()
+	}()
+	id, err := e.store.IdentityByEmail(ctx, email)
+	require.NoError(t, err)
+	digest := admin.InvitationDigest(code)
+	inv, err := e.store.InvitationByDigest(ctx, digest)
+	require.NoError(t, err)
+	db := e.db.WithContext(core.WithSystemContext(ctx))
+	holder := db.Begin()
+	require.NoError(t, holder.Error)
+	defer holder.Rollback()
+	lockIdentityIn(t, holder, id.ID)
+
+	now, err := rdb.WallNow(db, time.Now)
+	require.NoError(t, err)
+	expiresAt := now.Add(3 * time.Second)
+	require.NoError(t, db.Model(inv).Update("expires_at", expiresAt).Error)
+	accepted := make(chan error, 1)
+	workers.Go(func() {
+		password := "invitation-password"
+		_, err := e.m.AcceptInvitation(ctx, code, &password, nil)
+		accepted <- err
+	})
+	waitForOneLockWaiter(t, db)
+	now, err = rdb.WallNow(holder, time.Now)
+	require.NoError(t, err)
+	require.True(t, now.Before(expiresAt), "acceptance must already be waiting while the invitation is still valid")
+	require.NoError(t, holder.Exec("SELECT pg_sleep_until(?)", expiresAt).Error)
+	require.NoError(t, holder.Commit().Error)
+	assert.ErrorIs(t, <-accepted, admin.ErrInvalidInvitation)
+
+	inv, err = e.store.InvitationByDigest(ctx, digest)
+	require.NoError(t, err)
+	assert.Nil(t, inv.AcceptedAt)
+	mem, err := e.store.MembershipByID(ctx, inv.MembershipID)
+	require.NoError(t, err)
+	assert.False(t, mem.Enabled)
+	assert.False(t, mem.AdmitsInvitedPassword)
+	id, err = e.store.IdentityByEmail(ctx, email)
+	require.NoError(t, err)
+	assert.Empty(t, id.PasswordHash)
 }
 
 // An identity's deletion holds the identity and then deletes its memberships, which cascades

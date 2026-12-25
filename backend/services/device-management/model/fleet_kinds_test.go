@@ -41,6 +41,10 @@ func TestConfigSetIsRegisteredByThisArea(t *testing.T) {
 	require.Error(t, ledger.Register(fleetKind(FleetKindConfigSet)), "a second registration is refused")
 }
 
+func TestFleetKnownKinds(t *testing.T) {
+	require.Equal(t, []string{"config.set", "devices.setEnabled", "facets.set", "groups.membership", "ota.assign"}, fleetKnownKinds[:])
+}
+
 func TestFleetKindAvailabilityRequiresAnImplementedDriver(t *testing.T) {
 	require.False(t, ledger.Executable(FleetKindGroupsMembership))
 	// A list from a newer build cannot confer a driver on this one.
@@ -50,6 +54,7 @@ func TestFleetKindAvailabilityRequiresAnImplementedDriver(t *testing.T) {
 		{FleetKindDevicesSetEnabled, 2, true},
 		{FleetKindFacetsSet, 2, true},
 		{FleetKindGroupsMembership, 2, false},
-	}, FleetOperationKindAvailability(executable))
-	require.Contains(t, FleetOperationKindAvailability(nil), FleetKindAvailability{FleetKindDevicesSetEnabled, 2, false})
+		{FleetKindOTAAssign, 4, false},
+	}, FleetOperationKindAvailability(executable, false))
+	require.Contains(t, FleetOperationKindAvailability(nil, false), FleetKindAvailability{FleetKindDevicesSetEnabled, 2, false})
 }

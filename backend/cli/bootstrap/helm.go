@@ -10,13 +10,16 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/fatih/color"
 
 	assets "github.com/devicechain-io/dc-deploy"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"helm.sh/helm/v3/pkg/action"
@@ -64,12 +67,9 @@ const legacyHelmReleaseName = "dc"
 // and it is answerable from Helm's own behaviour rather than from a cluster. Moving the
 // record into the instance's namespace would mean uninstalling a release whose record
 // lives in the namespace that uninstall deletes: `releaseutil.UninstallOrder` puts the
-// Namespace LAST, dcctl sets `Wait`, and `purgeReleases` then reads its own record out of
-// a namespace that is already gone. It gets NotFound, and uninstallRelease matches
-// "not found" and reports NOTHING REMOVED for an uninstall that removed everything. That
-// bool is what the foreign-release refusal is built on, so the cost is not a failed
-// uninstall — it is destroy quietly losing the ability to tell "I removed it" from "there
-// was nothing of mine there".
+// Namespace LAST, dcctl sets `Wait`, and `purgeReleases` then tries to delete its own
+// record from a namespace that is already gone. Keeping the record outside that namespace
+// lets Helm finish the uninstall and lets dcctl confirm that the record is gone.
 //
 // It would also make the readers worse rather than better: deviceChainReleaseNames would
 // need List.AllNamespaces to answer "which instances does this cluster hold", and
@@ -194,6 +194,15 @@ func helmInstall(ctx context.Context, st *State) error {
 	if err != nil {
 		return err
 	}
+	if st.pause != nil {
+		counts, err := renderedPauseReplicas(ctx, ch, vals)
+		if err != nil {
+			return err
+		}
+		if !maps.Equal(counts, st.pauseTarget.Replicas) {
+			return fmt.Errorf("the Helm render differs from the pinned v2 pause replica counts")
+		}
+	}
 
 	// Check the instance config the chart is about to be handed BEFORE handing it to
 	// the cluster. Everything below waits on workload readiness, so a config a
@@ -303,7 +312,18 @@ func helmInstall(ctx context.Context, st *State) error {
 		_, err := newHelmUpgrade(actionConfig, releaseNamespace).RunWithContext(ctx, releaseName, ch, vals)
 		return releaseHookFailure(ctx, st, err)
 	}
-	return applyRelease(ctx, typed, st, previous, legacyPSKs, configSecrets, vals, submit)
+	return applyRelease(ctx, typed, st, previous, legacyPSKs, configSecrets, vals,
+		func(ctx context.Context, vals map[string]interface{}) error {
+			if !st.Evolving && fleetOTAStamp(vals) != "" {
+				// A bootstrap retry may already have submitted the opening release.
+				latest, err := previousReleaseValues(actionConfig, releaseName)
+				if err != nil {
+					return err
+				}
+				return submitFleetOTARelease(ctx, typed, st, latest, vals, submit)
+			}
+			return submitFleetOTARelease(ctx, typed, st, previous, vals, submit)
+		})
 }
 
 // carriedRelease is what an upgrade carries forward of previous, the release's own record (which
@@ -371,15 +391,25 @@ func precheckCarriedRelease(ctx context.Context, typed kubernetes.Interface, st 
 }
 
 // precheckPendingRelease refuses an upgrade whose Helm release is still pending: an earlier
-// run stopped (or is still running) while Helm was applying it.
+// run left it part-way through a Helm apply, or is still applying it.
 //
 // 🔴 HELM REFUSES THE UPGRADE ITSELF, BUT ONLY AT THE SUBMIT, minutes in, after this run has
 // rewritten the instance's credentials, configuration Secrets and infrastructure for a
 // release that cannot be applied. A refusal here comes while nothing has moved. Recovering
-// the release is left to the operator, who can tell an abandoned apply from a live one: a
-// rollback under another run's apply would fight it.
+// the release is left to the operator, who can tell an abandoned apply from a live one.
+//
+// 🔴 THE RECOVERY IS ALWAYS FORWARD, AT EVERY VERSION. A rollback across v1.17 restores the old
+// notification-management rollout settings while the database may already have moved, and the
+// release notes forbid `helm rollback` and `--atomic` for a stalled upgrade. Offering a rollback
+// only "when it is safe" needs the versions on both sides, and a revision does not reliably say
+// which release it runs (the embedded chart's appVersion is a placeholder, an area can run an
+// image of its own, a failed attempt can sit between the two). Forward recovery is correct for
+// any history, so there is no version to read and nothing to get wrong.
 func precheckPendingRelease(st *State) error {
-	cfg, err := helmActionConfigFor(st.KubeContext)
+	// The context is settled ONCE, before the history is read, so the printed command names the
+	// cluster that was read even if the kubeconfig's current context moves meanwhile.
+	kubeContext := resolvedKubeContext(st)
+	cfg, err := helmActionConfigFor(kubeContext)
 	if err != nil {
 		return err
 	}
@@ -392,18 +422,172 @@ func precheckPendingRelease(st *State) error {
 		return fmt.Errorf("reading the history of release %s: %w", name, err)
 	}
 	last := history[0]
-	for _, rel := range history[1:] {
+	st.livePublisherCensus, st.livePublisherOwners = false, false
+	for _, rel := range history {
+		if rel.Info != nil && rel.Info.Status == release.StatusDeployed && censusEnabled(rel.Config) {
+			st.livePublisherCensus = true
+			st.livePublisherOwners = st.livePublisherOwners || censusOwnersEnabled(rel.Config)
+		}
 		if rel.Version > last.Version {
 			last = rel
 		}
 	}
+	st.livePublisherCensus = st.livePublisherCensus || censusEnabled(last.Config)
+	st.livePublisherOwners = st.livePublisherOwners || censusOwnersEnabled(last.Config)
+	return refusePendingRevision(kubeContext, name, last, rerunPendingCommand)
+}
+
+const rerunPendingCommand = "the dcctl command you ran (upgrade, enable-area or disable-area) " +
+	"with the same arguments and flags. Nothing has been changed"
+
+// Install targets the whole cluster. A first pending revision
+// need not have a declaration or a deployed predecessor. Read Helm's own
+// records through the install client. Check the latest revision for pending
+// operations, and both latest and deployed for an active publisher census.
+func precheckInstallReleases(ctx context.Context, typed kubernetes.Interface, st *State) error {
+	records := driver.NewSecrets(typed.CoreV1().Secrets(helmReleaseNamespace))
+	rels, err := records.List(func(*release.Release) bool { return true })
+	if err != nil {
+		return fmt.Errorf("reading Helm revisions before install: %w", err)
+	}
+	latest := make(map[string]*release.Release)
+	deployed := make(map[string]*release.Release)
+	for _, rel := range rels {
+		if rel.Info != nil && rel.Info.Status == release.StatusDeployed {
+			deployed[rel.Name] = rel
+		}
+		if prev := latest[rel.Name]; prev == nil || rel.Version > prev.Version {
+			latest[rel.Name] = rel
+		}
+	}
+	for _, name := range releaseNamesFromChart(slices.Collect(maps.Values(latest))) {
+		if err := refusePendingRevision(st.KubeContext, name, latest[name],
+			"the interrupted dcctl command with the same arguments and flags before retrying dcctl install"); err != nil {
+			return err
+		}
+		// A failed upgrade can leave the deployed revision serving.
+		for _, rel := range []*release.Release{latest[name], deployed[name]} {
+			if rel == nil || (rel.Info != nil && rel.Info.Status == release.StatusUninstalled) || !censusEnabled(rel.Config) {
+				continue
+			}
+			id, _, err := instanceIDFromValues(rel.Config, name)
+			if err != nil {
+				return err
+			}
+			if err := checkCensusCluster(typed, id); err != nil {
+				return fmt.Errorf("release %s: %w", name, err)
+			}
+			// A failed revision without a catalogue cannot hide the
+			// deployed revision's owner Role and RoleBinding.
+			if censusOwnersEnabled(rel.Config) {
+				if err := checkLeaseRole(ctx, typed, id, false); err != nil {
+					return fmt.Errorf("release %s: %w", name, err)
+				}
+				break
+			}
+		}
+	}
+	return nil
+}
+
+func refusePendingRevision(kubeContext, name string, last *release.Release, retry string) error {
 	if last.Info == nil || !last.Info.Status.IsPending() {
 		return nil
 	}
-	return fmt.Errorf("release %s in namespace %s is %s at revision %d: an earlier run stopped while Helm was applying it, "+
-		"and Helm refuses another upgrade over it. Make sure no other dcctl run is applying it, roll it back "+
-		"(`helm rollback %s -n %s`), then rerun the upgrade. Nothing has been changed",
-		name, last.Namespace, last.Info.Status, last.Version, name, last.Namespace)
+	// 🔴 THE NAMESPACE IS dcctl's OWN, NOT THE ONE THE RECORD CARRIES. The Secrets driver keeps every
+	// revision in the namespace dcctl configures it with (helmReleaseNamespace); the record's own
+	// field is payload, and an empty one would print `-n  delete`.
+	return fmt.Errorf("release %s in namespace %s is %s at revision %d: a Helm apply of it "+
+		"has not finished, and Helm refuses another upgrade over it until that apply finishes or is abandoned. Do NOT run `helm "+
+		"rollback` and do not use `--atomic`: a rollback can bring back old rollout settings (from v1.17, "+
+		"notification-management's) while the database may already have moved. Recover forward instead. Make sure "+
+		"no other dcctl run is applying it; if it was abandoned, %s, which leaves the last deployed revision, if "+
+		"there is one, in place. Then resolve what stopped the earlier run and rerun %s",
+		operatorValue(name), helmReleaseNamespace, last.Info.Status, last.Version,
+		pendingRecoveryStep(kubeContext, helmReleaseNamespace, helmReleaseSecretName(name, last.Version)), retry)
+}
+
+// resolvedKubeContext is the kube context dcctl reads the release through: the one it was given,
+// else the kubeconfig's current context. Empty when neither can be named.
+func resolvedKubeContext(st *State) string {
+	if st.KubeContext != "" {
+		return st.KubeContext
+	}
+	if _, current, err := kubeContextsFor(); err == nil {
+		return current
+	}
+	return ""
+}
+
+// pendingRecoveryStep is the step that deletes the stuck revision's record. It is a command to
+// paste only when every argument passes pasteSafeArg; otherwise it is an instruction in words,
+// with no command in it at all.
+//
+// 🔴 A COMMAND IS PRINTED ONLY WITH --context, AND ONLY IF EVERY ARGUMENT IS PASTE-SAFE. A bare
+// command lands on whichever cluster the operator's shell points at later, and an argument a
+// shell rewrites can name a different object or cluster: Windows PowerShell 5.1 strips the `"`
+// inside a quoted native argument (`--context='p"rod"'` reaches kubectl as `--context=prod`), and
+// treats four Unicode characters as single quotes. Quoting cannot be made right for every shell,
+// so nothing is quoted: an argument either needs no quoting anywhere, or no command is printed.
+// The `=` form keeps a context that starts with a dash from being read as another flag.
+//
+// A release left pending is not proof the run that left it is gone, so the step is only for a
+// release the operator has found abandoned.
+func pendingRecoveryStep(kubeContext, namespace, secret string) string {
+	if pasteSafeArg(kubeContext) && pasteSafeWord(namespace) && pasteSafeWord(secret) {
+		return fmt.Sprintf("delete the stuck revision's record (`kubectl --context=%s -n %s delete secret %s`)",
+			kubeContext, namespace, secret)
+	}
+	why := "the kube context it was read through cannot be printed as a shell argument that every shell reads literally"
+	if kubeContext == "" {
+		why = "the kube context it was read through could not be named"
+	}
+	return fmt.Sprintf("delete the stuck revision's record, the Secret %q in namespace %q of the cluster this "+
+		"instance runs in (%s, so no command is printed: give kubectl that context explicitly with --context)",
+		secret, namespace, why)
+}
+
+// pasteSafeArg reports whether s can be printed as ONE argument, unquoted, that a POSIX shell,
+// Git for Windows' bash, Windows PowerShell 5.1 and PowerShell 7 all pass to a native program
+// exactly as it is. It is an ALLOWLIST (ASCII letters and digits and - _ . : @, which spell kind,
+// GKE, AKS and user@cluster contexts), never a list of what to reject: a character that is not on
+// it, whatever a shell makes of it, fails it, so a shell rule nobody here knows cannot break out.
+//
+// 🔴 NO '/'. Git for Windows' bash rewrites what looks like a POSIX path on its way to a native
+// program (`--context=/prod` reaches kubectl as `--context=C:/Program Files/Git/prod`), and which
+// arguments it rewrites is a heuristic. A context with a slash in it (an EKS ARN, an OpenShift
+// context) gets the step in words instead.
+func pasteSafeArg(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', strings.ContainsRune("-_.:@", r):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// pasteSafeWord is pasteSafeArg for an argument that stands alone rather than after `--context=`:
+// it must also START with a letter or digit, so no shell reads it as an option, a splat (`@x`
+// in PowerShell) or a path to expand.
+func pasteSafeWord(s string) bool {
+	if !pasteSafeArg(s) {
+		return false
+	}
+	c := s[0]
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+// kubeContextsFor is KubeContexts, a seam so a test does not read the developer's kubeconfig.
+var kubeContextsFor = KubeContexts
+
+// helmReleaseSecretName is the Secret the Helm Secrets storage driver keeps one revision in.
+func helmReleaseSecretName(name string, version int) string {
+	return fmt.Sprintf("sh.helm.release.v1.%s.v%d", name, version)
 }
 
 // precheckTokenAudienceRelease reads historical user-supplied values before the upgrade writes.
@@ -475,6 +659,9 @@ func releaseValues(ctx context.Context, ch *chart.Chart, st *State, previous map
 		}
 		pointLwm2mEnvAtTheIdentitiesSecret(st.Instance, vals)
 		if msg := removedBodyCredentialStripNotice(previous); msg != "" {
+			out(ctx).println(color.YellowString(msg))
+		}
+		if msg := removedIngressValuesNotice(previous); msg != "" {
 			out(ctx).println(color.YellowString(msg))
 		}
 	}
@@ -878,6 +1065,14 @@ func helmValues(st *State) map[string]interface{} {
 		}
 	}
 
+	// The writer census's release catalogue: written only from this run's own stamped record,
+	// and absent (so the census clears no pod by its digest) whenever the run has none.
+	if st.releaseCatalogue != "" {
+		mergeOverlay(vals, map[string]interface{}{claimReadinessReleaseValue[0]: map[string]interface{}{
+			claimReadinessReleaseValue[1]: st.releaseCatalogue,
+		}})
+	}
+
 	// The size preset sits BELOW everything above (size.go, precedence layer 2): it is merged
 	// as the base and what dcctl computed is merged over it, so an HA replica count or the
 	// envelope switch beats a preset and the --values overlay (authoringValues) beats both. Base
@@ -1005,12 +1200,16 @@ func uninstallRelease(ctx context.Context, cfg *action.Configuration, kubeContex
 		}
 		return un.Run(releaseName)
 	})
-	if err != nil && strings.Contains(err.Error(), "not found") {
-		// Gone between the read and the delete. Nothing was removed BY THIS CALL, and
-		// saying otherwise would suppress the foreign-release question above.
-		return false, nil
+	if err != nil && !errors.Is(err, driver.ErrReleaseNotFound) {
+		return false, err
 	}
-	return err == nil, err
+	if _, present, checkErr := releaseInstanceNamed(cfg, releaseName); checkErr != nil {
+		return false, fmt.Errorf("verifying removal of Helm release %q: %w", releaseName, checkErr)
+	} else if present {
+		return false, fmt.Errorf("Helm release %q still exists after uninstall", releaseName)
+	}
+	// If it disappeared before Helm could load it, still check for foreign releases.
+	return err == nil, nil
 }
 
 // awaitUninstall runs a Helm uninstall to completion, and says so once if the operator
@@ -1228,7 +1427,7 @@ func releaseInstanceNamed(cfg *action.Configuration, releaseName string) (string
 	// because an upgrade may only carry forward what was passed IN. The question here
 	// is which namespace the release actually RENDERED into, and instance.id has a
 	// chart default ("devicechain", deploy/helm/devicechain/values.yaml). A release
-	// installed by a plain `helm install` — still a documented path — therefore
+	// installed directly with Helm and using that default therefore
 	// supplies no id at all while deploying into a real namespace, and reading the
 	// supplied half would attribute it to nobody and take the destructive branch.
 	get.AllValues = true
@@ -1355,10 +1554,8 @@ func (e *ErrLegacyNamedRelease) Error() string {
 
 // ingressValues is the chart's ingress block: the host, TLS, and which front end serves them.
 //
-// 🔴 THE FRONT END IS ALWAYS NAMED. The chart's own default stays nginx, for installs that
-// do not come through dcctl, so leaving it out here would render the retired controller's
-// objects for a State that never settled one. An unsettled State renders the Gateway, which
-// is what a new install gets.
+// The front end is always named, so an unsettled State renders the Gateway, which is what a
+// new install gets.
 func ingressValues(st *State) map[string]interface{} {
 	controller := st.IngressController
 	if controller == "" {
@@ -1370,10 +1567,8 @@ func ingressValues(st *State) map[string]interface{} {
 		"host":       st.Values["ingressHost"],
 		"tls":        map[string]interface{}{"enabled": !st.NoTLS},
 	}
-	if controller == frontEndGateway && st.LegacyIngress {
-		// The Ingress objects beside the Gateway while the host moves. They keep the instance's
-		// own certificate Secret (DNS still reaches them); the Gateway names a new one.
-		ing["legacy"] = map[string]interface{}{"enabled": true}
+	if st.LegacyRoutesChecked {
+		ing["removeLegacyRoutes"] = true
 	}
 	if controller == frontEndGateway && st.GatewayTLSSecret != "" {
 		ing["gateway"] = map[string]interface{}{"tlsSecretName": st.GatewayTLSSecret}
@@ -1404,7 +1599,7 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 	withObjectStoreCredentialsDigest(vals, digest)
 	// The Sparkplug broker passwords, written by dcctl outside the release and named by the
 	// sparkplug-ingest pods' secretKeyRef; only a digest of them, salted per instance, is a value.
-	// Both of these are the FIRST phase only: additive, so the old pods keep every key they name if
+	// These credential writes are the FIRST phase only: additive, so the old pods keep every key they name if
 	// the release fails. What removes a key or the Secret runs after the release (finishOwnedSecrets).
 	spDigest, spPost, err := syncSparkplugBrokerSecret(ctx, typed, st)
 	if err != nil {
@@ -1420,7 +1615,8 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 	}
 	// The callout's seeds, before the release and beside the document: only device-management
 	// mounts this Secret, and its pods project it at container start.
-	if err := writeCalloutSecret(ctx, typed, st); err != nil {
+	calloutPost, err := writeCalloutSecret(ctx, typed, st)
+	if err != nil {
 		return err
 	}
 	// ...and the identity-account login, which only user-management mounts.
@@ -1434,9 +1630,8 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 	if err := writeMQTT5PreviewSecrets(ctx, typed, st); err != nil {
 		return err
 	}
-	// ...and every area-bound area's mint credential, minted when absent and never replaced,
-	// mounted by that area and user-management only, with the stamp that rolls both onto a
-	// credential this run minted (see areaMintCredentialStamps).
+	// ...and the bound mint credentials, minted when absent and stamped so
+	// both recipients roll onto a new credential (see areaMintCredentialStamps).
 	mintStamps, err := prepareAreaMintCredentials(ctx, typed, st, vals)
 	if err != nil {
 		return err
@@ -1452,19 +1647,43 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 		return err
 	}
 
-	// The release's own wait is not proof a re-stamped Deployment finished rolling (see
-	// awaitAreaMintRollouts), so the Deployments whose mint stamp this run changed are watched to
-	// the end, within what is left of the release's time budget.
+	// Helm may report success with old replicas still running. Wait for changed mint stamps
+	// and retiring observer references within the same release time budget.
 	// 🔴 THE CREDENTIAL AND CONFIGURATION WRITES ABOVE TAKE SECONDS, AND THE SUBMIT STARTS A
 	// MINUTES-LONG ROLLOUT: a run whose lock was reclaimed meanwhile must not hand its release to
 	// Helm over its successor's.
 	if err := stillHoldsTheCluster(ctx, st, "submitting the release"); err != nil {
 		return err
 	}
+	replay := st.pause != nil && st.pause.replay && len(changedAreaMintStamps(previous, mintStamps)) == 0
+	if st.pause != nil && !replay {
+		if err := st.pause.beforeSubmit(ctx); err != nil {
+			return err
+		}
+	}
 	started := time.Now()
-	releaseErr := submit(ctx, vals)
+	var releaseErr error
+	if !replay {
+		releaseErr = submit(ctx, vals)
+	}
 	if releaseErr == nil {
-		releaseErr = awaitAreaMintRollouts(ctx, typed, st, changedAreaMintStamps(previous, mintStamps), started.Add(helmTimeout))
+		mintBaseline := previous
+		if st.pause != nil {
+			// The previous revision can already carry these stamps after an
+			// interruption. Read the rollout before finishing the Secret work.
+			mintBaseline = nil
+		}
+		changed := changedAreaMintStamps(mintBaseline, mintStamps)
+		// Helm records the stamp before the strict wait below finishes. A retry
+		// must still confirm the OTA credential's rollout with an unchanged stamp.
+		if mintStamps[auth.FleetOTACaller] != "" && !slices.Contains(changed, auth.FleetOTACaller) {
+			changed = append(changed, auth.FleetOTACaller)
+		}
+		releaseErr = awaitAreaMintRollouts(ctx, typed, st, changed, started.Add(helmTimeout))
+	}
+	if releaseErr == nil && calloutPost.run != nil {
+		releaseErr = awaitCredentialRollouts(ctx, typed, st, []string{"device-management"},
+			"the removal of the publisher observer credential", started.Add(helmTimeout))
 	}
 	// The SECOND phase of the credentials Secrets: only after the release has succeeded is a key or a
 	// Secret the old pods referenced removed (see ownedsecret_phased.go).
@@ -1474,9 +1693,11 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 	if ferr := stillHoldsTheCluster(ctx, st, "restarting areas on their new database logins"); ferr != nil {
 		return errors.Join(releaseErr, ferr)
 	}
-	releaseErr = restartAreasOnNewLogins(ctx, typed, st, gens, releaseErr)
+	if st.pause == nil {
+		releaseErr = restartAreasOnNewLogins(ctx, typed, st, gens, releaseErr)
+	}
 	releaseErr = fenceBeforePrune(ctx, st, releaseErr)
-	return finishOwnedSecrets(ctx, st, releaseErr, []postReleaseStep{spPost, lwPost},
+	return finishOwnedSecrets(ctx, st, releaseErr, []postReleaseStep{spPost, lwPost, calloutPost},
 		func(msg string) { out(ctx).println(color.YellowString("warning: " + msg)) })
 }
 

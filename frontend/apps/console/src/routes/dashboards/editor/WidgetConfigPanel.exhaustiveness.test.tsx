@@ -43,8 +43,8 @@
 // table; that test joins the table to the renderer.
 
 import '@/i18n/config';
-import { cleanup, render, fireEvent, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, render, fireEvent, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import { WIDGET_TYPES, type SlotDefinition, type KnownWidgetInstance, type ResolvedWidgetInstance, type WidgetType } from '@devicechain/dashboards';
 import {
@@ -94,10 +94,7 @@ const { COMMANDS } = vi.hoisted(() => ({
 vi.mock('@/lib/api/device-management', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/device-management')>()),
   listDevices: async () => ({ results: [], pagination: { totalRecords: 0 } }),
-  listDeviceTypes: async () => {
-    const rows = deviceTypeCatalogue().map((token) => ({ token, name: `Name of ${token}` }));
-    return { results: rows, pagination: { totalRecords: rows.length } };
-  },
+  listDeviceTypes: async () => DEVICE_TYPE_CATALOGUE,
   getDeviceCommandVocabulary: async () => ({ constrained: true, commands: COMMANDS }),
   listCommandDefinitionsForDevice: async () => [],
   getDeviceMetricVocabulary: async () => [],
@@ -130,19 +127,15 @@ function deviceTypeCatalogue(): string[] {
   return [...tokens].sort();
 }
 
-// Choose `token` in the picker whose trigger is `trigger`, the way an author does.
-async function pickDeviceType(container: HTMLElement, trigger: HTMLElement, token: string): Promise<void> {
-  fireEvent.click(trigger);
-  const option = await waitFor(() => {
-    const el = document.querySelector<HTMLElement>(`[data-shot-value="${token}"]`);
-    expect(el, `the device-type picker in ${fieldId(container)} never offered ${token}`).toBeTruthy();
-    return el!;
-  });
-  fireEvent.click(option);
+function pickDeviceType(container: HTMLElement, trigger: HTMLElement, token: string): void {
+  const option = openChoices(container, trigger).find((el) => el.dataset.shotValue === token);
+  expect(option, `the device-type picker in ${fieldId(container)} never offered ${token}`).toBeTruthy();
+  fireEvent.click(option!);
 }
 
-const showsDeviceType = (el: HTMLElement, token: string) =>
-  waitFor(() => expect(el.textContent, `shows another device type than ${token}`).toContain(`Name of ${token}`));
+function showsDeviceType(el: HTMLElement, token: string): void {
+  expect(el.textContent, `shows another device type than ${token}`).toContain(`Name of ${token}`);
+}
 
 // Four slots, for exactly the reason there are four commands — and this control is where
 // a smaller fixture was actually caught being insufficient. With two slots the driver's
@@ -267,7 +260,7 @@ function optionValue(type: WidgetType, key: string, side: Side): string | number
 // two-sided scheme applies PER CELL: the number cell takes a value no other option has, the
 // enum cell an interior entry that differs between the passes, the string cell a value named
 // for its option. Only ONE row is driven here (a controlled panel cannot grow across calls);
-// adding, editing every cell and removing rows is walked by the stateful test at the bottom.
+// WidgetConfigPanel.list.test.tsx walks adding, editing every cell and removing rows.
 type Row = Record<string, unknown>;
 
 function listSpec(type: WidgetType, key: string): ListOptionSpec {
@@ -281,7 +274,10 @@ function listRow(type: WidgetType, key: string, side: Side): Row {
   const row: Row = {};
   const item = listSpec(type, key).item;
   Object.entries(item).forEach(([field, spec], i) => {
-    if (spec.kind === 'number') row[field] = (side === 'written' ? 40 : 70) + 3 * i + schemaOrder(type).indexOf(key);
+    if (spec.kind === 'number') {
+      const distinct = (side === 'written' ? 40 : 70) + 3 * i + schemaOrder(type).indexOf(key);
+      row[field] = spec.min === 0 && spec.max === 1 && !spec.integer ? distinct / 100 : distinct;
+    }
     else if (spec.kind === 'enum') row[field] = spec.values[choiceIndex(spec.values.length, side)];
     else if (spec.kind === 'string') row[field] = `${side === 'written' ? 'w' : 's'}-${key}-${field}`;
     else row[field] = true;
@@ -337,6 +333,12 @@ function fullOptions(type: WidgetType): Record<string, unknown> {
   return out;
 }
 
+// Every mount reads the same catalogue fixture.
+const DEVICE_TYPE_CATALOGUE = (() => {
+  const rows = deviceTypeCatalogue().map((token) => ({ token, name: `Name of ${token}` }));
+  return { results: rows, pagination: { totalRecords: rows.length } };
+})();
+
 // ---- Rendering ---------------------------------------------------------------
 
 function widgetOf(type: WidgetType, options: Record<string, unknown> = {}): KnownWidgetInstance {
@@ -372,6 +374,14 @@ function renderPanel(
   );
 }
 
+async function renderReadyPanel(...args: Parameters<typeof renderPanel>) {
+  const panel = renderPanel(...args);
+  // The command and device-type queries use in-memory promises. Flush their updates
+  // once per mount so field discovery and reads see the settled controls.
+  await act(async () => {});
+  return panel;
+}
+
 function fieldContainers(root: HTMLElement): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>(`[data-testid^="${FIELD_PREFIX}"]`)];
 }
@@ -384,29 +394,29 @@ const fieldId = (el: HTMLElement) => el.dataset.testid!.slice(FIELD_PREFIX.lengt
 type ControlShape = 'number' | 'checkbox' | 'choice' | 'text' | 'picker';
 const shapesDriven = new Set<ControlShape>();
 
-// Waits for the field's control, which for the command picker appears only after its
-// choices load (it shows a message first).
-async function controlIn(container: HTMLElement): Promise<void> {
-  await waitFor(() => {
-    expect(
-      container.querySelector('input, button'),
-      `no control ever appeared in field ${fieldId(container)}`,
-    ).toBeTruthy();
-  });
+function assertHasControl(container: HTMLElement): void {
+  expect(
+    container.querySelector('input, button'),
+    `no control ever appeared in field ${fieldId(container)}`,
+  ).toBeTruthy();
 }
 
-// Opens a Combobox and returns its choice buttons, which live in a portal outside the
-// field and so are found on the document.
-async function openChoices(container: HTMLElement, trigger: HTMLElement): Promise<HTMLElement[]> {
+// Each trigger identifies its own portal. Reading or driving one dropdown must
+// never use another field's choices.
+function openChoices(container: HTMLElement, trigger: HTMLElement): HTMLButtonElement[] {
   fireEvent.click(trigger);
-  const popover = await waitFor(() => {
-    const el = document.querySelector<HTMLElement>('[role="dialog"]');
-    expect(el, `the dropdown in field ${fieldId(container)} did not open`).toBeTruthy();
-    return el!;
-  });
-  const choices = [...popover.querySelectorAll<HTMLElement>('button')];
+  const popover = document.getElementById(trigger.getAttribute('aria-controls') ?? '');
+  expect(popover, `the dropdown in field ${fieldId(container)} did not open`).toBeTruthy();
+  const choices = [...popover!.querySelectorAll('button')];
   expect(choices.length, `the dropdown in field ${fieldId(container)} offered nothing`).toBeGreaterThan(0);
   return choices;
+}
+
+function readChoiceLabels(container: HTMLElement, trigger: HTMLElement): string[] {
+  const labels = openChoices(container, trigger).map((choice) => (choice.textContent ?? '').trim());
+  fireEvent.click(trigger);
+  expect(trigger.getAttribute('aria-expanded'), `the dropdown in field ${fieldId(container)} stayed open`).toBe('false');
+  return labels;
 }
 
 // Which dropdown entry to pick, and what picking it must STORE. The entry is the one
@@ -453,12 +463,9 @@ function choiceFor(
 // option key — not merely which shape it found. It THROWS on a container with no control
 // rather than returning nothing: an empty field is the defect this gate exists for, and a
 // driver that shrugged at one would report it as a missing key with no hint of why.
-async function drive(
-  type: WidgetType,
-  container: HTMLElement,
-): Promise<Record<string, string | number | boolean | Row[]>> {
+function drive(type: WidgetType, container: HTMLElement): Record<string, string | number | boolean | Row[]> {
   const id = fieldId(container);
-  await controlIn(container);
+  assertHasControl(container);
 
   // A list is rendered from a one-row seed (see listSeed) and driven through its FIRST cell
   // of each kind; the entered value is the seed with that cell replaced.
@@ -474,7 +481,7 @@ async function drive(
       if (spec.kind === drivable && spec.control === DEVICE_TYPE_CONTROL) {
         const trigger = container.querySelector<HTMLElement>(`[data-testid="list-cell-${id}-0-${field}"] button`);
         expect(trigger, `list ${id}: no device-type picker for ${field}`).toBeTruthy();
-        await pickDeviceType(container, trigger!, String(written[field]));
+        pickDeviceType(container, trigger!, String(written[field]));
         shapesDriven.add('picker');
         entered[field] = written[field];
         return { [id]: [entered] };
@@ -492,7 +499,7 @@ async function drive(
     throw new Error(`list ${id} on ${type} declares no number or text cell the driver can work`);
   }
 
-  const number = container.querySelector<HTMLInputElement>('input[type="number"]');
+  const number = container.querySelector<HTMLInputElement>('input[role="spinbutton"]');
   if (number) {
     const value = optionValue(type, id, 'written') as number;
     fireEvent.change(number, { target: { value: String(value) } });
@@ -510,17 +517,15 @@ async function drive(
     return { [id]: true };
   }
 
-  // Any remaining button is a Combobox trigger (its clear affordance is an svg with
-  // role="button", not a <button>, so it cannot be picked up here).
-  const trigger = container.querySelector<HTMLElement>('button');
+  const trigger = container.querySelector<HTMLElement>('button[data-shot="combobox"]');
   if (trigger && picksDeviceType(type, id)) {
     const token = optionValue(type, id, 'written') as string;
-    await pickDeviceType(container, trigger, token);
+    pickDeviceType(container, trigger, token);
     shapesDriven.add('picker');
     return { [id]: token };
   }
   if (trigger) {
-    const choices = await openChoices(container, trigger);
+    const choices = openChoices(container, trigger);
     const { index, entered } = choiceFor(type, id, choices.length);
     fireEvent.click(choices[index]);
     shapesDriven.add('choice');
@@ -538,12 +543,8 @@ async function drive(
   throw new Error(`field ${id} renders no control an author could use`);
 }
 
-// optionsWrittenBy drives ONE field on a freshly rendered panel and returns the option keys
-// that reached onChange, having first asserted the VALUES under them. Fresh each time
-// because the panel is controlled: the widget it is given never changes, so every field
-// starts from the same empty bag and what lands in the resulting options is exactly what
-// THIS field wrote.
-//
+// optionsWrittenBy observes one control's callback from the original options bag.
+// The panel is controlled, so the mock never feeds those writes back as props.
 // 🔴 A KEY IS NOT THE WHOLE CONTRACT, and there are two ways past it. A number field that
 // stored "1" instead of 1 writes exactly the right key and is read back as `undefined` by
 // the renderer's optNumber — the same invisible nothing as no field at all, arrived at
@@ -559,16 +560,21 @@ async function drive(
 // its enum, its JSON — is left in.
 const VALUE_ISSUE_CODES = ['type', 'range', 'enum', 'json', 'unknown'];
 
-async function optionsWrittenBy(type: WidgetType, id: string): Promise<string[]> {
-  const onChange = vi.fn();
-  const { container } = renderPanel(type, onChange, isList(type, id) ? { [id]: listSeed(type, id) } : {});
-  const field = fieldContainers(container).find((el) => fieldId(el) === id);
-  expect(field, `field ${id} vanished on a re-render of ${type}`).toBeTruthy();
-  const entered = await drive(type, field!);
-  await waitFor(() => expect(onChange, `driving field ${id} on ${type} changed nothing`).toHaveBeenCalled());
-  const calls = onChange.mock.calls;
-  const last = calls[calls.length - 1][0] as KnownWidgetInstance;
-  cleanup();
+async function optionsWrittenBy(
+  type: WidgetType,
+  field: HTMLElement,
+  onChange: Mock<(next: ResolvedWidgetInstance) => void>,
+): Promise<string[]> {
+  const id = fieldId(field);
+  onChange.mockClear();
+  const entered = drive(type, field);
+  // Let any queued callbacks from this interaction settle before the next field
+  // clears the same mock. fireEvent flushes each part of drive synchronously.
+  await act(async () => {});
+  if (!onChange.mock.calls.length) {
+    await waitFor(() => expect(onChange, `driving field ${id} on ${type} changed nothing`).toHaveBeenCalled());
+  }
+  const last = onChange.mock.lastCall![0];
 
   const bad = validateWidgetOptions(type, last.options).filter((i) => VALUE_ISSUE_CODES.includes(i.code));
   expect(bad.map((i) => `${i.key}: ${i.message}`), `field ${id} on ${type} wrote a value the schema rejects`).toEqual(
@@ -592,6 +598,32 @@ async function optionsWrittenBy(type: WidgetType, id: string): Promise<string[]>
   return Object.keys(written);
 }
 
+async function keysWrittenBy(type: WidgetType): Promise<Set<string>> {
+  const onChange = vi.fn<(next: ResolvedWidgetInstance) => void>();
+  const panel = await renderReadyPanel(type, onChange);
+  const fields = fieldContainers(panel.container);
+  const ids = fields.map(fieldId);
+  expect(new Set(ids).size, `${type} renders two fields under one id`).toBe(ids.length);
+
+  const written = new Set<string>();
+  for (const field of fields) {
+    if (isList(type, fieldId(field))) continue;
+    for (const key of await optionsWrittenBy(type, field, onChange)) written.add(key);
+  }
+  panel.unmount();
+
+  // A list needs a row to edit. Seed only the list being driven so the callback
+  // must still carry exactly the keys that control wrote.
+  for (const id of ids.filter((id) => isList(type, id))) {
+    const seeded = await renderReadyPanel(type, onChange, { [id]: listSeed(type, id) });
+    const field = fieldContainers(seeded.container).find((el) => fieldId(el) === id);
+    expect(field, `field ${id} vanished when seeded on ${type}`).toBeTruthy();
+    for (const key of await optionsWrittenBy(type, field!, onChange)) written.add(key);
+    seeded.unmount();
+  }
+  return written;
+}
+
 describe('the config panel authors exactly what each widget reads', () => {
   beforeEach(() => shapesDriven.clear());
 
@@ -602,19 +634,7 @@ describe('the config panel authors exactly what each widget reads', () => {
     const declared = Object.keys(WIDGET_OPTIONS[type]).sort();
     expect(declared.length, `${type} declares no options at all`).toBeGreaterThan(0);
 
-    const { container } = renderPanel(type, vi.fn());
-    const ids = fieldContainers(container).map(fieldId);
-    cleanup();
-    expect(new Set(ids).size, `${type} renders two fields under one id`).toBe(ids.length);
-
-    const written = new Set<string>();
-    for (const id of ids) {
-      const keys = await optionsWrittenBy(type, id);
-      expect(keys.length, `field ${id} on ${type} wrote no option at all`).toBeGreaterThan(0);
-      for (const key of keys) written.add(key);
-    }
-
-    expect([...written].sort()).toEqual(declared);
+    expect([...(await keysWrittenBy(type))].sort()).toEqual(declared);
   });
 });
 
@@ -629,9 +649,9 @@ describe('the config panel authors exactly what each widget reads', () => {
 //
 // The panel is rendered from a bag holding a DIFFERENT value for every option of the
 // widget, so a field showing any key but its own shows something demonstrably wrong.
-async function assertDisplaysItsOwnValue(type: WidgetType, container: HTMLElement): Promise<void> {
+function assertDisplaysItsOwnValue(type: WidgetType, container: HTMLElement): void {
   const id = fieldId(container);
-  await controlIn(container);
+  assertHasControl(container);
   const where = `field ${id} on ${type}`;
 
   if (isList(type, id)) {
@@ -644,7 +664,7 @@ async function assertDisplaysItsOwnValue(type: WidgetType, container: HTMLElemen
           String(row[field]),
         );
       } else if (spec.kind === 'string' && spec.control === DEVICE_TYPE_CONTROL) {
-        await showsDeviceType(cell!, String(row[field]));
+        showsDeviceType(cell!, String(row[field]));
       } else if (spec.kind === 'string') {
         expect(cell!.querySelector<HTMLInputElement>('input')!.value, `${where}.${field} shows another text`).toBe(
           String(row[field]),
@@ -652,18 +672,18 @@ async function assertDisplaysItsOwnValue(type: WidgetType, container: HTMLElemen
       } else if (spec.kind === 'enum') {
         const trigger = cell!.querySelector<HTMLElement>('button')!;
         const shown = (trigger.textContent ?? '').trim();
-        const choices = await openChoices(cell!, trigger);
+        const choices = readChoiceLabels(cell!, trigger);
         expect(choices.length, `${where}.${field} offered ${choices.length} of ${spec.values.length}`).toBe(
           spec.values.length,
         );
         const at = spec.values.indexOf(row[field] as string);
-        expect(shown, `${where}.${field} shows the wrong choice`).toBe((choices[at].textContent ?? '').trim());
+        expect(shown, `${where}.${field} shows the wrong choice`).toBe(choices[at]);
       }
     }
     return;
   }
 
-  const number = container.querySelector<HTMLInputElement>('input[type="number"]');
+  const number = container.querySelector<HTMLInputElement>('input[role="spinbutton"]');
   if (number) {
     expect(number.value, `${where} displays another option's number`).toBe(String(optionValue(type, id, 'shown')));
     return;
@@ -677,21 +697,21 @@ async function assertDisplaysItsOwnValue(type: WidgetType, container: HTMLElemen
     return;
   }
 
-  const trigger = container.querySelector<HTMLElement>('button');
+  const trigger = container.querySelector<HTMLElement>('button[data-shot="combobox"]');
   if (trigger && picksDeviceType(type, id)) {
-    await showsDeviceType(container, String(optionValue(type, id, 'shown')));
+    showsDeviceType(container, String(optionValue(type, id, 'shown')));
     return;
   }
   if (trigger) {
-    // The Combobox renders its clear affordance (an svg with role="button") only when an
+    // The Combobox renders its Clear button only when an
     // option is actually SELECTED, so its presence is a placeholder-independent read of
     // "something is chosen". Asserted here so the unset arm below, which reads the same
     // signal in the negative, is a real observation rather than a vacuous one.
-    expect(container.querySelector('[role="button"]'), `${where} shows no chosen option at all`).not.toBeNull();
+    expect(within(container).queryByRole('button', { name: 'Clear' }), `${where} shows no chosen option at all`).not.toBeNull();
     // Read BEFORE the dropdown is opened; opening does not change the trigger, but the
     // order says which observation is the subject.
     const shown = (trigger.textContent ?? '').trim();
-    expect(shown, `${where} shows the wrong choice`).toBe(await expectedChoiceLabel(type, id, container, trigger));
+    expect(shown, `${where} shows the wrong choice`).toBe(expectedChoiceLabel(type, id, container, trigger));
     return;
   }
 
@@ -710,12 +730,12 @@ async function assertDisplaysItsOwnValue(type: WidgetType, container: HTMLElemen
 // wording table — so this asserts "the field shows its own value" and says nothing about
 // the catalogs, which widgetOptionFields.test.ts owns. The slot and command pickers label
 // their entries from data this file supplies, so their expected text is known directly.
-async function expectedChoiceLabel(
+function expectedChoiceLabel(
   type: WidgetType,
   id: string,
   container: HTMLElement,
   trigger: HTMLElement,
-): Promise<string> {
+): string {
   if (id === 'slot') return slotFor('shown');
   if (id === 'command') {
     const cmd = commandFor('shown');
@@ -725,33 +745,24 @@ async function expectedChoiceLabel(
   const spec = specsOf(type)[id];
   expect(spec.kind, `field ${id} on ${type} renders a dropdown for a non-enum option`).toBe('enum');
   const values = spec.kind === 'enum' ? spec.values : [];
-  const choices = await openChoices(container, trigger);
-  expect(choices.length, `the ${id} dropdown on ${type} offered ${choices.length} of ${values.length}`).toBe(
+  const choices = readChoiceLabels(container, trigger);
+  // An optional comparison also offers a leading "None" entry, so it can be removed from the keyboard.
+  const none = id === 'compareTo' || id === 'energySymbol' ? 1 : 0;
+  expect(choices.length - none, `the ${id} dropdown on ${type} offered ${choices.length} of ${values.length}`).toBe(
     values.length,
   );
   // The label of the entry the bag's value names — at the SHOWN offset, which is not the
   // entry the write pass drives. A control displaying any fixed entry fails here for at
   // least one field, whichever entry it fixes on.
-  return (choices[enumIndex(type, id, 'shown')].textContent ?? '').trim();
+  return choices[enumIndex(type, id, 'shown') + none];
 }
 
 describe('the config panel shows each option the widget already carries', () => {
   it.each([...WIDGET_TYPES])('%s', async (type) => {
-    const options = fullOptions(type);
-    const { container } = renderPanel(type, vi.fn(), options);
-    const ids = fieldContainers(container).map(fieldId);
-    cleanup();
-    expect(ids.length, `${type} rendered no fields at all`).toBeGreaterThan(0);
-
-    // Fresh per field, like the write side: an enum read leaves a portal open, and a
-    // shared render would let one field's dropdown be found while inspecting the next.
-    for (const id of ids) {
-      const fresh = renderPanel(type, vi.fn(), options);
-      const field = fieldContainers(fresh.container).find((el) => fieldId(el) === id);
-      expect(field, `field ${id} vanished on a re-render of ${type}`).toBeTruthy();
-      await assertDisplaysItsOwnValue(type, field!);
-      cleanup();
-    }
+    const { container } = await renderReadyPanel(type, vi.fn(), fullOptions(type));
+    const fields = fieldContainers(container);
+    expect(fields.length, `${type} rendered no fields at all`).toBeGreaterThan(0);
+    for (const field of fields) assertDisplaysItsOwnValue(type, field);
   });
 });
 
@@ -765,9 +776,9 @@ describe('the config panel shows each option the widget already carries', () => 
 //
 // The same absence let a mutation survive on the geofence editor's warning, which is why
 // WidgetConfigPanel.test.tsx carries a default-state control of its own.
-async function assertDisplaysNothing(type: WidgetType, container: HTMLElement): Promise<void> {
+function assertDisplaysNothing(type: WidgetType, container: HTMLElement): void {
   const id = fieldId(container);
-  await controlIn(container);
+  assertHasControl(container);
   const where = `field ${id} on ${type}`;
 
   if (isList(type, id)) {
@@ -776,7 +787,7 @@ async function assertDisplaysNothing(type: WidgetType, container: HTMLElement): 
     return;
   }
 
-  const number = container.querySelector<HTMLInputElement>('input[type="number"]');
+  const number = container.querySelector<HTMLInputElement>('input[role="spinbutton"]');
   if (number) {
     expect(number.value, `${where} shows a number for an option nothing set`).toBe('');
     return;
@@ -788,12 +799,12 @@ async function assertDisplaysNothing(type: WidgetType, container: HTMLElement): 
     return;
   }
 
-  if (container.querySelector('button')) {
+  if (container.querySelector('button[data-shot="combobox"]')) {
     // The clear affordance again, read in the negative — see the positive assertion above.
     // Comparing the trigger's text against the placeholder instead would need this file to
     // know each option's placeholder key, which is the wording table's business.
     expect(
-      container.querySelector('[role="button"]'),
+      within(container).queryByRole('button', { name: 'Clear' }),
       `${where} shows a chosen option for one nothing set`,
     ).toBeNull();
     return;
@@ -810,24 +821,14 @@ async function assertDisplaysNothing(type: WidgetType, container: HTMLElement): 
 
 describe('the config panel shows nothing for an option the widget does not carry', () => {
   it.each([...WIDGET_TYPES])('%s', async (type) => {
-    const { container } = renderPanel(type, vi.fn());
-    const ids = fieldContainers(container).map(fieldId);
-    cleanup();
-    expect(ids.length, `${type} rendered no fields at all`).toBeGreaterThan(0);
-
-    for (const id of ids) {
-      const fresh = renderPanel(type, vi.fn());
-      const field = fieldContainers(fresh.container).find((el) => fieldId(el) === id);
-      expect(field, `field ${id} vanished on a re-render of ${type}`).toBeTruthy();
-      await assertDisplaysNothing(type, field!);
-      cleanup();
-    }
+    const { container } = await renderReadyPanel(type, vi.fn());
+    const fields = fieldContainers(container);
+    expect(fields.length, `${type} rendered no fields at all`).toBeGreaterThan(0);
+    for (const field of fields) assertDisplaysNothing(type, field);
   });
 });
 
-// The two sweeps below render the panel once per control of every built-in widget: a couple of
-// seconds alone, all CPU, so on a busy machine they outlast the 5 s default. They get a budget
-// sized to the sweep; the per-widget cases above keep the default.
+// These two cases sweep across widgets and keep the existing sweep budget.
 const SWEEP_TIMEOUT_MS = 30_000;
 
 describe('the gate itself', () => {
@@ -836,16 +837,13 @@ describe('the gate itself', () => {
   // 🔴 THE INSTRUMENT CHECK. Every assertion above is "the keys the driver could reach",
   // so a selector that stopped matching would quietly shrink what is measured — and the
   // shrinkage shows up as a MISSING key, which reads like a product defect and would be
-  // "fixed" in the panel. Pinning that all four control shapes are still reachable makes a
+  // "fixed" in the panel. Pinning that all five control shapes are still reachable makes a
   // rotted selector fail as itself.
   it('still knows how to work all five control shapes', async () => {
     // gauge covers number+text, table covers the checkbox, alarm-table the dropdown and the
     // device-type picker, alarm-severity the picker as a plain option.
     for (const type of ['gauge', 'table', 'alarm-table', 'alarm-severity'] as const) {
-      const { container } = renderPanel(type, vi.fn());
-      const ids = fieldContainers(container).map(fieldId);
-      cleanup();
-      for (const id of ids) await optionsWrittenBy(type, id);
+      await keysWrittenBy(type);
     }
     expect([...shapesDriven].sort()).toEqual(['checkbox', 'choice', 'number', 'picker', 'text']);
   }, SWEEP_TIMEOUT_MS);

@@ -14,6 +14,7 @@
 // show in full opens with a notice and Save turned off — never a silent rewrite.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { NodeConnections } from './connections';
 import { Trans, useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import {
@@ -31,6 +32,7 @@ import {
 import '@xyflow/react/dist/style.css';
 import { Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { TokenField } from '@/components/ui/token-field';
@@ -343,10 +345,13 @@ function CanvasEditorInner({
   const fresh = compile.status === 'done' && compile.forKey === key;
   // An existing rule additionally needs a fidelity verdict that permits a save: anything else
   // means the save would replace the stored rule with something nobody confirmed represents it.
-  const canSave = fresh && !!result?.ok && (editing ? allowsSave(fidelity) : token.trim().length > 0) && !busy;
+  // A number box holding text that is not a number leaves the node on its previous number, so
+  // Save waits until it is fixed instead of storing the number the person has replaced.
+  const numbers = useNumberValidity();
+  const canSave = fresh && !!result?.ok && (editing ? allowsSave(fidelity) : token.trim().length > 0) && !busy && !numbers.unreadable;
 
   const save = async () => {
-    if (!fresh || !result?.ok || !result.definition) return;
+    if (!fresh || !result?.ok || !result.definition || numbers.unreadable) return;
     // A second, independent guard: a disabled button is not an authorization check. No UI path
     // reaches this line with a refusing verdict today; it is here so one added later cannot.
     if (editing && !allowsSave(fidelity)) return;
@@ -408,7 +413,8 @@ function CanvasEditorInner({
   const graphWarnings = (result?.diagnostics ?? []).filter((d) => !d.nodeId && d.severity === 'warning');
 
   return (
-    <div className="flex flex-col gap-4">
+    <NumberValidityScope validity={numbers}>
+    <div className="flex flex-col gap-4" data-console-shortcuts="editor">
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
       <FidelityNotice fidelity={fidelity} onRetry={onRetry} />
 
@@ -426,7 +432,8 @@ function CanvasEditorInner({
         </label>
         <div className="flex items-center gap-3 pb-1">
           <CompileStatus status={compile.status} result={result} />
-          <Button onClick={save} loading={busy} disabled={!canSave}>
+          <Button onClick={save} loading={busy} disabled={!canSave}
+            disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
             {editing ? t('common:saveChanges') : t('canvasCreateRule')}
           </Button>
         </div>
@@ -496,7 +503,7 @@ function CanvasEditorInner({
               <div className="flex items-center justify-between">
                 <h4 className="text-sm font-semibold">{t(NODE_CATALOG[(selected.data as CanvasNodeData).nodeType].labelKey)}</h4>
                 {(selected.data as CanvasNodeData).nodeType !== 'source' && (
-                  <Button variant="ghost" size="sm" onClick={removeSelected} title={t('canvasRemoveNodeTitle')}>
+                  <Button variant="ghost" size="sm" onClick={removeSelected} aria-label={t('canvasRemoveNodeTitle')} tooltip={t('canvasRemoveNodeTitle')}>
                     <Trash2 size={14} />
                   </Button>
                 )}
@@ -521,6 +528,19 @@ function CanvasEditorInner({
                 type={(selected.data as CanvasNodeData).nodeType}
                 config={(selected.data as CanvasNodeData).config}
                 onChange={(config) => updateConfig(selected.id, config)}
+              />
+              <NodeConnections
+                node={selected}
+                nodes={nodes}
+                edges={edges}
+                isValid={isValidConnection}
+                onAdd={onConnect}
+                onRemove={(id) => setEdges((eds) => eds.filter((e) => e.id !== id))}
+                onMove={(id, conn) =>
+                  setEdges((eds) =>
+                    addEdge({ ...conn, id: `e-${conn.source}-${conn.target}-${conn.sourceHandle}` }, eds.filter((e) => e.id !== id)),
+                  )
+                }
               />
             </div>
           ) : (
@@ -561,6 +581,7 @@ function CanvasEditorInner({
         onTrace={setTrace}
       />
     </div>
+    </NumberValidityScope>
   );
 }
 

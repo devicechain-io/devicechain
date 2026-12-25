@@ -158,7 +158,7 @@ func TestTheServiceRefusesAnOverLargeCapEndToEnd(t *testing.T) {
 
 	over := governance.MaxTenantGeometryPositions + 1
 	_, err := s.CreateTenant(ctx, TenantInput{
-		Token: "greedy", TierToken: iam.TierGoldToken,
+		Token: new("greedy"), TierToken: iam.TierGoldToken,
 		GovernanceOverrides: GovernanceOverrides{GeoFencePositionBudget: &over},
 	})
 	require.Error(t, err, "createTenant admitted a budget above the platform maximum")
@@ -168,7 +168,7 @@ func TestTheServiceRefusesAnOverLargeCapEndToEnd(t *testing.T) {
 	// its job rather than the whole path being broken.
 	ok := governance.MaxTenantGeometryPositions
 	created, err := s.CreateTenant(ctx, TenantInput{
-		Token: "bounded", TierToken: iam.TierGoldToken,
+		Token: new("bounded"), TierToken: iam.TierGoldToken,
 		GovernanceOverrides: GovernanceOverrides{GeoFencePositionBudget: &ok},
 	})
 	require.NoError(t, err, "createTenant refused a budget AT the platform maximum")

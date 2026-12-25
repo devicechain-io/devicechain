@@ -83,7 +83,8 @@ type EventManagementApi interface {
 	// entity (ADR-044): device deletes match device_token, other entities match
 	// (anchor_type, anchor_token). `before` bounds the delete by platform receipt
 	// time (guards token reuse with buffered telemetry); zero is unbounded (the sweep). Idempotent +
-	// tenant-scoped. Returns rows removed.
+	// tenant-scoped. Returns rows removed. ErrEntityDeletionCleanupAfterCommit
+	// means the watermark committed and the resweep will retry cleanup.
 	DeleteAnchorsForEntity(ctx context.Context, entityType string, entityToken string, before time.Time) (int64, error)
 
 	// DistinctAnchorTenants returns every tenant with event_anchors (cross-tenant;
@@ -93,6 +94,8 @@ type EventManagementApi interface {
 	DistinctAnchorTenants(ctx context.Context) ([]string, error)
 	DistinctAnchorTargetsAfter(ctx context.Context, afterType, afterToken string) ([]AnchorRef, error)
 	DistinctAnchorDeviceTokensAfter(ctx context.Context, after string) ([]AnchorRef, error)
+	AnchorKeysForSweep(ctx context.Context, refs []AnchorRef, after *EventAnchor) ([]EventAnchor, error)
+	DeleteObservedAnchors(ctx context.Context, rows []EventAnchor) (int64, error)
 
 	// RecordDeviceTokenHeld moves forward the instant a live device is known to hold token
 	// (DeviceTokenHolder); the device-roster consumer and the anchor sweep call it. The two
@@ -690,9 +693,7 @@ func (api *Api) CreateEventAnchors(ctx context.Context, db *gorm.DB, anchors []*
 // received after it and must survive a late or replayed deletion fact. This is the
 // existing cleanup policy, not proof of incarnation. A nonzero bound first commits
 // a monotonic watermark and arms its resweep before deleting any anchors.
-// A zero `before` means unbounded: the reconciliation sweep passes
-// it because the sweep only deletes when the token resolves to no entity at all, so
-// every matching anchor is a true orphan.
+// A zero `before` means unbounded. The absence sweep uses DeleteObservedAnchors instead.
 func (api *Api) DeleteAnchorsForEntity(ctx context.Context, entityType string, entityToken string, before time.Time) (int64, error) {
 	if !before.IsZero() {
 		var err error
@@ -702,5 +703,8 @@ func (api *Api) DeleteAnchorsForEntity(ctx context.Context, entityType string, e
 		}
 	}
 	result := anchorCleanupQuery(api.RDB.DB(ctx), entityType, entityToken, before).Delete(&EventAnchor{})
+	if result.Error != nil && !before.IsZero() {
+		return result.RowsAffected, fmt.Errorf("%w: %w", ErrEntityDeletionCleanupAfterCommit, result.Error)
+	}
 	return result.RowsAffected, result.Error
 }

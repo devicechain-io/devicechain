@@ -207,6 +207,8 @@ dcctl dead-letters list --server <host> --email <tu-correo> --password <secreto>
   --tenant acme --since 2026-09-04T00:00:00Z
 ```
 
+`--tenant` acepta el ID del inquilino o su nombre visible; un ID exacto tiene prioridad, y si dos inquilinos comparten nombre se listan sus ID para que elijas uno.
+
 También están en el endpoint GraphQL de administración de la instancia como `deadLetters`,
 protegido por la misma autoridad que el diario de auditoría. Los registros se conservan 30 días
 de forma predeterminada —más que el flujo de mensajes subyacente, que es la razón de
@@ -775,6 +777,7 @@ detrás de ese tope.
 
 | Ajuste (en `device-management`) | Valor por defecto | Qué hace |
 |---|---|---|
+| `alarmCycleRetentionDays` | 30 | Días completos que se conserva el historial desde la resolución del ciclo. El acuse de recibo no inicia ni reinicia el plazo. Los ciclos abiertos no caducan. Al eliminar la alarma, su historial queda en cola para borrarse por lotes. Establezca `functionalAreas.device-management.config.alarmCycleRetentionDays` entre 1 y 106751 en otra actualización de Helm cuando todos los pods de Device Management admitan la opción. Omita la clave o use 0 para aplicar el valor predeterminado. |
 | `raiseAlarm.workers` | 8, reducido para que este y `resolution.workers` dejen libres al menos 4 conexiones del pool (6 con el pool predeterminado de 20), y nunca menos de 1 | Cuántos cambios de alarma se aplican a la vez, de 1 a uno menos que `rdbConfiguration.maxOpenConnections` (20 si no se establece). Cualquier valor fuera de ese rango detiene el servicio al arrancar y nombra el ajuste. Cada trabajador retiene una conexión a la base de datos mientras escribe, por lo que un valor superior a la mitad del pool se registra en el log. Un valor explícito se comprueba por separado, no frente a `resolution.workers`, así que elige ambos a la vez. Los valores en vigor se registran al arrancar. Se lee una sola vez al arrancar. |
 
 Dentro de una réplica, los cambios de **una** misma alarma se aplican en el orden en que llegan,

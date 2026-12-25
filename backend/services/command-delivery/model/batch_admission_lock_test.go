@@ -5,11 +5,14 @@ package model
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"hash/fnv"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	gosqlite "github.com/glebarez/go-sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -19,6 +22,15 @@ import (
 type admissionDialect struct{ gorm.Dialector }
 
 func (admissionDialect) Name() string { return "postgres" }
+
+// A claim under this dialect reads PostgreSQL's clock, so SQLite needs one too, in the text
+// form the driver stores times in.
+func init() {
+	gosqlite.MustRegisterScalarFunction("clock_timestamp", 0,
+		func(*gosqlite.FunctionContext, []driver.Value) (driver.Value, error) {
+			return time.Now().Format("2006-01-02 15:04:05.999999999-07:00"), nil
+		})
+}
 
 func TestBatchAdmissionLocksBeforeCountingAndFailsClosed(t *testing.T) {
 	for _, fail := range []bool{false, true} {

@@ -8,6 +8,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model/identity"
@@ -19,6 +21,9 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/sqlnull"
+	"github.com/devicechain-io/dc-microservice/unitswap"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -35,11 +40,10 @@ import (
 // simply call CreateDeviceCredential, and hand-inlining the four checks is how the
 // two paths end up disagreeing about (say) whether "access_token" is a type.
 //
-// The row carries BOTH Device and DeviceId. The association is what
-// CreateDeviceCredential has always written through; DeviceId is what a caller that
-// omits the association (`Omit("Device")`, as the replacement transaction does)
-// writes instead. Setting both means neither caller has to reach around this
-// function to get a correct row.
+// The row carries BOTH Device and DeviceId. DeviceId is what every caller writes: each
+// omits the association (`Omit(clause.Associations)`), because the device was read before the
+// write and saving it back would insert it again if it was deleted meanwhile. Device is there
+// for the caller to answer with.
 func buildDeviceCredential(key *credential.DeviceSecretKey, device *Device, request *DeviceCredentialCreateRequest) (*DeviceCredential, error) {
 	return buildCredential(key, device, request, newAccessToken)
 }
@@ -258,24 +262,30 @@ func digestSecret(key *credential.DeviceSecretKey, tenant string, value *string,
 
 // Create a new device credential.
 func (api *Api) CreateDeviceCredential(ctx context.Context, request *DeviceCredentialCreateRequest) (*DeviceCredential, error) {
-	matches, err := api.DevicesByToken(ctx, []string{request.DeviceToken})
+	unit, err := deviceUnit(api.RDB.DB(ctx), request.DeviceToken)
 	if err != nil {
 		return nil, err
 	}
-	if len(matches) == 0 {
-		return nil, gorm.ErrRecordNotFound
-	}
-
 	if CredentialType(request.CredentialType) == CredentialX509Certificate {
-		return api.createX509Credential(ctx, matches[0], request)
+		return api.createX509Credential(ctx, &unit.Device, unit.UnitGeneration, request)
 	}
-	created, err := buildDeviceCredential(api.DeviceSecretKey, matches[0], request)
+	created, err := buildDeviceCredential(api.DeviceSecretKey, &unit.Device, request)
 	if err != nil {
 		return nil, err
 	}
-	result := api.RDB.DB(ctx).Create(created)
-	if result.Error != nil {
-		return nil, result.Error
+	created.ReplacementGeneration = &unit.UnitGeneration
+	initial := *created
+	err = unitTransaction(api.RDB.DB(ctx), func(tx *gorm.DB) error {
+		*created = initial
+		if err := AdmitUnit(tx, unit.ID, unit.UnitGeneration); err != nil {
+			return err
+		}
+		// Never the association: the parent was read before this write, and saving it back
+		// would insert it again if it was deleted meanwhile.
+		return boundedUnitWrite(tx, func() error { return tx.Omit(clause.Associations).Create(created).Error })
+	})
+	if err != nil {
+		return nil, err
 	}
 	return created, nil
 }
@@ -286,14 +296,17 @@ func (api *Api) CreateDeviceCredential(ctx context.Context, request *DeviceCrede
 // untouched even when another writer changes them after the read.
 func (api *Api) UpdateDeviceCredential(ctx context.Context, token string,
 	request *DeviceCredentialUpdateRequest) (*DeviceCredential, error) {
-	matches, err := api.DeviceCredentialsByToken(ctx, []string{token})
+	db := api.RDB.DB(ctx)
+	var source unitCredential
+	err := db.Model(&DeviceCredential{}).Select("device_credentials.*, (?) AS unit_generation", unitGenerationQuery(db, "device_credentials.device_id")).
+		Preload("Device").Where("token = ?", token).Take(&source).Error
 	if err != nil {
 		return nil, err
 	}
-	if len(matches) == 0 {
-		return nil, gorm.ErrRecordNotFound
+	updated := &source.DeviceCredential
+	if err := loadESIM(db, updated.Device); err != nil {
+		return nil, err
 	}
-	updated := matches[0]
 	// The device the credential belonged to before this update: a re-point must evict the
 	// credential's cached copy under the device it is leaving as well as the one it joins.
 	priorDeviceId := updated.DeviceId
@@ -312,16 +325,16 @@ func (api *Api) UpdateDeviceCredential(ctx context.Context, token string,
 		return nil, err
 	}
 	var device *Device
+	var targetGeneration uint
 	if repoint {
-		devices, err := api.DevicesByToken(ctx, []string{repointTo})
+		target, err := deviceUnit(db, repointTo)
 		if err != nil {
 			return nil, err
 		}
-		if len(devices) == 0 {
-			return nil, gorm.ErrRecordNotFound
-		}
-		device = devices[0]
+		device = &target.Device
+		targetGeneration = target.UnitGeneration
 	}
+
 	credentialType, err := request.CredentialType.ApplyToRequired("credentialType", updated.CredentialType)
 	if err != nil {
 		return nil, err
@@ -434,6 +447,10 @@ func (api *Api) UpdateDeviceCredential(ctx context.Context, token string,
 	}
 	if repoint {
 		assignments["device_id"] = device.ID
+		// A move cannot establish provenance for an unclassified legacy pin.
+		if api.Replacement == nil && updated.ReplacementGeneration != nil {
+			assignments["replacement_generation"] = targetGeneration
+		}
 	}
 
 	updated.Metadata = metadataJSON
@@ -454,20 +471,52 @@ func (api *Api) UpdateDeviceCredential(ctx context.Context, token string,
 	// profile of a credential that was removed and re-issued meanwhile). trust_anchor_id and
 	// certificate_pem are the certificate credential's, fixed at create, so an update has no
 	// reason to write them either.
-	var lockedOwnerId uint
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	// Every writer, even a withdrawal, locks owners before credentials.
+	// A withdrawal may proceed during closure. It never grants authority.
+	grants := repoint || (request.Enabled.Set && enabled) || request.CredentialType.Set ||
+		request.CredentialId.Set || request.CredentialValue.Set || request.ExpiresAt.Set
+	// Owners are taken in ascending order and only the first is waited for (see lockOwners): a
+	// later owner another transaction holds rolls the attempt back, and it runs again from the top.
+	move := func(tx *gorm.DB) error {
+		generations := map[uint]uint{priorDeviceId: source.UnitGeneration}
+		if repoint {
+			generations[device.ID] = targetGeneration
+		}
 		x509 := CredentialType(updated.CredentialType) == CredentialX509Certificate
-		// A certificate credential moved onto another device counts against THAT device's limit,
-		// counted under its row lock so two moves (or a move and a create) cannot both fit the
-		// last slot. Any other credential type moves freely.
-		//
-		// 🔴 LOCK ORDER of a credential write: the target device row, then the credential row, then (a
-		// certificate leaving a device) the anchor FOR SHARE. Device before credential is the order a
-		// provisioning reset takes; the anchor comes last because nothing that holds it waits for either.
-		if repoint && x509 {
-			if err := lockDeviceRow(tx, device.ID); err != nil {
+		// A descendant may itself have moved. Include all those devices in
+		// the ordered lock set before taking even the predecessor's lock.
+		owners := slices.Collect(maps.Keys(generations))
+		var successors *gorm.DB
+		if x509 && request.Enabled.Set && !enabled && updated.TrustAnchorId != nil {
+			anchor := *updated.TrustAnchorId
+			successors = x509Successors(tx, updated.TenantId, anchor, renewalPredecessors(tx, updated.TenantId, anchor).Where("predecessor_credential_id = ?", updated.ID))
+			var others []uint
+			if err := successors.Session(&gorm.Session{}).Model(&DeviceCredential{}).Distinct().Pluck("device_id", &others).Error; err != nil {
 				return err
 			}
+			owners = append(owners, others...)
+		}
+		slices.Sort(owners)
+		owners = slices.Compact(owners)
+		for i, id := range owners {
+			var err error
+			gen, admit := generations[id]
+			admit = admit && grants
+			switch {
+			case i == 0 && admit:
+				err = AdmitUnit(tx, id, gen)
+			case i == 0:
+				_, err = rdb.LockPinned[Device](tx, id, unitLockStrength)
+			case admit:
+				err = admitLaterUnit(tx, id, gen)
+			default:
+				err = lockLaterDevice(tx, id)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if repoint && x509 {
 			n, err := countX509Credentials(tx, device.ID)
 			if err != nil {
 				return err
@@ -477,104 +526,122 @@ func (api *Api) UpdateDeviceCredential(ctx context.Context, token string,
 					device.Token, n)
 			}
 		}
-		// The credential is read again under its row lock, and what the save writes is reconciled with
-		// it: the owner in force is the one acted on, so a concurrent move or delete cannot be undone by
-		// this save writing the owner of the earlier, unlocked read.
-		var cur DeviceCredential
-		if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", updated.ID).Take(&cur).Error; err != nil {
+		// The credential is read again under its row lock. A concurrent move that committed after the
+		// unlocked read changed the owner this update locked and admitted, so it is refused as a stale
+		// write (errOwnersMoved: STALE_WRITE, retryable) rather than written over the move.
+		cur := new(DeviceCredential)
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).First(cur, updated.ID).Error; err != nil {
 			return err
 		}
-		if cur.CredentialType != readType {
-			return fmt.Errorf("credential %q changed type while this update was prepared; retry", updated.Token)
-		}
-		// A digest derived from the unlocked read (kept as it was, adopted from the legacy plaintext, or
-		// cleared by a type that holds none) must not be written over a secret rotated since: that would
-		// bring back a password the rotation retired. Refused rather than re-derived: the caller retries
-		// against the rotated state.
-		if _, writes := assignments["secret_digest"]; writes && !request.CredentialValue.Set {
-			curLegacy, err := api.legacySecretOf(tx, cur.ID)
-			if err != nil {
-				return err
-			}
-			if cur.SecretDigest != readDigest || curLegacy != readLegacy {
-				return fmt.Errorf("credential %q's secret changed while this update was prepared; retry", updated.Token)
-			}
-		}
-		// The inline kick after the commit names the owner in force too, not the one the unlocked read saw.
-		lockedOwnerId = cur.DeviceId
 		if cur.DeviceId != priorDeviceId {
-			var owners []string
-			if err := tx.Unscoped().Model(&Device{}).Where("tenant_id = ? AND id = ?", cur.TenantId, cur.DeviceId).
-				Pluck("token", &owners).Error; err != nil {
-				return err
-			}
-			if len(owners) == 1 {
-				currentDeviceToken = owners[0]
-			}
+			return errOwnersMoved
 		}
-		if !repoint && cur.DeviceId != updated.DeviceId {
-			updated.DeviceId = cur.DeviceId
-			updated.Device = nil
-			var owner Device
-			if err := tx.Unscoped().Where("tenant_id = ? AND id = ?", cur.TenantId, cur.DeviceId).Take(&owner).Error; err != nil {
-				return err
-			}
-			updated.Device = &owner
-		}
-		// A certificate credential LEAVING a device under a pending revocation: the outgoing owner is
-		// the one read here, under the lock.
-		var movedFrom string
-		var movedAnchor uint
-		certMove := repoint && x509 && cur.TrustAnchorId != nil
-		if certMove {
-			movedAnchor = *cur.TrustAnchorId
-			if err := identity.LockTrustAnchorShareByID(tx, movedAnchor); err != nil {
-				return err
-			}
-			var tokens []string
-			if err := tx.Unscoped().Model(&Device{}).Where("tenant_id = ? AND id = ?", cur.TenantId, cur.DeviceId).
-				Pluck("token", &tokens).Error; err != nil {
-				return err
-			}
-			if len(tokens) == 1 {
-				movedFrom = tokens[0]
-			}
-		}
-		if len(assignments) != 0 {
-			res := rdb.AdvancingFrom(tx, cur.UpdatedAt).Model(&cur).Omit(clause.Associations).
-				Where("id = ?", updated.ID).Updates(assignments)
-			if res.Error != nil {
-				return res.Error
-			}
-			if res.RowsAffected == 0 {
-				return gorm.ErrRecordNotFound
-			}
-		}
-		if x509 && request.Enabled.Set && !enabled && cur.TrustAnchorId != nil {
-			if !certMove {
-				if err := identity.LockTrustAnchorShareByID(tx, *cur.TrustAnchorId); err != nil {
+		return boundedUnitWrite(tx, func() error {
+			if grants {
+				if err := requireCurrentCredential(tx, cur, source.UnitGeneration); err != nil {
 					return err
 				}
 			}
-			if err := api.disableX509Successors(tx, cur.TenantId, *cur.TrustAnchorId,
-				renewalPredecessors(tx, cur.TenantId, *cur.TrustAnchorId).Where("predecessor_credential_id = ?", cur.ID)); err != nil {
-				return err
+			if repoint && api.Replacement != nil {
+				// Moving clears prior_unit. Decide before that trigger, including
+				// disabled rows, and rebuild the stamp on each locked attempt.
+				if cur.ReplacementGeneration == nil || cur.PriorUnit {
+					if err := refuseQualifiedUnit(tx, device.ID, targetGeneration); err != nil {
+						if errors.Is(err, unitswap.ErrBlocked) {
+							return fmt.Errorf("%w: %w", err, integrity.NewRefusal(integrity.ClassInvalid,
+								"a credential of a prior or unknown unit cannot move to a replaced device"))
+						}
+						return err
+					}
+				}
+				if cur.ReplacementGeneration != nil {
+					assignments["replacement_generation"] = targetGeneration
+				} else {
+					delete(assignments, "replacement_generation")
+				}
 			}
-		}
-		if certMove && movedFrom != "" {
-			// The device it left is no longer found by the marker's expansion; see
-			// queueOwedRevocationKicksOnTx.
-			return api.queueOwedRevocationKicksOnTx(tx, updated.TenantId, movedAnchor, []string{movedFrom})
-		}
-		return nil
-	})
+			if cur.CredentialType != readType {
+				return fmt.Errorf("credential %q changed type while this update was prepared; retry", updated.Token)
+			}
+			// A digest derived from the unlocked read (kept as it was, adopted from the legacy plaintext, or
+			// cleared by a type that holds none) must not be written over a secret rotated since: that would
+			// bring back a password the rotation retired. Refused rather than re-derived: the caller retries
+			// against the rotated state.
+			if _, writes := assignments["secret_digest"]; writes && !request.CredentialValue.Set {
+				curLegacy, err := api.legacySecretOf(tx, cur.ID)
+				if err != nil {
+					return err
+				}
+				if cur.SecretDigest != readDigest || curLegacy != readLegacy {
+					return fmt.Errorf("credential %q's secret changed while this update was prepared; retry", updated.Token)
+				}
+			}
+			// A certificate credential LEAVING a device under a pending revocation: the outgoing owner is
+			// the one read here, under the lock.
+			var movedFrom string
+			var movedAnchor uint
+			certMove := repoint && x509 && cur.TrustAnchorId != nil
+			if certMove {
+				movedAnchor = *cur.TrustAnchorId
+				if err := identity.LockTrustAnchorShareByID(tx, movedAnchor); err != nil {
+					return err
+				}
+				var tokens []string
+				if err := tx.Unscoped().Model(&Device{}).Where("tenant_id = ? AND id = ?", cur.TenantId, cur.DeviceId).
+					Pluck("token", &tokens).Error; err != nil {
+					return err
+				}
+				if len(tokens) == 1 {
+					movedFrom = tokens[0]
+				}
+			}
+			var pins []DeviceCredential
+			if successors != nil {
+				if !certMove {
+					if err := identity.LockTrustAnchorShareByID(tx, *cur.TrustAnchorId); err != nil {
+						return err
+					}
+				}
+				if err := successors.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Order("id").Find(&pins).Error; err != nil {
+					return err
+				}
+				for _, pin := range pins {
+					if _, ok := slices.BinarySearch(owners, pin.DeviceId); !ok {
+						return errOwnersMoved
+					}
+				}
+			}
+			if len(assignments) != 0 {
+				res := rdb.AdvancingFrom(tx, cur.UpdatedAt).Model(cur).Omit(clause.Associations).
+					Where("id = ?", updated.ID).Updates(assignments)
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected == 0 {
+					return gorm.ErrRecordNotFound
+				}
+			}
+			if len(pins) > 0 {
+				if err := api.disableLockedSuccessors(tx, cur.TenantId, *cur.TrustAnchorId, pins); err != nil {
+					return err
+				}
+			}
+			if certMove && movedFrom != "" {
+				// The device it left is no longer found by the marker's expansion; see
+				// queueOwedRevocationKicksOnTx.
+				return api.queueOwedRevocationKicksOnTx(tx, updated.TenantId, movedAnchor, []string{movedFrom})
+			}
+			return nil
+		})
+	}
+	err = unitTransaction(db, move)
 	if err != nil {
 		return nil, err
 	}
 	// EVERY committed update evicts, a metadata-only edit included: one database read on
 	// the device's next event, in place of a field-by-field judgement of which changes
 	// matter that would have to be kept right forever.
-	api.evictDeviceCredentials(ctx, updated.TenantId, priorDeviceId, updated.DeviceId, lockedOwnerId)
+	api.evictDeviceCredentials(ctx, updated.TenantId, priorDeviceId, updated.DeviceId)
 	// A change that withdraws or alters what a session authenticated with ends the device's
 	// open sessions; a rename or a metadata edit does not. A credential that is DISABLED
 	// re-asks on every update, so repeating the disable after a failed kick is the retry.
@@ -587,7 +654,7 @@ func (api *Api) UpdateDeviceCredential(ctx context.Context, token string,
 	if len(assignments) == 0 {
 		return updated, nil
 	}
-	matches, err = api.DeviceCredentialsById(ctx, []uint{updated.ID})
+	matches, err := api.DeviceCredentialsById(ctx, []uint{updated.ID})
 	if err != nil {
 		return nil, err
 	}
@@ -616,13 +683,28 @@ func (api *Api) legacySecretOf(db *gorm.DB, id uint) (sql.NullString, error) {
 
 // Get device credentials by id.
 func (api *Api) DeviceCredentialsById(ctx context.Context, ids []uint) ([]*DeviceCredential, error) {
-	return rdb.FindByIds[DeviceCredential](api.RDB.DB(ctx).Preload("Device"), ids)
+	found, err := rdb.FindByIds[DeviceCredential](api.RDB.DB(ctx).Preload("Device"), ids)
+	if err != nil {
+		return nil, err
+	}
+	return api.credentialsWithESIM(ctx, found)
 }
 
 // Get device credentials by token.
 func (api *Api) DeviceCredentialsByToken(ctx context.Context, tokens []string) ([]*DeviceCredential, error) {
 	found := make([]*DeviceCredential, 0)
 	if err := rdb.FindByKeys(api.RDB.DB(ctx).Preload("Device"), &found, "token", tokens); err != nil {
+		return nil, err
+	}
+	return api.credentialsWithESIM(ctx, found)
+}
+
+func (api *Api) credentialsWithESIM(ctx context.Context, found []*DeviceCredential) ([]*DeviceCredential, error) {
+	devices := make([]*Device, len(found))
+	for i := range found {
+		devices[i] = found[i].Device
+	}
+	if err := loadESIM(api.RDB.DB(ctx), devices...); err != nil {
 		return nil, err
 	}
 	return found, nil
@@ -679,7 +761,13 @@ func (api *Api) DeviceCredentials(ctx context.Context, criteria DeviceCredential
 		return nil, db.Error
 	}
 
-	// Wrap as search results.
+	devices := make([]*Device, len(results))
+	for i := range results {
+		devices[i] = results[i].Device
+	}
+	if err := loadESIM(api.RDB.DB(ctx), devices...); err != nil {
+		return nil, err
+	}
 	return &DeviceCredentialSearchResults{
 		Results:    results,
 		Pagination: pag,
@@ -690,10 +778,9 @@ func (api *Api) DeviceCredentials(ctx context.Context, criteria DeviceCredential
 // statement: the owning device comes back on the same SELECT through a LEFT JOIN, which
 // carries the device's soft-delete predicate in its ON clause, so a soft-deleted device
 // leaves Device nil rather than dropping the credential row. Only enabled credentials
-// match; returns gorm.ErrRecordNotFound if none. This is the lookup behind every
-// credential-bearing event and every access-token MQTT connect (ADR-014), and it reads
-// every column of both rows. An MQTT password connect runs the same statement over far
-// fewer columns: deviceCredentialForConnect.
+// match. Returns gorm.ErrRecordNotFound if none. This finder reads both rows in full.
+// The event resolver and access-token MQTT connects use the narrower projection in
+// deviceCredentialForAuth. MQTT password connects use deviceCredentialForConnect.
 func (api *Api) DeviceCredentialByCredentialId(ctx context.Context, credentialType string, credentialId string) (*DeviceCredential, error) {
 	lookupId, err := api.presentedCredentialLookupId(ctx, credentialType, credentialId)
 	if err != nil {
@@ -814,6 +901,73 @@ func (api *Api) deviceCredentialForAuth(ctx context.Context, credentialType stri
 	return oneLiveCredential(result, found, credentialType, credentialId)
 }
 
+// ConnectReplacement is the legacy report hint when replacement admission is off. It is the
+// id of the latest hardware replacement of the device, as the
+// credential that authenticated its connect sees it (Device.ConnectCredentialID), for the grant
+// of the session it opens (natsauth.WithReplacement): zero for a device never replaced, for a
+// credential of earlier hardware, for a device no connect lookup returned, and when the read fails.
+//
+// 🔴 THE CALLOUT CALLS IT ONLY AFTER AUTHENTICATION SUCCEEDED, just before it signs. A lookup does
+// not run it, so a refused connect (a wrong password above all) costs the same single statement
+// whether or not the username exists, and the event and decoder paths that share the lookups
+// never pay for it.
+//
+// 🔑 ONE SNAPSHOT DECIDES. The statement reads the credential's own PriorUnit and the journal
+// together, and the trigger that marks a replaced unit's credentials (PriorUnit) runs in the
+// transaction that writes the journal row. So the swap is either visible with its mark or not at
+// all: a credential of the outgoing unit is never paired with the incoming unit's id, even when
+// the swap commits between the lookup that found the credential and this read.
+//
+// 🔴 A CREDENTIAL OF EARLIER HARDWARE GETS ZERO. An operator may enable a credential a replacement
+// retired, and its unit then connects as before, but it must not be granted the topic of the unit
+// that took its place. What decides is whether the credential existed at the swap (PriorUnit), not
+// whether the swap retired it: one that was already disabled is the outgoing unit's as well.
+//
+// 🔴 IT IS NOT A COLUMN OF THE CREDENTIAL'S OWN LOOKUP, though that would save the round trip: a
+// gorm field the lookup could select is listed by every joined read of credentials that names no
+// columns, and Postgres refuses those reads. It is one primary-key read with one index probe
+// ("id + 0" keeps the planner on the device_id index; a bare MAX(id) may walk the primary key
+// backwards, which for a device never replaced reads the whole journal).
+//
+// A failure is zero, never a refusal: the session is granted as if no replacement happened, which
+// is everything a device never replaced needs, and a replaced unit is still accepted on its
+// ordinary topic once outgoingSessionLimit has passed. It is logged so it is not silent.
+func (api *Api) ConnectReplacement(ctx context.Context, device *Device) uint {
+	if device == nil || device.ConnectCredentialID == 0 {
+		return 0
+	}
+	column, err := connectReplacementColumn(api.RDB.Database)
+	var id uint
+	if err == nil {
+		err = api.RDB.DB(ctx).Model(&DeviceCredential{}).Select(column).
+			Where("device_credentials.id = ? AND device_credentials.device_id = ?", device.ConnectCredentialID, device.ID).
+			Scan(&id).Error
+	}
+	if err != nil {
+		// Sampled: in a reconnect storm against a sick database this would otherwise log once
+		// per connect.
+		connectReplacementLog.Warn().Err(err).Str("tenant", device.TenantId).
+			Msg("Device connect could not read the device's latest hardware replacement; the session is granted without a replacement id.")
+		return 0
+	}
+	return id
+}
+
+// connectReplacementLog keeps at most one ConnectReplacement failure line a minute.
+var connectReplacementLog = log.Sample(&zerolog.BurstSampler{Burst: 1, Period: time.Minute})
+
+// connectReplacementColumn is what connectReplacement selects from the credential's row. The
+// journal is matched on the credential's own tenant, which the tenant-scope callback has bound.
+func connectReplacementColumn(db *gorm.DB) (string, error) {
+	journal, err := journalTable(db, &DeviceReplacement{})
+	if err != nil {
+		return "", err
+	}
+	return "CASE WHEN device_credentials.prior_unit THEN 0 ELSE COALESCE((SELECT MAX(swap.id + 0) FROM " +
+		(&gorm.Statement{DB: db}).Quote(journal) + " AS swap WHERE swap.device_id = device_credentials.device_id" +
+		" AND swap.tenant_id = device_credentials.tenant_id AND swap.deleted_at IS NULL), 0) END", nil
+}
+
 // markMetadataUnread marks the device of each row a narrow lookup found as read without
 // its metadata (Device.MetadataRead), so a nil Metadata on it is not taken for none stored.
 func markMetadataUnread(found []*DeviceCredential) {
@@ -843,7 +997,7 @@ func (api *Api) presentedCredentials(ctx context.Context, credentialType string,
 	return api.credentialsWithDevice(ctx, func(db *gorm.DB) *gorm.DB {
 		return db.Where("device_credentials.credential_type = ? AND device_credentials.credential_id = ? AND device_credentials.enabled = ?",
 			credentialType, credentialId, true)
-	}, columns, deviceJoin...)
+	}, columns, nil, deviceJoin...)
 }
 
 // credentialsWithDevice reads credentials with their owning device, and returns only rows whose
@@ -857,13 +1011,27 @@ func (api *Api) presentedCredentials(ctx context.Context, credentialType string,
 // tenant) is cleared, which credentialDevice then refuses. A caller never sees an unchecked
 // device. where adds the lookup's predicates; columns, when set, narrows the credential's.
 func (api *Api) credentialsWithDevice(ctx context.Context, where func(*gorm.DB) *gorm.DB, columns []string,
-	deviceJoin ...any) ([]*DeviceCredential, *gorm.DB) {
+	generation *uint, deviceJoin ...any) ([]*DeviceCredential, *gorm.DB) {
 	found := make([]*DeviceCredential, 0)
 	st := where(api.RDB.DB(ctx).Joins("Device", deviceJoin...))
 	if len(columns) > 0 {
 		st = st.Select(columns)
 	}
-	result := st.Find(&found)
+	var result *gorm.DB
+	if generation == nil {
+		result = st.Find(&found)
+	} else {
+		// The X.509 lookup includes the unit_generation projection so renewal
+		// completion can recheck the same binding under the device lock.
+		var pins []unitCredential
+		result = st.Model(&DeviceCredential{}).Find(&pins)
+		for i := range pins {
+			found = append(found, &pins[i].DeviceCredential)
+		}
+		if len(pins) == 1 {
+			*generation = pins[0].UnitGeneration
+		}
+	}
 	if result.Error != nil {
 		return found, result
 	}

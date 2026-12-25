@@ -49,7 +49,8 @@ takes about a minute and there is no way to skip it.
 or a closed laptop lid looks exactly the same from here, and no amount of waiting
 changes that. Confirm the other process is really gone before you take its lock.
 You will be asked to type the holder's identity back, which is there to make you
-read it.`,
+read it. Live executor operations or target custody block reclaim. For recovery
+after executor loss, see dcctl executor unenroll --help.`,
 	Example: `  dcctl instances reclaim
   dcctl instances reclaim --kube-context prod`,
 	Args: cobra.NoArgs,
@@ -80,7 +81,9 @@ let through, because a declaration left without one is what this command is for.
 
 It needs get on customresourcedefinitions (to read the operator's definitions),
 get and patch on instances.core.devicechain.io (it patches the finalizer list rather
-than updating the whole declaration), and delete on it.`,
+than updating the whole declaration), and delete on it. Release and reclaim also
+need list on InstanceOperations and get on the operator namespace's
+dcctl-infra-custody ConfigMap. --force cannot override these checks.`,
 	Example: `  dcctl instances release acme
   dcctl instances release acme --kube-context prod --yes`,
 	Args: cobra.ExactArgs(1),

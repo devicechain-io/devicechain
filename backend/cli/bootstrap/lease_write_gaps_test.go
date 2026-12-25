@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
@@ -69,10 +70,9 @@ func TestAnUnansweredSecondLeaseReadStopsTheStamp(t *testing.T) {
 				t.Fatal(err)
 			}
 			unavailable := errors.New("Lease read unavailable")
-			gets := 0
-			cs.PrependReactor("get", "leases", func(clienttesting.Action) (bool, runtime.Object, error) {
-				gets++
-				if gets >= 2 {
+			var gets atomic.Int32
+			prependFakeReactor(&cs.Fake, "get", "leases", func(clienttesting.Action) (bool, runtime.Object, error) {
+				if gets.Add(1) >= 2 {
 					return true, nil, unavailable
 				}
 				return false, nil, nil
@@ -81,8 +81,8 @@ func TestAnUnansweredSecondLeaseReadStopsTheStamp(t *testing.T) {
 				setPhase(inst, dcv1beta1.PhaseUpgrading)
 			}))
 			err = finishUpgradePhase(t.Context(), dyn, "prod", &State{}, claim, tc.runErr)
-			if gets < 2 {
-				t.Fatalf("the stamp's own Lease read never happened (%d reads)", gets)
+			if reads := gets.Load(); reads < 2 {
+				t.Fatalf("the stamp's own Lease read never happened (%d reads)", reads)
 			}
 			if !errors.Is(err, unavailable) {
 				t.Errorf("finalization returned %v, want the unanswered Lease read", err)

@@ -12,8 +12,8 @@
 // flight the slider is aria-disabled and ignores input, so a second release cannot queue a second
 // command; it is not `disabled`, which would drop a keyboard user's focus on the page body.
 //
-// Keyboard: the arrow, Page and Home/End keys stage a value (the native range input's own
-// behaviour, so aria-valuetext follows the staged value) and Enter sends it. That departure from a
+// Keyboard: the arrow, Page and Home/End keys stage a value, aria-valuetext follows it,
+// and Enter sends it. That departure from a
 // plain slider is announced: the input is described by a hint saying so, as well as by the
 // last-sent caption, which reads "Not sent yet. ... press Enter to send" while a value is staged.
 //
@@ -29,6 +29,7 @@ import {
   fitValueFont,
   fitValueFontCss,
   fontVar,
+  optBoolean,
   optNumber,
   optString,
   spaceVar,
@@ -47,6 +48,9 @@ import {
   type Binding,
 } from '../command-control-core';
 import { StepperBody } from './command-stepper';
+import { CommandActualState } from '../command-actual-state';
+import { useCommandReview } from '../command-review';
+import { commandReviewStrings } from '../command-review-strings';
 import {
   ControlEmpty,
   ControlNotes,
@@ -57,6 +61,7 @@ import {
   useCommandSender,
   type CommandSender,
 } from '../command-control';
+import { Slider } from '../controls/slider';
 
 type Bound = Extract<Binding, { ok: true }>;
 
@@ -72,17 +77,35 @@ export function CommandSlider({ widget, data, actions }: WidgetProps<CommandStre
   const step = optNumber(widget.options, 'step');
   // Additive: absent, or anything but 'stepper', is the slider as before.
   const stepper = optString(widget.options, 'mode') === 'stepper';
+  const confirmation = optBoolean(widget.options, 'confirmBeforeSend');
 
   const binding = useMemo(
     () => bindControl('number', { commandName, parameterSchema, parameter, min, max, step }),
     [commandName, parameterSchema, parameter, min, max, step],
   );
   const sender = useCommandSender(
+    widget,
     actions,
     data.deviceToken,
     commandName,
     `${commandName ?? ''}::${parameterSchema ?? ''}::${parameter ?? ''}`,
   );
+  const review = useCommandReview({
+    enabled: confirmation, widget, deviceToken: data.deviceToken, commandName, commandLabel, actions,
+    actionScope: sender.scope,
+    canSend: binding.ok && sender.canSend && !sender.pending,
+    parameters: binding.ok ? binding.sent : [],
+    dispatch: ({ payload, value }: { payload: string; value: number }) => sender.send(payload, value),
+  });
+  const reviewStrings = commandReviewStrings();
+  const sliderStrings = confirmation ? {
+    ...sender.strings,
+    sliderHint: reviewStrings.sliderHint,
+    stepperHint: reviewStrings.stepperHint,
+    unsent: reviewStrings.unsent,
+    stepperUnsent: reviewStrings.stepperUnsent,
+    send: reviewStrings.review,
+  } : sender.strings;
 
   const last =
     binding.ok && commandName
@@ -113,60 +136,31 @@ export function CommandSlider({ widget, data, actions }: WidgetProps<CommandStre
     setDraftState(null);
   }, [lastToken, stepper]);
 
-  // A pointer pressed on the slider whose release has not been seen. A release anywhere but on
-  // the slider, a cancel or a lost capture while it is set discards the staged value.
-  const pressed = useRef(false);
-  const offRelease = useRef<(() => void) | null>(null);
-  useEffect(() => () => offRelease.current?.(), []);
   const discard = () => {
-    pressed.current = false;
-    offRelease.current?.();
-    offRelease.current = null;
     if (draftRef.current !== null) setDraft(null);
-  };
-  const press = (input: HTMLInputElement) => {
-    pressed.current = true;
-    offRelease.current?.();
-    const doc = input.ownerDocument;
-    const onRelease = (e: PointerEvent) => {
-      // The slider's own release commits through onPointerUp; this one sees releases elsewhere.
-      if (e.target instanceof Node && input.contains(e.target)) return;
-      discard();
-    };
-    doc.addEventListener('pointerup', onRelease, true);
-    offRelease.current = () => doc.removeEventListener('pointerup', onRelease, true);
   };
 
   const commit = () => {
     if (!binding.ok) return;
     const staged = draftRef.current;
     if (staged === null || !sender.canSend) return;
-    if (sender.send(payloadFor(binding, staged), staged)) setDraft(null);
+    if (review.submit({ payload: payloadFor(binding, staged), value: staged })) setDraft(null);
   };
-  const release = () => {
-    pressed.current = false;
-    offRelease.current?.();
-    offRelease.current = null;
-    commit();
-  };
-
   const caption = binding.ok ? (
-    <LastSentCaption
-      id={captionId}
-      last={last}
-      strings={sender.strings}
-      truncated={data.total > data.commands.length}
-      format={(v) => (typeof v === 'number' ? withUnit(v, binding.param.unit) : sender.strings.noValue)}
-      override={
-        draft !== null
-          ? stepper
-            ? sender.strings.stepperUnsent
-            : sender.strings.unsent
-          : sender.pending
-            ? sender.strings.sending
-            : undefined
-      }
-    />
+    <>
+      <LastSentCaption
+        id={captionId}
+        last={last}
+        strings={sliderStrings}
+        truncated={data.total > data.commands.length}
+        format={(v) => (typeof v === 'number' ? withUnit(v, binding.param.unit) : sliderStrings.noValue)}
+        override={draft !== null
+          ? (stepper ? sliderStrings.stepperUnsent : sliderStrings.unsent)
+          : (sender.pending ? sliderStrings.sending : undefined)}
+      />
+      <CommandActualState />
+      {review.dialog}
+    </>
   ) : null;
   const onStage = (v: number) => {
     // A value moved while a send is in flight is not staged: the control is aria-disabled.
@@ -182,7 +176,7 @@ export function CommandSlider({ widget, data, actions }: WidgetProps<CommandStre
           label: commandLabel ?? binding.param.name,
           draft,
           lastValue: typeof last?.value === 'number' ? last.value : undefined,
-          sender,
+          sender: confirmation ? { ...sender, strings: sliderStrings } : sender,
           captionId,
           hintId,
           caption,
@@ -194,14 +188,7 @@ export function CommandSlider({ widget, data, actions }: WidgetProps<CommandStre
         return stepper ? (
           <StepperBody {...common} />
         ) : (
-          <SliderBody
-            {...common}
-            onPress={press}
-            onRelease={release}
-            onLostCapture={() => {
-              if (pressed.current) discard();
-            }}
-          />
+          <SliderBody {...common} />
         );
       }}
     </WidgetFrame>
@@ -219,10 +206,7 @@ function SliderBody({
   caption,
   onStage,
   onCommit,
-  onPress,
-  onRelease,
   onDiscard,
-  onLostCapture,
   scale: ws,
 }: {
   binding: Bound;
@@ -235,10 +219,7 @@ function SliderBody({
   caption: ReactNode;
   onStage: (v: number) => void;
   onCommit: () => void;
-  onPress: (input: HTMLInputElement) => void;
-  onRelease: () => void;
   onDiscard: () => void;
-  onLostCapture: () => void;
   scale: WidgetScale;
 }) {
   const range = binding.range!;
@@ -270,12 +251,11 @@ function SliderBody({
         flexDirection: 'column',
         justifyContent: 'safe center',
         gap: spaceVar(1),
-        overflow: 'hidden',
+        overflow: 'auto',
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: spaceVar(2), minHeight: TOUCH_TARGET_PX }}>
-        <input
-          type="range"
+        <Slider
           aria-label={label}
           aria-valuetext={withUnit(shown, unit)}
           aria-describedby={`${hintId} ${captionId}${sender.readOnlyReason ? ` ${readOnlyId(captionId)}` : ''}`}
@@ -287,22 +267,14 @@ function SliderBody({
           value={shown}
           disabled={disabled}
           data-staged={draft !== null ? 'true' : undefined}
-          onChange={(e) => onStage(Number(e.target.value))}
-          onPointerDown={(e) => onPress(e.currentTarget)}
-          onPointerUp={onRelease}
-          onPointerCancel={onDiscard}
-          onLostPointerCapture={onLostCapture}
-          onBlur={onDiscard}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') onCommit();
-            else if (e.key === 'Escape') onDiscard();
-          }}
+          onValueChange={onStage}
+          onCommit={onCommit}
+          onDiscard={onDiscard}
           style={{
             flex: '1 1 0',
             minWidth: 0,
             height: TOUCH_TARGET_PX,
             margin: 0,
-            accentColor: css('primary'),
             cursor: disabled || busy ? 'not-allowed' : 'pointer',
           }}
         />
@@ -328,8 +300,7 @@ function SliderBody({
           ) : null}
         </output>
       </div>
-      {/* One row, so the short read-only caption costs no height at a two-row widget's minimum span. */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: spaceVar(2) }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: spaceVar(2), overflowWrap: 'anywhere' }}>
         {caption}
         <ControlNotes sender={sender} captionId={captionId} />
       </div>

@@ -9,8 +9,24 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/stretchr/testify/require"
 )
+
+func TestUpdateControlRequiresVerifiedPolicy(t *testing.T) {
+	api := &Api{issuerEnabledForTest: true}
+	ctx := tenantCtx("acme")
+	require.ErrorIs(t, api.admitUpdate(ctx, "dev-1", "fw-1"), errUpdateDeferred)
+	policy := cj.Policy{TenantId: "acme", Requested: control.ModeInherit, Effective: control.ModeShadow}
+	var readErr error
+	api.SetControlPolicySource(func(context.Context, string) (cj.Policy, error) { return policy, readErr })
+	require.NoError(t, api.admitUpdate(ctx, "dev-1", "fw-1"))
+	readErr = context.DeadlineExceeded
+	require.ErrorIs(t, api.admitUpdate(ctx, "dev-1", "fw-1"), errUpdateDeferred)
+	readErr = nil
+	policy.Requested = control.ModeEnforce
+	require.ErrorIs(t, api.admitUpdate(ctx, "dev-1", "fw-1"), errUpdateDeferred)
+}
 
 func TestUpdateControlGrantDrain(t *testing.T) {
 	e := newUpdateEnv(t)
@@ -32,6 +48,7 @@ func TestUpdateControlGrantDrain(t *testing.T) {
 	}
 	e.api.CapabilityTTL = time.Second
 	a.quiesced = a.quiesced.Add(time.Nanosecond)
+	require.False(t, a.grantsDrained(now))
 	_, err := e.api.AssignArtifact(ctx, "dev-1", "fw-1")
 	require.ErrorIs(t, err, errUpdateDeferred)
 	a.quiesced = now.Add(-MaxCapabilityTTL)
@@ -52,6 +69,12 @@ func TestUpdateControlGrantDrain(t *testing.T) {
 	_, err = e.api.AssignArtifact(ctx, "dev-1", "fw-1")
 	require.ErrorIs(t, err, errUpdateDeferred)
 	a.evidence = stamp
+	require.True(t, a.grantsDrained(e.api.now()))
+	_, err = e.api.AssignArtifact(ctx, "dev-1", "fw-1")
+	require.ErrorIs(t, err, errUpdateDeferred)
+	require.Empty(t, e.desired.sent)
+	enforcing := a.active
+	a.active = control.Activation{Mode: control.ModeShadow, Verified: true, PolicyStamp: control.PolicyStamp{Tenant: "acme"}}
 	v, err := e.api.AssignArtifact(ctx, "dev-1", "fw-1")
 	require.NoError(t, err)
 	require.Len(t, e.desired.sent, 1)
@@ -62,7 +85,7 @@ func TestUpdateControlGrantDrain(t *testing.T) {
 	_, err = e.api.ResolveDownload(ctx, capability)
 	require.NoError(t, err)
 
-	a.active.Verified = false
+	a.active = enforcing
 	_, err = e.api.GrantDownload(ctx, "dev-1", v.Assignment.Token)
 	require.ErrorIs(t, err, errUpdateDeferred)
 	require.ErrorIs(t, e.api.PublishGrant(ctx, "dev-1", v.Assignment.Token, grant), errUpdateDeferred)
@@ -70,6 +93,9 @@ func TestUpdateControlGrantDrain(t *testing.T) {
 	require.ErrorIs(t, err, errUpdateDeferred)
 	e.api.PublishSyncAnswer(ctx, "dev-1", []UpdateAssignmentView{*v})
 	require.Len(t, e.desired.sent, 1)
+	a.active.Verified = false
+	_, err = e.api.ResolveDownload(ctx, capability)
+	require.ErrorIs(t, err, errUpdateDeferred)
 	v.Attempt.CancelRequested = true
 	e.api.PublishSyncAnswer(ctx, "dev-1", []UpdateAssignmentView{*v})
 	require.Len(t, e.desired.sent, 2, "a control fence must not suppress cancellation")

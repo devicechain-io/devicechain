@@ -163,11 +163,13 @@ func UnmarshalDetectionRulesPublishedEvent(encoded []byte) (*contract.DetectionR
 // Marshal a device-roster event to protobuf bytes (ADR-051 slice 4c-2).
 func MarshalDeviceRosterEvent(event *contract.DeviceRosterEvent) ([]byte, error) {
 	return proto.Marshal(&PDeviceRosterEvent{
-		DeviceToken:   event.DeviceToken,
-		ProfileToken:  event.ProfileToken,
-		ExpectedSince: formatOptionalTime(event.ExpectedSince),
-		Disabled:      event.Disabled,
-		Enabled:       event.Enabled,
+		DeviceToken:       event.DeviceToken,
+		ProfileToken:      event.ProfileToken,
+		ExpectedSince:     formatOptionalTime(event.ExpectedSince),
+		Disabled:          event.Disabled,
+		Enabled:           event.Enabled,
+		DeviceIncarnation: event.DeviceIncarnation,
+		StateGeneration:   event.StateGeneration,
 	})
 }
 
@@ -182,11 +184,13 @@ func UnmarshalDeviceRosterEvent(encoded []byte) (*contract.DeviceRosterEvent, er
 		return nil, err
 	}
 	return &contract.DeviceRosterEvent{
-		DeviceToken:   pbevent.DeviceToken,
-		ProfileToken:  pbevent.ProfileToken,
-		ExpectedSince: expectedSince,
-		Disabled:      pbevent.Disabled,
-		Enabled:       pbevent.Enabled,
+		DeviceToken:       pbevent.DeviceToken,
+		ProfileToken:      pbevent.ProfileToken,
+		ExpectedSince:     expectedSince,
+		Disabled:          pbevent.Disabled,
+		Enabled:           pbevent.Enabled,
+		DeviceIncarnation: pbevent.DeviceIncarnation,
+		StateGeneration:   pbevent.StateGeneration,
 	}, nil
 }
 

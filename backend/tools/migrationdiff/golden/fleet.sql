@@ -32,12 +32,30 @@ ALTER TABLE ONLY fleet.import_records
 ALTER TABLE ONLY fleet.import_records ALTER COLUMN id SET DEFAULT nextval('fleet.import_records_id_seq'::regclass);
 ALTER TABLE ONLY fleet.manager_lease
  ADD CONSTRAINT manager_lease_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY fleet.provider_adoption_keys
+ ADD CONSTRAINT fk_provider_adoption_keys_project FOREIGN KEY (project_id) REFERENCES fleet.provider_projects(id) ON DELETE CASCADE;
+ALTER TABLE ONLY fleet.provider_adoption_keys
+ ADD CONSTRAINT provider_adoption_keys_pkey PRIMARY KEY (key_hash);
+ALTER TABLE ONLY fleet.provider_adoption_plans
+ ADD CONSTRAINT provider_adoption_plans_pkey PRIMARY KEY (digest);
+ALTER TABLE ONLY fleet.provider_adoptions
+ ADD CONSTRAINT fk_provider_adoptions_instance FOREIGN KEY (project_id, cluster_id, instance_id) REFERENCES fleet.provider_instances(project_id, cluster_id, id);
+ALTER TABLE ONLY fleet.provider_adoptions
+ ADD CONSTRAINT provider_adoptions_instance_key UNIQUE (instance_id);
+ALTER TABLE ONLY fleet.provider_adoptions
+ ADD CONSTRAINT provider_adoptions_pkey PRIMARY KEY (plan_digest);
+ALTER TABLE ONLY fleet.provider_bootstraps
+ ADD CONSTRAINT provider_bootstraps_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY fleet.provider_browser_states
+ ADD CONSTRAINT provider_browser_states_pkey PRIMARY KEY (flow_id);
 ALTER TABLE ONLY fleet.provider_clusters
  ADD CONSTRAINT provider_clusters_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY fleet.provider_clusters
  ADD CONSTRAINT provider_clusters_project_id_fkey FOREIGN KEY (project_id) REFERENCES fleet.provider_projects(id);
 ALTER TABLE ONLY fleet.provider_clusters
  ADD CONSTRAINT provider_clusters_project_id_id_key UNIQUE (project_id, id);
+ALTER TABLE ONLY fleet.provider_grant_actions
+ ADD CONSTRAINT provider_grant_actions_pkey PRIMARY KEY (request);
 ALTER TABLE ONLY fleet.provider_instance_operation_approvals
  ADD CONSTRAINT fk_provider_instance_operation_approvals_operation FOREIGN KEY (operation_id) REFERENCES fleet.provider_instance_operations(id);
 ALTER TABLE ONLY fleet.provider_instance_operation_approvals
@@ -68,12 +86,18 @@ ALTER TABLE ONLY fleet.provider_instances
  ADD CONSTRAINT provider_instances_project_cluster_id_key UNIQUE (project_id, cluster_id, id);
 ALTER TABLE ONLY fleet.provider_instances
  ADD CONSTRAINT provider_instances_project_id_cluster_id_fkey FOREIGN KEY (project_id, cluster_id) REFERENCES fleet.provider_clusters(project_id, id);
+ALTER TABLE ONLY fleet.provider_management_authorizations
+ ADD CONSTRAINT fk_provider_management_authorizations_adoption FOREIGN KEY (plan_digest) REFERENCES fleet.provider_adoptions(plan_digest) ON DELETE CASCADE;
+ALTER TABLE ONLY fleet.provider_management_authorizations
+ ADD CONSTRAINT provider_management_authorizations_pkey PRIMARY KEY (plan_digest);
 ALTER TABLE ONLY fleet.provider_project_grants
  ADD CONSTRAINT provider_project_grants_pkey PRIMARY KEY (project_id, issuer, subject, incarnation, permission);
 ALTER TABLE ONLY fleet.provider_project_grants
  ADD CONSTRAINT provider_project_grants_project_id_fkey FOREIGN KEY (project_id) REFERENCES fleet.provider_projects(id);
 ALTER TABLE ONLY fleet.provider_projects
  ADD CONSTRAINT provider_projects_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY fleet.provider_quarantines
+ ADD CONSTRAINT provider_quarantines_pkey PRIMARY KEY (project_id, issuer, subject, incarnation, permission);
 ALTER TABLE ONLY fleet.purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
 ALTER TABLE ONLY fleet.runs
@@ -272,10 +296,17 @@ CREATE INDEX idx_audit_tenant_time ON fleet.audit_events USING btree (tenant_id,
 CREATE INDEX ix_cloud_identities_onboarding_id ON fleet.cloud_identities USING btree (onboarding_id);
 CREATE INDEX ix_cloud_operations_unsettled ON fleet.cloud_operations USING btree (cluster_uid) WHERE (NOT ((status = 'DONE'::text) AND ((error_code IS NULL) OR COALESCE((resolution = ANY (ARRAY['RECONCILED'::text, 'QUARANTINED'::text])), false))));
 CREATE INDEX ix_import_records_cluster_uid ON fleet.import_records USING btree (cluster_uid);
+CREATE INDEX ix_provider_adoption_plans_expiry ON fleet.provider_adoption_plans USING btree (project_id, expires_at);
 CREATE INDEX ix_provider_instance_operations_project_instance ON fleet.provider_instance_operations USING btree (project_id, instance_id, created_at);
 CREATE INDEX ix_provider_instance_operations_state_expires ON fleet.provider_instance_operations USING btree (state, expires_at);
 CREATE INDEX ix_provider_instances_project_id ON fleet.provider_instances USING btree (project_id, id);
 CREATE INDEX ix_writer_slot_transitions_cluster_uid ON fleet.writer_slot_transitions USING btree (cluster_uid);
+CREATE POLICY adoption_project ON fleet.provider_adoption_plans USING ((project_id = ( SELECT k.project_id
+ FROM fleet.provider_adoption_keys k
+ WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))));
+CREATE POLICY adoption_project ON fleet.provider_adoptions USING ((project_id = ( SELECT k.project_id
+ FROM fleet.provider_adoption_keys k
+ WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))));
 CREATE SCHEMA fleet;
 CREATE SEQUENCE fleet.audit_events_id_seq
  START WITH 1
@@ -418,6 +449,53 @@ CREATE TABLE fleet.manager_lease (
  updated_at timestamp with time zone NOT NULL,
  CONSTRAINT ck_manager_lease_singleton_v1 CHECK ((id = 1))
 );
+CREATE TABLE fleet.provider_adoption_keys (
+ key_hash bytea NOT NULL,
+ project_id text NOT NULL,
+ CONSTRAINT ck_provider_adoption_key_hash CHECK ((octet_length(key_hash) = 32))
+);
+CREATE TABLE fleet.provider_adoption_plans (
+ digest text NOT NULL,
+ project_id text NOT NULL,
+ cluster_id text NOT NULL,
+ instance_id text NOT NULL,
+ actor_incarnation text NOT NULL,
+ expires_at timestamp with time zone NOT NULL,
+ consumed_at timestamp with time zone
+);
+CREATE TABLE fleet.provider_adoptions (
+ plan_digest text NOT NULL,
+ project_id text NOT NULL,
+ cluster_id text NOT NULL,
+ enrollment_uid text NOT NULL,
+ instance_id text NOT NULL,
+ instance_name text NOT NULL,
+ instance_uid text NOT NULL,
+ generation bigint NOT NULL,
+ actor_issuer text NOT NULL,
+ actor_subject text NOT NULL,
+ actor_incarnation text NOT NULL,
+ actor_sid text NOT NULL,
+ accepted_at timestamp with time zone NOT NULL
+);
+CREATE TABLE fleet.provider_bootstraps (
+ id text NOT NULL,
+ binding text NOT NULL,
+ subject text NOT NULL,
+ incarnation text NOT NULL,
+ operator text NOT NULL,
+ created_at timestamp with time zone NOT NULL
+);
+CREATE TABLE fleet.provider_browser_states (
+ flow_id text NOT NULL,
+ tenant_id character varying,
+ issuer_kind text NOT NULL,
+ subject text,
+ expires_at timestamp with time zone NOT NULL,
+ retain_till timestamp with time zone NOT NULL,
+ ended_at timestamp with time zone,
+ CONSTRAINT browser_instance_v1 CHECK ((tenant_id IS NULL))
+);
 CREATE TABLE fleet.provider_clusters (
  id text NOT NULL,
  project_id text NOT NULL,
@@ -425,7 +503,19 @@ CREATE TABLE fleet.provider_clusters (
  current_enrollment_uid text DEFAULT ''::text NOT NULL,
  enrollment_verified boolean DEFAULT false NOT NULL,
  connected boolean DEFAULT false NOT NULL,
- checked_at timestamp with time zone
+ checked_at timestamp with time zone,
+ adoption_lock boolean GENERATED ALWAYS AS (true) STORED
+);
+CREATE TABLE fleet.provider_grant_actions (
+ request text NOT NULL,
+ operator text NOT NULL,
+ operation text NOT NULL,
+ project_id text NOT NULL,
+ issuer text NOT NULL,
+ subject text NOT NULL,
+ incarnation text NOT NULL,
+ permission text NOT NULL,
+ created_at timestamp with time zone NOT NULL
 );
 CREATE TABLE fleet.provider_instance_operation_approvals (
  operation_id text NOT NULL,
@@ -519,15 +609,31 @@ CREATE TABLE fleet.provider_instances (
  spec jsonb,
  status jsonb
 );
+CREATE TABLE fleet.provider_management_authorizations (
+ plan_digest text NOT NULL,
+ actor_issuer text NOT NULL,
+ actor_subject text NOT NULL,
+ actor_incarnation text NOT NULL,
+ actor_sid text NOT NULL,
+ authorized_at timestamp with time zone NOT NULL
+);
 CREATE TABLE fleet.provider_project_grants (
  project_id text NOT NULL,
  issuer text NOT NULL,
  subject text NOT NULL,
  incarnation text NOT NULL,
- permission text NOT NULL
+ permission text NOT NULL,
+ adoption_lock boolean GENERATED ALWAYS AS (true) STORED
 );
 CREATE TABLE fleet.provider_projects (
  id text NOT NULL
+);
+CREATE TABLE fleet.provider_quarantines (
+ project_id text NOT NULL,
+ issuer text NOT NULL,
+ subject text NOT NULL,
+ incarnation text NOT NULL,
+ permission text NOT NULL
 );
 CREATE TABLE fleet.purged_tenants (
  token character varying(128) NOT NULL,

@@ -275,6 +275,14 @@ a container in this instance was restarted
 
 **含义与处理方式.** 影子模式适配器返回了意外动作。确认哪个功能区及构建版本增加了计数器，并查看对应日志条目的实际结果和应用动作。
 
+### ControlRoutesLeftClosed {#controlroutesleftclosed}
+
+**严重程度:** `warning` · **规则组:** `devicechain.control-admission`
+
+某个未强制执行控制声明的租户仍有命令通道处于关闭状态
+
+**含义与处理方式.** 强制执行控制声明的请求关闭了命令通道，但该租户仍未强制执行，因此依赖这些通道的功能对它不可用。按 `route` 查看 `control_routes_left_closed`。查询该租户 `tenantControlAdmissionReadiness` 的 `closedRoutes`。重复该请求以完成激活，或将租户恢复为 SHADOW，通道会随之重新打开。
+
 ## `devicechain.database-backup`
 
 ### BackupDestinationAlmostFull {#backupdestinationalmostfull}
@@ -777,17 +785,17 @@ the table that remembers deleted entities is over 1 GiB
 
 **严重程度:** `warning` · **规则组:** `devicechain.event-management`
 
-the platform has been refusing more than one event a second for the same reason for 15 minutes
+平台因同一原因每秒拒绝超过一个事件，已持续 15 分钟
 
-**含义与处理方式.** Events are being refused or could not be stored at more than one a second for the reason named by the reason label, and have been for 15 minutes. That can be a single device sending that fast (2 a second from one device is enough to fire it) or many devices failing together: a credential or certificate that is wrong across many devices (unauthenticated), devices that were never registered (device_not_found), a gateway publishing for devices it does not hold (not_gateway_child), or a failing dependency (api_call_failed). The tenants' failedEvents query and the Ingest failures view in the console show which devices and what the platform said, at most ten rows per device an hour with the rest counted. Nothing is re-sent: the events were not stored, and fixing the cause makes the devices' next events succeed.
+**含义与处理方式.** 在过去 15 分钟内，平台因 reason 标签所示原因，每秒拒绝或无法存储超过一个事件。这可能来自单个设备（每秒两个事件即可触发），也可能是多个设备同时失败，例如凭据或证书错误（unauthenticated）、设备尚未注册（device_not_found）、网关为不归其管理的设备发布事件（not_gateway_child），或依赖项出错（api_call_failed）。failedEvents 查询和控制台的 Ingest 失败视图会显示记录的设备和原因。在一小时的滑动窗口内，索引按租户、原因和设备组合最多新增 10 条明细记录。另有一项独立上限，同一租户和原因下的所有设备合计最多新增 1,000 条明细记录。额外失败计入现有记录或按原因汇总的溢出记录。修复原因后，设备即可正常发送后续事件。
 
 ### FailedReplayResolverPermissionDenied {#failedreplayresolverpermissiondenied}
 
 **严重程度:** `warning` · **规则组:** `devicechain.event-management`
 
-the failed-event replay resolver probe was denied
+消息代理拒绝了失败事件重放解析器的探测请求
 
-**含义与处理方式.** The dedicated replay requester was denied by the broker. Check its login and grants for the resolver subject and requester reply inbox. Apply the instance's current replay grants, then check that the probe succeeds. The probe only reads resolver readiness.
+**含义与处理方式.** 本版本已禁用失败事件重放，因此不会运行解析器探测。无需更改重放权限。
 
 ## `devicechain.event-processing`
 
@@ -1149,6 +1157,14 @@ Events are arriving faster than the event store persists them
 
 **含义与处理方式.** Durable ‹durable› has ‹value› events waiting and the backlog has grown steadily for ten minutes. Either the event store is down or refusing writes (EventStoreRefusingWrites, DatabaseVolumeCritical), or ingest is outrunning persistence: compare the batch-size histogram on the persistence dashboard and the database's CPU and IOPS, and raise persistence.writers or persistence.maxBatch. At 90% of the resolved-events ceiling new events are refused (JetStreamIngestBackpressureEngaged) rather than discarded.
 
+### EventPersistenceFenceConflict {#eventpersistencefenceconflict}
+
+**严重程度:** `critical` · **规则组:** `devicechain.jetstream-delivery`
+
+租户写入屏障导致事件被保留
+
+**含义与处理方式.** 检查 event-management 日志中的 tenant_token 及日志中提供的 fence_epoch。检查 user-management 能否核实租户状态。如果租户处于活跃状态，确认租户注册库与事件库是否恢复到彼此一致的时间点。参照恢复指南，在确认哪项删除决定有效之前保留写入屏障。避免重启消费者。JetStream 的保留策略和剩余投递次数限制了事件恢复。
+
 ### EventStoreRefusingWrites {#eventstorerefusingwrites}
 
 **严重程度:** `critical` · **规则组:** `devicechain.jetstream-delivery`
@@ -1265,9 +1281,9 @@ A consumer's unread backlog is near its stream's ceiling
 
 **严重程度:** `warning` · **规则组:** `devicechain.jetstream-delivery`
 
-Messages that ran out of delivery attempts are waiting to be recorded
+投递次数耗尽的通知仍待确认
 
-**含义与处理方式.** ‹value› notice(s) of messages whose every delivery attempt ran out have been waiting on ‹stream› for 15 minutes without being turned into dead letters. Each service records its own; one that is down or crash-looping records late, so first check that every service is running and look in its logs for errors from the max-delivery recorder. A notice that stays after every service is healthy names a consumer no running service reads any more (a reader removed by an upgrade); it will not be recorded, and can be deleted from the stream.
+**含义与处理方式.** 流 ‹stream› 已连续 15 分钟有待确认的通知，当前剩余 ‹value› 条。请检查各服务的运行状况和记录器日志。即使已写入死信，修复操作也可能失败。只有确认消费者已停用且没有待记录或待修复的工作后，才能删除该通知。
 
 ### MqttCaptureAccountingUncovered {#mqttcaptureaccountinguncovered}
 

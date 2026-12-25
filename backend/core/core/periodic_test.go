@@ -238,6 +238,34 @@ func TestTheImmediateFirstPassRunsBeforeTheInterval(t *testing.T) {
 		"an hour-long interval means the only pass that can have run is the immediate one")
 }
 
+func TestPeriodicTaskDoesNotStartAPassAfterCancellation(t *testing.T) {
+	for _, immediate := range []bool{true, false} {
+		name := "ready"
+		if immediate {
+			name = "immediate"
+		}
+		t.Run(name, func(t *testing.T) {
+			var passes atomic.Int64
+			task := NewPeriodicTask("test-area", "sweep", time.Hour, func(context.Context) error {
+				passes.Add(1)
+				return nil
+			}, NewNoOpLifecycleCallbacks(), testTaskMetrics(t), WithoutJitter())
+			ctx, cancel := context.WithCancel(t.Context())
+			require.NoError(t, task.Initialize(ctx))
+			cancel()
+			if immediate {
+				WithImmediateFirstPass()(task)
+				require.NoError(t, task.Start(t.Context()))
+				require.NoError(t, task.Stop(t.Context()))
+			} else {
+				// Exercise the dispatch after the timer wins the select.
+				task.once()
+			}
+			require.Zero(t, passes.Load(), "started a pass after cancellation")
+		})
+	}
+}
+
 // TestWithoutTheOptionNoPassRunsAtStart is the negative control for the test above: the option
 // has to be what causes the pass, not the start.
 func TestWithoutTheOptionNoPassRunsAtStart(t *testing.T) {

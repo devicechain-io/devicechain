@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { readStateStack, withStateStack, type CanvasDepth } from '@devicechain/dashboards';
+
 const PUBLIC_GRAPHQL = '/api/dashboard-management/public/graphql';
 const SERIES_PER_READ = 20;
 
@@ -14,6 +16,7 @@ export type ShareWidget = {
   type: 'label' | 'latest-card' | 'gauge' | 'timeseries-chart';
   layout: Record<string, Box> & { base: Box };
   series: string[];
+  pushState?: string;
   options: {
     text?: string;
     title?: string;
@@ -32,9 +35,12 @@ export type ShareWidget = {
 type SharePayload = {
   schemaVersion: number;
   title: string;
+  depth?: CanvasDepth;
+  fullPage?: boolean;
   columns: number;
   breakpoints: Record<string, Breakpoint>;
   widgets: ShareWidget[];
+  states?: { id: string; name: string; widgets: ShareWidget[] }[];
 };
 
 type Operations = {
@@ -53,9 +59,34 @@ export type SharedBoard = {
   payload: SharePayload;
   latest: Map<string, Point | null>;
   history: Map<string, Point[]>;
+  stateNames?: string[];
 };
 
 export class ShareUnavailable extends Error {}
+export class ShareStateRefused extends Error {}
+
+// Public URLs only use opaque route ids from the pinned payload. They never
+// carry the signed-in viewer's device parameter.
+function publicStateStack(search: string) {
+  const stack = readStateStack(search);
+  return stack?.every(({ id, deviceToken }) => /^s[1-9][0-9]*$/.test(id) && !deviceToken) ? stack : null;
+}
+
+export function resolveShareStack(payload: SharePayload, search: string, available: ReadonlySet<string>) {
+  const stack = publicStateStack(search);
+  if (!stack) throw new ShareStateRefused();
+  let widgets = payload.widgets;
+  const names: string[] = [];
+  for (const { id } of stack) {
+    const state = payload.states?.find((candidate) => candidate.id === id);
+    if (!state || !widgets.some((widget) =>
+      widget.pushState === id && widget.series.some((series) => available.has(series)),
+    )) throw new ShareStateRefused();
+    widgets = state.widgets;
+    names.push(state.name);
+  }
+  return { widgets, names };
+}
 
 export function shareCredential(hash: string): string | null {
   const credential = hash.slice(1);
@@ -64,14 +95,18 @@ export function shareCredential(hash: string): string | null {
 
 /**
  * Reads the credential from the fragment, then removes the fragment from the address bar and
- * the current history entry. Only the path is kept: the viewer takes nothing from the query.
+ * the current history entry. The only query values kept are public state route ids.
  */
 export function takeFragmentCredential(
-  location: Pick<Location, 'hash' | 'pathname'>,
+  location: Pick<Location, 'hash' | 'pathname'> & { search?: string },
   history: Pick<History, 'replaceState'>,
 ): string | null {
   const credential = shareCredential(location.hash);
-  if (location.hash) history.replaceState(null, '', location.pathname);
+  if (location.hash) {
+    const stack = publicStateStack(location.search ?? '');
+    const query = stack ? withStateStack('', stack).toString() : 'boardState=';
+    history.replaceState(null, '', `${location.pathname}${query ? `?${query}` : ''}`);
+  }
   return credential;
 }
 
@@ -102,14 +137,16 @@ export async function readSharedBoard(
   credential: string,
   preset: SharePreset,
   signal: AbortSignal,
+  search = '',
 ): Promise<SharedBoard> {
   const { payload, series } = await read(credential, signal, 'sharedDashboard', undefined);
   if (payload.schemaVersion !== 1) throw new Error('Unsupported share payload version');
 
   const available = new Set(series.filter((entry) => entry.available).map((entry) => entry.id));
+  const { widgets, names } = resolveShareStack(payload, search, available);
   const latestIds = new Set<string>();
   const historyIds = new Set<string>();
-  for (const widget of payload.widgets) {
+  for (const widget of widgets) {
     if (widget.type === 'label') continue;
     const ids = widget.type === 'timeseries-chart' ? historyIds : latestIds;
     for (const id of widget.series) {
@@ -133,5 +170,5 @@ export async function readSharedBoard(
       history.set(seriesId, buckets);
     }
   }
-  return { payload, latest, history };
+  return { payload: { ...payload, widgets }, latest, history, stateNames: names };
 }

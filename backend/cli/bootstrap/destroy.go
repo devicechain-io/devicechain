@@ -125,7 +125,7 @@ func Destroy(ctx context.Context, provider Provider, opts DestroyOptions) error 
 				return err
 			}
 			if !gone {
-				fmt.Println(color.YellowString("kind's listing disagrees with the recorded context %s, which still answers; continuing uninstall.", binding.KubeContext))
+				fmt.Println(color.YellowString("kind's listing disagrees with the recorded context %s, which still answers; continuing uninstall.", operatorValue(binding.KubeContext)))
 			}
 			exists = !gone
 		}
@@ -150,8 +150,8 @@ func Destroy(ctx context.Context, provider Provider, opts DestroyOptions) error 
 	operationCtx, cancelOperationCheck := context.WithTimeout(ctx, 10*time.Second)
 	operationErr := pendingOperationForDestroy(operationCtx, opts.KubeContext, opts.Instance, "a destroy")
 	cancelOperationCheck()
-	if err := operationErr; err != nil {
-		fmt.Println(color.YellowString("warning: %v\n  Continuing destroy so recovery remains possible.", err))
+	if operationErr != nil {
+		return destroyBindingError(operationErr, source, opts.Instance)
 	}
 
 	// 🔴 THE STATE REFUSALS COME BEFORE THE FIRST CHANGE — before the prompt, the lock and
@@ -312,20 +312,20 @@ func recordedWhere(b ClusterBinding) string {
 	if b.Cluster == "" {
 		return "cluster " + b.describe()
 	}
-	return fmt.Sprintf("cluster %s (context %s)", b.Cluster, b.KubeContext)
+	return fmt.Sprintf("cluster %s (context %s)", operatorValue(b.Cluster), operatorValue(b.KubeContext))
 }
 
 func announceBinding(binding ClusterBinding, source BindingSource, instance string) {
 	switch source {
 	case BindingFromRecord:
 		fmt.Println(color.WhiteString("Instance %s is recorded in %s.",
-			color.GreenString(instance), color.GreenString(recordedWhere(binding))))
+			color.GreenString(instance), color.GreenString("%s", recordedWhere(binding))))
 	case BindingFromFlag:
-		fmt.Println(color.WhiteString("Targeting context %s, as given.", color.GreenString(binding.KubeContext)))
+		fmt.Println(color.WhiteString("Targeting context %s, as given.", color.GreenString("%s", operatorValue(binding.KubeContext))))
 	case BindingConflict:
 		// Refused by RefuseConflictingContext right after; named here so the output says why.
 		fmt.Println(color.RedString("--kube-context does not match the cluster instance %q is recorded in (%s).",
-			instance, binding.KubeContext))
+			instance, operatorValue(binding.KubeContext)))
 	case BindingUnreadable:
 		// Handled by refuseUnreadable before anything acts; announced here so the reason
 		// appears in the same place as every other source.
@@ -336,7 +336,7 @@ func announceBinding(binding ClusterBinding, source BindingSource, instance stri
 			"No record of which cluster instance %q lives in — GUESSING cluster %q (context %s) from its name.\n"+
 				"  This instance predates dcctl recording that, or its record was removed. If it was bootstrapped\n"+
 				"  with --kube-context, this guess targets the WRONG cluster: pass --kube-context to name the right one.",
-			instance, binding.Cluster, binding.KubeContext))
+			instance, binding.Cluster, operatorValue(binding.KubeContext)))
 	}
 }
 
@@ -387,6 +387,10 @@ func uninstallInstance(ctx context.Context, opts DestroyOptions, stateHasResourc
 	}
 	var target destroyTarget
 	defer func() { endDestroy(ctx, claim, target, opts.Instance, true, &err) }()
+	if err := pendingOperationForDestroy(ctx, kubeContext, opts.Instance, "a destroy"); err != nil {
+		retractMarker()
+		return "", "", fmt.Errorf("%w: %w", errDestroyPlanStale, err)
+	}
 	dyn, typed, err := teardownClients(kubeContext)
 	if err != nil {
 		return "", "", fmt.Errorf("connecting to the cluster for destroy: %w", err)
@@ -630,5 +634,5 @@ func RefuseConflictingContext(source BindingSource, recorded ClusterBinding, fla
 			"  Refusing to act on the instance through a cluster it is not bound to. Drop --kube-context to use the\n"+
 			"  recorded one, or, if the record is what is wrong (the cluster was rebuilt, or its context renamed),\n"+
 			"  remove ~/.devicechain/instances/%s/%s and re-run with --kube-context %s",
-		flag, instance, recorded.KubeContext, instance, instanceRecordFile, flag)
+		flag, instance, recorded.KubeContext, instance, instanceRecordFile, operatorValue(flag))
 }

@@ -25,17 +25,26 @@ import {
   decodeToken,
   gql,
   setAuthTokenGetter,
+  invalidateAuthSession,
   setUnauthorizedHandler,
   type TokenPair,
 } from '@devicechain/client';
 import {
   createDeviceResolver,
   createEntityLister,
+  liveDashboardInventory,
+  boardSpanFromSearch,
   effectiveBindings,
+  fleetViewerKey,
   withBindParams,
+  readStateStack,
+  withStateStack,
   type AbsoluteLinkRejection,
   type AbsoluteRange,
+  type BoardTarget,
+  type TimeRangeState,
 } from '@devicechain/dashboards';
+import { createBoardExport, useDashboardHub, useSlotCandidates, useViewerBindings } from '@devicechain/widget-sdk';
 import {
   AbsoluteIndicator,
   BoundDevicesNotice,
@@ -45,21 +54,20 @@ import {
   TenantBasemapProvider,
   TimeRangeBar,
   describeBoundDevicesProblems,
+  readDeviceEventPage,
   rejectedLinkNote,
   useBoardTimeRange,
   useBoundDevices,
-  useDashboardHub,
-  useViewerBindings,
-  useSlotCandidates,
   type AbsoluteLabels,
 } from '@devicechain/widgets';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 
 import type { Basemap } from '@devicechain/client';
 
 import { ConnectionStatus } from './ConnectionStatus';
+import { BoardEvidence } from './BoardEvidence';
 import { LinkNotes } from './LinkNotes';
 import { Playlist } from './Playlist';
 import { SUPPORTED_LOCALES, setUserLocale } from './i18n/config';
@@ -69,7 +77,7 @@ import { listOpenableDashboards, loadDashboard, loadPublishedDashboard, withWidg
 import type { DashboardListItem } from './queries';
 import { MAP_RUNTIME } from './map-runtime';
 import { type DashDensity, type DashPalette, type DashTheme, parseDashParams } from './params';
-import { LOGIN, type Membership, REFRESH, SELECT_TENANT, TENANT_BASEMAP, VERIFY_MFA } from './queries';
+import { LOGIN, type Membership, readMembershipNames, REFRESH, SELECT_TENANT, TENANT_BASEMAP, VERIFY_MFA } from './queries';
 import { endServerSession, finishSignOut } from './signOut';
 import {
   SSO_COMPLETE_PATH,
@@ -81,6 +89,11 @@ import {
   takeSsoSession,
 } from './sso';
 import { useTheme } from './theme';
+import { useBoardNavigation } from './useBoardNavigation';
+import { Button } from '../../../packages/widgets/src/controls/base';
+import { TextAreaField, TextField } from '../../../packages/widgets/src/controls/base';
+
+const BroadcastView = lazy(() => import('./BroadcastView'));
 
 // The provider-side failure classes the server names on a refused return.
 const SSO_PROVIDER_ERROR_KEYS: Record<string, string> = {
@@ -91,15 +104,15 @@ const SSO_PROVIDER_ERROR_KEYS: Record<string, string> = {
 };
 
 export default function App() {
+  const { t } = useTranslation();
   // The tenant access token, once signed in. Kept in state (to drive the UI) AND a
   // ref (so the token getter, registered once, always reads the latest value).
   // A single sign-on hands its session over from the return page (sso.ts, leaveWithSession);
   // otherwise both start empty.
   const [handedOver] = useState(takeSsoSession);
   const [token, setToken] = useState<string | null>(handedOver?.accessToken ?? null);
-  // The held access/refresh pair. A ref, not state: it is replaced on every refresh, and a
-  // re-render per refresh would have no reader (the token getter and the logout both read the
-  // ref). `token` above only says whether anyone is signed in, and seeds the authorities.
+  // The held access/refresh pair updates on every refresh. The token in state drives sign-in,
+  // authorities and the lifetime of views if the authenticated context changes.
   const pairRef = useRef<TokenPair | null>(
     handedOver ? { accessToken: handedOver.accessToken, refreshToken: handedOver.refreshToken } : null,
   );
@@ -110,15 +123,17 @@ export default function App() {
   // overlay: a board that quietly stops updating is the worst failure a wall display has.
   const [sessionEnded, setSessionEnded] = useState(false);
 
-  // The URL parameters this page was opened with (a deep link). Parsed once: the address
-  // is not rewritten, so the parameters survive the sign-in and a "sign in again".
-  const [params] = useState(() => parseDashParams(window.location.search));
+  // Keep the session's starting URL settings. A new sign-in opens the current URL,
+  // which may now point to a detail board after a drill.
+  const sessionSearch = useRef(window.location.search);
+  const [params, setParams] = useState(() => parseDashParams(sessionSearch.current));
   const [theme, toggleTheme] = useTheme(params.theme);
   // The deep link's dashboard is loaded once per sign-in; "Change" must be able to leave it.
   const deepLinkUsed = useRef(false);
 
   // The parsed dashboard to view, once loaded. Null shows the load form (Step 2).
   const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const navigation = useBoardNavigation(!!token && !params.playlist);
 
   // The refresh lifecycle (skew, one shared in-flight refresh, dropping a stale result) is
   // the SDK's; this supplies where the pair lives and what ending the session means here.
@@ -127,7 +142,12 @@ export default function App() {
       createSessionTokens({
         read: () => pairRef.current,
         apply: (pair) => {
+          const previous = pairRef.current?.accessToken ?? null;
           pairRef.current = pair;
+          if (fleetViewerKey(previous) !== fleetViewerKey(pair.accessToken)) {
+            invalidateAuthSession();
+            setToken(pair.accessToken);
+          }
         },
         refresh: async (refreshToken) =>
           (await gql('user-management', REFRESH, { refreshToken }, { anonymous: true })).refresh,
@@ -143,6 +163,7 @@ export default function App() {
         onEnd: (err) => {
           console.warn('/dash: the session ended and could not be refreshed', err);
           pairRef.current = null;
+          invalidateAuthSession();
           setToken(null);
           setLoaded(null);
           setSessionEnded(true);
@@ -160,6 +181,7 @@ export default function App() {
       onEnd: (_err, token, identity) => {
         if (identity || pairRef.current?.accessToken !== token) return;
         pairRef.current = null;
+        invalidateAuthSession();
         session.reset();
         setToken(null);
         setLoaded(null);
@@ -182,6 +204,7 @@ export default function App() {
   const signOut = () => {
     const refreshToken = pairRef.current?.refreshToken ?? null;
     pairRef.current = null;
+    invalidateAuthSession();
     session.reset();
     forgetSsoSession();
     // Local state clears at once so the viewer is out whatever the network does; the
@@ -194,7 +217,14 @@ export default function App() {
   };
 
   const onAuthed = (accessToken: string, refreshToken: string) => {
+    navigation.reset();
+    const search = window.location.search;
+    if (search !== sessionSearch.current) {
+      sessionSearch.current = search;
+      setParams(parseDashParams(search));
+    }
     pairRef.current = { accessToken, refreshToken };
+    invalidateAuthSession();
     deepLinkUsed.current = false;
     setSignOutFailed(false);
     setSessionEnded(false);
@@ -209,6 +239,7 @@ export default function App() {
   if (!token) return <SignIn onAuthed={onAuthed} signOutFailed={signOutFailed} />; // Step 1
   // What the link's rotate / every set aside, said on the page: a wall display has no console to
   // warn in. Shown over whichever step the link opened.
+  const viewer = fleetViewerKey(token);
   const linkNotes = params.rotateIssues ? <LinkNotes issues={params.rotateIssues} /> : null;
   // A playlist (rotate=a,b): the boards take turns, each read by token like a deep link, and the
   // viewer's other settings apply to every one of them.
@@ -222,16 +253,18 @@ export default function App() {
           tokens={tokens}
           everySeconds={everySeconds}
           load={(boardToken) => loadPublishedDashboard(boardToken, '')}
-          search={window.location.search}
+          search={withStateStack(window.location.search, []).toString()}
           chrome={params.kioskChrome}
-          renderBoard={({ loaded: board, search }) => (
+          renderBoard={({ loaded: board, search, onCutChange }) => (
             <View
+              key={viewer}
               loaded={board}
               authorities={authorities}
               onChange={() => {}}
               onSignOut={signOut}
               kiosk
               kioskChrome={params.kioskChrome}
+              onCutChange={onCutChange}
               density={params.density}
               palette={params.palette}
               range={params.range}
@@ -265,17 +298,34 @@ export default function App() {
   // The viewer's authorities gate action controls (alarm ack/clear); the server enforces
   // them regardless. Decoded from the access token this reference viewer holds.
   const authorities = decodeToken(token)?.authorities ?? [];
+  const visit = navigation.result;
+  const viewParams = navigation.params ?? params;
+  const back = navigation.id ? () => window.history.go(-1 - (window.history.state?.stateDrillDepth ?? 0)) : undefined;
+  if (navigation.id && (!visit || 'error' in visit)) {
+    return (
+      <main>
+        <HeaderButton onClick={back}>{t('view:boardBack')}</HeaderButton>
+        {visit && 'error' in visit
+          ? <p role="alert">{loadErrorMessage(visit.error, t)}</p>
+          : <p role="status">{t('load:loading')}</p>}
+      </main>
+    );
+  }
   return (
     <>
     {linkNotes}
     <View
-      loaded={loaded}
+      key={JSON.stringify([navigation.id, viewer])}
+      loaded={visit && 'loaded' in visit ? visit.loaded : loaded}
       authorities={authorities}
+      onOpenBoard={navigation.open}
+      onBoardBack={back}
       onChange={() => {
         // Leaving this board for another: the devices a link bound belong to THIS board's slots.
         const { pathname, search, hash } = window.location;
-        const kept = withBindParams(search, {});
-        window.history.replaceState(window.history.state, '', `${pathname}${kept ? `?${kept}` : ''}${hash}`);
+        const kept = withBindParams(withStateStack(search, []).toString(), {});
+        window.history.replaceState(back ? null : window.history.state, '', `${pathname}${kept ? `?${kept}` : ''}${hash}`);
+        navigation.reset();
         setLoaded(null);
       }}
       onSignOut={signOut}
@@ -283,10 +333,10 @@ export default function App() {
       kioskChrome={params.kioskChrome}
       density={params.density}
       palette={params.palette}
-      range={params.range}
-      paused={params.paused}
-      absolute={params.absolute}
-      rejectedWindow={params.rejected}
+      range={viewParams.range ?? boardSpanFromSearch(navigation.search ?? window.location.search)}
+      paused={viewParams.paused}
+      absolute={viewParams.absolute}
+      rejectedWindow={viewParams.rejected}
       theme={theme}
       onToggleTheme={toggleTheme}
     />
@@ -507,19 +557,7 @@ function SignIn({
         <Card>
           <div style={{ fontSize: 18, fontWeight: 600 }}>{t('signIn:chooseTenant')}</div>
           {error && <ErrorText>{error}</ErrorText>}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {memberships.map((m) => (
-              <HeaderButton
-                key={m.tenant}
-                onClick={() => selectTenant(identityToken, m.tenant)}
-                // A tenant that requires single sign-on is shown, so its absence is not a
-                // mystery, but cannot be chosen with this password sign-in.
-                disabled={busy || m.ssoRequired}
-              >
-                {m.ssoRequired ? t('signIn:ssoRequiredTenant', { tenant: m.tenant }) : m.tenant}
-              </HeaderButton>
-            ))}
-          </div>
+          <TenantChoices identityToken={identityToken} memberships={memberships} busy={busy} onSelect={(tenant) => selectTenant(identityToken, tenant)} />
           <LocaleSwitcher />
         </Card>
       </Centered>
@@ -696,22 +734,57 @@ function SsoComplete() {
         {busy && !error && <div>{t('signIn:ssoCompleting')}</div>}
         {error && <ErrorText>{error}</ErrorText>}
         {identityToken && !error && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {memberships.map((m) => (
-              <HeaderButton
-                key={m.tenant}
-                onClick={() => void selectTenant(identityToken, m.tenant)}
-                disabled={busy}
-              >
-                {m.tenant}
-              </HeaderButton>
-            ))}
-          </div>
+          <TenantChoices identityToken={identityToken} memberships={memberships} busy={busy} onSelect={(tenant) => void selectTenant(identityToken, tenant)} />
         )}
         {error && <HeaderButton onClick={leaveSsoReturn}>{t('signIn:ssoBack')}</HeaderButton>}
         <LocaleSwitcher />
       </Card>
     </Centered>
+  );
+}
+
+function TenantChoices({
+  identityToken,
+  memberships,
+  busy,
+  onSelect,
+}: {
+  identityToken: string;
+  memberships: Membership[];
+  busy: boolean;
+  onSelect: (tenant: string) => void;
+}) {
+  const { t } = useTranslation();
+  // The list is usable at once with IDs; the one best-effort read adds names when it answers,
+  // and only overlays labels, so it never replaces the list or touches a choice in progress.
+  // A sole membership is entered at once and asks for nothing.
+  const [names, setNames] = useState<Record<string, string>>({});
+  const wanted = memberships.length > 1;
+  useEffect(() => {
+    if (!wanted) return;
+    let current = true;
+    void readMembershipNames(identityToken).then((found) => {
+      if (current) setNames(found);
+    });
+    return () => {
+      current = false;
+    };
+  }, [wanted, identityToken]);
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      {memberships.map((m) => {
+        const name = names[m.tenant]?.trim();
+        const label = name || m.tenant;
+        return (
+          <HeaderButton key={m.tenant} disabled={busy || m.ssoRequired} onClick={() => onSelect(m.tenant)}>
+            <span style={{ overflowWrap: 'anywhere' }}>
+              {m.ssoRequired ? t('signIn:ssoRequiredTenant', { tenant: label }) : label}
+              {name && <span style={{ display: 'block', fontSize: 12, color: 'hsl(var(--muted-foreground))' }}>{m.tenant}</span>}
+            </span>
+          </HeaderButton>
+        );
+      })}
+    </div>
   );
 }
 
@@ -959,7 +1032,7 @@ function ListItemButton({
   disabled: boolean;
 }) {
   return (
-    <button
+    <Button
       type="button"
       data-shot="dash-list-item"
       onClick={onClick}
@@ -980,7 +1053,7 @@ function ListItemButton({
       }}
     >
       {children}
-    </button>
+    </Button>
   );
 }
 
@@ -1023,8 +1096,11 @@ export function View({
   authorities,
   onChange,
   onSignOut,
+  onOpenBoard,
+  onBoardBack,
   kiosk = false,
   kioskChrome = true,
+  onCutChange,
   density = null,
   palette = null,
   range = null,
@@ -1039,13 +1115,16 @@ export function View({
   authorities: string[];
   onChange: () => void;
   onSignOut: () => void;
+  onOpenBoard?: (target: BoardTarget, range: TimeRangeState) => void;
+  onBoardBack?: () => void;
   /** Hide the chrome (header and its controls) and offer fullscreen instead. */
   kiosk?: boolean;
   /**
-   * With kiosk: show its floating connection badge and fullscreen button. ?chrome=0 hides the
-   * button, and the badge while the board is live; never a paused or disconnected state.
+   * With kiosk: show its floating controls. ?chrome=0 keeps only the paused, disconnected,
+   * and stale indicators when those states apply.
    */
   kioskChrome?: boolean;
+  onCutChange?: (cut: boolean) => void;
   /**
    * The viewer's ?density= override, validated. It is handed to the renderer, where it wins over
    * the definition's own `canvas.density`; `data-density` on this root stays as the hook for
@@ -1114,13 +1193,16 @@ export function View({
     [search, linkSearch],
   );
   const bound = useBoundDevices({ definition, resolver, address });
-  const { selection, select } = bound;
-  const bindings = useViewerBindings(definition, base, selection, resolver, lister);
+  const { selection, select, clear, withoutClears } = bound;
+  const settledBindings = useViewerBindings(definition, base, selection, resolver, lister);
+  const bindings = useMemo(() => withoutClears(settledBindings), [withoutClears, settledBindings]);
   const candidates = useSlotCandidates(definition, bindings, resolver, lister);
   // ONE hub for this view's lifetime (per resolver + authorities), torn down on unmount.
   // It holds no bindings: a selection reaches the renderer as new `bindings`, and only the
   // widgets bound to the re-pointed slot re-subscribe.
   const hub = useDashboardHub(resolver, authorities);
+  const refresh = useMemo(() => hub.enableBoardRefresh?.(), [hub]);
+  const [evidence] = useState(createBoardExport);
 
   // The viewer's time range and pause. The link wins over the board's own default for the span;
   // it is read once, so a viewer's later pick is never undone by a re-render.
@@ -1141,42 +1223,106 @@ export function View({
   const rangeNotice = rejectedWindow ? rejectedLinkNote(rejectedWindow, timeLabels) : undefined;
 
   const title = definition.title || t('view:untitled');
+  const enhancedEvidence = definition.wallboardEvidence === true;
+  const evidenceView = enhancedEvidence ? { timeRange, selection, bindings } : undefined;
+  const evidenceControls = !enhancedEvidence || bound.phase === 'ready';
   const basemap = useTenantBasemapQuery();
+  const stack = readStateStack(search);
+  const hasStatePath = definition.states?.length && stack?.length !== 0;
+  const [leftFullPage, setLeftFullPage] = useState(false);
+  const fullPage = definition.canvas.fullPage && !leftFullPage;
+  const navigateState = (params: URLSearchParams) => {
+    const next = params.toString();
+    if (linkSearch !== undefined) {
+      setSearch(next ? `?${next}` : '');
+      return;
+    }
+    const delta = (readStateStack(next)?.length ?? 0) - (stack?.length ?? 0);
+    const { pathname, hash } = window.location;
+    const history = window.history;
+    const pushed = history.state?.stateDrillDepth ?? 0;
+    if (delta < 0 && pushed >= -delta) {
+      history.go(delta);
+      return;
+    }
+    const url = `${pathname}${next ? `?${next}` : ''}${hash}`;
+    if (delta > 0) history.pushState({ ...history.state, stateDrillDepth: pushed + 1 }, '', url);
+    else history.replaceState({ ...history.state, stateDrillDepth: 0 }, '', url);
+    setSearch(window.location.search);
+  };
+  const stateNavigation = { search, navigate: navigateState, resolver };
+  if (kiosk && definition.broadcast && (!definition.states?.length || stack?.length === 0) &&
+      bound.phase !== 'checking' && bound.phase !== 'refused') {
+    return (
+      <TenantBasemapProvider basemap={basemap}>
+        <MapRuntimeProvider runtime={MAP_RUNTIME}>
+          <Suspense fallback={<p role="status">{t('load:loading')}</p>}>
+            <BroadcastView
+              show={definition.broadcast}
+              renderer={{ definition, hub, registry, bindings, timeRange, stateNavigation, density: density ?? undefined, palette: palette ?? undefined }}
+              chrome={kioskChrome}
+              initiallyPaused={paused || Boolean(absolute)}
+              onCutChange={onCutChange}
+              utility={
+                <>
+                  {timeRange.absolute ? <AbsoluteIndicator absolute={timeRange.absolute} labels={timeLabels} />
+                    : timeRange.paused && <PausedIndicator pausedAt={timeRange.pausedAt} labels={timeLabels} />}
+                  {onBoardBack && <HeaderButton onClick={onBoardBack}>{t('view:boardBack')}</HeaderButton>}
+                  {kioskChrome && <FullscreenButton inline />}
+                </>
+              }
+            />
+          </Suspense>
+        </MapRuntimeProvider>
+      </TenantBasemapProvider>
+    );
+  }
 
   return (
     <div
       data-shot="dash-view"
       data-density={density ?? undefined}
-      style={{ display: 'flex', flexDirection: 'column', height: '100%' }}
+      data-full-page={fullPage ? '' : undefined}
+      style={{ display: 'flex', flexDirection: 'column', height: fullPage ? '100dvh' : '100%' }}
     >
-      {kiosk ? (
+      {kiosk || fullPage ? (
         <>
           {/* A wall display has no header, but a frozen board must never look live: the
               connection state floats in the corner opposite the fullscreen button. */}
           {/* Kept clear of the fullscreen button opposite: a fixed window's pill is long enough to
               reach it on a narrow screen, and wraps instead. */}
           <div
-            style={{
+            className={enhancedEvidence && kiosk && kioskChrome ? 'wallboard-evidence-header' : undefined}
+            style={enhancedEvidence && kiosk && kioskChrome ? undefined : {
               position: 'fixed',
-              top: 8,
+              ...(hasStatePath ? { bottom: 8 } : { top: 8 }),
               left: 8,
               zIndex: 10,
               display: 'flex',
               flexWrap: 'wrap',
               gap: 8,
-              maxWidth: kioskChrome ? 'calc(100% - 136px)' : 'calc(100% - 16px)',
+              maxWidth: kioskChrome || fullPage ? 'calc(100% - 136px)' : 'calc(100% - 16px)',
             }}
           >
             {/* chrome=0 hides it only while the board is live: a dropped board still says so. */}
-            <ConnectionStatus hub={hub} onlyWhenDown={!kioskChrome} />
+            <ConnectionStatus hub={hub} onlyWhenDown={!kiosk || !kioskChrome} />
+            <BoardEvidence title={title} evidence={evidence} refresh={refresh} view={evidenceView}
+              quiet={!kiosk || !kioskChrome} controls={kiosk && kioskChrome && evidenceControls} />
             {/* A wall board has no controls, but it must never be frozen without saying so. */}
             {timeRange.absolute ? (
               <AbsoluteIndicator absolute={timeRange.absolute} labels={timeLabels} />
             ) : (
               timeRange.paused && <PausedIndicator pausedAt={timeRange.pausedAt} labels={timeLabels} />
             )}
+            {onBoardBack && <HeaderButton onClick={onBoardBack}>{t('view:boardBack')}</HeaderButton>}
+            {kiosk && kioskChrome && enhancedEvidence && <FullscreenButton inline />}
           </div>
-          {kioskChrome && <FullscreenButton />}
+          {kiosk && kioskChrome && !enhancedEvidence && <FullscreenButton />}
+          {!kiosk && fullPage && (
+            <div style={{ position: 'absolute', right: 8, bottom: 8, zIndex: 10 }}>
+              <HeaderButton onClick={() => setLeftFullPage(true)}>{t('view:exitFullPage')}</HeaderButton>
+            </div>
+          )}
         </>
       ) : (
         <header
@@ -1196,6 +1342,7 @@ export function View({
           <div style={{ flex: '1 1 auto', fontWeight: 600 }}>{title}</div>
           <TimeRangeBar state={timeRange} controls={timeRangeControls} labels={timeLabels} notice={rangeNotice} />
           <ConnectionStatus hub={hub} />
+          <BoardEvidence title={title} evidence={evidence} refresh={refresh} view={evidenceView} controls={evidenceControls} />
           <LocaleSwitcher />
           {onToggleTheme && (
             <HeaderButton onClick={onToggleTheme} data-shot="dash-theme-toggle">
@@ -1203,6 +1350,7 @@ export function View({
             </HeaderButton>
           )}
           <HeaderButton onClick={onChange}>{t('view:change')}</HeaderButton>
+          {onBoardBack && <HeaderButton onClick={onBoardBack}>{t('view:boardBack')}</HeaderButton>}
           <HeaderButton onClick={onSignOut}>{t('common:signOut')}</HeaderButton>
         </header>
       )}
@@ -1237,18 +1385,27 @@ export function View({
                 onRetry={bound.retry}
               />
             ) : (
-            <DashboardRenderer
-              definition={definition}
-              hub={hub}
-              registry={registry}
-              actions={hub}
-              bindings={bindings}
-              select={select}
-              candidates={candidates}
-              density={density ?? undefined}
-              palette={palette ?? undefined}
-              timeRange={timeRange}
-            />
+              <evidence.Provider>
+                <DashboardRenderer
+                  definition={definition}
+                  // eslint-disable-next-line i18next/no-literal-string
+                  sizing={fullPage ? 'fill' : undefined}
+                  hub={hub}
+                  registry={registry}
+                  actions={hub}
+                  bindings={bindings}
+                  select={select}
+                  candidates={candidates}
+                  inventory={definition.inventorySlot ? { source: liveDashboardInventory, clear } : undefined}
+                  openBoard={onOpenBoard}
+                  stateNavigation={stateNavigation}
+                  density={density ?? undefined}
+                  palette={palette ?? undefined}
+                  timeRange={timeRange}
+                  setAbsoluteTimeRange={timeRangeControls.setAbsolute}
+                  readEventPage={readDeviceEventPage}
+                />
+              </evidence.Provider>
             )}
           </MapRuntimeProvider>
         </TenantBasemapProvider>
@@ -1288,7 +1445,7 @@ function useTenantBasemapQuery(): Basemap | null {
  * fullscreen (or the page is not allowed to), since a button that does nothing is worse than
  * none. It floats over the board's corner at low opacity so it does not take a row from it.
  */
-function FullscreenButton() {
+function FullscreenButton({ inline = false }: { inline?: boolean }) {
   const { t } = useTranslation();
   const [on, setOn] = useState(() => document.fullscreenElement != null);
   useEffect(() => {
@@ -1310,7 +1467,7 @@ function FullscreenButton() {
     }
   };
   return (
-    <div data-shot="dash-fullscreen" style={{ position: 'fixed', top: 8, right: 8, zIndex: 10, opacity: 0.7 }}>
+    <div data-shot="dash-fullscreen" style={inline ? undefined : { position: 'fixed', top: 8, right: 8, zIndex: 10, opacity: 0.7 }}>
       <HeaderButton onClick={toggle}>
         {on ? t('view:exitFullscreen') : t('view:enterFullscreen')}
       </HeaderButton>
@@ -1347,12 +1504,12 @@ function LocaleSwitcher() {
     <div
       role="group"
       aria-label={t('common:languagePicker')}
-      style={{ display: 'flex', gap: 4, flex: '0 0 auto' }}
+      style={{ display: 'flex', flexWrap: 'wrap', gap: 4, flex: '0 0 auto', maxWidth: '100%' }}
     >
       {SUPPORTED_LOCALES.map(({ code, label, badge }) => {
         const current = code === active;
         return (
-          <button
+          <Button
             key={code}
             type="button"
             onClick={() => setUserLocale(code)}
@@ -1374,7 +1531,7 @@ function LocaleSwitcher() {
               {badge}
             </span>
             <span>{label}</span>
-          </button>
+          </Button>
         );
       })}
     </div>
@@ -1460,7 +1617,7 @@ function TextInput({
   'data-shot'?: string;
 }) {
   return (
-    <input
+    <TextField
       data-shot={shot}
       type={type}
       value={value}
@@ -1498,7 +1655,7 @@ function TextArea({
   placeholder?: string;
 }) {
   return (
-    <textarea
+    <TextAreaField
       value={value}
       onChange={(e) => onChange(e.target.value)}
       rows={rows}
@@ -1512,7 +1669,6 @@ function TextArea({
         border: '1px solid hsl(var(--input))',
         background: 'hsl(var(--background))',
         color: 'hsl(var(--foreground))',
-        resize: 'vertical',
       }}
     />
   );
@@ -1538,7 +1694,7 @@ function HeaderButton({
   'data-shot'?: string;
 }) {
   return (
-    <button
+    <Button
       data-shot={shot}
       type={type}
       onClick={onClick}
@@ -1556,6 +1712,6 @@ function HeaderButton({
       }}
     >
       {children}
-    </button>
+    </Button>
   );
 }

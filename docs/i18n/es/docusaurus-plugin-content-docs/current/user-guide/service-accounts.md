@@ -137,7 +137,15 @@ curl -s -u "$CLIENT_ID:$CLIENT_SECRET" \
   https://dc.example.com/api/user-management/oauth/token
 ```
 
-Una solicitud con `resource` y sin `scope` está **obsoleta**. Sigue funcionando y el token lleva todas las autoridades de los roles de la cuenta. La plataforma la cuenta en `devicechain_usermanagement_oauth_unscoped_client_credentials_total` y escribe un aviso con el nombre de tu cliente, y la próxima versión mayor la rechaza con `invalid_scope`. Un token con ámbito lleva solo las autoridades de lectura del ámbito. Una integración que tiene que escribir debe omitir el `resource` y obtener un token sin vínculo.
+Una solicitud `client_credentials` que indique un `resource` debe incluir un `scope` explícito. El endpoint de tokens devuelve `invalid_scope` si falta el ámbito o está vacío. La plataforma registra el rechazo en `devicechain_usermanagement_oauth_unscoped_client_credentials_total` como `rejected`. Un token con ámbito lleva las autoridades que este permite. Si la integración necesita acceso directo de escritura, omite `resource` para obtener un token sin vínculo.
+
+:::note Para operadores que actualizan desde v1.18
+Antes de actualizar a v2.0, ejecuta `dcctl upgrade` de v1.18 con un archivo de valores que
+establezca `functionalAreas.user-management.unscopedClientCredentials` en `enforce`. Espera a
+que se actualicen todas las réplicas de user-management. `dcctl` de v2.0 comprueba el modo de
+cada réplica de v1.18 que siga activa para que todas devuelvan el mismo rechazo durante el
+despliegue. Los tokens ya emitidos siguen siendo válidos hasta que caducan.
+:::
 
 Una solicitud cuyo `resource` la instancia no sirve se rechaza con `invalid_target`, desde `v1.3`. `v1.4` rechaza `enforcement: observe`, que `v1.2` y `v1.3` aceptaban como exclusión voluntaria. En el endpoint de token, una solicitud con más de un `resource`, o con uno que no es una URL `https` absoluta (`http` solo se acepta para `localhost`, `127.0.0.1` y `::1`), se rechaza hoy.
 

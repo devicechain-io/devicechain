@@ -87,10 +87,8 @@ function toJson(form: BrandingDefaultForm): string {
     const raw = form[k].trim();
     if (raw !== '') out[k] = raw;
   }
-  // Same rule as the basemap camera fields: toJson is TOTAL, so a half-typed
-  // height is written through as text for validate to refuse. Omitting it would
-  // drop it silently; coercing it would write NaN, which JSON.stringify renders
-  // as null — a height cleared without being asked.
+  // A stored string that cannot be read as a number survives serialization so
+  // validate can refuse it. Live unreadable drafts are blocked by the panel.
   const height = form.logoMaxHeight.trim();
   if (height !== '') out.logoMaxHeight = Number.isFinite(Number(height)) ? Number(height) : height;
   return JSON.stringify(out);
@@ -103,11 +101,8 @@ function validate(json: string) {
   if (parsed === null) return { key: 'valueMustBeJsonError' };
   const bad = brandingBadHex(parsed);
   if (bad.length > 0) return { key: 'branding:badHexError', values: { fields: bad.join(', ') } };
-  // Unreachable today from either direction — the field is <input type="number">
-  // and the server decodes this into an *int, so a non-numeric height is filtered
-  // on the way in and refused on the way out. Kept anyway, as the counterpart of
-  // the basemap camera-field rule: the rule belongs beside its sibling rather
-  // than resting on an input attribute nobody would think to preserve.
+  // NumberField filters out invalid drafts and the server decodes the height as an
+  // integer. Keep validation here as well, alongside the equivalent basemap rule.
   const height = parsed.logoMaxHeight.trim();
   if (height !== '' && !Number.isFinite(Number(height))) {
     return { key: 'brandingIssueHeightNotANumber' };

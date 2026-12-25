@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 )
 
@@ -15,7 +16,9 @@ func (r *SchemaResolver) ControlAdmissionReadinessEvidence(ctx context.Context, 
 		return nil, err
 	}
 	if args.ProbeOnly {
-		return &controljournal.ReadinessEvidenceResolver{Evidence: controljournal.ReadinessProbe(tenant)}, nil
+		probe := controljournal.ReadinessProbe(tenant)
+		probe.CanEnforce = control.Enforced
+		return &controljournal.ReadinessEvidenceResolver{Evidence: probe}, nil
 	}
 	evidence, err := r.GetApi(ctx).ControlReadiness(ctx, tenant)
 	return &controljournal.ReadinessEvidenceResolver{Evidence: evidence}, err

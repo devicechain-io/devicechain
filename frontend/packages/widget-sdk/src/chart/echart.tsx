@@ -89,11 +89,13 @@ export interface EChartProps {
   option: EChartOption;
   className?: string;
   style?: React.CSSProperties;
+  /** Set false when the canvas alone would omit information needed to interpret an export. */
+  exportImage?: boolean;
 }
 
 // EChart fills its parent; the dashboard canvas sizes the parent, and a
 // ResizeObserver keeps the chart matched to it.
-export function EChart({ option, className, style }: EChartProps) {
+export function EChart({ option, className, style, exportImage }: EChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
   const [loaded, setLoaded] = useState(engine);
@@ -105,7 +107,7 @@ export function EChart({ option, className, style }: EChartProps) {
   // here and the chart exists: a PNG at twice the on-screen resolution, on the background the frame
   // hands over, since the canvas itself is transparent.
   useRegisterWidgetImage(
-    loaded
+    loaded && exportImage !== false
       ? ({ backgroundColor }) => {
           // A canvas-drawn tooltip (strict-CSP mode) is part of the picture: hide it first.
           chartRef.current?.dispatchAction({ type: 'hideTip' });

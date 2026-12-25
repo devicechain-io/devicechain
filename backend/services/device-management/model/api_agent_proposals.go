@@ -681,15 +681,22 @@ func (api *Api) endProposal(ctx context.Context, token string, to actiongate.Sta
 	return api.AgentProposalByToken(ctx, token, nil)
 }
 
-// ExpireAgentProposals moves every overdue PROPOSED proposal of every tenant to EXPIRED (see
-// actiongate.ExpireDue).
-//
-// 🔴 A SYSTEM CONTEXT, ON PURPOSE: the reaper is one conditional statement across tenants that can
-// only move a PROPOSED row whose expiry has passed to EXPIRED. It reads nothing back, writes no
-// tenant's data but that one state, and can only STOP a proposal, never start or approve one.
+// ExpireAgentProposals moves due PROPOSED rows to EXPIRED in independently committed tenant pages.
+// It uses one database-time cutoff for both eligibility and the ledger stamps in this pass.
 func (api *Api) ExpireAgentProposals(ctx context.Context) (int64, error) {
-	n, err := actiongate.ExpireDue(core.WithSystemContext(ctx), api.RDB.Database, &AgentProposal{}, time.Now().UTC())
-	if err == nil && api.AgentMetrics != nil {
+	db := api.RDB.DB(ctx)
+	now, err := rdb.WallNow(db, db.NowFunc)
+	if err != nil {
+		return 0, err
+	}
+	now = now.UTC()
+	n, err := api.sweepTenantRows(rdb.WithAuditActor(ctx, "system"), &AgentProposal{}, func(db *gorm.DB) *gorm.DB {
+		return db.Where("state = ? AND expires_at <= ?", string(actiongate.StateProposed), now)
+	}, func(tctx context.Context, _ string, ids []uint) (int64, error) {
+		db := api.RDB.DB(tctx).Session(&gorm.Session{NowFunc: func() time.Time { return now }})
+		return actiongate.ExpireDue(tctx, db.Where("id IN ?", ids), &AgentProposal{}, now)
+	})
+	if api.AgentMetrics != nil {
 		api.AgentMetrics.expired.Add(float64(n))
 	}
 	return n, err

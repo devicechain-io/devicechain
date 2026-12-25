@@ -60,8 +60,8 @@ const affinityPurgeForeignExecute = `a.privilege_type = 'EXECUTE' AND a.grantee 
 // THIS body and refuses unless its own list names it. The plant's state-change predicate
 // was added before any tagged release shipped these routines, so no previous release holds
 // an older body to approve. A body change is therefore approved by one release
-// (affinityPurgeApprovedAhead) and installed by the next, which may stop approving the old
-// one only once no release it can run beside installs it.
+// and installed by the next, which keeps approving the old one
+// (affinityPurgeApprovedPrevious) until no release it can run beside installs it.
 var affinityPurgeRoutines = []affinityPurgeRoutine{
 	{name: AffinityPlantFence, result: "void", language: "sql", body: `
 		INSERT INTO "device-state".purged_tenants (token, epoch, planted_at, completed_at)
@@ -79,25 +79,24 @@ var affinityPurgeRoutines = []affinityPurgeRoutine{
 	{name: AffinitySweep, result: "jsonb", language: "plpgsql", body: affinitySweepBody()},
 }
 
-// affinityPurgeApprovedAhead are bodies check 11 approves that this release does NOT install:
-// the next release's. A body change is approved one release before it is installed, so a pod
-// of this release that restarts while the next one rolls out still starts over it.
+// affinityPurgeApprovedPrevious are bodies check 11 approves that this release does NOT install:
+// the previous release's. A v1.17 pod, or its bootstrap, can run beside this release, so a pod
+// of this release that starts over the older body must not refuse it.
 //
-// The next release keeps a device-state ownership fact that precedes the device's first
-// report in a table of its own, pending_ownerships; the tenant purge must then delete it
-// with the rest of the tenant's device-state rows, which changes the sweep body. This
-// release neither creates that table nor installs that body.
-var affinityPurgeApprovedAhead = []affinityPurgeRoutine{
-	{name: AffinitySweep, result: "jsonb", language: "plpgsql", body: affinitySweepBodyFor(affinityPurgeTablesAhead)},
+// v1.17 installs a sweep without pending_ownerships, the table this release keeps a device-state
+// ownership fact in until the device's first report, and already approves the body below that
+// deletes it. This list may drop the older body only once no release that can run beside this
+// code installs it.
+var affinityPurgeApprovedPrevious = []affinityPurgeRoutine{
+	{name: AffinitySweep, result: "jsonb", language: "plpgsql", body: affinitySweepBodyFor(affinityPurgeTablesPrevious)},
 }
 
-// affinityPurgeTablesAhead is affinityPurgeTables as the next release deletes them.
-var affinityPurgeTablesAhead = []string{
+// affinityPurgeTablesPrevious is affinityPurgeTables as v1.17 deletes them.
+var affinityPurgeTablesPrevious = []string{
 	"latest_measurement_texts",
 	"latest_measurements",
 	"latest_locations",
 	"dropped_measurements",
-	"pending_ownerships",
 	"device_states",
 	"projection_affinity_source_dedup",
 	"projection_affinity_source_dispositions",
@@ -110,6 +109,7 @@ var affinityPurgeTables = []string{
 	"latest_measurements",
 	"latest_locations",
 	"dropped_measurements",
+	"pending_ownerships",
 	"device_states",
 	"projection_affinity_source_dedup",
 	"projection_affinity_source_dispositions",
@@ -215,7 +215,7 @@ func (r affinityPurgeDefiner) approved() bool {
 		!r.OneTextArg || !r.Pinned || r.ForeignExecute {
 		return false
 	}
-	for _, routine := range slices.Concat(affinityPurgeRoutines, affinityPurgeApprovedAhead) {
+	for _, routine := range slices.Concat(affinityPurgeRoutines, affinityPurgeApprovedPrevious) {
 		if r.Name == routine.name && r.Body == routine.body && r.Language == routine.language && r.Result == routine.result {
 			return true
 		}

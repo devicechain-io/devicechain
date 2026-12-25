@@ -18,7 +18,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/streams"
 	dctest "github.com/devicechain-io/dc-microservice/test"
-	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog"
@@ -134,19 +133,6 @@ func TestStartRefusesAMissingInboundReader(t *testing.T) {
 	}
 }
 
-// startReadersServer runs an in-process JetStream server for the crash test.
-func startReadersServer(t *testing.T) *natsserver.Server {
-	t.Helper()
-	srv, err := natsserver.NewServer(&natsserver.Options{
-		Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: dctest.JetStreamStoreDir(t),
-	})
-	require.NoError(t, err)
-	go srv.Start()
-	require.True(t, srv.ReadyForConnections(10*time.Second), "embedded nats server not ready")
-	t.Cleanup(srv.Shutdown)
-	return srv
-}
-
 // A pod running several inbound readers that dies mid-stream loses nothing and duplicates
 // nothing. The whole pipeline is real: three readers on the one durable, the resolver pool,
 // and the resolved writer, against an embedded JetStream. The first pod's connection is cut
@@ -164,7 +150,7 @@ func TestSeveralInboundReadersLoseAndDuplicateNothingAcrossACrash(t *testing.T) 
 
 	const events = 3000
 	const readers = 3
-	srv := startReadersServer(t)
+	srv := dctest.StartJetStream(t)
 	instance := fmt.Sprintf("readers%d", time.Now().UnixNano())
 	event := func(i int) *esmodel.UnresolvedEvent { return benchMeasurement(i % 500) }
 	spec := pipelineSpec{
@@ -259,7 +245,7 @@ func TestSeveralInboundReadersLoseAndDuplicateNothingAcrossACrash(t *testing.T) 
 // beside the crash test because the crash test's "exactly once" leans on it: three readers
 // that were three consumers would each resolve every event, and dedup would hide it.
 func TestSeveralInboundReadersShareOneDurable(t *testing.T) {
-	srv := startReadersServer(t)
+	srv := dctest.StartJetStream(t)
 	instance := fmt.Sprintf("onedurable%d", time.Now().UnixNano())
 	p := startResolvePipeline(t, pipelineSpec{
 		srv: srv, instance: instance, replicas: 1, resolvers: 1, window: 1, readers: 3,

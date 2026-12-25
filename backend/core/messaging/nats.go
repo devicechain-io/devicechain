@@ -5,10 +5,12 @@ package messaging
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -191,6 +193,12 @@ type NatsManager struct {
 
 	nc *nats.Conn
 	js nats.JetStreamContext
+	// Only streams that refuse reconnect buffering need the second connection.
+	deviceMu sync.Mutex
+	device   *deviceLink
+	// Shared by the connection and its in-process publish windows. Tests
+	// can shorten the limit and step the wall clock before initialization.
+	outage outagePolicy
 	// connectWait overrides connectWaitTimeout when positive. Only tests set it, so
 	// that a broker that never answers can be shown to fail initialization without
 	// waiting out the production minute.
@@ -199,7 +207,6 @@ type NatsManager struct {
 	// (via trackedDurables) for the per-durable unread-loss series while it runs, and
 	// ExecuteStop reads it (via readersSnapshot) while that sampler may not have joined.
 	readers   []*natsReader
-	writers   []*natsWriter
 	lifecycle core.LifecycleManager
 
 	// streamNames is the set of streams this service has ensured (deduped), guarded
@@ -345,7 +352,9 @@ type NatsManager struct {
 	// All three are touched only on the lifecycle goroutine; recorderCancel nil means no
 	// recorder is running (the same re-entry guard the sampler uses). See recorder.go.
 	recordBuild    func(*NatsManager) (MaxDeliveryFunc, error)
+	finalRepairs   map[string]func(context.Context, MaxDelivery) error
 	recorder       *natsReader
+	recorderRetry  *natsReader
 	recorderCancel context.CancelFunc
 	recorderWg     sync.WaitGroup
 
@@ -468,7 +477,6 @@ func NewNatsManager(ms *core.Microservice, callbacks core.LifecycleCallbacks,
 		Microservice: ms,
 		oncreate:     oncreate,
 		readers:      make([]*natsReader, 0),
-		writers:      make([]*natsWriter, 0),
 		metrics:      newStreamMetrics(ms),
 	}
 	nmgr.metrics.engaged.bind(nmgr)
@@ -1367,6 +1375,8 @@ func (nmgr *NatsManager) sampleNow(ctx context.Context) {
 // natsWriter publishes to a per-suffix subject, deriving the tenant-scoped
 // subject from context at write time (fail-closed when no tenant is present).
 type natsWriter struct {
+	// Capture the link so the SHADOW barrier and both send paths agree.
+	device *deviceLink
 	nmgr   *NatsManager
 	suffix string
 	// gate is the stream's backpressure gate, nil for a stream that applies none. The writer
@@ -1391,6 +1401,13 @@ func (nmgr *NatsManager) NewWriter(suffix string) (MessageWriter, error) {
 		return nil, err
 	}
 	w := &natsWriter{nmgr: nmgr, suffix: suffix}
+	if IsPerDeviceSuffix(suffix) && streams.DeviceReconnectFor(suffix) != streams.BufferOnReconnect {
+		link, err := nmgr.devicePublisher()
+		if err != nil {
+			return nil, err
+		}
+		w.device = link
+	}
 	nmgr.initRoutedPublish(suffix, publishModeSync)
 	// A writer to a stream that applies backpressure is refused while a gating reader is far
 	// behind (backpressure.go); registering measures the stream once now, so the writer is
@@ -1400,7 +1417,6 @@ func (nmgr *NatsManager) NewWriter(suffix string) (MessageWriter, error) {
 		w.gate = nmgr.registerWriterBackpressure(suffix)
 		nmgr.metrics.initRefused(StreamName(nmgr.Microservice.InstanceId, suffix))
 	}
-	nmgr.writers = append(nmgr.writers, w)
 	log.Info().Str("suffix", suffix).Msg("Added new NATS writer")
 	return w, nil
 }
@@ -1426,7 +1442,7 @@ func (w *natsWriter) WriteMessages(ctx context.Context, msgs ...Message) error {
 	if err := refuseTenantWide(w.suffix); err != nil {
 		return err
 	}
-	return w.publish(ctx, "", msgs...)
+	return w.publish(ctx, "", nil, msgs...)
 }
 
 // refuseTenantWide reports why suffix cannot be published to on its tenant-wide subject, or
@@ -1460,18 +1476,34 @@ func refuseTenantWide(suffix string) error {
 }
 
 // WriteToDevice publishes to the per-device subject for deviceToken, under the same
-// deadline rule as WriteMessages.
+// deadline rule as WriteMessages. A desired push waits up to five seconds
+// for its device turn unless the caller cancels the wait.
 func (w *natsWriter) WriteToDevice(ctx context.Context, deviceToken string, msgs ...Message) error {
+	return w.writeToDevice(ctx, deviceToken, nil, msgs...)
+}
+
+func (w *natsWriter) writeToDevice(ctx context.Context, deviceToken string, barrier *PublishBarrier, msgs ...Message) error {
+	if !IsPerDeviceSuffix(w.suffix) {
+		return fmt.Errorf("messaging: %q has no per-device publisher", w.suffix)
+	}
 	if deviceToken == "" {
 		return fmt.Errorf("messaging: refusing to publish a device-scoped message with no device token")
 	}
 	// The device token is spliced into the subject, so it gets the same grammar
 	// check the tenant does: a token carrying "." / "*" / ">" would shift subject
 	// levels and could address messages outside its own device (ADR-042 / ADR-025).
-	if err := core.ValidateToken(deviceToken); err != nil {
+	token := deviceToken
+	if w.suffix == SubjectDeviceReports {
+		// The forwarders copy a report onto the subject it came in on, which after a hardware
+		// replacement may name the unit as well (DeviceReportSegment).
+		if device, _, ok := ParseDeviceReportSegment(deviceToken); ok {
+			token = device
+		}
+	}
+	if err := core.ValidateToken(token); err != nil {
 		return fmt.Errorf("messaging: refusing to publish to a subject for an invalid device token: %w", err)
 	}
-	return w.publish(ctx, deviceToken, msgs...)
+	return w.publish(ctx, deviceToken, barrier, msgs...)
 }
 
 // tenantSubject is the subject a publish from ctx addresses: the tenant's subject for
@@ -1529,7 +1561,7 @@ func natsMsg(subject string, m Message) *nats.Msg {
 
 // publish resolves the subject and writes. An empty deviceToken means the
 // tenant-scoped subject.
-func (w *natsWriter) publish(ctx context.Context, deviceToken string, msgs ...Message) error {
+func (w *natsWriter) publish(ctx context.Context, deviceToken string, barrier *PublishBarrier, msgs ...Message) error {
 	subject, err := w.nmgr.tenantSubject(ctx, w.suffix, deviceToken)
 	if err != nil {
 		return err
@@ -1542,7 +1574,26 @@ func (w *natsWriter) publish(ctx context.Context, deviceToken string, msgs ...Me
 		return err
 	}
 	for i := range msgs {
+		// Start a fresh send budget after the bounded wait, even if we
+		// bypass the turn. Both paths capture the barrier at the request.
+		var release func()
+		if w.device != nil && w.suffix == streams.DeviceDesired {
+			// Sync and enable can offer the same immutable OTA assignment
+			// concurrently. Keep other desired writers strictly serialized.
+			var offer string
+			if w.nmgr.area() == "update-management" {
+				offer = string(msgs[i].Value)
+			}
+			release, err = w.device.takeDesiredTurn(ctx, subject, offer)
+			if err != nil {
+				return err
+			}
+		}
 		nm, spans := startPublishMessage(ctx, subject, w.suffix, msgs[i])
+		nc := w.nmgr.nc
+		if w.device != nil && w.device.connectedOnce() {
+			nc = w.device.nc
+		}
 		// A fresh ceiling for each message: a batch is not one publish, and the
 		// ceiling bounds how long ONE unanswered request is waited on.
 		pctx, callerBound, cancel := publishContext(ctx)
@@ -1552,7 +1603,7 @@ func (w *natsWriter) publish(ctx context.Context, deviceToken string, msgs ...Me
 		// on the client's internals alone.
 		err := pctx.Err()
 		if err == nil {
-			err = msgs[i].spendLiveReadingCredit(w.nmgr.nc, nm)
+			err = msgs[i].spendLiveReadingCredit(nc, nm)
 		}
 		if err == nil {
 			// Timed around the request alone (and its in-process re-sends), success or
@@ -1560,7 +1611,7 @@ func (w *natsWriter) publish(ctx context.Context, deviceToken string, msgs ...Me
 			// publish, and counting it would put a zero-latency sample into the fastest
 			// bucket.
 			start := time.Now()
-			err = w.publishOne(pctx, nm)
+			err = w.publishOne(pctx, nm, barrier)
 			w.nmgr.metrics.observePublish(w.nmgr.publishMetricSuffix(subject, w.suffix), publishModeSync, time.Since(start))
 			if err == nil {
 				// Subject, headers and data, as sent (wireSize: nats.Msg.Size, counted
@@ -1572,8 +1623,14 @@ func (w *natsWriter) publish(ctx context.Context, deviceToken string, msgs ...Me
 			}
 		}
 		cancel()
+		if release != nil {
+			release()
+		}
 		finishPublish(spans, err)
 		if err != nil && !callerBound && errors.Is(err, context.DeadlineExceeded) {
+			if errors.Is(err, ErrDevicePublishUnavailable) || errors.Is(err, nats.ErrDisconnected) {
+				return errors.Join(nats.ErrTimeout, err)
+			}
 			// Our ceiling fired, not the caller's deadline, which has not passed:
 			// report it as the broker timeout it has always been.
 			err = nats.ErrTimeout
@@ -1588,11 +1645,66 @@ func (w *natsWriter) publish(ctx context.Context, deviceToken string, msgs ...Me
 // publishOne sends nm and waits for its PubAck under pctx, re-sending it while the broker
 // answers that its id is still in process (duplicateInProcess). The re-sends are of the same
 // message and go before the next message of the call, so a call's order is kept.
-func (w *natsWriter) publishOne(pctx context.Context, nm *nats.Msg) error {
+func (w *natsWriter) publishOne(pctx context.Context, nm *nats.Msg, barrier *PublishBarrier) error {
+	js := w.nmgr.js
+	if link := w.device; link != nil {
+		if !link.connectedOnce() {
+			// Don't make a whole sweep wait a dial timeout per device.
+			if w.suffix == streams.DeviceCommands && link.dialFailed.Load() {
+				return ErrDevicePublishUnavailable
+			}
+			select {
+			case <-link.ready:
+			case <-link.stop:
+				return nats.ErrConnectionClosed
+			case <-pctx.Done():
+				return errors.Join(ErrDevicePublishUnavailable, pctx.Err())
+			}
+		}
+		js = link.js
+	}
 	deadline, _ := pctx.Deadline() // publishContext always sets one
 	var delay time.Duration
 	for {
-		_, err := w.nmgr.js.PublishMsg(nm, nats.Context(pctx))
+		if link := w.device; link != nil {
+			// Avoid creating pending requests during a known outage. The
+			// buffer limit covers disconnects after this observation.
+			if !link.nc.IsConnected() {
+				if w.suffix == streams.DeviceCommands {
+					if delay != 0 {
+						return nats.ErrDisconnected // an earlier attempt reached the broker
+					}
+					return ErrDevicePublishUnavailable
+				}
+				if err := waitForConnected(pctx, link.nc, publishWait); err != nil {
+					return errors.Join(ErrDevicePublishUnavailable, err)
+				}
+			}
+			if err := pctx.Err(); err != nil {
+				return err
+			}
+			// Capture after the turn and dial, immediately before the request.
+			// A socket change during PublishMsg makes this proof permanently
+			// unprovable. Never replace it after a possibly transmitted attempt.
+			if barrier != nil && delay == 0 {
+				*barrier = PublishBarrier{conn: link.nc, reconnects: link.nc.Stats().Reconnects}
+			}
+		}
+		_, err := js.PublishMsg(nm, nats.Context(pctx))
+		if w.device != nil && delay == 0 {
+			// These refusals happen under the client lock before enqueue.
+			if barrier != nil && (errors.Is(err, nats.ErrReconnectBufExceeded) ||
+				errors.Is(err, nats.ErrMaxPayload) || errors.Is(err, nats.ErrConnectionDraining) ||
+				errors.Is(err, nats.ErrHeadersNotSupported) || errors.Is(err, nats.ErrBadSubject)) {
+				*barrier = PublishBarrier{}
+			}
+			if errors.Is(err, nats.ErrReconnectBufExceeded) {
+				if w.suffix == streams.DeviceCommands {
+					return ErrDevicePublishUnavailable
+				}
+				continue
+			}
+		}
 		if !duplicateInProcess(err) {
 			return err
 		}
@@ -2128,6 +2240,9 @@ func (r *natsReader) consumerConfig() *nats.ConsumerConfig {
 		cfg.FilterSubject = ""
 		cfg.FilterSubjects = r.filters
 	}
+	if r.suffix == streams.MaxDeliveries && r.subject != "" {
+		cfg.MaxDeliver = -1
+	}
 	// DeliverPolicy is otherwise left at its zero value (DeliverAll) so AddConsumer
 	// stays idempotent against durables older builds created without setting it; a
 	// reader that opted into ReaderWithDeliverNew pins DeliverNew on its own durable
@@ -2547,6 +2662,14 @@ func (nmgr *NatsManager) NewReader(suffix string, opts ...ReaderOption) (Message
 		// gone is the work queue refusing this reader's create beside it (or the broker still
 		// rolling). Failing the start for it is what crashed a pod across a broker roll: leave
 		// the reader unbound instead, and its read loop re-binds with backoff (see ReadMessage).
+		//
+		// The same holds when the delete WAS confirmed but a pod of the earlier build recreated its
+		// filtered durable before this reader's own create: the broker's refusal is the work queue's
+		// own answer (workQueueRefusal), not a fault of this pod, and the next bind deletes the old
+		// name again. Any other error still fails the start.
+		if r.legacyDurable != "" && r.legacyDurable != r.durable && workQueueRefusal(err) {
+			r.legacyUnconfirmed.Store(true)
+		}
 		if !r.legacyUnconfirmed.Load() || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrConnectionDraining) {
 			return nil, err
 		}
@@ -2582,6 +2705,20 @@ func isConsumerGone(err error) bool {
 		errors.Is(err, nats.ErrConsumerNotActive) ||
 		errors.Is(err, nats.ErrNoResponders)
 }
+
+// workQueueRefusal reports the broker's own refusal of a consumer that overlaps another one on a
+// work-queue stream (JSConsumerWQMultipleUnfilteredErr, JSConsumerWQConsumerNotUniqueErr). It is
+// matched by API error code, never by text.
+func workQueueRefusal(err error) bool {
+	var apiErr *nats.APIError
+	return errors.As(err, &apiErr) &&
+		(apiErr.ErrorCode == jsErrWQMultipleUnfiltered || apiErr.ErrorCode == jsErrWQConsumerNotUnique)
+}
+
+const (
+	jsErrWQMultipleUnfiltered nats.ErrorCode = 10099
+	jsErrWQConsumerNotUnique  nats.ErrorCode = 10100
+)
 
 // The bounds on deleting the earlier build's capture durable; see retireLegacyCaptureDurable.
 const (
@@ -3349,7 +3486,7 @@ func (nmgr *NatsManager) connectionEventHandlers(requested *atomic.Bool) []nats.
 		// wins the race to give up a connection a stalled write had already closed is
 		// still that write's doing.
 		nats.DisconnectErrHandler(func(nc *nats.Conn, err error) {
-			rec := log.Warn().Str("area", area).Err(err).Str("server", redactedNatsURL(nmgr.lastConnectedServer()))
+			rec := log.Warn().Str("area", area).Err(SanitizeNATSError(err)).Str("server", redactedNatsURL(nmgr.lastConnectedServer()))
 			switch {
 			case nmgr.writeStalled.Swap(false):
 				nmgr.metrics.countDeadConnection(deadByWrite)
@@ -3364,7 +3501,7 @@ func (nmgr *NatsManager) connectionEventHandlers(requested *atomic.Bool) []nats.
 					"a network partition, or a server that stopped reading). Reconnecting. %s",
 					BrokerMaxPingsOutstanding, BrokerPingInterval, consequence))
 			default:
-				rec.Msg("Disconnected from NATS; retrying indefinitely (MaxReconnects is unlimited). " +
+				rec.Msg("Disconnected from NATS; retrying until the outage limit. " +
 					consequence)
 			}
 		}),
@@ -3384,7 +3521,6 @@ func (nmgr *NatsManager) connectionEventHandlers(requested *atomic.Bool) []nats.
 			nmgr.writeStalled.Store(false) // see writeStalled
 			nmgr.connectedServer.Store(nc.ConnectedUrl())
 			log.Info().Str("area", area).Str("server", redactedNatsURL(nc.ConnectedUrl())).
-				Str("cluster", nc.ConnectedClusterName()).
 				Msg("Connected to NATS")
 		}),
 		nats.ReconnectHandler(func(nc *nats.Conn) {
@@ -3393,7 +3529,6 @@ func (nmgr *NatsManager) connectionEventHandlers(requested *atomic.Bool) []nats.
 			nmgr.aff().noteReconnect()
 			nmgr.runReconnectHooks()
 			log.Info().Str("area", area).Str("server", redactedNatsURL(nc.ConnectedUrl())).
-				Str("cluster", nc.ConnectedClusterName()).
 				Msg("Reconnected to NATS. Durable consumers resume from their last ack; " +
 					"anything the client had buffered while disconnected has been flushed")
 		}),
@@ -3423,7 +3558,7 @@ func (nmgr *NatsManager) connectionEventHandlers(requested *atomic.Bool) []nats.
 				log.Info().Str("area", area).Msg("NATS connection closed during shutdown")
 				return
 			}
-			cause := redactNatsParseError(nc.LastError())
+			cause := SanitizeNATSError(nc.LastError())
 			if cause == nil {
 				cause = errors.New("the client reported no error")
 			}
@@ -3448,6 +3583,51 @@ func (nmgr *NatsManager) lastConnectedServer() string {
 	return first
 }
 
+// Both APP connections use the same service login, TLS trust, inbox grant
+// and boot identity. Only the main one drives cache and affinity hooks.
+func (nmgr *NatsManager) appOptions() ([]nats.Option, *tls.Config, error) {
+	natscfg := nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats
+	name := nmgr.Microservice.FunctionalArea
+	if id := nmgr.Microservice.BrokerBootID; id != "" {
+		name += "/" + id
+	}
+	opts := []nats.Option{
+		nats.Name(name),
+		nats.MaxReconnects(-1),
+		nats.RetryOnFailedConnect(true),
+		// The area's own reply-inbox prefix: the broker lets this login subscribe to
+		// "_INBOX_<area>.>" and no other inbox (see InboxPrefix).
+		nats.CustomInboxPrefix(InboxPrefix(nmgr.Microservice.FunctionalArea)),
+	}
+	// A qualified publisher must stay on the configured instance Service,
+	// including reconnects. Never follow a server-advertised external URL.
+	if nmgr.Microservice.BrokerBootID != "" && os.Getenv("DC_OWNER_POD_NAME") != "" {
+		opts = append(opts, nats.IgnoreDiscoveredServers())
+	}
+	// When the broker terminates TLS (ADR-025) every client must dial over TLS or
+	// the handshake on the TLS-required port fails; verify the server against the
+	// CA threaded into the instance config.
+	serverName := natscfg.Hostname
+	if strings.ContainsAny(serverName, "@,") {
+		// Let NATS verify each parsed hostname without including URL userinfo in TLS errors.
+		serverName = ""
+	}
+	tlsConfig, err := natscfg.TLSConfig(serverName)
+	if err != nil {
+		return nil, nil, err
+	}
+	if tlsConfig != nil {
+		opts = append(opts, nats.Secure(tlsConfig))
+	}
+	// Present the shared service credential once broker auth is enabled (ADR-025);
+	// internal services are exempt from the device callout via auth_users, so this
+	// static login is what places them in the APP account with full permissions.
+	if natscfg.Auth.User != "" {
+		opts = append(opts, nats.UserInfo(natscfg.Auth.User, natscfg.Auth.Password))
+	}
+	return opts, tlsConfig, nil
+}
+
 // ExecuteInitialize connects to NATS and obtains a JetStream context.
 func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 	// Two services (lwm2m-ingest, sparkplug-ingest) build their writers on the initialize
@@ -3462,13 +3642,9 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 	if err := natscfg.Fetch.ValidateAgainst(nmgr.ackWait()); err != nil {
 		return err
 	}
-	opts := []nats.Option{
-		nats.Name(nmgr.Microservice.FunctionalArea),
-		nats.MaxReconnects(-1),
-		nats.RetryOnFailedConnect(true),
-		// The area's own reply-inbox prefix: the broker lets this login subscribe to
-		// "_INBOX_<area>.>" and no other inbox (see InboxPrefix).
-		nats.CustomInboxPrefix(InboxPrefix(nmgr.Microservice.FunctionalArea)),
+	opts, tlsConfig, err := nmgr.appOptions()
+	if err != nil {
+		return err
 	}
 	// Before the handlers: these bound how long a connection that died without being
 	// closed stays in use, which is what makes the disconnect handler fire for one at all.
@@ -3486,30 +3662,10 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 			lastDialErr.Store(&err)
 		}
 	}))
-	// When the broker terminates TLS (ADR-025) every client must dial over TLS or
-	// the handshake on the TLS-required port fails; verify the server against the
-	// CA threaded into the instance config.
-	serverName := natscfg.Hostname
-	if strings.ContainsAny(serverName, "@,") {
-		// Let NATS verify each parsed hostname without including URL userinfo in TLS errors.
-		serverName = ""
-	}
-	tlsConfig, err := natscfg.TLSConfig(serverName)
+	watch := nmgr.publisherWatch("main", requested)
+	nc, err := nats.Connect(brokerURLs, append(opts, watch.option)...)
 	if err != nil {
-		return err
-	}
-	if tlsConfig != nil {
-		opts = append(opts, nats.Secure(tlsConfig))
-	}
-	// Present the shared service credential once broker auth is enabled (ADR-025);
-	// internal services are exempt from the device callout via auth_users, so this
-	// static login is what places them in the APP account with full permissions.
-	if natscfg.Auth.User != "" {
-		opts = append(opts, nats.UserInfo(natscfg.Auth.User, natscfg.Auth.Password))
-	}
-	nc, err := nats.Connect(brokerURLs, opts...)
-	if err != nil {
-		return redactNatsParseError(err)
+		return SanitizeNATSError(err)
 	}
 	// 🔴 nats.Connect HAS NOT NECESSARILY CONNECTED YET.
 	//
@@ -3566,14 +3722,15 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 			last = *p
 		}
 		if last != nil {
-			err = fmt.Errorf("%w (last connection error: %w)", err, redactNatsParseError(last))
+			err = fmt.Errorf("%w (last connection error: %w)", err, SanitizeNATSError(last))
 		}
 		return fmt.Errorf("%w: %s: %w", ErrBrokerUnreachable, natsBrokerAddresses(brokerURLs), err)
 	}
+	watch.attach(nc)
 	js, err := nc.JetStream()
 	if err != nil {
 		closeConn(nc, requested)
-		return err
+		return SanitizeNATSError(err)
 	}
 	nmgr.nc = nc
 	nmgr.closeRequested = requested
@@ -3637,6 +3794,8 @@ func (nmgr *NatsManager) connectWaitOrDefault() time.Duration {
 // elapses, or ctx is cancelled. It polls rather than using a handler because the
 // connection may ALREADY be connected by the time we get here — the common case —
 // and a handler-based wait would miss the event that already happened.
+// Startup close handlers report permanent failure immediately. Waiting until
+// the original deadline keeps a close from advancing the kubelet's backoff.
 //
 // The poll sleeps in a select rather than a time.Sleep, which is the whole of what
 // makes ctx observable here: a bare sleep would still have to run out its 100ms and,
@@ -3682,6 +3841,7 @@ func (nmgr *NatsManager) ExecuteStart(ctx context.Context) error {
 	// stays set after oncreate returns, for constructors called later, and ExecuteStop
 	// cancels it.
 	nmgr.setRunContext(ctx)
+	nmgr.finalRepairs = nil // Each OnCreate binds its own processors.
 	if err := nmgr.oncreate(nmgr); err != nil {
 		return err
 	}
@@ -3793,8 +3953,9 @@ func (nmgr *NatsManager) ExecuteStop(ctx context.Context) error {
 	// bounds the deletes and the join of any follow-up already running.
 	nmgr.flushCacheFollowUps(ctx)
 	if nmgr.nc != nil {
-		nmgr.drainAndWait(ctx)
+		drainAndWait(ctx, nmgr.nc, nmgr.closeRequested)
 	}
+	nmgr.closeDevicePublisher(ctx)
 	nmgr.aff().closeConns(ctx)
 	nmgr.closeIdentity()
 	return nil
@@ -3807,7 +3968,7 @@ func (nmgr *NatsManager) ExecuteStop(ctx context.Context) error {
 // remains, so a small budget still spends most of itself on the drain.
 const closeReserve = time.Second
 
-// drainAndWait drains nmgr.nc and waits until it has closed, bounded by ctx.
+// drainAndWait drains nc and waits until it has closed, bounded by ctx.
 //
 // 🔴 nats.Conn.Drain IS ASYNCHRONOUS. It moves the connection to DRAINING_SUBS, starts
 // a goroutine that drains each subscription, flushes and closes, and returns at once.
@@ -3837,8 +3998,7 @@ const closeReserve = time.Second
 // second time. So on THIS path only, IsClosed can read false for a few seconds after
 // Stop returns. Nothing depends on it — the socket is gone — and the path is taken only
 // when the budget ran out.
-func (nmgr *NatsManager) drainAndWait(ctx context.Context) {
-	nc := nmgr.nc
+func drainAndWait(ctx context.Context, nc *nats.Conn, requested *atomic.Bool) {
 	// Already dead — the normal case when an unrequested close is what brought the
 	// process down. Its ERROR has been logged, or is about to be: this returns BEFORE
 	// closeRequested is set, because the ClosedHandler for that close may still be queued
@@ -3853,7 +4013,7 @@ func (nmgr *NatsManager) drainAndWait(ctx context.Context) {
 	// of a short one. Close flushes what is buffered, which is the part still owed.
 	if ctx.Err() != nil {
 		log.Warn().Err(ctx.Err()).Msg("No shutdown budget left to drain the NATS connection; closing it.")
-		nmgr.closeConn()
+		closeConn(nc, requested)
 		return
 	}
 
@@ -3861,8 +4021,8 @@ func (nmgr *NatsManager) drainAndWait(ctx context.Context) {
 	defer nc.RemoveStatusListener(closed)
 
 	// Before Drain, which is what fires the ClosedHandler.
-	if nmgr.closeRequested != nil {
-		nmgr.closeRequested.Store(true)
+	if requested != nil {
+		requested.Store(true)
 	}
 	switch err := nc.Drain(); {
 	case errors.Is(err, nats.ErrConnectionClosed):
@@ -3879,7 +4039,7 @@ func (nmgr *NatsManager) drainAndWait(ctx context.Context) {
 		return
 	case err != nil:
 		log.Error().Err(err).Msg("Error draining NATS connection; closing it.")
-		nmgr.closeConn()
+		closeConn(nc, requested)
 		return
 	}
 
@@ -3897,7 +4057,7 @@ func (nmgr *NatsManager) drainAndWait(ctx context.Context) {
 		log.Warn().Err(waitCtx.Err()).Int("subscriptionsStillDraining", nc.NumSubscriptions()).
 			Msg("NATS drain did not finish within the shutdown budget; closing the connection now. " +
 				"Messages still queued on the remaining subscriptions are not delivered.")
-		nmgr.closeConn()
+		closeConn(nc, requested)
 	}
 }
 
@@ -3937,6 +4097,7 @@ func (nmgr *NatsManager) ExecuteTerminate(context.Context) error {
 	if nmgr.nc != nil && !nmgr.nc.IsClosed() {
 		nmgr.closeConn()
 	}
+	nmgr.closeDevicePublisher(nil)
 	nmgr.closeIdentity()
 	return nil
 }

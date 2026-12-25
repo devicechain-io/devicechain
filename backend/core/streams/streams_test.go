@@ -23,6 +23,13 @@ func TestAllIsWellFormed(t *testing.T) {
 			t.Errorf("suffix %q is declared twice", s.Suffix)
 		}
 		seen[s.Suffix] = true
+		if s.Shape == ShapeTenantDevice {
+			if s.DeviceReconnect != RefuseOnReconnect && s.DeviceReconnect != BufferOnReconnect {
+				t.Errorf("%q must declare a reconnect policy", s.Suffix)
+			}
+		} else if s.DeviceReconnect != 0 {
+			t.Errorf("%q declares a device reconnect policy on a non-device stream", s.Suffix)
+		}
 		if s.Why == "" {
 			// The tier is a disk-sizing decision. Recording what drives the
 			// volume is what lets the next person re-evaluate it instead of

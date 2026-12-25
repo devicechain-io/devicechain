@@ -15,19 +15,18 @@ import (
 // reaches it through the instance's public front end: the tenant download at
 // /api/device-management/bulk-change-evidence?token=..., and the operator's trust and issuer
 // at /api/device-management/admin/graphql. No route of its own is rendered for either; this
-// pins that the area's /api prefix forwards both, in both front ends, to the service's
-// graphql port with the prefix stripped, and that neither front end can drop the query that
+// pins that the area's /api prefix forwards both, to the service's
+// graphql port with the prefix stripped, and that the Gateway cannot drop the query that
 // names the change.
-func TestBothFrontEndsForwardTheEvidenceRoutesWithTheirQuery(t *testing.T) {
+func TestTheGatewayForwardsTheEvidenceRoutesWithTheirQuery(t *testing.T) {
 	t.Parallel()
 	p := renderProfiles[0]
-	nginx, _ := renderRoutingVariant(t, p, profileInstance(0), "nginx", true, "")
 	gw, _ := renderRoutingVariant(t, p, profileInstance(0), "gateway", true, "")
-	hosts := nginx.ingressHosts()
+	hosts := gw.routeHosts()
 	if len(hosts) != 1 {
 		t.Fatalf("expected one routed host, got %v", hosts)
 	}
-	port := nginx.servicePorts["device-management/graphql"]
+	port := gw.servicePorts["device-management/graphql"]
 	if port == 0 {
 		t.Fatal("device-management renders no graphql port")
 	}
@@ -36,25 +35,15 @@ func TestBothFrontEndsForwardTheEvidenceRoutesWithTheirQuery(t *testing.T) {
 		"/api/device-management/admin/graphql":        "/admin/graphql",
 	} {
 		want := answer("device-management:" + strconv.Itoa(port) + " " + upstream)
-		got, err := nginx.resolveIngress(hosts[0], request, false)
-		if err != nil || got != want {
-			t.Errorf("nginx: %s -> %q, %v; want %q", request, got, err, want)
-		}
-		got, err = gw.resolveGateway(hosts[0], request)
+		got, err := gw.resolveGateway(hosts[0], request)
 		if err != nil || got != want {
 			t.Errorf("gateway: %s -> %q, %v; want %q", request, got, err, want)
 		}
 	}
 
-	// The query. ingress-nginx compiles rewrite-target into an nginx rewrite, which appends
-	// the original arguments unless the replacement itself carries a '?'. A Gateway
-	// URLRewrite of the path keeps the query; only a RequestRedirect or a query filter on
-	// the rule could change it, and resolveGateway refuses any filter it does not read.
-	for _, ing := range nginx.ingresses {
-		if target := ing.Metadata.Annotations["nginx.ingress.kubernetes.io/rewrite-target"]; strings.Contains(target, "?") {
-			t.Errorf("Ingress/%s rewrite-target %q would drop the request's query", ing.Metadata.Name, target)
-		}
-	}
+	// The query. A Gateway URLRewrite of the path keeps the query; only a RequestRedirect or a
+	// query filter on the rule could change it, and resolveGateway refuses any filter it does
+	// not read.
 	for _, rt := range gw.routes {
 		var spec httpRouteSpec
 		if err := yaml.Unmarshal(rt.Spec, &spec); err != nil {

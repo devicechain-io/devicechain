@@ -11,7 +11,8 @@ import sys
 
 def tested_commit(sha, runs):
     # A main push alone (or an older landing with an identical tree) is not
-    # queue evidence. Require this workflow to have passed on this exact SHA.
+    # queue evidence for the plain tests. Require this workflow to have passed on
+    # this exact SHA. Before tagging, the release guard checks full race separately.
     return any(
         run["event"] == "merge_group"
         and run["status"] == "completed"
@@ -77,7 +78,7 @@ def self_test():
     ]:
         assert not skip_population(dict(env, **change), saver), label
         print("ok: full population on", label)
-    for change in (dict(cache_save=False), dict(static=False), dict(race_scope="none"), dict(batch=[saver])):
+    for change in (dict(cache_save=False), dict(static=False), dict(race_scope="none"), dict(race_scope="changed"), dict(batch=[saver])):
         assert not skip_population(env, dict(saver, **change)), change
 
     workflow = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
@@ -103,8 +104,13 @@ def self_test():
     assert "steps.go-cache.outputs.cache-hit != 'true'" in steps["Save the Go build cache"]["if"]
     for name in ("Resolve this leg's packages", "go build", "go test", "race detector"):
         assert "steps.warm.outputs.skip != 'true'" in steps[name]["if"], name
-    for name in ("govulncheck (reachable vulnerabilities)", "Cache the envtest assets", "envtest binaries"):
+    for name in ("govulncheck (reachable vulnerabilities)", "Restore the envtest assets", "Save the envtest assets", "envtest binaries"):
         assert "steps.warm" not in steps[name]["if"], name
+    # The envtest assets are restored on every leg that needs them, and only saved by main.
+    assert steps["Restore the envtest assets"]["uses"].startswith("actions/cache/restore@")
+    save = steps["Save the envtest assets"]
+    assert save["uses"].startswith("actions/cache/save@")
+    assert "github.ref == 'refs/heads/main'" in save["if"] and "cache-hit != 'true'" in save["if"]
     print("ok: immutable key, population, live advisory and envtest wiring")
 
 

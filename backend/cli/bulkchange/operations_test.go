@@ -77,7 +77,7 @@ func data(key string, value any) any { return map[string]any{"data": map[string]
 
 func TestStatusReportsProgressAcrossPodVersions(t *testing.T) {
 	newSchema := bulkChangeTestSDL(t)
-	oldSchema := strings.Replace(newSchema, `"""Preview. Lines whose facet, device enabled-state or static group membership change the server committed."""`, "", 1)
+	oldSchema := strings.Replace(newSchema, `"""Lines whose facet, device enabled-state or static group membership change the server committed."""`, "", 1)
 	oldSchema = strings.Replace(oldSchema, "serverApplied: Int!", "", 1)
 	for _, tc := range []struct {
 		name, schema, kind string

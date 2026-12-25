@@ -249,7 +249,7 @@ func (r *instanceFactsRecorder) observe(st *bootstrap.State, runErr error) {
 	}
 	f := installtui.InstanceFacts{KubeContext: st.KubeContext, Account: auth.DefaultSuperuserEmail,
 		EscrowPath: st.Escrow.Path, EscrowOutcome: receiptEscrowOutcome(st, runErr)}
-	if host := st.Values["ingressHost"]; host != "" {
+	if host := st.Values["ingressHost"]; host != "" && !st.GatewayNodePortOnly {
 		f.ConsoleURL = bootstrap.ConsoleURL(st.KubeContext, st.Values["scheme"], host)
 	}
 	r.mu.Lock()
@@ -399,7 +399,7 @@ func passphraseHow(esc installtui.EscrowChoice, twice bool) string {
 }
 
 func init() {
-	bootstrapCmd.Flags().StringVar(&bootstrapUI, "ui", string(defaultInstallUI), uiUsage("bootstrap"))
+	bootstrapCmd.Flags().StringVar(&bootstrapUI, "ui", string(terminal.Plain), uiUsage("bootstrap"))
 }
 
 // givenScreenFlags are the flags the instance screens choose that the command line gave,

@@ -1,12 +1,19 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+// Pattern: start a fresh copy of the current test binary
+// Use: Subprocess, RunInSubprocess
+// Replaces: hand-built test filters and platform-specific child process launchers
+// Example: backend/core/test/restarttest/restart.go re-executes one restart scenario
+// Not for: external services with their own fixture launchers
 package test
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -22,11 +29,21 @@ func RunInSubprocess(t *testing.T) bool {
 	if os.Getenv(marker) == t.Name() {
 		return false
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.count=1")
+	cmd := Subprocess(t.Context(), t)
 	cmd.Env = append(os.Environ(), marker+"="+t.Name())
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("isolated test failed: %v\n%s", err, output)
 	}
 	return true
+}
+
+// Subprocess builds a context-bounded command for exactly the current test or
+// subtest. Callers arrange their own child marker and result handling.
+func Subprocess(ctx context.Context, t *testing.T) *exec.Cmd {
+	names := strings.Split(t.Name(), "/")
+	for i, name := range names {
+		names[i] = "^" + regexp.QuoteMeta(name) + "$"
+	}
+	return exec.CommandContext(ctx, os.Args[0], "-test.run="+strings.Join(names, "/"), "-test.count=1")
 }

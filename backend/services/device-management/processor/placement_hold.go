@@ -304,24 +304,60 @@ func (h *placementHolds) countFallback(reason string, n int) {
 	}
 }
 
-// expire gives up on held sources older than maxAge (from their first hold). It drops them from
-// the table, so they are no longer beaten and free their slot, WITHOUT acking: each is left to
-// exhaust and be recorded by the max-delivery recorder, exactly as an unheld one. A source that is
-// not idle (its outputs are queued, being re-sent, or settling) is not expired: the hold stays its
-// heartbeat owner until it settles or is held again, and it is judged on a later poll.
-func (h *placementHolds) expire(now time.Time) {
+// poll gives up on idle sources older than maxAge (from their first hold) and queues the others
+// whose tenant has placement again. An expired source leaves the table, so it is no longer beaten
+// and frees its slot, WITHOUT being acked: it is left to exhaust and be recorded by the
+// max-delivery recorder, exactly as an unheld one. A source that is not idle (its outputs are
+// queued, being re-sent, or settling) is neither expired nor queued: the hold stays its heartbeat
+// owner until it settles or is held again, and it is judged on a later poll.
+//
+// Placement is checked outside mu. A re-send can be refused while it is checked, so expiry and
+// queueing are decided together, under one hold of mu, from the state each source has then: a
+// source past its age is never queued again.
+func (h *placementHolds) poll() {
+	h.mu.Lock()
+	ready := make(map[string]bool)
+	for c, e := range h.entries {
+		if e.idle {
+			ready[c.tenant] = false
+		}
+	}
+	h.mu.Unlock()
+	for tenant := range ready {
+		if h.ctx.Err() != nil {
+			return
+		}
+		ready[tenant] = h.check(tenant) == nil
+	}
+
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.ctx.Err() != nil {
+		return
+	}
+	now := h.now()
 	expired := 0
 	var tenant string
 	for c, e := range h.entries {
-		if e.held && e.idle && now.Sub(e.since) >= h.maxAge {
+		if !e.idle {
+			continue
+		}
+		if now.Sub(e.since) >= h.maxAge {
 			delete(h.entries, c)
 			expired++
 			tenant = c.tenant
 			h.countFallback(placementFallbackExpired, 1)
 			if h.gauge != nil {
 				h.gauge.Dec()
+			}
+		} else if ready[c.tenant] {
+			e.idle = false
+			// At most placementHoldLimit entries exist, each queued at most once at a time:
+			// this send never blocks, and so never keeps mu from a settle.
+			select {
+			case h.queue <- c:
+			case <-h.ctx.Done():
+				return
 			}
 		}
 	}
@@ -348,34 +384,7 @@ func (h *placementHolds) loop(beat, poll time.Duration) {
 			}
 			h.mu.Unlock()
 		case <-polls.C:
-			h.expire(h.now())
-			h.mu.Lock()
-			var idle []*ackCoord
-			for c, e := range h.entries {
-				if e.idle {
-					idle = append(idle, c)
-				}
-			}
-			h.mu.Unlock()
-			for _, c := range idle {
-				if h.ctx.Err() != nil {
-					return
-				}
-				if h.check(c.tenant) != nil {
-					continue
-				}
-				h.mu.Lock()
-				if e, ok := h.entries[c]; ok && e.idle && h.ctx.Err() == nil {
-					e.idle = false
-					// At most placementHoldLimit entries exist, each queued at most once at a
-					// time: this send never blocks the loop.
-					select {
-					case h.queue <- c:
-					case <-h.ctx.Done():
-					}
-				}
-				h.mu.Unlock()
-			}
+			h.poll()
 		}
 	}
 }

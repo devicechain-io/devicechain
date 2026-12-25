@@ -51,7 +51,7 @@ import (
 // reconfigure the instance: a broker with no auth, an archiver retargeted at a prefix
 // holding no base backup, a volume asked to shrink.
 //
-// 🔴 IT PLANS FIRST AND REFUSES WHAT AN UPGRADE MUST NOT DO, BEFORE ANYTHING IS WRITTEN.
+// Plan under the cluster lock, before recording the upgrade or applying infrastructure.
 // The plan is saved, judged (reviewUpgradePlan) and only then applied — the saved plan,
 // not a second computation of it — so what was judged is what runs.
 
@@ -65,10 +65,7 @@ const (
 	// directory (mode 0700); the star is filled in per run. It carries bcrypt hashes and the
 	// CA, as the state does, and is removed when the upgrade ends.
 	//
-	// 🔴 ONE FILE PER RUN, NEVER A FIXED PATH. Planning happens before the cluster lock, so two
-	// runs on one instance (a rehearsal beside a real upgrade) plan at the same time; a fixed
-	// name let the second replace the plan the first had reviewed, which the first then applied
-	// by filename, or delete it in its own cleanup.
+	// Keep a distinct file for each plan, including an admission retry.
 	upgradePlanPattern = "upgrade-*.tfplan"
 
 	// brokerRolloutTimeout matches the nats release's own timeout
@@ -1660,37 +1657,73 @@ func (p *upgradeInfraPlan) say() {
 	}
 }
 
-// Close removes the saved plan and tightens the state files the plan and apply wrote.
-func (p *upgradeInfraPlan) Close() error {
-	if err := os.Remove(p.planPath); err != nil && !os.IsNotExist(err) {
-		return err
+func removeSavedPlan(path string) (string, error) {
+	err := os.Remove(path)
+	switch {
+	case err == nil:
+		return "removed the saved plan", nil
+	case os.IsNotExist(err):
+		return "found the saved plan already absent", nil
+	default:
+		return fmt.Sprintf("could not remove the saved plan at %q: %s", path, operatorValue(err.Error())), err
 	}
-	return hardenStateFiles(p.rootdir)
+}
+
+// Close removes this run's saved plan. State still needs hardening if removal fails.
+func (p *upgradeInfraPlan) Close() error {
+	_, err := removeSavedPlan(p.planPath)
+	return errors.Join(err, hardenStateFiles(p.rootdir))
 }
 
 func (p *upgradeInfraPlan) closeAfterUpgrade(ctx context.Context, runErr error) error {
-	if err := p.Close(); err != nil {
-		out(ctx).println(color.YellowString("warning: cleaning up the saved infrastructure plan: %v", err))
+	status, err := removeSavedPlan(p.planPath)
+	var local *plannedLocallyError
+	if errors.As(runErr, &local) && local.cleanup == "" {
+		local.cleanup = status
+	}
+	if err != nil {
+		out(ctx).println(color.YellowString("warning: cleaning up the saved infrastructure plan: %s", status))
+	}
+	if err := hardenStateFiles(p.rootdir); err != nil {
+		out(ctx).println(color.YellowString("warning: %s", operatorValue(err.Error())))
 	}
 	return runErr
 }
 
 // planUpgradeInfra settles the instance's inputs, opens the instance root (bootstrap's
 // extract, init and fences) and returns a judged plan of it. It changes nothing in the
-// cluster. The caller closes the plan.
-func planUpgradeInfra(ctx context.Context, st *State) (*upgradeInfraPlan, error) {
+// cluster. The caller closes a real plan. A rehearsal returns only the review
+// after deleting its temporary files. Tests can substitute a planner without tofu.
+var planUpgradeInfra = planUpgradeInfraNow
+
+func planUpgradeInfraNow(ctx context.Context, st *State) (_ *upgradeInfraPlan, err error) {
 	if err := settleUpgradeInfraInputs(ctx, st); err != nil {
 		return nil, err
 	}
 	inst, err := openInstanceRoot(ctx, st)
+	if inst.rootdir != "" {
+		defer func() {
+			var local *plannedLocallyError
+			if err != nil && !errors.As(err, &local) {
+				local = &plannedLocallyError{err: err, rootdir: inst.rootdir}
+				err = local
+			}
+			if inst.rehearsal != "" {
+				if cleanup := os.RemoveAll(inst.rehearsal); cleanup != nil {
+					err = errors.Join(err, fmt.Errorf("removing temporary rehearsal directory %q: %w", inst.rehearsal, cleanup))
+				} else if local != nil {
+					local.rehearsal = true
+				}
+			}
+		}()
+	}
 	if err != nil {
-		return nil, fmt.Errorf("opening instance %q's infrastructure configuration: %w. Nothing has been "+
-			"changed; --skip-infrastructure moves only the services", st.Instance, err)
+		return nil, fmt.Errorf("opening instance %q's infrastructure configuration: %w. "+
+			"--skip-infrastructure moves only the services", st.Instance, err)
 	}
 	p, err := prepareUpgradePlan(ctx, st, inst.tf, inst.rootdir)
 	if err != nil {
-		_ = hardenStateFiles(inst.rootdir)
-		return nil, err
+		return nil, errors.Join(err, hardenStateFiles(inst.rootdir))
 	}
 	if r := p.review.WALRise; r != nil {
 		p.walNotice, p.walWarnings = walNotices(ctx, st, *r)
@@ -1733,14 +1766,19 @@ func prepareUpgradePlan(ctx context.Context, st *State, tf upgradeTofu, rootdir 
 }
 
 // planGated plans to a saved file and judges it. Its stdout stays quiet: see tofuExec.
-func planGated(ctx context.Context, tf upgradeTofu, rootdir string, vars []string, instance string) (*upgradeInfraPlan, error) {
+func planGated(ctx context.Context, tf upgradeTofu, rootdir string, vars []string, instance string) (_ *upgradeInfraPlan, err error) {
 	f, err := os.CreateTemp(rootdir, upgradePlanPattern)
 	if err != nil {
 		return nil, fmt.Errorf("making a file for instance %q's infrastructure plan: %w", instance, err)
 	}
 	planPath := f.Name()
+	defer func() {
+		if err != nil {
+			status, _ := removeSavedPlan(planPath)
+			err = &plannedLocallyError{err: err, rootdir: rootdir, cleanup: status}
+		}
+	}()
 	if err := f.Close(); err != nil {
-		_ = os.Remove(planPath)
 		return nil, err
 	}
 	opts := []tfexec.PlanOption{tfexec.Out(planPath)}
@@ -1748,8 +1786,7 @@ func planGated(ctx context.Context, tf upgradeTofu, rootdir string, vars []strin
 		opts = append(opts, tfexec.Var(v))
 	}
 	if _, err := tf.Plan(ctx, opts...); err != nil {
-		_ = os.Remove(planPath)
-		return nil, fmt.Errorf("planning instance %q's infrastructure: %w. Nothing has been changed", instance, err)
+		return nil, fmt.Errorf("planning instance %q's infrastructure: %w", instance, err)
 	}
 	// Before it is read, not after: the file holds what the state holds.
 	if err := os.Chmod(planPath, stateFileMode); err != nil && !os.IsNotExist(err) {
@@ -1757,15 +1794,13 @@ func planGated(ctx context.Context, tf upgradeTofu, rootdir string, vars []strin
 	}
 	plan, err := tf.ShowPlanFile(ctx, planPath)
 	if err != nil {
-		_ = os.Remove(planPath)
-		return nil, fmt.Errorf("reading instance %q's infrastructure plan: %w. Nothing has been changed", instance, err)
+		return nil, fmt.Errorf("reading instance %q's infrastructure plan: %w", instance, err)
 	}
 	review, err := reviewUpgradePlan(instance, plan, operatorInputs{
 		declared: func(name string) bool { return statedByOperator(rootdir, name) },
 		passed:   func(name string) bool { return passedIn(vars, name) },
 	})
 	if err != nil {
-		_ = os.Remove(planPath)
 		return nil, err
 	}
 	return &upgradeInfraPlan{tf: tf, rootdir: rootdir, planPath: planPath, instance: instance, vars: vars, review: review}, nil
@@ -1858,7 +1893,9 @@ func applyUpgradeInfra(ctx context.Context, st *State, p *upgradeInfraPlan, wait
 		again.walNotice, again.walWarnings = p.walNotice, p.walWarnings
 		// The plan this run reviewed first is replaced by the one it just judged; its file is
 		// this run's own to remove.
-		_ = os.Remove(p.planPath)
+		if status, err := removeSavedPlan(p.planPath); err != nil {
+			out(ctx).println(color.YellowString("warning: %s", status))
+		}
 		*p = *again
 		p.say()
 		// ...and again after the re-plan, which is the part of the retry that takes the time.

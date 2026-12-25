@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Globalization;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
@@ -17,8 +18,9 @@ namespace DeviceChain.Sdk.Tests;
 // only prove the SDK agrees with itself.
 public class DeviceLocationPublisherTests
 {
-    private static readonly DateTimeOffset Occurred = new(2026, 8, 7, 12, 0, 0, TimeSpan.Zero);
-    private const string OccurredJson = "2026-08-07T12:00:00.0000000Z";
+    private static readonly DateTimeOffset Occurred = new(DateTime.UtcNow.Date.AddHours(12));
+    private static readonly string OccurredDate = Occurred.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    private static readonly string OccurredJson = $"{OccurredDate}T12:00:00.0000000Z";
 
     private static DeviceEventPublisher Publisher(StubHandler handler)
     {
@@ -323,8 +325,8 @@ public class DeviceLocationPublisherTests
             "dev-1", "cred-9", new LocationFix(33.750, -84.389), Occurred.AddMilliseconds(500));
 
         Assert.Equal(2, handler.Calls.Count);
-        Assert.Contains("\"occurredTime\":\"2026-08-07T12:00:00.2500000Z\"", handler.Calls[0].Body);
-        Assert.Contains("\"occurredTime\":\"2026-08-07T12:00:00.5000000Z\"", handler.Calls[1].Body);
+        Assert.Contains($"\"occurredTime\":\"{OccurredDate}T12:00:00.2500000Z\"", handler.Calls[0].Body);
+        Assert.Contains($"\"occurredTime\":\"{OccurredDate}T12:00:00.5000000Z\"", handler.Calls[1].Body);
 
         using JsonDocument document = JsonDocument.Parse(handler.Calls[0].Body);
         Assert.Equal(

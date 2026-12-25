@@ -59,7 +59,8 @@ export { WidgetFrame, type WidgetFrameProps } from './frame';
 
 export type { WidgetExportCell, WidgetExportResult, WidgetExportTable } from './widget-export';
 export { configureStrictCsp, plainTooltipText, strictCspEnabled } from './strict-csp';
-export { css, type ThemeVar } from './theme';
+export { css, depthTheme, type ThemeVar } from './theme';
+export { WidgetDepthProvider } from './depth';
 // The operator palette (a high-performance theme following ISA-101 principles): the token values,
 // the class that scopes them to an element, and the stylesheet. A host draws a board in it through
 // the renderer's `palette`; these are for a host that themes its own chrome to match.
@@ -92,6 +93,7 @@ export {
 // hook: a widget reads them through useWidgetScale, and only the renderer provides density.
 export { SIZE_CLASS_BREAKS, useStickyChars, useWidgetScale, type SizeClass, type WidgetScale } from './scale';
 export { HubConnectionBadge, type HubConnectionBadgeProps } from './connection-badge';
+export { createBoardExport } from './board-export';
 export { Freshness, FreshnessReadout, StaleBadge, useFreshness, useNow, type FreshnessProps, type FreshnessReading } from './freshness-readout';
 export {
   ageSeconds,

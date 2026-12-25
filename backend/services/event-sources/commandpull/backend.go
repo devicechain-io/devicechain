@@ -23,16 +23,16 @@ type GraphQLClient interface {
 // one, so a drift fails the call loudly rather than reading as an answer.
 const (
 	authQuery = `query($credentialId: String!) {
-  authenticateCommandChannel(credentialId: $credentialId) { deviceToken deviceTypeToken commandChannel }
+  authenticateCommandChannel(credentialId: $credentialId) { deviceToken commandChannel unit { tenant deviceId generation } }
 }`
-	pullMutation = `mutation($deviceToken: String!, $limit: Int) {
-  pullCommands(deviceToken: $deviceToken, limit: $limit) { token name payload deliveryMode attempt expiresAt }
+	pullMutation = `mutation($deviceToken: String!, $limit: Int, $unit: CommandPullUnitInput) {
+  pullCommands(deviceToken: $deviceToken, limit: $limit, unit: $unit) { token name payload deliveryMode attempt expiresAt }
 }`
-	ackMutation = `mutation($token: String!, $deviceToken: String!) {
-  acknowledgeCommandDelivery(token: $token, deviceToken: $deviceToken)
+	ackMutation = `mutation($token: String!, $deviceToken: String!, $unit: CommandPullUnitInput) {
+  acknowledgeCommandDelivery(token: $token, deviceToken: $deviceToken, unit: $unit)
 }`
-	respondMutation = `mutation($token: String!, $deviceToken: String!, $success: Boolean!, $payload: String, $error: String) {
-  respondToPulledCommand(token: $token, deviceToken: $deviceToken, success: $success, payload: $payload, error: $error)
+	respondMutation = `mutation($token: String!, $deviceToken: String!, $success: Boolean!, $payload: String, $error: String, $unit: CommandPullUnitInput) {
+  respondToPulledCommand(token: $token, deviceToken: $deviceToken, success: $success, payload: $payload, error: $error, unit: $unit)
 }`
 
 	// channelHTTPPull is the command channel value that opts a device type in. It is
@@ -59,8 +59,9 @@ func New(client GraphQLClient, deviceManagementURL, commandDeliveryURL string) *
 func (b *Backend) Authenticate(ctx context.Context, tenant, accessToken string) (*processor.PullDevice, error) {
 	var out struct {
 		Auth *struct {
-			DeviceToken    string  `json:"deviceToken"`
-			CommandChannel *string `json:"commandChannel"`
+			DeviceToken    string              `json:"deviceToken"`
+			CommandChannel *string             `json:"commandChannel"`
+			Unit           *processor.PullUnit `json:"unit"`
 		} `json:"authenticateCommandChannel"`
 	}
 	if err := b.client.Query(ctx, b.dmURL, tenant, authQuery, map[string]any{"credentialId": accessToken}, &out); err != nil {
@@ -72,10 +73,26 @@ func (b *Backend) Authenticate(ctx context.Context, tenant, accessToken string) 
 	if out.Auth.DeviceToken == "" {
 		return nil, fmt.Errorf("device-management authenticated a token and named no device")
 	}
+	unit := processor.PullUnit{Tenant: tenant}
+	if out.Auth.Unit != nil {
+		unit = *out.Auth.Unit
+		if unit.Tenant != tenant || unit.DeviceID == "" || unit.Generation == "" {
+			return nil, fmt.Errorf("device-management returned an invalid command pull unit")
+		}
+	}
 	return &processor.PullDevice{
+		Unit:    unit,
 		Token:   out.Auth.DeviceToken,
 		OptedIn: out.Auth.CommandChannel != nil && *out.Auth.CommandChannel == channelHTTPPull,
 	}, nil
+}
+
+func pullVariables(device processor.PullDevice, vars map[string]any) map[string]any {
+	vars["deviceToken"] = device.Token
+	if device.Unit.DeviceID != "" {
+		vars["unit"] = device.Unit
+	}
+	return vars
 }
 
 // Pull implements processor.CommandPullBackend.
@@ -83,7 +100,7 @@ func (b *Backend) Authenticate(ctx context.Context, tenant, accessToken string) 
 // 🔴 AN ABSENT LIST IS AN ERROR. "Nothing to pull" is the ordinary answer, so a response that
 // lost the field would decode to the same thing and a device would wait out its poll for
 // commands the platform never reported.
-func (b *Backend) Pull(ctx context.Context, tenant, device string, limit int) ([]processor.PulledCommand, error) {
+func (b *Backend) Pull(ctx context.Context, device processor.PullDevice, limit int) ([]processor.PulledCommand, error) {
 	var out struct {
 		Pull *[]struct {
 			Token        string  `json:"token"`
@@ -94,8 +111,8 @@ func (b *Backend) Pull(ctx context.Context, tenant, device string, limit int) ([
 			ExpiresAt    *string `json:"expiresAt"`
 		} `json:"pullCommands"`
 	}
-	if err := b.client.Query(ctx, b.cdURL, tenant, pullMutation,
-		map[string]any{"deviceToken": device, "limit": limit}, &out); err != nil {
+	if err := b.client.Query(ctx, b.cdURL, device.Unit.Tenant, pullMutation,
+		pullVariables(device, map[string]any{"limit": limit}), &out); err != nil {
 		return nil, err
 	}
 	if out.Pull == nil {
@@ -110,12 +127,12 @@ func (b *Backend) Pull(ctx context.Context, tenant, device string, limit int) ([
 }
 
 // Ack implements processor.CommandPullBackend.
-func (b *Backend) Ack(ctx context.Context, tenant, device, command string) (processor.PullAnswer, error) {
+func (b *Backend) Ack(ctx context.Context, device processor.PullDevice, command string) (processor.PullAnswer, error) {
 	var out struct {
 		Answer string `json:"acknowledgeCommandDelivery"`
 	}
-	if err := b.client.Query(ctx, b.cdURL, tenant, ackMutation,
-		map[string]any{"token": command, "deviceToken": device}, &out); err != nil {
+	if err := b.client.Query(ctx, b.cdURL, device.Unit.Tenant, ackMutation,
+		pullVariables(device, map[string]any{"token": command}), &out); err != nil {
 		return "", err
 	}
 	if out.Answer == "" {
@@ -125,13 +142,13 @@ func (b *Backend) Ack(ctx context.Context, tenant, device, command string) (proc
 }
 
 // Respond implements processor.CommandPullBackend.
-func (b *Backend) Respond(ctx context.Context, tenant, device, command string, success bool,
+func (b *Backend) Respond(ctx context.Context, device processor.PullDevice, command string, success bool,
 	payload, errMsg *string) (processor.PullAnswer, error) {
 	var out struct {
 		Answer string `json:"respondToPulledCommand"`
 	}
-	vars := map[string]any{"token": command, "deviceToken": device, "success": success, "payload": payload, "error": errMsg}
-	if err := b.client.Query(ctx, b.cdURL, tenant, respondMutation, vars, &out); err != nil {
+	vars := pullVariables(device, map[string]any{"token": command, "success": success, "payload": payload, "error": errMsg})
+	if err := b.client.Query(ctx, b.cdURL, device.Unit.Tenant, respondMutation, vars, &out); err != nil {
 		return "", err
 	}
 	if out.Answer == "" {

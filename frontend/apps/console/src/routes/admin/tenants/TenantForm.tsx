@@ -1,12 +1,17 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState, type ReactNode } from 'react';
+import { NumberField } from '@/components/ui/number-field';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { tenantName } from './TenantName';
+import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { CopyToken } from '@/components/ui/copy-token';
+import { useAuth } from '@/auth/AuthProvider';
 import { Combobox } from '@/components/ui/combobox';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { SectionPanel } from '@/components/ui/section-panel';
@@ -15,14 +20,20 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { useQuery } from '@/lib/hooks/use-query';
 import { isEditConflict, useEditFields } from '../useEditFields';
 import { optNum } from '@/lib/utils';
-import { createTenant, updateTenant, listTenantTiers, type AdminTenantRecord } from '@/lib/api/admin';
+import { createTenant, updateTenant, listTenantTiers, listTenants, type AdminTenantRecord } from '@/lib/api/admin';
+import { GraphQLRequestError } from '@devicechain/client';
+import { attemptKey, clearAttempt, newAttempt, openAttempt, saveAttempt, type TenantAttempt, type TenantCreateValues } from './tenantAttempt';
 import { errMessage } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 
-function tenantFields(tenant?: AdminTenantRecord) {
+function hasCode(err: unknown, code: string) {
+  return err instanceof GraphQLRequestError && err.errors?.some((e) => e.extensions?.code === code) === true;
+}
+
+function tenantFields(tenant?: AdminTenantRecord | TenantCreateValues) {
   return {
     name: tenant?.name ?? '',
-    tierToken: tenant?.tier.token ?? '',
+    tierToken: tenant ? ('tier' in tenant ? tenant.tier.token : tenant.tierToken) : '',
     config: tenant?.config ?? '',
     aiExternalEnabled: tenant?.aiExternalEnabled === true,
     ingestReadingsPerSecond: tenant?.ingestReadingsPerSecond?.toString() ?? '',
@@ -43,7 +54,7 @@ function tenantFields(tenant?: AdminTenantRecord) {
 
 // Compare the values we send. A newly blank override clears it, an unchanged
 // blank inherits without overwriting another operator's edit.
-function tenantValues(fields: ReturnType<typeof tenantFields>) {
+function tenantValues(fields: ReturnType<typeof tenantFields>): TenantCreateValues {
   return {
     name: fields.name.trim() || null,
     tierToken: fields.tierToken,
@@ -63,6 +74,10 @@ function tenantValues(fields: ReturnType<typeof tenantFields>) {
     geoFenceCeiling: optNum(fields.geoFenceCeiling),
     geoFencePositionBudget: optNum(fields.geoFencePositionBudget),
   };
+}
+
+function sameValues(actual: TenantCreateValues, expected: TenantCreateValues) {
+  return Object.entries(actual).every(([key, value]) => value === expected[key as keyof TenantCreateValues]);
 }
 
 // Basic and Settings share one draft and save. The other tabs manage their
@@ -88,10 +103,23 @@ export function TenantForm({
   /** Shown only while a deletion is in flight; see TenantDetailPage. */
   deletionPanel?: ReactNode;
 }) {
+  // A number box holding text that is not a number reads as blank, which would clear the
+  // setting. This editor has no form to refuse the submit, so Save waits until it is fixed.
+  const numbers = useNumberValidity();
   const { t } = useTranslation('tenants');
   const editing = tenant != null;
-  const [token, setToken] = useState(tenant?.token ?? '');
-  const { fields, baseline, saved: record, edit, accept } = useEditFields(tenant, tenantFields, tenantValues);
+  // Edit shows the stored id. Create shows a generated one, made and saved before anything is sent.
+  const { identityToken } = useAuth();
+  const key = attemptKey(identityToken);
+  const [attempt, setAttempt] = useState<TenantAttempt>(() => (tenant ? { token: tenant.token } : openAttempt(key)));
+  const token = attempt.token;
+  // True when this id can never be ours (a deleted tenant's, or another tenant's): Create waits
+  // for the operator to start a new attempt. A failed or unanswered send leaves it false and is resent.
+  const [retired, setRetired] = useState(false);
+  const [confirmedName, setConfirmedName] = useState<string | null>(null);
+  const { fields, baseline, saved: record, edit, accept } = useEditFields(
+    tenant, (row) => tenantFields(row ?? attempt.firstSent), tenantValues,
+  );
   const {
     name, tierToken, config, aiExternalEnabled, ingestReadingsPerSecond, ingestBurst, outboundCallsPerSecond, outboundBurst,
     aiInferenceRequestsPerMinute, aiInferenceBurst, provisioningRegistrationsPerSecond, provisioningBurst, heldCommandCeiling, shedPriority,
@@ -100,32 +128,90 @@ export function TenantForm({
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const { data: tiers, error: tiersError } = useQuery(() => listTenantTiers(), []);
+  // Only for the same-name warning; a registry that cannot be read warns nothing.
+  const { data: existing } = useQuery(() => (editing ? Promise.resolve([] as Awaited<ReturnType<typeof listTenants>>) : listTenants()), [editing]);
+  const sameName =
+    !editing && name.trim() !== '' && (existing ?? []).some((other) => other.purgeState === 'active' && other.name?.trim() === name.trim());
+  const latestValues = useRef<TenantCreateValues | null>(null);
+  useEffect(() => {
+    // The operator can keep editing while the registry lookup is pending.
+    latestValues.current = numbers.unreadable ? null : tenantValues(fields);
+  }, [fields, numbers.unreadable]);
+
+  const startAgain = () => {
+    setAttempt(newAttempt(key));
+    setRetired(false);
+    setFormError(null);
+  };
 
   const submit = async () => {
+    if (numbers.unreadable) return;
     setFormError(null);
     setBusy(true);
+    const values = tenantValues(fields);
+    const firstSent = attempt.firstSent ?? values;
     try {
-      const values = tenantValues(fields);
       if (editing) {
         const saved = tenantValues(baseline);
         const changes = Object.fromEntries(
           Object.entries(values).filter(([key, value]) => value !== saved[key as keyof typeof saved]),
         );
         accept(await updateTenant(tenant.token, { expectedRevision: record!.revision, ...changes }));
-        onDone(t('tenantUpdatedToast', { token: tenant.token }));
+        onDone(t('tenantUpdatedToast', { name: tenantName({ token: tenant.token, name: values.name }) }));
       } else {
-        await createTenant({ token: token.trim(), ...values });
-        onDone(t('tenantCreatedToast', { token: token.trim() }));
+        if (!attempt.firstSent) {
+          const sent = { token, firstSent };
+          saveAttempt(key, sent);
+          setAttempt(sent);
+        }
+        await createTenant({ token, ...values });
+        clearAttempt(key);
+        onDone(t('tenantCreatedToast', { name: tenantName({ token, name: values.name }) }));
       }
     } catch (err) {
       if (editing && isEditConflict(err)) {
         setFormError(t('editConflict'));
         onConflict?.();
+      } else if (!editing && hasCode(err, 'TENANT_DELETED')) {
+        setRetired(true);
+        setFormError(t('idRetired', { id: token }));
+      } else if (!editing && isEditConflict(err)) {
+        await resolveConflict(firstSent);
       } else {
+        // The server answered and refused the request: nothing was created, so what was sent is
+        // not what a later conflict should be judged against. A lost answer keeps it.
+        if (!editing && err instanceof GraphQLRequestError && err.errors?.length) {
+          const refused = { token };
+          saveAttempt(key, refused);
+          setAttempt(refused);
+        }
         setFormError(errMessage(err));
       }
     } finally {
       setBusy(false);
+    }
+  };
+
+  const resolveConflict = async (firstSent: TenantCreateValues) => {
+    try {
+      const found = (await listTenants()).find((other) => other.token === token);
+      if (found?.purgeState === 'active' && sameValues(tenantValues(tenantFields(found)), firstSent)) {
+        clearAttempt(key);
+        if (latestValues.current && sameValues(latestValues.current, firstSent)) {
+          onDone(t('tenantCreatedToast', { name: tenantName({ token, name: firstSent.name }) }));
+        } else {
+          setConfirmedName(found.name ?? token);
+        }
+      } else if (found) {
+        // Someone else's id stays theirs: resending would only be refused again, so the
+        // operator is offered a new attempt (never made one automatically).
+        setRetired(true);
+        setFormError(t('idTakenByOther', { id: token }));
+      } else {
+        setFormError(t('idConflictUnresolved', { id: token }));
+      }
+    } catch {
+      setFormError(t('idConflictUnresolved', { id: token }));
     }
   };
 
@@ -134,25 +220,15 @@ export function TenantForm({
   const identityFields = (
     <>
       <FormField
-        label={t('common:colToken')}
+        label={editing ? t('common:colToken') : t('tenantIdLabel')}
         htmlFor="t-token"
-        description={editing ? t('tokenDescription') : undefined}
+        description={editing ? t('tokenDescription') : t('tenantIdDescription')}
       >
-        {editing ? (
-          <Input id="t-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="t-token"
-            entityType="tenant"
-            value={token}
-            onChange={setToken}
-            seed={name}
-            placeholder={t('tokenPlaceholder')}
-          />
-        )}
+        {editing ? <Input id="t-token" value={token} disabled /> : <CopyToken value={token} className="max-w-none" />}
       </FormField>
       <FormField label={t('common:colName')} htmlFor="t-name">
         <Input id="t-name" value={name} placeholder={t('namePlaceholder')} onChange={(e) => edit({ name: e.target.value })} />
+        {sameName && <p className="mt-1 text-sm text-amber-600 dark:text-amber-500">{t('sameNameWarning')}</p>}
       </FormField>
       {/* The tenant's packaging tier (ADR-065) — one fact that several subsystems
           read: how the tenant is treated under contention, which AI models it may
@@ -197,27 +273,25 @@ export function TenantForm({
 
   // The governance ceilings + AI consent (Settings tab / lower half of the create form).
   const settingsFields = (
-    <>
+    <NumberValidityScope validity={numbers}>
       <div className="grid grid-cols-2 gap-2">
         <FormField label={t('ingestRateLabel')} htmlFor="t-ingest-rate" description={t('inheritDefaultHint')}>
-          <Input
+          <NumberField emptyOnInvalid inputMode="decimal"
             id="t-ingest-rate"
-            type="number"
             min="0"
             value={ingestReadingsPerSecond}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ ingestReadingsPerSecond: e.target.value })}
+            onValueChange={(raw) => edit({ ingestReadingsPerSecond: raw })}
           />
         </FormField>
         <FormField label={t('ingestBurstLabel')} htmlFor="t-ingest-burst" description={t('inheritDefaultHint')}>
-          <Input
+          <NumberField emptyOnInvalid
             id="t-ingest-burst"
-            type="number"
             min="0"
             step="1"
             value={ingestBurst}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ ingestBurst: e.target.value })}
+            onValueChange={(raw) => edit({ ingestBurst: raw })}
           />
         </FormField>
         <FormField
@@ -225,24 +299,22 @@ export function TenantForm({
           htmlFor="t-outbound-rate"
           description={t('outboundRateDescription')}
         >
-          <Input
+          <NumberField emptyOnInvalid inputMode="decimal"
             id="t-outbound-rate"
-            type="number"
             min="0"
             value={outboundCallsPerSecond}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ outboundCallsPerSecond: e.target.value })}
+            onValueChange={(raw) => edit({ outboundCallsPerSecond: raw })}
           />
         </FormField>
         <FormField label={t('outboundBurstLabel')} htmlFor="t-outbound-burst" description={t('inheritDefaultHint')}>
-          <Input
+          <NumberField emptyOnInvalid
             id="t-outbound-burst"
-            type="number"
             min="0"
             step="1"
             value={outboundBurst}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ outboundBurst: e.target.value })}
+            onValueChange={(raw) => edit({ outboundBurst: raw })}
           />
         </FormField>
       </div>
@@ -252,13 +324,12 @@ export function TenantForm({
           htmlFor="t-provisioning-rate"
           description={t('provisioningRateDescription')}
         >
-          <Input
+          <NumberField emptyOnInvalid inputMode="decimal"
             id="t-provisioning-rate"
-            type="number"
             min="0"
             value={provisioningRegistrationsPerSecond}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ provisioningRegistrationsPerSecond: e.target.value })}
+            onValueChange={(raw) => edit({ provisioningRegistrationsPerSecond: raw })}
           />
         </FormField>
         <FormField
@@ -266,14 +337,13 @@ export function TenantForm({
           htmlFor="t-provisioning-burst"
           description={t('inheritDefaultHint')}
         >
-          <Input
+          <NumberField emptyOnInvalid
             id="t-provisioning-burst"
-            type="number"
             min="0"
             step="1"
             value={provisioningBurst}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ provisioningBurst: e.target.value })}
+            onValueChange={(raw) => edit({ provisioningBurst: raw })}
           />
         </FormField>
       </div>
@@ -286,24 +356,22 @@ export function TenantForm({
       </FormField>
       <div className="grid grid-cols-2 gap-2">
         <FormField label={t('aiRateLabel')} htmlFor="t-ai-rate" description={t('aiRateDescription')}>
-          <Input
+          <NumberField emptyOnInvalid inputMode="decimal"
             id="t-ai-rate"
-            type="number"
             min="0"
             value={aiInferenceRequestsPerMinute}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ aiInferenceRequestsPerMinute: e.target.value })}
+            onValueChange={(raw) => edit({ aiInferenceRequestsPerMinute: raw })}
           />
         </FormField>
         <FormField label={t('aiBurstLabel')} htmlFor="t-ai-burst" description={t('inheritDefaultHint')}>
-          <Input
+          <NumberField emptyOnInvalid
             id="t-ai-burst"
-            type="number"
             min="0"
             step="1"
             value={aiInferenceBurst}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ aiInferenceBurst: e.target.value })}
+            onValueChange={(raw) => edit({ aiInferenceBurst: raw })}
           />
         </FormField>
       </div>
@@ -312,14 +380,13 @@ export function TenantForm({
         htmlFor="t-held-ceiling"
         description={t('heldCeilingDescription')}
       >
-        <Input
+        <NumberField emptyOnInvalid
           id="t-held-ceiling"
-          type="number"
           min="0"
           step="1"
           value={heldCommandCeiling}
           placeholder={t('defaultPlaceholder')}
-          onChange={(e) => edit({ heldCommandCeiling: e.target.value })}
+          onValueChange={(raw) => edit({ heldCommandCeiling: raw })}
         />
       </FormField>
       <FormField
@@ -327,15 +394,14 @@ export function TenantForm({
         htmlFor="t-shed-priority"
         description={t('shedPriorityDescription')}
       >
-        <Input
+        <NumberField emptyOnInvalid
           id="t-shed-priority"
-          type="number"
           min="1"
           max="100"
           step="1"
           value={shedPriority}
           placeholder={t('defaultPlaceholder')}
-          onChange={(e) => edit({ shedPriority: e.target.value })}
+          onValueChange={(raw) => edit({ shedPriority: raw })}
         />
       </FormField>
       {/* Said once, above all three, rather than in each description. It used to be said in the
@@ -348,14 +414,13 @@ export function TenantForm({
           htmlFor="t-fence-position-ceiling"
           description={t('fencePositionCeilingDescription')}
         >
-          <Input
+          <NumberField emptyOnInvalid
             id="t-fence-position-ceiling"
-            type="number"
             min="1"
             step="1"
             value={geoFencePositionCeiling}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ geoFencePositionCeiling: e.target.value })}
+            onValueChange={(raw) => edit({ geoFencePositionCeiling: raw })}
           />
         </FormField>
         <FormField
@@ -363,14 +428,13 @@ export function TenantForm({
           htmlFor="t-fence-ceiling"
           description={t('fenceCeilingDescription')}
         >
-          <Input
+          <NumberField emptyOnInvalid
             id="t-fence-ceiling"
-            type="number"
             min="1"
             step="1"
             value={geoFenceCeiling}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ geoFenceCeiling: e.target.value })}
+            onValueChange={(raw) => edit({ geoFenceCeiling: raw })}
           />
         </FormField>
       </div>
@@ -379,17 +443,16 @@ export function TenantForm({
         htmlFor="t-fence-position-budget"
         description={t('fencePositionBudgetDescription')}
       >
-        <Input
+        <NumberField emptyOnInvalid
           id="t-fence-position-budget"
-          type="number"
           min="1"
           step="1"
           value={geoFencePositionBudget}
           placeholder={t('defaultPlaceholder')}
-          onChange={(e) => edit({ geoFencePositionBudget: e.target.value })}
+          onValueChange={(raw) => edit({ geoFencePositionBudget: raw })}
         />
       </FormField>
-    </>
+    </NumberValidityScope>
   );
 
   // One handler, so the button is the same act wherever it is rendered (both edit tabs).
@@ -397,9 +460,15 @@ export function TenantForm({
   // client-side half of the required FK behind it.
   const saveButton = (
     <div className="flex gap-2">
-      <Button onClick={submit} loading={busy} disabled={busy || !tierToken || (!editing && !token.trim())}>
+      <Button onClick={submit} loading={busy} disabled={busy || retired || confirmedName !== null || !tierToken || (!editing && !name.trim()) || numbers.unreadable}
+        disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
         {editing ? t('common:saveChanges') : t('createTenantButton')}
       </Button>
+      {retired && (
+        <Button variant="outline" onClick={startAgain}>
+          {t('newAttemptButton')}
+        </Button>
+      )}
     </div>
   );
 
@@ -412,6 +481,14 @@ export function TenantForm({
     return (
       <div className="space-y-4">
         {errorBanner}
+        {confirmedName !== null && (
+          <div className="flex flex-wrap items-center gap-3">
+            <p role="status" className="text-sm">{t('createdAsFirstSent', { name: confirmedName })}</p>
+            <Button asChild variant="outline">
+              <Link to={`/admin/tenants/${encodeURIComponent(token)}`}>{t('openCreatedTenant')}</Link>
+            </Button>
+          </div>
+        )}
         {identityFields}
         {settingsFields}
         {saveButton}

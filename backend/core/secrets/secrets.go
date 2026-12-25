@@ -38,6 +38,11 @@ import (
 // (fail-closed at the call site) rather than an infrastructure error.
 var ErrSecretNotFound = errors.New("secret not found")
 
+// ErrSecretUnreadable is returned by Resolve when a secret is stored but does not open:
+// the root key is not the one that sealed it, or the envelope was altered. A database
+// failure is neither this nor ErrSecretNotFound.
+var ErrSecretUnreadable = errors.New("stored secret does not open")
+
 // Scope distinguishes a platform/control-plane-scoped secret (shared across the
 // instance, e.g. the hosted offering's shared AI-provider key) from a tenant's
 // own credential (connector auth, a bring-your-own AI-provider key).

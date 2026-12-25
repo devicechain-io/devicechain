@@ -6,6 +6,7 @@ package mqttload
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-simulator/internal/fakemqtt"
 	"github.com/devicechain-io/dc-simulator/sim"
+	mqtt "github.com/eclipse/paho.mqtt.golang"
 )
 
 const (
@@ -443,17 +445,217 @@ func TestEmitAllRunsOverTheFleetWire(t *testing.T) {
 	}
 }
 
+// resumeGateStore can pause Paho just before it lists the messages it will replay.
+type resumeGateStore struct {
+	mqtt.Store
+	pause func()
+}
+
+func (s resumeGateStore) All() []string {
+	s.pause()
+	return s.Store.All()
+}
+
+func TestPersistentSessionStaysDownUntilResumeFinishes(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		reconnect    bool
+		publishEarly bool
+	}{
+		{name: "initial connect"},
+		{name: "fleet reconnect", reconnect: true},
+		{name: "early publish control", publishEarly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testPersistentSessionResume(t, tc.reconnect, tc.publishEarly)
+		})
+	}
+}
+
+func testPersistentSessionResume(t *testing.T, reconnect, publishEarly bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	b := fakemqtt.New(t)
+	// Keep the first attempt in the store until Paho has had a chance to replay it.
+	ack := make(chan struct{})
+	b.OnPublish = func(_, _ string, _ []byte) {
+		select {
+		case <-ack:
+		case <-ctx.Done():
+		}
+	}
+	cfg := testConfig(b)
+	cfg.CleanSession = false
+	f, err := NewFleet(cfg, devices(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := f.sessions[0]
+	socketOpen := make(chan struct{}, 1)
+	resuming := make(chan struct{})
+	resume := make(chan struct{})
+	opts := s.clientOptions(sessionIdentity{clientID: s.dev.Token, topic: s.topic})
+	onConnect := opts.OnConnect
+	opts.SetOnConnectHandler(func(client mqtt.Client) {
+		if onConnect != nil {
+			onConnect(client)
+		}
+		select {
+		case socketOpen <- struct{}{}:
+		case <-ctx.Done():
+		}
+	})
+	opts.SetStore(resumeGateStore{Store: s.store, pause: func() {
+		select {
+		case <-socketOpen:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case resuming <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	}})
+	s.client = mqtt.NewClient(opts)
+	t.Cleanup(f.Close)
+	startConnect := func() <-chan error {
+		done := make(chan error, 1)
+		go func() { done <- s.connect(ctx) }()
+		select {
+		case <-resuming:
+		case <-ctx.Done():
+			t.Fatalf("Paho did not enter resume: %v", ctx.Err())
+		}
+		return done
+	}
+	finishConnect := func(done <-chan error) {
+		select {
+		case resume <- struct{}{}:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	var previousConnects int64
+	wantNeverConnected := 1
+	if reconnect {
+		finishConnect(startConnect())
+		b.DropConnections()
+		select {
+		case <-s.lost:
+		case <-ctx.Done():
+			t.Fatalf("connection loss was not reported: %v", ctx.Err())
+		}
+		previousConnects = 1
+		wantNeverConnected = 0
+	}
+	done := startConnect()
+	if !s.client.IsConnectionOpen() {
+		t.Fatal("premise: Paho must have opened the connection before resuming")
+	}
+	if c := f.Counters.Snapshot(); c.Up != 0 || c.Connects != previousConnects || f.NeverConnected() != wantNeverConnected {
+		t.Errorf("while resume is blocked, up=%d connects=%d never connected=%d, want 0 / %d / %d",
+			c.Up, c.Connects, f.NeverConnected(), previousConnects, wantNeverConnected)
+	}
+	const event = `{"probe":"event"}`
+	p, err := s.send([]byte(event), "", time.Now())
+	if !errors.Is(err, ErrNotConnected) {
+		// If a regression admitted this send, let it reach the broker and count its copies below.
+		t.Errorf("send while resume is blocked returned %v, want ErrNotConnected", err)
+	}
+	if publishEarly && p == nil {
+		// Reproduce the old OnConnect admission by bypassing the fleet guard.
+		tok := s.client.Publish(s.topic, cfg.QoS, false, []byte(event))
+		if err := tok.Error(); err != nil {
+			t.Fatalf("control could not publish before resume: %v", err)
+		}
+	}
+	finishConnect(done)
+	wantConnects := previousConnects + 1
+	if c := f.Counters.Snapshot(); c.Up != 1 || c.Connects != wantConnects || f.NeverConnected() != 0 {
+		t.Errorf("after resume, up=%d connects=%d never connected=%d, want 1 / %d / 0",
+			c.Up, c.Connects, f.NeverConnected(), wantConnects)
+	}
+	if p == nil && !publishEarly {
+		if _, err := s.send([]byte(event), "", time.Now()); err != nil {
+			t.Fatalf("send after resume: %v", err)
+		}
+	}
+	// Paho queues replay and ordinary publishes on the same outgoing channel. The broker
+	// answers this final publish only after reading and storing every copy of the event.
+	fence, err := s.send([]byte(`{"probe":"fence"}`), "", time.Now())
+	if err != nil {
+		t.Fatalf("send fence: %v", err)
+	}
+	close(ack)
+	select {
+	case <-fence.tok.Done():
+	case <-ctx.Done():
+		t.Fatalf("fence was not acknowledged: %v", ctx.Err())
+	}
+	if !s.store.PubAcked(fence.mid) {
+		t.Fatalf("fence completed without a PUBACK: %v", fence.tok.Error())
+	}
+	wantCopies := 1
+	if publishEarly {
+		wantCopies = 2
+	}
+	var copies int
+	for _, stored := range b.Stored() {
+		if string(stored.Body) == event {
+			copies++
+		}
+	}
+	if copies != wantCopies || b.Received() != int64(wantCopies+1) || b.Connects() != wantConnects {
+		t.Errorf("broker stored %d event copies from %d PUBLISH packets over %d connections, want %d copies from %d packets over %d connections",
+			copies, b.Received(), b.Connects(), wantCopies, wantCopies+1, wantConnects)
+	}
+}
+
 // A persistent session that reconnects re-sends its unacknowledged publish, and paho completes
 // the ORIGINAL token with no error at that moment although no PUBACK exists. The fleet must not
 // read that as an acknowledgement (core/test/mqttack): the publish is acked when the re-send's
 // PUBACK arrives, and not before.
+//
+// Nothing here is timed. The broker cuts the connection when it reads the first PUBLISH, and
+// holds back the re-send's PUBACK until the fleet has seen the original token closed without one,
+// so a fleet that takes the closed token for an acknowledgement returns with no PUBACK sent.
 func TestAResumedPublishIsAckedOnlyByItsPuback(t *testing.T) {
 	b := fakemqtt.New(t)
-	b.Silent = func(n int64) bool { return n == 1 } // the first publish is lost on the wire
+	tokenClosed := make(chan struct{})
+	b.Silent = func(n int64) bool {
+		if n == 1 {
+			b.DropConnections()
+			return true
+		}
+		select {
+		case <-tokenClosed:
+			return false
+		case <-t.Context().Done():
+			return true
+		}
+	}
 	cfg := testConfig(b)
 	cfg.CleanSession = false
 	cfg.AckTimeout = 5 * time.Second
 	f := startFleet(t, cfg, 1)
+	go func() {
+		for f.Counters.Resent.Load() == 0 {
+			if sleepCtx(t.Context(), time.Millisecond) {
+				continue
+			}
+			return
+		}
+		close(tokenClosed)
+	}()
 	led := sim.NewIdentityLedger()
 	rt := &sim.Runtime{Identity: led, Wire: f, InstanceId: testInstance, Tenant: testTenant}
 	d := devices(1)[0]
@@ -463,19 +665,20 @@ func TestAResumedPublishIsAckedOnlyByItsPuback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() {
-		time.Sleep(200 * time.Millisecond)
-		b.DropConnections()
-	}()
-	start := time.Now()
 	if err := f.Post(context.Background(), rt, d, "Measurement", stamp, payload); err != nil {
 		t.Fatalf("the re-sent publish was never acknowledged: %v", err)
 	}
-	if time.Since(start) < 150*time.Millisecond {
-		t.Fatalf("acknowledged after %s, before the connection even dropped: a completed token was read as a PUBACK", time.Since(start))
+	// Counted by the broker: the fleet's own loss counter is bumped by a callback paho starts in a
+	// goroutine of its own, so it may still be behind here.
+	if connects, received := b.Connects(), b.Received(); connects != 2 || received != 2 {
+		t.Fatalf("%d connections, %d PUBLISH packets, want one reconnect and one re-send", connects, received)
 	}
-	if n := len(b.Stored()); n != 1 {
+	stored := b.Stored()
+	if n := len(stored); n != 1 {
 		t.Fatalf("broker kept %d copies, want exactly the re-send", n)
+	}
+	if !f.byToken[d.Token].store.PubAcked(stored[0].MessageID) {
+		t.Fatalf("Post returned before the PUBACK for the re-send's message ID %d", stored[0].MessageID)
 	}
 	if m := led.Snapshot().Measurements(); m.Accepted != 1 || m.Ambiguous != 0 {
 		t.Fatalf("ledger %+v", m)
@@ -488,11 +691,16 @@ func TestAResumedPublishIsAckedOnlyByItsPuback(t *testing.T) {
 // broker twice, which the count mode's masked-loss bound must include). A fleet that read the
 // closed token as an acknowledgement would count it PUBACKed here, and nothing else would differ.
 //
-// GUARD: kills a check() that treats a completed token as a PUBACK (TestAResumedPublishIsAcked-
-// OnlyByItsPuback cannot: there the re-send IS PUBACKed moments later, so the two agree).
+// GUARD: kills a check() that treats a completed token as a PUBACK, as TestAResumedPublishIsAcked-
+// OnlyByItsPuback does; this one also pins what the publish is filed as when no PUBACK ever comes.
 func TestAResumedPublishThatIsNeverAnsweredIsUnconfirmed(t *testing.T) {
 	b := fakemqtt.New(t)
-	b.Silent = func(int64) bool { return true } // neither the publish nor its re-send is answered
+	b.Silent = func(n int64) bool {
+		if n == 1 {
+			b.DropConnections()
+		}
+		return true // neither the publish nor its re-send is answered
+	}
 	cfg := testConfig(b)
 	cfg.CleanSession = false
 	cfg.AckTimeout = 1500 * time.Millisecond
@@ -506,10 +714,6 @@ func TestAResumedPublishThatIsNeverAnsweredIsUnconfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() {
-		time.Sleep(200 * time.Millisecond)
-		b.DropConnections()
-	}()
 	if err := f.Post(context.Background(), rt, d, "Measurement", stamp, payload); err == nil {
 		t.Fatal("a publish nobody ever PUBACKed was reported acknowledged")
 	}

@@ -5,6 +5,6 @@
 // guards each fleet cluster's single writer. It is a different instance type from the tenant
 // areas under backend/services: the fleet database is scoped to provider projects and clusters.
 //
-// Package provider serves the read-only Provider Preview API for Instance inventory,
-// adoption planning and capability discovery.
+// Package provider serves the Provider Preview API for Instance inventory,
+// observe-only adoption and capability discovery.
 package fleet

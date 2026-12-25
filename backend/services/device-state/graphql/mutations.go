@@ -39,6 +39,17 @@ func (r *PresenceDemotionResultResolver) LastId() *gql.ID {
 	return &id
 }
 
+const demotionPublishMessage = "the presence demotion could not be published; no devices in this page were demoted"
+
+type demotionPublishError struct{ progress model.PresenceDemotionResult }
+
+func (e demotionPublishError) Error() string { return demotionPublishMessage }
+
+func (e demotionPublishError) Extensions() map[string]any {
+	result := PresenceDemotionResultResolver{M: e.progress}
+	return map[string]any{"acknowledged": result.Demoted(), "lastAcknowledgedId": result.LastId()}
+}
+
 // actor is the identity recorded on every demotion this call emits: the caller's
 // username, falling back to email (identity tokens carry email, tenant tokens a
 // username). It is taken from the authenticated subject and never from an argument,
@@ -89,13 +100,15 @@ func (r *SchemaResolver) DemoteAssertedPresence(ctx context.Context, args struct
 	if err != nil {
 		// A publish failure carries the broker's own words — subject names, stream
 		// names, cluster addressing — and this is a TENANT-facing plane. The detail is
-		// logged where an operator can read it and the client is told only that the
-		// demotion could not be published, which is the whole of what it can act on.
+		// logged for the operator. The caller gets the acknowledged progress.
 		// Every other failure here is the caller's own argument and is returned as-is.
 		if errors.Is(err, model.ErrDemotionPublish) {
 			log.Error().Err(err).Str("source", args.Source).Str("actor", actor(ctx)).
 				Msg("Presence demotion could not be published")
-			return nil, errors.New("the presence demotion could not be published; no devices in this page were demoted")
+			if result != nil {
+				return nil, demotionPublishError{progress: *result}
+			}
+			return nil, errors.New(demotionPublishMessage)
 		}
 		return nil, err
 	}

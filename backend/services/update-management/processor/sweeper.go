@@ -33,8 +33,7 @@ type DeadlineSweeper struct {
 	makeTask func() *core.PeriodicTask
 }
 
-// sweepPage bounds how many attempts one pass examines. A backlog larger than a page is worked off
-// across passes, oldest first.
+// sweepPage bounds how many attempts one pass moves. Within each tenant's turn, it reads oldest first.
 const sweepPage = 200
 
 // NewDeadlineSweeper builds the sweep. interval must be positive. passMetrics are required and

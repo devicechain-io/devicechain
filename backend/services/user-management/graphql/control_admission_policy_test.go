@@ -22,6 +22,7 @@ import (
 
 func TestControlAdmissionPolicyWire(t *testing.T) {
 	db := putest.NewSQLiteDB(t, &iam.Tenant{}, &iam.ControlAdmissionPolicyRevision{})
+	require.NoError(t, db.Exec("CREATE TABLE iam_control_activation_requests(tenant_id text, finished_at datetime)").Error)
 	mgrDB := &rdb.RdbManager{Database: db}
 	store := iam.NewStore(mgrDB)
 	mgr := identity.NewManager(nil, mgrDB, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil)
@@ -64,7 +65,7 @@ func TestControlAdmissionPolicyWire(t *testing.T) {
 
 	serviceSchema := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
 	const query = `{ tenantControlAdmissionPolicy { tenant requestedMode effectiveMode activationRevision effectiveRevision } }`
-	for _, subject := range []string{"event-processing", "device-management", "command-delivery"} {
+	for _, subject := range []string{"event-processing", "device-management", "command-delivery", "update-management"} {
 		claims := principalStandingServiceClaims()
 		claims.Subject = subject
 		ctx := context.WithValue(core.WithTenant(auth.WithClaims(context.Background(), claims), "acme"), ContextIdentityKey, mgr)
@@ -135,7 +136,16 @@ func TestControlAdmissionReadinessWire(t *testing.T) {
 	require.JSONEq(t, `{"tenantControlAdmissionReadiness":{"tenant":"acme","effectiveMode":"SHADOW","ready":false,"prepared":false,"active":false,
 		"blockers":[{"area":"user-management","code":"READINESS_EVIDENCE_UNAVAILABLE","subject":""},
 		{"area":"device-management","code":"STORE_EVIDENCE_UNAVAILABLE","subject":""},
-		{"area":"command-delivery","code":"STORE_EVIDENCE_UNAVAILABLE","subject":""}]}}`, string(result.Data))
+		{"area":"command-delivery","code":"STORE_EVIDENCE_UNAVAILABLE","subject":""},
+		{"area":"command-delivery","code":"MARK_COMMAND_SENT_EXCLUSION_UNPROVEN","subject":"command:claim (markCommandSent)"},
+		{"area":"command-delivery","code":"CONFIRM_COMMAND_DISPATCH_EXCLUSION_UNPROVEN","subject":"command:claim (confirmCommandDispatch)"},
+		{"area":"command-delivery","code":"HTTP_PULL_EXCLUSION_UNPROVEN","subject":"device type commandChannel HTTP_PULL and pullCommands claims"},
+		{"area":"command-delivery","code":"LORAWAN_EXCLUSION_UNPROVEN","subject":"LoRaWAN integration downlink connector"},
+		{"area":"command-delivery","code":"LWM2M_EXCLUSION_UNPROVEN","subject":"LwM2M security.identities tenant binding"},
+		{"area":"command-delivery","code":"SPARKPLUG_EXCLUSION_UNPROVEN","subject":"Sparkplug source commands for the tenant"},
+		{"area":"update-management","code":"OTA_EXCLUSION_UNPROVEN","subject":"update assignments and outstanding download grants"},
+		{"area":"event-sources","code":"MQTT5_EXCLUSION_UNPROVEN","subject":"MQTT 5 device sessions and queued downlinks"},
+		{"area":"device-management","code":"DESIRED_CONFIGURATION_EXCLUSION_UNPROVEN","subject":"profile configuration and stored desired revisions"}]}}`, string(result.Data))
 	called := false
 	observed := []controljournal.ReadinessBlocker{}
 	withCheck := context.WithValue(ctx, ContextClaimsReadinessKey, claimreadiness.Check(func(_ context.Context, tenant, revision string) []controljournal.ReadinessBlocker {

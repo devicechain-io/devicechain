@@ -121,7 +121,14 @@ describe('the members list', () => {
     const nora = screen.getByText('nora@oem.example').closest('tr')!;
     await waitFor(() => expect(within(nora).getByText('North wing')).toBeTruthy());
     expect(within(nora).getByText('retired')).toBeTruthy();
-    expect(within(nora).getAllByTitle('Group of devices')).toHaveLength(2);
+    const groupHints = within(nora).getAllByText('Group of devices');
+    expect(groupHints).toHaveLength(2);
+    for (const hint of groupHints) {
+      const badge = hint.previousElementSibling!;
+      fireEvent.focus(badge);
+      expect(screen.getByRole('tooltip').textContent).toBe('Group of devices');
+      fireEvent.blur(badge);
+    }
     expect(within(nora).queryByText('Whole tenant')).toBeNull();
   });
 

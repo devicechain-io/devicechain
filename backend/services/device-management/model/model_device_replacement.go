@@ -90,11 +90,28 @@ type DeviceReplacement struct {
 	// rotation.
 	RetiredCredentialTokens datatypes.JSON `gorm:"not null"`
 
+	// Guarantee is a ReplacementGuarantee. NULL means that this record does not say, as for
+	// every replacement made before it was kept, and is never to be read as FULL.
+	Guarantee sql.NullString `gorm:"size:32"`
+	// ConfirmationReason and OpenUpdates (a JSON array of unitswap.OpenUpdate) are what Actor
+	// confirmed. Both are NULL unless Guarantee is OPERATOR_CONFIRMED.
+	ConfirmationReason sql.NullString `gorm:"size:1024"`
+	OpenUpdates        datatypes.JSON
+	// CoveredRoutes (a JSON array) are the routes a confirmation without enforcement covered, read in the swap.
+	CoveredRoutes datatypes.JSON
+
 	// NewCredentialToken names the credential row minted for the incoming unit.
 	NewCredentialToken string `gorm:"not null;size:128"`
 	// NewCredentialType is that credential's type, denormalized so a reader does not
 	// need a join to see whether the fleet moved (say) from ACCESS_TOKEN to MQTT_BASIC.
 	NewCredentialType string `gorm:"not null;size:32"`
+
+	// PriorUnitEnabled is true while a credential of earlier hardware (one that existed at this
+	// replacement) is enabled on the device. Maintained by database triggers, never written here.
+	PriorUnitEnabled bool `gorm:"->;not null;default:false" json:"-"`
+	// PriorUnitReleasedAt is when the last such credential stopped being usable, nil if none ever
+	// was enabled after the replacement. Maintained by database triggers, never written here.
+	PriorUnitReleasedAt *time.Time `gorm:"->" json:"-"`
 }
 
 // DefaultOrder implements rdb.Sortable. Newest replacement first — this is a
@@ -157,6 +174,9 @@ type DeviceReplaceRequest struct {
 	// the DeviceReplacement fields of the same names.
 	Reason         *string
 	UnitIdentifier *string
+
+	// Confirmation accepts what the server cannot exclude about the outgoing unit.
+	Confirmation *ReplacementConfirmation
 }
 
 // DeviceReplaceResult is what ReplaceDevice hands back.
@@ -170,9 +190,9 @@ type DeviceReplaceRequest struct {
 type DeviceReplaceResult struct {
 	// Device is the surviving identity, unchanged.
 	Device *Device
-	// Replacement is the append-only record this call wrote.
+	// Replacement is the append-only record for this operation.
 	Replacement *DeviceReplacement
-	// NewCredential is the credential minted for the incoming unit.
+	// NewCredential is issued on commit and is nil on replay.
 	NewCredential *DeviceCredential
 	// RetiredCredentials are the credential rows this call disabled, in the order
 	// they were retired. Empty is a legitimate outcome, not an error: a device may

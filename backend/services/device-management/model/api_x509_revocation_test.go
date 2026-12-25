@@ -246,13 +246,15 @@ func TestRevokeStopsAtThePerTenantCeiling(t *testing.T) {
 		f.revoke(x509trust.Fingerprint(f.ca.leaf(t, fmt.Sprintf("SN-%d", i)).cert))
 	}
 	// The ceiling is a constant; fill the table to it directly rather than minting 100 000 certificates.
-	rows := make([]DeviceRevokedCertificate, 0, MaxManualRevocationsPerTenant)
-	for i := 3; i < MaxManualRevocationsPerTenant; i++ {
-		fp := fmt.Sprintf("%064x", i)
-		rows = append(rows, DeviceRevokedCertificate{TrustAnchorId: f.anchor.ID, Kind: RevokedKindManual,
-			Fingerprint: &fp, Reason: "unspecified", RevokedAt: time.Now(), CreatedAt: time.Now()})
-	}
-	require.NoError(t, f.api.RDB.DB(f.ctx).CreateInBatches(rows, 1000).Error)
+	now := time.Now()
+	seed := f.api.RDB.DB(f.ctx).Exec(`WITH RECURSIVE entries(n) AS (
+		SELECT 3 UNION ALL SELECT n + 1 FROM entries WHERE n + 1 < ?
+	)
+	INSERT INTO device_revoked_certificates (tenant_id, trust_anchor_id, kind, fingerprint, reason, revoked_at, created_at)
+	SELECT ?, ?, ?, printf('%064x', n), 'unspecified', ?, ? FROM entries`,
+		MaxManualRevocationsPerTenant, f.anchor.TenantId, f.anchor.ID, RevokedKindManual, now, now)
+	require.NoError(t, seed.Error)
+	require.EqualValues(t, MaxManualRevocationsPerTenant-3, seed.RowsAffected)
 	_, err := f.api.RevokeDeviceCertificate(f.ctx, &DeviceCertificateRevokeRequest{
 		AnchorToken: f.anchor.Token, FingerprintSha256: strp(x509trust.Fingerprint(f.ca.leaf(t, "one-more").cert))})
 	var lim *limit.Error

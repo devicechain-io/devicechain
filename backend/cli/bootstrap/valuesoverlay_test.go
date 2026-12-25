@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -156,9 +157,11 @@ func TestAnUpgradeWithoutValuesCarriesTheRecordedOverlay(t *testing.T) {
 	}
 }
 
-func TestEvidenceAndShareLinkTuningSurvivesUpgrade(t *testing.T) {
+func TestPodLocalTuningSurvivesUpgrade(t *testing.T) {
 	t.Parallel()
 	overlay, err := LoadValuesOverlay([]string{writeOverlayFile(t, "tuning.yaml", `
+fleetSnapshotScalePreview:
+  enabled: true
 functionalAreas:
   device-management:
     evidenceSpoolMiB: 1024
@@ -193,6 +196,10 @@ functionalAreas:
 	}
 	for _, finding := range spoolFindings(t, manifest, 1024) {
 		t.Error(finding)
+	}
+	dm := renderedDeployment(t, manifest, "device-management")
+	if optIn := envOf(*dm, "DC_FLEET_SNAPSHOT_SCALE_PREVIEW"); optIn == nil || optIn.Value != "true" {
+		t.Errorf("snapshot scale opt-in after upgrade = %v, want true", optIn)
 	}
 	checkShareLinkTenantEnv(t, manifest, "acme,west")
 }
@@ -251,7 +258,7 @@ func TestDisabledShareLinksPreservePreFeatureRenderBytes(t *testing.T) {
 			continue
 		}
 		const addition = "            {{- if eq $area \"dashboard-management\" }}"
-		const next = "            {{- with get $areaCfg \"extraEnv\" }}"
+		const next = "            {{- /* command-delivery's boot identity is the chart's, set above."
 		left, rest, starts := strings.Cut(string(tmpl.Data), addition)
 		block, right, ends := strings.Cut(rest, next)
 		if !starts || !ends || !strings.Contains(block, "$areaCfg.shareLinks") {
@@ -728,6 +735,12 @@ func TestEveryTunableValueExistsInTheChart(t *testing.T) {
 	for _, p := range tunableValues {
 		segs := splitPath(p)
 		last := segs[len(segs)-1]
+		// The Ingress-only keys are retired: the chart no longer has them, and dcctl refuses a new
+		// one and strips a recorded one (nginxOnlyOverlayKeys). They stay tunable so a recorded
+		// overlay that carries them still loads.
+		if slices.ContainsFunc(nginxOnlyOverlayKeys, func(k []string) bool { return strings.Join(k, ".") == p }) {
+			continue
+		}
 		if !strings.Contains(schema, `"`+last+`"`) {
 			t.Errorf("tunable %s: the chart's values schema has no %q", p, last)
 		}
@@ -768,11 +781,11 @@ func TestTheConnectionLimitCountsTheOverlaysReplicasAndPools(t *testing.T) {
 				}
 				st.ValuesOverlay = o
 			}
-			got, err := instanceConnectionLimit(st)
+			need, err := instanceConnectionNeed(st) // In all: two of the areas are on logins of their own.
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got != tc.want {
+			if got := need.total(); got != tc.want {
 				t.Errorf("limit %d, want %d", got, tc.want)
 			}
 		})
@@ -780,48 +793,6 @@ func TestTheConnectionLimitCountsTheOverlaysReplicasAndPools(t *testing.T) {
 	// The refusal names the overlay as part of the need.
 	if h := overlayBudgetHint(&State{ValuesOverlay: map[string]interface{}{"replicas": float64(2)}}); !strings.Contains(h, "--reset-values") {
 		t.Errorf("a budget refusal with an overlay does not name the way out: %q", h)
-	}
-}
-
-// 🔴 NO OVERLAY ANNOTATION MAY REPLACE ONE THE CHART SETS. The chart appends
-// ingress.annotations after its own on every Ingress, and a repeated key renders: the
-// overlay's value would replace the chart's. The set the chart writes is GENERATED here
-// from a real render, so a new chart annotation fails this until it is refused.
-func TestNoOverlayAnnotationReplacesOneTheChartSets(t *testing.T) {
-	// The Ingress objects are rendered by the nginx front end (a dcctl State renders the Gateway
-	// unless one is settled), and they are the only objects that carry these annotations.
-	st := compactState(false)
-	st.IngressController = frontEndNginx
-	manifest, err := renderChartClientSide(t.Context(), chartForTest(t), renderOnlyAuthoring(st))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ingresses := 0
-	for _, doc := range strings.Split(manifest, "\n---") {
-		var obj struct {
-			Kind     string `json:"kind"`
-			Metadata struct {
-				Name        string            `json:"name"`
-				Annotations map[string]string `json:"annotations"`
-			} `json:"metadata"`
-		}
-		if err := yaml.Unmarshal([]byte(doc), &obj); err != nil || obj.Kind != "Ingress" {
-			continue
-		}
-		ingresses++
-		for k := range obj.Metadata.Annotations {
-			if refuseIngressAnnotation(k) == "" {
-				t.Errorf("Ingress %s carries annotation %s, and an overlay may set it -- which would replace the chart's value. "+
-					"Add it to refusedIngressAnnotations", obj.Metadata.Name, k)
-			}
-		}
-	}
-	if ingresses < 3 {
-		t.Fatalf("only %d Ingresses rendered; this check is not looking at the chart", ingresses)
-	}
-	// An annotation the chart does not set stays the operator's.
-	if why := refuseOverlayKey([]string{"ingress", "annotations", "nginx.ingress.kubernetes.io/proxy-read-timeout"}); why != "" {
-		t.Errorf("a timeout annotation was refused: %s", why)
 	}
 }
 

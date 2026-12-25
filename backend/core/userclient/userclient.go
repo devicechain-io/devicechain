@@ -55,6 +55,8 @@ const (
 type Membership struct {
 	Tenant string   `json:"tenant"`
 	Roles  []string `json:"roles"`
+
+	TenantName string `json:"tenantName"`
 }
 
 // IdentityAuth is the result of login: the tenant-less identity token plus the
@@ -65,6 +67,21 @@ type IdentityAuth struct {
 	ExpiresAt     string       `json:"expiresAt"`
 	Superuser     bool         `json:"superuser"`
 	Memberships   []Membership `json:"memberships"`
+}
+
+// ReadTenantNames reads the current membership roster with display names. Keeping
+// this separate from sign-in allows ID-based sign-in on servers without tenantName.
+func (a IdentityAuth) ReadTenantNames(ctx context.Context, userGraphQL string) ([]Membership, error) {
+	var out struct{ IdentityMemberships []Membership }
+	err := graphqlPost(ctx, nil, userGraphQL, nil,
+		`query($token:String!){identityMemberships(identityToken:$token){tenant tenantName}}`,
+		map[string]any{"token": a.IdentityToken}, &out)
+	return out.IdentityMemberships, err
+}
+
+// QueryAdmin uses this already authenticated identity for an admin GraphQL request.
+func (a IdentityAuth) QueryAdmin(ctx context.Context, endpoint, query string, out any) error {
+	return graphqlPost(ctx, nil, endpoint, map[string]string{"Authorization": "Bearer " + a.IdentityToken}, query, nil, out)
 }
 
 // AuthToken is the result of selectTenant/refresh: a tenant access+refresh pair.
@@ -245,34 +262,32 @@ func graphqlPost(ctx context.Context, httpc *http.Client, url string, headers ma
 	var envelope struct {
 		Data   json.RawMessage `json:"data"`
 		Errors []struct {
-			Message    string `json:"message"`
-			Extensions struct {
-				Code      string   `json:"code"`
-				Challenge string   `json:"challenge"`
-				ExpiresAt string   `json:"expiresAt"`
-				Methods   []string `json:"methods"`
-			} `json:"extensions"`
+			Message    string          `json:"message"`
+			Extensions json.RawMessage `json:"extensions"`
 		} `json:"errors"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return errors.New("userclient: could not decode the GraphQL response")
 	}
-	// The password was right and the account has a second factor: a typed answer carrying the
-	// challenge, not a refusal to be read from a message. Only a lone, well-formed one counts.
-	if len(envelope.Errors) == 1 && envelope.Errors[0].Extensions.Code == codeMfaChallenge &&
-		envelope.Errors[0].Extensions.Challenge != "" {
-		x := envelope.Errors[0].Extensions
-		return &MfaRequiredError{Challenge: x.Challenge, ExpiresAt: parseExpiry(x.ExpiresAt), Methods: x.Methods}
-	}
 	if len(envelope.Errors) > 0 {
-		gqlErr := &GraphQLError{
-			URL:      url,
-			Messages: make([]string, 0, len(envelope.Errors)),
-			Codes:    make([]string, 0, len(envelope.Errors)),
-		}
+		gqlErr := &GraphQLError{URL: url}
 		for _, e := range envelope.Errors {
+			var x struct {
+				Code      string   `json:"code"`
+				Challenge string   `json:"challenge"`
+				ExpiresAt string   `json:"expiresAt"`
+				Methods   []string `json:"methods"`
+			}
+			if len(e.Extensions) > 0 && json.Unmarshal(e.Extensions, &x) != nil {
+				return errors.New("userclient: could not decode the GraphQL response")
+			}
+			// Only a lone challenge with a handle switches sign-in to the second factor.
+			if len(envelope.Errors) == 1 && x.Code == codeMfaChallenge && x.Challenge != "" {
+				return &MfaRequiredError{Challenge: x.Challenge, ExpiresAt: parseExpiry(x.ExpiresAt), Methods: x.Methods}
+			}
 			gqlErr.Messages = append(gqlErr.Messages, e.Message)
-			gqlErr.Codes = append(gqlErr.Codes, e.Extensions.Code)
+			gqlErr.Codes = append(gqlErr.Codes, x.Code)
+			gqlErr.Extensions = append(gqlErr.Extensions, e.Extensions)
 		}
 		return gqlErr
 	}
@@ -378,6 +393,8 @@ type GraphQLError struct {
 	URL      string
 	Messages []string // untrusted; retained for protocol compatibility checks
 	Codes    []string
+	// Extensions holds the raw JSON for each error in Messages, in the same order.
+	Extensions []json.RawMessage
 }
 
 const graphQLRefused = "userclient: GraphQL request refused"
@@ -454,6 +471,9 @@ var graphQLRefusalText = map[string]string{
 	"TOKEN_QUARANTINED":         "TOKEN_QUARANTINED: the device token is quarantined",
 	"UNAUTHENTICATED":           "UNAUTHENTICATED: sign-in is required",
 	"WINDOW_TOO_LARGE":          "WINDOW_TOO_LARGE: the requested time window is too large",
+
+	"BULK_CHANGES_NOT_ACTIVATED":  "BULK_CHANGES_NOT_ACTIVATED: bulk changes are not activated. Retry after activation",
+	"OPERATION_NEWER_THAN_SERVER": "OPERATION_NEWER_THAN_SERVER: the responding server does not support this bulk change. Retry after upgrading",
 }
 
 // StatusError carries the HTTP status and optional retry metadata when a request

@@ -4,7 +4,8 @@
 // Package seamclient is the automation area's client of device-management's intent observation
 // seam: the model.Seam that publish and rollback ask about a target and about every overlap
 // candidate, and the model.Observer an evaluation reads (observe.go). It sends the six documents
-// of Documents and no other. It owns no identity and no mint; it sends through the area-bound
+// registered by Documents. The separate promotion client sends a fixed read to user-management.
+// The observation client owns no identity and no mint. It sends through the area-bound
 // device:read client main.go builds (svcclient.Seam), under the caller's tenant.
 //
 // 🔴 IT NEVER TURNS A NON-ANSWER INTO AN ANSWER. A seam refusal, an older device-management that

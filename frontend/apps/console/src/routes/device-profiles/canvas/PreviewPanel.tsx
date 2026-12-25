@@ -158,7 +158,7 @@ export function PreviewPanel({
           data-shot="preview-run"
           loading={state.status === 'running'}
           disabled={notReadyReason !== null || state.status === 'running'}
-          title={notReadyReason ?? undefined}
+          disabledReason={notReadyReason}
         >
           {t('previewRunButton')}
         </Button>

@@ -12,7 +12,7 @@
 
 import '@/i18n/config';
 import { GraphQLRequestError } from '@devicechain/client';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -22,7 +22,13 @@ import LoginPage from './Login';
 const login = vi.fn();
 const selectTenant = vi.fn();
 const startSso = vi.fn();
+const tenantNames = vi.fn();
 const discardPendingSso = vi.fn();
+
+vi.mock('@/lib/api/user-management', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/user-management')>()),
+  getIdentityMembershipNames: (...a: unknown[]) => tenantNames(...a),
+}));
 
 vi.mock('@/lib/sso', () => ({
   startSso: (...a: unknown[]) => startSso(...a),
@@ -42,12 +48,19 @@ beforeEach(async () => {
   // The first screen asks the server which way the email signs in. Unless a case says
   // otherwise, no connection speaks for the domain, which is the password path.
   startSso.mockReset();
+  tenantNames.mockReset();
+  tenantNames.mockResolvedValue({});
   startSso.mockResolvedValue(null);
   discardPendingSso.mockReset();
   await i18n.changeLanguage('en');
 });
 
-afterEach(cleanup);
+const initialClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+afterEach(() => {
+  cleanup();
+  if (initialClipboard) Object.defineProperty(navigator, 'clipboard', initialClipboard);
+  else Reflect.deleteProperty(navigator, 'clipboard');
+});
 
 function renderLogin() {
   render(
@@ -134,6 +147,74 @@ describe('entering a tenant', () => {
     await submitCredentials();
     fireEvent.click(await screen.findByRole('button', { name: 'acme' }));
   };
+
+  const SHARED = ['acme', 'globex'];
+
+  it('lists tenant IDs at once, adds names when they arrive and selects the exact ID', async () => {
+    let answer!: (names: Record<string, string>) => void;
+    tenantNames.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    login.mockResolvedValue(TWO_TENANTS);
+    renderLogin();
+    await submitCredentials();
+
+    // The list is usable before the names read answers.
+    expect(await screen.findByRole('button', { name: 'acme' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'globex' })).toBeTruthy();
+    expect(tenantNames).toHaveBeenCalledExactlyOnceWith(TWO_TENANTS.identityToken);
+
+    answer(Object.fromEntries(SHARED.map((id) => [id, 'Shared Works'])));
+    const choices = await screen.findAllByRole('button', { name: 'Shared Works' });
+    expect(choices).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Shared Works', description: 'acme' })).toBeTruthy();
+    const copy = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: copy } });
+    for (const value of SHARED) {
+      const button = screen.getByRole('button', { name: i18n.t('common:copyAria', { value }) });
+      expect(within(button).getByText(value)).toBeTruthy();
+    }
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('common:copyAria', { value: 'globex' }) }));
+    await waitFor(() => expect(copy).toHaveBeenCalledWith('globex'));
+    expect(selectTenant).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Shared Works', description: 'globex' }));
+    await waitFor(() => expect(selectTenant).toHaveBeenCalledWith(TWO_TENANTS.identityToken, 'globex'));
+  });
+
+  it('leaves the list of IDs usable when the names read gets no names', async () => {
+    tenantNames.mockResolvedValue({});
+    login.mockResolvedValue(TWO_TENANTS);
+    renderLogin();
+    await submitCredentials();
+    await waitFor(() => expect(tenantNames).toHaveBeenCalled());
+    fireEvent.click(await screen.findByRole('button', { name: 'acme' }));
+    await waitFor(() => expect(selectTenant).toHaveBeenCalledWith(TWO_TENANTS.identityToken, 'acme'));
+  });
+
+  it('does not cancel or repeat a choice in progress when the names arrive late', async () => {
+    let answer!: (names: Record<string, string>) => void;
+    tenantNames.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    let finish!: () => void;
+    selectTenant.mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
+    login.mockResolvedValue(TWO_TENANTS);
+    renderLogin();
+    await submitCredentials();
+    fireEvent.click(await screen.findByRole('button', { name: 'acme' }));
+    await waitFor(() => expect(selectTenant).toHaveBeenCalledTimes(1));
+
+    answer({ acme: 'Acme Works', globex: 'Globex' });
+    await screen.findByRole('button', { name: 'Acme Works' });
+    expect(selectTenant).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+    finish();
+  });
+
+  it('enters a sole membership at once without asking for names', async () => {
+    login.mockResolvedValue({ ...TWO_TENANTS, memberships: [TWO_TENANTS.memberships[0]] });
+    renderLogin();
+    await submitCredentials();
+    await waitFor(() => expect(selectTenant).toHaveBeenCalledExactlyOnceWith(TWO_TENANTS.identityToken, 'acme'));
+    expect(tenantNames).not.toHaveBeenCalled();
+  });
 
   it('reports the tenant failure when the server evaluated it and refused', async () => {
     selectTenant.mockRejectedValue(REJECTED);

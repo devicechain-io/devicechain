@@ -71,10 +71,11 @@ func checkOf(t *testing.T, db *gorm.DB, table string) string {
 func TestIntentModelsMatchTheMigration(t *testing.T) {
 	migrated := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, schema.NewIntentsSchema().Migrate(migrated))
+	require.NoError(t, schema.NewIntentPromotionSchema().Migrate(migrated))
 	live := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, live.AutoMigrate(IntentModels...))
 
-	for _, table := range []string{"intents", "intent_versions", "intent_events"} {
+	for _, table := range []string{"intents", "intent_versions", "intent_events", "intent_authorship"} {
 		want := tableShape(t, migrated, table)
 		require.NotEmpty(t, want, table)
 		require.Equal(t, want, tableShape(t, live, table), table)

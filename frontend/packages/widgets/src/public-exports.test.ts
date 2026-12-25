@@ -3,61 +3,84 @@
 
 // @vitest-environment node
 
-// The building blocks moved into @devicechain/widget-sdk, and this package re-exports them so
-// every existing `import { ... } from '@devicechain/widgets'` keeps resolving. A dropped name
-// is a breaking change nothing inside this repo notices -- no file here imports its own index
-// for these -- so the list is pinned, and each name must be the SDK's own object (a second
-// copy of a context hook would read a context the host never provides).
-
-import * as sdk from '@devicechain/widget-sdk';
-import * as sdkCharts from '@devicechain/widget-sdk/echarts';
-import { describe, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 
 import * as widgets from './index';
 
-const FROM_SDK_ROOT = [
-  'WidgetFrame',
-  'WidgetSubjectProvider',
-  'WidgetSelectProvider',
-  'useWidgetSelect',
-  'WidgetTimeZoneProvider',
-  'useWidgetTimeZone',
-  'WidgetThemeRootProvider',
-  'useWidgetThemeRoot',
-  'WidgetCandidatesProvider',
-  'useWidgetCandidates',
-  'useFlashOnChange',
-  'flashTextStyle',
-  'flashBackgroundStyle',
-  'FlashValue',
-  'useMeasurementStream',
-  'useAlarmStream',
-  'useCommandStream',
-  'useLocationStream',
-  'useDatasourceAvailability',
-  'useDashboardHub',
-  'useHubConnectionState',
-  'HubConnectionBadge',
-  'useResolvedBindings',
-  'useViewerBindings',
-  'useSlotCandidates',
-  'useCandidates',
-  'css',
-  'pickSample',
-  'optBoolean',
-  'fitValueFont',
-] as const;
-
-const FROM_SDK_CHARTS = ['EChart', 'buildLineOption', 'buildGaugeOption', 'resolveChartTheme', 'useChartTheme'] as const;
-
-describe('@devicechain/widgets re-exports the SDK building blocks', () => {
-  it.each(FROM_SDK_ROOT)('%s, as the SDK root exports it', (name) => {
-    expect(sdk[name], `the SDK root no longer exports ${name}`).toBeDefined();
-    expect((widgets as Record<string, unknown>)[name]).toBe(sdk[name]);
-  });
-
-  it.each(FROM_SDK_CHARTS)('%s, as the SDK /echarts entry exports it', (name) => {
-    expect(sdkCharts[name], `the /echarts entry no longer exports ${name}`).toBeDefined();
-    expect((widgets as Record<string, unknown>)[name]).toBe(sdkCharts[name]);
-  });
+it('exports exactly the documented widgets runtime API', () => {
+  expect(Object.keys(widgets).sort()).toEqual([
+    'AbsoluteIndicator',
+    'AlarmCount',
+    'AlarmSeverity',
+    'AlarmTable',
+    'BUNDLED_BASEMAP_ATTRIBUTION',
+    'BoundDevicesNotice',
+    'CommandButton',
+    'ConnectedWidget',
+    'DEFAULT_ABSOLUTE_LABELS',
+    'DEFAULT_TIME_RANGE_LABELS',
+    'DashboardRenderer',
+    'EntitySelector',
+    'Gauge',
+    'Image',
+    'ImageHotspotActionsProvider',
+    'Label',
+    'LatestCard',
+    'MapRuntimeProvider',
+    'MapWidget',
+    'PausedIndicator',
+    'Sparkline',
+    'Table',
+    'TenantBasemapProvider',
+    'TimeRangeBar',
+    'TimeSeriesChart',
+    'WIDGET_OPTIONS',
+    'absoluteLinkFor',
+    'alarmTimelineWidget',
+    'buildPayload',
+    'builtinWidgetCatalog',
+    'builtinWidgetDefinitions',
+    'builtinWidgetDefinitionsWithoutDocs',
+    'builtinWidgetDescriptors',
+    'clampNumberOption',
+    'commandStatusColor',
+    'commandStatusLabel',
+    'createBuiltinWidgetRegistry',
+    'defaultValues',
+    'describeBoundDevicesProblems',
+    'describePosition',
+    'entityInfoWidget',
+    'enumOptionValues',
+    'eventLogWidget',
+    'formatAbsoluteRange',
+    'formatDegrees',
+    'highestSeverity',
+    'isScalar',
+    'landStyleFrom',
+    'loadLandStyle',
+    'markdownWidget',
+    'numberOptionSpec',
+    'parseParameterSchema',
+    'placeable',
+    'preloadWidgets',
+    'presenceTransitionsWidget',
+    'projectToPanel',
+    'rasterStyleFor',
+    'readDeviceEventPage',
+    'rejectedLinkNote',
+    'resolveWidgets',
+    'severityColor',
+    'severityLabel',
+    'severityRank',
+    'stripUnknownOptions',
+    'themeLandStyle',
+    'useBoardTimeRange',
+    'useBoundDevices',
+    'useMapRuntime',
+    'useTenantBasemap',
+    'validateDefinitionOptions',
+    'validateParams',
+    'validateWidgetOptions',
+    'widgetSubjectLabel',
+  ]);
 });

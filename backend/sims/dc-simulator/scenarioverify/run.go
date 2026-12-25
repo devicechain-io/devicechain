@@ -24,6 +24,8 @@ const (
 	ExitPass      = 0
 	ExitFail      = 1
 	ExitNoVerdict = 2
+	// ExitInconclusive: nothing failed, but a check could only name an evidence gap.
+	ExitInconclusive = 3
 )
 
 // Report is the verifier's answer.
@@ -49,10 +51,15 @@ func (r *Report) ExitCode() int {
 	if r.NoVerdict != "" {
 		return ExitNoVerdict
 	}
+	gap := false
 	for _, inv := range r.Invariants {
-		if !inv.Passed {
+		if !inv.Passed && !inv.Inconclusive {
 			return ExitFail
 		}
+		gap = gap || !inv.Passed
+	}
+	if gap {
+		return ExitInconclusive
 	}
 	return ExitPass
 }
@@ -76,6 +83,9 @@ func (r *Report) Human() string {
 		mark := "PASS"
 		if !inv.Passed {
 			mark = "FAIL"
+			if inv.Inconclusive {
+				mark = "GAP "
+			}
 		}
 		fmt.Fprintf(&b, "  %s %-32s %s\n", mark, inv.Name, inv.Detail)
 	}
@@ -85,6 +95,8 @@ func (r *Report) Human() string {
 	switch r.ExitCode() {
 	case ExitPass:
 		b.WriteString("  VERDICT: pass\n")
+	case ExitInconclusive:
+		b.WriteString("  VERDICT: INCONCLUSIVE (an evidence gap; the rig reruns it)\n")
 	default:
 		b.WriteString("  VERDICT: FAIL\n")
 	}

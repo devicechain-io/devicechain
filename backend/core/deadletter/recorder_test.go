@@ -58,8 +58,12 @@ func startBroker(t *testing.T) *natsserver.Server {
 
 func newRecorderRig(t *testing.T, srv *natsserver.Server, suffixes ...string) *recorderRig {
 	t.Helper()
+	return startRecorderRig(t, srv, fmt.Sprintf("rec-area-%d", recorderAreaSeq.Add(1)), suffixes...)
+}
+
+func startRecorderRig(t *testing.T, srv *natsserver.Server, area string, suffixes ...string) *recorderRig {
+	t.Helper()
 	addr := srv.Addr().(*net.TCPAddr)
-	area := fmt.Sprintf("rec-area-%d", recorderAreaSeq.Add(1))
 	ms := &core.Microservice{InstanceId: "test", FunctionalArea: area, Readiness: core.NewReadinessGate()}
 	ms.InstanceConfiguration.Infrastructure.Nats = config.NatsConfiguration{Hostname: addr.IP.String(), Port: uint32(addr.Port)}
 	ms.Readiness.MarkReadyWithoutAuthSurface()
@@ -120,7 +124,7 @@ func (r *recorderRig) deliverAll(reader messaging.MessageReader) messaging.Messa
 	return msg
 }
 
-func (r *recorderRig) keepPulling(reader messaging.MessageReader) {
+func (r *recorderRig) keepPulling(reader messaging.MessageReader) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -131,7 +135,9 @@ func (r *recorderRig) keepPulling(reader messaging.MessageReader) {
 			}
 		}
 	}()
-	r.t.Cleanup(func() { cancel(); <-done })
+	stop := func() { cancel(); <-done }
+	r.t.Cleanup(stop)
+	return stop
 }
 
 // held is every message on suffix's stream, oldest first; none when it does not exist.
@@ -233,6 +239,107 @@ func TestHandledFinalDeliveryWritesOneLetter(t *testing.T) {
 	require.Empty(t, rig.held(streams.MaxDeliveries), "an acked message produced a max-delivery advisory")
 }
 
+// A writer can fail before publishing or lose the reply to a committed publish.
+type unconfirmedLetterWriter struct {
+	Writer
+	attempts int
+}
+
+func (w *unconfirmedLetterWriter) WriteMessages(ctx context.Context, msgs ...messaging.Message) error {
+	w.attempts++
+	if w.Writer != nil {
+		if err := w.Writer.WriteMessages(ctx, msgs...); err != nil {
+			return err
+		}
+	}
+	return errors.New("write confirmation unavailable")
+}
+
+func TestSettleLeavesUnwrittenLetterForRecorder(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		committed bool
+		want      Reason
+	}{
+		{name: "unwritten_esim_report", want: ReasonNoOutcome},
+		{name: "lost_publish_reply", committed: true, want: ReasonExhausted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const suffix = streams.DeviceReports
+			const subject = "test.acme.device-reports.dev-1"
+			const eid, iccid = "89049032123451234512345678901235", "8947010000123456784"
+			const body = `{"v":1,"kind":"esim.inventory","credentials":{"eid":"` + eid +
+				`","iccid":"` + iccid + `","activeProfile":"fixture-profile","connectivityProvider":"fixture-provider"}}`
+			srv := dctest.StartJetStream(t)
+			rig := newRecorderRig(t, srv, suffix)
+			original, err := rig.js.Publish(subject, []byte(body))
+			require.NoError(t, err)
+			final := rig.deliverAll(rig.readers[0])
+			originID := OriginID(final)
+
+			w := &unconfirmedLetterWriter{}
+			if tc.committed {
+				w.Writer, err = rig.nmgr.NewWriter(streams.DeadLetters)
+				require.NoError(t, err)
+			}
+			// The eSIM report handler clears its payload copy before settling.
+			final.Value = nil
+			d, lettered := rig.p.NewSink(w).Settle(core.WithTenant(t.Context(), "acme"), final,
+				errors.New("applying report failed"), Exhausted{Summary: "report failed"})
+			require.Equal(t, messaging.Exhausted, d)
+			require.False(t, lettered)
+			require.Equal(t, 3, w.attempts)
+			require.Equal(t, 1.0, lostCount(t, rig.reg, rig.area))
+			if tc.committed {
+				require.Len(t, rig.letters(), 1, "the publish must commit before its reply is lost")
+			} else {
+				require.Empty(t, rig.letters())
+			}
+
+			// Restart the worker against the same durable on the retained broker.
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			require.NoError(t, rig.nmgr.Stop(ctx))
+			rig = startRecorderRig(t, srv, rig.area, suffix)
+			stream, durable := messaging.StreamName("test", suffix), messaging.DurableName("test", rig.area, suffix)
+			later, err := rig.js.Publish(subject, []byte(`{"v":1,"kind":"sync"}`))
+			require.NoError(t, err)
+			next, err := rig.readers[0].ReadMessage(ctx)
+			require.NoError(t, err)
+			require.Equal(t, later.Sequence, next.Origin().Seq)
+			require.Equal(t, 1, next.NumDelivered)
+			require.NoError(t, next.Ack())
+			rig.keepPulling(rig.readers[0])
+
+			eventually(t, 8*time.Second, "the source durable's pending acks to clear", func() bool {
+				info, err := rig.js.ConsumerInfo(stream, durable)
+				require.NoError(t, err)
+				return info.NumAckPending == 0
+			})
+			eventually(t, 8*time.Second, "one recorder outcome", func() bool {
+				return rig.records(suffix, string(messaging.MaxDeliveryLettered)) == 1
+			})
+			held := rig.held(streams.DeadLetters)
+			require.Len(t, held, 1)
+			require.Equal(t, originID, held[0].Header.Get(nats.MsgIdHdr))
+			letter, err := Unmarshal(held[0].Data)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, letter.Reason)
+			require.Equal(t, original.Sequence, letter.Sequence)
+			require.Equal(t, messaging.MaxDeliver, letter.Attempts)
+			if tc.committed {
+				require.Empty(t, letter.Payload)
+			} else {
+				require.Contains(t, string(letter.Payload), `"kind":"esim.inventory"`)
+			}
+			for _, value := range []string{eid, iccid, "fixture-profile", "fixture-provider"} {
+				require.NotContains(t, string(held[0].Data), value)
+				require.NotContains(t, string(letter.Payload), value)
+			}
+		})
+	}
+}
+
 // GUARD: kills "the arm writes with Write instead of WriteFor" (no dedup id, so a second
 // letter). The arm overruns its window: the broker gives up, the recorder letters the delivery,
 // and THEN the arm writes its own letter about the same delivery. Exactly one letter survives.
@@ -279,6 +386,75 @@ func TestGoneOriginalIsCountedNotLettered(t *testing.T) {
 	require.Equal(t, messaging.MaxDeliveryGone, outcome)
 	require.Empty(t, rig.letters())
 	require.Equal(t, 0.0, lostCount(t, rig.reg, rig.area), "a gone original is not a lost letter")
+}
+
+func TestRecorderOutlivesAdvisoryDeliveryLimit(t *testing.T) {
+	for _, fault := range []string{"letter-store", "source-fetch", "gone", "reused-sequence"} {
+		t.Run(fault, func(t *testing.T) {
+			const suffix = streams.RaiseAlarm
+			srv := startBroker(t)
+			rig := newRecorderRig(t, srv, suffix)
+			seq := rig.publish(suffix, []byte(`{"k":1}`), nil)
+			rig.deliverAll(rig.readers[0])
+
+			subject := "$JS.API.STREAM.MSG.GET." + messaging.StreamName("test", suffix)
+			attempts := messaging.MaxDeliver
+			if fault == "letter-store" {
+				subject = messaging.ScopedSubject("test", "acme", streams.DeadLetters)
+				attempts *= writeAttempts
+			}
+			// Let the real recorder issue requests, but route the affected operation to
+			// an unavailable endpoint until it fails on the old final delivery.
+			var refused atomic.Int64
+			conn := rig.nmgr.Conn()
+			_, err := conn.Subscribe("test.outage", func(m *nats.Msg) {
+				_ = m.Respond([]byte(`{"error":{"code":503,"description":"test endpoint unavailable"}}`))
+				refused.Add(1)
+			})
+			require.NoError(t, err)
+			require.NoError(t, conn.Flush())
+			require.NoError(t, srv.GlobalAccount().AddMapping(subject, "test.outage"))
+			stopPulling := rig.keepPulling(rig.readers[0])
+			eventually(t, 20*time.Second, "the outage to affect all five deliveries", func() bool {
+				return refused.Load() >= int64(attempts)
+			})
+			require.Empty(t, rig.letters())
+			stopPulling()
+			require.NoError(t, rig.nmgr.Stop(t.Context()))
+			admin, err := nats.Connect(srv.ClientURL())
+			require.NoError(t, err)
+			defer admin.Close()
+			js, err := admin.JetStream()
+			require.NoError(t, err)
+			stream := messaging.StreamName("test", suffix)
+			switch fault {
+			case "gone":
+				require.NoError(t, js.DeleteMsg(stream, seq))
+			case "reused-sequence":
+				info, err := js.StreamInfo(stream)
+				require.NoError(t, err)
+				require.NoError(t, js.DeleteStream(stream))
+				_, err = js.AddStream(&info.Config)
+				require.NoError(t, err)
+				ack, err := js.Publish(messaging.ScopedSubject("test", "other", suffix), []byte(`{"k":2}`))
+				require.NoError(t, err)
+				require.Equal(t, seq, ack.Sequence)
+			}
+			require.True(t, srv.GlobalAccount().RemoveMapping(subject))
+			rig = startRecorderRig(t, srv, rig.area, suffix)
+			if fault == "gone" || fault == "reused-sequence" {
+				eventually(t, 6*time.Second, "one gone outcome and an empty advisory queue", func() bool {
+					return rig.records(suffix, string(messaging.MaxDeliveryGone)) == 1 && len(rig.held(streams.MaxDeliveries)) == 0
+				})
+				require.Empty(t, rig.letters())
+				return
+			}
+			eventually(t, 6*time.Second, "one letter after the endpoint recovers", func() bool {
+				return len(rig.letters()) == 1 && len(rig.held(streams.MaxDeliveries)) == 0
+			})
+			require.Equal(t, seq, rig.letters()[0].Sequence)
+		})
+	}
 }
 
 // GUARD: a dead-letter READER that runs out of deliveries on a letter is never lettered (a
@@ -434,34 +610,16 @@ func abandoned(suffix string, final bool) messaging.MaxDelivery {
 	}
 }
 
-// GUARD: kills "the recorder's final write failure is never counted lost". On the capture
-// durable's LAST delivery of an advisory, a letter that cannot be written is a loss: an error
-// returned now would leave the advisory unacked on the work queue with nothing left to
-// redeliver it, and nothing would count it. So the outcome is "lost", the producer's
-// dead_letter_lost_total moves, and no error is returned (the advisory is acked). Both write
-// paths are driven — the letter itself, and connector-dispatch's verbatim copy, which is
-// written first.
-//
-// The counterweight is the same failure on an EARLIER delivery: there the error IS returned,
-// so the advisory is redelivered and the write tried again, and nothing is counted lost.
-func TestAFailedLetterIsLostOnlyOnTheFinalDelivery(t *testing.T) {
+func TestAFailedLetterOrVerbatimCopyIsRetried(t *testing.T) {
 	for _, suffix := range []string{streams.RaiseAlarm, streams.ConnectorDispatch} {
-		t.Run(suffix+"/final", func(t *testing.T) {
-			area := "rec-final-" + strings.ReplaceAll(suffix, ".", "-")
+		t.Run(suffix, func(t *testing.T) {
+			area := "rec-early-" + strings.ReplaceAll(suffix, ".", "-")
 			r, reg, letters, copies := failingRecorder(t, area)
 			outcome, err := r.record(context.Background(), abandoned(suffix, true))
-			require.NoError(t, err, "an error on the final delivery strands the advisory uncounted")
-			require.Equal(t, messaging.MaxDeliveryLost, outcome)
-			require.Equal(t, 1.0, lostCount(t, reg, area))
-			require.Equal(t, writeAttempts, letters.calls+copies.calls, "the write was not retried before giving up")
-		})
-		t.Run(suffix+"/not-final", func(t *testing.T) {
-			area := "rec-early-" + strings.ReplaceAll(suffix, ".", "-")
-			r, reg, _, _ := failingRecorder(t, area)
-			outcome, err := r.record(context.Background(), abandoned(suffix, false))
-			require.Error(t, err, "a failure before the final delivery must be retried by redelivery")
+			require.Error(t, err, "the advisory must remain available for redelivery")
 			require.Empty(t, outcome)
 			require.Equal(t, 0.0, lostCount(t, reg, area), "a failure that will be retried is not a loss")
+			require.Equal(t, writeAttempts, letters.calls+copies.calls)
 		})
 	}
 }

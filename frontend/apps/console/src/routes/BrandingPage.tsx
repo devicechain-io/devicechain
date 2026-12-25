@@ -14,6 +14,7 @@
 import { useEffect, useState } from 'react';
 import { Upload, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -103,6 +104,9 @@ export default function BrandingPage() {
 }
 
 function BrandingEditor({ override }: { override: TenantBranding }) {
+  // A number box holding text that is not a number reads as blank, which would clear the
+  // setting. This editor has no form to refuse the submit, so Save waits until it is fixed.
+  const numbers = useNumberValidity();
   const { t } = useTranslation('branding');
   const applyTenant = useSetCurrentTenant();
   const tenant = useCurrentTenant();
@@ -148,6 +152,7 @@ function BrandingEditor({ override }: { override: TenantBranding }) {
   const badHex = brandingBadHex(form);
 
   const submit = async () => {
+    if (numbers.unreadable) return;
     setFormError(null);
     if (badHex.length > 0) {
       setFormError(t('badHexError', { fields: badHex.join(', ') }));
@@ -244,54 +249,57 @@ function BrandingEditor({ override }: { override: TenantBranding }) {
   };
 
   return (
-    <PageShell
-      title={t('title')}
-      description={t('editorDescription')}
-      action={
-        <Button onClick={submit} loading={busy} disabled={busy}>
-          {t('saveBranding')}
-        </Button>
-      }
-    >
-      <div className="mx-auto grid max-w-5xl gap-8 lg:grid-cols-[1fr_20rem]">
-        <div className="space-y-6">
-          {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
+    <NumberValidityScope validity={numbers}>
+      <PageShell
+        title={t('title')}
+        description={t('editorDescription')}
+        action={
+          <Button onClick={submit} loading={busy} disabled={busy || numbers.unreadable}
+        disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
+            {t('saveBranding')}
+          </Button>
+        }
+      >
+        <div className="mx-auto grid max-w-5xl gap-8 lg:grid-cols-[1fr_20rem]">
+          <div className="space-y-6">
+            {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
 
-          <BrandingThemeFields value={form} onChange={change} />
+            <BrandingThemeFields value={form} onChange={change} />
 
-          <FormField
-            label={t('logoLabel')}
-            description={t('logoDescription')}
-          >
-            <div className="space-y-2">
-              <div className="flex items-center gap-2">
-                <Input
-                  aria-label={t('logoUrlAriaLabel')}
-                  value={logoUrl}
-                  placeholder={t('httpsPlaceholder')}
-                  disabled={logoBusy}
-                  onChange={(e) => setLogoUrl(e.target.value)}
-                />
-                <Button type="button" variant="outline" size="sm" disabled={logoBusy} onClick={applyLogoUrl}>
-                  {t('applyUrl')}
-                </Button>
-              </div>
-              <div className="flex items-center gap-2">
-                <UploadButton disabled={logoBusy} onPick={onUpload} />
-                {hasOwnLogo && (
-                  <Button type="button" variant="ghost" size="sm" disabled={logoBusy} onClick={removeLogo}>
-                    <X className="mr-1 size-3.5" /> {t('removeLogo')}
+            <FormField
+              label={t('logoLabel')}
+              description={t('logoDescription')}
+            >
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <Input
+                    aria-label={t('logoUrlAriaLabel')}
+                    value={logoUrl}
+                    placeholder={t('httpsPlaceholder')}
+                    disabled={logoBusy}
+                    onChange={(e) => setLogoUrl(e.target.value)}
+                  />
+                  <Button type="button" variant="outline" size="sm" disabled={logoBusy} onClick={applyLogoUrl}>
+                    {t('applyUrl')}
                   </Button>
-                )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <UploadButton disabled={logoBusy} onPick={onUpload} />
+                  {hasOwnLogo && (
+                    <Button type="button" variant="ghost" size="sm" disabled={logoBusy} onClick={removeLogo}>
+                      <X className="mr-1 size-3.5" /> {t('removeLogo')}
+                    </Button>
+                  )}
+                </div>
               </div>
-            </div>
-          </FormField>
+            </FormField>
 
+          </div>
+
+          <BrandingPreview form={form} logoSrc={logoPreviewSrc} />
         </div>
-
-        <BrandingPreview form={form} logoSrc={logoPreviewSrc} />
-      </div>
-    </PageShell>
+      </PageShell>
+    </NumberValidityScope>
   );
 }
 

@@ -499,9 +499,10 @@ done
 # ---------------------------------------------------------------------------
 jq -n --arg arm "$arm" --arg ctx "$kctx" --arg ns "$ns" --arg ts "$ts" --arg tsdb "$tsdb_pod" --arg rdb "$rdb_pod" \
   --argjson mqtt "$mqtt_rate" --argjson http "$http_rate" --argjson dur "$duration" --argjson warm "$warmup" \
+  --argjson window "$t_pre" \
   --argjson rb "$rebalance" --arg nats "${nats_pods[*]}" --arg tier "$tier_token" --argjson tmsgs "$tier_msgs" --argjson tburst "$tier_burst" \
   '{arm:$arm, context:$ctx, namespace:$ns, startedAt:$ts, eventStorePrimary:$tsdb, relationalPrimary:$rdb,
-    offeredMqtt:$mqtt, offeredHttp:$http, offered:($mqtt+$http), durationS:$dur, warmupS:$warm, rebalanced:($rb==1),
+    offeredMqtt:$mqtt, offeredHttp:$http, offered:($mqtt+$http), durationS:$dur, windowStartUnix:$window, warmupS:$warm, rebalanced:($rb==1),
     natsPods:($nats|split(" ")), tier:$tier, tierIngestPerS:$tmsgs, tierBurst:$tburst}' > "$run_dir/meta.json"
 rc=0
 py "$HELPER" summarize --dir "$run_dir" || rc=$?

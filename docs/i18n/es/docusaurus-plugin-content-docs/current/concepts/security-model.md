@@ -122,7 +122,7 @@ La comparación es byte a byte. No hay conversión de mayúsculas ni tratamiento
 
 Desde `v1.4`, las audiencias de tokens siempre se aplican. El servicio rechaza `infrastructure.tokenAudience.enforcement: observe` al arrancar y el esquema del chart lo rechaza. Quita la clave (sin ella se aplica `enforce`) o usa `enforce` antes de actualizar. En valores Helm y overlays de `dcctl`, quita `instance.config.infrastructure.tokenAudience.enforcement`, también de la anotación del overlay almacenado y de los valores aportados por el usuario al release anterior. Con `instance.existingSecret`, quita `infrastructure.tokenAudience.enforcement` del documento o usa `enforce`. `dcctl upgrade` comprueba estas fuentes antes de cualquier cambio.
 
-La tabla compara el comportamiento histórico de `observe` en `v1.2`/`v1.3` con el de `enforce` en `v1.4`. Los tokens sin audiencia siguen aceptándose. `unscopedClientCredentials: observe` es una opción distinta y sigue admitida.
+La tabla compara el comportamiento histórico de `observe` en `v1.2`/`v1.3` con el de `enforce` en `v1.4`. Los tokens sin audiencia siguen aceptándose. En v2.0, una solicitud `client_credentials` que indique un recurso debe incluir un ámbito explícito.
 
 | Dónde | `observe` (v1.2/v1.3) | `enforce` |
 | --- | --- | --- |
@@ -144,20 +144,20 @@ La política es configuración de la instancia en `infrastructure.tokenAudience`
 | Clave | La escribe | Valor |
 | --- | --- | --- |
 | `enforcement` | Tú | Sin definir o `enforce`; ambos aplican las comprobaciones. `v1.4` rechaza `observe`. |
-| `unscopedClientCredentials` | Tú | Sin definir u `observe`. `enforce` se rechaza al arrancar en esta versión, porque la regla que activaría todavía no rechaza nada. Consulta [Cuentas de servicio](../user-guide/service-accounts.md#binding-a-token-to-a-resource). |
+| `unscopedClientCredentials` | Tú | Sin definir u `observe`. El documento compartido acepta esta clave por compatibilidad. |
 | `externalResources` | Tú | Una lista de como máximo 8 identificadores de recursos fuera de la plataforma. |
 | `areaBaseUrl` | El chart | `<origin>/api`, a partir del host del ingress. Solo se fija cuando el origen es https, o un host de loopback con http sin cifrar como `localhost`. Un ingress sin TLS en cualquier otro host no tiene recursos de área, igual que no tiene servidor de autorización. |
 | `mcpResources` | El chart | La `resourceUrl` resuelta del servidor MCP, cuando el área `mcp` está desplegada. |
 
 Un servicio se detiene al arrancar, nombrando la clave, cuando el bloque incumple alguna de estas reglas:
 
-- `enforcement` debe estar sin definir o ser `enforce`; `v1.4` rechaza `observe`. La opción distinta `unscopedClientCredentials` admite sin definir u `observe`, y rechaza `enforce`.
+- `enforcement` debe estar sin definir o ser `enforce`; `v1.4` rechaza `observe`. `unscopedClientCredentials` debe estar sin definir o ser `observe`.
 - `areaBaseUrl` y cada entrada de lista deben ser una URL absoluta con esquema `https` (`http` solo para `localhost`, `127.0.0.1` o `::1`), con esquema y host en minúsculas, sin consulta, fragmento ni información de usuario, y sin barra final.
 - Cada lista contiene como máximo 8 entradas. Ninguna entrada puede aparecer dos veces, en ninguna de las dos listas, ni coincidir con el identificador propio de un área.
 - Una entrada de `externalResources` no puede estar bajo `areaBaseUrl`: con un `areaBaseUrl` de `https://iot.example.com/api`, tanto `https://iot.example.com/api` como `https://iot.example.com/api/x` se rechazan, y `https://iot.example.com/apiary` no. Así se evita que un área de la plataforma se reetiquete como externa.
 - Una clave que no figura en la tabla se rechaza, como en el resto de la configuración de la instancia.
 
-El chart añade sus propias comprobaciones, de modo que un error detiene `helm upgrade` antes de reiniciar ningún pod. Establecer `areaBaseUrl` o `mcpResources` en `instance.config` hace fallar el renderizado, igual que una clave mal escrita o una entrada de `externalResources` que incumpla las reglas anteriores. `dcctl` acepta `enforcement`, `unscopedClientCredentials` y `externalResources` en una [superposición de valores](../deployment/tuning-an-instance.md#tunable) y rechaza las dos claves derivadas.
+El chart añade sus propias comprobaciones, de modo que un error impide que el chart se renderice antes de reiniciar ningún pod. Establecer `areaBaseUrl` o `mcpResources` en `instance.config` hace fallar el renderizado, igual que una clave mal escrita o una entrada de `externalResources` que incumpla las reglas anteriores. `dcctl` acepta `enforcement`, `unscopedClientCredentials` y `externalResources` en una [superposición de valores](../deployment/tuning-an-instance.md#tunable) y rechaza las dos claves derivadas.
 
 En una instancia cuya configuración escribes tú mismo (`instance.existingSecret`), el chart no escribe el bloque. Añádelo al documento, con la `resourceUrl` del servidor MCP tal como esté configurada el área `mcp`, y actualiza `instance.existingSecretChecksum`:
 
@@ -278,10 +278,11 @@ Estas carencias son conocidas y se aceptan en la versión actual. Planifica en t
    siendo parte del núcleo de confianza de la plataforma, porque escriben datos de dispositivo por diseño. Dos permisos son más amplios a propósito: event-sources puede actualizar los almacenes MQTT propios del broker, y
    user-management puede purgar los datos de un inquilino eliminado en todos los flujos. Un servicio comprometido todavía puede causar
    pérdida, aunque no falsificación, llenando un flujo en el que puede crear consumidores hasta que se descartan mensajes más antiguos.
-2. **El inicio de sesión de la base de datos es compartido por todos los servicios de una instancia.** Todos los servicios acceden a la base de datos
-   relacional de la instancia con un único inicio de sesión, así que un servicio comprometido podría leer y escribir las tablas de otra área. El aislamiento de inquilinos
-   en la base de datos descansa en el ámbito de inquilino de la aplicación, no en permisos de la base de datos. La plataforma no
-   ofrece roles de base de datos separados por servicio.
+2. **La mayoría de los servicios de una instancia comparten un inicio de sesión de la base de datos.** device-management y
+   command-delivery usan cada uno su propio inicio de sesión, y el compartido no puede leer ni escribir sus tablas. El
+   servicio de automatización y la eliminación de tenants también tienen el suyo. Los demás servicios usan el
+   compartido, así que uno de ellos comprometido podría leer y escribir las tablas de los otros. El aislamiento de
+   inquilinos en la base de datos descansa en el ámbito de inquilino de la aplicación, no en permisos de la base de datos.
 3. **Confirmaciones MQTT que el broker puede perder.** Por defecto, el broker puede confirmar un mensaje QoS 1 y
    perderlo después de dos formas. Una es mientras el flujo de captura cambia de líder, algo que provoca un reinicio del broker, una
    actualización o la pérdida de un nodo, con cualquier carga. La otra no necesita ningún reinicio: con carga sostenida, si

@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -34,6 +35,15 @@ func (commandControlFloor) TableName() string { return "command_control_floors" 
 func (f commandControlFloor) sameVersion(other commandControlFloor) bool {
 	return f.Presence == other.Presence && f.Generation == other.Generation &&
 		f.CoverageEpoch == other.CoverageEpoch && f.SourceEpoch == other.SourceEpoch
+}
+
+// supersededBy reports that stored is the same key and that floorConflict keeps it over f.
+func (f commandControlFloor) supersededBy(stored commandControlFloor) bool {
+	if stored.TenantId != f.TenantId || stored.PlacementEpoch != f.PlacementEpoch || stored.Incarnation != f.Incarnation {
+		return false
+	}
+	return stored.ObservedAt.After(f.ObservedAt) || stored.SourceEpoch > f.SourceEpoch ||
+		stored.SourceEpoch == f.SourceEpoch && (stored.Generation > f.Generation || stored.CoverageEpoch > f.CoverageEpoch)
 }
 
 type commandControlVerdict struct {
@@ -67,23 +77,44 @@ type controlFloorReader interface {
 	ReadControlFloor(context.Context) (control.ClaimFloor, error)
 }
 
-func (api *Api) readControlFloor(ctx context.Context) (floor control.ClaimFloor, err error) {
-	reader, ok := api.ControlEvidence.(controlFloorReader)
-	if !ok {
-		return floor, errors.New("claim floor reader is unavailable")
-	}
+// A continuity-aware reader returns the local verification context for this
+// exact read (WithContinuity). Only its values survive the read deadline.
+type continuityFloorReader interface {
+	ReadControlFloorWithContinuity(context.Context) (control.ClaimFloor, context.Context, error)
+}
+
+type floorObservation struct {
+	fact     control.ClaimFloor
+	evidence context.Context
+}
+
+func (api *Api) readControlFloor(ctx context.Context) (control.ClaimFloor, error) {
+	obs, err := api.readFloorObservation(ctx, nil)
+	return obs.fact, err
+}
+
+func (api *Api) readFloorObservation(ctx context.Context, signed continuityFloorReader) (obs floorObservation, err error) {
 	defer func() {
 		if recover() != nil {
-			floor, err = control.ClaimFloor{}, errEvidenceReaderPanic
+			obs, err = floorObservation{}, errEvidenceReaderPanic
 		}
 	}()
 	ctx, cancel := context.WithTimeout(ctx, api.evidenceCallTimeout())
 	defer cancel()
-	return reader.ReadControlFloor(ctx)
+	if signed != nil {
+		obs.fact, obs.evidence, err = signed.ReadControlFloorWithContinuity(ctx)
+		return obs, err
+	}
+	reader, ok := api.ControlEvidence.(controlFloorReader)
+	if !ok {
+		return obs, errors.New("claim floor reader is unavailable")
+	}
+	obs.fact, err = reader.ReadControlFloor(ctx)
+	return obs, err
 }
 
 func floorAt(db *gorm.DB, key dispatchTenantEpoch) *gorm.DB {
-	return db.Where("placement_epoch = ? AND incarnation = ?", key.placement.Generation, key.epoch)
+	return db.Where("placement_epoch = ? AND incarnation = ?", key.pin, key.epoch)
 }
 
 // ObserveControlFloor applies a broker fact. Only corrective reads certify the
@@ -92,10 +123,26 @@ func (api *Api) ObserveControlFloor(ctx context.Context, fact control.ClaimFloor
 	return api.ingestControlFloor(ctx, fact, false)
 }
 
+// errFloorPlacement refuses a floor that names another placement than the tenant's.
+var errFloorPlacement = fmt.Errorf("%w: the claim floor belongs to another placement", errControlDeferred)
+
+// SettleControlFloor applies a broker fact and reports whether its delivery is finished. One
+// for another placement is: no redelivery can make it apply, and the corrective pass reads
+// the tenant's own floor. Under enforcement the fact names the logical generation, which
+// can differ from this store's physical one, so only the signed route may judge it.
+func (api *Api) SettleControlFloor(ctx context.Context, fact control.ClaimFloor) bool {
+	place := api.RDB.EvidencePlacementOf(ctx)
+	if place.Group != fact.Group || !api.checksControl() && place.Generation != fact.Placement {
+		return true
+	}
+	err := api.ObserveControlFloor(ctx, fact)
+	return err == nil || errors.Is(err, errFloorPlacement)
+}
+
 func (api *Api) ingestControlFloor(ctx context.Context, fact control.ClaimFloor, corrective bool) error {
 	tenant, ok := core.TenantFromContext(ctx)
 	placement := api.RDB.EvidencePlacementOf(ctx)
-	if !ok || tenant != fact.Tenant || !fact.Valid() || fact.Group != placement.Group || fact.Placement != placement.Generation {
+	if !ok || tenant != fact.Tenant || !fact.Valid() || fact.Group != placement.Group {
 		return errors.New("claim floor observation does not match tenant placement")
 	}
 	db := api.ControlJournal.EvidenceDB(ctx, placement)
@@ -107,7 +154,7 @@ func (api *Api) ingestControlFloor(ctx context.Context, fact control.ClaimFloor,
 		return err
 	}
 	key := dispatchEpoch(tenant, placement, incarnation)
-	row := observedFloor(fact, key.epoch, corrective)
+	var row commandControlFloor
 	// Upsert and its ordering predicate execute in the database. A delayed
 	// writer cannot undo a higher version another replica has already seen.
 	var res commandControlFloor
@@ -115,9 +162,24 @@ func (api *Api) ingestControlFloor(ctx context.Context, fact control.ClaimFloor,
 		if !survives(fact.ObservedAt, incarnation) {
 			return rdb.ErrTenantPurged
 		}
-		var err error
-		res, err = persistControlFloor(tx, row, corrective)
-		return err
+		route, err := api.floorRoute(ctx, tx, key)
+		if err != nil {
+			return errControlDeferred
+		}
+		if !acceptsFloor(route, fact) {
+			return errFloorPlacement
+		}
+		key.pin = route.Pin
+		row = observedFloor(fact, key.epoch, corrective)
+		row.PlacementEpoch = key.pin
+		if res, err = persistControlFloor(tx, row, corrective); err != nil {
+			return err
+		}
+		// The upsert may have waited for another writer past the evidence's deadline.
+		if after, err := api.floorRoute(ctx, tx, key); err != nil || after.Pin != route.Pin || !acceptsFloor(after, fact) {
+			return errControlDeferred
+		}
+		return nil
 	})
 	if err != nil {
 		return err
@@ -130,6 +192,40 @@ func (api *Api) ingestControlFloor(ctx context.Context, fact control.ClaimFloor,
 		api.dispatchFloor.publishHead(key, res)
 	}
 	return nil
+}
+
+// Keep the physical capture for the journal and cache invalidation.
+// Only the SQL key uses the original signed generation.
+func (api *Api) floorRoute(ctx context.Context, tx *gorm.DB, key dispatchTenantEpoch) (controljournal.EvidenceRoute, error) {
+	now, err := api.floorRouteTime(tx)
+	if err != nil {
+		return controljournal.EvidenceRoute{}, err
+	}
+	if control.Enforced {
+		return api.OwnerTransport.ObservationRoute(ctx, tx, controljournal.CommandDelivery, key.tenant, key.epoch, key.placement, now)
+	}
+	return api.floorRouteAt(ctx, key, now)
+}
+
+func (api *Api) floorRouteTime(tx *gorm.DB) (time.Time, error) {
+	if !api.checksControl() {
+		return time.Time{}, nil
+	}
+	return rdb.WallNow(tx, time.Now)
+}
+
+func (api *Api) floorRouteAt(ctx context.Context, key dispatchTenantEpoch, now time.Time) (controljournal.EvidenceRoute, error) {
+	if !api.checksControl() {
+		return controljournal.EvidenceRoute{Live: key.placement.Generation, Pin: key.placement.Generation}, nil
+	}
+	if control.Enforced {
+		return controljournal.RequireFloorRoute(ctx, controljournal.CommandDelivery, key.tenant, key.epoch, key.placement, now)
+	}
+	return controljournal.FloorRoute(ctx, controljournal.CommandDelivery, key.tenant, key.epoch, key.placement, now)
+}
+
+func acceptsFloor(route controljournal.EvidenceRoute, f control.ClaimFloor) bool {
+	return route.Live == f.Placement && (route.Floors == nil || f.Incarnation == route.Floors.Device)
 }
 
 func observedFloor(fact control.ClaimFloor, epoch int64, corrective bool) commandControlFloor {

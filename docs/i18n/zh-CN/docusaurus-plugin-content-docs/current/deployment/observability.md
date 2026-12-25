@@ -60,10 +60,23 @@ GraphQL 变量或文档正文。记录内容包括租户 ID、传输方式、操
 
 每个功能领域服务使用 Prometheus 客户端指标，并提供两个标准 Kubernetes 探针：
 
-- **`/healthz`**：存活检查，判断进程是否仍能工作，还是需要重启。服务与消息代理连接永久关闭后检查失败，使 Kubernetes 重启 Pod。流读取循环若连续两分钟读取失败，期间没有代理响应，也会结束进程并由 Kubernetes 重启。此前按逐渐增加、最长五秒的间隔重试。安静流的循环每几秒检查代理是否仍响应，重新连接成功也算响应，因此相隔数分钟的两次失败算作两次，而不是一次持续的失败；长时间的代理中断在代理恢复后，也不会导致服务重启。单纯代理不可达不算读取失败：读取等待，服务持续重连，代理恢复后继续。参见[容器重启](#container-restarts)。
+- **`/healthz`**：存活检查，判断进程是否仍能工作，还是需要重启。服务与消息代理的连接永久关闭后，检查失败，Kubernetes 会重启 Pod。流读取循环若连续两分钟读取失败，期间没有代理响应，也会结束进程并由 Kubernetes 重启。此前按逐渐增加、最长五秒的间隔重试。空闲流的循环每几秒检查代理是否仍响应，重连成功也算响应。等待不可达的代理不算读取失败，持续断开连接另有时限。参见[容器重启](#container-restarts)。
 - **`/readyz`**：就绪检查，判断是否可接收流量。未就绪服务会被 Kubernetes Service 从流量轮转中排除，参见[部署与 Operator](./kubernetes-operator.md)。
 
 所有 Pod 使用同一约定，因此监控栈统一抓取整个实例，无需逐服务集成。
+
+**消息代理中断期间**，服务在重连时仍可能处于就绪状态。请在日志中查找
+`Disconnected from NATS` 和 `Reconnected to NATS`。客户端仍按原有容量上限缓冲待发布的消息。
+即使等待确认已超时，消息仍可能在重连时送达。请先检查结果再重试。
+
+主连接或身份验证连接**连续断开约一小时后**，服务会关闭该连接并丢弃其中待发送的消息。
+每次成功重连后，下次中断都会重新计时。仅回放连接中断不会触发服务重启。
+外部 MQTT 消息从进入解码队列起，在本地队列中最多等待约一小时。排队时间和断开连接的时间
+分别计算，因此消息可能在入队一小时后才送达。
+
+请在服务日志中查找 `NATS outage limit reached`，并检查 `/healthz` 是否返回 HTTP 503。
+Kubernetes 会重启 Pod。如果代理仍不可用，服务启动时会等待主连接最多 60 秒，启动失败后
+Kubernetes 会重试。持久消费者从上次确认的位置继续消费。仅保存在内存中的读数可能丢失。
 
 ### 消息结果 {#message-results}
 
@@ -432,7 +445,7 @@ kubectl -n dci-my-instance patch pvc <claim> -p '{"spec":{"resources":{"requests
 
 - **`devicechain_eventsources_external_mqtt_owner{source}`**：读取来源的 Pod 为 1，其他为 0。每个 Pod 从启动起为每个外部来源导出，以 `sum` 合并，1 健康。
 - **`devicechain_eventsources_total_msg_not_owner{source}`**：失去所有权后仍投递给旧 Pod 的消息，直接丢弃不存储，因为接管 Pod 收到相同消息。
-- **`devicechain_eventsources_total_msg_publish_failed{source}`**：已从你的代理读取并解码，但因发布到平台事件流失败而未存储的来源事件。该来源不重试，因此每一条都会丢失。Pod 日志为每条记录一行，注明来源和租户。速率大于 0 表示平台自身的代理在拒绝或无响应，应检查平台代理，而不是你的代理。
+- **`devicechain_eventsources_total_msg_publish_failed{source}`** 统计在本地队列中过期（包括解码期间过期）的外部 MQTT 消息，以及向平台入站事件流发布失败或未收到确认的消息。来源不会重试。过期的消息会被丢弃。等待确认超时的消息仍可能在重连后存入代理。
 
 来源以一个“窗口”的方式发布：同时有多条事件等待平台代理确认，而不是每个解码 worker 一次只等一条确认。在有复制的代理上（一次确认约 11 毫秒），后者会把一个来源限制在整个集群约每秒 440 条事件，因为每个来源只由一个 Pod 读取。
 
@@ -442,7 +455,7 @@ kubectl -n dci-my-instance patch pvc <claim> -p '{"spec":{"resources":{"requests
 
 总和两分钟不为 1 时，`ExternalMqttSourceNotReadByOnePod`（warning）触发。0 表示无人读取，期间外部代理投递内容丢失；最近接管 Pod 日志说明原因。没有外部来源的安装不导出此序列，告警安静。
 
-来源因发布失败持续丢失事件（`devicechain_eventsources_total_msg_publish_failed` 上升）十分钟时，`ExternalMqttSourceLosingEvents`（warning）触发。这些事件已从你的代理读取，已经丢失，应检查平台的消息代理，而不是你的代理；event-sources 日志注明每条的来源和租户。单次突发（例如停止时放弃等待而仍在途的事件）会自行消退，不会触发。
+当 `devicechain_eventsources_total_msg_publish_failed` 持续上升十分钟时，会触发 `ExternalMqttSourceLosingEvents`（警告）。请在 event-sources 日志中查看来源、租户和错误，检查平台的消息代理，并在重发前确认消息是否已延迟送达。短暂的突增不会触发此告警。
 
 最近十分钟内，MQTT 来源只要在租户的摄取上限处丢弃了任何消息（`devicechain_eventsources_total_msg_shed_acknowledged` 上升），`MqttIngestShedAfterAcknowledgement`（warning）立即触发。它没有等待期，因为平台停顿造成的丢弃只持续数秒。这些消息在丢弃之前，代理已向设备确认（PUBACK），设备不会重发：它们是丢失，而不是延后。原因要么是租户发送量超过其上限，要么是平台短暂停顿后积压的消息一起到达。该计数器带有来源而非租户：请按丢弃等级对比 `total_msg_rate_limited` 和 `total_msg_reading_limited`，把日志级别调到 `debug` 以查看租户，核对其上限与设备实际发送量，并在消息代理日志中查找耗时过长的内部订阅。HTTP 的丢弃会以 `429` 应答并被重试，因此不计入此处。
 
@@ -506,6 +519,8 @@ kubectl -n dci-my-instance patch pvc <claim> -p '{"spec":{"resources":{"requests
 ## 投递次数耗尽的消息 {#max-delivery-records}
 
 五次未确认投递后，代理停止交付。最后一次确认窗口结束后，下次拉取消费者时才发布通知，因此服务停机时要等恢复。平台流 `max-deliveries` 捕获通知，各服务将自己的通知转为 `no-outcome` 死信，可用 `dcctl dead-letters list` 查看。该流为工作队列，已记录通知删除，健康实例应为空。`devicechain_<area>_max_delivery_records_total{stream,outcome}` 说明各通知处理结果。
+
+记录器在确认第一个通知之前，会先把它转交给没有投递次数上限的第二个消费者，因此写入死信时数据库或代理发生故障，通知会保持等待并不断重试，直到死信写入成功。记录器不再有最后一次尝试。结果 `lost` 仍保留在计数器中，新 Pod 不再产生它；升级滚动期间，上一版本的 Pod 仍可能产生它。
 
 明确声明的例外是事件处理中的检测引擎，它从自己保存的检查点读取 `resolved-events`，检查点覆盖事件后才确认，重启后也从最近检查点重读，因此耗尽投递次数不代表丢失。检查点无法保存，通常数据库不可达，持续超过代理重投递时间时，该窗口全部事件可能耗尽。通知不转死信，避免虚报数百条损失，而计入 `outcome="replay-covered"` 并由下方告警报告。读取同一流的其他服务没有检查点，仍正常转死信。
 
@@ -659,6 +674,7 @@ kube-state-metrics 本身因节点失效等原因移动期间的重启，只要�
 | `devicechain_eventmanagement_persist_collect_full_total` | 未等满等待时间就达到 `persistence.maxBatch` 的批次数。占 `persist_batch_size` 观测的比例接近 100% 表示有积压。 |
 | `devicechain_eventmanagement_persist_handoff_depth` | 写入器接收完一批时，交接通道中仍在等待的事件数。接近通道大小且批次已满，说明限制在写入器或事件库；接近 0 且很少满批是涓流，属正常。 |
 | `devicechain_eventmanagement_persist_store_held_events` | 因事件库无法写入而被保留、尚未确认的事件数。正常时为 0；见[事件库无法写入时](#event-store-down)。 |
+| `devicechain_eventmanagement_persist_fence_conflict_held_events` | 租户写入屏障仍然存在且租户处于活跃状态或无法核实其状态时，保留但尚未确认的事件数。 |
 
 `persist_duration_seconds` 从写入器取得事件计到批提交，包括最多 `persistence.lingerMillis` 的填批等待以及等待其他写入器接收完它那一批的时间，因此轻载中位数比关闭等待约高十毫秒。
 
@@ -681,6 +697,7 @@ kube-state-metrics 本身因节点失效等原因移动期间的重启，只要�
 | 告警 | 严重级别 | 含义 | 处理方式 |
 | --- | --- | --- | --- |
 | `EventStoreRefusingWrites` | 严重 | `event-management` 已保留其数据库拒绝的事件 2 分钟（`devicechain_eventmanagement_persist_store_held_events` 大于 0）。目前没有任何新事件入库。 | 查明数据库为何拒绝写入。常见原因是卷已满（`DatabaseVolumeCritical`；在数据库 Pod 日志中查找 `No space left on device`）：为其扩卷，见[事件库容量规划](./tuning-an-instance.md#event-store-sizing)。否则检查是否有只读的主库或连接数耗尽。期间应避免重启 `event-management`：每次重启都会用掉每个被保留事件五次投递中的一次。 |
+| `EventPersistenceFenceConflict` | 严重 | 租户写入屏障冲突已导致事件保留 2 分钟。 | 检查租户状态，以及租户注册库和事件库各自的恢复点。 |
 | `EventPersistBacklogGrowing` | 警告 | `event-management` 消费者有超过 1000 个事件在等待，且积压已持续稳定增长 10 分钟。 | 要么事件库宕机（`EventStoreRefusingWrites`），要么接入速度超过持久化速度：见[调优](#tuning-it-1)。 |
 | `ConsumerHoldingForDatabase` | 严重 | 某个服务已保留其数据库拒绝的消息 2 分钟（`devicechain_<服务>_store_held_messages` 大于 0）。该消费者没有进展：根据 `consumer`，表现为设备事件未解析、告警边沿未应用、命令未应答、通知未发送，或更新上报未记录。 | 查明该服务的数据库为何拒绝写入。常见原因是卷已满（`DatabaseVolumeCritical`；在数据库 Pod 日志中查找 `No space left on device`）：为其扩卷（`spec.storage.size`）。否则检查是否有只读的主库或连接数耗尽。期间应避免重启该服务：每次重启都会用掉每条被保留消息五次投递中的一次。 |
 
@@ -1017,13 +1034,13 @@ chart 覆盖链条各环节：
 | --- | --- | --- |
 | `devicechain_<area>_token_audience_checks_total` | `plane`、`audience`、`verdict` | 每个到达某个服务的已认证请求计一次（`graphql_ws` 则在连接完成认证时按连接计一次）。`audience` 是令牌的绑定对象，从该服务的角度看：`none`、`own_area`、`mcp`、`other_area`、`external` 或 `unlisted`。`verdict` 是 `accepted`、`would_reject`（observe (v1.2/v1.3)：统计并照常处理）或 `rejected`（enforce：以 `401` 拒绝，WebSocket 则以关闭码 `4401` 关闭连接）。`plane` 是接收请求的入口：`graphql`、`graphql_ws`、`admin`、`settings`、`upload`、`branding` 或 `userinfo`；每个服务只报告它具备的入口。 |
 | `devicechain_usermanagement_oauth_resource_checks_total` | `grant`、`resource`、`verdict` | 授权服务器每做出一次资源判定计一次。`grant` 是 `authorization_code`、`refresh_token` 或 `client_credentials`。`resource` 是所申请内容的类别：`none`、`area`、`mcp`、`external`、`unlisted`、`malformed` 或 `multiple`。`resource` 与其授权码或刷新令牌所绑定的资源不同的请求也会计入这里。 |
-| `devicechain_usermanagement_oauth_unscoped_client_credentials_total` | `verdict` | 指定了资源却未指定 scope 的 `client_credentials` 请求，这种请求已被弃用。判定始终是 `would_reject`，请求照常处理。 |
+| `devicechain_usermanagement_oauth_unscoped_client_credentials_total` | `verdict` | 指定资源却未提供作用域、因而收到 `invalid_scope` 的已认证 `client_credentials` 请求。v2.0 记录 `rejected`。升级期间，处于观察模式的 v1.x Pod 仍可能报告 `would_reject`。 |
 | `devicechain_mcp_token_audience_registered` | 无 | MCP 的 resourceUrl 位于 `infrastructure.tokenAudience.mcpResources` 中时为 1，否则为 0。缺少时 MCP 拒绝启动。 |
 
-前两行的 `rejected` 表示客户端被拒绝；其中的 `would_reject` 来自运行 observe 的历史 `v1.2`/`v1.3` 实例。第三行在 `v1.4` 仍有效：未指定 scope 的客户端凭据请求仍计为 `would_reject` 并被处理。
+前两行的 `rejected` 表示客户端被拒绝；其中的 `would_reject` 来自运行 observe 的历史 `v1.2`/`v1.3` 实例。
 
 - **它们统计的是请求，不是客户端。** 一个持续发送同一令牌的客户端，每次调用都会让某个序列增加，而且入口是在 GraphQL 授权运行之前计数的。序列不为零回答的是“有没有客户端这样做”，日志回答的是“是哪一个”。伪造或过期的令牌永远不会让入口计数器增加，因为检查是在验证签名之后进行的。授权服务器的计数器在客户端通过认证之后才增加，只有一个例外：授权端点在任何人登录之前就对请求计数，所用的值都是公开的，所以任何能访问该页面的人都可以让它的序列增加。
-- 受众和资源检查在 `v1.4` 中产生 `accepted` 或 `rejected`；`would_reject` 为旧实例保留。独立的无 scope 客户端凭据计数器仍产生 `would_reject`。
+- 受众和资源检查在 `v1.4` 中产生 `accepted` 或 `rejected`；`would_reject` 为旧实例保留。
 
 升级到 `v1.4` 前，修正旧实例的 `would_reject` 计数器识别出的客户端，并从值、已存储的 overlay、上一个 release 的值以及自己编写的 Secret 文档中删除 `enforcement: observe`。未设置即为 enforce。
 
@@ -1105,7 +1122,7 @@ functionalAreas:
       enabled: true
 ```
 
-- **直接安装 Helm chart：** 添加到 values，正常运行 `helm upgrade`。
+- **现有的 Helm 安装：** 按照 [Helm 升级流程](./releases-and-upgrades.md#chart-only-upgrade)，将此配置块与其他取值一并沿用。
 - **通过 `dcctl` 安装：** 把该块写入 values 文件，用 `--values` 传入（`dcctl bootstrap` 或 `dcctl upgrade`）。`dcctl` 接受 `functionalAreas.<area>.profiler` 下的 `enabled`、`blockRate` 和 `mutexFraction`；监听器的 `address` 不能这样调整，保持回环默认值。`dcctl` 会把这些值与实例一同记录，之后的升级会一直保留，直到用另一个 `--values` 文件替换或用 `--reset-values` 清除。运行结束后用同样的方法关闭 profiler。
 
 服务未部署时，安装拒绝设置，因为不会生效；地址端口已被该 Pod 使用时也拒绝。运行后记录 `Profiling listener is ON` 及地址。

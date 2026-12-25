@@ -9,32 +9,15 @@
 // nothing in this file ever looks a value up by name without the device beside it.
 
 import {
-  bucketSecondsFor,
   type FleetMember,
   type FleetState,
-  type HistoryWindow,
   type MeasurementSample,
   type MemberRoster,
   type MemberSeed,
 } from '@devicechain/dashboards';
+export { seedWindow } from './seed-window';
 
 const MINUTE_MS = 60_000;
-
-// The window a fleet's seed reads: whole minutes ending at the last minute boundary at or before
-// `at`, in buckets of bucketSecondsFor(span) (a multiple of 60, so the store answers from its
-// one-minute summaries). Whole minutes are what let widgets reading the same span on the same
-// board share one request per device (the hub keys in-flight reads by window), and what keep the
-// window from holding a reading from before the span. The end is the instant just before the
-// boundary, because the store's end is inclusive.
-export function seedWindow(spanSeconds: number, at: number): HistoryWindow {
-  const end = Math.floor(at / MINUTE_MS) * MINUTE_MS;
-  const start = Math.ceil((end - spanSeconds * 1000) / MINUTE_MS) * MINUTE_MS;
-  return {
-    startTime: new Date(start).toISOString(),
-    endTime: new Date(end - 1).toISOString(),
-    intervalSeconds: bucketSecondsFor(Math.max(60, (end - start) / 1000)),
-  };
-}
 
 // ---- Building the state ------------------------------------------------------
 

@@ -196,7 +196,7 @@ func createNatsComponents(nmgr *messaging.NatsManager, peers *svcclient.Peers) e
 		tenantDeleted, Configuration.MaxConcurrentSends,
 		DispatchMetrics, core.NewReadPacer(Microservice, "connector dispatch"))
 	if Configuration.LpwanDownlink.Enabled {
-		Lpwan, LpwanAcks, err = buildLpwan(nmgr, infra, peers, tenantDeleted)
+		Lpwan, LpwanAcks, err = buildLpwan(nmgr, infra, peers, tenantDeleted, DeadLetters.NewSink(deadIndex))
 		if err != nil {
 			return err
 		}
@@ -215,7 +215,7 @@ const downlinkLookback = 30 * time.Minute
 // nothing else (command:write would let it create and cancel commands for any tenant); the device
 // client holds device:read, to read a device's DevEUI alias. Neither can be widened by the other.
 func buildLpwan(nmgr *messaging.NatsManager, infra mscfg.InfrastructureConfiguration, peers *svcclient.Peers,
-	tenantDeleted func(string) bool) (*lpwan.Adapter, *lpwan.AckFeed, error) {
+	tenantDeleted func(string) bool, dead *deadletter.Sink) (*lpwan.Adapter, *lpwan.AckFeed, error) {
 	if err := peers.Ready(); err != nil {
 		return nil, nil, fmt.Errorf("lpwanDownlink is enabled but the service secret or user-management endpoint is not configured (infrastructure.serviceAuth, infrastructure.userManagement)")
 	}
@@ -265,6 +265,7 @@ func buildLpwan(nmgr *messaging.NatsManager, infra mscfg.InfrastructureConfigura
 		lpwan.NewStoreLinks(Api, Api),
 		lpwan.NewServiceDevices(deviceClient, dmURL), lpwan.Router{ChirpStack: lpwan.NewChirpStack(guard), TTS: lpwan.NewTTS(guard), Webhook: lpwan.NewWebhook(guard)}, LpwanMetrics,
 		lpwan.Options{
+			DeadLetters:   dead,
 			Workers:       Configuration.MaxConcurrentSends,
 			Rate:          RateLimiter,
 			TenantDeleted: tenantDeleted,

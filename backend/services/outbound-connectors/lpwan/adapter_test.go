@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/payloadencode"
 
@@ -28,10 +31,12 @@ type fakeAck struct{ acked bool }
 func (a *fakeAck) Ack() error { a.acked = true; return nil }
 
 type respWriter struct {
-	mu      sync.Mutex
-	devices []string
-	envs    []cmddownlink.ResponseEnvelope
-	fail    error
+	mu            sync.Mutex
+	writes        []string
+	devices       []string
+	envs          []cmddownlink.ResponseEnvelope
+	attemptNonces []string
+	fail          error
 	// onWrite runs inside a publish, before it is recorded (a test hook).
 	onWrite func()
 }
@@ -42,18 +47,21 @@ func (w *respWriter) WriteToDevice(_ context.Context, device string, msgs ...mes
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.fail != nil {
-		return w.fail
+	for _, m := range msgs {
+		w.writes = append(w.writes, string(m.Value))
 	}
 	for _, m := range msgs {
 		var e cmddownlink.ResponseEnvelope
 		if err := json.Unmarshal(m.Value, &e); err != nil {
 			return err
 		}
-		w.devices = append(w.devices, device)
-		w.envs = append(w.envs, e)
+		w.attemptNonces = append(w.attemptNonces, e.DispatchNonce)
+		if w.fail == nil {
+			w.devices = append(w.devices, device)
+			w.envs = append(w.envs, e)
+		}
 	}
-	return nil
+	return w.fail
 }
 
 type fakeClaimer struct {
@@ -87,6 +95,7 @@ func (l *fakeLinks) Resolve(_ context.Context, _, integration string) (connector
 }
 
 type fakeDevices struct {
+	lookups    []string
 	encoder    *payloadencode.Encoder
 	encoderErr error
 	eui        string
@@ -95,6 +104,7 @@ type fakeDevices struct {
 }
 
 func (d *fakeDevices) DevEUI(context.Context, string, string) (string, error) {
+	d.lookups = append(d.lookups, "eui")
 	if d.eui == "" && d.err == nil {
 		return "", ErrNoDevEUI
 	}
@@ -102,6 +112,7 @@ func (d *fakeDevices) DevEUI(context.Context, string, string) (string, error) {
 }
 
 func (d *fakeDevices) TTSDeviceID(context.Context, string, string) (string, error) {
+	d.lookups = append(d.lookups, "tts")
 	if d.ttsID == "" && d.err == nil {
 		return "", ErrNoDeviceID
 	}
@@ -119,11 +130,25 @@ type fakeEnqueuer struct {
 	calls []enqueueCall
 	id    string
 	err   error
+	url   string // where a prepared request goes
 }
 
 func (e *fakeEnqueuer) Enqueue(_ context.Context, t connectorspec.LoRaWANDownlinkTarget, eui string, p Params, expires time.Time) (string, error) {
 	e.calls = append(e.calls, enqueueCall{t, eui, p, expires})
 	return e.id, e.err
+}
+
+// prepareEnqueue is the fenced form of Enqueue: the adapter prepares one request, takes the
+// grant and then sends. The call is recorded and answered when that request is sent.
+func (e *fakeEnqueuer) prepareEnqueue(ctx context.Context, t connectorspec.LoRaWANDownlinkTarget, eui string, p Params, expires time.Time) (preparedEnqueue, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, e.url, nil)
+	if err != nil {
+		return preparedEnqueue{}, err
+	}
+	return preparedEnqueue{request: request, client: &http.Client{Transport: &http.Transport{}},
+		classify: func(int, []byte, error, string) (string, error) {
+			return e.Enqueue(ctx, t, eui, p, expires)
+		}}, nil
 }
 
 type counts struct {
@@ -142,7 +167,15 @@ func (c *counts) Count(r string) {
 
 func (c *counts) get(r string) int { c.mu.Lock(); defer c.mu.Unlock(); return c.m[r] }
 
+type letterWriter struct{ messages []messaging.Message }
+
+func (w *letterWriter) WriteMessages(_ context.Context, messages ...messaging.Message) error {
+	w.messages = append(w.messages, messages...)
+	return nil
+}
+
 type rig struct {
+	letters letterWriter
 	a       *Adapter
 	resp    *respWriter
 	claim   *fakeClaimer
@@ -164,8 +197,12 @@ func newRig(t *testing.T, mut func(*Options)) *rig {
 		m:       &counts{},
 		now:     time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC),
 	}
+	ns := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(ns.Close)
+	r.send.url = ns.URL
 	opts := Options{Workers: 1, ReadPacer: core.NewReadPacer(nil, "test"), Now: func() time.Time { return r.now },
 		ResponseAttempts: 1, ResponseBackoff: time.Millisecond}
+	opts.DeadLetters = deadletter.NewProducer(&core.Microservice{FunctionalArea: "outbound-connectors"}).NewSink(&r.letters)
 	if mut != nil {
 		mut(&opts)
 	}
@@ -535,5 +572,6 @@ func TestStartConsumesMessagesAndStopIsIdempotent(t *testing.T) {
 }
 
 func (d *fakeDevices) Encoder(context.Context, string, string, string) (*payloadencode.Encoder, error) {
+	d.lookups = append(d.lookups, "encoder")
 	return d.encoder, d.encoderErr
 }

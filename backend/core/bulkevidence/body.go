@@ -4,15 +4,19 @@
 package bulkevidence
 
 import (
+	"bytes"
 	"fmt"
-	"reflect"
+	"strconv"
 	"strings"
 
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/devicechain-io/dc-microservice/ota"
 )
 
 type bodyState struct {
 	header            Header
+	contractIntent    []byte
 	counts            Counts
 	lastContract      int64
 	hasActiveContract bool
@@ -28,13 +32,16 @@ func (s *bodyState) readHeader(line []byte) error {
 		return err
 	}
 	h := s.header
-	if h.Type != "header" || h.Kind != "config.set" || (h.DriverProtocol != 1 && h.DriverProtocol != 2) || h.TargetKind != "DEVICE_LIST" {
+	config := h.Kind == "config.set" && (h.DriverProtocol == 1 || h.DriverProtocol == 2)
+	otaProtocol := ledger.RequiredProtocol(ledger.ProtocolFeatures{OTAAssignment: true})
+	otaAssign := h.Kind == "ota.assign" && h.DriverProtocol == int64(otaProtocol)
+	if h.Type != "header" || (!config && !otaAssign) || h.TargetKind != "DEVICE_LIST" {
 		return fmt.Errorf("%w: unsupported header, operation kind, driver protocol or target kind", ErrSchema)
 	}
 	if h.IssuerID == "" || h.TenantID == "" || h.ChangeToken == "" || h.Name == "" ||
 		h.Initiator == "" || h.ExecutionEpoch < 0 || h.ContractVersion < 1 ||
 		!validDigest(h.RequestDigest) || !validDigest(h.PlanDigest) || !validDigest(h.ContractDigest) ||
-		!validIntent(h.Intent.configIntent()) || !validLimits(h.ConfiguredLimits) || !validLimits(h.EffectiveLimits) {
+		!validLimits(h.ConfiguredLimits) || !validLimits(h.EffectiveLimits) {
 		return fmt.Errorf("%w: invalid header fields", ErrSchema)
 	}
 	if h.TargetCount < 1 || h.TargetCount > MaxTargets {
@@ -44,12 +51,43 @@ func (s *bodyState) readHeader(line []byte) error {
 		!oneOf(h.EvidenceState, "OPEN", "CLOSED") || h.Unsettled != (h.EvidenceState == "OPEN") {
 		return fmt.Errorf("%w: dispatch or evidence state", ErrSchema)
 	}
+	s.contractIntent = h.Intent
+	if config {
+		var intent Intent
+		if err := decodeCanonical(h.Intent, &intent); err != nil {
+			return err
+		}
+		raw, err := ledger.Canonical(intent.configIntent())
+		if err != nil {
+			return err
+		}
+		s.contractIntent = raw
+	}
+	if !validContractIntent(h.Kind, s.contractIntent) {
+		return fmt.Errorf("%w: invalid header intent", ErrSchema)
+	}
 	s.contracts = make(map[int64]struct{})
 	s.resolutions = make(map[int64]struct{})
 	return nil
 }
 
-func validIntent(i ConfigIntent) bool {
+func validContractIntent(kind string, raw []byte) bool {
+	if kind == "ota.assign" {
+		var i OTAIntent
+		if decodeCanonical(raw, &i) != nil {
+			return false
+		}
+		id, err := strconv.ParseInt(i.ArtifactID, 10, 64)
+		return err == nil && id > 0 && strconv.FormatInt(id, 10) == i.ArtifactID &&
+			core.ValidateToken(i.ArtifactToken) == nil && validDigest(i.Digest) &&
+			i.Component != "" && len(i.Component) <= 64 && i.MaxInFlight >= 1 && i.MaxInFlight <= 1000 &&
+			(i.MinimumTrust == ota.TrustSigned && core.ValidateToken(i.SignerToken) == nil ||
+				i.MinimumTrust == ota.TrustUnverified && i.SignerToken == "")
+	}
+	var i ConfigIntent
+	if decodeCanonical(raw, &i) != nil {
+		return false
+	}
 	if i.Key == "" || strings.TrimSpace(i.Key) != i.Key || len(i.Key) > 256 || (i.OverrideAll && !i.Reverse) || (i.Unset && i.Reverse) {
 		return false
 	}
@@ -105,7 +143,7 @@ func (s *bodyState) addContract(c Contract) error {
 		return fmt.Errorf("%w: contract order", ErrSchema)
 	}
 	b := c.Body
-	if b.V != Version || b.Kind != s.header.Kind || !validIntent(b.Intent) || !validLimits(b.Safety) ||
+	if b.V != Version || b.Kind != s.header.Kind || !validContractIntent(b.Kind, b.Intent) || !validLimits(b.Safety) ||
 		b.Approval.Kind != "HUMAN_DIRECT" || b.Approval.PolicyVersion != 1 ||
 		c.ApprovalKind != b.Approval.Kind || c.PolicyVersion != b.Approval.PolicyVersion || c.ProposedBy == "" {
 		return fmt.Errorf("%w: invalid contract fields", ErrSchema)
@@ -123,7 +161,7 @@ func (s *bodyState) addContract(c Contract) error {
 		return fmt.Errorf("%w: contract digest", ErrIntegrity)
 	}
 	if c.Version == s.header.ContractVersion {
-		if c.Digest != s.header.ContractDigest || !reflect.DeepEqual(b.Intent, s.header.Intent.configIntent()) {
+		if c.Digest != s.header.ContractDigest || !bytes.Equal(b.Intent, s.contractIntent) {
 			return fmt.Errorf("%w: active contract differs from header", ErrIntegrity)
 		}
 		s.hasActiveContract = true
@@ -150,7 +188,13 @@ func (s *bodyState) addTarget(t Target) error {
 		(t.EvidenceBasis != nil && !oneOf(*t.EvidenceBasis, "REPORT_LOG", "LATEST_STATE")) {
 		return fmt.Errorf("%w: target outcome", ErrSchema)
 	}
-	if s.header.EvidenceState == "CLOSED" && t.Posting == "POSTED" &&
+	if s.header.Kind == "ota.assign" {
+		if err := s.checkOTATarget(t); err != nil {
+			return err
+		}
+	} else if t.OTAAssignmentToken != nil || t.OTAAttemptToken != nil || t.OTAReason != nil {
+		return fmt.Errorf("%w: OTA fields on a config target", ErrSchema)
+	} else if s.header.EvidenceState == "CLOSED" && t.Posting == "POSTED" &&
 		(t.Settlement == nil || (*t.Settlement == "AMBIGUOUS" && !t.Redacted)) {
 		return fmt.Errorf("%w: closed evidence has an unsettled target", ErrSchema)
 	}
@@ -158,6 +202,50 @@ func (s *bodyState) addTarget(t Target) error {
 		s.resolutions[*t.ResolutionEvent] = struct{}{}
 	}
 	s.counts.Targets++
+	return nil
+}
+
+func (s *bodyState) checkOTATarget(t Target) error {
+	hasRefs := t.OTAAssignmentToken != nil || t.OTAAttemptToken != nil
+	if t.Redacted {
+		if hasRefs || t.OTAReason != nil || t.EvidenceRevision != nil {
+			return fmt.Errorf("%w: redacted OTA target has attempt evidence", ErrSchema)
+		}
+		return nil
+	}
+	posted := t.Posting == string(ledger.PostingPosted)
+	// A reservation the update service never answered becomes a posted, ambiguous line with no
+	// attempt at all; only that reason may stand without references.
+	unanswered := posted && !hasRefs && t.EvidenceRevision == nil && t.ReasonCode != nil && *t.ReasonCode == "OTA_HANDOFF_UNANSWERED" &&
+		t.Settlement != nil && oneOf(*t.Settlement, "AMBIGUOUS", "RESOLVED_CONFIRMED", "RESOLVED_FAILED")
+	if posted && !unanswered {
+		if t.OTAAssignmentToken == nil || t.OTAAttemptToken == nil ||
+			core.ValidateToken(*t.OTAAssignmentToken) != nil || core.ValidateToken(*t.OTAAttemptToken) != nil {
+			return fmt.Errorf("%w: posted OTA target requires exact attempt references", ErrSchema)
+		}
+	} else if hasRefs || t.EvidenceRevision != nil {
+		return fmt.Errorf("%w: unposted OTA target has attempt evidence", ErrSchema)
+	}
+	var state ota.State
+	if t.ReasonCode != nil {
+		state = ota.State(*t.ReasonCode)
+	}
+	// A posted line with no readable status for a week is handed to a person with no evidence revision at
+	// all; its reason code says why, and only an ambiguous or person-resolved line may carry it.
+	unreadable := t.EvidenceRevision == nil && t.ReasonCode != nil && *t.ReasonCode == "OTA_STATUS_UNREADABLE" &&
+		t.Settlement != nil && oneOf(*t.Settlement, "AMBIGUOUS", "RESOLVED_CONFIRMED", "RESOLVED_FAILED")
+	if (t.EvidenceRevision != nil && (*t.EvidenceRevision < 0 || !state.Valid())) ||
+		(t.Settlement != nil && t.EvidenceRevision == nil && !unreadable && !unanswered) {
+		return fmt.Errorf("%w: invalid OTA attempt version or result", ErrSchema)
+	}
+	// A person's verdict on an ambiguous line (RESOLVED_*, with its resolution event) closes it while the
+	// device's last evidence stays UNKNOWN: the verdict, not the attempt, is what settles it.
+	resolved := t.Settlement != nil && t.ResolutionEvent != nil &&
+		(*t.Settlement == "RESOLVED_CONFIRMED" || *t.Settlement == "RESOLVED_FAILED")
+	if s.header.EvidenceState == "CLOSED" && (t.Posting == string(ledger.PostingDispatching) ||
+		posted && (t.Settlement == nil || *t.Settlement == string(ledger.SettlementAmbiguous) || !resolved && !state.Terminal())) {
+		return fmt.Errorf("%w: closed evidence has an unresolved OTA target", ErrSchema)
+	}
 	return nil
 }
 

@@ -586,7 +586,7 @@ func (b ClusterBinding) describe() string {
 	if b.Cluster != "" {
 		return b.Cluster
 	}
-	return "(context " + b.KubeContext + ")"
+	return "(context " + operatorValue(b.KubeContext) + ")"
 }
 
 // Describe is describe for callers outside this package.

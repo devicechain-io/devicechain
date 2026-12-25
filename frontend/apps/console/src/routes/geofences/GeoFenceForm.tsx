@@ -5,6 +5,7 @@
 // name, description, one state object, one submit, inline error banner) and adds
 // the drawing surface, which is the only part that is not generic.
 
+import { Disclosure } from '@/components/ui/disclosure';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -309,8 +310,7 @@ export function GeoFenceForm({
         </div>
       </FormField>
 
-      <details className="rounded-md border px-3 py-2">
-        <summary className="cursor-pointer text-sm">{t('entities:geofenceBasemap')}</summary>
+      <Disclosure className="rounded-md border px-3 py-2" keepMounted summary={t('entities:geofenceBasemap')}>
         <div className="mt-3 space-y-3">
           <FormField
             label={t('entities:geofenceTileUrl')}
@@ -343,7 +343,7 @@ export function GeoFenceForm({
             </p>
           )}
         </div>
-      </details>
+      </Disclosure>
 
       <div className="flex gap-2">
         <Button

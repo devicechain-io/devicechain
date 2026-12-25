@@ -339,6 +339,9 @@ func TestValidateSeedClients(t *testing.T) {
 		Scopes: []string{"read-only"}, SecretHash: aBcryptHash(t),
 	}
 	assert.NoError(t, base(ok).Validate(), "a well-formed confidential seed client is valid")
+	console := ok
+	console.Scopes = []string{"openid"}
+	assert.Error(t, base(console).Validate())
 
 	pub := ok
 	pub.SecretHash = ""
@@ -679,5 +682,25 @@ func TestDeadLetterDurationBoundsAndDefaultsStillLoad(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Both hosts reach the browser: the issuer's is compared with the Origin header, which
+// omits a default port, and the callback's is copied into a Content-Security-Policy.
+func TestProviderLoginOrigins(t *testing.T) {
+	validate := func(issuer, callback string) error {
+		c := ProviderIdentity{Issuer: issuer, Login: &ProviderLogin{ClientID: "console", Callback: callback}}
+		return c.Validate()
+	}
+	const issuer, callback = "https://login.example", "https://console.example/cb"
+	assert.NoError(t, validate(issuer, callback))
+	assert.NoError(t, validate(issuer+":8443/um", "https://console.example:8443/cb?from=login"))
+	for _, host := range []string{
+		"", ":443", "login.example:443", "login.example:", "login.example:0443", "Login.example", "login.example;x", "login.example'x",
+		"login.example,x", "*.example", "-login.example", "login.example.", "user@login.example", "login.example:99999",
+	} {
+		assert.Error(t, validate("https://"+host, callback), "issuer %q", host)
+		assert.Error(t, (&ProviderIdentity{Issuer: "https://" + host}).Validate(), "issuer without login %q", host)
+		assert.Error(t, validate(issuer, "https://"+host+"/cb"), "callback %q", host)
 	}
 }

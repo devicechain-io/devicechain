@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	"encoding/json"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/glebarez/sqlite"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -31,11 +33,12 @@ func importWireCtx(t *testing.T) context.Context {
 	if err != nil {
 		t.Fatal(err)
 	}
+	controltest.Tables(t, db)
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&model.EntityGroupFacetRef{}, &model.Device{}, &model.DeviceAlias{}, &model.DeviceType{}, &model.DeviceProfile{},
-		&model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{}, &model.DeviceProfileActivation{}, &model.DeviceCredential{}, &model.ProvisioningProfile{}); err != nil {
+	if err := db.AutoMigrate(&model.EntityGroupFacetRef{}, &model.Device{}, &model.DeviceESIM{}, &model.DeviceAlias{}, &model.DeviceType{}, &model.DeviceProfile{},
+		&model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{}, &model.DeviceProfileActivation{}, &model.DeviceCredential{}, &model.DeviceReplacement{}, &model.ProvisioningProfile{}); err != nil {
 		t.Fatal(err)
 	}
 	api := keyedApi(db)
@@ -129,5 +132,36 @@ func TestImportDevicesRefusesMoreThanTheCapOnTheWire(t *testing.T) {
 	_, msg := execImport(t, ctx, map[string]any{"mode": "NONE", "dryRun": true, "rows": rows})
 	if !strings.Contains(msg, "1000") {
 		t.Fatalf("1001 rows: %q", msg)
+	}
+}
+
+// A later row that loses a deadlock does not hide the rows already created: the answer says how
+// many there are, and is not the STALE_WRITE of a write that stored nothing.
+func TestImportAbortedPartWaySaysWhatItCreated(t *testing.T) {
+	ctx := withAuthorities(importWireCtx(t), auth.DeviceWrite)
+	db := ctx.Value(gqlcore.ContextApiKey).(*model.Api).RDB.Database
+	devices := 0
+	if err := db.Callback().Create().Before("gorm:create").Register("test:abort", func(tx *gorm.DB) {
+		if tx.Statement.Table == "devices" {
+			if devices++; devices == 2 {
+				_ = tx.AddError(&pgconn.PgError{Severity: "ERROR", Code: "40P01", Message: "deadlock detected"})
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{}).Exec(ctx, wireImportDevices, "", map[string]any{
+		"mode": "NONE", "dryRun": false, "rows": []any{
+			map[string]any{"token": "d1", "deviceTypeToken": "sensor"},
+			map[string]any{"token": "d2", "deviceTypeToken": "sensor"},
+		}})
+	if len(res.Errors) != 1 {
+		t.Fatalf("errors: %v", res.Errors)
+	}
+	if msg := res.Errors[0].Message; !strings.Contains(msg, "stopped at row 2 after creating 1 devices") {
+		t.Errorf("message: %q", msg)
+	}
+	if code := res.Errors[0].Extensions["code"]; code != nil {
+		t.Errorf("code: %v", code)
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/attrprotocol"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"gorm.io/gorm"
@@ -193,21 +194,15 @@ const attributeOrphanSweepLockKey int64 = 0x6463_6f72_7068_616e // "dcorphan"
 // heads, with a loose index scan over each table's tenant_id index, so a pass costs one index
 // probe per tenant rather than a scan of the attribute tables.
 func (api *Api) SweepAllDeviceAttributeOrphans(ctx context.Context) error {
-	db := api.RDB.DB(core.WithSystemContext(ctx))
-	if db.Dialector.Name() != "postgres" {
+	if api.RDB.Database.Dialector.Name() != "postgres" {
 		return api.sweepAllDeviceAttributeOrphans(ctx)
 	}
-	return db.Connection(func(conn *gorm.DB) error {
-		var held bool
-		if err := conn.Raw("SELECT pg_try_advisory_lock(?)", attributeOrphanSweepLockKey).Scan(&held).Error; err != nil {
-			return err
-		}
-		if !held {
-			return nil // another replica is sweeping this pass
-		}
-		defer conn.Exec("SELECT pg_advisory_unlock(?)", attributeOrphanSweepLockKey)
-		return api.sweepAllDeviceAttributeOrphans(ctx)
+	// Old pods use the literal key, not a hash of a lock name. Contention
+	// remains a successful no-op for this task.
+	_, err := api.RDB.TryAdvisoryLockSession(ctx, attributeOrphanSweepLockKey, func(db *gorm.DB) error {
+		return api.sweepAllDeviceAttributeOrphans(context.WithValue(ctx, passSessionKey{api}, db))
 	})
+	return err
 }
 
 func (api *Api) sweepAllDeviceAttributeOrphans(ctx context.Context) error {
@@ -231,7 +226,7 @@ func (api *Api) sweepAllDeviceAttributeOrphans(ctx context.Context) error {
 // no row content. On PostgreSQL each table is walked one tenant at a time along an index that
 // leads with tenant_id (a loose index scan); elsewhere it is a plain DISTINCT.
 func (api *Api) attributeOrphanTenants(ctx context.Context) ([]string, error) {
-	db := api.RDB.DB(core.WithSystemContext(ctx))
+	db := api.passDB(core.WithSystemContext(ctx))
 	var tenants []string
 	for _, model := range []any{&EntityAttribute{}, &AttributeGeneration{}} {
 		var found []string
@@ -267,14 +262,15 @@ func (api *Api) SweepDeviceAttributeOrphans(ctx context.Context) error {
 	for _, table := range []string{"entity_attributes", "entity_attribute_generations"} {
 		for {
 			var removed int64
-			err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+			db := api.passDB(ctx)
+			err := db.Transaction(func(tx *gorm.DB) error {
 				if err := markAttributeOrphanSweep(tx); err != nil {
 					return err
 				}
 				var err error
-				removed, err = deleteAttributeOrphanBatch(tx, table)
+				removed, err = api.deleteAttributeOrphanBatch(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context), table)
 				return err
-			})
+			}, attributeActivationTx(db, attributeClaimsEnabled && table == "entity_attributes")...)
 			if err != nil {
 				return err
 			}
@@ -295,7 +291,7 @@ func markAttributeOrphanSweep(tx *gorm.DB) error {
 	return attrprotocol.Mark(tx)
 }
 
-func deleteAttributeOrphanBatch(tx *gorm.DB, table string) (int64, error) {
+func (api *Api) deleteAttributeOrphanBatch(tx *gorm.DB, route rdb.EvidencePlacement, table string) (int64, error) {
 	var result *gorm.DB
 	switch table {
 	case "entity_attributes":
@@ -316,7 +312,7 @@ func deleteAttributeOrphanBatch(tx *gorm.DB, table string) (int64, error) {
 		if len(ids) == 0 {
 			return 0, nil
 		}
-		if err := markAttributeCleanup(tx); err != nil {
+		if err := api.markAttributeCleanup(tx, route); err != nil {
 			return 0, err
 		}
 		// Selection and deletion share the marked transaction. Recheck the owner at deletion

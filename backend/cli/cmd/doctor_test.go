@@ -73,7 +73,7 @@ func TestDoctorJSONIsTheOnlyStdout(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &back); err != nil {
 		t.Fatalf("stdout is not one JSON document: %v\n%s", err, out)
 	}
-	if len(back.Checks) != len(bootstrap.DoctorCheckIDs) || back.Checks[7].Status != bootstrap.DoctorFail {
+	if back.Exit != 1 || len(back.Checks) != len(bootstrap.DoctorCheckIDs) || back.Checks[7].Status != bootstrap.DoctorFail {
 		t.Errorf("round trip = %+v", back)
 	}
 	if !strings.Contains(errOut, "negative control held") {

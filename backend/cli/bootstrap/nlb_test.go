@@ -39,7 +39,7 @@ func TestTheNLBSettingFollowsTheFlagAndTheServicesItWasAppliedTo(t *testing.T) {
 		if st.AWSNLB != mode {
 			t.Fatalf("installState dropped AWSNLB: %q", st.AWSNLB)
 		}
-		typed := fakeTypedWith(&cls)
+		typed := fakeTypedWith(&cls, ownNginx(t, st))
 		for _, s := range objs {
 			if _, err := typed.CoreV1().Services(s.Namespace).Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)

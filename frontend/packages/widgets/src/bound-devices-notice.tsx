@@ -8,6 +8,7 @@
 
 import type { BindParamIssue } from '@devicechain/dashboards';
 import { css, fontVar } from '@devicechain/widget-sdk';
+import { Button } from './controls/base';
 
 export interface BoundDevicesNoticeProps {
   title: string;
@@ -61,13 +62,13 @@ export function BoundDevicesNotice({ title, lines, dismissLabel, onDismiss, retr
       </ul>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
         {retryLabel && onRetry ? (
-          <button type="button" style={button} onClick={onRetry} data-testid="bound-devices-retry">
+          <Button type="button" style={button} onClick={onRetry} data-testid="bound-devices-retry">
             {retryLabel}
-          </button>
+          </Button>
         ) : null}
-        <button type="button" style={button} onClick={onDismiss} data-testid="bound-devices-dismiss">
+        <Button type="button" style={button} onClick={onDismiss} data-testid="bound-devices-dismiss">
           {dismissLabel}
-        </button>
+        </Button>
       </div>
     </div>
   );

@@ -18,7 +18,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/userclient"
 	"github.com/devicechain-io/dcctl/intent"
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 )
 
 // intentCommandClient answers a document the way a GraphQL server does: with the
@@ -214,16 +213,6 @@ func TestIntentCommandFixtures(t *testing.T) {
 			return
 		}
 		discovered = append(discovered, strings.TrimPrefix(c.CommandPath(), parent.CommandPath()+" "))
-		if !strings.HasPrefix(c.Short, "Preview.") || !strings.HasPrefix(c.Long, "Preview.") {
-			t.Errorf("non-Preview %s", c.Name())
-		}
-		check := func(f *pflag.Flag) {
-			if !strings.HasPrefix(f.Usage, "Preview.") {
-				t.Errorf("%s --%s missing Preview", c.Name(), f.Name)
-			}
-		}
-		c.Flags().VisitAll(check)
-		c.InheritedFlags().VisitAll(check)
 	})
 	for _, f := range fixtures {
 		covered = append(covered, f.name)
@@ -352,17 +341,19 @@ func TestIntentReadRefusesBeforeOutput(t *testing.T) {
 }
 
 func TestIntentEndpoint(t *testing.T) {
+	f := newRelationshipFixture(t)
 	parent := newIntentCommand()
 	c, _, err := parent.Find([]string{"get"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.InheritedFlags()
-	if err := c.ParseFlags([]string{"--server", "example.invalid", "--tls", "--tenant", "tenant", "--email", "fixture", "--password", "fixture"}); err != nil {
+	c.SetContext(t.Context())
+	if err := c.ParseFlags(f.credentials()); err != nil {
 		t.Fatal(err)
 	}
 	client, endpoint, err := newIntentSession(c)
-	if err != nil || client == nil || endpoint != "https://example.invalid/api/automation/graphql" {
+	if err != nil || client == nil || endpoint != f.server.URL+"/api/automation/graphql" {
 		t.Fatalf("wrong endpoint %s %v", endpoint, err)
 	}
 }

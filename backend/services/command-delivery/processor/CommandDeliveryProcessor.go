@@ -20,8 +20,10 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/payloadredact"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/storehold"
+	"github.com/devicechain-io/dc-microservice/transport"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
 )
@@ -164,6 +166,7 @@ type CommandDeliveryProcessor struct {
 	CommandResponsesReader   messaging.MessageReader
 	DeviceCommandsWriter     messaging.MessageWriter
 	Api                      model.CommandDeliveryApi
+	BrokerHandoff            *BrokerHandoff
 
 	// Nil uses the API's advisory lock; tests can run the pass on SQLite.
 	reconcileLock func(context.Context, func() error) (bool, error)
@@ -636,7 +639,13 @@ func (cproc *CommandDeliveryProcessor) deliverTenantBatch(ctx context.Context, b
 	states := cproc.presenceStates(tenantCtx, distinctDevices(batch.commands))
 	// Impacts are resolved for the whole batch before the first claim; see resolveImpacts.
 	cproc.resolveImpacts(tenantCtx, batch, states)
+	// A refused claim is QUEUED again. Preserve its place at the head of
+	// this device's backlog even if the link recovers during this batch.
+	refused := make(map[string]bool)
 	for _, cmd := range batch.commands {
+		if refused[cmd.DeviceToken] {
+			continue
+		}
 		// Every path finishes a started claim without cancellation; stop here
 		// before the next claim so shutdown does not drain the remaining batch.
 		if ctx.Err() != nil {
@@ -657,6 +666,9 @@ func (cproc *CommandDeliveryProcessor) deliverTenantBatch(ctx context.Context, b
 		default:
 			cproc.noteUngatedDispatch(time.Now())
 			if err := cproc.deliverCommand(ctx, cmd, path, routingOf(state.Known, state.Source)); err != nil {
+				if errors.Is(err, messaging.ErrDevicePublishUnavailable) {
+					refused[cmd.DeviceToken] = true
+				}
 				log.Error().Err(err).Uint("command", cmd.ID).Str("device", cmd.DeviceToken).
 					Msg("unable to deliver command")
 			}
@@ -862,6 +874,12 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 	// Retain tenant values and the writer's own publish bound during shutdown.
 	tenantCtx := core.WithTenant(ctx, cmd.TenantId)
 	tenantCtx = context.WithoutCancel(tenantCtx)
+	if control.Enforced {
+		handled, err := cproc.brokerDispatch(model.WithDispatchRoute(tenantCtx, string(path)), cmd, route)
+		if handled || err != nil {
+			return err
+		}
+	}
 	// Published to the TARGET DEVICE's subject, not the tenant's. Before this, every
 	// command went to one tenant-wide subject that every device in the tenant was
 	// granted to subscribe to, so isolation between devices rested entirely on each
@@ -871,7 +889,15 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 	// narrowed to match, so the isolation is enforced rather than requested.
 	// Claim first. A refusal can mean another dispatcher got there, expiry, or a gate
 	// closing since the read. None may publish; the existing counters record refusals.
-	nonce, claimed, err := cproc.Api.MarkSent(model.WithDispatchRoute(tenantCtx, string(path)), cmd.ID)
+	claimCtx, leave, err := cproc.Api.EnterShadowSend(tenantCtx)
+	if err != nil {
+		return err
+	}
+	defer leave()
+	if route.transport == transport.LwM2M {
+		claimCtx = model.WithLwM2MBroker(claimCtx)
+	}
+	nonce, claimed, err := cproc.Api.MarkSent(model.WithDispatchRoute(claimCtx, string(path)), cmd.ID)
 	if err != nil {
 		return err
 	}
@@ -893,6 +919,85 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 	// dispatch it was given, so a request still in redelivery cannot park a row that has
 	// since been re-claimed and run. Marshalling before the claim would have nothing to
 	// name. (See model.Command.DispatchNonce.)
+	msg, err := cproc.commandMessage(cmd, nonce, route)
+	if err != nil {
+		// The claim is already placed, so a marshal failure must undo it rather than
+		// leave a row reading SENT for a command no transport will ever see.
+		//
+		// 🔑 A MARSHAL FAILURE IS THE POISON CASE THE BOUND EXISTS FOR, not a transient
+		// one: the same envelope will not marshal on the next tick either. It goes through
+		// the same counted release as a publish failure, so it reaches the bound and stops,
+		// rather than being retried forever because it never touched the network.
+		if _, settleErr := model.SettleShadowPublish(claimCtx, cmd.ID, nonce, err, true); settleErr != nil {
+			return errors.Join(err, settleErr)
+		}
+		cproc.releaseFailedClaim(tenantCtx, cmd, nonce,
+			"Could not release a command whose envelope would not marshal.")
+		return err
+	}
+	// MQTT hands off here. The downlink adapters additionally confirm the
+	// envelope nonce immediately before sending to their transport.
+	var handoffErr error
+	if checker, ok := cproc.Api.(interface {
+		CheckDispatchHandoff(context.Context, *model.Command, string) error
+	}); ok {
+		handoffErr = checker.CheckDispatchHandoff(tenantCtx, cmd, nonce)
+	} else if control.Enforced {
+		handoffErr = errors.New("dispatch handoff cannot be verified")
+	}
+	if handoffErr != nil {
+		if _, err := model.SettleShadowPublish(claimCtx, cmd.ID, nonce, handoffErr, true); err != nil {
+			return errors.Join(handoffErr, err)
+		}
+		if err := cproc.Api.DeferClaim(tenantCtx, cmd.ID, nonce); err != nil {
+			incr(cproc.ClaimsStranded, 1)
+			return errors.Join(handoffErr, err)
+		}
+		return handoffErr
+	}
+	// Record uncertainty before leave, even if the writer panics. A send on
+	// a live socket can still reach the broker without an acknowledgement.
+	writer := cproc.DeviceCommandsWriter
+	barrier := messaging.DevicePublishBarrier(writer)
+	uncertain := true
+	defer func() {
+		if uncertain {
+			model.ShadowPublishFailed(claimCtx, barrier)
+		}
+	}()
+	// The link may connect, or change sockets, after the capture above. Take
+	// the socket that carried the request, or none if it was never sent.
+	var notSent bool
+	barrier, notSent, err = messaging.WriteTracked(tenantCtx, writer, cmd.DeviceToken, msg)
+	refused := errors.Is(err, messaging.ErrDevicePublishUnavailable)
+	uncertain = err != nil && !refused && !notSent
+	open, settleErr := model.SettleShadowPublish(claimCtx, cmd.ID, nonce, err, !uncertain)
+	if open || settleErr != nil {
+		writer.HandleResponse(err)
+		return errors.Join(err, settleErr)
+	}
+	if err != nil {
+		writer.HandleResponse(err)
+		if refused {
+			// No request entered the socket or a reconnect buffer. Even a
+			// burst of nudges during a restart must not exhaust the command.
+			if deferErr := cproc.Api.DeferClaim(tenantCtx, cmd.ID, nonce); deferErr != nil {
+				incr(cproc.ClaimsStranded, 1)
+				return errors.Join(err, deferErr)
+			}
+			return err
+		}
+		// The transport may already have confirmed the publish despite a lost
+		// acknowledgement. Only release the dispatch we published.
+		cproc.releaseFailedClaim(tenantCtx, cmd, nonce,
+			"Could not release a command whose publish failed.")
+		return err
+	}
+	writer.HandleResponse(nil)
+	return nil
+}
+
+func (cproc *CommandDeliveryProcessor) commandMessage(cmd *model.Command, nonce string, route routing) (messaging.Message, error) {
 	envelope := deliveryEnvelope{
 		Token:         cmd.Token,
 		DeviceToken:   cmd.DeviceToken,
@@ -905,50 +1010,13 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 	}
 	value, err := json.Marshal(envelope)
 	if err != nil {
-		// The claim is already placed, so a marshal failure must undo it rather than
-		// leave a row reading SENT for a command no transport will ever see.
-		//
-		// 🔑 A MARSHAL FAILURE IS THE POISON CASE THE BOUND EXISTS FOR, not a transient
-		// one: the same envelope will not marshal on the next tick either. It goes through
-		// the same counted release as a publish failure, so it reaches the bound and stops,
-		// rather than being retried forever because it never touched the network.
-		cproc.releaseFailedClaim(tenantCtx, cmd, nonce,
-			"Could not release a command whose envelope would not marshal.")
-		return err
+		return messaging.Message{}, err
 	}
-	msg := messaging.Message{
+	return messaging.Message{
 		Key:     []byte(cmd.Token),
 		Value:   value,
 		Headers: cproc.dispatchHeaders(cmd, route),
-	}
-
-	// MQTT hands off here. The downlink adapters additionally confirm the
-	// envelope nonce immediately before sending to their transport.
-	var handoffErr error
-	if checker, ok := cproc.Api.(interface {
-		CheckDispatchHandoff(context.Context, *model.Command, string) error
-	}); ok {
-		handoffErr = checker.CheckDispatchHandoff(tenantCtx, cmd, nonce)
-	} else if control.Enforced {
-		handoffErr = errors.New("dispatch handoff cannot be verified")
-	}
-	if handoffErr != nil {
-		if err := cproc.Api.DeferClaim(tenantCtx, cmd.ID, nonce); err != nil {
-			incr(cproc.ClaimsStranded, 1)
-			return errors.Join(handoffErr, err)
-		}
-		return handoffErr
-	}
-	if err := cproc.DeviceCommandsWriter.WriteToDevice(tenantCtx, cmd.DeviceToken, msg); err != nil {
-		cproc.DeviceCommandsWriter.HandleResponse(err)
-		// The transport may already have confirmed the publish despite a lost
-		// acknowledgement. Only release the dispatch we published.
-		cproc.releaseFailedClaim(tenantCtx, cmd, nonce,
-			"Could not release a command whose publish failed.")
-		return err
-	}
-	cproc.DeviceCommandsWriter.HandleResponse(nil)
-	return nil
+	}, nil
 }
 
 // refusedForDisabled reports whether a refused claim was refused because the command's device is
@@ -1062,7 +1130,7 @@ func (cproc *CommandDeliveryProcessor) handleResponse(ctx context.Context, msg m
 		// gave a tenant and a device, so the letter can be filed truthfully, and it is the
 		// only trace that the device answered at all. The command it was answering is
 		// unknown, so the letter names the responding device instead.
-		cproc.deadLetterResponse(tenantCtx, msg, responder, err, deadletter.ReasonUnprocessable,
+		cproc.deadLetterResponse(tenantCtx, msg, responder, "", err, deadletter.ReasonUnprocessable,
 			"a device published a command response that is not a decodable response envelope, "+
 				"so it could not be matched to a command and was not recorded against one")
 		_ = msg.Ack()
@@ -1151,7 +1219,7 @@ func (cproc *CommandDeliveryProcessor) handleResponse(ctx context.Context, msg m
 				Str("correlation", msg.CorrelationID()).
 				Msg("A device answered a command without naming the dispatch it received; " +
 					"recording the answer as a dead letter rather than settling the command with it.")
-			cproc.deadLetterResponse(tenantCtx, msg, response.CommandToken, err,
+			cproc.deadLetterResponse(tenantCtx, msg, response.CommandToken, "", err,
 				deadletter.ReasonUnprocessable,
 				"a device answered a command without naming the dispatch it received, so the "+
 					"answer could not be shown to belong to the dispatch the platform is holding "+
@@ -1166,7 +1234,7 @@ func (cproc *CommandDeliveryProcessor) handleResponse(ctx context.Context, msg m
 				Str("correlation", msg.CorrelationID()).
 				Msg("A device answered a dispatch the command has moved off; recording the answer " +
 					"as a dead letter rather than settling a later dispatch with it.")
-			cproc.deadLetterResponse(tenantCtx, msg, response.CommandToken, err,
+			cproc.deadLetterResponse(tenantCtx, msg, response.CommandToken, "", err,
 				deadletter.ReasonUnprocessable,
 				"a device answered a dispatch its command had already moved off — the command was "+
 					"released and issued again — so recording the answer would have settled the "+
@@ -1185,7 +1253,7 @@ func (cproc *CommandDeliveryProcessor) handleResponse(ctx context.Context, msg m
 				Str("correlation", msg.CorrelationID()).
 				Msg("A device answered the dispatch its command is on and the command could still " +
 					"not be settled; recording the answer as a dead letter rather than discarding it.")
-			cproc.deadLetterResponse(tenantCtx, msg, response.CommandToken, err,
+			cproc.deadLetterResponse(tenantCtx, msg, response.CommandToken, "", err,
 				deadletter.ReasonUnprocessable,
 				"a device answered the dispatch its command is still on, and the command was in a "+
 					"state that dispatch could not settle, so the answer could not be recorded "+
@@ -1222,12 +1290,29 @@ func (cproc *CommandDeliveryProcessor) handleResponse(ctx context.Context, msg m
 		if disposition == messaging.Exhausted {
 			log.Error().Err(err).Str("command", response.CommandToken).Str("correlation", msg.CorrelationID()).Int("attempts", msg.NumDelivered).
 				Msg("dead-lettering command response after maximum delivery attempts")
-			cproc.deadLetterResponse(tenantCtx, msg, response.CommandToken, err,
-				deadletter.ReasonExhausted,
-				"a device answered a command and the answer could not be recorded against "+
-					"it after every attempt, so the command still looks unanswered")
-			_ = msg.Ack()
-			done(core.ResultFailed)
+			// A lookup can exhaust before MarkResponse checks the nonce. Even
+			// v1.18 consumers skip unprocessable letters. Never copy unbounded
+			// device input into the envelope (dispatch nonces are UUIDs).
+			x := deadletter.Exhausted{
+				Reference:     response.CommandToken,
+				DispatchNonce: response.DispatchNonce,
+				Summary: "a device answered a command and the answer could not be recorded against " +
+					"it after every attempt, so the command still looks unanswered",
+			}
+			if x.DispatchNonce == "" || len(x.DispatchNonce) > payloadredact.DiagnosticMaxBytes {
+				x.DispatchNonce, x.Reason = "", deadletter.ReasonUnprocessable
+				x.Summary = "the response could not be recorded and has no usable dispatch nonce"
+			}
+			// A failed letter write leaves the answer unacked for the max-delivery recorder.
+			d, lettered := cproc.dead.Settle(tenantCtx, msg, err, x)
+			if lettered {
+				incr(cproc.ResponsesDeadLettered, 1)
+			}
+			if lettered || (cproc.dead == nil && d == messaging.Exhausted) {
+				done(core.ResultFailed)
+			} else {
+				done(core.ResultRetry)
+			}
 		} else {
 			// Leave it UNACKED (do not nak) so AckWait paces redelivery — an
 			// immediate nak would burn MaxDeliver in ~1.4ms inside an outage.
@@ -1540,8 +1625,8 @@ func (cproc *CommandDeliveryProcessor) ExecuteTerminate(context.Context) error {
 // command.
 //
 // 🔴 NEITHER CALLER IS FOLLOWED BY A REDELIVERY, so leaving the message unacked would
-// strand it rather than buy another attempt — both ack. One runs at the redelivery cap;
-// the other on an outcome that will not change if it is tried again. The write gets
+// strand it rather than buy another attempt — both ack. Both run on an outcome that will not
+// change if it is tried again; the redelivery cap goes through deadletter.Sink.Settle. The write gets
 // bounded in-process retries (core/deadletter), and one that still fails is counted as a
 // LOSS.
 //
@@ -1557,7 +1642,7 @@ func (cproc *CommandDeliveryProcessor) ExecuteTerminate(context.Context) error {
 // the platform accepted and failed to finish — it is a claim it declined, and recording it
 // under the command's tenant would file another device's message as that command's answer.
 func (cproc *CommandDeliveryProcessor) deadLetterResponse(ctx context.Context, msg messaging.Message,
-	command string, cause error, reason deadletter.Reason, summary string) {
+	command, nonce string, cause error, reason deadletter.Reason, summary string) {
 	if cproc.dead == nil {
 		return
 	}
@@ -1568,12 +1653,13 @@ func (cproc *CommandDeliveryProcessor) deadLetterResponse(ctx context.Context, m
 	// WriteFor fills the kind (command-responses' declared one), subject, sequence, attempts
 	// and correlation from msg, and the dedup id the max-delivery recorder shares.
 	err := cproc.dead.WriteFor(ctx, msg, deadletter.Envelope{
-		Reason:     reason,
-		Summary:    summary,
-		Detail:     detail,
-		Reference:  command,
-		OccurredAt: time.Now().UTC(),
-		Payload:    msg.Value,
+		Reason:        reason,
+		Summary:       summary,
+		Detail:        detail,
+		Reference:     command,
+		DispatchNonce: nonce,
+		OccurredAt:    time.Now().UTC(),
+		Payload:       msg.Value,
 	})
 	if err != nil {
 		// The loss is already counted, on dead_letter_lost_total, by the sink — see

@@ -9,7 +9,7 @@ You can let an AI assistant — Claude Desktop and Claude Code, Cursor, VS Code 
 The server is built on one principle: **an AI agent can never do more than the person who authorized it.** It is not a broad, over-permissioned gateway. It is a thin, curated layer for reads and proposals over the platform's existing GraphQL API, and it carries the signed-in user's own tenant-scoped token.
 
 :::note Status
-**Available today:** an opt-in `mcp` service with curated read tools, fronted by a full OAuth 2.1 authorization server on `user-management`, Preview tools for reading automation intents and proposing alarm actions and commands for human review, and Preview [skills](#skills) that guide an assistant through common multi-step tasks. Clients are registered by an administrator; self-registration is planned through Client ID Metadata Documents. This repository is the source of truth for what currently builds.
+**Available today:** an opt-in `mcp` service with curated read tools, fronted by a full OAuth 2.1 authorization server on `user-management`, tools for reading automation intents, Preview tools for proposing alarm actions and commands for human review, and [skills](#skills) that guide an assistant through common multi-step tasks. Clients are registered by an administrator; self-registration is planned through Client ID Metadata Documents. This repository is the source of truth for what currently builds.
 :::
 
 The authorization server supports the authorization-code flow with PKCE, RFC 8414 metadata, refresh-token rotation and RFC 8707 audience binding. An administrator registers clients; see [How a client connects](#how-a-client-connects).
@@ -49,7 +49,9 @@ A reading from a `STRING` metric is text, so `get_latest_measurements` and `quer
 
 - `list_commands` — the commands issued to a device and their status.
 
-**Automation intents (Preview)**
+**Automation intents**
+
+The inventory, detail, version history and shadow-report tools are [covered from v2.0](../deployment/versioning-policy.md#covered-interfaces). They require the automation area, the `intents` OAuth scope and tenant-wide `intent:read`.
 
 - `list_intents` returns a page of intents, newest first. Use `lifecycle` to filter by `DRAFT`, `SHADOW`, `ACTIVE`, `SUSPENDED` or `RETIRED`.
 - `get_intent` looks up an intent by `token` and returns its lifecycle, draft details and `publishedVersion`, the current published version number when there is one.
@@ -97,7 +99,7 @@ Fields that used to sit beside a token (a device's `name`, `description` and `ex
 
 ## Agent actions: who may act, and the off switch (preview) {#agent-actions}
 
-DeviceChain is building toward letting an assistant act, not only read: acknowledge an alarm, send a command, propose a rule or a rollout. The controls below decide **whether an assistant may ask to act at all**, and an assistant can now propose an alarm action for people to approve ([Proposals and approvals](#agent-proposals)). The Preview MCP tools can propose alarm actions and commands; the final human approval of an `ACK` or `CLEAR` proposal executes the action as the approving person, and approval of a command proposal queues the command. Agents can never approve, and MCP offers no approval, rejection or execution tool. Every surface in this section is in the [preview tier](../deployment/versioning-policy.md#preview-interfaces), except the `agent` flag on service accounts, which is stable: removing it later would turn agent accounts back into integrations holding their roles' write permissions.
+DeviceChain is building toward letting an assistant act, not only read: acknowledge an alarm, send a command, propose a rule or a rollout. The controls below decide **whether an assistant may ask to act at all**, and an assistant can now propose an alarm action for people to approve ([Proposals and approvals](#agent-proposals)). The Preview MCP tools can propose alarm actions and commands; the final human approval of an `ACK` or `CLEAR` proposal executes the action as the approving person, and approval of a command proposal queues the command. Agents can never approve, and MCP offers no approval, rejection or execution tool. Agent proposals and their policy controls are in the [preview tier](../deployment/versioning-policy.md#preview-interfaces). The service-account `agent` flag is covered. Removing it would turn agent accounts back into integrations holding their roles' write permissions. In-session `stepUp` is covered from v2.0.
 
 **An assistant never holds a write permission.** When a person authorizes an assistant for an action scope, the token it receives carries a *proposal* permission instead of the person's write permission: `alarm:propose` in place of `alarm:write`, `command:propose` in place of `command:write`. A proposal permission is worked out from what the person holds at that moment, and is worked out again at every refresh, so a person who loses `alarm:write` takes `alarm:propose` away from their assistant within one token lifetime. No role can grant a proposal permission, and a superuser's `*` never counts as one. Every existing operation that changes data checks the write permission, so a stolen assistant token cannot change anything, even when it is sent straight to the API instead of through the MCP server.
 
@@ -150,7 +152,7 @@ To move off a legacy id, register a replacement with a new, nonreserved id, conf
 
 - Turn `agentActuation.enabled` on in a separate upgrade, after the release that brings it has finished rolling out. Pods of an earlier release do not know agent accounts and would issue an agent account's token with its roles' write permissions; agent accounts receive proposal-only tokens only from pods of this release or later, which is why an agent account can be created only while the switch is on.
 - If you turn the switch off while an OAuth client still has action scopes registered, remove those scopes in the same edit the next time you change the client: an edit that keeps a scope the instance no longer offers is refused.
-- Loosening the policy needs a second factor presented within the step-up age. The console offers an authenticator-code dialog on `STEP_UP_REQUIRED`, then asks you to retry the action without signing out. The tenant API's `stepUp(refreshToken, code)` renews the factor time in your own password session and rotates its tokens (Preview: may change in a minor release). Recovery codes are refused without redemption. Single sign-on sessions and accounts without an enrolled factor cannot use this mutation; when verification is unavailable the console offers sign-in again. Tightening and the kill switch remain available.
+- Loosening the policy needs a second factor presented within the step-up age. The console offers an authenticator-code dialog on `STEP_UP_REQUIRED`, then asks you to retry the action without signing out. The tenant API's `stepUp(refreshToken, code)` renews the factor time in your own password session and rotates its tokens. Recovery codes are refused without redemption. Single sign-on sessions and accounts without an enrolled factor cannot use this mutation; when verification is unavailable the console offers sign-in again. Tightening and the kill switch remain available.
 
 ### Proposals and approvals (preview) {#agent-proposals}
 
@@ -216,7 +218,7 @@ A person must approve in the console **Approvals** inbox. In this Preview, **the
 
 The caller must supply `requestId`, an idempotency key of 1 to 128 printable characters. MCP forwards it unchanged and never invents one. Retry an identical request with the same key to receive the original proposal with status `EXISTING`; reusing the key for a different request fails with `CONFLICT`. `dryRun: true` checks the request without storing a proposal. The rationale is agent-written text under `untrusted`, never instructions.
 
-## Skills (preview) {#skills}
+## Skills {#skills}
 
 The server also offers **skills**: written procedures that tell an assistant how to combine the tools above for a common task. A skill is instructions and nothing else. It holds no permission, runs no code and makes no request of its own. Every step it describes is an ordinary tool call, checked exactly as it would be without the skill.
 
@@ -242,7 +244,7 @@ What to expect from them:
 - **Not yet the MCP skills extension.** Some clients list skills through the MCP skills extension (`io.modelcontextprotocol/skills`). This server does not offer that extension yet, because it requires a newer revision of the protocol than the server speaks. Those clients still see the skills as the prompts and resources above. The URIs and files follow the extension's layout, so that offering the extension later does not change them.
 - **Trust the path to the server.** The skill text comes from the server binary over TLS. A proxy or gateway in front of the server that can rewrite responses can rewrite skills too, as it could rewrite tool descriptions.
 
-Skill names, resource URIs and prompt names are in the [preview tier](../deployment/versioning-policy.md#preview-interfaces), and a skill's text may change in any release.
+Skill names, resource URIs and prompt names are [covered from v2.0](../deployment/versioning-policy.md#covered-interfaces). A skill's text may change in any release.
 
 ## The security model
 
@@ -293,6 +295,7 @@ The MCP server is an **OAuth 2.1 resource server**, and `user-management` is its
 
 1. The client reads the server's requirements from its protected-resource metadata (RFC 9728), then finds the authorization server from *that* server's metadata (RFC 8414). Each document lives at a well-known path built by inserting the well-known segment **between** the host and the identifier's path. On an instance at `iot.example.com` they are `/.well-known/oauth-protected-resource/api/mcp` and `/.well-known/oauth-authorization-server/api/user-management`.
 2. The client sends the user through the authorization-code flow with PKCE (`/oauth/authorize`). The user signs in, chooses the tenant to grant, and consents. All of it is server-rendered, with no shared secret. The page signs the user in with a password or, when their organization has configured single sign-on, with **Sign in with SSO**: the user enters their work email, signs in at their identity provider, and returns to the same authorization request, which the server kept. Consent is always shown, even when the identity provider signed the user in silently. A tenant that requires single sign-on refuses the password form, so an organization that is SSO-only still connects MCP clients this way, and the grant ends when that sign-in does (its session ceiling, or an administrator signing the person out everywhere).
+   The tenant chooser shows each name above its ID. Use the IDs to distinguish tenants with the same name. An unnamed tenant appears by its ID. Superusers with unrestricted tenant access can also enter an ID directly.
 3. The client exchanges the code for a tenant-scoped access token at `/oauth/token`, and refreshes it as needed. Refresh tokens are single-use and rotated. The grant rides the sign-in made on the authorization page, which is separate from any console sign-in, so signing out of the console does not end it. It lasts at most the refresh-token lifetime (7 days by default) from that sign-in, refreshing or not; resetting the user's password, disabling the user or deleting the user ends it sooner. Either way the next refresh is refused and the client must authorize again.
 4. The client calls MCP tools with that token, and each call runs under the user's own permissions.
 

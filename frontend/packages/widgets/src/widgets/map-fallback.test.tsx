@@ -31,6 +31,7 @@ vi.mock('maplibre-gl', () => {
 });
 
 import { type LocationStreamState, WidgetSelectProvider } from '@devicechain/widget-sdk';
+import { OpenBoardContext } from '../board-navigation';
 import { MapRuntimeProvider, type MapRuntime } from '../map-runtime-context';
 import { MapWidget } from './map';
 
@@ -149,6 +150,21 @@ describe('MapWidget — the renderer could not be loaded', () => {
 });
 
 describe('MapWidget — the plain panel is selectable too', () => {
+  it('opens the authored board for the clicked marker instead of selecting a local slot', async () => {
+    const openBoard = vi.fn();
+    const select = vi.fn();
+    render(
+      <OpenBoardContext.Provider value={openBoard}>
+        <WidgetSelectProvider select={select}>
+          <MapWidget widget={widget({ openBoard: 'machine-detail', openBoardSlot: 'device', selectionTarget: 'machine' })} data={twoDevices()} />
+        </WidgetSelectProvider>
+      </OpenBoardContext.Provider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /Open board.*truck-4/i }));
+    expect(openBoard).toHaveBeenCalledWith({ boardToken: 'machine-detail', slot: 'device', deviceToken: 'truck-4' });
+    expect(select).not.toHaveBeenCalled();
+  });
+
   it('a marker click re-points the target slot when the author named one', async () => {
     const select = vi.fn();
     render(

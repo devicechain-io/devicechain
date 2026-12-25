@@ -18,6 +18,10 @@ import (
 
 // Keep PostgreSQL statement ordering in the ordinary gate. The tagged tests
 // exercise the actual conflicting locks and the guard's DCC01 verdict.
+// stubIsolation is what the stubbed stage lock reports as the transaction's
+// isolation level.
+var stubIsolation = "read committed"
+
 func recordControlSQL(t *testing.T, e *postEnv) *[]string {
 	t.Helper()
 	db := e.api.RDB.Database
@@ -41,8 +45,6 @@ func recordControlSQL(t *testing.T, e *postEnv) *[]string {
 	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("test:control-sql", func(tx *gorm.DB) {
 		q := tx.Statement.SQL.String()
 		switch q {
-		case `LOCK TABLE "device-management".control_activation_stages IN SHARE MODE NOWAIT`:
-			calls = append(calls, "lock stage")
 		case "SELECT pg_advisory_xact_lock_shared(?)":
 			if tx.Statement.Vars[0] == controlClaimsKey("acme") {
 				calls = append(calls, "lock claims")
@@ -58,6 +60,19 @@ func recordControlSQL(t *testing.T, e *postEnv) *[]string {
 		tx.Statement.Vars = nil
 	}))
 	require.NoError(t, db.Callback().Row().Before("gorm:row").Register("test:control-clock", func(tx *gorm.DB) {
+		if strings.Contains(tx.Statement.SQL.String(), "pg_try_advisory_xact_lock_shared") {
+			require.Equal(t, []any{"acme"}, tx.Statement.Vars)
+			calls = append(calls, "lock stage")
+			tx.Statement.SQL.Reset()
+			tx.Statement.SQL.WriteString("SELECT 1 AS acquired, ? AS isolation")
+			tx.Statement.Vars = []any{stubIsolation}
+		}
+		if sql := tx.Statement.SQL.String(); strings.HasPrefix(sql, "WITH policy AS MATERIALIZED") {
+			calls = append(calls, "read shadow")
+			tx.Statement.SQL.Reset()
+			_, _ = strings.NewReplacer(" FOR SHARE", "", "current_setting('transaction_isolation')", "'"+stubIsolation+"'").
+				WriteString(&tx.Statement.SQL, sql)
+		}
 		if strings.Contains(tx.Statement.SQL.String(), "clock_timestamp()") {
 			tx.Statement.SQL.Reset()
 			tx.Statement.SQL.WriteString("SELECT created_at FROM fleet_operations LIMIT 1")
@@ -74,12 +89,32 @@ func recordControlSQL(t *testing.T, e *postEnv) *[]string {
 func TestClaimsStageFenceBeforeFirstPolicy(t *testing.T) {
 	e := claimsPost(t)
 	require.NoError(t, e.api.RDB.DB(e.ctx).Where("tenant_id = ?", "acme").Delete(&controljournal.Policy{}).Error)
+	for _, row := range []any{&controlOwner{}, &controlRelease{}} {
+		require.NoError(t, e.api.RDB.DB(e.ctx).Where("tenant_id = ?", "acme").Delete(row).Error)
+	}
 	calls := recordControlSQL(t, e)
 	require.NoError(t, e.api.RDB.DB(e.ctx).Transaction(func(tx *gorm.DB) error {
-		_, err := attributeActivation(tx)
+		_, err := e.api.attributeActivation(tx, e.api.RDB.EvidencePlacementOf(e.ctx))
 		return err
 	}))
-	require.Equal(t, []string{"lock stage", "read stage"}, *calls)
+	require.Equal(t, []string{"lock stage", "read shadow"}, *calls)
+}
+
+// The guard refuses a SHARED write outside READ COMMITTED; the Go reader must
+// not authorize one either, nor read a pre-transition snapshot as SHADOW.
+func TestClaimsActivationRequiresReadCommitted(t *testing.T) {
+	e := claimsPost(t)
+	recordControlSQL(t, e)
+	t.Cleanup(func() { stubIsolation = "read committed" })
+	for _, level := range []string{"repeatable read", "serializable"} {
+		stubIsolation = level
+		_, err := activationForTest(e)
+		require.ErrorIs(t, err, errControlDeferred, level)
+	}
+	stubIsolation = "read committed"
+	active, err := activationForTest(e)
+	require.NoError(t, err)
+	require.True(t, active.Verified)
 }
 
 func TestClaimsWriterPostgresBoundary(t *testing.T) {
@@ -100,7 +135,7 @@ func TestClaimsWriterPostgresBoundary(t *testing.T) {
 	})
 	require.ErrorIs(t, err, stop)
 	require.ErrorIs(t, err, errControlDeferred)
-	require.Equal(t, []string{"lock stage", "read stage", "lock claims", "marker"}, *calls)
+	require.Equal(t, []string{"lock stage", "read shadow", "read stage", "lock claims", "marker"}, *calls)
 }
 
 func TestClaimsDeviceDeleteRespectsPrepare(t *testing.T) {
@@ -141,10 +176,10 @@ func TestClaimsPostgresCleanup(t *testing.T) {
 					if err := lockDeviceAttributes(e.ctx, tx, e.dev.ID); err != nil {
 						return err
 					}
-					return deleteEntityAttributesOnTx(tx, entity.TypeDevice, e.dev.ID)
+					return e.api.deleteEntityAttributesOnTx(tx, e.api.RDB.EvidencePlacementOf(e.ctx), entity.TypeDevice, e.dev.ID)
 				}))
 			}
-			require.Equal(t, []string{"lock stage", "read stage", "marker", "delete"}, *calls)
+			require.Equal(t, []string{"lock stage", "read shadow", "read stage", "marker", "delete"}, *calls)
 			_, found := attrOf(t, e)
 			require.False(t, found)
 		})

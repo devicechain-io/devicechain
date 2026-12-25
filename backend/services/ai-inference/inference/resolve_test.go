@@ -103,6 +103,11 @@ func newHarnessWithRate(t *testing.T, facts TenantFactsReader, rate RateGate) (*
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	return newHarnessOn(t, db, facts, rate)
+}
+
+func newHarnessOn(t *testing.T, db *gorm.DB, facts TenantFactsReader, rate RateGate) (*Resolver, *model.Api, context.Context) {
+	t.Helper()
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
 	// The real shipped chain, not a list of migrations named here: an enumeration drifts

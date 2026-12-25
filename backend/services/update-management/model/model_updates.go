@@ -52,6 +52,7 @@ type UpdateAssignment struct {
 	// DeviceIncarnation binds the assignment to one device-management row. NULL marks
 	// legacy assignments and permits writes from older pods during rolling upgrades.
 	DeviceIncarnation sql.NullInt64 `gorm:"type:bigint"`
+	UnitGeneration    sql.NullInt64 `gorm:"type:bigint;<-:create"`
 }
 
 // ScopedBy admits members limited to part of the tenant (ADR-081) to READ the assignments
@@ -192,7 +193,8 @@ type UpdateAssignmentView struct {
 	// Pin is the signature the assignment is pinned to and the signer that made it. It is nil when
 	// the assignment pins none, and ALSO nil when it pins one that could not be read: the two are
 	// told apart by Assignment.SignatureId, and only the first may be sent as UNVERIFIED.
-	Pin *SignaturePin
+	Pin         *SignaturePin
+	issuerScope issuerScope
 }
 
 // SignaturePin is a pinned signature with the signer row that gives it meaning.

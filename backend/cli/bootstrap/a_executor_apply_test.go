@@ -191,7 +191,7 @@ func stubExecutorClients(t *testing.T, dyn dynamic.Interface, typed *kubefake.Cl
 }
 
 func allowExecutorReviews(typed *kubefake.Clientset, allow func(*authorizationv1.SelfSubjectAccessReview) bool) {
-	typed.PrependReactor("create", "selfsubjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&typed.Fake, "create", "selfsubjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		request := a.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview).DeepCopy()
 		request.Status.Allowed = allow(request)
 		return true, request, nil
@@ -327,7 +327,7 @@ func TestExecutorEnrollmentRefusalsPrecedeEveryApply(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dyn := executorTestDynamic()
 			if name == "missing escrow" {
-				u := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": "core.devicechain.io/v1beta1", "kind": "Instance", "metadata": map[string]interface{}{"name": "prod"}}}
+				u := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": "core.devicechain.io/v1", "kind": "Instance", "metadata": map[string]interface{}{"name": "prod"}}}
 				if err := dyn.Tracker().Create(instanceGVR, u, ""); err != nil {
 					t.Fatal(err)
 				}
@@ -414,7 +414,7 @@ func TestUpgradeCallsPendingOperationRefusalBeforeReadingDeclaration(t *testing.
 	}
 }
 
-func TestDestroyWarnsAndContinuesForPendingOperations(t *testing.T) {
+func TestDestroyRefusesPendingOperations(t *testing.T) {
 	rig := newTeardownRig(t, nil, []string{"acme"}, "acme")
 	previous := pendingOperationForDestroy
 	t.Cleanup(func() { pendingOperationForDestroy = previous })
@@ -427,13 +427,30 @@ func TestDestroyWarnsAndContinuesForPendingOperations(t *testing.T) {
 		return errors.New("request: action Teardown, age 1h; detection, not a lock")
 	}
 	out, err := rig.destroy(t, true)
-	if err != nil || calls != 1 || !strings.Contains(out, "Continuing destroy") || !strings.Contains(out, "request:") {
+	if err == nil || calls != 1 || !strings.Contains(err.Error(), "request:") || len(rig.calls) != 0 {
 		t.Fatalf("calls=%d, err=%v\n%s", calls, err, out)
 	}
 }
 
+func TestDestroyRechecksBeforeTeardown(t *testing.T) {
+	rig := newTeardownRig(t, nil, []string{"acme"}, "acme")
+	dyn := executorTestDynamic()
+	stubExecutorClients(t, dyn, rig.typed, nil)
+	rig.typed.PrependReactor("create", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+		op := executorTestOperation("during-lock", "acme", "Running")
+		if err := dyn.Tracker().Create(operationGVR, &op, ""); err != nil {
+			t.Fatal(err)
+		}
+		return false, nil, nil
+	})
+	_, err := rig.destroy(t, true)
+	if err == nil || !strings.Contains(err.Error(), "during-lock") || markerExists(t, rig.home, "acme") || len(rig.teardownCalls()) != 0 {
+		t.Fatalf("destroy did not stop under the lock: %v, calls=%v", err, rig.calls)
+	}
+}
+
 func TestForcedUnenrollmentPreservesAConcurrentTerminalVerdict(t *testing.T) {
-	op := executorTestOperation("request", "prod", "Running")
+	op := executorTestOperation("request", "prod", "Pending")
 	dyn := executorTestDynamic(&op)
 	writes := 0
 	dyn.PrependReactor("update", "instanceoperations", func(a k8stesting.Action) (bool, runtime.Object, error) {

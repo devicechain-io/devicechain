@@ -64,19 +64,27 @@ export default function HistoryFeed({ hub, widget, descriptor, Component, action
       const window = historyWindow(spanSeconds, pausedAt ?? now());
       hub.bucketMeasurements!(ds, window).then(
         (buckets) => {
-          if (current && mine === latest) setRead({ key, view: { status: 'ready', buckets, window }, readAt: Date.now() });
+          if (!current || mine !== latest) return;
+          freshness?.settle('ready');
+          setRead({ key, view: { status: 'ready', buckets, window }, readAt: Date.now() });
         },
         (err: unknown) => {
           if (!current || mine !== latest) return;
           // A refusal is a state, not a failure; a failure keeps what is on screen for THIS read's key.
           const status = isForbiddenError(err) ? 'forbidden' : 'failed';
+          freshness?.settle(status === 'forbidden' ? 'unavailable' : 'failed');
           setRead((prev) => (status === 'failed' && prev.key === key && prev.view.status === 'ready' ? prev : { key, view: { status }, readAt: null }));
         },
       );
     };
+    const freshness = hub.boardRefresh?.watch(run);
+    const dispose = () => {
+      current = false;
+      freshness?.dispose();
+    };
     run();
     // Paused, the window is fixed at the freeze instant: nothing new can land in it.
-    if (pausedAt !== undefined) return () => void (current = false);
+    if (pausedAt !== undefined) return dispose;
     const every = historyRefreshMs(spanSeconds);
     let timer: ReturnType<typeof setTimeout>;
     const schedule = (): void => {
@@ -94,7 +102,7 @@ export default function HistoryFeed({ hub, widget, descriptor, Component, action
     };
     document.addEventListener('visibilitychange', shown);
     return () => {
-      current = false;
+      dispose();
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', shown);
     };

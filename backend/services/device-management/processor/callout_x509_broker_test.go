@@ -161,6 +161,7 @@ type x509Fixture struct {
 // fixtureOpts vary the fixture without forking it. The zero value is the SQLite fixture of the
 // pinned-path tests.
 type fixtureOpts struct {
+	brokerPodUID string
 	// tenant is the tenant the fixture creates its device type in; x509Tenant when empty.
 	tenant string
 	// newApi builds the Api over the database to test against; SQLite when nil. The server is
@@ -249,6 +250,13 @@ func newX509FixtureWith(t *testing.T, o fixtureOpts) *x509Fixture {
 		}
 		return strings.Join(out, ", ")
 	}
+	var observer, exempt string
+	if o.brokerPodUID != "" {
+		p := natsauth.PublisherCensusPermissions()
+		observer = fmt.Sprintf(`, {user: %q, password: "observe", permissions: {publish: {allow: [%s]}, subscribe: {allow: [%s]}}}`,
+			natsauth.ObserverUser, q(p.Publish.Allow), q(p.Subscribe.Allow))
+		exempt = ", " + strconv.Quote(natsauth.ObserverUser)
+	}
 	conf := filepath.Join(dir, "nats.conf")
 	body := fmt.Sprintf(`
 		port: -1
@@ -258,19 +266,23 @@ func newX509FixtureWith(t *testing.T, o fixtureOpts) *x509Fixture {
 		system_account: SYS
 		accounts {
 		  APP { jetstream: enabled, users: [{user: %q, password: %q}] }
-		  SYS { users: [{user: %q, password: "sys", permissions: { publish: { allow: [%s] }, subscribe: { allow: [%s] } }}] }
+		  SYS { users: [{user: %q, password: "sys", permissions: { publish: { allow: [%s] }, subscribe: { allow: [%s] } }}%s] }
 		}
 		authorization {
 		  timeout: 5
-		  auth_callout { issuer: %q, auth_users: [%q, %q], account: "APP" }
+		  auth_callout { issuer: %q, auth_users: [%q, %q%s], account: "APP" }
 		}
 	`, filepath.Join(dir, "js"), certFile, keyFile, natsauth.ServiceUser, string(serviceHash),
-		natsauth.SysUser, q(natsauth.SysPublishAllow()), q(natsauth.SysSubscribeAllow()),
-		creds.IssuerPublic, natsauth.ServiceUser, natsauth.SysUser)
+		natsauth.SysUser, q(natsauth.SysPublishAllow()), q(natsauth.SysSubscribeAllow()), observer,
+		creds.IssuerPublic, natsauth.ServiceUser, natsauth.SysUser, exempt)
 	require.NoError(t, os.WriteFile(conf, []byte(body), 0o600))
 	opts, err := natsserver.ProcessConfigFile(conf)
 	require.NoError(t, err)
 	opts.NoLog, opts.NoSigs = true, true
+	if o.brokerPodUID != "" {
+		opts.ServerName = "dc-nats-0"
+		opts.Metadata = map[string]string{"dc_pod_uid": o.brokerPodUID}
+	}
 	// What the DeviceChain broker image does after it reads its configuration: ask a client for a
 	// certificate without requiring one. Without it the broker hands the callout no certificate
 	// at all, and the control below (a token client with no certificate) would pass for the
@@ -291,9 +303,9 @@ func newX509FixtureWith(t *testing.T, o fixtureOpts) *x509Fixture {
 	if o.newApi != nil {
 		api = o.newApi(t, srv)
 	} else {
-		tables := []any{&model.EntityGroupFacetRef{}, &model.Device{}, &model.DeviceType{}, &model.DeviceProfile{}, &model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{},
+		tables := []any{&model.EntityGroupFacetRef{}, &model.Device{}, &model.DeviceESIM{}, &model.DeviceType{}, &model.DeviceProfile{}, &model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{},
 			&model.DeviceProfileActivation{}, &model.MetricDefinition{}, &model.CommandDefinition{}, &model.DetectionRule{},
-			&model.DetectionRuleScopeRef{}, &model.ProvisioningProfile{}, &model.DeviceCredential{},
+			&model.DetectionRuleScopeRef{}, &model.ProvisioningProfile{}, &model.DeviceCredential{}, &model.DeviceReplacement{}, &model.UnitReplacement{}, &model.DeviceConfigurationRevision{}, &model.DeviceAlias{},
 			&model.PendingSessionKick{}, &model.PendingRevocationKick{}, &model.PendingCertificateRetirementKick{}, &model.DeviceCertificateRenewal{}, &model.PendingRevocationExpansion{}, &model.PendingRevocationExpansionSerial{}, &model.DeviceTrustAnchor{}, &model.DeviceRevocationIssuer{},
 			&model.DeviceRevocationList{}, &model.DeviceRevokedCertificate{}, &model.DevicePastRevokedSerial{}, &model.DeviceCredentialChainLink{}, &model.DeviceCertificateReset{}}
 		api = model.NewApi(&rdb.RdbManager{Database: putest.NewSQLiteDB(t, tables...)})

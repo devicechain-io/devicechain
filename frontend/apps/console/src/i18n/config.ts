@@ -44,7 +44,6 @@ import enRoles from './locales/en/roles.json';
 import enMembers from './locales/en/members.json';
 import enSecurity from './locales/en/security.json';
 import enAiPackaging from './locales/en/aiPackaging.json';
-import enAdminSettings from './locales/en/adminSettings.json';
 import enAdminAudit from './locales/en/adminAudit.json';
 import enEntities from './locales/en/entities.json';
 import enVersions from './locales/en/versions.json';
@@ -80,7 +79,7 @@ export const SUPPORTED_LOCALES: Locale[] = [
   { code: 'en', label: 'English', badge: 'EN' },
   { code: 'es', label: 'Español', badge: 'ES' },
   { code: 'de', label: 'Deutsch', badge: 'DE' },
-  { code: 'zh-CN', label: '简体中文', badge: 'ZH', namespaces: ['adminAudit', 'adminNav', 'adminSettings', 'aiPackaging', 'aiProviders', 'alarmMaintenance', 'alarms', 'approvals', 'audit', 'automationReview', 'basemap', 'branding', 'browse', 'commandBatches', 'common', 'connectors', 'dashboards', 'deviceProfiles', 'devices', 'entities', 'facets', 'identities', 'identityProviders', 'explorer', 'ingestFailures', 'integrations', 'locale', 'login', 'members', 'nav', 'provisioning', 'roles', 'security', 'tenants', 'theme', 'tiers', 'trustAnchors', 'updateSigners', 'updates', 'userMenu', 'versions'] },
+  { code: 'zh-CN', label: '简体中文', badge: 'ZH', namespaces: ['adminAudit', 'adminNav', 'adminSettings', 'aiPackaging', 'aiProviders', 'alarmMaintenance', 'alarms', 'approvals', 'audit', 'automationReview', 'basemap', 'branding', 'browse', 'bulkChanges', 'commandBatches', 'common', 'connectors', 'consoleSearch', 'dashboards', 'deviceEsim', 'deviceProfiles', 'devices', 'entities', 'facets', 'home', 'identities', 'identityProviders', 'explorer', 'ingestFailures', 'integrations', 'locale', 'login', 'members', 'nav', 'provisioning', 'roles', 'security', 'tenants', 'theme', 'tiers', 'trustAnchors', 'updateSigners', 'updates', 'userMenu', 'versions'] },
 ];
 
 export const DEFAULT_LOCALE = 'en';
@@ -100,7 +99,9 @@ export const LOCALE_STORAGE_KEY = 'dc.locale';
 // list one namespace per remaining screen.
 export const NAMESPACES = [
   'alarmMaintenance',
+  'bulkChanges',
   'common',
+  'home',
   'login',
   'nav',
   // The admin console's chrome. Lazy English (see lazyEnglish.ts): imported by routes/admin/catalog.ts,
@@ -109,6 +110,7 @@ export const NAMESPACES = [
   'userMenu',
   'theme',
   'devices',
+  'deviceEsim',
   'alarms',
   'approvals',
   'automationReview',
@@ -117,6 +119,7 @@ export const NAMESPACES = [
   'tenants',
   'tiers',
   'connectors',
+  'consoleSearch',
   'provisioning',
   'trustAnchors',
   'integrations',
@@ -187,7 +190,6 @@ const enResources = {
     identities: enIdentities,
     roles: enRoles,
     aiPackaging: enAiPackaging,
-    adminSettings: enAdminSettings,
     adminAudit: enAdminAudit,
     entities: enEntities,
     versions: enVersions,

@@ -182,6 +182,12 @@ func DeviceDecoder(ctx context.Context, api DeviceManagementApi, deviceToken str
 		if device == nil || device.Token != deviceToken {
 			return nil, nil
 		}
+		if err := api.CheckConnectUnit(ctx, device); err != nil {
+			if IsCredentialRefusal(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
 		// The connect lookup returns only identity columns, not the device type.
 		return BrokerAssertedDeviceDecoder(ctx, api, deviceToken)
 	}

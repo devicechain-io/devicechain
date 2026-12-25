@@ -161,6 +161,8 @@ message PScopeMembership {
 	string sender_principal_id = 23;
 	// Stable platform source coordinate for historical recovery.
 	string recovery_source = 24;
+	// Authenticated physical generation. An explicit zero names the original unit.
+	optional uint64 unit_generation = 25;
 }
 
 /**

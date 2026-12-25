@@ -25,21 +25,14 @@ import (
 	"github.com/devicechain-io/dcctl/internal/installtui/terminal"
 )
 
-// The presenter flags. --ui defaults to plain (defaultInstallUI): without it, every
-// existing invocation — on a terminal or off one — prints, prompts and exits exactly as it
-// always has.
+// The install presenter flags.
 var (
 	installUI       string
 	installNoSplash bool
 )
 
-// defaultInstallUI is --ui's default on install and on bootstrap: the plain text output,
-// on a terminal or off one. The terminal UI is opt-in (--ui=auto or --ui=tui); an
-// interactive run that used the default is told so once, on stderr (suggestTerminalUI).
-const defaultInstallUI = terminal.Plain
-
-// terminalUIHint is the one line printed to a person at an interactive terminal whose run
-// took the default --ui.
+// terminalUIHint is the one line printed to a person at an interactive terminal whose
+// bootstrap took the default --ui.
 const terminalUIHint = "hint: run with --ui=auto for the terminal UI (--ui=plain keeps this output and silences this hint)"
 
 // terminalUIHintOut is where the hint goes: stderr, never stdout, which can carry machine
@@ -52,7 +45,7 @@ const installNoSplashUsage = "with the terminal UI: skip the DeviceChain logo sh
 var installUIUsage = uiUsage("install")
 
 // uiUsage is the help of --ui on a command whose run it names: one text for install and
-// bootstrap, because the flag means the same on both.
+// bootstrap, because the values mean the same on both.
 func uiUsage(run string) string {
 	return "how the " + run + " presents itself: plain (the text output dcctl has always printed), " +
 		"tui (a full-screen terminal UI, when stdin, stdout and stderr are all an interactive terminal; " +
@@ -60,11 +53,8 @@ func uiUsage(run string) string {
 		"everywhere else, including with --yes or --dev). --dry-run is always plain"
 }
 
-// suggestTerminalUI prints terminalUIHint when, and only when, a person at an interactive
-// terminal ran with the default --ui: not with --ui given (any value), not with --yes,
-// --dev or --dry-run, not under --output json, and not when any stream is redirected, CI
-// is set or TERM is empty or dumb (the terminal UI's own eligibility, asked as auto).
-// Everything else prints exactly what it always has, so non-terminal output is untouched.
+// suggestTerminalUI prints terminalUIHint when bootstrap took its plain default and
+// the terminal UI would have been selected with --ui=auto.
 func suggestTerminalUI(uiGiven bool, r installUIRequest, probe func() terminal.Inputs) {
 	if uiGiven || r.Yes || r.Dev || r.DryRun || activeInstallStream != nil {
 		return
@@ -98,10 +88,10 @@ var restoreProbedConsole = installtui.RestoreProbedConsole
 // probeInstallTerminal observes the process's streams. Tests replace it.
 var probeInstallTerminal = func() terminal.Inputs { return installtui.Probe(os.Stdin, os.Stdout, os.Stderr) }
 
-// selectInstallPresenter is the presenter selection table:
+// selectInstallPresenter applies the presenter policy. Install defaults to auto.
 //
 //	--ui           terminal                                  presenter
-//	plain (default) anything                                  plain, byte for byte as today
+//	plain          anything                                  plain, byte for byte as today
 //	tui            stdin, stdout and stderr all a terminal,   terminal UI (progress-only with
 //	               not CI, TERM not dumb, a VT console          --yes or --dev)
 //	tui            anything else                              plain, with a notice on stderr
@@ -109,8 +99,7 @@ var probeInstallTerminal = func() terminal.Inputs { return installtui.Probe(os.S
 //	auto           with --yes or --dev, or not eligible       plain, byte for byte
 //	any            --dry-run                                  plain (with a notice for tui)
 //
-// 🔴 PLAIN NEVER PROBES. --ui=plain returns before the terminal is looked at, so the
-// default path cannot be changed by anything the probe does or finds.
+// 🔴 PLAIN NEVER PROBES. --ui=plain returns before the terminal is looked at.
 func selectInstallPresenter(r installUIRequest, probe func() terminal.Inputs) (terminal.Capabilities, bool) {
 	if r.UI != terminal.TUI && r.UI != terminal.Auto {
 		return terminal.Capabilities{}, false
@@ -118,7 +107,7 @@ func selectInstallPresenter(r installUIRequest, probe func() terminal.Inputs) (t
 	if r.DryRun {
 		return terminal.Capabilities{TUIUnavailableReason: "--dry-run uses plain output"}, false
 	}
-	// auto, when asked for, must leave every unattended run exactly as it is.
+	// auto must leave every unattended run exactly as it is.
 	// --yes (and --dev, which implies it) is how a script runs install, so auto keeps it
 	// plain; --ui=tui --yes asks for the progress-only screen explicitly.
 	if r.UI == terminal.Auto && (r.Yes || r.Dev) {
@@ -578,6 +567,6 @@ func cloudTargetFor(p installchoice.Prepared) cloudTarget {
 var cloudProbesFor = liveCloudProbes
 
 func init() {
-	installCmd.Flags().StringVar(&installUI, "ui", string(defaultInstallUI), installUIUsage)
+	installCmd.Flags().StringVar(&installUI, "ui", string(terminal.Auto), installUIUsage)
 	installCmd.Flags().BoolVar(&installNoSplash, "no-splash", false, installNoSplashUsage)
 }

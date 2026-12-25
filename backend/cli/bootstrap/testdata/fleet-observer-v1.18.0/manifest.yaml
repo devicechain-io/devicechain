@@ -1,0 +1,149 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+# Rendered from the v1.18.0 chart with fleet-manager install defaults and a test image digest.
+# Source: devicechain-fleet/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: devicechain-fleet-manager
+  namespace: dc-fleet
+  labels:
+    app.kubernetes.io/name: devicechain-fleet
+    app.kubernetes.io/component: fleet-manager
+    app.kubernetes.io/instance: devicechain-fleet
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: devicechain
+    helm.sh/chart: devicechain-fleet-1.18.0
+---
+# Source: devicechain-fleet/templates/clusterrole.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: devicechain-fleet-manager
+  labels:
+    app.kubernetes.io/name: devicechain-fleet
+    app.kubernetes.io/component: fleet-manager
+    app.kubernetes.io/instance: devicechain-fleet
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: devicechain
+    helm.sh/chart: devicechain-fleet-1.18.0
+rules:
+  - apiGroups: ["core.devicechain.io"]
+    resources: ["fleetmanagers"]
+    verbs: ["get", "list", "watch"]
+---
+# Source: devicechain-fleet/templates/clusterrolebinding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: devicechain-fleet-manager
+  labels:
+    app.kubernetes.io/name: devicechain-fleet
+    app.kubernetes.io/component: fleet-manager
+    app.kubernetes.io/instance: devicechain-fleet
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: devicechain
+    helm.sh/chart: devicechain-fleet-1.18.0
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: devicechain-fleet-manager
+subjects:
+  - kind: ServiceAccount
+    name: devicechain-fleet-manager
+    namespace: dc-fleet
+---
+# Source: devicechain-fleet/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: devicechain-fleet-manager
+  namespace: dc-fleet
+  labels:
+    app.kubernetes.io/name: devicechain-fleet
+    app.kubernetes.io/component: fleet-manager
+    app.kubernetes.io/instance: devicechain-fleet
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: devicechain
+    helm.sh/chart: devicechain-fleet-1.18.0
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: devicechain-fleet
+      app.kubernetes.io/component: fleet-manager
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: devicechain-fleet
+        app.kubernetes.io/component: fleet-manager
+        app.kubernetes.io/instance: devicechain-fleet
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/part-of: devicechain
+        helm.sh/chart: devicechain-fleet-1.18.0
+    spec:
+      serviceAccountName: devicechain-fleet-manager
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: manager
+          image: "ghcr.io/devicechain-io/operator:v1.18.0@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          imagePullPolicy: IfNotPresent
+          args:
+            - --fleet-manager
+            - --leader-elect=false
+            - --metrics-bind-address=0
+            - --health-probe-bind-address=:8081
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          ports:
+            - name: probes
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            limits:
+              cpu: 200m
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 32Mi
+---
+# Source: devicechain-fleet/templates/fleetmanager.yaml
+apiVersion: core.devicechain.io/v1alpha1
+kind: FleetManager
+metadata:
+  name: cluster
+  labels:
+    app.kubernetes.io/name: devicechain-fleet
+    app.kubernetes.io/component: fleet-manager
+    app.kubernetes.io/instance: devicechain-fleet
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: devicechain
+    helm.sh/chart: devicechain-fleet-1.18.0
+spec:
+  namespace: dc-fleet

@@ -136,8 +136,14 @@ func (api *Api) ResolveAmbiguousFleetLines(ctx context.Context, req FleetAmbigui
 		if err := tx.First(&op, head.ID).Error; err != nil {
 			return err
 		}
-		if !fleetUsesDeviceReports(&op) {
+		if !fleetUsesDeviceReports(&op) && !fleetOTAExplicit(&op) {
 			return fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
+		}
+		if fleetOTAExplicit(&op) {
+			// A verdict on a firmware line speaks for the artifact it installs.
+			if err := auth.Authorize(ctx, auth.ArtifactWrite); err != nil {
+				return err
+			}
 		}
 		// Sample again after any wait. Event and resolution timestamps are
 		// database time, and waiting cannot extend a factor's freshness.
@@ -161,6 +167,13 @@ func (api *Api) ResolveAmbiguousFleetLines(ctx context.Context, req FleetAmbigui
 			// Nothing left to resolve, as on a retry whose first attempt committed.
 			// A note with no line referring to it would escape erasure's redaction.
 			return nil
+		}
+		// Explicit lists have no waves. The RESOLUTION id is needed by
+		// the line CAS, so acquire its protocol-2 total before INSERT.
+		if op.DriverProtocol == 2 {
+			if err := fleetLockLegacyAccounting(tx, int64(op.ID), false); err != nil {
+				return err
+			}
 		}
 		resolution := FleetOperationEvent{OperationId: int64(op.ID), Kind: "RESOLUTION", At: now,
 			Actor: sql.NullString{String: claims.Username, Valid: true}, Note: sql.NullString{String: req.Note, Valid: true}}

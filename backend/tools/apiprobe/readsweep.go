@@ -575,7 +575,7 @@ var sweepTokenArgs = map[string]string{
 // are different facts, and collapsing them into silence is how a hole becomes invisible.
 // A reader scanning the sweep's output sees each one printed, with its sentence.
 var sweepExemptions = map[string]string{
-	"dashboard-management.dashboardShareLinks": "it lists a dashboard's public share links (Preview) and is refused " +
+	"dashboard-management.dashboardShareLinks": "it lists a dashboard's public share links and is refused " +
 		"unless the deployment lists the tenant in DC_DASHBOARD_SHARE_LINK_TENANTS (an environment setting of the " +
 		"dashboard-management pods, off by default), so on a drill instance it answers with an error by design, not a " +
 		"row; the drill seeds no link for the same reason (see unprobedCreates), and the door is covered by the " +
@@ -631,6 +631,11 @@ var sweepExemptions = map[string]string{
 		"inside its criteria, which are written only by the ingest path's service-plane lookup " +
 		"(resolveIntegrationDevice, which needs the integration's bearer token), so the drill has no " +
 		"row to seed and nothing to read back through it",
+	"update-management.otaAssignmentEligibility": "only device-management with the dedicated service grant " +
+		"can check an artifact for OTA assignment. The tenant administrator running this sweep is refused. " +
+		"The update-management GraphQL tests cover the service query and its authorization.",
+	"update-management.otaFleetReceipt":       "only the bound OTA peer can read a receipt for its original reservation",
+	"update-management.otaFleetAttemptStatus": "only the bound OTA peer can read the attempt identified by the receipt and both tokens",
 	"update-management.updateAssignment": "an assignment is addressed by a token the platform mints when " +
 		"the artifact is assigned, so the sweep has no value to supply; the update-assignment entity " +
 		"reads the SAME door back by the token its receipt recorded, and updateAssignments is swept",
@@ -674,6 +679,10 @@ var sweepExemptions = map[string]string{
 		"own, it counts rows the sweep reads elsewhere: the snapshot through fleetTargetSnapshot and " +
 		"fleetTargetSnapshotMembers, the devices through devices, and a device's configuration through " +
 		"deviceConfiguration",
+	"device-management.fleetMeasurementMembers": "its target names a device group, device type or customer " +
+		"as an input FIELD, and the planner supplies tokens to top-level arguments only; it stores no row " +
+		"of its own, it lists devices the sweep reads elsewhere: the devices through devices, a group's " +
+		"edges through entityRelationships, and the device type and customer through their own reads",
 	"device-management.commandDispatchSchedule": "a pre-flight decision about a command the CALLER is " +
 		"about to send; it needs a commandKey from the device's own vocabulary, which is a choice, not a " +
 		"token. The window it reads is swept through maintenanceWindowOpening",
@@ -714,6 +723,7 @@ var sweepExemptions = map[string]string{
 		"correct behaviour. It is read by the enforcing services over a service token",
 	"device-management.controlAdmissionReadinessEvidence": "requires user-management's readiness evidence credential",
 	"command-delivery.controlAdmissionReadinessEvidence":  "requires user-management's readiness evidence credential",
+	"update-management.controlAdmissionReadinessEvidence": "requires user-management's readiness evidence credential",
 	"user-management.tenantControlAdmissionPolicy": "answers only command-delivery's and device-management's " +
 		"service tokens (tenant:read on the service plane), the two areas that enforce the policy, and " +
 		"refuses a user token, a tenant administrator's included; the policy rows are read back by the " +
@@ -725,6 +735,8 @@ var sweepExemptions = map[string]string{
 	"device-management.commandControlFloor": "answers only command-delivery's service token, which reads " +
 		"the tenant's claim floor to record dispatch evidence, and refuses a user token, a tenant " +
 		"administrator's included; the claim heads it reads are read back through the control claims they summarise",
+	"user-management.tenantAgentActuationStates": "requires a service token with the system-tier tenant:read; " +
+		"the owner query is exercised over service claims in user-management's GraphQL tests",
 	"user-management.tenantTokens": "requires the system-tier tenant:read, for the reason tenantGovernance " +
 		"is exempt: a tenant user, even one with every tenant authority, cannot list tenants",
 	"user-management.agentActuationDecision": "answers only an AI agent's token, one that carries a " +
@@ -758,13 +770,18 @@ var sweepExemptions = map[string]string{
 	"device-management.controlAdmission": "takes the device tokens, a point key and an effect's origin class inside " +
 		"its input, while the planner supplies seeded tokens only to top-level arguments and invents no string; it " +
 		"stores nothing of its own, and the claims it judges are swept through controlClaims",
+	"device-management.pendingControlHold": "answers only while enforcement is on and a hold is waiting for " +
+		"commands already being sent to finish; this release enforces nothing, so it has no row to read back",
 	"device-management.automationReview": "addressed by a server-generated review token from a completed " +
 		"recorded-input comparison; the probe seeds neither replay inputs nor review evidence, so it has no token to supply",
 	"device-management.automationReviews": "requires a profile token inside its criteria, while the planner " +
 		"supplies seeded tokens only to top-level arguments; the probe also seeds no recorded-input comparison evidence",
+	"user-management.controlHoldAccess": "Only the device-management service may check the holder against the tenant membership and stamped scope. An administrator probe cannot use that service identity.",
 	"user-management.principalStanding": "answers only device-management's own SERVICE token, which asks it under a " +
 		"profile lock when a protected profile publishes; every other caller, the tenant administrator this probe runs " +
 		"as included, is refused by design. It holds no row of its own: it reads the memberships members already sweeps",
+	"user-management.intentReviewStanding": "requires automation's SERVICE token with tenant:read. The probe's tenant " +
+		"administrator cannot call it. It checks existing memberships and sign-ins and stores no rows of its own.",
 	"user-management.principalSessionStanding": "answers only device-management's own SERVICE token, exactly as " +
 		"principalStanding does; every other caller, the tenant administrator this probe runs as included, is refused " +
 		"by design. It holds no row of its own: it reads the sign-in records and memberships principalStanding and members already read",
@@ -773,10 +790,12 @@ var sweepExemptions = map[string]string{
 		"by design. It holds no row of its own: it reads the identities and memberships principalStanding and members already read",
 	"automation.intentShadowReport":                 "takes a REQUIRED time window (`from`) that no value this tool can defend: a window the probe invents reads a draft intent that never ran and answers an all-zero report, which is a clean sweep that read nothing. It holds no row of its own: it aggregates the intent_events, intent_evaluation_events and intent_plans rows the sweep reads through intent, intentPlans and intentVersions",
 	"automation.previewIntent":                      "takes an intent DOCUMENT rather than a stored token, and answers what device-management says about that document's target at the moment it is asked; it holds no row of its own and writes none. The rows it reads are swept through intent, intents and intentVersions",
+	"automation.previewIntentActivation":            "takes a token AND a published version and refuses unless the tenant has opted in and the intent has held SHADOW on that version for at least 24 hours with a fresh completed observation; the seed holds only a DRAFT intent and never publishes it, so every value the probe could send answers a refusal and reads nothing. It holds no row of its own and writes none. The rows it reads are swept through intent, intentVersions and intentPlans",
 	"device-management.configurationKeyStateDigest": "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it reads devices, attributes, profile versions and group versions, which the sweep reads through their own doors",
 	"device-management.configurationKeyStateCounts": "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it counts the desired records and reported configuration of devices the sweep reads through their own doors",
 	"device-management.configurationKeyState":       "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it pages the rows configurationKeyStateDigest summarizes",
 	"device-management.groupTargetsIntersect":       "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it reads the devices and group versions the sweep reads through their own doors",
+	"device-management.previewIntentExecution":      "answers only the automation service, so the tenant administrator running this sweep is refused. It owns no rows and reads the same group, device, configuration and claim evidence as the individual queries",
 	"device-management.previewIntentBulkChange":     "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it runs the planner planBulkChange runs, and writes nothing",
 	"device-management.bulkChangeGranteeStanding":   "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it asks user-management's principalStanding, which is itself exempt",
 	"device-management.intentBulkChangeReadiness":   "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it reads the database catalog and the orphaned-attribute probe that bulkChangeReadiness also reports",

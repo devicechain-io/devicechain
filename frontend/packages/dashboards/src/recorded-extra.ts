@@ -137,7 +137,7 @@ export function lastPositions(
       deviceToken: token,
       latitude: loc.lat[row],
       longitude: loc.lon[row],
-      elevation: null,
+      elevation: loc.elev?.[row] ?? null,
       accuracy: null,
       speed: loc.spd[row],
       heading: loc.hdg[row],

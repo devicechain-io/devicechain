@@ -23,21 +23,28 @@ import type { ResolvedFrame, SelectionCandidate, SelectionTarget, TimeRangeState
 // slot (ADR-039 selection-overlay amendment). Kept as ambient context, not a widget
 // prop, so the pure widget contract (widget, data) stays untouched and no widget needs
 // to know how a subject is resolved.
-const WidgetSubjectContext = createContext<string | undefined>(undefined);
+/** The rendered label and the underlying datasource token, when there is one. */
+const WidgetSubjectContext = createContext<{ label?: string; token?: string } | undefined>(undefined);
 
 // useWidgetSubject reads the resolved subject line (the frame's fallback subtitle).
 export function useWidgetSubject(): string | undefined {
-  return useContext(WidgetSubjectContext);
+  return useContext(WidgetSubjectContext)?.label;
+}
+
+export function useWidgetSubjectToken(): string | undefined {
+  return useContext(WidgetSubjectContext)?.token;
 }
 
 export function WidgetSubjectProvider({
   label,
+  token,
   children,
 }: {
   label: string | undefined;
+  token?: string;
   children: ReactNode;
 }) {
-  return <WidgetSubjectContext.Provider value={label}>{children}</WidgetSubjectContext.Provider>;
+  return <WidgetSubjectContext.Provider value={{ label, token }}>{children}</WidgetSubjectContext.Provider>;
 }
 
 // WidgetTimeZone is the zone widgets print instants in. Undefined (the default) means the

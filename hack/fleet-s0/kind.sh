@@ -48,12 +48,12 @@ YAML
   uid="$(python3 - "$S0_OUT/pod-initial.json" <<'PY'
 import json,sys
 p=json.load(open(sys.argv[1]))
-assert p["metadata"]["uid"]
-assert p["metadata"]["finalizers"]==["fleet-s0.devicechain.io/observe"]
+if not (p["metadata"]["uid"]): raise SystemExit("fleet-s0: check failed (kind.sh:51)")
+if not (p["metadata"]["finalizers"]==["fleet-s0.devicechain.io/observe"]): raise SystemExit("fleet-s0: check failed (kind.sh:52)")
 print(p["metadata"]["uid"])
 PY
 )"
-  container="$(docker exec "$node" crictl ps -o json | python3 -c 'import json,sys; p=[x["id"] for x in json.load(sys.stdin)["containers"] if x.get("labels",{}).get("io.kubernetes.pod.uid")==sys.argv[1]]; assert len(p)==1; print(p[0])' "$uid")"
+  container="$(docker exec "$node" crictl ps -o json | python3 -c 'import json,sys; p=[x["id"] for x in json.load(sys.stdin)["containers"] if x.get("labels",{}).get("io.kubernetes.pod.uid")==sys.argv[1]]; len(p)==1 or sys.exit("expected exactly one container for the pod"); print(p[0])' "$uid")"
   heartbeat() { docker exec "$node" crictl exec "$container" cat /tmp/heartbeat; }
   snapshot() {
     local stage="$1" rc=0
@@ -70,7 +70,7 @@ PY
 import json,sys
 p=json.load(open(sys.argv[1]))
 if not p.get("absent"):
-    assert p["metadata"]["uid"]==sys.argv[2], "pod UID changed"
+    if not (p["metadata"]["uid"]==sys.argv[2]): raise SystemExit("pod UID changed")
     statuses=p.get("status",{}).get("containerStatuses",[])
     if statuses and all("terminated" in x.get("state",{}) for x in statuses):
         print("E-l FAILS: all containers reported terminated while process advances",file=sys.stderr)

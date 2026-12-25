@@ -4,17 +4,23 @@
 package messaging
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	dctest "github.com/devicechain-io/dc-microservice/test"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	nats "github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
 )
 
 // These pin the property that a service's initialization does not proceed on a
@@ -85,7 +91,7 @@ func TestConnectedConnCanCreateKeyValue(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	defer nc.Close()
-	js, err := nc.JetStream()
+	js, err := testJetStream(nc)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -104,7 +110,7 @@ func TestUnconnectedConnReportsTheMisleadingVersionError(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	defer nc.Close()
-	js, err := nc.JetStream()
+	js, err := testJetStream(nc)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -213,7 +219,7 @@ func TestBrokerStartupErrorsOmitURLCredentials(t *testing.T) {
 	}{
 		{"username and password", username + ":" + password, []string{username, password}, true},
 		{"token", token, []string{token}, true},
-		{"malformed userinfo", username + ":" + password + "%zz", []string{username, password}, false},
+		{"malformed userinfo", username + ":" + password + "/%zz", []string{username, password}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ms := &core.Microservice{InstanceId: "test", FunctionalArea: uniqueArea("broker-startup")}
@@ -238,9 +244,11 @@ func TestBrokerStartupErrorsOmitURLCredentials(t *testing.T) {
 					if err == nil || errors.Is(err, ErrBrokerUnreachable) != tc.unreachable {
 						t.Fatalf("unexpected startup error: %v", err)
 					}
-					if !strings.Contains(err.Error(), host) {
-						t.Errorf("startup error must name %s: %v", host, err)
+					want := host
+					if !tc.unreachable {
+						want = invalidNatsURL
 					}
+					require.ErrorContains(t, err, want)
 					for _, credential := range tc.credentials {
 						if strings.Contains(err.Error(), credential) {
 							t.Error("startup error contains a credential from the broker URL")
@@ -249,6 +257,89 @@ func TestBrokerStartupErrorsOmitURLCredentials(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestStartupWaitOnAClosedConnection(t *testing.T) {
+	nc, err := nats.Connect(runTestServer(t).ClientURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	nc.Close()
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		require.ErrorContains(t, waitForConnected(t.Context(), nc, connectWaitTimeout), "still CLOSED")
+		require.Equal(t, connectWaitTimeout+100*time.Millisecond, time.Since(start))
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(time.Second, cancel)
+		start = time.Now()
+		require.ErrorIs(t, waitForConnected(ctx, nc, connectWaitTimeout), context.Canceled)
+		require.Equal(t, time.Second, time.Since(start))
+	})
+}
+
+func TestStartupAndConnectionLogsRedactBrokerErrors(t *testing.T) {
+	const password = "echo-password/a@b"
+	escaped := url.QueryEscape(password)
+	const unrelated = "unconfigured-user:unconfigured-password@other.example:4222"
+	fault := fmt.Sprintf("login refused for %s, %s, nats://%s", password, escaped, unrelated)
+
+	logs := captureLogs(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	done := make(chan struct{})
+	t.Cleanup(func() { _ = ln.Close(); <-done })
+	var accept atomic.Bool
+	go func() {
+		defer close(done)
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			// A handshake error outside the known NATS authorization codes reaches
+			// the manager as opaque text, via the retry callback.
+			_ = conn.SetDeadline(time.Now().Add(time.Second))
+			_, _ = fmt.Fprintf(conn, "INFO {\"cluster\":%q}\r\n", fault)
+			lines := bufio.NewScanner(conn)
+			for lines.Scan() {
+				if lines.Text() == "PING" {
+					if accept.Load() {
+						_, _ = fmt.Fprintf(conn, "PONG\r\n-ERR 'Permissions Violation for %s'\r\n", fault)
+						continue
+					}
+					_, _ = fmt.Fprintf(conn, "-ERR '%s'\r\n", fault)
+					break
+				}
+			}
+			_ = conn.Close()
+		}
+	}()
+	ms := &core.Microservice{InstanceId: "test", FunctionalArea: uniqueArea("error-redaction")}
+	ms.InstanceConfiguration.ApplyDefaults()
+	cfg := &ms.InstanceConfiguration.Infrastructure.Nats
+	cfg.Hostname = "127.0.0.1"
+	cfg.Port = uint32(ln.Addr().(*net.TCPAddr).Port)
+	cfg.Auth.User, cfg.Auth.Password = "broker-user", password
+	nmgr := NewNatsManager(ms, core.NewNoOpLifecycleCallbacks(), func(*NatsManager) error { return nil })
+	nmgr.connectWait = 4 * time.Second
+	err = nmgr.Initialize(t.Context())
+	require.ErrorIs(t, err, ErrBrokerUnreachable)
+	require.ErrorContains(t, err, "NATS broker error [details redacted]")
+	require.ErrorContains(t, err, ln.Addr().String())
+
+	accept.Store(true)
+	require.NoError(t, nmgr.Initialize(t.Context()))
+	t.Cleanup(nmgr.closeConn)
+	require.Equal(t, fault, nmgr.nc.ConnectedClusterName())
+	waitFor(t, "the connect log and the broker's async permission error", func() bool {
+		return ownLog(logs, nmgr, "Connected to NATS") != nil &&
+			findLog(logs, "NATS asynchronous error")["error"] == nats.ErrPermissionViolation.Error()
+	})
+	for _, secret := range []string{password, escaped, "unconfigured-user", "unconfigured-password"} {
+		if strings.Contains(err.Error(), secret) || strings.Contains(logs.String(), secret) {
+			t.Error("a broker diagnostic exposed credentials")
+		}
 	}
 }
 

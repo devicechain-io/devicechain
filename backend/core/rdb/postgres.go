@@ -188,9 +188,10 @@ func (rdb *RdbManager) initializePostgres(ctx context.Context) error {
 	// information_schema.schemata, which hides schemas the caller has no privilege on — a
 	// role that owns nothing would read its own area's schema as absent and try to create it.
 	// The verify-only start finds the schema in pg_namespace instead.
-	if rdb.Mode != ModeVerifyOnly {
+	// A fenced migration creates the schema inside its transaction.
+	if rdb.Mode != ModeVerifyOnly && rdb.BeforeMigrationCommit == nil {
 		if err := core.RetryInfraConnect(ctx, "postgres", func(ctx context.Context) error {
-			return rdb.bootstrapPostgres(ctx, pgconf)
+			return rdb.postgresConnectError(pgconf.Username, rdb.bootstrapPostgres(ctx, pgconf))
 		}); err != nil {
 			return err
 		}
@@ -250,13 +251,14 @@ func (rdb *RdbManager) initializePostgres(ctx context.Context) error {
 	return nil
 }
 
-// postgresConnectError makes a refused runtime login actionable even in the retry log.
+// postgresConnectError makes a refused login of an area's own actionable even in the retry log.
 // Only authentication failures qualify: an unavailable store is not a missing login.
 func (rdb *RdbManager) postgresConnectError(username string, err error) error {
 	var pgerr *pgconn.PgError
-	if rdb.Mode == ModeVerifyOnly && errors.As(err, &pgerr) &&
+	own := rdb.Mode == ModeVerifyOnly || config.HasOwnDatabaseLogin(rdb.Microservice.FunctionalArea)
+	if own && errors.As(err, &pgerr) &&
 		(pgerr.Code == "28P01" || pgerr.Code == "28000") {
-		return fmt.Errorf("the database login %q was refused (absent or wrong password); "+
+		return fmt.Errorf("the database login %q was refused (absent, disabled or wrong password); "+
 			"`dcctl upgrade` recreates it: %w", username, err)
 	}
 	return err

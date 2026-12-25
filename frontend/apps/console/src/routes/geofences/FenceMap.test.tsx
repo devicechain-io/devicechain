@@ -36,6 +36,10 @@ const rec = vi.hoisted(() => ({
   maps: [] as Array<{
     options: Record<string, unknown>;
     handlers: Array<{ event: string; layer?: string; fn: (e: unknown) => void }>;
+    paint: ReturnType<typeof vi.fn<(...args: unknown[]) => void>>;
+    addSource: ReturnType<typeof vi.fn<(...args: unknown[]) => void>>;
+    fit: ReturnType<typeof vi.fn<() => void>>;
+    setData: ReturnType<typeof vi.fn<(data: unknown) => void>>;
   }>,
 }));
 
@@ -43,7 +47,13 @@ vi.mock('maplibre-gl', () => {
   class FakeMap {
     entry: (typeof rec.maps)[number];
     constructor(options: Record<string, unknown>) {
-      this.entry = { options, handlers: [] };
+      this.entry = {
+        options, handlers: [],
+        paint: vi.fn<(...args: unknown[]) => void>(),
+        addSource: vi.fn<(...args: unknown[]) => void>(),
+        fit: vi.fn<() => void>(),
+        setData: vi.fn<(data: unknown) => void>(),
+      };
       rec.maps.push(this.entry);
     }
     // MapLibre's real `on` is overloaded: (event, fn) or (event, layerId, fn). The
@@ -54,9 +64,13 @@ vi.mock('maplibre-gl', () => {
       const fn = (typeof layerOrFn === 'function' ? layerOrFn : maybeFn) as (e: unknown) => void;
       this.entry.handlers.push({ event, layer, fn });
     }
+    off() {}
+    getContainer() { return this.entry.options.container; }
     addControl() {}
-    addSource() {}
+    addSource(...args: unknown[]) { this.entry.addSource(...args); }
+    getSource() { return { setData: this.entry.setData }; }
     addLayer() {}
+    setPaintProperty(...args: unknown[]) { this.entry.paint(...args); }
     getLayer() {
       return undefined;
     }
@@ -66,7 +80,7 @@ vi.mock('maplibre-gl', () => {
     project() {
       return { x: 0, y: 0 };
     }
-    fitBounds() {}
+    fitBounds() { this.entry.fit(); }
     remove() {}
   }
   class FakeNavigationControl {}
@@ -255,4 +269,42 @@ describe('the no-tiles hint', () => {
     await firstVertexFrom({ tileUrl: TILE_URL, tileUrlField: true });
     expect(screen.queryByText(HINT)).toBeNull();
   });
+});
+
+it('repaints a half-drawn fence without rebuilding its source or refitting', async () => {
+  const vertices = [toVertex(11, 41), toVertex(12, 41)];
+  const onChange = vi.fn();
+  render(<section data-testid="fence-page" data-theme="light"><FenceMap vertices={vertices} onChange={onChange} /></section>);
+  await waitFor(() => expect(rec.maps).toHaveLength(1));
+  const map = rec.maps[0];
+  for (const handler of map.handlers.filter((h) => h.event === 'load')) handler.fn(undefined);
+  expect(map.options.style).toMatchObject({ layers: [
+    { id: 'ocean', paint: { 'background-color': '#dce7f1' } }, { id: 'land' }, { id: 'boundaries' },
+  ] });
+
+  screen.getByTestId('fence-page').dataset.theme = 'dark';
+  await waitFor(() => expect(map.paint).toHaveBeenCalledWith('fence-outline', 'line-color', '#38bdf8'));
+  expect(map.paint).toHaveBeenCalledWith('land', 'fill-color', '#1e293b');
+  expect(rec.maps).toEqual([map]);
+  expect(map.addSource).toHaveBeenCalledTimes(1);
+  expect(map.fit).toHaveBeenCalledTimes(1);
+
+  map.handlers.find((h) => h.event === 'click' && !h.layer)!.fn(clickEvent());
+  expect(onChange).toHaveBeenCalledWith([...vertices, toVertex(CLICK.lng, CLICK.lat)]);
+});
+
+it('shows the final outline edge when the editor closes the ring', async () => {
+  const vertices = [toVertex(11, 41), toVertex(12, 41), toVertex(12, 42)];
+  const onChange = vi.fn();
+  const { rerender } = render(<FenceMap vertices={vertices} onChange={onChange} />);
+  await waitFor(() => expect(rec.maps).toHaveLength(1));
+  const map = rec.maps[0];
+  for (const handler of map.handlers.filter((h) => h.event === 'load')) handler.fn(undefined);
+  const outline = (coordinates: number[][]) => expect.objectContaining({ features: expect.arrayContaining([
+    { properties: { part: 'outline' }, type: 'Feature', geometry: { type: 'LineString', coordinates } },
+  ]) });
+  expect(map.addSource).toHaveBeenCalledWith('fence', { type: 'geojson', data: outline([[11, 41], [12, 41], [12, 42]]) });
+  rerender(<FenceMap vertices={vertices} onChange={onChange} closed />);
+  expect(map.setData).toHaveBeenCalledWith(outline([[11, 41], [12, 41], [12, 42], [11, 41]]));
+  expect(rec.maps).toEqual([map]);
 });

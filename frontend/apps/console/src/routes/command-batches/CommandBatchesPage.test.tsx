@@ -142,8 +142,7 @@ describe('CommandBatchesPage rows', () => {
 
     renderPage();
 
-    fireEvent.click(await rowFor('reboot'));
-    expect(navigateMock).toHaveBeenCalledWith('/command-batches/batch-77');
+    expect(within(await rowFor('reboot')).getByRole('link').getAttribute('href')).toBe('/command-batches/batch-77');
   });
 });
 

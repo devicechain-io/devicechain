@@ -15,6 +15,10 @@ func SQLState(err error) string {
 	return ""
 }
 
+// IsInvalidPassword reports invalid_password. A general authorization
+// failure cannot prove that a retired password was rejected.
+func IsInvalidPassword(err error) bool { return SQLState(err) == "28P01" }
+
 // IsLockNotAvailable reports lock_not_available, including lock_timeout.
 func IsLockNotAvailable(err error) bool { return SQLState(err) == "55P03" }
 
@@ -24,6 +28,10 @@ func IsStatementCanceled(err error) bool { return SQLState(err) == "57014" }
 // IsLockTableFull recognizes the out_of_memory state used for lock table
 // exhaustion. Other allocation failures can report the same state.
 func IsLockTableFull(err error) bool { return SQLState(err) == "53200" }
+
+// IsTooManyConnections reports too_many_connections: the server, or the role's
+// connection limit, has no slot left for a new session.
+func IsTooManyConnections(err error) bool { return SQLState(err) == "53300" }
 
 // IsDeadlock reports deadlock_detected.
 func IsDeadlock(err error) bool { return SQLState(err) == "40P01" }

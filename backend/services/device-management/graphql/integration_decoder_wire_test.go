@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	"encoding/json"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"testing"
 
 	"github.com/devicechain-io/dc-device-management/model"
@@ -34,6 +35,7 @@ func newIntegrationDecoderFixture(t *testing.T) (scopeFixture, string) {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)
+	controltest.Tables(t, db)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
@@ -41,7 +43,7 @@ func newIntegrationDecoderFixture(t *testing.T) (scopeFixture, string) {
 	f := seedScopeFixture(t, db, &model.ProvisioningProfile{}, &model.Integration{}, &model.IntegrationDeviceType{},
 		&model.DeviceAlias{}, &model.IntegrationUnregisteredDevice{}, &model.GeoFence{}, &model.Area{}, &model.GeoFenceSetVersion{},
 		&model.GeoFenceGeometryBlob{}, &model.ProfileDecoderSample{}, &model.DetectionRule{}, &model.DetectionRuleScopeRef{},
-		&model.DeviceCredential{})
+		&model.DeviceCredential{}, &model.DeviceReplacement{})
 	f.api.DeviceSecretKey = dmtest.DeviceSecretKey()
 	f.api.EnrollmentKeys = dmtest.EnrollmentKeys()
 	checker, err := credential.NewChecker(credentialtest.NewStore(), map[credential.Kind]credential.Policy{

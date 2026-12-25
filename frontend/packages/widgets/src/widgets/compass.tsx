@@ -39,7 +39,7 @@ export function Compass({ widget, data }: WidgetProps) {
   });
   const title = optString(widget.options, 'title') ?? reading.name;
   return (
-    <WidgetFrame title={title} sampleTime={reading.sample?.occurredTime ?? null} flush>
+    <WidgetFrame title={title} severity={reading.band?.level} sampleTime={reading.sample?.occurredTime ?? null} flush>
       {(scale) => <CompassBody reading={reading} title={title} scale={scale} />}
     </WidgetFrame>
   );

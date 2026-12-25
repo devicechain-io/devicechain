@@ -46,9 +46,9 @@ const LifecycleActive = "active"
 // paths where the tenant is attacker-influenced, so a flood of distinct tenants must not
 // amplify into unbounded lookups at user-management.
 //
-// 🔴 IT FAILS OPEN, and the reasoning belongs here rather than in a commit message
-// because on a security gate a fail-open default reads as an oversight unless it is
-// argued. An unresolvable or not-yet-fetched tenant reads "active", so a user-management
+// 🔴 IT FAILS OPEN. Only a tenant KNOWN to be deleted or pending is held: an unresolvable or
+// not-yet-fetched tenant reads "active". A pending tenant is disabled from its first commit and
+// no tenant token is issued for it, so letting one through gives nothing away. A user-management
 // outage lets devices under a purging tenant keep connecting, ingesting and receiving
 // commands until the cache warms.
 //
@@ -86,9 +86,9 @@ func NewTenantLifecycleResolver(client *svcclient.Client, umURL string) *TenantL
 }
 
 // NewTenantLifecycleGateFor builds the ADR-077 lifecycle gate for one service: the
-// closure its data path calls to decide whether a tenant has been deleted. It returns
-// NIL when user-management is not configured, which every caller must treat as "the gate
-// is off" rather than as an error.
+// closure its data path calls to decide whether a tenant is being deleted or is still being
+// created. It returns NIL when user-management is not configured, which every caller must
+// treat as "the gate is off" rather than as an error.
 //
 // It exists so the services carrying this gate do not each re-derive the same six
 // lines, because the parts worth getting identical are the parts a copy gets wrong.
@@ -113,8 +113,7 @@ func NewTenantLifecycleGateFor(p *svcclient.Peers, gates *SafetyGates) func(stri
 	return gate
 }
 
-// NewTenantLifecycleGatesFor adds the strict reading of the same cache. Both closures
-// are nil when user-management is not configured and share one resolver.
+// NewTenantLifecycleGatesFor adds the strict reading of the same cache.
 func NewTenantLifecycleGatesFor(p *svcclient.Peers, gates *SafetyGates) (gate, strict func(string) bool) {
 	seam, err := p.UserManagement(auth.TenantRead)
 	if err != nil {

@@ -14,6 +14,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery } from '@/lib/hooks/use-query';
 import { listRollouts, type UpdateRolloutState } from '@/lib/api/update-management';
 import { useUpdateAccess } from '@/lib/updateAuthority';
+import { ListFilters } from '@/components/ui/list-filters';
 import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
@@ -21,13 +22,14 @@ import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
-import { rowLinkProps } from '@/routes/common';
 import {
   DataTable,
   DataTableBody,
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
+  dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
 import { FormDrawer } from '@/components/registry';
@@ -64,14 +66,16 @@ export default function RolloutsPage() {
       banner="devices"
       action={
         <>
-          <Combobox
-            className="h-9 w-40"
-            options={STATES.map((s) => ({ value: s, label: rolloutStateLabel(t, s) }))}
-            value={state}
-            onChange={setState}
-            placeholder={t('filterAllStates')}
-            ariaLabel={t('filterStateLabel')}
-          />
+          <ListFilters values={[state]}>
+            <Combobox
+              className="h-9 w-40"
+              options={STATES.map((s) => ({ value: s, label: rolloutStateLabel(t, s) }))}
+              value={state}
+              onChange={setState}
+              placeholder={t('filterAllStates')}
+              ariaLabel={t('filterStateLabel')}
+            />
+          </ListFilters>
           {canWrite && (
             <Button onClick={() => setCreating(true)} data-shot="new-button">
               <Plus size={16} /> {t('newRollout')}
@@ -119,8 +123,12 @@ export default function RolloutsPage() {
               {data!.results.map((r) => {
                 const paused = pauseReasonText(t, r);
                 return (
-                  <DataTableRow key={r.id} {...rowLinkProps(() => open(r.token))}>
-                    <DataTableCell className="font-medium text-foreground">{r.name}</DataTableCell>
+                  <DataTableRow key={r.id} {...dataTableLinkedRow}>
+                    <DataTableCell className="font-medium text-foreground">
+                      <DataTableLink to={`/updates/rollouts/${encodeURIComponent(r.token)}`}>
+                        {r.name}
+                      </DataTableLink>
+                    </DataTableCell>
                     <DataTableCell className="whitespace-nowrap">
                       {r.artifact.name} {r.artifact.version}
                     </DataTableCell>

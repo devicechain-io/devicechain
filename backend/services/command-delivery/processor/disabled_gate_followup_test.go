@@ -38,7 +38,7 @@ func TestAFailedResumeLeavesTheEnableFactForRedelivery(t *testing.T) {
 	rc := newTestRosterConsumer(api, nil)
 	rc.Resumer = resumer
 	ack := &gateAck{}
-	msg := rosterMsg(t, "dev-1", false, true)
+	msg := orderedRosterMsg(t, 17, new(int64), false, true)
 
 	rc.handle(context.Background(), messaging.NewConsumedMessage(msg.Subject, msg.Value, 1, nil, ack))
 
@@ -48,6 +48,34 @@ func TestAFailedResumeLeavesTheEnableFactForRedelivery(t *testing.T) {
 	resumer.err = nil
 	rc.handle(context.Background(), messaging.NewConsumedMessage(msg.Subject, msg.Value, 2, nil, ack))
 	assert.Equal(t, 1, ack.n, "once the resume succeeds the fact is acked")
+	require.EqualValues(t, 2, resumer.calls.Load(), "the equal enable retries the failed resume")
+	rc.handle(t.Context(), orderedRosterMsg(t, 17, new(int64(1)), true, false))
+	rc.handle(t.Context(), messaging.NewConsumedMessage(msg.Subject, msg.Value, 3, nil, ack))
+	assert.Equal(t, 2, ack.n, "the superseded redelivery is acked")
+	assert.EqualValues(t, 2, resumer.calls.Load(), "the superseded enable cannot resume")
+	disabled, err := api.DisabledAmong(gateTenantCtx(), []string{"dev-off"})
+	require.NoError(t, err)
+	require.True(t, disabled["dev-off"], "the newer disable keeps the gate closed")
+}
+
+func TestAnInterruptedEnableRetriesAfterRetype(t *testing.T) {
+	api := realApi(t)
+	resumer := &fakeResumer{err: errors.New("interrupted resume")}
+	rc := newTestRosterConsumer(api, nil)
+	rc.Resumer = resumer
+	ack := &gateAck{}
+	enable := orderedRosterMsg(t, 17, new(int64(9)), false, true)
+
+	rc.handle(t.Context(), messaging.NewConsumedMessage(enable.Subject, enable.Value, 1, nil, ack))
+	require.EqualValues(t, 1, resumer.calls.Load())
+	require.Zero(t, ack.n)
+
+	resumer.err = nil
+	rc.handle(t.Context(), orderedRosterMsg(t, 17, new(int64(10)), false, false))
+	require.EqualValues(t, 1, resumer.calls.Load(), "the re-type does not resume")
+	rc.handle(t.Context(), messaging.NewConsumedMessage(enable.Subject, enable.Value, 2, nil, ack))
+	assert.Equal(t, 1, ack.n)
+	assert.EqualValues(t, 2, resumer.calls.Load(), "the explicit enable retries after a newer enabled fact")
 }
 
 // The toggle flag was lost (a producer that predates it), but the record knows the device was

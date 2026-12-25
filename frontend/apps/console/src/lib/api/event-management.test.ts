@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GraphQLRequestError } from '@devicechain/client';
 
 const { gqlMock } = vi.hoisted(() => ({ gqlMock: vi.fn() }));
@@ -14,6 +14,28 @@ const opts = { deviceToken: 'dev-1', pageNumber: 2, pageSize: 10 };
 beforeEach(() => {
   vi.resetModules();
   gqlMock.mockReset();
+});
+afterEach(() => vi.restoreAllMocks());
+
+it('recovers count-free pagination for both lists after their shared retry window', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+  vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  const api = await import('./event-management');
+  const message = 'Cannot query field "hasMore" on type "SearchResultsPagination".';
+  const legacy = { results: [], pagination: { pageEnd: 20, totalRecords: 21 } };
+  const modern = { results: [], pagination: { totalRecords: null, hasMore: false } };
+  gqlMock.mockRejectedValueOnce(new GraphQLRequestError(message, 200, [{ message }]))
+    .mockResolvedValueOnce({ events: legacy })
+    .mockResolvedValueOnce({ stateChangeEvents: legacy })
+    .mockResolvedValueOnce({ stateChangeEvents: modern })
+    .mockResolvedValueOnce({ events: modern });
+
+  expect((await api.listEvents(opts)).pagination.hasMore).toBe(true);
+  expect((await api.listPresenceTransitions(opts)).pagination.hasMore).toBe(true);
+  clock.mockReturnValue(61_000);
+  expect(await api.listPresenceTransitions(opts)).toEqual(modern);
+  expect(await api.listEvents(opts)).toEqual(modern);
+  expect(gqlMock.mock.calls.map((call) => call[2].criteria.includeTotal)).toEqual([false, undefined, undefined, false, false]);
 });
 
 describe.each([

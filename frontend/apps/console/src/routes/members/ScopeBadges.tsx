@@ -71,7 +71,7 @@ export function ScopeBadges({ refs, names }: { refs: ScopeRef[]; names: Record<s
           key={scopeKey(ref)}
           variant="secondary"
           className="gap-1"
-          title={ref.kind === 'group' ? t('scopeBadgeGroup') : t('scopeBadgeCustomer')}
+          tooltip={ref.kind === 'group' ? t('scopeBadgeGroup') : t('scopeBadgeCustomer')}
         >
           {ref.kind === 'group' ? <Boxes size={12} /> : <Building2 size={12} />} {scopeName(ref, names)}
         </Badge>

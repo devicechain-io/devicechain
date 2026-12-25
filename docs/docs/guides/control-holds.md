@@ -4,7 +4,7 @@ title: Control holds
 
 # Control holds
 
-**Preview.** A control hold is a person's recorded claim on a device, or on a published version of a dynamic device group: *this person holds these points, for this reason, until this time*. Holds are served from v1.11 on the device-management GraphQL API and may change in a minor release.
+A control hold is a person's recorded claim on a device, or on a published version of a dynamic device group: *this person holds these points, for this reason, until this time*. The original recorded-hold operations have been covered by the [versioning policy](../deployment/versioning-policy.md#preview-interfaces) since v1.13. The GraphQL schema exposes Preview fields for pending holds. This release records holds immediately and creates no pending holds.
 
 :::warning A hold records. It refuses nothing in this release.
 
@@ -134,7 +134,7 @@ Only `EVALUATED` is evidence. Treat the other three states, and any state or out
 
 ## What a command records {#command-evidence}
 
-From v1.11, command delivery records control-admission evidence after its existing checks pass. The Preview covers single commands, batches and their retries, campaign cycles, and commands from approved agent proposals.
+From v1.11, command delivery records control-admission evidence after its existing checks pass. This evidence is recorded for single commands, batches and their retries, campaign cycles, and commands from approved agent proposals. The recorded `originClass` on commands and batches is [covered from v2.0](../deployment/versioning-policy.md#covered-interfaces). Control-admission enforcement remains in Preview.
 
 - **What it asks about** is the command's own effect: the command key, the origin class the command records, `DIRECT` for a single command and `BULK` for a batch, a retry or a campaign. A campaign's commands are asked about as `SCHEDULE`. An approved agent proposal is asked about as `OPTIMIZATION` and as the agent that proposed it, never as the person who approved it.
 - **What it keeps** is `ADMITTED`, `MANUAL_OVER_HOLD`, or the refusal code a later release would give (`CONTROL_HOLD` or `CONTROL_CLAIM`), together with the claim generation the answer was judged at.
@@ -153,3 +153,9 @@ All tenants use `SHADOW` in v1.13. An equal-class hold records `WOULD_REFUSE / C
 Platform operators can read the requested mode, effective mode, and revision with `tenantControlAdmissionPolicy` on the admin GraphQL endpoint. `setTenantControlAdmissionPolicy` accepts `INHERIT` or `SHADOW` with the current revision and a reason. The evidence workers refresh their local policy copies while processing observations.
 
 The journal records the claim decision and the actual enqueue or committed attribute outcome separately. Each observation records the generation only if the reader obtained it or reused the two-second enqueue cache. A timeout records `UNKNOWN / TIMEOUT`. An unavailable claim store records `UNKNOWN / CLAIM_STORE_UNAVAILABLE`. Journals cover enqueues and the existing post-commit attribute observer. A pod from an earlier release leaves no journal entry, and a process crash or an extended outage can leave gaps. The hourly attribute counts and command enqueue summaries remain available.
+
+## Check tenant readiness {#control-readiness}
+
+With an instance administrator identity token carrying `tenant:read`, query `tenantControlAdmissionReadiness(tenant: ...)` on the admin GraphQL endpoint. Use `effectiveMode` and `blockers` to inspect the current state. A readiness result never turns enforcement on. Enforcement is off in this release. Wait for user-management to finish rolling out before interpreting a transient `DATABASE_GUARD_MISSING` result.
+
+The writer inventory stays off in supported installations. `dcctl` rejects both `true` and `false` for `claimReadinessCensus.enabled` in `--values` files. Omit the key. Without an inventory, readiness cannot rule out older writers. A hold in SHADOW does not block operations.

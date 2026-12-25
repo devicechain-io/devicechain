@@ -43,16 +43,15 @@ dcctl upgrade local my-instance --version <new-version>
 
 To reduce shedding of a tenant's compliant traffic after a short platform stall, opt in to
 lag-credited metering. The default remains `legacy`; `lagCredit` has not yet been through a
-production-scale round. Put this top-level Helm value in your tuning overlay, alongside your
-other settings:
+production-scale test. Add this setting to your tuning file.
 
 ```yaml title="tuning.yaml"
 eventSources:
   ingestMetering: lagCredit
 ```
 
-Apply it with `dcctl upgrade <provider> <instance> --values tuning.yaml`, or supply the same
-value to Helm. Enable it after upgrading event-sources to v1.4; older releases refuse this mode.
+Apply it with `dcctl upgrade <provider> <instance> --values tuning.yaml`. Enable it after
+upgrading event-sources to v1.4. Older releases refuse this mode.
 The chart sets `EVENT_SOURCES_INGEST_METERING` on event-sources pods. This is not a key under
 `instance.config` or `functionalAreas.event-sources.config`. Unknown modes are refused. To
 return to the previous metering, change the value to `legacy` and apply the overlay again.
@@ -99,18 +98,19 @@ An overlay may set only the values below. Anything else is refused.
 | `functionalAreas.<area>.replicas`, `.strategy`, `.resources`, `.measuredRequests`, `.goMemLimitPercent`, `.memoryLimitFloor`, `.memoryLimitFloorWithEnvelopes`, `.gogc`, `.goMemLimit`, `.avoidEventStorePrimary`, `.eventPathSpread` | The same, for one area |
 | `functionalAreas.<area>.config` | That area's own configuration. An unknown key stops the service at startup |
 | `functionalAreas.user-management.serviceTokenCeilingMode` | `enforce` (the default) or `observe`: whether user-management only records a shared-secret service-token request that asks for more than its caller may hold, or refuses it (the area-bound mint always refuses) (see [Production hardening](./production-hardening.md#service-token-ceiling)). user-management only |
+| `functionalAreas.user-management.unscopedClientCredentials` | Bridge setting for v1.18 user-management pods. Use `enforce` to refuse requests that name a resource without a scope during the rollout. v2.0 pods always refuse such requests with `invalid_scope`. Earlier pods ignore this setting. The chart accepts `observe` and `enforce` on user-management only, at this path. |
 | `functionalAreas.device-management.evidenceSpoolMiB` | Size, in MiB, of the scratch volume a signed bulk-change evidence download is staged in (288 to 65536, default 320). device-management only |
 | `functionalAreas.dashboard-management.shareLinks.tenants` | The tenant tokens allowed to use public dashboard share links, as a list. Empty (the default) leaves them off. Enable them only after an upgrade to the release that brings them has finished on every pod. dashboard-management only |
 | `functionalAreas.<area>.profiler.enabled`, `.blockRate`, `.mutexFraction` | The diagnostic profiling listener, off by default (see [Observability](./observability.md)). Its `address` is not tunable |
 | `frontend.replicas`, `frontend.resources` | The console's pods |
 | `metrics.alerts`, `metrics.grafanaDashboards` | Alerting rules and dashboards |
-| `ingress.className`, `ingress.annotations`, `ingress.uploadMaxBodySize`, `ingress.gateway.className`, `ingress.gateway.annotations`, `networkPolicy.additionalAllowedCidrs`, `serviceAccount.annotations` | How the ingress is fronted and who may reach the pods |
+| `ingress.gateway.className`, `ingress.gateway.annotations`, `networkPolicy.additionalAllowedCidrs`, `serviceAccount.annotations` | How the ingress is fronted and who may reach the pods |
 | `mqttExposure.loadBalancer` | The cloud settings of the MQTT load balancer, such as an internal balancer and allowed source ranges |
 | `instance.config.infrastructure.nats.streamDesignRate`, `.streamRunwayMinutes`, `.streamMaxBytes`, `.streamMaxBytesCold`, `.streamMaxMsgs` | The outage runway the event streams are sized for, and their byte and message ceilings. The reservation is checked against the broker's volume before anything is written |
 | `instance.config.infrastructure.nats.mqttDeviceUplinks` | Opt-in raw-payload MQTT uplinks. A choice recorded with `--mqtt-device-uplinks` takes precedence; a fresh conflicting overlay is refused. Change the recorded choice with the flag |
 | `instance.config.infrastructure.tracing` | Distributed tracing (OpenTelemetry), off by default; see [Observability](./observability.md). Enable it in an upgrade of its own after the release rollout completes: pods from an earlier release refuse this key |
 | `instance.config.infrastructure.messaging.envelopes.resolved`, `.inbound`, `.inboundLingerMillis` | Whether events are written as envelopes, off by default |
-| `instance.config.infrastructure.tokenAudience.enforcement`, `.unscopedClientCredentials`, `.externalResources` | Token audiences are always enforced. Leave enforcement unset or set it to `enforce`; `v1.4` refuses `observe`. The separate `unscopedClientCredentials: observe` setting remains supported. `externalResources` lists resource servers outside the platform. The chart derives and owns the other two keys. |
+| `instance.config.infrastructure.tokenAudience.enforcement`, `.unscopedClientCredentials`, `.externalResources` | Token audiences are always enforced. Leave enforcement unset or set it to `enforce`; `v1.4` refuses `observe`. `externalResources` lists resource servers outside the platform. The chart derives and owns the other two keys. |
 | `instance.config.infrastructure.mcp.commandProposals` | FIXED, default off. Turns on agent command proposals (Preview). Enable it in an upgrade of its own after the release rollout completes: pods from an earlier release refuse this key. While it is off, command-delivery refuses command proposals and approvals; rejecting, reading, expiry and the kill path keep working, and MCP offers `propose_command` only while it is on. |
 | `eventSources.ingestMetering` | Opt-in lag-credited ingest metering; see [Ingest metering](#ingest-metering). Default `legacy` |
 | `brokerAdmin.allowCeilingShrink` | Lets one upgrade lower a stream ceiling below what the stream holds. Set it for that upgrade and remove it after |
@@ -126,9 +126,9 @@ wiring rather than capacity:
   `updates.downloadBaseURL` (update-management), `eventSources` (event-sources), `sources`
   (sparkplug-ingest), any area's `tsdbConfiguration`, and `rdbConfiguration.sqlDebug`. Keys are
   matched without regard to case, the way the services read them.
-- In `ingress.annotations`: every annotation the chart already sets on its ingresses (your value
-  would replace the chart's), any `*-snippet` annotation, `cert-manager.io/*`, and `ssl-redirect`
-  or `force-ssl-redirect`.
+- `ingress.className`, `ingress.annotations`, `ingress.uploadMaxBodySize` and `ingress.legacy` no longer exist:
+  the chart renders no Ingress objects. A value for them is refused in a run, and dropped with a warning
+  when the instance recorded it earlier.
 
 `serviceAccount.annotations` is accepted because it is where a cloud identity (workload identity,
 or an IAM role for service accounts) is bound for the s3 object store. Every service pod of the

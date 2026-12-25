@@ -76,6 +76,9 @@ type RaiseAlarmRequest struct {
 	// alarm key on one device — a value-less raise then leaves the row's last value NULL rather than
 	// clobbering a co-keyed rule's real reading with 0. omitempty keeps the wire lean when absent.
 	Value *float64 `json:"value,omitempty"`
+	// DisplaySource identifies the published rule and the metric behind Value, when known.
+	// It is independent of RuleID, which must remain stable across publishes.
+	DisplaySource *AlarmDisplaySource `json:"displaySource,omitempty"`
 	// OccurredTime is the detection's event time — the alarm's raised time AND the per-contributor
 	// ordering key the alarm-object integrator (slice 6d-pre-2c) uses. ORDERING CONTRACT for the
 	// contributor set: an incoming edge for a rule is applied iff its OccurredTime is >= that rule's
@@ -89,6 +92,16 @@ type RaiseAlarmRequest struct {
 	// construction. Legacy note: the retired measurement evaluator was latest-processed-wins with no
 	// equal-ts rule; the contributor-set integrator replaces that with this deterministic order.
 	OccurredTime time.Time `json:"occurredTime"`
+}
+
+// AlarmDisplaySource is optional provenance for an accepted raise. TriggeredAt is
+// platform time, used to reject a profile version created after the detection
+// (including when a deleted profile's token and version number are reused).
+type AlarmDisplaySource struct {
+	ProfileVersionToken string    `json:"profileVersionToken"`
+	TriggeredAt         time.Time `json:"triggeredAt"`
+	ValueMetricKey      string    `json:"valueMetricKey,omitempty"`
+	UsesMetricUnit      bool      `json:"usesMetricUnit,omitempty"`
 }
 
 // MarshalRaiseAlarmRequest encodes a raise-alarm request (the producer side, event-processing).

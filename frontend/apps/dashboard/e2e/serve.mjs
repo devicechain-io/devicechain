@@ -55,6 +55,7 @@ createServer((req, res) => {
     return res.end(framer);
   }
   if (url === '/dash/share.html') return send(path.join(DIST, 'share.html'), headers);
+  if (url === '/dash/') return send(path.join(DIST, 'index.html'));
   if (url === '/e2e/unprotected-share.html') return send(path.join(DIST, 'share.html'));
   if (url.startsWith('/dash/assets/')) {
     const file = path.join(DIST, path.normalize(url.slice('/dash/'.length)));

@@ -129,13 +129,17 @@ export function lazyBoundaries() {
     { what: 'the Spanish catalog', chunk: 'chrome', markers: [catalogBadge('es')] },
     { what: 'the Chinese catalog', chunk: 'chrome', markers: [catalogBadge('zh-CN')] },
     // Widget components the sitepulse board may not need on its first frame.
-    { what: 'the alarm table and alarm count', chunk: 'alarm-widgets', markers: ['Action failed', 'worst severity'] },
+    // The map's marker words read the alarm catalogue too, so the bundler hoists that catalogue out of
+    // alarm-widgets into a chunk both lazy widgets share (named `dist-<hash>`). It is still not in the first download.
+    { what: 'the alarm table and alarm count', chunk: 'dist', markers: ['Action failed', 'worst severity'] },
     { what: 'the entity selector', chunk: 'entity-selector', markers: ['No target slot configured.'] },
     { what: 'the measurement table', chunk: 'table', markers: ['0.04em'] },
     // The explained empty states' words: fetched by the first widget with nothing to draw. They sit in
     // a chunk shared by the widgets that reach them, which the bundler names `chunk-<hash>`.
     { what: 'the explained empty states', chunk: 'chunk', markers: ['Not reported by this device', 'Este dispositivo no lo informa'] },
-    { what: 'the command button', chunk: 'control-widgets', markers: ['Couldn’t load command history.'] },
+    // The command words are shared by the command widgets and their confirmation review, so the bundler
+    // hoists them out of control-widgets into a chunk named `dist-<hash>`. It is still not in the first download.
+    { what: 'the command button', chunk: 'dist', markers: ['Couldn’t load command history.'] },
     // The chart engine: ECharts (its instance attribute) and zrender (its DOM id attribute), in ONE
     // chunk, fetched by preloadWidgets for a board holding a chart, or by the first chart to mount.
     { what: 'the chart engine (ECharts + zrender)', chunk: 'echart-engine', markers: ['_echarts_instance_', 'data-zr-dom-id'] },

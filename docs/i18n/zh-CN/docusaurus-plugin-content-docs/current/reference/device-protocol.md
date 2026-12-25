@@ -50,7 +50,7 @@ Schema 表达不了的内容：
 | [命令下发](#command-delivery) | 平台 → 设备 | `{instanceId}/{tenant}/device-commands/{deviceToken}` | `{instanceId}.{tenant}.device-commands.{deviceToken}` |
 | [命令响应](#command-response) | 设备 → 平台 | `{instanceId}/{tenant}/command-responses/{deviceToken}` | `{instanceId}.{tenant}.command-responses.{deviceToken}` |
 | [配置](../guides/connecting-a-device.md#reserved-device-topics)与[更新](../guides/connecting-a-device.md#over-the-air-updates)消息 | 平台 → 设备 | `{instanceId}/{tenant}/device-desired/{deviceToken}` | `{instanceId}.{tenant}.device-desired.{deviceToken}` |
-| 配置与更新报告 | 设备 → 平台 | `{instanceId}/{tenant}/device-reports/{deviceToken}` | `{instanceId}.{tenant}.device-reports.{deviceToken}` |
+| 配置、更新与 [eSIM 清单](#esim-inventory)报告 | 设备 → 平台 | `{instanceId}/{tenant}/device-reports/{deviceToken}` | `{instanceId}.{tenant}.device-reports.{deviceToken}` |
 
 - 设备只被授权在带有**自身**设备令牌的主题上发布和订阅。它无法读取其他设备的命令，也无法冒充其他设备发布。
 - **设备通过 MQTT 连接，而不是直接使用 NATS。** 设备凭据只授权 MQTT 连接：出示设备凭据的普通 NATS 客户端在连接时即被拒绝。subject 一列是运维人员在 NATS 工具中看到的名称，而不是第二条接入途径。连接设置（client id、`{tenant}:{credentialId}` 用户名、TLS）见[连接设置](../guides/connecting-a-device.md#connection-settings)。
@@ -77,6 +77,36 @@ Schema 表达不了的内容：
 - 通知是一个 JSON 对象：`{"altId": "...", "device": "...", "reason": "not_gateway_child"}`。它不带载荷，也不存储，因此发送时离线的网关收不到。拒绝的记录是 `failed-events` 流。
 - 授权还覆盖该命名空间下的 `responses` 和 `reports`，以及订阅 `commands` 和 `desired`，但目前没有任何组件读取或发送它们。请只发布**事件**。
 
+## eSIM 清单 {#esim-inventory}
+
+请等所有副本升级完成后再重新连接设备，直接通过 MQTT 发布快照。v1.18 消费者会确认消息，但不会记录清单。请重新发送滚动升级期间发出的报告。
+
+设备向 `{instanceId}/{tenant}/device-reports/{deviceToken}` 发布报告。此版本的 `replaceDevice` 会拒绝新的硬件更换请求。以下规则适用于此前已完成的更换。只要旧设备仍可能有未结束的会话，发往常规主题的报告就会被拒绝，原因为 `replaced_unit`。
+
+- **发布到带更换 ID 的主题。** 使用已完成更换的十进制 `replacement.id`，将 eSIM 报告发布到 `{instanceId}/{tenant}/device-reports/{deviceToken}~{replacementId}`，例如 `dc/acme/device-reports/modem~42`。代理仅向更换后设备的会话授予该主题的权限，因此即使各方时钟不同步，首份报告也会立即记录。轮换凭据时仍使用最近一次更换的 ID。该主题也接受配置报告和更新报告。
+- **或继续使用常规主题，更换 13 小时后它会重新生效。** 此后发布的报告，只要代理能证明其发布时间，就会被记录。QoS 2 的发布无法证明这一点，因为之后使用相同客户端 ID 的会话可以释放它，所以更换后常规主题上的 QoS 2 报告一律被拒绝：请以 QoS 0 或 1 发布，或使用带 ID 的主题。仅在清单变化时才报告的固件，可能已在这 13 小时内发出了唯一一份报告：请让它之后再报告一次，或使用带 ID 的主题。
+- 如果重新启用了旧设备的凭据，其会话仍可使用常规主题，但永远不会获得带更换 ID 的主题；在该凭据启用期间，常规主题上的报告都会被拒绝。之后的 13 小时从最后一个此类凭据被停用、删除或移到其他设备时开始计算。移到其他设备后又移回的凭据，从那时起算作该设备自己的凭据。
+- 获授权的操作员可通过 `seedDeviceEsim` 录入清单。新设备的首份报告会覆盖该录入内容。后续报告按写入代理的时间排序。
+
+```json
+{
+  "v": 1,
+  "kind": "esim.inventory",
+  "credentials": {
+    "eid": "89049032123451234512345678901235",
+    "iccid": "8947010000123456784",
+    "activeProfile": "Metering",
+    "connectivityProvider": "Example Mobile"
+  }
+}
+```
+
+每条消息只能包含一个 JSON 对象，最大为 4096 字节。键名及大小写必须与示例完全一致，不允许重复键或额外字段。`credentials` 对象只存放清单数据。切勿填写密码、激活码或设备令牌。
+
+- 至少提供一个字符串形式的标识符。EID 为 32 位十进制数字，最后两位为校验位（整个数字除以 97 余 1）。ICCID 为 18 至 20 位十进制数字，包含 Luhn 校验位。较短的 ICCID 可在右侧用 `F` 或 `f` 补齐至 20 个字符。平台会去掉填充字符。
+- 两个标签均为可选字符串，长度为 1 至 128 个字符，首尾不得有空白字符，不能包含 NUL，且任何文字的数字字符总数须少于 18 个（阿拉伯-印度数字也计入，不仅限于 0–9）。请省略未知字段，避免发送空字符串或 `null`。
+- 快照按消息写入代理的时间排序。只有严格更新的快照才能替换上一份快照，省略的字段会被清空；与已存快照时间戳相同（精确到微秒）的快照不会生效，即保留先到达的一份。时间戳比平台时钟提前超过五分钟的快照会被拒绝并转入死信，因此请让代理与平台使用同一时间源。同一租户中其他设备已占用的标识符会被拒绝。上报清单不会切换当前配置文件。
+
 ## 设备事件 {#device-event}
 
 每条 MQTT 消息或每个 HTTP 请求一个 JSON 对象。一条消息就是一个事件。
@@ -87,7 +117,7 @@ Schema 表达不了的内容：
 | `eventType` | string | 是 | `Measurement`、`Location`、`Alert` 或 `NewRelationship`，区分大小写。决定载荷结构。 | `"Measurement"` |
 | `payload` | object | 是 | 事件内容。其结构取决于 `eventType`；见[载荷](#payloads)。 | `{"entries":[…]}` |
 | `occurredTime` | string，RFC 3339 | 否 | 事件发生的时间。省略时，以平台收到消息的时间作为事件时间。 | `"2026-08-09T12:00:00.125Z"` |
-| `altId` | string | 否 | 由设备选定的幂等键：携带相同 `altId` **和**相同信封 `occurredTime` 的重复投递事件会被跳过。目前按租户而非按设备匹配，这是一个已知限制；见[下文](#altid)。 | `"sensor-001-4417"` |
+| `altId` | string | 否 | 由设备选定的幂等键。重复投递的事件如果租户、解析出的设备、`altId` 和信封的 `occurredTime` 都相同，就会被跳过，时间按微秒精度比较。参见[重复事件](#altid)。 | `"sensor-001-4417"` |
 | `relationship` | string | 否 | 会被接受并沿处理链路传递，但**不会被使用**。无论此字段为何值，平台都会在事件上记录该设备所有被跟踪的关系。不要依赖它。 | — |
 | `credentialType` | string | HTTP：见下文。MQTT：不要带 | `ACCESS_TOKEN` 或 `MQTT_BASIC`。与 `credentialId` 一起认证该事件。 | `"ACCESS_TOKEN"` |
 | `credentialId` | string | HTTP：见下文。MQTT：不要带 | 对 `ACCESS_TOKEN` 而言就是令牌本身。对 `MQTT_BASIC` 而言是用户名，不带 MQTT 连接所用的 `{tenant}:` 前缀。 | `"5f98…98b2"` |
@@ -105,14 +135,9 @@ Schema 表达不了的内容：
 
 至少一次投递（MQTT QoS 1、在 `503` 之后重试 HTTP 请求）可能把一个事件投递两次。没有 `altId` 时，两份副本都会被存储。有 `altId` 时，第二份会被跳过：
 
-- 匹配同时基于 `altId` **和**信封的 `occurredTime`。条目上的 `occurredTime` 不计入匹配。
-- 请在信封上发送 `occurredTime`。没有它，每份副本都以到达时间为准，两个时间不同，两份都会被存储。
-- 目前按租户而非按设备进行匹配；见下方的限制说明。
-- 与已有事件 `altId` 和 `occurredTime` 都相同的第二个事件即使内容不同也会被跳过。
-
-:::caution 已知限制
-目前重复检测是按**租户**基于（`altId`，`occurredTime`）进行的，而不是按设备，因此两台设备在同一时刻发送相同的 `altId` 会发生冲突，其中一个事件会被跳过。这是一个缺陷，修复正在进行中。在修复发布之前，请让该值在整个设备群中唯一，例如以设备令牌作为前缀。
-:::
+- 租户、解析出的设备、`altId` 和信封的 `occurredTime` 都必须相同，时间按微秒精度比较。只有信封上的时间参与匹配。
+- 请在信封中提供 `occurredTime`。如果省略，每份副本都会使用各自的到达时间，因此两份副本都可能被存储。
+- 即使内容不同，键相同的事件也会被跳过。两台设备可以在同一时刻使用相同的 `altId`。
 
 ### 载荷 {#payloads}
 

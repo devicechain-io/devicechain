@@ -6,14 +6,30 @@ package model
 import (
 	"slices"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
 )
 
 const (
+	FleetKindOTAAssign         = "ota.assign"
 	FleetKindFacetsSet         = "facets.set"
 	FleetKindDevicesSetEnabled = "devices.setEnabled"
 	FleetKindGroupsMembership  = "groups.membership"
 )
+
+// fleetOperationAudit scopes journal writes to a single known operation kind.
+// Keep the authority on the audit entry even after the operation is erased.
+func fleetOperationAudit(tx *gorm.DB, kind string) *gorm.DB {
+	if kind == FleetKindOTAAssign {
+		return tx.WithContext(rdb.WithAuditReadAuthority(tx.Statement.Context, auth.ArtifactRead))
+	}
+	return tx
+}
+
+// fleetKnownKinds lists the operation kinds this build understands, including dormant Preview kinds.
+var fleetKnownKinds = [...]string{FleetKindConfigSet, FleetKindDevicesSetEnabled, FleetKindFacetsSet, FleetKindGroupsMembership, FleetKindOTAAssign}
 
 // FleetKindAvailability describes explicit-device execution on the answering build.
 type FleetKindAvailability struct {
@@ -23,12 +39,14 @@ type FleetKindAvailability struct {
 }
 
 // FleetOperationKindAvailability includes planned kinds even while their drivers are dormant.
-func FleetOperationKindAvailability(executable []string) []FleetKindAvailability {
-	kinds := []string{FleetKindConfigSet, FleetKindDevicesSetEnabled, FleetKindFacetsSet, FleetKindGroupsMembership}
-	out := make([]FleetKindAvailability, 0, len(kinds))
-	for _, kind := range kinds {
+func FleetOperationKindAvailability(executable []string, otaAvailable bool) []FleetKindAvailability {
+	out := make([]FleetKindAvailability, 0, len(fleetKnownKinds))
+	for _, kind := range fleetKnownKinds {
 		protocol := fleetRequiredProtocol(kind, fleetTargetKindDeviceList)
 		available := fleetCanDrive(kind, protocol, fleetTargetKindDeviceList) && slices.Contains(executable, kind)
+		if kind == FleetKindOTAAssign {
+			available = otaAvailable
+		}
 		out = append(out, FleetKindAvailability{kind, int32(protocol), available})
 	}
 	return out
@@ -55,4 +73,13 @@ func registerFleetMembershipPreview() {
 		panic(err)
 	}
 	fleetDrivableSQL += " OR (" + fleetMembershipSQL + ")"
+}
+
+// RegisterFleetOTA opens new admission after the compatible rollout and peer wiring.
+func RegisterFleetOTA() error {
+	return ledger.Register(fleetKind(FleetKindOTAAssign))
+}
+
+func (api *Api) FleetOTAActive() bool {
+	return api.OTAHandoff != nil && fleetKindExecutable(FleetKindOTAAssign)
 }

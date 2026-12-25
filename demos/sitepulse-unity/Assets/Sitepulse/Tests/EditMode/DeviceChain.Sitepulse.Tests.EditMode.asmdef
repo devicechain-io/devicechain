@@ -15,7 +15,9 @@
         "DeviceChain.Demos.Core",
         "DeviceChain.Demos.Platform",
         "DeviceChain.Demos.DevicePlane",
-        "DeviceChain.Demos.Recording"
+        "DeviceChain.Demos.Recording",
+        "DeviceChain.Demos.Hud",
+        "DeviceChain.Demos.Hud.Model"
     ],
     "includePlatforms": [
         "Editor"

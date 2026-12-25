@@ -60,7 +60,11 @@ export function layoutFindingsOf(def: DashboardDefinition, registry: EditorWidge
 
 // The findings that stop a publish.
 export function publishLayoutBlockers(def: DashboardDefinition, registry: EditorWidgetRegistry): LayoutFinding[] {
-  return blockingLayoutFindings(layoutFindingsOf(def, registry));
+  const states = def.states ?? [];
+  return blockingLayoutFindings([
+    ...layoutFindingsOf(def, registry),
+    ...states.flatMap(({ widgets }) => layoutFindingsOf({ ...def, widgets }, registry)),
+  ]);
 }
 
 // The findings worth showing on the widget itself: `no-layout-declared` is a note for the widget's

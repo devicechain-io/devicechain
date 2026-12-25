@@ -138,6 +138,8 @@ dcctl install local --restore-rdb-from dc-rdb
 
 **2. 使用原根密钥重建实例，并恢复事件数据。**
 
+执行 bootstrap 前，将实例工作负载缩容到零，并暂停外部写入方和消息代理客户端，包括重放消费者。`dcctl` 会等待两个数据库的主节点就绪，并在启动 Helm 前检查租户删除写入屏障。如果仍有写入方在运行，请先停止它，然后重新运行 `dcctl bootstrap`。如果恢复因其他原因被阻止，重新运行 `dcctl bootstrap` 不会改变结果，因为已存在的数据库集群不会再次被恢复。请从更早的时间点重建超前的那个存储：事件存储先运行 `dcctl destroy --keep-backups`，再运行带 `--restore-tsdb-from` 和 `--restore-tsdb-at` 的 `dcctl bootstrap`（不要加 `--restore-root-key`）；关系存储运行带 `--restore-rdb-from` 和 `--restore-rdb-at` 的 `dcctl install`。即使重试时省略恢复参数，也会再次检查恢复后的数据库。
+
 ```bash
 dcctl bootstrap local my-instance \
   --restore-root-key ~/backups/my-instance-rootkey.escrow \
@@ -148,7 +150,9 @@ dcctl bootstrap local my-instance \
 
 消息代理的凭据不在托管文件中，也不需要在其中。重建的实例会生成新的凭据，包括设备认证回调的密钥和消息代理身份账户的登录凭据以及每个功能区自己的代理登录凭据，并在同一次运行中交给消息代理和各个服务。旧的登录凭据一个也不会沿用，重建的实例也没有共用的代理登录凭据：每个功能区都用为它生成的登录凭据登录，已销毁实例的凭据无法打开任何东西。设备不持有其中任何一项：它们使用自己的凭据登录，而这些凭据会随数据库一起恢复。
 
-`dcctl bootstrap` 会拒绝其他做法；这就是[前文](#root-key)所述两项检查中的第一项。它在写入任何内容之前，会查询恢复后的存储中该实例名称已有的数据；没有 `--restore-root-key` 的运行会停止，并提示所需标志。
+[取值覆盖文件](./tuning-an-instance.md)同样不在托管文件或数据库备份中。它原先记录在实例的声明上，已随集群一起丢失。请在上述命令中加上 `--values`，并指定你保存的文件。否则，重建的实例会使用默认值运行，而且不会有任何提示。请把该文件的副本与托管文件一起保存在集群之外。
+
+没有根密钥时，`dcctl bootstrap` 会拒绝重建实例；这就是[前文](#root-key)所述两项检查中的第一项。它在写入任何内容之前，会查询恢复后的存储中该实例名称已有的数据；没有 `--restore-root-key` 的运行会停止，并提示所需标志。
 
 这种拒绝机制是最后一道防线。只有托管文件仍存在的实例才能恢复。使用 `--no-escrow` 创建的实例没有根密钥的第二份副本，任何方式都无法再打开这些数据行。
 
@@ -309,7 +313,7 @@ dcctl secrets escrow show ~/backups/my-instance-rootkey.escrow
 
 `dcctl destroy` 会删除实例在共享关系存储中的数据库，其中保存的一切都随之消失：租户、用户和角色、设备类型和配置文件、设备及其凭据、检测规则、仪表板、出站连接器、通知渠道、告警以及最新已知状态。这些都无法跨越密钥更换保留下来。关系数据库备份也无济于事：其中的机密由旧密钥封装，而恢复它会把旧密钥一并带回，这与更换密钥恰恰相反。没有任何命令可以整体导出实例的配置。仪表板可以从控制台导出并导入新实例，设备可以从 CSV 文件导入（[导入设备](../guides/importing-devices.md)）。其余内容都需要重新创建。
 
-事件历史可以保留下来。事件存储中没有密文，因此其备份不需要根密钥。使用 `--keep-backups` 执行 destroy，再使用 `--restore-tsdb-from` 执行 bootstrap，方法见[恢复实例](#recover)。事件历史按租户令牌和设备令牌存储，因此会与你用相同令牌重新创建的租户和设备对应起来。对于没有重新创建的租户，其遥测数据会留在事件存储中，却没有租户行来驱动删除。如果不带 `--keep-backups`，destroy 会删除保存在集群自身对象存储中的事件存储备份。
+事件历史可以保留下来。事件存储中没有密文，因此其备份不需要根密钥。使用 `--keep-backups` 执行 destroy，再使用 `--restore-tsdb-from` 执行 bootstrap，方法见[恢复实例](#recover)。事件历史按租户令牌和设备令牌存储，因此会与你用相同令牌重建的原租户和原设备对应起来。重建前请核对租户名册和停用历史。保留已停用的令牌，并为替代租户分配新令牌。对于没有重新创建的租户，其遥测数据会留在事件存储中，却没有租户行来驱动删除。如果不带 `--keep-backups`，destroy 会删除保存在集群自身对象存储中的事件存储备份。
 
 ### 重新创建实例 {#replace-root-key-steps}
 
@@ -396,7 +400,7 @@ dcctl secrets escrow show ~/backups/my-instance-rootkey.escrow
 
 ### 导出流和对象内容 {#export-streams-objects}
 
-以下 `v1.6.0` 命令处于**预览**阶段。它们补充数据库备份和根密钥托管；不会导出任何数据库或根密钥，不会选择数据库恢复截止点，也不会协调维护模式。
+流和对象的 `dcctl backup`、`dcctl backup inspect --verify` 和 `dcctl restore --plan` 命令及可读取的备份清单格式[自 v2.0 起受兼容性保障](./versioning-policy.md#covered-interfaces)。它们补充数据库备份和根密钥托管；不会导出任何数据库或根密钥，不会选择数据库恢复截止点，也不会协调维护模式。
 
 导出前请冻结生产者、消费者、上传和删除操作。对于文件系统后端，请在本地以只读方式挂载或导出 blob PVC：`--blob-directory` 指向包含实例目录的根目录（本例中实例目录为 `devicechain/`）。命令不会创建 PVC 导出 Job。实例目录缺失或存在未完成的上传时，导出会失败。对于 S3，省略 `--blob-directory`：使用已部署的 bucket/endpoint 配置及运维人员的标准 AWS 凭据链，不会从服务 Pod 中获取凭据。
 

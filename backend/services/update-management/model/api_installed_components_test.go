@@ -631,3 +631,33 @@ func TestADeletionRemovesEveryEarlierIncarnation(t *testing.T) {
 	require.Len(t, rows, 1, "incarnations 1 and 3 must both be gone")
 	require.EqualValues(t, 4, rows[0].DeviceIncarnation, "a later incarnation survives")
 }
+
+func TestADeletionDuringDeviceLookupLeavesNoInventory(t *testing.T) {
+	e := newUpdateEnv(t)
+	ctx := WithObservedAt(tenantCtx("acme"), e.clock)
+	e.api.Devices = deviceLookupFunc(func(ctx context.Context, tenant, device string) (DeviceFacts, bool, error) {
+		facts, found, err := e.devices.DeviceOf(ctx, tenant, device)
+		if found {
+			delete(e.devices.profiles, tenant+"/"+device)
+			require.NoError(t, e.api.DeviceDeleted(ctx, device, facts.Incarnation, e.clock))
+		}
+		return facts, found, err
+	})
+	_, err := e.api.ApplyReport(ctx, "dev-1", inventoryOf("firmware", "1.0.0", ""))
+	require.NoError(t, err)
+	require.Empty(t, installed(t, e, "acme", "dev-1"))
+	require.Equal(t, 2, e.devices.lookups)
+}
+
+func TestInventoryLookupInvalidatedOnEveryAttemptReturnsAnError(t *testing.T) {
+	e := newUpdateEnv(t)
+	e.api.Devices = deviceLookupFunc(func(ctx context.Context, tenant, device string) (DeviceFacts, bool, error) {
+		facts, found, err := e.devices.DeviceOf(ctx, tenant, device)
+		require.NoError(t, e.api.DeviceRosterChanged(ctx, device, false))
+		return facts, found, err
+	})
+	_, err := e.api.ApplyReport(tenantCtx("acme"), "dev-1", inventoryOf("firmware", "1.0.0", ""))
+	require.Equal(t, 3, e.devices.lookups)
+	require.ErrorContains(t, err, `checking device "dev-1"`)
+	require.Empty(t, installed(t, e, "acme", "dev-1"))
+}

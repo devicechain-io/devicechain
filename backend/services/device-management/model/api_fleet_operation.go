@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/governance"
@@ -43,7 +44,7 @@ var fleetKindExecutable = ledger.Executable
 // fleetOpKey is the fence key of one operation (K_op): shared by posting transactions, exclusive
 // for every control transition and for the planning step that inserts lines.
 func fleetOpKey(tenant string, id uint) int64 {
-	return rdb.AdvisoryLockKey(tenant + "\x00fleet-op\x00" + strconv.FormatUint(uint64(id), 10))
+	return rdb.FleetOperationLockKey(tenant, id)
 }
 
 func fleetAdmissionTenantKey(tenant string) int64 {
@@ -82,9 +83,11 @@ func fleetSetLockTimeout(tx *gorm.DB, d string) error {
 	return tx.Exec("SELECT set_config('lock_timeout', ?, true)", d).Error
 }
 
-// CreateFleetOperation is the two-step create. It is idempotent on the operation token: the same
-// request replays the original and writes nothing, a different request under the token is a
-// CONFLICT, and a header a crashed earlier call left in PLANNING is finished by the replay.
+// CreateFleetOperation normally uses a two-step create. OTA seals in step one so
+// a crash cannot leave an operation token whose replay resolves a new incarnation.
+// The same request replays the original and writes nothing. A different request
+// under the token is a CONFLICT. For the other kinds, replay finishes a header
+// a crashed earlier call left in PLANNING.
 //
 //	Step 1, a short transaction under the admission locks: count the quotas, insert the header as
 //	PLANNING with its target count, insert the runtime row. The reservation is what stops two
@@ -107,6 +110,11 @@ func (api *Api) CreateFleetOperation(ctx context.Context, req *FleetOperationCre
 		return nil, errors.New("a fleet operation needs a tenant in the context")
 	}
 
+	if n.kind == FleetKindOTAAssign {
+		if err := checkFleetOTAWriter(ctx, actor); err != nil {
+			return nil, err
+		}
+	}
 	// The replay probe comes first, before any target is resolved or any quota counted.
 	existing, err := api.fleetOperationByToken(ctx, req.Token)
 	if err != nil {
@@ -130,10 +138,16 @@ func (api *Api) CreateFleetOperation(ctx context.Context, req *FleetOperationCre
 			bulkMetrics.refused(err) // QUOTA_EXCEEDED and ADMISSION_BUSY come from this step
 			return nil, err
 		}
+		if n.kind == FleetKindOTAAssign {
+			return sealedOTAReplay(existing)
+		}
 		return api.fleetCreateStepTwo(ctx, tenant, existing, plan, actor)
 	}
 	if existing.RequestDigest != n.requestDigest {
 		return nil, fleetErr(FleetCodeConflict, "operation token %q is already used by a different request", req.Token)
+	}
+	if n.kind == FleetKindOTAAssign {
+		return sealedOTAReplay(existing)
 	}
 	if existing.Dispatch != FleetDispatchPlanning {
 		return existing, nil
@@ -149,7 +163,7 @@ func (api *Api) CreateFleetOperation(ctx context.Context, req *FleetOperationCre
 
 func (api *Api) fleetOperationByToken(ctx context.Context, token string) (*FleetOperation, error) {
 	var op FleetOperation
-	err := api.RDB.DB(ctx).Where("token = ?", token).First(&op).Error
+	err := api.passDB(ctx).Where("token = ?", token).First(&op).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
@@ -162,7 +176,8 @@ func (api *Api) fleetOperationByToken(ctx context.Context, token string) (*Fleet
 func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *FleetOperationCreateRequest, n *fleetNormalized,
 	plan *FleetPlan, actor string) (*FleetOperation, error) {
 	var created *FleetOperation
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
 		if err := fleetSetLockTimeout(tx, fleetAdmissionLockTimeout); err != nil {
 			return err
 		}
@@ -206,15 +221,18 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 		var active control.Activation
 		if n.kind == FleetKindConfigSet || n.kind == FleetKindFacetsSet {
 			var err error
-			active, err = attributeActivation(tx)
+			active, err = api.attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
 			if err != nil {
 				return err
 			}
 		}
+		if n.kind == FleetKindFacetsSet && active.Mode == control.ModeEnforce && !facetClaimsEnabled {
+			return fleetErr(FleetCodeNotActivated, "facets.set requires a newer claims protocol")
+		}
 		op := &FleetOperation{
 			Token: req.Token, Name: req.Name, Kind: n.kind, ReversalOf: reversalOf,
 			Dispatch: FleetDispatchPlanning, Evidence: FleetEvidenceOpen,
-			RequestDigest: n.requestDigest, Intent: n.intentJSON, ContractVersion: 1,
+			RequestDigest: n.requestDigest, Intent: plan.Intent, ContractVersion: 1,
 			ClaimsRequired: sql.NullBool{Bool: active.Mode == control.ModeEnforce, Valid: true},
 			DriverProtocol: int32(fleetProtocolFor(n.kind, fleetTargetKindDeviceList, active.Mode == control.ModeEnforce)),
 			TargetKind:     fleetTargetKindDeviceList, TargetCount: int32(len(plan.Lines)),
@@ -224,6 +242,7 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 			SettleDeadlineS: int32(n.safety.SettleDeadlineSeconds), Initiator: actor,
 			CreatedBy: sql.NullString{String: actor, Valid: true},
 		}
+		tx = fleetOperationAudit(tx, op.Kind)
 		if err := tx.Create(op).Error; err != nil {
 			return err
 		}
@@ -231,8 +250,15 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 			return err
 		}
 		created = op
+		if n.kind == FleetKindOTAAssign {
+			// This header is private until commit. No second fence or lookup by token.
+			if err := lockFleetOTATargets(tx, plan); err != nil {
+				return err
+			}
+			return sealFleetOperation(tx, op, plan, actor)
+		}
 		return nil
-	})
+	}, attributeActivationTx(db, attributeClaimsEnabled && (n.kind == FleetKindConfigSet || n.kind == FleetKindFacetsSet))...)
 	if err != nil {
 		if rdb.IsLockNotAvailable(err) {
 			return nil, fleetErr(FleetCodeAdmissionBusy, "fleet operation admission is busy; retry")
@@ -284,16 +310,24 @@ func (api *Api) fleetAdmit(ctx context.Context, tx *gorm.DB, lines int, snapshot
 		scopes[0].retained = snapshot.RetainedLines
 		scopes[0].evidence = int64(snapshot.EvidenceOpenLines)
 	}
+	// A replica without a snapshot writer cannot drain snapshot work. Keep
+	// the tenant's ordinary budgets independent there, even for a partially
+	// copied plan. An opted-in replica waiting for its census still shares
+	// them. The instance ceilings are physical (database size), so they always
+	// count every operation, snapshot work included.
+	tenantListsOnly := snapshot == nil && api.snapshotSource() == nil
 	for _, s := range scopes {
 		db := s.db
+		listsOnly := tenantListsOnly && s.name == "tenant"
+		headers := fleetAdmissionHeaders(db, listsOnly)
 		var unstarted int64
-		if err := db.Model(&FleetOperation{}).Where("dispatch IN ?", []string{FleetDispatchPlanning, FleetDispatchReady}).Count(&unstarted).Error; err != nil {
+		if err := headers.Where("dispatch IN ?", []string{FleetDispatchPlanning, FleetDispatchReady}).Count(&unstarted).Error; err != nil {
 			return err
 		}
 		if int(unstarted)+1 > s.unstarted {
-			return fleetQuotaExceeded(s.name+".unstartedOperations", "the %s already has %d operations waiting to start (limit %d)", s.name, unstarted, s.unstarted)
+			return fleetUsageExceeded(db.Statement.Context, s.name+".unstartedOperations", "the %s already has %d operations waiting to start (limit %d)", s.name, unstarted, s.unstarted)
 		}
-		if err := fleetCheckLineBudgets(db, s.name, lines, s.unposted, s.retained); err != nil {
+		if err := fleetCheckLineBudgets(db, s.name, lines, s.unposted, s.retained, listsOnly); err != nil {
 			return err
 		}
 		if snapshot != nil {
@@ -313,16 +347,25 @@ func (api *Api) fleetAdmit(ctx context.Context, tx *gorm.DB, lines int, snapshot
 				name  string
 			}{{time.Hour, s.hour, "createsPerHour"}, {24 * time.Hour, s.day, "createsPerDay"}} {
 				var created int64
-				if err := db.Model(&FleetOperation{}).Where("created_at > ?", now.Add(-w.since)).Count(&created).Error; err != nil {
+				if err := headers.Where("created_at > ?", now.Add(-w.since)).Count(&created).Error; err != nil {
 					return err
 				}
 				if int(created) >= w.limit {
-					return fleetQuotaExceeded(s.name+"."+w.name, "the %s created %d operations in the last %s (limit %d)", s.name, created, w.since, w.limit)
+					return fleetUsageExceeded(db.Statement.Context, s.name+"."+w.name, "the %s created %d operations in the last %s (limit %d)", s.name, created, w.since, w.limit)
 				}
 			}
 		}
 	}
 	return nil
+}
+
+// Count every contributor under the admission locks. Only callers who can
+// read the whole ledger may see tenant usage. Instance usage stays private.
+func fleetUsageExceeded(ctx context.Context, quota, format string, args ...any) error {
+	if strings.HasPrefix(quota, "tenant.") && (auth.Authorize(ctx, auth.DeviceRead) != nil || auth.Authorize(ctx, auth.ArtifactRead) != nil) {
+		return fleetQuotaExceeded(quota, "the tenant limit %s is reached; retry later", strings.TrimPrefix(quota, "tenant."))
+	}
+	return fleetQuotaExceeded(quota, format, args...)
 }
 
 func fleetQuotaExceeded(quota string, format string, args ...any) error {
@@ -335,25 +378,34 @@ func fleetQuotaExceeded(quota string, format string, args ...any) error {
 	return e
 }
 
+func fleetAdmissionHeaders(db *gorm.DB, listsOnly bool) *gorm.DB {
+	headers := db.Model(&FleetOperation{})
+	if listsOnly {
+		headers = headers.Where("NOT (" + fleetSnapshotPlanSQL + ")")
+	}
+	return headers.Session(&gorm.Session{})
+}
+
 // A new reservation adds its entire target count. Start and resume add zero:
 // the sealed candidate is already in both counts.
-func fleetCheckLineBudgets(db *gorm.DB, scope string, added, unposted, retained int) error {
+func fleetCheckLineBudgets(db *gorm.DB, scope string, added, unposted, retained int, listsOnly bool) error {
 	var usage struct{ Reserved, Unposted int64 }
-	reservations := db.Model(&FleetOperation{}).Select("COALESCE(SUM(target_count), 0)").Where("dispatch = ?", FleetDispatchPlanning)
+	headers := fleetAdmissionHeaders(db, listsOnly)
+	reservations := headers.Select("COALESCE(SUM(target_count), 0)").Where("dispatch = ?", FleetDispatchPlanning)
 	// One MVCC snapshot sees either the full reservation or the sealed lines,
 	// even when another transaction seals between admission's other queries.
-	if err := db.Raw("SELECT (?) AS reserved, (?) AS unposted", reservations, fleetUnpostedQuery(db)).Scan(&usage).Error; err != nil {
+	if err := db.Raw("SELECT (?) AS reserved, (?) AS unposted", reservations, fleetUnpostedQuery(db, listsOnly)).Scan(&usage).Error; err != nil {
 		return err
 	}
 	if held := usage.Unposted + usage.Reserved; held+int64(added) > int64(unposted) {
-		return fleetQuotaExceeded(scope+".unpostedLines", "the %s already has %d lines waiting to post (limit %d)", scope, held, unposted)
+		return fleetUsageExceeded(db.Statement.Context, scope+".unpostedLines", "the %s already has %d lines waiting to post (limit %d)", scope, held, unposted)
 	}
-	held, err := fleetRetainedLines(db)
+	held, err := fleetRetainedLines(headers)
 	if err != nil {
 		return err
 	}
 	if held+int64(added) > int64(retained) {
-		return fleetQuotaExceeded(scope+".retainedLines", "the %s already retains %d operation lines (limit %d)", scope, held, retained)
+		return fleetUsageExceeded(db.Statement.Context, scope+".retainedLines", "the %s already retains %d operation lines (limit %d)", scope, held, retained)
 	}
 	return nil
 }
@@ -392,75 +444,98 @@ func (api *Api) fleetCreateStepTwo(ctx context.Context, tenant string, op *Fleet
 		if !fleetOperationDrivable(&current) {
 			return fleetErr(FleetCodeNewerThanServer, "this bulk change cannot be planned by this build")
 		}
-		lines := make([]FleetOperationLine, 0, len(plan.Lines))
-		for _, l := range plan.Lines {
-			row := FleetOperationLine{OperationId: int64(op.ID), Ordinal: l.Ordinal, Posting: FleetPostingPlanned, OverrideChanged: l.OverrideChanged}
-			if l.TargetId != nil {
-				// A refused input of a create has no target, so it stores no identifier: the token is
-				// returned only in the plan and create responses, and the operator's own file maps the
-				// ordinal back to it. A later duplicate is refused here too, so the unique index on the
-				// device is never surfaced. A reversal's refused line names the original's device.
-				row.TargetId = sql.NullInt64{Int64: int64(*l.TargetId), Valid: true}
-				row.TargetKey = l.Token
-			}
-			if l.ReversesLineId != nil {
-				row.ReversesLineId = sql.NullInt64{Int64: int64(*l.ReversesLineId), Valid: true}
-			}
-			if l.Code != "" {
-				row.Posting, row.Code, row.RefusedAtPlan = FleetPostingRefused, l.Code, true
-				if l.Posting != "" {
-					row.Posting = l.Posting
-				}
-			}
-			lines = append(lines, row)
-		}
-		// INSERTs participate in lock ordering too. These rows all have zero IDs:
-		// the sequence allocates increasing fresh IDs, and this transaction never
-		// locks an existing line afterwards. The exclusive operation fence keeps
-		// another creator out of its ordinal/target unique keys; there are no
-		// line foreign keys that could acquire locks on older journal rows.
-		if err := tx.CreateInBatches(&lines, fleetLinesPerInsert).Error; err != nil {
-			return err
-		}
-		// expires_at is what the expiry sweep and a start compare with the database's clock.
-		now, err := fleetDBNow(tx)
-		if err != nil {
-			return err
-		}
-		if err := tx.Create(&FleetOperationContract{
-			OperationId: int64(op.ID), Version: 1, Digest: plan.ContractDigest, Body: plan.ContractBody,
-			ApprovalKind: FleetApprovalHumanDirect, PolicyVersion: 1, ProposedBy: actor,
-			ExpiresAt: sql.NullTime{Time: now.Add(ledger.ReadyExpiry), Valid: true},
-		}).Error; err != nil {
-			return err
-		}
-		if err := tx.Create(&FleetOperationEvent{
-			OperationId: int64(op.ID), At: now, Kind: fleetEventCreate, Actor: sql.NullString{String: actor, Valid: true},
-			ContractVersion: sql.NullInt32{Int32: 1, Valid: true},
-		}).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&FleetOperation{ID: op.ID}).Where("dispatch = ?", FleetDispatchPlanning).Updates(map[string]any{
-			"dispatch": FleetDispatchReady, "plan_digest": plan.PlanDigest, "contract_digest": plan.ContractDigest,
-			"expires_at":       sql.NullTime{Time: now.Add(ledger.ReadyExpiry), Valid: true},
-			"state_changed_by": actor, "state_changed_at": now,
-		}).Error; err != nil {
-			return err
-		}
-		return tx.First(&current, op.ID).Error
+		out = &current
+		return sealFleetOperation(tx, out, plan, actor)
 	})
 	if err != nil {
 		return nil, err
 	}
-	if out != nil {
-		return out, nil
+	return out, nil
+}
+
+func sealFleetOperation(tx *gorm.DB, op *FleetOperation, plan *FleetPlan, actor string) error {
+	lines := make([]FleetOperationLine, 0, len(plan.Lines))
+	for _, l := range plan.Lines {
+		row := FleetOperationLine{OperationId: int64(op.ID), Ordinal: l.Ordinal, Posting: FleetPostingPlanned, OverrideChanged: l.OverrideChanged}
+		if op.Kind == FleetKindOTAAssign {
+			row.WaveNo = sql.NullInt32{Valid: true}
+			if l.TargetId != nil {
+				if l.TargetIncarnation <= 0 {
+					return errors.New("missing frozen OTA incarnation")
+				}
+				row.TargetIncarnation = sql.NullInt64{Int64: l.TargetIncarnation, Valid: true}
+				// OTA's line image stores its sealed physical generation, present
+				// even for generation zero. It is never a configuration value.
+				if l.UnitGeneration != nil {
+					row.PostedValue = sql.NullString{String: strconv.FormatInt(*l.UnitGeneration, 10), Valid: true}
+				}
+			}
+		}
+		if l.TargetId != nil {
+			// A refused input of a create has no target, so it stores no identifier: the token is
+			// returned only in the plan and create responses, and the operator's own file maps the
+			// ordinal back to it. A later duplicate is refused here too, so the unique index on the
+			// device is never surfaced. A reversal's refused line names the original's device.
+			row.TargetId = sql.NullInt64{Int64: int64(*l.TargetId), Valid: true}
+			row.TargetKey = l.Token
+		}
+		if l.ReversesLineId != nil {
+			row.ReversesLineId = sql.NullInt64{Int64: int64(*l.ReversesLineId), Valid: true}
+		}
+		if l.Code != "" {
+			row.Posting, row.Code, row.RefusedAtPlan = FleetPostingRefused, l.Code, true
+			if l.Posting != "" {
+				row.Posting = l.Posting
+			}
+		}
+		lines = append(lines, row)
 	}
-	return api.fleetOperationByToken(ctx, op.Token)
+	// INSERTs participate in lock ordering too. These rows all have zero IDs:
+	// the sequence allocates increasing fresh IDs, and this transaction never
+	// locks an existing line afterwards. The private OTA header or exclusive fence keeps
+	// another creator out of its ordinal/target unique keys; there are no
+	// line foreign keys that could acquire locks on older journal rows.
+	if err := tx.CreateInBatches(&lines, fleetLinesPerInsert).Error; err != nil {
+		return err
+	}
+	// expires_at is what the expiry sweep and a start compare with the database's clock.
+	now, err := fleetDBNow(tx)
+	if err != nil {
+		return err
+	}
+	if err := tx.Create(&FleetOperationContract{
+		OperationId: int64(op.ID), Version: 1, Digest: plan.ContractDigest, Body: plan.ContractBody,
+		ApprovalKind: FleetApprovalHumanDirect, PolicyVersion: 1, ProposedBy: actor,
+		ExpiresAt: sql.NullTime{Time: now.Add(ledger.ReadyExpiry), Valid: true},
+	}).Error; err != nil {
+		return err
+	}
+	if err := tx.Create(&FleetOperationEvent{
+		OperationId: int64(op.ID), At: now, Kind: fleetEventCreate, Actor: sql.NullString{String: actor, Valid: true},
+		ContractVersion: sql.NullInt32{Int32: 1, Valid: true},
+	}).Error; err != nil {
+		return err
+	}
+	if err := tx.Model(&FleetOperation{ID: op.ID}).Where("dispatch = ?", FleetDispatchPlanning).Updates(map[string]any{
+		"dispatch": FleetDispatchReady, "plan_digest": plan.PlanDigest, "contract_digest": plan.ContractDigest,
+		"expires_at":       sql.NullTime{Time: now.Add(ledger.ReadyExpiry), Valid: true},
+		"state_changed_by": actor, "state_changed_at": now,
+	}).Error; err != nil {
+		return err
+	}
+	return tx.First(op, op.ID).Error
 }
 
 // FleetOperationByToken reads one operation, or nil when the token names none in the tenant.
 func (api *Api) FleetOperationByToken(ctx context.Context, token string) (*FleetOperation, error) {
-	return api.fleetOperationByToken(ctx, token)
+	op, err := api.fleetOperationByToken(ctx, token)
+	if err == nil && op != nil {
+		err = checkFleetOTARead(ctx, op)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return op, nil
 }
 
 // FleetOperationSearchCriteria filters the operation list.
@@ -486,6 +561,7 @@ func (api *Api) FleetOperations(ctx context.Context, c FleetOperationSearchCrite
 	}
 	results := make([]FleetOperation, 0)
 	db, pag := api.RDB.ListOf(ctx, &FleetOperation{}, func(r *gorm.DB) *gorm.DB {
+		r = fleetVisibleOperations(ctx, r)
 		if c.Dispatch != nil {
 			r = r.Where("dispatch = ?", *c.Dispatch)
 		}
@@ -546,7 +622,7 @@ func (api *Api) FleetOperationLines(ctx context.Context, token string, c FleetLi
 	if c.Settlement != nil && !ledger.Settlement(*c.Settlement).Valid() {
 		return nil, fleetFilterRefused("settlement", *c.Settlement)
 	}
-	op, err := api.fleetOperationByToken(ctx, token)
+	op, err := api.FleetOperationByToken(ctx, token)
 	if err != nil {
 		return nil, err
 	}
@@ -582,6 +658,8 @@ type FleetOperationProgress struct {
 	Confirmed, Failed, Superseded, Ambiguous, Resolved int32
 	ServerApplied                                      int32
 	AwaitingEvidence                                   int32
+	Retrying                                           int32
+	Dispatching                                        int32
 }
 
 // FleetOperationProgressOf counts the lines of an operation by state with one grouped query.
@@ -590,8 +668,10 @@ func (api *Api) FleetOperationProgressOf(ctx context.Context, op *FleetOperation
 		Posting    string
 		Settlement sql.NullString
 		N          int64
+		Retries    int64
 	}
-	if err := api.RDB.DB(ctx).Model(&FleetOperationLine{}).Select("posting, settlement, count(*) AS n").
+	if err := api.RDB.DB(ctx).Model(&FleetOperationLine{}).
+		Select("posting, settlement, count(*) AS n, count(next_attempt_at) AS retries").
 		Where("operation_id = ?", op.ID).Group("posting, settlement").Scan(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -601,6 +681,9 @@ func (api *Api) FleetOperationProgressOf(ctx context.Context, op *FleetOperation
 		switch ledger.Posting(r.Posting) {
 		case ledger.PostingPlanned:
 			p.Planned += n
+			p.Retrying += int32(r.Retries)
+		case ledger.PostingDispatching:
+			p.Dispatching += n
 		case ledger.PostingRefused:
 			p.Refused += n
 		case ledger.PostingSkipped:
@@ -675,15 +758,20 @@ func OpenFleetKindsForTest(executable func(kind string) bool) (restore func()) {
 // statement, so they are counted in one snapshot.
 func fleetUnpostedLines(db *gorm.DB) (int64, error) {
 	var n int64
-	err := fleetUnpostedQuery(db).Scan(&n).Error
+	err := fleetUnpostedQuery(db, false).Scan(&n).Error
 	return n, err
 }
 
-func fleetUnpostedQuery(db *gorm.DB) *gorm.DB {
+func fleetUnpostedQuery(db *gorm.DB, listsOnly bool) *gorm.DB {
 	// Staged lines use the same uniqueness and posting state as sealed lines.
 	// Their PLANNING header already charges the whole target count.
-	staged := db.Model(&FleetOperation{}).Select("id").Where("dispatch = 'PLANNING' AND snapshot_id IS NOT NULL")
-	lines := db.Model(&FleetOperationLine{}).Select("COUNT(*)").Where("operation_id NOT IN (?)", staged)
+	excluded := db.Model(&FleetOperation{}).Select("id")
+	if listsOnly {
+		excluded = excluded.Where("(" + fleetSnapshotPlanSQL + ")")
+	} else {
+		excluded = excluded.Where("dispatch = 'PLANNING' AND snapshot_id IS NOT NULL")
+	}
+	lines := db.Model(&FleetOperationLine{}).Select("COUNT(*)").Where("operation_id NOT IN (?)", excluded)
 	if db.Dialector.Name() == "postgres" {
 		planned := db.Session(&gorm.Session{}).Model(&FleetOperationLine{}).Select("tenant_id", "operation_id")
 		first := planned.Session(&gorm.Session{}).Where(fleetPlannedPredicate + " AND next_attempt_at IS NULL")

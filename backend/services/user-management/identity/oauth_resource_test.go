@@ -17,6 +17,8 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/nats-io/nats.go"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
@@ -41,7 +43,6 @@ const (
 	checksMetric   = "devicechain_usermanagement_oauth_resource_checks_total"
 	unscopedMetric = "devicechain_usermanagement_oauth_unscoped_client_credentials_total"
 	warnResource   = "OAuth resource is not one this instance serves"
-	warnUnscoped   = "without a scope"
 )
 
 func rCfg(mode string) config.TokenAudienceConfiguration {
@@ -107,11 +108,6 @@ func gatherSeries(t *testing.T, reg *prometheus.Registry, name string) map[strin
 func (e *asEnv) counts(t *testing.T) map[string]float64 {
 	t.Helper()
 	return gatherSeries(t, e.reg, checksMetric)
-}
-
-func (e *asEnv) unscoped(t *testing.T) map[string]float64 {
-	t.Helper()
-	return gatherSeries(t, e.reg, unscopedMetric)
 }
 
 func (e *asEnv) query(resources ...string) url.Values {
@@ -987,7 +983,7 @@ func TestClientCredentialsPreAuthCountsNothing(t *testing.T) {
 			// Positive control: the sink is attached, and an authenticated request that WOULD be
 			// counted writes its line. Without it the absence above proves nothing.
 			if mode == "observe" {
-				ok := e.grant(t, id, secret, "resource", rEvil)
+				ok := e.grant(t, id, secret, "resource", rEvil, "scope", auth.ScopeReadOnly)
 				require.Equal(t, http.StatusOK, ok.Code, ok.Body.String())
 				require.Contains(t, logs.String(), warnResource, "the sink is detached: an empty capture proves nothing")
 				require.NotContains(t, strings.SplitN(logs.String(), warnResource, 2)[0], "dcsa_nobody_acme")
@@ -996,36 +992,61 @@ func TestClientCredentialsPreAuthCountsNothing(t *testing.T) {
 	}
 }
 
-// Rule 3 is DEPRECATED, not enforced, in this release: a resource with no scope is counted and
-// warned about, and served exactly as before in EVERY mode, with the account's full authorities.
-func TestRule3IsCountedAndNeverRefused(t *testing.T) {
-	for _, mode := range []string{"observe", "enforce"} {
-		for _, rule3 := range []string{"", "observe"} {
-			t.Run(mode+"/unscopedClientCredentials="+rule3, func(t *testing.T) {
-				cfg := rCfg(mode)
-				cfg.UnscopedClientCredentials = rule3
-				e := newCCAS(t, cfg)
-				id, secret := e.account(t, "acme", "ci", nil, "device:read", "command:write")
-				logs := logSink.Capture(t)
-
-				for _, scope := range []string{"", "   "} {
-					rec := e.grant(t, id, secret, "resource", rMCP, "scope", scope)
-					require.Equal(t, http.StatusOK, rec.Code, "scope %q: %s", scope, rec.Body.String())
-					c := mustClaims(t, e.ccEnv, rec)
-					require.ElementsMatch(t, []string{"device:read", "command:write"}, c.Authorities,
-						"an unscoped, resource-bound token still carries the account's full authorities in this release")
-				}
-				require.Equal(t, map[string]float64{"would_reject": 2}, e.unscoped(t))
-				require.Contains(t, logs.String(), warnUnscoped)
-
-				// Counterweights: a scope, or no resource, is not counted.
-				before := e.unscoped(t)
-				require.Equal(t, http.StatusOK, e.grant(t, id, secret, "resource", rMCP, "scope", auth.ScopeReadOnly).Code)
-				require.Equal(t, http.StatusOK, e.grant(t, id, secret).Code, "no resource and no scope: today's behaviour")
-				require.Equal(t, http.StatusOK, e.grant(t, id, secret, "scope", "   ").Code)
-				require.Equal(t, before, e.unscoped(t))
-			})
-		}
+func TestClientCredentialsRequiresScopeForResource(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		params []string
+		refuse bool
+	}{
+		{"resource and scope", []string{"resource", rMCP, "scope", auth.ScopeReadOnly}, false},
+		{"resource only", []string{"resource", rMCP}, true},
+		{"resource and empty scope", []string{"resource", rMCP, "scope", ""}, true},
+		{"resource and blank scope", []string{"resource", rMCP, "scope", "   "}, true},
+		{"no resource", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := rCfg("enforce")
+			cfg.UnscopedClientCredentials = "observe" // A document carried through the rollout.
+			e := newCCAS(t, cfg)
+			id, secret := e.account(t, "acme", "ci", nil, "device:read", "command:write")
+			if tc.refuse {
+				// Any attempt to sign a token must fail this test.
+				e.m.issuer = nil
+			}
+			logs := logSink.Capture(t)
+			rec := e.grant(t, id, secret, tc.params...)
+			ctx := t.Context()
+			acct, err := e.store.ServiceAccountByClientId(ctx, id)
+			require.NoError(t, err)
+			var audits int64
+			require.NoError(t, e.m.db.Database.WithContext(core.WithSystemContext(ctx)).
+				Model(&rdb.AuditEvent{}).Where("operation = ?", rdb.AuditOpServiceAccountToken).Count(&audits).Error)
+			if tc.refuse {
+				errorOf(t, rec, http.StatusBadRequest, "invalid_scope")
+				var body tokenErrorResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+				require.Equal(t, "specify a scope when requesting a resource", body.ErrorDescription, "match a v1.18 replica in enforce mode")
+				require.Empty(t, decode(t, rec).AccessToken)
+				require.NotContains(t, rec.Body.String(), secret)
+				require.NotContains(t, logs.String(), secret)
+				require.Nil(t, acct.Secrets[0].LastUsedAt)
+				require.Zero(t, audits)
+				require.Equal(t, map[string]float64{"rejected": 1}, e.unscoped(t))
+				return
+			}
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.NotNil(t, acct.Secrets[0].LastUsedAt)
+			require.EqualValues(t, 1, audits)
+			require.Empty(t, e.unscoped(t))
+			claims := mustClaims(t, e.ccEnv, rec)
+			if len(tc.params) == 0 {
+				require.Empty(t, claims.Audience)
+				require.Contains(t, claims.Authorities, "command:write")
+			} else {
+				require.Equal(t, []string{rMCP}, []string(claims.Audience))
+				require.Equal(t, []string{"device:read"}, claims.Authorities)
+			}
+		})
 	}
 }
 

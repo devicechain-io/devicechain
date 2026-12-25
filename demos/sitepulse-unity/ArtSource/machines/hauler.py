@@ -40,6 +40,18 @@ RIG  (all pivots axis-aligned at rest; Unity localEulerAngles == the values belo
   HoistCylinderLeft/Right  aim   local +Y at HoistRodMount<S>     AimConstraint / LookAt
   HoistRodLeft/Right       aim   local +Y at HoistCylinderMount<S>   (glTF carries no constraints)
   Beacon (on the front-right rail post), ExhaustTip (particle point): fixed markers.
+  FuelCoupling             -     fixed marker on Chassis: the mouth of the fast-fill receiver on the
+                                 outer face of the fuel tank (left side). A refuelling hose ends here.
+  FuelCouplingCap          -     the receiver's dust cap (+ lanyard), on Chassis. Hide it while a
+                                 nozzle is on the coupling; show it otherwise.
+  FleetNumberLeft/Right    -     painted fleet-number anchors on the dump body's side walls (children of
+  FleetNumberRear                DumpBody, so they tip with it) and on its tail underside; FleetNumberFront
+  FleetNumberFront               on the front face of the bumper (child of Chassis). Each sits at the
+                                 centre of a charcoal number board, on its face. Identity rotation like
+                                 every pivot: the face direction and height are per anchor, in
+                                 FLEET_NUMBERS below (and hauler_check.json -> rig.fleet_numbers), and
+                                 Unity's FleetNumbers.cs carries the same table. Digits come from the
+                                 fleet_digits prop (ArtSource/props/build_props.py).
 
 SPEED CONSTANTS: wheel_rad_per_m = 1/1.06 = 0.943396 rad/m (54.0526 deg/m), same for front and
 rear (one tyre size). No scrolling textures on this machine.
@@ -48,6 +60,7 @@ import math, os, json, random
 
 NAME = "hauler"
 LOD1_RATIO = 0.45
+BUDGET_LOD0 = 16000      # the hero machine: a cab interior behind see-through glass, coupling hardware
 DUMP_DEG = 50.0          # design: ~50 deg (the reference drawing shows 60 with 2-stage hoists)
 STEER_DEG = 35.0         # design: +-35 (reference 31; another truck of the class 39)
 LOAD_HIDE_BELOW_DEG = -2.0    # LOAD RULE (see header): DumpBody.x < this -> hide Load
@@ -97,6 +110,38 @@ P = dict(
 _I = {}
 
 FLOOR_TOP = [(1.06, 2.17), (-0.90, 2.05), (-3.30, 2.62), (-5.0325, 3.24)]   # (z, y) inside floor
+
+# The fast-fill coupling: the mouth of the receiver on the fuel tank's outer face (tank face x -1.75).
+FUEL_COUPLING = (-1.845, 1.36, -0.20)
+BOARD_T = 0.004          # number boards stand this far proud of the paint; anchors sit on their face
+
+
+def fleet_numbers():
+    """Painted fleet numbers: anchor node -> parent, position (Unity, truck frame at rest), the
+    outward normal of the surface it is painted on, the direction the digits' tops point, the
+    digit height (m), and the number board's size (along the text, across it). Sized like real
+    painted numbers on a ~55 t truck: 0.6 m on the body sides, 0.55 m on the tail, 0.24 m on the
+    bumper. The rear board lies on the sloping underside of the body's tail overhang (seen from
+    behind and below the body), so its normal tilts down and its 'up' runs back along the slope."""
+    BO = P["body_half_out"]
+    (za, ya), (zb, yb) = [(z, y - 0.12) for z, y in FLOOR_TOP[2:]]      # tail underside segment
+    L = math.hypot(zb - za, yb - ya)
+    tz, ty = (zb - za) / L, (yb - ya) / L                                 # up the slope, rearward
+    nz, ny = ty, -tz                                                     # outward (down, back)
+    nz, ny = (-nz, -ny) if ny > 0 else (nz, ny)
+    zc = -4.25
+    yc = ya + (yb - ya) * (zc - za) / (zb - za)
+    r4 = lambda v: tuple(round(a, 4) for a in v)
+    return {
+        "FleetNumberFront": dict(parent="Chassis", pos=(0.0, 1.11, 4.92 + BOARD_T), normal=(0, 0, 1), up=(0, 1, 0),
+                                 height=0.24, board=(0.80, 0.32)),
+        "FleetNumberLeft": dict(parent="DumpBody", pos=(-(BO + BOARD_T), 2.95, -0.20), normal=(-1, 0, 0), up=(0, 1, 0),
+                                height=0.60, board=(0.92, 0.80)),
+        "FleetNumberRight": dict(parent="DumpBody", pos=(BO + BOARD_T, 2.95, -0.20), normal=(1, 0, 0), up=(0, 1, 0),
+                                 height=0.60, board=(0.92, 0.80)),
+        "FleetNumberRear": dict(parent="DumpBody", pos=r4((0.0, yc + ny * BOARD_T, zc + nz * BOARD_T)),
+                                normal=r4((0.0, ny, nz)), up=r4((0.0, ty, tz)), height=0.55, board=(1.20, 0.80)),
+    }
 
 
 def U_floor(z):
@@ -171,8 +216,31 @@ def tyre(K, p, c, side, rim_face=True, lugs=True, seg=14):
                 p.box((f2, by - 0.025, bz - 0.025), (f2 + side * 0.04, by + 0.025, bz + 0.025), "worn", 0)
 
 
+def torus(K, p, c, axis, R, r, key, seg=16, sides=5):
+    """A torus (steering-wheel rim): centre c, unit normal `axis`, rim radius R, tube radius r."""
+    b0 = p._op()
+    V = K.Vector
+    c, n = V(c), V(axis).normalized()
+    a = n.orthogonal().normalized()
+    b = n.cross(a)
+    rings = []
+    for i in range(seg):
+        t = 2 * math.pi * i / seg
+        radial = a * math.cos(t) + b * math.sin(t)
+        rings.append([p.bm.verts.new(c + radial * (R + r * math.cos(2 * math.pi * k / sides))
+                                     + n * (r * math.sin(2 * math.pi * k / sides))) for k in range(sides)])
+    faces = []
+    for i in range(seg):
+        A, B = rings[i], rings[(i + 1) % seg]
+        for k in range(sides):
+            k1 = (k + 1) % sides
+            faces.append(p.bm.faces.new((A[k], B[k], B[k1], A[k1])))
+    p._finish([v for rr in rings for v in rr], faces, key, 0)
+    p._tag(b0)
+
+
 def build(K):
-    Piece, node, attach = K.Piece, K.node, K.attach
+    Piece, node, attach, V = K.Piece, K.node, K.attach, K.Vector
     random.seed(7)
     K.PALETTE.setdefault("load", ("M_Load_Rock", (0.17, 0.145, 0.12), 0.95, 0.0, None))
     R, WB = P["wheel_r"], P["wheelbase"]
@@ -216,8 +284,8 @@ def build(K):
     c.prism([(3.90, DY - 0.14), (4.62, DY - 0.14), (4.62, 2.80), (4.50, 2.93), (3.90, 2.93)], "x", -0.90, 0.90,
             "paint", 0.04)
     c.box((-0.86, 1.30, 4.55), (0.86, 2.78, 4.645), "steel", 0.015)                            # grille core
-    c.box((-1.70, 0.95, 4.62), (1.70, 1.30, 4.92), "paint", 0.03)                              # bumper
-    c.box((-1.70, 0.95, 4.60), (1.70, 1.02, 4.93), "paint_dark", 0.0)                          # bumper lower edge
+    c.box((-1.70, 0.85, 4.62), (1.70, 1.30, 4.92), "paint", 0.03)                              # bumper
+    c.box((-1.70, 0.85, 4.60), (1.70, 0.92, 4.93), "paint_dark", 0.0)                          # bumper lower edge
     for s in (-1, 1):   # frame horns: rail ends -> bumper. Structural (LOD1 too): without them the
         kbox((s * 0.50, 0.95, 4.20), (s * 0.82, 1.30, 4.64), "paint_dark", 0.0)   # LOD1 bumper floats
     # grille guard: 5 vertical bars on the bumper, up past the hood face, + top bar (LOD1 too)
@@ -259,13 +327,31 @@ def build(K):
             c.box((s * 1.05, 1.00, 4.92), (s * 1.25, 1.10, 5.00), "worn", 0)
             # deck edge band + tread plates
             c.strip((s * 2.35, DY - 0.13, 1.34), (s * 2.358, DY - 0.01, 4.48), "paint_dark")
-            # tank straps + caps
+            # tank straps, each drawn down by a tensioner bolt at its outer foot
             for zz in (-0.55, 0.15):
                 c.strip((s * 0.99, 0.95, zz - 0.04), (s * 1.765, 1.965, zz + 0.04), "steel")
+                c.box((s * 1.765, 0.97, zz - 0.05), (s * 1.80, 1.07, zz + 0.05), "steel", 0)
+                c.cyl((s * 1.783, 0.90, zz), (s * 1.783, 1.13, zz), 0.012, "worn", 6)
+                c.cyl((s * 1.783, 1.07, zz), (s * 1.783, 1.10, zz), 0.022, "worn", 6)
         c.strip((-2.30, DY, 3.90), (-0.45, DY + 0.008, 4.46), "steel")                         # tread plate L
         c.strip((1.60, DY, 1.40), (2.30, DY + 0.008, 4.46), "steel")                           # tread plate R
         c.cyl((-1.40, 1.95, -0.20), (-1.40, 2.01, -0.20), 0.08, "worn", 8)                     # fuel cap
         c.box((1.755, 1.40, -0.30), (1.765, 1.80, -0.24), "glass", 0)                          # sight glass
+        # fast-fill receiver on the fuel tank's outer face: a bolted bracket plate, the receiver
+        # body with its locking collar (mouth = FuelCoupling); the dust cap is node FuelCouplingCap
+        fx_, fy_, fz_ = FUEL_COUPLING
+        c.box((-1.762, fy_ - 0.12, fz_ - 0.12), (-1.75, fy_ + 0.12, fz_ + 0.12), "steel", 0)
+        for by in (-0.09, 0.09):
+            for bz in (-0.09, 0.09):
+                c.cyl((-1.762, fy_ + by, fz_ + bz), (-1.772, fy_ + by, fz_ + bz), 0.012, "worn", 6)
+        c.cyl((-1.762, fy_, fz_), (fx_, fy_, fz_), 0.042, "worn", 10)
+        c.cyl((-1.79, fy_, fz_), (-1.815, fy_, fz_), 0.055, "steel", 10)
+        c.cyl((fx_ + 0.004, fy_, fz_), (fx_, fy_, fz_), 0.030, "steel", 10)                    # dark bore
+        # contents gauge beside it: a guarded sight tube with its end fittings
+        c.box((-1.772, 1.16, 0.31), (-1.75, 1.82, 0.41), "steel", 0)
+        c.box((-1.778, 1.22, 0.335), (-1.772, 1.76, 0.385), "glass", 0)
+        for yy in (1.19, 1.79):
+            c.cyl((-1.772, yy, 0.36), (-1.79, yy, 0.36), 0.024, "worn", 8)
         c.strip((0.55, 2.70, 2.995), (1.55, 2.72, 3.005), "paint_dark")                       # housing seam
         for xx in (0.80, 1.30):                                                                # pre-cleaners
             c.cyl((xx, 3.00, 3.70), (xx, 3.22, 3.70), 0.08, "paint_dark", 8)
@@ -301,8 +387,25 @@ def build(K):
         # deck work lights on the front rail posts
         c.lamp((0.95, yt + 0.07, 4.47), "+z", 0.16, 0.11, 0.08, "lamp")
         c.lamp((-0.95, yt + 0.07, 4.47), "+z", 0.16, 0.11, 0.08, "lamp")
+    # number boards: charcoal panels the fleet numbers are painted on (LOD0 only, like the digits)
+    fn = fleet_numbers()
+    with c.detail():
+        a = fn["FleetNumberFront"]
+        bw, bh = a["board"]
+        x0, y0, z0 = a["pos"]
+        c.box((x0 - bw / 2, y0 - bh / 2, z0 - BOARD_T), (x0 + bw / 2, y0 + bh / 2, z0), "paint_dark", 0)
     attach("Chassis", c)
     node("ExhaustTip", "Chassis", (0.80, 3.88, 2.55))
+    node("FuelCoupling", "Chassis", FUEL_COUPLING, size=0.05)
+    node("FuelCouplingCap", "Chassis", FUEL_COUPLING, size=0.05)
+    fx_, fy_, fz_ = FUEL_COUPLING
+    cap = Piece()
+    with cap.detail():
+        cap.cyl((fx_ + 0.002, fy_, fz_), (fx_ - 0.03, fy_, fz_), 0.05, "rubber", 10)
+        cap.cyl((fx_ - 0.03, fy_, fz_), (fx_ - 0.04, fy_, fz_), 0.03, "rubber", 8)
+        cap.tube([(fx_ - 0.015, fy_ - 0.05, fz_), (fx_ + 0.03, fy_ - 0.11, fz_ + 0.02),
+                  (-1.772, fy_ - 0.10, fz_ + 0.09)], 0.004, "worn", 4)                         # lanyard
+    attach("FuelCouplingCap", cap)
     node("Beacon", "Chassis", (2.33, DY + 1.03, 4.47))
     b = Piece()
     by_ = DY + 1.03
@@ -318,8 +421,60 @@ def build(K):
     node("Cab", "Chassis", (cxm, fy, (cz0 + cz1) / 2))
     k = Piece()
     k.box((cx0, fy, cz0), (cx1, fy + 0.55, cz1), "paint", 0.03)
-    k.prism([(cz0 + 0.03, fy + 0.55), (cz1 - 0.03, fy + 0.55), (cz1 - 0.12, ry - 0.12), (cz0 + 0.03, ry - 0.12)],
-            "x", cx0 + 0.03, cx1 - 0.03, "glass", 0.0)
+    # glazing: four thin tinted panes (see-through, glTF BLEND) round the interior, not a solid prism
+    gy0, gy1, gt = fy + 0.55, ry - 0.12, 0.012
+    glass_prof = [(cz0 + 0.03, gy0), (cz1 - 0.03, gy0), (cz1 - 0.12, gy1), (cz0 + 0.03, gy1)]
+    k.prism(glass_prof, "x", cx0 + 0.03, cx0 + 0.03 + gt, "glass_cab", 0.0)                        # left (door)
+    k.prism(glass_prof, "x", cx1 - 0.03 - gt, cx1 - 0.03, "glass_cab", 0.0)                        # right
+    k.box((cx0 + 0.03, gy0, cz0 + 0.03), (cx1 - 0.03, gy1, cz0 + 0.03 + gt), "glass_cab", 0.0)    # rear
+    k.prism([(cz1 - 0.03, gy0), (cz1 - 0.12, gy1), (cz1 - 0.12 - gt, gy1), (cz1 - 0.03 - gt, gy0)],
+            "x", cx0 + 0.03, cx1 - 0.03, "glass_cab", 0.0)                                         # windscreen
+    rake = (0.0, gy1 - gy0, -0.09)                     # up the windscreen (Unity y, z)
+    rl = math.hypot(rake[1], rake[2])
+    ru = (0.0, rake[1] / rl, rake[2] / rl)
+    def screen_pt(x, y, out=0.0):                      # a point on the windscreen's outer face at height y
+        f = (y - gy0) / (gy1 - gy0)
+        return (x, y, cz1 - 0.03 - 0.09 * f + out)
+    # split windscreen: centre pillar up the rake
+    k.obox(screen_pt(cxm, (gy0 + gy1) / 2, 0.012), (1, 0, 0), ru, 0.06, rl, 0.05, "steel")
+    # interior, seen through the glass: floor mat, operator seat, dash with its instrument hood
+    k.box((cx0 + 0.045, gy0, cz0 + 0.045), (cx1 - 0.045, gy0 + 0.012, cz1 - 0.05), "rubber", 0.0)
+    sx_ = cxm + 0.04                                   # seat a little inboard of the door
+    k.box((sx_ - 0.25, gy0, 2.22), (sx_ + 0.25, gy0 + 0.07, 2.70), "paint_dark", 0.025)            # cushion
+    back_up = (0.0, math.cos(math.radians(12)), -math.sin(math.radians(12)))
+    k.obox((sx_, gy0 + 0.40, 2.17), (1, 0, 0), back_up, 0.48, 0.64, 0.11, "paint_dark")            # seat back
+    k.box((sx_ - 0.13, gy0 + 0.74, 2.08), (sx_ + 0.13, gy0 + 0.90, 2.17), "paint_dark", 0.02)       # headrest
+    k.box((cx0 + 0.05, gy0, 3.44), (cx1 - 0.05, gy0 + 0.22, cz1 - 0.06), "paint_dark", 0.02)       # dash
+    k.box((sx_ - 0.20, gy0 + 0.22, 3.47), (sx_ + 0.20, gy0 + 0.30, 3.64), "steel", 0.015)          # instrument hood
+    with k.detail():
+        for e in (-1, 1):                                                                           # armrests
+            k.box((sx_ + e * 0.27 - 0.03, gy0 + 0.20, 2.28), (sx_ + e * 0.27 + 0.03, gy0 + 0.25, 2.60), "steel", 0)
+        k.box((cx1 - 0.40, gy0 + 0.22, 3.50), (cx1 - 0.14, gy0 + 0.36, 3.52), "glass", 0)           # display
+        # steering column and wheel, the rim tilted toward the seat
+        col0, col1 = V((sx_, gy0 + 0.12, 3.48)), V((sx_, gy0 + 0.34, 3.17))
+        k.cyl(tuple(col0), tuple(col1), 0.035, "steel", 8)
+        cax = (col0 - col1).normalized()
+        torus(K, k, tuple(col1), tuple(cax), 0.19, 0.016, "rubber", 16, 5)
+        k.cyl(tuple(col1), tuple(col1 + cax * 0.03), 0.045, "steel", 8)                            # hub
+        a_ = cax.orthogonal().normalized(); b_ = cax.cross(a_)
+        for t in (0.5, 0.5 + 2 * math.pi / 3, 0.5 + 4 * math.pi / 3):                              # spokes
+            k.cyl(tuple(col1), tuple(col1 + (a_ * math.cos(t) + b_ * math.sin(t)) * 0.18), 0.011, "steel", 5)
+        # a wiper per pane, parked along the bottom of the pane, pivot at its outer corner
+        for x_piv, x_end in ((cx0 + 0.14, cxm - 0.10), (cxm + 0.12, cx1 - 0.10)):
+            p0 = screen_pt(x_piv, gy0 + 0.05, 0.018)
+            p1 = screen_pt(x_end, gy0 + 0.13, 0.03)
+            k.cyl(screen_pt(x_piv, gy0 + 0.05, 0.0), p0, 0.018, "steel", 6)                         # spindle
+            k.tube([p0, ((p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2, (p0[2] + p1[2]) / 2 + 0.01), p1], 0.008, "steel", 5)
+            bl = V(p1) - V(p0)
+            k.obox(screen_pt((x_piv + x_end) / 2 + 0.03, gy0 + 0.095, 0.012), tuple(bl.normalized()),
+                   ru, bl.length * 0.95, 0.018, 0.016, "rubber")                                    # blade
+        # door (left face, z cz0 .. mullion 2.55): solid lower panel, frame round its glass, hinges
+        k.box((cx0 - 0.004, gy0, cz0 + 0.055), (cx0 + 0.03, gy0 + 0.23, 2.55), "paint", 0.01)
+        k.box((cx0 - 0.012, gy1 - 0.05, cz0 + 0.055), (cx0 + 0.03, gy1 - 0.01, 2.55), "steel", 0)
+        k.box((cx0 - 0.012, gy0 + 0.23, cz0 + 0.055), (cx0 + 0.03, gy1 - 0.01, cz0 + 0.095), "steel", 0)
+        for hg in (gy0 + 0.14, gy1 - 0.16):
+            k.cyl((cx0 - 0.025, hg - 0.06, cz0 + 0.06), (cx0 - 0.025, hg + 0.06, cz0 + 0.06), 0.022, "steel", 8)
+            k.box((cx0 - 0.02, hg - 0.04, cz0 + 0.06), (cx0 + 0.0, hg + 0.04, cz0 + 0.14), "steel", 0)
     for sx in (cx0, cx1):
         for zz, top_z in ((cz0, cz0), (cz1, cz1 - 0.09)):
             k.obox((sx, (fy + 0.5 + ry - 0.08) / 2, (zz + top_z) / 2), (0, ry - 0.08 - fy - 0.5, top_z - zz), (1, 0, 0),
@@ -337,7 +492,6 @@ def build(K):
         k.tube([(-mh + 0.10, 3.50, cz1 + 0.01), (-mh + 0.10, ry - 0.55, cz1 + 0.02)], 0.016)
         k.box((cx0 - 0.02, fy + 0.75, 2.30), (cx0 - 0.003, fy + 0.78, 2.45), "worn", 0)               # door handle
         k.tube([(cx0 - 0.06, fy + 0.15, 2.0), (cx0 - 0.06, fy + 1.25, 2.0)], 0.018)                  # grab handle
-        k.tube([(cxm + 0.25, fy + 0.62, cz1 - 0.03), (cxm - 0.25, fy + 1.15, cz1 - 0.10)], 0.011)     # wiper
         for sx in (-1, 1):                                                                             # roof lamps
             k.lamp((cxm + sx * 0.45, ry - 0.05, cz1 + 0.06), "+z", 0.15, 0.09, 0.07, "lamp")
             k.lamp((cxm + sx * 0.45, ry - 0.05, cz0 - 0.08), "-z", 0.15, 0.09, 0.07, "lamp")
@@ -409,7 +563,14 @@ def build(K):
             d.strip((-BI, yy, BF - 0.16), (BI, yy + 0.07, BF - 0.12), "paint")
         for s in (-1, 1):                                                                       # rib caps seam
             d.strip((s * (BO + 0.07), BT - 0.13, -3.95), (s * (BO + 0.076), BT - 0.115, BF), "paint_dark")
+        for nm in ("FleetNumberLeft", "FleetNumberRight", "FleetNumberRear"):                  # number boards
+            a = fn[nm]
+            bw, bh = a["board"]
+            ctr = tuple(a["pos"][i] - a["normal"][i] * BOARD_T / 2 for i in range(3))
+            d.obox(ctr, (0, 0, 1) if nm != "FleetNumberRear" else (1, 0, 0), a["up"], bw, bh, BOARD_T, "paint_dark")
     attach("DumpBody", d)
+    for nm, a in fn.items():
+        node(nm, a["parent"], a["pos"], size=0.1)
 
     # ---------------------------------------------------------------- canopy (rises with the body)
     czf, cyf, CH = P["canopy_front_z"], P["canopy_front_y"], P["canopy_half"]
@@ -498,6 +659,9 @@ def build(K):
                        hide_below_deg=LOAD_HIDE_BELOW_DEG, show_at_or_above_deg=LOAD_SHOW_AT_DEG,
                        between="keep previous visibility (hysteresis)", action="Load.SetActive(visible)"),
         hydraulics=hyd,
+        fuel_coupling=dict(node="FuelCoupling", cap="FuelCouplingCap", pos=list(FUEL_COUPLING)),
+        fleet_numbers={k: dict(v, pos=list(v["pos"]), normal=list(v["normal"]), up=list(v["up"]))
+                       for k, v in fleet_numbers().items()},
         keep_full_lod1=[n for n in K.NODES if "Cylinder" in n or "Rod" in n] +
                        ["Beacon", "WheelFrontLeft", "WheelFrontRight", "WheelRearLeft", "WheelRearRight",
                         "SteerFrontLeft", "SteerFrontRight",

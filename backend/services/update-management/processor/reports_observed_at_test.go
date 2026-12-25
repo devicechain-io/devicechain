@@ -139,3 +139,41 @@ func TestAReportCarriesItsBrokerAppendTimeIntoTheModel(t *testing.T) {
 	require.Equal(t, "3.0.0", got.Version)
 	require.True(t, got.ObservedAt.Equal(replica), "stored at %v, want the platform clock %v", got.ObservedAt, replica)
 }
+
+type offerPublisher func([]byte) error
+
+func (p offerPublisher) PublishDesired(_ context.Context, _ string, body []byte) error {
+	return p(body)
+}
+
+func TestFailedOfferIsSentAtNextSync(t *testing.T) {
+	api := reportsAPI(t, time.Now())
+	api.AllowUnverified = true
+	var sent []byte
+	calls := 0
+	api.Desired = offerPublisher(func(body []byte) error {
+		calls++
+		if calls <= 2 {
+			return errors.New("broker offline")
+		}
+		sent = body
+		return nil
+	})
+	ctx := core.WithTenant(t.Context(), "acme")
+	art := model.Artifact{TokenReference: rdb.TokenReference{Token: "fw"}, Kind: model.KindFirmware,
+		Name: "fw", Version: "1", Component: "firmware", Digest: "sha256:" + strings.Repeat("a", 64),
+		SizeBytes: 1, State: model.StateAvailable, CompatibleProfiles: []byte(`["gateway"]`)}
+	require.NoError(t, api.RDB.DB(ctx).Create(&art).Error)
+	v, err := api.AssignArtifact(ctx, "dev-1", "fw")
+	require.NoError(t, err)
+	require.Equal(t, 1, calls, "expected the immediate offer to be attempted")
+	c := newConsumer(t, api)
+	ack := &ackRecorder{}
+	msg := messaging.NewConsumedMessage(reportsSubject, []byte(`{"v":1,"kind":"sync","bootId":"b","config":{"haveRevision":0}}`), 1, nil, ack)
+	c.handle(t.Context(), msg)
+	require.Zero(t, ack.acks, "failed publish acknowledged")
+	msg.NumDelivered++
+	c.handle(t.Context(), msg)
+	require.Equal(t, 1, ack.acks)
+	require.Contains(t, string(sent), "\"attemptId\":\""+v.Attempt.Token+"\"")
+}

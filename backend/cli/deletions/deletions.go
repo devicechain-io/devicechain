@@ -177,13 +177,13 @@ type Target string
 const (
 	// TargetErased: the data is established as erased (the token may still be held).
 	TargetErased Target = "erased"
-	// TargetComplete: the deletion finished and the token was released.
+	// TargetComplete: the deletion finished and the token is retired.
 	TargetComplete Target = "complete"
 )
 
 // Reached reports whether d satisfies the target. A nil deletion satisfies nothing, and
 // "complete" is checked against completedAt itself rather than against erased, so an
-// erased deletion that is still holding its token does not pass for a finished one. A record
+// erased deletion still in quarantine does not pass for a finished one. A record
 // that says erased without the timestamp that backs it is not trusted.
 func Reached(d *Deletion, t Target) bool {
 	if d == nil {
@@ -212,7 +212,7 @@ func Wait(ctx context.Context, c Client, adminURL, token, epoch string, t Target
 		if Reached(d, t) {
 			return d, nil
 		}
-		// Resolve a reusable token only once, before the next poll or progress callback.
+		// Resolve a token only once, before the next poll or progress callback.
 		if epoch == "" {
 			epoch = d.Epoch
 		}
@@ -239,7 +239,7 @@ func Print(w io.Writer, d *Deletion) {
 	state := "NOT ERASED"
 	switch {
 	case d.CompletedAt != nil:
-		state = "COMPLETE (data erased, token released)"
+		state = "COMPLETE (data erased, token retired)"
 	case Reached(d, TargetErased):
 		state = "ERASED (token still held; withdrawn if data reappears, final at completion)"
 	}

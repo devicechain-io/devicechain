@@ -5,11 +5,7 @@ package integration
 
 import (
 	"context"
-	"strconv"
-	"sync"
 	"time"
-
-	"golang.org/x/sync/singleflight"
 )
 
 // DefaultPositiveTTL is how long a resolved device is remembered. It is the bound on how long
@@ -43,7 +39,7 @@ type DeviceConfig struct {
 	StaleMax time.Duration
 	// Negative is how long an unregistered identifier is remembered. It is also the bound on
 	// how often an unknown device is recorded as a sighting: at most once per Negative per
-	// (integration, identifier) per replica.
+	// (integration, credential, identifier) per replica.
 	Negative time.Duration
 	Entries  int
 	Now      func() time.Time
@@ -101,14 +97,7 @@ func (c DeviceConfig) withDefaults() DeviceConfig {
 type Devices struct {
 	cfg     DeviceConfig
 	backend Backend
-	sf      singleflight.Group
-
-	mu      sync.Mutex
-	entries map[string]deviceEntry
-	// gen moves on every Forget. A flight records it when it starts and stores its answer only if
-	// it has not moved, so a lookup that was in flight when the credential was found not to hold
-	// cannot put back what Forget removed (to be served stale later).
-	gen uint64
+	lookupCache[deviceEntry]
 }
 
 type deviceEntry struct {
@@ -118,7 +107,7 @@ type deviceEntry struct {
 
 // NewDevices builds the cached lookup over a backend.
 func NewDevices(backend Backend, cfg DeviceConfig) *Devices {
-	return &Devices{cfg: cfg.withDefaults(), backend: backend, entries: make(map[string]deviceEntry)}
+	return &Devices{cfg: cfg.withDefaults(), backend: backend, lookupCache: newLookupCache[deviceEntry]()}
 }
 
 // Lookup is a device lookup's answer. Cached says no call answered it.
@@ -134,34 +123,36 @@ type Lookup struct {
 // Resolve looks the identifier up. An error is a failure to ask or to understand the answer, and
 // must be answered 503: it says nothing about the sender.
 func (d *Devices) Resolve(ctx context.Context, tenant, integration, bearer, scheme, value string) (Lookup, error) {
-	key := tenant + "\x00" + integration + "\x00" + scheme + "\x00" + value
-	if e, fresh, ok := d.get(key, d.cfg.Now()); ok && fresh {
+	prefix := lookupPrefix(tenant, integration, bearer)
+	key := prefix + scheme + "\x00" + value
+	now := d.cfg.Now()
+	d.mu.Lock()
+	if e, fresh, ok := d.getLocked(key, now); ok && fresh {
+		d.mu.Unlock()
 		return Lookup{Resolution: e.res, Cached: true}, nil
 	}
-	gen := d.generation()
-	// The flight is keyed on the bearer, as the decoder lookup's is: device-management answers for
-	// the token it was asked with, and one it rejects must not become the answer of waiters holding
-	// a good one (nor a good one's answer that of a rejected token). It is keyed on the generation
-	// too, so a request after a Forget never joins a flight from before it.
-	flight := key + sep + bearer + sep + strconv.FormatUint(gen, 10)
-	v, err, _ := d.sf.Do(flight, func() (any, error) {
+	flight := d.joinLocked(prefix)
+	d.mu.Unlock()
+
+	v, err, _ := flight.sf.Do(key, func() (any, error) {
 		res, err := d.backend.Resolve(context.WithoutCancel(ctx), tenant, integration, bearer, scheme, value)
 		if err != nil {
 			return nil, err
 		}
-		if res.Outcome == Resolved || res.Outcome == Unregistered {
-			d.put(key, deviceEntry{res: res, at: d.cfg.Now()}, gen)
-		} else {
-			d.drop(key)
-		}
+		d.remember(prefix, key, res, flight)
 		return res, nil
 	})
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.leaveLocked(prefix, flight) {
+		return Lookup{}, errLookupInvalidated
+	}
 	if err != nil {
 		// Read again rather than reuse what was held before the call: a Forget or a definitive
 		// answer that landed meanwhile has dropped it, and must win; and another request may have
 		// refreshed it meanwhile, which is then served as the fresh answer it is.
 		now := d.cfg.Now()
-		if e, fresh, ok := d.get(key, now); ok && e.res.Outcome == Resolved {
+		if e, fresh, ok := d.getLocked(key, now); ok && e.res.Outcome == Resolved {
 			if fresh {
 				return Lookup{Resolution: e.res, Cached: true}, nil
 			}
@@ -188,10 +179,8 @@ func (d *Devices) keep(o Outcome) time.Duration {
 	return d.cfg.Negative
 }
 
-// get returns the entry for key, whether it is still fresh, and whether there is one at all.
-func (d *Devices) get(key string, now time.Time) (e deviceEntry, fresh, ok bool) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+// getLocked returns the entry for key, whether it is still fresh, and whether there is one at all.
+func (d *Devices) getLocked(key string, now time.Time) (e deviceEntry, fresh, ok bool) {
 	e, ok = d.entries[key]
 	if !ok {
 		return deviceEntry{}, false, false
@@ -204,42 +193,24 @@ func (d *Devices) get(key string, now time.Time) (e deviceEntry, fresh, ok bool)
 	return e, age < d.ttl(e.res.Outcome), true
 }
 
-func (d *Devices) drop(key string) {
-	d.mu.Lock()
-	delete(d.entries, key)
-	d.mu.Unlock()
-}
-
-func (d *Devices) generation() uint64 {
+func (d *Devices) remember(prefix, key string, res Resolution, flight *lookupFlight) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.gen
-}
-
-// put stores an answer learned by a flight that started at generation gen, unless a Forget has
-// happened since.
-func (d *Devices) put(key string, e deviceEntry, gen uint64) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.gen != gen {
+	if !flightIsCurrent(d.flights, prefix, flight) {
 		return
 	}
+	if res.Outcome != Resolved && res.Outcome != Unregistered {
+		delete(d.entries, key)
+		return
+	}
+	e := deviceEntry{res: res, at: d.cfg.Now()}
 	if _, ok := d.entries[key]; !ok && len(d.entries) >= d.cfg.Entries {
 		evictSome(d.entries, d.cfg.Entries/16+1, func(old deviceEntry) bool { return e.at.Sub(old.at) >= d.keep(old.res.Outcome) })
 	}
 	d.entries[key] = e
 }
 
-// Forget drops every remembered answer for an integration, for a caller that has learned its
-// credential no longer holds.
-func (d *Devices) Forget(tenant, integration string) {
-	prefix := tenant + "\x00" + integration + "\x00"
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.gen++
-	for k := range d.entries {
-		if len(k) >= len(prefix) && k[:len(prefix)] == prefix {
-			delete(d.entries, k)
-		}
-	}
+// Forget drops cached answers and detaches pending lookups for the rejected credential.
+func (d *Devices) Forget(tenant, integration, bearer string) {
+	d.forget(tenant, integration, bearer)
 }

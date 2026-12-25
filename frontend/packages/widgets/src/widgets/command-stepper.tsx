@@ -16,6 +16,7 @@
 
 import type { KeyboardEvent, ReactNode } from 'react';
 
+import { firstActivation } from '../command-attempt';
 import {
   css,
   FIT_MIN_FONT_PX,
@@ -29,6 +30,7 @@ import {
 
 import { clampToRange, type Binding } from '../command-control-core';
 import { ControlNotes, readOnlyId, TOUCH_TARGET_PX, type CommandSender } from '../command-control';
+import { Button } from '../controls/base';
 
 type Bound = Extract<Binding, { ok: true }>;
 
@@ -125,7 +127,7 @@ export function StepperBody({
       style={{ height: '100%', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', justifyContent: 'safe center', gap: spaceVar(1), overflow: 'hidden' }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: spaceVar(1), minHeight: TOUCH_TARGET_PX }}>
-        <button
+        <Button
           type="button"
           tabIndex={-1}
           aria-label={sender.strings.decrease}
@@ -135,7 +137,7 @@ export function StepperBody({
           style={button(inert || atMin)}
         >
           −
-        </button>
+        </Button>
         <div
           role="spinbutton"
           tabIndex={0}
@@ -166,7 +168,7 @@ export function StepperBody({
             <span style={{ fontSize: fontVar('sm'), marginLeft: spaceVar(1), color: css('muted-foreground') }}>{unit}</span>
           ) : null}
         </div>
-        <button
+        <Button
           type="button"
           tabIndex={-1}
           aria-label={sender.strings.increase}
@@ -176,16 +178,16 @@ export function StepperBody({
           style={button(inert || atMax)}
         >
           +
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
           aria-disabled={!canSendNow || undefined}
           data-step="send"
-          onClick={() => canSendNow && onCommit()}
+          onClick={firstActivation(() => { if (canSendNow) onCommit(); })}
           style={{ ...button(!canSendNow), background: canSendNow ? css('primary') : css('card'), color: canSendNow ? css('primary-foreground') : css('foreground') }}
         >
           {sender.strings.send}
-        </button>
+        </Button>
         <span id={hintId} hidden>
           {sender.strings.stepperHint}
         </span>

@@ -415,6 +415,14 @@ type columnPlan[R any] struct {
 	// unnestPlain is the same statement without the ON CONFLICT clause, issued when the
 	// caller opted in with WithPlainInsert. Empty for an upsert, and for sqlite.
 	unnestPlain string
+	// unnestFresh is the upsert wrapped so it also names the rows it INSERTED (UpsertFresh).
+	// Empty unless the table is an upsert keyed on the tenant plus ONE text column, and for
+	// sqlite.
+	unnestFresh string
+	// freshKey is the index in cols of that one text key column, or -1. table, tenantCol and
+	// freshCol are the quoted table, tenant column and key column names, for sqlite's read.
+	freshKey                   int
+	table, tenantCol, freshCol string
 	// head is "INSERT INTO t (cols) VALUES " and tail the ON CONFLICT clause, for the
 	// VALUES rendering, which repeats a placeholder group per row between them.
 	head, tail string
@@ -444,7 +452,7 @@ func (t *ColumnTable[R]) Insert(db *gorm.DB, rows []*R) (int64, error) {
 	if t.upsert != nil {
 		return 0, fmt.Errorf("%w: this table was built by NewColumnUpsert; call Upsert", ErrColumnarModel)
 	}
-	return t.write(db, rows)
+	return t.write(db, rows, nil)
 }
 
 // Upsert writes rows ON CONFLICT … DO UPDATE under the tenant in db's context, the way
@@ -464,10 +472,39 @@ func (t *ColumnTable[R]) Upsert(db *gorm.DB, rows []*R) (int64, error) {
 	if t.upsert == nil {
 		return 0, fmt.Errorf("%w: this table was built by NewColumnTable; call Insert", ErrColumnarModel)
 	}
-	return t.write(db, rows)
+	return t.write(db, rows, nil)
 }
 
-func (t *ColumnTable[R]) write(db *gorm.DB, rows []*R) (int64, error) {
+// sqliteFreshRead begins sqlite's read for UpsertFresh, so a statement counter can tell the
+// stand-in from the statements Postgres also runs (rdbtest.SQLiteFreshRead is the same text).
+const sqliteFreshRead = "/* sqlite stand-in for RETURNING xmax */"
+
+// ErrNoFreshKey is UpsertFresh's refusal of a table it cannot report on.
+var ErrNoFreshKey = errors.New("UpsertFresh needs an upsert whose conflict target is the tenant plus one text column")
+
+// UpsertFresh is Upsert that also returns the key (the conflict target's one non-tenant text
+// column) of every row it INSERTED, as opposed to updated or left alone, in no order. It is
+// for a caller that has work to do only when a key first appears, and wants to learn that
+// from the write itself rather than with a second read of every key.
+//
+// On Postgres it is the same statement, read back through a RETURNING CTE: no further
+// statement, index probe or lock, and one result row whatever the batch. On sqlite, which
+// has no row-version column to tell an insert from an update, it first reads which of the
+// batch's keys exist: one statement more, and race-free only because sqlite admits one
+// writer at a time.
+func (t *ColumnTable[R]) UpsertFresh(db *gorm.DB, rows []*R) (int64, []string, error) {
+	if t.upsert == nil {
+		return 0, nil, fmt.Errorf("%w: this table was built by NewColumnTable; call Insert", ErrColumnarModel)
+	}
+	fresh := []string{}
+	n, err := t.write(db, rows, &fresh)
+	if err != nil {
+		return 0, nil, err
+	}
+	return n, fresh, nil
+}
+
+func (t *ColumnTable[R]) write(db *gorm.DB, rows []*R, fresh *[]string) (int64, error) {
 	if db.Error != nil {
 		return 0, db.Error
 	}
@@ -498,6 +535,9 @@ func (t *ColumnTable[R]) write(db *gorm.DB, rows []*R) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	if fresh != nil && plan.freshKey < 0 {
+		return 0, ErrNoFreshKey
+	}
 	if len(rows) == 0 {
 		return 0, nil
 	}
@@ -521,7 +561,7 @@ func (t *ColumnTable[R]) write(db *gorm.DB, rows []*R) (int64, error) {
 				return 0, err
 			}
 		}
-		return t.exec(tx, plan, tenant, rows, arrays)
+		return t.exec(tx, plan, tenant, rows, arrays, fresh)
 	}
 	session := db.Session(&gorm.Session{NewDB: true, Context: ctx})
 	if _, inTx := session.Statement.ConnPool.(gorm.TxCommitter); inTx {
@@ -567,17 +607,45 @@ func (t *ColumnTable[R]) arrays(plan *columnPlan[R], rows []*R) ([]any, error) {
 }
 
 // exec issues the statement(s) for rows on tx; arrays are the checked column arrays.
-func (t *ColumnTable[R]) exec(tx *gorm.DB, plan *columnPlan[R], tenant string, rows []*R, arrays []any) (int64, error) {
+func (t *ColumnTable[R]) exec(tx *gorm.DB, plan *columnPlan[R], tenant string, rows []*R, arrays []any, fresh *[]string) (int64, error) {
 	if plan.unnest != "" {
 		args := make([]any, 0, len(plan.cols)+1)
 		args = append(args, tenant)
 		args = append(args, arrays...)
+		if fresh != nil {
+			return scanFresh(tx.Raw(plan.unnestFresh, args...), fresh)
+		}
 		stmt := plan.unnest
 		if plan.unnestPlain != "" && plainInsert(tx.Statement.Context) {
 			stmt = plan.unnestPlain
 		}
 		res := tx.Exec(stmt, args...)
 		return res.RowsAffected, res.Error
+	}
+	if fresh != nil {
+		// sqlite has no row-version column to tell an insert from an update, so read which
+		// of the batch's keys exist first. Race-free only because sqlite admits one writer
+		// at a time.
+		key := plan.cols[plan.freshKey]
+		keys := make([]string, len(rows))
+		for i, r := range rows {
+			keys[i] = fmt.Sprint(key.value(r))
+		}
+		var found []string
+		if err := tx.Raw(sqliteFreshRead+" SELECT "+plan.freshCol+" FROM "+plan.table+" WHERE "+plan.tenantCol+" = ? AND "+
+			plan.freshCol+" IN ?", tenant, keys).Scan(&found).Error; err != nil {
+			return 0, err
+		}
+		existing := make(map[string]bool, len(found)+len(keys))
+		for _, k := range found {
+			existing[k] = true
+		}
+		for _, k := range keys {
+			if !existing[k] {
+				*fresh = append(*fresh, k)
+				existing[k] = true
+			}
+		}
 	}
 	per := sqliteMaxVariables / (len(plan.cols) + 1)
 	var affected int64
@@ -604,6 +672,27 @@ func (t *ColumnTable[R]) exec(tx *gorm.DB, plan *columnPlan[R], tenant string, r
 		affected += res.RowsAffected
 	}
 	return affected, nil
+}
+
+// scanFresh reads UpsertFresh's one-row-at-least result: the rows written, beside each
+// inserted key (NULL when none was).
+func scanFresh(q *gorm.DB, fresh *[]string) (int64, error) {
+	rows, err := q.Rows()
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var written int64
+	for rows.Next() {
+		var key sql.NullString
+		if err := rows.Scan(&written, &key); err != nil {
+			return 0, err
+		}
+		if key.Valid {
+			*fresh = append(*fresh, key.String)
+		}
+	}
+	return written, rows.Err()
 }
 
 // plan validates the table against db's schema for its model, once per resolved table,
@@ -851,7 +940,14 @@ func (t *ColumnTable[R]) build(db *gorm.DB, stmt *gorm.Statement) (*columnPlan[R
 		}
 		sourceOrder = " ORDER BY " + strings.Join(order, ", ")
 	}
-	p := &columnPlan[R]{cols: cols, mustSet: mustSet}
+	p := &columnPlan[R]{cols: cols, mustSet: mustSet, freshKey: -1}
+	if up != nil && up.Source == nil && len(t.conflict) == 2 {
+		for _, name := range t.conflict {
+			if i, ok := index[name]; ok && name != tenantField.DBName && cols[i].pgType == "text" {
+				p.freshKey, p.table, p.tenantCol, p.freshCol = i, q(stmt.Schema.Table), q(tenantField.DBName), q(name)
+			}
+		}
+	}
 	switch dialect {
 	case "postgres":
 		// One unnest per column in the SELECT LIST, not unnest(a, b, …) in FROM. The FROM
@@ -882,6 +978,15 @@ func (t *ColumnTable[R]) build(db *gorm.DB, stmt *gorm.Statement) (*columnPlan[R
 		}
 		if up == nil {
 			p.unnestPlain = insert + " SELECT $1::text, " + strings.Join(unnests, ", ")
+		}
+		if p.freshKey >= 0 {
+			// xmax is 0 on a row version this statement inserted, and the updating
+			// transaction's id on one its conflict arm rewrote. A conflict the guard
+			// excluded returns nothing, so the count is the rows written, as Upsert's.
+			// One row comes back whether or not anything was inserted.
+			p.unnestFresh = "WITH w AS (" + p.unnest + " RETURNING t." + q(cols[p.freshKey].name) +
+				" AS k, t.xmax = 0 AS fresh) SELECT c.n, f.k FROM (SELECT count(*) AS n FROM w) AS c" +
+				" LEFT JOIN (SELECT k FROM w WHERE fresh) AS f ON true"
 		}
 	case "sqlite":
 		p.head = insert + " VALUES "

@@ -23,6 +23,7 @@ type tokenResponse struct {
 	ExpiresIn    int    `json:"expires_in"`
 	RefreshToken string `json:"refresh_token,omitempty"`
 	Scope        string `json:"scope,omitempty"`
+	IDToken      string `json:"id_token,omitempty"`
 }
 
 // tokenErrorResponse is the RFC 6749 §5.2 error body.
@@ -98,6 +99,7 @@ func TokenHandler(
 			writeTokenError(w, cerr)
 			return
 		}
+
 		if r.PostForm.Get("grant_type") == "client_credentials" {
 			if clientCredentials == nil {
 				writeTokenError(w, &oauthError{Code: "unsupported_grant_type", Desc: "unsupported grant_type client_credentials", Status: http.StatusBadRequest})
@@ -193,6 +195,7 @@ func writeTokenSuccess(w http.ResponseWriter, t *OAuthTokens) {
 		ExpiresIn:    t.ExpiresIn,
 		RefreshToken: t.RefreshToken,
 		Scope:        t.Scope,
+		IDToken:      t.IDToken,
 	})
 }
 
@@ -204,7 +207,7 @@ func writeTokenError(w http.ResponseWriter, e *oauthError) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	if e.Code == "invalid_client" {
+	if e.Code == "invalid_client" && e.Status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", `Basic realm="oauth", charset="UTF-8"`)
 	}
 	if e.RetryAfter > 0 {

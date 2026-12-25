@@ -16,6 +16,8 @@ func TestSQLStatePredicates(t *testing.T) {
 		code                                    string
 		unavailable, canceled, full, contention bool
 	}{
+		{"28P01", false, false, false, false},
+		{"28000", false, false, false, false},
 		{"55P03", true, false, false, true},
 		{"40P01", false, false, false, true},
 		{"40001", false, false, false, true},
@@ -34,6 +36,12 @@ func TestSQLStatePredicates(t *testing.T) {
 			if got := SQLState(err); got != tc.code {
 				t.Errorf("SQLState(%v) = %q, want %q", err, got, tc.code)
 			}
+			if IsTooManyConnections(err) {
+				t.Errorf("%v classified as too_many_connections", err)
+			}
+			if IsInvalidPassword(err) != (tc.code == "28P01") {
+				t.Errorf("wrong password classification for %v", err)
+			}
 			if IsDeadlock(err) != (tc.code == "40P01") || IsSerializationFailure(err) != (tc.code == "40001") ||
 				IsIdleInTransactionTimeout(err) != (tc.code == "25P03") {
 				t.Errorf("wrong transaction state for %v", err)
@@ -44,6 +52,15 @@ func TestSQLStatePredicates(t *testing.T) {
 					err, IsLockNotAvailable(err), IsStatementCanceled(err), IsLockTableFull(err), IsLockContention(err))
 			}
 		}
+	}
+}
+
+func TestTooManyConnections(t *testing.T) {
+	if !IsTooManyConnections(fmt.Errorf("connecting: %w", &pgconn.PgError{Code: "53300"})) {
+		t.Error("a wrapped too_many_connections was not recognized")
+	}
+	if IsTooManyConnections(&pgconn.PgError{Code: "53200"}) || IsTooManyConnections(nil) {
+		t.Error("another state was classified as too_many_connections")
 	}
 }
 

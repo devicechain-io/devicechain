@@ -1,0 +1,124 @@
+{
+  "schemaVersion": 3,
+  "title": "templateOperationsWallboardName",
+  "canvas": {
+    "breakpoints": {
+      "base": 0
+    },
+    "grid": {
+      "columns": 12,
+      "gutter": 8,
+      "minCellSize": 56,
+      "padding": 0
+    },
+    "sizing": "fill"
+  },
+  "slots": {
+    "primary": {
+      "type": "device",
+      "label": "templateLabelPrimaryDevice"
+    },
+    "backup": {
+      "type": "device",
+      "label": "templateLabelBackupDevice"
+    }
+  },
+  "widgets": [
+    {
+      "id": "primary-status",
+      "type": "device-status",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 0,
+          "row": 0,
+          "cols": 3,
+          "rows": 3
+        }
+      },
+      "options": {
+        "title": "templateLabelPrimaryDevice"
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "primary",
+        "measurements": []
+      }
+    },
+    {
+      "id": "backup-status",
+      "type": "device-status",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 3,
+          "row": 0,
+          "cols": 3,
+          "rows": 3
+        }
+      },
+      "options": {
+        "title": "templateLabelBackupDevice"
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "backup",
+        "measurements": []
+      }
+    },
+    {
+      "id": "critical",
+      "type": "alarm-count",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 6,
+          "row": 0,
+          "cols": 3,
+          "rows": 3
+        }
+      },
+      "options": {
+        "title": "templateLabelCriticalAlarms",
+        "state": "ACTIVE",
+        "severity": "CRITICAL"
+      }
+    },
+    {
+      "id": "unacknowledged",
+      "type": "alarm-count",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 9,
+          "row": 0,
+          "cols": 3,
+          "rows": 3
+        }
+      },
+      "options": {
+        "title": "templateLabelUnacknowledged",
+        "state": "ACTIVE",
+        "acknowledged": "false"
+      }
+    },
+    {
+      "id": "active-alarms",
+      "type": "alarm-table",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 0,
+          "row": 3,
+          "cols": 12,
+          "rows": 4
+        }
+      },
+      "options": {
+        "title": "templateLabelActiveAlarms",
+        "state": "ACTIVE",
+        "maxRows": 20
+      }
+    }
+  ]
+}

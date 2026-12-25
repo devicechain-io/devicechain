@@ -20,6 +20,7 @@
 import type { CSSProperties } from 'react';
 
 import { useWidgetBodySize } from './context';
+import { useDepthBoard } from './depth';
 import { viewerLocale } from './freshness';
 import { css } from './theme';
 import { fontVar, spaceVar } from './tokens';
@@ -96,7 +97,10 @@ const GLYPH: Record<WidgetEmptyKind, string> = {
 // The sizes (px of the content column) at which the explanation and the hint make room for the title.
 const DETAIL_MIN = { width: 150, height: 84 };
 const HINT_MIN = { width: 150, height: 100 };
-const GLYPH_MIN_HEIGHT = 56;
+// A wrapped title (a wide face wraps it onto a second line at a width where Inter does not) needs the
+// room the glyph would take, so the glyph asks for a taller card; a short card also tightens its padding.
+const GLYPH_MIN_HEIGHT = 76;
+const COMPACT_MAX_HEIGHT = 64;
 
 export interface WidgetEmptyStateProps {
   kind: WidgetEmptyKind;
@@ -111,6 +115,7 @@ export interface WidgetEmptyStateProps {
 
 export function WidgetEmptyState({ kind, measurement, hint, detail, locale }: WidgetEmptyStateProps) {
   const size = useWidgetBodySize();
+  const depth = useDepthBoard();
   const words = widgetEmptyStrings(locale);
   const copy =
     kind === 'unbound'
@@ -131,7 +136,6 @@ export function WidgetEmptyState({ kind, measurement, hint, detail, locale }: Wi
     <div
       role="status"
       data-empty-state={kind}
-      title={`${copy.title}. ${text}`}
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -141,7 +145,7 @@ export function WidgetEmptyState({ kind, measurement, hint, detail, locale }: Wi
         width: '100%',
         height: '100%',
         boxSizing: 'border-box',
-        padding: spaceVar(2),
+        padding: measured && size.height < COMPACT_MAX_HEIGHT ? spaceVar(1) : spaceVar(2),
         textAlign: 'center',
         overflow: 'hidden',
         color: css('muted-foreground'),
@@ -156,7 +160,7 @@ export function WidgetEmptyState({ kind, measurement, hint, detail, locale }: Wi
         {copy.title}
       </div>
       {room(DETAIL_MIN) ? (
-        <div data-empty-detail="" style={{ ...lines, fontSize: fontVar('xs'), opacity: 0.85 }}>
+        <div data-empty-detail="" style={{ ...lines, fontSize: fontVar('xs'), opacity: depth ? 'var(--dc-depth-subtitle-opacity, .85)' : 0.85 }}>
           {text}
         </div>
       ) : null}

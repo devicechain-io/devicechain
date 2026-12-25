@@ -202,6 +202,10 @@ func preflightExecutorAccess(ctx context.Context, typed kubernetes.Interface, ob
 	if err != nil {
 		return fmt.Errorf("building executor privilege pre-check: %w", err)
 	}
+	return reviewAccessRequirements(ctx, typed, requirements)
+}
+
+func reviewAccessRequirements(ctx context.Context, typed kubernetes.Interface, requirements []executorAccessRequirement) error {
 	cache := map[string]executorAccessResult{}
 	checks := make([]executorAccessCheck, 0, len(requirements))
 	for _, requirement := range requirements {

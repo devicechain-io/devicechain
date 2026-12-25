@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -145,6 +147,18 @@ func (s *Store) ListIdentities(ctx context.Context) ([]Identity, error) {
 func (s *Store) ListTenants(ctx context.Context) ([]Tenant, error) {
 	var tenants []Tenant
 	err := s.sys(ctx).Joins("Tier").Order("iam_tenants.token").Find(&tenants).Error
+	return tenants, err
+}
+
+// LiveTenantChoices returns at most limit enabled, active tenants ordered by token, with
+// only the token, name and live state read: a tenant chooser needs nothing else, and a full row carries
+// the tier, config and an inline branding logo that thousands of tenants would turn into
+// hundreds of megabytes.
+func (s *Store) LiveTenantChoices(ctx context.Context, limit int) ([]Tenant, error) {
+	var tenants []Tenant
+	err := s.sys(ctx).Select("iam_tenants.token", "iam_tenants.name", "iam_tenants.enabled", "iam_tenants.purge_state").
+		Where("iam_tenants.enabled = ? AND iam_tenants.purge_state = ?", true, PurgeActive).
+		Order("iam_tenants.token").Limit(limit).Find(&tenants).Error
 	return tenants, err
 }
 
@@ -388,6 +402,33 @@ func (s *Store) TenantByToken(ctx context.Context, token string) (*Tenant, error
 	return &t, nil
 }
 
+// TenantIncarnation is the row ID that holds the token now. A recreated tenant has another.
+func (s *Store) TenantIncarnation(ctx context.Context, token string) (uint, error) {
+	t, err := s.TenantByToken(ctx, token)
+	if err != nil {
+		return 0, err
+	}
+	return t.ID, nil
+}
+
+// MembershipTenants reads the tenant fields used by the sign-in roster in one
+// statement. The membership subquery keeps the SQL parameter count fixed.
+func (s *Store) MembershipTenants(ctx context.Context, identityID uint) (map[string]*Tenant, error) {
+	db := s.sys(ctx)
+	memberTokens := db.Model(&Membership{}).Select("tenant_id").Where("identity_id = ?", identityID)
+	var tenants []Tenant
+	if err := db.Select("iam_tenants.token, iam_tenants.name, iam_tenants.enabled, "+
+		"iam_tenants.purge_state, iam_tenants.sso_enforced, iam_tenants.mfa_required").
+		Joins("Tier").Where("iam_tenants.token IN (?)", memberTokens).Find(&tenants).Error; err != nil {
+		return nil, err
+	}
+	byToken := make(map[string]*Tenant, len(tenants))
+	for i := range tenants {
+		byToken[tenants[i].Token] = &tenants[i]
+	}
+	return byToken, nil
+}
+
 // MembershipByIdentityTenant resolves an identity's membership in a tenant (with
 // its tenant roles preloaded), or returns gorm.ErrRecordNotFound.
 func (s *Store) MembershipByIdentityTenant(ctx context.Context, identityID uint, tenant string) (*Membership, error) {
@@ -448,6 +489,11 @@ func (s *Store) CatalogueRoleByScopeToken(ctx context.Context, scope RoleScope, 
 		return nil, err
 	}
 	return &r, nil
+}
+
+// LockCatalogueRole pins a previously resolved catalogue role until the transaction ends.
+func (s *Store) LockCatalogueRole(ctx context.Context, role Role, strength string) (*Role, error) {
+	return rdb.LockPinned[Role](s.sys(ctx).Where("scope = ? AND token = ? AND tenant_id IS NULL", role.Scope, role.Token), role.ID, strength)
 }
 
 // ListCatalogueRoles returns the operator's role catalogue, optionally filtered to a single
@@ -567,12 +613,22 @@ func (s *Store) SetTenantEnabledAndBumpGeneration(ctx context.Context, t *Tenant
 			Where("token = ?", t.Token).First(&tenant).Error; err != nil {
 			return err
 		}
-		// A completed purge releases the token; it may now name a different tenant.
+		// Before tokens were retired for good, a completed purge released the token to another tenant.
 		if tenant.ID != t.ID {
 			return ErrTenantPurging
 		}
 		if tenant.PurgeState.Deleted() {
 			return ErrTenantPurging
+		}
+		if enabled && control.Enforced {
+			// The row is locked above. The table's own check refuses this too, unreadably.
+			pending, err := tenantCreationPending(tx, t.ID)
+			if err != nil {
+				return err
+			}
+			if pending != nil && *pending {
+				return ErrTenantCreationUnfinished
+			}
 		}
 		if err := setTenantEnabled(tx, t, enabled); err != nil {
 			return err
@@ -585,6 +641,36 @@ func (s *Store) SetTenantEnabledAndBumpGeneration(ctx context.Context, t *Tenant
 		return nil
 	})
 	return generation, err
+}
+
+// BeginLockedTenantPurge allocates a new epoch while the caller holds LockTenant
+// on the active tenant. Completed records survive token reuse. Readers in other
+// areas order fences by epoch, even when the clock repeats or moves backwards.
+func (s *Store) BeginLockedTenantPurge(ctx context.Context, t *Tenant) error {
+	db := s.sys(ctx)
+	// The first entry in the descending index scan is MAX(epoch). Selecting
+	// the column directly also preserves its time type on SQLite.
+	var latest TenantPurge
+	res := db.Select("epoch").Where("token = ?", t.Token).Order("epoch DESC").Limit(1).Find(&latest)
+	if res.Error != nil {
+		return res.Error
+	}
+	now, err := rdb.WallNow(db, time.Now)
+	if err != nil {
+		return err
+	}
+	epoch := now.UTC().Truncate(time.Microsecond)
+	if res.RowsAffected != 0 && !epoch.After(latest.Epoch) {
+		epoch = latest.Epoch.UTC().Add(time.Microsecond)
+	}
+	if err := s.BeginTenantPurge(ctx, t, epoch); err != nil {
+		return err
+	}
+	if epoch.Sub(now) > 5*time.Minute {
+		log.Warn().Str("tenant", t.Token).Time("epoch", epoch).Time("databaseTime", now).
+			Msg("Purge epoch is ahead of the database clock. The token stays reserved until at least that epoch plus the token hold and mint margin.")
+	}
+	return nil
 }
 
 // BeginTenantPurge cuts a tenant's access and starts its ADR-077 purge: disabled, in
@@ -616,7 +702,9 @@ func (s *Store) BeginTenantPurge(ctx context.Context, t *Tenant, epoch time.Time
 			return err
 		}
 		rec := TenantPurge{Token: t.Token, Epoch: epoch}
-		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&rec).Error
+		// A collision here would bind a new cut to an earlier deletion.
+		// Only the coordinator resuming an existing cut may reuse a record.
+		return tx.Create(&rec).Error
 	})
 }
 

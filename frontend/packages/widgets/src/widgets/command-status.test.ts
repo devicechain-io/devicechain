@@ -8,11 +8,11 @@
 // of the truth, and no test would have noticed.
 
 import { describe, expect, it } from 'vitest';
-import { COMMAND_STATUSES, isTerminalCommandStatus } from '@devicechain/dashboards';
+import { COMMAND_STATUSES } from '@devicechain/dashboards';
 
 import { OPERATOR_COMMAND_INK } from '@devicechain/widget-sdk';
 
-import { commandStatusColor, commandStatusInk, commandStatusLabel, isTerminalStatus } from './command-status';
+import { commandStatusColor, commandStatusInk, commandStatusLabel } from './command-status';
 
 // The fallback in command-status.ts. Duplicated here deliberately: the test needs to know
 // the colour a FORGOTTEN status would render as, which is exactly what must not be
@@ -66,24 +66,6 @@ describe('commandStatusColor', () => {
 
   it('falls back to muted slate for a status this build has never heard of', () => {
     expect(commandStatusColor('DELIVERED')).toBe(UNKNOWN_FALLBACK);
-  });
-});
-
-describe('isTerminalStatus', () => {
-  // This package's export is an ALIAS for the one definition in @devicechain/dashboards.
-  // Asserting agreement across every status is what stops it drifting back into a second
-  // copy — the drift that left the console offering Cancel on a CANCELLED command.
-  it('agrees with the canonical terminal set for every status', () => {
-    for (const status of COMMAND_STATUSES) {
-      expect(isTerminalStatus(status), status).toBe(isTerminalCommandStatus(status));
-    }
-    // Spelled out for the ones the widgets package never used to know about, so this test
-    // reads as a claim about them rather than a loop that could pass vacuously.
-    expect(isTerminalStatus('CANCELLED')).toBe(true);
-    expect(isTerminalStatus('HELD')).toBe(false);
-    // PARKED is non-terminal: the platform still holds it and will deliver it when the
-    // device wakes. The widget must keep showing it as an outstanding command.
-    expect(isTerminalStatus('PARKED')).toBe(false);
   });
 });
 

@@ -5,9 +5,15 @@ package graphql
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
+	"strings"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/cmddownlink"
+	"github.com/devicechain-io/dc-microservice/core"
+	util "github.com/devicechain-io/dc-microservice/graphql"
+	gql "github.com/graph-gophers/graphql-go"
 
 	"github.com/devicechain-io/dc-command-delivery/model"
 )
@@ -71,7 +77,7 @@ func (r *SchemaResolver) CreateCommand(ctx context.Context, args struct {
 	// forged cause is refused even for a token that already exists. No new authority: a new
 	// event-processing asking an old user-management for one would have its whole service token
 	// refused during a rolling upgrade.
-	if args.Request.Cause != nil {
+	if args.Request.Cause != nil || args.Request.SourceUnit != nil {
 		if err := auth.AuthorizeService(ctx, auth.CommandWrite); err != nil {
 			return nil, err
 		}
@@ -79,6 +85,33 @@ func (r *SchemaResolver) CreateCommand(ctx context.Context, args struct {
 
 	api := r.GetApi(ctx)
 	created, err := api.CreateCommand(ctx, &args.Request)
+	return r.commandEnqueueResult(ctx, created, err)
+}
+
+func (r *SchemaResolver) ReissueCommand(ctx context.Context, args struct {
+	Of             *gql.ID
+	Token          *string
+	IncludeUnknown *bool
+}) (*CreateCommandResultResolver, error) {
+	if _, err := auth.AuthorizeScoped(ctx, auth.CommandWrite); err != nil {
+		return nil, err
+	}
+	claims, _ := auth.ClaimsFromContext(ctx)
+	if claims.TokenType != auth.TokenTypeAccess {
+		return nil, auth.ErrForbidden
+	}
+	if args.Of == nil || args.Token == nil || *args.Token == "" {
+		return nil, errors.New("reissue requires a predecessor ID and a fresh token")
+	}
+	ids, err := util.AsUintIds([]string{string(*args.Of)})
+	if err != nil || ids[0] == 0 {
+		return nil, errors.New("invalid predecessor ID")
+	}
+	created, err := r.GetApi(ctx).ReissueCommand(ctx, *args.Token, ids[0], args.IncludeUnknown != nil && *args.IncludeUnknown)
+	return r.commandEnqueueResult(ctx, created, err)
+}
+
+func (r *SchemaResolver) commandEnqueueResult(ctx context.Context, created *model.Command, err error) (*CreateCommandResultResolver, error) {
 	if err != nil {
 		var rejection *model.EnqueueRejected
 		if errors.As(err, &rejection) {
@@ -236,6 +269,27 @@ func (r *SchemaResolver) MarkCommandSent(ctx context.Context, args struct {
 		return nil, nil
 	}
 	return &nonce, nil
+}
+
+func (r *SchemaResolver) AuthorizeSparkplugRepair(ctx context.Context, args struct{ Repair cmddownlink.SparkplugRepair }) (string, error) {
+	if err := auth.AuthorizeService(ctx, auth.CommandClaim); err != nil {
+		return "", err
+	}
+	caller, _ := auth.ClaimsFromContext(ctx)
+	tenant, _ := core.TenantFromContext(ctx)
+	a := args.Repair
+	topic := strings.Split(a.Topic, "/")
+	hash, err := hex.DecodeString(a.PayloadHash)
+	if caller.Subject != "sparkplug-ingest" || tenant == "" || tenant != a.Tenant ||
+		a.Source == "" || a.Session == "" || a.Challenge == "" || err != nil || len(hash) != 32 ||
+		len(topic) != 4 || topic[0] != "spBv1.0" || topic[1] == "" || topic[2] != "NCMD" ||
+		topic[3] == "" || strings.ContainsAny(a.Topic, "+#\x00") {
+		return "", auth.ErrForbidden
+	}
+	if err := r.GetApi(ctx).AuthorizeSparkplugRepair(ctx); err != nil {
+		return "", err
+	}
+	return a.Binding(), nil
 }
 
 // ConfirmCommandDispatch is the LIVE-path claim: a transport that received a published

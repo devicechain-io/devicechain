@@ -228,6 +228,8 @@ type Plan struct {
 	// tenant being swept)
 	// transaction, after its precondition and before any deletion.
 	BeforeDelete func(tx *gorm.DB, tenant string) error `json:"-"`
+	// WitnessDownloadFence exercises the enforcing issuer's fence timing in tests.
+	WitnessDownloadFence bool `json:"-"`
 }
 
 // Actionable returns the entries the sweep deletes from, in delete order.
@@ -317,9 +319,10 @@ type column struct {
 	Table  string
 	// Kind is the relation's pg_class relkind. It decides whether a tenant column is
 	// enough to make the table sweepable — see sweepableKind.
-	Kind string
-	Name string
-	Type string
+	Kind     string
+	Name     string
+	Type     string
+	NullOnly bool
 }
 
 // sweepableKind reports whether a relation of this pg_class relkind can be erased with
@@ -459,12 +462,21 @@ func loadColumns(ctx context.Context, db *gorm.DB) ([]column, error) {
 	var out []column
 	err := db.WithContext(ctx).Raw(`
 		SELECT ns.nspname AS schema, c.relname AS table, c.relkind AS kind,
-		       a.attname AS name, format_type(a.atttypid, NULL) AS type
+		       a.attname AS name, format_type(a.atttypid, NULL) AS type,
+		       -- v1.18 needs a varchar tenant_id to classify this instance table.
+		       -- Ignore only the validated, NULL-only compatibility column. If
+		       -- the constraint disappears the ordinary direct rule wins again.
+		       CASE WHEN ns.nspname = ? AND c.relname IN (?, ?, ?, ?)
+		         AND a.attname = 'tenant_id' THEN EXISTS (
+		           SELECT 1 FROM pg_constraint k WHERE k.conrelid = c.oid
+		           AND k.contype = 'c' AND k.convalidated
+		           AND pg_get_expr(k.conbin, k.conrelid) = '(tenant_id IS NULL)')
+		       ELSE false END AS null_only
 		FROM pg_class c
 		JOIN pg_namespace ns ON ns.oid = c.relnamespace
 		JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
 		WHERE c.relkind IN ('r', 'p', 'm', 'f')
-		ORDER BY ns.nspname, c.relname, a.attnum`).Scan(&out).Error
+		ORDER BY ns.nspname, c.relname, a.attnum`, commandBootRegistry.Schema, commandBootRegistry.Name, commandBootObservations.Name, commandPublishers.Name, commandBrokers.Name).Scan(&out).Error
 	if err != nil {
 		return nil, fmt.Errorf("read catalog columns: %w", err)
 	}
@@ -538,9 +550,9 @@ func classify(cols []column, fks []constraint, extra admitted) (*Plan, error) {
 	entries := make(map[Table]*Entry, len(tables))
 	for _, t := range order {
 		e := &Entry{Table: t, Origin: extra[t]}
-		// 🔴 A REDACTION IS DECIDED AHEAD OF THE COLUMN CHECK, and it is the only rule
-		// that runs before the catalog. See ClassRedacted for why the last-wins ordering
-		// that governs every exemption cannot express this one.
+		// 🔴 A REDACTION IS DECIDED AHEAD OF THE COLUMN CHECK, and it and the
+		// writer floors below are the only rules that run before the catalog. See
+		// ClassRedacted for why the last-wins ordering that governs every exemption cannot express this one.
 		if rule, ok := redactionFor(t); ok {
 			if cols := tables[t]; sweepableKind(kindOf(cols)) {
 				if col, ok := directColumn(cols); ok {
@@ -559,6 +571,12 @@ func classify(cols []column, fks []constraint, extra admitted) (*Plan, error) {
 			// fall-through a matview or a foreign table that happened to carry the
 			// registered name would be classified redacted with nothing to select on,
 			// pass every gate, and then error on every pass forever.
+		}
+		// Ahead of the column check for the same reason: these have the column, and it is always NULL.
+		if rule, ok := writerFloorExemption(t); ok {
+			e.Class, e.Reason = rule.Class, rule.Reason
+			entries[t] = e
+			continue
 		}
 		// A tenant column only makes a relation direct if a DELETE can act on it.
 		// A matview or foreign table with a tenant column needs an explicit answer,
@@ -656,7 +674,7 @@ func groupColumns(cols []column, extra admitted) (map[Table][]column, []Table) {
 func directColumn(cols []column) (string, bool) {
 	for _, want := range tenantColumns {
 		for _, c := range cols {
-			if c.Name == want && isCharacterType(c.Type) {
+			if c.Name == want && !c.NullOnly && isCharacterType(c.Type) {
 				return c.Name, true
 			}
 		}
@@ -787,7 +805,8 @@ func deleteOrder(order []Table, entries map[Table]*Entry, edges map[Table][]Link
 		refs := []Table{}
 		// The protocol-2 line trigger takes counter locks after line locks.
 		// Mirror that dependency even though these journals have no FK.
-		if t == (Table{Schema: "device-management", Name: "fleet_operation_counters"}) {
+		if t.Schema == "device-management" && (t.Name == "fleet_operation_counters" ||
+			t.Name == "fleet_operation_stripes" || t.Name == "fleet_operation_waves") {
 			lines := Table{Schema: t.Schema, Name: "fleet_operation_lines"}
 			if entries[lines] != nil {
 				refs = append(refs, lines)

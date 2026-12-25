@@ -46,15 +46,20 @@ export async function resolveViewerBindings(
       const binding = picked?.kind === 'anchor' ? picked : ownGet(base, name);
       if (binding?.kind !== 'anchor') continue;
       const { targetType, targetToken } = binding.anchor;
-      let rows: Array<{ token: string }>;
+      let rows: Awaited<ReturnType<EntityCandidateLister>>;
       try {
         rows = await listEntities(lister, targetType, slotTypeFilter(slot, targetType));
       } catch {
         continue;
       }
-      if (rows.length > 0 && !rows.some((r) => r.token === targetToken)) {
+      const listed = rows.find((r) => r.token === targetToken) ?? rows[0];
+      if (listed && (listed.token !== targetToken || listed.name?.trim())) {
         // A computed key in a literal makes an own property even for '__proto__'.
-        corrected = { ...corrected, [name]: { kind: 'anchor', anchor: { ...binding.anchor, targetToken: rows[0].token } } };
+        const displayName = listed.name?.trim();
+        corrected = { ...corrected, [name]: {
+          kind: 'anchor', anchor: { ...binding.anchor, targetToken: listed.token },
+          ...(displayName ? { displayName } : {}),
+        } };
       }
     }
   }

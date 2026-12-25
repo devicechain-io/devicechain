@@ -21,6 +21,7 @@ devicechain.validateInstanceConfigSource. */}}
 {{- include "devicechain.validateInstanceConfigSource" . }}
 {{- include "devicechain.validateAreaConfigSource" . }}
 {{- include "devicechain.validateRootKeyExtraEnv" . }}
+{{- include "devicechain.validateScopeRule" . }}
 {{- if not .Values.instance.existingSecret }}
 apiVersion: v1
 kind: Secret

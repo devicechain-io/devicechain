@@ -23,7 +23,14 @@ NAME   PROVIDER   CLUSTER           PROFILE   REQUESTED   OPERATION   READY   RU
 prod   local      kind-devicechain  default   v1.0.3      Ready       True    v1.0.3    12d
 ```
 
-## 使用 Helm 部署 {#deploying-with-helm}
+## 使用 dcctl 安装 {#deploying-with-helm}
+
+按照[安装指南](./bootstrap.md)准备集群并创建实例。[终端安装器](./install-terminal-ui.md)会引导你运行相同的命令。
+
+```bash
+dcctl install local --compact
+dcctl bootstrap local devicechain --host localhost --no-tls
+```
 
 `deploy/helm/devicechain` 中的 Chart 渲染：
 
@@ -38,7 +45,7 @@ prod   local      kind-devicechain  default   v1.0.3      Ready       True    v1
 | 配置档 | 功能域 |
 |---|---|
 | `default` | user-management、device-management、event-sources、event-management、device-state、dashboard-management、command-delivery、notification-management、event-processing、update-management——标准系统，也是未设置配置档时的选择 |
-| `full` | 此构建发布的全部功能：`default` 加 `ai-inference`、`outbound-connectors`、`mcp`、`sparkplug-ingest`、`lwm2m-ingest`、`automation`；这些功能不包含在 `default` 中，因为每一项都需要明确作出决定（付费提供商密钥、出站访问接口、面向代理的 API、绑定独立入站端口的 Sparkplug B 或 LwM2M 设备传输、预览功能） |
+| `full` | 此构建发布的全部功能：`default` 加 `ai-inference`、`outbound-connectors`、`mcp`、`sparkplug-ingest`、`lwm2m-ingest`、`automation`；这些功能不包含在 `default` 中，因为每一项都需要明确作出决定（付费提供商密钥、出站访问接口、面向代理的 API、绑定独立入站端口的 Sparkplug B 或 LwM2M 设备传输、按需启用意图管理） |
 | `telemetry` | user-management、device-management、event-sources、event-management、device-state、dashboard-management |
 | `ingest-only` | user-management、device-management、event-sources |
 
@@ -46,44 +53,24 @@ prod   local      kind-devicechain  default   v1.0.3      Ready       True    v1
 
 每种配置档都需要实例的**机密存储根密钥**。所有配置档都运行的 `user-management` 会用它封装登录令牌签名密钥。存储集成凭据的功能域也用它封装凭据。缺少时，Chart 会使渲染失败，而不是让 `user-management` 陷入崩溃重启循环。
 
-生成一个值（`openssl rand -base64 32`），妥善保存，并在每次安装和升级时传入**同一个**值。新密钥会使旧密钥保护的已有机密不可读，并阻止所有人登录。`dcctl bootstrap` 会代你生成并托管保管此密钥；只有直接操作 Chart 时才需自行提供。
+全新安装时，`dcctl bootstrap` 生成根密钥并默认托管（`--no-escrow` 可关闭），`dcctl upgrade` 沿用该密钥。更换密钥会导致无法读取已存储的机密，也无法登录。
 
-Chart 将根密钥存入 `dci-<id>-root-key`。只有已启用且会打开机密存储或派生凭据密钥的功能域才会挂载该 Secret。提供内联配置时，Chart 会使用下方示例中的值创建该 Secret。若自行管理根密钥 Secret，请在 `dci-<id>` 命名空间中创建它，设置 `immutable: true`，在 `rootKey` 条目中填入同一个经 base64 编码的 32 字节密钥，并设置 `instance.existingRootKeySecret=dci-<id>-root-key`。
+chart 将根密钥保存在 `dci-<id>-root-key` 中。只有启用且需要打开机密存储或派生凭据密钥的区域才会挂载该 Secret。
+chart 可以根据 `instance.config.infrastructure.secrets.rootKey` 生成该 Secret。使用外部密钥时，
+`instance.existingRootKeySecret=dci-<id>-root-key` 指向实例命名空间中设有 `immutable: true` 的 Secret，
+其 `rootKey` 条目保存原始的 Base64 编码 32 字节密钥。
 
 Chart 需要连接到集群才能将提供的密钥与已部署的副本进行比较。Argo CD、`helm template | kubectl apply` 和客户端 `--dry-run` 都会跳过这项检查。Chart 和 dcctl 创建的专用 Secret 不可变，因此即使应用的是离线渲染的清单，Kubernetes API 也会拒绝修改其中的密钥。旧版配置存放在另一个 Secret 中，仍可能被修改。请使用 dcctl 或连接到集群的 Helm 从内联密钥切换到外部根密钥 Secret。离线切换可能会删除 v1.11 Pod 重启所需的旧版副本。如果配置仍由 Helm 管理，请保留原来的内联值。
 
 若同时设置了 `instance.existingSecret`，请向 `dci-<id>-config` 添加 `instance-runtime` 条目，在其中存放去掉 `infrastructure.secrets.rootKey` 的实例 JSON，并将 `instance.existingSecretChecksum` 设为该文档的 SHA-256 摘要。在 v1.12 中，请让两个条目都保持最新：使用根密钥的区域会永久挂载 `instance`，删除它会导致这些区域的下一个 Pod 无法启动，而不更新它则会让它们沿用过期的配置。后续版本会说明何时可以移除 `instance`。
 
-由 dcctl 或 Helm 管理 `dci-<id>-config` 时，两项配置会保持同步。若手动编辑共享 Secret，请对两个条目应用相同的配置更改。使用根密钥的区域读取 `instance`，挂载此共享 Secret 的其他区域读取 `instance-runtime`，其中包含省去根密钥的同一份配置。`automation` 等拥有独立精简配置 Secret 的区域需要单独配置。手动编辑不会自动重启 Pod，因此请重启受影响的 Deployment。对于由 dcctl 或 Helm 管理的配置，建议使用 `dcctl upgrade` 或 `helm upgrade` 重新生成这两个条目并滚动更新 Pod。
+由 dcctl 或 Helm 管理 `dci-<id>-config` 时，两项配置会保持同步。若手动编辑共享 Secret，请对两个条目应用相同的配置更改。使用根密钥的区域读取 `instance`，挂载此共享 Secret 的其他区域读取 `instance-runtime`，其中包含省去根密钥的同一份配置。`automation` 等拥有独立精简配置 Secret 的区域需要单独配置。手动编辑不会自动重启 Pod，因此请重启受影响的 Deployment。对于由 `dcctl` 管理的配置，请使用 `dcctl upgrade` 重新生成这两个条目并滚动更新 Pod。
 
-```bash
-DC_ROOT_KEY="$(openssl rand -base64 32)"   # generate ONCE, then keep it
+### 已发布版本 {#released-version}
 
-helm install dc deploy/helm/devicechain \
-  --set instance.id=devicechain \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY"
+按照[安装指定版本的步骤](./releases-and-upgrades.md#installing-a-specific-version)选择版本。
 
-# Run a smaller set of services. Every profile needs the root key, the smallest
-# ones included.
-helm install dc deploy/helm/devicechain --set profile=telemetry \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY"
-```
-
-### 安装已发布版本 {#released-version}
-
-要安装正式发布的版本，将镜像标签固定为版本号。发布镜像在 `ghcr.io/devicechain-io` 公开提供，因此无需本地构建。用实际发布的标签替换 `<version>`；[发布页面](https://github.com/devicechain-io/devicechain/releases)列出了它们。
-
-```bash
-helm install dc deploy/helm/devicechain \
-  --set instance.id=devicechain \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY" \
-  --set image.tag=<version>
-```
-
-[发布与升级](./releases-and-upgrades.md)介绍版本模型和升级流程。升级方法取决于实例的创建方式：
-
-- **通过引导创建的实例**需要两条命令。`dcctl install` 升级属于集群的 Operator；`dcctl upgrade` 升级属于实例的消息代理、事件存储、配置文档及发布版本。Operator 不包含在 Chart 中，因此必须由 Chart 外的工具升级。
-- **只由 Chart 管理的实例**使用 `helm upgrade`，并[手动沿用配置值](./releases-and-upgrades.md#chart-only-upgrade)。
+如需升级，请参阅[滚动升级](./releases-and-upgrades.md#rolling-upgrades)。如果实例最初是直接使用 Helm 安装的，请参阅[升级现有的 Helm 安装](./releases-and-upgrades.md#chart-only-upgrade)。
 
 ### 服务选择规则 {#selection-rules}
 
@@ -91,11 +78,10 @@ helm install dc deploy/helm/devicechain \
 
 ## 集群内执行器（Preview） {#in-cluster-executor}
 
-Preview：本版本会安装并验证执行器，但不会执行任何操作。
-每个可执行请求都会被拒绝，原因为 `NotExecutableInThisBuild`。现有实例保持不变。
-`dcctl install` 会新增 `ExecutorEnrollment` 和 `InstanceOperation` 两种资源定义，
-但不会注册或部署执行器。与每次发布一样，旧版 dcctl 会拒绝操作已由 1.9 版
-`dcctl install` 更新资源定义的集群。
+`dcctl install` 会添加 `ExecutorEnrollment` 和 `InstanceOperation` 两种预览版资源定义。
+部署执行器需要显式注册。此版本的 DeviceChain 不会提交 `InstanceOperation` 请求，执行器也不会执行任何动作。
+即使请求通过其他检查，执行器也会以 `NotExecutableInThisBuild` 为由拒绝。
+与每次发布一样，旧版 dcctl 会拒绝操作已由 1.9 版 `dcctl install` 更新资源定义的集群。
 
 提供方管理员可以注册一个所有者以及按 SHA-256 摘要固定的镜像。注册要求集群中
 **每个** Instance 都有指纹与已部署根密钥匹配的托管文件（`OwnerOffline`）。
@@ -139,8 +125,8 @@ dcctl executor releases allow --kube-context prod
 
 正式发布的 `dcctl` 携带其版本的 chart 摘要以及该版本发布的每个镜像的摘要；
 `dcctl version` 在 `manifest:` 行显示这份列表的摘要。批准操作把它们记录在
-`ExecutorEnrollment/cluster` 的 `spec.approvedReleases` 下，因此执行器按摘要部署，
-从不按标签部署。非正式发布构建的 `dcctl` 不携带该列表，会拒绝批准任何版本。
+`ExecutorEnrollment/cluster` 的 `spec.approvedReleases` 下。执行器在验证请求时会检查这些批准记录。
+开发构建的 `dcctl` 不含发布版本的摘要，因此会拒绝批准版本。
 批准不可编辑或删除：以相同摘要再次批准同一版本不会有任何变化，摘要不同则会被拒绝。
 如需重新开始，请先注销再重新注册。重新注册会保留已有的批准。
 
@@ -150,12 +136,27 @@ dcctl executor releases allow --kube-context prod
 会在注册处被拒绝，但它可能已经把执行器指向了自己的镜像，该镜像随后会报告 `ProtocolUnsupported`；
 请再次运行本版本的 `dcctl executor enroll` 予以恢复。
 
-存在非终态 InstanceOperation 时，`bootstrap` 和 `upgrade` 会拒绝操作对应实例；
-`destroy` 会警告并继续，以保证仍可恢复。请等待执行器裁决，或运行
-`dcctl executor unenroll --force`；即使执行器未注册，该命令也会关闭待处理请求。
-拒绝信息还会为每个请求列出 `kubectl delete instanceoperation <name>`，作为另一种恢复方法。
-这只是检测，不是互斥锁。AB6 不覆盖 `dcctl install`：该命令准备的是集群，
-而本 Preview 无论如何都会拒绝 Install 请求。
+即使执行器未注册，遇到冲突的 InstanceOperation 时，`bootstrap`、`upgrade`、功能区变更、
+`destroy`、`instances release` 和 `instances reclaim` 都会停止。只有协议 1 和 2 的
+`Refused`、`Failed` 和 `Succeeded` 才视为终态，且判定上记录的执行器协议也必须是 1 或 2。
+`dcctl install` 也不例外：它会替换所有实例共享的前提组件，因此任何实例存在冲突的
+InstanceOperation，或任何实例的基础设施状态由目标端托管时，它都会停止。注销前请先停止分发请求。
+`dcctl executor unenroll --force` 只能拒绝这两种协议中阶段为空或 `Pending` 的请求。
+如果协议更新或目标端托管基础设施状态，请使用对应版本。
+
+如果执行器已永久消失，请按照 `dcctl executor unenroll --help` 的说明操作。先阻止重启，
+确认所有工作均已停止并核对状态，再清理孤立操作。请先将操作归档，删除时要求 UID 和
+resourceVersion 均与归档一致。仅凭 Lease 过期无法确认工作已停止。
+
+这些命令还会读取 Operator 命名空间（`dc-k8s-system`）中的 `dcctl-infra-custody` ConfigMap。
+目前没有任何版本会写入它。其格式为 `version: "1"`，外加每个由目标端托管基础设施状态的实例
+一条 `instance.<名称>: target` 条目。该 ConfigMap 不存在时，行为不变。如果其中列出了该实例、
+包含本版本无法识别的版本、键或所有者，含有 `binaryData`，或者无法读取，命令就会停止。
+请勿手动创建或编辑它。
+
+集群中没有 `InstanceOperation` 定义时，只有在 dcctl 确认该定义不存在后才能通过这些检查，
+这需要对 `customresourcedefinitions` 的 `get` 权限。如果定义存在但不提供本 dcctl 的 API 版本，
+或者无法读取确认结果，命令就会停止。
 
 ### Bootstrap 请求 {#executor-bootstrap-requests}
 
@@ -180,8 +181,8 @@ Bootstrap 请求在封闭的 `spec.bootstrap` 块中声明执行时拟安装的�
 
 | 指标 | 含义 |
 | --- | --- |
-| `dc_executor_decisions_total{verdict,reason}` | 执行器写入 `InstanceOperation` 的判定。`verdict` 是写入的阶段：`Refused` 或 `Running`。`reason` 为 `Executable`，或拒绝的原因：`StaleEnrollment`、`InstanceExists`、`InstanceNotFound`、`StaleTarget`（请求指向已被替换的注册或实例，或其存在与否与该操作不符）、`ReleaseNotAllowed`（Bootstrap 或 Upgrade 的版本缺失或未获批准；参见[已批准的版本](#executor-approved-releases)）、`BootstrapInputInvalid` 或 `BootstrapDigestMismatch`（Bootstrap 的块缺失、指明了执行器不认识的内容，或与其声明的摘要不符；参见 [Bootstrap 请求](#executor-bootstrap-requests)）或 `NotExecutableInThisBuild`。本 Preview 版本中没有任何操作可执行，因此每个有效请求都以 `Refused` 和 `NotExecutableInThisBuild` 结束：这是预期的稳态，不是故障。`ReleaseNotAllowed` 上升，说明请求指明的版本未获批准，或其 `imageVersion` 指向另一个版本；请批准该版本或更正请求。`BootstrapInputInvalid` 或 `BootstrapDigestMismatch` 上升，说明 Bootstrap 请求携带了本执行器不接受的选项，或与其摘要所指不同的选项；请用预期的块提交新的请求。其他任何拒绝原因上升，说明请求是针对过期的注册或实例提交的；请提交新的请求。 |
-| `dc_executor_operations_skipped_total{reason}` | 执行器未处理、须留给更新版执行器的操作：`protocol`（请求需要比本执行器所构建的更新的协议）或 `action`（本执行器不认识的操作）。执行器镜像为最新时为零。上升表示来自更新版 `dcctl` 的请求在等待执行器升级：用新镜像再次运行 `dcctl executor enroll`。 |
+| `dc_executor_decisions_total{verdict,reason}` | 统计此版本写入 `InstanceOperation` 的 `Refused` 判定次数。`reason` 标签指明未通过的检查，包括注册或目标实例检查（`StaleEnrollment`、`InstanceExists`、`InstanceNotFound`、`StaleTarget`）、[版本批准检查](#executor-approved-releases)（`ReleaseNotAllowed`）或 [Bootstrap 参数检查](#executor-bootstrap-requests)（`BootstrapInputInvalid`、`BootstrapDigestMismatch`）。通过验证的请求会以 `NotExecutableInThisBuild` 为由被拒绝。 |
+| `dc_executor_operations_skipped_total{reason}` | 执行器跳过的操作数，原因是请求指定了更新的协议（`protocol`）或未知的动作（`action`）。 |
 | `dc_executor_status_writes_total{kind,result}` | 写入 `InstanceOperation` 或 `ExecutorEnrollment`（`kind`）状态的尝试，按 `result` 区分：`success`、`conflict`（另一个写入者抢先；执行器立即重试）或 `error`。偶尔的冲突属正常。`error` 速率持续偏高，说明执行器无法写入状态，操作因此一直没有判定；请检查执行器的日志及其 RBAC。 |
 
 ## 自定义资源 {#custom-resources}
@@ -212,8 +213,6 @@ Install 是集群级请求，禁止提供 `spec.instance` 和 `spec.instanceUID`
 `dcctl bootstrap` 和 `dcctl upgrade` 只读取定义。集群没有定义，或定义能够识别为来自不同发布版本时，它们会拒绝操作，并指出应运行的安装命令。手动安装的定义没有安装版本记录，因此允许通过，但会提示同一个命令，而不是拒绝。
 
 ### 实例状态 {#instance-status}
-
-下文基于 Pod 和 ReplicaSet 的滚动更新状态属于 v1.12，目前仍在开发中。在 v1.11 中，Operator 根据 Deployment 推导工作负载状态。
 
 Operator 根据实例的 Deployment、ReplicaSet 和 Pod 写入 `Instance` 的 `status`。
 它会监视这些工作负载的变化，因此状态会随滚动更新而变化。
@@ -332,13 +331,17 @@ kubectl --context <kube-context> get instance <id> -o yaml
 
 ### 恢复策略引用 {#recovery-references}
 
-已安装的 Instance CRD 同时提供 `core.devicechain.io/v1` 和 `v1beta1`，新的写入使用 `v1`，operator 监视的是 `v1`。两个版本都接受可选的 `spec.recovery.backupPolicyRef` 和 `spec.recovery.escrowPolicyRef`。每个引用包含用于标识某个策略修订版的 `name` 和 `version`。这些字段只记录引用。设置之前，请先安装更新后的 Instance CRD，并使用本版本的 `dcctl`：`dcctl` 重写声明时会保留该块，但上一版本的 `dcctl` 在声明包含 `spec.recovery` 时会拒绝写入声明，包括引导和升级期间的写入。
+Instance `v1beta1` 自 v2.0 起弃用，并在整个 v2.x 系列中继续提供服务。请在 Instance 清单中使用 `core.devicechain.io/v1`。Kubernetes 会在 `v1beta1` 请求的响应中返回弃用警告。 Operator 监视 `v1`，它是唯一的存储版本。
+
+两个版本都接受可选的 `spec.recovery.backupPolicyRef` 和 `spec.recovery.escrowPolicyRef`。每个引用包含用于标识某个策略修订版的 `name` 和 `version`。这些字段只记录引用。设置之前，请先安装更新后的 Instance CRD，并使用本版本的 `dcctl`：`dcctl` 重写声明时会保留该块，但上一版本的 `dcctl` 在声明包含 `spec.recovery` 时会拒绝写入声明，包括引导和升级期间的写入。
 
 ### 提供方清单与纳管规划（预览）{#provider-inventory}
 
-项目范围的车队提供方提供清单和仅观察的纳管计划，其契约位于 `/provider/v1/openapi.yaml`。每个清单项报告 `desiredGeneration`、`ready`、`stale`，存在观察结果时还报告 `observedAt` 和 `observationAgeSeconds`。当所声明的代际没有当前的就绪观察结果时，`ready` 为 `Unknown`；标准提供方将超过 45 秒的观察结果视为过期。纳管规划能够理解 Instance 所记录的版本（当它是该提供方构建所基于的版本时）以及上一版本的目录（`v1.14.0`）。该预览不提供可执行的操作。
+项目范围的车队提供方支持查询清单和生成仅供观察的纳管计划，其 API 契约位于 `/provider/v1/openapi.yaml`。每个清单项报告 `desiredGeneration`、`ready`、`stale`，存在观察结果时还报告 `observedAt` 和 `observationAgeSeconds`。当所声明的代际没有当前的就绪观察结果时，`ready` 为 `Unknown`。标准提供方将超过 45 秒的观察结果视为过期。此预览功能不提供可执行的操作。
 
-要试用该预览，请从源码树构建独立的 `fleet-provider` 命令，并按其旁的 README 操作。它不在本版本的制品之列，也尚未打包供安装。
+规划纳管时，标准提供方支持记录版本与自身构建版本完全一致的 Instance，包括与提供方相同的候选版本。`v1.14.0`、`v1.15.0`、`v1.16.0`、`v1.17.0` 和 `v1.18.0` 早于提供方构建版本时也受支持。对其他版本发起纳管规划请求时，API 返回 HTTP 422，错误代码为 `ReleaseCatalogUnavailable`。如果提供方运行的是候选版本，同一版本系列的其他候选版本及其最终正式版本都会收到此错误。
+
+从 v2.0 开始，预览功能随已签名的 `fleet-provider` 镜像提供。请按照[车队 Chart 安装步骤](https://github.com/devicechain-io/devicechain/tree/main/deploy/helm/devicechain-fleet#install-the-provider-api)启用 HTTPS API。
 
 请求需携带来自提供方所配置签发者的身份令牌，且该身份需要项目授权，例如 `inventory:read` 或 `adoption:plan`。缺少 `sid` 声明的令牌会被拒绝并返回 HTTP 401，自定义验证器的执行者缺少该声明时也一样。授权绑定的是身份的当前化身（incarnation），因此在账户被删除并重建、被禁用后重新启用、在所有位置登出，或其密码或第二因素被设置或重置之后，需要重新授权。变更之前签发的令牌保留其先前的化身，在过期之前仍然有效。
 

@@ -29,11 +29,19 @@ count(*) FILTER (WHERE settlement='FAILED' OR (posting='REFUSED' AND NOT refused
 count(*) FILTER (WHERE settlement='AMBIGUOUS' AND code <> 'TARGET_ERASED')
 FROM fleet_operation_lines WHERE tenant_id=NEW.tenant_id AND operation_id=NEW.operation_id`
 	const match = `) WHERE tenant_id=NEW.tenant_id AND operation_id=NEW.operation_id`
-	const trigger = `CREATE TRIGGER wave_recount AFTER UPDATE ON fleet_operation_lines BEGIN
+	const trigger = `CREATE TRIGGER wave_recount AFTER UPDATE ON fleet_operation_lines
+WHEN NOT EXISTS (SELECT 1 FROM fleet_operation_formats WHERE tenant_id=NEW.tenant_id AND operation_id=NEW.operation_id) BEGIN
 UPDATE fleet_operation_counters` + counts + match + `;
 UPDATE fleet_operation_waves` + counts + ` AND wave_no=NEW.wave_no` + match + ` AND wave_no=NEW.wave_no;
 END`
 	require.NoError(t, db.Exec(trigger).Error)
+	const striped = `CREATE TRIGGER stripe_recount AFTER UPDATE ON fleet_operation_lines
+WHEN EXISTS (SELECT 1 FROM fleet_operation_formats WHERE tenant_id=NEW.tenant_id AND operation_id=NEW.operation_id) BEGIN
+UPDATE fleet_operation_stripes` + counts + ` AND id%16=NEW.id%16 AND (fleet_operation_stripes.wave_no=-1 OR wave_no=fleet_operation_stripes.wave_no)` +
+		match + ` AND stripe=NEW.id%16 AND wave_no IN (-1,NEW.wave_no);
+SELECT CASE WHEN changes()<>2 THEN RAISE(ABORT, 'missing accounting stripe') END;
+END`
+	require.NoError(t, db.Exec(striped).Error)
 }
 
 func startWaveFixture(t *testing.T, f snapshotPlannerFixture) *FleetOperation {

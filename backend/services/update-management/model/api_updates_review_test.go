@@ -179,7 +179,7 @@ func TestAStaleWriteLosesTheCompareAndSet(t *testing.T) {
 
 	cancelled, err := ota.Cancel(stale.Attempt.ToOTA(stale.Assignment.Token), e.clock)
 	require.NoError(t, err)
-	won, err := e.api.saveAttempt(ctx, stale.Attempt, cancelled)
+	won, err := e.api.saveAttempt(e.api.RDB.DB(ctx), stale.Attempt, cancelled)
 	require.NoError(t, err)
 	require.False(t, won, "a write from a stale read won")
 	require.Equal(t, ota.StateInitiated, e.state(t, "acme", v), "the loser wrote nothing")

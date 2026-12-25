@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strconv"
@@ -31,11 +32,82 @@ const (
 	GuardIncorrect = "INCORRECT"
 )
 
-// WriterProtocol is the first version with explicit enforcement capabilities.
-// It is independent of the ledger protocol and of a tenant's activation epoch.
-const WriterProtocol int32 = 1
+// WriterProtocol identifies the writer contract, independently of the ledger
+// protocol, tenant activation and qualification of the actual write paths.
+const WriterProtocol int32 = 3
+
+// WriterFloorProtocol is the floor each owner raises when it starts (WriterFloor.Ensure). It is not
+// WriterProtocol, and must not follow it. A new pod raises the floor while pods of the previous
+// release still serve, so it may only name a protocol that the PREVIOUS supported release already
+// speaks, or the upgrade locks its own old pods out. Raise it one release after WriterProtocol.
+// v2.0 is the exception, both start at 3: its upgrade stops every older pod first.
+const WriterFloorProtocol int64 = 3
+
+// RouteEvidence belongs to one full tenant store read. Excluded requires
+// proof of both prior drain and a fence against reopening. A missing row,
+// an empty subject or an idle device alone never constitutes that proof.
+type RouteEvidence struct {
+	Route    string
+	Subject  string
+	Excluded bool
+}
+
+// routeCountLimit bounds what the full read spends on a count. The exact size of a large fleet
+// does not matter here.
+const routeCountLimit = 1000
+
+// RouteSubject names a setting and how many of the query's rows hold it, or is empty when none do.
+// A platform operator without the tenant's read authorities sees it, so it never carries a token
+// or another value the customer chose.
+func RouteSubject(setting string, query *gorm.DB) (string, error) {
+	var ids []uint
+	if err := query.Limit(routeCountLimit).Pluck("id", &ids).Error; err != nil || len(ids) == 0 {
+		return "", err
+	}
+	if len(ids) == routeCountLimit {
+		return fmt.Sprintf("%s: %d or more", setting, routeCountLimit), nil
+	}
+	return fmt.Sprintf("%s: %d", setting, len(ids)), nil
+}
+
+// RouteComponentEvidence is one owner's positive evidence for one part of the
+// route manifest, read in the same snapshot as its RouteEvidence. The owner
+// reports a component only while its closure stands. The collector adds the
+// roster it qualified itself: an owner cannot vouch for its own replicas.
+type RouteComponentEvidence struct {
+	Route               string
+	Part                string
+	Generation          int64 `json:"generation,string"`
+	Digest              []byte
+	AdmissionGeneration int64 `json:"admissionGeneration,string"`
+}
+
+// ProveComponents appends the parts a verified closure establishes. Until the
+// area's writer floor is raised, an older login can still
+// write past the closure, so no part is reported and WriterFloorRaised is false.
+func (e *ReadinessEvidence) ProveComponents(tx *gorm.DB, area string, parts ...RouteComponentEvidence) error {
+	if area != DeviceManagement && area != CommandDelivery {
+		return errors.New("control writer floor: unknown owner " + strconv.Quote(area))
+	}
+	if tx.Dialector.Name() != "postgres" {
+		return nil
+	}
+	var admission []int64
+	if err := tx.Raw(`SELECT generation FROM "`+area+`".control_writer_admission WHERE singleton AND minimum_protocol >= ?`,
+		WriterFloorProtocol).Scan(&admission).Error; err != nil || len(admission) != 1 {
+		return err
+	}
+	e.WriterFloorRaised = true
+	for _, p := range parts {
+		p.AdmissionGeneration = admission[0]
+		e.RouteComponents = append(e.RouteComponents, p)
+	}
+	return nil
+}
 
 type ReadinessEvidence struct {
+	Routes          []RouteEvidence
+	RouteComponents []RouteComponentEvidence
 	Tenant          string
 	WriterUID       string
 	WriterProtocol  int32
@@ -47,6 +119,8 @@ type ReadinessEvidence struct {
 	Floor           string
 	FloorCurrent    bool
 	VerdictsCurrent bool
+	// WriterFloorRaised: the database refuses every writer below WriterFloorProtocol.
+	WriterFloorRaised bool
 }
 
 // ReadinessProbe identifies the process addressed by the writer census. The
@@ -60,8 +134,13 @@ func ReadinessProbe(tenant string) ReadinessEvidence {
 
 // WriterBlocker checks one process, including replicas that supply no store
 // evidence. Transport support covers final handoff, retries and outstanding
-// grants, including reconnect, HTTP re-pull and nonce rotation.
+// grants, including reconnect and nonce rotation.
 func (e ReadinessEvidence) WriterBlocker(area string) string {
+	// The bridge and early v2 writers predate recovery, regardless of
+	// any capability fields in its reply.
+	if e.WriterProtocol == 1 || e.WriterProtocol == 2 {
+		return "LIVE_OLD_WRITER"
+	}
 	if e.WriterProtocol != WriterProtocol {
 		return "WRITER_PROTOCOL_UNSUPPORTED"
 	}
@@ -69,12 +148,13 @@ func (e ReadinessEvidence) WriterBlocker(area string) string {
 		return "WRITER_ENFORCEMENT_UNAVAILABLE"
 	}
 	switch area {
-	case DeviceManagement:
+	case DeviceManagement, UpdateManagement:
 	case CommandDelivery:
-		for _, transport := range []string{"mqtt", "lwm2m", "http_pull", "sparkplug", "lpwan"} {
-			if !slices.Contains(e.Transports, transport) {
-				return "WRITER_TRANSPORT_UNSUPPORTED"
-			}
+		// Only MQTT sends under a hold. The route manifest requires every other
+		// transport excluded for the tenant, so none of them has to be capable.
+		// Whoever opens another route for enforcing tenants must add its transport here.
+		if !slices.Contains(e.Transports, "mqtt") {
+			return "WRITER_TRANSPORT_UNSUPPORTED"
 		}
 	default:
 		return "WRITER_UNVERIFIED"
@@ -116,6 +196,9 @@ func assessReadiness(tenant, revision string, evidence map[string]ReadinessEvide
 			add(area, "DATABASE_GUARD_MISSING", "")
 		default:
 			add(area, "DATABASE_GUARD_INCORRECT", "")
+		}
+		if !owner.WriterFloorRaised {
+			add(area, "WRITER_FLOOR_NOT_RAISED", "")
 		}
 		if owner.PolicyRevision == "" || owner.PolicyRevision != revision {
 			add(area, "POLICY_FLOOR_STALE", "")

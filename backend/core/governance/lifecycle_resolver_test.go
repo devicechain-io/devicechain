@@ -105,8 +105,9 @@ func TestLifecycleDeletedReadsTheUnusualStates(t *testing.T) {
 	}{
 		{LifecycleActive, false},
 		{"purging", true},
-		{"", false},           // broken answer → fail open
-		{"quarantined", true}, // a state this build is too old to name → fail closed
+		{"", false},                // broken answer → fail open
+		{"quarantined", true},      // a state this build is too old to name → fail closed
+		{"creation_pending", true}, // what an enforcing user-management returns; a build that predates it must hold, never serve
 	}
 	for _, c := range cases {
 		assert.Equalf(t, c.want, lifecycleDeleted(c.state), "lifecycleDeleted(%q)", c.state)
@@ -314,4 +315,22 @@ func lifecyclePeersFixture(t *testing.T, user config.UserManagementConfiguration
 		UserManagement: user,
 		ServiceAuth:    config.ServiceAuthConfiguration{Secret: secret},
 	}, "command-delivery")
+}
+
+// An unknown tenant passes, user-management down or not configured; a tenant known to be
+// pending or being deleted is held.
+func TestLifecycleGateHoldsOnlyWhatItKnows(t *testing.T) {
+	down := lifecycleWith((&fixedLifecycle{err: errors.New("down")}).fetch)
+	require.False(t, down.Deleted("ordinary"), "a cold cache with user-management down")
+	quiesce(t, down)
+	require.False(t, down.Deleted("ordinary"), "after a failed read")
+
+	for _, state := range []string{"creation_pending", "purging"} {
+		r := lifecycleWith((&fixedLifecycle{state: state}).fetch)
+		r.Deleted("held")
+		quiesce(t, r)
+		require.True(t, r.Deleted("held"), state)
+	}
+
+	require.Nil(t, NewTenantLifecycleGateFor(lifecyclePeersFixture(t, config.UserManagementConfiguration{}, ""), nil))
 }

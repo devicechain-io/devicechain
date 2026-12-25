@@ -37,7 +37,8 @@ func (rdb *RdbManager) SingletonPass(ctx context.Context, lockName string, fn fu
 
 // SingletonPassSession runs a pass on the nonblocking lock's own connection,
 // so its database work lives and dies with that connection. The callback must
-// not retain db and must restore any session settings before returning.
+// not retain db and must restore any session settings other than statement_timeout
+// before returning.
 func (rdb *RdbManager) SingletonPassSession(ctx context.Context, lockName string, fn func(db *gorm.DB) error) error {
 	ran, err := rdb.TryAdvisoryLockSession(ctx, AdvisoryLockKey(lockName), fn)
 	return SingletonResult(ran, err, lockName)

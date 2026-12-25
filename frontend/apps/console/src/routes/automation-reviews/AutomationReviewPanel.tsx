@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { NumberField } from '@/components/ui/number-field';
 import '@/i18n/lazy/automationReview';
 import { useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -17,6 +18,7 @@ import { errMessage } from '@/routes/common';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { DateTimePicker } from '@/components/ui/date-time-field';
 import { Select, SelectItem } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { FormField } from '@/components/ui/form-field';
@@ -122,8 +124,8 @@ function RunForm({ profileToken }: { profileToken: string }) {
     </Select></FormField>
     <div className="grid gap-4 md:grid-cols-2">{ROLES.map(role => <fieldset key={role} className="space-y-2 rounded-md border p-3"><legend>{t(role)}</legend>
       {BOUNDS.map(bound => <FormField key={bound} label={t(bound)} htmlFor={`review-${role}-${bound}`}>
-        <Input id={`review-${role}-${bound}`} type="datetime-local" required value={windows[role][bound]}
-          onChange={e => setWindows(old => ({ ...old, [role]: { ...old[role], [bound]: e.target.value } }))} />
+        <DateTimePicker id={`review-${role}-${bound}`} required value={windows[role][bound]}
+          onChange={value => setWindows(old => ({ ...old, [role]: { ...old[role], [bound]: value } }))} />
       </FormField>)}
     </fieldset>)}</div><p className="text-sm text-muted-foreground">{t('localTime')}</p>
     <FormField label={t('devices')} htmlFor="review-devices" description={t('devicesHint')}>
@@ -142,7 +144,7 @@ function RunForm({ profileToken }: { profileToken: string }) {
         <FormField label={t('device')} htmlFor={`${prefix}-device`}><Input id={`${prefix}-device`} required value={row.device} onChange={e => update(row.id, { device: e.target.value })} /></FormField>
         {command ? <FormField label={t('command')} htmlFor={`${prefix}-command`}><Input id={`${prefix}-command`} required value={row.command} onChange={e => update(row.id, { command: e.target.value })} /></FormField>
           : <FormField label={t('expectationRule')} htmlFor={`${prefix}-rule`}><Input id={`${prefix}-rule`} value={row.rule} onChange={e => update(row.id, { rule: e.target.value })} /></FormField>}
-        {positive && <FormField label={t('minutes')} htmlFor={`${prefix}-minutes`}><Input id={`${prefix}-minutes`} type="number" min="0.01" step={ANY_STEP} required value={row.minutes} onChange={e => update(row.id, { minutes: e.target.value })} /></FormField>}
+        {positive && <FormField label={t('minutes')} htmlFor={`${prefix}-minutes`}><NumberField id={`${prefix}-minutes`} min="0.01" step={ANY_STEP} required value={row.minutes} onValueChange={(raw) => update(row.id, { minutes: raw })} /></FormField>}
         <Button type="button" variant="outline" onClick={() => setRows(old => old.filter(r => r.id !== row.id))}>{t('removeExpectation')}</Button>
       </fieldset>;
     })}<Button type="button" variant="outline" disabled={rows.length >= 10 || busy} onClick={() => setRows(old => [...old, newExpectation(rule)])}>{t('addExpectation')}</Button></fieldset>

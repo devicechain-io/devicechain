@@ -16,14 +16,15 @@
 // are opaque snapshots — and a since-removed command fails visibly at the delivery
 // boundary (the server validates device existence and JSON); it isn't silently wrong.
 
-import type { CommandDispatch, CommandParameter } from '@devicechain/dashboards';
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import type { CommandParameter } from '@devicechain/dashboards';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 
 import {
   type CommandStreamState,
   css,
   fontVar,
   formatDateTime,
+  optBoolean,
   optString,
   useWidgetTimeZone,
   WidgetFrame,
@@ -32,6 +33,9 @@ import {
 
 import { commandStatusInk, commandStatusLabel } from './command-status';
 import { commandStrings } from '../command-strings';
+import { useCommandReview } from '../command-review';
+import { CommandActualState } from '../command-actual-state';
+import { firstActivation, useCommandDispatch } from '../command-attempt';
 import {
   buildPayload,
   defaultValues,
@@ -40,6 +44,10 @@ import {
   parseParameterSchema,
   validateParams,
 } from './command-params';
+import { Button } from '../controls/base';
+import { CheckField, TextField } from '../controls/base';
+import { isNumericText, NumberField } from '../controls/number-field';
+import { Select } from '../controls/select';
 
 export function CommandButton({ widget, data, actions }: WidgetProps<CommandStreamState>) {
   const strings = commandStrings();
@@ -54,89 +62,57 @@ export function CommandButton({ widget, data, actions }: WidgetProps<CommandStre
 
   const [values, setValues] = useState<Record<string, string>>(() => defaultValues(params));
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [pending, setPending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
-  const [sentToken, setSentToken] = useState<string | null>(null);
-  // Bumped whenever the configured command changes; an in-flight send captures the
-  // current value and drops its result if it settles after a repoint (so command A's
-  // dispatch token/error can't land under a freshly-configured command B).
-  const sendGen = useRef(0);
 
   // Reset the form to the schema's defaults whenever the configured command changes.
   useEffect(() => {
-    sendGen.current += 1;
     setValues(defaultValues(params));
     setErrors({});
-    setSendError(null);
-    setSentToken(null);
     // params is derived from schemaKey; keying on schemaKey avoids re-running on an
     // equal-but-new params array reference.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [schemaKey]);
 
-  const canWrite = actions?.can('command:write') ?? false;
-  const hasSeam = typeof actions?.sendCommand === 'function';
+  const deviceToken = data.deviceToken;
+  const sender = useCommandDispatch<undefined>(widget, actions, deviceToken, commandName, schemaKey, strings.sendFailed);
+  const { canWrite, hasSeam, pending, error: sendError } = sender;
+  const sentToken = sender.accepted?.token ?? null;
   // A viewer the host KNOWS lacks command:write (a host supplied the seam and said no) is not
   // offered the control. A mount with no seam at all (a preview, the widget gallery) still shows
   // the form, disabled, so the author can see what the widget looks like.
   const denied = !!actions && !canWrite;
-  const deviceToken = data.deviceToken;
   // The form is operable only when the viewer may write AND the runtime supplies the send
   // seam; a read-only mount shows the form disabled. Sending additionally needs a bound
   // target device and a configured command.
   const formDisabled = !canWrite || !hasSeam || pending;
-  const canSend = !formDisabled && !!deviceToken && !!commandName;
+  const canSend = sender.canSend && !pending;
 
   const setField = (name: string, value: string) => {
     setValues((prev) => ({ ...prev, [name]: value }));
     // Clear a field's error as the operator edits it.
     setErrors((prev) => (prev[name] ? { ...prev, [name]: '' } : prev));
-    setSendError(null);
+    sender.clearError();
   };
 
+  const review = useCommandReview<{ payload: string | undefined }>({
+    enabled: optBoolean(widget.options, 'confirmBeforeSend'),
+    widget, deviceToken, commandName, commandLabel, actions, actionScope: sender.scope, canSend, parameters: params,
+    dispatch: ({ payload }) => sender.send(payload, undefined),
+  });
   const send = () => {
-    if (!deviceToken || !commandName || !actions?.sendCommand) return;
+    if (!canSend) return;
     const found = validateParams(params, values);
+    for (const param of params) {
+      const value = values[param.name];
+      if (!param.enum?.length && (param.dataType === 'INT' || param.dataType === 'DOUBLE') && value && !isNumericText(value)) {
+        found[param.name] = strings.number;
+      }
+    }
     const active = Object.fromEntries(Object.entries(found).filter(([, v]) => v));
     if (Object.keys(active).length > 0) {
       setErrors(active);
       return;
     }
-    const payload = buildPayload(params, values);
-    const gen = sendGen.current; // capture: drop the result if the command is repointed mid-flight
-    setPending(true);
-    setSendError(null);
-    // Call synchronously so a dispatch is observable, but guard a synchronous throw so a
-    // misbehaving seam can't leave the button stuck-disabled.
-    let promise: Promise<CommandDispatch>;
-    try {
-      promise = actions.sendCommand(deviceToken, commandName, payload);
-    } catch {
-      setSendError(strings.sendFailed);
-      setPending(false);
-      return;
-    }
-    promise
-      .then((dispatch) => {
-        if (gen !== sendGen.current) return;
-        // 🔴 A REFUSAL IS SHOWN, A FAILURE IS NOT. The server decided this command was
-        // wrong and said why in client-safe terms (an unknown command for this device, a
-        // parameter that violates the schema, the tenant's held-command ceiling) — that
-        // reason is the whole point of the answer, and an operator can act on it. A
-        // thrown error, below, is an availability failure: it says nothing about the
-        // command, and its text is internal, so it gets one fixed message instead.
-        if (dispatch.status === 'rejected') {
-          setSendError(dispatch.reason);
-          return;
-        }
-        setSentToken(dispatch.token);
-      })
-      .catch(() => {
-        if (gen === sendGen.current) setSendError(strings.sendFailed);
-      })
-      .finally(() => {
-        if (gen === sendGen.current) setPending(false);
-      });
+    review.submit({ payload: buildPayload(params, values) });
   };
 
   return (
@@ -144,6 +120,8 @@ export function CommandButton({ widget, data, actions }: WidgetProps<CommandStre
       {/* A short widget (its minimum is two rows, and a cell on a phone is ~56 px) scrolls the
           form down rather than cutting off the send button or the line explaining why it is off. */}
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 10, overflowY: 'auto' }}>
+        <CommandActualState />
+        {review.dialog}
         {!commandName ? (
           <div style={{ ...hint, margin: 'auto' }}>{strings.noCommand}</div>
         ) : denied ? (
@@ -180,15 +158,15 @@ export function CommandButton({ widget, data, actions }: WidgetProps<CommandStre
                 ),
               )}
 
-              <button
+              <Button
                 type="button"
                 style={{ ...sendButton, opacity: canSend ? 1 : 0.55, cursor: canSend ? 'pointer' : 'not-allowed' }}
                 disabled={!canSend}
                 aria-busy={pending}
-                onClick={send}
+                onClick={firstActivation(send)}
               >
                 {pending ? strings.sending : strings.send(commandLabel ?? '')}
-              </button>
+              </Button>
 
               {!canWrite ? (
                 <div style={hint}>{strings.noPermission}</div>
@@ -266,21 +244,15 @@ function ParamInput({
   // input with the declared bounds; everything else → text.
   if (param.enum && param.enum.length > 0) {
     return (
-      <select id={id} style={inputStyle} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
-        {!param.required ? <option value="">—</option> : null}
-        {param.enum.map((opt) => (
-          <option key={opt} value={opt}>
-            {opt}
-          </option>
-        ))}
-      </select>
+      <Select id={id} style={inputStyle} value={value} disabled={disabled} onValueChange={onChange}
+        options={[...(!param.required ? [{ value: '', label: '—' }] : []),
+          ...param.enum.map((option) => ({ value: option, label: option }))]} />
     );
   }
   if (param.dataType === 'BOOLEAN') {
     return (
-      <input
+      <CheckField
         id={id}
-        type="checkbox"
         style={{ width: 16, height: 16 }}
         checked={parseBool(value)}
         disabled={disabled}
@@ -289,16 +261,16 @@ function ParamInput({
     );
   }
   const numeric = param.dataType === 'INT' || param.dataType === 'DOUBLE';
+  if (numeric) return <NumberField id={id} style={inputStyle} value={value} disabled={disabled}
+    min={param.minValue ?? undefined} max={param.maxValue ?? undefined}
+    step={param.dataType === 'INT' ? 1 : undefined} placeholder={param.default ?? undefined}
+    onValueChange={onChange} />;
   return (
-    <input
+    <TextField
       id={id}
-      type={numeric ? 'number' : 'text'}
       style={inputStyle}
       value={value}
       disabled={disabled}
-      min={param.minValue ?? undefined}
-      max={param.maxValue ?? undefined}
-      step={param.dataType === 'INT' ? 1 : 'any'}
       placeholder={param.default ?? undefined}
       onChange={(e) => onChange(e.target.value)}
     />

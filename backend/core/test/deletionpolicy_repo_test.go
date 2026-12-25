@@ -17,6 +17,8 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionHistory, "CancelDeletedDeviceCommands retains a monotone DeletedThrough timestamp. Claims compare command creation against that floor; later device facts can update Disabled without erasing the floor."},
 	"backend/services/dashboard-management/model/model_shares.go:DashboardShare": {
 		deletionPurge, "share_reconciler calls DeleteSharesOfEntity on entity-deleted. This branch has no share-incarnation fence for a share created concurrently with deletion."},
+	"backend/services/device-management/model/desired_publish_obligations.go:desiredPublishObligation": {
+		deletionHistory, "A pending row pins the device token, revision and binding of one desired publish and has no foreign key to devices, on purpose: deleting a device must not erase evidence of a publish that may still arrive. It is removed only by the attempt's own proof (PubAck or a proven refusal); until then it vetoes the tenant's relational purge sweep, so the purge can remove a row only after that proof has cleared it."},
 	"backend/services/device-management/model/effect_permit.go:effectPermit": {
 		deletionHistory, "A permit receipt records the device id, token and token generation it was decided for, and has no foreign key to devices, on purpose: withdrawing a device must not erase a possible exposure. Acquire, consume and recover lock the live device and refuse a changed token or generation, so a receipt never applies to replacement hardware. Release still resolves a withdrawn device's receipt. The tenant purge erases the rows."},
 	"backend/services/device-management/model/model_detection_rule_scope_ref.go:DetectionRuleScopeRef": {
@@ -35,6 +37,8 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionPurge, "processor/deletion_processor.go -> ApplyDeviceDeleted deletes the device's drop rows with its live view; a higher-incarnation update resets them (projection_merge foldIncarnations); the orphan sweep removes rows of devices that no longer exist."},
 	"backend/services/device-state/model/latest_text_storage.go:LatestMeasurementText": {
 		deletionPurge, "The long-text sibling of LatestMeasurement is deleted with it: ApplyDeviceDeleted, a higher-incarnation reset in the merge and the orphan sweep all delete the device's sibling rows beside its readings. A parentless deletion keeps a sibling a retained reading still names by digest; the tenant purge erases the rest."},
+	"backend/services/device-state/model/pending_ownership.go:PendingOwnership": {
+		deletionPurge, "ApplyDeviceDeleted deletes the device's pending fact of the deleted incarnation; the first report takes the fact over and deletes it; the orphan sweep deletes a fact whose device no longer exists or is another incarnation, and settles one a previous-release writer left beside a row. The tenant purge erases the rest."},
 	"backend/services/device-state/model/model.go:DeviceState": {
 		deletionPurge, "ApplyDeviceDeleted (entity-deleted consumer) hard-deletes the row when its incarnation or creation time belongs to the deleted device; the merge drops lower-incarnation updates and resets on a higher one; the orphan sweep deletes rows of missing or different devices."},
 	"backend/services/device-state/model/model.go:LatestLocation": {
@@ -83,8 +87,12 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionTerminate, "The deletion outbox publishes a CLEARED alarm event (clear_reason ORIGINATOR_DELETED) for each active alarm, which ends the lifecycle; the escalation backstop and the orphan sweep end states whose alarm device-management no longer has. A failed lookup pages anyway (deliberate fail-open), so this row may page once more before it ends."},
 	"backend/services/outbound-connectors/lpwan/pending.go:LpwanPendingAck": {
 		deletionBounded, "No entity-deletion consumer; LPWAN report settlement or the deadline sweep claims and deletes pending acknowledgements at DeadlineAt. Responses carry command token and dispatch nonce."},
+	"backend/services/update-management/model/deletion_work.go:deviceDeletionWork": {
+		deletionPurge, "The receipt keeps the original deletion identity until cleanup completes, then the owned claim deletes it. Tenant purge erases outstanding receipts by tenant_id."},
 	"backend/services/update-management/model/api_installed_components.go:DeviceInstalledComponent": {
 		deletionPurge, "DeviceDeleted (entity-deleted consumer) calls forgetInstalled, hard-deleting the device's rows for every incarnation up to the deleted one; a row recorded late for a deleted incarnation is never read (queries use the current incarnation) and the tenant purge erases it."},
+	"backend/services/update-management/model/api_ota_assignment_receipts.go:OTAAssignmentRequest": {
+		deletionHistory, "The receipt keeps the frozen device incarnation and original decision so a late retry after device deletion cannot create another assignment. New decisions recheck the live incarnation. The tenant purge erases receipts by tenant_id."},
 	"backend/services/update-management/model/model_rollouts.go:UpdateRolloutTarget": {
 		deletionTerminate, "DeviceDeleted (entity-deleted consumer) marks the dispatched targets of the deleted device's ended assignments CANCELLED."},
 	"backend/services/update-management/model/model_updates.go:UpdateAssignment": {

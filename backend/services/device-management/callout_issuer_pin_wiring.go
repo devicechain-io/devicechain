@@ -7,12 +7,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-device-management/processor"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog/log"
 )
@@ -28,14 +30,18 @@ var errNoSystemLoginForIssuerPin = errors.New("the device auth callout pins cert
 
 // issuerPinRuntime is the pin and the system-account connection it learns from.
 type issuerPinRuntime struct {
-	pin  *processor.IssuerPin
-	conn *nats.Conn
+	pin      *processor.IssuerPin
+	conn     *nats.Conn
+	observer *nats.Conn
 }
 
 // stop ends the periodic refresh and closes the connection.
 func (r *issuerPinRuntime) stop() {
 	if r == nil {
 		return
+	}
+	if r.observer != nil {
+		r.observer.Close()
 	}
 	r.pin.Stop()
 	r.conn.Close()
@@ -72,19 +78,33 @@ func wireCalloutIssuerPin(ctx context.Context, resp *processor.CalloutResponder,
 		conn.Close()
 		return nil, err
 	}
+	var observer *nats.Conn
+	if password := os.Getenv("DC_PUBLISHER_OBSERVER_PASSWORD"); password != "" {
+		observer, err = dialSystemConnection(nc, "device-management-publisher-observer", natsauth.ObserverUser, password,
+			nats.CustomInboxPrefix(messaging.InboxPrefix(natsauth.ObserverUser)))
+		if err != nil {
+			conn.Close()
+			return nil, err
+		}
+		resp.WithPublisherObserver(observer)
+	}
 	resp.WithIssuerPin(pin)
 	pin.Start(ctx)
 	log.Info().Dur("refresh", cfg.Callout.IssuerPinRefreshDuration()).Dur("minRefresh", cfg.Callout.IssuerPinMinRefreshDuration()).
 		Int("servers", len(pin.Members())).
 		Msg("Device auth-callout pins certificate connects to the broker's live server ids.")
-	return &issuerPinRuntime{pin: pin, conn: conn}, nil
+	return &issuerPinRuntime{pin: pin, conn: conn, observer: observer}, nil
 }
 
 // dialIssuerPinConnection opens the connection to the system account as the system login.
 func dialIssuerPinConnection(cfg mscfg.NatsConfiguration) (*nats.Conn, error) {
+	return dialSystemConnection(cfg, "device-management-callout-issuer-pin", cfg.Auth.SysUser, cfg.Auth.SysPassword)
+}
+
+func dialSystemConnection(cfg mscfg.NatsConfiguration, name, user, password string, extra ...nats.Option) (*nats.Conn, error) {
 	opts := []nats.Option{
-		nats.Name("device-management-callout-issuer-pin"),
-		nats.UserInfo(cfg.Auth.SysUser, cfg.Auth.SysPassword),
+		nats.Name(name),
+		nats.UserInfo(user, password),
 		nats.MaxReconnects(-1),
 		// The likeliest first dial is the one that fails (the bring-up rolls the broker in the same
 		// run that restarts the services). With this option nats.Connect returns a connection in
@@ -92,13 +112,14 @@ func dialIssuerPinConnection(cfg mscfg.NatsConfiguration) (*nats.Conn, error) {
 		// refuses certificate connects until the dial lands, which is the intended behaviour.
 		nats.RetryOnFailedConnect(true),
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
-			log.Warn().Err(err).Msg("Lost the NATS system-account connection; certificate connects are refused until it returns.")
+			log.Warn().Err(messaging.SanitizeNATSError(err)).Str("connection", name).Msg("Lost the NATS system-account connection.")
 		}),
 		nats.ReconnectHandler(func(*nats.Conn) {
-			log.Info().Msg("Reconnected to the NATS system account; certificate connects can be pinned again.")
+			log.Info().Str("connection", name).Msg("Reconnected to the NATS system account.")
 		}),
 	}
-	opts = append(opts, messaging.BrokerLivenessOptions("device-management-callout-issuer-pin", nil)...)
+	opts = append(opts, extra...)
+	opts = append(opts, messaging.BrokerLivenessOptions(name, nil)...)
 	tlsCfg, err := cfg.TLSConfig(cfg.Hostname)
 	if err != nil {
 		return nil, err
@@ -108,7 +129,7 @@ func dialIssuerPinConnection(cfg mscfg.NatsConfiguration) (*nats.Conn, error) {
 	}
 	conn, err := nats.Connect(fmt.Sprintf("nats://%s:%d", cfg.Hostname, cfg.Port), opts...)
 	if err != nil {
-		return nil, fmt.Errorf("dialling the NATS system account for the callout's issuer pin: %w", err)
+		return nil, fmt.Errorf("dialling the NATS system account for %s: %w", name, messaging.SanitizeNATSError(err))
 	}
 	// Give the first dial a moment so a healthy start does not refuse its first connects, but do
 	// not hold the service up on a broker that is not there.

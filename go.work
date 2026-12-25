@@ -14,7 +14,7 @@
 //
 // No module or dependency version is named in the comment above deliberately: a number
 // frozen in prose drifts away from the tree, and this one already had.
-go 1.27.0
+go 1.27.3
 
 // 🔑 THE TOOLCHAIN IS PINNED SEPARATELY FROM THE LANGUAGE FLOOR, AND THEY MOVE FOR
 // DIFFERENT REASONS. The `go` line above is a floor set by what our modules declare and

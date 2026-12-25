@@ -107,11 +107,11 @@ func TestCanceledCoalescedProjectionRollsBackBeforeReplayOnPostgres(t *testing.T
 	b := reading("acme", "one", at(2*time.Second), "temp", 20)
 	var armed atomic.Bool
 	armed.Store(true)
-	require.NoError(t, api.RDB.Database.Callback().Raw().After("gorm:raw").Register("test:cancel_coalesced_write", func(tx *gorm.DB) {
+	afterDeviceStatesWrite(t, api.RDB.Database, "test:cancel_coalesced_write", func(tx *gorm.DB) {
 		if writesDeviceStates(tx) && tx.Error == nil && armed.CompareAndSwap(true, false) {
 			cancel()
 		}
-	}))
+	})
 	require.Error(t, coalescedProjection(api, ctx, []ProjectionUpdate{a, b}))
 	require.False(t, armed.Load(), "cancellation fired after parent DML")
 	require.Empty(t, projectionRows(t, api))

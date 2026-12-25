@@ -206,12 +206,12 @@ describe('alarm markers', () => {
     const f = fakeHub({ alarms: { alarms: [alarm()], total: 1 } });
     mount(chart({ markAlarms: true }), f.hub);
     await vi.waitFor(() => expect(footer()).not.toBeNull());
-    const summary = footer()!.querySelector('details > summary');
+    const summary = footer()!.querySelector('[data-disclosure] > button');
     expect(summary?.textContent).toBe('Events in this range (1)');
     expect(listed()).toHaveLength(1);
     expect(listed()[0].textContent).toMatch(/^Alarm: high-temp · Critical · raised .+ · cleared .+$/);
     // The list scrolls, so a keyboard must be able to reach it to scroll it.
-    const list = footer()!.querySelector('details ul');
+    const list = footer()!.querySelector('[data-disclosure] ul');
     expect(list?.getAttribute('tabindex')).toBe('0');
     expect(list?.getAttribute('aria-label')).toBe('Events in this range (1)');
   });
@@ -278,7 +278,7 @@ describe('what is NOT shown is said', () => {
     const f = fakeHub({ alarms: { alarms: rows, total: rows.length } });
     mount(chart({ markAlarms: true }), f.hub);
     await vi.waitFor(() => expect(notes()).toEqual(['2 más sin mostrar']));
-    expect(document.querySelector('summary')?.textContent).toBe('Eventos en este intervalo (30)');
+    expect(document.querySelector('[data-disclosure] > button')?.textContent).toBe('Eventos en este intervalo (30)');
   });
 
   it('a recording without the channel says it is not in the recording, and draws no marker', async () => {
@@ -386,7 +386,7 @@ describe('alarm scope', () => {
       .markArea!.data.map(([a]) => (a as unknown as { name: string }).name)
       .filter((n) => n.endsWith(':span'));
   const others = () => [...document.querySelectorAll('[data-chart-events-other] [data-chart-event]')].map((n) => n.textContent);
-  const drawnList = () => [...document.querySelectorAll('[data-chart-events] details:not([data-chart-events-other]) [data-chart-event]')];
+  const drawnList = () => [...document.querySelectorAll('[data-chart-events] [data-disclosure]:not([data-chart-events-other]) [data-chart-event]')];
 
   it('series: only the alarms about the charted measurement are drawn and listed as events', async () => {
     const f = fakeHub({ alarms: rows });
@@ -400,7 +400,7 @@ describe('alarm scope', () => {
     const f = fakeHub({ alarms: rows });
     mount(chart({ markAlarms: true, markAlarmsScope: 'series' }, engineChart), f.hub);
     await vi.waitFor(() => expect(others()).toHaveLength(2));
-    const summary = document.querySelector('[data-chart-events-other] summary');
+    const summary = document.querySelector('[data-chart-events-other] > button');
     expect(summary?.textContent).toBe('Other alarms on this device (2)');
     expect(others().find((t) => t?.includes('tyre-pressure-low'))).toContain('about tyre_pressure_kpa');
     expect(others().find((t) => t?.includes('raw-cel'))).toContain('no measurement known');

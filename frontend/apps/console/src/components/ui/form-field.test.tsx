@@ -109,6 +109,21 @@ describe('FormField label association', () => {
     expect(screen.getByRole('button', { name: 'Load file' })).toBeTruthy();
   });
 
+  it.each([Input, Textarea])('adds the primary field help to existing descriptions', (Control) => {
+    render(<>
+      <p id="format-info">Use a short name.</p>
+      <FormField label="Name" description="This name appears in the device list.">
+        <Control aria-describedby="format-info" />
+        <Input aria-label="Additional" />
+      </FormField>
+    </>);
+    const input = screen.getByLabelText('Name');
+    const help = screen.getByText('This name appears in the device list.');
+    expect(input.getAttribute('aria-describedby')?.split(' ')).toEqual(['format-info', help.id]);
+    expect(help.id).not.toBe('');
+    expect(screen.getByLabelText('Additional').hasAttribute('aria-describedby')).toBe(false);
+  });
+
   it('reassociates when the mounted control changes', () => {
     const { rerender } = render(<FormField label="Field"><Input /></FormField>);
     const old = screen.getByLabelText('Field');

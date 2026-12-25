@@ -169,7 +169,7 @@ type committedCheckingDesired struct {
 
 // The read runs on its own goroutine with a deadline: a publish from INSIDE the transaction
 // would otherwise block on the transaction's own lock forever, and a hang is not a verdict.
-func (c *committedCheckingDesired) PublishDesiredConfiguration(ctx context.Context, token string, rev *DeviceConfigurationRevision) {
+func (c *committedCheckingDesired) PublishDesiredConfiguration(ctx context.Context, token string, rev *DeviceConfigurationRevision) DesiredPublishOutcome {
 	seen := make(chan bool, 1)
 	go func() {
 		var rows []DeviceConfigurationRevision
@@ -182,6 +182,7 @@ func (c *committedCheckingDesired) PublishDesiredConfiguration(ctx context.Conte
 	case <-time.After(2 * time.Second):
 		c.visible = append(c.visible, false)
 	}
+	return DesiredSentAndFlushed
 }
 
 // Delivery happens after commit: when the device is told about a revision, a reader outside

@@ -1,4 +1,7 @@
 {
+  "search": "Suchen",
+  "searchKey": "Strg K",
+  "searchMacKey": "⌘ K",
   "approvals": "Genehmigungen",
   "home": "Start",
   "dashboards": "Dashboards",
@@ -10,6 +13,7 @@
   "deviceProfiles": "Geräteprofile",
   "deviceGroups": "Gerätegruppen",
   "commandBatches": "Befehlsstapel",
+  "bulkChanges": "Massenänderungen",
   "ingestFailures": "Aufnahmefehler",
   "assets": "Assets",
   "assetTypes": "Asset-Typen",

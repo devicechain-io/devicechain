@@ -7,7 +7,6 @@
 import {
   useCallback,
   useState,
-  type KeyboardEvent,
   type ReactNode,
 } from 'react';
 import { Link } from 'react-router-dom';
@@ -45,26 +44,6 @@ export function errMessage(err: unknown): string {
 // type-picker options so the two stay in lockstep.
 export function typeCountLabel(count: number, t: TFunction): string {
   return count === 0 ? t('devices:typeCountUnused') : t('devices:typeCount', { count });
-}
-
-// rowLinkProps makes a whole table row behave like a link to a detail page:
-// clickable, keyboard-focusable, and activatable with Enter/Space. Spread it onto
-// a DataTableRow whose cells are plain content; a nested interactive control (e.g.
-// a per-row delete button) is fine as long as it stops propagation of both click
-// and keydown so it doesn't also trigger the row's navigation.
-export function rowLinkProps(onActivate: () => void) {
-  return {
-    role: 'button' as const,
-    tabIndex: 0,
-    className: 'cursor-pointer',
-    onClick: onActivate,
-    onKeyDown: (e: KeyboardEvent) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        onActivate();
-      }
-    },
-  };
 }
 
 // StatusBadge renders an enabled/disabled pill — green with a check when enabled,
@@ -134,8 +113,9 @@ export function dimensionUnit(t: TFunction, name: string, fallback: string): str
 // the user to the resource's list.
 export function BackLink({ to, children }: { to: string; children: ReactNode }) {
   return (
-    <Link to={to} className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-      <ArrowLeft size={14} /> {children}
+    <Link to={to} className="inline-flex min-h-8 min-w-7 items-center justify-center gap-1 text-sm text-muted-foreground hover:text-foreground max-sm:min-h-10 max-sm:min-w-10">
+      <ArrowLeft size={14} aria-hidden />
+      <span className="max-sm:sr-only">{children}</span>
     </Link>
   );
 }

@@ -1,0 +1,106 @@
+{
+  "schemaVersion": 3,
+  "title": "Bucket chart readability",
+  "timeRange": {
+    "defaultSeconds": 604800
+  },
+  "canvas": {
+    "breakpoints": {
+      "base": 0
+    },
+    "grid": {
+      "columns": 12,
+      "minCellSize": 46,
+      "gutter": 8,
+      "padding": 8
+    },
+    "sizing": "fill"
+  },
+  "widgets": [
+    {
+      "id": "period-legacy",
+      "type": "timeseries-chart",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 0,
+          "row": 0,
+          "cols": 6,
+          "rows": 4
+        }
+      },
+      "datasource": {
+        "kind": "device",
+        "deviceToken": "gate-device-01",
+        "measurements": [
+          "meter"
+        ]
+      },
+      "options": {
+        "title": "Live meter"
+      }
+    },
+    {
+      "id": "period-bar",
+      "type": "timeseries-chart",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 6,
+          "row": 0,
+          "cols": 6,
+          "rows": 4
+        }
+      },
+      "datasource": {
+        "kind": "device",
+        "deviceToken": "gate-device-01",
+        "measurements": [
+          "meter"
+        ]
+      },
+      "options": {
+        "title": "Daily meter sums",
+        "seriesType": "bar",
+        "compareTo": "previousPeriod",
+        "bucketStatistic": "sum",
+        "bucketResolution": "86400",
+        "thresholds": [
+          {
+            "value": 5000,
+            "level": "warning",
+            "label": "High daily sum"
+          }
+        ]
+      }
+    },
+    {
+      "id": "period-area",
+      "type": "timeseries-chart",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 0,
+          "row": 4,
+          "cols": 4,
+          "rows": 3
+        }
+      },
+      "datasource": {
+        "kind": "device",
+        "deviceToken": "gate-device-01",
+        "measurements": [
+          "meter"
+        ]
+      },
+      "options": {
+        "title": "Average and earlier window",
+        "seriesType": "area",
+        "compareTo": "dayAgo",
+        "bucketStatistic": "avg",
+        "bucketResolution": "300",
+        "windowSeconds": 3600
+      }
+    }
+  ]
+}

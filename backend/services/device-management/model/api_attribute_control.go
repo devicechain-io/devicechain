@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -24,40 +25,103 @@ const attributeControlReadBudget = 100 * time.Millisecond
 // Tests exercise the enforcing writer in isolation. A dormant writer must
 // never wait on a policy read, even when the observation sink is unavailable.
 var (
+	// Protocol 3 remains closed. Only the isolated budget test opens
+	// this seam to exercise reservation rollback for a future facet writer.
+	facetClaimsEnabled     = false
 	attributeClaimsEnabled = control.Enforced
 	attributeBoundary      = (*controljournal.Journal).BoundaryFor
 	errControlDeferred     = errors.New("control admission could not be verified, retry the write")
+	// errAbortProjectionMismatch refuses an ABORT whose projection no longer
+	// matches the release it would restore. It is a deferral like any other.
+	errAbortProjectionMismatch = fmt.Errorf("%w: the projection does not match the release an abort would restore", errControlDeferred)
 )
+
+// attributeActivationTx pins PostgreSQL transactions that can read activation to
+// READ COMMITTED so the reads see the state admitted by the owner fence. Dormant
+// writers and other dialects keep their defaults. A savepoint inherits the outer
+// transaction's isolation, which lockAttributeActivation still checks.
+func attributeActivationTx(db *gorm.DB, readsActivation bool) []*sql.TxOptions {
+	if !readsActivation || db.Dialector.Name() != "postgres" {
+		return nil
+	}
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
+		return nil
+	}
+	return []*sql.TxOptions{{Isolation: sql.LevelReadCommitted}}
+}
 
 // Read the owning store's committed projection under the same transaction as
 // the effect. A prepared transition fences writes, it never authorizes one.
-func attributeActivation(tx *gorm.DB) (control.Activation, error) {
-	var active control.Activation
+func (api *Api) attributeActivation(tx *gorm.DB, route rdb.EvidencePlacement) (control.Activation, error) {
 	if !attributeClaimsEnabled {
-		return active, nil
+		return control.Activation{}, nil
 	}
+	if state, _ := tx.Statement.Context.Value(attributeTxContextKey{}).(*attributeTxState); state != nil && state.floor.placement.Known {
+		route = state.floor.placement
+	}
+	return api.readAttributeActivation(tx, route, true)
+}
+
+// A previously issued revision can be replayed without reading claim or
+// policy evidence. It still has to pass the independent delivery hold.
+func lockAttributeActivation(tx *gorm.DB, delivery bool) (*gorm.DB, string, error) {
 	ctx := controlFactContext(tx.Statement.Context)
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" || core.IsSystemContext(ctx) {
-		return active, core.ErrNoTenant
+		return nil, "", core.ErrNoTenant
 	}
 	db := tx.WithContext(ctx)
-	// FOR SHARE cannot lock an absent stage (or the first policy). Take
-	// SHARE before either read. It allows concurrent writers but conflicts
-	// with the ROW EXCLUSIVE taken by every prepare/commit stage mutation.
-	// Defer immediately if a transition already owns the table.
+	// Take the same tenant key as the legacy-writer trigger before reading
+	// any projection, even on a tenant's first activation. The reads below
+	// must see the state the lock admits: under REPEATABLE READ a snapshot
+	// taken before a transition committed would still read SHADOW, so any
+	// isolation but READ COMMITTED defers, as the SQL guard refuses it.
 	if db.Dialector.Name() == "postgres" {
-		if err := db.Exec(`LOCK TABLE "device-management".control_activation_stages IN SHARE MODE NOWAIT`).Error; err != nil {
-			return active, fmt.Errorf("%w: %w", errControlDeferred, err)
+		var fence struct {
+			Acquired  bool
+			Isolation string
+		}
+		if err := db.Raw("SELECT pg_try_advisory_xact_lock_shared(hashtextextended('dm:control:' || ?, 0)) AS acquired, current_setting('transaction_isolation') AS isolation", tenant).Scan(&fence).Error; err != nil {
+			return nil, "", fmt.Errorf("%w: %w", errControlDeferred, err)
+		}
+		if !fence.Acquired || fence.Isolation != "read committed" {
+			return nil, "", errControlDeferred
 		}
 	}
-	var policy struct {
-		TenantId        string
-		Effective       control.Mode
-		Revision        int64
-		ActivationEpoch *int64
+	if delivery {
+		if err := controljournal.RequireDeliveryOpen(db, tenant); err != nil {
+			return nil, "", errors.Join(errControlDeferred, err)
+		}
 	}
-	result := db.Model(&controljournal.Policy{}).Select("tenant_id", "effective", "revision", "activation_epoch").
+	return db, tenant, nil
+}
+
+// readAttributeActivation is attributeActivation without the dormant fast path. A writer never
+// calls it directly: a dormant writer must not wait on a policy read. Claim mutation rounds pass
+// delivery=false: they must still be able to settle their dispatch seals while a delivery hold
+// stands, but they cannot issue a configuration delivery.
+func (api *Api) readAttributeActivation(tx *gorm.DB, route rdb.EvidencePlacement, delivery bool) (control.Activation, error) {
+	var active control.Activation
+	db, tenant, err := lockAttributeActivation(tx, delivery && !attributeClaimsEnabled)
+	if err != nil {
+		return active, err
+	}
+	// An ordinary tenant ends here. Any other makes every check below. A dormant
+	// build answers DownlinkMode with the statements it always issued.
+	if attributeClaimsEnabled {
+		if shadow, _, err := controljournal.ShadowTenant(db, tenant, delivery); err != nil {
+			return active, fmt.Errorf("%w: %w", errControlDeferred, err)
+		} else if shadow {
+			return active, nil
+		}
+		if delivery {
+			if err := controljournal.RequireDeliveryOpen(db, tenant); err != nil {
+				return active, errors.Join(errControlDeferred, err)
+			}
+		}
+	}
+	var policy controlProjection
+	result := db.Model(&controljournal.Policy{}).Select("tenant_id", "requested", "effective", "revision", "activation_epoch").
 		Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id = ?", tenant).Limit(1).Find(&policy)
 	if result.Error != nil {
 		return active, fmt.Errorf("%w: %w", errControlDeferred, result.Error)
@@ -69,20 +133,84 @@ func attributeActivation(tx *gorm.DB) (control.Activation, error) {
 	if pending != 0 {
 		return active, errControlDeferred
 	}
-	if result.RowsAffected == 0 {
-		return active, nil // Inherits SHADOW.
+	i, r, err := readControlOwner(db, tenant)
+	if err != nil {
+		return active, fmt.Errorf("%w: %w", errControlDeferred, err)
+	}
+	var live uint64
+	if i.TenantId == "" {
+		if r.TenantId != "" {
+			return active, errControlDeferred
+		}
+		if result.RowsAffected == 0 {
+			return active, nil
+		}
+		if policy.Effective != control.ModeShadow {
+			return active, errControlDeferred
+		}
+	} else {
+		if !i.matchesRelease(r) || !policy.matches(i) {
+			return active, errControlDeferred
+		}
+		now, err := controlClaimNow(db)
+		if err != nil {
+			return active, fmt.Errorf("%w: %w", errControlDeferred, err)
+		}
+		// A tenant whose return to SHADOW is released has no signed placement any more.
+		// Like one that never enforced, it writes wherever its rows are.
+		if policy.Effective != control.ModeShadow {
+			if live, err = api.controlWritePlacement(db.Statement.Context, i.binding(), route, now); err != nil {
+				return active, errControlDeferred
+			}
+		}
+		epoch, err := controlEpoch(db, tenant, now)
+		if err != nil || epoch != i.ErasureEpoch {
+			return active, errControlDeferred
+		}
 	}
 	if policy.TenantId != tenant || policy.Revision < 0 {
 		return active, errControlDeferred
 	}
-	if policy.Effective == control.ModeShadow && policy.ActivationEpoch == nil {
+	if policy.Effective == control.ModeShadow && (policy.Requested == control.ModeInherit || policy.Requested == control.ModeShadow) && policy.ActivationEpoch == nil {
 		return active, nil
 	}
 	if policy.Effective != control.ModeEnforce || policy.ActivationEpoch == nil || *policy.ActivationEpoch <= 0 || policy.Revision == 0 {
 		return active, errControlDeferred
 	}
+	if state, _ := tx.Statement.Context.Value(attributeTxContextKey{}).(*attributeTxState); delivery && state != nil {
+		state.floor.placement, state.floor.binding, state.floor.live = route, i.binding(), live
+	}
 	return control.Activation{Mode: control.ModeEnforce, Verified: true,
 		PolicyStamp: control.PolicyStamp{Tenant: tenant, Epoch: *policy.ActivationEpoch, Revision: policy.Revision}}, nil
+}
+
+type attributeWriteFloor struct {
+	placement              rdb.EvidencePlacement
+	binding                controljournal.ActivationBinding
+	live                   uint64
+	admittedAt, validUntil time.Time
+}
+
+func (api *Api) checkAttributeWriteFloor(ctx context.Context, floor attributeWriteFloor, now time.Time) error {
+	live, err := api.controlWritePlacement(ctx, floor.binding, floor.placement, now)
+	if err != nil || live != floor.live || now.Before(floor.admittedAt) ||
+		(!floor.validUntil.IsZero() && !now.Before(floor.validUntil)) {
+		return errControlDeferred
+	}
+	return nil
+}
+
+// The owner, device and claim locks hold the stored inputs. They do not
+// hold the live route or clock while the effect's SQL waits.
+func (api *Api) recheckAttributeWriteFloor(tx *gorm.DB, floor attributeWriteFloor) error {
+	if floor.binding.TenantId == "" {
+		return nil
+	}
+	now, err := controlClaimNow(tx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errControlDeferred, err)
+	}
+	return api.checkAttributeWriteFloor(tx.Statement.Context, floor, now)
 }
 
 func controlWriteMarker(stamp control.PolicyStamp) string {
@@ -93,14 +221,60 @@ func controlWriteMarker(stamp control.PolicyStamp) string {
 // stabilize membership and the claim head until the write commits. Never use
 // the asynchronous SHADOW prefetch as authority for a write.
 func (api *Api) lockedAttributeControl(tx *gorm.DB, device uint, active control.Activation) (attributeControlCapture, error) {
+	if err := api.lockAttributeControl(tx, device, active); err != nil {
+		return attributeControlCapture{}, err
+	}
+	return api.readLockedAttributeControl(tx, device, active)
+}
+
+func (api *Api) lockAttributeControl(tx *gorm.DB, device uint, active control.Activation) error {
 	ctx := controlFactContext(tx.Statement.Context)
 	fact := tx.WithContext(ctx)
 	if err := api.lockMembershipWriterFamily(ctx, fact, "device", device); err != nil {
-		return attributeControlCapture{}, fmt.Errorf("%w: %w", errControlDeferred, err)
+		return fmt.Errorf("%w: %w", errControlDeferred, err)
 	}
-	if tx.Dialector.Name() == "postgres" {
+	state, _ := ctx.Value(attributeTxContextKey{}).(*attributeTxState)
+	if state != nil && state.barrier.replay {
+		if err := lockControlClaims(ctx, fact); err != nil {
+			return err
+		}
+	} else if tx.Dialector.Name() == "postgres" {
 		if err := fact.Exec("SELECT pg_advisory_xact_lock_shared(?)", controlClaimsKey(active.Tenant)).Error; err != nil {
-			return attributeControlCapture{}, fmt.Errorf("%w: %w", errControlDeferred, err)
+			return fmt.Errorf("%w: %w", errControlDeferred, err)
+		}
+	}
+	return nil
+}
+
+func (api *Api) readLockedAttributeControl(tx *gorm.DB, device uint, active control.Activation) (attributeControlCapture, error) {
+	ctx := controlFactContext(tx.Statement.Context)
+	fact := tx.WithContext(ctx)
+	state, _ := ctx.Value(attributeTxContextKey{}).(*attributeTxState)
+	pending, err := outstandingHold(fact)
+	if err != nil {
+		return attributeControlCapture{}, errControlDeferred
+	}
+	caller := tx.Statement.Context
+	if state != nil && state.caller != nil {
+		caller = state.caller
+	}
+	if pending.Phase == "COMMITTED" && state != nil && state.barrier.matches(caller, pending) {
+		state.barrier.delivery = &pending
+		return attributeControlCapture{}, errMembershipReplayed
+	}
+	if pending.Phase == holdPending {
+		if state == nil || !state.barrier.matches(caller, pending) {
+			return attributeControlCapture{}, errControlDeferred
+		}
+		state.barrier.pending = &pending
+	}
+	if state != nil && state.barrier.replay {
+		now, err := controlClaimNow(fact)
+		if err != nil {
+			return attributeControlCapture{}, err
+		}
+		if err := state.barrier.verify(fact, now); err != nil {
+			return attributeControlCapture{}, err
 		}
 	}
 	capture := attributeControlCapture{at: time.Now(), placement: api.RDB.EvidencePlacementOf(ctx)}
@@ -115,10 +289,18 @@ func (api *Api) lockedAttributeControl(tx *gorm.DB, device uint, active control.
 
 func (api *Api) admitAttributeKeys(tx *gorm.DB, keys []string, rows map[string]controljournal.Row, active control.Activation) error {
 	fact := tx.WithContext(controlFactContext(tx.Statement.Context))
+	state, _ := fact.Statement.Context.Value(attributeTxContextKey{}).(*attributeTxState)
+	if state == nil || state.floor.binding.TenantId != active.Tenant {
+		return errControlDeferred
+	}
 	now, err := controlClaimNow(fact)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errControlDeferred, err)
 	}
+	if err := api.checkAttributeWriteFloor(fact.Statement.Context, state.floor, now); err != nil {
+		return err
+	}
+	state.floor.admittedAt = now
 	for _, key := range keys {
 		row := rows[key]
 		row.TenantId, row.CapturedAt = active.Tenant, now
@@ -129,9 +311,12 @@ func (api *Api) admitAttributeKeys(tx *gorm.DB, keys []string, rows map[string]c
 		}
 		switch action {
 		case control.ActionContinue:
+			if until := row.Decision.ValidUntil; until != nil && (state.floor.validUntil.IsZero() || until.Before(state.floor.validUntil)) {
+				state.floor.validUntil = *until
+			}
 			rows[key] = row
 		case control.ActionRefuse:
-			return &ConfigurationRefusal{Code: string(row.Decision.Reason), Message: "a control claim covers this attribute"}
+			return &ConfigurationRefusal{Code: string(row.Decision.Reason), Message: fmt.Sprintf("a control claim covers attribute %q; nothing was written", key)}
 		default:
 			return errControlDeferred
 		}
@@ -141,9 +326,11 @@ func (api *Api) admitAttributeKeys(tx *gorm.DB, keys []string, rows map[string]c
 
 // A device cascade owns K_dev and the device row. An orphan batch rechecks
 // owner absence in its DELETE. Neither changes desired state on a live device.
-// Both must respect a prepared transition and use the current tenant stamp.
-func markAttributeCleanup(tx *gorm.DB) error {
-	active, err := attributeActivation(tx)
+// Both must respect a prepared transition and use the current tenant stamp,
+// and both pass the caller's current placement: a cleanup on a stale placement
+// is deferred exactly like a configuration write.
+func (api *Api) markAttributeCleanup(tx *gorm.DB, route rdb.EvidencePlacement) error {
+	active, err := api.attributeActivation(tx, route)
 	if err != nil || active.Mode != control.ModeEnforce {
 		return err
 	}
@@ -163,6 +350,7 @@ type attributeControlAttempt struct {
 	kind          control.Kind
 	read          *attributeControlRead
 	requireClaims bool
+	facet         bool
 }
 
 type attributeControlRead struct {
@@ -205,6 +393,13 @@ var attributeControlPrefetchHook func(<-chan struct{})
 // Tests may delay the evidence reader itself, inside its budget.
 var attributeControlReadHook func()
 
+func (api *Api) attributeControlBudget() time.Duration {
+	if api.attributeControlReadBudgetForTest != 0 {
+		return api.attributeControlReadBudgetForTest
+	}
+	return attributeControlReadBudget
+}
+
 func (api *Api) prefetchAttributeControl(ctx context.Context, entityType, scope string, id uint) *attributeControlRead {
 	if api.ControlJournal == nil || !attributeOriginStamped(entityType, scope) ||
 		api.RDB.Database.Dialector.Name() != "postgres" {
@@ -214,6 +409,7 @@ func (api *Api) prefetchAttributeControl(ctx context.Context, entityType, scope 
 	if base := api.RDB.EvidenceStores()[read.placement.Group]; base != nil {
 		read.livePool = base.Config.ConnPool
 	}
+	budget := api.attributeControlBudget()
 	tenant, _ := core.TenantFromContext(ctx)
 	switch {
 	case ctx.Err() != nil:
@@ -221,7 +417,7 @@ func (api *Api) prefetchAttributeControl(ctx context.Context, entityType, scope 
 	case read.livePool == nil || tenant == "":
 		read.snapshot.failure = control.ReasonClaimStoreUnavailable
 	default:
-		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= attributeControlReadBudget {
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= budget {
 			read.snapshot.failure = control.ReasonBudgetExhausted
 		} else if !api.commandEvidence.trySlot() {
 			read.snapshot.failure = control.ReasonClaimStoreUnavailable
@@ -234,7 +430,7 @@ func (api *Api) prefetchAttributeControl(ctx context.Context, entityType, scope 
 	// One 100 ms budget from launch, including scheduling and the writer's
 	// join before its transaction (awaitAttributeControl). A retry of the
 	// write reuses this read, so it cannot start a second budget.
-	read.deadline = time.Now().Add(attributeControlReadBudget)
+	read.deadline = time.Now().Add(budget)
 	go func() {
 		defer api.commandEvidence.releaseSlot()
 		readCtx, cancel := context.WithDeadline(core.WithTenant(context.Background(), tenant), read.deadline)
@@ -297,11 +493,11 @@ func (api *Api) readAttributeControlSnapshot(tx *gorm.DB, tenant string, id uint
 			continue
 		}
 		snapshot.unverifiedGroups = true
-		device.Claims = slices.DeleteFunc(device.Claims, func(claim ControlClaim) bool {
+		device.Claims = slices.DeleteFunc(device.Claims, func(claim *ControlClaim) bool {
 			return claim.ScopeKind == string(ControlScopeGroupVersion) && claim.ScopeRef == scope
 		})
 		for _, claim := range coverage.groupClaims {
-			if claim.ScopeRef == scope && !slices.ContainsFunc(device.Unresolved, func(c ControlClaim) bool { return c.ID == claim.ID }) {
+			if claim.ScopeRef == scope && !slices.ContainsFunc(device.Unresolved, func(c *ControlClaim) bool { return c.ID == claim.ID }) {
 				device.Unresolved = append(device.Unresolved, claim)
 			}
 		}
@@ -455,7 +651,7 @@ func (api *Api) finalizeAttributeControl(ctx context.Context, e controlObservedE
 
 func (api *Api) verifyAttributeControl(ctx context.Context, e controlObservedEffect, proof attributeControlProof,
 	incarnation rdb.TenantIncarnation) (time.Time, control.Reason) {
-	ctx, cancel := context.WithTimeout(core.WithTenant(ctx, e.tenant), attributeControlReadBudget)
+	ctx, cancel := context.WithTimeout(core.WithTenant(ctx, e.tenant), api.attributeControlBudget())
 	defer cancel()
 	var version attributeControlVersion
 	reason := attributeReadFailure(func() error {
@@ -485,4 +681,20 @@ func (api *Api) verifyAttributeControl(ctx context.Context, e controlObservedEff
 		return version.at, control.ReasonGenerationRaced
 	}
 	return version.at, ""
+}
+
+// ControlEnforced reads the same tenant release as the writer. Never
+// report an incomplete transition as an active policy.
+func (api *Api) ControlEnforced(ctx context.Context) (bool, error) {
+	if !attributeClaimsEnabled {
+		return false, nil
+	}
+	var active control.Activation
+	db := api.passDB(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		active, err = api.attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
+		return err
+	}, attributeActivationTx(db, true)...)
+	return err == nil && active.Verified && active.Mode == control.ModeEnforce, err
 }

@@ -109,7 +109,7 @@ describe('the fleet count options', () => {
     const ids = screen
       .queryAllByTestId(/^widget-option-field-/)
       .map((el) => el.getAttribute('data-testid')!.replace('widget-option-field-', ''));
-    expect(ids).toEqual(['title', 'show', 'measurement', 'thresholds', 'staleAfterSeconds', 'windowSeconds']);
+    expect(ids).toEqual(['title', 'show', 'measurement', 'thresholds', 'staleAfterSeconds', 'windowSeconds', 'openBoard', 'openBoardSlot', 'slot']);
   });
 
   it('words the count choice, and writes the measurement the author types', () => {

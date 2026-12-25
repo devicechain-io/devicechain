@@ -79,7 +79,7 @@ OAuth 客户端可以在授权请求或令牌请求中发送 `resource` 参数�
 
 从 `v1.4` 起，令牌受众始终强制执行。服务在启动时拒绝 `infrastructure.tokenAudience.enforcement: observe`，chart 的值模式也拒绝它。升级前删除该键（未设置即为 `enforce`）或设置为 `enforce`。在 Helm 值和 `dcctl` overlay 中删除 `instance.config.infrastructure.tokenAudience.enforcement`，也要从已存储的 overlay 注解和上一个 release 的用户提供值中删除它。使用 `instance.existingSecret` 时，从自己编写的文档中删除 `infrastructure.tokenAudience.enforcement` 或设置为 `enforce`。`dcctl upgrade` 在任何修改之前检查这些来源。
 
-下表比较 `v1.2`/`v1.3` 实例的历史 `observe` 行为与 `v1.4` 的强制执行行为。没有受众的令牌仍被接受。`unscopedClientCredentials: observe` 是不同的设置，仍然受支持。
+下表比较 `v1.2`/`v1.3` 实例的历史 `observe` 行为与 `v1.4` 的强制执行行为。没有受众的令牌仍被接受。 在 v2.0 中，指定资源的 `client_credentials` 请求必须显式提供作用域。
 
 | 位置 | `observe` (v1.2/v1.3) | `enforce` |
 | --- | --- | --- |
@@ -101,20 +101,20 @@ OAuth 客户端可以在授权请求或令牌请求中发送 `resource` 参数�
 | 键 | 由谁写入 | 取值 |
 | --- | --- | --- |
 | `enforcement` | 你 | 未设置或 `enforce`，两者都强制执行受众检查。`v1.4` 拒绝 `observe`。 |
-| `unscopedClientCredentials` | 你 | 不设置或 `observe`。本版本在启动时拒绝 `enforce`，因为它要开启的规则目前还不拒绝任何请求。参见[服务账号](../user-guide/service-accounts.md#binding-a-token-to-a-resource)。 |
+| `unscopedClientCredentials` | 你 | 不设置或设为 `observe`。共享配置文档为兼容性保留此键。 |
 | `externalResources` | 你 | 平台之外的资源标识符列表，最多 8 项。 |
 | `areaBaseUrl` | chart | `<origin>/api`，由 ingress 主机得出。仅当来源为 https，或为 `localhost` 这样的明文 http 回环主机时才设置。在其他主机上未启用 TLS 的 ingress 没有区域资源，正如它也没有授权服务器。 |
 | `mcpResources` | chart | `mcp` 区域已部署时，MCP 服务器解析后的 `resourceUrl`。 |
 
 配置块违反下列任一规则时，服务会在启动时停止，并指明出问题的键：
 
-- `enforcement` 必须未设置或为 `enforce`；`v1.4` 拒绝 `observe`。不同的设置 `unscopedClientCredentials` 必须未设置或为 `observe`，其 `enforce` 仍被拒绝。
+- `enforcement` 必须未设置或为 `enforce`；`v1.4` 拒绝 `observe`。`unscopedClientCredentials` 必须未设置或为 `observe`。
 - `areaBaseUrl` 和每个列表条目都必须是 scheme 为 `https` 的绝对 URL（仅 `localhost`、`127.0.0.1` 或 `::1` 允许 `http`），scheme 和主机为小写，不带查询、片段或用户信息，且没有末尾斜杠。
 - 每个列表最多 8 项。任何条目都不能出现两次（两个列表之间也一样），也不能等于某个区域自己的标识符。
 - `externalResources` 条目不能位于 `areaBaseUrl` 之下：当 `areaBaseUrl` 为 `https://iot.example.com/api` 时，`https://iot.example.com/api` 和 `https://iot.example.com/api/x` 都会被拒绝，`https://iot.example.com/apiary` 则不会。这样可以防止把平台区域改标为外部资源。
 - 不在上表中的键会被拒绝，与实例配置中的其他部分一样。
 
-chart 另有自己的检查，因此出错会让 `helm upgrade` 在任何 Pod 滚动之前停下。在 `instance.config` 下设置 `areaBaseUrl` 或 `mcpResources` 会让渲染失败，拼错的键或违反上述规则的 `externalResources` 条目也一样。`dcctl` 在[取值覆盖文件](../deployment/tuning-an-instance.md#tunable)中接受 `enforcement`、`unscopedClientCredentials` 和 `externalResources`，并拒绝那两个派生的键。
+chart 另有自己的检查，如果检查失败，chart 会在任何 Pod 滚动之前停止渲染。在 `instance.config` 下设置 `areaBaseUrl` 或 `mcpResources` 会让渲染失败，拼错的键或违反上述规则的 `externalResources` 条目也一样。`dcctl` 在[取值覆盖文件](../deployment/tuning-an-instance.md#tunable)中接受 `enforcement`、`unscopedClientCredentials` 和 `externalResources`，并拒绝那两个派生的键。
 
 在你自己编写配置的实例（`instance.existingSecret`）上，chart 不会写入该配置块。请把它添加到文档中，其中 MCP 服务器的 `resourceUrl` 要与 `mcp` 区域的配置完全一致，并更新 `instance.existingSecretChecksum`：
 
@@ -184,7 +184,7 @@ Webhook、邮件中继和出站连接器会向租户提供的目标发送数据�
 这些缺口已知，并在当前版本中被接受。请据此规划。
 
 1. **升级后的实例在下一次升级之前仍保留代理的共用登录。**每个功能区都以自己的登录连接代理，登录被限定在它所使用的 subject、流、消费者和存储桶范围内，而且没有任何服务可以创建、修改或删除流或存储桶：这件事由一个单独的管理登录完成，在 Chart 于每次安装和升级之前运行的作业中执行；服务只检查自己打开的对象是否与其版本的声明一致，不一致时拒绝启动并指明差异。因此，被攻陷的服务无法通过重新配置流来写入只有设备才能写入的 subject，也就不能通过这条途径伪造设备事件、命令响应或设备上报。剩下的是早期版本使用的共用登录：新实例从不拥有它；从拥有它的版本升级而来的实例，会在为每个功能区提供自己登录的那次升级中保留它，它留在代理的配置和每个 Pod 读取的实例配置里，并保留原有的权限，包括管理流，因此该实例上的 Pod 仍可出示它。下一次 `dcctl upgrade` 会把它从这两处移除。接收设备流量的服务（event-sources、device-management、lwm2m-ingest 和 sparkplug-ingest）仍是平台可信核心的一部分，因为它们本来就要写入设备数据。另有两项授权有意更宽：event-sources 可以更新代理自带的 MQTT 存储，user-management 可以在所有流中清除已删除租户的数据。被攻陷的服务仍可能造成丢失（而不是伪造）：往它可以创建消费者的流里填充消息，直到较旧的消息被丢弃。
-2. **实例中所有服务共用一个数据库登录。** 所有服务以同一个登录访问实例的关系数据库，因此被攻陷的服务可以读写其他功能区的表。数据库中的租户隔离依赖应用的租户作用域，而不是数据库权限。平台不提供按服务划分的独立数据库角色。
+2. **实例中的大多数服务共用一个数据库登录。** device-management 和 command-delivery 各自使用专用的登录，共用登录无法读写它们的表。自动化服务和租户删除也有各自的登录。其他服务使用共用登录，因此其中一个被攻陷后可以读写其余服务的表。数据库中的租户隔离依赖应用的租户作用域，而不是数据库权限。
 3. **代理可能丢失的 MQTT 确认。** 默认情况下，代理可能已确认某条 QoS 1 消息却随后丢失它，有两种方式。一是在捕获流更换主节点期间（代理重启、升级或节点丢失都会引起），无论负载高低。二是不需要任何重启：在持续负载下，如果 `event-sources` 落后、捕获流的积压达到上限，该流会丢弃最早的未读消息，`devicechain_<area>_jetstream_consumer_unread_skipped_total` 会统计这些丢失，`JetStreamDurableLostUnread` 告警也会触发。开启 `infrastructure.nats.mqttFailClosed` 后，确认即表示平台已保存该消息；代价是没有主节点或消息存储已满期间代理会拒绝 QoS 1 发布，且实例能跟上的流量更低，因此它适用于按低于该上限的规模部署的安装。该设置默认关闭；`dcctl bootstrap` 或 `dcctl upgrade` 上的 `--mqtt-fail-closed` 可将其开启，权衡见[可观测性](../deployment/observability.md#mqtt-fail-closed)。
 4. **能够读取任一副本即可获得根密钥。** 请限制对 `dci-<id>-root-key`、过渡期间的旧 Secret `dci-<id>-config` 以及集群 etcd 的访问。
 5. **双重身份验证只保护密码，也仅保护密码。** 它不会让运维人员的管理平面遵守租户的要求；已掌握密码并按锁定上限持续猜测的攻击者，每年约有 10% 的机会得手；持有密码的人可以通过续期锁定，让账号的验证器一直处于锁定状态。参见[双重身份验证](#two-factor)。

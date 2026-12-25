@@ -38,8 +38,8 @@ type userinfoResponse struct {
 // client that treats the access token as opaque (Grafana generic_oauth's api_url)
 // calls to learn who the user is and whether they are an operator. The validator is
 // injected (like the token-endpoint grants) so the HTTP shaping is unit-testable
-// without a live key set; it must verify the signature + access-token type + tenant
-// (auth.Validator.Validate). Supports GET and POST (OIDC Core §5.3.1); the token is
+// without a live key set; it must verify the signature and credential type
+// for the selected issuer. Supports GET and POST (OIDC Core §5.3.1); the token is
 // read from the Authorization header for both.
 //
 // policy is the token-audience policy (rule 2), read per request: userinfo takes the
@@ -73,6 +73,10 @@ func UserinfoHandler(validate func(tokenString string) (*auth.Claims, error), po
 			return
 		}
 		claims := result.Claims
+		if claims.TokenType == userinfoType {
+			writeJSON(w, map[string]string{"sub": claims.Subject})
+			return
+		}
 
 		// sub is the stable subject (the registered "sub"/Subject, which the issuer
 		// sets to the identity's email); fall back to the email claim defensively.

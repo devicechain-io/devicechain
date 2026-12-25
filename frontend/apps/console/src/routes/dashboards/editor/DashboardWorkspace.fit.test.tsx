@@ -14,11 +14,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({ definition: undefined as DashboardDefinition | undefined }));
 
+vi.mock('@devicechain/widget-sdk', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@devicechain/widget-sdk')>()),
+  useDashboardHub: () => ({}),
+  useSlotCandidates: () => undefined,
+}));
 vi.mock('@devicechain/widgets', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   DashboardRenderer: () => null,
-  useDashboardHub: () => ({}),
-  useSlotCandidates: () => undefined,
 }));
 vi.mock('./DashboardCanvas', () => ({
   DashboardCanvas: (props: { definition: DashboardDefinition }) => {

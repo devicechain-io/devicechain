@@ -3,7 +3,7 @@
 
 import { parseDashboardDefinition, type DashboardHub, type WidgetInstance } from '@devicechain/dashboards';
 import { WidgetCandidatesProvider, WidgetSelectProvider } from '@devicechain/widget-sdk';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConnectedWidget } from './connected-widget';
 import { WidgetContainment } from './widget-containment';
@@ -48,9 +48,11 @@ describe.each([
         </WidgetCandidatesProvider>
       </WidgetSelectProvider>,
     );
+    expect(await screen.findByText(words.prompt)).toBeTruthy();
+    await waitFor(() => expect((screen.getByRole('combobox', { name: words.label }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('combobox', { name: words.label }));
     await screen.findByRole('option', { name: 'Pump Three' });
-    expect(screen.getByRole('option', { name: words.prompt })).toBeTruthy();
-    fireEvent.change(screen.getByRole('combobox', { name: words.label }), { target: { value: 'pump-3' } });
+    fireEvent.click(screen.getByRole('option', { name: 'Pump Three' }));
     expect(select).toHaveBeenCalledWith({ slot: 'pump', binding: { kind: 'device', deviceToken: 'pump-3' } });
   });
 
@@ -104,8 +106,8 @@ describe.each([
 });
 
 it.each([
-  { locale: 'es', caption: 'alarmas', worst: 'la peor: Crítica', aria: '2 alarmas, mayor severidad: Crítica', image: 'No se ha indicado la URL de la imagen' },
-  { locale: 'zh-CN', caption: '条告警', worst: '最高严重程度：危急', aria: '2 条告警，最高严重程度：危急', image: '尚未设置图片 URL' },
+  { locale: 'es', caption: 'alarmas', worst: 'mayor severidad entre las alarmas cargadas: Crítica', aria: '2 alarmas, mayor severidad entre las alarmas cargadas: Crítica', image: 'No se ha indicado la URL de la imagen' },
+  { locale: 'zh-CN', caption: '条告警', worst: '已加载告警的最高严重程度：危急', aria: '2 条告警，已加载告警的最高严重程度：危急', image: '尚未设置图片 URL' },
 ])('translates static placeholders and the alarm count in $locale', (words) => {
   document.documentElement.lang = words.locale;
   render(<>

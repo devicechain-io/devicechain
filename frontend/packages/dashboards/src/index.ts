@@ -8,8 +8,13 @@
 // dashboard-management stores opaquely. Widget packages and the standalone
 // dashboard app build on top of these.
 
+export * from './broadcast';
+export * from './broadcast-director';
+export * from './dashboard-states';
+
 export type {
   DashboardDefinition,
+  DashboardState,
   BoardTimeRange,
   Canvas,
   CanvasBackground,
@@ -33,6 +38,8 @@ export type {
   SpaceTokenName,
   ThemeColorToken,
   WidgetFrameSpec,
+  CanvasDepth,
+  FrameElevation,
   WidgetInstance,
   KnownWidgetInstance,
   ExtensionWidgetInstance,
@@ -54,6 +61,9 @@ export type {
   RelatedTraversalSelector,
   SlotSelector,
   UnboundSelector,
+  FleetSelector,
+  FleetTarget,
+  FleetTargetKind,
   SlotDefinition,
   SlotCandidates,
   SlotScope,
@@ -65,6 +75,7 @@ export type {
   MeasurementSample,
   LocationSample,
   DevicePresence,
+  DeviceInfo,
   LocationSeries,
   LocationSelection,
   AlarmRow,
@@ -128,6 +139,8 @@ export {
   type ParsedBinds,
 } from './deep-link';
 
+export { boardSpanFromSearch, boardTargetParams, withBoardRange, type BoardTarget } from './board-navigation';
+
 export {
   migrateToSlots,
   bindWidgetSlot,
@@ -138,6 +151,8 @@ export {
   sameBinding,
   resolveConcrete,
   setSlotScope,
+  setBoardPicker,
+  setInventorySlot,
   setSlotCandidates,
   anchorSlotNames,
   type ConcreteSelector,
@@ -147,12 +162,15 @@ export {
 // a root context-selector (ADR-039 selection amendment).
 export { resolveSlotCandidates } from './candidates';
 export { createEntityLister } from './entity-lister';
+export { liveDashboardInventory } from './inventory';
+export type { DashboardInventory, InventoryGroup, InventoryPage, InventoryRow } from './inventory';
 
 export {
   WIDGET_TYPES,
   UNKNOWN_WIDGET_TYPE,
   CURRENT_SCHEMA_VERSION,
   PALETTE_SCHEMA_VERSION,
+  STATES_SCHEMA_VERSION,
   PLACEMENT_ANCHORS,
   PLACEMENT_MODES,
   RESERVED_PLACEMENT_MODES,
@@ -179,6 +197,9 @@ export {
 export { sameLabel } from './same-label';
 
 export { ConnectionTracker, OFFLINE_AFTER_MS, type ConnectionHandle, type HubConnectionState } from './connection';
+export type { MapEntityLocation, MapEntityLocations, MapGeofence } from './map-entities';
+export type { IncidentPage, PresenceTransition } from './internal/incident-reads';
+export { BoardRefresh, type BoardFreshness } from './board-refresh';
 
 export {
   DashboardHub,
@@ -193,11 +214,14 @@ export {
   type CommandSnapshot,
   type CommandStreamSink,
   type CommandDispatch,
+  type CommandSendOptions,
   type LocationSubscription,
   type LocationSnapshot,
   type LocationStreamSink,
   type WidgetActions,
 } from './hub';
+
+export { LatestMeasurementPageLimitError } from './internal/latest-measurements';
 
 export {
   SyntheticDataSource,
@@ -253,6 +277,7 @@ export {
   parseSlotBinding,
   serializeDefinition,
   storedDefinition,
+  stripUnknownDefinitionFields,
   isDirty,
   withoutConversionMark,
   generateWidgetId,
@@ -345,6 +370,7 @@ export type {
   SeedFailure,
 } from './members';
 export { defaultHistoryWindow, fetchWidgetHistory, historyWindowFor, type HistoryWindow } from './history';
+export { RAW_MEASUREMENT_ROW_LIMIT } from './internal/latest-measurements';
 
 // The board's time range: a span, the presets a viewer picks from, pause, and the deep link.
 export {
@@ -541,3 +567,24 @@ export {
   type SpanLimits,
 } from './layout-lint';
 export { type EventWindow, eventWindowBounds } from './event-window';
+
+// A fleet total (the fleet-total widget over a group, device type or customer) and how a read of one is shaped.
+export {
+  FLEET_DEADLINE_MS,
+  FLEET_REFRESH_FLOOR_MS,
+  FLEET_REFRESH_MS,
+  FleetLatestReader,
+  fleetRefusalCode,
+  fleetRequestKey,
+  fleetRetryOf,
+  fleetViewerKey,
+  readFleetLatest,
+  type FleetCoverage,
+  type FleetLatest,
+  type FleetLatestOutcome,
+  type FleetLatestRequest,
+  type FleetReadOptions,
+  type FleetReaderOptions,
+  type FleetRefusalCode,
+  type FleetRetry,
+} from './fleet-latest';

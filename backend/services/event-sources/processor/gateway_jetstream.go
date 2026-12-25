@@ -889,7 +889,8 @@ func (es *GatewayJetStreamSource) handle(msg messaging.Message, recovery ...*fin
 		shares:           es.shares,
 		stream:           es.shareStream(),
 		dedupID:          dedupID,
-		receivedAt:       msg.AppendTime,
+		receivedAt:       receiptTime(msg),
+		appendedAt:       msg.AppendTime,
 		meterAt:          meterAt,
 		metering:         metering,
 		redelivery:       redelivery,
@@ -1234,4 +1235,20 @@ func deviceFromSubject(subject string) string {
 // String identifies the source in lifecycle logging.
 func (es *GatewayJetStreamSource) String() string {
 	return fmt.Sprintf("GatewayJetStreamSource[%s]", es.Id)
+}
+
+// receiptTime is when the platform received the publish msg carries: its append time, or the
+// earlier time a platform forwarder states it was first accepted (messaging.HeaderDeviceAcceptedAt).
+// A forwarded copy's append time is when the forwarder wrote it, which a backlog can put long after
+// the device sent it, and command-delivery compares this time with when a replacement unit went into
+// service. A stated time only ever moves it earlier.
+//
+// No device can set the header: a device credential is pinned to the MQTT connection type, the MQTT
+// gateway writes its own headers, and the MQTT 5 handoff builds them from scratch.
+func receiptTime(msg messaging.Message) time.Time {
+	stated, err := time.Parse(time.RFC3339Nano, msg.Headers[messaging.HeaderDeviceAcceptedAt])
+	if err != nil || stated.IsZero() || !stated.Before(msg.AppendTime) {
+		return msg.AppendTime
+	}
+	return stated
 }

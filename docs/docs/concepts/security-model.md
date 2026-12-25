@@ -121,7 +121,7 @@ Matching is byte for byte. There is no case folding and no trailing-slash handli
 
 From `v1.4`, token audiences are always enforced. A service refuses `infrastructure.tokenAudience.enforcement: observe` at startup, and the chart schema rejects it. Remove the key (unset means `enforce`) or set it to `enforce` before upgrading. In Helm values and a `dcctl` overlay, remove `instance.config.infrastructure.tokenAudience.enforcement`; also remove it from the stored overlay annotation and the previously installed release's user-supplied values. For `instance.existingSecret`, remove `infrastructure.tokenAudience.enforcement` from the authored document or set it to `enforce`. `dcctl upgrade` checks these sources before any mutation.
 
-The table below describes the historical `observe` behavior on `v1.2`/`v1.3` instances and the enforced behavior in `v1.4`. A token with no audience remains accepted. `unscopedClientCredentials: observe` is a separate setting and remains supported.
+The table below describes the historical `observe` behavior on `v1.2`/`v1.3` instances and the enforced behavior in `v1.4`. A token with no audience remains accepted. In v2.0, a resource-bound `client_credentials` request requires an explicit scope.
 
 | Where | `observe` (v1.2/v1.3) | `enforce` |
 | --- | --- | --- |
@@ -143,20 +143,20 @@ The policy is instance configuration under `infrastructure.tokenAudience`, in th
 | Key | Written by | Value |
 | --- | --- | --- |
 | `enforcement` | You | Unset or `enforce`; both enforce token audiences. `v1.4` refuses `observe`. |
-| `unscopedClientCredentials` | You | Unset or `observe`. `enforce` is refused at startup in this release, because the rule it would switch on does not refuse anything yet. See [Service accounts](../user-guide/service-accounts.md#binding-a-token-to-a-resource). |
+| `unscopedClientCredentials` | You | Unset or `observe`. The shared document accepts this key for compatibility. |
 | `externalResources` | You | A list of at most 8 resource identifiers outside the platform. |
 | `areaBaseUrl` | The chart | `<origin>/api`, from the ingress host. Set only when the origin is https, or a plain-http loopback host such as `localhost`. An ingress without TLS on any other host has no area resources, just as it has no authorization server. |
 | `mcpResources` | The chart | The MCP server's resolved `resourceUrl`, when the `mcp` area is deployed. |
 
 A service stops at startup, naming the key, when the block breaks any of these rules:
 
-- `enforcement` must be unset or `enforce`; `v1.4` refuses `observe`. `unscopedClientCredentials` must be unset or `observe`; `enforce` is refused for that separate setting.
+- `enforcement` must be unset or `enforce`; `v1.4` refuses `observe`. `unscopedClientCredentials` must be unset or `observe`.
 - `areaBaseUrl` and each list entry must be an absolute URL with an `https` scheme (`http` only for `localhost`, `127.0.0.1` or `::1`), with a lowercase scheme and host, no query, fragment or user information, and no trailing slash.
 - Each list holds at most 8 entries. No entry may appear twice, in either list, and none may equal an area's own identifier.
 - An `externalResources` entry may not sit under `areaBaseUrl`: with an `areaBaseUrl` of `https://iot.example.com/api`, both `https://iot.example.com/api` and `https://iot.example.com/api/x` are refused, and `https://iot.example.com/apiary` is not. This stops a platform area being re-labelled as external.
 - A key that is not in the table is refused, as everywhere in the instance configuration.
 
-The chart adds its own checks, so a mistake stops `helm upgrade` before any pod rolls. Setting `areaBaseUrl` or `mcpResources` under `instance.config` fails the render, and so does a misspelt key or an `externalResources` entry that breaks the rules above. `dcctl` accepts `enforcement`, `unscopedClientCredentials` and `externalResources` in a [values overlay](../deployment/tuning-an-instance.md#tunable) and refuses the two derived keys.
+The chart adds its own checks, so a mistake stops the chart from rendering before any pod rolls. Setting `areaBaseUrl` or `mcpResources` under `instance.config` fails the render, and so does a misspelt key or an `externalResources` entry that breaks the rules above. `dcctl` accepts `enforcement`, `unscopedClientCredentials` and `externalResources` in a [values overlay](../deployment/tuning-an-instance.md#tunable) and refuses the two derived keys.
 
 On an instance whose configuration you write yourself (`instance.existingSecret`), the chart does not write the block. Add it to the document, listing the MCP server's `resourceUrl` exactly as the `mcp` area is configured, and update `instance.existingSecretChecksum`:
 
@@ -275,10 +275,11 @@ These are known and accepted for the current release. Plan around them.
    still part of the trusted core of the platform, because they write device data by design. Two grants are wider by design: event-sources can update the broker's own MQTT stores, and
    user-management can purge a deleted tenant's data across every stream. A compromised service can still cause
    loss, though not forgery, by filling a stream it may create consumers on until older messages are discarded.
-2. **The database login is shared by all services in an instance.** Every service reaches the instance's relational
-   database with one login, so a compromised service could read and write another area's tables. Tenant isolation
-   in the database rests on the application's tenant scope, not on database permissions. The platform does not
-   provide separate database roles per service.
+2. **Most services of an instance share one database login.** device-management and command-delivery sign in with
+   logins of their own, and the shared login cannot read or write their tables. The automation service and tenant
+   deletion also have their own logins. The other services use the shared login, so if one of them is compromised it
+   could read and write the tables of the others. Tenant isolation in the database rests on the application's tenant
+   scope, not on database permissions.
 3. **MQTT acknowledgements the broker can lose.** By default the broker can acknowledge a QoS 1 message and
    then lose it in two ways. One is while the capture stream changes leader, which a broker restart, an upgrade or the loss of a
    node causes, at any load. The other needs no restart: under sustained load, if `event-sources` falls behind and the

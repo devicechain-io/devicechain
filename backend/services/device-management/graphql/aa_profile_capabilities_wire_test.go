@@ -35,7 +35,7 @@ func capabilityProfileFixture(t *testing.T) (context.Context, *model.Api) {
 	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
 	api.ProfileCapabilitiesEnabled = true
 	require.NoError(t, api.RDB.Database.WithContext(core.WithSystemContext(context.Background())).AutoMigrate(
-		&model.SemanticContext{}, &model.Device{}, &model.AssetType{},
+		&model.SemanticContext{}, &model.Device{}, &model.DeviceESIM{}, &model.AssetType{},
 		&model.AreaType{}, &model.CustomerType{}, &model.EntityRelationshipType{}))
 	execProfileGql(t, ctx, createProfileMutation, map[string]any{"request": map[string]any{"token": "luminaire"}})
 	execProfileGql(t, ctx, setConfigDeclMutation, map[string]any{

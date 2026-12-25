@@ -19,9 +19,12 @@ const MQTT5FrontendPrincipal = "mqtt5-frontend"
 const (
 	mqtt5AuthorizeLeaf = ".mqtt5-authorize"
 	mqtt5HealthLeaf    = ".mqtt5-health"
+	mqtt5PolicyLeaf    = ".mqtt5-policy"
 	// The replay-store protocol needs its own routes. A probe answered by a
 	// compatible responder must never qualify a mixed CONNECT queue.
 	mqtt5DoorVersion = ".v3"
+	// The policy question's own route (MQTT5PolicySubject).
+	mqtt5PolicyVersion = ".v1"
 )
 
 // MQTT5AuthorizeSubject is the subject the MQTT 5 listener sends a device's sealed CONNECT on and
@@ -39,6 +42,16 @@ func MQTT5AuthorizeSubject(instanceId string) string {
 // MQTT5HealthSubject has a separate subscription from device CONNECTs.
 func MQTT5HealthSubject(instance string) string {
 	return controlSubjectRoot + instance + mqtt5HealthLeaf + mqtt5DoorVersion
+}
+
+// MQTT5PolicySubject carries a listener's question about one tenant's control mode, and nothing
+// else. It is versioned and has its own subscriptions, apart from the CONNECT doors: a
+// device-management pod of v1.18 or earlier subscribes only to the CONNECT and health doors, and
+// drops a question it cannot decode, so a question here never reaches one; and a burst of
+// CONNECTs cannot take the slots the questions are answered from.
+// Bump mqtt5PolicyVersion whenever a responder of the previous version would misread a question.
+func MQTT5PolicySubject(instance string) string {
+	return controlSubjectRoot + instance + mqtt5PolicyLeaf + mqtt5PolicyVersion
 }
 
 // MQTT5PublishSubjects lists the listener's live QoS 0 uplink routes.
@@ -72,6 +85,12 @@ const MQTT5DoorWindow = 4 * time.Second
 // store must keep an entry for at least MQTT5DoorWindow + 2*MQTT5DoorClockSkew.
 const MQTT5DoorClockSkew = time.Second
 
+// MQTT5DownlinkPolicyLease is how long a listener may act on one answer about a tenant's control
+// mode, counted from the moment it asked. It also bounds the wait for that answer, so like every
+// door budget it has to exceed MQTT5DoorClockSkew by the responder's working time. Evidence that a
+// staged tenant's listener sessions have drained must wait at least this long after the stage.
+const MQTT5DownlinkPolicyLease = MQTT5DoorClockSkew + 2*time.Second
+
 // MQTT5DoorRequest binds the sealed credentials to a particular requester and inbox.
 type MQTT5DoorRequest struct {
 	Instance string    `json:"instance"`
@@ -82,6 +101,12 @@ type MQTT5DoorRequest struct {
 	Password []byte    `json:"password,omitempty"`
 	ClientID string    `json:"clientId,omitempty"`
 	UserNkey string    `json:"userNkey"` // fresh user key also serves as the nonce
+
+	// PolicyTenant asks for that tenant's control mode in place of a CONNECT decision. Only a
+	// listener that can enforce control claims sets it, and only on MQTT5PolicySubject. A CONNECT
+	// door drops a request whose PolicyTenant is non-empty, and the policy route one whose
+	// PolicyTenant is empty; an omitted, empty or null field all read as empty.
+	PolicyTenant string `json:"policyTenant,omitempty"`
 }
 
 // Valid reports whether r is a current request for this instance and inbox, judged by the

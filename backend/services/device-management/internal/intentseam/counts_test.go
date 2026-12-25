@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ func countsTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
+	controltest.Tables(t, db)
 	pool, err := db.DB()
 	if err != nil {
 		t.Fatal(err)
@@ -181,6 +183,19 @@ func TestCountEvidenceAgainstLedger(t *testing.T) {
 				t.Fatalf("got (%s, %v, %v, %q), want (%s, %v, %v, %q)", desired, got, quiet, row.ProfileToken, m.desired, m.bucket, m.quiet, m.profile)
 			}
 		})
+	}
+
+	snapshot, err := tallyCountRows(t.Context(), spec, rows, evidence, now, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantReported := ReportedCounts{NeverReported: 3, Confirmed: 1, Rejected: 1, Pending: 4, Unverified: 6}
+	if got := snapshot.Group.Reported; got != wantReported {
+		t.Errorf("group reported counts = %+v, want %+v", got, wantReported)
+	}
+	wantReported.NeverReported-- // The member with no state or profile is only in the group.
+	if got := snapshot.Profiles["current"].Reported; got != wantReported {
+		t.Errorf("current profile reported counts = %+v, want %+v", got, wantReported)
 	}
 }
 

@@ -7,13 +7,19 @@ package rdb
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
@@ -80,6 +86,90 @@ func TestTryAdvisoryLockSessionPostgresStatementErrorIsNotSticky(t *testing.T) {
 	})
 	require.True(t, ran)
 	require.NoError(t, err)
+}
+
+// lingeringClosePool is advisoryPool, except that a connection the pool closes stays open
+// until the test ends. It is a backend that has not yet processed its client's disconnect:
+// closing a connection returns before Postgres ends the session and releases its locks.
+func lingeringClosePool(t *testing.T) *gorm.DB {
+	t.Helper()
+	host, port := itServer(t)
+	cfg, err := pgx.ParseConfig(postgresKeywordDSN("postgres", "postgres", host, int32(port), "postgres", "disable",
+		map[string]string{"connect_timeout": "5", "statement_timeout": "30s"}))
+	require.NoError(t, err)
+	connector := &lingeringConnector{Connector: stdlib.GetConnector(*cfg)}
+	pool := sql.OpenDB(connector)
+	t.Cleanup(func() {
+		require.NoError(t, pool.Close())
+		connector.closeAll(t)
+	})
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{})
+	require.NoError(t, err)
+	return db
+}
+
+type lingeringConnector struct {
+	driver.Connector
+	mu     sync.Mutex
+	closed []driver.Conn
+}
+
+func (c *lingeringConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &lingeringConn{Conn: conn.(*stdlib.Conn), connector: c}, nil
+}
+
+func (c *lingeringConnector) closeAll(t *testing.T) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, conn := range c.closed {
+		require.NoError(t, conn.Close())
+	}
+}
+
+type lingeringConn struct {
+	*stdlib.Conn
+	connector *lingeringConnector
+}
+
+func (c *lingeringConn) Close() error {
+	c.connector.mu.Lock()
+	defer c.connector.mu.Unlock()
+	c.connector.closed = append(c.connector.closed, c.Conn)
+	return nil
+}
+
+func TestTryAdvisoryLockSessionPostgresDiscardsChangedStatementTimeout(t *testing.T) {
+	// The discarded session lingers, so the peer below can take the lock only if cleanup
+	// released it explicitly rather than leaving it to the session's end.
+	db := lingeringClosePool(t)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	ctx := advisoryContext(t)
+	manager := &RdbManager{Database: db}
+	peer := &RdbManager{Database: advisoryPool(t)}
+	key := AdvisoryLockKey(t.Name())
+	var oldPID int
+	ran, err := manager.TryAdvisoryLockSession(ctx, key, func(db *gorm.DB) error {
+		require.NoError(t, db.Raw("SELECT pg_backend_pid()").Row().Scan(&oldPID))
+		return db.Exec("SET statement_timeout = 0").Error
+	})
+	require.True(t, ran)
+	require.NoError(t, err)
+	peerRan, peerErr := peer.TryAdvisoryLockSession(ctx, key, func(*gorm.DB) error { return nil })
+	require.NoError(t, peerErr)
+	require.True(t, peerRan, "the next session can acquire the lock immediately after a timeout change")
+
+	var pid int
+	var timeout string
+	require.NoError(t, db.WithContext(ctx).Raw("SELECT pg_backend_pid(), current_setting('statement_timeout')").
+		Row().Scan(&pid, &timeout))
+	require.NotEqual(t, oldPID, pid)
+	require.Equal(t, "30s", timeout, "the next borrower gets the pool's original timeout")
 }
 
 func TestTryAdvisoryLockSessionPostgresReleasesOnCancelAndError(t *testing.T) {

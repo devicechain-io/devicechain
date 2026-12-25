@@ -44,7 +44,9 @@ Authorization: Bearer <bearer-token>
 
 - `<host>` es la dirección de tu instancia, la misma en la que abres la consola. Sustitúyela; el id de la instancia no forma parte de la URL.
 - `{tenant}` es el token del inquilino e `{integration}` es el token de la integración.
-- `{messageType}` es opcional. Solo lo usa The Things Stack, porque envía cada tipo de mensaje a una ruta propia.
+- `{messageType}` es opcional. The Things Stack lo usa para enviar cada tipo de mensaje a su propia ruta.
+  Con el canal descendente LoRaWAN habilitado, una integración JSON genérica usa `ack` o un segmento
+  que empieza por `downlink` para las confirmaciones.
 - Solo se acepta `POST`. Cualquier otro método recibe `405`.
 - El token va en la cabecera `Authorization` y en ningún otro sitio. Un token en la URL quedaría escrito en los registros de acceso.
 
@@ -364,7 +366,7 @@ En un downlink **sin confirmar**, `SUCCEEDED` vuelve a significar que el servido
 
 Un informe se asocia a su comando solo por el correlation id `dc:` que puso la plataforma, y solo cuando nombra la aplicación y el dispositivo a los que se envió el downlink (y el dispositivo que resolvió la propia DeviceChain coincide), por la integración por la que se envió; los identificadores de traza propios del servidor de red no se usan nunca. Un downlink puesto en cola a mano en la consola de The Things Stack no lleva ese id, y sus eventos se ignoran. Las discrepancias y los informes sin correspondencia se cuentan y descartan como se describió arriba. Un webhook enviado a la URL base sin ruta no nombra ningún tipo de mensaje, así que sus informes se tratan como telemetría y pueden descartarse cuando el inquilino supera su techo de mensajes; da a cada tipo su propia ruta.
 
-**Activarlo en una instalación en marcha.** El downlink se activa con una sola actualización de Helm, y mientras los pods se reinician, los pods de entrega de comandos que aún no se han reiniciado siguen haciendo fallar de inmediato un comando a un dispositivo de integración, como antes de que existiera el downlink, con `COMMAND_TRANSPORT_UNSUPPORTED`. No se envía nada por ese comando y es seguro emitirlo de nuevo cuando termine la actualización. Para evitar esa ventana, pausa los comandos a dispositivos de integración mientras dure la actualización. Un comando emitido en los minutos previos al primer arranque del adaptador se recoge igualmente cuando este arranca.
+**Activarlo en una instalación en marcha.** Activa el downlink con `dcctl upgrade` y la superposición de valores actualizada. Mientras los pods se reinician, los pods de entrega de comandos que aún no se han reiniciado siguen haciendo fallar de inmediato un comando a un dispositivo de integración, como antes de que existiera el downlink, con `COMMAND_TRANSPORT_UNSUPPORTED`. No se envía nada por ese comando y es seguro emitirlo de nuevo cuando termine la actualización. Para evitar esa ventana, pausa los comandos a dispositivos de integración mientras dure la actualización. Un comando emitido en los minutos previos al primer arranque del adaptador se recoge igualmente cuando este arranca.
 
 ### Cualquier otro servidor de red (webhook) {#lorawan-downlink-webhook}
 
@@ -384,7 +386,7 @@ Para un servidor de red sin cliente nativo, publica un conector `lorawan_downlin
 | `authPrefix` | Por defecto `"Bearer "`; `""` explícito envía el secreto sin prefijo. Máximo 32 caracteres, sin caracteres de control. |
 | Secreto del conector | Credencial de API obligatoria, cifrada y de solo escritura. El valor de la cabecera es `authPrefix + secret`. |
 
-Se rechaza `applicationId` para webhook. Los campos específicos de webhook se rechazan para los tipos nativos de servidor. Los nombres de cabecera deben ser tokens HTTP válidos. Las cabeceras personalizadas no pueden definir `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Content-Type`, `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` ni el `authHeader` configurado (sin distinguir mayúsculas). `authHeader` no puede ser una cabecera de delimitación, tipo de contenido, conexión o cookies. Los valores de cabecera no pueden contener caracteres de control. Usa `contentType` para elegir el formato del cuerpo.
+Se rechaza `applicationId` para webhook. Los campos específicos de webhook se rechazan para los tipos nativos de servidor. Los nombres de cabecera deben ser tokens HTTP válidos. Ni `headers` ni `authHeader` admiten `Proxy-Authorization` ni nombres que empiecen por `X-DC-`, sin distinguir entre mayúsculas y minúsculas. Las cabeceras personalizadas no pueden definir `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Content-Type`, `Authorization`, `Cookie`, `Set-Cookie` ni el `authHeader` configurado (sin distinguir mayúsculas). `authHeader` no puede ser una cabecera de delimitación, tipo de contenido, conexión o cookies. Los valores de cabecera no pueden contener caracteres de control. Usa `contentType` para elegir el formato del cuerpo.
 
 | Marcador | Valor generado |
 | --- | --- |

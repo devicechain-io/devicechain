@@ -205,3 +205,26 @@ func (c *StandingClient) PrincipalIncarnationStanding(ctx context.Context, pairs
 	}
 	return result, nil
 }
+
+const controlHoldAccessQuery = `query($principal:String!,$anchors:[String!]!){controlHoldAccess(principal:$principal,anchors:$anchors)}`
+
+// ControlHoldAccess never interprets an old server, null or a transport error
+// as a negative answer.
+func (c *StandingClient) ControlHoldAccess(ctx context.Context, principal string, anchors []string) (bool, error) {
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" || core.IsSystemContext(ctx) {
+		return false, core.ErrNoTenant
+	}
+	var out struct{ ControlHoldAccess *bool }
+	if anchors == nil {
+		anchors = []string{}
+	}
+	err := c.client.Query(ctx, c.url, tenant, controlHoldAccessQuery, map[string]any{"principal": principal, "anchors": anchors}, &out)
+	if err != nil {
+		return false, err
+	}
+	if out.ControlHoldAccess == nil {
+		return false, fmt.Errorf("missing control holder access answer")
+	}
+	return *out.ControlHoldAccess, nil
+}

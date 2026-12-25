@@ -120,7 +120,7 @@ func (rez *EventResolver) resolveIntegration(ctx context.Context, unrez *esmodel
 		// the retryable kind of failure, never read as a rejection.
 		return nil, none, uint(resolvedevent.FailureReason_ApiCallFailed), err
 	}
-	matches, err := rez.Api.DevicesByToken(ctx, []string{unrez.Device})
+	matches, err := model.DevicesByTokenForEvent(ctx, rez.Api, []string{unrez.Device})
 	if err != nil {
 		return nil, none, uint(resolvedevent.FailureReason_ApiCallFailed), err
 	}

@@ -5,7 +5,7 @@ package graphql
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/binary"
 	"errors"
 	"net"
 	"net/http"
@@ -338,30 +338,36 @@ func TestOversizedSubscriptionFrameIsRefused(t *testing.T) {
 	defer conn.Close()
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 
-	// A connection_init whose params are comfortably over the ceiling. Nothing has
-	// authenticated at this point, which is the reason the ceiling has to be here.
-	oversized, err := json.Marshal(map[string]interface{}{"token": strings.Repeat("A", limit*4)})
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
+	// 🔴 THE FRAME IS ANNOUNCED, NOT SENT -- ITS HEADER ALONE IS WRITTEN, AND THAT IS ENOUGH TO BE
+	// REFUSED. gorilla compares a frame's DECLARED length with the read limit as soon as the header is
+	// read, so the refusal happens before one payload byte is read, let alone materialised: that is
+	// the property under test, and a frame sent whole proves nothing more. It also keeps the test off
+	// a transport race that has nothing to do with the limit. A server that stops reading mid-frame
+	// closes a socket that still holds unread bytes, and the kernel then answers with RST instead of
+	// FIN. On Linux the 1009 close frame already queued for the client is still delivered after the
+	// reset; on Windows the reset DISCARDS what the client had not yet read, so most runs of the
+	// whole-frame version read "connection forcibly closed" and never saw the close frame. (So a Windows
+	// client of the real server can lose the 1009 reason when it sends a frame this large; the refusal
+	// itself still happens.)
+	// With only the header sent there is nothing left unread, the close is an orderly FIN, and the
+	// close frame always arrives, on every platform.
+	//
+	// The header is built by hand because the WebSocket library has no way to write half a frame: a
+	// final text frame, masked as a client's must be, whose 64-bit length is four times the ceiling.
+	var header [14]byte
+	header[0] = 0x80 | 0x1 // FIN, text
+	header[1] = 0x80 | 127 // masked, 64-bit length follows
+	binary.BigEndian.PutUint64(header[2:10], uint64(limit*4))
+	// header[10:14] is the (all-zero) masking key, which is a legal key.
+	if _, err := conn.UnderlyingConn().Write(header[:]); err != nil {
+		t.Fatalf("write the frame header: %v", err)
 	}
-	// 🔴 THE WRITE'S OUTCOME IS RECORDED, NEVER FATAL, BECAUSE A REFUSAL RESETS IT.
-	// The server stops reading the moment the frame passes the ceiling and closes the
-	// socket, which leaves the rest of this frame unread and makes the kernel answer
-	// the remainder of the write with RST. So `connection reset by peer` here is what
-	// success looks like from the peer's side, not a failure of it — a frame large
-	// enough to matter cannot be refused any other way. Whether it lands or is reset
-	// is a socket-buffer race (measured: ~1% at this size, ~100% at a few MiB), so
-	// treating it as a precondition made the ASSERTION BELOW — the only thing that
-	// proves the refusal carries 1009 rather than an arbitrary disconnect — skippable
-	// by timing. Data already queued for us is still delivered after a reset, so the
-	// close frame arrives either way and every assertion below runs either way.
-	writeErr := conn.WriteJSON(wsMessage{Type: msgConnectionInit, Payload: oversized})
 
 	_, _, err = conn.ReadMessage()
 	var closeErr *websocket.CloseError
 	if !errors.As(err, &closeErr) {
-		t.Fatalf("an oversized frame was answered with %v; want the connection closed — the frame was "+
-			"accepted and materialised on the heap instead (writing it returned %v)", err, writeErr)
+		t.Fatalf("an oversized frame was answered with %v; want the connection closed with a close frame — the "+
+			"oversized frame was not refused", err)
 	}
 	if closeErr.Code != websocket.CloseMessageTooBig {
 		t.Errorf("an oversized frame closed the connection with code %d, want %d (message too big)",

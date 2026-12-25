@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	dctest "github.com/devicechain-io/dc-microservice/test"
 	"github.com/eclipse/paho.golang/packets"
@@ -29,6 +30,12 @@ var (
 )
 
 type qos1Auth Grant
+
+// DownlinkMode answers SHADOW, the mode of a tenant that was never activated. A listener that
+// fences downlinks refuses an authorizer without it.
+func (a qos1Auth) DownlinkMode(context.Context, string) (control.Mode, error) {
+	return control.ModeShadow, nil
+}
 
 func (a qos1Auth) Authorize(context.Context, string, []byte, string) (*Grant, error) {
 	grant := Grant(a)

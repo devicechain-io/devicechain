@@ -25,8 +25,15 @@ import (
 // configTestApi stands up everything a SHARED device attribute write touches: the device
 // graph, the attribute and group-membership tables, the profile/version tables the
 // declaration resolves through, and the two configuration tables.
+// configTestStore, when set, replaces configTestApi's in-memory store, so that
+// TestShippedDesiredPublishOnPostgres runs the same tests on PostgreSQL.
+var configTestStore func(*testing.T) (*Api, context.Context)
+
 func configTestApi(t *testing.T) (*Api, context.Context) {
 	t.Helper()
+	if configTestStore != nil {
+		return configTestStore(t)
+	}
 	return configTestApiAt(t, sqlitetest.MemoryDSN(t))
 }
 
@@ -40,12 +47,12 @@ func configTestApiAt(t *testing.T, dsn string) (*Api, context.Context) {
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
-	if err := db.AutoMigrate(&Device{}, &DeviceType{}, &DeviceCredential{}, &DeviceReplacement{}, &DeviceAlias{},
+	if err := db.AutoMigrate(&Device{}, &DeviceESIM{}, &DeviceType{}, &DeviceCredential{}, &DeviceReplacement{}, &DeviceAlias{},
 		&EntityAttribute{}, &AttributeGeneration{}, &EntityGroup{}, &IssuedGroupToken{}, &EntityGroupVersion{}, &EntityGroupMembership{},
 		&EntityGroupFacetRef{}, &EntityRelationship{}, &PendingOwnershipFact{}, &PendingEntityDeletion{}, &PendingAlarmEvent{}, &Alarm{},
 		&DeviceProfile{}, &DeviceProfileVersion{}, &DeviceProfileActivation{}, &AutomationReviewPolicy{}, &AutomationReviewPolicyChange{}, &AutomationReviewBreakGlass{}, &AutomationReview{}, &MetricDefinition{}, &CommandDefinition{},
 		&DetectionRule{}, &DetectionRuleScopeRef{}, &ControlClaim{}, &PendingSessionKick{}, &PendingRevocationKick{}, &PendingCertificateRetirementKick{}, &PendingRevocationExpansion{}, &PendingRevocationExpansionSerial{},
-		&FleetOperationLine{}, &FleetOperationEvent{}, &DeviceConfigurationRevision{}, &DeviceConfigurationReport{}, &DeviceConfigurationState{}); err != nil {
+		&FleetOperationLine{}, &FleetOperationFormat{}, &FleetOperationEvent{}, &DeviceConfigurationRevision{}, &DeviceConfigurationReport{}, &DeviceConfigurationState{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	if err := rdb.CreatePartialUniqueIndex(db, &EntityAttribute{}, "uix_entity_attributes_key", "tenant_id", "entity_type", "entity_id", "scope", "attr_key"); err != nil {

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-simulator/sim"
 )
 
@@ -66,6 +67,7 @@ func matchHoldEvidence(s *shadowNight, campaignBatch string) error {
 		firing    = "campaign_firing"
 		attribute = "attribute_observation"
 	)
+	var gaps []string
 	for _, tc := range []struct {
 		name, device, point, batch, class, route string
 		campaign, preHold, rule                  bool
@@ -75,8 +77,10 @@ func matchHoldEvidence(s *shadowNight, campaignBatch string) error {
 		{name: "pre-hold batch", device: sim.HarborpulseHoldPullLamp, point: sim.HarborpulseSetDimKey,
 			batch: sim.HarborpulseHoldBatch, class: "MANUAL", route: "PULL_CLAIM", preHold: true},
 	} {
-		found := false
 		claim := claims[tc.device]
+		var candidates int
+		var gap, bad string
+		found := false
 		for _, c := range evidence.Commands {
 			if c.Device != tc.device || c.Name != tc.point || c.Batch != tc.batch || c.Class != tc.class || c.Status != "SUCCESSFUL" || c.Token == "" {
 				continue
@@ -84,38 +88,73 @@ func matchHoldEvidence(s *shadowNight, campaignBatch string) error {
 			if claim == "" || (tc.rule && c.Cause != "RULE" && c.Cause != "ALARM") {
 				continue
 			}
-			var enqueued, dispatched, fired bool
-			for _, row := range evidence.Rows {
-				if row.Device != tc.device || row.Point != tc.point {
-					continue
-				}
-				switch row.Stage {
-				case enqueue:
-					if row.EffectID == c.Token {
+			candidates++
+			stages := []stageVerdict{{stage: enqueue}, {stage: dispatch}}
+			if tc.campaign {
+				stages = append(stages, stageVerdict{stage: firing})
+			}
+			for i := range stages {
+				st := &stages[i]
+				for _, row := range evidence.Rows {
+					if row.Device != tc.device || row.Point != tc.point || row.Stage != st.stage {
+						continue
+					}
+					var mine, ok bool
+					switch st.stage {
+					case enqueue:
+						mine = row.EffectID == c.Token
 						if tc.preHold {
-							enqueued = enqueued || row.matches("ADMITTED", "", "", "COMMITTED")
+							ok = row.matches("ADMITTED", "", "", "COMMITTED")
 						} else {
-							enqueued = enqueued || row.matches("WOULD_REFUSE", "CONTROL_HOLD", claim, "COMMITTED")
+							ok = row.matches("WOULD_REFUSE", "CONTROL_HOLD", claim, "COMMITTED")
 						}
-					}
-				case dispatch:
-					if (tc.route == "" || row.Route == tc.route) && row.RelatedEffect == c.Token &&
-						strings.HasPrefix(row.EffectID, c.Token+"/") && len(row.EffectID) > len(c.Token)+1 {
-						dispatched = dispatched || row.matches("WOULD_REFUSE", "CONTROL_HOLD", claim, "COMMITTED") ||
+					case dispatch:
+						mine = (tc.route == "" || row.Route == tc.route) && row.RelatedEffect == c.Token &&
+							strings.HasPrefix(row.EffectID, c.Token+"/") && len(row.EffectID) > len(c.Token)+1
+						ok = row.matches("WOULD_REFUSE", "CONTROL_HOLD", claim, "COMMITTED") ||
 							(!tc.preHold && row.matchesDispatchDefer())
+					case firing:
+						mine = row.EffectID != "" && row.RelatedEffect == c.Token
+						ok = row.matches("WOULD_REFUSE", "CONTROL_HOLD", claim, "DISPATCHED")
 					}
-				case firing:
-					fired = fired || (row.EffectID != "" && row.RelatedEffect == c.Token &&
-						row.matches("WOULD_REFUSE", "CONTROL_HOLD", claim, "DISPATCHED"))
+					if !mine {
+						continue
+					}
+					st.ok = st.ok || ok
+					st.seen = append(st.seen, row.Result+"/"+row.Reason)
+					st.gap = st.gap || row.isEvidenceGap()
 				}
 			}
-			found = enqueued && dispatched && (!tc.campaign || fired)
+			var gapped, missing []string
+			for _, st := range stages {
+				switch {
+				case st.ok:
+				case st.gap:
+					gapped = append(gapped, st.String())
+				default:
+					missing = append(missing, st.String())
+				}
+			}
+			switch {
+			case len(missing) == 0 && len(gapped) == 0:
+				found = true
+			case len(missing) == 0:
+				gap = strings.Join(gapped, ", ")
+			case bad == "":
+				bad = strings.Join(append(missing, gapped...), ", ")
+			}
 			if found {
 				break
 			}
 		}
-		if !found {
-			return fmt.Errorf("%s has no successful effect with all its SHADOW stage decisions", tc.name)
+		switch {
+		case found:
+		case candidates == 0:
+			return fmt.Errorf("%s has no successful effect with all its SHADOW stage decisions: no SUCCESSFUL %s command on %s matched", tc.name, tc.point, tc.device)
+		case gap != "":
+			gaps = append(gaps, fmt.Sprintf("%s: %s", tc.name, gap))
+		default:
+			return fmt.Errorf("%s has no successful effect with all its SHADOW stage decisions: %s", tc.name, bad)
 		}
 	}
 	lamp := sim.HarborpulseIntentLamp
@@ -130,8 +169,42 @@ func matchHoldEvidence(s *shadowNight, campaignBatch string) error {
 	}) {
 		return fmt.Errorf("held bulk line has no matching SHADOW %s decision", attribute)
 	}
+	if len(gaps) > 0 {
+		return &evidenceGapError{detail: "the effects succeeded but their SHADOW evidence was not read (" + strings.Join(gaps, "; ") + ")"}
+	}
 	return nil
 }
+
+// stageVerdict is what one stage of one successful effect showed.
+type stageVerdict struct {
+	stage   string
+	ok, gap bool
+	seen    []string
+}
+
+func (v stageVerdict) String() string {
+	if len(v.seen) == 0 {
+		return v.stage + " has no row"
+	}
+	return fmt.Sprintf("%s %s", v.stage, strings.Join(v.seen, ", "))
+}
+
+// An evidence gap is a SHADOW decision the platform could not read, not one it got wrong: the
+// journal records UNKNOWN with the reason the read failed, and the write went on.
+var evidenceGapReasons = []control.Reason{
+	control.ReasonClaimStoreUnavailable, control.ReasonTimeout,
+	control.ReasonBudgetExhausted, control.ReasonWriteBoundaryUnverified,
+}
+
+func (r holdJournalRow) isEvidenceGap() bool {
+	return r.Result == "UNKNOWN" && r.Mode == "SHADOW" && r.Action == "CONTINUE" &&
+		slices.Contains(evidenceGapReasons, control.Reason(r.Reason))
+}
+
+// evidenceGapError marks a verdict the run cannot reach: it is not a pass, and the rig reruns it.
+type evidenceGapError struct{ detail string }
+
+func (e *evidenceGapError) Error() string { return "evidence gap: " + e.detail }
 
 func (r holdJournalRow) matchesDispatchDefer() bool {
 	// A new push can win before the background worker observes its command.

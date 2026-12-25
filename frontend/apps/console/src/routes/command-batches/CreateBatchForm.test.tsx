@@ -18,7 +18,7 @@
 // the code and watching the test fail.
 
 import '@/i18n/config';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { gqlMock, toastMock } = vi.hoisted(() => ({ gqlMock: vi.fn(), toastMock: vi.fn() }));
@@ -566,8 +566,8 @@ describe('CreateBatchForm payload', () => {
 
 /** Fill the generated argument form: the STRING param, then the DOUBLE one. */
 function fillTypedParams(container: HTMLElement) {
-  const text = container.querySelector('input[type="text"]');
-  const numeric = container.querySelector('input[type="number"]');
+  const text = within(container).queryByRole('textbox', { name: /^mode/ });
+  const numeric = container.querySelector('input[role="spinbutton"]');
   if (!text || !numeric) throw new Error('the typed parameter form did not render both inputs');
   fireEvent.change(text, { target: { value: 'eco' } });
   fireEvent.change(numeric, { target: { value: '21.5' } });

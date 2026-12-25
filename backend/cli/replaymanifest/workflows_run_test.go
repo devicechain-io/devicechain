@@ -108,6 +108,13 @@ func requireStepRuns(t *testing.T, j job, i int) {
 			"a condition on the job can leave out its gate")
 	}
 	for _, s := range j.Steps[:i+1] {
+		if s.Uses == "./.github/actions/stamped-publication" || (strings.HasPrefix(s.Uses, "actions/checkout@") && s.If != "") {
+			// The conditional steps allowed before a gate (the checkout that fetches the action, and the action): it demands a stamped verdict on a
+			// candidate and on the final tag, and by design does nothing on an ordinary release.
+			require.Equal(t, "needs.guard.outputs.candidate == 'true' || github.ref_name == 'v2.0.0'", s.If)
+			require.Nil(t, s.ContinueOnError, "the stamp check can fail and the job carry on")
+			continue
+		}
 		require.Empty(t, s.If, "a condition on step %q can leave out the gate", s.Name)
 		require.Nil(t, s.ContinueOnError, "step %q can fail and the job carry on", s.Name)
 	}
@@ -135,8 +142,19 @@ func everyNeedSucceeded(j job) string {
 		return "a job with no needs takes no condition"
 	}
 	cond := "!cancelled()"
+	candidate := false
 	for _, n := range needs {
+		if n == "candidate-verdict" {
+			// Present only on a v2.0.0 candidate: skipped by design on the ordinary path, and
+			// required to have succeeded on a candidate.
+			candidate = true
+			continue
+		}
 		cond += " && needs." + n + ".result == 'success'"
+	}
+	if candidate {
+		cond += " && ((needs.guard.outputs.candidate == 'false' && needs.candidate-verdict.result == 'skipped') ||" +
+			" (needs.guard.outputs.candidate == 'true' && needs.candidate-verdict.result == 'success'))"
 	}
 	return cond
 }

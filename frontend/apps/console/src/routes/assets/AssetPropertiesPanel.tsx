@@ -35,6 +35,7 @@ import type { CommandParameter } from '@devicechain/dashboards';
 import { parseParameterSchema, isScalar, validateParams } from '@devicechain/widgets';
 import { hasAuthority } from '@devicechain/client';
 import { Button } from '@/components/ui/button';
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { useToast } from '@/components/ui/toast';
@@ -118,6 +119,9 @@ export function AssetPropertiesPanel({
   asset: Asset;
   onSaved: () => void;
 }) {
+  // A number box holding text that is not a number would be left out of the command, so the
+  // button waits until it is fixed.
+  const numbers = useNumberValidity();
   const { t } = useTranslation(['entities', 'common']);
   const { claims } = useAuth();
   const canWrite = hasAuthority(claims, 'device:write');
@@ -146,6 +150,7 @@ export function AssetPropertiesPanel({
   }, [asset.token, asset.properties]);
 
   const save = async () => {
+    if (numbers.unreadable) return;
     const found = {
       ...validateParams(params, values),
       ...requiredBooleansLeftUnset(params, values, t('entities:assetPropertiesRequiredUnset')),
@@ -206,16 +211,19 @@ export function AssetPropertiesPanel({
       <p className="max-w-prose text-sm text-muted-foreground">
         {t('entities:assetPropertiesExplain', { version: data.version })}
       </p>
-      <CommandParameterForm
-        params={params}
-        values={values}
-        errors={errors}
-        disabled={!canWrite}
-        booleanTriState
-        onChange={(name, value) => setValues((v) => ({ ...v, [name]: value }))}
-      />
+      <NumberValidityScope validity={numbers}>
+        <CommandParameterForm
+          params={params}
+          values={values}
+          errors={errors}
+          disabled={!canWrite}
+          booleanTriState
+          onChange={(name, value) => setValues((v) => ({ ...v, [name]: value }))}
+        />
+      </NumberValidityScope>
       {canWrite && (
-        <Button onClick={save} loading={busy}>
+        <Button onClick={save} loading={busy} disabled={numbers.unreadable}
+          disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
           {t('common:save')}
         </Button>
       )}

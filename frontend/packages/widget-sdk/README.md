@@ -131,6 +131,19 @@ pass that same registry to the renderer. An optional `implementation.editor`
 receives `WidgetEditorProps`: `options`, `setOptions(patch)`, `descriptor` and
 `services` (`slots`, optional device token and optional `commandChoices`).
 
+## Depth boards
+
+`WidgetFrame` follows the board’s look automatically. Pass its optional `severity` prop
+the same band or alarm severity your widget displays. Major and critical readings can
+lift the frame. The board controls the number of lifts and holds their height briefly.
+Keep rendering your own readings, severity labels and empty states as they change.
+
+An extension drawing its own surface can read `depthTheme.flat`, `raised`, `floating`
+and `attention` as box shadows. Use `depthTheme.light` for the upper-left edge colour
+and `depthTheme.glass` for the percentage of surface colour to keep in a translucent
+fill. The references include transparent, solid and shadow-free fallbacks for hosts
+without Depth. Hosts can override the custom properties on the board element.
+
 ## Offering a download from the frame
 
 A widget can let the viewer save the data it shows. Pass `exportRows` to `WidgetFrame`: a function

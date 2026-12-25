@@ -14,6 +14,7 @@ import (
 
 	"github.com/devicechain-io/dc-device-state/model"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -87,18 +88,14 @@ func (s *sequenceOrphanSource) Devices(ctx context.Context, tenant string, token
 	return live, nil
 }
 
-// A obtains its sequence ID before B but commits after B has been deleted. The
-// partial unique index permits this schedule: IDs do not describe commit order.
-// Run with -tags integration and DC_IT_PGHOST/DC_IT_PGPORT/DC_IT_PGUSER/DC_IT_PGPASSWORD.
-func TestOrphanSweepRepairsOutOfOrderSequenceCommitsOnPostgres(t *testing.T) {
-	mgr, _ := newFenceBenchManager(t, fmt.Sprintf("dsorphanseq%d", time.Now().UnixNano()), true)
-	api := model.NewApi(mgr)
-	db, err := mgr.Database.DB()
-	require.NoError(t, err)
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+// commitOutOfOrder runs a schedule on a scratch authority table: A obtains its sequence ID
+// before B but commits after B has been deleted. The partial unique index permits it, so IDs do
+// not describe commit order: the live device, A, holds the smaller one.
+func commitOutOfOrder(t *testing.T, ctx context.Context, db *sql.DB) (live, deleted int64, deletedAt time.Time) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-
-	_, err = db.ExecContext(ctx, `CREATE SCHEMA orphan_sequence`)
+	_, err := db.ExecContext(ctx, `CREATE SCHEMA orphan_sequence`)
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `CREATE TABLE orphan_sequence.devices (
 		id bigserial PRIMARY KEY, tenant_id text, token text,
@@ -166,7 +163,6 @@ func TestOrphanSweepRepairsOutOfOrderSequenceCommitsOnPostgres(t *testing.T) {
 	var bID int64
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO orphan_sequence.devices
 		(tenant_id, token) VALUES ('a', 'd') RETURNING id`).Scan(&bID))
-	var deletedAt time.Time
 	require.NoError(t, db.QueryRowContext(ctx, `UPDATE orphan_sequence.devices
 		SET deleted_at = now() WHERE id = $1 RETURNING deleted_at`, bID).Scan(&deletedAt))
 	require.NoError(t, hold.Commit())
@@ -182,6 +178,18 @@ func TestOrphanSweepRepairsOutOfOrderSequenceCommitsOnPostgres(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT id FROM orphan_sequence.devices
 		WHERE tenant_id = 'a' AND token = 'd' AND deleted_at IS NULL`).Scan(&liveID))
 	require.Equal(t, a.id, liveID)
+	return a.id, bID, deletedAt
+}
+
+// Run with -tags integration and DC_IT_PGHOST/DC_IT_PGPORT/DC_IT_PGUSER/DC_IT_PGPASSWORD.
+func TestOrphanSweepRepairsOutOfOrderSequenceCommitsOnPostgres(t *testing.T) {
+	mgr, _ := newFenceBenchManager(t, fmt.Sprintf("dsorphanseq%d", time.Now().UnixNano()), true)
+	api := model.NewApi(mgr)
+	db, err := mgr.Database.DB()
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	aID, bID, deletedAt := commitOutOfOrder(t, ctx, db)
 
 	tenantCtx := core.WithTenant(ctx, "a")
 	at := time.Now().UTC().Truncate(time.Millisecond).Add(-time.Hour)
@@ -195,14 +203,14 @@ func TestOrphanSweepRepairsOutOfOrderSequenceCommitsOnPostgres(t *testing.T) {
 	require.NoError(t, (&OrphanSweep{Api: api, Source: source}).Sweep(ctx))
 	require.Equal(t, 1, source.lookups, "the sweep must query the live authority after scanning")
 	requireProjection(t, api, tenantCtx, "d", 0)
-	require.NoError(t, api.MergeProjectionBatch(tenantCtx, []model.ProjectionUpdate{raceUpdate("d", uint64(a.id), at.Add(time.Minute), float64(a.id))}))
+	require.NoError(t, api.MergeProjectionBatch(tenantCtx, []model.ProjectionUpdate{raceUpdate("d", uint64(aID), at.Add(time.Minute), float64(aID))}))
 	requireProjection(t, api, tenantCtx, "d", 1)
 	var rebuilt model.DeviceState
 	require.NoError(t, api.RDB.DB(tenantCtx).First(&rebuilt).Error)
-	require.Equal(t, sql.NullInt64{Int64: a.id, Valid: true}, rebuilt.Incarnation)
+	require.Equal(t, sql.NullInt64{Int64: aID, Valid: true}, rebuilt.Incarnation)
 	var reading model.LatestMeasurement
 	require.NoError(t, api.RDB.DB(tenantCtx).First(&reading).Error)
-	require.Equal(t, float64(a.id), reading.Value.Float64)
+	require.Equal(t, float64(aID), reading.Value.Float64)
 
 	assertDelayedOwnershipIgnored(t, api, tenantCtx, uint64(bID), deletedAt.Add(-time.Second))
 
@@ -212,8 +220,66 @@ func TestOrphanSweepRepairsOutOfOrderSequenceCommitsOnPostgres(t *testing.T) {
 	require.False(t, applied)
 	requireProjection(t, api, tenantCtx, "d", 1)
 
-	applied, err = api.ApplyDeviceDeleted(tenantCtx, "d", uint64(a.id), time.Now().UTC())
+	applied, err = api.ApplyDeviceDeleted(tenantCtx, "d", uint64(aID), time.Now().UTC())
 	require.NoError(t, err)
 	require.True(t, applied)
 	requireProjection(t, api, tenantCtx, "d", 0)
+}
+
+// The live device, A, holds the smaller ID. Neither the deleted device's fact nor its delayed
+// report may cost A the owners it was given before its first report, whichever arrives first.
+func TestPendingOwnershipOutlivesADeletedLargerSequenceOnPostgres(t *testing.T) {
+	mgr, _ := newFenceBenchManager(t, fmt.Sprintf("dspendingseq%d", time.Now().UnixNano()), true)
+	api := model.NewApi(mgr)
+	db, err := mgr.Database.DB()
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	live, deleted, deletedAt := commitOutOfOrder(t, ctx, db)
+	tenant := core.WithTenant(ctx, "a")
+	fact := func(id int64, owner string) func() error {
+		return func() error {
+			_, err := api.ApplyDeviceOwnership(tenant, "d", []string{owner}, deletedAt, uint64(id))
+			return err
+		}
+	}
+	report := func(id int64, owner string) func() error {
+		return func() error {
+			u := raceUpdate("d", uint64(id), deletedAt.Add(-time.Second), float64(id))
+			u.Identity.Owners = model.Owners{Anchors: []string{owner}, At: deletedAt.Add(-time.Second)}
+			return api.MergeProjectionBatch(tenant, []model.ProjectionUpdate{u})
+		}
+	}
+	liveFact, deletedFact, deletedReport := fact(live, "customer:live"), fact(deleted, "customer:deleted"), report(deleted, "customer:deleted")
+	for name, arrivals := range map[string][]func() error{
+		"live fact, deleted fact":                 {liveFact, deletedFact},
+		"deleted fact, live fact":                 {deletedFact, liveFact},
+		"live fact, deleted report":               {liveFact, deletedReport},
+		"deleted report, live fact":               {deletedReport, liveFact},
+		"live fact, deleted fact, deleted report": {liveFact, deletedFact, deletedReport},
+		"deleted fact, deleted report, live fact": {deletedFact, deletedReport, liveFact},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, arrive := range arrivals {
+				require.NoError(t, arrive())
+			}
+			require.NoError(t, (&OrphanSweep{Api: api, Source: &sequenceOrphanSource{db: db}}).Run(ctx))
+			var pending []model.PendingOwnership
+			require.NoError(t, api.RDB.DB(tenant).Find(&pending).Error)
+			require.Len(t, pending, 1, "only the live device's fact outlives the sweep")
+			require.Equal(t, live, pending[0].Incarnation)
+
+			require.NoError(t, report(live, "customer:former")())
+			var row model.DeviceState
+			require.NoError(t, api.RDB.DB(tenant).First(&row).Error)
+			require.Equal(t, sql.NullInt64{Int64: live, Valid: true}, row.Incarnation)
+			require.Equal(t, rdb.Anchors{"customer:live"}, row.ScopeAnchors)
+			require.NoError(t, api.RDB.DB(tenant).Find(&pending).Error)
+			require.Empty(t, pending)
+			// The next case starts from nothing.
+			_, err := api.ApplyDeviceDeleted(tenant, "d", uint64(live), time.Now().UTC())
+			require.NoError(t, err)
+			requireProjection(t, api, tenant, "d", 0)
+		})
+	}
 }

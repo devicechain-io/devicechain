@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/presence"
@@ -333,6 +334,9 @@ type Client struct {
 	// to speak and never force-disconnect a node whose rebirth never went out.
 	rebirthPub func(group, node string) bool
 
+	requireRepairGrant bool
+	repairBegin        func(context.Context, CommandWire) (CommandPermit, error)
+
 	// recovery is the set of nodes whose births could not be registered, and the timings it is
 	// worked on; see birthrecovery.go.
 	recovery        birthRecovery
@@ -508,7 +512,12 @@ func NewClient(source config.SparkplugSource, broker Broker, ingester SampleInge
 		c.sessions.EnableReports(source.Commands.WritableMetric)
 	}
 	c.rebirthPub = c.publishRebirth
+	c.setRepairFence(control.Enforced)
 	return c
+}
+
+func (c *Client) setRepairFence(enabled bool) {
+	c.requireRepairGrant, c.sessions.deferRepairMark = enabled, enabled
 }
 
 // Metrics returns the metric set this client updates, so the SERVICE's own wiring can be
@@ -1334,6 +1343,14 @@ func (c *Client) ingest(ids []string, prepare func(ctx context.Context) (*Public
 	if pub == nil {
 		return // definitively dropped by the ingester (counted there)
 	}
+	// Stamp the publication we keep for retries. The async writer only
+	// timestamps its own copy, so a retry would otherwise renew the wait.
+	admitted := time.Now()
+	for i := range pub.Messages {
+		if pub.Messages[i].QueuedAt.IsZero() {
+			pub.Messages[i].QueuedAt = admitted
+		}
+	}
 	c.submit(&publishItem{pub: pub, onDrop: onDrop})
 }
 
@@ -1753,13 +1770,32 @@ func (c *Client) rebirthWorker(ctx context.Context) {
 // account for which nodes it actually asked to speak (a node whose rebirth was dropped
 // must not be force-disconnected for staying silent).
 func (c *Client) publishRebirth(group, node string) bool {
-	target := CommandTarget{Group: group, Node: node}
-	payload, err := rebirthCommand(c.now().UnixMilli())
-	if err != nil {
-		log.Error().Err(err).Str("group", group).Str("node", node).Msg("Failed to encode rebirth command.")
+	if c.requireRepairGrant && c.repairBegin == nil {
+		// Said once, where the issuer is wired, not on every attempt.
 		return false
 	}
-	if err := c.publishCommand(target, payload, nil); err != nil {
+	target := CommandTarget{Group: group, Node: node}
+	var err error
+	if c.requireRepairGrant {
+		c.mu.Lock()
+		ctx := c.runCtx
+		c.mu.Unlock()
+		if ctx == nil {
+			return false
+		}
+		// Automatic repair has no awaiting row. Authorize its exact bytes
+		// after putOnWire has pinned the session.
+		_, err = c.PublishRebirth(ctx, target, func(CommandWire) error { return nil },
+			func(w CommandWire) (CommandPermit, error) { return c.repairBegin(ctx, w) })
+	} else {
+		payload, encodeErr := rebirthCommand(c.now().UnixMilli())
+		if encodeErr != nil {
+			log.Error().Err(encodeErr).Str("group", group).Str("node", node).Msg("Failed to encode rebirth command.")
+			return false
+		}
+		err = c.publishCommand(target, payload, nil)
+	}
+	if err != nil {
 		if errors.Is(err, errCommandNotConnected) {
 			log.Warn().Str("tenant", c.tenant).Str("group", group).Str("node", node).Msg("Not connected; dropping rebirth command.")
 		} else {
@@ -1777,6 +1813,9 @@ func (c *Client) publishRebirth(group, node string) bool {
 // errCommandNotConnected: the Host has no live broker session to publish a command on.
 var errCommandNotConnected = errors.New("no live broker session to publish a command on")
 
+// errCommandStartExpired is a guarded send whose start deadline passed before the publish.
+var errCommandStartExpired = errors.New("the command's start deadline passed before the publish")
+
 // publishCommand puts one encoded NCMD/DCMD payload on the wire, on the Host Application session
 // this Client already holds. The topic comes from the target (node -> NCMD, device -> DCMD:
 // [tck-id-topics-ncmd-topic], [tck-id-topics-dcmd-topic]); the delivery flags are the spec's
@@ -1786,12 +1825,23 @@ var errCommandNotConnected = errors.New("no live broker session to publish a com
 // onWire, when non-nil, records the command after the connectivity check and immediately before
 // Publish, so even session loss reported inside Publish sees the record.
 func (c *Client) publishCommand(target CommandTarget, payload []byte, onWire func()) error {
+	return publishOnCommandClient(c.commandClient(), target, payload, onWire)
+}
+
+func (c *Client) commandClient() mqtt.Client {
 	c.mu.Lock()
-	client := c.mc
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	return c.mc
+}
+
+func publishOnCommandClient(client mqtt.Client, target CommandTarget, payload []byte, onWire func()) error {
 	if client == nil || !client.IsConnected() {
 		return errCommandNotConnected
 	}
+	return writeCommand(client, target, payload, onWire)
+}
+
+func writeCommand(client mqtt.Client, target CommandTarget, payload []byte, onWire func()) error {
 	if onWire != nil {
 		onWire()
 	}

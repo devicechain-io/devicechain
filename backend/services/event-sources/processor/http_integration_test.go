@@ -25,6 +25,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/integrationcodec"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/sourcelimit"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -361,31 +362,41 @@ func TestDeviceRejectionInvalidatesCachedDeviceAndPendingDecoderLookup(t *testin
 			release := sync.OnceFunc(func() { close(d.release) })
 			defer release()
 			h.route.Decoders = integration.NewDecoders(d, integration.DecoderConfig{})
-			done := make(chan error, 1)
-			go func() {
-				_, err := h.route.Decoders.Lookup(t.Context(), "acme", "cs", goodBearer, "meter")
-				done <- err
-			}()
-			<-d.entered
+			h.backend.resolve = func(string, string) (integration.Resolution, error) {
+				return integration.Resolution{Outcome: integration.Resolved, DeviceToken: "dev", DeviceTypeToken: "meter"}, nil
+			}
+			pendingBody := fixtureBody(t, "chirpstack/up_decoded.json")
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() { done <- h.post(csPath+upQuery, goodBearer, pendingBody) }()
+			select {
+			case <-d.entered:
+			case rec := <-done:
+				t.Fatalf("the pending request answered before the decoder lookup: %d %s", rec.Code, rec.Body.String())
+			}
 
 			h.backend.resolve = func(string, string) (integration.Resolution, error) {
 				return integration.Resolution{Outcome: integration.Unauthenticated}, nil
 			}
-			rec := h.post(csPath+tc.query, goodBearer, fixtureBody(t, tc.fixture))
+			body := strings.ReplaceAll(fixtureBody(t, tc.fixture), "0101010101010101", "0303030303030303")
+			rec := h.post(csPath+tc.query, goodBearer, body)
 			require.Equal(t, http.StatusUnauthorized, rec.Code)
 			require.Equal(t, "Bearer", rec.Header().Get("WWW-Authenticate"))
 			require.True(t, h.route.Auth.WouldAsk("acme", "cs", goodBearer))
+			release()
+			pending := <-done
+			require.Equal(t, http.StatusServiceUnavailable, pending.Code)
+			require.Equal(t, "device lookup is unavailable; retry later\n", pending.Body.String())
+			require.Empty(t, pending.Header().Get("WWW-Authenticate"))
 			require.Empty(t, sink.reports)
 			h.nothingPublished()
-			release()
-			require.NoError(t, <-done)
 
-			// The replacement credential sees no decoder. Reusing the pending
-			// plan would send a raw uplink and charge its maximum instead.
+			// The old credential lost its cached device. The replacement must
+			// independently resolve the device and see its own decoder plan.
 			h.backend.good = "replacement-" + goodBearer
 			h.backend.resolve = func(string, string) (integration.Resolution, error) {
 				return integration.Resolution{Outcome: integration.Resolved, DeviceToken: "dev", DeviceTypeToken: "meter"}, nil
 			}
+			require.False(t, resolveOther(goodBearer).Cached)
 			again := resolveOther(h.backend.good)
 			require.False(t, again.Cached)
 			require.Equal(t, "dev", again.DeviceToken, "the replacement credential must resolve the other device again")
@@ -397,6 +408,63 @@ func TestDeviceRejectionInvalidatesCachedDeviceAndPendingDecoderLookup(t *testin
 			require.Equal(t, []int{len(readings)}, h.chargedCounts())
 		})
 	}
+}
+
+func TestRotationPreservesReplacementUplinkAndAck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newRouteHarness(t)
+		sink := withReportSink(h)
+		ack := fixtureBody(t, "chirpstack/ack.json")
+		up := fixtureBody(t, "chirpstack/up_decoded.json")
+		const old = "old-" + goodBearer
+		h.backend.good = old
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		h.route.Decoders = integration.NewDecoders(rotatingDecoder{make(chan struct{}), release}, integration.DecoderConfig{})
+
+		// The old ack has passed authentication but its device answer is delayed.
+		h.backend.resolve = func(string, string) (integration.Resolution, error) {
+			<-release
+			return integration.Resolution{Outcome: integration.Resolved, DeviceToken: "former"}, nil
+		}
+		var pending, replacement, uplink *httptest.ResponseRecorder
+		go func() { pending = h.post(csPath+"?event=ack", old, ack) }()
+		synctest.Wait()
+
+		// Hold the new ack on the same device and the new uplink on its decoder.
+		h.backend.good = goodBearer
+		h.backend.resolve = func(_, value string) (integration.Resolution, error) {
+			switch value {
+			case "0101010101010101":
+				<-release
+			case "0303030303030303":
+				return integration.Resolution{Outcome: integration.Unauthenticated}, nil
+			}
+			return integration.Resolution{Outcome: integration.Resolved, DeviceToken: "current", DeviceTypeToken: "meter"}, nil
+		}
+		go func() { replacement = h.post(csPath+"?event=ack", goodBearer, ack) }()
+		other := strings.ReplaceAll(up, "0101010101010101", "0202020202020202")
+		go func() { uplink = h.post(csPath+upQuery, goodBearer, other) }()
+		synctest.Wait()
+		require.Nil(t, pending)
+		require.Nil(t, replacement)
+		require.Nil(t, uplink)
+
+		// A different device exposes the rotation while the old pre-check is fresh.
+		refused := h.post(csPath+upQuery, old, strings.ReplaceAll(up, "0101010101010101", "0303030303030303"))
+		unblock()
+		synctest.Wait()
+		require.Equal(t, http.StatusUnauthorized, refused.Code)
+		require.EqualValues(t, 2, h.backend.authCalls.Load())
+		assert.Equal(t, http.StatusServiceUnavailable, pending.Code, "old ack")
+		assert.Equal(t, http.StatusAccepted, replacement.Code, "replacement ack")
+		assert.Equal(t, http.StatusAccepted, uplink.Code, "replacement uplink")
+		require.Len(t, sink.reports, 1)
+		require.True(t, sink.reports[0].Acknowledged)
+		require.Equal(t, "current", sink.reports[0].DeviceToken)
+		require.Equal(t, []byte("sealed|acme|cs|"+goodBearer), h.published1().event.SealedIntegrationToken)
+	})
 }
 
 func TestLinkMetricsAreStoredWhenTheIntegrationAsksForThem(t *testing.T) {

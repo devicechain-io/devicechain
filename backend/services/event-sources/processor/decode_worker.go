@@ -43,11 +43,17 @@ type rawMessage struct {
 	// builds it because only the source knows which stream, and which incarnation of it,
 	// the sequence belongs to.
 	dedupID string
-	// receivedAt is the broker time the capture stream stored the message: when the
-	// platform received it. It becomes the event's ProcessedTime, and the OccurredTime
+	// appendedAt is when the message was written to the stream it was read from, which the
+	// per-device allowance meters by, as the message stage does. Set by the gateway source only.
+	appendedAt time.Time
+	// receivedAt is the broker time the capture stream stored the message (or the earlier time
+	// a forwarder states, see receiptTime): when the platform received it. It becomes the event's ProcessedTime, and the OccurredTime
 	// of an event that reports none, and it is identical on every redelivery. Zero for
 	// a transport with none (the external-broker MQTT source), read as now.
 	receivedAt time.Time
+	// Local admission to the external MQTT queue. Separate from receivedAt
+	// so it cannot change event time or the reading limiter.
+	queuedAt time.Time
 	// meterAt is the send time the message stage metered this message at (see meterTimeAt):
 	// the capture append time when the message was BACKLOG, zero (now) when it was live.
 	// The reading stage is charged at the same time, so both stages route one message to
@@ -143,6 +149,16 @@ func Inline(decoded func(string, string, *model.UnresolvedEvent, interface{}, st
 	}
 }
 
+// queuedDecodeError carries the external MQTT admission through the shared
+// failed-decode callback without changing how the cause is classified.
+type queuedDecodeError struct {
+	error
+	admitted time.Time
+}
+
+func (e queuedDecodeError) Unwrap() error       { return e.error }
+func (e queuedDecodeError) QueuedAt() time.Time { return e.admitted }
+
 // Worker used to decode event payloads.
 type DecodeWorker struct {
 	WorkerId    int
@@ -162,6 +178,7 @@ type DecodeWorker struct {
 	// with its cause, never decoded as an envelope and never dropped without a word.
 	Uplinks      *uplinkRunner
 	liveReadings LiveReadingSpend
+	queueExpired func(string, error)
 }
 
 // Create a new decode worker. A nil readings panics: a worker built without the reading
@@ -220,6 +237,15 @@ func (wrk *DecodeWorker) Process() {
 				}
 			}
 			event, payload, err := wrk.Decoder.Decode(raw.payload, raw.receivedAt)
+			if !raw.queuedAt.IsZero() && messaging.PublishQueueExpired(raw.queuedAt) {
+				// Even an invalid payload must not escape on failed-decode.
+				if wrk.queueExpired != nil {
+					wrk.queueExpired(wrk.SourceId, context.DeadlineExceeded)
+				}
+				log.Error().Str("source", wrk.SourceId).Str("tenant", raw.tenant).Msg("Discarding expired external MQTT message")
+				raw.settle(context.DeadlineExceeded)
+				continue
+			}
 			if event != nil && span != nil {
 				event.TraceContext = traceCtx
 			}
@@ -248,6 +274,9 @@ func (wrk *DecodeWorker) Process() {
 				//
 				// When that route ITSELF fails the message is still unhandled, but it is
 				// marked so the source does not re-attempt a route that has just failed.
+				if !raw.queuedAt.IsZero() {
+					err = queuedDecodeError{error: err, admitted: raw.queuedAt}
+				}
 				if routeErr := wrk.Failed(wrk.SourceId, raw.tenant, raw.payload, err); routeErr != nil {
 					raw.settle(fmt.Errorf("%w: %w", ErrDeadLetterUnavailable, routeErr))
 				} else {
@@ -269,6 +298,7 @@ func (wrk *DecodeWorker) Process() {
 					event.ReadingAdmission = raw.readingAdmission
 					wrk.liveReadings.bind(event, raw.tenant, wrk.SourceId, readingsOf(payload))
 				}
+				event.PublishQueuedAt = raw.queuedAt
 				wrk.Callback(wrk.SourceId, raw.tenant, event, payload, raw.dedupID, raw.settle)
 			}
 		} else {
@@ -328,5 +358,9 @@ func (raw rawMessage) chargeDeviceReadings(readings int) bool {
 	if raw.redelivery {
 		return true
 	}
-	return raw.shares.allowReadings(raw.tenant, raw.assertion.gateway, raw.device, raw.stream, raw.receivedAt, readings)
+	at := raw.appendedAt
+	if at.IsZero() {
+		at = raw.receivedAt
+	}
+	return raw.shares.allowReadings(raw.tenant, raw.assertion.gateway, raw.device, raw.stream, at, readings)
 }

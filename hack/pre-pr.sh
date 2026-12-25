@@ -20,21 +20,26 @@
 #   hack/pre-pr.sh --list          the checks, their CI job and what selects them
 #   hack/pre-pr.sh --base REF      diff against REF instead of origin/main
 #   hack/pre-pr.sh --require-all   a SKIPPED check (missing tool) fails the run
+#   hack/pre-pr.sh --select        print the checks the diff selects (one per line), run none
+#   hack/pre-pr.sh --selection-test  prove the diff-to-checks selection on three throwaway git trees
 #   hack/pre-pr.sh --self-test     plant one defect per cheap check in a temp copy, prove it goes red
+#   DC_PREPR_TIMEOUT=10m           per check, including tool probes (positive Go duration)
 #
+# Running checks requires Go to build the process-tree supervisor once per run.
 # What changed = `git diff --name-only <merge-base of REF and HEAD>..HEAD`, plus staged and
 # unstaged edits, plus untracked files that are not ignored. A guard's own --self-test runs
 # when that guard (or what it builds) changed, and under --all. With no git metadata (the
 # mcp-gate container mounts a worktree whose .git points at a host path) every check is
 # selected, without the guard self-tests, and the script says so.
 #
-# A check whose tool is missing (helm, node, shellcheck, PyYAML, release tags...) is SKIPPED
+# A check whose tool is missing (helm, node, shellcheck, release tags...) is SKIPPED
 # with the reason on its own line and named again in the summary as NOT verified. A skip is
 # not a pass: CI will still run it. Pass --require-all to make a skip fail the run.
+# A selected YAML check fails if no Python can import PyYAML.
 #
-# Platform notes: fleet-release-plans needs a Linux network namespace. The bare-table and
-# index-helper guards' --self-tests (run only when that guard or rdbguard changes, or under
-# --all) also skip on Windows. Needs no network beyond what CI's own
+# Platform notes: fleet-release-plans needs a Linux network namespace. The bare-table,
+# index-helper and lifecycle-phase guards' --self-tests (run only when the guard or its
+# analyzer changes, or under --all) also skip on Windows. Needs no network beyond what CI's own
 # commands need (Go module downloads into your module cache, when it is cold).
 set -euo pipefail
 
@@ -68,13 +73,16 @@ index-helper-callers|data-access|go|^(backend|deploy)/.*\.go$|^backend/tools/rdb
 rejection-code-labels|data-access|go|^backend/services/command-delivery/|^backend/core/.*\.go$|^hack/check-rejection-code-labels\.sh$
 partial-update-guards|data-access|go|^backend/.*\.go$|\.(graphql|graphqls)$|^hack/check-partial-update-guards\.sh$
 core-repo-scanners|go (backend/core): core/test *_repo_test.go|go|^(backend|deploy)/.*\.go$|^backend/.*/go\.mod$|^go\.work$
+service-scanners|go (backend/services): repo-wide scan tests that live inside a service module|go|^backend/.*\.go$|^hack/pre-pr\.sh$
 mint-skew|self-tests: service-token ceiling release skew|go git-history|^backend/.*\.go$
+served-codes|go (backend/core): userclient lists every served refusal code|go|^backend/(core|services)/.*\.go$
 apiprobe|go (backend/tools/apiprobe): read/table sweep coverage|go|^backend/(core|services|fleet)/.*\.(go|graphql|graphqls)$|^backend/tools/apiprobe/
 tenant-purge|go (backend/core/tenantpurge + backend/tools/migrationdiff)|go|^backend/(core|services|fleet)/.*\.go$|^backend/tools/migrationdiff/
+rdbguard-golden|go (backend/tools/rdbguard): its tests read the frozen golden schemas|go|^backend/tools/rdbguard/|^backend/tools/migrationdiff/golden/
 f6s-build|migrations: bulk-change tagged build and vet|go python3|^backend/(core|services/device-management)/|^hack/(f6s-pg-controls\.py|migration-diff\.sh)$|^go\.work$
 docsgql|docs: GraphQL examples + sdldesc coverage; go (backend/tools/docsgql)|go|\.(graphql|graphqls)$|^docs/|^backend/tools/docsgql/|^backend/.*decoder.*\.go$
 published-sdl|frontend: codegen drift (published-sdl.mjs --check)|node|\.(graphql|graphqls)$|^frontend/apps/console/(scripts/published-sdl\.mjs|public/published-sdl/)
-ci-select|discover: leg selection self-tests and tables|python3 go git|^backend/.*\.go$|/go\.mod$|^go\.work$|^hack/(ci-select\.py|go-leg\.sh)$|^\.github/workflows/
+ci-select|discover: leg selection self-tests and tables|python3 go git|^backend/.*\.go$|/go\.mod$|^go\.work$|^hack/(ci-select\.py|go-leg\.sh|lib/claims-fixture\.sh|claims-fixture-tests\.txt)$|^\.github/workflows/
 release-notes|docs: release-notes fragments|python3|^docs/release-notes/|^hack/(assemble-release-notes\.py|test_assemble_release_notes\.py)$
 docs-adr-refs|docs: no ADR references in published docs|go|^docs/|^deploy/helm/|^sdks/|^frontend/|(^|/)README\.md$|^hack/check-docs-adr-refs\.sh$
 release-highlights|docs: no ADR references in the published release highlights|jq|^\.github/release-highlights\.json$|^hack/check-release-highlights\.sh$
@@ -82,32 +90,37 @@ docs-locale-parity|docs: locale parity + structure parity|node|^docs/|^hack/chec
 alert-runbooks|docs: every shipped alert links to its runbook entry|helm yaml|^deploy/helm/|^docs/|^hack/check-alert-runbooks\.sh$
 dashboards|helm: dashboards parse and name real series|helm yaml|^deploy/helm/|^backend/.*\.go$|^hack/check-dashboards\.sh$
 egress-ranges|helm: egress deny-list drift check|helm go|^deploy/helm/|^backend/core/egress/|^hack/check-egress-ranges\.sh$
+chart-render-tests|go (backend/cli / bootstrap): tests that render the chart, without the API-server ones|go|^deploy/helm/|^backend/cli/bootstrap/
 helm|helm: helm lint + a render with a throwaway root key|helm openssl|^deploy/helm/
 shellcheck|actions: shellcheck every tracked script, refuse early-closing pipes|shellcheck git|\.sh$|^hack/shellcheck\.sh$
 credential-compare|http-routing: no secret compare outside core/credential (credguard)|go|^(backend|deploy)/.*\.go$|^backend/tools/credguard/|^hack/check-credential-compare\.sh$
-shared-patterns|http-routing: shared-helper catalog (PATTERNS.md + skill) current|go|^backend/.*\.go$|^backend/tools/patterns/|^\.claude/skills/devicechain-shared-patterns/|^hack/(check-shared-patterns\.sh|shared-patterns-baseline\.txt)$
+shared-patterns|http-routing: shared-helper catalog and practice references current|go|^backend/.*\.go$|^backend/tools/patterns/|^backend/(PRACTICES\.md|core/PATTERNS\.md)$|^\.claude/skills/devicechain-shared-patterns/|^hack/(check-shared-patterns\.sh|shared-patterns-baseline\.txt)$
 reuse-helpers|http-routing: no re-invented duration / sleep-sync / IN-list helper in new code|go|^backend/.*\.go$|^backend/tools/patterns/|^hack/(check-reuse-helpers\.sh|reuse-lint-allowlist\.txt)$
 default-servemux|http-routing: no registration on http.DefaultServeMux (muxguard)|go|^(backend|deploy)/.*\.go$|^backend/tools/muxguard/|^hack/check-default-servemux\.sh$
+lifecycle-phase|http-routing: nothing constructed in the wrong lifecycle phase, every Start has a Stop (phaseguard)|go|^backend/.*\.go$|^backend/tools/phaseguard/|^hack/check-lifecycle-phase\.sh$
 redlines|http-routing: declarative-only and remediation red lines|go|^(backend|deploy)/.*\.go$|(^|/)go\.(mod|sum|work)$|^hack/check-redlines\.sh$
 mojibake|http-routing: no cp1252 mojibake in tracked text|git|\.(go|md|mdx|ts|tsx|js|mjs|json|ya?ml|sh|py|graphql|graphqls|cs|txt)$|^hack/check-mojibake\.sh$
-duplicate-indexes|migrations: no duplicate index in a golden schema|git|^backend/.*(golden|schema|migrat|baseline).*|^hack/check-duplicate-indexes\.sh$
+duplicate-indexes|migrations: no duplicate index in a golden schema|git python3|^backend/.*(golden|schema|migrat|baseline).*|^hack/check-duplicate-indexes\.sh$
 action-pins|actions: every action reference pinned to a SHA|git|^\.github/|^hack/check-action-pins\.sh$
-go-test-timeouts|actions: every go test has an explicit -timeout below its job's timeout-minutes|git|^\.github/workflows/|^hack/
-image-pins|actions: every image a script pulls pinned by digest|git|\.sh$|^\.github/|^hack/check-image-pins\.sh$
+workflow-script-modes|actions: every hack/ script a workflow runs directly is executable|git python3|^\.github/|^hack/
+go-test-timeouts|actions: every go test has an explicit -timeout below its job's timeout-minutes|git yaml|^\.github/workflows/|^hack/
+image-pins|actions: every image a script pulls pinned by digest|git yaml|\.sh$|^\.github/|^hack/check-image-pins\.sh$
 loadtest-l3-tenants|actions: load-test gate tenant count|git|^\.github/workflows/|^hack/check-loadtest-l3-tenants\.sh$
 osm-tile-policy|actions: the console keeps sending a Referer for map tiles|git|^frontend/|^hack/check-osm-tile-policy\.sh$
-ci-gate-complete|actions: ci-complete lists every other job|git|^\.github/workflows/ci\.yml$|^hack/check-ci-gate-complete\.sh$
-go-version-source|actions: every setup-go step takes its version from go.work|git|^\.github/|^go\.work$|^hack/check-go-version-source\.sh$
-upgrade-gate-paths|actions: the upgrade-drill path rule|git|^\.github/workflows/upgrade-gate\.yml$|^hack/check-upgrade-gate-paths\.sh$
+ci-gate-complete|actions: ci-complete lists every other job|git yaml|^\.github/workflows/ci\.yml$|^hack/check-ci-gate-complete\.sh$
+go-version-source|actions: every setup-go step takes its version from go.work|git yaml|^\.github/|^go\.work$|^hack/check-go-version-source\.sh$
+upgrade-gate-paths|actions: the upgrade-drill path rule|git yaml|^\.github/workflows/upgrade-gate\.yml$|^hack/check-upgrade-gate-paths\.sh$
 unity-metas|sim-traffic, demo-platform, demo-hud, towerpulse-model, harborpulse-model: committed .meta for every Unity asset|git|^(demos|sdks)/|^hack/check-unity-metas\.sh$
 docs-alert-coverage|docs: every shipped alert is named in every locale|git|^deploy/helm/|^docs/|^hack/check-docs-alert-coverage\.sh$
 transport-matrix|docs: transport capability matrix cells match the conformance results|git|^docs/|^hack/check-transport-matrix\.sh$
 dependabot-modules|self-tests: Dependabot covers every workspace module|git|^\.github/dependabot\.yml$|^go\.work$|/go\.mod$|^hack/check-dependabot-modules\.sh$
+go-mod-tidy|go: every module's go.mod and go.sum tidy on their own (all modules, so a dependent of a changed module is judged)|go|/go\.(mod|sum)$|^go\.work$|^hack/check-go-mod-tidy\.sh$|^<go-imports-changed>$
+license-headers|license: SPDX header on every source file (addlicense, one ignore list shared with CI)|addlicense|^(backend|sdks|demos|examples)/|^hack/(check-license-headers\.sh|license-header\.txt)$
 evidence-pack-workflow|self-tests: evidence-pack workflow properties|git|^\.github/workflows/evidence-pack\.yml$|^hack/check-evidence-pack-workflow\.sh$
-oauth-discovery-routing|helm: OAuth discovery routing and issuer derivation|helm go|^deploy/helm/|^hack/check-oauth-discovery-routing\.sh$
+oauth-discovery-routing|helm: OAuth discovery routing and issuer derivation|helm go yaml|^deploy/helm/|^hack/check-oauth-discovery-routing\.sh$
 profile-workloads|helm: the workloads each profile renders|helm|^deploy/helm/|^hack/(check-profile-workloads\.sh|testdata/profile-workloads\.txt)$
 sparkplug-commands-chart|helm: Sparkplug command flag derivation|helm|^deploy/helm/|^hack/check-sparkplug-commands-chart\.sh$
-cnpg-chart-schema|helm: rendered CloudNativePG chart against the real CRD schemas|helm|^deploy/opentofu/modules/cnpg-cluster/|^hack/check-cnpg-chart-schema\.sh$
+cnpg-chart-schema|helm: rendered CloudNativePG chart against the real CRD schemas|helm yaml|^deploy/opentofu/modules/cnpg-cluster/|^hack/check-cnpg-chart-schema\.sh$
 broker-version-skew|opentofu: one nats-server version everywhere|go|^backend/broker/|^deploy/|/go\.mod$|^hack/check-broker-version-skew\.sh$
 chart-pins|opentofu: third-party charts pinned to an exact version|git|^deploy/opentofu/|^hack/check-chart-pins(-self-test)?\.sh$
 helm-release-history|opentofu: every helm_release bounds its history|git|^deploy/opentofu/|^hack/check-helm-release-history\.sh$
@@ -115,14 +128,16 @@ nats-config-adoption|opentofu: NATS config changes reach the running broker|git|
 tofu-destroy-outputs|opentofu: destroy output notice|tofu|^deploy/opentofu/|^hack/check-tofu-destroy-outputs\.sh$
 security-txt|supply-chain guards: security.txt valid and not near expiry|git|^docs/static/\.well-known/|^hack/check-security-txt\.sh$
 graphql-compat|api-compat: served GraphQL schemas against the release baseline|go git-history|\.(graphql|graphqls)$|^hack/check-graphql-compat\.sh$
-deprecation-window|api-compat: deprecation windows|go git-history|\.(graphql|graphqls)$|^hack/check-deprecation-window\.sh$
+release-baselines|api-compat: release baseline refresh self-test|python3|^hack/((test-)?refresh-release-baselines\.sh|release-baselines/|previous-release-sdl\.sh|api-baseline\.sh|capture-fleet-release-state\.sh|check-fleet-release-plans\.sh)
+deprecation-window|api-compat: deprecation windows|go git-history python3|\.(graphql|graphqls)$|^hack/(check-deprecation-window\.sh|deprecation-window\.py|deprecation-evidence\.tsv|api-declared-breaks\.sh)$|^frontend/api/breaks\.txt$|^backend/tools/docsgql/(sdlcompat|apicompat/[^/]+)/breaks\.txt$|^sdks/csharp/src/DeviceChain\.Sdk/PublicAPI\.Unshipped\.txt$
 csharp-api|api-compat: C# SDK public surface against the release baseline|dotnet git-history|^sdks/csharp/|^hack/check-csharp-api\.sh$
 unity-shared-sources|sim-traffic: Unity package source rules shared with the dotnet sidecar|git|^demos/shared/io\.devicechain\.sim-traffic/|^hack/check-unity-shared-sources\.sh$
-gke-extraction-plans|opentofu: GKE extraction no-op plan gate|tofu|^deploy/(gke|opentofu)/|^hack/check-gke-extraction-plans\.sh$
+gke-extraction-plans|opentofu: GKE extraction no-op plan gate|tofu python3|^deploy/(gke|opentofu)/|^hack/check-gke-extraction-plans\.sh$
 fleet-release-plans|opentofu: fleet prior-release no-op plans|linux tofu python3 go git|^deploy/(fleet/|opentofu/modules/gke-cluster/|internal/fleetrelease/)|^hack/(fixtures/fleet-release-state/|(check-fleet-release-plans|capture-fleet-release-state|api-baseline|changelog-base|tofu-roots)\.sh$)|^\.github/workflows/ci\.yml$
 perf-wallclock|perf and integration inventory guards|python3 git|_test\.go$|^\.github/workflows/(perf|ci|release)\.yml$|^hack/(check-no-untagged-wallclock\.(py|sh)|wallclock-allowlist\.txt|ci-test-inventory(-selftest)?\.py|check-perf-count\.sh|integration-tests\.sh|list-services\.sh)$
+stamped-selftest|self-tests: Stamped release workflow and jq self-test|python3 jq git|^hack/(stamped-candidate(-selftest)?\.py|stamped-candidate(-selftest)?\.sh|release-cli-candidate\.sh|upgrade-rig\.sh|lib/provider-console-receipt\.jq|lib/provider-console-evidence\.jq|lib/candidate-jobs\.jq|lib/upgrade-v20\.sh|instance-storage-rewrite-rig\.sh|bulk-change-f6l\.sh|intent-rig\.sh)$|^\.github/workflows/(ci|release)\.yml$|^backend/cli/internal/v118rig/testdata/
 pre-pr-coverage|self-tests: every CI guard runs here or is excluded with a reason|python3|^\.github/workflows/|^hack/(pre-pr\.sh|check-pre-pr-coverage\.py)$
-actionlint|actions: actionlint (with shellcheck)|actionlint shellcheck|^\.github/workflows/
+actionlint|actions: actionlint (with shellcheck)|actionlint|^\.github/workflows/
 EOF
 )
 # The two regexes above are spelled out inline in the table, which is what is matched; the
@@ -149,8 +164,6 @@ check-ko-base-pin.sh|its liveness half needs a gh token and the bump workflow's 
 check-fleetpg-count.sh|a stdin filter over a real-Postgres `go test -tags fleetpg -json` stream (needs DC_FLEET_PG_DSN); CI runs it inside hack/migration-diff.sh verify
 check-no-silent-skips.sh|a stdin filter over a go test -json stream, run after every go leg; there is no stream to filter here
 check-go-work-sum.sh|per-module and resolves modules over the network; the full sweep in CLAUDE.md runs it
-check-go-mod-tidy.sh|per-module GOWORK=off resolve over the network; the full sweep in CLAUDE.md runs it
-check-lifecycle-phase.sh|type-checks the whole workspace (~70s) and fails on the examples/ota-device import graph under Git Bash on Windows; CI runs it on Linux
 check-subscribe-confirmed.sh|analyzer over every workspace module, over 100s in Git Bash; CI runs it on Linux
 check-docs-drafts-rot.sh|walks the git history of every draft, over 100s in Git Bash; CI runs it on Linux
 check-prometheus-rules.sh|promtool rule tests for every alert, over 100s in Git Bash; CI runs it on Linux
@@ -181,20 +194,43 @@ changed() { # <regex>: did the branch touch a path matching it?
 }
 
 collect_changed() { # <base ref>; prints the file list, or fails when git cannot answer
-  local base mb
+  local base mb imports
   base="$1"
   git rev-parse --git-dir >/dev/null 2>&1 || return 1
   git rev-parse --verify --quiet "$base^{commit}" >/dev/null || return 1
   mb="$(git merge-base "$base" HEAD)" || return 1
+  # Three outcomes, kept apart: 0 changed (add the marker), 1 not changed (still a success here),
+  # 2 git failed (this function fails, as its comment promises). A bare `a && echo` as the last
+  # command of the group below would turn "not changed" into the group's, and so the pipeline's,
+  # failure, and the caller would then run EVERY check.
+  imports=0
+  go_imports_changed "$mb" || imports=$?
+  [ "$imports" -le 1 ] || return 1
   {
     git diff --name-only "$mb" HEAD
     git diff --name-only HEAD
     git ls-files --others --exclude-standard
+    if [ "$imports" = 0 ]; then echo '<go-imports-changed>'; fi
   } | sort -u
 }
 
+# Did the branch add, drop or alter a Go import, or add a Go file? A new import in a shared module
+# (backend/core) leaves the go.mod of a DEPENDENT module stale without touching it, and no path
+# regex sees that. Cheaper than running tidy on every .go edit: only an import-shaped line (a
+# bare quoted path, with or without an alias) in the diff, or a new .go file, selects it.
+go_imports_changed() { # <merge base>; 0 changed, 1 not changed, 2 git could not answer
+  local lines added untracked
+  lines="$(git diff -U0 "$1" -- '*.go')" || return 2
+  grep -Eq '^[-+][[:space:]]*(import[[:space:]]+)?([A-Za-z_.][A-Za-z0-9_]*[[:space:]]+)?"[^"]+"[[:space:]]*$' <<<"$lines" && return 0
+  added="$(git diff --name-only --diff-filter=A "$1" -- '*.go')" || return 2
+  [ -n "$added" ] && return 0
+  untracked="$(git ls-files --others --exclude-standard -- '*.go')" || return 2
+  [ -z "$untracked" ] || return 0
+  return 1
+}
+
 # ---------------------------------------------------------------------------------------
-# Requirements. Prints the first unmet one with why; prints nothing when all are met.
+# Requirements. Prints the first skip reason and selects the tools each check needs.
 # ---------------------------------------------------------------------------------------
 ACTIONLINT=""
 find_actionlint() {
@@ -208,16 +244,55 @@ find_actionlint() {
   [ -n "$ACTIONLINT" ]
 }
 
-unmet() { # <needs...>
-  local n
+# addlicense on PATH, or in GOPATH/bin (put on PATH for the check, which only runs the binary).
+find_addlicense() {
+  local bin
+  command -v addlicense >/dev/null 2>&1 && return 0
+  command -v go >/dev/null 2>&1 || return 1
+  bin="$(go env GOPATH 2>/dev/null)/bin"
+  for f in "$bin/addlicense" "$bin/addlicense.exe"; do
+    [ -x "$f" ] && { export PATH="$bin:$PATH"; return 0; }
+  done
+  return 1
+}
+
+find_python() { # <module to import>
+  local probe="import $1" candidate
+  while IFS= read -r candidate; do
+    case "${candidate,,}" in */windowsapps/* | *\\windowsapps\\*) continue ;; esac
+    if "$candidate" -I -c "$probe" </dev/null >/dev/null 2>&1; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done < <(
+    if [ -n "${PYTHON:-}" ]; then type -P -- "$PYTHON" || :; fi
+    if is_windows; then type -aP python3 python || :; else type -P python3 || :; fi
+  )
+  if is_windows && candidate="$(py -3 -I -c "$probe; import sys; print(sys.executable)" </dev/null 2>/dev/null)"; then
+    printf '%s\n' "${candidate%$'\r'}"
+    return 0
+  fi
+  return 1
+}
+
+unmet() { # <needs...>; stdout is the skip reason, a hard prerequisite failure goes to stderr
+  local n module interpreter
   for n in "$@"; do
     case "$n" in
       go | node | helm | shellcheck | openssl | jq | tofu | dotnet)
         command -v "$n" >/dev/null 2>&1 || { echo "$n is not on PATH"; return; } ;;
-      python3)
-        python3 -c 'import sys' >/dev/null 2>&1 || { echo "python3 is not runnable"; return; } ;;
-      yaml)
-        python3 -c 'import yaml' >/dev/null 2>&1 || { echo "python3 has no PyYAML (pip install pyyaml)"; return; } ;;
+      python3 | yaml)
+        module=sys
+        if [ "$n" = yaml ]; then module=yaml; fi
+        if ! interpreter="$(find_python "$module")"; then
+          if [ "$n" = yaml ]; then
+            echo "No Python 3 can import PyYAML. Run 'python -m pip install PyYAML' in your Python environment and set PYTHON to its executable." >&2
+            return 1
+          fi
+          echo "Python 3 is not runnable (set PYTHON to its executable)"
+          return 0
+        fi
+        export PYTHON="$interpreter" ;;
       git)
         git rev-parse --git-dir >/dev/null 2>&1 || { echo "no git metadata (the script enumerates tracked files)"; return; } ;;
       linux)
@@ -230,8 +305,15 @@ unmet() { # <needs...>
           git describe --tags --abbrev=0 --match 'v[0-9]*' >/dev/null 2>&1 \
             || { echo "no release tag reachable (git fetch --tags, or set DC_BASELINE_TAG)"; return; }
         fi ;;
+      addlicense)
+        find_addlicense || { echo "addlicense is not installed (go install github.com/google/addlicense@$(hack/check-license-headers.sh --version))"; return; } ;;
       actionlint)
-        find_actionlint || { echo "actionlint is not installed (go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12)"; return; } ;;
+        if is_windows; then
+          command -v docker >/dev/null 2>&1 || { echo "Docker with Linux containers is required for actionlint on Windows; CI runs this check"; return; }
+        else
+          find_actionlint || { echo "actionlint is not installed (go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12)"; return; }
+          command -v shellcheck >/dev/null 2>&1 || { echo "shellcheck is not on PATH"; return; }
+        fi ;;
       *) echo "unknown requirement $n (a bug in this script)"; return ;;
     esac
   done
@@ -254,7 +336,7 @@ run_inline_id_conditions() {
   selftest_if_changed '^hack/check-inline-id-conditions\.sh$' hack/check-inline-id-conditions.sh --self-test
   hack/check-inline-id-conditions.sh
 }
-# These two guards' self-tests match "file:line" in the finding text, and a Windows temp path
+# These guards' self-tests match "file:line" in the finding text, and a Windows temp path
 # ("C:/Users/...") carries a drive colon the match does not expect, so they fail in Git Bash
 # whatever the tree holds. Skipped there, loudly; CI runs them on Linux.
 linux_only_selftest() { # <regex> <command...>
@@ -303,18 +385,46 @@ run_core_repo_scanners() {
   (cd backend/core && go test -count=1 -timeout 15m -run "^($names)\$" ./test/)
 }
 
+# Repo-wide scan tests that live inside a service module: they walk other services' production Go
+# (a change in update-management can break command-delivery's actuation scan, as #4699 did), so the
+# module's own tests never select them. Run by NAME only; each must print --- PASS, so a rename, a
+# build tag or a -run filter that matches nothing fails here instead of passing with "no tests to
+# run". The list is kept by hand: a new repo-wide scanner inside a service module must be added here.
+run_service_scanners() {
+  local entry dir pkg names out name rc bad=0
+  for entry in \
+    "backend/services/command-delivery|model|TestEveryActuationPathConsultsControlClaims TestAO4EffectEntryPointCoverage TestUnknownCommandSendersNeedReview TestCommandHandoffSiteInventory" \
+    "backend/services/event-sources|processor|TestNothingOutsideTheMarkWritesBrokerAsserted TestNothingOutsideTheMarkWritesTheGatewayOfAnEvent TestNothingOutsideTheIntegrationRouteWritesTheIntegrationMarks TestTheWorkspaceGuardSeesEveryFormOfWrite TestNothingOutsideTheIntegrationPathNamesTheIntegrationUplinkType TestTheIntegrationUplinkGuardSeesEachSpellingAndIgnoresAComment"; do
+    IFS='|' read -r dir pkg names <<<"$entry"
+    rc=0
+    out="$(cd "$dir" && go test -count=1 -timeout 10m -v -run "^($(tr ' ' '|' <<<"$names"))\$" "./$pkg/" 2>&1)" || rc=$?
+    if [ "$rc" != 0 ]; then
+      printf '%s\n' "$out" | tail -40
+      echo "service-scanners: go test failed in $dir/$pkg"
+      return 1
+    fi
+    for name in $names; do
+      grep -q -- "^--- PASS: $name " <<<"$out" || { echo "service-scanners: $name in $dir/$pkg did not run and pass (renamed, skipped or behind a tag?)"; bad=1; }
+    done
+  done
+  [ "$bad" = 0 ]
+}
+
 # The exact self-tests step: GOWORK=off, the four files, against the previous release tag.
 run_mint_skew() {
   (cd backend/core/test && GOWORK=off DC_MINT_SKEW_CHECK=1 go test -count=1 -timeout 15m -v -run '^TestServiceMintSkew' \
     servicemint.go systemcontext.go logsink.go servicemint_skew_repo_test.go)
 }
 
+run_served_codes() { (cd backend/core && go test -count=1 -timeout 15m -run '^TestEveryServedCodeIsKnown$' ./userclient/); }
 run_apiprobe() { (cd backend/tools/apiprobe && go test -count=1 -timeout 15m ./...); }
 
 run_tenant_purge() {
   (cd backend/core && go test -count=1 -timeout 15m ./tenantpurge/...)
   (cd backend/tools/migrationdiff && go test -count=1 -timeout 15m ./...)
 }
+
+run_rdbguard_golden() { (cd backend/tools/rdbguard && go test -count=1 -timeout 15m ./...); }
 
 run_f6s_build() {
   python3 hack/f6s-pg-controls.py --self-test
@@ -337,7 +447,7 @@ run_docsgql() {
 run_published_sdl() { (cd frontend && node apps/console/scripts/published-sdl.mjs --check); }
 
 run_ci_select() {
-  if [ "${PREPR_ALL:-0}" = 1 ] || changed '^hack/(ci-select\.py|go-leg\.sh)$'; then
+  if [ "${PREPR_ALL:-0}" = 1 ] || changed '^hack/(ci-select\.py|go-leg\.sh|lib/claims-fixture\.sh|claims-fixture-tests\.txt)$'; then
     python3 hack/ci-select.py --self-test
     hack/go-leg.sh --self-test
   fi
@@ -404,6 +514,10 @@ run_default_servemux() {
   selftest_if_changed '^hack/check-default-servemux\.sh$' hack/check-default-servemux.sh --self-test
   hack/check-default-servemux.sh
 }
+run_lifecycle_phase() {
+  linux_only_selftest '^(backend/tools/phaseguard/|hack/check-lifecycle-phase\.sh$)' hack/check-lifecycle-phase.sh --self-test
+  hack/check-lifecycle-phase.sh
+}
 run_redlines() {
   selftest_if_changed '^hack/check-redlines\.sh$' hack/check-redlines.sh --self-test
   hack/check-redlines.sh
@@ -416,6 +530,11 @@ run_duplicate_indexes() {
   selftest_if_changed '^hack/check-duplicate-indexes\.sh$' hack/check-duplicate-indexes.sh --self-test
   hack/check-duplicate-indexes.sh
 }
+run_workflow_script_modes() {
+  selftest_if_changed '^hack/check-workflow-script-modes\.sh$' hack/check-workflow-script-modes.sh --self-test
+  hack/check-workflow-script-modes.sh
+}
+
 run_action_pins() {
   selftest_if_changed '^hack/check-action-pins\.sh$' hack/check-action-pins.sh --self-test
   hack/check-action-pins.sh
@@ -478,6 +597,17 @@ run_transport_matrix() {
   selftest_if_changed '^hack/check-transport-matrix\.sh$' hack/check-transport-matrix.sh --self-test
   hack/check-transport-matrix.sh
 }
+# Every module, not just the one whose go.mod changed: a module that replaces a changed one
+# (device-state gaining a requirement, event-processing replacing device-state) goes untidy
+# in ITS go.sum while its own files are untouched. CI judges each module on its own.
+run_go_mod_tidy() {
+  selftest_if_changed '^hack/check-go-mod-tidy\.sh$' hack/check-go-mod-tidy.sh --self-test
+  hack/check-go-mod-tidy.sh
+}
+run_license_headers() {
+  selftest_if_changed '^hack/check-license-headers\.sh$' hack/check-license-headers.sh --self-test
+  hack/check-license-headers.sh
+}
 run_dependabot_modules() {
   selftest_if_changed '^hack/check-dependabot-modules\.sh$' hack/check-dependabot-modules.sh --self-test
   hack/check-dependabot-modules.sh
@@ -514,21 +644,41 @@ run_security_txt() {
   selftest_if_changed '^hack/check-security-txt\.sh$' hack/check-security-txt.sh --self-test
   hack/check-security-txt.sh
 }
+run_release_baselines() {
+  bash hack/test-refresh-release-baselines.sh
+}
+
 run_graphql_compat() {
   selftest_if_changed '^hack/check-graphql-compat\.sh$' hack/check-graphql-compat.sh --self-test
   hack/check-graphql-compat.sh
 }
 run_deprecation_window() {
-  selftest_if_changed '^hack/check-deprecation-window\.sh$' hack/check-deprecation-window.sh --self-test
+  selftest_if_changed '^hack/(check-deprecation-window\.sh|deprecation-window\.py)$' hack/check-deprecation-window.sh --self-test
   hack/check-deprecation-window.sh
 }
 run_csharp_api() {
   selftest_if_changed '^hack/check-csharp-api\.sh$' hack/check-csharp-api.sh --self-test
   hack/check-csharp-api.sh
 }
+run_stamped_selftest() {
+  python3 -I hack/stamped-candidate-selftest.py
+}
+
 run_pre_pr_coverage() {
   python3 -I hack/check-pre-pr-coverage.py --self-test
   python3 -I hack/check-pre-pr-coverage.py
+  bash hack/pre-pr.sh --selection-test
+}
+
+# The bootstrap tests that read or render the chart: a template edit breaks them, and no module
+# gate runs them for a change under deploy/helm. Files built only off Windows hold the tests
+# that need a local API server (KUBEBUILDER_ASSETS), so those stay with CI.
+run_chart_render_tests() {
+  local files names
+  files="$(grep -l 'renderChart' backend/cli/bootstrap/*_test.go | xargs grep -L '^//go:build !windows')"
+  names="$(xargs sed -n -E 's/^func (Test[A-Za-z0-9_]+)\(t \*testing\.T\).*/\1/p' <<<"$files" | sort -u | paste -sd'|' -)"
+  [ -n "$names" ] || { echo "found no chart-rendering tests in backend/cli/bootstrap"; return 1; }
+  (cd backend/cli && go test -count=1 -timeout 8m -run "^($names)\$" ./bootstrap)
 }
 
 run_helm() {
@@ -547,12 +697,9 @@ run_shellcheck() {
   hack/shellcheck.sh
 }
 
-# CI lints every workflow. Here only the changed ones, when the diff is known: an unchanged
-# workflow cannot start failing, and actionlint spawns shellcheck once per run: block, which
-# on Windows takes well over ten minutes for ci.yml alone.
+# CI lints every workflow. Here only the changed ones, when the diff is known.
 run_actionlint() {
-  local files=() f
-  find_actionlint
+  local files=() f sc
   if [ "${PREPR_ALL:-0}" != 1 ] && [ -n "$CHANGED" ]; then
     while IFS= read -r f; do
       [ -f "$f" ] && files+=("$f")
@@ -560,7 +707,18 @@ run_actionlint() {
     [ "${#files[@]}" -gt 0 ] || { echo "no changed workflow file left to lint (deleted only)"; return 0; }
     echo "+ actionlint on the ${#files[@]} changed workflow file(s); CI lints them all"
   fi
-  "$ACTIONLINT" -shellcheck="$(command -v shellcheck)" "${files[@]}"
+  if is_windows; then
+    # v1.7.12 writes each script into the pipe before starting ShellCheck (upstream #651).
+    # A large run: block fills the Windows pipe and stalls. Use the same release with
+    # bundled ShellCheck in a Linux container, as the Windows lane gate does.
+    local image='rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667'
+    MSYS2_ARG_CONV_EXCL='*' docker run --rm --network none \
+      -v "$(cygpath -am "$ROOT"):/repo:ro" -w /repo "$image" \
+      -shellcheck=/usr/local/bin/shellcheck "${files[@]}"
+  else
+    sc="$(command -v shellcheck)"
+    "$ACTIONLINT" -shellcheck="$sc" "${files[@]}"
+  fi
 }
 
 # ---------------------------------------------------------------------------------------
@@ -580,15 +738,57 @@ list_checks() {
   done <<<"$(check_names)"
 }
 
+build_runner() {
+  runner="$logs/prepr.exe"
+  go build -C backend/cli -buildvcs=false -o "$runner" ./internal/prepr </dev/null
+}
+
+# A foreground command delays Bash's traps until it exits. Wait on a coprocess
+# instead. Its stdin is a private cancellation pipe, never the caller's stdin.
+# Keep stdout on the original file (fd 3), not the unread coprocess pipe.
+supervise() {
+  local pid fd interrupted=0 rc=0
+  : >"$logs/skip" || return
+  rm -f "$logs/done" || return
+  coproc { exec "$runner" "$BASH" hack/pre-pr.sh --exec-one "$1" "$logs/skip" "$logs/done" >&3; }
+  pid=$!
+  # shellcheck disable=SC2034 # read by the trap, which closes the private cancellation pipe
+  fd=${COPROC[1]}
+  trap 'exec {fd}>&-; wait "$pid" || :; interrupted=1' INT TERM HUP
+  wait "$pid" || rc=$?
+  trap - INT TERM HUP
+  if [ "$interrupted" = 1 ]; then return 130; fi
+  # A child can end before the check completes even when wait reports success.
+  if [ "$rc" = 0 ] && [ ! -e "$logs/done" ] && [ ! -s "$logs/skip" ]; then
+    echo "check exited before recording completion" >&2
+    return 1
+  fi
+  return "$rc"
+} 3>&1
+
 # Internal: run one check's commands in a fresh bash, so set -e applies inside them (a
 # function invoked under `||` or `if` would run with -e silently off).
-run_one() { # <name>
-  local fn="run_${1//-/_}"
+run_one() { # <name> <skip reason file> <completion file>
+  local fn="run_${1//-/_}" needs=() shim
   CHANGED="${PREPR_CHANGED:-}"
   declare -F "$fn" >/dev/null || { echo "no such check: $1" >&2; exit 2; }
   # Windows Python reads files as cp1252 by default; CI (Linux) is UTF-8. Make the guards agree.
   export PYTHONUTF8=1
+  read -ra needs <<<"$(check_field "$1" 3)"
+  unmet "${needs[@]}" >"$2"
+  if [ -s "$2" ]; then return 0; fi
+  case " ${needs[*]} " in
+    *" python3 "* | *" yaml "*)
+      # Some guards exec python3. A shell function alone does not reach them.
+      if [ "$PYTHON" != "$(type -P python3 || :)" ]; then
+        shim="$(dirname "$2")"
+        printf '%s\n' '#!/usr/bin/env bash' 'exec "$PYTHON" "$@"' >"$shim/python3"
+        chmod +x "$shim/python3"
+        export PATH="$shim:$PATH"
+      fi ;;
+  esac
   "$fn"
+  : >"$3"
 }
 
 hint_for() { # <log>: one line of help for the failures that are about the machine, not the change
@@ -599,7 +799,7 @@ hint_for() { # <log>: one line of help for the failures that are about the machi
 }
 
 main() {
-  local all=0 only="" base="${DC_PREPR_BASE:-origin/main}" require_all=0
+  local all=0 select_only=0 only="" base="${DC_PREPR_BASE:-origin/main}" require_all=0 logs runner rc
   while [ $# -gt 0 ]; do
     case "$1" in
       --all) all=1 ;;
@@ -608,9 +808,24 @@ main() {
       --base) [ $# -ge 2 ] || usage; base="$2"; shift ;;
       --base=*) base="${1#--base=}" ;;
       --require-all) require_all=1 ;;
+      --select) select_only=1 ;;
+      --selection-test) selection_test; exit $? ;;
       --list) list_checks; exit 0 ;;
       --self-test) self_test; exit $? ;;
-      --run-one) [ $# -ge 2 ] || usage; run_one "$2"; exit $? ;;
+      --exec-one) shift; run_one "$@"; exit $? ;;
+      --run-one)
+        [ $# -ge 2 ] || usage
+        logs="$(mktemp -d)"
+        # shellcheck disable=SC2064
+        trap "rm -rf '$logs'" EXIT
+        build_runner
+        rc=0
+        supervise "$2" || rc=$?
+        if [ "$rc" = 124 ]; then echo "FAIL  $2 (TIMED OUT after ${DC_PREPR_TIMEOUT-10m})" >&2
+        elif [ "$rc" != 0 ]; then echo "FAIL  $2 (exit $rc)" >&2
+        elif [ -s "$logs/skip" ]; then echo "SKIP  $2 NOT verified here: $(<"$logs/skip")"
+        fi
+        exit "$rc" ;;
       -h | --help) usage ;;
       *) echo "unknown argument: $1" >&2; usage ;;
     esac
@@ -645,9 +860,13 @@ main() {
       while IFS= read -r n; do selected+=("$n"); done <<<"$(check_names)"
     fi
   fi
+  if [ "$select_only" = 1 ]; then # what the diff selects, one name per line, and nothing is run
+    [ "${#selected[@]}" -eq 0 ] || printf '%s\n' "${selected[@]}"
+    exit 0
+  fi
   export PREPR_ALL="$all" PREPR_CHANGED="$CHANGED"
 
-  local logs passed=() failed=() skipped=() total
+  local passed=() failed=() skipped=() total
   total="$(check_names | wc -l | tr -d ' ')"
   logs="$(mktemp -d)"
   export PREPR_NOTES="$logs/notes" # a check's partial skips, printed under its PASS/FAIL line
@@ -656,25 +875,28 @@ main() {
   trap "rm -rf '$logs'" EXIT
   [ "${#selected[@]}" -gt 0 ] || { echo "pre-pr: no check selected by this diff ($total available; --all runs them)"; exit 0; }
 
-  local why start rc log
+  build_runner
+  local start log detail
   for n in "${selected[@]}"; do
-    # shellcheck disable=SC2046 # the needs field is a space-separated word list
-    why="$(unmet $(check_field "$n" 3))"
-    if [ -n "$why" ]; then
-      printf 'SKIP  %-24s NOT verified here: %s\n' "$n" "$why"
-      skipped+=("$n")
-      continue
-    fi
     log="$logs/$n.log"
     start=$SECONDS
     rc=0
-    bash "$SELF" --run-one "$n" >"$log" 2>&1 || rc=$?
-    if [ "$rc" = 0 ]; then
+    supervise "$n" >"$log" 2>&1 || rc=$?
+    if [ "$rc" = 0 ] && [ -s "$logs/skip" ]; then
+      printf 'SKIP  %-24s NOT verified here: %s\n' "$n" "$(<"$logs/skip")"
+      skipped+=("$n")
+    elif [ "$rc" = 0 ]; then
       printf 'PASS  %-24s (%ss)\n' "$n" "$((SECONDS - start))"
       passed+=("$n")
     else
-      printf 'FAIL  %-24s (%ss, exit %s) -- %s; last 40 lines:\n' "$n" "$((SECONDS - start))" "$rc" "$(check_field "$n" 2)"
+      detail=""
+      if [ "$rc" = 124 ]; then detail=', TIMED OUT'; fi
+      printf 'FAIL  %-24s (%ss, exit %s%s) -- %s; last 40 lines:\n' "$n" "$((SECONDS - start))" "$rc" "$detail" "$(check_field "$n" 2)"
       tail -n 40 "$log" | sed 's/^/      | /'
+      if [ "$n" = apiprobe ]; then
+        # Go can print enough output after a failed test to push its name out of the tail.
+        sed -n -E 's/^[[:blank:]]*--- FAIL: ([^[:blank:]]+).*/      ! Failed test: \1/p' "$log"
+      fi
       hint_for "$log"
       failed+=("$n")
     fi
@@ -682,6 +904,7 @@ main() {
       sed 's/^/      ! /' "$PREPR_NOTES"
       : >"$PREPR_NOTES"
     fi
+    if [ "$rc" = 130 ]; then return 130; fi
   done
 
   echo
@@ -704,8 +927,45 @@ main() {
 # on everything would pass the plants below too), then plant ONE defect per check, alone,
 # and require that check -- and only that run -- to go red, naming the check.
 # ---------------------------------------------------------------------------------------
+# The diff-to-checks selection against a real (throwaway) git tree: a docs-only change, a Go edit
+# with no import change, and a Go import change. The first two must not select go-mod-tidy, and
+# NONE may fall back to "cannot ask git", which would select every check.
+selection_test() {
+  local tmp repo bad=0 out
+  tmp="$(mktemp -d)"
+  # shellcheck disable=SC2064 # expand now: the path is fixed
+  trap "rm -rf '$tmp'" EXIT
+  repo="$tmp/repo"
+  mkdir -p "$repo/hack" "$repo/backend/core/x" "$repo/docs"
+  cp "$SELF" "$repo/hack/pre-pr.sh"
+  printf 'package x\n\nimport (\n\t"fmt"\n)\n\nvar _ = fmt.Sprint\n' >"$repo/backend/core/x/x.go"
+  printf '# doc\n' >"$repo/docs/page.md"
+  (
+    cd "$repo"
+    git init -q . && git config user.email t@example.invalid && git config user.name t
+    git add -A && git commit -q -m base && git update-ref refs/remotes/origin/main HEAD
+  ) || { echo "selection-test: could not build the throwaway repository"; return 1; }
+  select_case() { # <label> <expect tidy: yes|no>
+    out="$(cd "$repo" && bash hack/pre-pr.sh --select 2>&1)" || { echo "selection-test: BAD  $1: --select failed: $out"; bad=1; return; }
+    if grep -q "cannot ask git" <<<"$out"; then echo "selection-test: BAD  $1: fell back to running every check"; bad=1
+    elif [ "$2" = yes ] && ! grep -qx go-mod-tidy <<<"$out"; then echo "selection-test: BAD  $1: go-mod-tidy was not selected"; bad=1
+    elif [ "$2" = no ] && grep -qx go-mod-tidy <<<"$out"; then echo "selection-test: BAD  $1: go-mod-tidy was selected"; bad=1
+    else echo "selection-test: ok   $1 (go-mod-tidy selected: $2)"; fi
+  }
+  printf '# doc\nmore\n' >"$repo/docs/page.md"
+  select_case "a docs-only change" no
+  git -C "$repo" checkout -q -- docs/page.md
+  printf 'package x\n\nimport (\n\t"fmt"\n)\n\nvar _ = fmt.Sprint\n\nvar y = 1\n' >"$repo/backend/core/x/x.go"
+  select_case "a Go edit with no import change" no
+  printf 'package x\n\nimport (\n\t"fmt"\n\t"os"\n)\n\nvar _ = fmt.Sprint\nvar _ = os.Args\n' >"$repo/backend/core/x/x.go"
+  select_case "a Go import change" yes
+  [ "$bad" = 0 ] || { echo "selection-test FAILED"; return 1; }
+  echo "selection-test passed"
+}
+
 self_test() {
   local tmp copy bad=0
+  (cd backend/cli && go test -count=1 -timeout 1m ./internal/prepr)
   tmp="$(mktemp -d)"
   # shellcheck disable=SC2064 # expand now: the path is fixed
   trap "rm -rf '$tmp'" EXIT
@@ -852,6 +1112,16 @@ Planted by hack/pre-pr.sh --self-test.'
     echo "self-test: BAD  a services Go file does not select core-repo-scanners"; bad=1
   else
     echo "self-test: ok   selection: a docs page skips the Go scanners, a Go file selects them"
+  fi
+
+  # A golden schema is read by rdbguard's own tests, which no script of theirs runs.
+  re="$(check_regex rdbguard-golden)"
+  if ! grep -Eq -- "$re" <<<"backend/tools/migrationdiff/golden/update-management.sql"; then
+    echo "self-test: BAD  a golden schema does not select rdbguard-golden"; bad=1
+  elif grep -Eq -- "$re" <<<"docs/docs/intro.md"; then
+    echo "self-test: BAD  a docs page selects rdbguard-golden"; bad=1
+  else
+    echo "self-test: ok   selection: a golden schema selects the rdbguard tests"
   fi
 
   [ "$bad" = 0 ] || { echo "self-test FAILED"; return 1; }

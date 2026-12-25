@@ -24,19 +24,21 @@
 # directory keeps the two equal), and each architecture's archive is verified against a SHA-256
 # taken from the release's own SHA256SUMS.
 
-FROM golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4 AS build
+FROM golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4 AS toolchain
+
+FROM toolchain AS roots
 
 ARG TOFU_VERSION=1.10.10
 ARG TOFU_SHA256_AMD64=6c839b92be842e190083a1616226191f6d61bc4b7be5f5a30f09851b5318234c
 ARG TOFU_SHA256_ARM64=936ff281d42fe34e01da5bf334ad15b65aa80175b3f4a34adffefba963cd2590
 ARG TARGETARCH=amd64
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip && rm -rf /var/lib/apt/lists/*
+RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && apt-get -o Acquire::Retries=3 install -y --no-install-recommends ca-certificates curl unzip && rm -rf /var/lib/apt/lists/*
 
 # OpenTofu, verified.
 RUN set -eu; \
     case "${TARGETARCH}" in amd64) sum="${TOFU_SHA256_AMD64}" ;; arm64) sum="${TOFU_SHA256_ARM64}" ;; *) echo "unsupported arch ${TARGETARCH}" >&2; exit 1 ;; esac; \
-    curl -fsSL -o /tmp/tofu.zip "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_${TARGETARCH}.zip"; \
+    curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 -o /tmp/tofu.zip "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_${TARGETARCH}.zip"; \
     echo "${sum}  /tmp/tofu.zip" | sha256sum -c -; \
     mkdir -p /out/usr/local/bin; \
     unzip -q /tmp/tofu.zip tofu -d /out/usr/local/bin; \
@@ -54,6 +56,7 @@ COPY deploy/fleet/gke-pg /out/opt/fleet/tree/fleet/gke-pg
 COPY deploy/opentofu/modules/gke-cluster /out/opt/fleet/tree/opentofu/modules/gke-cluster
 # Tests are not part of a baked root.
 RUN set -eu; \
+    export TF_REGISTRY_DISCOVERY_RETRY=3 TF_PROVIDER_DOWNLOAD_RETRY=3; \
     rm -rf /out/opt/fleet/tree/fleet/*/tests; \
     for r in /out/opt/fleet/tree/fleet/*; do \
       ( cd "$r" && \
@@ -62,17 +65,20 @@ RUN set -eu; \
         rm -rf .terraform ); \
     done
 
-# The runner (a static binary).
+# The runner (a static binary). BuildKit can compile it while the roots install providers.
+FROM toolchain AS runner
 WORKDIR /src
 COPY backend/core/go.mod backend/core/go.sum /src/backend/core/
 COPY backend/fleet /src/backend/fleet
-RUN cd /src/backend/fleet && GOWORK=off CGO_ENABLED=0 go build -trimpath -o /out/usr/local/bin/fleet-runner ./tofurun/cmd/fleet-runner
+RUN cd /src/backend/fleet && GOWORK=off CGO_ENABLED=0 go build -trimpath -o /tmp/fleet-runner ./tofurun/cmd/fleet-runner
 
 # Prove the layout before it ships: the check is the one command this image runs.
+FROM roots AS verify
+COPY --from=runner /tmp/fleet-runner /out/usr/local/bin/fleet-runner
 RUN FLEET_RUNNER_TOFU=/out/usr/local/bin/tofu FLEET_RUNNER_TREE=/out/opt/fleet/tree FLEET_RUNNER_MIRROR=/out/opt/fleet/providers /out/usr/local/bin/fleet-runner check
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
-COPY --from=build /out/ /
+COPY --from=verify /out/ /
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/fleet-runner"]
 CMD ["check"]

@@ -76,7 +76,7 @@ Estos estados significan que el comando aún no ha terminado:
   [Estar registrado no es lo mismo que ser alcanzable](#parked-commands). En
   [LwM2M](./lwm2m.md), un comando también puede quedar `PARKED` mientras su dispositivo está
   conectado: cuando la cola del dispositivo está llena, cuando acaba de reconectarse o cuando no se
-  pudo confirmar un comando anterior. Un comando así se entrega en orden momentos después, sin
+  pudo confirmar un comando anterior. Un comando así puede entregarse momentos después, sin
   esperar a un despertar.
 
 Estos estados son terminales. Nada sale de un estado terminal.
@@ -187,10 +187,10 @@ teniéndolo:
 
 `PARKED` no siempre significa que el dispositivo esté dormido. El adaptador LwM2M también devuelve
 un comando mientras el dispositivo sigue conectado: cuando la cola de ese dispositivo está llena,
-cuando el dispositivo acaba de reconectarse y sus comandos en espera van primero, o cuando un
+cuando el dispositivo acaba de reconectarse y tiene comandos en espera, o cuando un
 comando anterior no se pudo confirmar con command-delivery. Esos comandos también registran
-`PARKED`, y se entregan al dispositivo conectado en orden, unos pocos a la vez, momentos después, no
-en su próximo despertar.
+`PARKED`. El dispositivo conectado puede recibirlos de pocos en pocos sin esperar a que vuelva
+a despertarse.
 
 ### Cuando la plataforma pierde el rastro de un comando {#stranded-commands}
 
@@ -301,7 +301,7 @@ El dispositivo usa tres solicitudes en el listener de ingesta HTTP, cada una con
 | Solicitud | Significado | Respuestas |
 | --- | --- | --- |
 | `GET /{instanceId}/{tenant}/devices/{device}/commands?wait=25` | Reclama los comandos que esperan al dispositivo. `wait` son los segundos que se mantiene abierta la solicitud cuando no hay ninguno: de 0 a 30, 25 por defecto. | `200` con `{"commands": [...]}`, o `204` si no llegó ninguno. |
-| `POST .../commands/{command}/ack` | El comando llegó al dispositivo. Envíala **antes** de actuar sobre el comando. | `204`. |
+| `POST .../commands/{command}/ack` | El comando llegó al dispositivo. Envíala **antes** de actuar sobre el comando y actúa solo cuando se acepte. | `204`. |
 | `POST .../commands/{command}/response` | Lo que hizo el dispositivo: `{"success": true, "payload": ..., "error": "..."}`. | `204`. |
 
 El cuerpo del `200` y el de una respuesta se publican como [command-pull.schema.json](pathname:///schema/device/command-pull.schema.json) y [command-pull-response.schema.json](pathname:///schema/device/command-pull-response.schema.json). `401` significa que no se aceptó el token, `403` que pertenece a otro dispositivo o que el tipo del dispositivo no se ha acogido, `404` que el comando no es de este dispositivo, `409` que el comando no está esperando esa solicitud y `429` que el inquilino o el dispositivo ya tiene tantas solicitudes abiertas como se le permiten (reintenta tras el `Retry-After`, 5 segundos) o que la dirección de origen hace demasiadas solicitudes. `503` significa reintentar.
@@ -315,6 +315,8 @@ Cada comando que entrega una consulta queda reclamado por ella, de modo que dos 
 Si no se puede resolver el canal de un comando, sigue `QUEUED` para la siguiente pasada; un comando que ya está `HELD` sigue retenido. El reconciliador continúa por páginas con liberaciones hasta la mitad de su intervalo y se detiene en la primera página sin liberaciones.
 
 **Acuse de recibo.** Un comando cuyo acuse no llega en 60 segundos se entrega de nuevo en la siguiente consulta, con un `attempt` mayor, hasta agotar sus `maxAttempts` (3 salvo que el comando fije otro, hasta 10). Después falla con el resultado [`NOT_DELIVERED`](#outcome) y sin hora de entrega. Esto descansa en que el dispositivo acuse antes de actuar: un comando sin acuse es uno sobre el que no se ha visto actuar al dispositivo, así que enviarlo otra vez es seguro. Un dispositivo que actúa primero y acusa después puede recibir un comando dos veces y no debe apoyarse en el acuse para evitarlo.
+
+**Actúa sobre un comando solo después de que su acuse se acepte con `204`.** Si se agota el tiempo de espera, o ante un `429` o un `5xx`, vuelve a enviar el acuse. Ante un `401`, renueva antes la credencial. Ante un `403`, un `404` o un `409`, detente y descarta el comando. Un `409` también puede responder a un acuse repetido que ya se había aceptado. Si ese comando era unidireccional, su resultado pasa a ser `FAILED` con el resultado [`UNKNOWN`](#outcome), porque la plataforma no puede saber si el dispositivo lo ejecutó.
 
 **Comandos unidireccionales.** Un comando creado con `deliveryMode: ONEWAY` se completa con su acuse: pasa a `SUCCESSFUL` y el dispositivo no envía respuesta. `deliveryMode` y `maxAttempts` solo se aceptan para un dispositivo del canal `HTTP_PULL`; para cualquier otro, el comando se rechaza con `DELIVERY_OPTION_NOT_APPLICABLE`.
 
@@ -375,16 +377,19 @@ Cada dispositivo recibe comandos en un topic acotado exclusivamente a ese dispos
 autorizado solo para ese topic. Un dispositivo no puede observar comandos dirigidos a ningún otro
 dispositivo de su inquilino.
 
-### El orden de entrega no es el orden de ejecución {#delivery-order}
+### Orden de entrega {#delivery-order}
 
-La plataforma entrega los comandos de un dispositivo en el orden en que los pusiste en cola. Que el
-dispositivo los *ejecute* en ese orden depende del propio dispositivo. Un dispositivo que atiende
-los comandos de uno en uno lo hace. Uno que ejecuta varios manejadores a la vez no, salvo para los
-comandos que haya agrupado: el ajuste `MaxConcurrentCommands` del SDK de .NET, por ejemplo, renuncia
-al orden de ejecución entre comandos a menos que compartan un carril. Una secuencia cuyo orden es su
-significado, como escribir una imagen de firmware y luego ejecutarla, tiene que agruparse en el
-dispositivo, porque la plataforma no puede hacer que un dispositivo que ejecuta dos comandos a la
-vez los ejecute uno tras otro.
+DeviceChain suele enviar los comandos de un dispositivo en el orden en que los aceptó. Pueden
+salir en otro orden si un envío anterior falla y se reintenta, si se crean comandos al mismo
+tiempo o si el dispositivo inicia una consulta HTTP antes de que termine la anterior. El orden
+también puede cambiar si un comando queda retenido, espera a que abra una ventana de
+mantenimiento o espera a que el dispositivo se despierte.
+
+Un dispositivo que ejecuta varios manejadores a la vez también puede ejecutar los comandos fuera de
+orden, aunque lleguen en orden: la opción `MaxConcurrentCommands` del SDK de .NET lo hace, salvo
+dentro de un mismo carril (lane).
+
+Si el orden importa, espera el resultado del primer comando antes de enviar el siguiente.
 
 ## Ventanas de mantenimiento {#maintenance-windows}
 

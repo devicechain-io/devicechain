@@ -50,7 +50,7 @@ esperes un momento antes de volver a intentarlo.
 ### Elegir el idioma
 
 El selector de idioma bajo la tarjeta de inicio de sesión fija el idioma de la consola:
-**English**, **Español**, **Deutsch** o **简体中文**. El alemán está en Preview. Tu elección se recuerda en este navegador y se aplica al momento.
+**English**, **Español**, **Deutsch** o **简体中文**. Tu elección se recuerda en este navegador y se aplica al momento.
 Puedes volver a cambiarla desde el [menú de usuario](#the-user-menu).
 
 ## Inicio de sesión único
@@ -91,9 +91,13 @@ organización. Tu cuenta puede pertenecer a más de uno.
 - Si tu cuenta aún no pertenece a ningún inquilino, la consola te lo indica. Pide a un
   administrador que te agregue a uno.
 
+El selector muestra los nombres de los inquilinos con sus ID debajo. Puedes copiar los ID y usarlos para distinguir inquilinos con el mismo nombre. Si un inquilino no tiene nombre, verás su ID.
+
 Los operadores de la instancia (superusuarios) no eligen inquilino al iniciar sesión: llegan a la
 consola de administración, que se describe en
 [Administración de la instancia](./administering-the-instance.md).
+
+Usa **Cambiar de inquilino** en el menú de usuario de administración para elegir uno de tus inquilinos.
 
 ## Cuando tu sesión expira
 

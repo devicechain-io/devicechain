@@ -51,11 +51,11 @@ def jwks_check(path):
     """The publisher's own guard: public RSA keys only, at least one, every one with a kid."""
     doc = json.load(open(path))
     keys = doc.get("keys")
-    assert isinstance(keys, list) and keys, "JWKS has no keys"
+    if not (isinstance(keys, list) and keys): raise SystemExit("JWKS has no keys")
     for k in keys:
-        assert k.get("kty") == "RSA" and k.get("kid") and k.get("n") and k.get("e"), "JWKS key is not a public RSA key with a kid"
+        if not (k.get("kty") == "RSA" and k.get("kid") and k.get("n") and k.get("e")): raise SystemExit("JWKS key is not a public RSA key with a kid")
         leaked = PRIVATE_JWK_MEMBERS & set(k)
-        assert not leaked, "JWKS carries private key members: " + ",".join(sorted(leaked))
+        if not (not leaked): raise SystemExit("JWKS carries private key members: " + ",".join(sorted(leaked)))
     return dict(key_ids=sorted(k["kid"] for k in keys), key_count=len(keys))
 
 
@@ -214,15 +214,44 @@ def exposure_verdict(cfg):
 def kubeconfig(endpoint, ca_data):
     """A kubeconfig for ONE bearer token read from stdin, so the token is never on a command line."""
     token = sys.stdin.read().strip()
-    assert token, "no token on stdin"
+    if not (token): raise SystemExit("no token on stdin")
     return json.dumps(dict(apiVersion="v1", kind="Config", **{"current-context": "s0"},
         clusters=[dict(name="s0", cluster={"server": "https://" + endpoint, "certificate-authority-data": ca_data})],
         users=[dict(name="s0", user=dict(token=token))],
         contexts=[dict(name="s0", context=dict(cluster="s0", user="s0"))]))
 
 
+def k_survivors(out, project, zone):
+    """E-k cleanup: (kind, zone, name) of each resource this probe made that survived the cluster delete.
+
+    A resource qualifies only when its FULL identity matches a handle the probe's own PV or snapshot
+    content recorded before the delete, AND the post-delete listing holds a resource with that same
+    identity. A handle in another project or zone is never returned.
+    """
+    import pathlib
+    d = pathlib.Path(out)
+    pv = json.loads((d / "pv-before.json").read_text())["items"]
+    contents = json.loads((d / "snapshot-before.json").read_text())["items"]
+    want_disks = {p["spec"]["csi"]["volumeHandle"] for p in pv}
+    want_snaps = {c["status"]["snapshotHandle"] for c in contents}
+    found = []
+    for disk in json.loads((d / "disks-after.json").read_text()):
+        ident = "projects/%s/zones/%s/disks/%s" % (project, zone, disk.get("name"))
+        if ident in want_disks and disk.get("selfLink", "").endswith("/" + ident):
+            found.append(("disk", zone, disk["name"]))
+    for snap in json.loads((d / "snapshots-after.json").read_text()):
+        ident = "projects/%s/global/snapshots/%s" % (project, snap.get("name"))
+        if ident in want_snaps and snap.get("selfLink", "").endswith("/" + ident):
+            found.append(("snapshot", "-", snap["name"]))
+    return found
+
+
 def main(argv):
     cmd = argv[1]
+    if cmd == "k-survivors":
+        for kind, where, name in k_survivors(*argv[2:5]):
+            print(kind, where, name)
+        return 0
     if cmd == "kubeconfig":
         print(kubeconfig(argv[2], argv[3]))
         return 0

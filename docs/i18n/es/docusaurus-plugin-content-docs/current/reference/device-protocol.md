@@ -52,7 +52,7 @@ El broker de la plataforma es el servidor MQTT integrado en NATS. Un topic MQTT 
 | [Entrega de comando](#command-delivery) | plataforma → dispositivo | `{instanceId}/{tenant}/device-commands/{deviceToken}` | `{instanceId}.{tenant}.device-commands.{deviceToken}` |
 | [Respuesta a comando](#command-response) | dispositivo → plataforma | `{instanceId}/{tenant}/command-responses/{deviceToken}` | `{instanceId}.{tenant}.command-responses.{deviceToken}` |
 | Mensajes de [configuración](../guides/connecting-a-device.md#reserved-device-topics) y de [actualización](../guides/connecting-a-device.md#over-the-air-updates) | plataforma → dispositivo | `{instanceId}/{tenant}/device-desired/{deviceToken}` | `{instanceId}.{tenant}.device-desired.{deviceToken}` |
-| Informes de configuración y de actualización | dispositivo → plataforma | `{instanceId}/{tenant}/device-reports/{deviceToken}` | `{instanceId}.{tenant}.device-reports.{deviceToken}` |
+| Informes de configuración, actualización e [inventario de eSIM](#esim-inventory) | dispositivo → plataforma | `{instanceId}/{tenant}/device-reports/{deviceToken}` | `{instanceId}.{tenant}.device-reports.{deviceToken}` |
 
 - Un dispositivo solo está autorizado a publicar y suscribirse en los topics que llevan **su propio** token. No puede leer los comandos de otro dispositivo ni publicar como otro dispositivo.
 - **Los dispositivos se conectan por MQTT, no por NATS directo.** Una credencial de dispositivo autoriza solo una conexión MQTT: un cliente NATS simple que presente una se rechaza al conectar. La columna de subjects es lo que ve un operador en las herramientas de NATS, no una segunda vía de entrada. La configuración de la conexión (el client id, el usuario `{tenant}:{credentialId}`, TLS) está en [Ajustes de conexión](../guides/connecting-a-device.md#connection-settings).
@@ -79,6 +79,36 @@ Una pasarela (el [agente de borde](../deployment/edge-services.md#gateway-identi
 - Un aviso es un objeto JSON, `{"altId": "...", "device": "...", "reason": "not_gateway_child"}`. No lleva carga y no se almacena, así que una pasarela que estaba desconectada cuando se envió no lo recibe. El registro de un rechazo es el flujo `failed-events`.
 - La concesión también cubre `responses` y `reports` bajo el espacio de nombres y la suscripción a `commands` y `desired`, pero nada los lee ni los envía todavía. Publica solo **eventos**.
 
+## Inventario de eSIM {#esim-inventory}
+
+Espere a que se actualicen todas las réplicas, vuelva a conectar el dispositivo y publique la instantánea directamente por MQTT. Un consumidor de la versión 1.18 confirma el mensaje sin registrar el inventario. Vuelva a enviar los informes enviados durante el despliegue.
+
+El dispositivo publica en `{instanceId}/{tenant}/device-reports/{deviceToken}`. En esta versión, `replaceDevice` rechaza las nuevas solicitudes de sustitución de hardware. Las reglas siguientes se aplican a las sustituciones ya completadas. Tras una sustitución, los informes en el tema habitual se rechazan con el motivo `replaced_unit` hasta que ya no puede quedar abierta ninguna sesión de la unidad retirada.
+
+- **Publicar en el tema con el ID de la sustitución.** Use el valor decimal de `replacement.id` de la sustitución ya completada y publique los informes de eSIM en `{instanceId}/{tenant}/device-reports/{deviceToken}~{replacementId}`, por ejemplo `dc/acme/device-reports/modem~42`. El broker solo autoriza ese tema para las sesiones de esa unidad, así que su primer informe se registra de inmediato, sea cual sea la hora de los relojes. Conserve el ID de la última sustitución al rotar las credenciales. Los informes de configuración y de actualización también se aceptan en este tema.
+- **O mantener el tema habitual, que vuelve a contar 13 horas después de la sustitución.** Un informe publicado después se registra si el broker puede demostrar cuándo se publicó. Una publicación con QoS 2 no puede demostrarlo, porque una sesión posterior con el mismo ID de cliente puede liberarla, así que los informes con QoS 2 en el tema habitual se rechazan siempre tras una sustitución: publique con QoS 0 o 1, o use el tema con el ID. Un firmware que solo informa cuando cambia su inventario puede haber enviado su único informe dentro de esas 13 horas: haga que vuelva a informar después, o use el tema con el ID.
+- Si se vuelve a habilitar una credencial de la unidad retirada, sus sesiones conservan los temas habituales, pero nunca el que lleva el ID de la sustitución, y los informes en el tema habitual se rechazan mientras esté habilitada. Las 13 horas cuentan entonces desde que la última de esas credenciales se deshabilita, se elimina o se traslada a otro dispositivo. Una credencial trasladada a otro dispositivo y devuelta cuenta desde entonces como propia del dispositivo.
+- Un operador autorizado puede registrar el inventario con `seedDeviceEsim`. El primer informe de la unidad nueva sustituye esos datos. La hora de registro en el broker ordena los informes posteriores.
+
+```json
+{
+  "v": 1,
+  "kind": "esim.inventory",
+  "credentials": {
+    "eid": "89049032123451234512345678901235",
+    "iccid": "8947010000123456784",
+    "activeProfile": "Metering",
+    "connectivityProvider": "Example Mobile"
+  }
+}
+```
+
+Envíe un único objeto JSON de hasta 4096 bytes. Use las claves exactas del ejemplo, respetando las mayúsculas y minúsculas, sin duplicados ni campos adicionales. El objeto `credentials` solo contiene datos de inventario. Nunca incluya contraseñas, códigos de activación ni el token del dispositivo.
+
+- Incluya al menos un identificador como cadena. El EID tiene 32 dígitos decimales, y los dos últimos son de control (el número completo deja resto 1 al dividirlo entre 97). El ICCID tiene de 18 a 20 dígitos decimales, incluido el dígito de control de Luhn. Puede completar un ICCID más corto a la derecha con `F` o `f` hasta llegar a 20 caracteres. La plataforma elimina el relleno.
+- Las dos etiquetas son cadenas opcionales de 1 a 128 caracteres, sin espacios al principio ni al final, sin NUL y con menos de 18 caracteres numéricos de cualquier escritura (cuentan también los dígitos arábigo-índicos, no solo 0–9). Omita los campos desconocidos en vez de enviar cadenas vacías o `null`.
+- El orden de las instantáneas lo determina la hora en que el broker registra el mensaje. Solo una instantánea estrictamente más reciente sustituye a la anterior y borra los campos omitidos; una con el mismo microsegundo que la almacenada pierde, de modo que se conserva la primera en llegar. Una instantánea con más de cinco minutos de adelanto respecto al reloj de la plataforma se rechaza y pasa a la cola de mensajes fallidos, así que mantenga el broker y la plataforma en la misma fuente de hora. Se rechaza un identificador que ya pertenezca a otro dispositivo del tenant. Informar del inventario nunca cambia el perfil activo.
+
 ## Evento de dispositivo {#device-event}
 
 Un objeto JSON por mensaje MQTT o petición HTTP. Un mensaje es un evento.
@@ -89,7 +119,7 @@ Un objeto JSON por mensaje MQTT o petición HTTP. Un mensaje es un evento.
 | `eventType` | string | sí | `Measurement`, `Location`, `Alert` o `NewRelationship`, distinguiendo mayúsculas. Selecciona la forma del payload. | `"Measurement"` |
 | `payload` | object | sí | El contenido del evento. Su forma depende de `eventType`; consulta [Payloads](#payloads). | `{"entries":[…]}` |
 | `occurredTime` | string, RFC 3339 | no | Cuándo ocurrió el evento. Si se omite, el evento se fecha cuando la plataforma recibió el mensaje. | `"2026-08-09T12:00:00.125Z"` |
-| `altId` | string | no | Una clave de idempotencia elegida por el dispositivo: un evento reentregado con el mismo `altId` **y** el mismo `occurredTime` del sobre se omite. Hoy la coincidencia es por tenant, no por dispositivo, lo cual es una limitación conocida; consulta [más abajo](#altid). | `"sensor-001-4417"` |
+| `altId` | string | no | Clave de idempotencia elegida por el dispositivo. Se omite una nueva entrega que coincida en tenant, dispositivo identificado, `altId` y `occurredTime` del sobre, con el tiempo comparado con precisión de microsegundos. Consulta [duplicados](#altid). | `"sensor-001-4417"` |
 | `relationship` | string | no | Se acepta, se transporta por la cadena de proceso y **no se usa**. La plataforma registra en el evento todas las relaciones con seguimiento del dispositivo, diga lo que diga este campo. No dependas de él. | — |
 | `credentialType` | string | HTTP: ver abajo. MQTT: nunca | `ACCESS_TOKEN` o `MQTT_BASIC`. Junto con `credentialId`, autentica el evento. | `"ACCESS_TOKEN"` |
 | `credentialId` | string | HTTP: ver abajo. MQTT: nunca | Para `ACCESS_TOKEN`, el propio token. Para `MQTT_BASIC`, el nombre de usuario, sin el prefijo `{tenant}:` que usa la conexión MQTT. | `"5f98…98b2"` |
@@ -107,14 +137,9 @@ Un objeto JSON por mensaje MQTT o petición HTTP. Un mensaje es un evento.
 
 La entrega al menos una vez (MQTT QoS 1, un reintento HTTP tras un `503`) puede entregar un evento dos veces. Sin `altId`, se almacenan las dos copias. Con él, la segunda se omite:
 
-- La coincidencia es sobre `altId` **y** el `occurredTime` del sobre a la vez. El `occurredTime` de una entrada no cuenta.
-- Envía un `occurredTime` en el sobre. Sin él, cada copia se fecha al llegar, las dos horas difieren y se almacenan ambas.
-- Hoy la coincidencia se hace por tenant y no por dispositivo; consulta la limitación más abajo.
-- Un segundo evento con el mismo `altId` y `occurredTime` se omite aunque su contenido sea distinto.
-
-:::caution Limitación conocida
-Hoy los duplicados se detectan por **tenant** sobre (`altId`, `occurredTime`), no por dispositivo, así que dos dispositivos que envían el mismo `altId` para el mismo instante colisionan, y uno de los eventos se omite. Es un defecto, y se está preparando una corrección. Hasta que llegue, haz que el valor sea único en toda la flota, por ejemplo anteponiéndole el token del dispositivo.
-:::
+- Deben coincidir el tenant, el dispositivo identificado, el `altId` y el `occurredTime` del sobre, con el tiempo comparado con precisión de microsegundos. Solo cuenta la hora del sobre.
+- Envía un `occurredTime` en el sobre. Si lo omites, se asigna a cada copia la hora de llegada y pueden almacenarse ambas.
+- Se omite un evento con la misma clave aunque su contenido sea distinto. Dos dispositivos pueden reutilizar el mismo `altId` a la misma hora.
 
 ### Payloads {#payloads}
 

@@ -50,7 +50,7 @@ func retireAgent(t *testing.T, retireOn string, mutate func(*config.Configuratio
 	cap := &capturedPublishes{}
 	cfg := config.Configuration{
 		InstanceId: "test",
-		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: freePort(t), StoreDir: dctest.JetStreamStoreDir(t)},
+		Local:      config.LocalConfiguration{ListenHost: "127.0.0.1", ListenPort: -1, StoreDir: dctest.JetStreamStoreDir(t)},
 		Uplink: config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1",
 			BrokerURL: fmt.Sprintf("tcp://127.0.0.1:%d", cloud), ConnectTimeoutSeconds: 1, RetireOn: retireOn},
 	}
@@ -69,7 +69,7 @@ func retireAgent(t *testing.T, retireOn string, mutate func(*config.Configuratio
 
 func publishOne(t *testing.T, a *Agent, device string) {
 	t.Helper()
-	devicePublish(t, fmt.Sprintf("127.0.0.1:%d", a.cfg.Local.ListenPort), device+"-pub",
+	devicePublish(t, a.mqttAddr(t), device+"-pub",
 		"test/tenant1/devices/"+device+"/events", []byte(`{"eventType":"measurement","values":{"temp":1}}`))
 }
 
@@ -244,7 +244,7 @@ func TestUnansweredEventIsCountedUnaccepted(t *testing.T) {
 // key, so no acceptance can name it. It must leave the spool on PUBACK, counted, not be resent.
 func TestKeylessPayloadIsRetiredOnPubackInAcceptMode(t *testing.T) {
 	a, cap := retireAgent(t, config.RetireOnAccept, nil)
-	devicePublish(t, fmt.Sprintf("127.0.0.1:%d", a.cfg.Local.ListenPort), "bin-pub",
+	devicePublish(t, a.mqttAddr(t), "bin-pub",
 		"test/tenant1/devices/dev1/events", []byte{0x00, 0x01, 0x02, 0xff})
 	waitUntil(t, 10*time.Second, func() bool { return a.forwarded.Load() == 1 })
 	waitUntil(t, 5*time.Second, func() bool { return a.spoolDepth() == 0 })

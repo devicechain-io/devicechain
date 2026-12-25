@@ -6,15 +6,18 @@ package admin
 import (
 	"context"
 	"fmt"
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-user-management/schema"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/conflict"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/purge"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -42,22 +45,21 @@ func newPurgeTestService(t *testing.T) *Service {
 // test that has to reach under the Service.
 func newPurgeTestServiceDB(t *testing.T) (*Service, *gorm.DB) {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
+	db := sqlitetest.OpenMemory(t, &gorm.Config{})
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
-	require.NoError(t, db.AutoMigrate(
+	require.NoError(t, db.AutoMigrate(&iam.AgentPolicy{},
 		&iam.TenantTier{}, &iam.Tenant{}, &iam.Role{}, &iam.Identity{}, &iam.Membership{},
 		&iam.TenantPurge{}, &iam.TenantPurgeStore{},
 		&iam.PartitionConfig{}, &iam.VPartitionAssignment{}, &iam.TenantVPartitionOverride{}))
-	s := NewService(iam.NewStore(&rdb.RdbManager{Database: db}), testSettle, testTokenHold, nil)
+	s := withCleanHandoff(NewService(iam.NewStore(&rdb.RdbManager{Database: db}), testSettle, testTokenHold, nil))
 	seedTiers(t, s)
 	return s, db
 }
 
 func createTenant(t *testing.T, s *Service, token string) {
 	t.Helper()
-	_, err := s.CreateTenant(context.Background(), TenantInput{Token: token, TierToken: iam.TierSilverToken})
+	_, err := s.CreateTenant(context.Background(), TenantInput{Token: new(token), TierToken: iam.TierSilverToken})
 	require.NoError(t, err)
 }
 
@@ -113,12 +115,12 @@ func TestCreateTenantRefusesAReservedToken(t *testing.T) {
 	_, err := s.DeleteTenant(ctx, "acme")
 	require.NoError(t, err)
 
-	_, err = s.CreateTenant(ctx, TenantInput{Token: "acme", TierToken: iam.TierSilverToken})
+	_, err = s.CreateTenant(ctx, TenantInput{Token: new("acme"), TierToken: iam.TierSilverToken})
 	require.ErrorIs(t, err, ErrTenantTokenReserved)
 
 	// The negative control: an unrelated token is unaffected, so the refusal is about
 	// this token's history and not a service that has stopped creating tenants.
-	_, err = s.CreateTenant(ctx, TenantInput{Token: "acme-2", TierToken: iam.TierSilverToken})
+	_, err = s.CreateTenant(ctx, TenantInput{Token: new("acme-2"), TierToken: iam.TierSilverToken})
 	require.NoError(t, err)
 }
 
@@ -141,8 +143,9 @@ func TestTenantTokenReservedIsNotAConflict(t *testing.T) {
 	_, err := s.DeleteTenant(ctx, "acme")
 	require.NoError(t, err)
 
-	_, err = s.CreateTenant(ctx, TenantInput{Token: "acme", TierToken: iam.TierSilverToken})
+	_, err = s.CreateTenant(ctx, TenantInput{Token: new("acme"), TierToken: iam.TierSilverToken})
 	require.ErrorIs(t, err, ErrTenantTokenReserved)
+	require.NotErrorIs(t, err, auth.ErrForbidden)
 	require.False(t, conflict.Is(err), "the reservation refusal is a conflict: %v", err)
 
 	msg := strings.ToLower(ErrTenantTokenReserved.Error())
@@ -178,7 +181,7 @@ func TestCreateTenantRacingADeletionIsAnsweredAsTheReservation(t *testing.T) {
 	}))
 	t.Cleanup(func() { _ = db.Callback().Create().Remove(name) })
 
-	_, err := s.CreateTenant(ctx, TenantInput{Token: "acme", TierToken: iam.TierSilverToken})
+	_, err := s.CreateTenant(ctx, TenantInput{Token: new("acme"), TierToken: iam.TierSilverToken})
 	require.True(t, fired, "the insert never ran, so the race was never exercised")
 	require.ErrorIs(t, err, ErrTenantTokenReserved)
 	require.False(t, conflict.Is(err), "the raced reservation reads as a conflict: %v", err)
@@ -192,7 +195,7 @@ func TestCreateTenantStillCollidesOnAnActiveToken(t *testing.T) {
 	ctx := context.Background()
 	createTenant(t, s, "acme")
 
-	_, err := s.CreateTenant(ctx, TenantInput{Token: "acme", TierToken: iam.TierSilverToken})
+	_, err := s.CreateTenant(ctx, TenantInput{Token: new("acme"), TierToken: iam.TierSilverToken})
 	require.Error(t, err)
 	require.NotErrorIs(t, err, ErrTenantTokenReserved,
 		"an active duplicate is an already-exists, not a reservation")
@@ -200,9 +203,8 @@ func TestCreateTenantStillCollidesOnAnActiveToken(t *testing.T) {
 }
 
 func TestSetTenantEnabledRefusesADeletedTenant(t *testing.T) {
-	s, db := newPurgeTestServiceDB(t)
+	s, _ := newPurgeTestServiceDB(t)
 	ctx := context.Background()
-	require.NoError(t, db.AutoMigrate(&iam.AgentPolicy{}))
 	createTenant(t, s, "acme")
 	removed, err := s.DeleteTenant(ctx, "acme")
 	require.NoError(t, err)
@@ -229,7 +231,6 @@ func TestSetTenantEnabledRefusesATenantPurgedAfterLoad(t *testing.T) {
 				t.Run(fmt.Sprintf("reuse=%t/head=%t/enabled=%t", reuse, existingHead, enabled), func(t *testing.T) {
 					s, db := newPurgeTestServiceDB(t)
 					ctx := context.Background()
-					require.NoError(t, db.AutoMigrate(&iam.AgentPolicy{}))
 					createTenant(t, s, "acme")
 
 					var successor *iam.Tenant
@@ -313,7 +314,7 @@ func checkPurgingTenantPinsTier(t *testing.T, s *Service) {
 	ctx := context.Background()
 	const tier = "purge-only"
 	require.NoError(t, s.iam.CreateTenantTier(ctx, &iam.TenantTier{Token: tier}))
-	_, err := s.CreateTenant(ctx, TenantInput{Token: "purge-me", TierToken: tier})
+	_, err := s.CreateTenant(ctx, TenantInput{Token: new("purge-me"), TierToken: tier})
 	require.NoError(t, err)
 	_, err = s.DeleteTenantTier(ctx, tier)
 	require.ErrorIs(t, err, ErrTierInUse)
@@ -744,4 +745,43 @@ func TestTheEpochRoundTripsThroughTheApi(t *testing.T) {
 	require.NoError(t, err,
 		"the epoch this API publishes must find the record it names when handed back")
 	assert.True(t, rec.Epoch.Equal(*tenant.PurgeEpoch))
+}
+
+func TestRestrictedCreateTenantRetriesSameBirth(t *testing.T) {
+	ctx := t.Context()
+	s, db := newPurgeTestServiceDB(t)
+	require.NoError(t, schema.NewTenantCreationMigration().Migrate(db.WithContext(ctx)))
+	input := TenantInput{Name: "Acme", TierToken: iam.TierSilverToken, Config: map[string]any{"limit": float64(2)}}
+	var allocated string
+	var incarnation uint
+	calls := 0
+	s.SetTenantCreationInitializer(func(_ context.Context, token string, id uint) (rdb.EvidencePlacement, error) {
+		calls++
+		if calls == 1 {
+			allocated, incarnation = token, id
+			other := input
+			other.Token, other.TierToken = &token, iam.TierGoldToken
+			_, err := s.CreateTenant(ctx, other)
+			require.True(t, conflict.Is(err), "a concurrent request with a different tier must conflict: %v", err)
+			return rdb.EvidencePlacement{Known: true, Generation: 1}, nil
+		}
+		require.Equal(t, allocated, token)
+		require.Equal(t, incarnation, id)
+		return rdb.EvidencePlacement{Known: true}, nil
+	})
+	created, err := s.CreateTenant(ctx, input)
+	if !control.Enforced {
+		require.NoError(t, err)
+		require.True(t, created.Enabled)
+		require.Zero(t, calls)
+		return
+	}
+	require.ErrorIs(t, err, iam.ErrTenantCreationPending)
+	require.ErrorContains(t, err, fmt.Sprintf("tenant ID %q", allocated))
+	input.Token = &allocated
+	created, err = s.CreateTenant(ctx, input)
+	require.NoError(t, err)
+	require.Equal(t, incarnation, created.ID)
+	require.True(t, created.Enabled)
+	require.Equal(t, 2, calls)
 }

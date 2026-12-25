@@ -45,6 +45,8 @@ ARG TIMESCALEDB_COMPAT_VERSIONS=""
 # The base runs as uid 26. apt needs root; the final USER puts it back.
 USER root
 
+COPY verify-packagecloud-key.sh /tmp/verify-packagecloud-key.sh
+
 RUN set -eux; \
     test -n "${TIMESCALEDB_VERSION}" || { echo "TIMESCALEDB_VERSION is required" >&2; exit 1; }; \
     \
@@ -65,13 +67,17 @@ RUN set -eux; \
     . /etc/os-release; suite="${VERSION_CODENAME}"; \
     echo "base: ${PRETTY_NAME} (suite=${suite})"; \
     \
-    apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates curl gnupg; \
-    curl -fsSL https://packagecloud.io/timescale/timescaledb/gpgkey \
-      | gpg --dearmor -o /usr/share/keyrings/timescaledb.gpg; \
+    apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update; \
+    apt-get -o Acquire::Retries=3 install -y --no-install-recommends ca-certificates curl gnupg; \
+    key_dir="$(mktemp -d)"; \
+    curl -fsSL --retry 3 --max-time 120 -o "${key_dir}/timescaledb.asc" https://packagecloud.io/timescale/timescaledb/gpgkey; \
+    gpg --no-options --batch --homedir "${key_dir}" --dearmor -o "${key_dir}/timescaledb.gpg" "${key_dir}/timescaledb.asc"; \
+    GNUPGHOME="${key_dir}" sh /tmp/verify-packagecloud-key.sh "${key_dir}/timescaledb.gpg"; \
+    install -m 0644 "${key_dir}/timescaledb.gpg" /usr/share/keyrings/timescaledb.gpg; \
+    rm -rf "${key_dir}" /tmp/verify-packagecloud-key.sh; \
     echo "deb [signed-by=/usr/share/keyrings/timescaledb.gpg] https://packagecloud.io/timescale/timescaledb/debian/ ${suite} main" \
       > /etc/apt/sources.list.d/timescaledb.list; \
-    apt-get update; \
+    apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update; \
     \
     # 🔴 THE LOADER IS PINNED, and this is the least obvious line in the file.
     #
@@ -105,7 +111,7 @@ RUN set -eux; \
       install_list="${install_list} ${pkg}=${ver}"; \
     done; \
     echo "installing: ${install_list}"; \
-    apt-get install -y --no-install-recommends ${install_list}; \
+    apt-get -o Acquire::Retries=3 install -y --no-install-recommends ${install_list}; \
     set +f; \
     \
     # Ship the licence text we are obliged to pass downstream.
@@ -120,7 +126,7 @@ RUN set -eux; \
     install -d /usr/share/licenses/timescaledb; \
     cp "/usr/share/doc/timescaledb-2-${TIMESCALEDB_VERSION}-postgresql-${PG_MAJOR}/copyright" \
        /usr/share/licenses/timescaledb/copyright; \
-    curl -fsSL -o /usr/share/licenses/timescaledb/LICENSE-TIMESCALE \
+    curl -fsSL --retry 3 --max-time 120 -o /usr/share/licenses/timescaledb/LICENSE-TIMESCALE \
       "https://raw.githubusercontent.com/timescale/timescaledb/${TIMESCALEDB_VERSION}/tsl/LICENSE-TIMESCALE"; \
     \
     # Remove the apt source and its key. Left in place they are a loaded gun:

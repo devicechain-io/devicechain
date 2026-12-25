@@ -27,6 +27,16 @@ import GuideShot from '@site/src/components/GuideShot';
 
 DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concepts/device-presence)。
 
+## eSIM 清单 {#esim-inventory}
+
+在设备页面打开 **eSIM**，即可查看连接服务提供商、活动配置文件、EID、ICCID、来源和记录时间。设备通过 MQTT 上报或操作员录入后会显示清单。拥有 `device:esim:identifiers:read` 权限的用户可以查看完整标识符，其他用户只能看到末四位。
+
+拥有整个租户的 `device:write` 和 `device:esim:identifiers:read` 权限时，可选择 **录入 eSIM**，并输入至少一个标识符。留空的字段会清除操作员此前录入的值。设备上报始终优先，包括对话框打开期间收到的上报。
+
+在设备列表中设置 **有 eSIM** 或输入连接服务提供商，然后选择 **应用 eSIM 筛选条件**。提供商必须与清单中的名称完全匹配。有标识符读取权限时，也可以按完整 EID 或 ICCID 搜索。完整标识符不会进入页面网址或浏览器历史记录。**导出 CSV** 会使用已应用的筛选条件。
+
+全部 user-management 副本升级完成后，向需要完整标识符的角色授予 `device:esim:identifiers:read`。GraphQL 客户端可凭普通设备访问权限读取 `Device.esim`。使用与录入 eSIM 相同的权限调用 `seedDeviceEsim`，可为单台设备录入清单。未写入清单时返回 false，包括设备已上报清单的情况。MCP 设备工具使用已登录调用者的权限读取 eSIM 清单，遵循相同的标识符限制。更换硬件会清除旧设备的清单。若写入或精确筛选被拒绝，请参阅[数据库检查](../deployment/troubleshooting.md#database-checks-v20)。
+
 ## 添加单台设备 {#adding-one-device}
 
 选择 **New device**（新建设备）。
@@ -103,7 +113,7 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 它的数据、凭据和配置都会保留。被禁用的设备在其页面和设备列表中带有 **Disabled** 徽章。
 
-有命令被暂扣时，设备的 **Commands** 选项卡会显示数量，例如“2 queued commands held while this device is disabled”（设备被禁用期间暂扣了 2 条排队命令）。启用设备后，这些命令按先后顺序发出，或在各自的过期时间到达时作废。如果它们永远不应发送，请选择 **Cancel all**（全部取消）。已经发出的命令无法召回。
+有命令被暂扣时，设备的 **Commands** 选项卡会显示数量，例如“2 queued commands held while this device is disabled”（设备被禁用期间暂扣了 2 条排队命令）。启用设备后，这些命令就可以发出。它们也可能在等待期间过期。如果它们永远不应发送，请选择 **Cancel all**（全部取消）。已经发出的命令无法召回。
 
 要让设备恢复，请选择 **Enable**（启用）。它的事件会重新被存储，也可以再次连接并接收命令。
 
@@ -149,6 +159,12 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 在列表中选择一台设备即可打开其页面。页眉显示设备名称、令牌（带复制按钮）、类型，以及被禁用时的 **Disabled** 徽章。右侧是 **Disable**（或 **Enable**）和 **Delete**（删除）。删除设备无法撤销。
 
 页面按选项卡组织。你可能看不到全部选项卡：**Credentials**、**Send data** 和 **Replacement** 需要修改设备的权限，**Updates** 只在你的安装环境运行了更新服务且你有权查看更新时才会出现。**Alarms**（告警）需要 `alarm:read` 权限。访问权限仅限于租户部分范围的成员看不到 **Assignment**、**Gateway**、**Facets** 或 **Configuration**。
+
+### 概览 {#device-overview}
+
+使用 `device:read` 权限打开设备。**概览**根据你的角色显示连接状态、最新读数、活动告警、位置、待处理工作和近期活动。读数需要 `state:read`，读数历史需要 `event:read`。命令需要 `command:read`，配置需要租户范围的 `device:read`，更新需要 `artifact:read` 和更新功能区。上报位置需要 `location:read`。拥有 `location:read` 或 `location:installed:read` 即可查看安装位置。
+
+概览初始显示四条读数和最多六条近期活动。打开相应的标签页可查看更多详情。拥有 `alarm:read` 时，可以查看活动告警。另有 `alarm:write` 时，可以对尚未确认的告警选择**确认**。
 
 ### Basic {#basic}
 
@@ -319,17 +335,17 @@ HTTP 返回 `202` 或收到 MQTT 确认，只表示事件已被接收，并不�
 
 ### Replacement {#replacement}
 
-**Replacement**（更换）用于更换硬件：某台设备已损坏，由新设备接替。设备保留其身份、历史、告警、分配和分组成员资格，只有凭据会改变。
+**Replacement**（更换）用于更换硬件：某台设备已损坏，由新设备接替。设备保留其身份、历史、告警、分配和分组成员资格。有两项会改变：旧设备能够使用的所有凭据都会被禁用，并为新设备签发新凭据；旧设备的 [eSIM 清单](#esim-inventory)会被清除，直到新设备上报自己的清单或由操作员记录。
 
-<GuideShot id="device-detail-replacement" alt="设备 Boiler room thermostat 的 Replacement 选项卡。说明文字为“Bind a new physical unit to this device. Its identity, external id, type, history, alarms, assignments and group membership all carry forward — only the credentials change.”。Reason 输入框的内容是“Display unreadable after a power surge”，New unit identifier 输入框的内容是 SN-5180-C，其上方是 Replace unit 按钮。下方的历史表列为 Replaced、By、Reason、New unit 和 Credentials retired，显示一条此前的更换记录（截图中隐藏了时间）：操作人 dana.okafor@acme-properties.example，原因“Failed sensor, swapped for the stockroom spare”，新设备 SN-4471-B，停用 1 条凭据。" />
+**此版本暂不提供受支持的设备更换。** 该选项卡显示一条提示，**Replace unit**（更换设备）按钮处于禁用状态，API 也会拒绝该请求。待所有仍可能作用于旧设备的服务（例如命令下发和更新）都能先完成其更换相关工作后，更换功能才会恢复。
 
-1. 填写 **Reason**（原因），它会记录在维护历史中。
-2. 填写 **New unit identifier**（新设备标识）：新硬件自己的序列号或 IMEI，它会记录在历史中。设备的外部 ID 不会改变。
-3. 选择 **Replace unit**（更换设备）并确认。
+请勿自行为现有设备签发新凭据来接入新硬件。这样会跳过更换操作所执行的收尾工作：发给旧设备的命令和更新仍可能到达新设备，旧设备的 eSIM 清单也会保留在该设备上。如需隔离故障或丢失的设备，请在 **Credentials** 选项卡中禁用其凭据。这只会阻止它连接，不做其他任何事。
 
-旧设备能够使用的所有凭据都会被禁用，并为新设备签发新的凭据。新凭据只显示一次，请在选择 **Done** 之前复制它，之后无法从历史中读回。
+更换之后，旧设备以 QoS 2 发送的读数，或被您自己的代理（broker）滞留的读数，仍可能为新设备触发规则。
 
-下方的表格列出此前的更换记录：时间、操作人、原因、新设备以及停用了多少条凭据。
+<GuideShot id="device-detail-replacement" alt="设备 Boiler room thermostat 的 Replacement 选项卡。一条提示说明此版本暂不支持更换物理设备，其下方是处于禁用状态的 Replace unit 按钮，再下方的历史部分显示尚无更换记录。" />
+
+表格列出此前的更换记录：时间、操作人、原因、新设备以及停用了多少条凭据。
 
 ## 相关内容 {#related}
 

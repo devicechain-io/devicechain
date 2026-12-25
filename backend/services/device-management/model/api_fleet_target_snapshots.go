@@ -184,9 +184,9 @@ func fleetSnapshotStoreContext(ctx context.Context) context.Context {
 // fleetSnapshotGroup reads the group to walk under the CALLER's context, so a member limited to
 // part of the tenant reaches only a group its scope names, and refuses a group that cannot be a
 // device target set.
-func (api *Api) fleetSnapshotGroup(ctx context.Context, token string) (*EntityGroup, error) {
+func fleetSnapshotGroup(db *gorm.DB, token string) (*EntityGroup, error) {
 	var group EntityGroup
-	err := api.RDB.DB(ctx).Where("token = ?", token).First(&group).Error
+	err := db.Where("token = ?", token).First(&group).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, fleetErr(string(RejectGroupNotFound), "entity group %q does not exist", token)
 	}
@@ -285,7 +285,7 @@ func (api *Api) CreateFleetTargetSnapshot(ctx context.Context, req *FleetTargetS
 		return done, err
 	}
 
-	group, err := api.fleetSnapshotGroup(ctx, groupToken)
+	group, err := fleetSnapshotGroup(api.RDB.DB(ctx), groupToken)
 	if err != nil {
 		return nil, err
 	}
@@ -552,7 +552,7 @@ func (api *Api) fleetSnapshotPage(ctx context.Context, tx *gorm.DB, snap *FleetT
 	if !snap.GroupVersion.Valid {
 		// A static group: the distinct devices its member edges name, by keyset on the
 		// device's row id. The identity is the device row's own (see staticGroupDevices).
-		members, err := staticGroupDevices(tx, &group, uint64(snap.WalkCursor), limit)
+		members, err := staticGroupDevices(tx, tx, &group, uint64(snap.WalkCursor), limit)
 		if err != nil {
 			return nil, err
 		}
@@ -772,7 +772,7 @@ func (api *Api) purgeFleetTargetSnapshot(ctx context.Context, snapshotId uint) e
 			return err
 		}
 		gone := false
-		err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		err := api.passDB(ctx).Transaction(func(tx *gorm.DB) error {
 			snap, err := fleetSnapshotLocked(tx, snapshotId)
 			if err != nil {
 				return err
@@ -825,12 +825,12 @@ type fleetSnapshotDue struct {
 // first. Only each header's id and tenant cross scopes; no member row is read.
 func (api *Api) fleetSnapshotsDue(ctx context.Context) ([]fleetSnapshotDue, error) {
 	system := core.WithSystemContext(ctx)
-	now, err := fleetDBNow(api.RDB.DB(system))
+	now, err := fleetDBNow(api.passDB(system))
 	if err != nil {
 		return nil, err
 	}
 	var due []fleetSnapshotDue
-	err = api.RDB.DB(system).Model(&FleetTargetSnapshot{}).Where("expires_at <= ?", now).
+	err = api.passDB(system).Model(&FleetTargetSnapshot{}).Where("expires_at <= ?", now).
 		Order("expires_at").Order("id").Limit(fleetTargetSnapshotsPerSweep).Find(&due).Error
 	return due, err
 }
@@ -842,7 +842,7 @@ func (api *Api) fleetSnapshotsDue(ctx context.Context) ([]fleetSnapshotDue, erro
 func (api *Api) SweepExpiredFleetTargetSnapshots(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, fleetTargetSnapshotSweepTimeout)
 	defer cancel()
-	pass := func() error {
+	pass := func(ctx context.Context) error {
 		due, err := api.fleetSnapshotsDue(ctx)
 		if err != nil {
 			return err
@@ -860,8 +860,5 @@ func (api *Api) SweepExpiredFleetTargetSnapshots(ctx context.Context) error {
 		}
 		return core.PassResult(len(due), failed, lastErr)
 	}
-	if api.RDB.Database.Dialector.Name() != "postgres" {
-		return pass() // SQLite exercises the bounded pass; advisory locks are PostgreSQL-only.
-	}
-	return api.RDB.SingletonPass(ctx, fleetTargetSnapshotSweepLockName, pass)
+	return api.runSingletonPass(ctx, fleetTargetSnapshotSweepLockName, pass)
 }

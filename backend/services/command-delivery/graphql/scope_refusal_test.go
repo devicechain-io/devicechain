@@ -16,10 +16,11 @@ import (
 
 // scopedOptIns are the operations a member limited to part of the tenant may call
 // (ADR-081). Their behaviour is asserted on a real PostgreSQL in scope_integration_test.go.
-var scopedOptIns = []string{"commands", "commandsById", "commandsByToken", "createCommand", "deviceCommandHold"}
+var scopedOptIns = []string{"commands", "commandsById", "commandsByToken", "createCommand", "deviceCommandHold", "reissueCommand"}
 
 // scopedRefusals is every other operation, with a well-formed call to each.
 var scopedRefusals = map[string]string{
+	"authorizeSparkplugRepair":          `mutation { authorizeSparkplugRepair(repair: {tenant:"t",source:"s",session:"x",topic:"g",payloadHash:"h",challenge:"c"}) }`,
 	"controlAdmissionReadinessEvidence": `query { controlAdmissionReadinessEvidence(probeOnly: true) { tenant } }`,
 
 	"proposeCommand":         proposalOperations["propose"],

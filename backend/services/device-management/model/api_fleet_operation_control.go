@@ -41,8 +41,8 @@ const (
 	FleetCodeContractDigestMismatch = "CONTRACT_DIGEST_MISMATCH"
 	FleetCodeContractWidened        = "CONTRACT_WIDENED"
 	FleetCodeThresholdStillExceeded = "THRESHOLD_STILL_EXCEEDED"
-	// FleetCodeNotActivated is answered when the database does not enforce the device attribute
-	// writer protocol or the caller's tenant still has orphaned attribute rows.
+	// FleetCodeNotActivated is answered when snapshot writers have not converged, the database
+	// does not enforce the device attribute writer protocol, or the tenant has orphaned attribute rows.
 	FleetCodeNotActivated = "BULK_CHANGES_NOT_ACTIVATED"
 	// FleetCodeActivationUnverified is answered when the orphaned-attribute check could not be
 	// completed (it timed out, or the database failed): nothing is known to be wrong, and the
@@ -63,19 +63,20 @@ const (
 
 // Dispatch states and event kinds the control path writes.
 const (
-	FleetDispatchRunning    = string(ledger.DispatchRunning)
-	FleetDispatchPaused     = string(ledger.DispatchPaused)
-	FleetDispatchAborted    = string(ledger.DispatchAborted)
-	FleetPostingCancelled   = string(ledger.PostingCancelled)
-	FleetPostingPosted      = string(ledger.PostingPosted)
-	fleetEventStart         = "START"
-	fleetEventPause         = "PAUSE"
-	fleetEventResume        = "RESUME"
-	fleetEventAbort         = "ABORT"
-	fleetEventHandover      = "HANDOVER"
-	fleetEventExpire        = "EXPIRE"
-	fleetStartAuthorities   = "device:write fleet:operate"
-	fleetEvidenceClosedText = "CLOSED"
+	FleetDispatchRunning     = string(ledger.DispatchRunning)
+	FleetDispatchPaused      = string(ledger.DispatchPaused)
+	FleetDispatchAborted     = string(ledger.DispatchAborted)
+	FleetPostingCancelled    = string(ledger.PostingCancelled)
+	FleetPostingPosted       = string(ledger.PostingPosted)
+	fleetEventStart          = "START"
+	fleetEventPause          = "PAUSE"
+	fleetEventResume         = "RESUME"
+	fleetEventAbort          = "ABORT"
+	fleetEventHandover       = "HANDOVER"
+	fleetEventExpire         = "EXPIRE"
+	fleetStartAuthorities    = "device:write fleet:operate"
+	fleetOTAStartAuthorities = fleetStartAuthorities + " artifact:write"
+	fleetEvidenceClosedText  = "CLOSED"
 )
 
 // fleetFenceWait bounds how long a control transition waits for the posters in flight. Each poster
@@ -85,6 +86,13 @@ var fleetFenceWait = "15s"
 // fleetActivationCheck is the posting-time check of the database guard; a variable only so a test of the
 // transitions on a database that has no such guard (the SQLite fixtures) can stand in for it.
 var fleetActivationCheck = CheckFleetOperationActivation
+
+func fleetCheckWriterActivation(tx *gorm.DB, op *FleetOperation) error {
+	if fleetOTAExplicit(op) {
+		return nil
+	}
+	return fleetActivationCheck(tx)
+}
 
 // Fixed release budgets; tests may lower them to exercise upgrades and quota boundaries
 // without inserting a million lines. These are not operator configuration.
@@ -146,26 +154,56 @@ type FleetResumeSafety struct {
 	ClearAmbiguityThreshold bool
 }
 
-func (api *Api) fleetCanControl(op *FleetOperation, transition string) bool {
+func (api *Api) fleetControlRefusal(op *FleetOperation, transition string) error {
+	if fleetOTAExplicit(op) {
+		switch transition {
+		case fleetEventStart, fleetEventResume:
+			if !api.FleetOTAActive() {
+				return fleetErr(FleetCodeNotActivated, "OTA rollout admission is closed")
+			}
+			return nil
+		case fleetEventAbort, fleetEventExpire:
+			return nil
+		case fleetEventDispatched, fleetEventAutoPause:
+			if api.OTAHandoff != nil {
+				return nil
+			}
+		}
+	}
 	switch transition {
 	case fleetEventPause:
-		return true
+		return nil
 	case fleetEventAbort:
-		return fleetOperationMaintainable(op) || fleetSnapshotV2(op)
+		if fleetOperationMaintainable(op) || fleetSnapshotV2(op) {
+			return nil
+		}
 	case fleetEventExpire:
-		return fleetOperationMaintainable(op)
+		if fleetOperationMaintainable(op) {
+			return nil
+		}
 	default:
-		return fleetOperationDrivable(op) || fleetSnapshotV2(op) && api.snapshotActivated()
+		if fleetOperationDrivable(op) {
+			return nil
+		}
+		if fleetSnapshotV2(op) {
+			if api.snapshotActivated() {
+				return nil
+			}
+			if transition == fleetEventResume {
+				return errSnapshotInactive
+			}
+		}
 	}
+	return fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
 }
 
 // fleetControl runs one control transition under the fence. fn runs with the operation row locked and
 // the transition not yet applied; it returns the changes and the event to append.
 // Only an explicit pause may touch a newer protocol: it changes no lines.
 //
-// now is the database's clock, read in this transaction once the row lock is held, and it is the
-// only time a transition may stamp or compare with: every replica, the driver and the executor's
-// STALLED rule read these stamps against clock_timestamp(), so this process's clock never enters.
+// now is the database's clock, read in this transaction once the row lock is held. It supplies the
+// transition's stamps and initial checks. Every replica, the driver and the executor's STALLED
+// rule read these stamps against clock_timestamp().
 func (api *Api) fleetControl(ctx context.Context, token, transition string, fn func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error), startDigest ...string) (*FleetOperation, error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" {
@@ -178,8 +216,13 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 	if head == nil {
 		return nil, gorm.ErrRecordNotFound
 	}
-	if !api.fleetCanControl(head, transition) {
-		return nil, fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
+	if err := api.fleetControlRefusal(head, transition); err != nil {
+		return nil, err
+	}
+	if (transition == fleetEventStart || transition == fleetEventResume) && !fleetOTAExplicit(head) {
+		if err := api.fleetCheckOrphans(ctx); err != nil {
+			return nil, err
+		}
 	}
 	if transition == fleetEventStart && fleetSnapshotV2(head) && head.Dispatch == FleetDispatchReady {
 		if len(startDigest) != 1 || startDigest[0] != head.ContractDigest {
@@ -191,7 +234,7 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 	}
 	// The runtime row is outside the fence's lock order. Publish in autocommit and
 	// capture exactly the value written, so completion cannot clear a newer caller.
-	db := api.RDB.DB(ctx).Session(&gorm.Session{SkipDefaultTransaction: true})
+	db := api.passDB(ctx).Session(&gorm.Session{SkipDefaultTransaction: true})
 	var request FleetOperationRuntime
 	written := db.Model(&request).Where("operation_id = ?", head.ID).
 		Clauses(clause.Returning{Columns: []clause.Column{{Name: "control_requested_at"}}}).
@@ -217,9 +260,10 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&op, head.ID).Error; err != nil {
 			return err
 		}
-		if !api.fleetCanControl(&op, transition) {
-			return fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
+		if err := api.fleetControlRefusal(&op, transition); err != nil {
+			return err
 		}
+		tx = fleetOperationAudit(tx, op.Kind)
 		now, err := fleetDBNow(tx)
 		if err != nil {
 			return err
@@ -254,6 +298,15 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 				return err
 			}
 		}
+		// Admission and the writes above can wait past expiry. Recheck before commit
+		// so an expired start rolls back its approval, dispatch change and event together.
+		if transition == fleetEventStart && op.ExpiresAt.Valid {
+			finishedAt, err := fleetDBNow(tx)
+			if err != nil {
+				return err
+			}
+			return checkFleetStartExpiry(&op, finishedAt)
+		}
 		return nil
 	})
 	if err == nil && enteredDispatch != "" {
@@ -273,7 +326,7 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 		// context, outlives that request, and has its own bounded database wait.
 		clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		clean := api.RDB.DB(clearCtx).Session(&gorm.Session{SkipDefaultTransaction: true})
+		clean := api.passDB(clearCtx).Session(&gorm.Session{SkipDefaultTransaction: true})
 		// A start or resume begins a new execution epoch, and a hold an earlier epoch left is not
 		// this one's. It is cleared BEFORE the marker, while the marker still holds every driver
 		// pass off, so no pass can see the new epoch with the old hold. The dependency auto-pause
@@ -320,21 +373,24 @@ func (api *Api) fleetBrokerFailClosed() bool {
 // becomes the grantee the engine runs on behalf of. Broker fail-closed is snapshotted as informational
 // evidence only; it does not affect admission, dispatch or settlement.
 func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest string, by FleetApprover) (*FleetOperation, error) {
-	if err := api.fleetCheckOrphans(ctx); err != nil {
-		return nil, err
-	}
 	tenant, _ := core.TenantFromContext(ctx)
 	return api.fleetControl(ctx, token, fleetEventStart, func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
+		if op.Kind == FleetKindOTAAssign {
+			if err := checkFleetOTAWriter(ctx, by.Name); err != nil {
+				return nil, nil, err
+			}
+			by.Authorities = fleetOTAStartAuthorities
+		}
 		if op.Dispatch != FleetDispatchReady {
 			return nil, nil, illegal(op, "started")
 		}
 		if contractDigest != op.ContractDigest {
 			return nil, nil, fleetErr(FleetCodeContractDigestMismatch, "the contract digest presented is not the operation's current one")
 		}
-		if op.ExpiresAt.Valid && !op.ExpiresAt.Time.After(now) {
-			return nil, nil, fleetErr(FleetCodeExpired, "the operation expired before it was started")
+		if err := checkFleetStartExpiry(op, now); err != nil {
+			return nil, nil, err
 		}
-		if err := fleetActivationCheck(tx); err != nil {
+		if err := fleetCheckWriterActivation(tx, op); err != nil {
 			if errors.Is(err, ErrFleetOperationNotActivated) {
 				return nil, nil, fleetErr(FleetCodeNotActivated, "%s", err.Error())
 			}
@@ -352,6 +408,17 @@ func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest s
 			"state_changed_by": by.Name, "broker_fail_closed": api.fleetBrokerFailClosed(),
 		}
 		if op.TargetKind == fleetTargetKindSnapshot {
+			// Erasure acquires generation before stripes. Pin it in that
+			// order through the final approval check and dispatch change.
+			striped, err := fleetStriped(tx, op)
+			if err != nil {
+				return nil, nil, err
+			}
+			if striped {
+				if err := fleetSnapshotGeneration(tx, op.ID, false); err != nil {
+					return nil, nil, err
+				}
+			}
 			if err := openFleetWave(tx, op, 0, now); err != nil {
 				return nil, nil, err
 			}
@@ -360,6 +427,13 @@ func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest s
 		return changes, &FleetOperationEvent{Kind: fleetEventStart, Actor: sql.NullString{String: by.Name, Valid: true},
 			ContractVersion: sql.NullInt32{Int32: op.ContractVersion, Valid: true}}, nil
 	}, contractDigest)
+}
+
+func checkFleetStartExpiry(op *FleetOperation, now time.Time) error {
+	if op.ExpiresAt.Valid && !op.ExpiresAt.Time.After(now) {
+		return fleetErr(FleetCodeExpired, "the operation expired before it was started")
+	}
+	return nil
 }
 
 func (api *Api) fleetApproveContract(tx *gorm.DB, op *FleetOperation, by FleetApprover, now time.Time) error {
@@ -424,9 +498,7 @@ func (api *Api) fleetAdmitDispatching(ctx context.Context, tx *gorm.DB, tenant s
 		return err
 	}
 	if tenantCount+1 > fleetAdmissionBudgets.tenantDispatching {
-		e := fleetErr(FleetCodeQuotaExceeded, "the tenant already has %d operations running or paused (limit %d)", tenantCount, fleetAdmissionBudgets.tenantDispatching)
-		e.Quota = "tenant.dispatchingOperations"
-		return e
+		return fleetUsageExceeded(ctx, "tenant.dispatchingOperations", "the tenant already has %d operations running or paused (limit %d)", tenantCount, fleetAdmissionBudgets.tenantDispatching)
 	}
 	var instanceCount int64
 	// System context reads counts only for the instance budgets, on this same locked transaction.
@@ -440,10 +512,10 @@ func (api *Api) fleetAdmitDispatching(ctx context.Context, tx *gorm.DB, tenant s
 		return e
 	}
 	if op.TargetKind == fleetTargetKindSnapshot {
-		if err := fleetCheckLineBudgets(tx, "tenant", 0, limits.UnpostedLines, limits.RetainedLines); err != nil {
+		if err := fleetCheckLineBudgets(tx, "tenant", 0, limits.UnpostedLines, limits.RetainedLines, false); err != nil {
 			return err
 		}
-		if err := fleetCheckLineBudgets(systemTx, "instance", 0, ledger.InstanceUnpostedLines, ledger.InstanceRetainedLines); err != nil {
+		if err := fleetCheckLineBudgets(systemTx, "instance", 0, ledger.InstanceUnpostedLines, ledger.InstanceRetainedLines, false); err != nil {
 			return err
 		}
 	}
@@ -484,6 +556,17 @@ func fleetSnapshotExposure(tx *gorm.DB, candidate uint) (int64, error) {
 	return n, err
 }
 
+const fleetOTAExposurePending = fleetOTAPendingSQL + " AND ota_source_instance IS NOT NULL"
+
+// fleetOTAExposure counts the OTA lines that are reserved but not yet posted. They hold no evidence
+// open yet, but they will. Only an OTA operation's admission asks for it, as a statement of its
+// own, so every other operation's admission count stays exactly the two it always was.
+func fleetOTAExposure(tx *gorm.DB) (int64, error) {
+	var n int64
+	err := tx.Model(&FleetOperationLine{}).Where("(" + fleetOTAExposurePending + ")").Count(&n).Error
+	return n, err
+}
+
 func fleetOpenEvidenceLines(tx *gorm.DB) *gorm.DB {
 	return tx.Model(&FleetOperationLine{}).
 		Where("posting = 'POSTED' AND (settlement IS NULL OR settlement = 'AMBIGUOUS') AND code <> 'TARGET_ERASED'")
@@ -499,25 +582,33 @@ func fleetOpenEvidenceLines(tx *gorm.DB) *gorm.DB {
 // ix_fleet_operation_lines_evidence_open (keyed by tenant), and the candidate's plans are its
 // (operation_id) range. As one OR'd predicate no index served the AMBIGUOUS arm, so the count read
 // every retained line under the admission locks. The literals are the index's predicate, spelled
-// as it is, so the planner can prove the index applies.
+// as it is, so the planner can prove the index applies. An OTA operation adds its reservations as
+// a third statement. The statements run earliest state first (plans, reservations, open lines).
 func fleetEvidenceOpenCount(tx *gorm.DB, op *FleetOperation) (int64, error) {
 	if op.TargetKind == fleetTargetKindSnapshot {
 		return fleetSnapshotExposure(tx, op.ID)
 	}
-	var open, planned int64
-	if err := fleetOpenEvidenceLines(tx).Count(&open).Error; err != nil {
-		return 0, err
+	// A line moves PLANNED -> reserved -> POSTED while these statements run, under no admission lock,
+	// so count the EARLIER state first: a line that moves between two statements is then counted twice,
+	// which only refuses a little early, and never in neither, which would let the cap be exceeded.
+	var open, planned, reserved int64
+	if !fleetServerAppliedKind(op.Kind) {
+		if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetPlannedPredicate, op.ID).Count(&planned).Error; err != nil {
+			return 0, err
+		}
 	}
-	if fleetServerAppliedKind(op.Kind) {
-		return open, nil
+	if fleetOTAExplicit(op) {
+		var err error
+		if reserved, err = fleetOTAExposure(tx); err != nil {
+			return 0, err
+		}
 	}
-	err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetPlannedPredicate, op.ID).Count(&planned).Error
-	return open + planned, err
+	err := fleetOpenEvidenceLines(tx).Count(&open).Error
+	return open + planned + reserved, err
 }
 
-// PauseFleetOperation moves a RUNNING operation to PAUSED. Once it returns, no line of the operation
-// is applied or refused under the old state. Stopping never widens anything, so it needs no more
-// authority than writing a device.
+// PauseFleetOperation stops new reservations. An OTA reservation that already
+// committed can still post. Stopping needs no more authority than writing a device.
 func (api *Api) PauseFleetOperation(ctx context.Context, token, actor string) (*FleetOperation, error) {
 	return api.fleetControl(ctx, token, fleetEventPause, func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
 		if op.Dispatch != FleetDispatchRunning {
@@ -528,8 +619,8 @@ func (api *Api) PauseFleetOperation(ctx context.Context, token, actor string) (*
 	})
 }
 
-// AbortFleetOperation stops an operation for good. Lines not yet applied are cancelled; applied lines
-// keep settling. An aborted operation can still be reversed.
+// AbortFleetOperation cancels planned lines. Committed OTA handoffs can
+// still post after abort, and previously posted lines keep settling.
 func (api *Api) AbortFleetOperation(ctx context.Context, token, actor string) (*FleetOperation, error) {
 	return api.fleetControl(ctx, token, fleetEventAbort, func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
 		switch op.Dispatch {
@@ -557,7 +648,8 @@ const fleetAbortChunk = 1000
 // lock. Otherwise erasure could hold a later line and wait on our counter.
 // Under the operation fence no new plans can appear. Revisit locked pages
 // for the mutations so neither pass retains an operation-sized ID list.
-func fleetCancelPlanned(tx *gorm.DB, opID uint) error {
+func fleetCancelPlanned(tx *gorm.DB, op *FleetOperation) error {
+	opID := op.ID
 	page := func(after uint) ([]uint, error) {
 		return fleetLockPlannedLines(tx.Where("id > ?", after).Limit(fleetAbortChunk), opID)
 	}
@@ -574,6 +666,27 @@ func fleetCancelPlanned(tx *gorm.DB, opID uint) error {
 		}
 		ids, err = page(0)
 		if err != nil {
+			return err
+		}
+	}
+	// Every page's stripes, including the independent operation totals,
+	// must be locked before page one. No new line lock after this point.
+	striped, err := fleetStriped(tx, op)
+	if err != nil {
+		return err
+	}
+	if striped {
+		if op.Dispatch == FleetDispatchReady || op.Dispatch == FleetDispatchPlanning {
+			var generation FleetOperationCounter
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("operation_id = ?", opID).Take(&generation).Error; err != nil {
+				return err
+			}
+		}
+		if _, _, err := fleetCheckedWaves(tx, op, true); err != nil {
+			return err
+		}
+	} else if op.TargetKind == fleetTargetKindSnapshot {
+		if err := fleetLockLegacyAccounting(tx, int64(op.ID), true); err != nil {
 			return err
 		}
 	}
@@ -600,7 +713,7 @@ func fleetCancelPlanned(tx *gorm.DB, opID uint) error {
 // fleetAbortChanges cancels the PLANNED lines and returns the header changes of an abort. An
 // operation that ends with nothing applied holds no evidence, so it is closed at once.
 func fleetAbortChanges(tx *gorm.DB, op *FleetOperation, now time.Time, actor, reason, kind string) (map[string]any, *FleetOperationEvent, error) {
-	if err := fleetCancelPlanned(tx, op.ID); err != nil {
+	if err := fleetCancelPlanned(tx, op); err != nil {
 		return nil, nil, err
 	}
 	var posted int64
@@ -613,7 +726,8 @@ func fleetAbortChanges(tx *gorm.DB, op *FleetOperation, now time.Time, actor, re
 			return nil, nil, errFleetWaveState
 		}
 		posted = total.Posted
-	} else if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ?", op.ID, FleetPostingPosted).Count(&posted).Error; err != nil {
+	} else if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND (posting = ? OR (? AND "+fleetOTAPendingSQL+"))",
+		op.ID, FleetPostingPosted, fleetOTAExplicit(op)).Count(&posted).Error; err != nil {
 		return nil, nil, err
 	}
 	changes := map[string]any{"dispatch": FleetDispatchAborted, "pause_reason": reason, "state_changed_by": actor,
@@ -729,6 +843,33 @@ func fleetAmbiguityCount(tx *gorm.DB, op *FleetOperation) (int64, error) {
 	return n, err
 }
 
+// Read both thresholds from one snapshot in preview and one locked set
+// after admission on resume. Explicit lists retain their line predicates.
+func fleetResumeCounts(db *gorm.DB, op *FleetOperation, fenced bool) (int64, int64, error) {
+	var failures, ambiguities int64
+	read := func(tx *gorm.DB) error {
+		if op.TargetKind == fleetTargetKindSnapshot {
+			_, total, err := fleetCheckedWaves(tx, op, fenced)
+			failures, ambiguities = total.Failures, total.Ambiguities
+			return err
+		}
+		var err error
+		failures, err = fleetFailureCount(tx, op)
+		if err != nil {
+			return err
+		}
+		ambiguities, err = fleetAmbiguityCount(tx, op)
+		return err
+	}
+	var err error
+	if fenced {
+		err = read(db)
+	} else {
+		err = rdb.ReadSnapshotDB(db.Statement.Context, db, rdb.SnapshotOptions{}, read)
+	}
+	return failures, ambiguities, err
+}
+
 // PreviewFleetOperationResume reports what resuming with this safety would do. It writes nothing.
 func (api *Api) PreviewFleetOperationResume(ctx context.Context, token string, in *FleetResumeSafety) (*FleetResumePreview, error) {
 	op, err := api.fleetOperationByToken(ctx, token)
@@ -738,8 +879,16 @@ func (api *Api) PreviewFleetOperationResume(ctx context.Context, token string, i
 	if op == nil {
 		return nil, gorm.ErrRecordNotFound
 	}
-	if !api.fleetCanControl(op, fleetEventResume) {
-		return nil, fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
+	if op.Kind == FleetKindOTAAssign {
+		if err := checkFleetOTAWriter(ctx, ""); err != nil {
+			return nil, err
+		}
+		if err := checkFleetOTARead(ctx, op); err != nil {
+			return nil, err
+		}
+	}
+	if err := api.fleetControlRefusal(op, fleetEventResume); err != nil {
+		return nil, err
 	}
 	rate, failure, ambiguity, err := effectiveSafety(op, in)
 	if err != nil {
@@ -750,11 +899,7 @@ func (api *Api) PreviewFleetOperationResume(ctx context.Context, token string, i
 		return nil, err
 	}
 	db := api.RDB.DB(ctx)
-	failures, err := fleetFailureCount(db, op)
-	if err != nil {
-		return nil, err
-	}
-	ambiguities, err := fleetAmbiguityCount(db, op)
+	failures, ambiguities, err := fleetResumeCounts(db, op, false)
 	if err != nil {
 		return nil, err
 	}
@@ -770,16 +915,32 @@ func (api *Api) PreviewFleetOperationResume(ctx context.Context, token string, i
 // contract, because widening a contract is a new approval this release does not offer. A resumer who is
 // not the grantee must hold the authorities (the resolver checks them) and becomes the grantee.
 func (api *Api) ResumeFleetOperation(ctx context.Context, token, contractDigest string, in *FleetResumeSafety, by FleetApprover) (*FleetOperation, error) {
-	if err := api.fleetCheckOrphans(ctx); err != nil {
-		return nil, err
-	}
 	tenant, _ := core.TenantFromContext(ctx)
 	return api.fleetControl(ctx, token, fleetEventResume, func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
+		if op.Kind == FleetKindOTAAssign {
+			if err := checkFleetOTAWriter(ctx, by.Name); err != nil {
+				return nil, nil, err
+			}
+		}
 		if op.Dispatch != FleetDispatchPaused {
 			return nil, nil, illegal(op, "resumed")
 		}
+		// The digest comes first: only a caller who holds the current contract learns the canary's outcome.
 		if contractDigest != op.ContractDigest {
 			return nil, nil, fleetErr(FleetCodeContractDigestMismatch, "the contract digest presented is not the operation's current one")
+		}
+		if fleetOTAExplicit(op) {
+			canary, err := fleetOTACanary(tx.Clauses(clause.Locking{Strength: "SHARE"}), op)
+			if err != nil {
+				return nil, nil, err
+			}
+			switch reason := fleetOTACanaryFailure(canary); reason {
+			case "":
+			case fleetOTACanaryAmbiguous:
+				return nil, nil, fleetErr(FleetCodeIllegalTransition, "the canary line is ambiguous; resolve it before resuming")
+			default:
+				return nil, nil, fleetErr(FleetCodeIllegalTransition, "%s requires a new operation and approval", reason)
+			}
 		}
 		rate, failure, ambiguity, err := effectiveSafety(op, in)
 		if err != nil {
@@ -788,25 +949,21 @@ func (api *Api) ResumeFleetOperation(ctx context.Context, token, contractDigest 
 		if !withinContract(op, rate, failure, ambiguity) {
 			return nil, nil, fleetErr(FleetCodeContractWidened, "that change is wider than the approved contract, and approving a wider contract is not available in this release")
 		}
-		if err := fleetActivationCheck(tx); err != nil {
+		if err := fleetCheckWriterActivation(tx, op); err != nil {
 			if errors.Is(err, ErrFleetOperationNotActivated) {
 				return nil, nil, fleetErr(FleetCodeNotActivated, "%s", err.Error())
 			}
 			return nil, nil, err
 		}
-		failures, err := fleetFailureCount(tx, op)
-		if err != nil {
+		if err := api.fleetAdmitDispatching(ctx, tx, tenant, op, rate); err != nil {
 			return nil, nil, err
 		}
-		ambiguities, err := fleetAmbiguityCount(tx, op)
+		failures, ambiguities, err := fleetResumeCounts(tx, op, true)
 		if err != nil {
 			return nil, nil, err
 		}
 		if (failure.Valid && failures >= int64(failure.Int32)) || (ambiguity.Valid && ambiguities >= int64(ambiguity.Int32)) {
 			return nil, nil, fleetErr(FleetCodeThresholdStillExceeded, "the failure or ambiguity limit is still reached; raise it within the contract or abort")
-		}
-		if err := api.fleetAdmitDispatching(ctx, tx, tenant, op, rate); err != nil {
-			return nil, nil, err
 		}
 		changes := map[string]any{"dispatch": FleetDispatchRunning, "pause_reason": "", "eff_posts_per_second": rate,
 			"eff_failure_threshold": failure, "eff_ambiguity_threshold": ambiguity, "state_changed_by": by.Name}
@@ -835,7 +992,14 @@ func (api *Api) ExpireFleetOperations(ctx context.Context) (int, error) {
 	if core.IsSystemContext(ctx) {
 		return 0, errors.New("bulk-change expiry must not inherit system authority")
 	}
-	db := api.RDB.DB(ctx)
+	db := api.passDB(ctx)
+	if tenant, ok := core.TenantFromContext(ctx); ok {
+		if err := rdb.ReadFenceIfEnforced(ctx, db, tenant); errors.Is(err, rdb.ErrTenantPurged) {
+			return 0, nil // the purge erases these rows; expiring them would only be in its way
+		} else if err != nil {
+			return 0, err
+		}
+	}
 	seen, err := fleetDBNow(db)
 	if err != nil {
 		return 0, err

@@ -42,7 +42,6 @@ func TestIntegrationHourlyRefreshRequiresWholeBucket(t *testing.T) {
 	require.NoError(t, r.sys().Raw(query, start, end).Scan(&count).Error)
 	require.Zero(t, count, "sub-hour refreshes leave the whole bucket missing")
 	require.NoError(t, r.mgr.SingletonPassSession(context.Background(), lockName, func(db *gorm.DB) error {
-		defer func() { _ = db.Exec(`RESET statement_timeout`).Error }()
 		// Use the real pinned connection, including a pre-existing timeout.
 		require.NoError(t, db.Exec(`SET statement_timeout = '1ms'`).Error)
 		p := &hourlyDBProgress{db: db}

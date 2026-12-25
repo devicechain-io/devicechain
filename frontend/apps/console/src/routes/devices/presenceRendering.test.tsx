@@ -13,7 +13,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { gqlMock, navigateMock } = vi.hoisted(() => ({ gqlMock: vi.fn(), navigateMock: vi.fn() }));
+const { gqlMock } = vi.hoisted(() => ({ gqlMock: vi.fn() }));
 
 vi.mock('@devicechain/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@devicechain/client')>();
@@ -21,7 +21,7 @@ vi.mock('@devicechain/client', async (importOriginal) => {
 });
 vi.mock('react-router-dom', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-router-dom')>();
-  return { ...actual, useNavigate: () => navigateMock, useParams: () => ({ token: 'dev-1' }) };
+  return { ...actual, useParams: () => ({ token: 'dev-1' }) };
 });
 // The detail page gates its credentials tab on an authority; presence is not part of
 // that decision, so the claims here are the read-only viewer baseline and nothing else.
@@ -31,7 +31,7 @@ vi.mock('@/auth/AuthProvider', () => ({
       tenant: 'acme',
       username: 'operator@acme.test',
       roles: [],
-      authorities: ['device:read', 'state:read'],
+      authorities: ['device:read', 'state:read', 'event:read'],
       typ: 'access',
     },
   }),
@@ -44,7 +44,6 @@ import { ConfirmProvider } from '@/components/ui/confirm-dialog';
 afterEach(cleanup);
 beforeEach(() => {
   gqlMock.mockReset();
-  navigateMock.mockReset();
 });
 
 function device(token: string) {
@@ -193,7 +192,7 @@ async function renderDetail(
     </MemoryRouter>,
   );
   // Connectivity is not the default tab, and Radix mounts only the active one. It
-  // switches on mouseDown, not click — a plain click leaves the basic tab showing.
+  // switches on mouseDown, so use that interaction to open Connectivity.
   fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Connectivity' }));
   await waitFor(() => expect(screen.getAllByText('Presence source').length).toBeGreaterThan(0));
 }
@@ -203,13 +202,13 @@ const CALLOUT = 'No recent activity';
 describe('the device detail connectivity panel', () => {
   it('says Disconnected only when a transport reported it', async () => {
     await renderDetail('ASSERTED', false);
-    expect(screen.getByText('Disconnected')).toBeTruthy();
+    expect(within(screen.getByRole('tabpanel')).getByText('Disconnected')).toBeTruthy();
     expect(screen.getByText('Reported by the transport')).toBeTruthy();
   });
 
   it('keeps the shipped Offline wording for silence, and explains it', async () => {
     await renderDetail('INFERRED', false);
-    expect(screen.getByText('Offline')).toBeTruthy();
+    expect(within(screen.getByRole('tabpanel')).getByText('Offline')).toBeTruthy();
     expect(screen.getByText('Inferred from activity')).toBeTruthy();
     expect(screen.getByText(CALLOUT)).toBeTruthy();
   });

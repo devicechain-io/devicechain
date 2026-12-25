@@ -38,9 +38,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
+	dmcontract "github.com/devicechain-io/dc-device-management/contract"
+	"github.com/devicechain-io/dc-event-processing/internal/detect/core"
 	"github.com/devicechain-io/dc-event-processing/internal/rules"
 	"github.com/devicechain-io/dc-event-processing/internal/runtime"
 	"github.com/rs/zerolog"
@@ -76,6 +79,7 @@ type RuleResolver interface {
 // CommandRequest is one send-command dispatch (ADR-043): a command enqueued for a device, carrying
 // the deterministic idempotency Token command-delivery dedups on.
 type CommandRequest struct {
+	Unit        *core.SourceUnit `json:",omitempty"`
 	Tenant      string
 	Token       string
 	DeviceToken string
@@ -118,6 +122,9 @@ type CommandCause struct {
 	DetectionKind string
 	// DetectedAt is the detection's event time, the time its identity is anchored at.
 	DetectedAt time.Time
+	// TriggeredAt is the platform time DETECT stamped on the triggering input, never device
+	// time and never the consumer's substitute for a missing stamp; zero when unknown.
+	TriggeredAt time.Time
 	// Value is the triggering scalar; nil when the rule shape has none.
 	Value *float64
 	// AlarmKey is the key of the alarm the rule raised on this detection; set iff Kind is ALARM.
@@ -200,6 +207,8 @@ type AlarmRequest struct {
 	// (threshold/repeating crossing sample, deltaRate/aggregate computed scalar) carries a real value.
 	// A resolved edge carries no value (the condition ceased, not a reading).
 	Value *float64
+	// Optional provenance for the display fields on the resulting Alarm.
+	DisplaySource *dmcontract.AlarmDisplaySource
 	// RequiresPosition is set, on both edges, when the rule's condition tests geofence
 	// containment (rules.CompiledRule.RequiresPosition). device-management marks the alarm with it
 	// and withholds the alarm from a caller without location:read, on the same judgement that
@@ -667,6 +676,7 @@ func (d *Dispatcher) dispatchAction(ctx context.Context, ev runtime.DerivedEvent
 			Command:     a.SendCommand.Command,
 			Payload:     a.SendCommand.Payload,
 			Cause:       d.commandCause(ev, rule),
+			Unit:        sourceUnit(ev),
 		}
 		if expiry > 0 {
 			// Wall clock at enqueue, deliberately NOT the event's time: the expiry bounds how long
@@ -774,6 +784,7 @@ func (d *Dispatcher) dispatchAction(ctx context.Context, ev runtime.DerivedEvent
 			Edge:             edgeOrRaised(ev.Edge),
 			OccurredTime:     ev.OccurredTime,
 			Value:            ev.Value,
+			DisplaySource:    alarmDisplaySource(ev, rule),
 		}
 		if err := d.alarms.Dispatch(ctx, req); err != nil {
 			res.Failed = append(res.Failed, FailedAction{Kind: action, Token: req.Token})
@@ -906,6 +917,16 @@ func (d *Dispatcher) evalGuard(ev runtime.DerivedEvent, a rules.Action) (ok, bui
 	return ok, true, nil
 }
 
+// sourceUnit names the unit a command's detection came from. A detection with no single
+// known unit says so with a zero device ID, which command-delivery judges by time; leaving
+// the source out would be refused.
+func sourceUnit(ev runtime.DerivedEvent) *core.SourceUnit {
+	if ev.Unit != nil {
+		return ev.Unit
+	}
+	return &core.SourceUnit{}
+}
+
 // commandCause builds the cause a sendCommand of this detection carries. It is an ALARM when some
 // raiseAlarm action of the same rule RAISES on this detection — the first in list order whose
 // payload is present, whose guard allows the detection and whose key resolves, which are exactly the
@@ -917,8 +938,13 @@ func (d *Dispatcher) commandCause(ev runtime.DerivedEvent, rule rules.Rule) *Com
 		RuleID:          ev.RuleID,
 		DetectionKind:   ev.Kind,
 		DetectedAt:      ev.OccurredTime,
+		TriggeredAt:     ev.StampedAt,
 		Value:           ev.Value,
 		PositionDerived: d.requiresPosition(ev, rule),
+	}
+	// An absence with no known unit is dated by the reading that armed it, not by when it fired.
+	if ev.Unit == nil && ev.ArmedAt != nil {
+		cause.TriggeredAt = *ev.ArmedAt
 	}
 	for _, a := range rule.Actions {
 		if a.Type != rules.ActionRaiseAlarm || a.RaiseAlarm == nil {
@@ -1160,6 +1186,33 @@ func ruleMetric(rule rules.Rule) string {
 		return rule.Metric
 	}
 	return rule.When.Metric
+}
+
+func alarmDisplaySource(ev runtime.DerivedEvent, rule rules.Rule) *dmcontract.AlarmDisplaySource {
+	if ev.Edge == runtime.EdgeResolved || ev.TriggeredAt.IsZero() {
+		return nil
+	}
+	tenant, rest, ok := strings.Cut(ev.RuleID, "/")
+	version, _, hasRule := strings.Cut(rest, "/")
+	if !ok || !hasRule || tenant != ev.Tenant {
+		return nil
+	}
+	source := &dmcontract.AlarmDisplaySource{ProfileVersionToken: version, TriggeredAt: ev.TriggeredAt}
+	if ev.Value == nil || ev.Kind != string(rule.Type) {
+		return source
+	}
+	switch rule.Type {
+	case rules.TypeThreshold, rules.TypeRepeating:
+		source.ValueMetricKey, source.UsesMetricUnit = rule.When.Metric, true
+	case rules.TypeDeltaRate:
+		source.ValueMetricKey, source.UsesMetricUnit = rule.Metric, !rule.Rate
+	case rules.TypeAggregate:
+		switch rule.Agg {
+		case rules.AggSum, rules.AggAvg, rules.AggMin, rules.AggMax:
+			source.ValueMetricKey, source.UsesMetricUnit = rule.Metric, true
+		}
+	}
+	return source
 }
 
 // alarmToken is the dedup key of one alarm EDGE: the action's idempotencyToken plus the edge. The

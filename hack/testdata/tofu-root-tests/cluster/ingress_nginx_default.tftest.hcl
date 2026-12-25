@@ -33,6 +33,13 @@ run "a_fresh_cluster_gets_traefik_and_no_ingress_nginx" {
 run "ingress_nginx_is_kept_only_by_asking" {
   command = plan
 
+  # A cluster that already has the release (an earlier apply of this root installed it): the
+  # controller is kept by asking, and only there; a cluster with no release is refused (below).
+  override_data {
+    target = data.kubernetes_resources.ingress_nginx_release
+    values = { objects = [{ metadata = { name = "sh.helm.release.v1.ingress-nginx.v1" } }] }
+  }
+
   variables {
     enable_ingress_nginx = true
   }
@@ -41,4 +48,13 @@ run "ingress_nginx_is_kept_only_by_asking" {
     condition     = length(module.ingress_nginx) == 1
     error_message = "enable_ingress_nginx = true must install (or keep) ingress-nginx"
   }
+}
+
+run "a_cluster_with_no_release_is_not_given_ingress_nginx_by_asking" {
+  command = plan
+
+  variables {
+    enable_ingress_nginx = true
+  }
+  expect_failures = [terraform_data.ingress_nginx_first_enable_guard]
 }

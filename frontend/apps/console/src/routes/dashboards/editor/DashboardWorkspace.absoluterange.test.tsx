@@ -15,14 +15,17 @@ const h = vi.hoisted(() => ({
   timeRange: undefined as undefined | { spanSeconds: number; paused: boolean; pausedAt?: number; absolute?: unknown },
 }));
 
+vi.mock('@devicechain/widget-sdk', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@devicechain/widget-sdk')>()),
+  useDashboardHub: () => ({}),
+  useSlotCandidates: () => undefined,
+}));
 vi.mock('@devicechain/widgets', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   DashboardRenderer: (props: { timeRange?: { spanSeconds: number; paused: boolean; pausedAt?: number; absolute?: unknown } }) => {
     h.timeRange = props.timeRange;
     return null;
   },
-  useDashboardHub: () => ({}),
-  useSlotCandidates: () => undefined,
 }));
 vi.mock('./DashboardCanvas', () => ({ DashboardCanvas: () => null }));
 vi.mock('./VersionHistorySheet', () => ({ VersionHistorySheet: () => null }));

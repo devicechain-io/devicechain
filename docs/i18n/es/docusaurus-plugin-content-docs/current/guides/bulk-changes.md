@@ -4,17 +4,63 @@ title: Cambios masivos en dispositivos
 
 # Cambios masivos en dispositivos
 
-**Preview.** Usa `dcctl bulk-change` para planificar, crear, iniciar, consultar, pausar, reanudar, abortar o revertir un cambio `config.set` en varios dispositivos, y para resolver las líneas que quedaron ambiguas. Establece o elimina una clave de configuración declarada con ámbito SHARED.
+Usa `dcctl bulk-change` para planificar, crear, iniciar, consultar, pausar, reanudar, abortar o revertir un cambio `config.set` en varios dispositivos, y para resolver las líneas que quedaron ambiguas. Establece o elimina una clave de configuración declarada con ámbito SHARED.
 
-Los cambios masivos se sirven desde la v1.10, en la API GraphQL de device-management (`createBulkChange`, `startBulkChange`, `bulkChange` y las demás aparecen en la [referencia del esquema GraphQL](/reference/graphql/)) y mediante estos comandos. Ambos son Preview: pueden cambiar en una versión menor. Un servidor anterior a la v1.10 responde **this instance does not serve bulk changes**. Durante una actualización gradual a la v1.10, el esquema descubierto y el pod que responde pueden diferir, y solo los pods actualizados aplican líneas; **still upgrading; retry** indica que debes esperar y volver a intentarlo. Una API no disponible nunca se presenta como un token inexistente.
+Los cambios masivos se sirven desde v1.10, en la API GraphQL de device-management (`createBulkChange`, `startBulkChange`, `bulkChange` y las demás aparecen en la [referencia del esquema GraphQL](/reference/graphql/)) y mediante estos comandos. Las operaciones originales de GraphQL de cambios masivos y los comandos originales de `dcctl bulk-change` están cubiertos por la [política de compatibilidad](../deployment/versioning-policy.md#covered-interfaces) desde v1.12. Al conectarte a un servidor anterior a v1.10, `dcctl` muestra **this instance does not serve bulk changes**. Durante una actualización gradual a v1.10, el esquema descubierto y el pod que responde pueden diferir, y solo los pods actualizados aplican líneas; **still upgrading; retry** indica que debes esperar y volver a intentarlo. Una API no disponible nunca se presenta como un token inexistente.
+
+El descubrimiento de capacidades de instantáneas mediante `bulkChangeSnapshotCapabilities` está cubierto a partir de v1.18.
+
+**Funciones en vista previa.** Ejecutar `config.set` sobre una instantánea sigue siendo una función en vista previa que requiere activación explícita. Los tipos `facets.set`, `devices.setEnabled` y `groups.membership` también siguen en vista previa. Estas designaciones no modifican las garantías de compatibilidad de las operaciones y opciones existentes.
 
 Un cambio solo se ejecuta cuando la instancia está activada para ello: `dcctl bulk-change readiness` incluye `config.set` entre los tipos ejecutables cuando la base de datos aplica el protocolo de escritura de atributos de dispositivo y tu tenant no tiene filas de atributos huérfanas. Iniciar y reanudar comprueban esos mismos dos hechos.
+
+Después de un despliegue de device-management, incluido uno que establece `DC_FLEET_STRIPED_ACCOUNTING=true`, al crear un cambio masivo con instantáneas puedes recibir el código de GraphQL `BULK_CHANGES_NOT_ACTIVATED` con el mensaje `snapshot writers have not converged`. Cada réplica comprueba los pods aproximadamente cada 5 segundos y requiere 30 segundos ininterrumpidos de comprobaciones correctas. Cuando todos los pods de device-management ejecuten la misma compilación con la vista previa de instantáneas de 100 000 dispositivos habilitada, espera unos 35 segundos y vuelve a enviar la misma solicitud.
+
+Para activar la vista previa de instantáneas, aplica `fleetSnapshotScalePreview.enabled: true` en los valores de la instancia con `dcctl upgrade --values`. Usa las mismas referencias y los mismos identificadores de imagen en ejecución en todos los escritores de device-management. La espera de convergencia también se aplica al reanudar un cambio basado en instantánea. Si una réplica antigua devuelve `OPERATION_NEWER_THAN_SERVER`, espera a que termine el despliegue antes de reintentar. El recuento de progreso `BulkChangeProgress.retrying` incluye los dispositivos que esperan otro intento.
 
 ## Acceso {#access}
 
 Inicia sesión como miembro del tenant con `--tenant`, `--email` y `--password`; usa `--otp` cuando se solicite un segundo factor. Selecciona el host con `--server` y `--tls`, o usa `--instance` para leer el host y la configuración TLS declarados.
 
 Planificar, crear, iniciar, reanudar, revertir y resolver requieren `device:write` y `fleet:operate`. Pausar y abortar requieren `device:write`; las consultas requieren `device:read`. Las identidades de agente o servicio y los miembros con ámbito restringido no pueden usar estas operaciones. El nombre obsoleto `dcctl fleet-op` conserva únicamente `readiness`.
+
+## Iniciar un cambio en la consola {#console}
+
+Inicia sesión con una cuenta personal que abarque todo el tenant. Abre **Dispositivos → Cambios masivos** con `device:read`. Para ejecutar un cambio, tu rol también necesita `device:write` y `fleet:operate`. Puedes concederlos mediante un rol personalizado. El comodín `*` incluye ambos.
+
+1. Elige **Iniciar un cambio**. Busca dispositivos o pega hasta 10 000 tokens, uno por línea. Asigna un nombre al cambio e introduce una clave de configuración SHARED declarada. Elige el tipo y el valor o selecciona **Eliminar ajuste**.
+2. Define la frecuencia de envío, los umbrales de pausa opcionales y el plazo de respuesta. Pulsa **Ver plan**. Comprueba los destinos, los totales admitidos y rechazados y los ejemplos de rechazos. Vuelve atrás para corregir la lista o los ajustes y revisar el plan de nuevo.
+3. Pulsa **Crear cambio** para fijar los destinos en READY. Si pierdes la respuesta, reintenta desde la misma vista previa para reutilizar el token de solicitud. Si saliste de la página, consulta la lista antes de crear otro cambio.
+4. Revisa el contrato sellado, su resumen criptográfico y las líneas de los dispositivos. Si el plan cambió, comprueba los nuevos resultados antes de aprobarlo. Marca la casilla de revisión y pulsa **Iniciar cambio**. La consola envía el resumen mostrado por el servidor. Crear el cambio lo deja en espera.
+
+En la página de detalle, **Pausar** detiene los nuevos envíos de un cambio en ejecución. Revisa los límites, pulsa **Vista previa de reanudación** y después **Reanudar**. No puedes reanudar si amplías el contrato o aún se alcanza un umbral. Tras la confirmación, **Abortar** cancela definitivamente las líneas sin enviar de un cambio listo, en ejecución o pausado. Puedes pausar y abortar con `device:write` aunque pierdas `fleet:operate`.
+
+Si el original ya se envió o se abortó, pulsa **Revertir cambio** y revisa las líneas afectadas. Los cambios posteriores se protegen por defecto. Sobrescribirlos requiere un segundo factor reciente. Si se solicita, verifica un código de la aplicación para reintentar una vez o cancela para detenerte. Si no tienes segundo factor, configura primero una aplicación de autenticación. **Crear reversión** genera un cambio independiente en READY. Revísalo e inícialo como antes. No puedes revertir una reversión.
+
+El flujo de configuración anterior usa listas explícitas de dispositivos. Si falta la activación o una réplica no puede ejecutar el cambio durante una actualización, actualiza la vista y reintenta tras la activación o el despliegue. Los ejemplos de terminal que siguen corresponden a cambios de configuración.
+
+## Desplegar firmware en una lista ordenada de dispositivos {#firmware}
+
+1. En **Dispositivos → Cambios masivos**, elige **Iniciar un cambio → Actualizar firmware** cuando el tipo esté disponible. Usa una cuenta personal con acceso a todo el tenant y los permisos `device:read`, `device:write`, `fleet:operate`, `artifact:read` y `artifact:write`. Si tu perfil no incluye el área `update-management` (los perfiles `default` y `full` sí la incluyen), actívala con `--enable-area update-management`.
+2. Introduce el token del artefacto disponible y los tokens de los dispositivos en el orden de despliegue. Define la tasa y el máximo simultáneo. Para exigir que el primer dispositivo se actualice antes de reservar los demás, activa la opción de prueba. El despliegue empieza por el dispositivo de prueba; no se garantiza el orden en que empiezan los demás.
+3. Revisa la huella del artefacto, el firmante registrado y los destinos en la vista previa. Crea el cambio y revisa el contrato sellado. Si pierdes la respuesta de creación, repite la misma solicitud con el mismo token. Si cambió la huella o el firmante, revisa el nuevo contrato sellado antes de aprobarlo. Usa la huella del contrato sellado para iniciar.
+4. Consulta las reservas y el resultado de cada intento. Pausar y abortar detienen las nuevas reservas. Si la reserva de una línea ya se confirmó, aún puede enviarse y recibir un resultado. Abortar cancela las líneas que seguían planificadas. Consulta el cambio si pierdes la respuesta de un control. Un intento con resultado desconocido conserva su plaza. Si un operador lo cancela, libera la plaza sin consumir el presupuesto de fallos. Si falla el primer dispositivo de prueba, el cambio se pausa e indica el motivo. Para actualizar los restantes, crea un cambio nuevo y aprueba su contrato.
+5. Una línea pasa a `AMBIGUOUS` cuando se desconoce el resultado de la actualización, o cuando el servicio de actualizaciones no responde sobre ella durante 7 días. Después de comprobar el dispositivo, registra tu veredicto con [Resolver líneas ambiguas](#resolve). Si la línea del primer dispositivo (de prueba) es ambigua, el cambio se pausa. Resuelve esa línea (necesita además `artifact:write` y un segundo factor reciente) y después reanuda. Si la resuelves como confirmada, los demás dispositivos continúan. Si la resuelves como fallida, se rechaza la reanudación: crea un cambio nuevo. Si se sustituye un dispositivo, la consola indica que su línea se detuvo por ese motivo. El cambio no actualiza el dispositivo sustituto. Para dejar de esperar una actualización desconocida, llama además a `abandonUnknownUpdate` en update-management, con el `otaAssignmentToken` de la línea como `assignmentToken` y un `reason` (necesitas `artifact:write`). Comprueba la versión que ejecuta el dispositivo antes de darla por buena.
+
+La API GraphQL de gestión de dispositivos ofrece el mismo flujo. Busca una entrada `ota.assign` disponible con el protocolo 4 en `bulkChangeReadiness.kindAvailability`. Usa la misma variable `request` para la vista previa y la creación. Por ejemplo:
+
+```json
+{"request":{"token":"meter-firmware-1","name":"Meter firmware","kind":"ota.assign","deviceTokens":["meter-001","meter-002"],"otaAssign":{"artifactToken":"meter-fw-2","maxInFlight":1,"canaryFirst":true},"safety":{"maxPostsPerSecond":1}}}
+```
+
+```graphql
+query Preview($request: BulkChangeCreateRequest!) { planBulkChange(request: $request) { otaContract planDigest contractDigest admittedCount refusedCount } }
+mutation Create($request: BulkChangeCreateRequest!) { createBulkChange(request: $request) { token contract planDigest contractDigest } }
+mutation Start($token: String!, $digest: String!) { startBulkChange(token: $token, contractDigest: $digest) { dispatch } }
+query Lines($token: String!) { bulkChangeLines(token: $token, criteria: {pageNumber: 1, pageSize: 20}) { results { ordinal posting code detail otaAssignmentToken otaAttemptToken } } }
+```
+
+Compara las dos huellas después de crear el cambio. Usa `bulkChange` para consultar el estado, `pauseBulkChange` o `abortBulkChange` para detener el envío y `previewBulkChangeResume` seguido de `resumeBulkChange` con la huella del contrato de la vista previa para reanudar. Las líneas OTA requieren `artifact:read`. La comprobación `bulkChangeEvidenceExport` y la descarga de evidencia firmada también requieren `artifact:read`, además de los permisos habituales de exportación.
 
 ## Planificar y crear {#plan-and-create}
 
@@ -57,6 +103,12 @@ El estado siempre muestra por separado el despacho y las evidencias. Códigos de
 DISPATCHED con evidencias OPEN sigue esperando veredictos de los dispositivos. Watch consulta hasta que se cierren las evidencias, se pause o aborte el cambio, o lo interrumpas. Con `-o json`, cada muestra es un objeto JSON en una línea independiente.
 
 ## Consultar líneas {#inspect-lines}
+
+La consola muestra el **Último error** de la operación y cuándo ocurrió, incluso después de que termine el envío. El contador **En reintento** indica por separado cuántas líneas esperan un reintento. Los campos de GraphQL correspondientes son `lastErrorCode`, `lastErrorAt` y `progress.retrying`.
+
+Una línea que espera un reintento muestra **Error con reintento pendiente**. Una línea que se envió después de un error recuperable muestra **Error superado**. Las líneas rechazadas, omitidas, canceladas y otras líneas con un error recuperable registrado muestran **Último error recuperable**. La consola incluye la hora del error de cada línea cuando está disponible. Las versiones anteriores del servicio GraphQL y los reintentos registrados antes de que se guardara la hora por línea pueden proporcionar solo el código de error.
+
+Una espera `RATE_LIMIT` aparece como **Control del ritmo**. Cuando la operación, el inquilino o la instancia alcanzan su límite de frecuencia de envío, el envío espera a que haya permisos disponibles.
 
 El cliente lee todas las páginas por orden de ordinal de entrada. Los filtros se aplican en el servidor. JSON incluye aplicación, resolución, fundamento de las evidencias, revisiones, errores y borrado de identificadores; CSV entrecomilla comas, comillas y saltos de línea.
 
@@ -111,7 +163,9 @@ Resolver, y crear una reversión con una anulación, requieren tu propio inicio 
 
 dcctl inicia sesión al empezar el comando, por lo que un código pasado con `--otp` suele ser lo bastante reciente. Si el servidor aún pide uno más reciente (por ejemplo, porque el inicio de sesión usó un código de recuperación, que aquí no cuenta), el comando vuelve a iniciar sesión una vez y pide un nuevo código de autenticación en el terminal. Sin terminal, se detiene e indica `--otp`: vuelve a ejecutar el comando con un código nuevo. La solicitud solo se reenvía tras ese rechazo, que no escribe nada.
 
-## Evidencia firmada (Preview) {#signed-evidence}
+## Evidencia firmada {#signed-evidence}
+
+La política de compatibilidad cubre la evidencia firmada desde v1.16.
 
 La evidencia de un cambio masivo se puede exportar como un único archivo firmado: su contrato y aprobaciones, cada destino con su resultado de envío y de liquidación, y su diario, capturados de una vista coherente de lo que registró la instancia. Un auditor verifica el archivo sin conexión, sin acceso a la instancia. Un cambio `DISPATCHED` o `ABORTED` se puede exportar mientras se conserve su evidencia; una evidencia `OPEN` significa que algunos resultados aún pueden liquidarse, y una exportación posterior los recoge. El archivo contiene los valores de configuración aprobados y los nombres de las personas que propusieron y aprobaron el cambio, así que guárdelo como guardaría esos registros.
 

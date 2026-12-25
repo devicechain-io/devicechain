@@ -20,6 +20,8 @@
 // chosen type — a clean rebuild per type, never a merge that could leave a stale field the
 // compiler then rejects.
 
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
+import { NumberField } from '@/components/ui/number-field';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation, Trans } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -182,7 +184,7 @@ function TimeoutField({ id, value, onChange }: { id: string; value: string; onCh
   const { t } = useTranslation('deviceProfiles');
   return (
     <FormField label={t('ruleActionTimeoutLabel')} htmlFor={id} description={t('ruleActionTimeoutDescription', { max: MAX_ACTION_TIMEOUT_MS })}>
-      <Input id={id} type="number" min={0} value={value} onChange={(e) => onChange(e.target.value)} placeholder="5000" />
+      <NumberField emptyOnInvalid id={id} min={0} value={value} onValueChange={(raw) => onChange(raw)} placeholder="5000" />
     </FormField>
   );
 }
@@ -280,11 +282,10 @@ function ConditionEditor({
           </FormField>
           {boundKind === 'literal' ? (
             <FormField label={t('ruleThresholdLabel')} htmlFor="dr-cond-threshold">
-              <Input
+              <NumberField inputMode="decimal" emptyOnInvalid
                 id="dr-cond-threshold"
-                type="number"
                 value={threshold}
-                onChange={(e) => setThreshold(e.target.value)}
+                onValueChange={(raw) => setThreshold(raw)}
                 placeholder="80"
               />
             </FormField>
@@ -356,6 +357,9 @@ export function DetectionRuleForm({
   authoredVia?: 'FORM' | 'DESCRIBE';
   onDone: (message: string) => void;
 }) {
+  // A number box holding text that is not a number reads as blank, which would clear the
+  // setting. This editor has no form to refuse the submit, so Save waits until it is fixed.
+  const numbers = useNumberValidity();
   const { t } = useTranslation('deviceProfiles');
   const confirm = useConfirm();
   const connectorsAbsent = useAreaAbsent(AREA.outboundConnectors);
@@ -684,6 +688,7 @@ export function DetectionRuleForm({
   }, [scoped, scopeGroupToken, scopeGroupVersion, scopeVersions, ruleType]);
 
   const submit = async () => {
+    if (numbers.unreadable) return;
     if (definition == null || unmodelledType != null || unparseable) return; // guarded by the disabled button; satisfies the type narrowing
     // 🔴 A LOSSY SAVE IS CONFIRMED, NOT MERELY WARNED ABOUT. The banner says what this form
     // cannot carry; a Save from here replaces the stored definition with only what it can, so
@@ -848,532 +853,531 @@ export function DetectionRuleForm({
   }
 
   return (
-    <div className="space-y-4">
-      {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
-      {lostOnOpen != null && (
-        <div className="space-y-1 rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">
-          <p>{t('ruleLossyOpenWarning')}</p>
-          {lostOnOpen.length > 0 && <LostFieldList paths={lostOnOpen} />}
-        </div>
-      )}
-
-      <FormField label={t('common:colName')} htmlFor="dr-name" description={t('ruleNameDescription')}>
-        <Input id="dr-name" value={name} onChange={(e) => setName(e.target.value)} placeholder={t('ruleNamePlaceholder')} />
-      </FormField>
-      <FormField label={t('common:colDescription')} htmlFor="dr-description">
-        <Textarea
-          id="dr-description"
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          placeholder={t('ruleDescriptionPlaceholder')}
-        />
-      </FormField>
-      <FormField label={t('common:colToken')} htmlFor="dr-token" description={editing ? t('ruleTokenLockedDescription') : undefined}>
-        {editing ? (
-          <Input id="dr-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="dr-token"
-            entityType={ENTITY_TYPE.detectionRule}
-            value={token}
-            onChange={setToken}
-            seed={name}
-            placeholder={t('ruleTokenPlaceholder')}
-          />
-        )}
-      </FormField>
-
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <FormField label={t('ruleTypePickerLabel')} htmlFor="dr-type" description={t('ruleTypePickerDescription')}>
-          <Combobox
-            id="dr-type"
-            value={ruleType}
-            onChange={(v) => {
-              const newType = v as RuleType;
-              setRuleType(newType);
-              // A required-leaf type has no "match every event" mode; if the previous type
-              // left the condition at 'none', coerce it back to structured so the editor
-              // reappears (otherwise the leaf silently stays empty — Fable H1).
-              // eslint-disable-next-line i18next/no-literal-string -- 'structured' is the CondMode discriminant.
-              if (conditionRequired(newType) && condMode === 'none') setCondMode('structured');
-            }}
-            options={ruleTypeOptions(t)}
-            allowClear={false}
-          />
-        </FormField>
-        <FormField
-          label={t('alarms:colSeverity')}
-          htmlFor="dr-severity"
-          description={hasRaiseAlarm ? t('ruleSeverityDescriptionRequired') : t('ruleSeverityDescriptionOptional')}
-        >
-          <Combobox
-            id="dr-severity"
-            value={severity}
-            onChange={setSeverity}
-            options={severityOptions(t)}
-            placeholder={t('ruleSeverityPlaceholder')}
-          />
-        </FormField>
-      </div>
-
-      <label className="flex items-center gap-2 text-sm">
-        <Checkbox checked={enabled} onCheckedChange={(c) => setEnabled(c === true)} />
-        {t('ruleEnabledCheckboxLabel')}
-      </label>
-
-      {/* ADR-062 S4 group scope: pin the rule to a published dynamic entity-group version so it
-          fires only for member entities (e.g. an area group for "devices in an arid area"). */}
-      <div className="space-y-3 rounded-md border border-border/60 p-3">
-        <label className="flex items-center gap-2 text-sm">
-          <Checkbox checked={scoped} onCheckedChange={(c) => setScoped((c === true))} />
-          {t('ruleScopeCheckboxLabel')}
-        </label>
-        {scoped && (
-          <div className="space-y-3 pl-6">
-            <FormField
-              label={t('ruleScopeGroupLabel')}
-              htmlFor="dr-scope-group"
-              description={t('ruleScopeGroupDescription')}
-            >
-              <Combobox
-                id="dr-scope-group"
-                value={scopeGroupToken}
-                onChange={(v) => {
-                  setScopeGroupToken(v);
-                  setScopeGroupVersion(null);
-                }}
-                options={scopeGroupOptions}
-                disabled={!!scopeGroupsError}
-                placeholder={scopeGroups.length === 0 ? t('ruleScopeGroupPlaceholderEmpty') : t('ruleScopeGroupPlaceholderSelect')}
-              />
-              {scopeGroupsError && <p role="alert" className="text-sm text-destructive">{scopeGroupsError}</p>}
-            </FormField>
-            {scopeGroupToken && (
-              <FormField
-                label={t('ruleScopeVersionLabel')}
-                htmlFor="dr-scope-version"
-                description={t('ruleScopeVersionDescription')}
-              >
-                <Combobox
-                  id="dr-scope-version"
-                  value={scopeGroupVersion != null ? String(scopeGroupVersion) : ''}
-                  onChange={(v) => setScopeGroupVersion(v ? Number(v) : null)}
-                  options={scopeVersionOptions}
-                  allowClear={false}
-                  placeholder={scopeVersions.length === 0 ? t('ruleScopeVersionPlaceholderEmpty') : t('ruleScopeVersionPlaceholderSelect')}
-                />
-              </FormField>
-            )}
-            {scopeGroupToken && scopeVersionsStatus === 'ok' && scopeVersions.length === 0 && (
-              <p className="text-sm text-amber-700 dark:text-amber-400">{t('ruleScopeNoPublishedVersion')}</p>
-            )}
-            {scopeGroupToken && scopeVersionsStatus === 'error' && (
-              <p className="text-sm text-amber-700 dark:text-amber-400">{t('ruleScopeVersionsLoadError')}</p>
-            )}
-            {scopeUnsupportedKind && (
-              <p className="text-sm text-amber-700 dark:text-amber-400">{t('ruleScopeUnsupportedKind', { ruleType })}</p>
-            )}
-            {scopeGroupToken && scopeGroupVersion != null && !scopeUnsupportedKind && (
-              <p className="text-sm text-muted-foreground" aria-live="polite">
-                {scopeCount.status === 'checking' && t('ruleScopeCounting')}
-                {scopeCount.status === 'ok' &&
-                  t('ruleScopeMatchCount', { count: scopeCount.total ?? 0, memberType: scopeMemberType })}
-                {scopeCount.status === 'error' && t('ruleScopeSelectorUnavailable', { message: scopeCount.message })}
-              </p>
-            )}
+    <NumberValidityScope validity={numbers}>
+      <div className="space-y-4">
+        {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
+        {lostOnOpen != null && (
+          <div className="space-y-1 rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">
+            <p>{t('ruleLossyOpenWarning')}</p>
+            {lostOnOpen.length > 0 && <LostFieldList paths={lostOnOpen} />}
           </div>
         )}
-      </div>
 
-      {/* Condition leaf (structured / CEL / none), hidden for absence. */}
-      <ConditionEditor
-        ruleType={ruleType}
-        mode={condMode}
-        setMode={setCondMode}
-        metric={condMetric}
-        setMetric={setCondMetric}
-        op={condOp}
-        setOp={setCondOp}
-        boundKind={boundKind}
-        setBoundKind={setBoundKind}
-        threshold={condThreshold}
-        setThreshold={setCondThreshold}
-        thresholdAttr={condAttr}
-        setThresholdAttr={setCondAttr}
-        cel={cel}
-        setCel={setCel}
-      />
+        <FormField label={t('common:colName')} htmlFor="dr-name" description={t('ruleNameDescription')}>
+          <Input id="dr-name" value={name} onChange={(e) => setName(e.target.value)} placeholder={t('ruleNamePlaceholder')} />
+        </FormField>
+        <FormField label={t('common:colDescription')} htmlFor="dr-description">
+          <Textarea
+            id="dr-description"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder={t('ruleDescriptionPlaceholder')}
+          />
+        </FormField>
+        <FormField label={t('common:colToken')} htmlFor="dr-token" description={editing ? t('ruleTokenLockedDescription') : undefined}>
+          {editing ? (
+            <Input id="dr-token" value={token} disabled />
+          ) : (
+            <TokenField
+              id="dr-token"
+              entityType={ENTITY_TYPE.detectionRule}
+              value={token}
+              onChange={setToken}
+              seed={name}
+              placeholder={t('ruleTokenPlaceholder')}
+            />
+          )}
+        </FormField>
 
-      {/* Type-specific temporal / value fields. */}
-      {ruleType === 'duration' && (
-        <DurationField id="dr-hold" label={t('ruleHoldLabel')} value={holdStr} onChange={setHoldStr} placeholder={t('ruleDurationPlaceholder5m')} />
-      )}
-
-      {ruleType === 'absence' && (
-        <DurationField id="dr-timeout" label={t('ruleTimeoutLabel')} value={timeoutStr} onChange={setTimeoutStr} placeholder={t('ruleDurationPlaceholder15m')} />
-      )}
-
-      {ruleType === 'deltaRate' && (
-        <div className="space-y-3">
-          <FormField label={t('ruleValueMetricLabel')} htmlFor="dr-value-metric" description={t('ruleValueMetricDescriptionDelta')}>
-            <Input
-              id="dr-value-metric"
-              value={valueMetric}
-              onChange={(e) => setValueMetric(e.target.value)}
-              placeholder={t('ruleMetricPlaceholder')}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <FormField label={t('ruleTypePickerLabel')} htmlFor="dr-type" description={t('ruleTypePickerDescription')}>
+            <Combobox
+              id="dr-type"
+              value={ruleType}
+              onChange={(v) => {
+                const newType = v as RuleType;
+                setRuleType(newType);
+                // A required-leaf type has no "match every event" mode; if the previous type
+                // left the condition at 'none', coerce it back to structured so the editor
+                // reappears (otherwise the leaf silently stays empty — Fable H1).
+                // eslint-disable-next-line i18next/no-literal-string -- 'structured' is the CondMode discriminant.
+                if (conditionRequired(newType) && condMode === 'none') setCondMode('structured');
+              }}
+              options={ruleTypeOptions(t)}
+              allowClear={false}
             />
           </FormField>
-          <label className="flex items-center gap-2 text-sm">
-            <Checkbox checked={rate} onCheckedChange={(c) => setRate(c === true)} />
-            {t('ruleRateCheckboxLabel')}
-          </label>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-[auto_1fr]">
-            <FormField label={t('ruleOperatorLabel')} htmlFor="dr-agg-op">
-              <Combobox id="dr-agg-op" value={aggOp} onChange={setAggOp} options={orderedOps(t)} allowClear={false} />
-            </FormField>
-            <FormField label={t('ruleThresholdLabel')} htmlFor="dr-agg-threshold">
-              <Input
-                id="dr-agg-threshold"
-                type="number"
-                value={aggThreshold}
-                onChange={(e) => setAggThreshold(e.target.value)}
-                placeholder="10"
-              />
-            </FormField>
-          </div>
+          <FormField
+            label={t('alarms:colSeverity')}
+            htmlFor="dr-severity"
+            description={hasRaiseAlarm ? t('ruleSeverityDescriptionRequired') : t('ruleSeverityDescriptionOptional')}
+          >
+            <Combobox
+              id="dr-severity"
+              value={severity}
+              onChange={setSeverity}
+              options={severityOptions(t)}
+              placeholder={t('ruleSeverityPlaceholder')}
+            />
+          </FormField>
         </div>
-      )}
 
-      {ruleType === 'aggregate' && (
-        <div className="space-y-3">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <FormField label={t('ruleAggFuncLabel')} htmlFor="dr-agg-func">
-              <Combobox id="dr-agg-func" value={aggFunc} onChange={setAggFunc} options={aggFuncOptions(t)} allowClear={false} />
-            </FormField>
-            <FormField label={t('ruleWindowModeLabel')} htmlFor="dr-window-mode">
-              <Combobox
-                id="dr-window-mode"
-                value={windowMode}
-                onChange={setWindowMode}
-                options={windowModeOptions(t)}
-                allowClear={false}
-              />
-            </FormField>
-          </div>
-          {aggNeedsValueMetric && (
-            <FormField label={t('ruleValueMetricLabel')} htmlFor="dr-agg-value-metric" description={t('ruleValueMetricDescriptionAgg')}>
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox checked={enabled} onCheckedChange={(c) => setEnabled(c === true)} />
+          {t('ruleEnabledCheckboxLabel')}
+        </label>
+
+        {/* ADR-062 S4 group scope: pin the rule to a published dynamic entity-group version so it
+            fires only for member entities (e.g. an area group for "devices in an arid area"). */}
+        <div className="space-y-3 rounded-md border border-border/60 p-3">
+          <label className="flex items-center gap-2 text-sm">
+            <Checkbox checked={scoped} onCheckedChange={(c) => setScoped((c === true))} />
+            {t('ruleScopeCheckboxLabel')}
+          </label>
+          {scoped && (
+            <div className="space-y-3 pl-6">
+              <FormField
+                label={t('ruleScopeGroupLabel')}
+                htmlFor="dr-scope-group"
+                description={t('ruleScopeGroupDescription')}
+              >
+                <Combobox
+                  id="dr-scope-group"
+                  value={scopeGroupToken}
+                  onChange={(v) => {
+                    setScopeGroupToken(v);
+                    setScopeGroupVersion(null);
+                  }}
+                  options={scopeGroupOptions}
+                  disabled={!!scopeGroupsError}
+                  placeholder={scopeGroups.length === 0 ? t('ruleScopeGroupPlaceholderEmpty') : t('ruleScopeGroupPlaceholderSelect')}
+                />
+                {scopeGroupsError && <p role="alert" className="text-sm text-destructive">{scopeGroupsError}</p>}
+              </FormField>
+              {scopeGroupToken && (
+                <FormField
+                  label={t('ruleScopeVersionLabel')}
+                  htmlFor="dr-scope-version"
+                  description={t('ruleScopeVersionDescription')}
+                >
+                  <Combobox
+                    id="dr-scope-version"
+                    value={scopeGroupVersion != null ? String(scopeGroupVersion) : ''}
+                    onChange={(v) => setScopeGroupVersion(v ? Number(v) : null)}
+                    options={scopeVersionOptions}
+                    allowClear={false}
+                    placeholder={scopeVersions.length === 0 ? t('ruleScopeVersionPlaceholderEmpty') : t('ruleScopeVersionPlaceholderSelect')}
+                  />
+                </FormField>
+              )}
+              {scopeGroupToken && scopeVersionsStatus === 'ok' && scopeVersions.length === 0 && (
+                <p className="text-sm text-amber-700 dark:text-amber-400">{t('ruleScopeNoPublishedVersion')}</p>
+              )}
+              {scopeGroupToken && scopeVersionsStatus === 'error' && (
+                <p className="text-sm text-amber-700 dark:text-amber-400">{t('ruleScopeVersionsLoadError')}</p>
+              )}
+              {scopeUnsupportedKind && (
+                <p className="text-sm text-amber-700 dark:text-amber-400">{t('ruleScopeUnsupportedKind', { ruleType })}</p>
+              )}
+              {scopeGroupToken && scopeGroupVersion != null && !scopeUnsupportedKind && (
+                <p className="text-sm text-muted-foreground" aria-live="polite">
+                  {scopeCount.status === 'checking' && t('ruleScopeCounting')}
+                  {scopeCount.status === 'ok' &&
+                    t('ruleScopeMatchCount', { count: scopeCount.total ?? 0, memberType: scopeMemberType })}
+                  {scopeCount.status === 'error' && t('ruleScopeSelectorUnavailable', { message: scopeCount.message })}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Condition leaf (structured / CEL / none), hidden for absence. */}
+        <ConditionEditor
+          ruleType={ruleType}
+          mode={condMode}
+          setMode={setCondMode}
+          metric={condMetric}
+          setMetric={setCondMetric}
+          op={condOp}
+          setOp={setCondOp}
+          boundKind={boundKind}
+          setBoundKind={setBoundKind}
+          threshold={condThreshold}
+          setThreshold={setCondThreshold}
+          thresholdAttr={condAttr}
+          setThresholdAttr={setCondAttr}
+          cel={cel}
+          setCel={setCel}
+        />
+
+        {/* Type-specific temporal / value fields. */}
+        {ruleType === 'duration' && (
+          <DurationField id="dr-hold" label={t('ruleHoldLabel')} value={holdStr} onChange={setHoldStr} placeholder={t('ruleDurationPlaceholder5m')} />
+        )}
+
+        {ruleType === 'absence' && (
+          <DurationField id="dr-timeout" label={t('ruleTimeoutLabel')} value={timeoutStr} onChange={setTimeoutStr} placeholder={t('ruleDurationPlaceholder15m')} />
+        )}
+
+        {ruleType === 'deltaRate' && (
+          <div className="space-y-3">
+            <FormField label={t('ruleValueMetricLabel')} htmlFor="dr-value-metric" description={t('ruleValueMetricDescriptionDelta')}>
               <Input
-                id="dr-agg-value-metric"
+                id="dr-value-metric"
                 value={valueMetric}
                 onChange={(e) => setValueMetric(e.target.value)}
                 placeholder={t('ruleMetricPlaceholder')}
               />
             </FormField>
-          )}
-          {(windowMode === 'tumbling' || windowMode === 'sliding') && (
-            <DurationField id="dr-agg-window" label={t('ruleWindowLabel')} value={windowStr} onChange={setWindowStr} placeholder={t('ruleDurationPlaceholder5m')} />
-          )}
-          {windowMode === 'session' && (
-            <DurationField id="dr-agg-gap" label={t('ruleSessionGapLabel')} value={gapStr} onChange={setGapStr} placeholder={t('ruleDurationPlaceholder1m')} />
-          )}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-[auto_1fr]">
-            <FormField label={t('ruleOperatorLabel')} htmlFor="dr-agg-op2">
-              <Combobox id="dr-agg-op2" value={aggOp} onChange={setAggOp} options={orderedOps(t)} allowClear={false} />
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox checked={rate} onCheckedChange={(c) => setRate(c === true)} />
+              {t('ruleRateCheckboxLabel')}
+            </label>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[auto_1fr]">
+              <FormField label={t('ruleOperatorLabel')} htmlFor="dr-agg-op">
+                <Combobox id="dr-agg-op" value={aggOp} onChange={setAggOp} options={orderedOps(t)} allowClear={false} />
+              </FormField>
+              <FormField label={t('ruleThresholdLabel')} htmlFor="dr-agg-threshold">
+                <NumberField inputMode="decimal" emptyOnInvalid
+                  id="dr-agg-threshold"
+                  value={aggThreshold}
+                  onValueChange={(raw) => setAggThreshold(raw)}
+                  placeholder="10"
+                />
+              </FormField>
+            </div>
+          </div>
+        )}
+
+        {ruleType === 'aggregate' && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <FormField label={t('ruleAggFuncLabel')} htmlFor="dr-agg-func">
+                <Combobox id="dr-agg-func" value={aggFunc} onChange={setAggFunc} options={aggFuncOptions(t)} allowClear={false} />
+              </FormField>
+              <FormField label={t('ruleWindowModeLabel')} htmlFor="dr-window-mode">
+                <Combobox
+                  id="dr-window-mode"
+                  value={windowMode}
+                  onChange={setWindowMode}
+                  options={windowModeOptions(t)}
+                  allowClear={false}
+                />
+              </FormField>
+            </div>
+            {aggNeedsValueMetric && (
+              <FormField label={t('ruleValueMetricLabel')} htmlFor="dr-agg-value-metric" description={t('ruleValueMetricDescriptionAgg')}>
+                <Input
+                  id="dr-agg-value-metric"
+                  value={valueMetric}
+                  onChange={(e) => setValueMetric(e.target.value)}
+                  placeholder={t('ruleMetricPlaceholder')}
+                />
+              </FormField>
+            )}
+            {(windowMode === 'tumbling' || windowMode === 'sliding') && (
+              <DurationField id="dr-agg-window" label={t('ruleWindowLabel')} value={windowStr} onChange={setWindowStr} placeholder={t('ruleDurationPlaceholder5m')} />
+            )}
+            {windowMode === 'session' && (
+              <DurationField id="dr-agg-gap" label={t('ruleSessionGapLabel')} value={gapStr} onChange={setGapStr} placeholder={t('ruleDurationPlaceholder1m')} />
+            )}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[auto_1fr]">
+              <FormField label={t('ruleOperatorLabel')} htmlFor="dr-agg-op2">
+                <Combobox id="dr-agg-op2" value={aggOp} onChange={setAggOp} options={orderedOps(t)} allowClear={false} />
+              </FormField>
+              <FormField label={t('ruleThresholdLabel')} htmlFor="dr-agg-threshold2">
+                <NumberField inputMode="decimal" emptyOnInvalid
+                  id="dr-agg-threshold2"
+                  value={aggThreshold}
+                  onValueChange={(raw) => setAggThreshold(raw)}
+                  placeholder="30"
+                />
+              </FormField>
+            </div>
+          </div>
+        )}
+
+        {ruleType === 'repeating' && (
+          <DurationField id="dr-rep-window" label={t('ruleWithinWindowLabel')} value={windowStr} onChange={setWindowStr} placeholder={t('ruleDurationPlaceholder10m')} />
+        )}
+
+        {ruleType === 'correlation' && (
+          <div className="space-y-3">
+            <FormField
+              label={t('ruleAnchorTypeLabel')}
+              htmlFor="dr-anchor"
+              description={t('ruleAnchorTypeDescription')}
+            >
+              <Input id="dr-anchor" value={anchorType} onChange={(e) => setAnchorType(e.target.value)} placeholder={t('ruleAnchorPlaceholder')} />
             </FormField>
-            <FormField label={t('ruleThresholdLabel')} htmlFor="dr-agg-threshold2">
-              <Input
-                id="dr-agg-threshold2"
-                type="number"
-                value={aggThreshold}
-                onChange={(e) => setAggThreshold(e.target.value)}
-                placeholder="30"
+            <DurationField id="dr-corr-window" label={t('ruleWithinWindowLabel')} value={windowStr} onChange={setWindowStr} placeholder={t('ruleDurationPlaceholder5m')} />
+            <FormField
+              label={t('ruleMemberCapLabel')}
+              htmlFor="dr-member-cap"
+              description={t('ruleMemberCapDescription')}
+            >
+              <NumberField emptyOnInvalid
+                id="dr-member-cap"
+                value={memberCapStr}
+                onValueChange={(raw) => setMemberCapStr(raw)}
+                placeholder="1024"
               />
             </FormField>
           </div>
-        </div>
-      )}
+        )}
 
-      {ruleType === 'repeating' && (
-        <DurationField id="dr-rep-window" label={t('ruleWithinWindowLabel')} value={windowStr} onChange={setWindowStr} placeholder={t('ruleDurationPlaceholder10m')} />
-      )}
-
-      {ruleType === 'correlation' && (
-        <div className="space-y-3">
+        {showCount && (
           <FormField
-            label={t('ruleAnchorTypeLabel')}
-            htmlFor="dr-anchor"
-            description={t('ruleAnchorTypeDescription')}
+            label={ruleType === 'correlation' ? t('ruleCountLabelCorrelation') : t('ruleCountLabelDefault')}
+            htmlFor="dr-count"
+            description={
+              ruleType === 'correlation'
+                ? t('ruleCountDescriptionCorrelation')
+                : ruleType === 'repeating'
+                  ? t('ruleCountDescriptionRepeating')
+                  : t('ruleCountDescriptionAggregate')
+            }
           >
-            <Input id="dr-anchor" value={anchorType} onChange={(e) => setAnchorType(e.target.value)} placeholder={t('ruleAnchorPlaceholder')} />
-          </FormField>
-          <DurationField id="dr-corr-window" label={t('ruleWithinWindowLabel')} value={windowStr} onChange={setWindowStr} placeholder={t('ruleDurationPlaceholder5m')} />
-          <FormField
-            label={t('ruleMemberCapLabel')}
-            htmlFor="dr-member-cap"
-            description={t('ruleMemberCapDescription')}
-          >
-            <Input
-              id="dr-member-cap"
-              type="number"
-              value={memberCapStr}
-              onChange={(e) => setMemberCapStr(e.target.value)}
-              placeholder="1024"
+            <NumberField emptyOnInvalid
+              id="dr-count"
+              value={countStr}
+              onValueChange={(raw) => setCountStr(raw)}
+              placeholder="3"
             />
           </FormField>
-        </div>
-      )}
+        )}
 
-      {showCount && (
-        <FormField
-          label={ruleType === 'correlation' ? t('ruleCountLabelCorrelation') : t('ruleCountLabelDefault')}
-          htmlFor="dr-count"
-          description={
-            ruleType === 'correlation'
-              ? t('ruleCountDescriptionCorrelation')
-              : ruleType === 'repeating'
-                ? t('ruleCountDescriptionRepeating')
-                : t('ruleCountDescriptionAggregate')
-          }
-        >
-          <Input
-            id="dr-count"
-            type="number"
-            value={countStr}
-            onChange={(e) => setCountStr(e.target.value)}
-            placeholder="3"
-          />
-        </FormField>
-      )}
-
-      {/* REACT action chain. */}
-      {actionsForbidden(ruleType) ? (
-        <p className="rounded-md border border-dashed px-3 py-3 text-sm text-muted-foreground">{t('ruleActionsForbiddenNote')}</p>
-      ) : (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm font-medium">{t('ruleActionsSectionTitle')}</p>
-              <p className="text-sm text-muted-foreground">{t('ruleActionsSectionDescription')}</p>
-            </div>
-            <Button size="sm" variant="outline" onClick={addAction} disabled={actions.length >= MAX_ACTIONS_PER_RULE}>
-              {t('ruleAddActionButton')}
-            </Button>
-          </div>
-          {actions.map((a, i) => (
-            <div key={i} className="space-y-3 rounded-md border p-3">
-              <div className="flex items-center justify-between gap-2">
-                <FormField label={t('ruleActionNumberLabel', { number: i + 1 })} htmlFor={`dr-action-${i}`}>
-                  <Combobox
-                    id={`dr-action-${i}`}
-                    value={a.type}
-                    onChange={(v) => setActionAt(i, { type: v as ActionKind })}
-                    // The values are the ActionKind discriminant, never user text — only the
-                    // labels (translated above) are display text.
-                    /* eslint-disable i18next/no-literal-string */
-                    options={[
-                      { value: 'raiseAlarm', label: t('ruleActionKindRaiseAlarmLabel') },
-                      { value: 'sendCommand', label: t('ruleActionKindSendCommandLabel') },
-                      { value: 'httpCall', label: t('ruleActionKindHttpCallLabel') },
-                      { value: 'publish', label: t('ruleActionKindPublishLabel') },
-                    ]}
-                    /* eslint-enable i18next/no-literal-string */
-                    allowClear={false}
-                  />
-                </FormField>
-                <Button size="sm" variant="ghost" onClick={() => removeAction(i)}>
-                  {t('ruleRemoveActionButton')}
-                </Button>
+        {/* REACT action chain. */}
+        {actionsForbidden(ruleType) ? (
+          <p className="rounded-md border border-dashed px-3 py-3 text-sm text-muted-foreground">{t('ruleActionsForbiddenNote')}</p>
+        ) : (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-sm font-medium">{t('ruleActionsSectionTitle')}</p>
+                <p className="text-sm text-muted-foreground">{t('ruleActionsSectionDescription')}</p>
               </div>
-              {a.guard && (
-                <p className="rounded-md border border-dashed bg-muted/30 px-2 py-1.5 text-xs text-muted-foreground">
-                  <Trans
-                    t={t}
-                    i18nKey="ruleActionGuardNote"
-                    values={{ guard: a.guard }}
-                    components={{ mono: <span className="font-mono" /> }}
-                  />
-                </p>
-              )}
-              {a.type === 'httpCall' ? (
-                <div className="space-y-3">
-                  <FormField label={t('inspectorUrlLabel')} htmlFor={`dr-http-url-${i}`} description={t('inspectorUrlDescription')}>
-                    <Input
-                      id={`dr-http-url-${i}`}
-                      value={a.url ?? ''}
-                      onChange={(e) => setActionAt(i, { url: e.target.value })}
-                      placeholder={t('inspectorUrlPlaceholder')}
+              <Button size="sm" variant="outline" onClick={addAction} disabled={actions.length >= MAX_ACTIONS_PER_RULE}>
+                {t('ruleAddActionButton')}
+              </Button>
+            </div>
+            {actions.map((a, i) => (
+              <div key={i} className="space-y-3 rounded-md border p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <FormField label={t('ruleActionNumberLabel', { number: i + 1 })} htmlFor={`dr-action-${i}`}>
+                    <Combobox
+                      id={`dr-action-${i}`}
+                      value={a.type}
+                      onChange={(v) => setActionAt(i, { type: v as ActionKind })}
+                      // The values are the ActionKind discriminant, never user text — only the
+                      // labels (translated above) are display text.
+                      /* eslint-disable i18next/no-literal-string */
+                      options={[
+                        { value: 'raiseAlarm', label: t('ruleActionKindRaiseAlarmLabel') },
+                        { value: 'sendCommand', label: t('ruleActionKindSendCommandLabel') },
+                        { value: 'httpCall', label: t('ruleActionKindHttpCallLabel') },
+                        { value: 'publish', label: t('ruleActionKindPublishLabel') },
+                      ]}
+                      /* eslint-enable i18next/no-literal-string */
+                      allowClear={false}
                     />
                   </FormField>
-                  <FormField label={t('inspectorBodyCelLabel')} htmlFor={`dr-http-body-${i}`} description={t('inspectorBodyCelDescription')}>
-                    <Textarea
-                      id={`dr-http-body-${i}`}
-                      value={a.bodyTemplate ?? ''}
-                      onChange={(e) => setActionAt(i, { bodyTemplate: e.target.value })}
-                      placeholder={t('inspectorBodyCelPlaceholder')}
-                      className="min-h-16 font-mono text-xs"
-                    />
-                  </FormField>
-                  <FormField label={t('inspectorHeadersLabel')} htmlFor={`dr-http-headers-${i}`} description={t('inspectorHeadersDescription')}>
-                    <Textarea
-                      id={`dr-http-headers-${i}`}
-                      value={a.headers ?? ''}
-                      onChange={(e) => setActionAt(i, { headers: e.target.value })}
-                      placeholder={t('inspectorHeadersPlaceholder')}
-                      className="min-h-16 font-mono text-xs"
-                    />
-                  </FormField>
-                  <FormField label={t('inspectorSecretHandleLabel')} htmlFor={`dr-http-secret-${i}`} description={t('inspectorSecretHandleDescription')}>
-                    <Input
-                      id={`dr-http-secret-${i}`}
-                      value={a.secretRef ?? ''}
-                      onChange={(e) => setActionAt(i, { secretRef: e.target.value })}
-                      placeholder={t('inspectorSecretHandlePlaceholder')}
-                    />
-                  </FormField>
-                  <FormField label={t('inspectorSigningHandleLabel')} htmlFor={`dr-http-signing-${i}`} description={t('inspectorSigningHandleDescription')}>
-                    <Input
-                      id={`dr-http-signing-${i}`}
-                      value={a.signingSecretRef ?? ''}
-                      onChange={(e) => setActionAt(i, { signingSecretRef: e.target.value })}
-                      placeholder={t('inspectorSigningHandlePlaceholder')}
-                    />
-                  </FormField>
-                  <TimeoutField id={`dr-http-timeout-${i}`} value={a.timeoutMs ?? ''} onChange={(v) => setActionAt(i, { timeoutMs: v })} />
+                  <Button size="sm" variant="ghost" onClick={() => removeAction(i)}>
+                    {t('ruleRemoveActionButton')}
+                  </Button>
                 </div>
-              ) : a.type === 'publish' ? (
-                connectorsAbsent ? (
-                  // The publish action stays selectable on an instance without outbound-connectors;
-                  // say why it cannot work here instead of firing a request that fails.
-                  <AreaUnavailableInline area={AREA.outboundConnectors} />
-                ) : (
+                {a.guard && (
+                  <p className="rounded-md border border-dashed bg-muted/30 px-2 py-1.5 text-xs text-muted-foreground">
+                    <Trans
+                      t={t}
+                      i18nKey="ruleActionGuardNote"
+                      values={{ guard: a.guard }}
+                      components={{ mono: <span className="font-mono" /> }}
+                    />
+                  </p>
+                )}
+                {a.type === 'httpCall' ? (
                   <div className="space-y-3">
-                    <FormField label={t('inspectorConnectorLabel')} htmlFor={`dr-connector-${i}`} description={t('inspectorConnectorDescription')}>
-                      <ConnectorPicker
-                        id={`dr-connector-${i}`}
-                        value={a.connectorRef ?? ''}
-                        onChange={(v) => setActionAt(i, { connectorRef: v })}
+                    <FormField label={t('inspectorUrlLabel')} htmlFor={`dr-http-url-${i}`} description={t('inspectorUrlDescription')}>
+                      <Input
+                        id={`dr-http-url-${i}`}
+                        value={a.url ?? ''}
+                        onChange={(e) => setActionAt(i, { url: e.target.value })}
+                        placeholder={t('inspectorUrlPlaceholder')}
                       />
                     </FormField>
-                    <FormField label={t('inspectorPayloadCelLabel')} htmlFor={`dr-publish-payload-${i}`} description={t('inspectorPayloadCelDescription')}>
+                    <FormField label={t('inspectorBodyCelLabel')} htmlFor={`dr-http-body-${i}`} description={t('inspectorBodyCelDescription')}>
                       <Textarea
-                        id={`dr-publish-payload-${i}`}
-                        value={a.payloadTemplate ?? ''}
-                        onChange={(e) => setActionAt(i, { payloadTemplate: e.target.value })}
-                        placeholder={t('inspectorPayloadCelPlaceholder')}
+                        id={`dr-http-body-${i}`}
+                        value={a.bodyTemplate ?? ''}
+                        onChange={(e) => setActionAt(i, { bodyTemplate: e.target.value })}
+                        placeholder={t('inspectorBodyCelPlaceholder')}
                         className="min-h-16 font-mono text-xs"
                       />
                     </FormField>
-                    <TimeoutField id={`dr-publish-timeout-${i}`} value={a.timeoutMs ?? ''} onChange={(v) => setActionAt(i, { timeoutMs: v })} />
+                    <FormField label={t('inspectorHeadersLabel')} htmlFor={`dr-http-headers-${i}`} description={t('inspectorHeadersDescription')}>
+                      <Textarea
+                        id={`dr-http-headers-${i}`}
+                        value={a.headers ?? ''}
+                        onChange={(e) => setActionAt(i, { headers: e.target.value })}
+                        placeholder={t('inspectorHeadersPlaceholder')}
+                        className="min-h-16 font-mono text-xs"
+                      />
+                    </FormField>
+                    <FormField label={t('inspectorSecretHandleLabel')} htmlFor={`dr-http-secret-${i}`} description={t('inspectorSecretHandleDescription')}>
+                      <Input
+                        id={`dr-http-secret-${i}`}
+                        value={a.secretRef ?? ''}
+                        onChange={(e) => setActionAt(i, { secretRef: e.target.value })}
+                        placeholder={t('inspectorSecretHandlePlaceholder')}
+                      />
+                    </FormField>
+                    <FormField label={t('inspectorSigningHandleLabel')} htmlFor={`dr-http-signing-${i}`} description={t('inspectorSigningHandleDescription')}>
+                      <Input
+                        id={`dr-http-signing-${i}`}
+                        value={a.signingSecretRef ?? ''}
+                        onChange={(e) => setActionAt(i, { signingSecretRef: e.target.value })}
+                        placeholder={t('inspectorSigningHandlePlaceholder')}
+                      />
+                    </FormField>
+                    <TimeoutField id={`dr-http-timeout-${i}`} value={a.timeoutMs ?? ''} onChange={(v) => setActionAt(i, { timeoutMs: v })} />
                   </div>
-                )
-              ) : a.type === 'raiseAlarm' ? (
-                <FormField
-                  label={t('ruleAlarmKeyLabel')}
-                  htmlFor={`dr-alarm-key-${i}`}
-                  description={t('ruleAlarmKeyDescription')}
-                >
-                  <Input
-                    id={`dr-alarm-key-${i}`}
-                    value={a.alarmKey}
-                    onChange={(e) => setActionAt(i, { alarmKey: e.target.value })}
-                    placeholder={t('ruleAlarmKeyPlaceholder')}
-                  />
-                </FormField>
-              ) : (
-                <div className="space-y-3">
-                  <FormField label={t('ruleCommandLabel')} htmlFor={`dr-command-${i}`} description={t('ruleCommandDescription')}>
-                    <Input
-                      id={`dr-command-${i}`}
-                      value={a.command}
-                      onChange={(e) => setActionAt(i, { command: e.target.value })}
-                      placeholder={t('ruleCommandPlaceholder')}
-                    />
-                  </FormField>
+                ) : a.type === 'publish' ? (
+                  connectorsAbsent ? (
+                    // The publish action stays selectable on an instance without outbound-connectors;
+                    // say why it cannot work here instead of firing a request that fails.
+                    <AreaUnavailableInline area={AREA.outboundConnectors} />
+                  ) : (
+                    <div className="space-y-3">
+                      <FormField label={t('inspectorConnectorLabel')} htmlFor={`dr-connector-${i}`} description={t('inspectorConnectorDescription')}>
+                        <ConnectorPicker
+                          id={`dr-connector-${i}`}
+                          value={a.connectorRef ?? ''}
+                          onChange={(v) => setActionAt(i, { connectorRef: v })}
+                        />
+                      </FormField>
+                      <FormField label={t('inspectorPayloadCelLabel')} htmlFor={`dr-publish-payload-${i}`} description={t('inspectorPayloadCelDescription')}>
+                        <Textarea
+                          id={`dr-publish-payload-${i}`}
+                          value={a.payloadTemplate ?? ''}
+                          onChange={(e) => setActionAt(i, { payloadTemplate: e.target.value })}
+                          placeholder={t('inspectorPayloadCelPlaceholder')}
+                          className="min-h-16 font-mono text-xs"
+                        />
+                      </FormField>
+                      <TimeoutField id={`dr-publish-timeout-${i}`} value={a.timeoutMs ?? ''} onChange={(v) => setActionAt(i, { timeoutMs: v })} />
+                    </div>
+                  )
+                ) : a.type === 'raiseAlarm' ? (
                   <FormField
-                    label={t('rulePayloadLabel')}
-                    htmlFor={`dr-payload-${i}`}
-                    description={t('rulePayloadDescription')}
-                  >
-                    <Textarea
-                      id={`dr-payload-${i}`}
-                      value={a.payload}
-                      onChange={(e) => setActionAt(i, { payload: e.target.value })}
-                      // A JSON payload example, not prose — technical syntax, never translated.
-                      // eslint-disable-next-line i18next/no-literal-string
-                      placeholder='{"level":0}'
-                      className="min-h-16 font-mono text-xs"
-                    />
-                  </FormField>
-                  <FormField
-                    label={t('inspectorExpiresAfterLabel')}
-                    htmlFor={`dr-expires-${i}`}
-                    description={t('inspectorExpiresAfterDescription')}
+                    label={t('ruleAlarmKeyLabel')}
+                    htmlFor={`dr-alarm-key-${i}`}
+                    description={t('ruleAlarmKeyDescription')}
                   >
                     <Input
-                      id={`dr-expires-${i}`}
-                      value={a.expiresAfter ?? ''}
-                      onChange={(e) => setActionAt(i, { expiresAfter: e.target.value })}
-                      placeholder={t('inspectorExpiresAfterPlaceholder')}
+                      id={`dr-alarm-key-${i}`}
+                      value={a.alarmKey}
+                      onChange={(e) => setActionAt(i, { alarmKey: e.target.value })}
+                      placeholder={t('ruleAlarmKeyPlaceholder')}
                     />
                   </FormField>
-                </div>
-              )}
-            </div>
-          ))}
+                ) : (
+                  <div className="space-y-3">
+                    <FormField label={t('ruleCommandLabel')} htmlFor={`dr-command-${i}`} description={t('ruleCommandDescription')}>
+                      <Input
+                        id={`dr-command-${i}`}
+                        value={a.command}
+                        onChange={(e) => setActionAt(i, { command: e.target.value })}
+                        placeholder={t('ruleCommandPlaceholder')}
+                      />
+                    </FormField>
+                    <FormField
+                      label={t('rulePayloadLabel')}
+                      htmlFor={`dr-payload-${i}`}
+                      description={t('rulePayloadDescription')}
+                    >
+                      <Textarea
+                        id={`dr-payload-${i}`}
+                        value={a.payload}
+                        onChange={(e) => setActionAt(i, { payload: e.target.value })}
+                        // A JSON payload example, not prose — technical syntax, never translated.
+                        // eslint-disable-next-line i18next/no-literal-string
+                        placeholder='{"level":0}'
+                        className="min-h-16 font-mono text-xs"
+                      />
+                    </FormField>
+                    <FormField
+                      label={t('inspectorExpiresAfterLabel')}
+                      htmlFor={`dr-expires-${i}`}
+                      description={t('inspectorExpiresAfterDescription')}
+                    >
+                      <Input
+                        id={`dr-expires-${i}`}
+                        value={a.expiresAfter ?? ''}
+                        onChange={(e) => setActionAt(i, { expiresAfter: e.target.value })}
+                        placeholder={t('inspectorExpiresAfterPlaceholder')}
+                      />
+                    </FormField>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {(hint || scopeHint) && <p className="text-sm text-amber-600 dark:text-amber-500">{hint ?? scopeHint}</p>}
+
+        {/* Inline compiler feedback (advisory — does not block the draft save). */}
+        {!hint && !scopeHint && validation?.status === 'checking' && (
+          <p className="text-sm text-muted-foreground">{t('ruleCheckingCompiles')}</p>
+        )}
+        {!hint && !scopeHint && validation?.status === 'error' && (
+          <p className="text-sm text-red-600 dark:text-red-500">{t('ruleCompilerError', { message: validation.message })}</p>
+        )}
+        {!hint && !scopeHint && validation?.status === 'ok' && (
+          <p className="text-sm text-emerald-600 dark:text-emerald-500">{t('ruleCompilesOk')}</p>
+        )}
+        {/* Advisory warnings on a rule that compiled: accepted as written, but worth a read. */}
+        {shownWarnings.length > 0 && (
+          <ul className="space-y-1" data-testid="rule-warnings">
+            {shownWarnings.map((w, i) => (
+              <li key={i} className="text-sm text-amber-600 dark:text-amber-500">
+                {ruleWarningText(t, w)}
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {/* Replay preview: the same previewRule query the canvas uses, over the rule as the form would
+            save it right now. Gated on the compiler check above, so what is previewed is exactly a
+            rule that compiles; a structural edit invalidates a shown result. */}
+        <PreviewPanel
+          ruleDefinition={definition ?? undefined}
+          profileToken={profileToken}
+          structuralKey={definition ?? ''}
+          notReadyReason={
+            definition == null
+              ? t('previewCompleteRule')
+              : validation?.status === 'ok'
+                ? null
+                : validation?.status === 'error'
+                  ? t('canvasFixCompileErrors')
+                  : t('canvasWaitingForCompiler')
+          }
+        />
+
+        {/* Does this rule's severity reach anyone? Policies route by severity only, so the answer is
+            about the severity, not the rule. */}
+        {hasRaiseAlarm && severity !== '' && <NotificationCoverage severity={severity} />}
+
+        <div className="flex gap-2 pt-1">
+          <Button onClick={submit} loading={busy} disabled={busy || hint != null || scopeHint != null || numbers.unreadable}
+        disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
+            {editing ? t('common:saveChanges') : t('ruleCreateButton')}
+          </Button>
         </div>
-      )}
-
-      {(hint || scopeHint) && <p className="text-sm text-amber-600 dark:text-amber-500">{hint ?? scopeHint}</p>}
-
-      {/* Inline compiler feedback (advisory — does not block the draft save). */}
-      {!hint && !scopeHint && validation?.status === 'checking' && (
-        <p className="text-sm text-muted-foreground">{t('ruleCheckingCompiles')}</p>
-      )}
-      {!hint && !scopeHint && validation?.status === 'error' && (
-        <p className="text-sm text-red-600 dark:text-red-500">{t('ruleCompilerError', { message: validation.message })}</p>
-      )}
-      {!hint && !scopeHint && validation?.status === 'ok' && (
-        <p className="text-sm text-emerald-600 dark:text-emerald-500">{t('ruleCompilesOk')}</p>
-      )}
-      {/* Advisory warnings on a rule that compiled: accepted as written, but worth a read. */}
-      {shownWarnings.length > 0 && (
-        <ul className="space-y-1" data-testid="rule-warnings">
-          {shownWarnings.map((w, i) => (
-            <li key={i} className="text-sm text-amber-600 dark:text-amber-500">
-              {ruleWarningText(t, w)}
-            </li>
-          ))}
-        </ul>
-      )}
-
-      {/* Replay preview: the same previewRule query the canvas uses, over the rule as the form would
-          save it right now. Gated on the compiler check above, so what is previewed is exactly a
-          rule that compiles; a structural edit invalidates a shown result. */}
-      <PreviewPanel
-        ruleDefinition={definition ?? undefined}
-        profileToken={profileToken}
-        structuralKey={definition ?? ''}
-        notReadyReason={
-          definition == null
-            ? t('previewCompleteRule')
-            : validation?.status === 'ok'
-              ? null
-              : validation?.status === 'error'
-                ? t('canvasFixCompileErrors')
-                : t('canvasWaitingForCompiler')
-        }
-      />
-
-      {/* Does this rule's severity reach anyone? Policies route by severity only, so the answer is
-          about the severity, not the rule. */}
-      {hasRaiseAlarm && severity !== '' && <NotificationCoverage severity={severity} />}
-
-      <div className="flex gap-2 pt-1">
-        <Button onClick={submit} loading={busy} disabled={busy || hint != null || scopeHint != null}>
-          {editing ? t('common:saveChanges') : t('ruleCreateButton')}
-        </Button>
       </div>
-    </div>
+    </NumberValidityScope>
   );
 }
 

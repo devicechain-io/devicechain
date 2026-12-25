@@ -57,6 +57,12 @@ type tofuExec struct {
 	// planned is the identity of the cluster the last Plan was made against, so applying
 	// that saved plan can be refused if the cluster dcctl now reaches is another one.
 	planned string
+	// beforeApply, when set, runs before EVERY apply attempt this runner makes: the first, each
+	// chart-download retry and the CloudNativePG retry (which is another Apply call). An error from it
+	// stops that attempt, and nothing has been applied by it.
+	beforeApply func(context.Context) error
+	// nginxFence remembers what the install's ingress-nginx checks saw in this runner's workspace.
+	nginxFence *ingressNginxFence
 	// parked is set once a command has been abandoned (runUntilAbandoned). It may
 	// still drain inherited pipes, so never attach another observer to this runner:
 	// late output could belong to the abandoned apply. See Apply.
@@ -415,32 +421,52 @@ func pinVars(p kubePin) (path, kctx *tfexec.VarOption) {
 }
 
 func (t *tofuExec) Apply(ctx context.Context, opts ...applyOption) error {
-	p, err := t.pin()
-	if err != nil {
-		return err
-	}
-	defer p.release()
-	if usesSavedPlan(opts) {
-		// A saved plan carries its variables, and -var is refused beside one, so the pin
-		// cannot be re-stated: it can only be CHECKED against the cluster the plan was
-		// made for. A plan this runner did not make cannot be checked, so is not applied.
-		if t.planned == "" || t.planned != p.identity {
-			return fmt.Errorf("refusing to apply a saved plan: it was made against %q but dcctl "+
-				"now reaches %q. Plan again", t.planned, p.identity)
-		}
-	} else {
-		opts = append(append([]applyOption(nil), opts...),
-			applyVar("kubeconfig_path="+p.Path), applyVar("kubeconfig_context="+p.Context))
-	}
-	// 🔴 FROM HERE THE STAGE MAY HAVE CHANGED THE CLUSTER, whatever happens next. An
-	// apply interrupted, failed or abandoned may have applied part of its plan, so a
-	// stop from now on can never be reported as having changed nothing.
 	run := runFrom(ctx)
-	run.mayChange()
-	if p := run.tofuProgress(); p != nil && !t.parked {
-		err = t.applyObserved(ctx, p, opts)
+	saved := usesSavedPlan(opts)
+	attempt := func() error {
+		// The state this attempt would act on is judged here, at the one place every attempt passes,
+		// so a retry cannot apply what the first attempt's check never saw.
+		if t.beforeApply != nil {
+			if err := t.beforeApply(ctx); err != nil {
+				return err
+			}
+		}
+		// The kubeconfig can change during backoff. Resolve it afresh and keep the
+		// merged file and its arguments only for this attempt.
+		pin, err := t.pin()
+		if err != nil {
+			return err
+		}
+		defer pin.release()
+		args := opts
+		if saved {
+			// A saved plan carries its variables and rejects -var. Only apply a
+			// plan this runner made against the same cluster.
+			if t.planned == "" || t.planned != pin.identity {
+				return fmt.Errorf("refusing to apply a saved plan: it was made against %q but dcctl "+
+					"now reaches %q. Plan again", t.planned, pin.identity)
+			}
+		} else {
+			args = append(opts[:len(opts):len(opts)],
+				applyVar("kubeconfig_path="+pin.Path), applyVar("kubeconfig_context="+pin.Context))
+		}
+		// 🔴 FROM HERE THE STAGE MAY HAVE CHANGED THE CLUSTER, whatever happens next. An
+		// apply interrupted, failed or abandoned may have applied part of its plan, so a
+		// stop from now on can never be reported as having changed nothing.
+		run.mayChange()
+		if p := run.tofuProgress(); p != nil && !t.parked {
+			return t.applyObserved(ctx, p, args)
+		}
+		return t.streaming(ctx, func() error { return t.Terraform.Apply(ctx, plainApplyOptions(args)...) })
+	}
+	var err error
+	if saved {
+		// A saved plan was made before the chart was read, so a chart download cannot fail
+		// inside its apply, and repeating one over a partly applied plan is refused anyway.
+		err = attempt()
 	} else {
-		err = t.streaming(ctx, func() error { return t.Terraform.Apply(ctx, plainApplyOptions(opts)...) })
+		err = retryChartDownload(ctx, attempt, func(line string) { out(ctx).printf("  %s\n", line) },
+			chartDownloadSleep, time.Now, run.chartDownloadAdvice)
 	}
 	if err == nil {
 		run.changeApplied()

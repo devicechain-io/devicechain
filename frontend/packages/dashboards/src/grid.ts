@@ -371,11 +371,13 @@ export function resolveFrame(canvasFrame: WidgetFrameSpec | undefined, widgetFra
   const w = widgetFrame ?? {};
   const variant = w.variant ?? c.variant ?? 'card';
   const preset = FRAME_PRESETS[variant];
+  const elevation = w.elevation ?? c.elevation;
   return {
     variant,
     border: { ...preset.border, ...c.border, ...w.border },
     padding: w.padding ?? c.padding ?? preset.padding,
     background: w.background ?? c.background ?? preset.background,
     header: w.header ?? c.header ?? preset.header,
+    ...(elevation === undefined ? {} : { elevation }),
   };
 }

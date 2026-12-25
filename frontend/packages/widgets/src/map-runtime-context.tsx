@@ -30,6 +30,10 @@
 // every unwired host instead of removing it.
 
 import { createContext, useContext, type ReactNode } from 'react';
+import type { WidgetDataSource } from '@devicechain/dashboards';
+
+// The location adapter supplies the board's source to the map's optional overlays.
+export const MapDataSourceContext = createContext<WidgetDataSource | undefined>(undefined);
 
 /**
  * The bundler-produced runtime a map widget needs from its host.

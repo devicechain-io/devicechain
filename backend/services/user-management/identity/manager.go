@@ -103,6 +103,11 @@ func (m *Manager) sessionIdentity(ctx context.Context, email string, epoch auth.
 	if err := m.sessionLive(sid, email); err != nil {
 		return nil, err
 	}
+	return m.identityAtSessionEpoch(ctx, email, epoch)
+}
+
+// identityAtSessionEpoch checks the database after the caller has read the live session.
+func (m *Manager) identityAtSessionEpoch(ctx context.Context, email string, epoch auth.SessionEpoch) (*iam.Identity, error) {
 	id, err := m.iam.IdentityByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -161,6 +166,10 @@ type SeedOAuthClient struct {
 // Manager owns native auth for the instance. Build it with NewManager, then
 // call Initialize once the database and NATS KV are available.
 type Manager struct {
+	// providerOnly marks the dedicated provider realm. It is fixed by the constructor,
+	// and an ordinary instance never sets it.
+	providerOnly bool
+
 	killPublisher KillPublisher
 	ms            *core.Microservice
 	db            *rdb.RdbManager
@@ -240,6 +249,7 @@ type Manager struct {
 	// followMu serializes follows and local rotations, including their publication.
 	followMu          sync.Mutex
 	lastFollowAttempt time.Time
+	lastFollowErr     error
 	lastMissingKid    string
 	startedAt         time.Time
 	followFailures    interface{ Inc() }
@@ -266,6 +276,21 @@ func NewManager(ms *core.Microservice, db *rdb.RdbManager, locker *messaging.Dis
 	m.initLimiters()
 	return m
 }
+
+// NewProviderManager builds the manager of the dedicated provider realm, which has no
+// instance bootstrap authority. The realm is fixed before initialization and does not
+// depend on whether an issuer URL was supplied.
+func NewProviderManager(ms *core.Microservice, db *rdb.RdbManager, locker *messaging.DistributedLock, store secrets.SecretStore, accessTTL, refreshTTL time.Duration, issuer string, credentials *credential.Checker) *Manager {
+	if accessTTL <= 0 {
+		// Sign-in tokens are bounded by this value directly, not only through the issuer.
+		accessTTL = auth.DefaultAccessTTL
+	}
+	m := NewManager(ms, db, locker, store, accessTTL, refreshTTL, issuer, BootstrapConfig{}, credentials)
+	m.providerOnly = true
+	return m
+}
+
+var errInstanceOnly = errors.New("identity: operation unavailable in provider realm")
 
 // initLimiters builds the in-process source limiters (sso_limiter.go, client_credentials.go).
 // A Manager built without them refuses every begin and every token request rather than
@@ -357,6 +382,11 @@ func (m *Manager) Initialize(ctx context.Context, refreshKV, codesKV nats.KeyVal
 		return errNoCredentialChecker
 	}
 
+	// The provider realm starts empty. Only a separate operator bootstrap provisions its
+	// accounts; a viewer role or a wildcard administrator is never seeded.
+	if m.providerOnly {
+		return nil
+	}
 	return m.seed(ctx)
 }
 
@@ -433,8 +463,20 @@ func (m *Manager) Validator() *auth.Validator { return m.validator }
 
 // JWKS returns the JWK Set of every retained public key, served so other services
 // can select the right key by kid across a rotation.
+//
+// When the key store cannot be read, an ordinary instance serves the last known keys. The
+// provider refuses: its one reader keeps its own copy and dates it by the last success, so
+// old keys presented as fresh would extend that copy for as long as the outage lasts.
 func (m *Manager) JWKS(ctx context.Context) ([]byte, error) {
-	_, _ = m.followSigningKeys(ctx) // Failures are logged by follow; serve the last known keys.
+	_, _ = m.followSigningKeys(ctx) // Failures are logged by follow.
+	if m.providerOnly {
+		m.followMu.Lock()
+		err := m.lastFollowErr
+		m.followMu.Unlock()
+		if err != nil {
+			return nil, ErrSigningKeysUnconfirmed
+		}
+	}
 	m.mu.RLock()
 	publics := m.publicKeys
 	m.mu.RUnlock()
@@ -467,6 +509,9 @@ type MembershipInfo struct {
 	// identity has no factor to present). Always false for a superuser, who is let in, and for
 	// a sign-in that already used a second factor.
 	MfaRequired bool
+	TenantName  *string
+	// unavailable marks a tenant or membership that cannot be entered even after SSO or MFA.
+	unavailable bool
 }
 
 // Login verifies an email/password and returns an identity token plus the
@@ -569,7 +614,8 @@ func (m *Manager) completeSignIn(ctx context.Context, id *iam.Identity, amr []st
 	// does see refuses here, before a token is minted from the epoch it ended. That matters most
 	// for an administrator, whose identity token the admin plane accepts on its signature alone.
 	now, err := m.iam.IdentityByEmail(ctx, id.Email)
-	if err != nil || now.ID != id.ID || !now.Enabled || now.SessionEpoch != id.SessionEpoch {
+	if err != nil || now.ID != id.ID || !now.Enabled || now.SessionEpoch != id.SessionEpoch ||
+		(m.providerOnly && (now.PasswordFromInvitation || len(now.SystemRoles) != 0 || len(now.Memberships) != 0)) {
 		m.discardSession(id.Email, sid)
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, err
@@ -606,6 +652,9 @@ func (m *Manager) completeSignIn(ctx context.Context, id *iam.Identity, amr []st
 // JWKS validator accepts it. Authorization is the shared-secret check at the mint
 // endpoint that calls this — this method assumes the caller is already trusted.
 func (m *Manager) IssueServiceToken(subject string, authorities []string) (auth.IssuedToken, error) {
+	if m.providerOnly {
+		return auth.IssuedToken{}, errInstanceOnly
+	}
 	m.mu.RLock()
 	issuer := m.issuer
 	m.mu.RUnlock()
@@ -615,6 +664,9 @@ func (m *Manager) IssueServiceToken(subject string, authorities []string) (auth.
 // IssueReadinessEvidenceToken uses the signer held by this user-management pod.
 // It is used only in-process and does not expose a mint endpoint.
 func (m *Manager) IssueReadinessEvidenceToken(tenant, area, writerUID string) (auth.IssuedToken, error) {
+	if m.providerOnly {
+		return auth.IssuedToken{}, errInstanceOnly
+	}
 	m.mu.RLock()
 	issuer := m.issuer
 	m.mu.RUnlock()
@@ -633,6 +685,9 @@ func (m *Manager) IssueReadinessEvidenceToken(tenant, area, writerUID string) (a
 // (sessionIdentity): an identity token minted before a password reset, disable or
 // delete is refused here, so it cannot be turned into a fresh refresh chain.
 func (m *Manager) SelectTenant(ctx context.Context, identityToken, tenant string) (*TokenPair, error) {
+	if m.providerOnly {
+		return nil, errInstanceOnly
+	}
 	claims, err := m.validator.ValidateIdentity(identityToken)
 	if err != nil {
 		return nil, ErrInvalidToken
@@ -737,7 +792,11 @@ func (m *Manager) IdentitySubject(identityToken string) (IdentitySubject, error)
 // tenant-unscoped control-plane table (iam.Store uses the system context), so it
 // works from a tenant-scoped data-plane request.
 func (m *Manager) CurrentTenant(ctx context.Context, token string) (*iam.Tenant, error) {
-	return m.iam.TenantByToken(ctx, token)
+	t, pending, err := m.iam.TenantForTraffic(ctx, token)
+	if pending && !t.PurgeState.Deleted() {
+		t.PurgeState = iam.PurgeCreationPending
+	}
+	return t, err
 }
 
 // SetTenantBranding writes the caller's own tenant white-labeling THEME override
@@ -959,6 +1018,9 @@ func (m *Manager) recordAuth(ctx context.Context, operation, actor, tenant strin
 // The cost of reading first is that N concurrent refreshes of one token each do the reads
 // before the one winning claim; the losers are refused at the claim as before.
 func (m *Manager) Refresh(ctx context.Context, refreshToken string) (*TokenPair, error) {
+	if m.providerOnly {
+		return nil, errInstanceOnly
+	}
 	claims, err := m.validator.ValidateRefresh(refreshToken)
 	if err != nil {
 		return nil, ErrInvalidToken
@@ -1049,8 +1111,8 @@ func (m *Manager) refuseRefresh(jti string, rev uint64, cause error) error {
 
 // admitRefreshTenant refuses a refresh token issued before the tenant it names was created.
 //
-// A tenant token is released when a deletion completes, and a new tenant may then be
-// created with it. A refresh token names its tenant by token alone and lives for days, so
+// Before deleted tokens were retired for good, a new tenant could be created with one, and
+// such tenants remain. A refresh token names its tenant by token alone and lives for days, so
 // without this a token issued to the earlier tenant would be redeemed against the later one
 // for anyone who is a member of both, or a superuser. The tenant row's creation time is
 // what tells the two apart: every token issued for the later tenant was issued after its
@@ -1163,26 +1225,32 @@ func (m *Manager) resolveTenantGrantRecord(ctx context.Context, rec *sessionReco
 		}
 		return nil, nil, auth.Scope{}, nil, err
 	}
-	// A deleted tenant admits nobody but a superuser, checked on the LIFECYCLE rather
-	// than on Enabled. Both are set at the cut, but only one of them is permanent:
-	// `enabled` is an operator-facing toggle that can be flipped back, and a re-enabled
-	// tenant mid-purge would otherwise readmit its members to data that is being erased
-	// underneath them.
-	if t.PurgeState.Deleted() {
-		return nil, nil, auth.Scope{}, nil, errTenantAccessDenied
-	}
-	if !t.Enabled || !mem.Enabled {
-		return nil, nil, auth.Scope{}, nil, errTenantAccessDenied
-	}
-	if mem.IsScoped() {
-		scope, err = auth.NewScope(mem.Scope)
-		if err != nil {
-			log.Error().Err(err).Str("tenant", tenant).Uint("membership", mem.ID).
-				Msg("A membership's stored scope does not parse; it is refused rather than minted unscoped.")
-			return nil, nil, auth.Scope{}, nil, errTenantAccessDenied
-		}
+	scope, err = memberTenantScope(t, mem, false)
+	if err != nil {
+		return nil, nil, auth.Scope{}, nil, err
 	}
 	return roleTokens(mem.TenantRoles), mem.TenantAuthorities(), scope, amr, nil
+}
+
+// memberTenantScope checks the membership and tenant state used by a grant and
+// by name disclosure. A superuser's roster also withholds inactive tenant names.
+func memberTenantScope(tenant *iam.Tenant, mem *iam.Membership, superuser bool) (auth.Scope, error) {
+	if tenant.PurgeState.Deleted() || !tenant.Enabled {
+		return auth.Scope{}, errTenantAccessDenied
+	}
+	if !superuser && !mem.Enabled {
+		return auth.Scope{}, errTenantAccessDenied
+	}
+	if !superuser && mem.IsScoped() {
+		scope, err := auth.NewScope(mem.Scope)
+		if err != nil {
+			log.Error().Err(err).Str("tenant", tenant.Token).Uint("membership", mem.ID).
+				Msg("A membership's stored scope does not parse; it is refused rather than minted unscoped.")
+			return auth.Scope{}, errTenantAccessDenied
+		}
+		return scope, nil
+	}
+	return auth.Scope{}, nil
 }
 
 // amrOptions is the mint option that stamps a sign-in's "amr" on a token, or none when the
@@ -1472,13 +1540,4 @@ func findMembership(ms []iam.Membership, tenant string) *iam.Membership {
 		}
 	}
 	return nil
-}
-
-// membershipInfos projects memberships to the login response shape.
-func membershipInfos(ms []iam.Membership) []MembershipInfo {
-	out := make([]MembershipInfo, 0, len(ms))
-	for _, mm := range ms {
-		out = append(out, MembershipInfo{Tenant: mm.TenantId, Roles: roleTokens(mm.TenantRoles)})
-	}
-	return out
 }

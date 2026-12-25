@@ -78,8 +78,81 @@ func TestGenerateRoundTrips(t *testing.T) {
 	}
 	d1, _ := Digest(m)
 	d2, _ := Digest(got)
-	if d1 != d2 || !digestRE.MatchString(d1) {
-		t.Errorf("digest changed across a round trip: %s vs %s", d1, d2)
+	const legacyDigest = "sha256:371d1b5a8442d568812bea06b012901dbe2b0f28d61c05540c19dab06a5846ef"
+	if d1 != legacyDigest || d2 != legacyDigest {
+		t.Errorf("generated digest %s, decoded digest %s, want %s", d1, d2, legacyDigest)
+	}
+}
+
+func TestGenerateWithFleetChart(t *testing.T) {
+	sign := append(testSign, SignItem{Artifact: "fleet-chart", Path: "charts/devicechain-fleet", Kind: KindChart})
+	refs := goodRefs()
+	refs["fleet-chart"] = testRegistry + "/charts/devicechain-fleet@" + dg('f')
+	m, err := Generate("v1.18.0", testRegistry, sign, writeRefs(t, refs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Chart(); got.Name != "chart" || got.Digest != dg('d') {
+		t.Errorf("instance chart = %+v", got)
+	}
+	if got, err := m.FleetChart(); err != nil || got.Name != "fleet-chart" || got.Digest != dg('f') {
+		t.Errorf("fleet chart = %+v, err = %v", got, err)
+	}
+}
+
+func TestLegacyChartName(t *testing.T) {
+	m := Manifest{Schema: Schema, Release: testRelease, Registry: testRegistry, Artifacts: []Artifact{
+		{Name: "custom", Kind: KindChart, Repository: "legacy/instance", Digest: dg('c')},
+		{Name: "operator", Kind: KindImage, Repository: "operator", Digest: dg('b')},
+	}}
+	stamp, err := Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode(stamp, testRelease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if chart := got.Chart(); chart.Name != "custom" || chart.Digest != dg('c') {
+		t.Errorf("legacy chart = %+v", chart)
+	}
+	if _, err := got.FleetChart(); !errors.Is(err, ErrNoFleetChart) {
+		t.Errorf("FleetChart() error = %v, want ErrNoFleetChart", err)
+	}
+}
+
+func TestValidateChartInventory(t *testing.T) {
+	instance := Artifact{Name: "chart", Kind: KindChart, Repository: "charts/devicechain", Digest: dg('d')}
+	fleet := Artifact{Name: "fleet-chart", Kind: KindChart, Repository: "charts/devicechain-fleet", Digest: dg('f')}
+	other := Artifact{Name: "other", Kind: KindChart, Repository: "charts/other", Digest: dg('e')}
+	wrongInstance, wrongFleet := instance, fleet
+	wrongInstance.Repository, wrongFleet.Repository = fleet.Repository, instance.Repository
+	image := Artifact{Name: "operator", Kind: KindImage, Repository: "operator", Digest: dg('a')}
+	for _, tc := range []struct {
+		name      string
+		artifacts []Artifact
+		offender  string
+	}{
+		{"fleet alone", []Artifact{fleet, image}, "fleet-chart"},
+		{"instance alone at fleet repository", []Artifact{wrongInstance, image}, "chart"},
+		{"custom name alone at fleet repository", []Artifact{
+			{Name: "custom", Kind: KindChart, Repository: "charts/devicechain-fleet", Digest: dg('f')}, image}, "custom"},
+		{"unknown instance", []Artifact{fleet, image, other}, "other"},
+		{"unknown fleet", []Artifact{instance, image, other}, "other"},
+		{"instance at fleet repository", []Artifact{wrongInstance, fleet, image}, "chart"},
+		{"fleet at instance repository", []Artifact{instance, wrongFleet, image}, "fleet-chart"},
+		{"third chart", []Artifact{instance, fleet, image, other}, "other"},
+		{"duplicate chart", []Artifact{instance, instance, image}, "chart"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := Manifest{Schema: Schema, Release: "v1.18.0", Registry: testRegistry, Artifacts: tc.artifacts}
+			if err := m.Validate(); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("artifact %q", tc.offender)) {
+				t.Errorf("Validate() = %v, want refusal naming %q", err, tc.offender)
+			}
+		})
 	}
 }
 
@@ -126,11 +199,9 @@ func TestGenerateRefuses(t *testing.T) {
 			want: "is not in"},
 		"record in another registry": {mutate: func(r map[string]string) { r["operator"] = "docker.io/devicechain-io/operator@" + dg('b') },
 			want: "is not in"},
-		"short digest":       {mutate: func(r map[string]string) { r["operator"] = testRegistry + "/operator@sha256:abc" }, want: "not sha256"},
-		"extra record":       {mutate: func(r map[string]string) { r["stowaway"] = testRegistry + "/stowaway@" + dg('f') }, want: "does not"},
-		"no chart in matrix": {sign: testSign[:3], mutate: func(r map[string]string) { delete(r, "chart") }, want: "0 charts"},
-		"two charts": {sign: append(append([]SignItem{}, testSign...), SignItem{Artifact: "chart2", Path: "charts/other", Kind: KindChart}),
-			mutate: func(r map[string]string) { r["chart2"] = testRegistry + "/charts/other@" + dg('9') }, want: "2 charts"},
+		"short digest":          {mutate: func(r map[string]string) { r["operator"] = testRegistry + "/operator@sha256:abc" }, want: "not sha256"},
+		"extra record":          {mutate: func(r map[string]string) { r["stowaway"] = testRegistry + "/stowaway@" + dg('f') }, want: "does not"},
+		"no chart in matrix":    {sign: testSign[:3], mutate: func(r map[string]string) { delete(r, "chart") }, want: "0 charts"},
 		"duplicate matrix item": {sign: append(append([]SignItem{}, testSign...), testSign[0]), want: "twice"},
 		"unknown kind": {sign: []SignItem{testSign[0], testSign[1], testSign[2], {Artifact: "chart", Path: "charts/devicechain", Kind: "helm"}},
 			want: "neither"},

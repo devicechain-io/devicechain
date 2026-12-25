@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
+import { NumberField } from '@/components/ui/number-field';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -44,6 +46,9 @@ function renderPreview(template: string, index: number): string {
 // 1-based index, optionally zero-padded); the external-id template also understands
 // {random} for a per-device random business id.
 export function DeviceBulkForm({ onDone }: { onDone: (message: string) => void }) {
+  // A number box holding text that is not a number reads as blank, which would clear the
+  // setting. This editor has no form to refuse the submit, so Save waits until it is fixed.
+  const numbers = useNumberValidity();
   const { t } = useTranslation('devices');
   const [deviceTypeToken, setDeviceTypeToken] = useState('');
   const [count, setCount] = useState(10);
@@ -96,6 +101,7 @@ export function DeviceBulkForm({ onDone }: { onDone: (message: string) => void }
   }, [count, startIndex, tokenTemplate, nameTemplate, externalIdTemplate]);
 
   const submit = async () => {
+    if (numbers.unreadable) return;
     if (validation) {
       setFormError(validation);
       return;
@@ -120,108 +126,109 @@ export function DeviceBulkForm({ onDone }: { onDone: (message: string) => void }
   };
 
   return (
-    <div className="space-y-4">
-      {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
+    <NumberValidityScope validity={numbers}>
+      <div className="space-y-4">
+        {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
 
-      <FormField label={t('deviceTypeLabel')} htmlFor="b-type" description={t('deviceTypeBatchHint')}>
-        <AsyncCombobox
-          search={searchDeviceTypes}
-          resolve={resolveDeviceType}
-          value={deviceTypeToken}
-          onChange={setDeviceTypeToken}
-          placeholder={t('selectDeviceTypePlaceholder')}
-        />
-      </FormField>
-
-      <div className="grid grid-cols-2 gap-3">
-        <FormField label={t('countLabel')} htmlFor="b-count" description={`1 – ${MAX_COUNT}`}>
-          <Input
-            id="b-count"
-            type="number"
-            min={1}
-            max={MAX_COUNT}
-            value={count}
-            onChange={(e) => setCount(Math.floor(Number(e.target.value)))}
+        <FormField label={t('deviceTypeLabel')} htmlFor="b-type" description={t('deviceTypeBatchHint')}>
+          <AsyncCombobox
+            search={searchDeviceTypes}
+            resolve={resolveDeviceType}
+            value={deviceTypeToken}
+            onChange={setDeviceTypeToken}
+            placeholder={t('selectDeviceTypePlaceholder')}
           />
         </FormField>
-        <FormField label={t('startIndexLabel')} htmlFor="b-start" description={t('startIndexHint')}>
-          <Input
-            id="b-start"
-            type="number"
-            min={1}
-            value={startIndex}
-            onChange={(e) => setStartIndex(Math.floor(Number(e.target.value)))}
-          />
-        </FormField>
-      </div>
 
-      <FormField
-        label={t('tokenTemplateLabel')}
-        htmlFor="b-token"
-        description={t('tokenTemplateHint')}
-      >
-        <Input
-          id="b-token"
-          value={tokenTemplate}
-          onChange={(e) => setTokenTemplate(e.target.value)}
-          placeholder={t('tokenTemplatePlaceholder')}
-          className="font-mono"
-        />
-      </FormField>
-
-      <FormField label={t('nameTemplateLabel')} htmlFor="b-name" description={t('nameTemplateHint')}>
-        <Input
-          id="b-name"
-          value={nameTemplate}
-          onChange={(e) => setNameTemplate(e.target.value)}
-          placeholder={t('nameTemplatePlaceholder')}
-        />
-      </FormField>
-
-      <FormField
-        label={t('externalIdTemplateLabel')}
-        htmlFor="b-ext"
-        description={t('externalIdTemplateHint')}
-      >
-        <Input
-          id="b-ext"
-          value={externalIdTemplate}
-          onChange={(e) => setExternalIdTemplate(e.target.value)}
-          placeholder={t('externalIdTemplatePlaceholder')}
-          className="font-mono"
-        />
-      </FormField>
-
-      {preview.length > 0 && (
-        <div className="rounded-md border border-border bg-muted/30 p-3">
-          <div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-            {t('previewLabel')}
-          </div>
-          <div className="space-y-1 font-mono text-xs">
-            {preview.map((row, i) =>
-              row === null ? (
-                <div key={`gap-${i}`} className="text-muted-foreground">
-                  …
-                </div>
-              ) : (
-                <div key={row.index} className="flex flex-wrap gap-x-3 text-foreground">
-                  <span>{row.token}</span>
-                  {row.name && <span className="text-muted-foreground">{row.name}</span>}
-                  {row.externalId && <span className="text-muted-foreground">{row.externalId}</span>}
-                </div>
-              ),
-            )}
-          </div>
+        <div className="grid grid-cols-2 gap-3">
+          <FormField label={t('countLabel')} htmlFor="b-count" description={`1 – ${MAX_COUNT}`}>
+            <NumberField emptyOnInvalid
+              id="b-count"
+              min={1}
+              max={MAX_COUNT}
+              value={count}
+              onValueChange={(raw) => setCount(Math.floor(Number(raw)))}
+            />
+          </FormField>
+          <FormField label={t('startIndexLabel')} htmlFor="b-start" description={t('startIndexHint')}>
+            <NumberField emptyOnInvalid
+              id="b-start"
+              min={1}
+              value={startIndex}
+              onValueChange={(raw) => setStartIndex(Math.floor(Number(raw)))}
+            />
+          </FormField>
         </div>
-      )}
 
-      <div className="flex items-center gap-3">
-        <Button onClick={submit} loading={busy} disabled={busy || validation !== null}>
-          {t('createDeviceButton', { count: count > 0 ? count : 0 })}
-        </Button>
-        {validation && !formError && <span className="text-sm text-muted-foreground">{validation}</span>}
+        <FormField
+          label={t('tokenTemplateLabel')}
+          htmlFor="b-token"
+          description={t('tokenTemplateHint')}
+        >
+          <Input
+            id="b-token"
+            value={tokenTemplate}
+            onChange={(e) => setTokenTemplate(e.target.value)}
+            placeholder={t('tokenTemplatePlaceholder')}
+            className="font-mono"
+          />
+        </FormField>
+
+        <FormField label={t('nameTemplateLabel')} htmlFor="b-name" description={t('nameTemplateHint')}>
+          <Input
+            id="b-name"
+            value={nameTemplate}
+            onChange={(e) => setNameTemplate(e.target.value)}
+            placeholder={t('nameTemplatePlaceholder')}
+          />
+        </FormField>
+
+        <FormField
+          label={t('externalIdTemplateLabel')}
+          htmlFor="b-ext"
+          description={t('externalIdTemplateHint')}
+        >
+          <Input
+            id="b-ext"
+            value={externalIdTemplate}
+            onChange={(e) => setExternalIdTemplate(e.target.value)}
+            placeholder={t('externalIdTemplatePlaceholder')}
+            className="font-mono"
+          />
+        </FormField>
+
+        {preview.length > 0 && (
+          <div className="rounded-md border border-border bg-muted/30 p-3">
+            <div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+              {t('previewLabel')}
+            </div>
+            <div className="space-y-1 font-mono text-xs">
+              {preview.map((row, i) =>
+                row === null ? (
+                  <div key={`gap-${i}`} className="text-muted-foreground">
+                    …
+                  </div>
+                ) : (
+                  <div key={row.index} className="flex flex-wrap gap-x-3 text-foreground">
+                    <span>{row.token}</span>
+                    {row.name && <span className="text-muted-foreground">{row.name}</span>}
+                    {row.externalId && <span className="text-muted-foreground">{row.externalId}</span>}
+                  </div>
+                ),
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="flex items-center gap-3">
+          <Button onClick={submit} loading={busy} disabled={busy || validation !== null || numbers.unreadable}
+        disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
+            {t('createDeviceButton', { count: count > 0 ? count : 0 })}
+          </Button>
+          {validation && !formError && <span className="text-sm text-muted-foreground">{validation}</span>}
+        </div>
       </div>
-    </div>
+    </NumberValidityScope>
   );
 }
 

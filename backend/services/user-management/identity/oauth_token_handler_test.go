@@ -120,6 +120,10 @@ func TestTokenHandler_AuthCodeSuccess(t *testing.T) {
 	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
 		t.Errorf("Cache-Control = %q, want no-store", cc)
 	}
+	const golden = `{"access_token":"at","token_type":"Bearer","expires_in":900,"refresh_token":"rt","scope":"read-only"}` + "\n"
+	if rec.Body.String() != golden {
+		t.Fatalf("OAuth response changed: got %q, want %q", rec.Body.String(), golden)
+	}
 	var body tokenResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("body not JSON: %v", err)

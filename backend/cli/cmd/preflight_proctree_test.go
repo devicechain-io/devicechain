@@ -29,6 +29,8 @@ var procTreeArgs = []string{"-test.run=^TestProcTreeHelper$", "-test.count=1"}
 
 // TestProcTreeHelper is the helper's body. It does nothing unless a test started it.
 //
+//   - stall: prints an incomplete answer, records its pid and never exits.
+//   - orphan: like child, but exits once the test is watching the grandchild.
 //   - child: a command that spawns a grandchild holding its stdout and stderr open (an
 //     exec credential plugin that kubectl started), records both pids, and stalls.
 //   - grandchild: stalls.
@@ -38,7 +40,15 @@ func TestProcTreeHelper(t *testing.T) {
 	switch os.Getenv(procTreeRoleEnv) {
 	case "":
 		return
-	case "child":
+	case "stall":
+		fmt.Println("partial")
+		if err := os.WriteFile(os.Getenv(procTreePidsEnv), fmt.Appendf(nil, "%d", os.Getpid()), 0o600); err != nil {
+			os.Exit(4)
+		}
+		for {
+			time.Sleep(time.Minute)
+		}
+	case "child", "orphan":
 		gc := exec.Command(os.Args[0], procTreeArgs...)
 		gc.Env = append(os.Environ(), procTreeRoleEnv+"=grandchild")
 		gc.Stdout, gc.Stderr = os.Stdout, os.Stderr
@@ -52,7 +62,17 @@ func TestProcTreeHelper(t *testing.T) {
 		if err := os.Rename(pids+".tmp", pids); err != nil {
 			os.Exit(4)
 		}
-		time.Sleep(time.Minute)
+		if os.Getenv(procTreeRoleEnv) == "child" {
+			time.Sleep(time.Minute)
+		} else {
+			// Let the test open its Windows process handles before we exit.
+			for {
+				if _, err := os.Stat(pids + ".exit"); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
 		os.Exit(0)
 	case "grandchild":
 		time.Sleep(time.Minute)
@@ -79,24 +99,7 @@ func TestABoundCommandsWholeProcessTreeEndsWithItsContext(t *testing.T) {
 		defer close(joined)
 		runContext(ctx, os.Args[0], procTreeArgs...)
 	}()
-	var child, grandchild int
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if b, err := os.ReadFile(pids); err == nil {
-			if _, err := fmt.Sscan(string(b), &child, &grandchild); err != nil {
-				t.Fatalf("the helper recorded %q: %v", b, err)
-			}
-			break
-		}
-		select {
-		case <-joined:
-			t.Fatal("the command ended before it had spawned its grandchild")
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the helper never spawned its grandchild")
-		}
-	}
-	childGone, grandchildGone := watchExit(t, child), watchExit(t, grandchild)
+	childGone, grandchildGone := watchProcTree(t, pids, joined, time.After(30*time.Second))
 	if childGone() || grandchildGone() {
 		t.Fatal("the helper's tree ended before the cancel")
 	}
@@ -114,6 +117,33 @@ func TestABoundCommandsWholeProcessTreeEndsWithItsContext(t *testing.T) {
 	case <-joined:
 	case <-time.After(commandWaitDelay + 3*time.Second - time.Since(cancelled)):
 		t.Fatal("the command was not joined after its tree had ended")
+	}
+}
+
+// Open process handles while the helper is alive, before triggering its exit.
+func watchProcTree(t *testing.T, pids string, done <-chan struct{}, watchdog <-chan time.Time) (func() bool, func() bool) {
+	t.Helper()
+	for {
+		if b, err := os.ReadFile(pids); err == nil && len(b) > 0 {
+			var child, grandchild int
+			if os.Getenv(procTreeRoleEnv) == "stall" {
+				if _, err := fmt.Sscan(string(b), &child); err != nil {
+					t.Fatal(err)
+				}
+				return watchExit(t, child), func() bool { return true }
+			}
+			if _, err := fmt.Sscan(string(b), &child, &grandchild); err != nil {
+				t.Fatalf("the helper recorded %q: %v", b, err)
+			}
+			return watchExit(t, child), watchExit(t, grandchild)
+		}
+		select {
+		case <-done:
+			t.Fatal("command ended before recording its pids")
+		case <-watchdog:
+			t.Fatal("helper never recorded its pids")
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }
 
@@ -139,11 +169,55 @@ func TestABoundCommandThatNeverAnswersIsEndedAtItsTimeout(t *testing.T) {
 	hostCommandTimeout = 300 * time.Millisecond
 	t.Setenv(procTreeRoleEnv, "grandchild") // stalls for a minute
 	start := time.Now()
-	out := runContext(context.Background(), os.Args[0], procTreeArgs...)
+	out, timedOut := (&doctor{ctx: context.Background()}).run(os.Args[0], procTreeArgs...)
 	if took := time.Since(start); took > hostCommandTimeout+commandWaitDelay {
 		t.Fatalf("a command that never answered held the check for %v", took)
 	}
-	if out != "" {
+	if !timedOut || out != "" {
 		t.Fatalf("a command ended at its timeout answered %q", out)
+	}
+}
+
+// Exercise the real plain runner. The watchdog also bounds a broken implementation,
+// and watchExit cleans up any process it left running.
+func TestPlainPreflightEndsHungCommandsAndTheirDescendants(t *testing.T) {
+	for _, role := range []string{"stall", "child", "orphan"} {
+		t.Run(role, func(t *testing.T) {
+			old := hostCommandTimeout
+			t.Cleanup(func() { hostCommandTimeout = old })
+			hostCommandTimeout = 2 * time.Second
+			pids := filepath.Join(t.TempDir(), "pids")
+			t.Setenv(procTreeRoleEnv, role)
+			t.Setenv(procTreePidsEnv, pids)
+			done := make(chan struct{})
+			var out string
+			var timedOut bool
+			go func() {
+				defer close(done)
+				out, timedOut = (&doctor{}).run(os.Args[0], procTreeArgs...)
+			}()
+			watchdog := time.After(hostCommandTimeout + commandWaitDelay + time.Second)
+			childGone, grandchildGone := watchProcTree(t, pids, done, watchdog)
+			if role == "orphan" {
+				if err := os.WriteFile(pids+".exit", nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			select {
+			case <-done:
+			case <-watchdog:
+				t.Fatal("plain check still waiting for the command or its output pipe")
+			}
+			if role != "orphan" && (out != "" || !timedOut) {
+				t.Errorf("got output %q, timeout %t", out, timedOut)
+			}
+			for !childGone() || !grandchildGone() {
+				select {
+				case <-watchdog:
+					t.Fatalf("child gone %t, grandchild gone %t", childGone(), grandchildGone())
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+		})
 	}
 }

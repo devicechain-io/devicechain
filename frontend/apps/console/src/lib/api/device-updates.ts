@@ -17,7 +17,11 @@ import type {
   DeviceUpdateAssignmentsQuery,
   AssignmentSignerQuery,
   UpdateAssignmentSearchCriteria,
+  UpdateState,
 } from '@/gql/update-management/graphql';
+
+export const isFinishedUpdate = (state: UpdateState) =>
+  state === 'UPDATED' || state === 'FAILED' || state === 'TIMED_OUT' || state === 'CANCELLED';
 
 type FullAssignment = DeviceUpdateAssignmentsQuery['updateAssignments']['results'][number];
 /** `actor` is absent for a member limited to part of the tenant: the server refuses that field to them. */

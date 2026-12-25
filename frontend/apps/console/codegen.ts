@@ -44,6 +44,14 @@ const config: CodegenConfig = {
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },
     },
+    // Keep bulk-change queries behind the lazy Console routes.
+    './src/gql/bulk-changes/': {
+      schema: '../../../backend/services/device-management/graphql/schema.graphql',
+      documents: ['src/lib/api/bulk-changes.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
     // Optional API documents have a separate artifact module: sharing the legacy
     // device-management module would pull their strings into the initial download.
     './src/gql/alarm-maintenance/': {
@@ -55,7 +63,7 @@ const config: CodegenConfig = {
     },
     './src/gql/dashboard-management/': {
       schema: '../../../backend/services/dashboard-management/graphql/schema.graphql',
-      documents: ['src/lib/api/dashboards.ts'],
+      documents: ['src/lib/api/dashboard-list.ts', 'src/lib/api/dashboards.ts', 'src/lib/api/dashboard-share-links.ts'],
       preset: 'client',
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },

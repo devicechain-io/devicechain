@@ -290,6 +290,9 @@ func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceToken
 	// Computing the allowance after started keeps setup time inside the read window.
 	budget, cancel := context.WithDeadline(ctx, started.Add(allowance))
 	defer cancel()
+	// An enqueue's evidence read may queue briefly for a free reader slot, within this budget. Dispatch
+	// refreshes never do: they have a tick to keep.
+	budget = core.WithEvidenceWait(budget)
 
 	evidence.devices = make(map[string]ControlEvidence, len(distinct))
 	var recorded, unavailable, notFound int

@@ -44,7 +44,12 @@ func (e *ErrRolloutFenceEarlierPods) Error() string {
 // except an area's migration Job (it signs in as the instance's login, classifies nothing and
 // checks no definer routine). A terminal Pod runs nothing and is skipped.
 func earlierReleaseFencePods(ctx context.Context, kube kubernetes.Interface, instance string) ([]string, error) {
-	ns := InstanceNamespace(instance)
+	return unmarkedAreaPods(ctx, kube, InstanceNamespace(instance), func(area string) bool {
+		return functionalarea.Known(functionalarea.FunctionalArea(area))
+	}, fenceReadyAnnotation, fenceReadyValue)
+}
+
+func unmarkedAreaPods(ctx context.Context, kube kubernetes.Interface, ns string, includes func(string) bool, annotation, value string) ([]string, error) {
 	sets, err := kube.AppsV1().ReplicaSets(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("listing ReplicaSets in %s: %w", ns, err)
@@ -63,10 +68,10 @@ func earlierReleaseFencePods(ctx context.Context, kube kubernetes.Interface, ins
 	var out []string
 	for i := range pods.Items {
 		pod := &pods.Items[i]
-		if !fenceAreaPod(pod, deploymentOf) || fenceTerminalPod(pod) {
+		if fenceTerminalPod(pod) || !matchesAreaPod(pod, deploymentOf, includes) {
 			continue
 		}
-		if pod.Annotations[fenceReadyAnnotation] != fenceReadyValue {
+		if pod.Annotations[annotation] != value {
 			out = append(out, pod.Name)
 		}
 	}
@@ -74,12 +79,12 @@ func earlierReleaseFencePods(ctx context.Context, kube kubernetes.Interface, ins
 	return out, nil
 }
 
-func fenceAreaPod(pod *corev1.Pod, deploymentOf map[types.UID]string) bool {
+func matchesAreaPod(pod *corev1.Pod, deploymentOf map[types.UID]string, includes func(string) bool) bool {
 	if rs := fenceWorkloadController(pod, "ReplicaSet"); rs != nil &&
-		functionalarea.Known(functionalarea.FunctionalArea(deploymentOf[rs.UID])) {
+		includes(deploymentOf[rs.UID]) {
 		return true
 	}
-	return functionalarea.Known(functionalarea.FunctionalArea(pod.Labels["devicechain.io/area"])) &&
+	return includes(pod.Labels["devicechain.io/area"]) &&
 		pod.Labels["devicechain.io/component"] != "area-migrate"
 }
 

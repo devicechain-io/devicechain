@@ -69,7 +69,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.pull_request.base.sha }}
-          sparse-checkout: hack/dependency-review-scope.py
+          sparse-checkout: |
+            hack/dependency-review-scope.py
+            hack/ci-retry.sh
           sparse-checkout-cone-mode: false
 
       # The pull-request files API lists at most 3000 files; a list that long is treated as
@@ -85,7 +87,7 @@ jobs:
           set -uo pipefail
           verdict=true
           records="$RUNNER_TEMP/pr-files.tsv"
-          if gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | [.filename, (.previous_filename // "")] | @tsv' > "$records" \
+          if hack/ci-retry.sh gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | [.filename, (.previous_filename // "")] | @tsv' > "$records" \
              && [ "$(wc -l < "$records")" -lt 3000 ]; then
             verdict="$(tr '\t' '\n' < "$records" | python3 hack/dependency-review-scope.py)" || verdict=true
           else

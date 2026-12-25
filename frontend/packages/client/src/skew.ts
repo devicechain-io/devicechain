@@ -198,12 +198,15 @@ export async function checkOperation(
   fetchContract: DiscoveryFetch,
   query: string,
   variables: unknown,
+  beforeDiscovery?: () => void,
 ): Promise<void> {
   const { findProblems } = await import('./skew-engine');
+  beforeDiscovery?.();
   const first = contractFor(endpoint, fetchContract);
   let held = await first.contract;
   let problems = findProblems(held, query, variables);
   if (problems.length > 0 && first.cached) {
+    beforeDiscovery?.();
     if (contracts.get(endpoint) === first.contract) contracts.delete(endpoint);
     held = await contractFor(endpoint, fetchContract).contract;
     problems = findProblems(held, query, variables);

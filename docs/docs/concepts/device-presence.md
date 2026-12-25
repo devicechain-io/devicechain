@@ -47,7 +47,7 @@ What has to be equipped is the instance, not the device. The part of `event-sour
 - a NATS system-account credential
 - an event source pointed at this instance's own broker
 
-Until the instance has both, the tap stays off and MQTT devices stay inferred. `dcctl bootstrap` mints that credential and wires that source, so an instance brought up that way asserts MQTT presence with no further work. A bare `helm install` leaves the credential empty and does not. [Confirming the broker tap is running](#confirming-the-tap) tells you which one you have.
+Until the instance has both, the tap stays off and MQTT devices stay inferred. `dcctl bootstrap` mints that credential and wires that source, so an instance brought up that way asserts MQTT presence with no further work. An existing Helm installation may lack that credential. [Confirming the broker tap is running](#confirming-the-tap) tells you which one you have.
 
 An instance that *had* a tap and then loses that credential is a different case from one that never had it. The devices it already asserted would otherwise stay frozen at whatever they last reported, so the instance hands them back to inferred presence instead. See [returning a device to inferred presence](../deployment/edge-services.md#demoting-a-device).
 

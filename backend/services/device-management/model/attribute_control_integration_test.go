@@ -21,8 +21,12 @@ import (
 	"gorm.io/gorm"
 )
 
+const attributeJournalTestReadBudget = 5 * time.Second
+
 func enablePGAttributeJournal(t testing.TB, api *Api) *controljournal.Journal {
 	t.Helper()
+	// Give both the snapshot and its post-commit generation check time for real I/O.
+	api.attributeControlReadBudgetForTest = attributeJournalTestReadBudget
 	journal := controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
 	api.ControlJournal = journal
 	t.Cleanup(func() {
@@ -39,7 +43,7 @@ func requireReadyAttributePrefetch(t *testing.T) {
 	attributeControlPrefetchHook = func(ready <-chan struct{}) {
 		select {
 		case <-ready:
-		case <-time.After(time.Second):
+		case <-time.After(attributeJournalTestReadBudget):
 			t.Fatal("the isolated prefetch did not finish")
 		}
 	}
@@ -137,7 +141,7 @@ func TestAttributeEvidenceWaitHoldsNoLockOnPostgres(t *testing.T) {
 	rows := finishAttributeJournal(t, api, ctx)
 	require.Len(t, rows, 2)
 	for _, row := range rows {
-		require.NotEqual(t, control.ReasonWriteBoundaryUnverified, row.Decision.Reason, "%+v", row.Decision)
+		require.Equal(t, control.OutcomeAdmitted, row.Decision.Result, "%+v", row.Decision)
 	}
 }
 
@@ -366,7 +370,9 @@ func TestAttributeJournalReaderPanicOnPostgres(t *testing.T) {
 	group := api.RDB.EvidencePlacementOf(ctx).Group
 	reader, err := api.commandEvidence.store(group, api.RDB.EvidenceStores()[group])
 	require.NoError(t, err)
-	panicOnAttributeRead(t, reader)
+	// The read runs on a connection of its own, so the panic is planted on the statement, not the pool.
+	require.NoError(t, reader.Callback().Raw().Before("gorm:raw").Register("test:panic_reader",
+		func(*gorm.DB) { panic("attribute reader panic") }))
 	setSharedClimate(t, api, ctx, "d-humid", "arid")
 	rows := finishAttributeJournal(t, api, ctx)
 	require.Len(t, rows, 1)

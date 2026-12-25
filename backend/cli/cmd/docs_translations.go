@@ -13,6 +13,69 @@ import (
 var referenceTranslations = []struct {
 	english, spanish, chinese string
 }{
+	{rotateShort, "Vista previa. Rota una credencial del proveedor con el acceso suspendido", "预览。暂停登录并轮换提供方凭据"},
+	{rotateHelp, `Usa la versión instalada de dcctl y el plan y el depósito de claves originales.
+Elige trust, identity-db, fleet-db, adoption o signing con --credential.
+Proporciona los archivos de CA y de puntos de conexión, cambiando solo lo que vas a rotar.
+Para una contraseña de ejecución o el JSON de adopción usa --candidate-file o
+--candidate-secret. signing genera una clave sellada sin conexión.
+Se cierran ambas rutas y se detienen ambos servicios. Con --compromised se
+sustituye la clave de firma, se cierran las sesiones y se invalidan los permisos
+de las cuentas integradas. Revísalos antes de restituirlos. Para reintentar,
+usa la misma solicitud y los mismos archivos. Si Kubernetes creó una ruta o
+un Secret preparado y dcctl no recibió la respuesta, puede ser necesaria una
+limpieza manual antes de reintentar. Si es una ruta, bloquea el tráfico
+externamente. Verifica el UID y la propiedad del objeto en la auditoría de la
+API antes de eliminarlo.
+Mientras ninguna credencial haya cambiado, --abort con la misma solicitud, plan
+y depósito, los archivos de CA y de puntos de conexión actuales y sin candidato
+elimina los Secrets preparados cuya creación se confirmó y reabre el acceso
+con las credenciales actuales.
+La solicitud queda usada. Una rotación comprometida no se puede abortar.
+Si hay dudas sobre el origen de un Secret que se retirará en una rotación
+nueva, consulta la auditoría de la API y abre la solicitud con
+--confirm-origin NOMBRE=dcctl o NOMBRE=foreign. Ambas opciones conservan el
+Secret anterior. Omite --confirm-origin al reanudar o usar --abort.`, `使用与已安装版本一致的 dcctl、原计划和原托管文件。
+通过 --credential 选择 trust、identity-db、fleet-db、adoption 或 signing。
+提供所有当前 CA 和端点固定文件，仅替换要轮换的内容。
+用 --candidate-file 或 --candidate-secret 指定运行时密码或接管密钥 JSON。
+signing 在离线状态下生成新的密封密钥。
+两条路由和两个工作负载都会停止。使用 --compromised 替换签名信任、
+结束所有会话并使内置账号的授权失效。恢复授权前请先复核。
+重试时使用同一请求和相同输入。若 Kubernetes 已创建路由或暂存 Secret，而 dcctl 未收到
+创建响应，重试前可能需要手动清理。如果涉及路由，请先从外部阻断流量。移除对象前，
+请通过 API 审计日志核实其 UID 和归属。
+在任何凭据切换之前，可使用 --abort，并提供同一请求、计划、托管文件以及当前的
+CA 和端点固定文件，不提供候选值。它会删除已确认创建的暂存 Secret，并用当前凭据重新开放登录。
+该请求仍视为已使用。泄露后的轮换无法中止。
+如果无法确认新一轮轮换将退役的 Secret 的来源，请查看 API 审计日志，并在发起请求时使用
+--confirm-origin 名称=dcctl 或 名称=foreign。两种回答都会保留旧 Secret。
+恢复已开启的请求或使用 --abort 时，请省略 --confirm-origin。`},
+	{"Preview. Credential to rotate (trust, identity-db, fleet-db, adoption, signing)", "Vista previa. Credencial que se va a rotar (trust, identity-db, fleet-db, adoption, signing)", "预览。要轮换的凭据（trust、identity-db、fleet-db、adoption、signing）"},
+	{"Preview. Private file with the new password or adoption JSON", "Vista previa. Archivo privado con la nueva contraseña o el JSON de adopción", "预览。包含新密码或接管密钥 JSON 的私有文件"},
+	{"Preview. Immutable Secret with plan, request and candidate", "Vista previa. Secret inmutable con plan, request y candidate", "预览。包含 plan、request 和 candidate 的不可变 Secret"},
+	{"Preview. Undo an unfinished rotation that has not switched a credential", "Vista previa. Deshace una rotación sin terminar que no ha cambiado ninguna credencial", "预览。撤销尚未切换任何凭据的未完成轮换"},
+	{"Preview. NAME=dcctl or NAME=foreign: the audit-log creator of a Secret this new rotation retires whose creation dcctl cannot prove", "Vista previa. NOMBRE=dcctl o NOMBRE=foreign: el creador, según el registro de auditoría, de un Secret que esta rotación nueva retira y cuya creación dcctl no puede demostrar", "预览。名称=dcctl 或 名称=foreign：本次新轮换将退役、但 dcctl 无法证明由其创建的 Secret 在审计日志中的创建者"},
+	{"Preview. Replace signing trust and invalidate all sessions and built-in grants", "Vista previa. Sustituye la clave de firma e invalida todas las sesiones y los permisos de cuentas integradas", "预览。替换签名信任并使所有会话和内置账号授权失效"},
+	{english: providerUpgradeShort,
+		spanish: "Vista previa. Actualizar una consola de proveedor administrada con dcctl",
+		chinese: "预览版。升级由 dcctl 管理的提供方控制台"},
+	{english: providerUpgradeHelp,
+		spanish: `Usa el dcctl de la versión de destino y el plan, el archivo de custodia y los archivos de confianza originales.
+Elige un identificador de solicitud nuevo. Tras una interrupción, repite el comando con el mismo identificador y los mismos datos.
+Solo se admite la misma versión o una actualización validada entre las dos versiones. El inicio de sesión se suspende
+mientras dcctl cierra ambas rutas, migra primero identidad y después Fleet con sus respectivos propietarios,
+comprueba los permisos y verifica cada punto de acceso privado. El observador sigue activo.
+Las instancias administradas no cambian. El código 0 indica que la operación terminó tras verificar HTTPS en el Gateway.
+Si recibes el código 1, comprueba el registro de la operación y las rutas.
+Para instalaciones de v1.18 con Helm, sigue usando helm upgrade con el archivo de valores del proveedor.`,
+		chinese: `请使用目标版本的 dcctl 以及原有的计划、托管文件和信任文件。
+选择新的请求 ID。操作中断后，请使用相同的 ID 和输入重试。
+仅允许协调同一版本或在已验证的版本组合之间向前升级。登录会暂停。
+dcctl 关闭两条路由后，分别以数据库所有者的身份先迁移身份库，再迁移 Fleet 库，
+检查权限并验证每个私有端点。观察器继续运行，受管实例保持不变。
+退出码 0 表示已通过网关 HTTPS 验证并完成操作。退出码 1 表示需要检查操作记录和路由状态。
+对于通过 Helm 安装的 v1.18 提供方，请继续使用 helm upgrade 并传入提供方的值文件。`},
 	{
 		english: `Match HTTP status or GraphQL error codes in scripts. dcctl replaces server-supplied
 error text with fixed descriptions. GraphQL refusals with an unknown or missing code
@@ -24,16 +87,32 @@ use a generic description.`,
 			"GraphQL 拒绝请求时，如果错误码未知或缺失，则使用通用描述。",
 	},
 	{
-		english: `For an instance installed directly with the Helm chart, use 'helm upgrade' and carry
-forward the existing Helm values. If you use instance.existingSecret, keep the external
-configuration Secret and its checksum current. Create any versioned mount copy yourself
-before setting instance.configMountSecret.`,
-		spanish: "Si instalaste la instancia directamente con el chart de Helm, usa `helm upgrade` y conserva los valores de Helm existentes. " +
-			"Si usas `instance.existingSecret`, mantén al día el Secret de configuración externo y su suma de comprobación. " +
-			"Crea la copia de montaje versionada antes de configurar `instance.configMountSecret`.",
-		chinese: "如果实例直接通过 Helm chart 安装，请使用 `helm upgrade` 并沿用现有的 Helm 值。" +
-			"如果使用 `instance.existingSecret`，请确保外部配置 Secret 及其校验和均为最新。" +
-			"如需设置 `instance.configMountSecret`，请先自行创建版本化挂载副本。",
+		english: `For a new instance, use 'dcctl install' and 'dcctl bootstrap' or their terminal UI.
+Install guide: https://docs.devicechain.io/deployment/bootstrap
+
+If you already installed the instance directly with Helm, follow the upgrade
+procedure for existing Helm installations:
+https://docs.devicechain.io/deployment/releases-and-upgrades#chart-only-upgrade`,
+		spanish: "Para una instancia nueva, usa `dcctl install` y `dcctl bootstrap` o su interfaz de terminal.\n" +
+			"Guía de instalación: https://docs.devicechain.io/deployment/bootstrap\n" +
+			"\n" +
+			"Si ya instalaste la instancia directamente con Helm, sigue el procedimiento de actualización para instalaciones existentes de Helm:\n" +
+			"https://docs.devicechain.io/deployment/releases-and-upgrades#chart-only-upgrade",
+		chinese: "创建新实例时，请使用 `dcctl install` 和 `dcctl bootstrap`，或使用这两条命令的终端界面。\n" +
+			"安装指南：https://docs.devicechain.io/deployment/bootstrap\n" +
+			"\n" +
+			"如果实例已直接使用 Helm 安装，请按照现有 Helm 安装的升级流程操作：\n" +
+			"https://docs.devicechain.io/deployment/releases-and-upgrades#chart-only-upgrade",
+	},
+	{
+		english: `Destroying the simulator starts a background purge of its tenant data, including devices,
+dashboards and telemetry. Use a fresh simulator name for a replacement. The deleted
+simulator's tenant token is permanently retired.`,
+		spanish: "Al destruir el simulador, comienza en segundo plano la purga de los datos de su tenant, " +
+			"incluidos los dispositivos, los paneles y la telemetría. Usa un nombre nuevo para el simulador de reemplazo. " +
+			"El token del tenant eliminado queda retirado de forma permanente.",
+		chinese: "销毁模拟器会在后台开始清除其租户数据，包括设备、仪表板和遥测数据。" +
+			"请为替代模拟器使用新名称。已删除模拟器的租户令牌永久停用。",
 	},
 	{
 		english: `Even with MQTT 5 Preview off, dcctl upgrade checks broker configuration, Secrets,
@@ -47,24 +126,24 @@ stops before making changes. Restore access to the resource named in the error a
 			"如果任何必要的读取失败，升级会在做出更改前停止。请恢复对错误中指出的资源的访问权限，然后重试。",
 	},
 	{
-		english: "Preview. Create a device bulk change.",
-		spanish: "Vista previa. Crea un cambio masivo en dispositivos.",
-		chinese: "预览。创建设备批量变更。",
+		english: "Create a device bulk change.",
+		spanish: "Crea un cambio masivo en dispositivos.",
+		chinese: "创建设备批量变更。",
 	},
 	{
-		english: "Preview. Plan a device bulk change.",
-		spanish: "Vista previa. Planifica un cambio masivo en dispositivos.",
-		chinese: "预览。规划设备批量变更。",
+		english: "Plan a device bulk change.",
+		spanish: "Planifica un cambio masivo en dispositivos.",
+		chinese: "规划设备批量变更。",
 	},
 	{
-		english: "Preview. Create a device bulk change",
-		spanish: "Vista previa. Crea un cambio masivo en dispositivos",
-		chinese: "预览。创建设备批量变更",
+		english: "Create a device bulk change",
+		spanish: "Crea un cambio masivo en dispositivos",
+		chinese: "创建设备批量变更",
 	},
 	{
-		english: "Preview. Plan a device bulk change",
-		spanish: "Vista previa. Planifica un cambio masivo en dispositivos",
-		chinese: "预览。规划设备批量变更",
+		english: "Plan a device bulk change",
+		spanish: "Planifica un cambio masivo en dispositivos",
+		chinese: "规划设备批量变更",
 	},
 	{
 		english: "Use --kind config.set and --key with either --value and --type or --unset. For --kind facets.set, supply a declared device facet key, its type and a nonblank value.",
@@ -74,14 +153,14 @@ stops before making changes. Restore access to the resource named in the error a
 			"使用 `--kind facets.set` 时，请提供已声明的设备分面键、类型和非空且不全为空白字符的值。",
 	},
 	{
-		english: "Preview. Declared SHARED key (required)",
-		spanish: "Vista previa. Clave SHARED declarada (obligatoria).",
-		chinese: "预览。已声明的 SHARED 键（必填）。",
+		english: "Declared SHARED key (required)",
+		spanish: "Clave SHARED declarada (obligatoria).",
+		chinese: "已声明的 SHARED 键（必填）。",
 	},
 	{
-		english: "Preview. Change kind: config.set or facets.set (required)",
-		spanish: "Vista previa. Tipo de cambio: config.set o facets.set (obligatorio).",
-		chinese: "预览。变更类型：config.set 或 facets.set（必填）。",
+		english: "Change kind: config.set, or facets.set (Preview) (required)",
+		spanish: "Tipo de cambio: config.set, o facets.set (vista previa) (obligatorio).",
+		chinese: "变更类型：config.set，或 facets.set（预览）（必填）。",
 	},
 	{
 		english: "Rewrite every Instance into v1 storage and retire v1beta1 from the CRD's stored versions",
@@ -95,20 +174,23 @@ Run dcctl instances rewrite-storage --kube-context <context> after dcctl install
 an existing CRD to v1 storage. The command uses the verified control-plane snapshot
 receipt, holds the cluster lock, rewrites Instances through the v1 endpoint, checks a
 fresh inventory, and removes v1beta1 from status.storedVersions. Rerun it to resume an
-interrupted rewrite.
+interrupted rewrite. If the command reports [v1] without valid rewrite proof, follow its
+instruction to restore v1beta1 to the CRD's status.storedVersions, then rerun it.
 
 A v2 upgrade requires proof of v1-only storage. For a CRD created with v1 storage, the
 checkpoint written by dcctl install already provides that proof.`,
 		spanish: "Inicia o reanuda la reescritura del almacenamiento de instancias en todo el clúster.\n\n" +
 			"Ejecuta `dcctl instances rewrite-storage --kube-context <context>` después de que `dcctl install` cambie a `v1` el almacenamiento de un CRD existente. " +
 			"El comando usa el recibo verificado de la instantánea del plano de control, mantiene el bloqueo del clúster, reescribe las instancias mediante el endpoint `v1`, " +
-			"comprueba un inventario actualizado y elimina `v1beta1` de `status.storedVersions`. Vuelve a ejecutarlo para reanudar una reescritura interrumpida.\n\n" +
+			"comprueba un inventario actualizado y elimina `v1beta1` de `status.storedVersions`. Vuelve a ejecutarlo para reanudar una reescritura interrumpida. " +
+			"Si el comando indica `[v1]` sin una prueba válida de reescritura, sigue sus instrucciones para restaurar `v1beta1` en `status.storedVersions` de la CRD y vuelve a ejecutarlo.\n\n" +
 			"Para actualizar a v2, se exige una prueba de que solo se usa el almacenamiento `v1`. Si el CRD se creó con almacenamiento `v1`, " +
 			"el punto de control que registra `dcctl install` ya aporta esa prueba.",
 		chinese: "启动或继续整个集群的 Instance 存储重写。\n\n" +
 			"当 `dcctl install` 将现有 CRD 的存储版本切换为 `v1` 后，运行 `dcctl instances rewrite-storage --kube-context <context>`。" +
 			"该命令使用经过验证的控制平面快照回执，持有集群锁，通过 `v1` 端点重写 Instance，重新列出并核查对象，" +
-			"然后从 `status.storedVersions` 中移除 `v1beta1`。如果重写中断，可再次运行该命令继续。\n\n" +
+			"然后从 `status.storedVersions` 中移除 `v1beta1`。如果重写中断，请重新运行该命令。" +
+			"如果命令报告 `[v1]` 但缺少有效的重写证明，请按提示将 `v1beta1` 恢复到 CRD 的 `status.storedVersions`，然后重试。\n\n" +
 			"升级到 v2 需要证明仅使用 `v1` 存储。如果 CRD 从创建起就使用 `v1` 存储，`dcctl install` 写入的检查点即可提供该证明。",
 	},
 	{

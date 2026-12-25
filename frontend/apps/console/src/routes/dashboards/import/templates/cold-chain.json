@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 3,
+  "title": "templateColdChainName",
+  "canvas": {
+    "breakpoints": {
+      "base": 0
+    },
+    "grid": {
+      "columns": 12,
+      "gutter": 8,
+      "minCellSize": 56,
+      "padding": 0
+    },
+    "sizing": "fill"
+  },
+  "slots": {
+    "logger": {
+      "type": "device",
+      "label": "templateLabelColdStorageLogger"
+    }
+  },
+  "widgets": [
+    {
+      "id": "temperature",
+      "type": "latest-card",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 0,
+          "row": 0,
+          "cols": 4,
+          "rows": 2
+        }
+      },
+      "options": {
+        "title": "templateLabelStorageTemperature",
+        "measurement": "temperature",
+        "unit": "°C",
+        "precision": 1
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "logger",
+        "measurements": [
+          "temperature"
+        ]
+      }
+    },
+    {
+      "id": "battery",
+      "type": "latest-card",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 4,
+          "row": 0,
+          "cols": 4,
+          "rows": 2
+        }
+      },
+      "options": {
+        "title": "templateLabelBattery",
+        "measurement": "battery",
+        "unit": "%",
+        "precision": 0
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "logger",
+        "measurements": [
+          "battery"
+        ]
+      }
+    },
+    {
+      "id": "alarm-count",
+      "type": "alarm-count",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 8,
+          "row": 0,
+          "cols": 4,
+          "rows": 2
+        }
+      },
+      "options": {
+        "title": "templateLabelActiveAlarms",
+        "state": "ACTIVE"
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "logger",
+        "measurements": []
+      }
+    },
+    {
+      "id": "temperature-trend",
+      "type": "timeseries-chart",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 0,
+          "row": 2,
+          "cols": 12,
+          "rows": 4
+        }
+      },
+      "options": {
+        "title": "templateLabelTemperatureTrend",
+        "unit": "°C",
+        "min": -26,
+        "max": -10,
+        "precision": 1
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "logger",
+        "measurements": [
+          "temperature"
+        ]
+      }
+    },
+    {
+      "id": "alarms",
+      "type": "alarm-table",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 0,
+          "row": 6,
+          "cols": 12,
+          "rows": 3
+        }
+      },
+      "options": {
+        "title": "templateLabelActiveAlarms",
+        "state": "ACTIVE",
+        "maxRows": 20
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "logger",
+        "measurements": []
+      }
+    }
+  ]
+}

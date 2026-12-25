@@ -3,7 +3,6 @@
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import { useQuery } from '@/lib/hooks/use-query';
 import { PageShell } from '@/components/ui/page-shell';
@@ -12,7 +11,6 @@ import { QueryBoundary } from '@/components/ui/query-boundary';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { useToast } from '@/components/ui/toast';
-import { rowLinkProps } from '@/routes/common';
 import { FormDrawer } from '@/components/registry/FormDrawer';
 import {
   DataTable,
@@ -20,7 +18,9 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
   DataTableRow,
+  dataTableLinkedRow,
 } from '@/components/ui/data-table';
 import type { RegistryResource } from '@/components/registry/types';
 
@@ -33,7 +33,6 @@ export function ResourceListPage<T>({ resource }: { resource: RegistryResource<T
   const { t } = useTranslation(['entities', 'common']);
   // Resolve one of this family's noun-bearing strings by its fixed suffix.
   const e = (suffix: string) => t(`entities:${resource.i18nKey}${suffix}`);
-  const navigate = useNavigate();
   const { toast } = useToast();
   const [pageNumber, setPageNumber] = useState(1);
   const [creating, setCreating] = useState(false);
@@ -79,13 +78,17 @@ export function ResourceListPage<T>({ resource }: { resource: RegistryResource<T
               {results.map((item) => (
                 <DataTableRow
                   key={resource.idOf(item)}
-                  {...rowLinkProps(() =>
-                    navigate(`${resource.basePath}/${encodeURIComponent(resource.tokenOf(item))}`),
-                  )}
+                  {...dataTableLinkedRow}
                 >
-                  {resource.columns.map((c) => (
+                  {resource.columns.map((c, column) => (
                     <DataTableCell key={c.header} className={c.className}>
-                      {c.cell(item)}
+                      {column === 0 ? (
+                        <DataTableLink to={`${resource.basePath}/${encodeURIComponent(resource.tokenOf(item))}`}>
+                          {c.cell(item)}
+                        </DataTableLink>
+                      ) : (
+                        c.cell(item)
+                      )}
                     </DataTableCell>
                   ))}
                 </DataTableRow>

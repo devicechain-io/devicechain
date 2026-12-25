@@ -15,6 +15,9 @@ export {
   AREAS,
   resolveAuthToken,
   setAuthTokenGetter,
+  getAuthSessionGeneration,
+  subscribeAuthSession,
+  invalidateAuthSession,
   setIdentityTokenGetter,
   setUnauthorizedHandler,
   type UnauthorizedHandler,
@@ -24,6 +27,8 @@ export {
   type RequestOptions,
   type TypedDocument,
 } from './transport';
+
+export { requestLogout } from './logout';
 
 // Schema-skew negotiation: opt-in checks of each authenticated operation against the schema the
 // connected instance serves, refusing (never rewriting) what it cannot serve.

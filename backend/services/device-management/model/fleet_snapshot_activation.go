@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"time"
@@ -188,9 +189,9 @@ func (api *Api) snapshotDeadline(ctx context.Context) (context.Context, context.
 	return bounded, cancel, func() bool { return src.holdsSnapshotLease(l) }, nil
 }
 
-func (api *Api) snapshotWriteTx(db *gorm.DB, guarded bool, write func(*gorm.DB) error) error {
+func (api *Api) snapshotWriteTx(db *gorm.DB, guarded bool, write func(*gorm.DB) error, opts ...*sql.TxOptions) error {
 	if !guarded {
-		return db.Transaction(write)
+		return db.Transaction(write, opts...)
 	}
 	ctx, cancel, holds, err := api.snapshotDeadline(db.Statement.Context)
 	if err != nil {
@@ -205,7 +206,7 @@ func (api *Api) snapshotWriteTx(db *gorm.DB, guarded bool, write func(*gorm.DB) 
 			return errSnapshotInactive
 		}
 		return ctx.Err()
-	})
+	}, opts...)
 }
 
 var errSnapshotInactive = fleetErr(FleetCodeNotActivated, "snapshot writers have not converged")
@@ -220,7 +221,7 @@ func (api *Api) CreateFleetSnapshotOperation(ctx context.Context, token *string,
 		return nil, err
 	}
 	if token == nil || *token == "" || req == nil || req.Kind != FleetKindConfigSet || len(req.DeviceTokens) != 0 ||
-		req.FacetsSet != nil || req.GroupsMembership != nil || req.DevicesSetEnabled != nil || (keys == nil) == (req.ConfigSet == nil) {
+		req.OTAAssign != nil || req.FacetsSet != nil || req.GroupsMembership != nil || req.DevicesSetEnabled != nil || (keys == nil) == (req.ConfigSet == nil) {
 		return nil, fleetErr(FleetCodeInvalidRequest, "provide one snapshot and either configSet or snapshotKeys")
 	}
 	if !api.snapshotActivated() {
@@ -258,6 +259,18 @@ func (api *Api) CreateFleetSnapshotOperation(ctx context.Context, token *string,
 	}
 	if snap.Token != *token {
 		return nil, fleetErr(FleetCodeConflict, "snapshot token differs from the reservation")
+	}
+	// Both input forms are now a patch. A new reservation checks the original
+	// spellings before normalization can round them into a different value. An
+	// existing one (a sealed replay above, or an interrupted copy resuming here)
+	// is held to the request it was admitted under: the planner compares its
+	// digest and planning spec, exactly as explicit lists treat a reservation.
+	if existing == nil {
+		for i := range keys {
+			if err := validateNewConfigSet(&keys[i]); err != nil {
+				return nil, fleetErr(FleetCodeInvalidRequest, "snapshot key %d: %s", i+1, err)
+			}
+		}
 	}
 	return api.planSnapshot(ctx, api.snapshotActivated, snap.ID, &input, actor, patch, fleetSnapshotPlanHooks{})
 }

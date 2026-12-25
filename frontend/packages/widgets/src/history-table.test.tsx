@@ -13,6 +13,7 @@ import type {
   TimeRangeState,
   WidgetInstance,
 } from '@devicechain/dashboards';
+import { BoardRefresh } from '@devicechain/dashboards';
 import { WidgetTimeRangeProvider } from '@devicechain/widget-sdk';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -55,11 +56,12 @@ interface Hub {
   subscribed: ReturnType<typeof vi.fn>;
 }
 
-function makeHub(read: (d: DatasourceSelector, w: HistoryWindow) => Promise<MeasurementBucket[]> | MeasurementBucket[], withBuckets = true): Hub {
+function makeHub(read: (d: DatasourceSelector, w: HistoryWindow) => Promise<MeasurementBucket[]> | MeasurementBucket[], withBuckets = true, boardRefresh?: BoardRefresh): Hub {
   const fn = vi.fn(async (d: DatasourceSelector, w: HistoryWindow) => read(d, w));
   const subscribed = vi.fn(() => () => {});
   const hub = {
     subscribeWidget: subscribed,
+    boardRefresh,
     isDatasourceAvailable: async () => true,
     ...(withBuckets ? { bucketMeasurements: fn } : {}),
   } as unknown as DashboardHub;
@@ -107,6 +109,37 @@ const heads = () => [...document.querySelectorAll('thead th')].map((th) => th.te
 const footer = () => document.querySelector('[data-history-footer]')?.textContent;
 const basis = () => document.querySelector('[data-history-bucket]')?.textContent;
 const empty = () => document.querySelector('[data-level-empty]')?.textContent;
+
+it('keeps the last good history and marks a failed poll stale until that feed refreshes', async () => {
+  const refresh = new BoardRefresh();
+  const other = refresh.watch();
+  let failing = false;
+  const f = makeHub(() => {
+    if (failing) throw new Error('offline');
+    return HOUR;
+  }, true, refresh);
+  const view = mount(widget(), f.hub);
+  await settle();
+  expect(refresh.snapshot()).toEqual({ lastUpdated: NOW, stale: false, canRefresh: true });
+  const goodRows = rows();
+  expect(goodRows.length).toBeGreaterThan(1);
+
+  failing = true;
+  await advance(60_000);
+  expect(refresh.snapshot()).toEqual({ lastUpdated: NOW, stale: true, canRefresh: true });
+  expect(rows()).toEqual(goodRows);
+  other.settle('ready');
+  expect(refresh.snapshot().stale).toBe(true);
+
+  failing = false;
+  refresh.refresh();
+  await settle();
+  expect(f.read).toHaveBeenCalledTimes(3);
+  expect(refresh.snapshot()).toEqual({ lastUpdated: Date.now(), stale: false, canRefresh: true });
+  other.dispose();
+  view.unmount();
+  expect(refresh.snapshot()).toEqual({ lastUpdated: null, stale: false, canRefresh: false });
+});
 
 describe('what the table reads', () => {
   it('is the board’s span, in the buckets of its chart, as whole minutes ending at the last boundary', async () => {
@@ -181,7 +214,7 @@ describe('what the table says', () => {
     expect(first.slice(1)).toEqual(['25.9', '109']);
     expect(basis()).toBe('avg per 1m · newest first');
     // The sentence is in the footer's title: a figure here is an average, not a reading.
-    expect(document.querySelector('[data-history-bucket]')?.getAttribute('title')).toMatch(/average of the readings in a 1m bucket, not a reading/);
+    expect(document.querySelector('[data-history-bucket]')?.getAttribute('aria-description')).toMatch(/average of the readings in a 1m bucket, not a reading/);
     expect(document.querySelector('[data-history-bucket]')?.getAttribute('data-history-bucket')).toBe('1m');
   });
 
@@ -200,7 +233,7 @@ describe('what the table says', () => {
     const cells = document.querySelectorAll('tbody td');
     expect([...cells].map((c) => c.textContent)).toEqual(['—', '55', '21', '—']);
     expect(document.querySelectorAll('[data-cell-empty]')).toHaveLength(2);
-    expect(document.querySelector('[data-cell-empty]')?.getAttribute('title')).toBe('no readings in this bucket');
+    expect(document.querySelector('[data-cell-empty]')?.getAttribute('aria-description')).toBe('no readings in this bucket');
   });
 
   it('pages a long history, the last page holding what is left', async () => {

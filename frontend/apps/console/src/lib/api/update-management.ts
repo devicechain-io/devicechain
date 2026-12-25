@@ -25,6 +25,7 @@ import type {
   UpdateAssignmentsQuery,
   UpdateAssignmentQuery,
   UpdateRolloutsQuery,
+  RolloutSummariesQuery,
   UpdateRolloutQuery,
   UpdateRolloutTargetsQuery,
   ArtifactCreateRequest,
@@ -56,6 +57,7 @@ export type UpdateAssignment = NonNullable<UpdateAssignmentQuery['updateAssignme
 export type UpdateAssignmentSearchResults = UpdateAssignmentsQuery['updateAssignments'];
 export type UpdateRollout = NonNullable<UpdateRolloutQuery['updateRollout']>;
 export type UpdateRolloutSearchResults = UpdateRolloutsQuery['updateRollouts'];
+export type RolloutSummary = RolloutSummariesQuery['updateRollouts']['results'][number];
 export type UpdateRolloutTargetSearchResults = NonNullable<UpdateRolloutTargetsQuery['updateRolloutTargets']>;
 export type UpdateRolloutTarget = UpdateRolloutTargetSearchResults['results'][number];
 export type {
@@ -92,6 +94,19 @@ const UPDATE_MANAGEMENT_INFO = graphql(`
     }
   }
 `);
+
+// The overview does not need frozen cohort membership or per-device outcomes.
+const ROLLOUT_SUMMARIES = graphql(`
+  query RolloutSummaries($criteria: UpdateRolloutSearchCriteria!) {
+    updateRollouts(criteria: $criteria) {
+      results { token name state }
+    }
+  }
+`);
+
+export async function listRolloutSummaries(criteria: UpdateRolloutSearchCriteria): Promise<RolloutSummary[]> {
+  return (await gql('update-management', ROLLOUT_SUMMARIES, { criteria })).updateRollouts.results;
+}
 
 // ── Artifacts ───────────────────────────────────────────────────────────
 

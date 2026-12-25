@@ -118,6 +118,8 @@ seguir la base de datos, obsérvala con `kubectl`; ejecutar de nuevo el mismo `d
 sigue esperando, pero vuelve a aplicar los requisitos previos y rechaza los bootstraps mientras se
 ejecuta.
 
+Durante la instalación, la actualización o la recuperación, `dcctl` vuelve a intentar la aplicación solo si todos los errores indican un fallo de red al descargar un chart. Hace hasta tres intentos, con esperas de 5 y 15 segundos si caben dentro de los diez minutos desde el primer intento. Antes de reintentar, comprueba de nuevo la identidad del clúster y el bloqueo. Si la instalación sigue fallando, vuelve a ejecutar el mismo comando `dcctl install` para continuar.
+
 ### Dónde guarda install su estado {#install-state}
 
 Los requisitos previos se aplican con OpenTofu, y su estado vive en la máquina que ejecutó
@@ -218,7 +220,7 @@ datos, dimensionado a partir de las áreas que habilita. `dcctl bootstrap` recha
 instancia cuya reserva no cabe en lo que queda.
 
 El perfil por defecto ejecuta ocho servicios que usan la base de datos, así que una instancia
-con el perfil por defecto reserva 320 conexiones y `700` admite dos. Un clúster instalado con un
+con el perfil por defecto reserva 327 conexiones y `700` admite dos. Un clúster instalado con un
 valor por defecto anterior (`600`) conserva su presupuesto en una nueva ejecución, por lo que una
 segunda instancia con el perfil por defecto, o una actualización que aumente la reserva de una
 instancia, puede rechazarse: sube antes el presupuesto volviendo a ejecutar el `dcctl install` con el que se instaló el clúster, añadiendo `--max-connections 700` (por ejemplo `dcctl install local --max-connections 700`).
@@ -367,7 +369,7 @@ el borde es un control de seguridad: los emisores de tokens de servicio (con sec
 responde 404 para ellos detrás de cualquier controlador. El emisor con secreto compartido está protegido por el secreto de servicio
 compartido, que se compara en tiempo constante; el ligado a un área, por la credencial propia montada del área que llama. Las rutas del chart no llevan ningún snippet de configuración. En un clúster que conserva `ingress-nginx`, `dcctl install` desactiva los snippets y restablece el nivel de riesgo de anotaciones predeterminado del controlador. Primero se niega a continuar mientras algún Ingress de la clase de ese controlador lleve una anotación `*-snippet`, e identifica cada uno: actualiza su instancia propietaria con `dcctl upgrade`, o elimina la anotación, y vuelve a ejecutar `dcctl install`. Consulta [las notas de actualización de v1.6.0](/1.6/deployment/releases-and-upgrades#v160-nginx-snippets-off).
 
-Si traes tu propio controlador, enruta los cinco ingress del chart. Un controlador que implemente la Gateway API puede servir en su lugar el Gateway y los HTTPRoutes que genera el chart (`ingress.controller: gateway`; el README del chart lista lo que debe hacer ese controlador):
+Si traes tu propio controlador, debe implementar la Gateway API y servir el Gateway y los HTTPRoutes que genera el chart (`ingress.controller: gateway`, el único valor; el README del chart lista lo que debe hacer ese controlador):
 
 - `/api/<area>` al puerto `graphql` del Service de cada área, quitando el prefijo.
 - `/` a la consola.
@@ -2050,6 +2052,8 @@ el hardware real; consulta
 
 Todos los comandos que hablan con la API de plataforma de una instancia (`sim`, `events failed`, `dead-letters`, `attr`, `presence`, `product`, `tenant-deletion`, `test` y `device register`) aceptan los mismos indicadores de selección. `--server` (`-s`) indica el host. `--instance` (`-i`) indica la instancia: en `sim` es el id de instancia en la ruta de ingreso de eventos y, en los demás, cuando no se indica `--server`, usa el host (y la configuración de TLS, salvo que se indique `--tls`) con el que se declaró la instancia. Por ejemplo, `dcctl events failed -i my-instance -t acme ...`.
 
+Dos manifiestos integrados ejercitan distintos paneles y tipos de telemetría. Usa `--manifest officepulse` para una oficina inteligente con dos plantas, ocho salas y medidores de electricidad y agua en un día comprimido de 24 minutos. Usa `--manifest drone-race` para una carrera reproducible de ocho dispositivos con datos de altitud y tiempos de referencia por puerta y vuelta. Ejecuta `dc-simulator --handshake <file>` con el archivo indicado por `dcctl sim create`. Crear la simulación requiere el superusuario de la plataforma. `dcctl` puede leer su contraseña del Secret de la instancia si tienes acceso a ese Secret en Kubernetes.
+
 ### Añadir un área funcional más adelante {#enable-area}
 
 Una instancia ejecuta las áreas que nombra su perfil, más las que se añadieron con
@@ -2096,7 +2100,7 @@ dcctl enable-area local my-instance outbound-connectors
 
 `dcctl disable-area` quita un área de una instancia en marcha **y conserva sus datos**. En esta
 versión funciona con un área ligada a su propio inicio de sesión de base de datos y a su propia
-credencial de emisión: `automation` (una Preview). Cualquier otra área se rechaza, porque un área
+credencial de emisión: `automation`. Cualquier otra área se rechaza, porque un área
 puede guardar datos, y sacarla del despliegue dejaría esos datos sin nada que los sirva.
 
 ```bash

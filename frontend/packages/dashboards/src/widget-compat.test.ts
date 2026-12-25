@@ -197,10 +197,17 @@ describe('legacy built-ins', () => {
     expect(serializeDefinition(def)).toBe(JSON.stringify({ schemaVersion: 3, title: '', canvas: def.canvas, widgets: [gauge], slots: { tank: { type: 'device' } } }));
   });
 
-  // Deliberately unchanged for built-ins: only the owned envelope survives, as it always has.
-  it('drop unknown top-level fields exactly as before', () => {
-    const def = parseDashboardDefinition(board([{ ...gauge, stale: 1 }]));
-    expect(def.widgets[0]).toEqual(gauge);
+  it('keeps unknown built-in fields detached from the runtime envelope and options', () => {
+    const stored = JSON.parse(JSON.stringify({ ...gauge, stale: { token: 'other-device' }, raw: { type: 'other' } })
+      .replace('"stale":', '"__proto__":{"polluted":true},"stale":'));
+    const def = parseDashboardDefinition(board([stored]));
+    const [widget] = def.widgets;
+    expect(JSON.parse(JSON.stringify(widget))).toEqual(gauge);
+    expect(Object.getPrototypeOf(widget)).toBe(Object.prototype);
+    stored.stale.token = 'mutated after parse';
+    const reparsed = parseDashboardDefinition(def);
+    expect(JSON.parse(serializeDefinition(reparsed)).widgets[0]).toMatchObject({ stale: { token: 'other-device' }, raw: { type: 'other' } });
+    expect(serializeDefinition(reparsed)).toContain('"__proto__":{"polluted":true}');
   });
 
   it('keep an authored version reference without a catalog', () => {
@@ -222,5 +229,38 @@ describe('parseWidgetRef', () => {
     expect(parseWidgetRef({ version: '1.0.0', optionsVersion: 1.5 })).toBeNull();
     expect(parseWidgetRef(null)).toBeNull();
     expect(parseWidgetRef({ version: '1.0.0', optionsVersion: 1 })).toEqual({ version: '1.0.0', optionsVersion: 1 });
+  });
+});
+
+describe('a stored __proto__ key at every level that keeps unknown fields', () => {
+  // JSON.parse makes a genuine own "__proto__" key; assigning it would set a prototype instead.
+  const text = JSON.stringify({
+    ...board([tank(), { id: 'g1', type: 'gauge', widget: { version: '1.0.0', optionsVersion: 1 }, layout: { base: { ...box, row: 4 } } }]),
+    canvas: { grid: { columns: 12 } },
+  })
+    .replace('{"widgets"', '{"__proto__":{"polluted":"board"},"widgets"')
+    .replace('"widget":{"version":"1.2.0"', '"widget":{"__proto__":{"polluted":"ref"},"version":"1.2.0"')
+    .replace('"widget":{"version":"1.0.0"', '"widget":{"__proto__":{"polluted":"builtin-ref"},"version":"1.0.0"')
+    .replace('"canvas":{', '"canvas":{"__proto__":{"polluted":"canvas"},');
+
+  it('survives load and save as a field and sets no prototype', () => {
+    const def = parseDashboardDefinition(JSON.parse(text), { catalog });
+    for (const record of [def, def.canvas, def.widgets[0], def.widgets[0].widget]) {
+      expect(Object.getPrototypeOf(record)).toBe(Object.prototype);
+      expect((record as { polluted?: unknown }).polluted).toBeUndefined();
+    }
+    const written = JSON.stringify(storedDefinition(def));
+    for (const where of ['board', 'canvas', 'ref']) expect(written).toContain(`"__proto__":{"polluted":"${where}"}`);
+    // A second load of what was saved keeps them again, and the object prototype stays clean.
+    const again = JSON.stringify(storedDefinition(parseDashboardDefinition(JSON.parse(written), { catalog })));
+    for (const where of ['board', 'canvas', 'ref']) expect(again).toContain(`"__proto__":{"polluted":"${where}"}`);
+    expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
+  });
+
+  it('does the same inside a built-in widget reference', () => {
+    const def = parseDashboardDefinition(JSON.parse(text));
+    const ref = def.widgets[1].widget;
+    expect(ref && Object.getPrototypeOf(ref)).toBe(Object.prototype);
+    expect(JSON.stringify(storedDefinition(def))).toContain('"__proto__":{"polluted":"builtin-ref"}');
   });
 });

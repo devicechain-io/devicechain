@@ -82,7 +82,7 @@ system_account: SYS
 	t.Cleanup(stop)
 	require.NoError(t, nc.Flush())
 
-	db := putest.NewSQLiteDB(t, &dsmodel.DeviceState{})
+	db := putest.NewSQLiteDB(t, &dsmodel.DeviceState{}, &dsmodel.PendingOwnership{})
 	projection := dsmodel.NewApi(&rdb.RdbManager{Database: db})
 	compiled, err := rules0.Compile(rules0.Rule{ID: "acme/offline", Name: "offline", Type: rules0.TypeConnectivity}, rules0.Limits{})
 	require.NoError(t, err)

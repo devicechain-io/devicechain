@@ -221,10 +221,10 @@ filters through the descriptor's declarative binding policy
 `frontend/packages/widgets/src/no-central-dispatch.test.ts` scans the source and fails if an id
 comparison or an id-keyed component table comes back.
 
-`WIDGET_CHANNEL`, `WIDGET_BINDS_DATASOURCE` and `WIDGET_OPTIONS` still export from
-`@devicechain/widgets`, but only as frozen, derived views of the built-in descriptors
-(`frontend/packages/widgets/src/registry.ts`, `options.ts`) for code that wants to ask about a
-built-in without building a registry. They are not an extension point.
+`WIDGET_OPTIONS` still exports from `@devicechain/widgets`, but only as a frozen, derived view of the
+built-in descriptors (`frontend/packages/widgets/src/options.ts`) for code that wants to ask about a
+built-in without building a registry. It is not an extension point. The channel and datasource maps
+(`WIDGET_CHANNEL`, `WIDGET_BINDS_DATASOURCE`) were removed in v2.0; read `builtinWidgetDescriptors[id]` instead.
 
 The reusable building blocks — frame, theme variables, formatters, the change-flash cue, the option
 readers and the hub-to-React hooks — live in `@devicechain/widget-sdk` and are re-exported from

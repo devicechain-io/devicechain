@@ -148,6 +148,7 @@ export function createDeviceResolver(): DeviceResolver {
   // dashboard bind the same device, and a device's existence is stable for a viewing
   // session (a delete mid-session is rare and the next mount re-checks).
   const existsCache = new Map<string, Promise<boolean>>();
+  const deviceNames = new Map<string, string>();
   const typeCache = new Map<string, Promise<string | null>>();
 
   // The device types asked for declarations in the current tick, and who is waiting on each.
@@ -164,6 +165,12 @@ export function createDeviceResolver(): DeviceResolver {
     let pending = anchorCache.get(key);
     if (!pending) {
       pending = readAnchorPage(anchor, viewer)
+        .then((page) => {
+          for (const [token, name] of page.names) {
+            if (name) deviceNames.set(token, name);
+          }
+          return page;
+        })
         .catch((err) => {
           anchorCache.delete(key);
           throw err;
@@ -174,6 +181,8 @@ export function createDeviceResolver(): DeviceResolver {
   }
 
   return {
+    loadedDeviceName: (token) => deviceNames.get(token),
+
     devicesForAnchor(anchor: AnchorTarget): Promise<string[]> {
       return anchorPage(anchor).then((page) => page.tokens);
     },
@@ -270,9 +279,14 @@ export function createDeviceResolver(): DeviceResolver {
       if (!pending) {
         pending = gql('device-management', DEVICES_BY_TOKEN, { tokens: [deviceToken] })
           .then((r: DevicesByTokenResult) => {
-            const exists = r.devicesByToken.some((d) => d.token === deviceToken);
-            if (!exists) existsCache.delete(deviceToken);
-            return exists;
+            const device = r.devicesByToken.find((d) => d.token === deviceToken);
+            if (!device) {
+              existsCache.delete(deviceToken);
+              deviceNames.delete(deviceToken);
+            } else if (device.name) {
+              deviceNames.set(deviceToken, device.name);
+            }
+            return device !== undefined;
           })
           .catch((err) => {
             // A failure is inconclusive, not "gone": drop the entry so the next check

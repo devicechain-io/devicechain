@@ -436,12 +436,9 @@ export const recipes: Recipe[] = [
   deviceTab('device-detail-replacement', 'bp-therm-boiler', 'replacement', {
     mask: true,
     pii: true,
+    // Replacement is withheld in this release: the tab shows its notice and the history, no form.
     then: async (page) => {
-      // The inputs are read-only until focused (an autofill guard), so focus them first.
-      await page.locator('[data-shot="replacement-reason"]').click();
-      await page.locator('[data-shot="replacement-reason"]').fill('Display unreadable after a power surge');
-      await page.locator('[data-shot="replacement-unit"]').click();
-      await page.locator('[data-shot="replacement-unit"]').fill('SN-5180-C');
+      await page.locator('[data-testid="replacement-unavailable"]').waitFor({ timeout: 30_000 });
     },
     sources: [DEVICE_DETAIL, 'routes/devices/DeviceReplacementPanel.tsx'],
   }),
@@ -617,7 +614,7 @@ export const recipes: Recipe[] = [
     anchor: ROWS,
     minRows: { selector: ROWS, count: 2 },
   },
-  newDrawer('dashboards-new', '/dashboards', 'routes/dashboards/DashboardsPage.tsx', 'widgets'),
+  newDrawer('dashboards-new', '/dashboards', 'routes/dashboards/import/DashboardTemplateGallery.tsx', 'widgets'),
   {
     id: 'dashboards-import',
     session: 'widgets',

@@ -53,7 +53,7 @@ func (api *Api) refreshSuppressionOwnership(ctx context.Context, facts []*Device
 		return nil
 	}
 	ctx = suppressionFactContext(ctx)
-	db := api.RDB.DB(ctx)
+	db := api.passDB(ctx)
 	var ids []uint
 	query := db.Model(&AlarmSuppressionWindow{})
 	if db.Dialector.Name() == "postgres" {
@@ -102,7 +102,7 @@ func (api *Api) refreshSuppressionWindow(ctx context.Context, w AlarmSuppression
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
 			var fresh AlarmSuppressionWindow
-			if err := api.RDB.DB(ctx).First(&fresh, w.ID).Error; err != nil {
+			if err := api.passDB(ctx).First(&fresh, w.ID).Error; err != nil {
 				if err == gorm.ErrRecordNotFound {
 					return nil
 				}
@@ -127,7 +127,7 @@ func (api *Api) refreshSuppressionWindow(ctx context.Context, w AlarmSuppression
 		}
 		result := w
 		result.ScopeAnchors, result.Version = anchors, w.Version+1
-		q := api.RDB.DB(ctx).Model(&w).Where("id = ? AND version = ?", w.ID, w.Version).
+		q := api.passDB(ctx).Model(&w).Where("id = ? AND version = ?", w.ID, w.Version).
 			Select("scope_anchors", "version", "updated_at").Updates(&result)
 		if q.Error != nil {
 			return q.Error

@@ -10,7 +10,8 @@ SPDX-License-Identifier: Apache-2.0
 {{- $dedicated := lookup "v1" "Secret" $ns $rootName -}}
 {{- $config := lookup "v1" "Secret" $ns $configName -}}
 {{- $dedicatedLocation := printf "Secret %s/%s entry rootKey" $ns $rootName -}}
-{{- $legacyLocation := printf "Secret %s/%s entry instance (infrastructure.secrets.rootKey)" $ns $configName -}}
+{{- $legacyEntry := printf "Secret %s/%s entry instance" $ns $configName -}}
+{{- $legacyLocation := printf "%s (infrastructure.secrets.rootKey)" $legacyEntry -}}
 {{- $inline := (((.Values.instance.config | default dict).infrastructure | default dict).secrets | default dict).rootKey | default "" -}}
 {{- $external := .Values.instance.existingRootKeySecret | default "" -}}
 {{- $supplied := $inline -}}
@@ -34,21 +35,26 @@ SPDX-License-Identifier: Apache-2.0
   {{- fail (printf "The supplied root key differs from %s. Use the original key and keep the deployed key unchanged." $dedicatedLocation) -}}
 {{- end -}}
 {{- if and .Values.instance.existingSecret $config -}}
-  {{- $runtime := get ($config.data | default dict) "instance-runtime" | b64dec | fromJson -}}
+  {{- $raw := get ($config.data | default dict) "instance-runtime" | b64dec -}}
+  {{- $runtime := $raw | fromJson -}}
   {{- if or (not (kindIs "map" $runtime)) (hasKey $runtime "Error") -}}
     {{- fail (printf "Secret %s/%s must supply a key-free instance-runtime JSON document. Retain the original legacy instance entry to keep the deployed key unchanged." $ns $configName) -}}
   {{- end -}}
-  {{- if (include "devicechain.configRootKeys" $runtime | fromJsonArray) -}}
+  {{- $runtimeLocation := printf "Secret %s/%s entry instance-runtime" $ns $configName -}}
+  {{- include "devicechain.refuseRepeatedConfigKeys" (dict "document" $raw "where" $runtimeLocation) -}}
+  {{- if (include "devicechain.configRootKeys" (dict "config" $runtime "where" $runtimeLocation) | fromJsonArray) -}}
     {{- fail (printf "Secret %s/%s entry instance-runtime must omit infrastructure.secrets.rootKey. Remove that field from instance-runtime and keep the deployed key in its dedicated Secret and the legacy instance entry." $ns $configName) -}}
   {{- end -}}
 {{- end -}}
 {{- $legacyKeys := list -}}
 {{- if hasKey ($config.data | default dict) "instance" -}}
-  {{- $doc := get $config.data "instance" | b64dec | fromJson -}}
+  {{- $raw := get $config.data "instance" | b64dec -}}
+  {{- $doc := $raw | fromJson -}}
   {{- if or (not (kindIs "map" $doc)) (hasKey $doc "Error") -}}
     {{- fail (printf "Cannot read the legacy configuration at %s. Restore the document and keep the deployed key unchanged." $legacyLocation) -}}
   {{- end -}}
-  {{- $legacyKeys = include "devicechain.configRootKeys" $doc | fromJsonArray -}}
+  {{- include "devicechain.refuseRepeatedConfigKeys" (dict "document" $raw "where" $legacyLocation) -}}
+  {{- $legacyKeys = include "devicechain.configRootKeys" (dict "config" $doc "where" $legacyEntry) | fromJsonArray -}}
 {{- end -}}
 {{- if and .Values.instance.existingSecret $config (or (ne (len $legacyKeys) 1) (not (first $legacyKeys))) -}}
   {{- fail (printf "%s must contain the original root key so v1.11 pods can start. Restore that entry and keep the deployed key unchanged." $legacyLocation) -}}
@@ -63,15 +69,17 @@ SPDX-License-Identifier: Apache-2.0
     {{- end -}}
   {{- end -}}
 {{- end -}}
-{{- if and $supplied (or $dedicated $config) (not .Values.instance.existingSecret) -}}
-  {{- $keys := include "devicechain.configRootKeys" (.Values.instance.config | default dict) | fromJsonArray -}}
+{{- if and $supplied (not .Values.instance.existingSecret) -}}
+  {{- $keys := include "devicechain.configRootKeys" (dict "config" (.Values.instance.config | default dict) "where" "instance.config") | fromJsonArray -}}
   {{- if gt (len $keys) 1 -}}
     {{- fail (printf "Multiple inline root-key fields would be written to %s. Use the single infrastructure.secrets.rootKey field to keep the deployed key unchanged." $legacyLocation) -}}
   {{- end -}}
-  {{- range $key := $keys -}}
-    {{- if not (or (kindIs "invalid" $key) (and (kindIs "string" $key) (eq $key ""))) -}}
-      {{- if ne $supplied (include "devicechain.canonicalRootKey" (dict "key" $key "location" "The inline root key")) -}}
-        {{- fail (printf "The inline root key for %s differs from the supplied root key. Use the original key and keep the deployed key unchanged." $legacyLocation) -}}
+  {{- if or $dedicated $config -}}
+    {{- range $key := $keys -}}
+      {{- if not (or (kindIs "invalid" $key) (and (kindIs "string" $key) (eq $key ""))) -}}
+        {{- if ne $supplied (include "devicechain.canonicalRootKey" (dict "key" $key "location" "The inline root key")) -}}
+          {{- fail (printf "The inline root key for %s differs from the supplied root key. Use the original key and keep the deployed key unchanged." $legacyLocation) -}}
+        {{- end -}}
       {{- end -}}
     {{- end -}}
   {{- end -}}
@@ -84,21 +92,27 @@ read finds nothing, as it does for the canonical Secret. */ -}}
 {{- if and .Values.instance.existingSecret $mountName (ne $mountName $configName) -}}
 {{- $mount := lookup "v1" "Secret" $ns $mountName -}}
 {{- if $mount -}}
-  {{- $mountRuntime := get ($mount.data | default dict) "instance-runtime" | b64dec | fromJson -}}
+  {{- $raw := get ($mount.data | default dict) "instance-runtime" | b64dec -}}
+  {{- $mountRuntime := $raw | fromJson -}}
   {{- if or (not (kindIs "map" $mountRuntime)) (hasKey $mountRuntime "Error") -}}
     {{- fail (printf "Secret %s/%s must supply a key-free instance-runtime JSON document, as %s does. Copy it from there and keep the deployed key unchanged." $ns $mountName $configName) -}}
   {{- end -}}
-  {{- if (include "devicechain.configRootKeys" $mountRuntime | fromJsonArray) -}}
+  {{- $mountRuntimeLocation := printf "Secret %s/%s entry instance-runtime" $ns $mountName -}}
+  {{- include "devicechain.refuseRepeatedConfigKeys" (dict "document" $raw "where" $mountRuntimeLocation) -}}
+  {{- if (include "devicechain.configRootKeys" (dict "config" $mountRuntime "where" $mountRuntimeLocation) | fromJsonArray) -}}
     {{- fail (printf "Secret %s/%s entry instance-runtime must omit infrastructure.secrets.rootKey: every area mounts that entry, the ones that do not use the root key included. Remove that field and keep the deployed key in its dedicated Secret and the instance entry." $ns $mountName) -}}
   {{- end -}}
-  {{- $mountLocation := printf "Secret %s/%s entry instance (infrastructure.secrets.rootKey)" $ns $mountName -}}
+  {{- $mountEntry := printf "Secret %s/%s entry instance" $ns $mountName -}}
+  {{- $mountLocation := printf "%s (infrastructure.secrets.rootKey)" $mountEntry -}}
   {{- $mountKeys := list -}}
   {{- if hasKey ($mount.data | default dict) "instance" -}}
-    {{- $mountDoc := get $mount.data "instance" | b64dec | fromJson -}}
+    {{- $raw := get $mount.data "instance" | b64dec -}}
+    {{- $mountDoc := $raw | fromJson -}}
     {{- if or (not (kindIs "map" $mountDoc)) (hasKey $mountDoc "Error") -}}
       {{- fail (printf "Cannot read the configuration at %s. Copy it from %s and keep the deployed key unchanged." $mountLocation $configName) -}}
     {{- end -}}
-    {{- $mountKeys = include "devicechain.configRootKeys" $mountDoc | fromJsonArray -}}
+    {{- include "devicechain.refuseRepeatedConfigKeys" (dict "document" $raw "where" $mountLocation) -}}
+    {{- $mountKeys = include "devicechain.configRootKeys" (dict "config" $mountDoc "where" $mountEntry) | fromJsonArray -}}
   {{- end -}}
   {{- if or (ne (len $mountKeys) 1) (not (first $mountKeys)) -}}
     {{- fail (printf "%s must contain the original root key, as %s does. Copy that entry and keep the deployed key unchanged." $mountLocation $configName) -}}
@@ -110,6 +124,31 @@ read finds nothing, as it does for the canonical Secret. */ -}}
   {{- /* The canonical Secret was read live, so the copy's absence is known, not an offline
   render: every pod that mounts it would wait on a Secret that is not there. */ -}}
   {{- fail (printf "Secret %s/%s, named by instance.configMountSecret, does not exist. Create it as a copy of %s (both entries) and keep the deployed key unchanged, or remove the value to mount %s itself." $ns $mountName $configName $configName) -}}
+{{- end -}}
+{{- end -}}
+{{- /* The documents an external supplier writes, held to the rule the chart's own document is
+held to: the instance document, its mount copy, and each enabled area-bound area's reduction. Read
+live, so an offline render checks nothing here. */ -}}
+{{- if .Values.instance.existingSecret -}}
+{{- $names := list $configName $mountName -}}
+{{- $enabled := splitList "," (include "devicechain.enabledAreas" .) -}}
+{{- range $area := splitList "," (include "devicechain.areaBoundAreas" .) -}}
+  {{- if has $area $enabled -}}
+    {{- range $purpose := list "runtime" "migrate" -}}
+      {{- $names = append $names (include "devicechain.areaConfigSecret" (dict "root" $ "area" $area "purpose" $purpose)) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- range $name := $names | uniq -}}
+{{- if $name -}}
+{{- $live := lookup "v1" "Secret" $ns $name -}}
+  {{- $data := ($live | default dict).data | default dict -}}
+  {{- range $entry := list "instance" "instance-runtime" -}}
+    {{- if hasKey $data $entry -}}
+      {{- include "devicechain.refuseScopeRuleInDocument" (dict "config" (get $data $entry | b64dec | fromJson) "where" (printf "Secret %s/%s entry %s" $ns $name $entry)) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- /* A mount copy dcctl staged holds the instance documents, root key included, and only the

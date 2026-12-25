@@ -5,7 +5,7 @@
   blender --background --python build.py -- <machine> [--no-render] [--only stem1,stem2] [--out DIR]
 
 A machine module (machines/<name>.py) provides:
-  NAME, P (params), LOD1_RATIO
+  NAME, P (params), LOD1_RATIO, optional BUDGET_LOD0 (LOD0 triangle limit, default 10000)
   build(K)          -> info dict (rig numbers; may set info["keep_full_lod1"])
   pose(K, **state)  -> poses the rig (render + checks use it)
   checks(K, info)   -> {check_name: {..., "ok": bool}}
@@ -34,7 +34,7 @@ K.reset(name, out)
 info = M.build(K)
 checks = M.checks(K, info)
 K.make_lod1(M.LOD1_RATIO, keep_full=tuple(info.get("keep_full_lod1", ())))
-rep = K.report()
+rep = K.report(budget_lod0=getattr(M, "BUDGET_LOD0", 10000))
 files = K.export(name)
 rep["params"] = M.P
 rep["rig"] = {k: v for k, v in info.items() if k != "keep_full_lod1"}

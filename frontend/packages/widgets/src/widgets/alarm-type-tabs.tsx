@@ -6,8 +6,9 @@
 //
 // Roving tabindex, MANUAL activation: the arrow keys (and Home/End) move focus along the strip and
 // Enter or Space chooses the tab, because choosing one reads that tab's rows and walking past five
-// tabs should not read five tabs' worth of alarms. The strip scrolls sideways on a narrow board
-// rather than wrapping.
+// tabs should not read five tabs' worth of alarms. A tab keeps its whole name; when the names are
+// wider than the board (a phone's column, a wide face) the strip wraps them onto a further row
+// rather than cut the last one off at the edge.
 //
 // The badge follows the platform rule that colour is for the abnormal: it appears only for a tab
 // with an ACTIVE alarm, its dot takes the colour of the worst severity, and an INDETERMINATE worst
@@ -20,6 +21,7 @@ import { useRef, type CSSProperties, type KeyboardEvent } from 'react';
 
 import { alarmStrings, type AlarmStrings } from '../alarm-strings';
 import { severityColor } from './severity';
+import { Button } from '../controls/base';
 
 export interface AlarmTypeTabsProps {
   // Every tab to show, All excluded.
@@ -76,6 +78,7 @@ export function AlarmTypeTabsStrip({ tabs, selected, onSelect, idBase }: AlarmTy
       aria-label={strings.tabsLabel}
       style={{
         display: 'flex',
+        flexWrap: 'wrap',
         flexShrink: 0,
         overflowX: 'auto',
         overflowY: 'hidden',
@@ -86,7 +89,7 @@ export function AlarmTypeTabsStrip({ tabs, selected, onSelect, idBase }: AlarmTy
         const tab = token === null ? undefined : tabs[i - 1];
         const active = token === current;
         return (
-          <button
+          <Button
             key={token ?? '\u0000all'}
             ref={(el) => {
               if (el) refs.current.set(token, el);
@@ -106,7 +109,7 @@ export function AlarmTypeTabsStrip({ tabs, selected, onSelect, idBase }: AlarmTy
             {tab && tab.active > 0 ? (
               <Badge tab={tab} colors={severity} strings={strings} />
             ) : null}
-          </button>
+          </Button>
         );
       })}
     </div>

@@ -111,6 +111,10 @@ const (
 // SkipTLSHandshake, so the handshake still runs.
 func BrokerLivenessOptions(connection string, onWriteStall func()) []nats.Option {
 	return []nats.Option{
+		// The client's default logger writes the raw broker error to stderr.
+		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+			log.Error().Str("connection", connection).Err(SanitizeNATSError(err)).Msg("NATS asynchronous error")
+		}),
 		nats.PingInterval(BrokerPingInterval),
 		nats.MaxPingsOutstanding(BrokerMaxPingsOutstanding),
 		nats.FlusherTimeout(BrokerWriteTimeout),

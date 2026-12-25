@@ -131,12 +131,13 @@ func (api *Api) DeviceRosterPage(ctx context.Context, afterId uint64, limit int)
 // and resolved in Go rather than COALESCEd in SQL, because a COALESCE of two timestamps comes back
 // from SQLite as text the driver will not parse into a time.
 type rosterRow struct {
-	DeviceId      uint
-	DeviceToken   string
-	ExpectedSince sql.NullTime
-	CreatedAt     time.Time
-	ProfileToken  sql.NullString
-	DisabledAt    sql.NullTime
+	DeviceId        uint
+	DeviceToken     string
+	ExpectedSince   sql.NullTime
+	CreatedAt       time.Time
+	ProfileToken    sql.NullString
+	DisabledAt      sql.NullTime
+	StateGeneration int64
 }
 
 // rosterEntries is the ONE query that says what a device's roster entry is: its token, the STABLE
@@ -163,9 +164,10 @@ func (api *Api) rosterEntries(ctx context.Context, where func(*gorm.DB) *gorm.DB
 	q := api.RDB.DB(ctx).Model(&Device{}).
 		Select("devices.id AS device_id, devices.token AS device_token, " +
 			"devices.expected_since AS expected_since, devices.created_at AS created_at, " +
-			"device_profiles.token AS profile_token, devices.disabled_at AS disabled_at").
-		Joins("LEFT JOIN device_types ON device_types.id = devices.device_type_id AND device_types.deleted_at IS NULL").
-		Joins("LEFT JOIN device_profiles ON device_profiles.id = device_types.profile_id AND device_profiles.deleted_at IS NULL")
+			"device_profiles.token AS profile_token, devices.disabled_at AS disabled_at, " +
+			"COALESCE(devices.state_generation, 0) AS state_generation").
+		Joins("LEFT JOIN device_types ON device_types.id = devices.device_type_id AND device_types.tenant_id = devices.tenant_id AND device_types.deleted_at IS NULL").
+		Joins("LEFT JOIN device_profiles ON device_profiles.id = device_types.profile_id AND device_profiles.tenant_id = device_types.tenant_id AND device_profiles.deleted_at IS NULL")
 	if err := where(q).Order("devices.id").Scan(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -180,11 +182,12 @@ func (api *Api) rosterEntries(ctx context.Context, where func(*gorm.DB) *gorm.DB
 			profile = ""
 		}
 		out = append(out, DeviceRosterEntry{
-			DeviceId:      r.DeviceId,
-			DeviceToken:   r.DeviceToken,
-			ProfileToken:  profile,
-			ExpectedSince: since.UTC(),
-			Disabled:      r.DisabledAt.Valid,
+			DeviceId:        r.DeviceId,
+			DeviceToken:     r.DeviceToken,
+			ProfileToken:    profile,
+			ExpectedSince:   since.UTC(),
+			Disabled:        r.DisabledAt.Valid,
+			StateGeneration: r.StateGeneration,
 		})
 	}
 	return out, nil

@@ -19,11 +19,13 @@
 
 import { useId, useMemo, type ReactNode } from 'react';
 
+import { firstActivation } from '../command-attempt';
 import {
   css,
   FIT_MIN_FONT_PX,
   fitValueFont,
   fitValueFontCss,
+  optBoolean,
   optString,
   spaceVar,
   useStickyChars,
@@ -33,7 +35,9 @@ import {
   type WidgetScale,
 } from '@devicechain/widget-sdk';
 
-import { bindControl, deliveryGroup, lastSent, payloadFor, type Binding, type LastSent } from '../command-control-core';
+import { bindControl, deliveryGroup, lastSent, payloadFor, type LastSent } from '../command-control-core';
+import { CommandActualState } from '../command-actual-state';
+import { useCommandReview } from '../command-review';
 import {
   ControlEmpty,
   ControlNotes,
@@ -44,8 +48,7 @@ import {
   useCommandSender,
   type CommandSender,
 } from '../command-control';
-
-type Bound = Extract<Binding, { ok: true }>;
+import { Button } from '../controls/base';
 
 const TRACK_W = 52;
 const TRACK_H = 30;
@@ -62,11 +65,20 @@ export function CommandToggle({ widget, data, actions }: WidgetProps<CommandStre
     [commandName, parameterSchema, parameter],
   );
   const sender = useCommandSender(
+    widget,
     actions,
     data.deviceToken,
     commandName,
     `${commandName ?? ''}::${parameterSchema ?? ''}::${parameter ?? ''}`,
   );
+  const review = useCommandReview({
+    enabled: optBoolean(widget.options, 'confirmBeforeSend'),
+    widget, deviceToken: data.deviceToken, commandName, commandLabel, actions,
+    actionScope: sender.scope,
+    canSend: binding.ok && sender.canSend && !sender.pending,
+    parameters: binding.ok ? binding.sent : [],
+    dispatch: ({ payload, value }: { payload: string; value: boolean }) => sender.send(payload, value),
+  });
   const last =
     binding.ok && commandName
       ? lastSent('boolean', data.commands, commandName, binding.param.name, sender.optimistic)
@@ -80,20 +92,24 @@ export function CommandToggle({ widget, data, actions }: WidgetProps<CommandStre
           <ControlEmpty message={refusalText(binding.refusal, sender.strings, 'boolean')} />
         ) : (
           <ToggleBody
-            binding={binding}
             label={commandLabel ?? binding.param.name}
             value={intentOf(last)}
             sender={sender}
             captionId={captionId}
+            sendValue={(value) => review.submit({ payload: payloadFor(binding, value), value })}
             caption={
-              <LastSentCaption
-                id={captionId}
-                last={last}
-                strings={sender.strings}
-                truncated={data.total > data.commands.length}
-                format={(v) => (typeof v === 'boolean' ? (v ? sender.strings.on : sender.strings.off) : sender.strings.noValue)}
-                override={sender.pending ? sender.strings.sending : undefined}
-              />
+              <>
+                <LastSentCaption
+                  id={captionId}
+                  last={last}
+                  strings={sender.strings}
+                  truncated={data.total > data.commands.length}
+                  format={(v) => (typeof v === 'boolean' ? (v ? sender.strings.on : sender.strings.off) : sender.strings.noValue)}
+                  override={sender.pending ? sender.strings.sending : undefined}
+                />
+                <CommandActualState />
+                {review.dialog}
+              </>
             }
             scale={scale}
           />
@@ -112,20 +128,20 @@ export function intentOf(last: LastSent | null): boolean | undefined {
 }
 
 function ToggleBody({
-  binding,
   label,
   value,
   sender,
   captionId,
   caption,
+  sendValue,
   scale: ws,
 }: {
-  binding: Bound;
   label: string;
   value: boolean | undefined;
   sender: CommandSender;
   captionId: string;
   caption: ReactNode;
+  sendValue: (value: boolean) => void;
   scale: WidgetScale;
 }) {
   const checked = value === true;
@@ -142,10 +158,6 @@ function ToggleBody({
   };
   const font = measured ? fitValueFont(room, chars, { floor }) : fitValueFontCss(chars, { floor });
 
-  const sendValue = (next: boolean) => {
-    sender.send(payloadFor(binding, next), next);
-  };
-
   return (
     <div
       style={{
@@ -155,18 +167,18 @@ function ToggleBody({
         flexDirection: 'column',
         justifyContent: 'safe center',
         gap: spaceVar(1),
-        overflow: 'hidden',
+        overflow: 'auto',
       }}
     >
       {unknown ? (
         <div role="group" aria-label={label} aria-describedby={sender.readOnlyReason ? `${captionId} ${readOnlyId(captionId)}` : captionId} data-toggle-choose="" style={{ display: 'flex', gap: spaceVar(2) }}>
           {([true, false] as const).map((v) => (
-            <button
+            <Button
               key={String(v)}
               type="button"
               disabled={disabled}
               aria-busy={sender.pending}
-              onClick={() => sendValue(v)}
+              onClick={firstActivation(() => sendValue(v))}
               style={{
                 flex: '1 1 0',
                 minHeight: TOUCH_TARGET_PX,
@@ -182,11 +194,11 @@ function ToggleBody({
               }}
             >
               {v ? sender.strings.on : sender.strings.off}
-            </button>
+            </Button>
           ))}
         </div>
       ) : (
-        <button
+        <Button
           type="button"
           role="switch"
           aria-checked={checked}
@@ -194,7 +206,7 @@ function ToggleBody({
           aria-describedby={sender.readOnlyReason ? `${captionId} ${readOnlyId(captionId)}` : captionId}
           aria-busy={sender.pending}
           disabled={disabled}
-          onClick={() => sendValue(!checked)}
+          onClick={firstActivation(() => sendValue(!checked))}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -249,10 +261,9 @@ function ToggleBody({
           >
             {word}
           </span>
-        </button>
+        </Button>
       )}
-      {/* One row, so the short read-only caption costs no height at a two-row widget's minimum span. */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: spaceVar(2) }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: spaceVar(2), overflowWrap: 'anywhere' }}>
         {caption}
         <ControlNotes sender={sender} captionId={captionId} />
       </div>

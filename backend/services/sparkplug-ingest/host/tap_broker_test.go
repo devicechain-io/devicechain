@@ -149,7 +149,7 @@ func TestTheTapReportsWhatANodeSaysAndNeverTheHostsOwnCommands(t *testing.T) {
 	ref, err := c.LookupMetric(wireDevT, "Run")
 	require.NoError(t, err)
 	w := watchWire(t, rig.mqttURL, "tap-watch", "spBv1.0/plant-a/#")
-	_, err = c.PublishMetric(context.Background(), ref, true, nil)
+	_, err = publishMetric(c, context.Background(), ref, true, nil)
 	require.NoError(t, err)
 	awaitMsgs(t, w, 1)
 	time.Sleep(300 * time.Millisecond)
@@ -175,7 +175,7 @@ func TestTheTapReportsNodeBirthsWithTheirBdSeq(t *testing.T) {
 	assert.Len(t, col.births(), 1, "a redelivered NBIRTH was reported as a birth")
 
 	// A commanded rebirth is answered with the same bdSeq.
-	_, err := c.PublishRebirth(context.Background(), wireNodeT, nil)
+	_, err := publishRebirth(c, context.Background(), wireNodeT, nil)
 	require.NoError(t, err)
 	feed.publish(wireNBirth, nbirthWire(t, 11))
 	col.wait(t, "the answer to the rebirth was never reported", func() bool { return len(col.births()) == 2 })
@@ -201,22 +201,22 @@ func TestAWriteToTheValueTheNodeLastReportedIsMarkedAtTheValue(t *testing.T) {
 	ref, err := c.LookupMetric(wireNodeT, "Setpoint")
 	require.NoError(t, err)
 
-	same, err := c.PublishMetric(context.Background(), ref, 1, nil)
+	same, err := publishMetric(c, context.Background(), ref, 1, nil)
 	require.NoError(t, err)
 	assert.True(t, same.AtRequestedValue, "a write of the value the BIRTH declared was not marked")
 	assert.False(t, same.LastReportedAt.IsZero())
 
-	other, err := c.PublishMetric(context.Background(), ref, 2, nil)
+	other, err := publishMetric(c, context.Background(), ref, 2, nil)
 	require.NoError(t, err)
 	assert.False(t, other.AtRequestedValue, "a write of another value was marked as already there")
 
 	// The node reports 2: now 2 is the value it holds, and 1 is not.
 	feed.publish("spBv1.0/plant-a/NDATA/"+wireNode, encodeT(t, ddata(2, intM(11, 2))))
 	col.wait(t, "the report", func() bool { return len(col.metrics("Setpoint")) == 2 })
-	now2, err := c.PublishMetric(context.Background(), ref, 2, nil)
+	now2, err := publishMetric(c, context.Background(), ref, 2, nil)
 	require.NoError(t, err)
 	assert.True(t, now2.AtRequestedValue)
-	back, err := c.PublishMetric(context.Background(), ref, 1, nil)
+	back, err := publishMetric(c, context.Background(), ref, 1, nil)
 	require.NoError(t, err)
 	assert.False(t, back.AtRequestedValue)
 }

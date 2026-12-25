@@ -72,7 +72,7 @@ These states mean the command is not finished yet:
   reached a device. See [Registered is not the same as reachable](#parked-commands). On
   [LwM2M](./lwm2m.md), a command can also be `PARKED` while its device is connected: when the
   device's queue is full, when it has just reconnected, or when a command ahead of it could not be
-  confirmed. Such a command is delivered in order moments later, without waiting for a wake.
+  confirmed. Such a command can be delivered moments later, without waiting for a wake.
 
 These states are terminal. Nothing moves out of a terminal state.
 
@@ -176,9 +176,9 @@ platform's to deliver on the device's next wake. Because the platform still hold
 
 `PARKED` does not always mean the device is asleep. The LwM2M adapter also hands a command back
 while the device is still connected, when that device's queue is full, when the device has just
-reconnected and its waiting commands go first, or when a command ahead of it could not be confirmed
-with command-delivery. Those commands record `PARKED` too, and are delivered to the connected device
-in order a few at a time, moments later, not on its next wake.
+reconnected and has commands waiting, or when a command ahead of it could not be confirmed
+with command-delivery. Those commands record `PARKED` too. The connected device can receive them
+a few at a time without waiting for another wake.
 
 ### When the platform loses track of a command {#stranded-commands}
 
@@ -289,7 +289,7 @@ The device uses three requests on the HTTP ingest listener, each with `Authoriza
 | Request | Meaning | Answers |
 | --- | --- | --- |
 | `GET /{instanceId}/{tenant}/devices/{device}/commands?wait=25` | Claim the commands waiting for the device. `wait` is how many seconds to hold the request open when none are waiting: 0 to 30, 25 by default. | `200` with `{"commands": [...]}`, or `204` when none arrived. |
-| `POST .../commands/{command}/ack` | The command reached the device. Send it **before** acting on the command. | `204`. |
+| `POST .../commands/{command}/ack` | The command reached the device. Send it **before** acting on the command, and act only once it is accepted. | `204`. |
 | `POST .../commands/{command}/response` | What the device did: `{"success": true, "payload": ..., "error": "..."}`. | `204`. |
 
 The body of the `200` and of a response are published as [command-pull.schema.json](pathname:///schema/device/command-pull.schema.json) and [command-pull-response.schema.json](pathname:///schema/device/command-pull-response.schema.json). `401` means the token was not accepted, `403` that it belongs to another device or the device's type has not opted in, `404` that the command is not this device's, `409` that the command is not waiting for that request, and `429` that the tenant or the device already has as many requests being held open as it may (retry after the `Retry-After`, 5 seconds) or the source address is making too many requests. `503` means retry.
@@ -303,6 +303,8 @@ Each command a pull hands out is claimed by that pull, so two requests, two repl
 When a command's channel cannot be resolved, it stays `QUEUED` for the next delivery sweep; an existing `HELD` command stays held. The reconciler continues through releasable pages within half its interval, stopping at the first page with no releases.
 
 **Acknowledging.** A command whose acknowledgement does not arrive within 60 seconds is handed out again by the next pull, with a higher `attempt`, until its `maxAttempts` are spent (3 unless the command sets another, up to 10). After that it fails with outcome [`NOT_DELIVERED`](#outcome) and no delivery time. This rests on the device acknowledging before it acts: an unacknowledged command is one the device has not been seen to act on, so sending it again is safe. A device that acts first and acknowledges afterwards can be handed a command twice and should not rely on the acknowledgement for that.
+
+**Act on a command only after its acknowledgement is accepted with `204`.** On a timeout, `429` or a `5xx`, send the acknowledgement again. On `401`, refresh the credential first. On `403`, `404` or `409`, stop and discard the command. A `409` can also answer a repeated acknowledgement that was accepted earlier. If that command was one-way, its result becomes `FAILED` with outcome [`UNKNOWN`](#outcome), because the platform cannot tell whether the device carried it out.
 
 **One-way commands.** A command created with `deliveryMode: ONEWAY` is completed by its acknowledgement: it becomes `SUCCESSFUL` and the device sends no response. `deliveryMode` and `maxAttempts` are accepted only for a device on the `HTTP_PULL` channel; for any other device the command is refused with `DELIVERY_OPTION_NOT_APPLICABLE`.
 
@@ -361,15 +363,18 @@ cannot be told apart after the fact.
 Each device receives commands on a topic scoped to that device alone, and is authorized for that
 topic only. A device cannot observe commands addressed to any other device in its tenant.
 
-### Delivery order is not execution order {#delivery-order}
+### Delivery order {#delivery-order}
 
-The platform delivers one device's commands in the order you enqueued them. Whether the device
-*executes* them in that order is up to the device. A device that handles commands one at a time
-does. A device that runs several handlers at once does not, except for commands it has grouped
-together: the .NET SDK's `MaxConcurrentCommands` setting, for example, gives up execution order
-between commands unless they share a lane. A sequence whose order is its meaning, such as writing a
-firmware image and then executing it, has to be grouped on the device, because the platform cannot
-make a device that runs two commands at once run them one after the other.
+DeviceChain usually sends commands for a device in the order it accepted them. Commands can go
+out in a different order if an earlier send fails and is retried, if commands are created at the
+same time, or if the device starts a new HTTP poll before the previous one finishes. The order can
+also change after a command is held, waits for a maintenance window to open, or waits for the
+device to wake.
+
+A device that runs several handlers at once can also execute commands out of order, even when
+they arrive in order: the .NET SDK's `MaxConcurrentCommands` setting does this, except within a lane.
+
+If order matters, wait for the first command's result before sending the next.
 
 ## Maintenance windows {#maintenance-windows}
 

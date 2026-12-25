@@ -20,12 +20,12 @@ export function IntegrationBadges({
     <span className="inline-flex flex-wrap items-center gap-1.5">
       {!integration.enabled && <Badge variant="warning">{t('disabledBadge')}</Badge>}
       {integration.lastAuthFailureAt && (
-        <Badge variant="destructive" title={t('authFailureHint')}>
+        <Badge variant="destructive" tooltip={t('authFailureHint')}>
           {t('authFailureBadge')}
         </Badge>
       )}
       {integration.undecodedCount > 0 && (
-        <Badge variant="warning" title={t('undecodedHint')}>
+        <Badge variant="warning" tooltip={t('undecodedHint')}>
           {t('undecodedBadge', { count: integration.undecodedCount })}
         </Badge>
       )}

@@ -16,6 +16,8 @@ import { Check } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useFormFieldId } from './form-field-context';
 
+const CHECKBOX_SLOT = 'checkbox';
+
 const Checkbox = React.forwardRef<
   React.ComponentRef<typeof CheckboxPrimitive.Root>,
   React.ComponentPropsWithoutRef<typeof CheckboxPrimitive.Root>
@@ -24,17 +26,18 @@ const Checkbox = React.forwardRef<
   return (
     <CheckboxPrimitive.Root
       ref={ref}
+      data-slot={CHECKBOX_SLOT}
       className={cn(
         'peer size-4 shrink-0 rounded-sm border border-primary shadow',
         'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
         'disabled:cursor-not-allowed disabled:opacity-50',
-        'data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground',
+        'data-[state=checked]:bg-primary-fill data-[state=checked]:text-primary-foreground',
         className,
       )}
       {...props}
       id={id}
     >
-      <CheckboxPrimitive.Indicator className={cn('flex items-center justify-center text-current')}>
+      <CheckboxPrimitive.Indicator className="flex items-center justify-center text-current">
         <Check className="size-3.5" />
       </CheckboxPrimitive.Indicator>
     </CheckboxPrimitive.Root>

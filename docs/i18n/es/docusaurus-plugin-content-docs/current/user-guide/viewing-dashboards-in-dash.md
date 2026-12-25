@@ -22,12 +22,19 @@ La página muestra la versión publicada del panel y las lecturas de dispositivo
 enlace sin pedirte que inicies sesión. Consulta [Enlaces públicos de paneles](./dashboards.md#public-dashboard-share-links)
 para configurar la función y crear o revocar enlaces.
 
+Un enlace nuevo conserva el ajuste **Profundidad** o **Profundidad con vidrio** del panel
+publicado. Cuando se activa Profundidad, el visor respeta tus preferencias de tema claro,
+tema oscuro y movimiento reducido. Los enlaces anteriores mantienen el aspecto plano.
+Crea un nuevo enlace para compartir el aspecto Profundidad.
+
 ## Iniciar sesión
 
 El visor tiene su propio formulario de inicio de sesión, con **Correo electrónico**, **Contraseña**,
 **Iniciar sesión** e **Iniciar sesión con SSO**, y un selector de idioma. Para el inicio de sesión único, escribe
 primero tu dirección de correo y después elige **Iniciar sesión con SSO**. Si tu cuenta pertenece a
 varios inquilinos, el visor te pide que elijas uno.
+Cada opción muestra el nombre del inquilino y, debajo, su ID. Si dos nombres coinciden,
+usa los ID para distinguirlos. Los inquilinos sin nombre aparecen por su ID.
 
 <GuideShot id="dash-signin" alt="La tarjeta de inicio de sesión de /dash con un campo de correo que contiene sam.rivera@widgetlab.example, un campo de contraseña vacío, un botón para iniciar sesión, otro para iniciar sesión con SSO y los botones de idioma EN English y ES Español." />
 
@@ -175,13 +182,19 @@ nota bajo los controles del intervalo de tiempo indica los valores y el motivo, 
 nunca muestra algo distinto en silencio. El panel se abre en vivo.
 
 En modo quiosco el panel ocupa toda la página. El indicador de conexión está en la esquina superior
-izquierda. El único control es **Pantalla completa**, en la esquina superior derecha, que pasa a ser **Salir de pantalla completa**; se oculta si el navegador no
-puede pasar a pantalla completa. En modo quiosco no hay control para cerrar sesión, así que una
+izquierda. Con los controles del quiosco visibles, puedes **Descargar datos del panel** y, en los paneles
+que lo admitan, **Actualizar datos**. Si el navegador admite la pantalla completa, el botón
+**Pantalla completa** aparece arriba a la derecha y cambia a **Salir de pantalla completa** al activarlo.
+Usa `chrome=0` para ocultar estos controles. En modo quiosco no hay control para cerrar sesión, así que una
 pantalla mural se queda en su panel. El modo quiosco tampoco tiene controles de intervalo ni de pausa,
 pero un panel abierto con `paused=1` muestra igualmente su insignia **En pausa** junto al indicador de
 conexión, de modo que una pantalla mural congelada lo dice.
 
 <GuideShot id="dash-kiosk" alt="El panel Widget Lab en modo quiosco: sin cabecera, un indicador En vivo en la esquina superior izquierda, un botón de pantalla completa en la esquina superior derecha, y debajo la tarjeta de título y los mismos widgets en vivo." />
+
+### Reproducir un pase de escenas {#broadcast-kiosk}
+
+Inicia sesión con `dashboard:read` y abre `/dash/?dashboard=<token>&kiosk=1` para un panel publicado con el [pase activado](./dashboards.md#depth-and-broadcast). Las escenas se reproducen en orden. Si están activados los cortes por alarma y tienes `alarm:read`, las nuevas alarmas de los dispositivos vinculados que cumplan los criterios pueden interrumpir una escena. El pase se reanuda después. Los problemas de conexión aparecen en pantalla. El visor respeta la preferencia de movimiento reducido. Mueve el puntero, toca la pantalla, pulsa una tecla o enfoca un control de reproducción para mostrar los botones de anterior, pausa y siguiente.
 
 ## Rotar entre varios paneles {#rotating-boards}
 

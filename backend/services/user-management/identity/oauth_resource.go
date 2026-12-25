@@ -58,9 +58,8 @@ func NewOAuthResourceMetrics(reg prometheus.Registerer, subsystem string) *OAuth
 		}, []string{"grant", "resource", "verdict"}),
 		unscoped: f.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "devicechain", Subsystem: subsystem, Name: "oauth_unscoped_client_credentials_total",
-			Help: "client_credentials requests that named a resource without a scope (deprecated: the " +
-				"next major release refuses them). Recorded after the client authenticated. The request " +
-				"still succeeds in this release, so the verdict is always would_reject.",
+			Help: "Authenticated client_credentials requests that named a resource without a scope " +
+				"(verdict rejected).",
 		}, []string{"verdict"}),
 	}
 }
@@ -72,11 +71,11 @@ func (m *OAuthResourceMetrics) check(g OAuthGrant, c auth.ResourceClass, v auth.
 	m.checks.WithLabelValues(string(g), string(c), string(v)).Inc()
 }
 
-func (m *OAuthResourceMetrics) unscopedWouldReject() {
+func (m *OAuthResourceMetrics) countUnscoped(v auth.AudienceVerdict) {
 	if m == nil {
 		return
 	}
-	m.unscoped.WithLabelValues(string(auth.VerdictWouldReject)).Inc()
+	m.unscoped.WithLabelValues(string(v)).Inc()
 }
 
 // CheckCounter returns the checks series for one label set. It exists for tests that read a
@@ -106,7 +105,7 @@ type ResourceCheck struct {
 // Refused reports whether the request must be refused: an enforce-mode verdict.
 func (c ResourceCheck) Refused() bool { return c.Verdict == auth.VerdictRejected }
 
-// resourcePolicy is rule 1 for the authorization server.
+// resourcePolicy holds the resource allowlist and OAuth resource metrics.
 type resourcePolicy struct {
 	allow   *auth.ResourceAllowlist
 	metrics *OAuthResourceMetrics
@@ -118,7 +117,11 @@ func newResourcePolicy(cfg config.TokenAudienceConfiguration, metrics *OAuthReso
 	if err != nil {
 		return nil, err
 	}
-	return &resourcePolicy{allow: allow, metrics: metrics, lim: auth.NewWarnLimiter(nil)}, nil
+	return &resourcePolicy{
+		allow:   allow,
+		metrics: metrics,
+		lim:     auth.NewWarnLimiter(nil),
+	}, nil
 }
 
 // defaultResourcePolicy is what a Manager that was never given the instance's block uses: the
@@ -287,22 +290,6 @@ func (p *resourcePolicy) recordAs(g OAuthGrant, clientID, tenant string, authent
 		Str("resource", auth.QuoteLogValue(rc.Resource)).
 		Int("suppressed", suppressed).
 		Msg("OAuth resource is not one this instance serves")
-}
-
-// recordUnscoped counts a client_credentials request that named a resource without a scope,
-// and writes the rate-limited warning. Rule 3 is deprecated in this release: the request is
-// served exactly as before, in every mode.
-func (p *resourcePolicy) recordUnscoped(clientID, tenant string) {
-	p.metrics.unscopedWouldReject()
-	suppressed, ok := p.lim.Allow("unscoped\x00" + clientID)
-	if !ok {
-		return
-	}
-	log.Warn().
-		Str("client_id", clientID).
-		Str("tenant", tenant).
-		Int("suppressed", suppressed).
-		Msg("A client_credentials request named a resource without a scope; this is deprecated and the next major release refuses it")
 }
 
 // nonEmptyCount counts the values that are not the empty string.

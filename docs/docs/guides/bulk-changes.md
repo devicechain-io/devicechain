@@ -4,17 +4,63 @@ title: Device bulk changes
 
 # Device bulk changes
 
-**Preview.** Use `dcctl bulk-change` to plan, create, start, inspect, pause, resume, abort or reverse a `config.set` change across devices, and to resolve lines that ended ambiguous. It sets or removes one declared SHARED configuration key.
+Use `dcctl bulk-change` to plan, create, start, inspect, pause, resume, abort or reverse a `config.set` change across devices, and to resolve lines that ended ambiguous. It sets or removes one declared SHARED configuration key.
 
-Bulk changes are served from v1.10, on the device-management GraphQL API (`createBulkChange`, `startBulkChange`, `bulkChange` and the rest are listed in the [GraphQL schema reference](/reference/graphql/)) and through these commands. Both are Preview: they may change in a minor release. A server from before v1.10 answers **this instance does not serve bulk changes**. During a rolling upgrade to v1.10, schema discovery and the answering pod can differ, and only upgraded pods apply lines; **still upgrading; retry** means to wait and retry. An unavailable API is never reported as a missing token.
+Bulk changes are served from v1.10, on the device-management GraphQL API (`createBulkChange`, `startBulkChange`, `bulkChange` and the rest are listed in the [GraphQL schema reference](/reference/graphql/)) and through these commands. The original GraphQL operations and `dcctl bulk-change` commands have been covered by the [compatibility policy](../deployment/versioning-policy.md#covered-interfaces) since v1.12. When you connect to a server older than v1.10, `dcctl` reports **this instance does not serve bulk changes**. During a rolling upgrade to v1.10, schema discovery and the answering pod can differ, and only upgraded pods apply lines; **still upgrading; retry** means to wait and retry. An unavailable API is never reported as a missing token.
+
+Snapshot capability discovery through `bulkChangeSnapshotCapabilities` is covered from v1.18.
+
+**Preview features.** Running `config.set` against a snapshot remains an opt-in Preview feature. The `facets.set`, `devices.setEnabled` and `groups.membership` kinds also remain in Preview. These designations do not change the compatibility guarantees for existing operations and flags.
 
 A change runs only once the instance is activated for it: `dcctl bulk-change readiness` lists `config.set` among the executable kinds when the database enforces the device attribute writer protocol and your tenant has no orphaned attribute rows. Start and resume check the same two facts.
+
+After a device-management rollout, including one that sets `DC_FLEET_STRIPED_ACCOUNTING=true`, creating a snapshot bulk change can return the GraphQL code `BULK_CHANGES_NOT_ACTIVATED` with the message `snapshot writers have not converged`. Each replica checks the pods about every 5 seconds and needs 30 uninterrupted seconds of successful checks. Once all device-management pods run the same build with the 100,000-device snapshot preview enabled, allow about 35 seconds and retry the same request.
+
+To opt in to the snapshot Preview, apply `fleetSnapshotScalePreview.enabled: true` in your instance values with `dcctl upgrade --values`. Use matching image references and runtime image IDs on every device-management writer. The convergence wait also applies when resuming a snapshot change. If an older replica returns `OPERATION_NEWER_THAN_SERVER`, wait for the rollout before retrying. The Console progress count `BulkChangeProgress.retrying` includes devices waiting for another attempt.
 
 ## Access {#access}
 
 Sign in as a tenant member with `--tenant`, `--email` and `--password`; use `--otp` when sign-in requires it. Select the host with `--server` and `--tls`, or use `--instance` to read its declared host and TLS setting.
 
 Planning, creating, starting, resuming, reversing and resolving require `device:write` and `fleet:operate`. Pause and abort require `device:write`; reads require `device:read`. Agent/service identities and scoped members cannot use these bulk-change operations. The deprecated `dcctl fleet-op` spelling keeps `readiness` alone.
+
+## Start a change in the Console {#console}
+
+Sign in with a personal account that covers the whole tenant. Open **Devices → Bulk changes** with `device:read`. To run a change, your role also needs both `device:write` and `fleet:operate`. A custom role can grant these permissions. The wildcard `*` includes both.
+
+1. Choose **Start a change**. Search for devices or paste up to 10,000 tokens, one per line. Give the change a name and enter one declared SHARED configuration key. Choose a value type and enter the value, or choose **Remove setting**.
+2. Set the posting rate, optional pause thresholds and response deadline. Choose **Preview plan**. Check the targets, admitted and refused totals, and examples of refusals. Use **Back** to correct the list or settings and preview again.
+3. Choose **Create change** to freeze the targets in READY. If you lose the response, retry from the same preview to reuse its request token. If you left the page, check the list before creating another change.
+4. Review the sealed contract, its digest and the device lines. If the plan changed since preview, check the new results before approving. Tick the review box and choose **Start change**. The Console sends the displayed server digest. Creating alone leaves the change idle.
+
+On the detail page, **Pause** stops new posts for a running change. While paused, check the limits, choose **Preview resume**, then **Resume**. A wider contract or a threshold still reached blocks resumption. **Abort** permanently cancels unposted lines of a ready, running or paused change after confirmation. Pause and abort remain available with `device:write` even if you lose `fleet:operate`.
+
+For a dispatched or aborted original, choose **Reverse change** and preview the affected lines. Later changes are protected by default. Overwriting them requires a recent second factor. If prompted, verify with an authenticator code to retry once, or cancel to stop. If you have no second factor, set up an authenticator app first. **Create reversal** produces a separate READY change. Review and start it as above. A reversal cannot itself be reversed.
+
+The configuration workflow above uses explicit device lists. If activation is pending or a replica cannot run the change during an upgrade, refresh and retry after activation or rollout. The terminal examples below cover configuration changes.
+
+## Roll out firmware to an ordered device list {#firmware}
+
+1. In **Devices → Bulk changes**, choose **Start a change → Update firmware** when the kind is available. Use a whole-tenant personal account with `device:read`, `device:write`, `fleet:operate`, `artifact:read` and `artifact:write`. If your profile does not include the `update-management` area (the `default` and `full` profiles do), enable it with `--enable-area update-management`.
+2. Enter the available artifact's token and the device tokens in rollout order. Set the rate and maximum in flight. To require the first device to update before the others can reserve, select the canary option. The rollout starts with the canary; the order in which the other devices start is not guaranteed.
+3. Preview the artifact digest, recorded signer and targets. Create the change, then review its sealed contract. If the create reply is lost, retry the same request and token. If the digest or signer changed, review the newly sealed contract before approving it. Start with the sealed contract digest.
+4. Inspect reserved lines and the exact attempt outcomes. Pause and abort stop new reservations. A line whose reservation committed can still post and settle. Abort cancels lines that were still planned. Read back the change after a lost control reply. An unknown attempt still occupies a slot. An operator cancellation frees its slot without spending the failure budget. A failed canary pauses the change with its reason. To update the remaining devices, create a new change and approve its contract.
+5. A line becomes `AMBIGUOUS` when the update's outcome is unknown, or when the update service gives no answer about it for 7 days. After checking the device, record your verdict with [Resolve ambiguous lines](#resolve). If the first (canary) device's line is ambiguous, the change pauses. Resolve that line (this also needs `artifact:write`, and a recent second factor), then resume. If you resolve it as confirmed, the other devices continue. If you resolve it as failed, resume is refused: create a new change. If a device is replaced, the Console shows that its line stopped for that reason. The change does not update the replacement device. To stop waiting for an unknown update, also call `abandonUnknownUpdate` in update-management, with the line's `otaAssignmentToken` as `assignmentToken` and a `reason` (you need `artifact:write`). Check the device's running version before you rely on it.
+
+The device-management GraphQL API exposes the same workflow. Check for an available `ota.assign` entry with protocol 4 in `bulkChangeReadiness.kindAvailability`. Use the same `request` variable for preview and create, for example:
+
+```json
+{"request":{"token":"meter-firmware-1","name":"Meter firmware","kind":"ota.assign","deviceTokens":["meter-001","meter-002"],"otaAssign":{"artifactToken":"meter-fw-2","maxInFlight":1,"canaryFirst":true},"safety":{"maxPostsPerSecond":1}}}
+```
+
+```graphql
+query Preview($request: BulkChangeCreateRequest!) { planBulkChange(request: $request) { otaContract planDigest contractDigest admittedCount refusedCount } }
+mutation Create($request: BulkChangeCreateRequest!) { createBulkChange(request: $request) { token contract planDigest contractDigest } }
+mutation Start($token: String!, $digest: String!) { startBulkChange(token: $token, contractDigest: $digest) { dispatch } }
+query Lines($token: String!) { bulkChangeLines(token: $token, criteria: {pageNumber: 1, pageSize: 20}) { results { ordinal posting code detail otaAssignmentToken otaAttemptToken } } }
+```
+
+Compare both digests after creation. Use `bulkChange` to read the current state, `pauseBulkChange` or `abortBulkChange` to stop, and `previewBulkChangeResume` followed by `resumeBulkChange` with the preview's contract digest to resume. OTA lines require `artifact:read`. The signed evidence check `bulkChangeEvidenceExport` and download also require `artifact:read` in addition to the usual export grants.
 
 ## Plan and create {#plan-and-create}
 
@@ -57,6 +103,12 @@ Status always displays dispatch and evidence separately. Exit codes:
 DISPATCHED with OPEN evidence is still waiting for device verdicts. Watch keeps polling until evidence closes, the change pauses or aborts, or you interrupt it. With `-o json`, each watch sample is one JSON object on its own line.
 
 ## Inspect lines {#inspect-lines}
+
+The Console shows the operation's **Last error** and when it occurred, even after dispatch finishes. The **Retrying** count separately shows how many lines are waiting to retry. The corresponding GraphQL fields are `lastErrorCode`, `lastErrorAt`, and `progress.retrying`.
+
+A line waiting to retry shows **Current retry error**. A line that posted after a retryable error shows **Recovered error**. Refused, skipped, cancelled, and other lines with a recorded retryable error show **Last retryable error**. The Console includes the line's own error time when available. Older GraphQL responders and retries recorded before line timestamps were tracked may supply only the error code.
+
+A `RATE_LIMIT` hold appears as **Pacing**. Posting waits for permits to become available when the operation, tenant, or instance reaches its posting rate limit.
 
 The client reads every page in input ordinal order. Filters are server-side. JSON includes posting, settlement, evidence basis, revisions, errors and redaction facts; CSV quotes commas, quotes and newlines.
 
@@ -111,7 +163,9 @@ Resolving, and creating a reversal with an override, need your own sign-in with 
 
 dcctl signs in when the command starts, so a code given with `--otp` is normally fresh enough. When the server still asks for a fresher one (for example, the sign-in used a recovery code, which does not count here), the command signs in again once and asks for a new authenticator code at the terminal. Without a terminal it stops and names `--otp`: run the command again with a new code. The request is sent again only after that refusal, which writes nothing.
 
-## Signed evidence (Preview) {#signed-evidence}
+## Signed evidence {#signed-evidence}
+
+Signed evidence has been covered by the compatibility policy since v1.16.
 
 A bulk change's evidence can be exported as one signed file: its contract and approvals, every target with its posting and settlement outcome, and its journal, captured from one consistent view of what the instance recorded. An auditor verifies the file offline, without access to the instance. A `DISPATCHED` or `ABORTED` change can be exported while its evidence is retained; `OPEN` evidence means some outcomes may still settle, and a later export captures them. The file holds approved configuration values and the names of the people who proposed and approved the change, so store it as you would those records.
 

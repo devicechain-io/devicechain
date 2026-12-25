@@ -11,15 +11,15 @@ import (
 	"gorm.io/gorm"
 )
 
-// ErrCredentialRevoked means the certificate pin names a credential that exists and has been
-// disabled. It is its own answer, apart from ErrCredentialNotResolved (no such pin), because the
-// two mean different things to an operator and a revocation must be countable as one.
+// ErrCredentialRevoked means a known pin was disabled or refused by unit
+// admission. Only ErrCredentialNotResolved may start registration.
 var ErrCredentialRevoked = errors.New("presented certificate belongs to a disabled device credential")
 
 // X509Connect is what ResolveX509Connect found for a certificate pin: the device the credential
 // belongs to and the trust anchor its chain must reach. Nothing in it is authenticated yet: the
 // caller still owes the chain verification against Anchor, and the checks on Device.
 type X509Connect struct {
+	unitGeneration uint
 	// Device carries only its id, tenant, token and when it was disabled, and
 	// ConnectCredentialExpiresAt set to the credential's expiry.
 	Device *Device
@@ -68,7 +68,7 @@ var x509ConnectColumns = []string{
 //
 // Errors, in the order they are decided:
 //   - ErrCredentialNotResolved: no live credential pins it (none, deleted, or the device is);
-//   - ErrCredentialRevoked: the credential is disabled;
+//   - ErrCredentialRevoked: the credential is disabled or belongs to a refused unit;
 //   - ErrCredentialExpired: its expiry (the chain's earliest notAfter) has passed;
 //   - ErrCredentialMisconfigured: a certificate credential with no anchor (stored before
 //     anchors existed), which can never authenticate.
@@ -77,10 +77,26 @@ func (api *Api) ResolveX509Connect(ctx context.Context, fingerprint string, now 
 		return nil, ErrCredentialNotPresented
 	}
 	device := api.RDB.Database.Session(&gorm.Session{NewDB: true}).Select(append([]string{"StateGeneration"}, connectDeviceFields...))
+	var unitGeneration uint
+	var pinGeneration *uint
+	columns := x509ConnectColumns
+	if api.Replacement == nil {
+		// Keep the original renewal snapshot. With replacement available
+		// the unit check below supplies this generation in its own snapshot.
+		db := api.RDB.DB(ctx)
+		journal, err := journalTable(db, &DeviceReplacement{})
+		if err != nil {
+			return nil, err
+		}
+		generation := "COALESCE((SELECT MAX(swap.id) FROM " + (&gorm.Statement{DB: db}).Quote(journal) +
+			" AS swap WHERE swap.device_id=device_credentials.device_id AND swap.tenant_id=device_credentials.tenant_id),0) AS unit_generation"
+		columns = append(columns, generation)
+		pinGeneration = &unitGeneration
+	}
 	found, result := api.credentialsWithDevice(ctx, func(db *gorm.DB) *gorm.DB {
 		return db.Where("device_credentials.credential_type = ? AND device_credentials.credential_id = ?",
 			string(CredentialX509Certificate), fingerprint)
-	}, x509ConnectColumns, device)
+	}, columns, pinGeneration, device)
 	markMetadataUnread(found)
 	cred, err := oneLiveCredential(result, found, string(CredentialX509Certificate), fingerprint)
 	if err != nil {
@@ -115,7 +131,18 @@ func (api *Api) ResolveX509Connect(ctx context.Context, fingerprint string, now 
 	if err != nil {
 		return nil, err
 	}
-	out := &X509Connect{Device: withConnectExpiry(dev, cred), CredentialId: cred.ID, CredentialUpdatedAt: cred.UpdatedAt,
+	connected := withConnectExpiry(dev, cred)
+	if api.Replacement != nil {
+		unitGeneration, err = api.connectUnit(ctx, connected)
+		if errors.Is(err, ErrCredentialNotResolved) {
+			// Only an unknown fingerprint may enter first-connect registration.
+			return nil, ErrCredentialRevoked
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	out := &X509Connect{unitGeneration: unitGeneration, Device: connected, CredentialId: cred.ID, CredentialUpdatedAt: cred.UpdatedAt,
 		RenewalPending: cred.CertificateRenewalPending, RenewalIssued: cred.CertificateRenewalPending}
 	if !out.RenewalIssued && cred.Token == "pc-renew-"+fingerprint {
 		var issued int64

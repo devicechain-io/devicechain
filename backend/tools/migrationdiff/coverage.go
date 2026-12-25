@@ -46,18 +46,25 @@ func runCoverage(ctx context.Context, host string, port int, user, password, db 
 	}
 
 	for _, a := range selected {
-		if err := migrateChain(ctx, a, host, port, user, password, db); err != nil {
+		end := migrationProgress("coverage", a.name, "apply migrations")
+		err := migrateChain(ctx, a, host, port, user, password, db)
+		end()
+		if err != nil {
 			return fmt.Errorf("running %s migrations: %w", a.name, err)
 		}
 	}
 
+	end := migrationProgress("coverage", "all", "connect to catalog")
 	conn, err := openDatabase(host, port, user, password, db)
+	end()
 	if err != nil {
 		return err
 	}
 	defer closeDatabase(conn)
 
+	end = migrationProgress("coverage", "all", "classify catalog")
 	plan, err := tenantpurge.Classify(ctx, conn)
+	end()
 	if err != nil {
 		return fmt.Errorf("classifying %s: %w", db, err)
 	}

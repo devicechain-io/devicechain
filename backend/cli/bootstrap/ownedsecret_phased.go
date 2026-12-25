@@ -4,7 +4,7 @@
 package bootstrap
 
 // Two-phase sync of a credentials Secret that dcctl writes outside the release (the Sparkplug broker
-// passwords, the LwM2M pre-shared keys).
+// passwords, the LwM2M pre-shared keys and the callout's observer credential).
 //
 // 🔴 A SECRET SHRINKS ONLY AFTER THE RELEASE THAT STOPPED READING IT HAS SUCCEEDED. The running pods
 // hold non-optional secretKeyRefs, and a ref is resolved again at every container start. Deleting the
@@ -122,6 +122,9 @@ func finishOwnedSecrets(ctx context.Context, st *State, releaseErr error, steps 
 			return err
 		}
 		if err := s.run(ctx); err != nil {
+			if st.pause != nil {
+				return fmt.Errorf("finishing the paused release's Secret %s: %w. Rerun the same dcctl upgrade", s.Secret, err)
+			}
 			warn(fmt.Sprintf("the release succeeded, but Secret %s still holds credentials the release no longer uses: %v. "+
 				"Finish it with: %s", s.Secret, err, s.Cleanup))
 		}
@@ -216,7 +219,7 @@ func withdrawPostStep(ctx context.Context, typed kubernetes.Interface, owner sec
 func prunePostStep(typed kubernetes.Interface, owner secretOwner, existing *corev1.Secret, keep map[string]string, rerun string) postReleaseStep {
 	return postReleaseStep{
 		Secret:  existing.Namespace + "/" + existing.Name,
-		Cleanup: rerun + ", with the same file",
+		Cleanup: rerun,
 		run: func(ctx context.Context) error {
 			return pruneOwnedSecret(ctx, typed, owner, existing, keep)
 		},

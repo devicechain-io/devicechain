@@ -5,6 +5,7 @@ package graphql
 
 import (
 	"context"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"testing"
 
 	"github.com/devicechain-io/dc-device-management/model"
@@ -24,10 +25,11 @@ func metricVocabularyCtx(t *testing.T) context.Context {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
+	controltest.Tables(t, db)
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Device{}, &model.DeviceType{}, &model.DeviceProfile{},
+	if err := db.AutoMigrate(&model.Device{}, &model.DeviceESIM{}, &model.DeviceType{}, &model.DeviceProfile{},
 		&model.GeoFenceSetVersion{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}

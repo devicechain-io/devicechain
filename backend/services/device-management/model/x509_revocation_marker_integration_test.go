@@ -29,6 +29,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/devicechain-io/dc-microservice/x509trust"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -511,7 +512,7 @@ func TestRevocationMarkerSystemDeleteOfATokenInTwoTenantsQueuesBoth(t *testing.T
 }
 
 // Two moves of one credential race: the second read the owner (A) before the first committed, but
-// acts on the owner in force under the credential row lock (X), so X is the device it queues.
+// must retry with the owner in force (X) pinned, so X is the device it queues.
 func TestRevocationMarkerSecondMoveQueuesTheOwnerTheFirstLeftItWith(t *testing.T) {
 	f := newPgCertFixture(t)
 	f.api.RevocationResweepAfter = time.Hour
@@ -542,10 +543,15 @@ func TestRevocationMarkerSecondMoveQueuesTheOwnerTheFirstLeftItWith(t *testing.T
 	}()
 	waitForBlockedBackend(t, f.mgr.Database)
 	release()
-	for _, ch := range []chan error{first, second} {
-		if err := <-ch; err != nil {
-			require.ErrorIs(t, err, ErrSessionsNotEnded)
-		}
+	if err := <-first; err != nil {
+		require.ErrorIs(t, err, ErrSessionsNotEnded)
+	}
+	// X was outside the second writer's pinned owners. A fresh request
+	// resolves X before taking any credential lock.
+	require.ErrorIs(t, <-second, unitswap.ErrBlocked)
+	_, err := f.api.UpdateDeviceCredential(f.ctx, cred, &DeviceCredentialUpdateRequest{DeviceToken: dcgraphql.OptionalStringOf("second-dev")})
+	if err != nil {
+		require.ErrorIs(t, err, ErrSessionsNotEnded)
 	}
 
 	require.NoError(t, f.expand())
@@ -585,7 +591,7 @@ func TestRevocationMarkerStaleMetadataEditDoesNotUndoAMove(t *testing.T) {
 	waitForBlockedBackend(t, f.mgr.Database)
 	release()
 	require.NoError(t, <-moved)
-	require.NoError(t, <-edited)
+	require.ErrorIs(t, <-edited, unitswap.ErrBlocked)
 
 	var after DeviceCredential
 	require.NoError(t, f.api.RDB.DB(f.ctx).Preload("Device").Where("token = ?", cred).Take(&after).Error)

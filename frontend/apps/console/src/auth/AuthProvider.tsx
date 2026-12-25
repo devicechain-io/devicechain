@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import i18n from 'i18next';
-import { invalidateTenantSession, tenantSession } from './tenantSession';
+import { invalidateTenantSession, stopTenantWork, tenantSession } from './tenantSession';
 import {
   createContext,
   useCallback,
@@ -229,36 +229,6 @@ export function consumeSessionExpired(): SessionEndReason | null {
   return null;
 }
 
-// How long sign-out waits for the server before leaving anyway. The user asked to go; a
-// hung request must not keep them signed in.
-const LOGOUT_TIMEOUT_MS = 5000;
-
-// endServerSessions calls the logout mutation for each token and rejects if any call
-// failed or the server took too long (every call is still attempted). It resolves to the
-// identity provider's sign-out address when the server answered one (a single sign-on
-// through a connection set to sign people out at the provider too), else null.
-async function endServerSessions(tokens: string[]): Promise<string | null> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('sign-out timed out')), LOGOUT_TIMEOUT_MS);
-  });
-  try {
-    const results = await Promise.race([
-      Promise.allSettled(tokens.map((t) => apiLogout(t))),
-      timeout,
-    ]);
-    const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
-    if (failed) throw failed.reason;
-    // Both tokens usually name one sign-in, and whichever call reached it first answers.
-    for (const r of results) {
-      if (r.status === 'fulfilled' && r.value) return r.value;
-    }
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [tokens, setTokens] = useState<StoredTokens | null>(() => readStored());
   const [identity, setIdentity] = useState<StoredIdentity | null>(() => readStoredIdentity());
@@ -274,9 +244,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const identityRef = useRef<StoredIdentity | null>(identity);
   identityRef.current = identity;
 
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== STORAGE_KEY && event.key !== null) return;
+      const current = tokensRef.current && decodeToken(tokensRef.current.accessToken);
+      const stored = readStored();
+      const next = stored && decodeToken(stored.accessToken);
+      if (current && (next?.tenant !== current.tenant || next?.username !== current.username)) stopTenantWork();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
   const applyTokens = useCallback((next: StoredTokens | null) => {
-    if (!next) invalidateTenantSession();
     tokensRef.current = next;
+    if (!next) invalidateTenantSession();
     setTokens(next);
     writeStored(next);
   }, []);
@@ -302,7 +284,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const stored = readStored();
     const mine = tokensRef.current;
     if (stored && mine && stored.refreshToken !== mine.refreshToken) {
-      invalidateTenantSession();
       const storedClaims = decodeToken(stored.accessToken);
       const mineClaims = decodeToken(mine.accessToken);
       if (
@@ -311,11 +292,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         storedClaims.username === mineClaims.username
       ) {
         tokensRef.current = stored;
+        invalidateTenantSession();
         setTokens(stored);
         return;
       }
       flagSessionExpired(reason);
       tokensRef.current = null;
+      invalidateTenantSession();
       setTokens(null);
       return;
     }
@@ -373,16 +356,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const held = [tokensRef.current?.refreshToken, identityRef.current?.identityToken].filter(
       (t): t is string => !!t,
     );
-    // Forget the tokens here FIRST, then ask the server. The user may close the tab the
-    // moment they click: waiting on the network (up to LOGOUT_TIMEOUT_MS) before clearing
-    // would leave the tokens in localStorage on a shared machine whenever that request
-    // never finishes - worse than the client-only sign-out this replaces.
+    // Forget the tokens before asking the server so they are gone even if the user
+    // closes the tab while the request is still in flight.
     session.reset();
     applyTokens(null);
     applyIdentity(null);
     let providerSignOut: string | null = null;
     try {
-      providerSignOut = await endServerSessions(held);
+      providerSignOut = await apiLogout(held);
     } catch (err) {
       console.error('Sign-out: the server did not confirm the session ended', err);
       toast(i18n.t('login:signOutFailed'), 'error');
@@ -523,8 +504,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       ) {
         throw new Error('session changed');
       }
-      invalidateTenantSession();
       applyTokens({ accessToken: pair.accessToken, refreshToken: pair.refreshToken });
+      invalidateTenantSession();
     },
     [applyTokens],
   );

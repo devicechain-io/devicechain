@@ -4,7 +4,7 @@ title: Retenciones de control
 
 # Retenciones de control
 
-**Vista previa.** Una retención de control es la reclamación registrada de una persona sobre un dispositivo, o sobre una versión publicada de un grupo dinámico de dispositivos: *esta persona retiene estos puntos, por este motivo, hasta este momento*. Las retenciones se sirven desde v1.11 en la API GraphQL de device-management y pueden cambiar en una versión menor.
+Una retención de control es la reclamación registrada de una persona sobre un dispositivo, o sobre una versión publicada de un grupo dinámico de dispositivos: *esta persona retiene estos puntos, por este motivo, hasta este momento*. Las operaciones originales de registro de retenciones están cubiertas por la [política de versiones](../deployment/versioning-policy.md#preview-interfaces) desde v1.13. El esquema GraphQL incluye campos en vista previa para las retenciones pendientes. Esta versión registra las retenciones de inmediato y no crea retenciones pendientes.
 
 :::warning Una retención registra. En esta versión no rechaza nada.
 
@@ -134,7 +134,7 @@ Solo `EVALUATED` es evidencia. Trata los otros tres estados, y cualquier estado 
 
 ## Qué registra un comando {#command-evidence}
 
-Desde la v1.11, la entrega de comandos registra evidencia de admisión de control una vez superadas las comprobaciones existentes. La vista previa abarca los comandos individuales, los lotes y sus reintentos, los ciclos de campaña y los comandos de propuestas de agente aprobadas.
+Desde la v1.11, la entrega de comandos registra evidencia de admisión de control una vez superadas las comprobaciones existentes. Se registra esta evidencia para los comandos individuales, los lotes y sus reintentos, los ciclos de campaña y los comandos de propuestas de agente aprobadas. El campo registrado `originClass` de los comandos y lotes está [cubierto desde v2.0](../deployment/versioning-policy.md#covered-interfaces). La aplicación efectiva de la admisión de control sigue en vista previa.
 
 - **Sobre qué pregunta**: el efecto propio del comando, es decir, la clave del comando, la clase de origen que el comando registra, `DIRECT` para un comando individual y `BULK` para un lote, un reintento o una campaña. Sobre los comandos de una campaña se pregunta como `SCHEDULE`. Sobre una propuesta de agente aprobada se pregunta como `OPTIMIZATION` y como el agente que la propuso, nunca como la persona que la aprobó.
 - **Qué guarda**: `ADMITTED`, `MANUAL_OVER_HOLD` o el código de rechazo que daría una versión posterior (`CONTROL_HOLD` o `CONTROL_CLAIM`), junto con la generación de reclamaciones con la que se evaluó la respuesta.
@@ -153,3 +153,9 @@ En v1.13, todos los inquilinos usan `SHADOW`. Una retención de la misma clase r
 Los operadores de la plataforma pueden consultar el modo solicitado, el efectivo y la revisión con `tenantControlAdmissionPolicy` en el endpoint GraphQL de administración. `setTenantControlAdmissionPolicy` acepta `INHERIT` o `SHADOW`, junto con la revisión actual y un motivo. Los procesos de evidencias actualizan sus copias locales de la política al procesar las observaciones.
 
 El registro guarda por separado la decisión de control y el resultado real de la puesta en cola o de la escritura de atributos confirmada. Solo incluye la generación si se leyó o si se reutilizó desde la caché de dos segundos. Un tiempo de espera agotado registra `UNKNOWN / TIMEOUT`. Si el almacén de reclamaciones no está disponible, se registra `UNKNOWN / CLAIM_STORE_UNAVAILABLE`. El registro cubre la puesta en cola y el observador de atributos posterior a la confirmación. Los pods de versiones anteriores no generan entradas. Una caída del proceso o una interrupción prolongada puede dejar huecos. Los recuentos por hora y los resúmenes de puesta en cola siguen disponibles.
+
+## Comprobar la preparación del inquilino {#control-readiness}
+
+Con un token de identidad de administrador de instancia que tenga `tenant:read`, consulta `tenantControlAdmissionReadiness(tenant: ...)` en el endpoint GraphQL de administración. Usa `effectiveMode` y `blockers` para inspeccionar el estado actual. El resultado de preparación nunca activa la aplicación de las retenciones. En esta versión, la aplicación sigue desactivada. Espera a que termine la actualización de user-management antes de interpretar un resultado transitorio `DATABASE_GUARD_MISSING`.
+
+El inventario de escritores permanece desactivado en las instalaciones compatibles. `dcctl` rechaza tanto `true` como `false` para `claimReadinessCensus.enabled` en los archivos de `--values`. Omite la clave. Sin el inventario, la comprobación de preparación no puede descartar la presencia de escritores antiguos. Una retención en SHADOW no bloquea operaciones.

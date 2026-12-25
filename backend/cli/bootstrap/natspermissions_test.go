@@ -141,3 +141,63 @@ func TestAnInvalidInstanceStopsTheFileFromBeingWritten(t *testing.T) {
 	err := writeBrokerPermissionsVarFile(t.TempDir(), &State{Instance: "a.b", Values: map[string]string{"natsCalloutIssuerPublic": "AISSUER"}})
 	require.Error(t, err)
 }
+
+func TestBrokerCensusPermissionsRequireOptInAndCatalogue(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		for _, catalogue := range []string{"", "release"} {
+			dir := t.TempDir()
+			st := &State{Instance: "acme", Values: map[string]string{"natsCalloutIssuerPublic": "AISSUER"}, releaseCatalogue: catalogue,
+				ValuesOverlay: map[string]any{"claimReadinessCensus": map[string]any{"enabled": enabled}}}
+			require.NoError(t, writeBrokerPermissionsVarFile(dir, st))
+			raw, err := os.ReadFile(filepath.Join(dir, brokerPermissionsVarFile))
+			require.NoError(t, err)
+			var vars map[string]string
+			require.NoError(t, json.Unmarshal(raw, &vars))
+			var doc map[string]map[string]natsauth.Permissions
+			require.NoError(t, json.Unmarshal([]byte(vars["nats_service_users"]), &doc))
+			sys := doc[natsauth.SystemAccount][natsauth.SysUser]
+			require.ElementsMatch(t, natsauth.SysPublishAllow(), sys.Publish.Allow)
+			observer, present := doc[natsauth.SystemAccount][natsauth.ObserverUser]
+			require.Equal(t, enabled && catalogue != "", present)
+			if present {
+				require.Equal(t, natsauth.PublisherCensusPermissions(), observer)
+			}
+			require.ElementsMatch(t, natsauth.SysSubscribeAllow(), sys.Subscribe.Allow)
+		}
+	}
+}
+
+func TestPublisherObserverCredentialRetiresWithGrants(t *testing.T) {
+	dir := t.TempDir()
+	st := &State{Instance: "acme", Values: map[string]string{"natsCalloutIssuerPublic": "AISSUER", "natsCalloutIssuerSeed": "seed", "natsSysPassword": "shared"},
+		releaseCatalogue: "release", ValuesOverlay: map[string]any{"claimReadinessCensus": map[string]any{"enabled": true}}}
+	render := func() (map[string]string, ownedSecret) {
+		t.Helper()
+		require.NoError(t, writeBrokerPermissionsVarFile(dir, st))
+		raw, err := os.ReadFile(filepath.Join(dir, brokerPermissionsVarFile))
+		require.NoError(t, err)
+		var vars map[string]string
+		require.NoError(t, json.Unmarshal(raw, &vars))
+		secret, ok := calloutSecret(st)
+		require.True(t, ok)
+		return vars, secret
+	}
+	on, secret := render()
+	password := secret.Data["observerPassword"]
+	require.NotEmpty(t, password)
+	require.NotEqual(t, st.Values["natsSysPassword"], password)
+	require.NotEmpty(t, on["nats_observer_password_bcrypt"])
+	require.NotContains(t, on["nats_service_users"], password)
+	values, err := json.Marshal(authoringValues(st))
+	require.NoError(t, err)
+	require.NotContains(t, string(values), password)
+	again, _ := render()
+	require.Equal(t, on, again)
+	st.ValuesOverlay = nil
+	off, retired := render()
+	require.NotContains(t, off, "nats_observer_password_bcrypt")
+	require.NotContains(t, off["nats_service_users"], natsauth.ObserverUser)
+	require.NotContains(t, off["nats_service_users"], "LEAFZ")
+	require.NotContains(t, retired.Data, "observerPassword")
+	require.NotContains(t, retired.Data, "observerPasswordBcrypt")
+}

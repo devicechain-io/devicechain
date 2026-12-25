@@ -26,6 +26,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useDebouncedValue } from '@/lib/hooks/use-debounced-value';
 import { listCommandBatches } from '@/lib/api/command-delivery';
+import { ListFilters } from '@/components/ui/list-filters';
 import { PageShell } from '@/components/ui/page-shell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -36,13 +37,14 @@ import { ErrorState } from '@/components/ui/error-state';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { formatTime } from '@/lib/utils';
-import { rowLinkProps } from '@/routes/common';
 import {
   DataTable,
   DataTableBody,
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
+  dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
 import { FormDrawer } from '@/components/registry';
@@ -107,21 +109,23 @@ export default function CommandBatchesPage() {
             placeholder={t('filterCommandPlaceholder')}
             aria-label={t('filterCommandLabel')}
           />
-          <Input
-            className="h-9 w-44"
-            value={groupToken}
-            onChange={(e) => setGroupToken(e.target.value)}
-            placeholder={t('filterGroupPlaceholder')}
-            aria-label={t('filterGroupLabel')}
-          />
-          <Combobox
-            className="h-9 w-40"
-            options={TARGET_KIND_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }))}
-            value={targetKind}
-            onChange={setTargetKind}
-            placeholder={t('filterAllTargets')}
-            ariaLabel={t('filterTargetLabel')}
-          />
+          <ListFilters values={[groupToken, targetKind]}>
+            <Input
+              className="h-9 w-44"
+              value={groupToken}
+              onChange={(e) => setGroupToken(e.target.value)}
+              placeholder={t('filterGroupPlaceholder')}
+              aria-label={t('filterGroupLabel')}
+            />
+            <Combobox
+              className="h-9 w-40"
+              options={TARGET_KIND_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }))}
+              value={targetKind}
+              onChange={setTargetKind}
+              placeholder={t('filterAllTargets')}
+              ariaLabel={t('filterTargetLabel')}
+            />
+          </ListFilters>
           <Button onClick={() => setCreating(true)} data-shot="new-button">
             <Plus size={16} /> {t('newBatch')}
           </Button>
@@ -167,10 +171,12 @@ export default function CommandBatchesPage() {
               {results.map((b) => (
                 <DataTableRow
                   key={b.id}
-                  {...rowLinkProps(() => navigate(`/command-batches/${encodeURIComponent(b.token)}`))}
+                  {...dataTableLinkedRow}
                 >
                   <DataTableCell className="whitespace-nowrap text-muted-foreground">
-                    {formatTime(b.createdAt)}
+                    <DataTableLink to={`/command-batches/${encodeURIComponent(b.token)}`}>
+                      {formatTime(b.createdAt)}
+                    </DataTableLink>
                   </DataTableCell>
                   <DataTableCell className="font-medium text-foreground">{b.name}</DataTableCell>
                   <DataTableCell>

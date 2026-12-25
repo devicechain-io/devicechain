@@ -86,11 +86,18 @@ type GeoFenceCapRefusalCounter interface {
 }
 
 type Api struct {
+	OwnerTransport  *controljournal.OwnerTransport
+	PlacementMirror controljournal.PlacementMirror
+	holds           holdCoordinator
+	Replacement     ReplacementBoundary
 	// ProfileCapabilitiesEnabled allows new capability binding drafts after all
 	// older profile publishers have drained.
 	ProfileCapabilitiesEnabled bool
 
 	commandEvidence commandEvidencePools
+
+	// attributeControlReadBudgetForTest gives PostgreSQL journal tests their own read budget.
+	attributeControlReadBudgetForTest time.Duration
 	// Test-only: reproduce a previous-minor pod's delete for repair coverage.
 	skipFleetErasureForOldPodTest bool
 	suppressionCache              suppressionCache
@@ -107,11 +114,16 @@ type Api struct {
 	fleetSnapshots *fleetSnapshotActivation
 	// snapshotScale is the opted-in census (fleet_snapshot_scale_preview.go); nil unless
 	// DC_FLEET_SNAPSHOT_SCALE_PREVIEW=true.
-	snapshotScale *snapshotScaleCensus
+	snapshotScale  *snapshotScaleCensus
+	stripeNewPlans bool
 	// fleetErasureCursor is where each tenant's next erasure repair pass resumes.
 	fleetErasureCursor fleetErasureCursor
+	// refusedRepairs paces the attribute repairs a control claim refused.
+	refusedRepairs refusedRepairs
 	// controlClaimSweepCursor is where the next lapsed-claim pass resumes its tenant discovery.
 	controlClaimSweepCursor fleetExpiryCursor
+	// controlFloorRelayCursor is where the next floor relay pass resumes in each store.
+	controlFloorRelayCursor controlFloorRelayCursor
 	// controlObs counts what control admission would have said about committed effects
 	// (api_control_observation.go). It records and refuses nothing.
 	controlObs controlObserver
@@ -124,6 +136,9 @@ type Api struct {
 	// RuleComparer is nil when recorded comparison is unavailable; runs fail closed.
 	RuleComparer      RuleComparer
 	PrincipalStanding PrincipalStandingChecker
+	// The peer can recover committed reservations while new admission is closed.
+	OTAEligibility func(context.Context, string) (FleetOTAArtifact, []string, error)
+	OTAHandoff     fleetOTAPeer
 	// IntentSeam runs the automation area's observation statements under this process's seam
 	// limits. NewApi sets it; an Api without it refuses every seam question.
 	IntentSeam *intentseam.Seam
@@ -239,6 +254,9 @@ type Api struct {
 	// cannot be stored (the write is refused) and no stored digest can be checked
 	// (ErrCredentialMisconfigured); nothing falls back to storing or comparing plaintext.
 	DeviceSecretKey *credential.DeviceSecretKey
+
+	// DeviceAuthMode is the configured one. A replacement confirmation warns when it is not "required".
+	DeviceAuthMode string
 
 	// EnrollmentKeys digest the shared secret of every provisioning profile and the secret of
 	// every device claim a create, update or initiate carries, each under a key of its own.
@@ -430,14 +448,7 @@ const alarmDeviceLookupTimeout = 500 * time.Millisecond
 // best effort before the transition transaction, so a failed read
 // publishes the event without the names rather than not at all.
 func (api *Api) describeAlarmDevice(ctx context.Context, event *AlarmStateChangeEvent) {
-	if event.OriginatorType != string(entity.TypeDevice) || event.OriginatorId == 0 {
-		return
-	}
-	// Only the transitions that notify a person. An acknowledgement does not, and bulk
-	// acknowledgements (thousands of alarms) must not each pay a device read.
-	switch event.EventType {
-	case AlarmEventRaised, AlarmEventEscalated, AlarmEventCleared:
-	default:
+	if !alarmNeedsDevice(event) {
 		return
 	}
 	// A short bound: naming is a courtesy to the reader, and a slow database must not hold the
@@ -454,6 +465,20 @@ func (api *Api) describeAlarmDevice(ctx context.Context, event *AlarmStateChange
 		return
 	}
 	describeAlarmDevice(event, devices[0])
+}
+
+func alarmNeedsDevice(event *AlarmStateChangeEvent) bool {
+	if event.OriginatorType != string(entity.TypeDevice) || event.OriginatorId == 0 {
+		return false
+	}
+	// Only the transitions that notify a person. An acknowledgement does not, and bulk
+	// acknowledgements (thousands of alarms) must not each pay a device read.
+	switch event.EventType {
+	case AlarmEventRaised, AlarmEventEscalated, AlarmEventCleared:
+		return true
+	default:
+		return false
+	}
 }
 
 // describeAlarmDevice copies the same device snapshot for ordinary and deletion clears.
@@ -634,6 +659,9 @@ type DeviceManagementApi interface {
 	// is never answered from memory: a connect is granted a session that outlives any
 	// cached copy, so it must see a revocation at once.
 	AuthenticateDeviceConnect(ctx context.Context, presented *PresentedCredential, now time.Time) (*Device, error)
+	// CheckConnectUnit must follow a successful password comparison. The
+	// bearer path checks internally, as does pin resolution for X.509.
+	CheckConnectUnit(ctx context.Context, device *Device) error
 	// ResolveDeviceCredential is AuthenticateDevice without the secret compare, for the
 	// MQTT auth callout, which compares through credential.Checker. What it returns is
 	// NOT authenticated until that compare succeeds, and the device carries only its
@@ -644,6 +672,10 @@ type DeviceManagementApi interface {
 	// AuthenticateDeviceConnect it is never answered from memory. What it returns is NOT
 	// authenticated until the caller has verified the presented chain to the anchor.
 	ResolveX509Connect(ctx context.Context, fingerprint string, now time.Time) (*X509Connect, error)
+	// ConnectReplacement is the device's latest hardware replacement as the credential that
+	// authenticated its connect sees it, for the session's grant. The callout calls it only once
+	// the connect is authenticated. Zero when there is none, and when it cannot be read.
+	ConnectReplacement(ctx context.Context, device *Device) uint
 	CompleteX509Renewal(ctx context.Context, found *X509Connect, verified *x509trust.Verified,
 		now time.Time, admission *X509Admission, confirm func(context.Context) error) error
 	// ResolveX509Revocation reads what the connect's trust anchor knows about the identities on
@@ -734,7 +766,7 @@ type DeviceManagementApi interface {
 	// per edge) into the (device, alarmKey) alarm's contributor set and re-derives its state
 	// (max-tier severity over the active set; cleared when the set empties). The raise-alarm consumer
 	// routes both edges here.
-	ApplyAlarmContributorEdge(ctx context.Context, deviceId uint, alarmKey, metricKey, ruleID, edge, severity string, value *float64, occurredTime time.Time, requiresPosition *bool) error
+	ApplyRaiseAlarmRequest(ctx context.Context, deviceId uint, req *RaiseAlarmRequest, severity string) error
 
 	// Entity attributes (ADR-012).
 	SetEntityAttribute(ctx context.Context, request *EntityAttributeSetRequest) (*EntityAttribute, error)

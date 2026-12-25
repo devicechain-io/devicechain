@@ -275,6 +275,14 @@ Un adaptador de admisión de control devolvió una acción de aplicación en mod
 
 **Qué significa y qué hacer.** El adaptador en modo sombra devolvió una acción inesperada. Identifica el área y la compilación que emitieron el contador y consulta el resultado real y la acción aplicada en el registro.
 
+### ControlRoutesLeftClosed {#controlroutesleftclosed}
+
+**Gravedad:** `warning` · **Grupo de reglas:** `devicechain.control-admission`
+
+Hay rutas de comandos cerradas para un inquilino que no aplica las reclamaciones
+
+**Qué significa y qué hacer.** Una solicitud de aplicación de reclamaciones cerró rutas de comandos y el inquilino aún no las aplica, por lo que lo que usa esas rutas está desactivado para él. Desglosa la serie `control_routes_left_closed` por `route`. Consulta `closedRoutes` en `tenantControlAdmissionReadiness` para el inquilino. Repite la solicitud para terminar la activación o devuelve el inquilino a SHADOW, lo que las vuelve a abrir.
+
 ## `devicechain.database-backup`
 
 ### BackupDestinationAlmostFull {#backupdestinationalmostfull}
@@ -777,17 +785,17 @@ the table that remembers deleted entities is over 1 GiB
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.event-management`
 
-the platform has been refusing more than one event a second for the same reason for 15 minutes
+la plataforma lleva 15 minutos rechazando más de un evento por segundo por el mismo motivo
 
-**Qué significa y qué hacer.** Events are being refused or could not be stored at more than one a second for the reason named by the reason label, and have been for 15 minutes. That can be a single device sending that fast (2 a second from one device is enough to fire it) or many devices failing together: a credential or certificate that is wrong across many devices (unauthenticated), devices that were never registered (device_not_found), a gateway publishing for devices it does not hold (not_gateway_child), or a failing dependency (api_call_failed). The tenants' failedEvents query and the Ingest failures view in the console show which devices and what the platform said, at most ten rows per device an hour with the rest counted. Nothing is re-sent: the events were not stored, and fixing the cause makes the devices' next events succeed.
+**Qué significa y qué hacer.** Durante 15 minutos se ha rechazado más de un evento por segundo, o no se ha podido almacenar, por el motivo indicado en la etiqueta reason. Puede deberse a un solo dispositivo (bastan dos eventos por segundo) o a varios dispositivos que fallan a la vez, por ejemplo, por credenciales o certificados incorrectos (unauthenticated), dispositivos sin registrar (device_not_found), una pasarela que publica para dispositivos que no tiene asignados (not_gateway_child) o un fallo de una dependencia (api_call_failed). La consulta failedEvents y la vista de fallos de Ingest en la consola muestran los dispositivos y motivos registrados. En una ventana móvil de una hora, el índice añade hasta 10 filas de detalle por inquilino, motivo y dispositivo, con un límite independiente de 1000 filas de detalle por inquilino y motivo para todos sus dispositivos. Los fallos adicionales se contabilizan en una fila existente o en una fila de desbordamiento del motivo. Al corregir la causa, los dispositivos pueden enviar nuevos eventos correctamente.
 
 ### FailedReplayResolverPermissionDenied {#failedreplayresolverpermissiondenied}
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.event-management`
 
-the failed-event replay resolver probe was denied
+el broker denegó la comprobación del resolvedor de repetición de eventos fallidos
 
-**Qué significa y qué hacer.** The dedicated replay requester was denied by the broker. Check its login and grants for the resolver subject and requester reply inbox. Apply the instance's current replay grants, then check that the probe succeeds. The probe only reads resolver readiness.
+**Qué significa y qué hacer.** La repetición de eventos fallidos está deshabilitada en esta versión, por lo que no se ejecuta la comprobación del resolvedor. No es necesario cambiar los permisos de repetición.
 
 ## `devicechain.event-processing`
 
@@ -1149,6 +1157,14 @@ Events are arriving faster than the event store persists them
 
 **Qué significa y qué hacer.** Durable ‹durable› has ‹value› events waiting and the backlog has grown steadily for ten minutes. Either the event store is down or refusing writes (EventStoreRefusingWrites, DatabaseVolumeCritical), or ingest is outrunning persistence: compare the batch-size histogram on the persistence dashboard and the database's CPU and IOPS, and raise persistence.writers or persistence.maxBatch. At 90% of the resolved-events ceiling new events are refused (JetStreamIngestBackpressureEngaged) rather than discarded.
 
+### EventPersistenceFenceConflict {#eventpersistencefenceconflict}
+
+**Gravedad:** `critical` · **Grupo de reglas:** `devicechain.jetstream-delivery`
+
+Un bloqueo de escritura de un inquilino está reteniendo eventos
+
+**Qué significa y qué hacer.** En los registros de event-management, busca tenant_token y fence_epoch si aparece. Comprueba si user-management puede verificar el estado del inquilino. Si está activo, comprueba que el registro y el almacén de eventos se hayan restaurado a puntos coherentes. Sigue la guía de recuperación y conserva el bloqueo mientras determinas qué decisión de borrado es válida. Evita reiniciar el consumidor. La retención de JetStream y los intentos de entrega restantes limitan la recuperación.
+
 ### EventStoreRefusingWrites {#eventstorerefusingwrites}
 
 **Gravedad:** `critical` · **Grupo de reglas:** `devicechain.jetstream-delivery`
@@ -1265,9 +1281,9 @@ A consumer's unread backlog is near its stream's ceiling
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.jetstream-delivery`
 
-Messages that ran out of delivery attempts are waiting to be recorded
+Hay avisos de entregas agotadas pendientes de confirmación
 
-**Qué significa y qué hacer.** ‹value› notice(s) of messages whose every delivery attempt ran out have been waiting on ‹stream› for 15 minutes without being turned into dead letters. Each service records its own; one that is down or crash-looping records late, so first check that every service is running and look in its logs for errors from the max-delivery recorder. A notice that stays after every service is healthy names a consumer no running service reads any more (a reader removed by an upgrade); it will not be recorded, and can be deleted from the stream.
+**Qué significa y qué hacer.** El flujo ‹stream› lleva 15 minutos con avisos pendientes. Quedan ‹value›. Comprueba el estado de los servicios y los registros del grabador. La reparación puede haber fallado aunque ya exista el mensaje en la cola de mensajes fallidos. Elimina un aviso solo tras confirmar que el consumidor se ha retirado y que no queda nada por registrar ni reparar.
 
 ### MqttCaptureAccountingUncovered {#mqttcaptureaccountinguncovered}
 

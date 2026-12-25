@@ -7,6 +7,10 @@ package model
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,44 +22,52 @@ import (
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
-func TestPostgresControlGuardShadowRollAndReplay(t *testing.T) {
-	api, ctx, tenant := controlPG(t)
+func TestClaimsV20DMWarmPolicyAndLegacyWriter(t *testing.T) {
+	api, ctx, tenant := controlPGOn(t, postgresRdbManagerWithMigrations(t, "dcclaimsbridge", schema.Migrations))
 	sys := core.WithSystemContext(ctx)
 	db := api.RDB.DB(sys)
+	require.NoError(t, schema.NewControlHoldIntentSchema().Migrate(db))
+	require.NoError(t, schema.NewControlHoldIntentSchema().Migrate(db))
+	require.NoError(t, schema.CheckControlGuardV20(db))
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`DROP INDEX "device-management".control_hold_outstanding`).Error; err != nil {
+			return err
+		}
+		require.Error(t, schema.CheckControlGuardV20(tx))
+		return tx.Exec(`CREATE UNIQUE INDEX control_hold_outstanding ON "device-management".control_hold_intents (tenant_id) WHERE NOT reopened`).Error
+	}))
+	row := holdIntent{TenantId: tenant, RequestID: "00000000-0000-4000-8000-000000000001", StartedAt: time.Now(), Phase: holdPending, Request: []byte("request"), Seal: []byte("seal")}
+	require.NoError(t, api.RDB.DB(ctx).Create(&row).Error)
 	// controlPG seeded pre-existing SHARED rows using the previous release's protocol.
 	// The hold commits between that write and the writes by both generations of worker.
 	_, err := api.PlaceControlHold(ctx, pgDeviceHold("d-arid"))
 	require.NoError(t, err)
 	var original string
 	require.NoError(t, db.Raw(`SELECT prosrc FROM pg_catalog.pg_proc WHERE oid = '"device-management".dc_require_attr_protocol()'::regprocedure`).Scan(&original).Error)
-	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-		require.NoError(t, tx.Exec(`DROP TRIGGER dc_enforce_control_write ON "device-management".entity_attributes`).Error)
-		require.NoError(t, tx.Exec(`ALTER TABLE "device-management".control_admission_policies DROP COLUMN activation_epoch`).Error)
-		require.NoError(t, schema.NewControlGuardSchema().Migrate(tx))
-		return schema.NewControlGuardSchema().Migrate(tx)
-	}))
-	state, err := schema.DeviceGuardV118().Inspect(db)
-	require.NoError(t, err)
-	require.Equal(t, controljournal.GuardDormant, state)
-	// Use one physical connection across the arm, as a pod with a
-	// cached whole-row policy query does. A lost migration marker replays.
+	// Reconstruct the exact bridge inside the isolated fixture, then warm
+	// its whole-row query on the same connection across upgrade and replay.
 	require.NoError(t, db.Connection(func(conn *gorm.DB) error {
+		require.NoError(t, conn.Exec(restoreBridgeSQL).Error)
+		state, err := schema.DeviceGuardV118().Inspect(conn)
+		require.NoError(t, err)
+		require.Equal(t, controljournal.GuardArmed, state)
 		const warmed = `SELECT * FROM "device-management".control_admission_policies LIMIT 1`
-		for range 2 {
+		for range 3 {
 			rows, err := conn.Raw(warmed).Rows()
 			require.NoError(t, err)
 			require.NoError(t, rows.Close())
-			require.NoError(t, schema.NewControlGuardArmSchema().Migrate(conn))
+			require.NoError(t, schema.NewControlGuardV20Schema().Migrate(conn))
 			assertDeviceControlGuardCatalog(t, conn)
 		}
 		return nil
 	}))
 	var staged int64
-	require.NoError(t, db.Raw(`SELECT count(*) FROM "device-management".control_activation_stages`).Scan(&staged).Error)
+	require.NoError(t, db.Raw(`SELECT count(*) FROM "device-management".control_activation_stages WHERE tenant_id=?`, tenant).Scan(&staged).Error)
 	require.Zero(t, staged)
 	assertDeviceControlGuardCatalog(t, db)
 	var after string
@@ -98,20 +110,31 @@ WHERE tenant_id = ? AND entity_type = 'device' AND scope = 'SHARED' AND attr_key
 	require.False(t, control.Enforced)
 	plan, err := tenantpurge.Classify(sys, db)
 	require.NoError(t, err)
+	var direct bool
+	for _, entry := range plan.OfClass(tenantpurge.ClassDirect) {
+		if entry.Table.Schema == "device-management" && entry.Table.Name == "control_hold_intents" && entry.Column == "tenant_id" {
+			direct = true
+		}
+	}
+	require.True(t, direct)
 	attrprotocol.RegisterPurge(plan)
 	_, err = tenantpurge.Sweep(sys, db, plan, tenant, time.Now().UTC(), nil)
 	require.NoError(t, err)
 	var left int64
+	require.NoError(t, db.Model(&holdIntent{}).Where("tenant_id = ?", tenant).Count(&left).Error)
+	require.Zero(t, left)
 	require.NoError(t, db.Raw(`SELECT count(*) FROM "device-management".entity_attributes WHERE tenant_id = ?`, tenant).Scan(&left).Error)
 	require.Zero(t, left)
 	assertDeviceControlGuardCatalog(t, db)
 }
 
-func TestPostgresControlGuardEnforcingFixture(t *testing.T) {
+func TestClaimsV20DMStageOldAndNewTenant(t *testing.T) {
 	api, ctx, tenant := controlPG(t)
 	db := api.RDB.DB(core.WithSystemContext(ctx))
 	assertDeviceControlGuardCatalog(t, db)
-	tx := enforcingGuardTx(t, db, tenant)
+	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+	tx := db.Begin()
+	defer tx.Rollback()
 	const fixtureID = 322211100
 	insert := func(tx *gorm.DB, tenant string) error {
 		return tx.Exec(protocolInsert, tenant, "device", fixtureID, "SHARED", "fixture").Error
@@ -158,60 +181,353 @@ WHERE tenant_id = ? AND entity_id = ?`, tenant, fixtureID).Error
 	require.NoError(t, deleteRow(tx), "purge must work while the activation record still exists")
 	require.Equal(t, "DCC01", rdb.SQLState(marked("", insertActive)), "purge covers DELETE only")
 
-	// An ENFORCE projection with no valid stamp refuses every write, even
-	// one whose marker formats exactly from that stamp, and nothing persists.
-	for _, stamp := range []struct {
-		epoch    any
-		revision int64
-		marker   string
-	}{
-		{nil, 3, ":3:"}, {int64(0), 3, "0:3:"}, {int64(-1), 3, "-1:3:"},
-		{int64(17), 0, "17:0:"}, // revision CHECK (>= 0) leaves no negative revision to plant
-	} {
-		require.NoError(t, tx.Exec(`UPDATE "device-management".control_admission_policies
-SET activation_epoch = ?, revision = ? WHERE tenant_id = ?`, stamp.epoch, stamp.revision, tenant).Error)
-		require.Equal(t, "DCC01", rdb.SQLState(marked(stamp.marker+tenant, insertActive)), "%+v", stamp)
-		var rows int64
-		require.NoError(t, tx.Raw(`SELECT count(*) FROM "device-management".entity_attributes
-WHERE tenant_id = ? AND entity_id = ?`, tenant, fixtureID).Scan(&rows).Error)
-		require.Zero(t, rows, "%+v", stamp)
+	require.Equal(t, "DCC01", rdb.SQLState(marked("", func(tx *gorm.DB) error {
+		return tx.Exec(`UPDATE "device-management".entity_attributes SET tenant_id=? WHERE tenant_id='other-shadow' AND entity_id=?`, tenant, fixtureID).Error
+	})))
+	for _, epoch := range []any{nil, 0, -1} {
+		err := tx.Transaction(func(tx *gorm.DB) error {
+			return tx.Exec(`UPDATE "device-management".control_admission_policies SET activation_epoch=? WHERE tenant_id=?`, epoch, tenant).Error
+		})
+		require.Equal(t, "23514", rdb.SQLState(err))
 	}
 }
 
-func enforcingGuardTx(t *testing.T, db *gorm.DB, tenant string) *gorm.DB {
-	t.Helper()
-	tx := db.Begin()
-	require.NoError(t, tx.Error)
-	t.Cleanup(func() { _ = tx.Rollback().Error })
-	// Only this rolled-back fixture may remove the constraints and force a tenant.
-	require.NoError(t, tx.Exec(`ALTER TABLE "device-management".control_admission_policies
-DROP CONSTRAINT control_guard_shadow_only, DROP CONSTRAINT control_admission_policies_effective_check`).Error)
-	require.NoError(t, tx.Exec(`INSERT INTO "device-management".control_admission_policies
-(tenant_id, requested, effective, revision, activation_epoch) VALUES (?, 'SHADOW', 'ENFORCE', 3, 17)`, tenant).Error)
-	return tx
+const restoreBridgeSQL = `ALTER TABLE "device-management".control_admission_policies
+ DROP CONSTRAINT control_policy_stamp_v20,
+ DROP CONSTRAINT control_admission_policies_requested_check,
+ DROP CONSTRAINT control_admission_policies_effective_check,
+ ADD CONSTRAINT control_admission_policies_requested_check CHECK(requested IN ('INHERIT','SHADOW')),
+ ADD CONSTRAINT control_admission_policies_effective_check CHECK(effective='SHADOW'),
+ ADD CONSTRAINT control_guard_shadow_only CHECK(activation_epoch IS NULL);
+ CREATE OR REPLACE FUNCTION "device-management".dc_require_control_write() RETURNS trigger
+ LANGUAGE plpgsql AS $control$` + schema.DeviceControlGuardArmSource + `$control$;`
+
+func TestClaimsV20DMExactPredecessorAndReplay(t *testing.T) {
+	api, ctx, _ := controlPGOn(t, postgresRdbManagerWithMigrations(t, "dcclaimsbridge", schema.Migrations))
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	for range 2 {
+		require.NoError(t, schema.NewControlIdentityV20Schema().Migrate(db))
+		require.NoError(t, schema.NewControlGuardV20Schema().Migrate(db))
+	}
+	for _, plant := range []string{
+		restoreBridgeSQL + `CREATE OR REPLACE FUNCTION "device-management".dc_require_control_write() RETURNS trigger LANGUAGE plpgsql AS $control$ ` + schema.DeviceControlGuardArmSource + `$control$`,
+		`ALTER TABLE "device-management".entity_attributes DISABLE TRIGGER dc_enforce_attr_protocol`,
+		`SELECT set_config('devicechain.control_write','17:3:acme',true)`,
+		`ALTER TABLE "device-management".control_activation_releases ADD COLUMN unknown text`,
+	} {
+		tx := db.Begin()
+		require.NoError(t, tx.Exec(plant).Error)
+		require.Error(t, schema.NewControlGuardV20Schema().Migrate(tx))
+		require.NoError(t, tx.Rollback().Error)
+	}
 }
 
-func TestClaimsFirstPrepareWaitsForWriterOnPostgres(t *testing.T) {
-	api, ctx, tenant := controlPG(t)
-	forceClaimsWriter(t, tenant)
-	db := api.RDB.DB(ctx)
+// The successor guard refuses any SHARED write outside READ COMMITTED, for a
+// SHADOW tenant too. A server whose default is raised must therefore stop the
+// upgrade, naming the setting, while the previous guard and its writers go on.
+func TestClaimsV20DMRequiresReadCommitted(t *testing.T) {
+	guard := slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == "20270405000105" })
+	require.Positive(t, guard)
+	name := fmt.Sprintf("dcclaimsiso%d", time.Now().UnixNano())
+	ctx := core.WithSystemContext(context.Background())
+	db := postgresRdbManagerWithMigrations(t, name, schema.Migrations[:guard]).DB(ctx)
+	require.NoError(t, db.Exec(`CREATE ROLE `+name+`_rt LOGIN`).Error)
+	t.Cleanup(func() {
+		require.NoError(t, db.Exec(`DROP OWNED BY `+name+`_rt`).Error)
+		require.NoError(t, db.Exec(`DROP ROLE `+name+`_rt`).Error)
+	})
+	entity := 0
+	write := func(level sql.IsolationLevel) error {
+		entity++
+		tx := db.Begin(&sql.TxOptions{Isolation: level})
+		require.NoError(t, tx.Error)
+		defer tx.Rollback()
+		return protocolTx(t, tx, true, func(tx *gorm.DB) error {
+			return tx.Exec(protocolInsert, "shadow", "device", entity, "SHARED", "fixture").Error
+		})
+	}
+	source := func() string {
+		var src string
+		require.NoError(t, db.Raw(`SELECT prosrc FROM pg_catalog.pg_proc WHERE oid='"device-management".dc_require_control_write()'::regprocedure`).Scan(&src).Error)
+		return src
+	}
+	for _, tc := range []struct{ name, raise, reset, login string }{
+		{"database", `ALTER DATABASE ` + name + ` SET default_transaction_isolation='repeatable read'`,
+			`ALTER DATABASE ` + name + ` RESET default_transaction_isolation`, "postgres"},
+		{"service login", `GRANT USAGE ON SCHEMA "device-management" TO ` + name + `_rt;
+ GRANT INSERT ON "device-management".entity_attributes TO ` + name + `_rt;
+ ALTER ROLE ` + name + `_rt SET default_transaction_isolation='repeatable read'`,
+			`ALTER ROLE ` + name + `_rt RESET default_transaction_isolation`, name + "_rt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, db.Exec(tc.raise).Error)
+			err := postgresRdbManagerUnstarted(t, name, schema.Migrations).ExecuteInitialize(context.Background())
+			require.ErrorContains(t, err, `default_transaction_isolation is "repeatable read" for login "`+tc.login+`"`)
+			require.ErrorContains(t, err, `need "read committed"`)
+			require.Equal(t, schema.DeviceControlGuardArmSource, source())
+			require.Error(t, schema.CheckControlGuardV20(db))
+			// The previous release's writers keep working on the raised default.
+			require.NoError(t, write(sql.LevelRepeatableRead))
+			require.NoError(t, db.Exec(tc.reset).Error)
+		})
+	}
+	// Exercise the real migration inside a rollback-only transaction. ALTER
+	// ROLE ALL is cluster-wide, so never commit this fixture, even on failure.
+	t.Run("membership defaults", func(t *testing.T) {
+		tx := db.Begin()
+		require.NoError(t, tx.Error)
+		defer tx.Rollback()
+		run := func(q string) {
+			t.Helper()
+			require.NoError(t, tx.Exec(q).Error)
+		}
+		member, group := name+"_member", name+"_group"
+		run("CREATE ROLE " + group + " NOLOGIN")
+		run("CREATE ROLE " + member + " LOGIN")
+		run(`GRANT UPDATE ON "device-management".entity_attributes TO ` + group)
+		run(`GRANT USAGE ON SCHEMA "device-management" TO ` + group)
+		run("GRANT " + group + " TO " + member)
+		run("ALTER ROLE CURRENT_USER IN DATABASE " + name + " SET default_transaction_isolation='read committed'")
+		run("ALTER ROLE " + name + "_rt SET default_transaction_isolation='read committed'")
+		check := func(level, reset string) {
+			t.Helper()
+			err := schema.NewControlGuardV20Schema().Migrate(tx)
+			require.ErrorContains(t, err, `default_transaction_isolation is "`+level+`" for login "`+member+`"`)
+			require.ErrorContains(t, err, reset+" RESET default_transaction_isolation;")
+		}
+		run("ALTER ROLE ALL SET default_transaction_isolation='serializable'")
+		check("serializable", "ALTER ROLE ALL")
+		run("ALTER DATABASE " + name + " SET default_transaction_isolation='repeatable read'")
+		check("repeatable read", "ALTER DATABASE "+name)
+		run("GRANT " + group + " TO " + member + " WITH INHERIT FALSE")
+		run("ALTER ROLE " + member + " SET default_transaction_isolation='serializable'")
+		check("serializable", "ALTER ROLE "+member)
+		run("ALTER ROLE " + member + " IN DATABASE " + name + " SET default_transaction_isolation='read uncommitted'")
+		check("read uncommitted", "ALTER ROLE "+member+" IN DATABASE "+name)
+	})
+	// ALTER DATABASE does not repair an existing bridge pod's pool.
+	require.NoError(t, db.Exec("ALTER DATABASE "+name+" SET default_transaction_isolation='repeatable read'").Error)
+	old := postgresRdbManagerWithMigrations(t, name, schema.Migrations[:guard]).DB(ctx)
+	require.NoError(t, old.Connection(func(session *gorm.DB) error {
+		require.NoError(t, db.Exec("ALTER DATABASE "+name+" RESET default_transaction_isolation").Error)
+		var level string
+		require.NoError(t, session.Raw("SHOW default_transaction_isolation").Scan(&level).Error)
+		require.Equal(t, "repeatable read", level)
+		return protocolTx(t, session, true, func(tx *gorm.DB) error {
+			return tx.Exec(protocolInsert, "shadow", "device", 99, "SHARED", "legacy").Error
+		})
+	}))
+	// dcctl rolls the previous release before Helm runs the guard migration.
+	pool, err := old.DB()
+	require.NoError(t, err)
+	require.NoError(t, pool.Close())
+	bridge := postgresRdbManagerWithMigrations(t, name, schema.Migrations[:guard]).DB(ctx)
+
+	// Role-in-database wins in both directions.
+	role := name + "_rt"
+	require.NoError(t, db.Exec("ALTER ROLE "+role+" SET default_transaction_isolation='read committed'").Error)
+	require.NoError(t, db.Exec("ALTER ROLE "+role+" IN DATABASE "+name+" SET default_transaction_isolation='serializable'").Error)
+	require.ErrorContains(t, schema.NewControlGuardV20Schema().Migrate(db), "serializable")
+	require.NoError(t, db.Exec("ALTER ROLE "+role+" SET default_transaction_isolation='repeatable read'").Error)
+	require.NoError(t, db.Exec("ALTER ROLE "+role+" IN DATABASE "+name+" SET default_transaction_isolation='read committed'").Error)
+	require.NoError(t, postgresRdbManagerUnstarted(t, name, schema.Migrations).ExecuteInitialize(context.Background()))
+	assertDeviceControlGuardCatalog(t, db)
+	require.NoError(t, protocolTx(t, bridge, true, func(tx *gorm.DB) error {
+		return tx.Exec(protocolInsert, "shadow", "device", 100, "SHARED", "legacy").Error
+	}))
+	require.NoError(t, write(sql.LevelReadCommitted))
+	for _, level := range []sql.IsolationLevel{sql.LevelRepeatableRead, sql.LevelSerializable} {
+		err := write(level)
+		require.Equal(t, "DCC01", rdb.SQLState(err))
+		require.ErrorContains(t, err, "need READ COMMITTED transactions, this one is "+strings.ToUpper(level.String()))
+	}
+}
+
+const legacyRevisionInsert = `INSERT INTO "device-management".device_configuration_revisions AS r
+ (created_at, tenant_id, device_id, revision, document, digest, actor) VALUES (now(), ?, ?, ?, '{}', 'old', 'device-sync')`
+
+// A v1.18.0 sync is still committing when the upgrade reaches the revision guard.
+func TestClaimsV20DMConfigurationGuardSlowWriterPostgres(t *testing.T) {
+	guard := schema.NewControlConfigurationGuardSchema()
+	n := slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == guard.ID })
+	require.Positive(t, n)
+	name := fmt.Sprintf("dcconfigguard%d", time.Now().UnixNano())
+	db := postgresRdbManagerWithMigrations(t, name, schema.Migrations[:n]).DB(core.WithSystemContext(t.Context()))
+	upgrade := postgresRdbManagerUnstarted(t, name, schema.Migrations[:n+1])
+
 	writer := db.Begin()
 	require.NoError(t, writer.Error)
 	defer writer.Rollback()
-	active, err := attributeActivation(writer)
+	var original string
+	require.NoError(t, writer.Raw(legacyRevisionInsert+` RETURNING to_jsonb(r)::text`, "legacy", 42, 1).Row().Scan(&original))
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- upgrade.ExecuteInitialize(ctx) }()
+	waitForRowWaiter(t, db, done, "configuration guard", backendPID(t, writer),
+		`%LOCK TABLE "device-management".device_configuration_revisions IN SHARE ROW EXCLUSIVE MODE%`)
+	// Start the clock at an observed conflict. Three 500 ms waits and two
+	// pauses of up to 300 ms used to exhaust the entire retry window.
+	select {
+	case err := <-done:
+		t.Fatalf("migration returned before the old writer committed: %v", err)
+	case <-time.After(3 * time.Second):
+	}
+	require.NoError(t, writer.Commit().Error)
+	require.NoError(t, <-done)
+
+	check := func() {
+		t.Helper()
+		require.NoError(t, schema.CheckControlConfigurationGuard(db))
+		var rows []string
+		require.NoError(t, db.Raw(`SELECT to_jsonb(r)::text FROM "device-management".device_configuration_revisions r
+ WHERE tenant_id = 'legacy' AND device_id = 42`).Scan(&rows).Error)
+		require.Equal(t, []string{original}, rows)
+	}
+	check()
+	require.NoError(t, guard.Migrate(db.WithContext(ctx)))
+	check()
+	require.NoError(t, db.Exec(legacyRevisionInsert, "legacy", 42, 2).Error)
+}
+
+// An older pod mints a configuration revision at a sync or a repair with a plain insert. It
+// may go on doing so until the tenant is enforced, and not after: only a transaction that
+// passed admission carries the marker.
+func TestClaimsV20DMConfigurationRevisionGuard(t *testing.T) {
+	api, ctx, tenant := controlPG(t)
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	device := controlDeviceID(t, api, ctx, "d-arid")
+	const revisions = `"device-management".device_configuration_revisions`
+	revision := 1000
+	oldPod := func(tx *gorm.DB, tenant string) error {
+		revision++
+		return tx.Exec(legacyRevisionInsert, tenant, device, revision).Error
+	}
+	rewrite := func(tx *gorm.DB) error {
+		return tx.Exec(`UPDATE `+revisions+` SET document='{"forged":1}' WHERE tenant_id=?`, tenant).Error
+	}
+	insert := func(tx *gorm.DB) error { return oldPod(tx, tenant) }
+	// run sets the marker and the given settings in a transaction of their own.
+	run := func(marker string, write func(*gorm.DB) error, settings ...string) error {
+		return db.Transaction(func(tx *gorm.DB) error {
+			for _, setting := range settings {
+				require.NoError(t, tx.Exec(setting).Error, setting)
+			}
+			if marker != "" {
+				require.NoError(t, tx.Exec(`SELECT pg_catalog.set_config('devicechain.control_write', ?, true)`, marker).Error)
+			}
+			return write(tx)
+		})
+	}
+	const (
+		repeatable = `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`
+		replica    = `SET LOCAL session_replication_role = replica`
+	)
+	offPasses := func(state string) {
+		t.Helper()
+		require.NoError(t, run("", insert), state)
+		require.NoError(t, run("", insert, repeatable), "%s, a raised isolation level", state)
+		require.NoError(t, run("", rewrite), "%s, an update", state)
+	}
+	refused := func(err error, why string) {
+		t.Helper()
+		require.Equal(t, "DCC01", rdb.SQLState(err), why)
+	}
+
+	offPasses("never activated")
+	require.NoError(t, run("", func(tx *gorm.DB) error { return oldPod(tx, "other-shadow") }))
+	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+	marker := "17:3:" + tenant
+	require.NoError(t, run(marker, insert))
+	for _, bad := range []string{"", "16:3:" + tenant, "17:2:" + tenant, "17:3:other"} {
+		refused(run(bad, insert), "marker "+bad)
+	}
+	refused(run("", insert, replica), "a replication session")
+	refused(run(marker, insert, repeatable), "an old snapshot could miss the activation")
+	refused(run(marker, rewrite), "a stored revision is immutable")
+	for from, to := range map[string]string{tenant: "other-shadow", "other-shadow": tenant} {
+		refused(run(marker, func(tx *gorm.DB) error {
+			return tx.Exec(`UPDATE `+revisions+` SET tenant_id=? WHERE tenant_id=?`, to, from).Error
+		}), "a revision moved from "+from)
+	}
+	require.NoError(t, run("", func(tx *gorm.DB) error { return oldPod(tx, "other-shadow") }))
+	require.NoError(t, run("", func(tx *gorm.DB) error {
+		return tx.Exec(`UPDATE ` + revisions + ` SET digest='new' WHERE tenant_id='other-shadow'`).Error
+	}), "an update beside an enforced tenant")
+
+	// A writer that puts its own functions first in the search path gains nothing.
+	require.NoError(t, db.Exec(`CREATE SCHEMA shadowed`).Error)
+	require.NoError(t, db.Exec(`CREATE FUNCTION shadowed.current_setting(text, boolean) RETURNS text LANGUAGE sql AS $$ SELECT '`+marker+`' $$`).Error)
+	const shadowed = `SET LOCAL search_path = shadowed, pg_catalog`
+	refused(run("", insert, shadowed), "a shadowed built-in function")
+	require.NoError(t, run(marker, insert, shadowed))
+
+	// A transition holds the tenant's fence exclusively, and leaves a stage between steps.
+	fence := db.Begin()
+	require.NoError(t, fence.Exec(`SELECT pg_advisory_xact_lock(hashtextextended('dm:control:' || ?, 0))`, tenant).Error)
+	refused(run(marker, insert), "a transition in progress")
+	require.NoError(t, fence.Rollback().Error)
+	err := ownerStep(api, ctx, controljournal.ReceiptStaged, ownerFixture(ctx, 18, 4, control.ModeShadow))
 	require.NoError(t, err)
-	require.False(t, active.Verified)
-	prepare := db.Begin()
-	require.NoError(t, prepare.Error)
-	defer prepare.Rollback()
-	require.NoError(t, prepare.Exec("SET LOCAL lock_timeout = '250ms'").Error)
-	stage := &controljournal.ActivationStage{TenantId: tenant, PreparedEpoch: 17, PreparedRevision: 3}
-	require.Equal(t, "55P03", rdb.SQLState(prepare.Create(stage).Error))
-	require.NoError(t, writer.Rollback().Error)
-	retry := db.Begin()
-	require.NoError(t, retry.Error)
-	defer retry.Rollback()
-	require.NoError(t, retry.Create(stage).Error)
+	refused(run(marker, insert), "a staged transition")
+	activateFixture(t, api, ctx, 18, 4, control.ModeShadow)
+	offPasses("returned to SHADOW")
+	// A stage alone is a transition too, whatever the identity still says.
+	require.NoError(t, db.Create(&controljournal.ActivationStage{TenantId: tenant, PreparedEpoch: 19, PreparedRevision: 5}).Error)
+	refused(run("", insert), "a stage without its identity")
+}
+
+// The migration stops before it installs the guard where the default isolation level is
+// raised, and a raised default later keeps every tenant from being activated.
+func TestClaimsV20DMConfigurationGuardMigration(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	const revisions = `"device-management".device_configuration_revisions`
+	for range 2 {
+		require.NoError(t, schema.NewControlConfigurationGuardSchema().Migrate(db))
+	}
+	const raised = `SET LOCAL default_transaction_isolation='repeatable read'`
+	tx := db.Begin()
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec(`DROP TRIGGER dc_enforce_configuration_control ON `+revisions).Error)
+	require.NoError(t, tx.Exec(raised).Error)
+	require.ErrorContains(t, schema.NewControlConfigurationGuardSchema().Migrate(tx), `default_transaction_isolation is "repeatable read"`)
+	var installed int64
+	require.NoError(t, tx.Raw(`SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgname='dc_enforce_configuration_control'`).Scan(&installed).Error)
+	require.Zero(t, installed)
+	require.NoError(t, tx.Rollback().Error)
+
+	for _, plant := range []string{
+		raised,
+		`CREATE RULE reroute AS ON INSERT TO ` + revisions + ` DO ALSO NOTHING`,
+		`CREATE TABLE "device-management".revision_child () INHERITS (` + revisions + `)`,
+		`ALTER TABLE ` + revisions + ` DISABLE TRIGGER dc_enforce_configuration_control`,
+		`DROP TRIGGER dc_enforce_configuration_control ON ` + revisions,
+	} {
+		tx := db.Begin()
+		require.NoError(t, schema.CheckControlGuardV20(tx))
+		require.NoError(t, tx.Exec(plant).Error, plant)
+		require.Error(t, schema.CheckControlGuardV20(tx), plant)
+		require.NoError(t, tx.Rollback().Error)
+	}
+}
+
+func TestClaimsV20DMReleaseProofAndProjectionLoss(t *testing.T) {
+	api, ctx, tenant := controlPG(t)
+	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	for _, table := range []string{"control_activation_releases", "control_admission_policies", "control_activation_identities", ""} {
+		tx := db.Begin()
+		if table != "" {
+			require.NoError(t, tx.Exec(`DELETE FROM "device-management".`+table+` WHERE tenant_id=?`, tenant).Error)
+			require.NoError(t, tx.Exec("SELECT set_config('devicechain.control_write',?,true)", "17:3:"+tenant).Error)
+		}
+		require.Equal(t, "DCC01", rdb.SQLState(protocolTx(t, tx, true, func(tx *gorm.DB) error {
+			return tx.Exec(`UPDATE "device-management".entity_attributes SET value='old' WHERE tenant_id=? AND scope='SHARED'`, tenant).Error
+		})))
+		require.NoError(t, tx.Rollback().Error)
+	}
 }
 
 func TestClaimsWriterAndCleanupOnPostgres(t *testing.T) {
@@ -222,7 +538,10 @@ func TestClaimsWriterAndCleanupOnPostgres(t *testing.T) {
 	require.NoError(t, err)
 	forceClaimsWriter(t, tenant)
 	db := api.RDB.DB(core.WithSystemContext(ctx))
-	tx := asRunnerTx(enforcingGuardTx(t, db, tenant).WithContext(ctx))
+	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+	raw := db.Begin()
+	defer raw.Rollback()
+	tx := asRunnerTx(raw.WithContext(ctx))
 	write := func(kind control.Kind) error {
 		value := "changed"
 		_, err := api.applyAttributePatchTx(ctx, tx, "device", id, AttributePatch{
@@ -244,12 +563,12 @@ func TestClaimsWriterAndCleanupOnPostgres(t *testing.T) {
 	require.NoError(t, tx.Exec(clearMarker).Error)
 	require.NoError(t, tx.Exec("DELETE FROM devices WHERE id = ? AND tenant_id = ?", orphan, tenant).Error)
 	require.NoError(t, markAttributeOrphanSweep(tx))
-	n, err := deleteAttributeOrphanBatch(tx, "entity_attributes")
+	n, err := api.deleteAttributeOrphanBatch(tx, api.RDB.EvidencePlacementOf(ctx), "entity_attributes")
 	require.NoError(t, err)
 	require.EqualValues(t, 1, n)
 	require.NoError(t, tx.Exec(clearMarker).Error)
 	require.NoError(t, refuseDeleteOfGateway(tx, id))
-	require.NoError(t, deleteEntityAttributesOnTx(tx, entity.TypeDevice, id))
+	require.NoError(t, api.deleteEntityAttributesOnTx(tx, api.RDB.EvidencePlacementOf(ctx), entity.TypeDevice, id))
 	var left int64
 	require.NoError(t, tx.Unscoped().Model(&EntityAttribute{}).Where("entity_id IN ?", []uint{id, orphan}).Count(&left).Error)
 	require.Zero(t, left)
@@ -257,7 +576,99 @@ func TestClaimsWriterAndCleanupOnPostgres(t *testing.T) {
 
 func assertDeviceControlGuardCatalog(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	state, err := schema.DeviceGuardV118().Inspect(db)
-	require.NoError(t, err)
-	require.Equal(t, controljournal.GuardArmed, state)
+	require.NoError(t, schema.CheckControlGuardV20(db))
+}
+
+// Readiness reports a damaged guard as a state beside the rest of the owner's
+// evidence, and an absent trigger as MISSING. The activation rig plants the
+// first two defects in a live instance.
+func TestClaimsV20DMReadinessNamesTheGuard(t *testing.T) {
+	api, ctx, tenant := controlPG(t)
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	const table = `"device-management".entity_attributes`
+	const revisions = `"device-management".device_configuration_revisions`
+	var installed []string
+	require.NoError(t, db.Raw(`SELECT tgname FROM pg_catalog.pg_trigger WHERE tgrelid IN ('`+table+`'::regclass, '`+revisions+`'::regclass) AND NOT tgisinternal`).Scan(&installed).Error)
+	// The route inventory remains independent of the new statement guards.
+	require.NoError(t, schema.CheckControlWriterAdmission(db))
+	want := append([]string(nil), deviceGuardTriggers...)
+	for range 2 {
+		want = append(want, "dc_admit_control_writer")
+	}
+	require.ElementsMatch(t, installed, want)
+	for _, tc := range []struct{ plant, restore, want string }{
+		{"", "", controljournal.GuardArmed},
+		{`ALTER TRIGGER dc_enforce_control_write ON ` + table + ` RENAME TO renamed`,
+			`ALTER TRIGGER renamed ON ` + table + ` RENAME TO dc_enforce_control_write`, controljournal.GuardMissing},
+		{`ALTER TABLE ` + table + ` ENABLE TRIGGER dc_enforce_control_write`,
+			`ALTER TABLE ` + table + ` ENABLE ALWAYS TRIGGER dc_enforce_control_write`, controljournal.GuardIncorrect},
+		{`ALTER TRIGGER dc_enforce_configuration_control ON ` + revisions + ` RENAME TO renamed`,
+			`ALTER TRIGGER renamed ON ` + revisions + ` RENAME TO dc_enforce_configuration_control`, controljournal.GuardMissing},
+		{`ALTER TABLE ` + revisions + ` ENABLE TRIGGER dc_enforce_configuration_control`,
+			`ALTER TABLE ` + revisions + ` ENABLE ALWAYS TRIGGER dc_enforce_configuration_control`, controljournal.GuardIncorrect},
+		{`ALTER TABLE "device-management".control_activation_releases ALTER COLUMN binding_hash DROP NOT NULL`,
+			`ALTER TABLE "device-management".control_activation_releases ALTER COLUMN binding_hash SET NOT NULL`, controljournal.GuardIncorrect},
+	} {
+		if tc.plant != "" {
+			require.NoError(t, db.Exec(tc.plant).Error)
+		}
+		// A new journal carries no spacing from the previous read.
+		api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
+		got, err := api.ControlReadiness(ctx, tenant)
+		refused := api.CheckRelease(ctx)
+		if tc.restore != "" {
+			require.NoError(t, db.Exec(tc.restore).Error)
+		}
+		require.NoError(t, err, tc.plant)
+		require.Equal(t, tc.want, got.Guard, tc.plant)
+		if tc.want == controljournal.GuardArmed {
+			require.ErrorContains(t, refused, "not excluded: ", "an armed guard goes on to the routes")
+		} else {
+			require.ErrorContains(t, refused, "guard "+tc.want, tc.plant)
+		}
+		require.NotEmpty(t, got.Floor, "the evidence read after the guard is kept")
+	}
+}
+
+// A database failure during the inspection stays an error, which the census
+// reports as unavailable store evidence. It must never read as a damaged guard.
+func TestClaimsV20DMReadinessKeepsDatabaseFailures(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	role := fmt.Sprintf("dcready%d", time.Now().UnixNano())
+	require.NoError(t, db.Exec(`CREATE ROLE `+role).Error)
+	t.Cleanup(func() { require.NoError(t, db.Exec(`DROP ROLE `+role).Error) })
+	for _, tc := range []struct {
+		name, state string
+		plant       func(*gorm.DB) error
+	}{
+		{"permission denied", "42501", func(tx *gorm.DB) error {
+			require.NoError(t, tx.Exec(`SET LOCAL ROLE `+role).Error)
+			return schema.CheckControlGuardV20(tx)
+		}},
+		{"statement timeout", "57014", func(tx *gorm.DB) error {
+			require.NoError(t, tx.Exec(`SET LOCAL statement_timeout = 20`).Error)
+			return tx.Exec(`SELECT pg_sleep(5)`).Error
+		}},
+		{"connection lost", "", func(tx *gorm.DB) error {
+			var pid int
+			require.NoError(t, tx.Raw(`SELECT pg_backend_pid()`).Scan(&pid).Error)
+			require.NoError(t, db.Exec(`SELECT pg_terminate_backend(?, 5000)`, pid).Error)
+			return schema.CheckControlGuardV20(tx)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := db.Begin()
+			require.NoError(t, tx.Error)
+			defer tx.Rollback()
+			failed := tc.plant(tx)
+			require.Error(t, failed)
+			if tc.state != "" {
+				require.Equal(t, tc.state, rdb.SQLState(failed))
+			}
+			state, err := controljournal.SuccessorGuardState(tx, controljournal.DeviceManagement, deviceGuardTriggers, failed)
+			require.ErrorIs(t, err, failed)
+			require.Empty(t, state)
+		})
+	}
 }

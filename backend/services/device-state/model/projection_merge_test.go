@@ -71,8 +71,11 @@ func TestABatchWritesEveryExistingDeviceStateInOneStatement(t *testing.T) {
 	if err := countedApi(api, counter).MergeProjectionBatch(context.Background(), updates); err != nil {
 		t.Fatalf("batch: %v", err)
 	}
-	if all, marked := counter.Counts(); all != 6 || marked != 6 {
-		t.Errorf("the batch sent %d statements (%d on device_states); want 6 (2 lock reads, 2 inserts, 2 write-backs)", all, marked)
+	// The tenant whose batch created rows (acme) reads its new devices' pending ownership once,
+	// in one statement; beta's batch created none and does not.
+	if all, marked := counter.Counts(); all != 7 || marked != 6 {
+		t.Errorf("the batch sent %d statements (%d on device_states); want 7 (2 lock reads, 2 inserts, "+
+			"2 write-backs, 1 pending-ownership read)", all, marked)
 	}
 	assertAllAt(t, api, updates, t1, 22)
 }
@@ -100,10 +103,27 @@ func TestADataOnlyBatchWritesEveryDeviceStateInOneStatementPerTenant(t *testing.
 	if err := countedApi(api, counter).MergeProjectionBatch(context.Background(), updates); err != nil {
 		t.Fatalf("batch: %v", err)
 	}
-	if all, marked := counter.Counts(); all != 2 || marked != 2 {
-		t.Errorf("the batch sent %d statements (%d on device_states); want 2 (one heartbeat upsert per tenant)", all, marked)
+	if all, marked := counter.Counts(); all != 3 || marked != 2 {
+		t.Errorf("the batch sent %d statements (%d on device_states); want 3 (one heartbeat upsert per tenant, "+
+			"and one pending-ownership read for the tenant whose batch created rows)", all, marked)
 	}
 	assertAllAt(t, api, updates, t1, 22)
+
+	// THE ORDINARY BATCH: every device already has its row, so the upsert inserts nothing and
+	// the batch is the heartbeat upsert per tenant and nothing else — no pending-ownership
+	// statement, no read.
+	t2 := t1.Add(time.Minute)
+	for i := range updates {
+		updates[i].OccurredAt = t2
+	}
+	counter.Reset()
+	if err := countedApi(api, counter).MergeProjectionBatch(context.Background(), updates); err != nil {
+		t.Fatalf("ordinary batch: %v", err)
+	}
+	if all, marked := counter.Counts(); all != 2 || marked != 2 {
+		t.Errorf("an ordinary batch sent %d statements (%d on device_states); want 2 (one heartbeat upsert per tenant)", all, marked)
+	}
+	assertAllAt(t, api, updates, t2, 22)
 }
 
 // assertAllAt asserts every update's device holds last activity at, under its own tenant, and
@@ -374,15 +394,11 @@ func TestTheHeartbeatUpsertListsItsRowsInTokenOrder(t *testing.T) {
 	// order the server walks them, which on PostgreSQL is the order the arrays are unnested.
 	const tokenAt = 3
 	stride := len(deviceStateColumns) + 1
-	if err := api.RDB.Database.Callback().Raw().Before("gorm:raw").Register("test:values_order", func(tx *gorm.DB) {
-		if writesDeviceStates(tx) {
-			for i := tokenAt; i < len(tx.Statement.Vars); i += stride {
-				seen = append(seen, tx.Statement.Vars[i].(string))
-			}
+	beforeDeviceStatesWrite(t, api.RDB.Database, "test:values_order", func(tx *gorm.DB) {
+		for i := tokenAt; i < len(tx.Statement.Vars); i += stride {
+			seen = append(seen, tx.Statement.Vars[i].(string))
 		}
-	}); err != nil {
-		t.Fatalf("register callback: %v", err)
-	}
+	})
 	var updates []ProjectionUpdate
 	for i := 31; i >= 0; i-- {
 		updates = append(updates, data("acme", fmt.Sprintf("dev-%02d", i), t0))
@@ -410,13 +426,9 @@ func TestTheHeartbeatUpsertKeepsTheTenantRules(t *testing.T) {
 		t.Fatalf("a heartbeat upsert with no tenant in context returned %v; want core.ErrNoTenant", err)
 	}
 	var sql string
-	if err := api.RDB.Database.Callback().Raw().After("gorm:raw").Register("test:upsert_sql", func(tx *gorm.DB) {
-		if writesDeviceStates(tx) {
-			sql = tx.Statement.SQL.String()
-		}
-	}); err != nil {
-		t.Fatalf("register callback: %v", err)
-	}
+	beforeDeviceStatesWrite(t, api.RDB.Database, "test:upsert_sql", func(tx *gorm.DB) {
+		sql = tx.Statement.SQL.String()
+	})
 	if err := api.MergeProjectionBatch(context.Background(), updates); err != nil {
 		t.Fatalf("batch: %v", err)
 	}

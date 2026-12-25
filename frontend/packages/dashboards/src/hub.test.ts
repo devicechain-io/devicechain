@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DashboardHub, type DeviceResolver } from './hub';
-import type { MeasurementSample } from './types';
+import type { DatasourceSelector, MeasurementSample } from './types';
 
 // A controllable fake of the SDK's subscribe(): every call records the device token
 // it was opened for and its sink, so a test can push samples into a stream and
@@ -139,6 +139,24 @@ describe('DashboardHub', () => {
     expect(sink.error).toHaveBeenCalledTimes(1);
     expect((sink.error.mock.calls[0][0] as Error).message).toContain('not supported yet');
     expect(hub.openStreamCount).toBe(0);
+  });
+
+  // A fleet total is read by fleetLatest, never streamed or resolved to devices. This is also the
+  // behavior of a viewer that predates the kind (it knows no 'fleet', so it lands here): it ends in an
+  // error the card shows, never in a figure read as if the target were one device.
+  it('refuses a fleet selector as a stream and as buckets, in words, opening nothing', async () => {
+    const hub = new DashboardHub({ resolver: newResolver() });
+    const sink = { next: vi.fn(), error: vi.fn() };
+    const fleet: DatasourceSelector = { kind: 'fleet', target: { kind: 'group', token: 'tanks' }, measurements: ['fuel'] };
+
+    hub.subscribeWidget(fleet, sink);
+    await flush();
+    expect(sink.error).toHaveBeenCalledTimes(1);
+    expect((sink.error.mock.calls[0][0] as Error).message).toContain("selector kind 'fleet' is not supported yet");
+    expect(sink.next).not.toHaveBeenCalled();
+    expect(hub.openStreamCount).toBe(0);
+
+    await expect(hub.bucketMeasurements(fleet, { startTime: '2026-12-19T09:00:00Z', endTime: '2026-12-19T10:00:00Z', bucketSeconds: 60 } as never)).rejects.toThrow('not supported yet');
   });
 
   it('evicts a stream whose upstream errors so the next subscriber reopens it', async () => {

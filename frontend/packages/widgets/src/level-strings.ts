@@ -7,7 +7,7 @@
 // adds a runtime later replaces exactly this file. Option labels are translated in the
 // console's catalogs, not here.
 
-import { viewerLocale } from '@devicechain/widget-sdk';
+import { viewerLocale, type SeverityLevel } from '@devicechain/widget-sdk';
 
 export interface LevelStrings {
   // No sample for the bound measurement yet.
@@ -59,4 +59,16 @@ export const LEVEL_STRINGS: Record<'en' | 'es' | 'zh-CN', LevelStrings> = {
 export function levelStrings(locale: string | undefined = viewerLocale()): LevelStrings {
   const language = locale?.toLowerCase().split('-')[0];
   return language === 'es' ? LEVEL_STRINGS.es : language === 'zh' ? LEVEL_STRINGS['zh-CN'] : LEVEL_STRINGS.en;
+}
+
+const BAND_NAMES: Record<'en' | 'de' | 'es' | 'zh', Record<SeverityLevel, string>> = {
+  en: { normal: 'Normal', warning: 'Warning', minor: 'Minor', major: 'Major', critical: 'Critical' },
+  de: { normal: 'Normal', warning: 'Warnung', minor: 'Geringfügig', major: 'Schwerwiegend', critical: 'Kritisch' },
+  es: { normal: 'Normal', warning: 'Advertencia', minor: 'Menor', major: 'Mayor', critical: 'Crítica' },
+  zh: { normal: '正常', warning: '警告', minor: '轻微', major: '严重', critical: '危急' },
+};
+
+export function hotspotBandName(level: SeverityLevel): string {
+  const language = viewerLocale()?.toLowerCase().split('-')[0];
+  return BAND_NAMES[language === 'de' || language === 'es' || language === 'zh' ? language : 'en'][level];
 }

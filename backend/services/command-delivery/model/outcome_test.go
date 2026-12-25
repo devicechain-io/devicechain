@@ -65,8 +65,8 @@ func TestEveryTerminatingWriterStampsItsOutcome(t *testing.T) {
 			}},
 		{"answer dead-lettered", CommandFailed, OutcomeUnknown,
 			func(t *testing.T, api *Api, ctx context.Context) string {
-				claimed(t, api, ctx, "lost")
-				if ok, err := api.MarkResponseLost(ctx, "lost"); err != nil || !ok {
+				_, nonce := claimed(t, api, ctx, "lost")
+				if ok, err := api.MarkResponseLost(ctx, LostResponse{Token: "lost", Responder: "d", DispatchNonce: nonce}); err != nil || !ok {
 					t.Fatalf("MarkResponseLost: ok=%v err=%v", ok, err)
 				}
 				return "lost"

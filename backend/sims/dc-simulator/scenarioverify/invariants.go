@@ -4,6 +4,7 @@
 package scenarioverify
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -18,6 +19,9 @@ type Invariant struct {
 	Name   string `json:"name"`
 	Passed bool   `json:"passed"`
 	Detail string `json:"detail"`
+	// Inconclusive marks a failed check whose only fault is evidence the platform could not read; the rig
+	// reruns that run a bounded number of times. It is never a pass.
+	Inconclusive bool `json:"inconclusive,omitempty"`
 	// Control names the planted defect that must turn this invariant red, for the rig.
 	Control string `json:"control"`
 }
@@ -91,6 +95,8 @@ func Evaluate(o Observations) []Invariant {
 		inv := Invariant{Name: c.name, Passed: true, Control: Controls[c.name]}
 		if err := c.fn(o); err != nil {
 			inv.Passed, inv.Detail = false, err.Error()
+			var gap *evidenceGapError
+			inv.Inconclusive = errors.As(err, &gap)
 		} else {
 			inv.Detail = "holds"
 		}

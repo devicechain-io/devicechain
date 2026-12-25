@@ -103,13 +103,16 @@ func TestGeneratePrintsTheStampAndItsDigest(t *testing.T) {
 	}
 }
 
-// check-bridge accepts exactly what dcctl's own decoder accepts for the approved bridge, so a
-// stamp the release workflow's pattern lets through but dcctl would reject fails the release.
+// check-bridge refuses every stamp dcctl's own decoder would refuse, so a stamp the release
+// workflow's pattern lets through but dcctl would reject fails the release. It is stricter than
+// the decoder in one way: it takes only a schema 2 manifest. It checks shape, not provenance:
+// it does not authenticate the stamp against the signed v1.18 release.
 func TestCheckBridgeDecodesAsDcctlDoes(t *testing.T) {
 	dir := t.TempDir()
 	for name, ref := range map[string]string{
-		"operator": "ghcr.io/devicechain-io/operator@sha256:" + strings.Repeat("a", 64),
-		"chart":    "ghcr.io/devicechain-io/charts/devicechain@sha256:" + strings.Repeat("b", 64),
+		"operator":    "ghcr.io/devicechain-io/operator@sha256:" + strings.Repeat("a", 64),
+		"chart":       "ghcr.io/devicechain-io/charts/devicechain@sha256:" + strings.Repeat("b", 64),
+		"fleet-chart": "ghcr.io/devicechain-io/charts/devicechain-fleet@sha256:" + strings.Repeat("f", 64),
 	} {
 		if err := os.MkdirAll(filepath.Join(dir, "ref-"+name), 0o755); err != nil {
 			t.Fatal(err)
@@ -118,12 +121,41 @@ func TestCheckBridgeDecodesAsDcctlDoes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	sign := `[{"artifact":"operator","path":"operator","kind":"image"},
+		{"artifact":"fleet-chart","path":"charts/devicechain-fleet","kind":"chart"},
+		{"artifact":"chart","path":"charts/devicechain","kind":"chart"}]`
+	generate := func(extra ...string) string {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		args := append([]string{"generate", "--release", "v1.18.2", "--registry", "ghcr.io/devicechain-io",
+			"--sign", sign, "--refs", dir}, extra...)
+		if err := run(args, &out, &errOut); err != nil {
+			t.Fatal(err)
+		}
+		stamp, _, _ := strings.Cut(strings.TrimPrefix(out.String(), "DC_RELEASE_MANIFEST="), "\n")
+		return stamp
+	}
 	var out, errOut bytes.Buffer
-	if err := run([]string{"generate", "--release", "v1.18.2", "--registry", "ghcr.io/devicechain-io",
-		"--sign", `[{"artifact":"operator","path":"operator","kind":"image"},{"artifact":"chart","path":"charts/devicechain","kind":"chart"}]`, "--refs", dir}, &out, &errOut); err != nil {
+
+	// Negative control: a schema 1 bridge decodes as dcctl decodes it, but would take
+	// tag-only images past v2 entry's platform-index checks, so the bridge boundary refuses it.
+	if err := run([]string{"check-bridge", "v1.18.2:" + generate()}, &out, &errOut); err == nil ||
+		!strings.Contains(err.Error(), "schema 1") {
+		t.Errorf("a schema 1 bridge stamp: err = %v", err)
+	}
+
+	index := []byte(fmt.Sprintf(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[
+		{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:%s","size":1234,"platform":{"os":"linux","architecture":"amd64"}},
+		{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:%s","size":1234,"platform":{"os":"linux","architecture":"arm64"}}
+	]}`, strings.Repeat("c", 64), strings.Repeat("e", 64)))
+	indexDigest := fmt.Sprintf("sha256:%x", sha256.Sum256(index))
+	if err := os.WriteFile(filepath.Join(dir, "ref-operator", "ref.txt"), []byte("ghcr.io/devicechain-io/operator@"+indexDigest+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	stamp, _, _ := strings.Cut(strings.TrimPrefix(out.String(), "DC_RELEASE_MANIFEST="), "\n")
+	if err := os.WriteFile(filepath.Join(dir, "ref-operator", "index.json"), index, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stamp := generate("--require-indexes")
 	if err := run([]string{"check-bridge", "v1.18.2:" + stamp}, &out, &errOut); err != nil {
 		t.Fatalf("a valid bridge stamp was refused: %v", err)
 	}

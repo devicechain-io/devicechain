@@ -802,6 +802,8 @@ spec:
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
+    deprecated: true
+    deprecationWarning: Instance v1beta1 is deprecated. Use core.devicechain.io/v1.
     name: v1beta1
     schema:
       openAPIV3Schema:

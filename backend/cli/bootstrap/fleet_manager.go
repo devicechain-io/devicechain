@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"regexp"
 	"strings"
 
@@ -19,16 +20,19 @@ import (
 	"helm.sh/helm/v3/pkg/cli"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/releaseutil"
-	"helm.sh/helm/v3/pkg/storage/driver"
+	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/yaml"
 )
 
-// `dcctl fleet-manager` puts the Preview fleet manager on a management cluster and takes it off
+// `dcctl fleet-manager` puts the fleet manager on a management cluster and takes it off
 // again. It installs the embedded devicechain-fleet chart (deploy/helm/devicechain-fleet) as ONE
 // Helm release with a fixed name, in a namespace of its own, and nothing else: it never touches
 // the operator `dcctl install` manages, an instance, or OpenTofu.
@@ -92,6 +96,9 @@ type FleetManagerUninstallOptions struct {
 func ValidateFleetManagerTarget(kubeContext, namespace string) error {
 	if strings.TrimSpace(kubeContext) == "" {
 		return errors.New("--kube-context is required: name the management cluster's context explicitly")
+	}
+	if strings.HasPrefix(namespace, instanceNamespacePrefix) {
+		return fmt.Errorf("--namespace %q is reserved for instances", namespace)
 	}
 	if len(namespace) > 63 || !fleetNamespaceRE.MatchString(namespace) {
 		return fmt.Errorf("--namespace %q is not a valid namespace name (a DNS label of at most 63 characters)", namespace)
@@ -184,6 +191,8 @@ type fleetClusterState interface {
 	crd(ctx context.Context) (present bool, unusable string, err error)
 	// fleetManager reports the cluster's FleetManager record, if any.
 	fleetManager(ctx context.Context) (fleetManagerRecord, error)
+	checkNamespace(context.Context, string) error
+	providerOperation(context.Context, string) (providerOperation, error)
 }
 
 // fleetManagerRecord is the cluster's FleetManager and the Helm release that owns it, read from
@@ -244,18 +253,111 @@ func (c dynamicFleetCluster) fleetManager(ctx context.Context) (fleetManagerReco
 
 // fleetHelmConfig is a Helm action configuration whose release storage is the fleet manager's
 // namespace. Not helmActionConfig: that one is fixed to the instance releases' namespace.
-func fleetHelmConfig(kubeContext, namespace string) (*action.Configuration, error) {
-	if _, err := RestConfig(kubeContext); err != nil {
-		return nil, err
-	}
+func fleetHelmConfig(ctx context.Context, kubeContext, namespace string, target *rest.Config, claim *fleetObserverClaim) (*action.Configuration, error) {
 	settings := cli.New()
 	settings.KubeContext = kubeContext
 	settings.SetNamespace(namespace)
 	cfg := new(action.Configuration)
-	if err := cfg.Init(settings.RESTClientGetter(), namespace, "secret", func(string, ...interface{}) {}); err != nil {
+	flags := settings.RESTClientGetter().(*genericclioptions.ConfigFlags)
+	wrap := flags.WrapConfigFn
+	flags.WrapConfigFn = func(*rest.Config) *rest.Config {
+		// Helm must reach the same cluster as the lease, even when Helm's
+		// environment or a later kubeconfig read points to a different API server.
+		config := rest.CopyConfig(target)
+		if wrap != nil {
+			config = wrap(config)
+		}
+		config.Wrap(func(rt http.RoundTripper) http.RoundTripper { return observerTransport{rt, ctx, claim} })
+		return config
+	}
+	if err := cfg.Init(flags, namespace, "secret", func(string, ...interface{}) {}); err != nil {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+func withFleetObserverClaim(ctx context.Context, typed kubernetes.Interface, kubeContext, namespace string, dryRun bool,
+	out io.Writer, run func(context.Context, *fleetObserverClaim) error) (result error) {
+	if dryRun {
+		return run(ctx, nil)
+	}
+	ns, err := operator.Namespace()
+	if err != nil {
+		return err
+	}
+	namespaces := typed.CoreV1().Namespaces()
+	_, err = namespaces.Get(ctx, ns, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		_, err = namespaces.Create(ctx, &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{})
+		if apierrors.IsForbidden(err) {
+			fmt.Fprintf(out, "Operator namespace %s is missing and this account cannot create it. Proceeding without a dcctl claim.\n", ns)
+			return run(ctx, nil)
+		}
+		if err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("creating namespace %s: %w", ns, err)
+		}
+	} else if err != nil && !apierrors.IsForbidden(err) {
+		return fmt.Errorf("reading namespace %s: %w", ns, err)
+	}
+	claim, err := acquireClaim(ctx, typed, ns, "", kubeContext, nil, sleepCtx)
+	if err != nil {
+		return err
+	}
+	observer := &fleetObserverClaim{Claim: claim}
+	defer func() {
+		observer.mu.Lock()
+		keep := observer.inFlight != 0 || observer.uncertain
+		observer.mu.Unlock()
+		var lost error
+		if keep {
+			claim.stopRenewing()
+			check, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimRenewInterval)
+			defer cancel()
+			lost = claim.ConfirmHeld(check)
+			fmt.Fprintln(out, "A Helm write may still have taken effect. This run did not remove the fleet observer claim.")
+		} else if err := claim.ReleaseHeld(ctx); errors.Is(err, errClaimNotHeld) {
+			lost = fmt.Errorf("%w: %v", ErrClaimLost, err)
+		} else if err != nil {
+			fmt.Fprintf(out, "Could not release the fleet observer claim (%v). Rerun the same dcctl fleet-manager command to check for expiry.\n", err)
+		}
+		if observed := claim.cachedLoss(); observed != nil {
+			lost = observed
+		}
+		if lost != nil {
+			result = errors.Join(result, fmt.Errorf("fleet observer claim could not be confirmed: %w", lost))
+		}
+		if keep || lost != nil {
+			fmt.Fprintf(out, "Run `helm history %s` with --namespace and --kube-context for namespace %q and context %q. "+
+				"Check the release before rerunning the same dcctl fleet-manager command.\n", FleetManagerReleaseName, namespace, kubeContext)
+		}
+	}()
+	if err := claim.renew(ctx, true); err != nil {
+		return fmt.Errorf("renewing the fleet observer claim before Helm: %w", err)
+	}
+	return run(ctx, observer)
+}
+
+func runFleetObserver(ctx context.Context, kubeContext, namespace string, dryRun bool, out io.Writer,
+	run func(context.Context, *action.Configuration, dynamicFleetCluster) error) error {
+	target, err := RestConfig(kubeContext)
+	if err != nil {
+		return err
+	}
+	dyn, err := dynamic.NewForConfig(target)
+	if err != nil {
+		return err
+	}
+	typed, err := kubernetes.NewForConfig(target)
+	if err != nil {
+		return err
+	}
+	return withFleetObserverClaim(ctx, typed, kubeContext, namespace, dryRun, out, func(work context.Context, claim *fleetObserverClaim) error {
+		cfg, err := fleetHelmConfig(work, kubeContext, namespace, target, claim)
+		if err != nil {
+			return err
+		}
+		return run(work, cfg, dynamicFleetCluster{dyn})
+	})
 }
 
 // InstallFleetManager installs the fleet manager, or upgrades the release it already owns.
@@ -274,15 +376,9 @@ func InstallFleetManager(ctx context.Context, opts FleetManagerInstallOptions, o
 	if err != nil {
 		return err
 	}
-	cfg, err := fleetHelmConfig(opts.KubeContext, opts.Namespace)
-	if err != nil {
-		return err
-	}
-	dyn, _, _, err := kubeClients(opts.KubeContext)
-	if err != nil {
-		return err
-	}
-	return installFleetManager(ctx, cfg, dynamicFleetCluster{dyn}, ch, img, opts, out)
+	return runFleetObserver(ctx, opts.KubeContext, opts.Namespace, opts.DryRun, out, func(work context.Context, cfg *action.Configuration, cluster dynamicFleetCluster) error {
+		return installFleetManager(work, cfg, cluster, ch, img, opts, out)
+	})
 }
 
 func installFleetManager(ctx context.Context, cfg *action.Configuration, cluster fleetClusterState,
@@ -300,9 +396,10 @@ func installFleetManager(ctx context.Context, cfg *action.Configuration, cluster
 	if err := requireOwnFleetManager(fm, opts.Namespace); err != nil {
 		return err
 	}
-	last, err := cfg.Releases.Last(FleetManagerReleaseName)
-	if err != nil && !errors.Is(err, driver.ErrReleaseNotFound) {
-		return fmt.Errorf("reading release %s in namespace %s: %w", FleetManagerReleaseName, opts.Namespace, err)
+	snapshot, err := guardObserver(ctx, cluster, cfg, opts.Namespace, "upgrade", opts.DryRun)
+	last := snapshot.latest
+	if err != nil {
+		return err
 	}
 	vals := fleetValues(img)
 	verb := "install"
@@ -316,9 +413,17 @@ func installFleetManager(ctx context.Context, cfg *action.Configuration, cluster
 			"holds no such release; remove the FleetManager by hand after checking nothing else manages it",
 			fleetManagerObjectName, fm.ReleaseName, fm.ReleaseNamespace)
 	}
-	fmt.Fprintln(out, "Preview: the fleet manager is observation-only; it holds no credentials and changes no instance.")
+	fmt.Fprintln(out, "The fleet manager is observation-only; it holds no credentials and changes no instance.")
 	fmt.Fprintf(out, "Fleet manager %s: release %s in namespace %s, image %s\n", verb, FleetManagerReleaseName, opts.Namespace, img.ref())
 
+	beforeHelm := func() error {
+		if !opts.DryRun {
+			if err := cluster.checkNamespace(ctx, opts.Namespace); err != nil {
+				return err
+			}
+		}
+		return recheckObserver(ctx, cluster, cfg, opts.Namespace, snapshot, opts.DryRun)
+	}
 	var rel *release.Release
 	if last == nil {
 		inst := action.NewInstall(cfg)
@@ -332,11 +437,17 @@ func installFleetManager(ctx context.Context, cfg *action.Configuration, cluster
 		// run, so the FleetManager kind cannot be mapped against a cluster that lacks it yet.
 		// The cluster reads above already ran against the real cluster.
 		inst.ClientOnly = opts.DryRun
+		if err := beforeHelm(); err != nil {
+			return err
+		}
 		rel, err = inst.RunWithContext(ctx, ch, vals)
 	} else {
-		upg := newHelmUpgrade(cfg, opts.Namespace)
+		upg := newHelmUpgrade(pinObserver(cfg, snapshot), opts.Namespace)
 		upg.Wait = !opts.DryRun && !opts.noWait
 		upg.DryRun = opts.DryRun
+		if err := beforeHelm(); err != nil {
+			return err
+		}
 		rel, err = upg.RunWithContext(ctx, FleetManagerReleaseName, ch, vals)
 	}
 	if err != nil {
@@ -352,6 +463,24 @@ func installFleetManager(ctx context.Context, cfg *action.Configuration, cluster
 	fmt.Fprintf(out, "Fleet manager ready: release %s revision %d in namespace %s.\n", rel.Name, rel.Version, rel.Namespace)
 	fmt.Fprintln(out, "The pod's readiness shows the observer is running; it is not evidence of any fleet operation.")
 	return nil
+}
+
+func fleetProviderEnabled(rel *release.Release) bool {
+	if rel == nil {
+		return false
+	}
+	for _, name := range []string{"provider", "providerIdentity"} {
+		vals, _ := rel.Config[name].(map[string]interface{})
+		enabled, set := vals["enabled"].(bool)
+		if !set && rel.Chart != nil {
+			defaults, _ := rel.Chart.Values[name].(map[string]interface{})
+			enabled, _ = defaults["enabled"].(bool)
+		}
+		if enabled {
+			return true
+		}
+	}
+	return false
 }
 
 // requireOwnFleetManager refuses a cluster whose FleetManager belongs to something other than
@@ -381,11 +510,15 @@ func upgradableFleetRelease(last *release.Release, tag string) error {
 	if last.Chart == nil || last.Chart.Metadata == nil {
 		return nil
 	}
-	deployed, okDeployed := parseRelease(last.Chart.Metadata.AppVersion)
+	current := last.Chart.Metadata.AppVersion
+	if tag := observerTag(last); tag != "" {
+		current = tag
+	}
+	deployed, okDeployed := parseRelease(current)
 	target, okTarget := parseRelease(tag)
 	if okDeployed && okTarget && deployed.compare(target) > 0 {
 		return fmt.Errorf("refusing to downgrade the fleet manager from %s to %s; use the dcctl for %s or later",
-			last.Chart.Metadata.AppVersion, tag, last.Chart.Metadata.AppVersion)
+			current, tag, current)
 	}
 	return nil
 }
@@ -425,15 +558,9 @@ func UninstallFleetManager(ctx context.Context, opts FleetManagerUninstallOption
 	if !opts.Yes {
 		return errors.New("uninstall removes the fleet manager's FleetManager record, Deployment and permissions; pass --yes to confirm")
 	}
-	cfg, err := fleetHelmConfig(opts.KubeContext, opts.Namespace)
-	if err != nil {
-		return err
-	}
-	dyn, _, _, err := kubeClients(opts.KubeContext)
-	if err != nil {
-		return err
-	}
-	return uninstallFleetManager(ctx, cfg, dynamicFleetCluster{dyn}, opts.Namespace, true, out)
+	return runFleetObserver(ctx, opts.KubeContext, opts.Namespace, false, out, func(work context.Context, cfg *action.Configuration, cluster dynamicFleetCluster) error {
+		return uninstallFleetManager(work, cfg, cluster, opts.Namespace, true, out)
+	})
 }
 
 func uninstallFleetManager(ctx context.Context, cfg *action.Configuration, cluster fleetClusterState, namespace string, wait bool, out io.Writer) error {
@@ -444,8 +571,12 @@ func uninstallFleetManager(ctx context.Context, cfg *action.Configuration, clust
 	if err := requireOwnFleetManager(fm, namespace); err != nil {
 		return err
 	}
-	last, err := cfg.Releases.Last(FleetManagerReleaseName)
-	if errors.Is(err, driver.ErrReleaseNotFound) {
+	snapshot, err := guardObserver(ctx, cluster, cfg, namespace, "uninstall", false)
+	last := snapshot.latest
+	if err != nil {
+		return err
+	}
+	if last == nil {
 		if fm.Present {
 			return fmt.Errorf("refusing to continue: FleetManager %q names release %s in namespace %s, which holds no such release",
 				fleetManagerObjectName, fm.ReleaseName, fm.ReleaseNamespace)
@@ -453,16 +584,17 @@ func uninstallFleetManager(ctx context.Context, cfg *action.Configuration, clust
 		fmt.Fprintf(out, "No fleet manager release in namespace %s; nothing to uninstall.\n", namespace)
 		return nil
 	}
-	if err != nil {
-		return fmt.Errorf("reading release %s in namespace %s: %w", FleetManagerReleaseName, namespace, err)
+	if c, ok := cluster.(dynamicFleetCluster); ok {
+		if err := c.noRetainedProvider(ctx, namespace); err != nil {
+			return err
+		}
 	}
-	if last.Info != nil && last.Info.Status.IsPending() {
-		return fmt.Errorf("refusing to continue: release %s in namespace %s is %s (revision %d); check it with `helm history %s -n %s`",
-			last.Name, namespace, last.Info.Status, last.Version, last.Name, namespace)
-	}
-	un := action.NewUninstall(cfg)
+	un := action.NewUninstall(pinObserver(cfg, snapshot))
 	un.Wait = wait
 	un.Timeout = helmTimeout
+	if err := recheckObserver(ctx, cluster, cfg, namespace, snapshot, false); err != nil {
+		return err
+	}
 	if _, err := un.Run(FleetManagerReleaseName); err != nil {
 		return fmt.Errorf("uninstalling release %s in namespace %s: %w", FleetManagerReleaseName, namespace, err)
 	}

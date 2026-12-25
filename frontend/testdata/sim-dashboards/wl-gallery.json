@@ -1872,6 +1872,34 @@
         "title": "Sensor state"
       },
       "type": "state-timeline"
+    },
+    {
+      "datasource": {
+        "kind": "fleet",
+        "measurements": [
+          "temperature"
+        ],
+        "target": {
+          "kind": "deviceType",
+          "token": "wl-sensor"
+        }
+      },
+      "id": "wl-fleet-total",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 3,
+          "mode": "grid",
+          "row": 76,
+          "rows": 3
+        }
+      },
+      "options": {
+        "precision": 1,
+        "stat": "sum",
+        "title": "Sensor temperatures, summed"
+      },
+      "type": "fleet-total"
     }
   ]
 }

@@ -64,7 +64,7 @@ const ID_LITERAL = new RegExp(`['"\`](${WIDGET_TYPES.join('|')})['"\`]`);
 // `isBuiltinWidgetId` is an id test by definition. (`createBuiltinWidgetRegistry` is not
 // here: building the default registry is composition, not dispatch.)
 const ID_KEYED =
-  /\b(WIDGET_TYPES|WIDGET_CHANNEL|WIDGET_BINDS_DATASOURCE|WIDGET_OPTIONS|WIDGET_REGISTRY|[A-Z]+_WIDGET_REGISTRY|WidgetType|BuiltinWidgetId|isBuiltinWidgetId|builtinWidgetDescriptors|builtinWidgetCatalog|numberOptionSpec|enumOptionValues)\b/;
+  /\b(WIDGET_TYPES|WIDGET_OPTIONS|WIDGET_REGISTRY|[A-Z]+_WIDGET_REGISTRY|WidgetType|BuiltinWidgetId|isBuiltinWidgetId|builtinWidgetDescriptors|builtinWidgetCatalog|numberOptionSpec|enumOptionValues)\b/;
 
 export function violations(source: string): string[] {
   const code = stripComments(source);
@@ -108,7 +108,7 @@ describe('the editor does not dispatch on built-in widget ids', () => {
   // fooled by a comment marker inside a string.
   it('can fail', () => {
     expect(violations("if (widget.type === 'alarm-table') return 1;")).toHaveLength(1);
-    expect(violations('const t = WIDGET_CHANNEL[widget.type];')).toHaveLength(1);
+    expect(violations('const t = WIDGET_OPTIONS[widget.type];')).toHaveLength(1);
     expect(violations('const c = builtinWidgetDescriptors[widget.type];')).toHaveLength(1);
     expect(violations('const R = ALARM_WIDGET_REGISTRY;')).toHaveLength(1);
     expect(violations('const r = createBuiltinWidgetRegistry();')).toEqual([]);

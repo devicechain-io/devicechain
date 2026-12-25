@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Meter } from '../../../packages/widgets/src/controls/base';
 import { useTranslation } from 'react-i18next';
 
 import type { Point, ShareWidget, SharedBoard } from './share-api';
@@ -20,8 +21,8 @@ export function SharedWidget({ widget, latest, history }: Props) {
 
   return (
     <>
-      {options.title && <h2>{options.title}</h2>}
-      {options.subtitle && <p>{options.subtitle}</p>}
+      {options.title && <h2 tabIndex={0} data-widget-frame-tooltip={options.title}>{options.title}</h2>}
+      {options.subtitle && <p tabIndex={0} data-widget-frame-tooltip={options.subtitle}>{options.subtitle}</p>}
       {options.label && <p>{options.label}</p>}
       {widget.type === 'label' && (
         <p className="share-label" style={{ textAlign: options.align === 'center' || options.align === 'right'
@@ -36,7 +37,7 @@ export function SharedWidget({ widget, latest, history }: Props) {
             {options.unit && <span>{options.unit}</span>}
           </p>
           {widget.type === 'gauge' && (
-            <meter aria-label={options.label || options.title || t('shareReading')} value={sample.value}
+            <Meter label={options.label || options.title || t('shareReading')} value={sample.value}
               min={min} max={max > min ? max : min + 1} />
           )}
         </>

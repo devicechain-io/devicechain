@@ -8,6 +8,7 @@ import { useAuth } from '@/auth/AuthProvider';
 import { FormDrawer } from '@/components/registry/FormDrawer';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { DateTimePicker } from '@/components/ui/date-time-field';
 import { FormField } from '@/components/ui/form-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -25,6 +26,7 @@ export default function StartMaintenanceDialog({ target, onClose, onDone }: {
   const { claims } = useAuth();
   const [preset, setPreset] = useState('60');
   const [custom, setCustom] = useState('');
+  const [customInvalid, setCustomInvalid] = useState(false);
   const [reason, setReason] = useState('');
   const [keys, setKeys] = useState<string[]>([]);
   const [bypass, setBypass] = useState('CRITICAL');
@@ -34,7 +36,7 @@ export default function StartMaintenanceDialog({ target, onClose, onDone }: {
   const end = preset === 'custom' ? Date.parse(custom) : now + Number(preset) * 60000;
   const broad = isBroad({ targets: [target], kind: 'ONE_SHOT', startTime: new Date(now).toISOString(), endTime: Number.isFinite(end) ? new Date(end).toISOString() : null });
   const allowed = hasAuthority(claims, 'alarm:write') && (!broad || hasAuthority(claims, 'notification:write'));
-  const valid = reason.trim() && validKeys(keys) && end > now && end - now <= 31 * 24 * HOUR;
+  const valid = reason.trim() && validKeys(keys) && (preset !== 'custom' || !customInvalid) && end > now && end - now <= 31 * 24 * HOUR;
   const submit = async () => {
     if (!allowed || !valid || busy) return;
     setBusy(true); setError(null);
@@ -53,7 +55,7 @@ export default function StartMaintenanceDialog({ target, onClose, onDone }: {
       {error && <ErrorBanner message={error} />}
       <SegmentedControl value={preset} onValueChange={setPreset} ariaLabel={t('duration')}
         options={PRESETS.map(value => ({ value, label: t(`preset${value}`) }))} />
-      {preset === 'custom' && <FormField label={t('endTime')} htmlFor="am-custom"><Input id="am-custom" type="datetime-local" value={custom} onChange={e => setCustom(e.target.value)} /></FormField>}
+      {preset === 'custom' && <FormField label={t('endTime')} htmlFor="am-custom"><DateTimePicker id="am-custom" value={custom} onChange={setCustom} onInvalidChange={setCustomInvalid} /></FormField>}
       <FormField label={t('reason')} htmlFor="am-reason"><Input id="am-reason" value={reason} onChange={e => setReason(e.target.value)} required /></FormField>
       <AlarmKeysEditor keys={keys} onChange={setKeys} />
       <SeverityField value={bypass} onChange={setBypass} />

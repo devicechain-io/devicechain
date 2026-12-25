@@ -1115,3 +1115,35 @@ func TestCaptureRedeliverySpendsOnlyWhenThePriorAttemptDidNot(t *testing.T) {
 		})
 	}
 }
+
+// The receipt time is the broker's, never when the message is processed (the append time here is
+// long past). A forwarded copy was received when the forwarder says it was accepted, not when the forwarder
+// wrote it: a reading of a replaced unit that waited in a backlog must not look newer than the
+// swap. Only an earlier time counts.
+func TestAForwardedCopyIsReceivedWhenItWasFirstAccepted(t *testing.T) {
+	wrote := time.Date(2026, 4, 1, 12, 2, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		stated string
+		want   time.Time
+	}{
+		"waited two minutes":  {wrote.Add(-2 * time.Minute).Format(time.RFC3339Nano), wrote.Add(-2 * time.Minute)},
+		"states a later time": {wrote.Add(time.Hour).Format(time.RFC3339Nano), wrote},
+		"unreadable":          {"soon", wrote},
+		"delayed in the stream, read at its append time": {"", wrote},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newCaptureHarness(t)
+			ack := &recordingAck{}
+			m := capturedMsgAt(hotSubject, validEvent, 1, wrote, ack)
+			if c.stated != "" {
+				m.Headers = map[string]string{messaging.HeaderDeviceAcceptedAt: c.stated}
+			}
+			h.source.handle(m)
+			require.True(t, ack.settled(t))
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			require.Len(t, h.events, 1)
+			require.True(t, c.want.Equal(h.events[0].ProcessedTime), "ProcessedTime %s, want %s", h.events[0].ProcessedTime, c.want)
+		})
+	}
+}

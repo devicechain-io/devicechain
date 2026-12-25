@@ -148,6 +148,12 @@ func checkpointMatches(cm *corev1.ConfigMap, binding map[string]string) bool {
 	return true
 }
 
+// An absent or invalid record calls for recovery guidance. An unreadable one
+// calls for checking access first. Keep the underlying API error for v2 callers.
+type invalidStorageCheckpoint struct{ error }
+
+func (e invalidStorageCheckpoint) Unwrap() error { return e.error }
+
 func checkInstanceStorageProof(ctx context.Context, typed kubernetes.Interface, ns string,
 	crd *apiextensionsv1.CustomResourceDefinition, storage string,
 ) (*corev1.ConfigMap, error) {
@@ -156,7 +162,12 @@ func checkInstanceStorageProof(ctx context.Context, typed kubernetes.Interface, 
 	}
 	cm, err := typed.CoreV1().ConfigMaps(ns).Get(ctx, instanceStorageCheckpoint, metav1.GetOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("Instance storage migration is incomplete: reading the rewrite checkpoint: %w. %s", err, rewriteStorageRemedy)
+		missing := apierrors.IsNotFound(err)
+		err = fmt.Errorf("Instance storage migration is incomplete: reading the rewrite checkpoint: %w. %s", err, rewriteStorageRemedy)
+		if missing {
+			return nil, invalidStorageCheckpoint{err}
+		}
+		return nil, err
 	}
 	if cm.Data["origin"] == storageOriginFreshV1 {
 		// The installer created this CRD with v1 storage: nothing was ever stored as beta.
@@ -165,7 +176,7 @@ func checkInstanceStorageProof(ctx context.Context, typed kubernetes.Interface, 
 			return nil, err
 		}
 		if !checkpointMatches(cm, fresh) {
-			return nil, fmt.Errorf("Instance storage migration is incomplete: the fresh-install storage record belongs to another cluster or CRD. %s", rewriteStorageRemedy)
+			return nil, invalidStorageCheckpoint{fmt.Errorf("Instance storage migration is incomplete: the fresh-install storage record belongs to another cluster or CRD. %s", rewriteStorageRemedy)}
 		}
 		return cm, nil
 	}
@@ -179,7 +190,7 @@ func checkInstanceStorageProof(ctx context.Context, typed kubernetes.Interface, 
 	}
 	binding := map[string]string{"schema": "1", "clusterUID": clusterUID, "crdUID": string(crd.UID)}
 	if !checkpointMatches(cm, binding) || cm.Data["state"] != "complete" {
-		return nil, fmt.Errorf("Instance storage migration is incomplete: the rewrite checkpoint is unfinished or belongs to another cluster or CRD. %s", rewriteStorageRemedy)
+		return nil, invalidStorageCheckpoint{fmt.Errorf("Instance storage migration is incomplete: the rewrite checkpoint is unfinished or belongs to another cluster or CRD. %s", rewriteStorageRemedy)}
 	}
 	return cm, nil
 }
@@ -189,9 +200,11 @@ func checkInstanceStorageProof(ctx context.Context, typed kubernetes.Interface, 
 // v1beta1 is flipped first by a v1 install, never by a v2 one.
 const rewriteStorageRemedy = "Run `dcctl instances rewrite-storage --kube-context <context>` (on a CRD still storing v1beta1, run the v1.18 `dcctl install` first), then retry"
 
+var errStorageNotV1 = fmt.Errorf("Instance storage migration is incomplete: the CRD must store only v1 and report storedVersions [v1]. %s", rewriteStorageRemedy)
+
 func requireV1Storage(crd *apiextensionsv1.CustomResourceDefinition, storage string) error {
 	if storage != "v1" || !slices.Equal(crd.Status.StoredVersions, []string{"v1"}) {
-		return fmt.Errorf("Instance storage migration is incomplete: the CRD must store only v1 and report storedVersions [v1]. %s", rewriteStorageRemedy)
+		return errStorageNotV1
 	}
 	return nil
 }

@@ -8,6 +8,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, Trash2 } from 'lucide-react';
 import { listTenants } from '@/lib/api/admin';
+import { tenantOption } from '../tenants/TenantName';
 import {
   addIdpDomain,
   removeIdpDomain,
@@ -63,8 +64,8 @@ export function TenantsPanel({ connection: c, reading, onChanged }: PanelProps) 
   // so it can be removed, not silently dropped from the picker.
   const known = new Set((tenants ?? []).map((x) => x.token));
   const options = [
-    ...(tenants ?? []).map((x) => ({ value: x.token, label: x.name || x.token })),
-    ...c.tenants.filter((tok) => !known.has(tok)).map((tok) => ({ value: tok, label: tok })),
+    ...(tenants ?? []).map(tenantOption),
+    ...c.tenants.filter((tok) => !known.has(tok)).map((value) => ({ value })),
   ];
   const dirty =
     selected.length !== c.tenants.length || selected.some((tok) => !c.tenants.includes(tok));

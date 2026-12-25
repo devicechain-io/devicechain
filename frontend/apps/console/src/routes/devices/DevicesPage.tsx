@@ -3,17 +3,19 @@
 
 import { listAll } from '@/lib/api/list-all';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { Plus, Layers, Search, Upload, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import '@/i18n/lazy/deviceEsim';
 import { cn } from '@/lib/utils';
 import { formatDate } from '@/lib/format';
 import { useQuery } from '@/lib/hooks/use-query';
-import { listDevices, type DeviceSearchResults } from '@/lib/api/device-management';
+import { ESIMFiltersUnavailable, getDeviceRows, listDevices, type DeviceESIMFilters as ESIMCriteria, type DeviceSearchResults } from '@/lib/api/device-management';
 import { isoTime, type CsvColumn } from '@/lib/csv';
 import { ExportCsvButton } from '@/components/ExportCsvButton';
-import { getDeviceStates } from '@/lib/api/device-state';
+import { getDeviceStates, listDeviceStates, PresenceFilterUnavailable, type PresenceFilter } from '@/lib/api/device-state';
 import { presenceKind, type PresenceFacts } from '@/lib/presence';
+import { ListFilters } from '@/components/ui/list-filters';
 import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -23,26 +25,30 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { TypeCapsule, appearanceOf } from '@/components/TypeCapsule';
 import { Pagination } from '@/components/ui/pagination';
 import { useToast } from '@/components/ui/toast';
-import { rowLinkProps, useReload } from '@/routes/common';
+import { useReload } from '@/routes/common';
 import { useAuth } from '@/auth/AuthProvider';
-import { hasAuthority, isScoped } from '@devicechain/client';
+import { GraphQLRequestError, hasAuthority, isScoped } from '@devicechain/client';
 import { getDeviceEarmarks, listProvisioningProfiles, type ProfileRef } from '@/lib/api/provisioning';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { AsyncCombobox } from '@/components/ui/async-combobox';
 import { Input } from '@/components/ui/input';
+import { Select, SelectItem } from '@/components/ui/select';
 import { resolveDeviceType, searchDeviceTypes } from '@/lib/api/pickers';
 import { FormDrawer } from '@/components/registry';
 import { DeviceForm } from '@/routes/devices/DeviceForm';
 import { NEW_ALIAS_PARAM, NEW_TYPE_PARAM, rowFromParam } from '@/routes/devices/deviceAliases';
 import { DeviceBulkForm } from '@/routes/devices/DeviceBulkForm';
 import { DeviceImportForm } from '@/routes/devices/DeviceImportForm';
+import { DeviceESIMFilters } from './DeviceESIMFilters';
 import {
   DataTable,
   DataTableBody,
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
   DataTableRow,
+  dataTableLinkedRow,
 } from '@/components/ui/data-table';
 
 const pageSize = 20;
@@ -53,6 +59,11 @@ const EXPECTED_PARAM = 'expectedProvisioningProfile';
 // to and survives a reload.
 const SEARCH_PARAM = 'q';
 const TYPE_PARAM = 'type';
+// The presence filter rides the URL too (the Home totals link to it). Presence is held by the
+// device-state service and everything else here by device-management, so the two cannot be
+// combined without a join across services: choosing one drops the other (see fetchPage).
+const PRESENCE_PARAM = 'presence';
+const PRESENCE_VALUES: readonly PresenceFilter[] = ['online', 'offline', 'disconnected'];
 const SEARCH_DEBOUNCE_MS = 300;
 const EXPORT_STEM = 'devices';
 // The import maps columns and lists per-row outcomes, so its drawer is wider than a form's.
@@ -88,18 +99,19 @@ function StatusDot({ state }: { state: PresenceFacts | undefined }) {
 
 export default function DevicesPage() {
   const { t } = useTranslation('devices');
-  const navigate = useNavigate();
   const { toast } = useToast();
   const [pageNumber, setPageNumber] = useState(1);
   const [params, setParams] = useSearchParams();
   // An integration's unregistered list links here with the alias it saw (and the type it can
   // resolve), so the drawer opens ready to create that device.
   const aliasSeed = useMemo(() => rowFromParam(params.get(NEW_ALIAS_PARAM)), [params]);
-  const [creating, setCreating] = useState(() => aliasSeed != null);
+  const [creating, setCreating] = useState(false);
+  const createRequested = params.get('new') === '1';
   const setCreateOpen = (open: boolean) => {
     setCreating(open);
-    if (!open && params.has(NEW_ALIAS_PARAM)) {
+    if (!open && (createRequested || params.has(NEW_ALIAS_PARAM))) {
       const next = new URLSearchParams(params);
+      next.delete('new');
       next.delete(NEW_ALIAS_PARAM);
       next.delete(NEW_TYPE_PARAM);
       setParams(next, { replace: true });
@@ -116,11 +128,26 @@ export default function DevicesPage() {
   // Creating, importing and bulk-creating are device:write, which the server refuses to a
   // member limited to part of the tenant whatever their role names.
   const canWrite = !scoped && hasAuthority(claims, 'device:write');
+  const canReadESIM = hasAuthority(claims, 'device:read');
+  const canReadIdentifiers = canReadESIM && hasAuthority(claims, 'device:esim:identifiers:read');
+  // Exact identifiers live only in this mounted list and the GraphQL POST variables.
+  const [esimCriteria, setESIMCriteria] = useState<ESIMCriteria>({});
+  const [esimRevision, bumpESIMRevision] = useReload();
+  const [esimReset, resetESIMForm] = useReload();
+  useEffect(() => {
+    if (!canReadIdentifiers) setESIMCriteria(({ hasEsim, esimProvider }) => ({ hasEsim, esimProvider }));
+  }, [canReadIdentifiers]);
+  const { hasEsim, esimProvider } = canReadESIM ? esimCriteria : {};
+  const { eid, iccid } = canReadIdentifiers ? esimCriteria : {};
+  const esimFiltered = hasEsim != null || !!esimProvider || !!eid || !!iccid;
   const provisioningProfile = scoped ? '' : (params.get(REGISTERED_PARAM) ?? '');
   const expectedProvisioningProfile = scoped ? '' : (params.get(EXPECTED_PARAM) ?? '');
   const nameContains = params.get(SEARCH_PARAM) ?? '';
   const deviceType = params.get(TYPE_PARAM) ?? '';
-  const filtered =
+  const canReadState = hasAuthority(claims, 'state:read');
+  const presenceParam = params.get(PRESENCE_PARAM);
+  const presence = canReadState ? PRESENCE_VALUES.find((v) => v === presenceParam) ?? '' : '';
+  const filtered = presence !== '' || esimFiltered ||
     provisioningProfile !== '' || expectedProvisioningProfile !== '' || nameContains.trim() !== '' || deviceType !== '';
   // The box types freely; the URL (and so the query) follows after a pause.
   const [searchText, setSearchText] = useState(nameContains);
@@ -138,28 +165,65 @@ export default function DevicesPage() {
   useEffect(() => {
     setSearchText(nameContains);
   }, [nameContains]);
-  const setFilter = (key: typeof REGISTERED_PARAM | typeof EXPECTED_PARAM | typeof SEARCH_PARAM | typeof TYPE_PARAM, value: string) => {
+  const setFilter = (key: typeof REGISTERED_PARAM | typeof EXPECTED_PARAM | typeof SEARCH_PARAM | typeof TYPE_PARAM | typeof PRESENCE_PARAM, value: string) => {
     // The newest address, not the one this render closed over: the search box calls this after
     // its pause, by which time another filter may have been picked, and writing the older
     // parameters back would silently undo that pick.
     const next = new URLSearchParams(latestParams.current);
+    // Presence and the device filters are exclusive: whichever is chosen last wins.
+    if (key === PRESENCE_PARAM && value) {
+      for (const other of [SEARCH_PARAM, TYPE_PARAM, REGISTERED_PARAM, EXPECTED_PARAM]) next.delete(other);
+      setSearchText('');
+      setESIMCriteria({});
+      resetESIMForm();
+      bumpESIMRevision();
+    } else if (key !== PRESENCE_PARAM && value) {
+      next.delete(PRESENCE_PARAM);
+    }
     if (value) next.set(key, value);
     else next.delete(key);
     latestParams.current = next;
     setParams(next, { replace: true });
     setPageNumber(1);
   };
-  const { data, loading, error } = useQuery(
-    () =>
-      listDevices({
+  const fetchPage = async (pageNumber: number, pageSize: number): Promise<DeviceSearchResults> => {
+    if (presence) {
+      // The page and its total come from device-state, which holds presence, so they are right at
+      // every page; the device records are then read for just that page's tokens.
+      try {
+        const states = await listDeviceStates({ pageNumber, pageSize, presence });
+        const byToken = new Map((await getDeviceRows(states.results.map((r) => r.deviceToken))).map((d) => [d.token, d]));
+        const results = states.results.flatMap((r) => byToken.get(r.deviceToken) ?? []);
+        return { results, pagination: states.pagination };
+      } catch (err) {
+        if (err instanceof PresenceFilterUnavailable) {
+          throw new GraphQLRequestError(t('presenceFilterUnavailable'), 0);
+        }
+        throw err;
+      }
+    }
+    try {
+      return await listDevices({
         pageNumber,
         pageSize,
         nameContains: nameContains || undefined,
         deviceType: deviceType || undefined,
         provisioningProfile: provisioningProfile || undefined,
         expectedProvisioningProfile: expectedProvisioningProfile || undefined,
-      }),
-    [pageNumber, version, nameContains, deviceType, provisioningProfile, expectedProvisioningProfile],
+        esim: esimFiltered ? { hasEsim, esimProvider, eid, iccid } : undefined,
+      });
+    } catch (err) {
+      if (err instanceof ESIMFiltersUnavailable) {
+        throw new GraphQLRequestError(t('deviceEsim:filtersUnavailable'), 0);
+      }
+      if (eid || iccid) throw new GraphQLRequestError(t('deviceEsim:exactSearchFailed'), 0);
+      throw err;
+    }
+  };
+  const { data, loading, error } = useQuery(
+    () => fetchPage(pageNumber, pageSize),
+    [pageNumber, version, nameContains, deviceType, provisioningProfile, expectedProvisioningProfile, esimRevision, presence],
+    [canReadESIM, canReadIdentifiers],
   );
   const { current: profileList, error: profilesError } = useQuery(
     () => (scoped ? Promise.resolve(null) : listAll(page => listProvisioningProfiles({ ...page }))),
@@ -204,20 +268,14 @@ export default function DevicesPage() {
       description={t('description')}
       banner="devices"
       action={
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <ExportCsvButton
             fileStem={EXPORT_STEM}
             columns={exportColumns}
-            fetchPage={(pageNumber, pageSize) =>
-              listDevices({
-                pageNumber,
-                pageSize,
-                nameContains: nameContains || undefined,
-                deviceType: deviceType || undefined,
-                provisioningProfile: provisioningProfile || undefined,
-                expectedProvisioningProfile: expectedProvisioningProfile || undefined,
-              })
-            }
+            fetchPage={fetchPage}
+            scopeKey={JSON.stringify([nameContains, deviceType, provisioningProfile, expectedProvisioningProfile, presence,
+              esimRevision, canReadESIM, canReadIdentifiers])}
+            disabled={esimFiltered && (loading || !!error)}
           />
           {canWrite && (
             <>
@@ -237,7 +295,7 @@ export default function DevicesPage() {
     >
       <FormDrawer
         shot="device-new"
-        open={creating}
+        open={canWrite && (creating || createRequested || aliasSeed != null)}
         onOpenChange={setCreateOpen}
         title={t('newDevice')}
       >
@@ -277,8 +335,9 @@ export default function DevicesPage() {
           }}
         />
       </FormDrawer>
-      <div className="mb-4 flex flex-wrap items-end gap-4" data-shot="device-filters">
-        <div className="w-64">
+      {presence && <p className="mb-2 text-xs text-muted-foreground">{t('presenceFilterAlone')}</p>}
+      <div className="mb-4 flex flex-wrap items-end gap-4 max-sm:gap-2" data-shot="device-filters">
+        <div className="w-64 max-sm:min-w-0 max-sm:flex-[1_1_9rem]">
           <label htmlFor="dev-search" className="mb-1 block text-xs font-medium text-muted-foreground">
             {t('searchLabel')}
           </label>
@@ -294,60 +353,96 @@ export default function DevicesPage() {
             />
           </div>
         </div>
-        <div className="w-64">
-          <label htmlFor="dev-filter-type" className="mb-1 block text-xs font-medium text-muted-foreground">
-            {t('filterDeviceType')}
-          </label>
-          <AsyncCombobox
-            id="dev-filter-type"
-            value={deviceType}
-            onChange={(v) => setFilter(TYPE_PARAM, v)}
-            search={searchDeviceTypes}
-            resolve={resolveDeviceType}
-            placeholder={t('filterAnyType')}
-          />
-        </div>
+        <ListFilters values={[presence, deviceType, provisioningProfile, expectedProvisioningProfile, hasEsim, esimProvider, eid, iccid]}>
+          {canReadState && (
+            <div className="w-48">
+              <label htmlFor="dev-filter-presence" className="mb-1 block text-xs font-medium text-muted-foreground">
+                {t('filterPresence')}
+              </label>
+              <Select
+                id="dev-filter-presence"
+                value={presence}
+                onChange={(v) => setFilter(PRESENCE_PARAM, v)}
+                placeholder={t('filterAnyPresence')}
+              >
+                <SelectItem value="">{t('filterAnyPresence')}</SelectItem>
+                <SelectItem value="online">{t('online')}</SelectItem>
+                <SelectItem value="offline">{t('offline')}</SelectItem>
+                <SelectItem value="disconnected">{t('disconnected')}</SelectItem>
+              </Select>
+            </div>
+          )}
+          <div className="w-64">
+            <label htmlFor="dev-filter-type" className="mb-1 block text-xs font-medium text-muted-foreground">
+              {t('filterDeviceType')}
+            </label>
+            <AsyncCombobox
+              id="dev-filter-type"
+              value={deviceType}
+              onChange={(v) => setFilter(TYPE_PARAM, v)}
+              search={searchDeviceTypes}
+              resolve={resolveDeviceType}
+              placeholder={t('filterAnyType')}
+            />
+          </div>
           {!scoped && profilesError && <p role="alert" className="text-sm text-destructive">{profilesError}</p>}
           {!scoped && profileOptions.length > 0 && (
-          <>
-          <div className="w-64">
-            <label htmlFor="dev-filter-registered" className="mb-1 block text-xs font-medium text-muted-foreground">
-              {t('filterRegisteredBy')}
-            </label>
-            <Combobox
-              id="dev-filter-registered"
-              value={provisioningProfile}
-              onChange={(v) => setFilter(REGISTERED_PARAM, v)}
-              options={profileOptions}
-              placeholder={t('filterAnyProfile')}
-            />
-          </div>
-          <div className="w-64">
-            <label htmlFor="dev-filter-expected" className="mb-1 block text-xs font-medium text-muted-foreground">
-              {t('filterExpectedProfile')}
-            </label>
-            <Combobox
-              id="dev-filter-expected"
-              value={expectedProvisioningProfile}
-              onChange={(v) => setFilter(EXPECTED_PARAM, v)}
-              options={profileOptions}
-              placeholder={t('filterAnyProfile')}
-            />
-          </div>
-          </>
-        )}
-        {filtered && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setParams(new URLSearchParams(), { replace: true });
+            <>
+              <div className="w-64">
+                <label htmlFor="dev-filter-registered" className="mb-1 block text-xs font-medium text-muted-foreground">
+                  {t('filterRegisteredBy')}
+                </label>
+                <Combobox
+                  id="dev-filter-registered"
+                  value={provisioningProfile}
+                  onChange={(v) => setFilter(REGISTERED_PARAM, v)}
+                  options={profileOptions}
+                  placeholder={t('filterAnyProfile')}
+                />
+              </div>
+              <div className="w-64">
+                <label htmlFor="dev-filter-expected" className="mb-1 block text-xs font-medium text-muted-foreground">
+                  {t('filterExpectedProfile')}
+                </label>
+                <Combobox
+                  id="dev-filter-expected"
+                  value={expectedProvisioningProfile}
+                  onChange={(v) => setFilter(EXPECTED_PARAM, v)}
+                  options={profileOptions}
+                  placeholder={t('filterAnyProfile')}
+                />
+              </div>
+            </>
+          )}
+          {canReadESIM && <DeviceESIMFilters key={`${canReadIdentifiers}:${esimReset}`}
+            canReadIdentifiers={canReadIdentifiers}
+            onApply={(criteria) => {
+              if (Object.values(criteria).some((v) => v != null && v !== '') && presence) {
+                const next = new URLSearchParams(latestParams.current);
+                next.delete(PRESENCE_PARAM);
+                latestParams.current = next;
+                setParams(next, { replace: true });
+              }
+              setESIMCriteria(criteria);
+              bumpESIMRevision();
               setPageNumber(1);
-            }}
-          >
-            <X size={14} /> {t('filterClear')}
-          </Button>
-        )}
+            }} />}
+          {filtered && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setParams(new URLSearchParams(), { replace: true });
+                setESIMCriteria({});
+                resetESIMForm();
+                bumpESIMRevision();
+                setPageNumber(1);
+              }}
+            >
+              <X size={14} /> {t('filterClear')}
+            </Button>
+          )}
+        </ListFilters>
       </div>
       {loading ? (
         <LoadingState description={t('loading')} />
@@ -369,15 +464,14 @@ export default function DevicesPage() {
             </DataTableHead>
             <DataTableBody>
               {results.map((device) => (
-                <DataTableRow
-                  key={device.id}
-                  {...rowLinkProps(() => navigate(`/devices/${encodeURIComponent(device.token)}`))}
-                >
+                <DataTableRow key={device.id} {...dataTableLinkedRow}>
                   <DataTableCell>
                     <StatusDot state={stateByToken.get(device.token)} />
                   </DataTableCell>
                   <DataTableCell>
-                    <span className="font-mono text-xs text-foreground">{device.token}</span>
+                    <DataTableLink to={`/devices/${encodeURIComponent(device.token)}`} className="font-mono text-xs text-foreground">
+                      {device.token}
+                    </DataTableLink>
                   </DataTableCell>
                   <DataTableCell className="font-medium text-foreground">
                     <span className="inline-flex items-center gap-2">

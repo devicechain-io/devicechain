@@ -35,7 +35,7 @@ func fleetProtocolSQL() (string, string) {
 	}
 	config := "kind = '" + FleetKindConfigSet + "' AND " + protocol + " AND target_kind = '" + fleetTargetKindDeviceList + "'"
 	drive := "(" + config + ") OR (kind IN ('" + FleetKindFacetsSet + "', '" + FleetKindDevicesSetEnabled + "') AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "')"
-	if attributeClaimsEnabled {
+	if attributeClaimsEnabled && facetClaimsEnabled {
 		drive += " OR (kind = '" + FleetKindFacetsSet + "' AND driver_protocol = 3 AND target_kind = '" + fleetTargetKindDeviceList + "')"
 	}
 	// Already posted patches still need evidence after activation is lost.
@@ -58,6 +58,10 @@ func fleetDrivableScope(db *gorm.DB) *gorm.DB {
 	return db.Where("(" + fleetDrivableSQL + ")")
 }
 
+func fleetErasureScope(db *gorm.DB) *gorm.DB {
+	return db.Where("((" + fleetDrivableSQL + ") OR (" + fleetOTASQL + "))")
+}
+
 func fleetConfigSettlementScope(db *gorm.DB) *gorm.DB {
 	return db.Where("(" + fleetConfigSettlementSQL + ")")
 }
@@ -77,7 +81,7 @@ func fleetOperationMaintainable(op *FleetOperation) bool {
 func fleetCanMaintain(kind string, protocol ledger.DriverProtocol, target string) bool {
 	return target == fleetTargetKindDeviceList && ((kind == FleetKindConfigSet && (protocol == 1 || attributeClaimsEnabled && protocol == 2)) ||
 		(fleetServerAppliedKind(kind) && protocol == 2) ||
-		(kind == FleetKindFacetsSet && attributeClaimsEnabled && protocol == 3))
+		(kind == FleetKindFacetsSet && attributeClaimsEnabled && facetClaimsEnabled && protocol == 3))
 }
 
 func fleetServerAppliedKind(kind string) bool {
@@ -119,10 +123,55 @@ func fleetMonitoredScope(db *gorm.DB) *gorm.DB {
 }
 
 func (api *Api) fleetExecutableScope(db *gorm.DB) *gorm.DB {
+	scope := "(" + fleetDrivableSQL + ")"
 	if api.snapshotActivated() {
-		return db.Where("(" + fleetDrivableSQL + ") OR (" + fleetSnapshotV2SQL + " AND active_wave IS NOT NULL)")
+		scope += " OR (" + fleetSnapshotV2SQL + " AND active_wave IS NOT NULL)"
 	}
-	return fleetDrivableScope(db)
+	if api.OTAHandoff != nil {
+		scope += " OR (" + fleetOTASQL + ")"
+	}
+	return db.Where("(" + scope + ")")
+}
+
+const fleetOTASQL = "kind = '" + FleetKindOTAAssign + "' AND driver_protocol = 4 AND target_kind = '" + fleetTargetKindDeviceList + "'"
+
+func (api *Api) fleetDriverScope(db *gorm.DB) *gorm.DB {
+	db = api.fleetExecutableScope(db)
+	if api.OTAHandoff == nil {
+		return db.Where("dispatch = ?", FleetDispatchRunning)
+	}
+	return api.fleetOTADriverScope(db)
+}
+
+// fleetOrdinaryDriverScope is the driver's scope for every kind but firmware: exactly the predicate
+// of a service with no OTA handoff wired, so ordinary operations never pay for a firmware term.
+func (api *Api) fleetOrdinaryDriverScope(db *gorm.DB) *gorm.DB {
+	scope := "(" + fleetDrivableSQL + ")"
+	if api.snapshotActivated() {
+		scope += " OR (" + fleetSnapshotV2SQL + " AND active_wave IS NOT NULL)"
+	}
+	return db.Where("("+scope+")").Where("dispatch = ?", FleetDispatchRunning)
+}
+
+// fleetOTAOnlyDriverScope is the firmware part of fleetDriverScope, for a query of its own.
+func (api *Api) fleetOTAOnlyDriverScope(db *gorm.DB) *gorm.DB {
+	// The literal evidence predicate is the partial index's own (ix_fleet_operations_ota_open): a
+	// firmware operation the driver still has work for is OPEN, and the index holds only those, so the
+	// pass reads them and not the retained headers.
+	return api.fleetOTADriverScope(db.Where("(" + fleetOTASQL + ") AND evidence = 'OPEN'"))
+}
+
+func (api *Api) fleetOTADriverScope(db *gorm.DB) *gorm.DB {
+	// Closing admission suppresses new reservations, but the worker still
+	// needs the original operation to recover a committed handoff or attempt.
+	running := "dispatch = ?"
+	if !api.FleetOTAActive() {
+		running += " AND NOT (" + fleetOTASQL + ")"
+	}
+	lines := fleetSettlementTable(db, "FleetOperationLine")
+	return db.Where("(("+running+") OR (("+fleetOTASQL+") AND evidence = 'OPEN' AND (dispatch IN ('ABORTED','DISPATCHED') OR "+
+		"(dispatch IN ('RUNNING','PAUSED') AND EXISTS (SELECT 1 FROM "+lines+
+		" l WHERE l.tenant_id = fleet_operations.tenant_id AND l.operation_id = fleet_operations.id AND "+fleetOTAUnresolved+")))))", FleetDispatchRunning)
 }
 
 // The snapshot planner can expire and remove its own config.set plans.
@@ -147,6 +196,7 @@ func fleetRequiredProtocol(kind, target string) ledger.DriverProtocol {
 func fleetProtocolFor(kind, target string, claims bool) ledger.DriverProtocol {
 	snapshot := target == fleetTargetKindSnapshot
 	return ledger.RequiredProtocol(ledger.ProtocolFeatures{
+		OTAAssignment: kind == FleetKindOTAAssign,
 		ControlClaims: claims,
 		KindDispatch:  kind != FleetKindConfigSet,
 		Snapshot:      snapshot,

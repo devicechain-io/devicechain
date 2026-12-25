@@ -52,8 +52,8 @@ class RecordingSource implements WidgetDataSource {
   }
 }
 
-vi.mock('@devicechain/widgets', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
+vi.mock('@devicechain/widget-sdk', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@devicechain/widget-sdk')>()),
   // One stable source, made on first use (the class is defined below the hoisted mock).
   useDashboardHub: () => (h.source ??= new RecordingSource()),
   useSlotCandidates: () => undefined,

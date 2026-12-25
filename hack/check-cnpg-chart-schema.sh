@@ -141,7 +141,7 @@ for spec in "cloudnative-pg:$operator_version" "plugin-barman-cloud:$plugin_vers
   # message that replaced it cost three CI runs to diagnose: every distinct failure
   # -- a moved URL, a dead domain, a missing version -- printed the same sentence.
   # The run that first carried helm's stderr named the true cause in one line.
-  pull_err="$(helm pull "$CNPG_CHART_REGISTRY/$name" --version "$version" --untar --untardir "$work" 2>&1)" ||
+  pull_err="$("$repo_root/hack/ci-retry.sh" helm pull "$CNPG_CHART_REGISTRY/$name" --version "$version" --untar --untardir "$work" 2>&1)" ||
     fail "could not pull $name $version from $CNPG_CHART_REGISTRY; this check cannot run without the CRD schemas and will not pretend otherwise. helm said: $pull_err"
 done
 

@@ -14,13 +14,15 @@ import {
   DataTable,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
+  dataTableLinkedRow,
   DataTableBody,
   DataTableRow,
   DataTableCell,
 } from '@/components/ui/data-table';
 import { useQuery } from '@/lib/hooks/use-query';
 import { listIdentities } from '@/lib/api/admin';
-import { StatusBadge, rowLinkProps } from '@/routes/common';
+import { StatusBadge } from '@/routes/common';
 
 export default function IdentitiesPage() {
   const { t } = useTranslation('identities');
@@ -58,9 +60,13 @@ export default function IdentitiesPage() {
               {identities.map((i) => (
                 <DataTableRow
                   key={i.id}
-                  {...rowLinkProps(() => navigate('/admin/identities/' + encodeURIComponent(i.email)))}
+                  {...dataTableLinkedRow}
                 >
-                  <DataTableCell className="font-medium">{i.email}</DataTableCell>
+                  <DataTableCell className="font-medium">
+                    <DataTableLink to={'/admin/identities/' + encodeURIComponent(i.email)}>
+                      {i.email}
+                    </DataTableLink>
+                  </DataTableCell>
                   <DataTableCell>{[i.firstName, i.lastName].filter(Boolean).join(' ') || '—'}</DataTableCell>
                   <DataTableCell>
                     <StatusBadge enabled={i.enabled} />

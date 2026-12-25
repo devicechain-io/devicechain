@@ -1,7 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { lazy } from 'react';
+import { bulkAccess } from '@/routes/bulk-changes/access';
+import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
 import { isScoped } from '@devicechain/client';
 import { useTranslation } from 'react-i18next';
@@ -9,7 +10,6 @@ import { useAuth } from '@/auth/AuthProvider';
 import { LoadingState } from '@/components/ui/loading-state';
 import LoginPage from '@/routes/Login';
 import AppLayout from '@/routes/AppLayout';
-import Home from '@/routes/Home';
 import { AreaGate } from '@/components/AreaUnavailable';
 import { RouteSuspense } from '@/components/RouteSuspense';
 import { AREA } from '@/lib/capabilities';
@@ -21,9 +21,12 @@ import { scopedRouteAllowed } from '@/lib/scope';
 // on first visit, so the first download carries only what those three need.
 const LoginSsoCompletePage = lazy(() => import('@/routes/LoginSsoComplete'));
 const SecurityPage = lazy(() => import('@/routes/SecurityPage'));
+const Home = lazy(() => import('@/routes/Home'));
 const TenantSecurityPage = lazy(() => import('@/routes/TenantSecurityPage'));
 const DevicesPage = lazy(() => import('@/routes/devices/DevicesPage'));
 const DeviceDetailPage = lazy(() => import('@/routes/devices/DeviceDetailPage'));
+const BulkChangesPage = lazy(() => import('@/routes/bulk-changes/BulkChangesPage'));
+const BulkChangeDetailPage = lazy(() => import('@/routes/bulk-changes/BulkChangeDetailPage'));
 const ProvisioningProfilesPage = lazy(() => import('@/routes/provisioning/ProvisioningProfilesPage'));
 const ProvisioningProfileDetailPage = lazy(() => import('@/routes/provisioning/ProvisioningProfileDetailPage'));
 const TrustAnchorsPage = lazy(() => import('@/routes/trust-anchors/TrustAnchorsPage'));
@@ -112,6 +115,11 @@ function ProtectedRoute() {
   return <Outlet />;
 }
 
+function BulkChangesGate() {
+  const { claims } = useAuth();
+  return bulkAccess(claims).read ? <Outlet /> : <Navigate to="/" replace />;
+}
+
 export default function App() {
   return (
     <ErrorBoundary>
@@ -133,6 +141,10 @@ export default function App() {
           <Route index element={<Home />} />
           <Route path="devices" element={<DevicesPage />} />
           <Route path="devices/:token" element={<DeviceDetailPage />} />
+          <Route element={<BulkChangesGate />}>
+            <Route path="bulk-changes" element={<BulkChangesPage />} />
+            <Route path="bulk-changes/:token" element={<BulkChangeDetailPage />} />
+          </Route>
           <Route path="provisioning-profiles" element={<ProvisioningProfilesPage />} />
           <Route path="provisioning-profiles/:token" element={<ProvisioningProfileDetailPage />} />
           <Route path="trust-anchors" element={<TrustAnchorsPage />} />

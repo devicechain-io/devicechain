@@ -9,6 +9,7 @@
 // leave the devices already updating to finish, because the platform cannot recall an
 // installer. Each of those devices can still be cancelled on its own from its Updates tab.
 
+import { TextTooltip } from '@/components/ui/tooltip';
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Pause, Play, Square, Rocket } from 'lucide-react';
@@ -425,7 +426,11 @@ function TargetsPanel({ rollout, reloadKey }: { rollout: UpdateRollout; reloadKe
                     {r.dispatchedAt ? formatTime(r.dispatchedAt) : '—'}
                   </DataTableCell>
                   <DataTableCell className="text-muted-foreground">
-                    {r.skipCode ? <span title={r.skipDetail ?? undefined}>{r.skipCode}</span> : '—'}
+                    {r.skipCode ? (
+                      <TextTooltip text={r.skipDetail} showOnTouch>
+                        <span tabIndex={r.skipDetail ? 0 : undefined}>{r.skipCode}</span>
+                      </TextTooltip>
+                    ) : '—'}
                   </DataTableCell>
                 </DataTableRow>
               ))}

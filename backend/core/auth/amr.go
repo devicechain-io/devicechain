@@ -83,8 +83,8 @@ type StepUp struct {
 	AcceptRecoveryCodes bool
 }
 
-// stepUpClockSkew tolerates a mfa_time slightly ahead of this replica's clock.
-const stepUpClockSkew = 30 * time.Second
+// StepUpClockSkew tolerates a second factor recorded slightly ahead of this replica's clock.
+const StepUpClockSkew = 30 * time.Second
 
 // StepUpFresh reports whether claims prove a second factor verified no longer than su.MaxAge
 // before now.
@@ -124,7 +124,7 @@ func StepUpFreshAt(amr []string, mfaTime *time.Time, su StepUp, now time.Time) b
 		return false
 	}
 	at := *mfaTime
-	if at.After(now.Add(stepUpClockSkew)) {
+	if at.After(now.Add(StepUpClockSkew)) {
 		return false
 	}
 	return now.Sub(at) <= su.MaxAge

@@ -43,6 +43,8 @@ export type EditAction =
   | 'candidates'
   | 'title'
   | 'canvas'
+  | 'broadcast'
+  | 'states'
   | 'fit'
   | 'strip';
 

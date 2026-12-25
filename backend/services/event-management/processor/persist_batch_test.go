@@ -12,15 +12,18 @@ import (
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/eventtype"
+	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -48,6 +51,9 @@ type batchRig struct {
 	counter *rdbtest.StatementCounter
 	acks    *ackLog
 	reg     *prometheus.Registry
+	lookup  tenantLifecycleLookup
+	// stop is the processor stopping: it closes Halt, once.
+	stop func()
 
 	mu       sync.Mutex
 	failures []failure
@@ -58,23 +64,37 @@ func newBatchRig(t *testing.T, maxBatch int) *batchRig {
 	t.Helper()
 	ep, db, counter := newFencedPersistenceWorker(t)
 	api := newTxApi(ep)
-	r := &batchRig{ep: ep, api: api, db: db, counter: counter, acks: &ackLog{api: api}, reg: prometheus.NewRegistry()}
+	r := &batchRig{ep: ep, api: api, db: db, counter: counter, acks: &ackLog{api: api}, reg: prometheus.NewRegistry(),
+		lookup: func(context.Context, string) error { return governance.ErrNoTenantIncarnation }}
 	ms := &core.Microservice{InstanceId: "test", FunctionalArea: "event-management"}
 	ms.UseMetricsRegistry(r.reg)
 	ep.Api = api
 	ep.MaxBatch = maxBatch
+	// The fence holder's goroutines stop with the test.
+	halt := make(chan struct{})
+	ep.Halt = halt
+	var once sync.Once
+	r.stop = func() { once.Do(func() { close(halt) }) }
+	t.Cleanup(func() {
+		r.stop()
+		if ep.fence != nil {
+			ep.fence.goroutines.Wait() // the holder reads global tuning that other tests reset
+		}
+	})
 	// Every test through the rig collects under a Collector, as the processor's writers do.
 	ep.collector = &messaging.Collector{}
 	ep.metrics = NewPersistMetrics(ms)
-	ep.Invalid = func(error, messaging.Message) {
+	ep.Invalid = func(_ error, _ messaging.Message, complete func(error)) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.invalid++
+		complete(nil)
 	}
-	ep.Failed = func(tenant string, reason uint, ev resolvedevent.ResolvedEvent, _ error, _, _ string) {
+	ep.Failed = func(tenant string, reason uint, ev resolvedevent.ResolvedEvent, _ error, _, _ string, complete func(error)) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.failures = append(r.failures, failure{tenant: tenant, reason: reason, device: ev.SourceDeviceToken})
+		complete(nil)
 	}
 	return r
 }
@@ -87,7 +107,7 @@ func (r *batchRig) run(msgs []messaging.Message) {
 	}
 	close(ch)
 	r.ep.Unpersisted = ch
-	r.ep.Process(context.Background())
+	r.ep.Process(context.WithValue(context.Background(), persistenceTenantLookupKey{}, r.lookup))
 }
 
 func (r *batchRig) reported() []failure {
@@ -454,6 +474,62 @@ func TestAFencedTenantInABatchIsRefusedAndItsBatchMatesAreStored(t *testing.T) {
 				if got := r.metric(t, metricMessages, "result", result); got != 0 {
 					t.Errorf("recorded %v %s; want 0", got, result)
 				}
+			}
+		})
+	}
+}
+
+func TestFenceRefusalChecksLifecycleAfterRollback(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		hold bool
+	}{
+		{"active", nil, true},
+		{"purging", fmt.Errorf("purging: %w", governance.ErrNoTenantIncarnation), false},
+		{"absent", governance.ErrNoTenantIncarnation, false},
+		{"unknown lifecycle", errors.Join(governance.ErrUnrecognizedTenantLifecycle, governance.ErrNoTenantIncarnation), true},
+		{"timeout", context.DeadlineExceeded, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newBatchRig(t, 4)
+			plantFence(t, r.db, "fenced")
+			sqlDB, err := r.db.DB()
+			require.NoError(t, err)
+			var lookedUp []string
+			lookup := tenantLifecycleLookup(func(ctx context.Context, tenant string) error {
+				lookedUp = append(lookedUp, tenant)
+				require.Zero(t, sqlDB.Stats().InUse, "the refused write must have rolled back")
+				deadline, ok := ctx.Deadline()
+				require.True(t, ok)
+				require.LessOrEqual(t, time.Until(deadline), fenceLifecycleTimeout)
+				if errors.Is(tc.err, context.DeadlineExceeded) {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return tc.err
+			})
+			ctx := context.WithValue(t.Context(), persistenceTenantLookupKey{}, lookup)
+			var batch []pendingEvent
+			for i, tenant := range []string{"fenced", fenceCostTenant, "fenced"} {
+				msg := consumed(t, r.acks, i, tenant, messaging.MaxDeliver, batchEvent(i, true, batchT0))
+				batch = r.ep.admitInto(ctx, batch, msg, r.ep.metrics.start())
+			}
+			r.ep.persistBatch(ctx, batch)
+			require.Equal(t, []string{"fenced"}, lookedUp, "one lookup for both fenced events and none for the healthy tenant")
+			require.EqualValues(t, 1, tenantEvents(t, r.db, fenceCostTenant))
+			require.Zero(t, tenantEvents(t, r.db, "fenced"))
+			require.Empty(t, r.reported())
+			if tc.hold {
+				r.ep.fence.mu.Lock()
+				require.Len(t, r.ep.fence.held, 2)
+				r.ep.fence.mu.Unlock()
+				require.Equal(t, map[int]int{1: 1}, r.acks.acked())
+				require.Zero(t, r.metric(t, metricMessages, "result", core.ResultErased))
+			} else {
+				require.Nil(t, r.ep.fence)
+				require.Equal(t, map[int]int{0: 1, 1: 1, 2: 1}, r.acks.acked())
+				require.EqualValues(t, 2, r.metric(t, metricMessages, "result", core.ResultErased))
 			}
 		})
 	}
@@ -1009,4 +1085,181 @@ func TestANewRelationshipDoesNotRollBackItsBatchMates(t *testing.T) {
 			}
 		})
 	}
+}
+
+// ONE TENANT'S FENCE CONFLICT MUST NOT STOP THE WRITERS. More conflict batches for tenant A than
+// there are writers: the writer used to hold each batch itself and block until it cleared, so
+// tenant B's events behind them were never collected. They are held by the processor's holder
+// instead, and B is stored meanwhile.
+func TestAFenceConflictNeverStopsAnotherTenantsWrites(t *testing.T) {
+	fastProbes(t)
+	r := newBatchRig(t, 4)
+	r.lookup = func(context.Context, string) error { return nil } // active tenant: held
+	plantFence(t, r.db, "tenant-a")
+	var msgs []messaging.Message
+	for i := 0; i < 12; i++ { // three batches of A, with one writer
+		msgs = append(msgs, consumed(t, r.acks, i, "tenant-a", 1, batchEvent(i, true, batchT0)))
+	}
+	for i := 12; i < 16; i++ {
+		msgs = append(msgs, consumed(t, r.acks, i, fenceCostTenant, 1, batchEvent(i, true, batchT0)))
+	}
+	done := r.runAsync(msgs)
+	r.finishWithin(t, done)
+	require.EqualValues(t, 4, tenantEvents(t, r.db, fenceCostTenant), "the healthy tenant was stored")
+	require.Equal(t, map[int]int{12: 1, 13: 1, 14: 1, 15: 1}, r.acks.acked())
+	require.EqualValues(t, 12, r.gauge(t, metricFenceHeld))
+	require.Zero(t, r.gauge(t, metricHeld))
+}
+
+// A conflict that ends in a deterministic failure is reported and acknowledged, and the alert
+// clears: the event was held for the fence but is poison once the fence lifts.
+func TestAHeldEventThatFailsDeterministicallyAfterTheFenceLiftsIsReported(t *testing.T) {
+	fastProbes(t)
+	r := newBatchRig(t, 4)
+	r.lookup = func(context.Context, string) error { return nil }
+	plantFence(t, r.db, fenceCostTenant)
+	r.api.failAnchorsFor = "dev-0" // refused as a class-22 error once the fence stops refusing first
+	r.run(r.messages(t, 1, fenceCostTenant, true))
+	waitUntil(t, "the event to be held", func() bool { return r.gauge(t, metricFenceHeld) == 1 })
+	require.Empty(t, r.acks.acked())
+	liftFence(t, r.db, fenceCostTenant)
+	waitUntil(t, "the poison event to be settled", func() bool { return len(r.reported()) == 1 })
+	waitUntil(t, "the alert to clear", func() bool { return r.gauge(t, metricFenceHeld) == 0 })
+	require.Equal(t, map[int]int{0: 1}, r.acks.acked())
+	require.Equal(t, uint(resolvedevent.FailureReason_Invalid), r.reported()[0].reason)
+}
+
+// Past the cap an event is reported to failed-events and acknowledged once that report is
+// durable; it is never held without bound and never acked without a record.
+func TestAnEventPastTheFenceCapIsReportedThenAcknowledged(t *testing.T) {
+	fastProbes(t)
+	old := maxFenceHeld
+	maxFenceHeld = 2
+	t.Cleanup(func() { maxFenceHeld = old })
+	r := newBatchRig(t, 8)
+	r.lookup = func(context.Context, string) error { return nil }
+	plantFence(t, r.db, fenceCostTenant)
+	r.run(r.messages(t, 5, fenceCostTenant, true))
+	require.EqualValues(t, 2, r.gauge(t, metricFenceHeld))
+	require.Len(t, r.reported(), 3, "the three past the cap are recorded")
+	require.Len(t, r.acks.acked(), 3, "and acknowledged after their report")
+}
+
+// STOPPING DURING A RETRY with several events held: the holder finishes the one it is on, tries
+// no more, and leaves every held event unacknowledged and unreported. The next pod gets them.
+func TestStoppingDuringAFenceRetryTriesNoMoreHeldEvents(t *testing.T) {
+	fastProbes(t)
+	r := newBatchRig(t, 8)
+	gate := make(chan struct{})
+	var blocking atomic.Bool
+	var calls atomic.Int32
+	r.lookup = func(ctx context.Context, _ string) error {
+		if blocking.Load() {
+			calls.Add(1)
+			select {
+			case <-gate:
+			case <-ctx.Done():
+			}
+		}
+		return nil // active tenant: held
+	}
+	plantFence(t, r.db, fenceCostTenant)
+	r.run(r.messages(t, 5, fenceCostTenant, true))
+	require.EqualValues(t, 5, r.gauge(t, metricFenceHeld))
+	blocking.Store(true)
+	waitUntil(t, "the holder to be inside a retry", func() bool { return calls.Load() >= 1 })
+	r.stop()
+	close(gate)
+	r.ep.fence.goroutines.Wait()
+	require.EqualValues(t, 1, calls.Load(), "the retry went on past the stop")
+	require.Zero(t, r.gauge(t, metricFenceHeld))
+	require.Empty(t, r.acks.acked())
+	require.Empty(t, r.reported())
+}
+
+// An event handed to the holder after the stop is left unacknowledged and starts nothing.
+func TestAnEventTakenAfterTheStopStartsNothing(t *testing.T) {
+	r := newBatchRig(t, 4)
+	r.stop()
+	ctx := context.WithValue(context.Background(), persistenceTenantLookupKey{}, r.lookup)
+	p, ok := r.ep.admit(ctx, r.messages(t, 1, fenceCostTenant, true)[0], func(string) {})
+	require.True(t, ok)
+	require.True(t, r.ep.fenceHolder().take(r.ep, p))
+	r.ep.fence.mu.Lock()
+	kept := len(r.ep.fence.held)
+	r.ep.fence.mu.Unlock()
+	require.Zero(t, kept, "an event taken after the stop is not even held")
+	r.ep.fence.goroutines.Wait()
+	require.Zero(t, r.gauge(t, metricFenceHeld))
+	require.Empty(t, r.acks.acked())
+	require.Empty(t, r.reported())
+}
+
+// The retry loop copies each held event while the beat loop writes its progress time: under the
+// race detector the copy has to be taken under the lock.
+func TestRetryingHeldEventsWhileTheyAreBeatenIsRaceFree(t *testing.T) {
+	fastProbes(t)
+	old := holdTuning.ProgressEvery
+	holdTuning.ProgressEvery = 2 * time.Millisecond
+	t.Cleanup(func() { holdTuning.ProgressEvery = old })
+	r := newBatchRig(t, 64)
+	r.lookup = func(context.Context, string) error { return nil }
+	plantFence(t, r.db, fenceCostTenant)
+	r.run(r.messages(t, 40, fenceCostTenant, true))
+	time.Sleep(300 * time.Millisecond) // sleep-ok: several retry passes under the beat
+	liftFence(t, r.db, fenceCostTenant)
+	waitUntil(t, "every held event to be stored", func() bool { return len(r.acks.acked()) == 40 })
+}
+
+// The cap is per tenant: one tenant at its cap does not push another tenant's events into the
+// failed record.
+func TestTheFenceCapIsPerTenant(t *testing.T) {
+	fastProbes(t)
+	old := maxFenceHeld
+	maxFenceHeld = 2
+	t.Cleanup(func() { maxFenceHeld = old })
+	r := newBatchRig(t, 8)
+	r.lookup = func(context.Context, string) error { return nil }
+	plantFence(t, r.db, "tenant-a")
+	plantFence(t, r.db, fenceCostTenant)
+	var msgs []messaging.Message
+	for i := 0; i < 2; i++ {
+		msgs = append(msgs, consumed(t, r.acks, i, "tenant-a", 1, batchEvent(i, true, batchT0)))
+	}
+	for i := 2; i < 4; i++ {
+		msgs = append(msgs, consumed(t, r.acks, i, fenceCostTenant, 1, batchEvent(i, true, batchT0)))
+	}
+	r.run(msgs)
+	require.EqualValues(t, 4, r.gauge(t, metricFenceHeld), "both tenants hold their two")
+	require.Empty(t, r.reported())
+	require.Empty(t, r.acks.acked())
+}
+
+// A held event whose retry meets a store outage keeps its place: when the store is back and the
+// fence still stands it is taken again even though the holder is full.
+func TestAHeldEventWhoseRetryMeetsAnOutageIsNeverRefusedItsPlace(t *testing.T) {
+	fastProbes(t)
+	old := maxFenceHeld
+	maxFenceHeld = 1
+	t.Cleanup(func() { maxFenceHeld = old })
+	r := newBatchRig(t, 4)
+	r.lookup = func(context.Context, string) error { return nil }
+	plantFence(t, r.db, fenceCostTenant)
+	ctx := context.WithValue(context.Background(), persistenceTenantLookupKey{}, r.lookup)
+	msgs := r.messages(t, 2, fenceCostTenant, true)
+	filler, ok := r.ep.admit(ctx, msgs[1], func(string) {})
+	require.True(t, ok)
+	require.True(t, r.ep.fenceHolder().take(r.ep, filler), "the holder is now full for this tenant")
+	held, ok := r.ep.admit(ctx, msgs[0], func(string) {})
+	require.True(t, ok)
+	held.fenceConflict = true // it was held for the fence before
+	r.api.storeErr = &pgconn.PgError{Code: "53100", Message: "No space left on device"}
+	r.api.storeDown.Store(true)
+	r.ep.persistOne(held)
+	require.Len(t, r.ep.held, 1, "the store hold took it")
+	require.True(t, r.ep.held[0].fenceConflict, "and it still remembers the fence")
+	r.api.storeDown.Store(false)
+	r.ep.settleHeld(context.Background()) // the store is back; the fence still stands
+	require.EqualValues(t, 2, r.gauge(t, metricFenceHeld))
+	require.Empty(t, r.reported(), "a held event is never refused its place")
 }

@@ -8,11 +8,12 @@
 //
 // The flags it draws are HINTS (see slots.ts); the server decides what is valid.
 
+import { NumberField } from '@/components/ui/number-field';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { TimeField } from '@/components/ui/date-time-field';
 import { Combobox } from '@/components/ui/combobox';
 import { HintText } from '@/components/ui/hint-text';
 import {
@@ -70,24 +71,22 @@ export function SlotEditor({
                 ariaLabel={t('maintenanceWindowSlotDay')}
               />
             </div>
-            <div className="w-32">
-              <Input
-                type="time"
+            <div className="w-40">
+              <TimeField
                 value={slot.start}
-                onChange={(ev) => patch(i, { start: ev.target.value })}
+                onChange={(start) => patch(i, { start })}
                 disabled={disabled}
                 aria-label={t('maintenanceWindowSlotStart')}
                 aria-invalid={problems.includes('start') || undefined}
               />
             </div>
             <div className="w-36">
-              <Input
-                type="number"
+              <NumberField emptyOnInvalid
                 inputMode="numeric"
                 min={1}
                 max={MAX_DURATION_MINUTES}
                 value={slot.duration}
-                onChange={(ev) => patch(i, { duration: ev.target.value })}
+                onValueChange={(raw) => patch(i, { duration: raw })}
                 disabled={disabled}
                 aria-label={t('maintenanceWindowSlotDuration')}
                 aria-invalid={problems.includes('duration') || undefined}

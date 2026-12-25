@@ -9,7 +9,7 @@ import type { KnownWidgetInstance, MeasurementSample } from '@devicechain/dashbo
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { SCADA_SYMBOLS, isContinuous, isFaultBand, readSymbol } from './scada-model';
+import { ENERGY_SYMBOLS, SCADA_SYMBOLS, isContinuous, isFaultBand, readSymbol } from './scada-model';
 import { SCADA_STRINGS } from './scada-strings';
 import { ScadaSymbol } from './widgets/scada-symbol';
 
@@ -103,6 +103,27 @@ describe('the state rules', () => {
 });
 
 describe('every symbol draws in every state', () => {
+  it.each(ENERGY_SYMBOLS)('%s uses its own art and state text with reduced motion', (energySymbol) => {
+    reducedMotion(true);
+    for (const [value, state] of [[10, 'running'], [0, 'stopped'], [95, 'fault'], [undefined, 'unknown']] as const) {
+      const { container, unmount } = show({ energySymbol, symbol: 'valve', thresholds: [{ value: 90, level: 'critical' }] }, value);
+      const art = svg(container);
+      expect(art.getAttribute('data-symbol')).toBe(energySymbol);
+      expect(art.getAttribute('data-state')).toBe(state);
+      expect(art.getAttribute('aria-label')).toContain(SCADA_STRINGS.en.symbols[energySymbol]);
+      expect(caption(container)).toBe(SCADA_STRINGS.en.states[energySymbol][state]);
+      expect(art.querySelectorAll('path')).toHaveLength(2);
+      expect(art.querySelector('animate, animateTransform')).toBeNull();
+      expect(Boolean(art.querySelector('[data-fault-badge]'))).toBe(state === 'fault');
+      unmount();
+    }
+  });
+
+  it('uses the process symbol when the energy option is missing or unknown', () => {
+    const { container } = show({ energySymbol: 'future-symbol', symbol: 'valve' }, 10);
+    expect(svg(container).getAttribute('data-symbol')).toBe('valve');
+  });
+
   it.each(SCADA_SYMBOLS)('%s: running, stopped, fault and no data render, each with its own word', (symbol) => {
     const words = SCADA_STRINGS.en.states[symbol];
     const opts = { symbol, thresholds: [{ value: 90, level: 'critical' }], min: 0, max: 100, onAt: 1 };

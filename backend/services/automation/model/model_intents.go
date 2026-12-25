@@ -12,7 +12,7 @@ import (
 
 // Intent is an intent's header: who owns it, where its lifecycle stands, its mutable draft and
 // which version is published. It is audited. Field order mirrors the migration's snapshot
-// (schema.NewIntentsSchema), and TestIntentModelsMatchTheMigration holds the two in step.
+// chain, and TestIntentModelsMatchTheMigration holds the two in step.
 //
 // It has no ScopedBy(): an intent spans a group, most of it outside any one member's scope, so
 // the scope callback refuses a scoped caller on every operation.
@@ -70,6 +70,18 @@ type IntentVersion struct {
 	PublishedBy string `gorm:"not null;size:320"`
 }
 
+// intentAuthorship keeps attribution off the two tables read whole by v1.18.
+// Version zero is the mutable draft. Only DraftAuthors can be updated.
+type intentAuthorship struct {
+	TenantId     string         `gorm:"primaryKey;size:128;not null"`
+	IntentId     int64          `gorm:"primaryKey;autoIncrement:false;not null"`
+	Version      int32          `gorm:"primaryKey;autoIncrement:false;not null"`
+	DraftAuthors sql.NullString `gorm:"type:text"`
+	Authors      sql.NullString `gorm:"type:text"`
+}
+
+func (intentAuthorship) TableName() string { return "intent_authorship" }
+
 // IntentEvent is one entry of an intent's append-only journal. It is AuditExempt: the journal is
 // itself the record of the transition, written in the same transaction as the intent's own
 // audited row.
@@ -92,4 +104,4 @@ type IntentEvent struct {
 func (IntentEvent) AuditExempt() bool { return true }
 
 // IntentModels are the area's models, for tests that build their tables.
-var IntentModels = []any{&Intent{}, &IntentVersion{}, &IntentEvent{}}
+var IntentModels = []any{&Intent{}, &IntentVersion{}, &IntentEvent{}, &intentAuthorship{}}

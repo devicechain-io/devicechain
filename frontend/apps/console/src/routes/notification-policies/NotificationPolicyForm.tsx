@@ -11,6 +11,8 @@
 //
 // The quiet-hours validation shown is a HINT (slots.ts); the server decides.
 
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
+import { NumberField } from '@/components/ui/number-field';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -78,6 +80,9 @@ export function NotificationPolicyForm({
   entity?: NotificationPolicyRecord;
   onDone: (message: string) => void;
 }) {
+  // A number box holding text that is not a number reads as blank, which would clear the
+  // setting. This editor has no form to refuse the submit, so Save waits until it is fixed.
+  const numbers = useNumberValidity();
   const { t } = useTranslation(['entities', 'common', 'alarms']);
   const { claims } = useAuth();
   // Reading a policy needs notification:read; changing one needs notification:write, which
@@ -143,6 +148,7 @@ export function NotificationPolicyForm({
   const dirty = request !== null && Object.keys(request).length > 0;
 
   const submit = async () => {
+    if (numbers.unreadable) return;
     setFormError(null);
     setBusy(true);
     try {
@@ -170,204 +176,204 @@ export function NotificationPolicyForm({
       : t(`alarms:sev${s.charAt(0)}${s.slice(1).toLowerCase()}`, { defaultValue: s });
 
   return (
-    <div className="space-y-4">
-      {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
-      {!canWrite && <HintText size="md">{t('entities:notificationPolicyReadOnly')}</HintText>}
-      <fieldset disabled={!canWrite} className="contents">
-      <FormField
-        label={t('common:colToken')}
-        htmlFor="np-token"
-        description={editing ? t('entities:notificationPolicyTokenFixed') : undefined}
-      >
-        {editing ? (
-          <Input id="np-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="np-token"
-            entityType="notification-policy"
-            value={token}
-            onChange={setToken}
-            seed={name}
-            placeholder={t('entities:notificationPolicyTokenPlaceholder')}
-          />
-        )}
-      </FormField>
-      <FormField label={t('common:colName')} htmlFor="np-name">
-        <Input id="np-name" value={name} onChange={(ev) => setName(ev.target.value)} />
-      </FormField>
-      <FormField label={t('common:colDescription')} htmlFor="np-description">
-        <Textarea
-          id="np-description"
-          value={description}
-          onChange={(ev) => setDescription(ev.target.value)}
-        />
-      </FormField>
-      <label className="flex items-center gap-2 text-sm">
-        <Checkbox checked={enabled} onCheckedChange={(c) => setEnabled(c === true)} />
-        <span>{t('common:enabled')}</span>
-        <span className="text-muted-foreground">{t('entities:notificationPolicyEnabledHint')}</span>
-      </label>
-      <label className="flex items-center gap-2 text-sm">
-        <Checkbox checked={notifyOnClear} onCheckedChange={(c) => setNotifyOnClear(c === true)} />
-        <span>{t('entities:notificationPolicyNotifyOnClear')}</span>
-        <span className="text-muted-foreground">{t('entities:notificationPolicyNotifyOnClearHint')}</span>
-      </label>
-      <div className="grid gap-4 sm:grid-cols-3">
+    <NumberValidityScope validity={numbers}>
+      <div className="space-y-4">
+        {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
+        {!canWrite && <HintText size="md">{t('entities:notificationPolicyReadOnly')}</HintText>}
+        <fieldset disabled={!canWrite} className="contents">
         <FormField
-          label={t('entities:notificationPolicyThrottle')}
-          htmlFor="np-throttle"
-          description={t('entities:notificationPolicyThrottleHelp')}
+          label={t('common:colToken')}
+          htmlFor="np-token"
+          description={editing ? t('entities:notificationPolicyTokenFixed') : undefined}
         >
-          <Input
-            id="np-throttle"
-            type="number"
-            inputMode="numeric"
-            min={0}
-            value={throttle}
-            onChange={(ev) => setThrottle(ev.target.value)}
+          {editing ? (
+            <Input id="np-token" value={token} disabled />
+          ) : (
+            <TokenField
+              id="np-token"
+              entityType="notification-policy"
+              value={token}
+              onChange={setToken}
+              seed={name}
+              placeholder={t('entities:notificationPolicyTokenPlaceholder')}
+            />
+          )}
+        </FormField>
+        <FormField label={t('common:colName')} htmlFor="np-name">
+          <Input id="np-name" value={name} onChange={(ev) => setName(ev.target.value)} />
+        </FormField>
+        <FormField label={t('common:colDescription')} htmlFor="np-description">
+          <Textarea
+            id="np-description"
+            value={description}
+            onChange={(ev) => setDescription(ev.target.value)}
           />
         </FormField>
-        <FormField
-          label={t('entities:notificationPolicyEscalateAfter')}
-          htmlFor="np-escalate"
-          description={t('entities:notificationPolicyEscalateAfterHelp')}
-        >
-          <Input
-            id="np-escalate"
-            type="number"
-            inputMode="numeric"
-            min={0}
-            value={escalate}
-            onChange={(ev) => setEscalate(ev.target.value)}
-          />
-        </FormField>
-        <FormField
-          label={t('entities:notificationPolicyMaxEscalations')}
-          htmlFor="np-max-escalations"
-          description={t('entities:notificationPolicyMaxEscalationsHelp')}
-        >
-          <Input
-            id="np-max-escalations"
-            type="number"
-            inputMode="numeric"
-            min={0}
-            value={maxEsc}
-            onChange={(ev) => setMaxEsc(ev.target.value)}
-          />
-        </FormField>
-      </div>
-
-      <section className="space-y-3" data-testid="quiet-hours">
-        <h3 className="text-sm font-semibold">{t('entities:notificationPolicyQuietHours')}</h3>
-        {unreadable ? (
-          <ErrorBanner message={t('entities:notificationPolicyUnreadableQuietHours')} />
-        ) : (
-          <>
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox
-                checked={quietOn}
-                onCheckedChange={(c) => toggleQuiet(c === true)}
-                disabled={busy}
-                aria-label={t('entities:notificationPolicyQuietHoursOn')}
-              />
-              <span>{t('entities:notificationPolicyQuietHoursOn')}</span>
-            </label>
-            <HintText size="md">{t('entities:notificationPolicyQuietHoursHelp')}</HintText>
-            {quietOn && (
-              <div className="space-y-4">
-                <FormField
-                  label={t('entities:notificationPolicyQuietTimezone')}
-                  htmlFor="np-quiet-timezone"
-                  description={t('entities:notificationPolicyQuietTimezoneHelp')}
-                >
-                  <Combobox
-                    id="np-quiet-timezone"
-                    options={zoneOptions}
-                    value={timezone}
-                    onChange={setTimezone}
-                    allowClear={false}
-                  />
-                </FormField>
-                <FormField label={t('entities:notificationPolicyQuietSlots')}>
-                  <SlotEditor
-                    slots={slots}
-                    onChange={setSlots}
-                    disabled={busy}
-                    help={t('entities:notificationPolicyQuietSlotsHelp')}
-                  />
-                  {coverage === 'overlap' && (
-                    <p className="text-destructive mt-1 text-xs" data-testid="quiet-coverage-problem">
-                      {t('entities:notificationPolicyHintOverlap')}
-                    </p>
-                  )}
-                  {coverage === 'wholeWeek' && (
-                    <p className="text-destructive mt-1 text-xs" data-testid="quiet-coverage-problem">
-                      {t('entities:notificationPolicyHintWholeWeek')}
-                    </p>
-                  )}
-                </FormField>
-                <FormField
-                  label={t('entities:notificationPolicyBypass')}
-                  htmlFor="np-bypass"
-                  description={t('entities:notificationPolicyBypassHelp')}
-                >
-                  <Select
-                    id="np-bypass"
-                    value={bypass}
-                    onChange={(v) => {
-                      setBypassTouched(true);
-                      setBypass(v);
-                    }}
-                  >
-                    <SelectItem value="">{t('entities:notificationPolicyBypassNone')}</SelectItem>
-                    {BYPASS_SEVERITIES.map((s) => (
-                      <SelectItem key={s} value={s}>
-                        {sevLabel(s)}
-                      </SelectItem>
-                    ))}
-                  </Select>
-                </FormField>
-              </div>
-            )}
-          </>
-        )}
-      </section>
-
-      <section className="space-y-2" data-testid="policy-rules">
-        <h3 className="text-sm font-semibold">{t('entities:notificationPolicyRules')}</h3>
-        {entity && entity.rules.length > 0 ? (
-          <ul className="space-y-1 text-sm">
-            {entity.rules.map((r) => (
-              <li key={r.id} data-testid="policy-rule">
-                <span className="font-medium">{sevLabel(r.severity)}</span>
-                <span className="text-muted-foreground"> → </span>
-                <span className="font-mono text-xs">
-                  {r.channel?.token ?? t('entities:notificationPolicyNoChannel')}
-                </span>
-                {recipientsOf(r.recipients) && (
-                  <span className="text-muted-foreground"> ({recipientsOf(r.recipients)})</span>
-                )}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-muted-foreground text-sm">{t('entities:notificationPolicyRulesNone')}</p>
-        )}
-        <HintText size="md">{t('entities:notificationPolicyRulesHelp')}</HintText>
-      </section>
-
-      </fieldset>
-      {canWrite && (
-        <div className="flex gap-2">
-          <Button
-            onClick={submit}
-            loading={busy}
-            disabled={busy || !quietValid || !numbersValid || (editing ? !dirty : !token.trim())}
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox checked={enabled} onCheckedChange={(c) => setEnabled(c === true)} />
+          <span>{t('common:enabled')}</span>
+          <span className="text-muted-foreground">{t('entities:notificationPolicyEnabledHint')}</span>
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox checked={notifyOnClear} onCheckedChange={(c) => setNotifyOnClear(c === true)} />
+          <span>{t('entities:notificationPolicyNotifyOnClear')}</span>
+          <span className="text-muted-foreground">{t('entities:notificationPolicyNotifyOnClearHint')}</span>
+        </label>
+        <div className="grid gap-4 sm:grid-cols-3">
+          <FormField
+            label={t('entities:notificationPolicyThrottle')}
+            htmlFor="np-throttle"
+            description={t('entities:notificationPolicyThrottleHelp')}
           >
-            {editing ? t('common:saveChanges') : t('entities:notificationPolicyCreateAction')}
-          </Button>
+            <NumberField emptyOnInvalid
+              id="np-throttle"
+              inputMode="numeric"
+              min={0}
+              value={throttle}
+              onValueChange={(raw) => setThrottle(raw)}
+            />
+          </FormField>
+          <FormField
+            label={t('entities:notificationPolicyEscalateAfter')}
+            htmlFor="np-escalate"
+            description={t('entities:notificationPolicyEscalateAfterHelp')}
+          >
+            <NumberField emptyOnInvalid
+              id="np-escalate"
+              inputMode="numeric"
+              min={0}
+              value={escalate}
+              onValueChange={(raw) => setEscalate(raw)}
+            />
+          </FormField>
+          <FormField
+            label={t('entities:notificationPolicyMaxEscalations')}
+            htmlFor="np-max-escalations"
+            description={t('entities:notificationPolicyMaxEscalationsHelp')}
+          >
+            <NumberField emptyOnInvalid
+              id="np-max-escalations"
+              inputMode="numeric"
+              min={0}
+              value={maxEsc}
+              onValueChange={(raw) => setMaxEsc(raw)}
+            />
+          </FormField>
         </div>
-      )}
-    </div>
+
+        <section className="space-y-3" data-testid="quiet-hours">
+          <h3 className="text-sm font-semibold">{t('entities:notificationPolicyQuietHours')}</h3>
+          {unreadable ? (
+            <ErrorBanner message={t('entities:notificationPolicyUnreadableQuietHours')} />
+          ) : (
+            <>
+              <label className="flex items-center gap-2 text-sm">
+                <Checkbox
+                  checked={quietOn}
+                  onCheckedChange={(c) => toggleQuiet(c === true)}
+                  disabled={busy}
+                  aria-label={t('entities:notificationPolicyQuietHoursOn')}
+                />
+                <span>{t('entities:notificationPolicyQuietHoursOn')}</span>
+              </label>
+              <HintText size="md">{t('entities:notificationPolicyQuietHoursHelp')}</HintText>
+              {quietOn && (
+                <div className="space-y-4">
+                  <FormField
+                    label={t('entities:notificationPolicyQuietTimezone')}
+                    htmlFor="np-quiet-timezone"
+                    description={t('entities:notificationPolicyQuietTimezoneHelp')}
+                  >
+                    <Combobox
+                      id="np-quiet-timezone"
+                      options={zoneOptions}
+                      value={timezone}
+                      onChange={setTimezone}
+                      allowClear={false}
+                    />
+                  </FormField>
+                  <FormField label={t('entities:notificationPolicyQuietSlots')}>
+                    <SlotEditor
+                      slots={slots}
+                      onChange={setSlots}
+                      disabled={busy}
+                      help={t('entities:notificationPolicyQuietSlotsHelp')}
+                    />
+                    {coverage === 'overlap' && (
+                      <p className="text-destructive mt-1 text-xs" data-testid="quiet-coverage-problem">
+                        {t('entities:notificationPolicyHintOverlap')}
+                      </p>
+                    )}
+                    {coverage === 'wholeWeek' && (
+                      <p className="text-destructive mt-1 text-xs" data-testid="quiet-coverage-problem">
+                        {t('entities:notificationPolicyHintWholeWeek')}
+                      </p>
+                    )}
+                  </FormField>
+                  <FormField
+                    label={t('entities:notificationPolicyBypass')}
+                    htmlFor="np-bypass"
+                    description={t('entities:notificationPolicyBypassHelp')}
+                  >
+                    <Select
+                      id="np-bypass"
+                      value={bypass}
+                      onChange={(v) => {
+                        setBypassTouched(true);
+                        setBypass(v);
+                      }}
+                    >
+                      <SelectItem value="">{t('entities:notificationPolicyBypassNone')}</SelectItem>
+                      {BYPASS_SEVERITIES.map((s) => (
+                        <SelectItem key={s} value={s}>
+                          {sevLabel(s)}
+                        </SelectItem>
+                      ))}
+                    </Select>
+                  </FormField>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+
+        <section className="space-y-2" data-testid="policy-rules">
+          <h3 className="text-sm font-semibold">{t('entities:notificationPolicyRules')}</h3>
+          {entity && entity.rules.length > 0 ? (
+            <ul className="space-y-1 text-sm">
+              {entity.rules.map((r) => (
+                <li key={r.id} data-testid="policy-rule">
+                  <span className="font-medium">{sevLabel(r.severity)}</span>
+                  <span className="text-muted-foreground"> → </span>
+                  <span className="font-mono text-xs">
+                    {r.channel?.token ?? t('entities:notificationPolicyNoChannel')}
+                  </span>
+                  {recipientsOf(r.recipients) && (
+                    <span className="text-muted-foreground"> ({recipientsOf(r.recipients)})</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-muted-foreground text-sm">{t('entities:notificationPolicyRulesNone')}</p>
+          )}
+          <HintText size="md">{t('entities:notificationPolicyRulesHelp')}</HintText>
+        </section>
+
+        </fieldset>
+        {canWrite && (
+          <div className="flex gap-2">
+            <Button
+              onClick={submit}
+              loading={busy}
+              disabled={busy || !quietValid || !numbersValid || (editing ? !dirty : !token.trim()) || numbers.unreadable}
+            disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}
+            >
+              {editing ? t('common:saveChanges') : t('entities:notificationPolicyCreateAction')}
+            </Button>
+          </div>
+        )}
+      </div>
+    </NumberValidityScope>
   );
 }

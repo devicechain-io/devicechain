@@ -42,7 +42,7 @@ export const DEFAULT_TIME_RANGE_LABELS: TimeRangeLabels = {
 
 type CompleteLabels = TimeRangeLabels & { absolute: AbsoluteLabels };
 
-const TIME_RANGE_STRINGS: Record<'en' | 'es' | 'zh-CN', CompleteLabels> = {
+const TIME_RANGE_STRINGS: Record<'en' | 'es' | 'de' | 'zh-CN', CompleteLabels> = {
   en: { ...DEFAULT_TIME_RANGE_LABELS, absolute: DEFAULT_ABSOLUTE_LABELS },
   "es": {
     range: "Intervalo de tiempo",
@@ -74,6 +74,39 @@ const TIME_RANGE_STRINGS: Record<'en' | 'es' | 'zh-CN', CompleteLabels> = {
         tooLong: "El intervalo puede durar como máximo 31 días.",
         future: "El fin no puede estar en el futuro.",
         tooEarly: "El inicio queda demasiado lejos en el pasado.",
+      },
+    },
+  },
+  de: {
+    range: 'Zeitraum',
+    pause: 'Pausieren',
+    resume: 'Fortsetzen',
+    paused: 'Pausiert',
+    pausedAt: (time) => `Pausiert seit ${time}`,
+    actionsLive: 'Befehle werden weiterhin gesendet',
+    absolute: {
+      custom: 'Benutzerdefinierter Zeitraum',
+      from: 'Von',
+      to: 'Bis',
+      apply: 'Anwenden',
+      cancel: 'Abbrechen',
+      zone: (zone, offset) => `Zeiten in ${zone} (${offset}). Freigabelinks verwenden UTC.`,
+      fixed: 'Fester Zeitraum',
+      backToLive: 'Zurück zur Live-Ansicht',
+      copyLink: 'Link kopieren',
+      linkCopied: 'Link kopiert',
+      loadFailed: 'Die Zeitraumauswahl konnte nicht geladen werden. Versuchen Sie es erneut.',
+      dismiss: 'Schließen',
+      ignored: (reason, raw) => `Der Zeitraum im Link wurde ignoriert: ${reason} (${raw}). Die Live-Ansicht wird angezeigt.`,
+      incomplete: 'from und to sind erforderlich',
+      unzoned: 'Zeiten müssen eine ISO-8601-Zeitzone enthalten, z. B. 2026-10-22T02:00:00Z oder +02:00',
+      problem: {
+        unparseable: 'Geben Sie einen Beginn und ein Ende ein.',
+        order: 'Der Beginn muss vor dem Ende liegen.',
+        tooShort: 'Der Zeitraum muss mindestens eine Minute betragen.',
+        tooLong: 'Der Zeitraum darf höchstens 31 Tage betragen.',
+        future: 'Das Ende darf nicht in der Zukunft liegen.',
+        tooEarly: 'Der Beginn liegt zu weit in der Vergangenheit.',
       },
     },
   },
@@ -114,5 +147,6 @@ const TIME_RANGE_STRINGS: Record<'en' | 'es' | 'zh-CN', CompleteLabels> = {
 
 export function timeRangeStrings(locale: string | undefined = viewerLocale()): CompleteLabels {
   const language = locale?.toLowerCase().split('-')[0];
-  return language === 'es' ? TIME_RANGE_STRINGS.es : language === 'zh' ? TIME_RANGE_STRINGS['zh-CN'] : TIME_RANGE_STRINGS.en;
+  const key = language === 'zh' ? 'zh-CN' : language === 'es' || language === 'de' ? language : 'en';
+  return TIME_RANGE_STRINGS[key];
 }

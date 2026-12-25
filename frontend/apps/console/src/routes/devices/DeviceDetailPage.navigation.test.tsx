@@ -78,9 +78,9 @@ describe('DeviceDetailPage across a direct device-to-device navigation', () => {
   });
   it('reads and shows the device the URL names', async () => {
     render(
-      <MemoryRouter initialEntries={['/devices/dev-1']}>
+      <MemoryRouter initialEntries={['/devices/dev-1?tab=basic']}>
         <ConfirmProvider>
-          <GoTo to="/devices/dev-2" />
+          <GoTo to="/devices/dev-2?tab=basic" />
           <Routes>
             <Route path="/devices/:token" element={<DeviceDetailPage />} />
           </Routes>
@@ -89,7 +89,7 @@ describe('DeviceDetailPage across a direct device-to-device navigation', () => {
     );
     expect(((await screen.findByLabelText('Name')) as HTMLInputElement).value).toBe('Device One');
 
-    fireEvent.click(screen.getByRole('button', { name: 'go-/devices/dev-2' }));
+    fireEvent.click(screen.getByRole('button', { name: 'go-/devices/dev-2?tab=basic' }));
     await waitFor(() =>
       expect(gqlMock).toHaveBeenCalledWith('device-management', expect.anything(), { tokens: ['dev-2'] }),
     );

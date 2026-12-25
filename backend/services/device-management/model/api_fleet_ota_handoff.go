@@ -1,0 +1,243 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/devicechain-io/dc-microservice/ota"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
+)
+
+type fleetOTAPeer interface {
+	FleetOTAHandoff(ctx context.Context, request ota.FleetHandoff, send bool) (*ota.FleetReceipt, error)
+	FleetOTAAttemptStatus(ctx context.Context, request ota.FleetHandoff, assignment, attempt string) (*ota.FleetAttemptStatus, error)
+}
+
+func (p FleetOTAPeer) FleetOTAHandoff(ctx context.Context, req ota.FleetHandoff, send bool) (*ota.FleetReceipt, error) {
+	tenant, err := ctxTenant(ctx)
+	if err != nil || core.IsSystemContext(ctx) {
+		return nil, core.ErrNoTenant
+	}
+	const fields = `(request:$request){ assignmentToken attemptToken refusalCode refusalDetail }`
+	query := `query($request:OtaFleetRequest!){ decision:otaFleetReceipt` + fields + ` }`
+	if send {
+		query = `mutation($request:OtaFleetRequest!){ decision:otaFleetHandoff` + fields + ` }`
+	}
+	var out struct{ Decision *ota.FleetReceipt }
+	err = p.Client.Query(ctx, p.URL, tenant, query, map[string]any{"request": req}, &out)
+	return out.Decision, err
+}
+
+const fleetOTAPending = string(ledger.PostingDispatching)
+const fleetOTAPendingSQL = "posting = '" + fleetOTAPending + "' AND redacted_at IS NULL"
+const fleetOTAPostedUnresolved = "posting = 'POSTED' AND redacted_at IS NULL AND (settlement IS NULL OR settlement = 'AMBIGUOUS')"
+const fleetOTAUnresolved = "((" + fleetOTAPendingSQL + ") OR (" + fleetOTAPostedUnresolved + "))"
+
+func fleetOTAPendingLines(db *gorm.DB, op uint) *gorm.DB {
+	return db.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetOTAPendingSQL, op)
+}
+
+// The caller already holds the ordinary shared posting fence. Serialize capacity
+// checks with other OTA posters on the header row before looking at occupancy.
+func (api *Api) reserveFleetOTA(tx *gorm.DB, op *FleetOperation, line *FleetOperationLine) (FleetPostOutcome, error) {
+	if _, err := rdb.LockPinned[FleetOperation](tx, op.ID, "UPDATE"); err != nil {
+		return "", err
+	}
+	var intent fleetOTAContractIntent
+	if err := json.Unmarshal([]byte(op.Intent), &intent); err != nil {
+		return "", err
+	}
+	if intent.MaxInFlight < 1 || intent.MaxInFlight > 1000 ||
+		!line.TargetIncarnation.Valid || line.TargetIncarnation.Int64 <= 0 ||
+		(intent.MinimumTrust == ota.TrustSigned && core.ValidateToken(intent.SignerToken) != nil) {
+		return "", errors.New("invalid sealed OTA capacity or signer")
+	}
+	if intent.CanaryFirst && line.Ordinal != 1 {
+		var canary FleetOperationLine
+		if err := fleetOTACanaryLine(tx, op.ID, &canary); err != nil {
+			return "", err
+		}
+		if !fleetOTACanaryPassed(&canary) {
+			return FleetPostCapacity, nil
+		}
+	}
+	var occupied int64
+	if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetOTAUnresolved, op.ID).
+		Count(&occupied).Error; err != nil {
+		return "", err
+	}
+	if occupied >= int64(intent.MaxInFlight) {
+		return FleetPostCapacity, nil
+	}
+	source := api.RDB.Microservice.InstanceId
+	if err := core.ValidateToken(source); err != nil {
+		return "", err
+	}
+	if err := controljournal.LockCaptureFence(tx); err != nil {
+		return "", err
+	}
+	now, err := fleetDBNow(tx)
+	if err != nil {
+		return "", err
+	}
+	tenant, _ := core.TenantFromContext(tx.Statement.Context)
+	inc, err := controljournal.EvidenceIncarnation(tx, tenant, now)
+	if err != nil {
+		return "", err
+	}
+	if !inc.Known {
+		return "", errors.New("OTA tenant epoch is unknown")
+	}
+	return FleetPostReserved, fleetClaimLineOnTx(tx, line.ID, map[string]any{
+		"posting": fleetOTAPending, "ota_source_instance": source, "ota_tenant_epoch": inc.Epoch.UTC(), "posted_epoch": op.ExecutionEpoch,
+		// The reservation's age, by the database clock: posting overwrites it with the real post time.
+		"posted_at": now,
+	}, line)
+}
+
+// After commit, consult the same receipt key before sending. An absent
+// receipt covers both a crash before the first send and a receiver rollback.
+func (api *Api) sendFleetOTA(ctx context.Context, op *FleetOperation, lineID uint) (FleetPostResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, FleetStandingTimeout)
+	defer cancel()
+	db := api.RDB.DB(ctx)
+	var line FleetOperationLine
+	if err := fleetOTAPendingLines(db, op.ID).First(&line, lineID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return FleetPostResult{Outcome: FleetPostLostRace}, nil
+		}
+		return FleetPostResult{}, err
+	}
+	req, err := fleetOTARequest(op, &line)
+	if err != nil {
+		return FleetPostResult{}, err
+	}
+	receipt, err := api.OTAHandoff.FleetOTAHandoff(ctx, req, false)
+	if err == nil && receipt == nil {
+		receipt, err = api.OTAHandoff.FleetOTAHandoff(ctx, req, true)
+	}
+	if err != nil {
+		return FleetPostResult{}, err
+	}
+	changes := map[string]any{}
+	var result FleetPostResult
+	switch {
+	case receipt == nil:
+		return FleetPostResult{}, errors.New("missing OTA assignment decision")
+	case receipt.RefusalCode != "" && receipt.AssignmentToken == "" && receipt.AttemptToken == "":
+		result = FleetPostResult{Outcome: FleetPostRefused, Code: receipt.RefusalCode}
+		changes["posting"], changes["code"], changes["detail"] = FleetPostingRefused, receipt.RefusalCode, receipt.RefusalDetail
+	case receipt.RefusalCode == "" && core.ValidateToken(receipt.AssignmentToken) == nil && core.ValidateToken(receipt.AttemptToken) == nil:
+		result = FleetPostResult{Outcome: FleetPosted}
+		changes["posting"], changes["posted_at"], changes["next_attempt_at"] = FleetPostingPosted, fleetTimestamp(db), nil
+		changes["ota_assignment_token"], changes["ota_attempt_token"] = receipt.AssignmentToken, receipt.AttemptToken
+	default:
+		return FleetPostResult{}, errors.New("invalid OTA assignment receipt")
+	}
+	write := fleetOTAPendingLines(db, op.ID).Where("id = ? AND ota_source_instance = ? AND ota_tenant_epoch = ?", line.ID, req.SourceInstance, req.TenantEpoch).Updates(changes)
+	if write.Error == nil && write.RowsAffected == 0 {
+		result.Outcome = FleetPostLostRace
+	}
+	return result, write.Error
+}
+
+func fleetOTARequest(op *FleetOperation, line *FleetOperationLine) (ota.FleetHandoff, error) {
+	var intent fleetOTAContractIntent
+	if err := json.Unmarshal([]byte(op.Intent), &intent); err != nil {
+		return ota.FleetHandoff{}, err
+	}
+	artifactID, err := strconv.ParseUint(intent.ArtifactID, 10, strconv.IntSize)
+	if err != nil {
+		return ota.FleetHandoff{}, err
+	}
+	if !line.OTATenantEpoch.Valid {
+		return ota.FleetHandoff{}, errors.New("OTA reservation is missing its tenant epoch")
+	}
+	var generation *int64
+	if line.PostedValue.Valid {
+		value, err := strconv.ParseInt(line.PostedValue.String, 10, 64)
+		if err != nil || value < 0 {
+			return ota.FleetHandoff{}, errors.New("invalid sealed OTA physical generation")
+		}
+		generation = &value
+	}
+	return ota.FleetHandoff{
+		TenantEpoch:    line.OTATenantEpoch.Time.UTC(),
+		SourceInstance: line.OTASourceInstance.String, OperationID: line.OperationId, LineID: int64(line.ID),
+		DeviceToken: line.TargetKey, DeviceIncarnation: line.TargetIncarnation.Int64,
+		UnitGeneration: generation,
+		ArtifactID:     uint(artifactID), ArtifactToken: intent.ArtifactToken, Digest: intent.Digest,
+		Component: intent.Component, MinimumTrust: intent.MinimumTrust, SignerToken: intent.SignerToken,
+	}, nil
+}
+
+// Recover committed reservations even after pause or abort.
+func (api *Api) retryFleetOTA(ctx context.Context, op *FleetOperation, caps FleetCaps, mode fleetScaleMode, res *FleetDriveResult) (retryErr error) {
+	db := api.RDB.DB(ctx)
+	var ids []uint
+	if err := fleetOTAPendingLines(db, op.ID).
+		Where("next_attempt_at IS NULL OR next_attempt_at <= ?", fleetTimestamp(db)).
+		Order("next_attempt_at NULLS FIRST, id").Limit(FleetDriverWorkers).Pluck("id", &ids).Error; err != nil || len(ids) == 0 {
+		return err
+	}
+	caps, err := api.fleetPacingCaps(ctx, op, caps, mode.on)
+	if err != nil {
+		return err
+	}
+	allowed, err := api.fleetAllowed(ctx, op, caps, mode.on)
+	if err != nil {
+		return err
+	}
+	granted, err := api.acquireFleetPermits(ctx, op.ID, op.TargetKind, len(ids), allowed, time.Time{}, caps, mode)
+	if err != nil {
+		return err
+	}
+	// A reservation is handed to a person only after the retry this pass gave it went unanswered, so one
+	// that sat through an outage of this service is still tried first: the retry is safe (the receipt).
+	defer func() { retryErr = errors.Join(retryErr, ageOutFleetOTAReservations(db, op, ids[:granted])) }()
+	for _, id := range ids[:granted] {
+		result, err := api.sendFleetOTA(ctx, op, id)
+		switch {
+		case err != nil:
+			res.Hold = FleetHoldPostError
+			retryErr = errors.Join(retryErr, err, api.RecordFleetLineRetry(ctx, id, FleetHoldPostError, time.Time{}))
+		case result.Outcome == FleetPosted:
+			res.Posted++
+		case result.Outcome == FleetPostRefused:
+			res.Refused++
+		}
+	}
+	return retryErr
+}
+
+// FleetOTAUnansweredCode is the reason code of a reservation the update-management side never
+// answered.
+const FleetOTAUnansweredCode = "OTA_HANDOFF_UNANSWERED"
+
+// ageOutFleetOTAReservations hands those of the given reservations that are still pending after seven
+// days, by the database clock, to a person. It is never treated as "not sent": the other service may
+// have accepted the handoff and lost the reply, so the line becomes a posted, ambiguous one that only a
+// person's verdict settles (settlement reads evidence by attempt token, and a line never answered has
+// none). Without this, a line the other service never answers would hold the operation's evidence open
+// for good.
+func ageOutFleetOTAReservations(db *gorm.DB, op *FleetOperation, lineIDs []uint) error {
+	if len(lineIDs) == 0 {
+		return nil
+	}
+	return db.Model(&FleetOperationLine{}).
+		Where("operation_id = ? AND id IN ? AND ("+fleetOTAExposurePending+") AND posted_at < ?", op.ID, lineIDs,
+			fleetTimestampAfter(db, -fleetOTAUnreadableAfter, time.Time{})).
+		UpdateColumns(map[string]any{"posting": FleetPostingPosted, "settlement": ledger.SettlementAmbiguous,
+			"settled_at": fleetTimestamp(db), "code": FleetOTAUnansweredCode,
+			"detail": "the update service has not answered this handoff"}).Error
+}

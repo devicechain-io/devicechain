@@ -6,8 +6,11 @@ package cmd
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dcctl/bootstrap"
 	"github.com/devicechain-io/dcctl/internal/installflow"
@@ -17,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/rest"
 	ktesting "k8s.io/client-go/testing"
 )
 
@@ -123,7 +127,9 @@ func TestTheIngressChartsFollowTheClustersFrontEnd(t *testing.T) {
 		nginx        installflow.CheckVerdict // "" when the row must be absent
 	}{
 		{name: "a cluster without ingress-nginx"},
-		{name: "a cluster that runs ingress-nginx", classes: []*networkingv1.IngressClass{nginx}, nginx: installflow.CheckPass},
+		// Whether an ingress-nginx is DeviceChain's is read from the cluster root's state at install,
+		// which these checks cannot read: they say so instead of guessing either way.
+		{name: "a cluster that runs an ingress-nginx", classes: []*networkingv1.IngressClass{nginx}, nginx: installflow.CheckNotChecked},
 		{name: "--remove-legacy-ingress", classes: []*networkingv1.IngressClass{nginx}, removeLegacy: true},
 		{name: "the classes cannot be read", listErr: apierrors.NewForbidden(schema.GroupResource{Group: "networking.k8s.io", Resource: "ingressclasses"}, "", errors.New("no")),
 			nginx: installflow.CheckNotChecked},
@@ -185,6 +191,37 @@ func TestTheRemoveLegacyIngressFlagReachesTheChecks(t *testing.T) {
 		}
 		if got := cloudTargetFor(prepared).RemoveLegacyIngress; got != tc.want {
 			t.Errorf("%v: RemoveLegacyIngress %v", tc.args, got)
+		}
+	}
+}
+
+// 🔴 THROUGH THE REAL GUARDED CLIENT: on a cluster that runs an ingress-nginx the checks make no request
+// beyond the IngressClass list (the guard refuses a Secret list and a namespace read, even for an
+// identity that may make them), and say plainly that whether it is DeviceChain's is not known.
+func TestPreflightSaysUnknownForAnIngressNginxThroughTheGuardedClient(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.RequestURI())
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/apis/networking.k8s.io/v1/ingressclasses" {
+			_, _ = w.Write([]byte(`{"apiVersion":"networking.k8s.io/v1","kind":"IngressClassList","items":[{"metadata":{"name":"nginx"},"spec":{"controller":"k8s.io/ingress-nginx"}}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`))
+	}))
+	defer srv.Close()
+	kube, err := cloudKubeClientUntil(context.Background(), &rest.Config{Host: srv.URL, BearerToken: "t"}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fe := frontEndOf(context.Background(), kube, cloudTarget{KubeContext: "prod"})
+	if fe.known || fe.nginx || !strings.Contains(fe.why, "does not read") && !strings.Contains(fe.why, "do not read") {
+		t.Errorf("the front end of a cluster running ingress-nginx = %+v, want unknown with a reason", fe)
+	}
+	for _, p := range paths {
+		if !strings.HasPrefix(p, "/apis/networking.k8s.io/v1/ingressclasses") {
+			t.Errorf("the checks asked the cluster for %s", p)
 		}
 	}
 }

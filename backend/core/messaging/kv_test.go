@@ -6,6 +6,7 @@ package messaging
 import (
 	"context"
 	"fmt"
+	"net"
 	"testing"
 	"time"
 
@@ -42,7 +43,7 @@ func newTestManager(t testing.TB) (*NatsManager, func()) {
 		srv.Shutdown()
 		t.Fatalf("connect: %v", err)
 	}
-	js, err := nc.JetStream()
+	js, err := testJetStream(nc)
 	if err != nil {
 		nc.Close()
 		srv.Shutdown()
@@ -54,7 +55,10 @@ func newTestManager(t testing.TB) (*NatsManager, func()) {
 		js:           js,
 	}
 	nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats.Fetch = testFetchSettings()
+	nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats.Hostname = opts.Host
+	nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats.Port = uint32(srv.Addr().(*net.TCPAddr).Port)
 	return nmgr, func() {
+		nmgr.closeDevicePublisher(nil)
 		nc.Close()
 		srv.Shutdown()
 	}
@@ -293,6 +297,9 @@ func TestKeyValueBucketsDiscardNewSoACeilingRefusesRatherThanEvicts(t *testing.T
 	}
 }
 
+// Fill the same byte volume with fewer writes, within NATS's default 1 MiB payload limit.
+const oversizedBucketValueBytes = 512 << 10
+
 // Applying a ceiling BELOW a bucket's current size is the live-upgrade case, and
 // JetStream handles it in the worst possible way: the update succeeds, nothing is
 // truncated, reads keep working, and every WRITE is refused until the entries age
@@ -309,8 +316,8 @@ func TestReconcileLeavesAnOversizedStateBucketUnbounded(t *testing.T) {
 		t.Fatalf("seed bucket: %v", err)
 	}
 	// Push it past the state ceiling it would otherwise be given.
-	val := make([]byte, 64*1024)
-	for i := 0; int64(i)*64*1024 < config.DefaultKvStateMaxBytes+(8<<20); i++ {
+	val := make([]byte, oversizedBucketValueBytes)
+	for i := 0; int64(i)*oversizedBucketValueBytes < config.DefaultKvStateMaxBytes+(8<<20); i++ {
 		if _, err := store.Put(fmt.Sprintf("key%05d", i), val); err != nil {
 			t.Fatalf("seed put %d: %v", i, err)
 		}
@@ -354,11 +361,20 @@ func TestReconcileStillBoundsAnOversizedCacheBucket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed bucket: %v", err)
 	}
-	val := make([]byte, 64*1024)
-	for i := 0; int64(i)*64*1024 < config.DefaultKvCacheMaxBytes+(8<<20); i++ {
+	val := make([]byte, oversizedBucketValueBytes)
+	for i := 0; int64(i)*oversizedBucketValueBytes < config.DefaultKvCacheMaxBytes+(8<<20); i++ {
 		if _, err := store.Put(fmt.Sprintf("key%05d", i), val); err != nil {
 			t.Fatalf("seed put %d: %v", i, err)
 		}
+	}
+
+	before, err := nmgr.js.StreamInfo(kvStreamPrefix + bucket)
+	if err != nil {
+		t.Fatalf("StreamInfo: %v", err)
+	}
+	if int64(before.State.Bytes) <= config.DefaultKvCacheMaxBytes {
+		t.Fatalf("precondition failed: bucket is %d B, want more than the %d B ceiling",
+			before.State.Bytes, config.DefaultKvCacheMaxBytes)
 	}
 
 	nmgr.reconcileKvBucket(bucket, config.DefaultKvCacheMaxBytes, kv.Cache)

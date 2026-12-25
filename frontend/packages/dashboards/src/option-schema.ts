@@ -87,6 +87,8 @@ export interface BooleanOptionSpec extends OptionSpecBase {
 export interface EnumOptionSpec<V extends string = string> extends OptionSpecBase {
   kind: 'enum';
   values: readonly V[];
+  // Editing controls that cannot take effect with a given stored choice.
+  disabledOptions?: Readonly<Partial<Record<V, readonly string[]>>>;
   // Portable text and optional host message ids for the choices and for the "unset" entry,
   // by the same lookup-then-fall-back rule as `label`. Absent, a choice shows its raw value.
   valueLabels?: Readonly<Record<string, string>>;

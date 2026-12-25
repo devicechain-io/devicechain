@@ -76,14 +76,14 @@ func (rez *EventResolver) resolveGatewayChild(ctx context.Context, unrez *esmode
 	if unrez.Device == "" {
 		return refuse("but the event names no device")
 	}
-	children, err := rez.Api.DevicesByToken(ctx, []string{unrez.Device})
+	children, err := model.DevicesByTokenForEvent(ctx, rez.Api, []string{unrez.Device})
 	if err != nil {
 		return nil, uint(resolvedevent.FailureReason_ApiCallFailed), err
 	}
 	if len(children) == 0 {
 		return refuse("which is not registered")
 	}
-	gateways, err := rez.Api.DevicesByToken(ctx, []string{unrez.Gateway})
+	gateways, err := model.DevicesByTokenForEvent(ctx, rez.Api, []string{unrez.Gateway})
 	if err != nil {
 		return nil, uint(resolvedevent.FailureReason_ApiCallFailed), err
 	}

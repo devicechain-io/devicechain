@@ -8,6 +8,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	util "github.com/devicechain-io/dc-microservice/graphql"
+	gql "github.com/graph-gophers/graphql-go"
 
 	"github.com/devicechain-io/dc-device-management/model"
 )
@@ -30,15 +31,7 @@ func (r *SchemaResolver) AlarmsById(ctx context.Context, args struct {
 		return nil, err
 	}
 
-	result := make([]*AlarmResolver, 0)
-	page := &alarmSuppressionPage{}
-	for _, a := range found {
-		page.alarms = append(page.alarms, *a)
-	}
-	for _, a := range found {
-		result = append(result, &AlarmResolver{M: *a, S: r, C: ctx, suppressionPage: page})
-	}
-	return result, nil
+	return alarmPageResolvers(alarmRows(found), r, ctx), nil
 }
 
 // Find alarms by unique token.
@@ -55,15 +48,7 @@ func (r *SchemaResolver) AlarmsByToken(ctx context.Context, args struct {
 		return nil, err
 	}
 
-	result := make([]*AlarmResolver, 0)
-	page := &alarmSuppressionPage{}
-	for _, a := range found {
-		page.alarms = append(page.alarms, *a)
-	}
-	for _, a := range found {
-		result = append(result, &AlarmResolver{M: *a, S: r, C: ctx, suppressionPage: page})
-	}
-	return result, nil
+	return alarmPageResolvers(alarmRows(found), r, ctx), nil
 }
 
 // Count the alarms matching the criteria per originating device type and severity.
@@ -132,12 +117,15 @@ func (r *AlarmSeverityCountResolver) Count() int32 { return int32(r.M.Count) }
 // List all alarms that match the given criteria.
 func (r *SchemaResolver) Alarms(ctx context.Context, args struct {
 	Criteria model.AlarmSearchCriteria
+	After    *string
 }) (*AlarmSearchResultsResolver, error) {
 	if _, err := auth.AuthorizeScoped(ctx, auth.AlarmRead); err != nil {
 		return nil, err
 	}
 
 	api := r.GetApi(ctx)
+	args.Criteria.After = args.After
+	args.Criteria.SkipCursorTotal = !gql.HasSelectedField(ctx, "pagination.totalRecords")
 	found, err := api.Alarms(ctx, args.Criteria)
 	if err != nil {
 		return nil, err

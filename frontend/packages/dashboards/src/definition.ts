@@ -29,7 +29,7 @@ import {
   isCanvasDensity,
   isCanvasPalette,
   PALETTE_SCHEMA_VERSION,
-  schemaVersionFor,
+  STATES_SCHEMA_VERSION,
   type AnchorTarget,
   type BoardTimeRange,
   type Breakpoints,
@@ -39,6 +39,7 @@ import {
   type DashboardDefinition,
   type ExtensionWidgetInstance,
   type ExtensionWidgetType,
+  type FleetTargetKind,
   type FrameBorder,
   type GridLength,
   type KnownWidgetInstance,
@@ -70,8 +71,11 @@ import { convertLegacyDefinition, GRID_SCHEMA_VERSION, storedSchemaVersion } fro
 import { convertSampleWindows } from './legacy-window';
 import { isValidSpanSeconds } from './time-range';
 import { parseWidgetRef, unresolvedReason } from './widget-compat';
+import { canPushState, isDashboardStateId, isStateDeviceSlot, schemaVersionOf } from './dashboard-states';
+import type { DashboardState } from './types';
 import type { WidgetCatalog } from './widget-catalog';
 import { isRecord } from './is-record';
+import { parseBroadcastShow, type BroadcastShow } from './broadcast';
 
 // The breakpoint every layout must define; a widget/viewport with no more specific placement
 // falls back to it.
@@ -127,9 +131,9 @@ export function parseDashboardDefinition(input: unknown, options: ParseDefinitio
   if (!isRecord(input)) throw new DashboardDefinitionError('not a JSON object');
   // Before anything reads the shape: a newer format is refused whole, not read as this one.
   const stored = storedSchemaVersion(input);
-  // The palette format is the one format above the current one this release reads; anything else
-  // above it (a fractional version included) is a format this build does not know.
-  if (stored > CURRENT_SCHEMA_VERSION && stored !== PALETTE_SCHEMA_VERSION) {
+  // The palette and states formats are the only formats above the current one this release reads;
+  // anything else above it (a fractional version included) is a format this build does not know.
+  if (stored > CURRENT_SCHEMA_VERSION && stored !== PALETTE_SCHEMA_VERSION && stored !== STATES_SCHEMA_VERSION) {
     throw new DashboardDefinitionError(`schemaVersion ${stored} is too new`, 'schemaTooNew', stored);
   }
   if (!Array.isArray(input.widgets)) throw new DashboardDefinitionError('widgets must be an array');
@@ -151,9 +155,8 @@ export function parseDashboardDefinition(input: unknown, options: ParseDefinitio
 
   const canvas = parseCanvas(raw.canvas);
   const def: DashboardDefinition = {
-    // The format this release writes for this board (a newer one was refused above): the palette
-    // format when it carries a palette, the current one otherwise. A save writes that format.
-    schemaVersion: schemaVersionFor(canvas),
+    // Set from the whole board below, once its states are read.
+    schemaVersion: CURRENT_SCHEMA_VERSION,
     title: typeof raw.title === 'string' ? raw.title : '',
     canvas,
     widgets: widgetsRaw.map((w, i) => parseWidget(w, i, options.catalog)),
@@ -163,8 +166,37 @@ export function parseDashboardDefinition(input: unknown, options: ParseDefinitio
   // dashboard serializes unchanged (no spurious `"slots":{}` diff).
   const slots = parseSlots(raw.slots);
   if (slots) def.slots = slots;
+  if (typeof raw.inventorySlot === 'string' && raw.inventorySlot) def.inventorySlot = raw.inventorySlot;
+  if (raw.states !== undefined) {
+    if (!Array.isArray(raw.states)) throw new DashboardDefinitionError('states must be an array');
+    const ids = new Set<string>();
+    def.states = raw.states.map((state): DashboardState => {
+      if (!isRecord(state) || !isDashboardStateId(state.id) || ids.has(state.id) ||
+          typeof state.name !== 'string' || !Array.isArray(state.widgets)) {
+        throw new DashboardDefinitionError('a dashboard state has an invalid or repeated id, name, or widget list');
+      }
+      ids.add(state.id);
+      const widgets = state.widgets.map((w, i) => parseWidget(w, i, options.catalog));
+      validatePlacements({ ...def, widgets });
+      const parsed: DashboardState = { id: state.id, name: state.name, widgets };
+      if (state.deviceSlot !== undefined) {
+        if (typeof state.deviceSlot !== 'string' || !slots || !Object.prototype.hasOwnProperty.call(slots, state.deviceSlot) ||
+            !isStateDeviceSlot(slots[state.deviceSlot])) {
+          throw new DashboardDefinitionError(`state '${state.id}' must name an unscoped device slot`);
+        }
+        parsed.deviceSlot = state.deviceSlot;
+      }
+      return withStoredFields(state, parsed, OWNED_STATE_KEYS);
+    });
+  }
   const timeRange = parseBoardTimeRange(raw.timeRange);
   if (timeRange) def.timeRange = timeRange;
+  const broadcast = parseBroadcastShow(raw.broadcast);
+  if (broadcast) def.broadcast = withStoredFields(raw.broadcast, broadcast, OWNED_BROADCAST_KEYS);
+  if (typeof raw.wallboardEvidence === 'boolean') def.wallboardEvidence = raw.wallboardEvidence;
+  // The format this release writes for this board (a newer one was refused above): the states
+  // format when it carries states or the wallboard evidence opt-in, the palette format when it carries a palette, else the current one.
+  def.schemaVersion = schemaVersionOf(def);
   validatePlacements(def);
   // Only a conversion that changed something worth reviewing leaves a mark: a re-laid-out grid
   // (an empty board has no layout to review), or a chart that lost its sample-count window. A
@@ -177,7 +209,7 @@ export function parseDashboardDefinition(input: unknown, options: ParseDefinitio
   else if (Array.isArray(raw.convertedWindows) && raw.convertedWindows.every((id) => typeof id === 'string')) {
     def.convertedWindows = raw.convertedWindows as string[];
   }
-  return def;
+  return withStoredFields(raw, def, OWNED_BOARD_KEYS);
 }
 
 // validatePlacements refuses a layout that cannot be drawn as declared, at every breakpoint a
@@ -241,6 +273,7 @@ function parseSlots(raw: unknown): Record<string, SlotDefinition> | undefined {
     // erase the hierarchy on every load.
     const scope = parseScope(spec.scope);
     if (scope) slot.scope = scope;
+    if (type === 'device' && !scope && spec.boardPicker === true) slot.boardPicker = true;
     const candidates = parseCandidates(spec.candidates);
     if (candidates) slot.candidates = candidates;
     slots[name] = slot;
@@ -478,6 +511,9 @@ function parseFrame(raw: unknown, where: string): WidgetFrameSpec | undefined {
   if (background) frame.background = background;
   const header = oneOf(FRAME_HEADERS, raw.header, `${where}.header`);
   if (header) frame.header = header;
+  if (raw.elevation === 'flat' || raw.elevation === 'raised' || raw.elevation === 'floating') {
+    frame.elevation = raw.elevation;
+  }
   return frame;
 }
 
@@ -519,6 +555,8 @@ function parseCanvas(raw: unknown): Canvas {
   // definition written by a newer release still renders.
   if (isCanvasDensity(rec.density)) canvas.density = rec.density;
   if (isCanvasPalette(rec.palette)) canvas.palette = rec.palette;
+  if (rec.depth === 'solid' || rec.depth === 'glass') canvas.depth = rec.depth;
+  if (rec.fullPage === true) canvas.fullPage = true;
   if (isRecord(rec.background)) {
     const { color, imageUrl } = rec.background;
     canvas.background = {
@@ -526,7 +564,7 @@ function parseCanvas(raw: unknown): Canvas {
       imageUrl: typeof imageUrl === 'string' ? imageUrl : null,
     };
   }
-  return canvas;
+  return withStoredFields(rec, canvas, OWNED_CANVAS_KEYS);
 }
 
 function parseWidget(raw: unknown, index: number, catalog: WidgetCatalog | undefined): WidgetInstance {
@@ -549,7 +587,7 @@ function parseWidget(raw: unknown, index: number, catalog: WidgetCatalog | undef
     ? {
         id: storedWidgetId(raw) ?? generateWidgetId(),
         type: type as WidgetType,
-        ...(ref ? { widget: ref } : {}),
+        ...(ref ? { widget: withStoredFields(raw.widget, ref, OWNED_REF_KEYS) } : {}),
         layout: parseLayout(raw.layout, index),
       }
     : {
@@ -567,35 +605,75 @@ function parseWidget(raw: unknown, index: number, catalog: WidgetCatalog | undef
   if (isRecord(raw.options)) widget.options = raw.options as Record<string, unknown>;
   const frame = parseFrame(raw.frame, `widgets[${index}].frame`);
   if (frame) widget.frame = frame;
-  if (!builtin) return withStoredFields(raw, widget as ExtensionWidgetInstance);
-  return widget;
+  if (!builtin) {
+    const extension = widget as ExtensionWidgetInstance;
+    extension.widget = { ...(raw.widget as Record<string, unknown>), ...extension.widget };
+    return withStoredFields(raw, extension, BASE_WIDGET_KEYS, 'inline');
+  }
+  if (canPushState(widget)) {
+    if (isDashboardStateId(raw.pushState)) widget.pushState = raw.pushState;
+    return withStoredFields(raw, widget, OWNED_WIDGET_KEYS);
+  }
+  return withStoredFields(raw, widget, BASE_WIDGET_KEYS);
 }
 
-// The envelope fields the parser owns on a resolved widget. Everything else a stored widget
-// carries is outside the owned schema.
-const OWNED_WIDGET_KEYS: ReadonlySet<string> = new Set(['id', 'type', 'widget', 'layout', 'datasource', 'options', 'frame']);
+// List even optional keys that parsing may omit. Their parsed values (including an
+// intentional absence) always win over stored data.
+const OWNED_BOARD_KEYS = {
+  schemaVersion: true, title: true, canvas: true, widgets: true, slots: true, timeRange: true,
+  broadcast: true, states: true, wallboardEvidence: true, inventorySlot: true, convertedFrom: true, convertedWindows: true,
+} satisfies Record<keyof DashboardDefinition, true>;
+const OWNED_CANVAS_KEYS = {
+  grid: true, sizing: true, breakpoints: true, frame: true, density: true, palette: true,
+  depth: true, background: true, fullPage: true,
+} satisfies Record<keyof Canvas, true>;
+const OWNED_STATE_KEYS = { id: true, name: true, deviceSlot: true, widgets: true } satisfies Record<keyof DashboardState, true>;
+const OWNED_BROADCAST_KEYS = { site: true, scenes: true, alarm: true } satisfies Record<keyof BroadcastShow, true>;
+const BASE_WIDGET_KEYS = { id: true, type: true, widget: true, layout: true, datasource: true, options: true, frame: true };
+const OWNED_WIDGET_KEYS = { ...BASE_WIDGET_KEYS, pushState: true } satisfies Record<Exclude<keyof KnownWidgetInstance, 'raw' | 'reason'>, boolean>;
+const OWNED_REF_KEYS = { version: true, optionsVersion: true, sdkApiVersion: true } satisfies Record<keyof WidgetImplementationRef, true>;
 
-// withStoredFields keeps, on a resolved EXTENSION widget, every stored field the envelope does
-// not own (a package's own top-level additions, extra keys inside `widget`), in the stored key
-// order, so a load/save round trip writes them back byte-for-byte. Owned fields take their
-// parsed (normalized) values. Built-ins are deliberately left as they always were (only the
-// owned envelope survives), so an existing board's saved bytes do not change.
-function withStoredFields(raw: Record<string, unknown>, parsed: ExtensionWidgetInstance): ExtensionWidgetInstance {
-  const owned = parsed as unknown as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  // defineProperty, not assignment: a JSON.parse'd `__proto__` key is an own field to keep,
-  // and assigning it would set the prototype instead.
-  const put = (key: string, value: unknown) =>
-    Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
-  for (const key of Object.keys(raw)) {
-    if (!OWNED_WIDGET_KEYS.has(key)) put(key, JSON.parse(JSON.stringify(raw[key])) as unknown);
-    else if (key === 'widget') put(key, { ...(raw.widget as Record<string, unknown>), ...parsed.widget });
-    else if (owned[key] !== undefined) put(key, owned[key]);
+// Keep the unowned JSON beside the parsed fields. An enumerable symbol survives
+// editor spreads and undo snapshots without colliding with any stored string key.
+// Only the stored writer flattens it into the definition.
+const RAW_FIELDS = Symbol.for('@devicechain/dashboards/rawFields');
+type RawFields = { [RAW_FIELDS]?: Record<string, unknown> };
+
+function ownsField(keys: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(keys, key);
+}
+
+function withStoredFields<T extends object>(raw: unknown, parsed: T, keys: object, storage?: 'inline'): T {
+  if (!isRecord(raw)) return parsed;
+  const fields = Object.fromEntries(
+    Object.entries({ ...(raw as RawFields)[RAW_FIELDS], ...raw })
+      .filter(([key, value]) => !ownsField(keys, key) && value !== undefined)
+      .map(([key, value]) => [key, copyRawField(value)]),
+  );
+  if (storage === 'inline') {
+    // Resolved extensions already expose these fields in place and round-trip in stored key order.
+    const values: Record<string, unknown> = { ...parsed, ...fields };
+    const ordered = Object.keys({ ...raw, ...parsed });
+    return Object.fromEntries(ordered.filter((key) => ownsField(values, key)).map((key) => [key, values[key]])) as T;
   }
-  for (const key of OWNED_WIDGET_KEYS) {
-    if (!Object.prototype.hasOwnProperty.call(out, key) && owned[key] !== undefined) put(key, owned[key]);
-  }
-  return out as unknown as ExtensionWidgetInstance;
+  return Object.keys(fields).length ? Object.assign(parsed, { [RAW_FIELDS]: fields }) : parsed;
+}
+
+function copyRawField(value: unknown): unknown {
+  return JSON.parse(JSON.stringify(value)) as unknown;
+}
+
+function writeRawFields<T extends object>(parsed: T & RawFields): T {
+  if (!parsed[RAW_FIELDS]) return parsed;
+  const { [RAW_FIELDS]: fields, ...owned } = parsed;
+  return { ...fields, ...owned } as T;
+}
+
+// structuredClone skips symbols. Clipboard clones detach the raw JSON too.
+export function cloneWithRawFields<T extends object>(value: T & RawFields): T {
+  const clone = structuredClone(value);
+  const fields = value[RAW_FIELDS];
+  return fields ? Object.assign(clone, { [RAW_FIELDS]: structuredClone(fields) }) : clone;
 }
 
 // A stored extension widget that uses a field name the parsed model reserves for placeholders
@@ -754,6 +832,17 @@ function parseDatasource(raw: unknown, index: number): WidgetInstance['datasourc
     );
   }
 
+  if (kind === 'fleet') {
+    // A fleet total: one target (a group, device type or customer token) and the measurement. A
+    // hand-edited kind or empty token round-trips as written; the card says it is incomplete.
+    const target = isRecord(raw.target) ? raw.target : {};
+    return {
+      kind: 'fleet' as const,
+      target: { kind: stringAt(target, 'kind') as FleetTargetKind, token: stringAt(target, 'token') },
+      measurements: stringArrayAt(raw, 'measurements'),
+    };
+  }
+
   // Reserved/other kinds: carry through opaquely (the hub rejects them).
   return raw as unknown as WidgetInstance['datasource'];
 }
@@ -849,15 +938,25 @@ function isFiniteNumber(v: unknown): v is number {
 
 // The stored shape of a definition: what serializeDefinition writes. A placeholder for
 // an unknown widget type is written as the stored object it was parsed from.
-export type StoredDashboardDefinition = Omit<DashboardDefinition, 'widgets'> & {
-  widgets: Array<KnownWidgetInstance | ExtensionWidgetInstance | Record<string, unknown>>;
+type StoredWidget = KnownWidgetInstance | ExtensionWidgetInstance | Record<string, unknown>;
+export type StoredDashboardDefinition = Omit<DashboardDefinition, 'widgets' | 'states'> & {
+  widgets: StoredWidget[];
+  states?: (Omit<DashboardState, 'widgets'> & { widgets: StoredWidget[] })[];
 };
+
+function storedWidget(w: WidgetInstance): StoredWidget {
+  if (w.type === UNKNOWN_WIDGET_TYPE) return storedUnknownWidget(w);
+  const widget = writeRawFields(w);
+  const ref = widget.widget && writeRawFields(widget.widget);
+  return ref === widget.widget ? widget : { ...widget, widget: ref };
+}
 
 // storedDefinition is the definition as it is stored: every unknown-type placeholder
 // replaced by its raw object (carrying any move or id change the editor made to it).
-// Anything that writes a definition out — a save, a copy-as-JSON export — goes through
+// Unknown fields on recognized records are restored here too. Anything that writes a
+// definition out (a save, a copy-as-JSON export) goes through
 // this, because JSON.stringify of the parsed model would write the placeholder wrapper
-// and lose the widget. Returns the same reference when there is no placeholder.
+// and lose the widget. Returns the same reference when no conversion is needed.
 //
 // The parser's `convertedFrom` mark is never written: it describes how this copy was read, not
 // the board, and a save is exactly what retires it.
@@ -868,15 +967,56 @@ export function storedDefinition(def: DashboardDefinition): StoredDashboardDefin
   // palette and the current version must not reach a store in the format an older console
   // would read, strip and save back; nor one without a palette in the format it refuses. Any
   // other version a hand-built definition states is written as stated, as it always was.
-  const version = schemaVersionFor(unmarked.canvas);
-  if (unmarked.schemaVersion !== version && (version === PALETTE_SCHEMA_VERSION || unmarked.schemaVersion === PALETTE_SCHEMA_VERSION)) {
+  const version = schemaVersionOf(unmarked);
+  const isFeatureFormat = (v: number) => v === PALETTE_SCHEMA_VERSION || v === STATES_SCHEMA_VERSION;
+  if (unmarked.schemaVersion !== version && (isFeatureFormat(version) || isFeatureFormat(unmarked.schemaVersion))) {
     unmarked = { ...unmarked, schemaVersion: version };
   }
-  if (!unmarked.widgets.some((w) => w.type === UNKNOWN_WIDGET_TYPE)) return unmarked as StoredDashboardDefinition;
+  const original = writeRawFields(unmarked);
+  const { states: originalStates, ...board } = original;
+  const canvas = writeRawFields(board.canvas);
+  const broadcast = board.broadcast && writeRawFields(board.broadcast);
+  const widgets = board.widgets.map(storedWidget);
+  const states = originalStates?.map((state) => ({ ...writeRawFields(state), widgets: state.widgets.map(storedWidget) }));
+  if (!states && canvas === board.canvas && broadcast === board.broadcast && widgets.every((w, i) => w === board.widgets[i])) {
+    return original as StoredDashboardDefinition;
+  }
   return {
-    ...unmarked,
-    widgets: unmarked.widgets.map((w) => (w.type === UNKNOWN_WIDGET_TYPE ? storedUnknownWidget(w) : w)),
+    ...board,
+    canvas,
+    ...(broadcast ? { broadcast } : {}),
+    ...(states ? { states } : {}),
+    widgets,
   };
+}
+
+function withoutUnownedFields<T extends object>(value: T & RawFields, keys: object): T {
+  const entries = Object.entries(value);
+  const owned = entries.filter(([key]) => ownsField(keys, key));
+  return value[RAW_FIELDS] || owned.length !== entries.length ? Object.fromEntries(owned) as T : value;
+}
+
+// An opaque field could carry a binding. A template exporter must also remove
+// unresolved widgets and strip bindings from the settings it understands.
+export function stripUnknownDefinitionFields(def: DashboardDefinition): DashboardDefinition {
+  const board = withoutUnownedFields(def, OWNED_BOARD_KEYS);
+  const canvas = withoutUnownedFields(board.canvas, OWNED_CANVAS_KEYS);
+  const broadcast = board.broadcast && withoutUnownedFields(board.broadcast, OWNED_BROADCAST_KEYS);
+  const stripWidget = (w: WidgetInstance) => {
+    if (w.type === UNKNOWN_WIDGET_TYPE) return w;
+    const widget = withoutUnownedFields(w, canPushState(w) ? OWNED_WIDGET_KEYS : BASE_WIDGET_KEYS);
+    const ref = widget.widget && withoutUnownedFields(widget.widget, OWNED_REF_KEYS);
+    return ref === widget.widget ? widget : { ...widget, widget: ref } as typeof widget;
+  };
+  const widgets = board.widgets.map(stripWidget);
+  const states = board.states?.map((state) => {
+    const clean = withoutUnownedFields(state, OWNED_STATE_KEYS);
+    const stateWidgets = state.widgets.map(stripWidget);
+    return clean === state && stateWidgets.every((w, i) => w === state.widgets[i]) ? state : { ...clean, widgets: stateWidgets };
+  });
+  if (canvas === board.canvas && broadcast === board.broadcast && widgets.every((w, i) => w === board.widgets[i]) &&
+      !states?.some((state, i) => state !== board.states?.[i])) return board;
+  return { ...board, canvas, ...(broadcast ? { broadcast } : {}), ...(states ? { states } : {}), widgets };
 }
 
 // storedUnknownWidget writes a placeholder back as its raw object. The raw object is

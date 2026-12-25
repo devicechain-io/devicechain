@@ -6,7 +6,7 @@ import { WidgetRegistryError, type ErasedWidgetDefinition } from '@devicechain/w
 import { describe, expect, it } from 'vitest';
 
 import { ACME_TANK_ID, ACME_TANK_WIDGET_JSON, acmeTankWidget } from '../fixtures/acme-tank';
-import { createHostWidgetRegistry, hostWidgetCatalog, hostWidgetRegistry } from './index';
+import { createHostWidgetRegistry, hostReplayWidgetRegistry, hostWidgetCatalog, hostWidgetRegistry } from './index';
 
 const board = (widgets: unknown[]) => ({ title: 'T', slots: { tank: { type: 'device' } }, widgets });
 const box = { base: { mode: 'grid' as const, col: 0, row: 0, cols: 4, rows: 2 } };
@@ -14,7 +14,10 @@ const box = { base: { mode: 'grid' as const, col: 0, row: 0, cols: 4, rows: 2 } 
 describe('the host composition', () => {
   it('holds every built-in and is one shared, sealed registry', () => {
     const registry = hostWidgetRegistry();
-    expect(registry.list().map((d) => d.descriptor.id)).toEqual([...WIDGET_TYPES]);
+    expect(registry.list().map((d) => d.descriptor.id)).toEqual([
+      ...WIDGET_TYPES, 'devicechain/markdown', 'devicechain/event-log', 'devicechain/histogram', 'devicechain/calendar-heatmap',
+      'devicechain/alarm-timeline', 'devicechain/presence-transitions',
+    ]);
     expect(hostWidgetRegistry()).toBe(registry);
     expect(hostWidgetCatalog()).toBe(registry.catalog);
   });
@@ -25,6 +28,11 @@ describe('the host composition', () => {
     expect(registry.implementation(ACME_TANK_ID)?.kind).toBe('trusted-react');
     // composing one never touches the shared deployment registry
     expect(hostWidgetRegistry().descriptor(ACME_TANK_ID)).toBeUndefined();
+  });
+
+  it('keeps Markdown available as an opt-in for replay', () => {
+    expect(hostReplayWidgetRegistry().list().map((d) => d.descriptor.id)).toEqual([...WIDGET_TYPES]);
+    expect(hostWidgetRegistry().descriptor('devicechain/markdown')).toBeDefined();
   });
 
   it('refuses a broken composition at start, not one widget at a time', () => {

@@ -46,6 +46,8 @@ jobs:
         self.env = dict(os.environ, DISCOVERED_MODULES=json.dumps([BROKER, SERVICE, CLI]))
         self.env.pop("ALLOWLIST", None)
         self.env.pop("GOVULNCHECK_JSON_DIR", None)
+        self.env.pop("GOVULNCHECK_BIN", None)
+        self.env.pop("GOBIN", None)
 
     def write(self, path, content, executable=False):
         path = self.root / path
@@ -97,11 +99,16 @@ jobs:
         self.assertEqual(covered.returncode, 0, covered.stdout)
 
     def test_ci_scans_both_graphs_and_fails_on_standalone_findings(self):
-        shutil.copyfile(HACK / "govulncheck.sh", self.root / "hack/govulncheck.sh")
+        for script in ("govulncheck.sh", "go-mod-download.sh"):
+            shutil.copyfile(HACK / script, self.root / "hack" / script)
         self.write("bin/go", '''#!/usr/bin/env bash
 case "$1 $2" in
   'env GOPATH') printf '%s\\n' "$FIXTURE_ROOT" ;;
-  'install golang.org/x/vuln/cmd/govulncheck@'*) echo install >> "$CALLS" ;;
+  'install golang.org/x/vuln/cmd/govulncheck@v'*)
+    echo install >> "$CALLS"
+    if [[ -n "${GOBIN:-}" ]]; then
+      mkdir "$GOBIN" && cp "$FIXTURE_ROOT/bin/govulncheck" "$GOBIN/"
+    fi ;;
   *) exit 2 ;;
 esac
 ''', executable=True)
@@ -138,6 +145,20 @@ fi
             result, actual = scan(module, "off", *flags)
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertEqual(actual, ["install", "workspace -format json ./..."])
+        # Mirror the workflow handoff. Both scans must use the installed binary.
+        env_file = self.root / "github_env"
+        calls.write_text("")
+        result = self.run_command(bash, "hack/govulncheck.sh", "--install",
+                                  FIXTURE_ROOT=self.root.as_posix(), CALLS=calls.as_posix(),
+                                  RUNNER_TEMP=self.root.as_posix(), GITHUB_ENV=env_file.as_posix())
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(calls.read_text().splitlines(), ["install"])
+        key, path = env_file.read_text().strip().split("=", 1)
+        self.assertEqual(key, "GOVULNCHECK_BIN")
+        self.env[key] = path
+        result, actual = scan(BROKER, "", "--ci")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(actual, ["workspace -format json ./...", "off -format json ./..."])
         (self.root / "hack/govulncheck-standalone.txt").unlink()
         result, actual = scan(BROKER, "", "--ci")
         self.assertNotEqual(result.returncode, 0, result.stdout)

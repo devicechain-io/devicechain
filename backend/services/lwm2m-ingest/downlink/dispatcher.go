@@ -15,7 +15,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
 
+	"github.com/devicechain-io/dc-microservice/cmddownlink"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/messaging"
 )
 
@@ -298,14 +301,18 @@ const (
 // term's context is live, because the durable consumer is shared across replicas and a standby
 // pull (with no device conns) would ack-drop commands the leader needed.
 type Dispatcher struct {
-	reader    reader
-	responses responsePublisher
-	conns     connLookup
-	exec      executor
-	fetcher   drainFetcher
-	claimer   commandClaimer
-	parker    commandParker
-	metrics   Metrics
+	reader       reader
+	responses    responsePublisher
+	conns        connLookup
+	exec         executor
+	fetcher      drainFetcher
+	claimer      commandClaimer
+	parker       commandParker
+	metrics      Metrics
+	reservations *dispatchReservations
+	// Set only by the build in production. A qualified CD can still authorize
+	// SHADOW tenants while refusing both claims for fenced tenants.
+	fenceCommands bool
 	// readPacer bounds a run of failing reads and ends the process once they stop looking
 	// transient. See Options.ReadPacer for why this is not optional in production.
 	readPacer *core.ReadPacer
@@ -412,6 +419,7 @@ func NewDispatcher(rdr reader, responses responsePublisher, conns connLookup, ex
 	}
 	return &Dispatcher{
 		reader:        rdr,
+		fenceCommands: control.Enforced,
 		responses:     responses,
 		conns:         conns,
 		exec:          exec,
@@ -864,9 +872,27 @@ func (d *Dispatcher) dispatch(ctx context.Context, w work) {
 		d.dropNonLive(reach, w.msg)
 		return
 	}
+	var payload []byte
+	if w.env.Payload != nil {
+		payload = *w.env.Payload
+	}
+	if d.reservations != nil {
+		d.dispatchLiveReserved(ctx, w)
+		return
+	}
+	if d.fenceCommands {
+		// Keep the live confirmation as the first operation's only grant.
+		if d.sendFenced(ctx, conn, w.tenant, w.env.DeviceToken, w.env.Token, w.env.Name, payload, func() *cmddownlink.ConfirmedDispatch {
+			_, confirmed, _ := d.claimLive(ctx, w)
+			return confirmed
+		}) {
+			ackDrop(w.msg)
+		}
+		return
+	}
 	// Confirm the dispatch on its row BEFORE actuating: the live-path claim. See claimLive for
 	// why a live envelope cannot simply be trusted.
-	nonce, ok := d.claimLive(ctx, w)
+	nonce, _, ok := d.claimLive(ctx, w)
 	if !ok {
 		return // claimLive has already settled (or deliberately not settled) the message
 	}
@@ -879,10 +905,6 @@ func (d *Dispatcher) dispatch(ctx context.Context, w work) {
 		return
 	}
 
-	var payload []byte
-	if w.env.Payload != nil {
-		payload = *w.env.Payload
-	}
 	// executeAndReport issues the op and, unless the term was evicted mid-op, publishes the response.
 	// Either way the op is ISSUED, so the fate is sealed below: this message must NEVER redeliver
 	// (that would re-actuate a physical device). On a mid-op eviction the publish is skipped (the
@@ -900,79 +922,67 @@ func (d *Dispatcher) dispatch(ctx context.Context, w work) {
 	ackDrop(w.msg)
 }
 
-// claimLive confirms a live command's dispatch with command-delivery immediately before it is
-// actuated, and reports the NEW dispatch nonce to quote in its response. ok=false means do not
-// actuate, and the message has already been dealt with as below.
+// dispatchLiveReserved is dispatch's guarded half. A command that did not reach the wire is treated
+// like a failed confirmation in claimLive, and for the same reasons: its message stays unacked and
+// its device is gated, so no later command overtakes it. The broker's copy can never be sent again,
+// because the reservation moved the row onto another nonce; command-delivery publishes a new one.
+func (d *Dispatcher) dispatchLiveReserved(ctx context.Context, w work) {
+	if w.env.DispatchNonce == "" {
+		incr(d.metrics.LiveClaimErrors, 1)
+		log.Warn().Str("tenant", w.tenant).Str("command", w.env.Token).
+			Msg("Refusing an LwM2M command whose delivery names no dispatch; it cannot be reserved, so it is not actuated.")
+		ackDrop(w.msg)
+		return
+	}
+	if d.dispatchReserved(ctx, w.tenant, w.env.DeviceToken, w.env.Token, w.env.Name, w.env.DispatchNonce, handoff.SiteLwM2MLive) {
+		ackDrop(w.msg)
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	incr(d.metrics.LiveClaimErrors, 1)
+	if s := d.shardFor(w.env.DeviceToken); s != nil {
+		s.gateUnconfirmed(deviceKey{w.tenant, w.env.DeviceToken}, w.env.Token, d.clock.Now())
+	}
+}
+
+// claimLive rotates the envelope's nonce before actuation. A stale envelope
+// loses even if a wake drain has already delivered the command. Ack it and
+// nudge the drain in case CD parked the row.
 //
-// 🔴 WHY THE LIVE PATH CLAIMS. The delivery sweep claims a row and publishes it, and a
-// publish can reach this dispatcher LATE: redelivered after it waited out its ack deadline
-// queued behind a slow device, redelivered to a new leader after a failover, or pulled for
-// the first time long after it was published because no replica was reading — and an
-// envelope nobody has pulled has no ack timer running at all. In the meantime command-delivery
-// may have re-armed the row (the stranded-SENT pass parks it) and a wake drain may have
-// claimed and actuated it. Before this confirmation the live path actuated whatever arrived,
-// so that sequence moved the hardware twice. The confirmation is a conditional UPDATE on
-// (SENT, envelope nonce) that rotates the nonce, so the late envelope loses, and so does every
-// later redelivered copy of an envelope that was already confirmed once.
-//
-// Its outcomes, and what each does with the message:
-//   - WON: actuate, quoting the returned nonce.
-//   - LOST: the dispatch this envelope names is gone. Ack-drop and count StaleDispatch, then
-//     call Drain for the device: the usual cause is that the row was re-armed to PARKED, and a
-//     device that stays connected sends no wake of its own, so without it that row would wait
-//     for a re-handshake. Drain also gates the device, so none of its later live commands can
-//     overtake the re-armed row. It only takes this worker's own shard lock briefly and never
-//     blocks, so calling it from here cannot deadlock. The other cause is the command's
-//     maintenance window closing between the sweep's claim and this confirmation: command-delivery
-//     then parks the row itself, in the same call, so it waits for the next opening rather than
-//     sitting in SENT on a dispatch nobody will actuate. Nothing here has to tell the two apart.
-//   - ERROR: FAIL CLOSED. Count LiveClaimErrors and leave the message UNACKED, so it
-//     redelivers at the ack deadline — never Nak'd, which would spend the whole delivery
-//     budget in the instant of an outage. Actuating on a confirmation we could not obtain is
-//     the one outcome that cannot be taken back. The device is GATED (reason "unconfirmed")
-//     until that redelivery has been parked or its budget has run out: see below.
-//   - ERROR because the term was evicted: return unacked and uncounted, as claim does — it
-//     is the eviction, not command-delivery, and counting it would make every failover
-//     look like an outage.
-//   - NO NONCE in the envelope, or NO CLAIMER wired: refuse. An envelope with no nonce names
-//     no dispatch, so no confirmation can ever succeed and redelivering it only burns the
-//     budget; it is ack-dropped and counted as an error (a publisher fault). A nil claimer
-//     is a wiring fault; the command is left unacked and counted, like any other failure to
-//     establish ownership.
-//
-// 🔴 WHY AN ERROR GATES THE DEVICE. The unacked message redelivers at the ack deadline, and if
-// command-delivery recovers before then, a LATER command for the same device would arrive, be
-// confirmed and actuate first — a reorder, of exactly the kind a firmware write followed by its
-// execute cannot survive. So the error gates the device and holds the gate for this command's
-// redelivery (gate.go): the device's later commands are parked behind it, the redelivered copy
-// finds the device gated and is parked too, and a drain then serves them all oldest-first.
-//
-// Order can still break in TWO ways. One is a command-delivery outage longer than the whole
-// redelivery budget, after which the broker gives up on the message and the gate stops waiting
-// for it. The other is an error that was not a failure: the confirmation COMMITTED on
-// command-delivery and only its answer was lost (the service client's timeout, a dropped
-// connection). The row is then SENT on a nonce this adapter never learned, the redelivered
-// envelope's park matches nothing and settles as "moved on", the gate releases it, and the drain
-// serves the later commands while this one waits in SENT for command-delivery's stranded pass to
-// re-arm it after its grace; it is then delivered on the device's next bind, after them, or not at
-// all if it expires first. Nothing on this side can tell that settle from a benign one
-// (the command answered, cancelled or expired); closing it needs command-delivery to recognise a
-// retried confirmation.
-func (d *Dispatcher) claimLive(ctx context.Context, w work) (string, bool) {
+// On an RPC error, leave the delivery unacked and gate the device. At
+// redelivery the gate parks this command ahead of later arrivals. If the
+// rotation committed but its reply was lost, the old nonce cannot park it;
+// CD owns recovery of the stranded SENT row. See gate.go.
+func (d *Dispatcher) claimLive(ctx context.Context, w work) (nonce string, confirmed *cmddownlink.ConfirmedDispatch, ok bool) {
 	if w.env.DispatchNonce == "" {
 		incr(d.metrics.LiveClaimErrors, 1)
 		log.Warn().Str("tenant", w.tenant).Str("command", w.env.Token).
 			Msg("Refusing an LwM2M command whose delivery names no dispatch; it cannot be confirmed, so it is not actuated.")
 		ackDrop(w.msg)
-		return "", false
+		return "", nil, false
 	}
 	if d.claimer == nil {
 		incr(d.metrics.LiveClaimErrors, 1)
 		log.Debug().Str("tenant", w.tenant).Str("command", w.env.Token).
 			Msg("Not actuating a live LwM2M command: no command claimer is wired, so its dispatch cannot be confirmed.")
-		return "", false
+		return "", nil, false
 	}
-	nonce, won, err := d.claimer.ClaimDispatch(ctx, w.tenant, w.env.Token, w.env.DispatchNonce)
+	var won bool
+	var err error
+	if d.fenceCommands {
+		ref := cmddownlink.DispatchRef{Tenant: w.tenant, Token: w.env.Token, PriorNonce: w.env.DispatchNonce}
+		confirmed, err = cmddownlink.ConfirmOnce(ctx, d.claimer, ref)
+		if err == nil {
+			return confirmed.Nonce(), confirmed, true
+		}
+		if err == cmddownlink.ErrDispatchLost {
+			err = nil
+		}
+	} else {
+		nonce, won, err = d.claimer.ClaimDispatch(ctx, w.tenant, w.env.Token, w.env.DispatchNonce)
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			incr(d.metrics.LiveClaimErrors, 1)
@@ -982,15 +992,15 @@ func (d *Dispatcher) claimLive(ctx context.Context, w work) (string, bool) {
 				s.gateUnconfirmed(deviceKey{w.tenant, w.env.DeviceToken}, w.env.Token, d.clock.Now())
 			}
 		}
-		return "", false
+		return "", nil, false
 	}
 	if !won {
 		incr(d.metrics.StaleDispatch, 1)
 		ackDrop(w.msg)
 		d.Drain(w.tenant, w.env.DeviceToken)
-		return "", false
+		return "", nil, false
 	}
-	return nonce, true
+	return nonce, nil, true
 }
 
 // parkConfirmedTimeout bounds the best-effort hand-back after an eviction. It runs on a context
@@ -1065,6 +1075,20 @@ func (d *Dispatcher) drain(ctx context.Context, job drainJob) turnResult {
 		if reach != ReachLive {
 			return turnResult{stopped: true} // the device dropped mid-turn: the remaining rows are untouched, for its next wake
 		}
+		if d.reservations != nil {
+			if !d.dispatchReserved(ctx, job.tenant, job.deviceToken, c.Token, c.Name, "", handoff.SiteLwM2MWake) {
+				if ctx.Err() != nil {
+					return turnResult{stopped: true}
+				}
+				// As for a failed claim: stop at this row and retry from it, so nothing newer
+				// overtakes it.
+				incr(d.metrics.DrainClaimErrors, 1)
+				return turnResult{fetched: len(cmds), failed: true}
+			}
+			won++
+			incr(d.metrics.Drained, 1)
+			continue
+		}
 		// A lost claim below usually does not cost this turn a delivery, even though the page is
 		// exactly drainTurnMax rows with no over-fetch: it normally means someone else has already
 		// moved the row out of the dispatchable set, so a skipped row is one that has left the
@@ -1091,8 +1115,28 @@ func (d *Dispatcher) drain(ctx context.Context, job drainJob) turnResult {
 		if !claimed {
 			continue
 		}
+		if d.fenceCommands {
+			// Marking owns the row, but the reply may have waited across a
+			// closure or a takeover. Confirm this exact dispatch before use.
+			if !d.sendFenced(ctx, conn, job.tenant, job.deviceToken, c.Token, c.Name, c.Payload, func() *cmddownlink.ConfirmedDispatch {
+				ref := cmddownlink.DispatchRef{Tenant: job.tenant, Token: c.Token, PriorNonce: nonce}
+				confirmed, err := cmddownlink.ConfirmOnce(ctx, d.claimer, ref)
+				if err != nil {
+					log.Debug().Err(err).Str("tenant", job.tenant).Str("command", c.Token).
+						Msg("Stopping LwM2M wake command without a fresh dispatch confirmation.")
+				}
+				return confirmed
+			}) {
+				if ctx.Err() != nil {
+					return turnResult{stopped: true}
+				}
+				incr(d.metrics.DrainClaimErrors, 1)
+				return turnResult{fetched: len(cmds), failed: true}
+			}
+		} else {
+			d.executeAndReport(ctx, conn, job.tenant, job.deviceToken, c.Name, c.Token, nonce, c.Payload)
+		}
 		won++
-		d.executeAndReport(ctx, conn, job.tenant, job.deviceToken, c.Name, c.Token, nonce, c.Payload)
 		incr(d.metrics.Drained, 1)
 	}
 	if ctx.Err() != nil {
@@ -1210,6 +1254,10 @@ func (d *Dispatcher) executeAndReport(ctx context.Context, conn mux.Conn, tenant
 	if ctx.Err() != nil {
 		return // evicted mid-op: skip the publish (a spurious FAILED); the true outcome is unknown
 	}
+	d.reportResult(tenant, deviceToken, token, dispatchNonce, res)
+}
+
+func (d *Dispatcher) reportResult(tenant, deviceToken, token, dispatchNonce string, res OpResult) {
 	labelInc(d.metrics.Attempted, res.Op, 1)
 	if res.Success {
 		labelInc(d.metrics.Succeeded, res.Op, 1)

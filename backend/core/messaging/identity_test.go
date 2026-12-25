@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,6 +37,12 @@ func startIdentityBroker(t *testing.T) *natsserver.Server {
 // startAccountsBroker starts an embedded broker with the APP account and the given extra accounts.
 func startAccountsBroker(t *testing.T, extraAccounts string) *natsserver.Server {
 	t.Helper()
+	srv, _ := startReloadableAccountsBroker(t, extraAccounts)
+	return srv
+}
+
+func startReloadableAccountsBroker(t *testing.T, extraAccounts string) (*natsserver.Server, string) {
+	t.Helper()
 	dir := dctest.JetStreamStoreDir(t)
 	conf := filepath.Join(dir, "nats.conf")
 	require.NoError(t, os.WriteFile(conf, []byte(fmt.Sprintf(`
@@ -55,7 +62,7 @@ accounts {
 	go srv.Start()
 	require.True(t, srv.ReadyForConnections(20*time.Second), "embedded broker not ready")
 	t.Cleanup(srv.Shutdown)
-	return srv
+	return srv, conf
 }
 
 // identityManager is a manager configured as a service of an instance whose broker has the
@@ -76,13 +83,58 @@ func identityManager(t *testing.T, srv *natsserver.Server, identityAccount bool,
 
 func asPassword(p string) *string { return &p }
 
+func TestStartupReportsRefusalBeforeTheOriginalRestartDeadline(t *testing.T) {
+	for _, account := range []string{"APP", "IDENTITY"} {
+		t.Run(account, func(t *testing.T) {
+			logs := captureLogs(t)
+			srv, conf := startReloadableAccountsBroker(t, "IDENTITY: { jetstream: enabled }")
+			const password = "rotated-app-password"
+			nmgr := identityManager(t, srv, account == "IDENTITY", asPassword("wrong-identity-password"))
+			if account == "APP" {
+				nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats.Auth.Password = password
+			}
+			nmgr.connectWait = 7 * time.Second
+			result := make(chan error, 1)
+			go func() { result <- nmgr.ExecuteInitialize(t.Context()) }()
+			waitFor(t, "the terminal authorization failure", func() bool {
+				return ownLog(logs, nmgr, "CLOSED permanently")["error"] == nats.ErrAuthorization.Error()
+			})
+			if account == "APP" {
+				// Accept the rotated login before main would exit.
+				config, err := os.ReadFile(conf)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(conf, []byte(strings.ReplaceAll(string(config), idServicePassword, password)), 0o600))
+				require.NoError(t, srv.Reload())
+			}
+			select {
+			case err := <-result:
+				t.Fatalf("startup returned before the refusal was observed and the broker could recover: %v", err)
+			default:
+			}
+			err := <-result
+			require.ErrorIs(t, err, ErrBrokerUnreachable)
+			require.ErrorContains(t, err, "still CLOSED")
+			require.ErrorIs(t, err, nats.ErrAuthorization)
+			require.ErrorContains(t, err, srv.Addr().String())
+			require.Nil(t, nmgr.nc)
+			require.Nil(t, nmgr.identity)
+			if account == "APP" {
+				restart := identityManager(t, srv, false, nil)
+				restart.Microservice.InstanceConfiguration.Infrastructure.Nats.Auth.Password = password
+				t.Cleanup(restart.closeConn)
+				require.NoError(t, restart.ExecuteInitialize(t.Context()))
+			}
+		})
+	}
+}
+
 // dialAccount connects as a login and returns its JetStream context.
 func dialAccount(t *testing.T, srv *natsserver.Server, user, password string) nats.JetStreamContext {
 	t.Helper()
 	nc, err := nats.Connect(srv.ClientURL(), nats.UserInfo(user, password))
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
-	js, err := nc.JetStream()
+	js, err := testJetStream(nc)
 	require.NoError(t, err)
 	return js
 }
@@ -189,14 +241,15 @@ func TestUserManagementRefusesToStartWithoutItsLoginOrAccount(t *testing.T) {
 	})
 
 	t.Run("a login in a different JetStream account is a refusal", func(t *testing.T) {
+		// The reported account is broker data and can contain the login password.
 		wrong := startAccountsBroker(t, fmt.Sprintf(
-			"OTHER: { jetstream: enabled, users: [ {user: dc_identity, password: %s} ] }", idIdentityPassword))
+			"%s: { jetstream: enabled, users: [ {user: dc_identity, password: %s} ] }", idIdentityPassword, idIdentityPassword))
 		nmgr := identityManager(t, wrong, true, asPassword(idIdentityPassword))
 		t.Cleanup(nmgr.closeConn)
 		t.Cleanup(nmgr.closeIdentity)
 		err := nmgr.ExecuteInitialize(t.Context())
 		require.ErrorContains(t, err, `expected account "IDENTITY"`)
-		require.ErrorContains(t, err, `"OTHER"`)
+		require.NotContains(t, err.Error(), idIdentityPassword)
 		require.ErrorContains(t, err, wrong.Addr().String())
 		require.Nil(t, nmgr.nc)
 		require.Nil(t, nmgr.identity)

@@ -7,6 +7,7 @@
 // are what the editor's isValidConnection reads to forbid a cross-typed wire before the server
 // re-checks it.
 
+import { TextTooltip } from '@/components/ui/tooltip';
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -145,45 +146,49 @@ export const CanvasNodeView = memo(function CanvasNodeView({ data, selected }: N
   // trace), but the trace border otherwise takes precedence over plain selection.
   const traceStyle = d.traceDisposition ? TRACE_STYLE[d.traceDisposition] : undefined;
 
+  const detail = d.traceDetail ?? d.diagnostic ?? d.warning;
   return (
-    <div
-      className={[
-        'min-w-44 max-w-64 rounded-md border bg-card px-3 py-2 text-card-foreground shadow-sm transition-colors',
-        hasError ? 'border-destructive' : hasWarning ? 'border-amber-500' : traceStyle ? traceStyle.border : selected ? 'border-primary' : 'border-border',
-      ].join(' ')}
-      title={d.traceDetail ?? d.diagnostic ?? d.warning ?? undefined}
-    >
-      {/* Target (input) handles on the left. */}
-      {Object.entries(spec.in).map(([port, ptype], i) => (
-        <Handle
-          key={`in-${port}`}
-          type="target"
-          position={Position.Left}
-          id={port}
-          style={{ top: 24 + i * 16, width: 10, height: 10, background: PORT_COLOR[ptype], border: '1px solid var(--background)' }}
-        />
-      ))}
-      {/* Source (output) handles on the right. */}
-      {Object.entries(spec.out).map(([port, ptype], i) => (
-        <Handle
-          key={`out-${port}`}
-          type="source"
-          position={Position.Right}
-          id={port}
-          style={{ top: 24 + i * 16, width: 10, height: 10, background: PORT_COLOR[ptype], border: '1px solid var(--background)' }}
-        />
-      ))}
+    <TextTooltip text={detail}>
+      <div
+        className={[
+          'min-w-44 max-w-64 rounded-md border bg-card px-3 py-2 text-card-foreground shadow-sm transition-colors',
+          hasError ? 'border-destructive' : hasWarning ? 'border-amber-500' : traceStyle ? traceStyle.border : selected ? 'border-primary' : 'border-border',
+        ].join(' ')}
+        tabIndex={detail ? 0 : undefined}
+      >
+        {/* Target (input) handles on the left. */}
+        {Object.entries(spec.in).map(([port, ptype], i) => (
+          <Handle
+            key={`in-${port}`}
+            type="target"
+            position={Position.Left}
+            id={port}
+            style={{ top: 24 + i * 16, width: 10, height: 10, background: PORT_COLOR[ptype], border: '1px solid var(--background)' }}
+          />
+        ))}
+        {/* Source (output) handles on the right. */}
+        {Object.entries(spec.out).map(([port, ptype], i) => (
+          <Handle
+            key={`out-${port}`}
+            type="source"
+            position={Position.Right}
+            id={port}
+            style={{ top: 24 + i * 16, width: 10, height: 10, background: PORT_COLOR[ptype], border: '1px solid var(--background)' }}
+          />
+        ))}
 
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{t(spec.labelKey)}</span>
-        {traceStyle ? (
-          <span className={['rounded px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide', traceStyle.badge].join(' ')}>{t(traceStyle.labelKey)}</span>
-        ) : (
-          hasError ? <span className="h-1.5 w-1.5 rounded-full bg-destructive" /> : hasWarning && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-        )}
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{t(spec.labelKey)}</span>
+          {traceStyle ? (
+            <span className={['rounded px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide', traceStyle.badge].join(' ')}>{t(traceStyle.labelKey)}</span>
+          ) : (
+            hasError ? <span className="h-1.5 w-1.5 rounded-full bg-destructive" /> : hasWarning && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+          )}
+        </div>
+        {name && <div className="truncate text-sm font-medium">{name}</div>}
+        <div className="mt-0.5 truncate text-xs text-muted-foreground">{summarize(t, d.nodeType, d.config)}</div>
+        {detail && <p className="hidden text-xs wrap-anywhere text-muted-foreground [@media(hover:none)]:block">{detail}</p>}
       </div>
-      {name && <div className="truncate text-sm font-medium">{name}</div>}
-      <div className="mt-0.5 truncate text-xs text-muted-foreground">{summarize(t, d.nodeType, d.config)}</div>
-    </div>
+    </TextTooltip>
   );
 });

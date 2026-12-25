@@ -20,12 +20,18 @@
 import type { Threshold } from '@devicechain/widget-sdk';
 
 export const SCADA_SYMBOLS = ['pump', 'valve', 'tank', 'motor', 'fan', 'pipe', 'sensor', 'breaker', 'light'] as const;
-export type ScadaSymbol = (typeof SCADA_SYMBOLS)[number];
+export const ENERGY_SYMBOLS = ['solar-panel', 'wind-turbine', 'generator', 'transformer', 'inverter', 'grid', 'meter', 'heat-pump', 'filter'] as const;
+export type EnergySymbol = (typeof ENERGY_SYMBOLS)[number];
+export type ScadaSymbol = (typeof SCADA_SYMBOLS)[number] | EnergySymbol;
 
 export type ScadaState = 'unknown' | 'stopped' | 'running' | 'fault';
 
-export function isScadaSymbol(v: unknown): v is ScadaSymbol {
+export function isScadaSymbol(v: unknown): v is (typeof SCADA_SYMBOLS)[number] {
   return typeof v === 'string' && (SCADA_SYMBOLS as readonly string[]).includes(v);
+}
+
+export function isEnergySymbol(v: unknown): v is EnergySymbol {
+  return typeof v === 'string' && (ENERGY_SYMBOLS as readonly string[]).includes(v);
 }
 
 // The symbols that show a quantity rather than switch.

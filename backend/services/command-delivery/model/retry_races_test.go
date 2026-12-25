@@ -16,7 +16,7 @@ import (
 type retryBarrier func(context.Context) error
 
 func (wait retryBarrier) ValidateEnqueueBatch(ctx context.Context, _ []string, _ string, _ []byte) ([]BatchDeviceRefusal, map[string]uint64, error) {
-	return nil, nil, wait(ctx)
+	return nil, identitiesOf(deviceTokens(6)), wait(ctx)
 }
 
 func TestRetryRechecksCoverageAfterValidation(t *testing.T) {

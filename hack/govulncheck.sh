@@ -116,62 +116,20 @@ evaluate() {
   return "$rc"
 }
 
-# ---------------------------------------------------------------------------
-# install_govulncheck: fetch the pinned tool, with retries.
-# ---------------------------------------------------------------------------
-# `go install <tool>@<version>` is a network fetch through proxy.golang.org plus a
-# verification against sum.golang.org, and this line runs ONCE PER WORKSPACE MODULE
-# per CI run — one matrix entry each, on that many separate runners, each with a cold
-# tool cache. (No count is written here on purpose: the matrix is derived from
-# go.work, so the number moves whenever a module joins, and the figure this comment
-# used to name had already drifted below the real one.) So a Go-infrastructure blip
-# that would be a rounding error against a single fetch gets that many chances to
-# land, and when it lands it reds `main` over nothing anybody changed. On 2026-08-27
-# sum.golang.org returned INTERNAL_ERROR intermittently and did exactly that three
-# times in one day, each
-# time costing a person the work of establishing that the tree was fine.
-#
-# The gate next door already retries for the same reason: the operand image build in
-# ci.yml wraps itself in this same three-attempt loop with this same backoff.
-#
-# 🔴 WHAT THIS DOES NOT BUY. The ko install in ci.yml states the limit better than
-# this comment could — "TWO INDEPENDENT SOURCES, BECAUSE RETRYING ONE HOST IS NOT
-# RESILIENCE", written after a release host went from truncating bodies to hard 503s
-# inside twenty minutes. There is no second Go checksum database to fall back to, so
-# a genuine sumdb outage still fails here, and should. Retrying covers the case that
-# actually happened — some of the twenty-one fetches succeeding while others did not
-# — and deliberately does not pretend to cover more.
-#
-# Exhausting the attempts is a HARD failure, never a shrug. An unscanned module must
-# not report "no vulnerabilities found", which is the same rule GUARD 1 in scan()
-# enforces for the scan itself.
+# CI installs once before any scans, including batches. Local and evidence
+# runs use the same pinned installer. Never retry a scan or its verdict.
 install_govulncheck() {
-  local attempt
-  for attempt in 1 2 3; do
-    if go_install_govulncheck; then
-      return 0
-    fi
-    [ "$attempt" -eq 3 ] && break
-    echo "::warning::govulncheck install attempt ${attempt}/3 failed (usually a transient proxy.golang.org or sum.golang.org error); retrying..." >&2
-    retry_backoff "$attempt"
-  done
-  echo "::error::could not install govulncheck@${GOVULNCHECK_VERSION} after 3 attempts."
-  echo "    Nothing was scanned, so this is NOT 'no vulnerabilities found'."
-  echo "    If proxy.golang.org or sum.golang.org is having an incident, re-run once"
-  echo "    it clears — do not reach for GOFLAGS=-mod=mod or GONOSUMDB to get past it."
-  return 1
+  GOWORK=off bash "$(dirname "$0")/go-mod-download.sh" --retry -- \
+    go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
 }
 
-# These two exist ONLY so the self-test can substitute them. install_govulncheck's
-# whole behaviour is "how many times, and does a later success count", and neither
-# is observable while the loop body is a real network fetch and a real 45s of sleeps.
-go_install_govulncheck() {
-  go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
-}
-
-retry_backoff() {
-  sleep $(($1 * 15))
-}
+if [ "${1:-}" = "--install" ]; then
+  dest="$RUNNER_TEMP/govulncheck-$GOVULNCHECK_VERSION"
+  GOBIN="$dest" install_govulncheck
+  test -x "$dest/govulncheck"
+  echo "GOVULNCHECK_BIN=$dest/govulncheck" >> "$GITHUB_ENV"
+  exit 0
+fi
 
 scan() (
   local module="$1" repo_root="$2" bin="$3" json
@@ -217,9 +175,13 @@ scan_module() {
   fi
 
   command -v jq >/dev/null || { echo "::error::jq is required"; return 1; }
-  install_govulncheck || return 1
-  gopath="$(go env GOPATH)" || return 1
-  bin="$gopath/bin/govulncheck"
+  if [ "$ci" -eq 1 ] && [ -n "${GOVULNCHECK_BIN:-}" ]; then
+    bin="$GOVULNCHECK_BIN"
+  else
+    install_govulncheck || return 1
+    gopath="$(go env GOPATH)" || return 1
+    bin="$gopath/bin/govulncheck"
+  fi
 
   scan "$module" "$repo_root" "$bin" || status=1
   if [ "$standalone" -eq 1 ]; then
@@ -324,43 +286,29 @@ EOF
 
   echo "==> Self-test: the install retry must retry, must give up, and must stop"
   echo "    retrying once it succeeds"
-  retry_backoff() { :; }  # the loop's timing is not what is under test
-  attempts="$tmp/attempts"
-
-  # 7. An installer that never succeeds must FAIL, and must have tried three times.
-  #    Asserting the count as well as the result is the point: a loop that returned
-  #    non-zero after ONE attempt would pass a result-only check while being exactly
-  #    the no-retry behaviour this change exists to remove.
-  : > "$attempts"
-  go_install_govulncheck() { echo x >> "$attempts"; return 1; }
-  if install_govulncheck >/dev/null 2>&1; then
-    echo "  FAIL: an install that never succeeded was accepted" >&2; exit 1
-  fi
-  n="$(wc -l < "$attempts")"
-  [ "$n" -eq 3 ] || { echo "  FAIL: gave up after $n attempt(s), expected 3" >&2; exit 1; }
-  echo "  ok: an install that never succeeds fails, after 3 attempts"
-
-  # 8. THE COUNTERWEIGHT, and the only case that shows the retry is load-bearing:
-  #    two failures then a success must PASS. Without this, a loop that ignored its
-  #    own success and always failed would satisfy case 7 perfectly.
-  : > "$attempts"
-  go_install_govulncheck() {
-    echo x >> "$attempts"
-    [ "$(wc -l < "$attempts")" -ge 3 ]
-  }
-  if ! install_govulncheck >/dev/null 2>&1; then
-    echo "  FAIL: an install that succeeded on the third attempt was rejected" >&2; exit 1
-  fi
-  echo "  ok: an install that succeeds on a later attempt passes"
-
-  # 9. A first-attempt success must not retry. A loop that always ran three times
-  #    would pass 7 and 8 and triple every green CI run's install cost.
-  : > "$attempts"
-  go_install_govulncheck() { echo x >> "$attempts"; return 0; }
-  install_govulncheck >/dev/null 2>&1 || { echo "  FAIL: a working install was rejected" >&2; exit 1; }
-  n="$(wc -l < "$attempts")"
-  [ "$n" -eq 1 ] || { echo "  FAIL: a first-attempt success still ran $n attempts" >&2; exit 1; }
-  echo "  ok: a first-attempt success installs once"
+  cat > "$tmp/go" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = env ]; then echo direct; exit 0; fi
+echo x >> "$attempts_log"
+if [ "$(wc -l < "$attempts_log")" -lt "$succeed_on" ]; then
+  echo "stream error: INTERNAL_ERROR" >&2
+  exit 1
+fi
+EOF
+  chmod +x "$tmp/go"
+  export PATH="$tmp:$PATH" DC_GOMOD_BACKOFF=0 attempts_log="$tmp/attempts"
+  for success in 4 3 1; do
+    : > "$attempts_log"
+    rc=0
+    succeed_on="$success" install_govulncheck || rc=$?
+    expected=0
+    calls="$success"
+    if [ "$success" = 4 ]; then expected=1; calls=3; fi
+    if [ "$rc" -ne "$expected" ] || [ "$(wc -l < "$attempts_log")" -ne "$calls" ]; then
+      echo "FAIL: expected status $expected after $calls install attempts" >&2
+      exit 1
+    fi
+  done
 
   echo "==> Self-test passed"
   exit 0

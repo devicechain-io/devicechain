@@ -44,9 +44,9 @@ import DashboardDetailPage from './DashboardDetailPage';
 
 const definition = JSON.stringify({ schemaVersion: 1, title: 'T', widgets: [] });
 
-function renderPage() {
+function renderPage(path = '/dashboards/ops') {
   return render(
-    <MemoryRouter initialEntries={['/dashboards/ops']}>
+    <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/dashboards/:token" element={<DashboardDetailPage />} />
       </Routes>
@@ -64,6 +64,17 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('DashboardDetailPage', () => {
+  it('opens an authored target through the published door even for an author', async () => {
+    h.authorities = ['dashboard:read', 'dashboard:write'];
+    vi.mocked(getPublishedDashboard).mockResolvedValue({
+      token: 'ops', name: 'Ops', description: null, definition, version: 2, publishedAt: '2026-10-10T00:00:00Z',
+    });
+    renderPage('/dashboards/ops?published=1&bind.device=pump-2');
+    await screen.findByTestId('workspace');
+    expect(getPublishedDashboard).toHaveBeenCalledWith('ops');
+    expect(getDashboard).not.toHaveBeenCalled();
+  });
+
   it('an author loads the draft and never the published door', async () => {
     h.authorities = ['dashboard:read', 'dashboard:write'];
     vi.mocked(getDashboard).mockResolvedValue({

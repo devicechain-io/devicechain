@@ -185,8 +185,30 @@ func (api *Api) countMisconfigured(path string, err error) {
 // It returns the owning Device on success, or one of the ErrCredential* sentinels
 // on failure. now is supplied by the caller so expiry is deterministic in tests.
 func (api *Api) AuthenticateDevice(ctx context.Context, presented *PresentedCredential, now time.Time) (*Device, error) {
-	_, device, err := api.authenticateCredential(ctx, presented, now)
-	return device, err
+	cred, device, err := api.authenticateCredential(ctx, presented, now)
+	if err != nil {
+		return nil, err
+	}
+	return api.eventDevice(ctx, device, cred)
+}
+
+type eventSourceUnitKey struct{}
+
+// WithEventSourceUnit requests physical attribution for resolved events.
+func WithEventSourceUnit(ctx context.Context) context.Context {
+	return context.WithValue(ctx, eventSourceUnitKey{}, true)
+}
+
+// eventDevice copies the authenticated device before attaching the matched credential's unit.
+func (api *Api) eventDevice(ctx context.Context, device *Device, cred *DeviceCredential) (*Device, error) {
+	if api.Replacement == nil || ctx.Value(eventSourceUnitKey{}) == nil {
+		return device, nil
+	}
+	d := withConnectExpiry(device, cred)
+	if err := api.CheckConnectUnit(ctx, d); err != nil {
+		return nil, err
+	}
+	return d, nil
 }
 
 // AuthenticateDeviceConnect is AuthenticateDevice for an MQTT connect that presents an
@@ -204,7 +226,11 @@ func (api *Api) AuthenticateDeviceConnect(ctx context.Context, presented *Presen
 	if err != nil {
 		return nil, err
 	}
-	return withConnectExpiry(device, cred), nil
+	d := withConnectExpiry(device, cred)
+	if err := api.CheckConnectUnit(ctx, d); err != nil {
+		return nil, err
+	}
+	return d, nil
 }
 
 // authenticateCredential is AuthenticateDevice returning the verified row as well, for
@@ -235,10 +261,12 @@ func (api *Api) authenticateCredential(ctx context.Context, presented *Presented
 }
 
 // withConnectExpiry returns a COPY of device carrying the expiry of the credential that
-// authenticated a connect (Device.ConnectCredentialExpiresAt). A copy, because the device a
+// authenticated a connect (Device.ConnectCredentialExpiresAt) and that credential's id
+// (Device.ConnectCredentialID, which ConnectReplacement reads by). A copy, because the device a
 // lookup returns can be shared with a cached credential row.
 func withConnectExpiry(device *Device, cred *DeviceCredential) *Device {
 	d := *device
+	d.ConnectCredentialID = cred.ID
 	d.ConnectCredentialExpiresAt = cred.ExpiresAt
 	return &d
 }
@@ -250,7 +278,7 @@ func withConnectExpiry(device *Device, cred *DeviceCredential) *Device {
 // digest, for the Checker to compare against what was presented under the same key.
 //
 // 🔴 A DEVICE RETURNED FROM HERE IS NOT AUTHENTICATED. Nothing has compared the
-// presented secret; the caller must not use the device until its Checker has. That is
+// presented secret. The caller must complete the compare and CheckConnectUnit. That is
 // why it refuses a credential type that carries no secret (ErrCredentialTypeInvalid):
 // for an access token or a certificate there is nothing left for a Checker to compare,
 // so a device returned for one would be a grant with no check at all.

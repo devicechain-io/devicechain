@@ -27,11 +27,15 @@ package main
 
 import (
 	"context"
+	"errors"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/blob"
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/governance"
@@ -90,16 +94,17 @@ var (
 
 	DeletionReader   messaging.MessageReader
 	DeletionConsumer *processor.DeletionConsumer
+	DeletionSweep    *core.PeriodicTask
 	Sweeper          *processor.DeadlineSweeper
 
 	// RolloutStats and Rollouts are the group-rollout driver and its instruments.
 	RolloutStats *processor.RolloutMetrics
 	Rollouts     *processor.RolloutDriver
 
-	// SweepPassMetrics and RolloutPassMetrics are the two loops' pass outcomes. Built once on the
-	// initialize path, because the loops themselves are built on every start.
-	SweepPassMetrics   *core.PeriodicTaskMetrics
-	RolloutPassMetrics *core.PeriodicTaskMetrics
+	// Pass metrics are built on initialization because the loops are rebuilt on every start.
+	SweepPassMetrics    *core.PeriodicTaskMetrics
+	DeletionPassMetrics *core.PeriodicTaskMetrics
+	RolloutPassMetrics  *core.PeriodicTaskMetrics
 )
 
 func main() {
@@ -206,6 +211,7 @@ func buildMetrics() {
 	ReportsMetrics = processor.NewUpdateReportsMetrics(Microservice)
 	RolloutStats = processor.NewRolloutMetrics(Microservice)
 	SweepPassMetrics = Microservice.NewPeriodicTaskMetrics("deadline_sweep")
+	DeletionPassMetrics = Microservice.NewPeriodicTaskMetrics("deletion_sweep")
 	RolloutPassMetrics = Microservice.NewPeriodicTaskMetrics("rollout_driver")
 	DownloadStats = &download.Metrics{
 		Requests: Microservice.NewCounterVec("update_downloads_total",
@@ -237,6 +243,16 @@ func wireSecrets(ctx context.Context, api *model.Api) error {
 func startSweeper() error {
 	Sweeper = processor.NewDeadlineSweeper(Api, time.Duration(Configuration.Updates.SweepIntervalSeconds)*time.Second, &ReportsMetrics, SweepPassMetrics)
 	return Sweeper.Start(context.Background())
+}
+
+func startDeletionSweep() error {
+	ctx := context.Background()
+	DeletionSweep = core.NewPeriodicTask("update-management", "deletion-sweep", 5*time.Second,
+		Api.SweepDeviceDeletions, core.NewNoOpLifecycleCallbacks(), DeletionPassMetrics)
+	if err := DeletionSweep.Initialize(ctx); err != nil {
+		return err
+	}
+	return DeletionSweep.Start(ctx)
 }
 
 // startRolloutDriver starts the group-rollout driver.
@@ -299,6 +315,9 @@ func buildApi(ctx context.Context) (*model.Api, error) {
 	infra := Microservice.InstanceConfiguration.Infrastructure
 	peers := svcclient.NewPeers(infra, Microservice.FunctionalArea)
 	api.TenantDeleted = governance.NewTenantLifecycleGateFor(peers, Svc.SafetyGates())
+	if control.Enforced {
+		api.SetControlPolicySource(controljournal.PolicySourceFromSeam(peers.UserManagement(auth.TenantRead)))
+	}
 	url, peerErr := peers.URL(infra.DeviceManagement.Endpoint())
 
 	switch {
@@ -388,6 +407,11 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	DeletionReader = deletionReader
 	DeletionConsumer = processor.NewDeletionConsumer(Microservice, deletionReader, core.NewNoOpLifecycleCallbacks(), Api, dead)
 	DeletionConsumer.Hold = newStoreHold("entity-deleted")
+	if recorder, ok := any(nmgr).(interface {
+		RecoverFinal(string, func(context.Context, messaging.MaxDelivery) error)
+	}); ok {
+		recorder.RecoverFinal(streams.EntityDeleted, DeletionConsumer.RecoverDeletion)
+	}
 	return DeletionConsumer.Initialize(context.Background())
 }
 
@@ -416,6 +440,9 @@ func newReportsConsumer(reader messaging.MessageReader, dead *deadletter.Sink) *
 // Called after microservice has been started. Rdb, then NATS (which builds the consumer), then the
 // GraphQL server; the consumer and the deadline sweep start once all of those are up.
 func afterMicroserviceStarted(ctx context.Context) error {
+	if err := Api.StartControlIssuer(ctx, os.Getenv("DC_POD_UID")); err != nil {
+		return err
+	}
 	if err := Svc.Start(ctx); err != nil {
 		return err
 	}
@@ -429,6 +456,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		return err
 	}
 	if err := startSweeper(); err != nil {
+		return err
+	}
+	if err := startDeletionSweep(); err != nil {
 		return err
 	}
 	return startRolloutDriver()
@@ -447,6 +477,11 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 			return err
 		}
 	}
+	if DeletionSweep != nil {
+		if err := DeletionSweep.Stop(ctx); err != nil {
+			return err
+		}
+	}
 	if DeletionConsumer != nil {
 		if err := DeletionConsumer.Stop(ctx); err != nil {
 			return err
@@ -462,7 +497,13 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 			return err
 		}
 	}
-	return Svc.Stop(ctx)
+	if !control.Enforced {
+		return Svc.Stop(ctx)
+	}
+	var retireErr error
+	Svc.OnGraphQLStopped(func(ctx context.Context) { retireErr = Api.RetireControlIssuer(ctx) })
+	stopErr := Svc.Stop(ctx)
+	return errors.Join(stopErr, retireErr)
 }
 
 // Called before microservice has been terminated, in the same order as the stop.
@@ -489,6 +530,7 @@ func beforeMicroserviceTerminated(ctx context.Context) error {
 // reports is read from the configuration here, in one place a test can pin.
 func newSchemaResolver(cfg *config.UpdateManagementConfiguration, area string) *graphql.SchemaResolver {
 	return &graphql.SchemaResolver{
+		UnitExchange:             control.Enforced,
 		Area:                     area,
 		AllowUnverifiedArtifacts: cfg.Updates.AllowUnverifiedArtifacts,
 		DownloadsConfigured:      cfg.Updates.DownloadBaseURL != "",

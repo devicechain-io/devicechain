@@ -39,6 +39,7 @@ type undecodedEntry struct {
 	tenant, integration, bearer string
 	count                       int
 	sample                      string
+	sampleOwner                 string
 	lastFlush                   time.Time
 	flushing                    bool
 }
@@ -64,6 +65,7 @@ func NewUndecoded(backend Backend, interval time.Duration, now func() time.Time,
 // it. Note is a no-op once Close starts.
 func (u *Undecoded) Note(tenant, integration, bearer, sampleHex string) {
 	key := tenant + "\x00" + integration
+	owner := cacheKey(tenant, integration, bearer)
 	u.mu.Lock()
 	if u.closed {
 		u.mu.Unlock()
@@ -90,6 +92,11 @@ func (u *Undecoded) Note(tenant, integration, bearer, sampleHex string) {
 	}
 	e.bearer = bearer
 	e.count++
+	// A replacement (or bearer rotation) must start with its own sample, even
+	// when the first frame carries none. Keep the tally and flush cadence by slug.
+	if e.sampleOwner != owner {
+		e.sampleOwner, e.sample = owner, ""
+	}
 	if sampleHex != "" {
 		e.sample = sampleHex
 	}
@@ -187,7 +194,10 @@ func (u *Undecoded) Close(ctx context.Context) {
 
 func (u *Undecoded) flush(parent context.Context, e *undecodedEntry) {
 	u.mu.Lock()
-	count, sample, bearer := e.count, e.sample, e.bearer
+	count, sample, bearer, owner := e.count, e.sample, e.bearer, e.sampleOwner
+	// Hand the sample to this flush. A sample noted during the write belongs to
+	// the next batch, even if its bytes match this one.
+	e.sample = ""
 	u.mu.Unlock()
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
@@ -198,6 +208,9 @@ func (u *Undecoded) flush(parent context.Context, e *undecodedEntry) {
 	e.flushing = false
 	e.lastFlush = u.now()
 	if err != nil {
+		if e.sampleOwner == owner && e.sample == "" {
+			e.sample = sample
+		}
 		log.Warn().Err(err).Str("integration", e.integration).
 			Msg("Could not record undecoded uplinks on the integration; the tally is kept for the next attempt.")
 		return
@@ -206,6 +219,6 @@ func (u *Undecoded) flush(parent context.Context, e *undecodedEntry) {
 	if e.count <= 0 {
 		// Nothing left to write: the bearer token goes, the entry stays so the next uplink is
 		// held to the interval. Idle entries are evicted when the table fills (see Note).
-		e.count, e.bearer = 0, ""
+		e.count, e.bearer, e.sampleOwner = 0, "", ""
 	}
 }

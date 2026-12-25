@@ -23,10 +23,20 @@ of their own, so the scene can turn and shake them.
   site_office                9.6 m portable site cabin on skids
   workshop                   18 m x 12 m open-fronted steel service shelter
   container_blue/_red        20 ft shipping container
-  fuel_tank                  bunded 8 m horizontal diesel tank with a dispenser
+  fuel_tank                  bunded 8 m horizontal diesel tank with a dispenser; the dispenser's
+                             hanging hose is a node of its own, DispenserHose (its pivot at the
+                             dispenser's outlet), so the scene can hide it while a hose is in use
   light_tower                trailer-mounted light tower (mast 8.5 m), lamps face +Z
   cone, barrier, site_sign   small site furniture
   worker                     a site worker in a high-visibility vest and hard hat
+  fleet_digits               the painted fleet-number digits: nodes Digit0..Digit9 under Root (no
+                             Body), each a glyph of Blender's built-in font, emboldened, 1 m tall
+                             (centred on its node: x on the glyph's advance, y -0.5..0.5) and
+                             FLEET_DIGIT_RELIEF proud toward the node's -Z, so it reads upright from
+                             -Z with its back face (left open) on z = 0. Scale x and y by the
+                             number's height and leave z at 1 to keep the relief; set digits
+                             FLEET_DIGIT_PITCH heights apart. Unity places them at the hauler's
+                             FleetNumber* anchors (Scripts/Visuals/FleetNumbers.cs)
   crusher_plant              primary jaw crusher in a pocket below the pad, conveyor, screen tower,
                              radial stacker and two side conveyors; origin at the hopper centre,
                              material flows along +Z (see PLANT_SCALE)
@@ -322,9 +332,15 @@ def fuel_tank(rng):
     p.box((-2.05, 1.2, BZ + 1.18), (-0.95, 1.7, BZ + 1.24), "glass", 0.0)
     with p.detail():
         p.tube([(-1.5, y - 0.6, 0.0), (-1.5, 0.35, BZ - 0.2), (-1.5, 0.35, BZ + 0.6)], 0.05, "worn", 6)
-        p.tube([(-0.9, 1.5, BZ + 0.9), (-0.55, 1.2, BZ + 1.0), (-0.45, 0.4, BZ + 1.0), (-0.6, 0.2, BZ + 0.9),
-                (-0.85, 0.9, BZ + 0.9)], 0.03, "rubber", 6)
     single("fuel_tank", p)
+    # the hose hanging from the dispenser's outlet: its own node, hidden while the refuel bay's
+    # live hose runs from the same outlet to a truck (Scripts/Visuals/RefuelVignette.cs)
+    K.node("DispenserHose", "Root", (-0.9, 1.5, BZ + 0.9))
+    h = K.Piece()
+    with h.detail():
+        h.tube([(-0.9, 1.5, BZ + 0.9), (-0.55, 1.2, BZ + 1.0), (-0.45, 0.4, BZ + 1.0), (-0.6, 0.2, BZ + 0.9),
+                (-0.85, 0.9, BZ + 0.9)], 0.03, "rubber", 6)
+    K.attach("DispenserHose", h)
 
 
 def light_tower(rng):
@@ -684,6 +700,86 @@ def worker(rng):
     single("worker", p)
 
 
+FLEET_DIGIT_RELIEF = 0.0015     # m: painted-on stencil numerals stand 1.5 mm proud
+FLEET_DIGIT_WEIGHT = 0.020      # font outline offset (em): the regular built-in face made bold
+FLEET_DIGIT_PITCH = 0.80        # centre to centre, in digit heights (the font's own advance, 0.66,
+                                # sets painted numbers too tight); Unity's FleetNumbers.Pitch
+
+
+def fleet_digits(rng):
+    """Digit0..Digit9 for painted fleet numbers, from Blender's built-in font (see the header)."""
+    K.node("Root", None, (0, 0, 0))
+    e = FLEET_DIGIT_RELIEF / 2
+
+    def glyph_mesh(text):
+        cu = bpy.data.curves.new("glyph_" + text, "FONT")
+        cu.body = text
+        cu.align_x = "CENTER"
+        cu.align_y = "BOTTOM_BASELINE"
+        cu.resolution_u = 5
+        cu.offset = FLEET_DIGIT_WEIGHT
+        cu.extrude = e
+        ob = bpy.data.objects.new("glyph_" + text, cu)
+        bpy.context.scene.collection.objects.link(ob)
+        bpy.context.view_layer.update()
+        me = bpy.data.meshes.new_from_object(ob.evaluated_get(bpy.context.evaluated_depsgraph_get()))
+        bpy.data.objects.remove(ob)
+        bpy.data.curves.remove(cu)
+        return me
+
+    meshes = {d: glyph_mesh(str(d)) for d in range(10)}
+    ys = [v.co.y for d, me in meshes.items() if d != 4 for v in me.vertices]
+    y0, y1 = min(ys), max(ys)
+    scale = 1.0 / (y1 - y0)
+
+    # The built-in 4's small counter collapses to a sliver under the emboldening, so the 4 is drawn
+    # as strokes of the same weight in the same proportions: stem, bar, and a diagonal from the
+    # stem's head to the bar's end, round a clean triangular counter (in digit heights, centred).
+    def outline_mesh(contours):
+        cu = bpy.data.curves.new("glyph_4", "CURVE")
+        cu.dimensions = "2D"
+        cu.fill_mode = "BOTH"
+        cu.extrude = e
+        for pts in contours:
+            sp = cu.splines.new("POLY")
+            sp.points.add(len(pts) - 1)
+            for pt, (x, y) in zip(sp.points, pts):
+                pt.co = (x / scale, (y + 0.5) / scale + y0, 0.0, 1.0)
+            sp.use_cyclic_u = True
+        ob = bpy.data.objects.new("glyph_4", cu)
+        bpy.context.scene.collection.objects.link(ob)
+        bpy.context.view_layer.update()
+        me = bpy.data.meshes.new_from_object(ob.evaluated_get(bpy.context.evaluated_depsgraph_get()))
+        bpy.data.objects.remove(ob)
+        bpy.data.curves.remove(cu)
+        return me
+
+    sx0, sx1, bar0, bar1, top, bot, left, right, wt = 0.08, 0.25, -0.26, -0.09, 0.49, -0.49, -0.34, 0.33, 0.17
+    ux, uy = sx0 - left, top - bar1                                  # the diagonal's outer edge
+    ln = math.hypot(ux, uy)
+    ux, uy = ux / ln, uy / ln
+    ix, iy = left + uy * wt, bar1 - ux * wt                           # its inner edge, one stroke in
+    hole = [(ix + ux * (bar1 - iy) / uy, bar1), (sx0, bar1), (sx0, iy + uy * (sx0 - ix) / ux)]
+    outer = [(left, bar0), (sx0, bar0), (sx0, bot), (sx1, bot), (sx1, bar0), (right, bar0), (right, bar1),
+             (sx1, bar1), (sx1, top), (sx0, top), (left, bar1)]
+    bpy.data.meshes.remove(meshes[4])
+    meshes[4] = outline_mesh([outer, hole])
+    for d, me in meshes.items():
+        nx = d * 0.9                                        # spread out along X for inspection only
+        K.node(f"Digit{d}", "Root", (nx, 0.5, 0.0))
+        p = K.Piece()
+        b0 = p._op()
+        vmap = {v.index: p.bm.verts.new((nx + v.co.x * scale, 0.5 + (v.co.y - y0) * scale - 0.5, -(v.co.z + e)))
+                for v in me.vertices}
+        faces = [p.bm.faces.new([vmap[i] for i in poly.vertices]) for poly in me.polygons
+                 if poly.normal.z > -0.5 and poly.area > 1e-9]   # the back face lies on the paint: left open
+        p._finish(list(vmap.values()), faces, "numeral", 0)
+        p._tag(b0)
+        bpy.data.meshes.remove(me)
+        K.attach(f"Digit{d}", p, smooth_angle=30)
+    print("fleet_digits pitch", FLEET_DIGIT_PITCH, "height", 1.0, "relief", FLEET_DIGIT_RELIEF, flush=True)
+
+
 PROPS = {
     "conifer_a": (conifer_a, 0.3), "conifer_b": (conifer_b, 0.35), "conifer_c": (conifer_c, 0.35),
     "shrub_a": (shrub_a, 0.55), "shrub_b": (shrub_b, 0.5),
@@ -694,9 +790,10 @@ PROPS = {
     "fuel_tank": (fuel_tank, 0.5), "light_tower": (light_tower, 0.5),
     "cone": (cone, 0.6), "barrier": (barrier, 0.8), "site_sign": (site_sign, 0.7),
     "crusher_plant": (crusher_plant, 0.5), "worker": (worker, 0.6),
+    "fleet_digits": (fleet_digits, 1.0),
 }
 BUDGET = {"crusher_plant": 22000}            # triangles at LOD0; everything else 6000
-PLANAR_LOD1 = {"crusher_plant"}              # LOD1 by planar dissolve (see sitepulse_kit.make_lod1)
+PLANAR_LOD1 = {"crusher_plant", "fleet_digits"}              # LOD1 by planar dissolve (see sitepulse_kit.make_lod1)
 
 
 def build(name, out):

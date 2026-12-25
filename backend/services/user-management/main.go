@@ -15,6 +15,9 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/blob"
+	mscfg "github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/deadletter"
@@ -24,6 +27,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/partition"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
+	"github.com/devicechain-io/dc-microservice/storehold"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/devicechain-io/dc-user-management/admin"
@@ -38,6 +42,7 @@ import (
 	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/devicechain-io/dc-user-management/settings"
 	"github.com/devicechain-io/dc-user-management/settingsdefs"
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog/log"
 )
@@ -50,6 +55,14 @@ var (
 	NatsManager     *messaging.NatsManager
 	GraphQLManager  *gqlcore.GraphQLManager
 	IdentityManager *identity.Manager
+	// ControlActivationSigner signs and checks the claims activation journal, and endorses
+	// the owners that enrol. While enforcement is off it has no key, so it signs nothing.
+	ControlActivationSigner *identity.ActivationSigner
+	OwnerSignerBootstrap    *core.PeriodicTask
+	// These four are set together, only in a build that enforces.
+	ClaimsResume, ClaimsRenewal, ClaimsReview, ClaimsPublisherRecovery *core.PeriodicTask
+	// OwnerServer is the owner enrolment listener, nil unless the chart turned it on.
+	OwnerServer     *claimreadiness.OwnerServer
 	SettingsService *settings.Service
 	BlobStore       blob.Store
 
@@ -86,9 +99,23 @@ var (
 	// It is deliberately NOT a lifecycle component: it has no start or stop phase, and
 	// the one it used to have made shutdown fail. See rdb.Guest.Initialize.
 	TsdbGuest *rdb.Guest
+
+	// closePurgeLogin closes the purge's own relational login. The login itself is given to the
+	// coordinator and kept nowhere else, so no request handler can reach it.
+	closePurgeLogin func(context.Context) error
 )
 
 func main() {
+	provider, err := selectProviderProfile(os.Args, os.LookupEnv)
+	if err != nil {
+		log.Fatal().Err(err).Msg("Invalid user-management profile")
+	}
+	if provider != nil {
+		if err := runProvider(provider); err != nil {
+			log.Fatal().Err(err).Msg("Cannot start provider identity")
+		}
+		return
+	}
 	// `user-management break-glass ...` is an operator tool run by hand inside the pod (see
 	// break_glass.go). It is decided BEFORE the microservice is built, so it starts no server.
 	if handled, code := runSubcommand(os.Args, productionBreakGlassEnv()); handled {
@@ -158,6 +185,10 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Validate the bridge setting before migrations. It cannot change the v2.0 scope rule.
+	if err := validateUnscopedClientCredentials(); err != nil {
+		return err
+	}
 
 	// Parse configuration.
 	if err := parseConfiguration(); err != nil {
@@ -181,6 +212,12 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	secretStore, err := secrets.NewFromConfig(ctx, Microservice.InstanceConfiguration.Infrastructure.Secrets, RdbManager.Database)
 	if err != nil {
 		return err
+	}
+	// The first activation creates its key, never this start. A key that cannot be used blocks
+	// claims activation only, so it is reported and the service starts.
+	ControlActivationSigner = identity.NewActivationSigner(RdbManager, secretStore)
+	if err := ControlActivationSigner.Check(ctx); err != nil {
+		log.Error().Err(err).Msg("The claims activation signing key cannot be used. Claims activation is blocked until it is restored. Nothing else is affected.")
 	}
 
 	// The ADR-024 store. It is built HERE, before the admin handler is registered below,
@@ -219,6 +256,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			}
 			DeadLetterConsumer = deadletters.NewConsumer(Microservice, reader, DeadLetterStore,
 				core.NewNoOpLifecycleCallbacks(), DeadLetterMetrics)
+			DeadLetterConsumer.Hold = storehold.New(Microservice, "dead-letters", storehold.RDBProbe(RdbManager))
 			return DeadLetterConsumer.Initialize(context.Background())
 		})
 	// Built by hand rather than through core/service, so the max-delivery recorder is
@@ -259,7 +297,12 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// (ADR-047); nil otherwise, leaving the token endpoint's code path off.
 	var codesKV nats.KeyValue
 	if Configuration.OAuthEnabled() {
-		codesKV, err = NatsManager.KeyValueStore(identity.AuthCodeBucket, identity.AuthCodeBucket, identity.AuthCodeTTL)
+		codesBucket, err := NatsManager.KeyValueStore(identity.AuthCodeBucket, identity.AuthCodeBucket, identity.AuthCodeTTL)
+		if err != nil {
+			return err
+		}
+		// Redemption reads from the leader too: it follows the write within milliseconds.
+		codesKV, err = NatsManager.KeyValueLeaderReads(identity.AuthCodeBucket, codesBucket)
 		if err != nil {
 			return err
 		}
@@ -366,6 +409,21 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err := SigningKeyFollow.Initialize(ctx); err != nil {
 		return err
 	}
+	if control.Enforced {
+		inventory := claimreadiness.InClusterIssuerInventory(Microservice.InstanceId)
+		bootstrapped := false
+		OwnerSignerBootstrap = claimsTask("claims_signer_bootstrap", 5*time.Second, func(ctx context.Context) error {
+			if bootstrapped {
+				return nil
+			}
+			err := claimreadiness.BootstrapSigner(ctx, inventory, ControlActivationSigner.Mint)
+			bootstrapped = err == nil
+			return err
+		})
+		if err := OwnerSignerBootstrap.Initialize(ctx); err != nil {
+			return err
+		}
+	}
 
 	// Serve the platform signing keys so other services can validate tokens.
 	registerKeyHandlers()
@@ -429,6 +487,11 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// system authority. Registered here, before the GraphQL server starts in
 	// afterMicroserviceStarted.
 	registerAdminHandler()
+	if ClaimsResume != nil {
+		if err := errors.Join(ClaimsResume.Initialize(ctx), ClaimsRenewal.Initialize(ctx), ClaimsReview.Initialize(ctx), ClaimsPublisherRecovery.Initialize(ctx)); err != nil {
+			return err
+		}
+	}
 
 	// Instance-scoped settings API (ADR-042 P2), served at /settings/graphql on the
 	// same identity-token / system-context lane as the admin API. Its store is a
@@ -459,8 +522,14 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			return err
 		}
 
-		PurgeCoordinator = purge.NewCoordinator(Microservice, newIAMStore(), RdbManager,
-			purge.DefaultStores(RdbManager, TsdbGuest, NatsManager, Microservice.InstanceId,
+		purgeDatabase, err := purge.OpenLogin(RdbManager, os.Getenv)
+		if err != nil {
+			return err
+		}
+		closePurgeLogin = purgeDatabase.ExecuteTerminate
+
+		PurgeCoordinator = purge.NewCoordinator(Microservice, newIAMStore(), purgeDatabase,
+			purge.DefaultStores(purgeDatabase, TsdbGuest, NatsManager, Microservice.InstanceId,
 				BlobStore, newIAMStore(), Microservice.InstanceConfiguration.Infrastructure.Nats.ShardGroups), interval, Configuration.TenantPurgeSettle(),
 			Configuration.TenantPurgeTokenHold(), core.NewNoOpLifecycleCallbacks())
 		if err := PurgeCoordinator.Initialize(ctx); err != nil {
@@ -640,10 +709,47 @@ func registerAdminHandler() {
 	if Microservice.FunctionalArea != "" {
 		infra := Microservice.InstanceConfiguration.Infrastructure
 		client := svcclient.NewExplicitToken(auth.ReadinessCaller)
-		adminProviders[graphql.ContextClaimsReadinessKey] = claimreadiness.New(client, IdentityManager.IssueReadinessEvidenceToken,
-			claimreadiness.InClusterInventory(Microservice.InstanceId), infra.DeviceManagement.Endpoint(), infra.CommandDelivery.Endpoint())
+		dm, cd := infra.DeviceManagement.Endpoint(), infra.CommandDelivery.Endpoint()
+		inventory := claimreadiness.InClusterInventory(Microservice.InstanceId)
+		scan := claimreadiness.NewScanner(client, IdentityManager.IssueReadinessEvidenceToken, inventory, dm, cd)
+		if control.Enforced {
+			scan = claimreadiness.WithMQTT5Absence(scan, Microservice.InstanceId, newIAMStore().TenantIncarnation, claimreadiness.InClusterMQTT5Absence())
+		}
+		adminProviders[graphql.ContextClaimsReadinessKey] = claimreadiness.Check(func(ctx context.Context, tenant, revision string) []controljournal.ReadinessBlocker {
+			return scan(ctx, tenant, revision).ReadinessBlockers(tenant)
+		})
+		// The owner transport exists only in a build that enforces. Without it the coordinator is
+		// not armed: a tenant that would need an owner is reported as RECOVERY_REQUIRED.
+		owner := claimreadiness.NewOwnerClient(Microservice.InstanceId, ControlActivationSigner.Sign, ControlActivationSigner.OwnerKeys)
+		owners := claimreadiness.NewOwners(owner, claimreadiness.NewCapabilities(client, IdentityManager.IssueReadinessEvidenceToken, inventory, dm, cd))
+		if owners != nil {
+			owners.Routes = claimreadiness.WithFirmwareRoute(owners.Routes, client, IdentityManager.IssueReadinessEvidenceToken, dm)
+		}
+		coordinator := newIAMStore().Coordinator(scan, owners, ControlActivationSigner, uuid.NewString())
+		adminProviders[graphql.ContextControlCoordinatorKey] = coordinator
+		// A build with no admin Service (the routes tests) has no tenant creation to hand off;
+		// ProvisionTenant refuses an unwired initializer before its first commit.
+		if control.Enforced && AdminService != nil {
+			AdminService.SetTenantCreationInitializer(coordinator.InitializeTenantCreation)
+		}
+		if control.Enforced {
+			adminProviders[graphql.ContextPublisherDecisionsKey] = claimreadiness.NewPublisherDecisions(Microservice.InstanceId, owner)
+			ClaimsResume = claimsTask("claims_resume", 5*time.Second, coordinator.Resume)
+			ClaimsRenewal = claimsTask("claims_renewal", iam.RenewalPause, func(ctx context.Context) error {
+				return coordinator.RenewReleased(ctx, func(ctx context.Context, writers map[string][]claimreadiness.Writer, tenants int) iam.ReleasePass {
+					return owner.OpenPass(ctx, writers, tenants)
+				})
+			})
+			ClaimsReview = claimsTask("claims_review", 2*time.Second, coordinator.ReviewReleased)
+			ClaimsPublisherRecovery = claimsTask("claims_publisher_recovery", 5*time.Second, claimreadiness.NewPublisherRecovery(owner).Run)
+		}
 	}
 	Microservice.Mux().Handle("/admin/graphql", graphql.NewAdminHandler(adminProviders, Microservice.Readiness))
+}
+
+func claimsTask(name string, every time.Duration, run func(context.Context) error) *core.PeriodicTask {
+	return core.NewPeriodicTask(Microservice.FunctionalArea, name, every, run,
+		core.NewNoOpLifecycleCallbacks(), Microservice.NewPeriodicTaskMetrics(name), core.WithImmediateFirstPass())
 }
 
 // registerSettingsHandler parses the settings schema and registers its
@@ -752,13 +858,21 @@ func registerOAuthHandlers() {
 
 	// Public JWKS mirror for external OAuth token validators (see OAuthJwksPath).
 	// Serves the same retained key set as /auth/jwks.
-	Microservice.Mux().Handle(identity.OAuthJwksPath, identity.BoundRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	registerPublicKeys(Microservice.Mux(), IdentityManager)
+}
+
+func registerPublicKeys(mux *http.ServeMux, manager *identity.Manager) {
+	mux.Handle(identity.OAuthJwksPath, identity.BoundRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", http.MethodGet)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		jwks, err := IdentityManager.JWKS(r.Context())
+		jwks, err := manager.JWKS(r.Context())
+		if errors.Is(err, identity.ErrSigningKeysUnconfirmed) {
+			http.Error(w, "signing keys unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		if err != nil {
 			http.Error(w, "failed to build JWKS", http.StatusInternalServerError)
 			return
@@ -783,6 +897,26 @@ func readServiceTokenCeilingMode() (identity.ServiceTokenCeilingMode, error) {
 		return mode, nil
 	default:
 		return "", fmt.Errorf("%s=%q must be observe or enforce", envServiceTokenCeilingMode, value)
+	}
+}
+
+// envUnscopedClientCredentials is still rendered for v1.18 user-management pods.
+const envUnscopedClientCredentials = "DC_UNSCOPED_CLIENT_CREDENTIALS"
+
+// validateUnscopedClientCredentials preserves startup validation of the bridge setting.
+func validateUnscopedClientCredentials() error {
+	value, present := os.LookupEnv(envUnscopedClientCredentials)
+	if !present {
+		return nil
+	}
+	switch mode := mscfg.TokenAudienceMode(value); mode {
+	case mscfg.TokenAudienceObserve:
+		log.Warn().Msg("DC_UNSCOPED_CLIENT_CREDENTIALS=observe has no effect in v2.0: client_credentials requests that name a resource without a scope are refused with invalid_scope")
+		return nil
+	case mscfg.TokenAudienceEnforce:
+		return nil
+	default:
+		return fmt.Errorf("%s=%q must be observe or enforce", envUnscopedClientCredentials, value)
 	}
 }
 
@@ -849,6 +983,8 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	if err := RdbManager.Start(ctx); err != nil {
 		return err
 	}
+	// Enrolment returns 503 until the first signing key commits.
+	OwnerServer = claimreadiness.StartOwnerEnrolment(ctx, Microservice.InstanceId, ControlActivationSigner, IdentityManager)
 	if err := NatsManager.Start(ctx); err != nil {
 		return err
 	}
@@ -904,11 +1040,31 @@ func afterMicroserviceStarted(ctx context.Context) error {
 			return err
 		}
 	}
+	if OwnerSignerBootstrap != nil {
+		if err := OwnerSignerBootstrap.Start(ctx); err != nil {
+			return err
+		}
+	}
+	if ClaimsResume != nil {
+		if err := errors.Join(ClaimsResume.Start(ctx), ClaimsRenewal.Start(ctx), ClaimsReview.Start(ctx), ClaimsPublisherRecovery.Start(ctx)); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if OwnerSignerBootstrap != nil {
+		if err := OwnerSignerBootstrap.Stop(ctx); err != nil {
+			return err
+		}
+	}
+	if ClaimsResume != nil {
+		if err := errors.Join(ClaimsResume.Stop(ctx), ClaimsRenewal.Stop(ctx), ClaimsReview.Stop(ctx), ClaimsPublisherRecovery.Stop(ctx)); err != nil {
+			return err
+		}
+	}
 	if err := GraphQLManager.Stop(ctx); err != nil {
 		return err
 	}
@@ -916,6 +1072,9 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 		if err := InternalAuthServer.Shutdown(ctx); err != nil {
 			return err
 		}
+	}
+	if err := OwnerServer.Shutdown(ctx); err != nil {
+		return err
 	}
 	// Before the database it sweeps through and the broker: its pass holds an advisory lock
 	// on a pooled connection.
@@ -965,6 +1124,16 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 
 // Called before microservice has been terminated.
 func beforeMicroserviceTerminated(ctx context.Context) error {
+	if OwnerSignerBootstrap != nil {
+		if err := OwnerSignerBootstrap.Terminate(ctx); err != nil {
+			return err
+		}
+	}
+	if ClaimsResume != nil {
+		if err := errors.Join(ClaimsResume.Terminate(ctx), ClaimsRenewal.Terminate(ctx), ClaimsReview.Terminate(ctx), ClaimsPublisherRecovery.Terminate(ctx)); err != nil {
+			return err
+		}
+	}
 	if err := GraphQLManager.Terminate(ctx); err != nil {
 		return err
 	}
@@ -998,7 +1167,12 @@ func beforeMicroserviceTerminated(ctx context.Context) error {
 			return err
 		}
 	}
-	// After the coordinator, which is its only user.
+	// After the coordinator, which is the only user of both.
+	if closePurgeLogin != nil {
+		if err := closePurgeLogin(ctx); err != nil {
+			return err
+		}
+	}
 	if TsdbGuest != nil {
 		if err := TsdbGuest.Close(); err != nil {
 			return err

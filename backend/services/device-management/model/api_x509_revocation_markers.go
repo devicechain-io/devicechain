@@ -213,7 +213,7 @@ func (api *Api) expandRevocationMarkers(ctx context.Context, tenant string, anch
 	if api.SessionKicker == nil {
 		return nil, nil
 	}
-	db := api.RDB.DB(core.WithTenant(ctx, tenant))
+	db := api.passDB(core.WithTenant(ctx, tenant))
 	var listed []markerKey
 	var errs []error
 	for round := 0; round < maxExpansionRounds; round++ {
@@ -291,7 +291,7 @@ func (api *Api) markersStanding(ctx context.Context, tenant string, keys []marke
 // tenantsOwingKicks it is a cross-tenant read of tenant ids only, under a system context.
 func (api *Api) tenantsOwingMarkers(ctx context.Context) ([]string, error) {
 	tenants := make([]string, 0)
-	if err := api.RDB.DB(core.WithSystemContext(ctx)).Model(&PendingRevocationExpansion{}).
+	if err := api.passDB(core.WithSystemContext(ctx)).Model(&PendingRevocationExpansion{}).
 		Distinct().Order("tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
 		return nil, err
 	}

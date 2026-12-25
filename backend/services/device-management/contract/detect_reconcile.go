@@ -62,7 +62,8 @@ type DeviceRosterEntry struct {
 	ExpectedSince time.Time
 	// Disabled is true while an operator has the device disabled. ProfileToken is empty then as
 	// well (the detection engine keys on that); this is the explicit statement of why.
-	Disabled bool
+	Disabled        bool
+	StateGeneration int64
 }
 
 // DeviceThresholdAttribute is one attribute a dynamic detection threshold can read — a numeric

@@ -48,7 +48,7 @@ before trying again.
 ### Choosing a language
 
 The language switcher under the sign-in card sets the console's language: **English**,
-**Español**, **Deutsch** or **简体中文**. German is in Preview. Your choice is remembered in this browser and applies straight away. You can change
+**Español**, **Deutsch** or **简体中文**. Your choice is remembered in this browser and applies straight away. You can change
 it again later from the [user menu](#the-user-menu).
 
 ## Single sign-on
@@ -86,9 +86,13 @@ account can belong to more than one.
 - If your account belongs to no tenant yet, the console says so. Ask an administrator to add you
   to one.
 
+The tenant picker shows names with copyable IDs underneath. Use the IDs to tell tenants with the same name apart. A tenant without a name appears by ID.
+
 Instance operators (superusers) do not choose a tenant at sign-in. They land in the admin
 console, which is covered in
 [Administering the instance](/user-guide/administering-the-instance).
+
+Use **Switch to tenant** in the admin user menu to choose one of your memberships.
 
 ## When your session expires
 

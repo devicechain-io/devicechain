@@ -22,6 +22,8 @@ import (
 var scopedOptIns = []string{"updateAssignment", "updateAssignments", "updateManagementInfo"}
 
 // Every other operation, with a well-formed call to each.
+const scopedOTARequest = `{sourceInstance:"test",operationId:"1",lineId:"1",tenantEpoch:"0001-01-01T00:00:00Z",deviceToken:"d",deviceIncarnation:"1",artifactId:"1",artifactToken:"fw",digest:"sha256:00",component:"c",minimumTrust:"UNVERIFIED",signerToken:""}`
+
 var scopedRefusals = map[string]string{
 	"artifact":               `{ artifact(token: "fw") { token } }`,
 	"artifacts":              `{ artifacts(criteria: {pageNumber: 1, pageSize: 5}) { results { token } } }`,
@@ -35,6 +37,16 @@ var scopedRefusals = map[string]string{
 	"addArtifactSignature":   `mutation { addArtifactSignature(artifactToken: "fw", signerToken: "s", signature: "x") { token } }`,
 	"cancelUpdate":           `mutation { cancelUpdate(assignmentToken: "a") { token } }`,
 	"abandonUnknownUpdate":   `mutation { abandonUnknownUpdate(assignmentToken: "a", reason: "r") { token } }`,
+	// Only the device-management peer can check eligibility.
+	"otaAssignmentEligibility": `{ otaAssignmentEligibility(artifactToken: "fw") { digest } }`,
+	"otaFleetReceipt":          `{ otaFleetReceipt(request:` + scopedOTARequest + `){ attemptToken } }`,
+	"otaFleetAttemptStatus":    `{ otaFleetAttemptStatus(request:` + scopedOTARequest + `,assignmentToken:"a",attemptToken:"b"){ state } }`,
+	"otaFleetHandoff":          `mutation { otaFleetHandoff(request:` + scopedOTARequest + `){ attemptToken } }`,
+	"otaFleetUnitClose":        `mutation { otaFleetUnitClose(tenant:"acme",tenantEpoch:"0001-01-01T00:00:00Z",deviceId:"1",expected:"0",next:"7",operation:"00000000-0000-4000-8000-000000000001"){ owner } }`,
+	"otaFleetUnitRelease":      `mutation { otaFleetUnitRelease(tenant:"acme",tenantEpoch:"0001-01-01T00:00:00Z",deviceId:"1",expected:"0",next:"7",operation:"00000000-0000-4000-8000-000000000001"){ owner } }`,
+	// Only user-management's readiness caller may read or change the firmware closure.
+	"controlAdmissionReadinessEvidence": `{ controlAdmissionReadinessEvidence(probeOnly: true) { tenant } }`,
+	"controlFirmwareRoute":              `mutation { controlFirmwareRoute(verb: "CHECK", actor: "a", reason: "r") { state } }`,
 	// A rollout spans a group of devices, most of them outside any one member's scope.
 	"updateRollout":             `{ updateRollout(token: "r") { token } }`,
 	"updateRollouts":            `{ updateRollouts(criteria: {pageNumber: 1, pageSize: 5}) { results { token } } }`,

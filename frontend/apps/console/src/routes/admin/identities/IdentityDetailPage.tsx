@@ -37,6 +37,7 @@ import { StatusBadge, errMessage, useReload } from '@/routes/common';
 import { CopyToken } from '@/components/ui/copy-token';
 import { IdentityMfaPanel } from '@/routes/admin/identities/IdentityMfaPanel';
 import { serverErrorCode } from '@/i18n/signInError';
+import { TenantName, tenantOption, type TenantLabel } from '../tenants/TenantName';
 
 // The code the server refuses an edit with when the membership is managed by an identity
 // provider connection that still serves the tenant: the next sign-in through that provider
@@ -45,9 +46,7 @@ import { serverErrorCode } from '@/i18n/signInError';
 // the first refusal and then stops offering the three edits.
 const MANAGED_BY_IDP = 'MANAGED_BY_IDP';
 
-// toOptions turns a token+name record (tenant or role) into combobox options:
-// the token is the value, a friendlier name is the label, and the raw token is
-// shown as a secondary line so the exact value is still visible.
+// Role pickers show the name and keep the token on a secondary line.
 function toOptions(items: { token: string; name?: string | null }[] | null | undefined): ComboboxOption[] {
   return (items ?? []).map((i) => ({
     value: i.token,
@@ -81,7 +80,6 @@ export default function IdentityDetailPage() {
   const { data: systemRoles } = useQuery(() => listRoles('system'), [version]);
   const { data: tenantRoles } = useQuery(() => listRoles('tenant'), [version]);
 
-  const tenantOptions = useMemo(() => toOptions(tenants), [tenants]);
   const systemRoleOptions = useMemo(() => toOptions(systemRoles), [systemRoles]);
   const tenantRoleOptions = useMemo(() => toOptions(tenantRoles), [tenantRoles]);
 
@@ -167,7 +165,7 @@ export default function IdentityDetailPage() {
       <IdentityDetail
         key={identity.email}
         identity={identity}
-        tenantOptions={tenantOptions}
+        tenants={tenants ?? []}
         systemRoleOptions={systemRoleOptions}
         tenantRoleOptions={tenantRoleOptions}
         onChanged={onChanged}
@@ -180,13 +178,13 @@ export default function IdentityDetailPage() {
 
 function IdentityDetail({
   identity,
-  tenantOptions,
+  tenants,
   systemRoleOptions,
   tenantRoleOptions,
   onChanged,
 }: {
   identity: AdminIdentity;
-  tenantOptions: ComboboxOption[];
+  tenants: TenantLabel[];
   systemRoleOptions: ComboboxOption[];
   tenantRoleOptions: ComboboxOption[];
   onChanged: () => void;
@@ -270,6 +268,7 @@ function IdentityDetail({
                 key={m.tenant}
                 email={identity.email}
                 membership={m}
+                tenantName={tenants.find((tenant) => tenant.token === m.tenant)?.name}
                 roleOptions={tenantRoleOptions}
                 onChanged={onChanged}
               />
@@ -278,7 +277,7 @@ function IdentityDetail({
         )}
         <AddMembershipRow
           email={identity.email}
-          tenantOptions={tenantOptions}
+          tenantOptions={tenants.map(tenantOption)}
           roleOptions={tenantRoleOptions}
           existingTenants={identity.memberships.map((m) => m.tenant)}
           onChanged={onChanged}
@@ -291,11 +290,13 @@ function IdentityDetail({
 function MembershipRow({
   email,
   membership,
+  tenantName,
   roleOptions,
   onChanged,
 }: {
   email: string;
   membership: AdminIdentity['memberships'][number];
+  tenantName?: string | null;
   roleOptions: ComboboxOption[];
   onChanged: () => void;
 }) {
@@ -320,9 +321,13 @@ function MembershipRow({
   };
 
   return (
-    <div className="rounded-md border border-border bg-background px-3 py-2">
+    <div
+      role="group"
+      aria-label={tenantOption({ token: membership.tenant, name: tenantName }).label}
+      className="rounded-md border border-border bg-background px-3 py-2"
+    >
       <div className="flex flex-wrap items-center gap-2">
-        <span className="min-w-24 font-medium">{membership.tenant}</span>
+        <TenantName token={membership.tenant} name={tenantName} />
         <StatusBadge enabled={membership.enabled} />
         <MultiSelect
           className="max-w-xs flex-1"
@@ -338,7 +343,7 @@ function MembershipRow({
           variant="outline"
           size="sm"
           disabled={managed}
-          title={managed ? t('managedByIdpShort') : undefined}
+          disabledReason={managed ? t('managedByIdpShort') : null}
           onClick={() => run(() => setMembershipRoles(email, membership.tenant, roles), t('rolesUpdatedToast'))}
         >
           {t('saveRolesButton')}
@@ -347,7 +352,7 @@ function MembershipRow({
           variant="ghost"
           size="sm"
           disabled={managed}
-          title={managed ? t('managedByIdpShort') : undefined}
+          disabledReason={managed ? t('managedByIdpShort') : null}
           onClick={() =>
             run(
               () => setMembershipEnabled(email, membership.tenant, !membership.enabled),
@@ -361,7 +366,7 @@ function MembershipRow({
           variant="ghost"
           size="sm"
           disabled={managed}
-          title={managed ? t('managedByIdpShort') : undefined}
+          disabledReason={managed ? t('managedByIdpShort') : null}
           onClick={() => run(() => removeMembership(email, membership.tenant), t('membershipRemovedToast'))}
         >
           <X size={14} /> {t('removeButton')}

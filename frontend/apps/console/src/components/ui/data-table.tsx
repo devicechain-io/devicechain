@@ -1,13 +1,38 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { forwardRef } from 'react';
+import { forwardRef, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 
 export function DataTable({ children, className }: { children: React.ReactNode; className?: string }) {
+  const { t } = useTranslation('common');
+  const frame = useRef<HTMLDivElement>(null);
+  const table = useRef<HTMLTableElement>(null);
+  const [scrollable, setScrollable] = useState(false);
+
+  useEffect(() => {
+    const container = frame.current;
+    const content = table.current;
+    if (!container || !content || typeof ResizeObserver === 'undefined') return;
+    const update = () => setScrollable(container.scrollWidth > container.clientWidth);
+    const observer = new ResizeObserver(update);
+    observer.observe(container);
+    observer.observe(content);
+    update();
+    return () => observer.disconnect();
+  }, []);
+
   return (
-    <div className={cn('bg-card rounded-lg border border-border overflow-hidden', className)}>
-      <table className="w-full">
+    <div
+      ref={frame}
+      className={cn('max-w-full overflow-x-auto rounded-lg border border-border bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring max-sm:min-w-0 max-sm:overscroll-x-contain', className)}
+      tabIndex={scrollable ? 0 : undefined}
+      role={scrollable ? 'region' : undefined}
+      aria-label={scrollable ? t('scrollableTable') : undefined}
+    >
+      <table ref={table} className="w-full">
         {children}
       </table>
     </div>
@@ -26,7 +51,7 @@ export function DataTableHead({ children, className }: { children: React.ReactNo
 
 export function DataTableHeaderCell({ children, className }: { children: React.ReactNode; className?: string }) {
   return (
-    <th className={cn('text-left px-4 py-3 text-xs font-medium text-muted-foreground uppercase tracking-wider', className)}>
+    <th scope="col" className={cn('px-3 py-2.5 text-start text-xs font-semibold text-muted-foreground uppercase tracking-wider sm:px-4', className)}>
       {children}
     </th>
   );
@@ -52,6 +77,25 @@ export const DataTableRow = forwardRef<HTMLTableRowElement, React.HTMLAttributes
   },
 );
 
+// The row remains a row. Pointer users can click any plain cell, while keyboard users
+// get a real link beside any row actions, with the browser's normal link behavior.
+// True when a click landed on plain row content, not on a control inside the row.
+export function isPlainRowClick(event: React.MouseEvent<HTMLTableRowElement>): boolean {
+  return !event.defaultPrevented && !(event.target as Element).closest('a,button,input,[role="button"]');
+}
+
+export const dataTableLinkedRow = {
+  className: 'cursor-pointer',
+  onClick(event: React.MouseEvent<HTMLTableRowElement>) {
+    if (!isPlainRowClick(event)) return;
+    event.currentTarget.querySelector<HTMLAnchorElement>('a[data-row-link]')?.click();
+  },
+};
+
+export function DataTableLink({ className, ...props }: React.ComponentProps<typeof Link>) {
+  return <Link {...props} data-row-link className={cn('hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring', className)} />;
+}
+
 export function DataTableCell({
   children,
   className,
@@ -61,7 +105,7 @@ export function DataTableCell({
     'data-shot-mask'?: boolean;
   }) {
   return (
-    <td className={cn('px-4 py-3 text-sm', className)} {...rest}>
+    <td className={cn('px-3 py-2.5 text-sm sm:px-4', className)} {...rest}>
       {children}
     </td>
   );

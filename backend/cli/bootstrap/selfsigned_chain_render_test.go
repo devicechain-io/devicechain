@@ -88,8 +88,8 @@ func renderIngressManifest(t *testing.T, controller string, tls map[string]inter
 	return manifest
 }
 
-// Both front ends take their certificate from the one Issuer, so both must get the chain.
-var frontEnds = []string{"nginx", "gateway"}
+// The Gateway takes its certificate from the Issuer, so it must get the chain.
+var frontEnds = []string{"gateway"}
 
 func TestSelfSignedIngressIsACAChain(t *testing.T) {
 	t.Parallel()

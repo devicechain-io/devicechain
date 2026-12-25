@@ -272,7 +272,7 @@ func probeCNPGAdmission(ctx context.Context, dyn dynamic.Interface) (probeVerdic
 // slower before failing for a reason two apply attempts old. The operator gets
 // told what is being waited for, what the API server said, and what a repeat
 // occurrence means.
-func waitForCNPGAdmission(ctx context.Context, kubeContext string, timeout time.Duration) error {
+var waitForCNPGAdmission = func(ctx context.Context, kubeContext string, timeout time.Duration) error {
 	dyn, _, _, err := kubeClients(kubeContext)
 	if err != nil {
 		return fmt.Errorf("building kube clients to check CNPG admission: %w", err)

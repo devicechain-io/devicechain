@@ -7,11 +7,14 @@ import alarmMaintenance from './alarmMaintenance.json';
 // ../catalogLoaders.ts) instead of folding ~70 kB gzip into the first download.
 
 import esCommon from './common.json';
+import esHome from './home.json';
+import consoleSearch from './consoleSearch.json';
 import esLogin from './login.json';
 import esNav from './nav.json';
 import esAdminNav from './adminNav.json';
 import esUserMenu from './userMenu.json';
 import esTheme from './theme.json';
+import deviceEsim from './deviceEsim.json';
 import esDevices from './devices.json';
 import esApprovals from './approvals.json';
 import esAutomationReview from './automationReview.json';
@@ -25,6 +28,7 @@ import esProvisioning from './provisioning.json';
 import esTrustAnchors from './trustAnchors.json';
 import esIntegrations from './integrations.json';
 import esCommandBatches from './commandBatches.json';
+import esBulkChanges from './bulkChanges.json';
 import esIngestFailures from './ingestFailures.json';
 import esUpdateSigners from './updateSigners.json';
 import esBranding from './branding.json';
@@ -50,11 +54,14 @@ import esExplorer from './explorer.json';
 const es = {
     alarmMaintenance,
     common: esCommon,
+    home: esHome,
+  consoleSearch,
     login: esLogin,
     nav: esNav,
     adminNav: esAdminNav,
     userMenu: esUserMenu,
     theme: esTheme,
+    deviceEsim,
     devices: esDevices,
     alarms: esAlarms,
     approvals: esApprovals,
@@ -68,6 +75,7 @@ const es = {
     trustAnchors: esTrustAnchors,
     integrations: esIntegrations,
     commandBatches: esCommandBatches,
+    bulkChanges: esBulkChanges,
     ingestFailures: esIngestFailures,
     updateSigners: esUpdateSigners,
     branding: esBranding,

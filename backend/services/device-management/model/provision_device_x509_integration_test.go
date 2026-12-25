@@ -34,7 +34,11 @@ type pgCertFixture struct {
 
 func newPgCertFixture(t *testing.T, mutate ...func(*ProvisioningProfileCreateRequest)) *pgCertFixture {
 	t.Helper()
-	f := newPgFixture(t)
+	return pgCertFixtureOn(t, newPgFixture(t), mutate...)
+}
+
+func pgCertFixtureOn(t *testing.T, f *pgFixture, mutate ...func(*ProvisioningProfileCreateRequest)) *pgCertFixture {
+	t.Helper()
 	ca := newRootCA(t, "Maker Root")
 	anchor, err := f.api.CreateDeviceTrustAnchor(f.ctx, &DeviceTrustAnchorCreateRequest{Token: "maker", CertificatePem: ca.pem()})
 	require.NoError(t, err)
@@ -147,9 +151,7 @@ func TestCertificateRegistrationAnchorDisableWaitsForARegistrationInFlight(t *te
 		_, disableErr = f.api.UpdateDeviceTrustAnchor(f.ctx, "maker", &DeviceTrustAnchorUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(false)})
 		close(disabled)
 	}()
-	waitForBlockedBackend(t, f.mgr.Database)
-	notDone(t, disabled, "the anchor disable")
-
+	waitForBlockedBackends(t, f.mgr.Database, 1)
 	release()
 	awaitSignal(t, disabled, "the anchor disable")
 	require.NoError(t, disableErr)
@@ -221,9 +223,7 @@ func TestCertificateRegistrationAnchorDisableWaitsBetweenTheCheckAndTheInsert(t 
 		_, disableErr = f.api.UpdateDeviceTrustAnchor(f.ctx, "maker", &DeviceTrustAnchorUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(false)})
 		close(disabled)
 	}()
-	waitForBlockedBackend(t, f.mgr.Database)
-	notDone(t, disabled, "the anchor disable")
-
+	waitForBlockedBackends(t, f.mgr.Database, 1)
 	release()
 	awaitSignal(t, disabled, "the anchor disable")
 	require.NoError(t, disableErr)

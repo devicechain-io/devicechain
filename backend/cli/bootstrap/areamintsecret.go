@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dc-microservice/auth"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -52,8 +53,13 @@ func areaMintSecretName(instance, area string) string {
 	return "dci-" + instance + "-mint-" + area
 }
 
-// areaMintAreas is the area-bound areas this run deploys, in the order the run lists its areas.
+// areaMintAreas lists the area-bound areas that need reduced configuration and database setup.
 func areaMintAreas(st *State) ([]string, error) {
+	return mintCredentialSubjects(st, false)
+}
+
+// mintCredentialSubjects also includes the OTA peer for credential provisioning.
+func mintCredentialSubjects(st *State, includeOTA bool) ([]string, error) {
 	areas, err := instanceAreas(st)
 	if err != nil {
 		return nil, err
@@ -63,6 +69,9 @@ func areaMintAreas(st *State) ([]string, error) {
 		if isAreaBound(string(a)) {
 			out = append(out, string(a))
 		}
+	}
+	if includeOTA && slices.Contains(areas, functionalarea.UpdateMgmt) {
+		out = append(out, auth.FleetOTACaller)
 	}
 	return out, nil
 }
@@ -81,11 +90,11 @@ var newAreaMintCredential = func() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// ensureAreaMintSecrets makes sure every area-bound area this run deploys has its credential Secret.
+// ensureAreaMintSecrets makes sure every mint subject this run deploys has its credential Secret.
 // It runs before the release, beside the other per-area Secrets, so the pods find it at container
 // start.
 func ensureAreaMintSecrets(ctx context.Context, typed kubernetes.Interface, st *State) error {
-	areas, err := areaMintAreas(st)
+	areas, err := mintCredentialSubjects(st, true)
 	if err != nil {
 		return err
 	}
@@ -171,10 +180,8 @@ func prepareAreaMintCredentials(ctx context.Context, typed kubernetes.Interface,
 // credential the pod mounts, as this prefix followed by the area (templates/deployment.yaml).
 const areaMintStampAnnotationPrefix = "checksum/area-mint-"
 
-// areaMintCredentialStamps reads, from each area-bound area's mint Secret, a non-secret stamp of
-// the Secret's identity and version, for the release: the chart writes it onto the pod template of
-// every Deployment that mounts that credential (instance.areaMintCredentialStamps), user-management
-// and the area itself.
+// areaMintCredentialStamps turns each mint Secret's identity and version into a
+// non-secret stamp. The chart writes it onto each pod template that mounts the credential.
 //
 // 🔴 A MOUNTED SECRET THAT CHANGES DOES NOT REACH A RUNNING POD UNTIL THE KUBELET SYNCS IT. A Secret
 // this run minted because it was absent (lost, deleted to rotate it) is a new credential, and the
@@ -192,7 +199,7 @@ const areaMintStampAnnotationPrefix = "checksum/area-mint-"
 // ensureAreaMintSecrets, which leaves every area this run deploys with a Secret, so a missing one is
 // an error, not a release without the stamp.
 func areaMintCredentialStamps(ctx context.Context, typed kubernetes.Interface, st *State) (map[string]string, error) {
-	areas, err := areaMintAreas(st)
+	areas, err := mintCredentialSubjects(st, true)
 	if err != nil {
 		return nil, err
 	}
@@ -267,16 +274,26 @@ func awaitAreaMintRollouts(ctx context.Context, typed kubernetes.Interface, st *
 	if len(areas) == 0 {
 		return nil
 	}
+	deployments := []string{"user-management"}
+	for _, area := range areas {
+		if area == auth.FleetOTACaller {
+			area = string(functionalarea.DeviceManagement)
+		}
+		deployments = append(deployments, area)
+	}
+	return awaitCredentialRollouts(ctx, typed, st, deployments,
+		"the mint credential of "+strings.Join(areas, ", "), deadline)
+}
+
+func awaitCredentialRollouts(ctx context.Context, typed kubernetes.Interface, st *State, pending []string, change string, deadline time.Time) error {
 	ns := InstanceNamespace(st.Instance)
-	pending := append([]string{"user-management"}, areas...)
 	for {
 		var still []string
 		var why []string
 		for _, name := range pending {
 			d, err := typed.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
 			if err != nil {
-				return fmt.Errorf("reading Deployment %s/%s to confirm it rolled onto the new mint credential of %s: %w",
-					ns, name, strings.Join(areas, ", "), err)
+				return fmt.Errorf("reading Deployment %s/%s to confirm %s: %w", ns, name, change, err)
 			}
 			if reason := rolloutUnfinished(d); reason != "" {
 				still = append(still, name)
@@ -289,9 +306,8 @@ func awaitAreaMintRollouts(ctx context.Context, typed kubernetes.Interface, st *
 		pending = still
 		wait := time.Until(deadline)
 		if wait <= 0 {
-			return fmt.Errorf("the release succeeded, but the Deployments that mount the new mint credential of %s "+
-				"did not finish rolling onto it in time, so the area may still be refused its service token:\n  %s",
-				strings.Join(areas, ", "), strings.Join(why, "\n  "))
+			return fmt.Errorf("the release succeeded, but the Deployments affected by %s did not finish rolling in time:\n  %s",
+				change, strings.Join(why, "\n  "))
 		}
 		if wait > areaMintRolloutPoll {
 			wait = areaMintRolloutPoll

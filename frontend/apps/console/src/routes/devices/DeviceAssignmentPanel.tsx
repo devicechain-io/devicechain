@@ -64,7 +64,7 @@ async function loadTargets(type: AssignmentTargetType): Promise<{ value: string;
 // (ADR-013 addendum). An unassigned device still emits telemetry — resolution is
 // anchorless, not dropped. Loads independently: without device:read the query
 // errors and this panel degrades to an ErrorState.
-export function DeviceAssignmentPanel({ deviceToken }: { deviceToken: string }) {
+export function DeviceAssignmentPanel({ deviceToken, onChanged }: { deviceToken: string; onChanged?: () => void }) {
   const { t } = useTranslation('devices');
   const { toast } = useToast();
   const confirm = useConfirm();
@@ -98,6 +98,7 @@ export function DeviceAssignmentPanel({ deviceToken }: { deviceToken: string }) 
       toast(t('deviceAssigned'));
       setTarget('');
       reload();
+      onChanged?.();
     } catch (err) {
       toast(errMessage(err), 'error');
     } finally {
@@ -121,6 +122,7 @@ export function DeviceAssignmentPanel({ deviceToken }: { deviceToken: string }) 
       await unassignDevice(edge.token);
       toast(t('assignmentRemoved'));
       reload();
+      onChanged?.();
     } catch (err) {
       toast(errMessage(err), 'error');
     }

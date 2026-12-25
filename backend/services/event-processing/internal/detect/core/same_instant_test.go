@@ -425,7 +425,7 @@ func TestEveryKindHasStrictEpisodeEdges(t *testing.T) {
 		key := SeriesKey{Rule: "r", Series: "d"}
 		e.emit(r, key, at(1))
 		e.resolve(r, key, at(2))
-		e.emitValue(r, key, at(2), 42)
+		e.emitValue(r, key, at(2), 42, nil)
 		e.resolve(r, key, at(3))
 		e.emitSampleAt(r, Event{Key: key, Value: 43, HasValue: true}, at(3))
 		e.resolve(r, key, at(4))

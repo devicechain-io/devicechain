@@ -4,9 +4,11 @@
 package tenantpurge
 
 import (
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
@@ -35,6 +37,11 @@ type Exemption struct {
 	Store string
 }
 
+var commandBootRegistry = Table{Schema: "command-delivery", Name: "command_shadow_boots"}
+var commandBrokers = Table{Schema: "command-delivery", Name: "command_shadow_brokers"}
+var commandPublishers = Table{Schema: "command-delivery", Name: "command_shadow_publishers"}
+var commandBootObservations = Table{Schema: "command-delivery", Name: "command_shadow_observations"}
+
 // exemptions is every table the catalog cannot classify but the platform can explain.
 //
 // 🔴 THE RULE FOR ADDING TO THIS LIST: an entry is a claim about what a table HOLDS.
@@ -61,6 +68,16 @@ type Exemption struct {
 // stale entry naming a table that has since gained a tenant column is inert rather
 // than dangerous — the catalog wins.
 var exemptions = []Exemption{
+	{Schema: commandBrokers.Schema, Name: commandBrokers.Name, Class: ClassExempt, Reason: "Broker generations belong to publisher processes across all tenants and contain no tenant data."},
+	{Schema: commandPublishers.Schema, Name: commandPublishers.Name, Class: ClassExempt, Reason: "Instance-wide process and container identities must survive tenant purge with their boot registrations."},
+	{
+		Schema: commandBootObservations.Schema, Name: commandBootObservations.Name, Class: ClassExempt,
+		Reason: "Instance-wide publisher and broker observations with no tenant data. A purge must preserve the first look and the clearance audit.",
+	},
+	{
+		Schema: commandBootRegistry.Schema, Name: commandBootRegistry.Name, Class: ClassExempt,
+		Reason: "Instance-wide publisher identities, with no tenant data. A purge must preserve evidence of possible buffered commands.",
+	},
 	// ---- dashboard-management ------------------------------------------------
 	{
 		Schema: "dashboard-management", Name: "dashboard_share_budgets", Class: ClassExempt,
@@ -443,6 +460,17 @@ func exemptionFor(t Table) (Exemption, bool) {
 		}
 	}
 	return Exemption{}, false
+}
+
+// writerFloorExemption covers the tables that decide which logins may write claims. A CHECK keeps
+// their tenant_id NULL, so they hold no tenant's rows, and the purge's login has no rights on them: a
+// DELETE that matches nothing is refused all the same.
+func writerFloorExemption(t Table) (Exemption, bool) {
+	if config.SchemaOwnerLoginKey(t.Schema) == "" || !slices.Contains(rdb.WriterFloorTables, t.Name) {
+		return Exemption{}, false
+	}
+	return Exemption{Schema: t.Schema, Name: t.Name, Class: ClassExempt,
+		Reason: "Instance-wide writer registrations. A CHECK keeps tenant_id NULL, and the purge's login has no rights on them."}, true
 }
 
 // migrationTableExemption covers one table per area: the gormigrate ledger, whose name

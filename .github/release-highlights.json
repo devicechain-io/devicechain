@@ -58,14 +58,16 @@
     "site is a separate repository and nothing here reads its prose. Answering \"no site",
     "impact\" is a fine answer; not asking is not."
   ],
-  "version": "v1.16.0",
-  "theme": "Instance storage moves to v1 under a guarded rollout",
-  "breaking": false,
+  "version": "v2.0.0",
+  "theme": "Daily fleet operations in the Console",
+  "breaking": true,
   "highlights": [
-    "Upgrade in place from v1.15. Run this release's dcctl install before upgrading instances. Switching Instance storage from v1beta1 to v1 requires a verified control-plane snapshot. Both API versions stay served, and dcctl instances rewrite-storage migrates older records.",
-    "dcctl upgrade takes the cluster lock before writing, stops if it loses the lock, and refuses a pending Helm release before applying changes.",
-    "Bulk changes can set one declared shared facet on an explicit device list with facets.set. This requires writer enforcement and a verified zero orphan count. During a rolling upgrade, use upgraded endpoints to inspect facet progress.",
-    "Once device-management finishes rolling out, new events use current customer assignments and access-group memberships for live and historical visibility. Previously recorded events keep their original access.",
-    "The admin GraphQL API reports blockers to tenant claims enforcement. Claims continue in SHADOW throughout v1.16."
+    "Upgrade in place through the approved v1.18 release. Before running v2.0 dcctl install, verify Instance v1 storage, enforce OAuth scopes on every instance, and move any legacy Ingress traffic to the Gateway. Review the upgrade notes for OAuth client and custom widget code changes.",
+    "Use Console Home to see active alarms, recent disconnects, and pending work. Search for a device, open its overview for readings and activity, or preview and start a shared setting change for a list of devices from Bulk changes.",
+    "Start a dashboard from a template, add interactive floor plans or incident widgets, and play timed scenes on a wall display. A new alarm can interrupt the show and the scenes resume afterward.",
+    "Public dashboard links are generally available where an operator has enabled sharing for the tenant. Create links from the Share drawer in the Console, and check the supported chart settings before publishing.",
+    "Use the Fleet total widget to show the sum, average, minimum, maximum, or reporting count for the latest readings across a device group, device type, or customer. The widget shows how many devices contributed and how many readings were stale.",
+    "Follow guided prompts when running dcctl install from a terminal, and use dcctl doctor to check the installation. Try the smart office or drone race scenarios with dcctl sim create.",
+    "The compatibility policy covers managing and observing intents, including shadow reports and events. Tenants can opt in to Preview promotion review for a published intent after at least 24 hours of observation. Intent activation remains unavailable."
   ]
 }

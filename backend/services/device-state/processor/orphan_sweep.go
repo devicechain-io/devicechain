@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-device-state/model"
@@ -55,7 +56,7 @@ func (s *OrphanSweep) Sweep(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var deleted, stamped int
+	var deleted, stamped, pending int
 	var texts int64
 	var failed int
 	var lastErr error
@@ -71,14 +72,22 @@ func (s *OrphanSweep) Sweep(ctx context.Context) error {
 			n, e = s.Api.ReconcileUnreferencedTexts(tctx)
 			texts += n
 		}
+		if e == nil {
+			// A device whose first report a writer of the previous release folded during a
+			// rolling upgrade has a live view that never took over its pending ownership.
+			var n int
+			n, e = s.Api.SettlePendingOwnership(tctx)
+			pending += n
+		}
 		if e != nil {
 			failed++
 			lastErr = e
 			log.Warn().Err(e).Str("tenant", tenant).Msg("Orphan sweep skipped remaining tenant pages")
 		}
 	}
-	if deleted > 0 || stamped > 0 || texts > 0 {
-		log.Info().Int("deleted", deleted).Int("stamped", stamped).Int64("texts", texts).Msg("Orphan sweep reconciled device states")
+	if deleted > 0 || stamped > 0 || texts > 0 || pending > 0 {
+		log.Info().Int("deleted", deleted).Int("stamped", stamped).Int64("texts", texts).Int("pending", pending).
+			Msg("Orphan sweep reconciled device states")
 	}
 	if s.Deleted != nil {
 		s.Deleted.Add(float64(deleted))
@@ -97,7 +106,7 @@ func (s *OrphanSweep) sweepTenant(ctx context.Context, tenant string) (deleted, 
 			return deleted, stamped, e
 		}
 		if len(rows) == 0 {
-			return
+			break
 		}
 		tokens := make([]string, len(rows))
 		for i := range rows {
@@ -135,7 +144,50 @@ func (s *OrphanSweep) sweepTenant(ctx context.Context, tenant string) (deleted, 
 		}
 		after = rows[len(rows)-1].ID
 		if len(rows) < orphanPageSize {
-			return
+			break
+		}
+	}
+	// A pending ownership fact whose device was deleted before it ever reported has no live
+	// view for the pages above to find, and one for an incarnation that will never report can
+	// sit beside a live view forever. Ask the authority about every one.
+	var pendingAfter uint
+	for {
+		page, e := s.Api.PendingPage(ctx, pendingAfter, orphanPageSize)
+		if e != nil || len(page) == 0 {
+			return deleted, stamped, e
+		}
+		tokens := make([]string, len(page))
+		for i := range page {
+			tokens[i] = page[i].DeviceToken
+		}
+		slices.Sort(tokens) // a token has one fact per incarnation; ask about it once
+		tokens = slices.Compact(tokens)
+		live, e := s.Source.Devices(ctx, tenant, tokens)
+		if e != nil {
+			return deleted, stamped, e
+		}
+		if live == nil {
+			return deleted, stamped, fmt.Errorf("device-management returned no answer")
+		}
+		for _, p := range page {
+			device, exists := live[p.DeviceToken]
+			if exists && device.ID <= 0 {
+				return deleted, stamped, fmt.Errorf("invalid device identity for %q", p.DeviceToken)
+			}
+			d, e := s.Api.DropOrphanedPendingOwnership(ctx, p, device.ID)
+			if errors.Is(e, model.ErrAffinityBucketUnowned) {
+				continue // its owner's sweep drops it
+			}
+			if e != nil {
+				return deleted, stamped, e
+			}
+			if d {
+				deleted++
+			}
+		}
+		pendingAfter = page[len(page)-1].ID
+		if len(page) < orphanPageSize {
+			return deleted, stamped, nil
 		}
 	}
 }

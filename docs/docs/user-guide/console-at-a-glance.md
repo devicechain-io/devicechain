@@ -26,6 +26,22 @@ per severity; select one to open the alarm list filtered to that severity and th
 The **Home** entry at the top of the sidebar always brings you back here. It is not the
 same as **Dashboards**, which holds the dashboards your team builds.
 
+Recent disconnects need `state:read` and `event:read` and show devices with a recorded disconnect in the last 24 hours that are still offline. With `device:read`, the list shows device names when available. A dash in the presence totals means the count is unavailable.
+
+Bulk changes need tenant-wide `device:read`. Rollouts need tenant-wide `artifact:read` and the update area. Alarm and command approvals appear only when agent approvals are enabled and you have the corresponding access. With `dashboard:read`, open a dashboard directly from Home. An empty registry shows first-device setup if you have tenant-wide `device:read`.
+
+### Live demo {#live-demo}
+
+In an empty tenant, choose **Start live demo** and then **Open demo dashboard** to watch 12 cold-storage sensors report temperatures and door readings and raise an alarm. Use an unscoped account with `device:read`, `device:write`, `dashboard:read`, `dashboard:write`, `alarm:read`, and `event:read`. The device-management, event-sources, event-management, event-processing and dashboard-management areas must be available.
+
+The demo runs in the browser tab for up to 20 minutes. After a reload, choose **Resume** if time remains. **Remove demo data** stops the demo and removes its resources. Stored readings follow normal retention.
+
+## Search and narrow screens {#search-and-narrow-screens}
+
+Open the search button in the header or press Ctrl+K or ⌘K. Search for a page or a resource by name or token. Use the arrow keys and Enter to open a result. Search follows your access and returns up to four results per resource kind. The palette also offers theme switching and creation shortcuts when you have the relevant write permission.
+
+On a phone, use the list filters button to see the active filters and the dashboard actions menu to reach board actions. Wide tables can scroll within the page.
+
 ## The sidebar
 
 The sidebar on the left is how you move around the console. It lists the areas of your tenant
@@ -67,15 +83,12 @@ sidebar to a narrow strip of icons. Use it again to expand it.
 Every page has a header bar. On the left is the name of the section you are in. On a detail
 page, such as one device, a link on the right takes you back to the list.
 
-At the far right is the tenant chip. It shows which tenant you are working in: the tenant's
-name, with its token underneath.
+At the far right, the tenant chip shows the name of the current tenant. Select the ID underneath to copy it. If the tenant has no name, the chip shows its copyable ID.
 
 <GuideShot id="console-tenant-chip" alt="The tenant chip: a small card with a building icon, the tenant name 'acme (sim)' and, below it, the token 'sim-acme' in a monospace font." />
 
 If your tenant has uploaded a logo, the chip shows the logo in place of the building icon.
-If your access is limited to some of the tenant's customers, the second line names those customers
-and your role in place of the token: for example **Acme · viewer**, the customer's name and then
-the token of your role.
+If your access is limited to some of the tenant's customers, the chip also shows those customers and your role, for example **Acme · viewer**.
 Everything you see and change in the console belongs to this tenant. To work in a different
 tenant, sign out and choose it when you sign in again.
 

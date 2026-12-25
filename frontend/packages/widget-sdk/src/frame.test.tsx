@@ -23,7 +23,8 @@ describe('WidgetFrame overflow safety', () => {
     expect(el.style.whiteSpace).toBe('nowrap');
     expect(el.style.overflow).toBe('hidden');
     expect(el.style.textOverflow).toBe('ellipsis');
-    expect(el.getAttribute('title')).toBe('A very long widget title that cannot fit');
+    expect(el.getAttribute('data-widget-frame-tooltip')).toBe('A very long widget title that cannot fit');
+    expect(el.hasAttribute('title')).toBe(false);
   });
 
   it('suppresses a subject line that repeats the title', () => {
@@ -158,4 +159,13 @@ describe('WidgetFrame size awareness', () => {
     expect(screen.getByTestId('fn').textContent).toBe('276x140:regular');
     expect(screen.getByTestId('inner').textContent).toBe('276x140');
   });
+});
+
+it('shows a loaded subject name and retains its token in the tooltip', () => {
+  render(<WidgetSubjectProvider label="Meeting room 3" token="office-meeting-room-3">
+    <WidgetFrame title="Room temperature">reading</WidgetFrame>
+  </WidgetSubjectProvider>);
+  const subject = screen.getByText('Meeting room 3');
+  expect(subject.getAttribute('data-widget-frame-tooltip')).toBe('Meeting room 3 (office-meeting-room-3)');
+  expect(subject.getAttribute('aria-description')).toBe('office-meeting-room-3');
 });

@@ -91,7 +91,7 @@ func TestAnUnattributableReleaseIsRefusedRatherThanGuessed(t *testing.T) {
 }
 
 // The chart defaults instance.id to "devicechain" (deploy/helm/devicechain/values.yaml),
-// so a release installed by a plain `helm install` — still a documented path — carries
+// so an existing release installed directly with Helm can carry
 // that id in its COMPUTED values while supplying none of its own. releaseInstance reads
 // the computed half for exactly this reason; this pins the consequence, which is that
 // such a release is attributable and is protected from a differently-named destroy.

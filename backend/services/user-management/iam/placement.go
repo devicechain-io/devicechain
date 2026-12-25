@@ -5,6 +5,7 @@ package iam
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -174,6 +175,11 @@ func seedGroups(p int, weights []int) ([]int, error) {
 
 // Placement reads the whole placement table as one consistent value.
 func (s *Store) Placement(ctx context.Context) (partition.Table, error) {
+	return s.placement(ctx, true)
+}
+
+// Only a read-only repeatable snapshot can omit the config lock.
+func (s *Store) placement(ctx context.Context, lock bool) (partition.Table, error) {
 	var table partition.Table
 	err := s.sys(ctx).Transaction(func(tx *gorm.DB) error {
 		// 🔴 THE CONFIG ROW IS THE PLACEMENT'S LOCK. Under Postgres' default isolation the three
@@ -182,7 +188,11 @@ func (s *Store) Placement(ctx context.Context) (partition.Table, error) {
 		// this row FOR UPDATE first (changePlacement), so reading it FOR SHARE waits out a change
 		// in flight and keeps one from starting until this read is done.
 		var cfg PartitionConfig
-		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&cfg, partitionConfigID).Error; err != nil {
+		q := tx
+		if lock {
+			q = tx.Clauses(clause.Locking{Strength: "SHARE"})
+		}
+		if err := q.First(&cfg, partitionConfigID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrPlacementNotInitialized
 			}
@@ -241,6 +251,33 @@ func (s *Store) AssignVPartition(ctx context.Context, vpartition, shardGroup int
 		if vpartition < 0 || vpartition >= cfg.P {
 			return fmt.Errorf("iam: vpartition %d is outside [0, %d)", vpartition, cfg.P)
 		}
+		// The config lock excludes admissions and return promotions. Resolve
+		// only open requests, using the same pin-before-hash rule as routing.
+		var open []string
+		if err := tx.Model(&journalRequest{}).Where("finished_at IS NULL").Pluck("tenant_id", &open).Error; err != nil {
+			return err
+		}
+		if len(open) != 0 {
+			if s.db.Microservice == nil {
+				return errActivationFenced
+			}
+			var pins []TenantVPartitionOverride
+			if err := tx.Find(&pins).Error; err != nil {
+				return err
+			}
+			table := partition.Table{P: cfg.P, Overrides: make(map[string]int, len(pins))}
+			for _, pin := range pins {
+				table.Overrides[pin.TenantToken] = pin.VPartition
+			}
+			for _, tenant := range open {
+				if table.VPartition(s.db.Microservice.InstanceId, tenant) == vpartition {
+					return errActivationFenced
+				}
+			}
+		}
+		if fenced, err := protectedRoute(tx, &vpartition, ""); err != nil || fenced {
+			return errors.Join(errFencedIf(fenced), err)
+		}
 		res := tx.Model(&VPartitionAssignment{}).Where("vpartition = ?", vpartition).
 			Update("shard_group", shardGroup)
 		if res.Error != nil {
@@ -279,6 +316,12 @@ func (s *Store) SetTenantOverride(ctx context.Context, tenantToken string, vpart
 		if vpartition < 0 || vpartition >= cfg.P {
 			return fmt.Errorf("iam: vpartition %d is outside [0, %d)", vpartition, cfg.P)
 		}
+		if err := policyUnfenced(tx, tenantToken); err != nil {
+			return err
+		}
+		if fenced, err := protectedRoute(tx, nil, tenantToken); err != nil || fenced {
+			return errors.Join(errFencedIf(fenced), err)
+		}
 		var existing int64
 		if err := tx.Model(&TenantVPartitionOverride{}).Where("tenant_token <> ?", tenantToken).
 			Count(&existing).Error; err != nil {
@@ -297,6 +340,12 @@ func (s *Store) SetTenantOverride(ctx context.Context, tenantToken string, vpart
 // ClearTenantOverride removes a tenant's pin, returning it to its hashed vpartition.
 func (s *Store) ClearTenantOverride(ctx context.Context, tenantToken string) error {
 	return s.changePlacement(ctx, func(tx *gorm.DB, _ PartitionConfig) error {
+		if err := policyUnfenced(tx, tenantToken); err != nil {
+			return err
+		}
+		if fenced, err := protectedRoute(tx, nil, tenantToken); err != nil || fenced {
+			return errors.Join(errFencedIf(fenced), err)
+		}
 		return tx.Where("tenant_token = ?", tenantToken).Delete(&TenantVPartitionOverride{}).Error
 	})
 }
@@ -315,7 +364,15 @@ func (s *Store) changePlacement(ctx context.Context, change func(tx *gorm.DB, cf
 // locked, for the locks that must be taken earlier in the lock order.
 func (s *Store) changePlacementAfter(ctx context.Context, first func(tx *gorm.DB) error,
 	change func(tx *gorm.DB, cfg PartitionConfig) error) error {
-	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+	db := s.sys(ctx)
+	// READ COMMITTED whatever the database default: the change resolves open activation requests
+	// after its wait on the config row, and a REPEATABLE READ snapshot taken before that wait
+	// would miss an admission that held the row FOR SHARE and committed meanwhile.
+	var opts *sql.TxOptions
+	if db.Dialector.Name() == "postgres" {
+		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
 		if first != nil {
 			if err := first(tx); err != nil {
 				return err
@@ -334,5 +391,5 @@ func (s *Store) changePlacementAfter(ctx context.Context, first func(tx *gorm.DB
 		// Only the generation column: P is never in this statement.
 		return tx.Model(&PartitionConfig{}).Where("id = ?", partitionConfigID).
 			UpdateColumn("generation", gorm.Expr("generation + 1")).Error
-	})
+	}, opts)
 }

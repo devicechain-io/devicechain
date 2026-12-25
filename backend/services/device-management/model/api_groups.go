@@ -366,7 +366,7 @@ func (api *Api) DeleteEntityGroup(ctx context.Context, token string) (bool, erro
 	// writer taking both sets in ascending id — holding an edge device, waiting on a member
 	// this cascade held — closed a cycle the deadlock detector resolved by failing a request
 	// (ownership_outbox_lockorder_integration_test.go).
-	deleted, err := api.deleteEdgeEntity(ctx, entity.TypeGroup, &EntityGroup{}, token, func(tx *gorm.DB, id uint) ([]uint, error) {
+	deleted, err := deleteEdgeEntity(api, ctx, entity.TypeGroup, &EntityGroup{}, token, group.ID, func(tx *gorm.DB, id uint) ([]uint, error) {
 		if err := api.lockMembershipFamily(ctx, tx, group.MemberType); err != nil {
 			return nil, err
 		}

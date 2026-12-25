@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-lwm2m-ingest/decode"
 	"github.com/plgd-dev/go-coap/v3/message"
 	"github.com/plgd-dev/go-coap/v3/message/codes"
+	"github.com/plgd-dev/go-coap/v3/message/pool"
 	"github.com/plgd-dev/go-coap/v3/mux"
 )
 
@@ -128,13 +129,17 @@ func infoValueType(key string) string {
 // client gives. The answer is decoded in the format it says it carries: Eclipse Leshan, for one,
 // answers a single-resource Read with no Accept in TLV rather than text/plain.
 func ReadDeviceInfo(ctx context.Context, conn mux.Conn, perRead time.Duration) DeviceInfo {
+	return readDeviceInfo(ctx, conn.Get, perRead)
+}
+
+func readDeviceInfo(ctx context.Context, get func(context.Context, string, ...message.Option) (*pool.Message, error), perRead time.Duration) DeviceInfo {
 	info := DeviceInfo{Values: map[string]string{}}
 	for i, res := range deviceInfoResources {
 		if ctx.Err() != nil {
 			info.abortFrom(i, "device did not respond (timeout)")
 			return info
 		}
-		val, reason, transport := readInfoResource(ctx, conn, res, perRead)
+		val, reason, transport := readInfoResource(ctx, get, res, perRead)
 		switch {
 		case transport:
 			info.Missing = append(info.Missing, InfoMissing{Resource: res.Key, Path: res.Path, Reason: reason})
@@ -159,11 +164,14 @@ func (d *DeviceInfo) abortFrom(i int, reason string) {
 
 // readInfoResource performs one GET. It returns the sanitized value, or a reason it is missing;
 // transport reports a failure of the exchange itself (as opposed to the device answering no).
-func readInfoResource(ctx context.Context, conn mux.Conn, res infoResource, perRead time.Duration) (val, reason string, transport bool) {
+func readInfoResource(ctx context.Context, get func(context.Context, string, ...message.Option) (*pool.Message, error), res infoResource, perRead time.Duration) (val, reason string, transport bool) {
 	rctx, cancel := context.WithTimeout(ctx, perRead)
 	defer cancel()
-	resp, err := conn.Get(rctx, res.Path)
+	resp, err := get(rctx, res.Path)
 	if err != nil {
+		if errors.Is(err, errSendWindow) {
+			return "", err.Error(), true
+		}
 		if rctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
 			return "", "device did not respond (timeout)", true
 		}
@@ -295,11 +303,10 @@ func (d DeviceInfo) answer() map[string]any {
 	return out
 }
 
-// readDeviceInfo is the lwm2m.readDeviceInfo executor. It succeeds when at least one resource was
+// deviceInfoResult is the answer to lwm2m.readDeviceInfo. It succeeds when at least one resource was
 // read; a device that answered for none of them fails the command with the reasons, so a wrong
 // device (no Device object) or a dead radio is not reported as a success with an empty document.
-func (o *Ops) readDeviceInfo(ctx context.Context, conn mux.Conn) OpResult {
-	info := ReadDeviceInfo(ctx, conn, infoReadTimeout(ctx))
+func deviceInfoResult(info DeviceInfo) OpResult {
 	if len(info.Values) == 0 {
 		res := OpResult{Op: labelDeviceInfo, Success: false,
 			Err: strptr("no Device-object resource could be read: " + summarizeMissing(info.Missing))}

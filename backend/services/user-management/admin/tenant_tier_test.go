@@ -9,8 +9,8 @@ import (
 
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-user-management/iam"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -26,12 +26,11 @@ import (
 // is exercised on a live cluster, not here.
 func newTestService(t *testing.T) *Service {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
+	db := sqlitetest.OpenMemory(t, &gorm.Config{})
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
-	require.NoError(t, db.AutoMigrate(&iam.TenantTier{}, &iam.Tenant{}))
-	return NewService(iam.NewStore(&rdb.RdbManager{Database: db}), testSettle, testTokenHold, nil)
+	require.NoError(t, db.AutoMigrate(&iam.TenantTier{}, &iam.Tenant{}, &iam.TenantPurge{}, &iam.AgentPolicy{}))
+	return withCleanHandoff(NewService(iam.NewStore(&rdb.RdbManager{Database: db}), testSettle, testTokenHold, nil))
 }
 
 // seedTiers installs the gold/silver/bronze vocabulary the migration seeds.
@@ -55,13 +54,13 @@ func TestCreateTenantRequiresAKnownTier(t *testing.T) {
 
 	// Omitted: refused. Notably NOT silently defaulted to a tier — defaulting is
 	// how the unset state sneaks back in.
-	_, err := s.CreateTenant(ctx, TenantInput{Token: "acme"})
+	_, err := s.CreateTenant(ctx, TenantInput{Token: new("acme")})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "tierToken is required")
 
 	// Named but unknown (a typo, a tier an operator deleted): refused, and the
 	// error names the tier the caller actually asked for.
-	_, err = s.CreateTenant(ctx, TenantInput{Token: "acme", TierToken: "platinum"})
+	_, err = s.CreateTenant(ctx, TenantInput{Token: new("acme"), TierToken: "platinum"})
 	require.ErrorIs(t, err, ErrTierNotFound)
 	require.Contains(t, err.Error(), "platinum")
 
@@ -71,7 +70,7 @@ func TestCreateTenantRequiresAKnownTier(t *testing.T) {
 	require.Empty(t, tenants)
 
 	// A real tier: created, and it reads back carrying that tier.
-	created, err := s.CreateTenant(ctx, TenantInput{Token: "acme", TierToken: iam.TierGoldToken})
+	created, err := s.CreateTenant(ctx, TenantInput{Token: new("acme"), TierToken: iam.TierGoldToken})
 	require.NoError(t, err)
 	require.NotNil(t, created.Tier)
 	require.Equal(t, iam.TierGoldToken, created.Tier.Token)
@@ -86,7 +85,7 @@ func TestUpdateTenantRetiersLive(t *testing.T) {
 	ctx := context.Background()
 	seedTiers(t, s)
 
-	_, err := s.CreateTenant(ctx, TenantInput{Token: "acme", TierToken: iam.TierBronzeToken})
+	_, err := s.CreateTenant(ctx, TenantInput{Token: new("acme"), TierToken: iam.TierBronzeToken})
 	require.NoError(t, err)
 
 	// The upgrade path — a customer paying more money.
@@ -115,7 +114,7 @@ func TestDeleteTenantTierRefusedWhileInUse(t *testing.T) {
 	ctx := context.Background()
 	seedTiers(t, s)
 
-	_, err := s.CreateTenant(ctx, TenantInput{Token: "acme", TierToken: iam.TierBronzeToken})
+	_, err := s.CreateTenant(ctx, TenantInput{Token: new("acme"), TierToken: iam.TierBronzeToken})
 	require.NoError(t, err)
 
 	// Refused while in use — and the error says how many tenants are in the way, so

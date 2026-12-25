@@ -495,6 +495,16 @@ describe('through the connected widget', () => {
     act(() => f.sink().error?.(new Error('blip')));
     await flush();
     expect(document.querySelector('[data-online-doughnut]')?.getAttribute('data-online')).toBe('1');
+    expect(screen.getByText('Status could not be read')).toBeTruthy();
+  });
+
+  it('shows a failed roster read before any members arrive', async () => {
+    const f = fakeHub();
+    render(<ConnectedWidget widget={instance('online-doughnut', GROUP)} hub={f.hub} />);
+    await flush();
+    act(() => f.sink().error?.(new Error('roster failed')));
+    await flush();
+    expect(screen.getByText('Status could not be read')).toBeTruthy();
   });
 
   it('fails the members, not the board, when the first read fails', async () => {

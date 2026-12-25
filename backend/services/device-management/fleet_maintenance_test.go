@@ -23,5 +23,8 @@ func TestFleetMaintenanceLifecycle(t *testing.T) {
 	require.Contains(t, string(source), "core.WithImmediateFirstPass()")
 	source, err = os.ReadFile("model/api_fleet_retention.go")
 	require.NoError(t, err)
-	require.Contains(t, string(source), "api.RDB.SingletonPass(ctx,")
+	require.Contains(t, string(source), `api.runSingletonPass(ctx, "device-management-bulk-change-maintenance", pass)`)
+	source, err = os.ReadFile("model/background_pass.go")
+	require.NoError(t, err)
+	require.Contains(t, string(source), "api.RDB.SingletonPassSession(ctx, name,")
 }

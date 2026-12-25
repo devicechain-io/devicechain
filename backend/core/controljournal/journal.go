@@ -2,12 +2,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package controljournal stores shadow observations in the effect owner's database.
+//
+// Pattern: hold off a tenant purge until a transaction that read the incarnation commits
+// Use: LockCaptureFence
+// Replaces: checking the purge fence without a lock, or waiting behind a running purge
+// Example: backend/services/device-management/model/control_floor.go acknowledgeControlFloor
+// Not for: refusing writes to a purged tenant; the write path already checks its fence
+// Tags: tenant purge, fence, incarnation, lock, NOWAIT
 package controljournal
 
 import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"math/rand/v2"
 	"slices"
@@ -168,6 +176,7 @@ type Journal struct {
 	done         chan struct{}
 	cancel       context.CancelFunc
 	maxRows      int64
+	writeTimeout time.Duration
 	jobs         chan func(context.Context, func(Row))
 	dispatch     chan func(context.Context, func(Row))
 	expanded     chan []Row
@@ -181,15 +190,21 @@ type Journal struct {
 	// time (admitReadiness).
 	readinessBusy atomic.Bool
 	readinessNext atomic.Int64
+	// releaseCatalogUntil ends the use of the last clean guard inspection (CheckRelease).
+	releaseCatalogUntil atomic.Int64
 
 	mu     sync.RWMutex
 	closed bool
 }
 
 func New(ms *core.Microservice, db *rdb.RdbManager, stage Stage, source PolicySource) *Journal {
+	return newJournal(ms, db, stage, source, dbTimeout)
+}
+
+func newJournal(ms *core.Microservice, db *rdb.RdbManager, stage Stage, source PolicySource, writeTimeout time.Duration) *Journal {
 	ctx, cancel := context.WithCancel(context.Background())
 	j := &Journal{live: db, stores: make(map[int]*gorm.DB), floorStores: make(map[int]*gorm.DB), source: source, metrics: newMetrics(ms, stage), queue: make(chan Row, queueSize),
-		done: make(chan struct{}), cancel: cancel, maxRows: durableLimit, jobs: make(chan func(context.Context, func(Row)), 16),
+		done: make(chan struct{}), cancel: cancel, maxRows: durableLimit, writeTimeout: writeTimeout, jobs: make(chan func(context.Context, func(Row)), 16),
 		dispatch: make(chan func(context.Context, func(Row)), queueSize), expanded: make(chan []Row, 1), dispatchRows: make(chan Row, queueSize),
 		policySlots: make(chan struct{}, 4), policyNext: make(map[policyCapture]time.Time)}
 	go j.run(ctx)
@@ -406,7 +421,7 @@ func (j *Journal) persistTurn(ctx context.Context, rows []Row) []pendingGroup {
 			j.dropGroup(g.rows)
 			continue
 		}
-		deadline := time.Now().Add(dbTimeout)
+		deadline := time.Now().Add(max(dbTimeout, j.writeTimeout))
 		groupCtx, cancel := context.WithDeadline(ctx, deadline)
 		j.schedulePolicy(core.WithTenant(ctx, g.tenant), g.rows[0])
 		contended := j.persist(groupCtx, g.tenant, g.rows)
@@ -523,6 +538,18 @@ func (j *Journal) auxiliaryStore(ctx context.Context, group int, floors bool) *g
 	return db.WithContext(ctx)
 }
 
+// OpenStores opens the journal's read pools and starts their first connections, so that the
+// first read does not have to. It does not wait for them.
+func (j *Journal) OpenStores() {
+	for group := range j.live.EvidenceStores() {
+		for _, floors := range []bool{false, true} {
+			if db := j.auxiliaryStore(context.Background(), group, floors); db != nil {
+				rdb.ConnectInBackground(db)
+			}
+		}
+	}
+}
+
 // EvidenceShardDB opens a tenant-scoped handle on the specified shard. Expired
 // verdicts may remain on a former shard after a tenant moves.
 func (j *Journal) EvidenceShardDB(ctx context.Context, group int) *gorm.DB {
@@ -561,8 +588,22 @@ type DispatchCommandLocator struct {
 
 func (DispatchCommandLocator) TableName() string { return "commands" }
 
-// DispatchCommandLocators discovers active commands and commands missing a legacy enqueue receipt.
-func (j *Journal) DispatchCommandLocators(ctx context.Context, group int, after uint, limit int, active []string) ([]DispatchCommandLocator, error) {
+// DispatchCommandUpperID freezes the end of one shard sweep. The system
+// query reads only the high key, including terminal and deleted commands,
+// so the primary key suffices even when no command needs work.
+func (j *Journal) DispatchCommandUpperID(ctx context.Context, group int) (uint, error) {
+	db := j.evidenceStore(core.WithSystemContext(ctx), group)
+	if db == nil {
+		return 0, ErrStoreUnavailable
+	}
+	var upper uint
+	err := db.Model(&DispatchCommandLocator{}).Select("COALESCE(MAX(id), 0)").Scan(&upper).Error
+	return upper, err
+}
+
+// DispatchCommandLocators discovers active commands and commands missing a legacy enqueue receipt
+// in the half-open range (after, through].
+func (j *Journal) DispatchCommandLocators(ctx context.Context, group int, after, through uint, limit int, active []string) ([]DispatchCommandLocator, error) {
 	db := j.evidenceStore(core.WithSystemContext(ctx), group)
 	if db == nil {
 		return nil, ErrStoreUnavailable
@@ -572,32 +613,170 @@ func (j *Journal) DispatchCommandLocators(ctx context.Context, group int, after 
 			StageCommandEnqueue)
 	var page []DispatchCommandLocator
 	err := db.Select("id", "tenant_id").
-		Where("deleted_at IS NULL AND id > ?", after).
+		Where("deleted_at IS NULL AND id > ? AND id <= ?", after, through).
 		Where("status IN ? OR (control_kind IS NULL AND NOT EXISTS (?))", active, legacy).
 		Order("id").Limit(limit).Find(&page).Error
 	return page, err
 }
 
-// EnforcingDispatchLocators takes one bounded snapshot per tick. Rank before
-// limiting so one campaign cannot fill the page ahead of another tenant's
-// first command. Missing verdicts come first, then the earliest expiry.
-// These are scheduling hints only. The tenant worker rechecks the full key,
-// effect, activation and floor before reusing any stored decision.
-func (j *Journal) EnforcingDispatchLocators(ctx context.Context, group, limit int, active []string) ([]DispatchCommandLocator, error) {
+// DispatchVerdictCursor belongs to one replica's shard worker. The token
+// range is only a scheduling hint. It never authorizes a read or a write.
+type DispatchVerdictCursor struct {
+	Turn          int                  // Commands that fit in the worker's first turn.
+	EmptyThrough  string               // Resume here when the whole tenant page had no work.
+	positions     map[string][2]string // tenant -> (exclusive lower, inclusive upper)
+	next          map[uint][2]string
+	seen, wrapped map[string]bool
+}
+
+// Advance consumes only a turn the worker reached, never a later page
+// that happened to fit in discovery. A failed turn also yields its place.
+func (c *DispatchVerdictCursor) Advance(tenant string, id uint) {
+	if pos, ok := c.next[id]; ok {
+		if pos[0] == pos[1] {
+			delete(c.positions, tenant)
+		} else {
+			c.positions[tenant] = pos
+		}
+	}
+}
+
+// EnforcingDispatchLocators rotates tenants before LIMIT. Share the command
+// budget among them BEFORE probing verdicts, including for an entirely fresh
+// campaign. The tenant worker rechecks the full key, effect, activation and floor.
+// Callers inspecting just the first page can omit the continuation.
+func (j *Journal) EnforcingDispatchLocators(ctx context.Context, group int, after string, limit int, active []string, keep time.Time, continuation ...*DispatchVerdictCursor) ([]DispatchCommandLocator, error) {
 	db := j.evidenceStore(core.WithSystemContext(ctx), group)
 	if db == nil {
 		return nil, ErrStoreUnavailable
 	}
+	cursor := &DispatchVerdictCursor{Turn: limit}
+	if len(continuation) != 0 {
+		cursor = continuation[0]
+	}
+	args := []any{control.ModeEnforce, active, after, limit, after, limit}
+	// SQLite fixtures lack LATERAL. Rank all their active commands.
+	source := `SELECT t.*, c.id, c.status, c.dispatch_nonce, c.token, '' AS upper_token, false AS rotating
+		FROM tenants t JOIN commands c ON c.tenant_id = t.tenant_id AND c.deleted_at IS NULL`
+	filter := "WHERE due"
+	if db.Dialector.Name() == "postgres" {
+		// Seek on the live (tenant_id, token) unique index. Freeze the high
+		// key for a sweep. Limit even terminal rows before filtering, so a
+		// sparse campaign cannot turn a short page into a full scan.
+		positions, err := json.Marshal(cursor.positions)
+		if err != nil {
+			return nil, err
+		}
+		filter = "" // Include non-due rows to advance even an entirely fresh window.
+		source = `WITH bounds AS MATERIALIZED (
+			SELECT t.*, pos->>0 AS lower_token, COALESCE(pos->>1,
+				(SELECT max(token) FROM commands WHERE tenant_id = t.tenant_id AND deleted_at IS NULL)) AS upper_token
+			FROM tenants t CROSS JOIN LATERAL (SELECT ?::jsonb -> t.tenant_id AS pos) s
+		) SELECT b.*, c.id, c.status, c.dispatch_nonce, c.token,
+			b.lower_token IS NOT NULL OR count(*) OVER w > ? OR max(c.token) OVER w < b.upper_token AS rotating
+		FROM bounds b LEFT JOIN LATERAL (
+			SELECT id, status, dispatch_nonce, token FROM commands
+			WHERE tenant_id = b.tenant_id AND deleted_at IS NULL
+				AND token >= COALESCE(b.lower_token, '') AND token IS DISTINCT FROM b.lower_token
+				AND token <= b.upper_token
+			ORDER BY token LIMIT (SELECT ?::bigint / NULLIF(count(*), 0) FROM tenants)
+		) c ON true WINDOW w AS (PARTITION BY b.tenant_id)`
+		args = append(args, string(positions), cursor.Turn, limit)
+	}
+
+	// Only the small windows that fit a turn can use expiry order. A
+	// rotating window must advance in key order even when a missing prefix
+	// would otherwise always outrank an expiring verdict at the tail.
+	var rows []struct {
+		TenantId, Token, UpperToken string
+		ID                          uint
+		Rotating, Due, Wrapped      bool
+	}
+	err := db.Raw(`WITH eligible AS NOT MATERIALIZED (
+		SELECT p.tenant_id, p.activation_epoch, p.revision, f.placement_epoch, f.incarnation,
+			f.generation, f.coverage_epoch, f.source_epoch FROM control_admission_policies p
+		LEFT JOIN control_activation_identities i ON i.tenant_id = p.tenant_id
+		JOIN command_control_floors f ON f.tenant_id = p.tenant_id AND f.synced_at IS NOT NULL
+			AND f.placement_epoch = COALESCE(i.placement_epoch, 0) AND f.incarnation = COALESCE(i.erasure_epoch, 0)
+		WHERE p.effective = ? AND (SELECT 1 FROM commands WHERE tenant_id = p.tenant_id
+			AND deleted_at IS NULL AND status IN ? LIMIT 1) = 1
+	), ahead AS MATERIALIZED (
+		SELECT * FROM eligible WHERE tenant_id > ? ORDER BY tenant_id LIMIT ?
+	), wrapped AS (
+		SELECT * FROM eligible WHERE tenant_id <= ? ORDER BY tenant_id LIMIT (? - (SELECT count(*) FROM ahead))
+	), tenants AS MATERIALIZED (
+		SELECT * FROM ahead UNION ALL SELECT * FROM wrapped
+	), candidates AS (`+source+`), observed AS MATERIALIZED (
+		SELECT c.*, (SELECT v.refresh_after FROM command_control_verdicts v
+			WHERE v.tenant_id = c.tenant_id AND v.command_id = c.id
+			AND v.placement_epoch = c.placement_epoch AND v.incarnation = c.incarnation
+			AND v.activation_epoch = c.activation_epoch AND v.policy_revision = c.revision
+			AND v.status = c.status AND v.dispatch_nonce IS NOT DISTINCT FROM c.dispatch_nonce
+			AND v.generation = c.generation AND v.coverage_epoch = c.coverage_epoch AND v.source_epoch = c.source_epoch
+		) AS refresh_after FROM candidates c
+	), ranked AS (
+		SELECT *, status IN ? AND (refresh_after IS NULL OR refresh_after <= ?) AS due FROM observed
+	)
+	SELECT tenant_id, id, token, upper_token, rotating, due, tenant_id <= ? AS wrapped FROM ranked `+filter+`
+	ORDER BY row_number() OVER (PARTITION BY tenant_id ORDER BY
+		CASE WHEN rotating THEN token END, refresh_after NULLS FIRST, id),
+		wrapped, tenant_id LIMIT ?`, append(args, active, keep, after, limit)...).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	if cursor.positions == nil {
+		cursor.positions = make(map[string][2]string)
+		cursor.seen = make(map[string]bool)
+	}
+	// Retire positions of tenants that disappeared. Only the worker's
+	// consumed prefix can complete a sweep. Keep the part of the next
+	// sweep already seen on the page that crossed the shard boundary.
+	if cursor.wrapped[after] {
+		for tenant := range cursor.positions {
+			if !cursor.seen[tenant] {
+				delete(cursor.positions, tenant)
+			}
+		}
+		cursor.seen = cursor.wrapped
+	}
+	if len(rows) == 0 {
+		clear(cursor.positions)
+		clear(cursor.seen)
+	}
+	cursor.wrapped = make(map[string]bool)
+	cursor.next = make(map[uint][2]string)
+	cursor.EmptyThrough = after
+	// Fresh and terminal rows have already had their turn. Consume the
+	// leading ones now and attach later ones to the preceding due command.
+	last := make(map[string]uint)
 	var page []DispatchCommandLocator
-	err := db.Raw(`SELECT c.tenant_id, c.id FROM control_admission_policies p
-		JOIN commands c ON c.tenant_id = p.tenant_id
-		LEFT JOIN command_control_verdicts v ON v.tenant_id = c.tenant_id AND v.command_id = c.id
-			AND v.activation_epoch = p.activation_epoch AND v.policy_revision = p.revision
-		WHERE p.effective = ? AND c.deleted_at IS NULL AND c.status IN ?
-		GROUP BY c.tenant_id, c.id
-		ORDER BY row_number() OVER (PARTITION BY c.tenant_id ORDER BY min(v.refresh_after) NULLS FIRST, c.id),
-			min(v.refresh_after) NULLS FIRST, c.id LIMIT ?`, control.ModeEnforce, active, limit).Scan(&page).Error
-	return page, err
+	for _, row := range rows {
+		tenant := row.TenantId
+		if _, seen := last[tenant]; !seen {
+			cursor.EmptyThrough = tenant
+			last[tenant] = 0
+			cursor.seen[tenant] = true
+			if row.Wrapped {
+				cursor.wrapped[tenant] = true
+			}
+		}
+		if row.ID == 0 { // The saved range was emptied between ticks.
+			delete(cursor.positions, tenant)
+			continue
+		}
+		if row.Due {
+			page = append(page, DispatchCommandLocator{TenantId: tenant, ID: row.ID})
+			last[tenant] = row.ID
+		}
+		if row.Rotating {
+			id := last[tenant]
+			cursor.next[id] = [2]string{row.Token, row.UpperToken}
+			if id == 0 {
+				cursor.Advance(tenant, id)
+			}
+		}
+	}
+	return page, nil
 }
 
 type dispatchVerdictTenant struct {
@@ -607,14 +786,20 @@ type dispatchVerdictTenant struct {
 func (dispatchVerdictTenant) TableName() string { return "command_control_verdicts" }
 
 // StaleDispatchVerdictTenants returns the owning tenant once per row in the bounded expiry page.
-func (j *Journal) StaleDispatchVerdictTenants(ctx context.Context, group int, cutoff time.Time, limit int) ([]string, error) {
+// Skip locked rows here too, so even a whole page of locked tenants cannot hide the next one.
+// These locks end with the statement. The tenant-scoped delete must lock and check expiry again.
+func (j *Journal) StaleDispatchVerdictTenants(ctx context.Context, group int, cutoff time.Time, limit int, skip []string) ([]string, error) {
 	db := j.evidenceStore(core.WithSystemContext(ctx), group)
 	if db == nil {
 		return nil, ErrStoreUnavailable
 	}
 	var tenants []string
-	err := db.Model(&dispatchVerdictTenant{}).Where("refresh_after < ?", cutoff).
-		Order("refresh_after").Limit(limit).Pluck("tenant_id", &tenants).Error
+	query := db.Model(&dispatchVerdictTenant{}).Where("refresh_after < ?", cutoff)
+	if len(skip) != 0 {
+		query = query.Where("tenant_id NOT IN ?", skip)
+	}
+	err := query.Order("refresh_after").Limit(limit).
+		Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Pluck("tenant_id", &tenants).Error
 	return tenants, err
 }
 
@@ -750,7 +935,7 @@ func (j *Journal) persist(ctx context.Context, tenant string, rows []Row) (conte
 // write appends rows already stamped by persist. It reports a contended capacity lock to the
 // caller and drops the rows on any other failure.
 func (j *Journal) write(ctx context.Context, tenant string, rows []Row) (contended bool) {
-	err := retryAppend(core.WithTenant(ctx, tenant), func(writeCtx context.Context) error {
+	err := retryAppend(core.WithTenant(ctx, tenant), max(dbTimeout, j.writeTimeout), func(writeCtx context.Context) error {
 		return j.append(writeCtx, tenant, rows)
 	})
 	if errors.Is(err, errCapacityBusy) {
@@ -897,14 +1082,23 @@ func newReceipts(tx *gorm.DB, tenant string, rows []Row) ([]Row, error) {
 	return fresh, nil
 }
 
+// LockCaptureFence keeps every purge of this store from planting or lifting its
+// fence until tx ends, so an incarnation read under it still holds at commit.
+// It never waits: while a purge is changing the fence it fails.
+func LockCaptureFence(tx *gorm.DB) error {
+	if tx.Dialector.Name() != "postgres" {
+		return nil
+	}
+	return tx.Exec("LOCK TABLE purged_tenants IN SHARE MODE NOWAIT").Error
+}
+
 // A completed purge is the durable incarnation boundary for reuse of a token.
 // A NOWAIT lock serializes with planting and lifting the fence.
 func captureFence(tx *gorm.DB, tenant string) (*rdb.PurgedTenant, error) {
-	if tx.Dialector.Name() == "postgres" {
-		if err := tx.Exec("LOCK TABLE purged_tenants IN SHARE MODE NOWAIT").Error; err != nil {
-			return nil, err
-		}
-	} else if !tx.Migrator().HasTable(&rdb.PurgedTenant{}) {
+	if err := LockCaptureFence(tx); err != nil {
+		return nil, err
+	}
+	if tx.Dialector.Name() != "postgres" && !tx.Migrator().HasTable(&rdb.PurgedTenant{}) {
 		return nil, nil
 	}
 	var latest rdb.PurgedTenant
@@ -929,8 +1123,24 @@ func captureSurvives(latest *rdb.PurgedTenant, capturedAt time.Time, incarnation
 }
 
 // WithCapture lets a legacy aggregate share the isolated sink and atomically
-// apply its conservative capture cutoff against tenant erasure.
+// apply its conservative capture cutoff against tenant erasure. Its
+// transaction runs at the database's default isolation.
 func (j *Journal) WithCapture(ctx context.Context, tenant string, placement rdb.EvidencePlacement,
+	run func(*gorm.DB, func(time.Time, rdb.TenantIncarnation) bool) error) error {
+	return j.withCapture(ctx, tenant, placement, false, run)
+}
+
+// WithActivationCapture is WithCapture for a run that reads an activation
+// under its owner fence. On postgres its transaction opens at READ COMMITTED
+// whatever the database default: a snapshot taken before that lock wait would
+// miss the transition it waited for, and the read defers at any other level.
+// Every other capture keeps the default through WithCapture.
+func (j *Journal) WithActivationCapture(ctx context.Context, tenant string, placement rdb.EvidencePlacement,
+	run func(*gorm.DB, func(time.Time, rdb.TenantIncarnation) bool) error) error {
+	return j.withCapture(ctx, tenant, placement, true, run)
+}
+
+func (j *Journal) withCapture(ctx context.Context, tenant string, placement rdb.EvidencePlacement, readCommitted bool,
 	run func(*gorm.DB, func(time.Time, rdb.TenantIncarnation) bool) error) error {
 	if err := checkCaptureTenant(ctx, tenant); err != nil {
 		return err
@@ -938,6 +1148,10 @@ func (j *Journal) WithCapture(ctx context.Context, tenant string, placement rdb.
 	db := j.EvidenceDB(ctx, placement)
 	if db == nil {
 		return ErrStoreUnavailable
+	}
+	var opts []*sql.TxOptions
+	if readCommitted && db.Dialector.Name() == "postgres" {
+		opts = append(opts, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
 		latest, err := captureFence(tx, tenant)
@@ -947,7 +1161,7 @@ func (j *Journal) WithCapture(ctx context.Context, tenant string, placement rdb.
 		return run(tx, func(at time.Time, incarnation rdb.TenantIncarnation) bool {
 			return captureSurvives(latest, at, incarnation)
 		})
-	})
+	}, opts...)
 }
 
 // EvidenceIncarnation resolves a capture on an auxiliary store. Callers use
@@ -967,9 +1181,9 @@ func EvidenceIncarnation(db *gorm.DB, tenant string, at time.Time) (rdb.TenantIn
 	return rdb.TenantIncarnation{Known: true, Epoch: latest.Epoch}, nil
 }
 
-func retryAppend(ctx context.Context, appendRow func(context.Context) error) error {
+func retryAppend(ctx context.Context, timeout time.Duration, appendRow func(context.Context) error) error {
 	attempt := func() error {
-		writeCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+		writeCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		return appendRow(writeCtx)
 	}

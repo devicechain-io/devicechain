@@ -133,8 +133,8 @@ func TestThePackageIsPure(t *testing.T) {
 			t.Error(msg)
 		}
 	}
-	if seen != 10 {
-		t.Fatalf("checked %d source files, want 10 (activation, admit, class, decision, derive, doc, floor, interlock, point, stamp); a new file must be read by this guard", seen)
+	if seen != 12 {
+		t.Fatalf("checked %d source files, want 12 (activation, admit, class, decision, derive, doc, enforced, enforced_dormant, floor, interlock, point, stamp); a new file must be read by this guard", seen)
 	}
 }
 

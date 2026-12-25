@@ -46,6 +46,15 @@ func (p *Peers) Ready() error {
 	return nil
 }
 
+// BoundMintReady checks a dedicated caller's mint configuration without
+// constructing a peer client or accepting a shared credential.
+func BoundMintReady(infra config.InfrastructureConfiguration, subject string) error {
+	if !auth.IsBoundCaller(subject) {
+		return MissingError{Key: "bound caller " + strconv.Quote(subject)}
+	}
+	return (&Peers{infra: infra, area: subject}).Ready()
+}
+
 func (p *Peers) With(opts ...Option) *Peers {
 	copy := *p
 	copy.opts = append(append([]Option(nil), p.opts...), opts...)
@@ -91,16 +100,15 @@ func (p *Peers) URL(target config.ServiceEndpoint) (string, error) {
 	return target.GraphQLURL(), nil
 }
 
-// mintReady says whether this area holds what its mint needs. For an area in auth.AreaBoundCallers
-// that is its OWN mounted credential, and only that: a shared secret in its configuration does not
-// make it ready, and is never used (New discards it for an area-bound subject).
+// mintReady checks for the same credential that New uses. Bound callers
+// require their own mounted credential even when a shared secret is configured.
 func (p *Peers) mintReady() error {
 	if _, near := areaBoundNearMiss(p.area); near {
 		// Its clients can never mint (New refuses the subject), so it is not ready, whatever
 		// secret the configuration holds.
 		return MissingError{Key: "functional area " + strconv.Quote(p.area)}
 	}
-	if auth.IsAreaBoundCaller(p.area) {
+	if auth.IsBoundCaller(p.area) {
 		path := auth.AreaMintCredentialFile(areaCredentialDir, p.area)
 		if _, err := readAreaCredential(path); err != nil {
 			return MissingError{Key: path}
@@ -111,4 +119,14 @@ func (p *Peers) mintReady() error {
 		return MissingError{Key: "infrastructure.serviceAuth.secret"}
 	}
 	return nil
+}
+
+// NewFleetOTASeam is device-management's peer for the update-management tenant plane. It mints as the
+// bound fleet-ota subject with its own mounted credential and asks for exactly the two OTA authorities,
+// so the one place that names that subject and grant is here, inside svcclient.
+func NewFleetOTASeam(um config.UserManagementConfiguration, url string) Seam {
+	return Seam{
+		Client: New(um, "", auth.FleetOTACaller, []string{string(auth.OTAEligibilityRead), string(auth.OTAFleetHandoff)}),
+		URL:    url,
+	}
 }

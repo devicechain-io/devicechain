@@ -52,7 +52,7 @@ The platform broker is the MQTT server built into NATS. An MQTT topic and the NA
 | [Command delivery](#command-delivery) | platform → device | `{instanceId}/{tenant}/device-commands/{deviceToken}` | `{instanceId}.{tenant}.device-commands.{deviceToken}` |
 | [Command response](#command-response) | device → platform | `{instanceId}/{tenant}/command-responses/{deviceToken}` | `{instanceId}.{tenant}.command-responses.{deviceToken}` |
 | [Configuration](../guides/connecting-a-device.md#reserved-device-topics) and [update](../guides/connecting-a-device.md#over-the-air-updates) messages | platform → device | `{instanceId}/{tenant}/device-desired/{deviceToken}` | `{instanceId}.{tenant}.device-desired.{deviceToken}` |
-| Configuration and update reports | device → platform | `{instanceId}/{tenant}/device-reports/{deviceToken}` | `{instanceId}.{tenant}.device-reports.{deviceToken}` |
+| Configuration, update and [eSIM inventory](#esim-inventory) reports | device → platform | `{instanceId}/{tenant}/device-reports/{deviceToken}` | `{instanceId}.{tenant}.device-reports.{deviceToken}` |
 
 - A device is authorized to publish and subscribe only on the topics carrying **its own** device token. It cannot read another device's commands or publish as another device.
 - **Devices connect over MQTT, not raw NATS.** A device credential authorizes an MQTT connection only: a plain NATS client presenting one is refused at connect. The subject column is what an operator sees in NATS tooling, not a second way in. Connection settings (the client id, the `{tenant}:{credentialId}` username, TLS) are in [Connection settings](../guides/connecting-a-device.md#connection-settings).
@@ -79,6 +79,36 @@ A gateway (the [edge agent](../deployment/edge-services.md#gateway-identity) is 
 - A notice is a JSON object, `{"altId": "...", "device": "...", "reason": "not_gateway_child"}`. It carries no payload and is not stored, so a gateway that was offline when it was sent misses it. The record of a refusal is the `failed-events` stream.
 - The grant also covers `responses` and `reports` under the namespace and subscribing to `commands` and `desired`, but nothing reads or sends them yet. Publish **events** only.
 
+## eSIM inventory {#esim-inventory}
+
+Wait until all replicas have upgraded, then reconnect and publish the snapshot directly over MQTT. A v1.18 reader acknowledges the message without recording inventory. Resend any report sent during rollout.
+
+The device publishes to `{instanceId}/{tenant}/device-reports/{deviceToken}`. This release refuses new hardware swaps through `replaceDevice`. The following rules apply to swaps that already completed. After such a swap, reports on the ordinary topic are refused with the reason `replaced_unit` until no session of the outgoing unit can still be open.
+
+- **Publish to the topic with the replacement ID.** Use the decimal `replacement.id` from the completed swap and publish eSIM reports to `{instanceId}/{tenant}/device-reports/{deviceToken}~{replacementId}`, for example `dc/acme/device-reports/modem~42`. The broker grants that topic only to the unit's own sessions, so its first report is recorded at once, whatever the clocks say. Keep the latest replacement ID when you rotate credentials. Configuration and update reports are accepted on this topic too.
+- **Or keep the ordinary topic, which counts again 13 hours after the replacement.** A report published after that is recorded, if the broker can show when it was published. A QoS 2 publish cannot show this, because a later session with the same client ID can release it, so QoS 2 reports on the ordinary topic are always refused after a replacement: publish at QoS 0 or 1, or use the topic with the ID. Firmware that reports only when its inventory changes may have sent its one report inside those 13 hours: have it report again afterwards, or use the topic with the ID.
+- If a credential of the outgoing unit is enabled again, its sessions keep their usual topics but never the one with the replacement ID, and reports on the ordinary topic are refused while it is enabled. The 13 hours then count from when the last such credential is disabled, deleted or moved to another device. A credential moved to another device and back counts as the device's own from then on.
+- An authorized operator can record the inventory with `seedDeviceEsim`. The first report from the incoming unit replaces that entry. Append time orders later reports.
+
+```json
+{
+  "v": 1,
+  "kind": "esim.inventory",
+  "credentials": {
+    "eid": "89049032123451234512345678901235",
+    "iccid": "8947010000123456784",
+    "activeProfile": "Metering",
+    "connectivityProvider": "Example Mobile"
+  }
+}
+```
+
+Send one JSON object of at most 4096 bytes. Use the exact keys and case shown, with no duplicates or extra fields. The `credentials` object holds inventory only. Never include a password, activation code or device token.
+
+- Include at least one identifier as a string. An EID has 32 decimal digits whose last two are check digits (the whole number leaves 1 when divided by 97). An ICCID has 18–20 decimal digits including the Luhn check digit. A shorter ICCID may be padded on the right with `F` or `f` to 20 characters. The platform removes the padding.
+- Both labels are optional strings of 1–128 characters without surrounding whitespace or NUL, and with fewer than 18 numeric characters of any script (Arabic-Indic digits count, not only 0–9). Omit unknown fields instead of sending empty strings or `null`.
+- The broker append time orders snapshots. Only a strictly newer snapshot replaces the previous one, clearing omitted fields; one stamped at the same microsecond as the stored snapshot loses, so the first to arrive is kept. A snapshot stamped more than five minutes ahead of the platform's clock is refused and dead-lettered, so keep the broker and the platform on the same time source. An identifier already held by another device in the tenant is refused. Reporting inventory never changes the active profile.
+
 ## Device event {#device-event}
 
 One JSON object per MQTT message or HTTP request. One message is one event.
@@ -89,7 +119,7 @@ One JSON object per MQTT message or HTTP request. One message is one event.
 | `eventType` | string | yes | `Measurement`, `Location`, `Alert` or `NewRelationship`, case-sensitive. Selects the payload shape. | `"Measurement"` |
 | `payload` | object | yes | The event's content. Its shape depends on `eventType`; see [Payloads](#payloads). | `{"entries":[…]}` |
 | `occurredTime` | string, RFC 3339 | no | When the event happened. Omitted, the event is dated when the platform received the message. | `"2026-08-09T12:00:00.125Z"` |
-| `altId` | string | no | A device-chosen idempotency key: a redelivered event carrying the same `altId` **and** envelope `occurredTime` is skipped. Currently matched per tenant, not per device, which is a known limitation; see [below](#altid). | `"sensor-001-4417"` |
+| `altId` | string | no | A device-chosen idempotency key. A redelivery with the same tenant, resolved device, `altId` and envelope `occurredTime` is skipped; the time is compared at microsecond precision. See [duplicates](#altid). | `"sensor-001-4417"` |
 | `relationship` | string | no | Accepted, carried through the pipeline, and **not used**. The platform records every one of the device's tracked relationships on the event, whatever this says. Do not rely on it. | — |
 | `credentialType` | string | HTTP: see below. MQTT: never | `ACCESS_TOKEN` or `MQTT_BASIC`. With `credentialId`, authenticates the event. | `"ACCESS_TOKEN"` |
 | `credentialId` | string | HTTP: see below. MQTT: never | For `ACCESS_TOKEN`, the token itself. For `MQTT_BASIC`, the username, without the `{tenant}:` prefix the MQTT connection uses. | `"5f98…98b2"` |
@@ -107,14 +137,9 @@ One JSON object per MQTT message or HTTP request. One message is one event.
 
 At-least-once delivery (MQTT QoS 1, an HTTP retry after a `503`) can deliver one event twice. Without an `altId`, both copies are stored. With one, the second is skipped:
 
-- The match is on `altId` **and** the envelope `occurredTime` together. An entry's `occurredTime` does not count.
-- Send an `occurredTime` on the envelope. Without one, each copy is dated on arrival, the two times differ, and both are stored.
-- The match is currently made per tenant rather than per device; see the limitation below.
-- A second event with the same `altId` and `occurredTime` is skipped even if its content is different.
-
-:::caution Known limitation
-Duplicates are currently detected per **tenant** on (`altId`, `occurredTime`), not per device, so two devices that send the same `altId` for the same instant collide, and one of the events is skipped. This is a defect, and a fix is under way. Until it ships, make the value unique across the fleet, for example by prefixing the device token.
-:::
+- The tenant, resolved device, `altId` and envelope `occurredTime` must all match, with the time compared at microsecond precision. Only the envelope time counts.
+- Send an `occurredTime` on the envelope. Without one, each copy is dated on arrival and both can be stored.
+- An event with the same key is skipped even if its content differs. Two devices can reuse the same `altId` at the same time.
 
 ### Payloads {#payloads}
 

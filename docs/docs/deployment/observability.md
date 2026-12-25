@@ -79,16 +79,32 @@ serves the two standard Kubernetes probes:
   retries with a growing pause of up to five seconds. A loop on a quiet stream checks
   every few seconds that the broker still answers, and a reconnect to the broker counts
   as an answer too, so two failures minutes apart count as two rather than one long
-  one, and a long broker outage does not restart the service when the broker comes
-  back. A broker that is simply unreachable does not count as failing reads at all:
-  the reads wait for it, the service keeps reconnecting, and it carries on when the
-  broker returns. See [A container that restarted](#container-restarts).
+  one. Waiting for an unreachable broker does not count as a failed read. A separate
+  limit applies to continuous disconnection. See [A container that restarted](#container-restarts).
 - **`/readyz`** — readiness: is it ready to take traffic? A service that isn't
   ready is held out of rotation by its Kubernetes Service (see
   [Deployment & Operator](./kubernetes-operator.md)).
 
 Because every pod speaks the same conventions, the monitoring stack scrapes the
 whole instance uniformly — there is no per-service integration work.
+
+**During a broker outage**, a service can remain ready while it reconnects.
+Look for `Disconnected from NATS` and `Reconnected to NATS`. The client buffers
+publishes up to its usual size limit. A write can arrive on reconnect even after
+its acknowledgement timed out. Check the outcome before retrying.
+
+**After about an hour of continuous disconnection** on the main or identity
+connection, the service closes that connection and discards its pending messages.
+A successful reconnect starts a new clock for the next outage. A replay-only
+outage does not trigger a restart. External MQTT messages have a separate local
+queue limit of about an hour from admission for decoding. Queue time can add to
+disconnection time, so a message can arrive more than an hour after admission.
+
+Look for `NATS outage limit reached` in the service log and HTTP 503 on `/healthz`.
+Kubernetes restarts the pod. If the broker is still down, startup waits up to
+60 seconds for the main connection, then fails and Kubernetes retries.
+Durable consumers resume from their last acknowledgement. Readings held only
+in memory can be lost.
 
 ### Message results {#message-results}
 
@@ -798,11 +814,11 @@ it because they cannot reach the platform's message broker.
 - **`devicechain_eventsources_total_msg_not_owner{source}`**: messages a pod was still delivered
   after it lost the source, dropped rather than stored, because the pod that took over receives
   the same messages.
-- **`devicechain_eventsources_total_msg_publish_failed{source}`**: events from the source that were
-  read from your broker and decoded, but not stored because publishing them to the platform's
-  event stream failed. That source does not retry, so each one is lost. The pod's log has a line
-  for each, naming the source and the tenant. A rate above 0 means the platform's own broker was
-  refusing or not answering; look there, not at your broker.
+- **`devicechain_eventsources_total_msg_publish_failed{source}`** counts external MQTT
+  messages discarded at the local queue limit, including during decoding, and
+  failed or unconfirmed publishes to the inbound event stream. The source does
+  not retry. A queue expiry means the message was discarded. An acknowledgement
+  timeout leaves delivery uncertain because the broker can store the event on reconnect.
 
 The source publishes through a window of events waiting for the platform broker's acknowledgement
 at once, so it is not held to one acknowledgement at a time per decode worker, which on a
@@ -818,11 +834,10 @@ At 0, nothing is reading the source and what your broker delivers meanwhile is l
 the pod that last took the source over says why. An install with no external source exports no
 such series, and the alert stays quiet.
 
-`ExternalMqttSourceLosingEvents` (warning) fires when a source has been losing events to failed
-publishes (`devicechain_eventsources_total_msg_publish_failed` rising) for ten minutes. Those events
-were read from your broker and are gone, so look at the platform's message broker, not yours; the
-event-sources log names the source and tenant of each. A single burst, such as what was in flight
-when a stop gave up waiting, clears on its own and does not raise it.
+`ExternalMqttSourceLosingEvents` (warning) fires when
+`devicechain_eventsources_total_msg_publish_failed` keeps rising for ten minutes.
+Check the event-sources logs for the source, tenant and error. Inspect the platform
+broker and check for late delivery before resending. An isolated burst clears on its own.
 
 `MqttIngestShedAfterAcknowledgement` (warning) fires as soon as an MQTT source has dropped any message at its
 tenant's ingest ceiling in the last ten minutes (`devicechain_eventsources_total_msg_shed_acknowledged` rising).
@@ -969,6 +984,12 @@ its own into dead letters with reason `no-outcome` (read them with `dcctl dead-l
 The stream is a work queue: a recorded notice is deleted, so on a healthy instance it is empty.
 The counter `devicechain_<area>_max_delivery_records_total{stream,outcome}` says what was done
 with each notice.
+
+The recorder moves each notice to a second consumer that has no delivery limit before it
+acknowledges the first, so a database or broker outage while a dead letter is being written leaves the
+notice waiting, and it is tried again until the letter is written. The recorder no longer has a last
+attempt. The outcome `lost` stays in the counter, and new pods no longer raise it; pods of the
+previous release can still raise it while an upgrade rolls out.
 
 One consumer is an exception, and it is declared as one: the detection engine in
 `event-processing` reads `resolved-events` from its own saved checkpoint. It acknowledges an
@@ -1209,6 +1230,7 @@ wait once.
 | `devicechain_eventmanagement_persist_collect_full_total` | Batches that reached `persistence.maxBatch` without waiting out the wait. A share near 100% of `persist_batch_size` observations means a backlog. |
 | `devicechain_eventmanagement_persist_handoff_depth` | Events waiting in the hand-off channel when a writer finished receiving its batch. Near the channel's size with full batches means the writers or the event store are the limit; near 0 with few full batches is a trickle, which is healthy. |
 | `devicechain_eventmanagement_persist_store_held_events` | Events held unacknowledged because the event store cannot take writes. 0 when healthy; see [When the event store cannot take writes](#event-store-down). |
+| `devicechain_eventmanagement_persist_fence_conflict_held_events` | Events held unacknowledged because a tenant write fence stands and the tenant is active or its lifecycle could not be verified. |
 
 `persist_duration_seconds` measures each event from when a writer takes it until its batch commits,
 including up to `persistence.lingerMillis` spent waiting for the batch to fill and any wait for another
@@ -1239,6 +1261,7 @@ is on. A shutdown ends the hold and leaves the events unacknowledged for the nex
 | Alert | Severity | What it means | What to do |
 | --- | --- | --- | --- |
 | `EventStoreRefusingWrites` | critical | `event-management` has held events its database refused for 2 minutes (`devicechain_eventmanagement_persist_store_held_events` above 0). Nothing new is being stored. | Find out why the database refuses writes. The usual cause is a full volume (`DatabaseVolumeCritical`; look for `No space left on device` in the database pod's log): expand it, see [Sizing the event store](./tuning-an-instance.md#event-store-sizing). Otherwise look for a read-only primary or an exhausted connection limit. Avoid restarting `event-management` meanwhile: each restart uses one of the five deliveries of every held event. |
+| `EventPersistenceFenceConflict` | critical | A tenant fence conflict has held events for 2 minutes. | Check the tenant lifecycle and the restore points for the registry and event store. |
 | `EventPersistBacklogGrowing` | warning | The `event-management` consumer has more than 1,000 events waiting and the backlog has grown steadily for 10 minutes. | Either the store is down (`EventStoreRefusingWrites`), or ingest is outrunning persistence: see [Tuning it](#tuning-it-1). |
 | `ConsumerHoldingForDatabase` | critical | A service has held messages its database refused for 2 minutes (`devicechain_<service>_store_held_messages` above 0). That consumer is making no progress: device events are not resolved, alarm edges not applied, commands not answered, notifications not sent, or update reports not recorded, depending on `consumer`. | Find out why that service's database refuses writes. The usual cause is a full volume (`DatabaseVolumeCritical`; look for `No space left on device` in the database pod's log): expand it (`spec.storage.size`). Otherwise look for a read-only primary or an exhausted connection limit. Avoid restarting the service meanwhile: each restart uses one of the five deliveries of every held message. |
 
@@ -1879,13 +1902,13 @@ Every API checks the access token's audience and the authorization server checks
 | --- | --- | --- |
 | `devicechain_<area>_token_audience_checks_total` | `plane`, `audience`, `verdict` | One per authenticated request to a service (for `graphql_ws`, one per connection, when it authenticates). `audience` is what the token is bound to, seen from that service: `none`, `own_area`, `mcp`, `other_area`, `external` or `unlisted`. `verdict` is `accepted`, `would_reject` (observe (v1.2/v1.3): counted and served) or `rejected` (enforce: refused with `401`, or by closing a WebSocket with code `4401`). `plane` is the surface that took the request: `graphql`, `graphql_ws`, `admin`, `settings`, `upload`, `branding` or `userinfo`; a service reports the ones it has. |
 | `devicechain_usermanagement_oauth_resource_checks_total` | `grant`, `resource`, `verdict` | One per resource decision at the authorization server. `grant` is `authorization_code`, `refresh_token` or `client_credentials`. `resource` is the class of what was asked for: `none`, `area`, `mcp`, `external`, `unlisted`, `malformed` or `multiple`. A request whose `resource` differs from the one its code or refresh token is bound to is counted here too. |
-| `devicechain_usermanagement_oauth_unscoped_client_credentials_total` | `verdict` | `client_credentials` requests that named a resource without a scope, which are deprecated. The verdict is always `would_reject`, and the request is served. |
+| `devicechain_usermanagement_oauth_unscoped_client_credentials_total` | `verdict` | Authenticated `client_credentials` requests refused with `invalid_scope` because they named a resource without a scope. v2.0 records `rejected`. During an upgrade, observing v1.x pods can still report `would_reject`. |
 | `devicechain_mcp_token_audience_registered` | none | 1 when MCP's resourceUrl is registered in `infrastructure.tokenAudience.mcpResources`, otherwise 0. MCP refuses startup when it is missing. |
 
-For the first two rows, `rejected` means a client is being refused. `would_reject` there is historical data from a `v1.2`/`v1.3` instance running observe. The third row remains active in `v1.4`: unscoped client credentials are still counted as `would_reject` and served.
+For the first two rows, `rejected` means a client is being refused. `would_reject` there is historical data from a `v1.2`/`v1.3` instance running observe.
 
 - **They count requests, not clients.** One client that keeps sending the same token moves a series on every call, and a plane counts before GraphQL authorization runs. A non-zero series answers "does any client do this?", and the log answers "which one?". A forged or expired token never moves a plane counter, because the check runs after the signature is verified. The authorization server's counters move after the client has authenticated, with one exception: the authorization endpoint counts the request before anyone has signed in, using values that are public, so anyone who can reach that page can move its series.
-- For audience and resource checks, `v1.4` emits `accepted` or `rejected`; `would_reject` is retained for older instances. The separate unscoped client-credentials counter still emits `would_reject`.
+- For audience and resource checks, `v1.4` emits `accepted` or `rejected`; `would_reject` is retained for older instances.
 
 Before upgrading to `v1.4`, fix clients identified by the older instance's `would_reject` counters and remove `enforcement: observe` from values, stored overlays, previous release values and authored Secret documents. Unset means enforce.
 
@@ -1981,8 +2004,8 @@ functionalAreas:
       enabled: true
 ```
 
-- **Installed from the Helm chart directly:** add the block to your values and run
-  `helm upgrade` as you normally do.
+- **Existing Helm installation:** carry the block forward with the other values in the
+  [Helm upgrade procedure](./releases-and-upgrades.md#chart-only-upgrade).
 - **Installed with `dcctl`:** put the block in a values file and pass it with `--values`
   (`dcctl bootstrap` or `dcctl upgrade`). `dcctl` accepts `enabled`, `blockRate` and
   `mutexFraction` under `functionalAreas.<area>.profiler`; the listener's `address` is not

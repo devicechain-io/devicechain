@@ -335,8 +335,8 @@ func (rc *RaiseAlarmConsumer) handle(ctx context.Context, msg messaging.Message)
 	}
 
 	if err := rc.held(msgctx, msg, func(c context.Context) error {
-		return rc.Api.ApplyAlarmContributorEdge(c, devices[0].ID, req.AlarmKey, req.MetricKey,
-			req.RuleID, edge, severity.String(), req.Value, req.OccurredTime, req.RequiresPosition)
+		req.Edge = edge
+		return rc.Api.ApplyRaiseAlarmRequest(c, devices[0].ID, req, severity.String())
 	}); err != nil {
 		rc.retryOrDrop(msg, done, err, "apply alarm edge")
 		return
@@ -358,8 +358,8 @@ func (rc *RaiseAlarmConsumer) held(msgctx context.Context, msg messaging.Message
 	return rc.Hold.RunCtx(ctx, msgctx, []messaging.Message{msg}, op)
 }
 
-// retryOrDrop leaves a transiently-failed request unacked for redelivery, or acks (drops) it once the
-// redelivery cap is reached so one persistently-failing request cannot redeliver forever.
+// retryOrDrop leaves a transiently failed request unacked for redelivery. At the cap it
+// tries to dead-letter before acking.
 //
 // The decision is messaging.Dispose's. A deleted tenant is not transient: its erasure fence
 // refuses the write on every delivery, and there is no alarm left to raise or resolve, so the
@@ -376,7 +376,6 @@ func (rc *RaiseAlarmConsumer) retryOrDrop(msg messaging.Message, done func(strin
 	}
 	lossCtx := log.With().Str("what", what).Logger().WithContext(ctx)
 	d, lettered := sink.Settle(lossCtx, msg, err, deadletter.Exhausted{
-		Lost: "LOST raise-alarm edge: it could be neither applied nor dead-lettered.",
 		Summary: "an alarm edge could not be applied after every delivery attempt, so an alarm " +
 			"that should have been raised or cleared was not",
 		Reference: what,

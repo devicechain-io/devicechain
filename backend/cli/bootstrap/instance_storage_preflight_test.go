@@ -52,13 +52,13 @@ func v1StorageCRD(storedVersions ...string) *apiextensionsv1.CustomResourceDefin
 func storagePreflightDynamic(t *testing.T, crd *apiextensionsv1.CustomResourceDefinition) *dynamicfake.FakeDynamicClient {
 	t.Helper()
 	if crd == nil {
-		return dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+		return executorTestDynamic()
 	}
 	obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(crd)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), &unstructured.Unstructured{Object: obj})
+	return executorTestDynamic(&unstructured.Unstructured{Object: obj})
 }
 
 func storageSnapshotReceipt() *corev1.ConfigMap {
@@ -315,7 +315,7 @@ func TestUpgradeClaimRefusesLossAndUnconfirmedLeaseBeforeFirstWrite(t *testing.T
 				if fault == "lost" {
 					return typed.CoordinationV1().Leases(testClaimNS).Delete(ctx, claimLeaseName, metav1.DeleteOptions{})
 				}
-				typed.PrependReactor("get", "leases", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				prependFakeReactor(&typed.Fake, "get", "leases", func(action k8stesting.Action) (bool, runtime.Object, error) {
 					return true, nil, unavailable
 				})
 				return nil
@@ -379,7 +379,7 @@ func TestInstanceStorageFencesFinalizationOnUnconfirmedLease(t *testing.T) {
 			}
 			t.Cleanup(func() { claim.Release(context.Background()) })
 			unavailable := errors.New("Lease read unavailable")
-			typed.PrependReactor("get", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+			prependFakeReactor(&typed.Fake, "get", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
 				return true, nil, unavailable
 			})
 			st := &State{Claim: claim, UnfinishedBootstrap: true}

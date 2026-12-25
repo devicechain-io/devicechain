@@ -18,12 +18,12 @@ it('keeps labels and inputs scoped to each preset editor when several are mounte
     <CelPresetFields context="event" onApply={onSecondApply} />
     <CelPresetFields context="event" math onApply={vi.fn()} />
   </>);
-  const editors = Array.from(container.querySelectorAll('details'));
+  const editors = screen.getAllByRole('button', { name: 'Build an expression' }).map(trigger => trigger.parentElement!);
   editors.forEach((editor) => {
-    fireEvent.click(within(editor).getByText('Build an expression'));
+    fireEvent.click(within(editor).getByRole('button', { name: 'Build an expression' }));
     editor.querySelectorAll('label').forEach((label) => {
       expect(label.htmlFor).not.toBe('');
-      expect(document.getElementById(label.htmlFor)?.closest('details')).toBe(editor);
+      expect(editors.find(preset => preset.contains(document.getElementById(label.htmlFor)))).toBe(editor);
     });
   });
   const ids = Array.from(container.querySelectorAll('[id]'), (element) => element.id);
@@ -59,6 +59,29 @@ it('does not rewrite existing CEL until the author explicitly applies valid inpu
   expect(onApply).not.toHaveBeenCalled();
   fireEvent.click(apply);
   expect(onApply).toHaveBeenCalledWith('"temp" in m && m["temp"] > 20.0');
+});
+
+it('blocks applying a CEL preset with a reason while its number is unreadable', () => {
+  const onApply = vi.fn();
+  render(<CelPresetFields context="detection" onApply={onApply} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Build an expression' }));
+
+  const value = screen.getByRole('spinbutton', { name: 'Value' });
+  fireEvent.change(value, { target: { value: '20' } });
+  expect(screen.getByRole('button', { name: 'Use expression' })).toHaveProperty('disabled', false);
+
+  fireEvent.change(value, { target: { value: '20x' } });
+  const apply = screen.getByRole('button', {
+    name: 'Use expression',
+    description: 'Fix the highlighted number first.',
+  });
+  expect(apply).toHaveProperty('disabled', true);
+  fireEvent.click(apply);
+  expect(onApply).not.toHaveBeenCalled();
+
+  fireEvent.change(value, { target: { value: '21' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Use expression' }));
+  expect(onApply).toHaveBeenCalledWith('hasValue && value > 21.0');
 });
 
 it('offers Math without manufacturing a default operand', () => {

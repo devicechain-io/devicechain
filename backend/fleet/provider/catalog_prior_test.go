@@ -6,6 +6,7 @@ package provider
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -14,10 +15,62 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestStockCatalogV118(t *testing.T) {
+	// The fixture records the tables from git show
+	// v1.18.0:backend/k8s/functionalarea/functionalarea.go so CI needs no tags.
+	raw, err := os.ReadFile("testdata/catalog-v1.18.0.json")
+	require.NoError(t, err)
+	var snapshot struct {
+		Profiles         map[string][]string
+		HardDependencies map[string][]string
+	}
+	require.NoError(t, json.Unmarshal(raw, &snapshot))
+	released := priorCatalog{profiles: snapshot.Profiles, deps: snapshot.HardDependencies}
+	require.Equal(t, released, priorCatalogs["v1.14.0"])
+
+	const release = "v1.18.0"
+	additions := []string{"event-processing", "outbound-connectors"}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	record := observedInstance(now)
+	record.Spec.ImageVersion = release
+	record.Spec.Profile = "telemetry"
+	record.Spec.ExtraFunctionalAreas = additions
+	current := mustStock(t, "v2.0.0")
+
+	t.Run("new plan", func(t *testing.T) {
+		h, err := NewHandler(oneInstanceStore{record}, previewActor, current, time.Minute)
+		require.NoError(t, err)
+		body := previewRequest(t, h, http.MethodPost, "/instance-plans",
+			planRequest{Action: "adopt", Binding: record.Binding}, http.StatusOK)
+		var plan adoptionPlan
+		require.NoError(t, json.Unmarshal(body, &plan))
+		require.Equal(t, release, plan.Release)
+		require.Equal(t, append(slices.Clone(released.profiles["telemetry"]), additions...), plan.ResolvedAreas)
+	})
+
+	t.Run("outstanding plan", func(t *testing.T) {
+		// Issue against the v1.18.0 build's catalog so the issuing side stays at
+		// v1.18.0 even when the current build's catalog changes.
+		actor, err := previewActor(t.Context(), "test")
+		require.NoError(t, err)
+		plan, err := buildPlan(record, actor, now.Add(planLifetime), func(_, profile string, extra []string) ([]string, error) {
+			return released.resolve(profile, extra)
+		})
+		require.NoError(t, err)
+		receipt := issuedPlan{
+			Digest: plan.Digest, ProjectID: record.Project, ClusterID: record.Binding.ClusterID,
+			InstanceID: record.ID, ActorIncarnation: actor.Incarnation, ExpiresAt: plan.ExpiresAt,
+		}
+		require.NoError(t, receipt.check(record.Project, actor, record, now, current, time.Minute))
+	})
+}
+
 func TestStockCatalogRollingUpgradePreservesPreviousRelease(t *testing.T) {
 	for _, pair := range []struct{ previous, current string }{
 		{"v1.15.0", "v1.16.0"},
 		{"v1.16.0", "v1.17.0"},
+		{"v1.17.0", "v1.18.0"},
+		{"v1.17.0", "v2.0.0"},
 	} {
 		t.Run(pair.current, func(t *testing.T) {
 			record := observedInstance(time.Now())
@@ -43,6 +96,76 @@ func TestStockCatalogRollingUpgradePreservesPreviousRelease(t *testing.T) {
 			require.Equal(t, before.ResolvedAreas, after.ResolvedAreas)
 			require.Equal(t, before.ExpectedGeneration, after.ExpectedGeneration)
 			require.Equal(t, before.Binding, after.Binding)
+		})
+	}
+}
+
+func TestReleasedProviderServesObservation(t *testing.T) {
+	const issuer = "https://fleet.example/um"
+	validate := func(string) (*auth.Claims, error) {
+		return identityClaims(issuer, "pat", "epoch-1"), nil
+	}
+	record := observedInstance(time.Now())
+	for _, tc := range []struct {
+		release string
+		catalog int
+		plan    int
+	}{
+		{"v2.0.0", http.StatusOK, http.StatusOK},
+		{"v2.0.0-rc.1", http.StatusOK, http.StatusOK},
+	} {
+		t.Run(tc.release, func(t *testing.T) {
+			h, err := NewReleaseHandler(oneInstanceStore{record}, validate, issuer, tc.release, time.Minute)
+			require.NoError(t, err)
+			previewRequest(t, h, http.MethodGet, "/instances", nil, http.StatusOK)
+			previewRequest(t, h, http.MethodGet, "/releases/"+tc.release+"/profiles", nil, tc.catalog)
+			previewRequest(t, h, http.MethodPost, "/instance-plans", planRequest{Action: "adopt", Binding: record.Binding}, tc.plan)
+			body := previewRequest(t, h, http.MethodGet, "/instances/instance-1/capabilities", nil, http.StatusOK)
+			require.JSONEq(t, `{"mode":"discovered","executableActions":[],"reason":"NotExecutableInThisBuild"}`, string(body))
+			for _, path := range []string{"/instances", "/instances/instance-1/operations"} {
+				body := previewRequest(t, h, http.MethodPost, path, nil, http.StatusNotImplemented)
+				require.JSONEq(t, `{"code":"NotExecutableInThisBuild"}`, string(body))
+			}
+		})
+	}
+	for _, invalid := range []string{"", "latest", "v2.0.0-", "2.0.0-rc.1", "v1.14.0-rc.1", "v2.0.0-rc.1+build"} {
+		_, err := NewReleaseHandler(oneInstanceStore{record}, validate, issuer, invalid, time.Minute)
+		require.Error(t, err, "invalid tag %q", invalid)
+	}
+	_, err := NewReleaseHandler(oneInstanceStore{record}, nil, issuer, "v2.0.0-rc.1", time.Minute)
+	require.Error(t, err)
+	_, err = NewReleaseHandler(oneInstanceStore{record}, validate, "", "v2.0.0-rc.1", time.Minute)
+	require.Error(t, err)
+}
+
+func TestCandidateCatalogIsExact(t *testing.T) {
+	const candidate = "v2.0.0-rc.1"
+	for _, release := range []string{"v1.17.0", "v1.18.0", candidate, "v2.0.0", "v2.0.0-rc.2", "v1.18.1", "v1.19.0"} {
+		t.Run(release, func(t *testing.T) {
+			record := observedInstance(time.Now())
+			record.Spec.ImageVersion = release
+			h, err := NewReleaseHandler(oneInstanceStore{record}, func(string) (*auth.Claims, error) {
+				return identityClaims("iss", "user", "epoch"), nil
+			}, "iss", candidate, time.Minute)
+			require.NoError(t, err)
+			request := planRequest{Action: "adopt", Binding: record.Binding}
+			if release == candidate || release == "v1.17.0" || release == "v1.18.0" {
+				var plan adoptionPlan
+				require.NoError(t, json.Unmarshal(previewRequest(t, h, http.MethodPost, "/instance-plans", request, http.StatusOK), &plan))
+				require.Equal(t, release, plan.Release)
+				require.Equal(t, "observeOnly", plan.Mode)
+				require.Contains(t, plan.ResolvedAreas, "update-management")
+				return
+			}
+			var refusal releaseCatalogRefusal
+			require.NoError(t, json.Unmarshal(previewRequest(t, h, http.MethodPost, "/instance-plans", request, http.StatusUnprocessableEntity), &refusal))
+			require.Equal(t, "ReleaseCatalogUnavailable", refusal.Code)
+			require.Equal(t, release, refusal.Release)
+			if release == "v1.18.1" || release == "v1.19.0" {
+				require.Empty(t, refusal.Reason)
+			} else {
+				require.Equal(t, "PrereleaseCatalogMismatch", refusal.Reason)
+			}
 		})
 	}
 }

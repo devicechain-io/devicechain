@@ -56,7 +56,7 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
   if (!proposal) return <PageShell title={t('detailTitle')}>{loading ? <LoadingState description={t('loading')} /> : <ErrorState description={error!} />}</PageShell>;
   return <PageShell title={t('detailTitle')} titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>}
     description={token} action={<>
-      <Button disabled={!canAct || selfApproval} title={selfApproval ? t('selfApprovalNotAllowed') : undefined} onClick={() => void act(true)}>{t('approve')}</Button>
+      <Button disabled={!canAct || selfApproval} disabledReason={selfApproval ? t('selfApprovalNotAllowed') : null} onClick={() => void act(true)}>{t('approve')}</Button>
       <Button variant="destructive" disabled={!canAct} onClick={() => setRejecting(true)}>{t('reject')}</Button>
     </>}>
     <div className="space-y-4">

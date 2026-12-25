@@ -214,8 +214,9 @@ current deployment relies on before you commit to a date.
 - **Nested customers.** Customers do not have parents. Assets nest, and relationships can express
   other structure. If you relied on a customer hierarchy for visibility, model it with groups and
   scoped memberships and test what a user sees.
-- **Several of the over-the-air update behaviours some platforms offer.** Rollouts have no waves,
-  canary promotion or schedules, and only devices connected over MQTT receive managed updates. See
+- **Over-the-air update limits.** Rollouts have no schedules. Managed updates require MQTT.
+  For staged rollouts with canary devices and manual promotion, enable
+  `infrastructure.updateManagement.rolloutSafety` in the instance configuration, and only after every update-management replica has upgraded. See
   [over-the-air updates](../concepts/over-the-air-updates.md).
 - **Industrial protocol drivers, SNMP and a native mobile app.** The same limits as in
   [Why DeviceChain](../why-devicechain.md#not-yet): use a gateway that speaks the protocol and

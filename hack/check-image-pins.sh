@@ -2,7 +2,7 @@
 # Copyright The DeviceChain Authors
 # SPDX-License-Identifier: Apache-2.0
 #
-# Every container image a tracked shell script pulls must be addressed by DIGEST.
+# Pin images pulled by shell scripts and the QEMU and Buildx setup actions.
 #
 # WHY
 #
@@ -20,13 +20,14 @@
 # cached or mirrored copy satisfy the pull, because the content is addressed
 # rather than named.
 #
-# 🔴 THE TAG STAYS, next to the digest, as `image:tag@sha256:...`. Docker ignores
-# the tag and pulls the digest, so it costs nothing at runtime, and it is the only
+# 🔴 THE TAG STAYS, as `image:tag@sha256:...` in scripts or a comment beside
+# `image@sha256:...` in workflow inputs. Docker ignores the tag and pulls the
+# digest, so it costs nothing at runtime, and it is the only
 # thing that tells a reader WHICH VERSION they are on. A bare digest is a fact
 # nobody can act on, which is how a pin ends up frozen: the next person cannot see
 # what bumping it would mean, so they do not bump it.
 #
-# WHAT IT CHECKS — two rules, because an image reference reaches `docker` two ways
+# WHAT IT CHECKS
 #
 #   A. ASSIGNMENT. A variable whose name contains "image" and whose value carries
 #      a literal `name:tag` must also carry `@sha256:`. This is where the pinned
@@ -41,6 +42,9 @@
 #      variable anywhere for a name-based rule to find. A gate that only sees the
 #      well-formed shape is a gate that cannot see the defect.
 #
+#   C. WORKFLOWS. Omitting the QEMU image or BuildKit driver image selects a
+#      floating default, even when the action itself is pinned to a commit.
+#
 # WHAT IT DOES NOT CHECK
 #
 #   - That the digest is current. A frozen pin is its own hazard, and the answer
@@ -54,7 +58,7 @@
 #     from the weekly .github/workflows/ko-base-image.yml run, whose heartbeat
 #     hack/check-ko-base-pin.sh reads: a withdrawn image reaches pull requests
 #     through that, never as a registry call on the pull request itself.
-#   - Go, or anything that is not a tracked *.sh. dcctl starts the same local
+#   - Go, or other workflow inputs. dcctl starts the same local
 #     registry container from backend/cli/bootstrap/steps.go, and that constant is
 #     pinned by TestLocalRegistryImageIsDigestPinned in that package rather than
 #     here. Teaching a shell tokenizer to read Go would trade a rule that is right
@@ -80,7 +84,7 @@ case "${1:-}" in
 esac
 
 # ---------------------------------------------------------------------------
-# scan: the whole checker, as one awk program over the files named in "$@".
+# scan: rules A and B over shell scripts.
 #
 # It works on LOGICAL lines — backslash continuations joined — because
 # hack/migration-diff.sh spreads its `docker run` over five physical lines, and a
@@ -160,8 +164,47 @@ scan() {
   ' "$@"
 }
 
+# Parse YAML so a comment or a pin in another step cannot supply a missing input.
+scan_workflows() {
+  "${PYTHON:-python3}" -I - "$@" <<'PY'
+import re
+import sys
+
+try:
+    import yaml
+except ImportError:
+    sys.exit("ERROR: PyYAML is required to check workflow image pins.")
+
+pin = re.compile(r"[a-z0-9][a-zA-Z0-9._/:-]*@sha256:[0-9a-f]{64}")
+failed = False
+for path in sys.argv[1:]:
+    with open(path, encoding="utf-8") as fh:
+        jobs = yaml.safe_load(fh)["jobs"]
+    for job, spec in jobs.items():
+        for i, step in enumerate(spec.get("steps", []), 1):
+            action = step.get("uses", "").strip().split("@", 1)[0].lower()
+            inputs = step.get("with") or {}
+            if action == "docker/setup-qemu-action":
+                key = "image"
+                images = [inputs.get(key) or ""]
+            elif action == "docker/setup-buildx-action":
+                key = "driver-opts"
+                # Reject duplicate image overrides, even alongside other options.
+                opts = re.split(r"[,\n]", inputs.get(key) or "")
+                images = [opt.strip().split("=", 1)[1] for opt in opts
+                          if opt.strip().startswith("image=")]
+            else:
+                continue
+            if len(images) != 1 or not pin.fullmatch(images[0]):
+                print(f"{path}: {job} step {i}: {action} requires a digest-pinned image in with.{key}")
+                failed = True
+sys.exit(failed)
+PY
+}
+
 main() {
-  local -a files
+  local -a files scripts=() workflows=()
+  local file
   if [ -n "${DC_IMAGE_PIN_FILES+x}" ]; then
     # Set (possibly to nothing) only by the self-test, to exercise the empty
     # enumeration below without depending on the state of the working tree.
@@ -173,23 +216,32 @@ main() {
     # Derived from git rather than a hand-written list, for the reason
     # hack/shellcheck.sh gives: it picks up new scripts on its own, and it can
     # never reach into somebody's untracked scratch directory.
-    mapfile -t files < <(git ls-files '*.sh')
+    mapfile -t files < <(git ls-files '*.sh' '.github/workflows/*.yml' '.github/workflows/*.yaml')
   fi
 
   # An empty enumeration is how a scanner reports a clean tree it never opened.
   if [ "${#files[@]}" -eq 0 ]; then
-    echo "::error::found no tracked *.sh files to scan — the enumeration is broken, not the tree" >&2
+    echo "::error::found no tracked files to scan — the enumeration is broken, not the tree" >&2
     return 1
   fi
 
-  local out rc=0
-  out="$(scan "${files[@]}")" || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    echo "FAIL: unpinned container image references (${#files[@]} scripts scanned)" >&2
-    echo "$out" >&2
+  for file in "${files[@]}"; do
+    case "$file" in
+      *.yml|*.yaml) workflows+=("$file") ;;
+      *) scripts+=("$file") ;;
+    esac
+  done
+  if [ "$#" -eq 0 ] && (( ! ${#scripts[@]} || ! ${#workflows[@]} )); then
+    echo "::error::expected both tracked scripts and workflows to scan" >&2
     return 1
   fi
-  echo "OK: every container image reference in ${#files[@]} tracked scripts is pinned by digest"
+  if (( ${#scripts[@]} )); then
+    scan "${scripts[@]}" >&2 || return 1
+  fi
+  if (( ${#workflows[@]} )); then
+    scan_workflows "${workflows[@]}" >&2 || return 1
+  fi
+  echo "OK: image pins checked in ${#scripts[@]} scripts and ${#workflows[@]} workflows"
 }
 
 # ---------------------------------------------------------------------------
@@ -274,6 +326,46 @@ FIXTURE
     echo "FAIL: an empty file list was not refused (rc=$rc): $out" >&2
     return 1
   fi
+
+  # 6. Rule C. Test each implicit default and each explicit floating tag alone.
+  local digest action input edit
+  printf -v digest '%064d' 1
+  cat >"$tmp/clean.yml" <<FIXTURE
+jobs:
+  build:
+    steps:
+      - uses: docker/setup-qemu-action@v4
+        with:
+          image: tonistiigi/binfmt@sha256:$digest # latest
+      - uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=moby/buildkit@sha256:$digest # buildx-stable-1
+FIXTURE
+  main "$tmp/clean.yml" >/dev/null || return 1
+  for action in qemu buildx; do
+    input=image
+    if [ "$action" = buildx ]; then input=driver-opts; fi
+    for edit in 'd' 's/@sha256:[0-9a-f]*/:latest/' 's/@sha256:[0-9a-f]*/@sha256:abcd/'; do
+      sed "/^          $input:/$edit" "$tmp/clean.yml" >"$tmp/bad.yaml"
+      if out="$(main "$tmp/bad.yaml" 2>&1)" || ! grep -q "docker/setup-$action-action requires" <<<"$out"; then
+        echo "FAIL: $action pin defect ($edit) was not caught: $out" >&2
+        return 1
+      fi
+    done
+  done
+
+  # A valid first pin cannot excuse a second override, even another pin.
+  # YAML double quotes decode the last fixture's \n as a driver-opts line break.
+  local pinned="image=moby/buildkit@sha256:$digest" floating="image=moby/buildkit:latest" other opts
+  printf -v other 'image=moby/buildkit@sha256:%064d' 2
+  for opts in "$pinned,$floating" "$floating,$pinned" "$pinned\\n$other"; do
+    sed '/^          driver-opts:/d' "$tmp/clean.yml" >"$tmp/bad.yaml"
+    printf '          driver-opts: "%s"\n' "$opts" >>"$tmp/bad.yaml"
+    if out="$(main "$tmp/bad.yaml" 2>&1)" || ! grep -q 'docker/setup-buildx-action requires' <<<"$out"; then
+      echo "FAIL: duplicate BuildKit images ($opts) were not caught: $out" >&2
+      return 1
+    fi
+  done
 
   echo "self-test passed: a clean fixture passes, each rule fails on its own defect, and an empty enumeration is refused"
 }

@@ -3,7 +3,8 @@
 
 import { AreaGate } from '@/components/AreaUnavailable';
 import { AREA } from '@/lib/capabilities';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useEffect } from 'react';
+import { useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import { Ban, Power, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { PageShell } from '@/components/ui/page-shell';
@@ -21,6 +22,7 @@ import { TenantSettingsPanel } from '@/routes/admin/tenants/TenantSettingsPanel'
 import { TenantSsoPanel } from '@/routes/admin/tenants/TenantSsoPanel';
 import { TenantMfaPanel } from '@/routes/admin/tenants/TenantMfaPanel';
 import { TenantDeletionPanel } from './TenantDeletionPanel';
+import { tenantName } from './TenantName';
 import { TenantAiModelsPanel } from '@/routes/admin/tenants/TenantAiModelsPanel';
 import { TierPill } from '@/components/tiers/TierPill';
 
@@ -46,6 +48,12 @@ function TenantDetail() {
   const { data: tenants, loading, error } = useQuery(listTenants, [version]);
 
   const tenant = tenants?.find((t) => t.token === token) ?? null;
+  const name = tenantName(tenant ?? { token });
+  const setBreadcrumb = useOutletContext<((name?: string) => void) | null>();
+  useEffect(() => {
+    setBreadcrumb?.(name);
+    return () => setBreadcrumb?.(undefined);
+  }, [name, setBreadcrumb]);
 
   // Gate the spinner and error on the FIRST load only (no data yet). Saving reloads this
   // query, and useQuery re-enters `loading` on every refetch while keeping the prior
@@ -81,8 +89,8 @@ function TenantDetail() {
       await setTenantEnabled(tenant.token, !tenant.enabled);
       toast(
         tenant.enabled
-          ? t('tenantDisabledToast', { token: tenant.token })
-          : t('tenantEnabledToast', { token: tenant.token }),
+          ? t('tenantDisabledToast', { name })
+          : t('tenantEnabledToast', { name }),
       );
       reload();
     } catch (err) {
@@ -94,7 +102,9 @@ function TenantDetail() {
     if (
       !(await confirm({
         title: t('deleteTenantTitle'),
-        description: t('deleteTenantConfirm', { token: tenant.token }),
+        description: (
+          <span className="wrap-anywhere">{t('deleteTenantConfirm', { name, token: tenant.token })}</span>
+        ),
         confirmLabel: t('delete'),
       }))
     )
@@ -105,8 +115,8 @@ function TenantDetail() {
       // means it was already deleted — not that it is missing.
       toast(
         ok
-          ? t('tenantDeletedToast', { token: tenant.token })
-          : t('tenantAlreadyDeletedToast', { token: tenant.token }),
+          ? t('tenantDeletedToast', { name })
+          : t('tenantAlreadyDeletedToast', { name }),
       );
       navigate('/admin/tenants');
     } catch (err) {
@@ -120,11 +130,8 @@ function TenantDetail() {
 
   return (
     <PageShell
-      // The display name is the title; its token rides on the same line as a copyable
-      // chip, and the tier + enabled state sit below as badges (a tenant can be unnamed,
-      // so fall back to the token as the title too).
-      title={tenant.name || tenant.token}
-      titleAdornment={tenant.name ? <CopyToken value={tenant.token} /> : undefined}
+      title={name}
+      titleAdornment={<CopyToken value={tenant.token} />}
       description={
         <div className="flex items-center gap-2">
           <TierPill label={tenant.tier.token} color={tenant.tier.color} />
@@ -158,6 +165,7 @@ function TenantDetail() {
         <div className="mb-6">
           <TenantSsoPanel
             tenant={tenant.token}
+            name={tenant.name}
             enforced={tenant.ssoEnforced}
             onChanged={reload}
           />
@@ -167,6 +175,7 @@ function TenantDetail() {
         <div className="mb-6">
           <TenantMfaPanel
             tenant={tenant.token}
+            name={tenant.name}
             required={tenant.mfaRequired}
             byTier={tenant.mfaRequiredByTier}
             onChanged={reload}
@@ -176,8 +185,8 @@ function TenantDetail() {
       <TenantForm
         tenant={tenant}
         onConflict={reload}
-        onDone={(m) => {
-          toast(m);
+        onDone={() => {
+          toast(t('tenantUpdatedToast', { name }));
           reload();
         }}
         effectiveSettingsPanel={<TenantSettingsPanel tenant={tenant} />}

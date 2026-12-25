@@ -60,8 +60,8 @@ func concludeDoctor(out, errOut io.Writer, rep bootstrap.DoctorReport, asJSON bo
 
 var doctorCmd = &cobra.Command{
 	Use:   "doctor",
-	Short: "Check the automation area's boundary on an instance (Preview)",
-	Long: `Preview. Read the automation area's boundary from the cluster and say, check by check, whether
+	Short: "Check the automation area's boundary on an instance",
+	Long: `Read the automation area's boundary from the cluster and say, check by check, whether
 it holds. The area signs in to the database as a login of its own, mounts a reduced configuration
 document, and holds no broker credential; each of those is a fact about objects the install wrote.
 

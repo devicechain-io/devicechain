@@ -8,16 +8,25 @@
 // takes the ready-made runtime from the package's one Vite-only entry rather than writing
 // the dialect itself.
 //
-// 🔴 THE FENCE EDITOR READS THIS TOO, and that is deliberate. routes/geofences/FenceMap.tsx
-// drives its own MapLibre instance (a fence is drawn, not rendered from a dashboard
-// definition) and needs the same worker URL. It used to carry its own copy of the
-// `?worker&url` import; two copies of a bundler incantation in one app is one copy too
-// many, and the failure when they drift is a map that renders nothing.
+// Standalone console maps use this same runtime so the map worker is emitted once.
 
 import { viteMapRuntime } from '@devicechain/widgets/vite';
 
 /**
- * Installed once, at the top of the tree, by TenantProvider — and reused by the fence
- * editor for its standalone MapLibre instance.
+ * Installed once by TenantProvider for dashboard maps and used by the standalone loader.
  */
 export const MAP_RUNTIME = viteMapRuntime;
+
+let mapLibrePromise: Promise<typeof import('maplibre-gl')> | undefined;
+
+/** Load the renderer and its CSS only when a standalone map mounts. */
+export function loadMapLibre() {
+  mapLibrePromise ??= Promise.all([
+    import('maplibre-gl'),
+    MAP_RUNTIME.loadStyles?.(),
+  ]).then(([mod]) => {
+    mod.setWorkerUrl(MAP_RUNTIME.workerUrl);
+    return mod;
+  });
+  return mapLibrePromise;
+}

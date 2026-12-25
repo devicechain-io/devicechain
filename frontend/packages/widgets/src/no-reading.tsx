@@ -19,6 +19,11 @@ export function Explained({ kind, message }: { kind: 'unbound' | 'forbidden'; me
   return <WidgetEmptyState kind={kind} detail={message} />;
 }
 
+// An alarm widget with no device chosen.
+export function UnboundAlarmEmpty() {
+  return <WidgetEmptyState kind="unbound" />;
+}
+
 // The empty state of a level widget: its own configuration problem when it has one (the author's fix
 // comes first), else the explained absence of a reading.
 export function LevelEmptyFor({ reading, reason }: { reading: LevelReading; reason: string | undefined }) {

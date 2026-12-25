@@ -110,7 +110,12 @@ func (rc *RosterConsumer) handle(ctx context.Context, msg messaging.Message) {
 		ctx2 = ctx
 	}
 	if err := rc.Hold.RunCtx(ctx2, msgctx, []messaging.Message{msg}, func(c context.Context) error {
-		return rc.Api.DeviceRosterChanged(c, ev.DeviceToken, ev.Enabled)
+		if ev.Enabled {
+			return withSyncProgress(msg, func() error {
+				return rc.Api.DeviceRosterChanged(c, ev.DeviceToken, true)
+			})
+		}
+		return rc.Api.DeviceRosterChanged(c, ev.DeviceToken, false)
 	}); err != nil {
 		rc.retryOrDrop(msgctx, msg, ev.DeviceToken, err)
 		return
@@ -118,12 +123,11 @@ func (rc *RosterConsumer) handle(ctx context.Context, msg messaging.Message) {
 	msg.Ack()
 }
 
-// retryOrDrop leaves a transiently failed fact unacked for redelivery, or dead-letters and acks it
-// once the redelivery cap is reached. A deleted tenant is settled where it stands (messaging.Dispose).
+// retryOrDrop leaves a transiently failed fact unacked for redelivery. At the cap it
+// tries to dead-letter before acking. An erased tenant is settled where it stands.
 func (rc *RosterConsumer) retryOrDrop(ctx context.Context, msg messaging.Message, token string, err error) {
 	lossCtx := log.With().Str("device", token).Logger().WithContext(ctx)
 	d, _ := rc.dead.Settle(lossCtx, msg, err, deadletter.Exhausted{
-		Lost:      "LOST device-roster fact: it could be neither applied nor dead-lettered.",
 		Summary:   "a device-roster fact could not be applied after every delivery attempt",
 		Reference: token, MaxPayload: maxDeadLetterPayload,
 	})

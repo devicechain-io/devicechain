@@ -368,30 +368,30 @@ func fleetContraRecorded(db *gorm.DB, ids []uint) (map[uint]bool, error) {
 	return out, nil
 }
 
-// fleetRecordPurgedContrasOnTx runs in retention's transaction, under the reversal's own fence, just before
+// fleetPurgedContras runs in retention's transaction, under the reversal's own fence, just before
 // a chunk of its lines is deleted: every applied contra in the chunk becomes a REVERSED event on the line it
 // restored, in the same transaction, so there is no moment at which neither record exists.
-func fleetRecordPurgedContrasOnTx(tx *gorm.DB, op *FleetOperation, lineIDs []uint) error {
+func fleetPurgedContras(tx *gorm.DB, op *FleetOperation, lineIDs []uint) ([]FleetOperationEvent, error) {
 	if !op.ReversalOf.Valid || len(lineIDs) == 0 {
-		return nil
+		return nil, nil
 	}
 	var contras []FleetOperationLine
 	if err := tx.Select("id", "reverses_line_id").Where("id IN ? AND posting = ? AND reverses_line_id IS NOT NULL", lineIDs, FleetPostingPosted).
 		Find(&contras).Error; err != nil {
-		return err
+		return nil, err
 	}
 	if len(contras) == 0 {
-		return nil
+		return nil, nil
 	}
 	at, err := fleetMaintenanceNow(tx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	events := make([]FleetOperationEvent, len(contras))
 	for i, c := range contras {
 		events[i] = FleetOperationEvent{OperationId: op.ReversalOf.Int64, LineId: c.ReversesLineId, At: at, Kind: fleetEventReversed}
 	}
-	return tx.CreateInBatches(&events, fleetLinesPerInsert).Error
+	return events, nil
 }
 
 // fleetReversalOriginal reads a reversal request's original and answers the normalized request.
@@ -406,7 +406,8 @@ func (api *Api) fleetReversalOriginal(ctx context.Context, req *FleetReversalReq
 	if err != nil {
 		return nil, err
 	}
-	if orig == nil {
+	// A hidden original must look absent before normalization can name its kind.
+	if orig == nil || checkFleetOTARead(ctx, orig) != nil {
 		return nil, gorm.ErrRecordNotFound
 	}
 	return normalizeFleetReversal(req, orig)
@@ -739,7 +740,7 @@ func fleetRevisionsChangedKey(db *gorm.DB, devID uint, key string, from sql.Null
 // FleetOperationByID reads one operation of the caller's tenant, or nil.
 func (api *Api) FleetOperationByID(ctx context.Context, id int64) (*FleetOperation, error) {
 	var op FleetOperation
-	err := api.RDB.DB(ctx).First(&op, id).Error
+	err := fleetVisibleOperations(ctx, api.RDB.DB(ctx)).First(&op, id).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
@@ -752,7 +753,7 @@ func (api *Api) FleetOperationByID(ctx context.Context, id int64) (*FleetOperati
 // FleetReversalsOf lists the reversals of an operation, oldest first.
 func (api *Api) FleetReversalsOf(ctx context.Context, op *FleetOperation) ([]FleetOperation, error) {
 	out := make([]FleetOperation, 0)
-	err := api.RDB.DB(ctx).Where("reversal_of = ?", op.ID).Order("id").Find(&out).Error
+	err := fleetVisibleOperations(ctx, api.RDB.DB(ctx)).Where("reversal_of = ?", op.ID).Order("id").Find(&out).Error
 	return out, err
 }
 

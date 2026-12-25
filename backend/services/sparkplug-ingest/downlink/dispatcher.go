@@ -40,6 +40,7 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/transport"
@@ -141,8 +142,8 @@ type Source interface {
 	Commands() config.SourceCommands
 	Locate(token string) (host.CommandTarget, bool)
 	LookupMetric(target host.CommandTarget, name string) (host.MetricRef, error)
-	PublishMetric(ctx context.Context, ref host.MetricRef, value any, beforeWire func(host.CommandWire) error) (host.CommandWire, error)
-	PublishRebirth(ctx context.Context, target host.CommandTarget, beforeWire func(host.CommandWire) error) (host.CommandWire, error)
+	PublishMetric(ctx context.Context, ref host.MetricRef, value any, beforeWire func(host.CommandWire) error, begin ...host.CommandBegin) (host.CommandWire, error)
+	PublishRebirth(ctx context.Context, target host.CommandTarget, beforeWire func(host.CommandWire) error, begin ...host.CommandBegin) (host.CommandWire, error)
 	BreakerState() host.BreakerState
 	SessionUp() bool
 	SetCommandHooks(h host.CommandHooks)
@@ -219,6 +220,10 @@ type Dispatcher struct {
 	store     AwaitingStore
 	metrics   Metrics
 	pacer     *core.ReadPacer
+	handoffs  *dispatchHandoffs
+
+	// Fixed at construction. CD decides which tenants can claim.
+	fenceClaims bool
 
 	tenantDeleted func(string) bool
 	now           func() time.Time
@@ -302,6 +307,8 @@ func New(rdr Reader, responses cmddownlink.ResponseWriter, fetcher Fetcher, clai
 		opts.SweepEvery = defaultSweepEvery
 	}
 	d := &Dispatcher{
+		fenceClaims: control.Enforced,
+
 		reader: rdr, responses: responses, fetcher: fetcher, claimer: claimer, parker: parker, store: store,
 		metrics: metrics, pacer: opts.ReadPacer, tenantDeleted: opts.TenantDeleted, now: opts.Now,
 		progressEvery: opts.ProgressEvery, sweepEvery: opts.SweepEvery, workers: opts.Workers,
@@ -601,7 +608,8 @@ type job struct {
 
 	// nonce is the dispatch a response quotes: the envelope's until the claim, the claim's after.
 	nonce   string
-	claimed bool
+	handoff *dispatchAttempt
+	shadow  *shadowPermit
 	msg     *messaging.Message // nil for a drained command: its fate rides its command-delivery row
 
 	src    Source
@@ -610,6 +618,8 @@ type job struct {
 	// parkedBack is set once the row has been handed back to command-delivery (or the attempt was
 	// made): a drain must stop there, or it would claim the same row again at once.
 	parkedBack bool
+	// retry asks the drain for another turn: a reservation was lost, not the node.
+	retry bool
 }
 
 func (j *job) settle(d *Dispatcher) {
@@ -637,7 +647,7 @@ type plan struct {
 // ---- the live path: gates 4-15 ----
 
 func (d *Dispatcher) live(ctx context.Context, w work) {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || !d.dispatchAvailable(w.tenant) {
 		return // evicted before it started: unacked, redelivered to the next leader
 	}
 	j := &job{
@@ -718,7 +728,7 @@ func (d *Dispatcher) live(ctx context.Context, w work) {
 	}
 	// 10. Confirm the claim. It returns the CURRENT nonce; a lost claim means the dispatch this
 	// envelope names is gone (re-armed, answered, cancelled, expired), and nothing is sent.
-	nonce, won, err := d.claimer.ClaimDispatch(ctx, j.tenant, j.token, j.nonce)
+	nonce, won, err := d.claimLive(ctx, j)
 	if err != nil {
 		if ctx.Err() == nil {
 			d.count(ResultClaimFailed)
@@ -733,7 +743,7 @@ func (d *Dispatcher) live(ctx context.Context, w work) {
 		d.Drain(j.tenant, j.device) // the usual cause is a re-arm to PARKED, which waits for a wake
 		return
 	}
-	j.nonce, j.claimed = nonce, true
+	j.nonce = nonce
 	d.send(ctx, j, p)
 }
 
@@ -779,7 +789,7 @@ func (d *Dispatcher) parkLive(ctx context.Context, j *job, why string) {
 // ---- the wake drain: gates 6-15 on a claimed row ----
 
 func (d *Dispatcher) drain(ctx context.Context, k deviceKey) {
-	if d.tenantDeleted(k.tenant) {
+	if d.tenantDeleted(k.tenant) || !d.dispatchAvailable(k.tenant) {
 		return
 	}
 	for {
@@ -822,7 +832,7 @@ func (d *Dispatcher) drain(ctx context.Context, k deviceKey) {
 				// server has already expired simply loses it (counted as a lost claim).
 			}
 			// 10. Claim. markCommandSent returns the nonce of the dispatch it creates.
-			nonce, claimed, err := d.claimer.Claim(ctx, k.tenant, c.Token)
+			nonce, claimed, err := d.claimWake(ctx, j)
 			if err != nil {
 				if ctx.Err() == nil {
 					d.count(ResultClaimFailed)
@@ -838,7 +848,7 @@ func (d *Dispatcher) drain(ctx context.Context, k deviceKey) {
 			}
 			won++
 			d.count(ResultDrained)
-			j.nonce, j.claimed = nonce, true
+			j.nonce = nonce
 			// A reboot is never parked or carried over a birth: it is refused here, before any other
 			// gate, with its own reason.
 			if j.name == CommandReboot {
@@ -864,6 +874,9 @@ func (d *Dispatcher) drain(ctx context.Context, k deviceKey) {
 				continue
 			}
 			d.send(ctx, j, p)
+			if j.retry {
+				d.retryDrain(ctx, k) // no birth will wake this one: the node is there, the authorization was not
+			}
 			if j.parkedBack {
 				return // the send handed the row back (session down, record not written)
 			}
@@ -896,6 +909,9 @@ func (d *Dispatcher) retryDrain(ctx context.Context, k deviceKey) {
 // refuseClaimed answers a claimed command UNSENT.
 func (d *Dispatcher) refuseClaimed(j *job, result string, reason Reason, text string) {
 	d.count(result)
+	if j.handoff != nil {
+		d.settleUnsent(j, errors.New(text))
+	}
 	_ = d.respondRefused(j, reason, text)
 	j.settle(d)
 }
@@ -904,6 +920,13 @@ func (d *Dispatcher) refuseClaimed(j *job, result string, reason Reason, text st
 // of its own: it runs after the term may have ended.
 func (d *Dispatcher) parkClaimed(j *job) {
 	j.parkedBack = true
+	if j.handoff != nil {
+		d.settleUnsent(j, host.ErrNotBorn)
+		d.mu.Lock()
+		d.parkedNotBorn[deviceKey{j.tenant, j.device}] = struct{}{}
+		d.mu.Unlock()
+		return
+	}
 	pctx, cancel := context.WithTimeout(context.Background(), bgTimeout)
 	defer cancel()
 	parked, err := d.parker.Park(pctx, j.tenant, j.token, j.nonce)
@@ -1228,6 +1251,9 @@ func (d *Dispatcher) send(ctx context.Context, j *job, p plan) {
 		// In the mirror BEFORE the bytes are on the wire: a node that answers at once must find
 		// the entry it is answering.
 		d.addEntry(d.newEntry(j.tenant, a, j.src))
+		if j.shadow != nil {
+			j.shadow.startBy = a.Deadline
+		}
 		return nil
 	}
 	undo := func() {
@@ -1243,22 +1269,65 @@ func (d *Dispatcher) send(ctx context.Context, j *job, p plan) {
 	}
 
 	var err error
+	var begin []host.CommandBegin
+	shadowBegun := false
+	if j.handoff != nil {
+		begin = []host.CommandBegin{func(w host.CommandWire) (host.CommandPermit, error) {
+			return d.beginHandoff(ctx, j, w)
+		}}
+	} else if j.shadow != nil {
+		begin = []host.CommandBegin{func(host.CommandWire) (host.CommandPermit, error) {
+			shadowBegun = true
+			return j.shadow, nil
+		}}
+	}
 	// 14. Publish QoS 0, retain false, on the session the Client holds. If the node's table moved
 	// while the record was being written, the record is retracted and the command is asked again
 	// against the new table (it is re-resolved by name there); a node that keeps moving is refused.
 	for attempt := 0; ; attempt++ {
 		switch p.kind {
 		case KindRebirth:
-			_, err = j.src.PublishRebirth(ctx, p.target, hook)
+			_, err = j.src.PublishRebirth(ctx, p.target, hook, begin...)
 		default:
-			_, err = j.src.PublishMetric(ctx, p.ref, p.value, hook)
+			_, err = j.src.PublishMetric(ctx, p.ref, p.value, hook, begin...)
 		}
-		if !errors.Is(err, host.ErrTableMoved) {
+		if !errors.Is(err, host.ErrTableMoved) ||
+			p.kind == KindRebirth || // the node already re-birthed: this request is moot, not replanned
+			j.handoff != nil && j.handoff.beginCalled ||
+			shadowBegun {
 			break
 		}
 		undo()
 		if attempt >= 2 {
 			d.refuseClaimed(j, ResultRefusedMetric, ReasonNodeRebirthing, fmt.Sprintf("the node %s kept re-birthing while the command was being recorded", p.target))
+			return
+		}
+		if j.shadow != nil {
+			// The replacement table needs a new record and a fresh claim.
+			next, won, err := d.claimLive(ctx, j)
+			if err != nil || !won {
+				if err != nil {
+					d.count(ResultClaimFailed)
+				} else {
+					d.count(ResultClaimLost)
+					j.settle(d)
+				}
+				// Stop a drain here. Neither failure authorizes an answer
+				// or park on the prior nonce.
+				j.parkedBack, j.retry = true, true
+				return
+			}
+			j.nonce = next
+		}
+	}
+	if j.handoff != nil {
+		// The record goes first: once the settlement gives the row back, a window that ends on a
+		// record left behind would time out a command that is queued again.
+		var unknown *host.PublishIndeterminateError
+		if err != nil && !errors.As(err, &unknown) {
+			undo()
+		}
+		if !d.finishHandoff(j, err) {
 			return
 		}
 	}
@@ -1312,6 +1381,12 @@ func (d *Dispatcher) failedSend(ctx context.Context, j *job, p plan, undo func()
 	}
 	var before *host.BeforeWireError
 	switch {
+	case j.handoff != nil && (errors.Is(err, host.ErrCommandAuthorization) || errors.Is(err, host.ErrTableMoved)):
+		// The send right was refused or ran out, or the node re-birthed after the begin. Nothing
+		// was published and nothing is wrong with the command, so it is not answered: the
+		// settlement gave the row back. The envelope's dispatch is spent, so its message is acked.
+		j.parkedBack, j.retry = true, true
+		j.settle(d)
 	case errors.As(err, &indeterminate):
 		// The outcome is unknown: the bytes may have reached the node, so this is NOT "not sent".
 		// The record STAYS, in the bucket and in memory, armed: it is the only account of what may
@@ -1333,6 +1408,8 @@ func (d *Dispatcher) failedSend(ctx context.Context, j *job, p plan, undo func()
 		// Not sent (the record could not be written, the session is down, or the table is not
 		// there): back to PARKED, to try again at the next birth. A reboot is never parked.
 		d.handBack(j)
+	case errors.Is(err, host.ErrTableMoved):
+		d.refuseClaimed(j, ResultRefusedMetric, ReasonNodeRebirthing, err.Error())
 	case errors.Is(err, host.ErrBreakerOpen):
 		d.refuseClaimed(j, ResultRefusedBreaker, ReasonBrokerRefused, msgBreaker)
 	case errors.Is(err, host.ErrMetricUnknown):

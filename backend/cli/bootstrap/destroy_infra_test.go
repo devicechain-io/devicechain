@@ -32,10 +32,11 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 )
 
-// stubLiveInstanceInfrastructure replaces the cluster probe behind the empty-state
-// refusal with a fixed answer.
+// stubLiveInstanceInfrastructure gives destroy a cluster with no executor
+// operations and a fixed answer for the empty-state probe.
 func stubLiveInstanceInfrastructure(t *testing.T, found []string) {
 	t.Helper()
+	stubExecutorClients(t, executorTestDynamic(), fake.NewClientset(), nil)
 	orig := probeLiveInstanceInfrastructure
 	t.Cleanup(func() { probeLiveInstanceInfrastructure = orig })
 	probeLiveInstanceInfrastructure = func(context.Context, string, string) ([]string, error) {
@@ -283,6 +284,7 @@ func TestDestroyRefusesAnEmptyStateBeforeChangingAnything(t *testing.T) {
 }
 
 func TestWithoutStateNeverAsksWhetherTheStateIsEmpty(t *testing.T) {
+	stubExecutorClients(t, executorTestDynamic(), fake.NewClientset(), nil)
 	fakeHome(t)
 	unreachableKubeContext(t)
 	writeRecord(t, InstanceRecord{Instance: "acme", Provider: "local", Cluster: "c", KubeContext: "kind-c", Managed: true})

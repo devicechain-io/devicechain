@@ -25,31 +25,32 @@ dcctl [command]
 * [dcctl backup](#dcctl-backup)	 - Export instance streams and blobs, or inspect a local backup set
 * [dcctl bootstrap](#dcctl-bootstrap)	 - Bootstrap a DeviceChain instance
 * [dcctl broker](#dcctl-broker)	 - Message broker operations
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 * [dcctl config-schema](#dcctl-config-schema)	 - Print this release's instance configuration JSON Schema
 * [dcctl dead-letters](#dcctl-dead-letters)	 - Inspect work the platform accepted and then gave up on
 * [dcctl destroy](#dcctl-destroy)	 - Destroy a DeviceChain instance
 * [dcctl device](#dcctl-device)	 - Act as a device
 * [dcctl disable-area](#dcctl-disable-area)	 - Turn off an area-bound functional area on a running instance, keeping its data
-* [dcctl doctor](#dcctl-doctor)	 - Check the automation area's boundary on an instance (Preview)
+* [dcctl doctor](#dcctl-doctor)	 - Check the automation area's boundary on an instance
 * [dcctl enable-area](#dcctl-enable-area)	 - Turn on a functional area on a running instance
 * [dcctl events](#dcctl-events)	 - Inspect a tenant's events
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
-* [dcctl fleet-manager](#dcctl-fleet-manager)	 - Preview. Install or remove the observation-only fleet manager on a management cluster
+* [dcctl fleet-manager](#dcctl-fleet-manager)	 - Manage the fleet observer and prepare provider identities
 * [dcctl ha](#dcctl-ha)	 - Inspect an instance's high-availability posture
 * [dcctl install](#dcctl-install)	 - Prepare a cluster for DeviceChain instances
 * [dcctl instances](#dcctl-instances)	 - Inspect the DeviceChain instances on this machine
-* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+* [dcctl intent](#dcctl-intent)	 - Read and change tenant intents
 * [dcctl preflight](#dcctl-preflight)	 - Check local prerequisites for installing a cluster
 * [dcctl presence](#dcctl-presence)	 - Inspect and repair device presence
 * [dcctl product](#dcctl-product)	 - Export, plan and apply a tenant's product as files
 * [dcctl relationship](#dcctl-relationship)	 - Add, list and remove typed entity relationships
 * [dcctl resgen](#dcctl-resgen)	 - Generate configuration resources
 * [dcctl restore](#dcctl-restore)	 - Verify a backup and print a restore plan, or restore its object store
-* [dcctl rollout-fence](#dcctl-rollout-fence)	 - Preview. Inspect an instance's protocol floors
+* [dcctl rollout-fence](#dcctl-rollout-fence)	 - Inspect an instance's protocol floors
 * [dcctl secrets](#dcctl-secrets)	 - Inspect and verify instance secret material
-* [dcctl setup](#dcctl-setup)	 - Preview. Guided set-up: a cluster, then an instance on it
+* [dcctl setup](#dcctl-setup)	 - Guided set-up: a cluster, then an instance on it
 * [dcctl sim](#dcctl-sim)	 - Create and drive DeviceChain simulations
+* [dcctl tenant](#dcctl-tenant)	 - Manage tenants on an instance
 * [dcctl tenant-deletion](#dcctl-tenant-deletion)	 - Check whether a deleted tenant's data is established as erased
 * [dcctl test](#dcctl-test)	 - Run rule unit tests against a tenant's detection rules
 * [dcctl upgrade](#dcctl-upgrade)	 - Move a live instance onto a released version
@@ -654,51 +655,51 @@ dcctl broker reconcile <instance> [flags]
 
 ## dcctl bulk-change {#dcctl-bulk-change}
 
-Preview. Plan, run and inspect device bulk changes
+Plan, run and inspect device bulk changes
 
 ### Synopsis
 
-Preview. Plan, run and inspect device bulk changes. Commands that sign in as a tenant member require --tenant, --email and --password. See each evidence command for offline verification and the instance operator's sign-in.
+Plan, run and inspect device bulk changes. Commands that sign in as a tenant member require --tenant, --email and --password. See each evidence command for offline verification and the instance operator's sign-in.
 
 The commands probe this instance for support. The deprecated dcctl fleet-op readiness alias keeps working and prints a one-line deprecation notice to stderr.
 
 ### Options
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
-* [dcctl bulk-change abort](#dcctl-bulk-change-abort)	 - Preview. Abort a bulk change
-* [dcctl bulk-change create](#dcctl-bulk-change-create)	 - Preview. Create a device bulk change
-* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Preview. Export, verify and publish trust for signed bulk-change evidence
-* [dcctl bulk-change lines](#dcctl-bulk-change-lines)	 - Preview. List every page of a bulk change's lines
-* [dcctl bulk-change pause](#dcctl-bulk-change-pause)	 - Preview. Pause a bulk change
-* [dcctl bulk-change plan](#dcctl-bulk-change-plan)	 - Preview. Plan a device bulk change
-* [dcctl bulk-change readiness](#dcctl-bulk-change-readiness)	 - Preview. Report whether this instance can run bulk changes
-* [dcctl bulk-change resolve](#dcctl-bulk-change-resolve)	 - Preview. Resolve ambiguous lines of a bulk change as confirmed or failed
-* [dcctl bulk-change resume](#dcctl-bulk-change-resume)	 - Preview. Resume a paused bulk change within its approved contract
-* [dcctl bulk-change reverse](#dcctl-bulk-change-reverse)	 - Preview. Preview or create the reversal of a DISPATCHED or ABORTED bulk change
-* [dcctl bulk-change start](#dcctl-bulk-change-start)	 - Preview. Start a reviewed READY bulk change
-* [dcctl bulk-change state](#dcctl-bulk-change-state)	 - Preview. Count the devices of a snapshot or a group by their state
-* [dcctl bulk-change status](#dcctl-bulk-change-status)	 - Preview. Inspect dispatch and evidence for a bulk change
+* [dcctl bulk-change abort](#dcctl-bulk-change-abort)	 - Abort a bulk change
+* [dcctl bulk-change create](#dcctl-bulk-change-create)	 - Create a device bulk change
+* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Export, verify and publish trust for signed bulk-change evidence
+* [dcctl bulk-change lines](#dcctl-bulk-change-lines)	 - List every page of a bulk change's lines
+* [dcctl bulk-change pause](#dcctl-bulk-change-pause)	 - Pause a bulk change
+* [dcctl bulk-change plan](#dcctl-bulk-change-plan)	 - Plan a device bulk change
+* [dcctl bulk-change readiness](#dcctl-bulk-change-readiness)	 - Report whether this instance can run bulk changes
+* [dcctl bulk-change resolve](#dcctl-bulk-change-resolve)	 - Resolve ambiguous lines of a bulk change as confirmed or failed
+* [dcctl bulk-change resume](#dcctl-bulk-change-resume)	 - Resume a paused bulk change within its approved contract
+* [dcctl bulk-change reverse](#dcctl-bulk-change-reverse)	 - Preview or create the reversal of a DISPATCHED or ABORTED bulk change
+* [dcctl bulk-change start](#dcctl-bulk-change-start)	 - Start a reviewed READY bulk change
+* [dcctl bulk-change state](#dcctl-bulk-change-state)	 - Count the devices of a snapshot or a group by their state
+* [dcctl bulk-change status](#dcctl-bulk-change-status)	 - Inspect dispatch and evidence for a bulk change
 
 ## dcctl bulk-change abort {#dcctl-bulk-change-abort}
 
-Preview. Abort a bulk change
+Abort a bulk change
 
 ### Synopsis
 
-Preview. Abort a bulk change.
+Abort a bulk change.
 
 Pause stops new posts until resume. Abort cancels unposted lines permanently; posted lines keep settling. A fence timeout is reported as an error.
 
@@ -709,33 +710,33 @@ dcctl bulk-change abort TOKEN [flags]
 ### Options
 
 ```
-  -o, --output string   Preview. Output format: table or json (default "table")
+  -o, --output string   Output format: table or json (default "table")
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change create {#dcctl-bulk-change-create}
 
-Preview. Create a device bulk change
+Create a device bulk change
 
 ### Synopsis
 
-Preview. Create a device bulk change.
+Create a device bulk change.
 
 Use --kind config.set and --key with either --value and --type or --unset. For --kind facets.set, supply a declared device facet key, its type and a nonblank value.
 Targets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.
@@ -749,77 +750,77 @@ dcctl bulk-change create [flags]
 ### Options
 
 ```
-      --ambiguity-threshold int    Preview. Positive ambiguous line count that pauses dispatch; omitted on create: no limit
-      --device stringArray         Preview. Device token; repeat for each device, preserving order
-      --devices-file string        Preview. UTF-8 file containing one device token per nonempty line
-      --failure-threshold int      Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit
-      --key string                 Preview. Declared SHARED key (required)
-      --kind string                Preview. Change kind: config.set or facets.set (required)
-      --max-posts-per-second int   Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
-      --name string                Preview. Display name; defaults to the bulk change token
-  -o, --output string              Preview. Output format: table or json (default "table")
-      --settle-deadline string     Preview. Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h (default "24h")
-      --token string               Preview. Idempotency token; defaults to the input-derived SHA-256
-      --type string                Preview. Value type: STRING, LONG, DOUBLE, BOOLEAN or JSON
-      --unset[=true|false]         Preview. Remove the key instead of setting a value
-      --value string               Preview. Value as text; use with --type, including for an empty value
+      --ambiguity-threshold int    Positive ambiguous line count that pauses dispatch; omitted on create: no limit
+      --device stringArray         Device token; repeat for each device, preserving order
+      --devices-file string        UTF-8 file containing one device token per nonempty line
+      --failure-threshold int      Positive failed/refused line count that pauses dispatch; omitted on create: no limit
+      --key string                 Declared SHARED key (required)
+      --kind string                Change kind: config.set, or facets.set (Preview) (required)
+      --max-posts-per-second int   Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
+      --name string                Display name; defaults to the bulk change token
+  -o, --output string              Output format: table or json (default "table")
+      --settle-deadline string     Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h (default "24h")
+      --token string               Idempotency token; defaults to the input-derived SHA-256
+      --type string                Value type: STRING, LONG, DOUBLE, BOOLEAN or JSON
+      --unset[=true|false]         Remove the key instead of setting a value
+      --value string               Value as text; use with --type, including for an empty value
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change evidence {#dcctl-bulk-change-evidence}
 
-Preview. Export, verify and publish trust for signed bulk-change evidence
+Export, verify and publish trust for signed bulk-change evidence
 
 ### Synopsis
 
-Preview. A bulk change's evidence is one signed file: what the instance recorded about the change, captured from one consistent view and signed with the instance's evidence key.
+A bulk change's evidence is one signed file: what the instance recorded about the change, captured from one consistent view and signed with the instance's evidence key.
 
 An auditor verifies it offline with verify, against the instance's public trust document and issuer ID, which the instance operator hands over through a channel of their own (trust).
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
-* [dcctl bulk-change evidence export](#dcctl-bulk-change-evidence-export)	 - Preview. Download one bulk change's signed evidence file
-* [dcctl bulk-change evidence initialize](#dcctl-bulk-change-evidence-initialize)	 - Preview. Instance operator: create the instance's evidence issuer
-* [dcctl bulk-change evidence trust](#dcctl-bulk-change-evidence-trust)	 - Preview. Instance operator: write the instance's public evidence trust document
-* [dcctl bulk-change evidence verify](#dcctl-bulk-change-evidence-verify)	 - Preview. Verify an evidence file offline against trusted public keys
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
+* [dcctl bulk-change evidence export](#dcctl-bulk-change-evidence-export)	 - Download one bulk change's signed evidence file
+* [dcctl bulk-change evidence initialize](#dcctl-bulk-change-evidence-initialize)	 - Instance operator: create the instance's evidence issuer
+* [dcctl bulk-change evidence trust](#dcctl-bulk-change-evidence-trust)	 - Instance operator: write the instance's public evidence trust document
+* [dcctl bulk-change evidence verify](#dcctl-bulk-change-evidence-verify)	 - Verify an evidence file offline against trusted public keys
 
 ## dcctl bulk-change evidence export {#dcctl-bulk-change-evidence-export}
 
-Preview. Download one bulk change's signed evidence file
+Download one bulk change's signed evidence file
 
 ### Synopsis
 
-Preview. Download one bulk change's signed evidence file to --out.
+Download one bulk change's signed evidence file to --out.
 
 Requires --tenant, --email and --password for a whole-tenant member with device:read and fleet:export-evidence, and an instance reached over HTTPS (--tls). The file is written to --out only once it has arrived complete and names this tenant and change; a failed download leaves --out as it was. Verify it with dcctl bulk-change evidence verify.
 
@@ -830,33 +831,33 @@ dcctl bulk-change evidence export TOKEN [flags]
 ### Options
 
 ```
-      --out string   Preview. File to write the evidence to (required)
+      --out string   File to write the evidence to (required)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Preview. Export, verify and publish trust for signed bulk-change evidence
+* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Export, verify and publish trust for signed bulk-change evidence
 
 ## dcctl bulk-change evidence initialize {#dcctl-bulk-change-evidence-initialize}
 
-Preview. Instance operator: create the instance's evidence issuer
+Instance operator: create the instance's evidence issuer
 
 ### Synopsis
 
-Preview. Create the instance's evidence issuer and its first signing key, and print the issuer ID. Until this has run, every evidence download is refused. Running it again changes nothing and prints the same ID. Requires --email and --password for an instance operator identity holding settings:write, and HTTPS (--tls). It selects no tenant.
+Create the instance's evidence issuer and its first signing key, and print the issuer ID. Until this has run, every evidence download is refused. Running it again changes nothing and prints the same ID. Requires --email and --password for an instance operator identity holding settings:write, and HTTPS (--tls). It selects no tenant.
 
 ```
 dcctl bulk-change evidence initialize [flags]
@@ -865,27 +866,27 @@ dcctl bulk-change evidence initialize [flags]
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Preview. Export, verify and publish trust for signed bulk-change evidence
+* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Export, verify and publish trust for signed bulk-change evidence
 
 ## dcctl bulk-change evidence trust {#dcctl-bulk-change-evidence-trust}
 
-Preview. Instance operator: write the instance's public evidence trust document
+Instance operator: write the instance's public evidence trust document
 
 ### Synopsis
 
-Preview. Write the instance's public evidence trust document to --out and print its issuer ID. Requires --email and --password for an instance operator identity holding settings:read, and HTTPS (--tls). It selects no tenant.
+Write the instance's public evidence trust document to --out and print its issuer ID. Requires --email and --password for an instance operator identity holding settings:read, and HTTPS (--tls). It selects no tenant.
 
 Hand the document and the issuer ID to auditors through a channel of your own. Write it again, and hand it over again, after any evidence key is activated, retired or revoked, and after a restore.
 
@@ -896,33 +897,33 @@ dcctl bulk-change evidence trust [flags]
 ### Options
 
 ```
-      --out string   Preview. File to write the trust document to (required)
+      --out string   File to write the trust document to (required)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Preview. Export, verify and publish trust for signed bulk-change evidence
+* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Export, verify and publish trust for signed bulk-change evidence
 
 ## dcctl bulk-change evidence verify {#dcctl-bulk-change-evidence-verify}
 
-Preview. Verify an evidence file offline against trusted public keys
+Verify an evidence file offline against trusted public keys
 
 ### Synopsis
 
-Preview. Verify an evidence file offline. Reads only local files and never contacts an instance.
+Verify an evidence file offline. Reads only local files and never contacts an instance.
 
 Requires --trust (the instance's public trust document), --issuer (its evidence issuer ID) and --tenant (the tenant the file must belong to): take all three from the instance operator, not from the file. --change, when given, must be the file's bulk change token.
 
@@ -935,35 +936,35 @@ dcctl bulk-change evidence verify FILE [flags]
 ### Options
 
 ```
-      --change string   Preview. Expected bulk change token, if known
-      --issuer string   Preview. Expected evidence issuer ID, from the instance operator (required)
-      --trust string    Preview. Trusted public key document from the instance operator (required)
+      --change string   Expected bulk change token, if known
+      --issuer string   Expected evidence issuer ID, from the instance operator (required)
+      --trust string    Trusted public key document from the instance operator (required)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Preview. Export, verify and publish trust for signed bulk-change evidence
+* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Export, verify and publish trust for signed bulk-change evidence
 
 ## dcctl bulk-change lines {#dcctl-bulk-change-lines}
 
-Preview. List every page of a bulk change's lines
+List every page of a bulk change's lines
 
 ### Synopsis
 
-Preview. List every page of a bulk change's lines.
+List every page of a bulk change's lines.
 
 Filter by posting or settlement. JSON includes the full line evidence; CSV quotes embedded commas, quotes and newlines.
 
@@ -974,36 +975,36 @@ dcctl bulk-change lines TOKEN [flags]
 ### Options
 
 ```
-      --devices-file string   Preview. Original UTF-8 device input file to join by ordinal; erased identifiers stay erased
-  -o, --output string         Preview. Output format: table, json or csv (default "table")
-      --posting string        Preview. Filter by posting state, for example POSTED
-      --settlement string     Preview. Filter by settlement state, for example AMBIGUOUS
+      --devices-file string   Original UTF-8 device input file to join by ordinal; erased identifiers stay erased
+  -o, --output string         Output format: table, json or csv (default "table")
+      --posting string        Filter by posting state, for example POSTED
+      --settlement string     Filter by settlement state, for example AMBIGUOUS
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change pause {#dcctl-bulk-change-pause}
 
-Preview. Pause a bulk change
+Pause a bulk change
 
 ### Synopsis
 
-Preview. Pause a bulk change.
+Pause a bulk change.
 
 Pause stops new posts until resume. Abort cancels unposted lines permanently; posted lines keep settling. A fence timeout is reported as an error.
 
@@ -1014,33 +1015,33 @@ dcctl bulk-change pause TOKEN [flags]
 ### Options
 
 ```
-  -o, --output string   Preview. Output format: table or json (default "table")
+  -o, --output string   Output format: table or json (default "table")
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change plan {#dcctl-bulk-change-plan}
 
-Preview. Plan a device bulk change
+Plan a device bulk change
 
 ### Synopsis
 
-Preview. Plan a device bulk change.
+Plan a device bulk change.
 
 Use --kind config.set and --key with either --value and --type or --unset. For --kind facets.set, supply a declared device facet key, its type and a nonblank value.
 Targets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.
@@ -1054,46 +1055,46 @@ dcctl bulk-change plan [flags]
 ### Options
 
 ```
-      --ambiguity-threshold int    Preview. Positive ambiguous line count that pauses dispatch; omitted on create: no limit
-      --device stringArray         Preview. Device token; repeat for each device, preserving order
-      --devices-file string        Preview. UTF-8 file containing one device token per nonempty line
-      --failure-threshold int      Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit
-      --key string                 Preview. Declared SHARED key (required)
-      --kind string                Preview. Change kind: config.set or facets.set (required)
-      --max-posts-per-second int   Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
-      --name string                Preview. Display name; defaults to the bulk change token
-  -o, --output string              Preview. Output format: table or json (default "table")
-      --settle-deadline string     Preview. Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h (default "24h")
-      --token string               Preview. Idempotency token; defaults to the input-derived SHA-256
-      --type string                Preview. Value type: STRING, LONG, DOUBLE, BOOLEAN or JSON
-      --unset[=true|false]         Preview. Remove the key instead of setting a value
-      --value string               Preview. Value as text; use with --type, including for an empty value
+      --ambiguity-threshold int    Positive ambiguous line count that pauses dispatch; omitted on create: no limit
+      --device stringArray         Device token; repeat for each device, preserving order
+      --devices-file string        UTF-8 file containing one device token per nonempty line
+      --failure-threshold int      Positive failed/refused line count that pauses dispatch; omitted on create: no limit
+      --key string                 Declared SHARED key (required)
+      --kind string                Change kind: config.set, or facets.set (Preview) (required)
+      --max-posts-per-second int   Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
+      --name string                Display name; defaults to the bulk change token
+  -o, --output string              Output format: table or json (default "table")
+      --settle-deadline string     Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h (default "24h")
+      --token string               Idempotency token; defaults to the input-derived SHA-256
+      --type string                Value type: STRING, LONG, DOUBLE, BOOLEAN or JSON
+      --unset[=true|false]         Remove the key instead of setting a value
+      --value string               Value as text; use with --type, including for an empty value
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change readiness {#dcctl-bulk-change-readiness}
 
-Preview. Report whether this instance can run bulk changes
+Report whether this instance can run bulk changes
 
 ### Synopsis
 
-Preview. Report the writer protocol version, fresh database enforcement state,
+Report the writer protocol version, fresh database enforcement state,
 executable operation kinds and orphaned device attribute and generation rows in your tenant.
 Requires fleet:operate; scoped members are refused.
 
@@ -1104,7 +1105,10 @@ config.set as executable. In v1.9 enforcement is not installed and no kind is ex
 the command exits non-zero.
 If the orphan count cannot be read the command reports the error and exits non-zero. The query
 is an expensive diagnostic (it counts rows); run it when you need the answer, do not poll it.
-Use -o json for the four facts as JSON.
+Use -o json for JSON output. The bulk-change command includes driverProtocol and
+kindAvailability when the server provides them. The deprecated dcctl fleet-op readiness
+alias uses the original readiness query and reports only protocolVersion, enforcement,
+executableKinds and orphanedAttributeRows.
 
 ```
 dcctl bulk-change readiness [flags]
@@ -1113,33 +1117,33 @@ dcctl bulk-change readiness [flags]
 ### Options
 
 ```
-  -o, --output string   Preview. Output format: table or json (default "table")
+  -o, --output string   Output format: table or json (default "table")
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change resolve {#dcctl-bulk-change-resolve}
 
-Preview. Resolve ambiguous lines of a bulk change as confirmed or failed
+Resolve ambiguous lines of a bulk change as confirmed or failed
 
 ### Synopsis
 
-Preview. Resolve ambiguous lines of a bulk change as confirmed or failed.
+Resolve ambiguous lines of a bulk change as confirmed or failed.
 
 Select lines with --ordinals or every ambiguous line with --all-ambiguous. Lines that are not ambiguous are left unchanged.
 A note of 1 to 1000 characters records why. The verdict is a person's, not device evidence: a later report that contradicts it sets the line's evidence flag.
@@ -1152,37 +1156,37 @@ dcctl bulk-change resolve TOKEN [flags]
 ### Options
 
 ```
-      --all-ambiguous[=true|false]   Preview. Resolve every ambiguous line instead of selecting ordinals
-      --note string                  Preview. Why, from 1 to 1000 characters (required)
-      --ordinals ints                Preview. Positions of the lines to resolve, starting at 1
-  -o, --output string                Preview. Output format: table or json (default "table")
-      --verdict string               Preview. Verdict: confirmed or failed (required)
+      --all-ambiguous[=true|false]   Resolve every ambiguous line instead of selecting ordinals
+      --note string                  Why, from 1 to 1000 characters (required)
+      --ordinals ints                Positions of the lines to resolve, starting at 1
+  -o, --output string                Output format: table or json (default "table")
+      --verdict string               Verdict: confirmed or failed (required)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change resume {#dcctl-bulk-change-resume}
 
-Preview. Resume a paused bulk change within its approved contract
+Resume a paused bulk change within its approved contract
 
 ### Synopsis
 
-Preview. Resume a paused bulk change within its approved contract.
+Resume a paused bulk change within its approved contract.
 
 Omitted limits remain unchanged. Without --contract-digest, the client asks the server for a resume preview and uses its digest. A wider contract is refused in this release.
 
@@ -1193,37 +1197,37 @@ dcctl bulk-change resume TOKEN [flags]
 ### Options
 
 ```
-      --ambiguity-threshold int    Preview. Positive ambiguous line count that pauses dispatch; omitted on create: no limit
-      --contract-digest string     Preview. Reviewed server contract digest; default: request a server resume preview
-      --failure-threshold int      Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit
-      --max-posts-per-second int   Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
-  -o, --output string              Preview. Output format: table or json (default "table")
+      --ambiguity-threshold int    Positive ambiguous line count that pauses dispatch; omitted on create: no limit
+      --contract-digest string     Reviewed server contract digest; default: request a server resume preview
+      --failure-threshold int      Positive failed/refused line count that pauses dispatch; omitted on create: no limit
+      --max-posts-per-second int   Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
+  -o, --output string              Output format: table or json (default "table")
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change reverse {#dcctl-bulk-change-reverse}
 
-Preview. Preview or create the reversal of a DISPATCHED or ABORTED bulk change
+Preview or create the reversal of a DISPATCHED or ABORTED bulk change
 
 ### Synopsis
 
-Preview. Preview or create the reversal of a DISPATCHED or ABORTED bulk change.
+Preview or create the reversal of a DISPATCHED or ABORTED bulk change.
 
 A reversal is a new bulk change that puts back, line by line, the value each device held before the original.
 Without --create nothing is written: the server reports how many lines would be reversed, how many changed after the original was applied, how many were erased, already reversed or never applied, and the digests.
@@ -1238,43 +1242,43 @@ dcctl bulk-change reverse TOKEN [flags]
 ### Options
 
 ```
-      --ambiguity-threshold int         Preview. Positive ambiguous line count that pauses dispatch; omitted on create: no limit
-      --create[=true|false]             Preview. Create the reversal in READY; without it nothing is written
-      --failure-threshold int           Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit
-      --max-posts-per-second int        Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
-      --name string                     Preview. Display name; defaults to the reversal token
-      --ordinals ints                   Preview. Positions of the original's lines to reverse, starting at 1; default: every applied line
-  -o, --output string                   Preview. Output format: table or json (default "table")
-      --override-changed[=true|false]   Preview. Apply every selected line even where the value changed after the original; needs a recent second factor
-      --override-ordinals ints          Preview. Apply these lines even where the value changed after the original; needs a recent second factor
-      --settle-deadline string          Preview. Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h (default "24h")
-      --token string                    Preview. Token of the reversal, unique within the tenant (required)
+      --ambiguity-threshold int         Positive ambiguous line count that pauses dispatch; omitted on create: no limit
+      --create[=true|false]             Create the reversal in READY; without it nothing is written
+      --failure-threshold int           Positive failed/refused line count that pauses dispatch; omitted on create: no limit
+      --max-posts-per-second int        Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
+      --name string                     Display name; defaults to the reversal token
+      --ordinals ints                   Positions of the original's lines to reverse, starting at 1; default: every applied line
+  -o, --output string                   Output format: table or json (default "table")
+      --override-changed[=true|false]   Apply every selected line even where the value changed after the original; needs a recent second factor
+      --override-ordinals ints          Apply these lines even where the value changed after the original; needs a recent second factor
+      --settle-deadline string          Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h (default "24h")
+      --token string                    Token of the reversal, unique within the tenant (required)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change start {#dcctl-bulk-change-start}
 
-Preview. Start a reviewed READY bulk change
+Start a reviewed READY bulk change
 
 ### Synopsis
 
-Preview. Start a reviewed READY bulk change.
+Start a reviewed READY bulk change.
 
 Present --contract-digest exactly as returned by the server after reviewing its contract. The client never computes an approval digest.
 
@@ -1285,34 +1289,34 @@ dcctl bulk-change start TOKEN [flags]
 ### Options
 
 ```
-      --contract-digest string   Preview. Exact server contract digest you reviewed (required)
-  -o, --output string            Preview. Output format: table or json (default "table")
+      --contract-digest string   Exact server contract digest you reviewed (required)
+  -o, --output string            Output format: table or json (default "table")
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change state {#dcctl-bulk-change-state}
 
-Preview. Count the devices of a snapshot or a group by their state
+Count the devices of a snapshot or a group by their state
 
 ### Synopsis
 
-Preview. Count the devices of a snapshot or a group by their state.
+Count the devices of a snapshot or a group by their state.
 
 Name the devices with --snapshot (a fleet target snapshot's token) or --group (a device group's
 token, read as it is now; --group-version pins a published version of a dynamic group).
@@ -1338,38 +1342,38 @@ dcctl bulk-change state [flags]
 ### Options
 
 ```
-      --by string           Preview. What to count by: config-sync or device-type (default "config-sync")
-      --first int           Preview. Maximum number of values listed, from 1 to 200 (default 50)
-      --group string        Preview. Token of the device group to count
-      --group-version int   Preview. Published version of a dynamic --group; default: the active version
-  -o, --output string       Preview. Output format: table or json (default "table")
-      --snapshot string     Preview. Token of the fleet target snapshot to count
+      --by string           What to count by: config-sync or device-type (default "config-sync")
+      --first int           Maximum number of values listed, from 1 to 200 (default 50)
+      --group string        Token of the device group to count
+      --group-version int   Published version of a dynamic --group; default: the active version
+  -o, --output string       Output format: table or json (default "table")
+      --snapshot string     Token of the fleet target snapshot to count
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl bulk-change status {#dcctl-bulk-change-status}
 
-Preview. Inspect dispatch and evidence for a bulk change
+Inspect dispatch and evidence for a bulk change
 
 ### Synopsis
 
-Preview. Inspect dispatch and evidence for a bulk change.
+Inspect dispatch and evidence for a bulk change.
 
 Exit 0 only for DISPATCHED with CLOSED evidence, 3 for PAUSED, 4 for ABORTED, and 1 for other states or errors. DISPATCHED with OPEN evidence is still awaiting verdicts.
 --watch polls until completion, pause, abort or interruption. JSON watch output is one object per line.
@@ -1381,26 +1385,26 @@ dcctl bulk-change status TOKEN [flags]
 ### Options
 
 ```
-  -o, --output string        Preview. Output format: table or json (default "table")
-      --watch[=true|false]   Preview. Wait for DISPATCHED+CLOSED, pause or abort; interrupt to stop waiting
+  -o, --output string        Output format: table or json (default "table")
+      --watch[=true|false]   Wait for DISPATCHED+CLOSED, pause or abort; interrupt to stop waiting
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. identity email (required when signing in)
-  -h, --help[=true|false]   Preview. help for bulk changes
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. identity password (required when signing in)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant token (required for tenant operations and offline evidence verification)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        identity email (required when signing in)
+  -h, --help[=true|false]   help for bulk changes
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     identity password (required when signing in)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 
 ## dcctl config-schema {#dcctl-config-schema}
 
@@ -1506,7 +1510,7 @@ dcctl dead-letters list [flags]
       --pages int           how many pages to fetch before stopping (default 4)
       --since string        only records from this RFC3339 time onward (e.g. 2026-09-04T00:00:00Z)
       --source string       only records written by this functional area
-  -t, --tenant string       only this tenant's records
+  -t, --tenant string       only this tenant's records (ID or visible name)
 ```
 
 ### Options inherited from parent commands
@@ -1656,7 +1660,7 @@ dcctl device credentials DEVICE_TOKEN [flags]
       --page-size int32         maximum entries per list (default 100)
       --password string         password for the tenant identity
   -s, --server string           instance host for platform API calls (default "localhost")
-  -t, --tenant string           tenant that owns the device
+  -t, --tenant string           tenant ID or visible name of the device owner
       --tls[=true|false]        use HTTPS for platform endpoints (default true)
 ```
 
@@ -1804,7 +1808,7 @@ dcctl device token-quarantine <token> [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     password for the tenant identity
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant that owns the token
+  -t, --tenant string       tenant ID or visible name of the token owner
       --tls[=true|false]    use HTTPS for platform endpoints (default true)
 ```
 
@@ -1820,7 +1824,7 @@ Turn off an area-bound functional area on a running instance, keeping its data
 
 Takes one functional area out of an instance that is already running, and keeps
 its data. In this release it works only for an area that is bound to its own database
-login and its own mint credential — automation (a Preview) — because such an area keeps
+login and its own mint credential — automation — because such an area keeps
 its rows in a schema of its own that nothing else serves, and that a tenant purge still
 clears while the area is off. Any other area is refused, and the refusal says why: an
 enabled area may hold data, and taking it out of the deployment would leave that data with
@@ -1897,11 +1901,11 @@ dcctl disable-area <provider> <instance> <area> [flags]
 
 ## dcctl doctor {#dcctl-doctor}
 
-Check the automation area's boundary on an instance (Preview)
+Check the automation area's boundary on an instance
 
 ### Synopsis
 
-Preview. Read the automation area's boundary from the cluster and say, check by check, whether
+Read the automation area's boundary from the cluster and say, check by check, whether
 it holds. The area signs in to the database as a login of its own, mounts a reduced configuration
 document, and holds no broker credential; each of those is a fact about objects the install wrote.
 
@@ -1988,10 +1992,9 @@ Turn on a functional area on a running instance
 
 ### Synopsis
 
-Deploys one or more functional areas on an instance that is already running —
-for example outbound-connectors, ai-inference, mcp or automation (a Preview) on
-an instance bootstrapped with the default profile. It is the day-2 form of
-'dcctl bootstrap --enable-area'.
+Deploys one or more functional areas on a running instance. For example,
+you can add outbound-connectors, ai-inference, mcp or automation to an instance
+set up with the default profile. At bootstrap, use 'dcctl bootstrap --enable-area'.
 
 The area names are checked against the area catalog before anything touches the
 cluster, and the instance's resulting area set is checked for unmet dependencies
@@ -2016,15 +2019,17 @@ named is already declared and the instance's last run ended Ready, nothing is
 changed. When the last run did not end Ready, it applies the instance again,
 which finishes an earlier enable-area that stopped part of the way.
 
-Some areas need configuration before they do useful work — ai-inference needs a
-model provider registered by an administrator, for example, and automation (a
-Preview) answers only a holder of intent:read, which no role grants by default.
-Enabling the area deploys it; it does not configure it.
+Some areas need configuration after deployment. An administrator must register
+a model provider for ai-inference. Reading intents requires intent:read, which
+no built-in role grants. Intent management and observation are covered by the
+versioning policy, which also covers opting in to the automation area and using
+its automationInfo query. Intent promotion review and activation remain in
+Preview. Intent activation is unavailable in v2.0.
 
 To take an area out again, see 'dcctl disable-area'. It is limited to the areas
-that keep their data in a schema of their own (automation, a Preview); every other
-area stays, because an enabled area may hold data, and taking it out of the
-deployment would leave that data with nothing serving it.
+that keep their data in a schema of their own. Automation is the only area
+that meets this condition today. Every other area stays, because it may hold data,
+and removing it would leave that data with nothing serving it.
 
 ```
 dcctl enable-area <provider> <instance> <area> [<area>...] [flags]
@@ -2350,6 +2355,26 @@ Remove the executor, leaving instances and resource definitions
 
 Preview: the executor is installed and verified but executes no operations in this release
 
+Stop dispatch and revoke requester access first. --force can refuse only unstarted
+protocol 1 or 2 requests. Wait for active work to finish. For newer protocols use
+the matching dcctl, even if the operation appears terminal.
+
+If the executor is permanently gone, a cluster administrator can recover.
+Disable restarts. Verify that the old holder, provider processes, hooks and
+database work have stopped. Fence the node if necessary. Lease expiry alone
+cannot prove this.
+
+Save kubectl get instanceoperation NAME -o yaml and verify the UID, instance and
+checkpoint. Reconcile Helm history, workloads, credentials and infrastructure
+state with the matching release. Complete any handback of the latest verified
+state. Never clear custody by hand.
+
+Settle the request with that release. Only for an orphan verified safe to retire,
+archive the evidence and delete the operation through the Kubernetes API with
+the saved UID and resourceVersion as preconditions. Stop if either changed.
+For a stranded lock, run dcctl instances reclaim and confirm the stopped holder.
+Then retry.
+
 ```
 dcctl executor unenroll [flags]
 ```
@@ -2357,7 +2382,7 @@ dcctl executor unenroll [flags]
 ### Options
 
 ```
-      --force[=true|false]   mark non-terminal operations Refused/Unenrolled even when no executor is enrolled, then remove any enrolled executor
+      --force[=true|false]   mark unstarted protocol 1 or 2 requests Refused/Unenrolled even without enrollment, then remove any enrolled executor
   -h, --help[=true|false]    help for unenroll
 ```
 
@@ -2373,49 +2398,52 @@ dcctl executor unenroll [flags]
 
 ## dcctl fleet-manager {#dcctl-fleet-manager}
 
-Preview. Install or remove the observation-only fleet manager on a management cluster
+Manage the fleet observer and prepare provider identities
 
 ### Synopsis
 
-Preview. The fleet manager runs on a management cluster and, in this release, is
-observation-only: it records that a fleet manager exists on the cluster and observes that
-record. It holds no credentials, writes nothing, and does not create, change or remove any
-DeviceChain instance. It is separate from the operator that dcctl install manages.
-
-The command, its flags and its output are Preview and may change in a minor release.
+The observer workload is observation-only. It watches the FleetManager
+record on the management cluster. It holds no provider credentials and writes nothing.
+The provider commands can write to provider databases and Secrets. Neither the
+observer nor those commands change a managed DeviceChain instance.
 
 ### Options
 
 ```
   -h, --help[=true|false]     help for fleet-manager
-      --kube-context string   Preview. kube-context of the management cluster (required)
-      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
 ```
 
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
-* [dcctl fleet-manager install](#dcctl-fleet-manager-install)	 - Preview. Install the fleet manager, or upgrade the one this command installed
-* [dcctl fleet-manager uninstall](#dcctl-fleet-manager-uninstall)	 - Preview. Remove the fleet manager, keeping its CustomResourceDefinition and namespace
+* [dcctl fleet-manager install](#dcctl-fleet-manager-install)	 - Install or upgrade the fleet observer
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+* [dcctl fleet-manager uninstall](#dcctl-fleet-manager-uninstall)	 - Remove the fleet manager, keeping its CustomResourceDefinition and namespace
 
 ## dcctl fleet-manager install {#dcctl-fleet-manager-install}
 
-Preview. Install the fleet manager, or upgrade the one this command installed
+Install or upgrade the fleet observer
 
 ### Synopsis
 
-Preview. The fleet manager runs on a management cluster and, in this release, is
-observation-only: it records that a fleet manager exists on the cluster and observes that
-record. It holds no credentials, writes nothing, and does not create, change or remove any
-DeviceChain instance. It is separate from the operator that dcctl install manages.
-
-The command, its flags and its output are Preview and may change in a minor release.
+The observer workload is observation-only. It watches the FleetManager
+record on the management cluster. It holds no provider credentials and writes nothing.
+The provider commands can write to provider databases and Secrets. Neither the
+observer nor those commands change a managed DeviceChain instance.
 
 Installs the devicechain-fleet chart carried in this dcctl as the Helm release devicechain-fleet:
 the FleetManager CustomResourceDefinition, the cluster's FleetManager record, and one replica of
 this release's operator image in its fleet-manager mode, pinned by the digest the release
-published. Re-running it upgrades the same release; it refuses a release in another namespace,
-one it did not install, one with an operation in progress, and a downgrade.
+published. Re-running it upgrades the same observer. It refuses another namespace,
+an unrecognized chart, an operation in progress or a downgrade.
+
+dcctl treats an identical observer installed directly with Helm as its own.
+Run one command at a time. Pause automation until Helm finishes.
+An open provider request or provider revision blocks observer changes.
+For a Helm-managed provider, keep using helm upgrade with your provider values file.
+See https://docs.devicechain.io/deployment/fleet-manager#rerun
 
 ```
 dcctl fleet-manager install [flags]
@@ -2424,40 +2452,811 @@ dcctl fleet-manager install [flags]
 ### Options
 
 ```
-      --dry-run[=true|false]   Preview. check the cluster and render the release without changing anything
+      --dry-run[=true|false]   check the cluster and render the release without changing anything
   -h, --help[=true|false]      help for install
-      --image-digest string    Preview. sha256 digest pinning --image-tag
-      --image-tag string       Preview. operator image tag to install instead of this dcctl's release (for a development build)
-      --registry string        Preview. registry to pull the operator image from, for a mirror (default: the published registry)
+      --image-digest string    sha256 digest pinning --image-tag
+      --image-tag string       operator image tag to install instead of this dcctl's release (for a development build)
+      --registry string        registry to pull the operator image from, for a mirror (default: the published registry)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --kube-context string   Preview. kube-context of the management cluster (required)
-      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
 ```
 
 ### SEE ALSO
 
-* [dcctl fleet-manager](#dcctl-fleet-manager)	 - Preview. Install or remove the observation-only fleet manager on a management cluster
+* [dcctl fleet-manager](#dcctl-fleet-manager)	 - Manage the fleet observer and prepare provider identities
 
-## dcctl fleet-manager uninstall {#dcctl-fleet-manager-uninstall}
+## dcctl fleet-manager provider {#dcctl-fleet-manager-provider}
 
-Preview. Remove the fleet manager, keeping its CustomResourceDefinition and namespace
+Preview. Manage provider identities and project grants
 
 ### Synopsis
 
-Preview. The fleet manager runs on a management cluster and, in this release, is
-observation-only: it records that a fleet manager exists on the cluster and observes that
-record. It holds no credentials, writes nothing, and does not create, change or remove any
-DeviceChain instance. It is separate from the operator that dcctl install manages.
+Preview. The observer workload is observation-only. These commands write provider databases and Secrets, the provider identity realm and project grants. Bootstrap alone leaves browser sign-in off. Use provider install to enable browser sign-in and provider upgrade to update a dcctl-managed console. Managed instances are unchanged.
 
-The command, its flags and its output are Preview and may change in a minor release.
+### Options
+
+```
+  -h, --help[=true|false]   help for provider
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager](#dcctl-fleet-manager)	 - Manage the fleet observer and prepare provider identities
+* [dcctl fleet-manager provider bootstrap](#dcctl-fleet-manager-provider-bootstrap)	 - Preview. Seed the provider client and a disabled first account
+* [dcctl fleet-manager provider create](#dcctl-fleet-manager-provider-create)	 - Preview. Create a provider account pending enrollment
+* [dcctl fleet-manager provider disable](#dcctl-fleet-manager-provider-disable)	 - Preview. Disable a provider account and invalidate its sessions and grants
+* [dcctl fleet-manager provider enroll](#dcctl-fleet-manager-provider-enroll)	 - Preview. Enroll a provider account with a new password and TOTP
+* [dcctl fleet-manager provider finalize](#dcctl-fleet-manager-provider-finalize)	 - Preview. Grant the first enrolled administrator project access once
+* [dcctl fleet-manager provider grant](#dcctl-fleet-manager-provider-grant)	 - Preview. Grant one project permission to an exact identity
+* [dcctl fleet-manager provider install](#dcctl-fleet-manager-provider-install)	 - Preview. Install and verify the provider console
+* [dcctl fleet-manager provider plan](#dcctl-fleet-manager-provider-plan)	 - Preview. Validate the public plan and show its target and realm digests
+* [dcctl fleet-manager provider recover](#dcctl-fleet-manager-provider-recover)	 - Preview. Require fresh password and MFA enrollment after loss of access
+* [dcctl fleet-manager provider regrant](#dcctl-fleet-manager-provider-regrant)	 - Preview. Approve one reviewed external permission held in quarantine after restore
+* [dcctl fleet-manager provider reset](#dcctl-fleet-manager-provider-reset)	 - Preview. Reset credentials and require fresh enrollment
+* [dcctl fleet-manager provider resolve](#dcctl-fleet-manager-provider-resolve)	 - Preview. Show a provider account's current incarnation
+* [dcctl fleet-manager provider restore](#dcctl-fleet-manager-provider-restore)	 - Preview. Verify paired provider backups and restore offline
+* [dcctl fleet-manager provider resume](#dcctl-fleet-manager-provider-resume)	 - Preview. Continue an interrupted provider bootstrap
+* [dcctl fleet-manager provider revoke](#dcctl-fleet-manager-provider-revoke)	 - Preview. Revoke one project permission from an exact identity
+* [dcctl fleet-manager provider revoke-all](#dcctl-fleet-manager-provider-revoke-all)	 - Preview. Invalidate all sessions and grants for a provider account
+* [dcctl fleet-manager provider revoke-session](#dcctl-fleet-manager-provider-revoke-session)	 - Preview. Revoke one session after rollout completes. Use revoke-all during upgrades
+* [dcctl fleet-manager provider rotate](#dcctl-fleet-manager-provider-rotate)	 - Preview. Rotate a provider credential during a sign-in outage
+* [dcctl fleet-manager provider uninstall](#dcctl-fleet-manager-provider-uninstall)	 - Preview. Return the provider console release to observer only
+* [dcctl fleet-manager provider upgrade](#dcctl-fleet-manager-provider-upgrade)	 - Preview. Upgrade a dcctl-managed provider console
+
+## dcctl fleet-manager provider bootstrap {#dcctl-fleet-manager-provider-bootstrap}
+
+Preview. Seed the provider client and a disabled first account
+
+```
+dcctl fleet-manager provider bootstrap [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for bootstrap
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --temporary-file string    Preview. File with the one-time enrollment password
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider create {#dcctl-fleet-manager-provider-create}
+
+Preview. Create a provider account pending enrollment
+
+```
+dcctl fleet-manager provider create [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for create
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --subject string           Preview. Exact principal or external subject
+      --temporary-file string    Preview. File with the one-time enrollment password
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider disable {#dcctl-fleet-manager-provider-disable}
+
+Preview. Disable a provider account and invalidate its sessions and grants
+
+```
+dcctl fleet-manager provider disable [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for disable
+      --incarnation string       Preview. Exact built-in incarnation from resolve
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider enroll {#dcctl-fleet-manager-provider-enroll}
+
+Preview. Enroll a provider account with a new password and TOTP
+
+### Synopsis
+
+Preview. Enroll over a private port-forward to a ready provider identity pod.
+Use the public plan and the customer CA for the issuer. You need permission to
+read the cluster UID, list pods and forward ports. No operator Secret is needed.
+
+Use a private, unrecorded terminal. Passwords and codes are read without echo.
+The TOTP key and recovery codes appear once on the terminal unless you choose
+new files in a private directory. Windows supports terminal mode only.
+
+The temporary password lasts 15 minutes. Restarting before confirmation replaces
+the pending key. Use fresh output paths. If confirmation is interrupted, keep
+the authenticator and try signing in with the new password and a fresh code
+when available. Ask the operator to compare the incarnation from provider resolve
+before and after enrollment or arrange provider recover. Grants are separate.
+
+```
+dcctl fleet-manager provider enroll [flags]
+```
+
+### Options
+
+```
+      --builtin-ca string       Preview. Customer CA bundle for the issuer (PEM)
+  -h, --help[=true|false]       help for enroll
+      --plan string             Preview. Path to the public provider JSON plan
+      --recovery-file string    Preview. New private file for recovery codes (0600)
+      --seed-file string        Preview. New private file for the TOTP key (0600)
+      --subject string          Preview. Exact provider email
+      --temporary-file string   Preview. Private temporary password file (0400 or 0600)
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider finalize {#dcctl-fleet-manager-provider-finalize}
+
+Preview. Grant the first enrolled administrator project access once
+
+```
+dcctl fleet-manager provider finalize [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for finalize
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider grant {#dcctl-fleet-manager-provider-grant}
+
+Preview. Grant one project permission to an exact identity
+
+```
+dcctl fleet-manager provider grant [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for grant
+      --incarnation string       Preview. Exact built-in incarnation from resolve
+      --issuer string            Preview. Exact configured issuer
+      --passphrase-file string   Preview. Escrow passphrase file
+      --permission string        Preview. inventory:read, adoption:plan or adoption:accept
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider install {#dcctl-fleet-manager-provider-install}
+
+Preview. Install and verify the provider console
+
+### Synopsis
+
+Preview. Check the public provider plan, stamped release and management cluster.
+With --dry-run, render each Helm phase and report outstanding prerequisites
+without writing to the cluster or disk. A credential helper named in your
+kubeconfig runs as usual and can write its own cache or messages.
+Otherwise prepare the databases and trust Secrets, verify adoption isolation
+and start the private workloads. Complete provider enroll and provider finalize
+separately. Repeat install with the same request and escrow to verify every
+endpoint, publish the issuer and console routes and confirm Gateway HTTPS.
+The installer records ownership and progress in the observer namespace.
+Retry with the original request. A live retry withdraws acknowledged routes
+from interrupted publication before checking installation prerequisites.
+
+After provider uninstall, use a new request ID and the original escrow and trust files.
+After offline restore, reuse the restore request ID. Omit --temporary-file in both cases.
+Install verifies retained state privately and requires fresh sign-in.
+
+Exit status: 0 when the console is published and verified, 20 when the private
+workloads are ready and the first operator has to enroll and be finalized, 1 for
+every other result. With status 20 the only line on standard output is
+"provider-install-outcome: awaiting-enrollment".
+
+For a Helm-managed provider, keep using helm upgrade with your provider values file.
+See https://docs.devicechain.io/deployment/fleet-manager#rerun
+
+```
+dcctl fleet-manager provider install [flags]
+```
+
+### Options
+
+```
+      --builtin-ca string                    Preview. Path to the built-in issuer CA bundle
+      --console-ca string                    Preview. Path to the independent console CA bundle
+      --dry-run[=true|false]                 Preview. Check prerequisites and render each phase without changing anything
+      --escrow string                        Preview. Fleet root-key escrow file
+      --external-ca string                   Preview. Path to the external issuer CA bundle
+      --external-pins string                 Preview. Path to the external OIDC endpoint and callback pins
+  -h, --help[=true|false]                    help for install
+      --passphrase-file string               Preview. Escrow passphrase file
+      --plan string                          Preview. Path to the public provider JSON plan
+      --replace-pending-trust[=true|false]   Preview. Correct console trust for this request only while both databases are empty and pending
+      --request string                       Preview. Unique operation ID, reused only for a retry
+      --temporary-file string                Preview. File with the one-time enrollment password
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider plan {#dcctl-fleet-manager-provider-plan}
+
+Preview. Validate the public plan and show its target and realm digests
+
+```
+dcctl fleet-manager provider plan [flags]
+```
+
+### Options
+
+```
+  -h, --help[=true|false]   help for plan
+      --plan string         Preview. Path to the public provider JSON plan
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider recover {#dcctl-fleet-manager-provider-recover}
+
+Preview. Require fresh password and MFA enrollment after loss of access
+
+```
+dcctl fleet-manager provider recover [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for recover
+      --incarnation string       Preview. Exact built-in incarnation from resolve
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --subject string           Preview. Exact principal or external subject
+      --temporary-file string    Preview. File with the one-time enrollment password
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider regrant {#dcctl-fleet-manager-provider-regrant}
+
+Preview. Approve one reviewed external permission held in quarantine after restore
+
+```
+dcctl fleet-manager provider regrant [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for regrant
+      --issuer string            Preview. Exact configured issuer
+      --passphrase-file string   Preview. Escrow passphrase file
+      --permission string        Preview. inventory:read, adoption:plan or adoption:accept
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider reset {#dcctl-fleet-manager-provider-reset}
+
+Preview. Reset credentials and require fresh enrollment
+
+```
+dcctl fleet-manager provider reset [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for reset
+      --incarnation string       Preview. Exact built-in incarnation from resolve
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --subject string           Preview. Exact principal or external subject
+      --temporary-file string    Preview. File with the one-time enrollment password
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider resolve {#dcctl-fleet-manager-provider-resolve}
+
+Preview. Show a provider account's current incarnation
+
+```
+dcctl fleet-manager provider resolve [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for resolve
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider restore {#dcctl-fleet-manager-provider-restore}
+
+Preview. Verify paired provider backups and restore offline
+
+### Synopsis
+
+Restore both databases from the same marked recovery point before running this command.
+Use a fresh cluster, the authorized plan and the original escrow. Reuse one request ID
+for retries and the subsequent provider install. Review revocations and quarantined
+grants before publishing. See https://docs.devicechain.io/deployment/fleet-provider-databases#backup-and-restore
+
+```
+dcctl fleet-manager provider restore [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for restore
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider resume {#dcctl-fleet-manager-provider-resume}
+
+Preview. Continue an interrupted provider bootstrap
+
+```
+dcctl fleet-manager provider resume [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for resume
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --temporary-file string    Preview. File with the one-time enrollment password
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider revoke {#dcctl-fleet-manager-provider-revoke}
+
+Preview. Revoke one project permission from an exact identity
+
+```
+dcctl fleet-manager provider revoke [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for revoke
+      --incarnation string       Preview. Exact built-in incarnation from resolve
+      --issuer string            Preview. Exact configured issuer
+      --passphrase-file string   Preview. Escrow passphrase file
+      --permission string        Preview. inventory:read, adoption:plan or adoption:accept
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider revoke-all {#dcctl-fleet-manager-provider-revoke-all}
+
+Preview. Invalidate all sessions and grants for a provider account
+
+```
+dcctl fleet-manager provider revoke-all [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for revoke-all
+      --incarnation string       Preview. Exact built-in incarnation from resolve
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider revoke-session {#dcctl-fleet-manager-provider-revoke-session}
+
+Preview. Revoke one session after rollout completes. Use revoke-all during upgrades
+
+```
+dcctl fleet-manager provider revoke-session [flags]
+```
+
+### Options
+
+```
+      --escrow string            Preview. Fleet root-key escrow file
+  -h, --help[=true|false]        help for revoke-session
+      --incarnation string       Preview. Exact built-in incarnation from resolve
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --session-file string      Preview. File containing the session ID
+      --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider rotate {#dcctl-fleet-manager-provider-rotate}
+
+Preview. Rotate a provider credential during a sign-in outage
+
+### Synopsis
+
+Use the installed release of dcctl and the original plan and escrow.
+Choose trust, identity-db, fleet-db, adoption or signing with --credential.
+Supply all current CA and pin files, replacing only the material being rotated.
+For a runtime password or project adoption JSON use --candidate-file or
+--candidate-secret. Signing generates a new sealed key offline.
+Both routes close and both workloads stop. Use --compromised to replace
+signing trust, end sessions and invalidate built-in grants. Review grants
+before restoring them. Retry with the same request and inputs. If Kubernetes
+created a route or staged Secret and dcctl missed the reply, manual cleanup may
+be required before retrying. Close traffic externally for a route and verify
+the object's UID and ownership in the API audit log before removing it.
+Until a credential has switched, --abort with the same request, plan, escrow
+and current CA and pin files, and no candidate, deletes the acknowledged staged Secrets
+and reopens sign-in with the current credentials. The request stays used.
+A compromised rotation cannot be aborted.
+If the origin of a Secret that a new rotation will retire is uncertain,
+check the API audit log and open the request with --confirm-origin NAME=dcctl
+or NAME=foreign. Both retain the old Secret.
+Omit --confirm-origin when resuming an open request or using --abort.
+
+```
+dcctl fleet-manager provider rotate [flags]
+```
+
+### Options
+
+```
+      --abort[=true|false]              Preview. Undo an unfinished rotation that has not switched a credential
+      --builtin-ca string               Preview. Path to the built-in issuer CA bundle
+      --candidate-file string           Preview. Private file with the new password or adoption JSON
+      --candidate-secret string         Preview. Immutable Secret with plan, request and candidate
+      --compromised[=true|false]        Preview. Replace signing trust and invalidate all sessions and built-in grants
+      --confirm-origin stringToString   Preview. NAME=dcctl or NAME=foreign: the audit-log creator of a Secret this new rotation retires whose creation dcctl cannot prove (default [])
+      --console-ca string               Preview. Path to the independent console CA bundle
+      --credential string               Preview. Credential to rotate (trust, identity-db, fleet-db, adoption, signing)
+      --escrow string                   Preview. Fleet root-key escrow file
+      --external-ca string              Preview. Path to the external issuer CA bundle
+      --external-pins string            Preview. Path to the external OIDC endpoint and callback pins
+  -h, --help[=true|false]               help for rotate
+      --passphrase-file string          Preview. Escrow passphrase file
+      --plan string                     Preview. Path to the public provider JSON plan
+      --request string                  Preview. Unique operation ID, reused only for a retry
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider uninstall {#dcctl-fleet-manager-provider-uninstall}
+
+Preview. Return the provider console release to observer only
+
+### Synopsis
+
+Use a new request ID and the original plan, escrow and trust files.
+Withdraw both routes, remove the owned provider workloads and verify their absence.
+Keep both databases, broker volume, escrow, generated Secrets and receipts.
+Repeat with the same request after interruption. Full removal is manual.
+
+```
+dcctl fleet-manager provider uninstall [flags]
+```
+
+### Options
+
+```
+      --builtin-ca string        Preview. Path to the built-in issuer CA bundle
+      --console-ca string        Preview. Path to the independent console CA bundle
+      --escrow string            Preview. Fleet root-key escrow file
+      --external-ca string       Preview. Path to the external issuer CA bundle
+      --external-pins string     Preview. Path to the external OIDC endpoint and callback pins
+  -h, --help[=true|false]        help for uninstall
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider upgrade {#dcctl-fleet-manager-provider-upgrade}
+
+Preview. Upgrade a dcctl-managed provider console
+
+### Synopsis
+
+Use the target release's dcctl and the original plan, escrow and trust files.
+Choose a new request ID. Retry an interruption with the same ID and inputs.
+Only the same release or a qualified forward pair is accepted. Sign-in pauses
+while dcctl closes both routes, migrates identity then Fleet as their owners,
+checks grants and verifies every private endpoint. The observer keeps running.
+Managed instances are unchanged. Exit 0 means the operation completed after
+Gateway HTTPS verification. Exit 1 means check the receipt and route state.
+For a v1.18 Helm installation, keep using helm upgrade with the provider values file.
+
+```
+dcctl fleet-manager provider upgrade [flags]
+```
+
+### Options
+
+```
+      --builtin-ca string        Preview. Path to the built-in issuer CA bundle
+      --console-ca string        Preview. Path to the independent console CA bundle
+      --escrow string            Preview. Fleet root-key escrow file
+      --external-ca string       Preview. Path to the external issuer CA bundle
+      --external-pins string     Preview. Path to the external OIDC endpoint and callback pins
+  -h, --help[=true|false]        help for upgrade
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager uninstall {#dcctl-fleet-manager-uninstall}
+
+Remove the fleet manager, keeping its CustomResourceDefinition and namespace
+
+### Synopsis
+
+The observer workload is observation-only. It watches the FleetManager
+record on the management cluster. It holds no provider credentials and writes nothing.
+The provider commands can write to provider databases and Secrets. Neither the
+observer nor those commands change a managed DeviceChain instance.
 
 Uninstalls the Helm release devicechain-fleet: the FleetManager record, the Deployment, its
 ServiceAccount and permissions. The CustomResourceDefinition and the namespace are kept. A
 namespace with no release is a no-op. Requires --yes.
+
+dcctl treats an identical observer installed directly with Helm as its own.
+Run one command at a time. Pause automation until Helm finishes.
+An open provider request or provider revision blocks observer changes.
+For a Helm-managed provider, keep using helm upgrade with your provider values file.
+See https://docs.devicechain.io/deployment/fleet-manager#rerun
 
 ```
 dcctl fleet-manager uninstall [flags]
@@ -2467,19 +3266,19 @@ dcctl fleet-manager uninstall [flags]
 
 ```
   -h, --help[=true|false]   help for uninstall
-      --yes[=true|false]    Preview. confirm the uninstall
+      --yes[=true|false]    confirm the uninstall
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --kube-context string   Preview. kube-context of the management cluster (required)
-      --namespace string      Preview. namespace of the fleet manager's release and workload (default "dc-fleet")
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
 ```
 
 ### SEE ALSO
 
-* [dcctl fleet-manager](#dcctl-fleet-manager)	 - Preview. Install or remove the observation-only fleet manager on a management cluster
+* [dcctl fleet-manager](#dcctl-fleet-manager)	 - Manage the fleet observer and prepare provider identities
 
 ## dcctl ha {#dcctl-ha}
 
@@ -2745,11 +3544,11 @@ instance bootstrapped on the cluster, on the nodes it names; --database-tolerati
 them onto nodes tainted to keep other workloads off.
 
 The ingress controller is Traefik, which serves Gateway API routes. ingress-nginx is
-DEPRECATED (the Kubernetes project has retired it) and is no longer installed: a cluster that
-already runs it keeps it, serving, and gains Traefik beside it; a cluster that does not gets
-Traefik alone. --remove-legacy-ingress removes ingress-nginx, and refuses while any
-Ingress object in the cluster still names its class: move each instance first with
-'dcctl upgrade --drop-legacy-ingress'.
+retired upstream and is never installed: a cluster that already runs it keeps it, serving, and
+gains Traefik beside it; a cluster that does not gets Traefik alone. --remove-legacy-ingress
+(DEPRECATED, kept so a finished cutover can remove it) removes ingress-nginx, and refuses while
+any Ingress object in the cluster still names its class: move each instance first with
+'dcctl upgrade --drop-legacy-ingress' (also DEPRECATED).
 
 Running it again converges. Changing its settings is refused while any instance runs on
 the cluster, with one exception: the connection budget may be raised.
@@ -2782,7 +3581,7 @@ dcctl install <provider> [flags]
       --alert-watchdog-webhook string          send the always-firing Watchdog alert to this URL, every minute, so a dead-man's-switch service (Healthchecks, Dead Man's Snitch, Cronitor) tells you when the alerting pipeline itself goes silent. Without it a broken Alertmanager looks exactly like a healthy, quiet cluster
       --alert-webhook string                   send alerts to this webhook URL (Alertmanager's webhook format, which Slack-compatible relays, PagerDuty, Opsgenie and most incident tools accept). Every alert the platform raises is dropped without a receiver. The URL is a credential and is kept in a Secret, never in the infrastructure state. Naming any --alert-* flag restates ALL the routing
       --allow-legacy-db-removal[=true|false]   proceed even though this cluster still runs the pre-CloudNativePG relational StatefulSet (dc-postgresql). 🔴 This ASSERTS THAT YOU HAVE HANDLED THE DATA — applying with it set destroys that StatefulSet and brings up an empty database on the same hostname
-      --aws-nlb string                         EKS: which ingress controllers' LoadBalancer Services get an AWS Network Load Balancer (service.beta.kubernetes.io/aws-load-balancer-type: nlb) instead of the Classic one a plain Service gets: traefik, nginx, all, or none (turns it off). Only a Network Load Balancer passes the client's address through, which the per-source rate limits and the trusted-proxy rule depend on. Left off, each controller's Service keeps what it has. A value that CHANGES an existing Service replaces its load balancer and so changes the hostname clients resolve: repoint DNS afterwards (the install says so). traefik alone leaves ingress-nginx's Service as it is, for a cluster mid-cutover
+      --aws-nlb string                         EKS: which ingress controllers' LoadBalancer Services get an AWS Network Load Balancer (service.beta.kubernetes.io/aws-load-balancer-type: nlb) instead of the Classic one a plain Service gets: traefik, nginx, all, or none (turns it off); the values nginx and all are DEPRECATED, kept for a cluster still running ingress-nginx, and removable in a later major. Only a Network Load Balancer passes the client's address through, which the per-source rate limits and the trusted-proxy rule depend on. Left off, each controller's Service keeps what it has. A value that CHANGES an existing Service replaces its load balancer and so changes the hostname clients resolve: repoint DNS afterwards (the install says so). traefik alone leaves ingress-nginx's Service as it is, for a cluster mid-cutover
       --backup-credentials-file string         send database backups to an object store you already own, described by this JSON file: {endpointUrl, bucketRdb, bucketTsdb, accessKeyId, secretAccessKey}. Without it the cluster provisions its own in-cluster store, which lives in the same failure domain as the databases it backs up. Keep the file readable only by you
       --backup-snapshot-class string           take each database's daily base backup as a CSI volume snapshot with this VolumeSnapshotClass instead of a full copy in the backup store. A full copy still goes to the store weekly, WAL archiving is unchanged, and restores still read the store. The class must exist, use deletionPolicy Delete, and belong to the driver that provisions the database volumes. Every instance on the cluster follows it
       --build[=true|false]                     developer path: ko-build the operator image from this source checkout and push it to a local registry, instead of pulling a published one. Builds ONLY the operator; the service images are an instance's and are built by dcctl bootstrap --build
@@ -2806,12 +3605,12 @@ dcctl install <provider> [flags]
   -o, --output string                          output format: text (the output dcctl has always printed) or json (the install's events, one JSON object per line on stdout and nothing else there, for automation; it never reads stdin, so a confirmation is given with --yes or the run is refused before it changes anything) (default "text")
       --registry string                        pull the operator image from this registry (default: the published registry, or the local one with --build)
       --relational-store-max-wal-mib int       relational store max_wal_size soft checkpoint target in MiB (0: stock default; positive: at least 64). Omitted keeps the recorded choice, or the root default on a first install. Recorded before apply; limited to a quarter of storage by the root
-      --remove-legacy-ingress[=true|false]     remove ingress-nginx from a cluster that still runs it. An install otherwise leaves it serving and installs Traefik beside it. Refused while any Ingress object in the cluster still names its class (each instance must first be moved with 'dcctl upgrade --drop-legacy-ingress'); on a local cluster Traefik takes the node's ports 80 and 443 in the same apply
+      --remove-legacy-ingress[=true|false]     remove ingress-nginx from a cluster that still runs it. An install otherwise leaves it serving and installs Traefik beside it. Refused while any Ingress object in the cluster still names its class (each instance must first be moved with 'dcctl upgrade --drop-legacy-ingress'); on a local cluster Traefik takes the node's ports 80 and 443 in the same apply (DEPRECATED: kept so a cutover off ingress-nginx can be finished; it may be removed in a later major)
       --restore-rdb-at string                  stop the relational store's recovery at this RFC3339 timestamp instead of replaying the whole archive. For the disaster where the data was destroyed correctly — a bad migration, a mistaken delete — so pick a moment strictly before the damage. Needs --restore-rdb-from
       --restore-rdb-from string                disaster recovery: recover the RELATIONAL store from this archive path (the serverName inside the backup bucket, e.g. dc-rdb) instead of initialising an empty database. 🔴 Only takes effect when the store is CREATED — recover by installing into a cluster whose relational store is not there, not by re-running against a live one
       --size string                            cluster size: base (the default) or compact, which is the same as --compact. The perf sizes are chosen per instance with dcctl bootstrap --size
       --skip-preflight[=true|false]            skip the local-system preflight checks
-      --ui string                              how the install presents itself: plain (the text output dcctl has always printed), tui (a full-screen terminal UI, when stdin, stdout and stderr are all an interactive terminal; otherwise plain, unchanged), or auto (the terminal UI on an interactive terminal, and plain everywhere else, including with --yes or --dev). --dry-run is always plain (default "plain")
+      --ui string                              how the install presents itself: plain (the text output dcctl has always printed), tui (a full-screen terminal UI, when stdin, stdout and stderr are all an interactive terminal; otherwise plain, unchanged), or auto (the terminal UI on an interactive terminal, and plain everywhere else, including with --yes or --dev). --dry-run is always plain (default "auto")
       --version string                         install the operator at this released tag (default: the release this dcctl was built for). This is the CLUSTER's version — the instances on it carry their own
   -y, --yes[=true|false]                       assume yes for prompts
 ```
@@ -2973,7 +3772,8 @@ takes about a minute and there is no way to skip it.
 or a closed laptop lid looks exactly the same from here, and no amount of waiting
 changes that. Confirm the other process is really gone before you take its lock.
 You will be asked to type the holder's identity back, which is there to make you
-read it.
+read it. Live executor operations or target custody block reclaim. For recovery
+after executor loss, see dcctl executor unenroll --help.
 
 ```
 dcctl instances reclaim [flags]
@@ -3021,7 +3821,9 @@ let through, because a declaration left without one is what this command is for.
 
 It needs get on customresourcedefinitions (to read the operator's definitions),
 get and patch on instances.core.devicechain.io (it patches the finalizer list rather
-than updating the whole declaration), and delete on it.
+than updating the whole declaration), and delete on it. Release and reclaim also
+need list on InstanceOperations and get on the operator namespace's
+dcctl-infra-custody ConfigMap. --force cannot override these checks.
 
 ```
 dcctl instances release <instance> [flags]
@@ -3059,7 +3861,8 @@ Run dcctl instances rewrite-storage --kube-context \<context> after dcctl instal
 an existing CRD to v1 storage. The command uses the verified control-plane snapshot
 receipt, holds the cluster lock, rewrites Instances through the v1 endpoint, checks a
 fresh inventory, and removes v1beta1 from status.storedVersions. Rerun it to resume an
-interrupted rewrite.
+interrupted rewrite. If the command reports [v1] without valid rewrite proof, follow its
+instruction to restore v1beta1 to the CRD's status.storedVersions, then rerun it.
 
 A v2 upgrade requires proof of v1-only storage. For a CRD created with v1 storage, the
 checkpoint written by dcctl install already provides that proof.
@@ -3081,51 +3884,51 @@ dcctl instances rewrite-storage [flags]
 
 ## dcctl intent {#dcctl-intent}
 
-Preview. Read and change tenant intents
+Read and change tenant intents
 
 ### Synopsis
 
-Preview. Read and change tenant intents using your own tenant identity. Reading requires intent:read and changing requires intent:write; scoped members and service tokens are refused. Intents observe the desired record and never act on devices in this release.
+Read and change tenant intents using your own tenant identity. Reading requires intent:read and changing requires intent:write; scoped members and service tokens are refused. Intents observe the desired record and never act on devices in this release.
 
 ### Options
 
 ```
-      --email string        Preview. tenant member sign-in identity (required)
-  -h, --help[=true|false]   Preview. help for intents
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. password for the identity (required)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant whose intents to read or change (required)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        tenant member sign-in identity (required)
+  -h, --help[=true|false]   help for intents
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
-* [dcctl intent counts](#dcctl-intent-counts)	 - Preview. Read desired and reported configuration counts for an intent
-* [dcctl intent create](#dcctl-intent-create)	 - Preview. Create a DRAFT intent from a file
-* [dcctl intent edit](#dcctl-intent-edit)	 - Preview. Replace an intent's draft spec from a file
-* [dcctl intent get](#dcctl-intent-get)	 - Preview. Read an intent and its draft spec and digest
-* [dcctl intent list](#dcctl-intent-list)	 - Preview. List every page of tenant intents
-* [dcctl intent plans](#dcctl-intent-plans)	 - Preview. Read one page of an intent's recorded plans
-* [dcctl intent preview](#dcctl-intent-preview)	 - Preview. Show what an intent file's target holds and whether it is eligible to publish
-* [dcctl intent publish](#dcctl-intent-publish)	 - Preview. Publish an intent's draft as a new version
-* [dcctl intent resume](#dcctl-intent-resume)	 - Preview. Return a SUSPENDED intent to SHADOW
-* [dcctl intent retire](#dcctl-intent-retire)	 - Preview. Retire an intent for good
-* [dcctl intent rollback](#dcctl-intent-rollback)	 - Preview. Publish an earlier version of an intent again
-* [dcctl intent shadow-report](#dcctl-intent-shadow-report)	 - Preview. Summarize an intent's shadow evaluations over a window
-* [dcctl intent status](#dcctl-intent-status)	 - Preview. Read an intent's current evaluation status
-* [dcctl intent suspend](#dcctl-intent-suspend)	 - Preview. Suspend a SHADOW intent
-* [dcctl intent versions](#dcctl-intent-versions)	 - Preview. Read every page of an intent's published versions
+* [dcctl intent counts](#dcctl-intent-counts)	 - Read desired and reported configuration counts for an intent
+* [dcctl intent create](#dcctl-intent-create)	 - Create a DRAFT intent from a file
+* [dcctl intent edit](#dcctl-intent-edit)	 - Replace an intent's draft spec from a file
+* [dcctl intent get](#dcctl-intent-get)	 - Read an intent and its draft spec and digest
+* [dcctl intent list](#dcctl-intent-list)	 - List every page of tenant intents
+* [dcctl intent plans](#dcctl-intent-plans)	 - Read one page of an intent's recorded plans
+* [dcctl intent preview](#dcctl-intent-preview)	 - Show what an intent file's target holds and whether it is eligible to publish
+* [dcctl intent publish](#dcctl-intent-publish)	 - Publish an intent's draft as a new version
+* [dcctl intent resume](#dcctl-intent-resume)	 - Return a SUSPENDED intent to SHADOW
+* [dcctl intent retire](#dcctl-intent-retire)	 - Retire an intent for good
+* [dcctl intent rollback](#dcctl-intent-rollback)	 - Publish an earlier version of an intent again
+* [dcctl intent shadow-report](#dcctl-intent-shadow-report)	 - Summarize an intent's shadow evaluations over a window
+* [dcctl intent status](#dcctl-intent-status)	 - Read an intent's current evaluation status
+* [dcctl intent suspend](#dcctl-intent-suspend)	 - Suspend a SHADOW intent
+* [dcctl intent versions](#dcctl-intent-versions)	 - Read every page of an intent's published versions
 
 ## dcctl intent counts {#dcctl-intent-counts}
 
-Preview. Read desired and reported configuration counts for an intent
+Read desired and reported configuration counts for an intent
 
 ### Synopsis
 
-Preview. Read configuration counts for a published intent's frozen group or one current profile within it. Requires tenant-wide intent:read and device:read. Use -o table or -o json.
+Read configuration counts for a published intent's frozen group or one current profile within it. Requires tenant-wide intent:read and device:read. Use -o table or -o json.
 
 ```
 dcctl intent counts TOKEN [flags]
@@ -3134,34 +3937,34 @@ dcctl intent counts TOKEN [flags]
 ### Options
 
 ```
-  -o, --output string    Preview. Output format: table or json (default "table")
-      --profile string   Preview. Limit the count to a current device profile in the group
+  -o, --output string    Output format: table or json (default "table")
+      --profile string   Limit the count to a current device profile in the group
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. tenant member sign-in identity (required)
-  -h, --help[=true|false]   Preview. help for intents
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. password for the identity (required)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant whose intents to read or change (required)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        tenant member sign-in identity (required)
+  -h, --help[=true|false]   help for intents
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+* [dcctl intent](#dcctl-intent)	 - Read and change tenant intents
 
 ## dcctl intent create {#dcctl-intent-create}
 
-Preview. Create a DRAFT intent from a file
+Create a DRAFT intent from a file
 
 ### Synopsis
 
-Preview. Create a DRAFT intent from a file. Reads the intent file strictly and creates the intent as a DRAFT owned by you. A file with an unknown key, a missing key, another apiVersion or kind, or a spec the platform refuses is rejected before anything is sent. A token the tenant has ever used is refused CONFLICT. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
+Create a DRAFT intent from a file. Reads the intent file strictly and creates the intent as a DRAFT owned by you. A file with an unknown key, a missing key, another apiVersion or kind, or a spec the platform refuses is rejected before anything is sent. A token the tenant has ever used is refused CONFLICT. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
 
 Use -o table or -o json; the intent is printed as the server returned it. Server refusal codes are preserved. Unsupported instances and clusters still upgrading return an error; retry after the upgrade.
 
@@ -3172,34 +3975,34 @@ dcctl intent create [flags]
 ### Options
 
 ```
-  -f, --file string     Preview. Intent file, YAML or JSON (required)
-  -o, --output string   Preview. Output format: table or json (default "table")
+  -f, --file string     Intent file, YAML or JSON (required)
+  -o, --output string   Output format: table or json (default "table")
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. tenant member sign-in identity (required)
-  -h, --help[=true|false]   Preview. help for intents
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. password for the identity (required)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant whose intents to read or change (required)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        tenant member sign-in identity (required)
+  -h, --help[=true|false]   help for intents
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+* [dcctl intent](#dcctl-intent)	 - Read and change tenant intents
 
 ## dcctl intent edit {#dcctl-intent-edit}
 
-Preview. Replace an intent's draft spec from a file
+Replace an intent's draft spec from a file
 
 ### Synopsis
 
-Preview. Replace an intent's draft spec from a file. Reads the intent, then replaces its draft spec with the file's, naming the draft digest it read. If the draft changed in between the server refuses CONFLICT; the command prints that and does not try again. Read the intent again and decide. Only the spec is replaced: a file whose token, name or description differs from the intent's is rejected before anything is changed. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
+Replace an intent's draft spec from a file. Reads the intent, then replaces its draft spec with the file's, naming the draft digest it read. If the draft changed in between the server refuses CONFLICT; the command prints that and does not try again. Read the intent again and decide. Only the spec is replaced: a file whose token, name or description differs from the intent's is rejected before anything is changed. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
 
 Use -o table or -o json; the intent is printed as the server returned it. Server refusal codes are preserved. Unsupported instances and clusters still upgrading return an error; retry after the upgrade.
 
@@ -3210,34 +4013,34 @@ dcctl intent edit TOKEN [flags]
 ### Options
 
 ```
-  -f, --file string     Preview. Intent file, YAML or JSON (required)
-  -o, --output string   Preview. Output format: table or json (default "table")
+  -f, --file string     Intent file, YAML or JSON (required)
+  -o, --output string   Output format: table or json (default "table")
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. tenant member sign-in identity (required)
-  -h, --help[=true|false]   Preview. help for intents
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. password for the identity (required)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant whose intents to read or change (required)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        tenant member sign-in identity (required)
+  -h, --help[=true|false]   help for intents
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+* [dcctl intent](#dcctl-intent)	 - Read and change tenant intents
 
 ## dcctl intent get {#dcctl-intent-get}
 
-Preview. Read an intent and its draft spec and digest
+Read an intent and its draft spec and digest
 
 ### Synopsis
 
-Preview. Read an intent and its draft spec and digest. Requires intent:read; scoped members and service tokens are refused.
+Read an intent and its draft spec and digest. Requires intent:read; scoped members and service tokens are refused.
 
 Use -o table or -o json. Unsupported instances and clusters still upgrading return an error; retry after the upgrade. Server refusal codes are preserved. Version numbers and epoch are identifiers, not device counts.
 
@@ -3248,33 +4051,33 @@ dcctl intent get TOKEN [flags]
 ### Options
 
 ```
-  -o, --output string   Preview. Output format: table or json (default "table")
+  -o, --output string   Output format: table or json (default "table")
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. tenant member sign-in identity (required)
-  -h, --help[=true|false]   Preview. help for intents
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. password for the identity (required)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant whose intents to read or change (required)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        tenant member sign-in identity (required)
+  -h, --help[=true|false]   help for intents
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+* [dcctl intent](#dcctl-intent)	 - Read and change tenant intents
 
 ## dcctl intent list {#dcctl-intent-list}
 
-Preview. List every page of tenant intents
+List every page of tenant intents
 
 ### Synopsis
 
-Preview. List every page of tenant intents. Requires intent:read; scoped members and service tokens are refused.
+List every page of tenant intents. Requires intent:read; scoped members and service tokens are refused.
 
 Use -o table or -o json. Unsupported instances and clusters still upgrading return an error; retry after the upgrade. Server refusal codes are preserved. Version numbers and epoch are identifiers, not device counts.
 
@@ -3285,34 +4088,34 @@ dcctl intent list [flags]
 ### Options
 
 ```
-      --lifecycle string   Preview. Filter by DRAFT, SHADOW, ACTIVE, SUSPENDED or RETIRED
-  -o, --output string      Preview. Output format: table or json (default "table")
+      --lifecycle string   Filter by DRAFT, SHADOW, ACTIVE, SUSPENDED or RETIRED
+  -o, --output string      Output format: table or json (default "table")
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. tenant member sign-in identity (required)
-  -h, --help[=true|false]   Preview. help for intents
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. password for the identity (required)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant whose intents to read or change (required)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        tenant member sign-in identity (required)
+  -h, --help[=true|false]   help for intents
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+* [dcctl intent](#dcctl-intent)	 - Read and change tenant intents
 
 ## dcctl intent plans {#dcctl-intent-plans}
 
-Preview. Read one page of an intent's recorded plans
+Read one page of an intent's recorded plans
 
 ### Synopsis
 
-Preview. Read one page of an intent's recorded plans. Plans are ordered newest first across published versions. The output includes the page bounds and total.
+Read one page of an intent's recorded plans. Plans are ordered newest first across published versions. The output includes the page bounds and total.
 
 Requires intent:read. Scoped members and service tokens are refused. Use -o table or -o json. When a cluster is still upgrading, retry after the upgrade.
 
@@ -3323,35 +4126,35 @@ dcctl intent plans TOKEN [flags]
 ### Options
 
 ```
-  -o, --output string     Preview. Output format: table or json (default "table")
-      --page-number int   Preview. Page to read (starting at 1) (default 1)
-      --page-size int     Preview. Plans per page (default 100)
+  -o, --output string     Output format: table or json (default "table")
+      --page-number int   Page to read (starting at 1) (default 1)
+      --page-size int     Plans per page (default 100)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. tenant member sign-in identity (required)
-  -h, --help[=true|false]   Preview. help for intents
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. password for the identity (required)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant whose intents to read or change (required)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        tenant member sign-in identity (required)
+  -h, --help[=true|false]   help for intents
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+* [dcctl intent](#dcctl-intent)	 - Read and change tenant intents
 
 ## dcctl intent preview {#dcctl-intent-preview}
 
-Preview. Show what an intent file's target holds and whether it is eligible to publish
+Show what an intent file's target holds and whether it is eligible to publish
 
 ### Synopsis
 
-Preview. Show what an intent file's target holds and whether it is eligible to publish. Reads the intent file strictly and asks the server what its target holds now: the member count, the members by the value type their profile declares for the key (a 'not declared' row for the rest) and how many hold a value. Nothing is stored. Requires intent:write and device:read; scoped members, agents and service tokens are refused.
+Show what an intent file's target holds and whether it is eligible to publish. Reads the intent file strictly and asks the server what its target holds now: the member count, the members by the value type their profile declares for the key (a 'not declared' row for the rest) and how many hold a value. Nothing is stored. Requires intent:write and device:read; scoped members, agents and service tokens are refused.
 
 The verdict is eligibility to publish, not a promise: it covers the target, the declarations and overlap with other intents, while publishing also checks the observed-devices quota and may still refuse. The answer is a snapshot. A count shown as unknown means the target was not observed; it is never zero. Counts are from the desired record, not from device reports. One preview runs per tenant at a time; a second is refused CONFLICT and may be retried. Use -o table or -o json.
 
@@ -3362,35 +4165,35 @@ dcctl intent preview [flags]
 ### Options
 
 ```
-  -f, --file string     Preview. Intent file, YAML or JSON (required)
-  -o, --output string   Preview. Output format: table or json (default "table")
-      --token string    Preview. Token of the intent the file is a draft of, so its own published version is not counted as an overlap
+  -f, --file string     Intent file, YAML or JSON (required)
+  -o, --output string   Output format: table or json (default "table")
+      --token string    Token of the intent the file is a draft of, so its own published version is not counted as an overlap
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. tenant member sign-in identity (required)
-  -h, --help[=true|false]   Preview. help for intents
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. password for the identity (required)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant whose intents to read or change (required)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        tenant member sign-in identity (required)
+  -h, --help[=true|false]   help for intents
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+* [dcctl intent](#dcctl-intent)	 - Read and change tenant intents
 
 ## dcctl intent publish {#dcctl-intent-publish}
 
-Preview. Publish an intent's draft as a new version
+Publish an intent's draft as a new version
 
 ### Synopsis
 
-Preview. Publish an intent's draft as a new version. Publishes the draft as a new version and puts the intent in SHADOW, where it is observed and reported on. Also requires device:read. With --draft-digest the server publishes only that draft and refuses CONFLICT if the draft is another; without it the command reads the intent and publishes the draft held at that moment. An intent with no draft digest is rejected before anything is sent. Refused DEPENDENCY_UNAVAILABLE whenever the instance cannot check the target. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
+Publish an intent's draft as a new version. Publishes the draft as a new version and puts the intent in SHADOW, where it is observed and reported on. Also requires device:read. With --draft-digest the server publishes only that draft and refuses CONFLICT if the draft is another; without it the command reads the intent and publishes the draft held at that moment. An intent with no draft digest is rejected before anything is sent. Refused DEPENDENCY_UNAVAILABLE whenever the instance cannot check the target. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
 
 Use -o table or -o json; the intent is printed as the server returned it. Server refusal codes are preserved. Unsupported instances and clusters still upgrading return an error; retry after the upgrade.
 
@@ -3401,34 +4204,34 @@ dcctl intent publish TOKEN [flags]
 ### Options
 
 ```
-      --draft-digest string   Preview. Publish only the draft with this digest, as printed by get, create or edit
-  -o, --output string         Preview. Output format: table or json (default "table")
+      --draft-digest string   Publish only the draft with this digest, as printed by get, create or edit
+  -o, --output string         Output format: table or json (default "table")
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. tenant member sign-in identity (required)
-  -h, --help[=true|false]   Preview. help for intents
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. password for the identity (required)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant whose intents to read or change (required)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        tenant member sign-in identity (required)
+  -h, --help[=true|false]   help for intents
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+* [dcctl intent](#dcctl-intent)	 - Read and change tenant intents
 
 ## dcctl intent resume {#dcctl-intent-resume}
 
-Preview. Return a SUSPENDED intent to SHADOW
+Return a SUSPENDED intent to SHADOW
 
 ### Synopsis
 
-Preview. Return a SUSPENDED intent to SHADOW. Returns a SUSPENDED intent to SHADOW. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
+Return a SUSPENDED intent to SHADOW. Returns a SUSPENDED intent to SHADOW. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
 
 Use -o table or -o json; the intent is printed as the server returned it. Server refusal codes are preserved. Unsupported instances and clusters still upgrading return an error; retry after the upgrade.
 
@@ -3439,33 +4242,33 @@ dcctl intent resume TOKEN [flags]
 ### Options
 
 ```
-  -o, --output string   Preview. Output format: table or json (default "table")
+  -o, --output string   Output format: table or json (default "table")
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. tenant member sign-in identity (required)
-  -h, --help[=true|false]   Preview. help for intents
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. password for the identity (required)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant whose intents to read or change (required)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        tenant member sign-in identity (required)
+  -h, --help[=true|false]   help for intents
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+* [dcctl intent](#dcctl-intent)	 - Read and change tenant intents
 
 ## dcctl intent retire {#dcctl-intent-retire}
 
-Preview. Retire an intent for good
+Retire an intent for good
 
 ### Synopsis
 
-Preview. Retire an intent for good. Ends an intent for good. There is no delete and no way back: a retired intent's token is never reused in the tenant. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
+Retire an intent for good. Ends an intent for good. There is no delete and no way back: a retired intent's token is never reused in the tenant. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
 
 Use -o table or -o json; the intent is printed as the server returned it. Server refusal codes are preserved. Unsupported instances and clusters still upgrading return an error; retry after the upgrade.
 
@@ -3476,33 +4279,33 @@ dcctl intent retire TOKEN [flags]
 ### Options
 
 ```
-  -o, --output string   Preview. Output format: table or json (default "table")
+  -o, --output string   Output format: table or json (default "table")
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. tenant member sign-in identity (required)
-  -h, --help[=true|false]   Preview. help for intents
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. password for the identity (required)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant whose intents to read or change (required)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        tenant member sign-in identity (required)
+  -h, --help[=true|false]   help for intents
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+* [dcctl intent](#dcctl-intent)	 - Read and change tenant intents
 
 ## dcctl intent rollback {#dcctl-intent-rollback}
 
-Preview. Publish an earlier version of an intent again
+Publish an earlier version of an intent again
 
 ### Synopsis
 
-Preview. Publish an earlier version of an intent again. Publishes the version named by --version again, as the next version, with the same checks as publish. Also requires device:read. Allowed for a SHADOW intent only. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
+Publish an earlier version of an intent again. Publishes the version named by --version again, as the next version, with the same checks as publish. Also requires device:read. Allowed for a SHADOW intent only. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
 
 Use -o table or -o json; the intent is printed as the server returned it. Server refusal codes are preserved. Unsupported instances and clusters still upgrading return an error; retry after the upgrade.
 
@@ -3513,34 +4316,34 @@ dcctl intent rollback TOKEN [flags]
 ### Options
 
 ```
-  -o, --output string   Preview. Output format: table or json (default "table")
-      --version int     Preview. Number of the published version to publish again (required)
+  -o, --output string   Output format: table or json (default "table")
+      --version int     Number of the published version to publish again (required)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. tenant member sign-in identity (required)
-  -h, --help[=true|false]   Preview. help for intents
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. password for the identity (required)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant whose intents to read or change (required)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        tenant member sign-in identity (required)
+  -h, --help[=true|false]   help for intents
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+* [dcctl intent](#dcctl-intent)	 - Read and change tenant intents
 
 ## dcctl intent shadow-report {#dcctl-intent-shadow-report}
 
-Preview. Summarize an intent's shadow evaluations over a window
+Summarize an intent's shadow evaluations over a window
 
 ### Synopsis
 
-Preview. Summarize an intent's shadow evaluations over a window. Use RFC 3339 timestamps. The start is inclusive and the end is exclusive. Omitting --to uses the server's current time. Counts come from the desired record DeviceChain holds for each device.
+Summarize an intent's shadow evaluations over a window. Use RFC 3339 timestamps. The start is inclusive and the end is exclusive. Omitting --to uses the server's current time. Counts come from the desired record DeviceChain holds for each device.
 
 Requires intent:read. Scoped members and service tokens are refused. Use -o table or -o json. When a cluster is still upgrading, retry after the upgrade.
 
@@ -3551,35 +4354,35 @@ dcctl intent shadow-report TOKEN [flags]
 ### Options
 
 ```
-      --from string     Preview. Window start (inclusive, RFC 3339, required)
-  -o, --output string   Preview. Output format: table or json (default "table")
-      --to string       Preview. Window end (exclusive, RFC 3339, defaults to now)
+      --from string     Window start (inclusive, RFC 3339, required)
+  -o, --output string   Output format: table or json (default "table")
+      --to string       Window end (exclusive, RFC 3339, defaults to now)
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. tenant member sign-in identity (required)
-  -h, --help[=true|false]   Preview. help for intents
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. password for the identity (required)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant whose intents to read or change (required)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        tenant member sign-in identity (required)
+  -h, --help[=true|false]   help for intents
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+* [dcctl intent](#dcctl-intent)	 - Read and change tenant intents
 
 ## dcctl intent status {#dcctl-intent-status}
 
-Preview. Read an intent's current evaluation status
+Read an intent's current evaluation status
 
 ### Synopsis
 
-Preview. Read an intent's current evaluation status. Shows the evaluation state, code and timestamp, and the intent's epoch. The table prints no status when the evaluation status is absent.
+Read an intent's current evaluation status. Shows the evaluation state, code and timestamp, and the intent's epoch. The table prints no status when the evaluation status is absent.
 
 Requires intent:read. Scoped members and service tokens are refused. Use -o table or -o json. When a cluster is still upgrading, retry after the upgrade.
 
@@ -3590,35 +4393,35 @@ dcctl intent status TOKEN [flags]
 ### Options
 
 ```
-      --after string         Preview. Resume a watch after this saved cursor
-  -o, --output string        Preview. Output format: table or json (default "table")
-      --watch[=true|false]   Preview. Pull new events after printing the current snapshot
+      --after string         Resume a watch after this saved cursor
+  -o, --output string        Output format: table or json (default "table")
+      --watch[=true|false]   Pull new events after printing the current snapshot
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. tenant member sign-in identity (required)
-  -h, --help[=true|false]   Preview. help for intents
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. password for the identity (required)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant whose intents to read or change (required)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        tenant member sign-in identity (required)
+  -h, --help[=true|false]   help for intents
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+* [dcctl intent](#dcctl-intent)	 - Read and change tenant intents
 
 ## dcctl intent suspend {#dcctl-intent-suspend}
 
-Preview. Suspend a SHADOW intent
+Suspend a SHADOW intent
 
 ### Synopsis
 
-Preview. Suspend a SHADOW intent. Stops a SHADOW intent, recording an optional note. Allowed with alarm:write instead of intent:write: stopping needs less than starting. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
+Suspend a SHADOW intent. Stops a SHADOW intent, recording an optional note. Allowed with alarm:write instead of intent:write: stopping needs less than starting. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
 
 Use -o table or -o json; the intent is printed as the server returned it. Server refusal codes are preserved. Unsupported instances and clusters still upgrading return an error; retry after the upgrade.
 
@@ -3629,34 +4432,34 @@ dcctl intent suspend TOKEN [flags]
 ### Options
 
 ```
-      --note string     Preview. Why the intent is suspended, in at most 1000 bytes
-  -o, --output string   Preview. Output format: table or json (default "table")
+      --note string     Why the intent is suspended, in at most 1000 bytes
+  -o, --output string   Output format: table or json (default "table")
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. tenant member sign-in identity (required)
-  -h, --help[=true|false]   Preview. help for intents
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. password for the identity (required)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant whose intents to read or change (required)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        tenant member sign-in identity (required)
+  -h, --help[=true|false]   help for intents
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+* [dcctl intent](#dcctl-intent)	 - Read and change tenant intents
 
 ## dcctl intent versions {#dcctl-intent-versions}
 
-Preview. Read every page of an intent's published versions
+Read every page of an intent's published versions
 
 ### Synopsis
 
-Preview. Read every page of an intent's published versions. Requires intent:read; scoped members and service tokens are refused.
+Read every page of an intent's published versions. Requires intent:read; scoped members and service tokens are refused.
 
 Use -o table or -o json. Unsupported instances and clusters still upgrading return an error; retry after the upgrade. Server refusal codes are preserved. Version numbers and epoch are identifiers, not device counts.
 
@@ -3667,25 +4470,25 @@ dcctl intent versions TOKEN [flags]
 ### Options
 
 ```
-  -o, --output string   Preview. Output format: table or json (default "table")
+  -o, --output string   Output format: table or json (default "table")
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --email string        Preview. tenant member sign-in identity (required)
-  -h, --help[=true|false]   Preview. help for intents
-  -i, --instance string     Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --otp string          Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --password string     Preview. password for the identity (required)
-  -s, --server string       Preview. instance host for platform API calls (default "localhost")
-  -t, --tenant string       Preview. tenant whose intents to read or change (required)
-      --tls[=true|false]    Preview. use https for platform endpoints
+      --email string        tenant member sign-in identity (required)
+  -h, --help[=true|false]   help for intents
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
+      --tls[=true|false]    use https for platform endpoints
 ```
 
 ### SEE ALSO
 
-* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+* [dcctl intent](#dcctl-intent)	 - Read and change tenant intents
 
 ## dcctl preflight {#dcctl-preflight}
 
@@ -4348,7 +5151,7 @@ dcctl restore <instance> --from <backup-set> (--plan | --apply --only object-sto
 
 ## dcctl rollout-fence {#dcctl-rollout-fence}
 
-Preview. Inspect an instance's protocol floors
+Inspect an instance's protocol floors
 
 ### Synopsis
 
@@ -4372,15 +5175,15 @@ dcctl rollout-fence [flags]
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
-* [dcctl rollout-fence status](#dcctl-rollout-fence-status)	 - Preview. Show floors, process evidence and blockers for the next protocol level
+* [dcctl rollout-fence status](#dcctl-rollout-fence-status)	 - Show floors, process evidence and blockers for the next protocol level
 
 ## dcctl rollout-fence status {#dcctl-rollout-fence-status}
 
-Preview. Show floors, process evidence and blockers for the next protocol level
+Show floors, process evidence and blockers for the next protocol level
 
 ### Synopsis
 
-Preview. Show floors, process evidence and blockers for the next protocol level.
+Show floors, process evidence and blockers for the next protocol level.
 
 Exit code 0 means success, 1 an operational failure, and 2 invalid arguments.
 
@@ -4404,7 +5207,7 @@ dcctl rollout-fence status [flags]
 
 ### SEE ALSO
 
-* [dcctl rollout-fence](#dcctl-rollout-fence)	 - Preview. Inspect an instance's protocol floors
+* [dcctl rollout-fence](#dcctl-rollout-fence)	 - Inspect an instance's protocol floors
 
 ## dcctl secrets {#dcctl-secrets}
 
@@ -4528,11 +5331,11 @@ dcctl secrets escrow verify <file> [flags]
 
 ## dcctl setup {#dcctl-setup}
 
-Preview. Guided set-up: a cluster, then an instance on it
+Guided set-up: a cluster, then an instance on it
 
 ### Synopsis
 
-Preview. Guided set-up of DeviceChain on one terminal. See "dcctl setup local".
+Guided set-up of DeviceChain on one terminal. See "dcctl setup local".
 
 dcctl install and dcctl bootstrap are unchanged by it, and stay the way to script either step.
 
@@ -4545,15 +5348,15 @@ dcctl install and dcctl bootstrap are unchanged by it, and stay the way to scrip
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
-* [dcctl setup local](#dcctl-setup-local)	 - Preview. A guided install, then bootstrap, each with its own approval
+* [dcctl setup local](#dcctl-setup-local)	 - A guided install, then bootstrap, each with its own approval
 
 ## dcctl setup local {#dcctl-setup-local}
 
-Preview. A guided install, then bootstrap, each with its own approval
+A guided install, then bootstrap, each with its own approval
 
 ### Synopsis
 
-Preview. Prepares a cluster and creates an instance on it, in two stages on one terminal
+Prepares a cluster and creates an instance on it, in two stages on one terminal
 screen, each with its own review and its own approval:
 
 ```
@@ -4598,18 +5401,18 @@ dcctl setup local [flags]
 ### Options
 
 ```
-      --cluster string            Preview. Start from this local kind cluster, created if it does not exist; it can be changed on screen (default "devicechain")
-      --compact[=true|false]      Preview. Start with the small-footprint cluster preset (as dcctl install --compact); it can be changed on screen
-      --expose-lan[=true|false]   Preview. local provider: create the kind cluster with its ports (80, 443 and the MQTT ports 1883-1885) published on every host interface instead of 127.0.0.1 only, so other machines on the network can reach the console and the broker. Off by default: a local install is reachable only from this machine. Applies only when the cluster is created (as dcctl install --expose-lan)
-      --ha[=true|false]           Preview. Start with the HA cluster topology (as dcctl install --ha); it can be changed on screen
+      --cluster string            Start from this local kind cluster, created if it does not exist; it can be changed on screen (default "devicechain")
+      --compact[=true|false]      Start with the small-footprint cluster preset (as dcctl install --compact); it can be changed on screen
+      --expose-lan[=true|false]   local provider: create the kind cluster with its ports (80, 443 and the MQTT ports 1883-1885) published on every host interface instead of 127.0.0.1 only, so other machines on the network can reach the console and the broker. Off by default: a local install is reachable only from this machine. Applies only when the cluster is created (as dcctl install --expose-lan)
+      --ha[=true|false]           Start with the HA cluster topology (as dcctl install --ha); it can be changed on screen
   -h, --help[=true|false]         help for local
-      --kube-context string       Preview. Start from this existing cluster instead of a local kind cluster (never created or deleted by dcctl); it can be changed on screen
-      --no-splash[=true|false]    Preview. Skip the DeviceChain logo shown before the first screen
+      --kube-context string       Start from this existing cluster instead of a local kind cluster (never created or deleted by dcctl); it can be changed on screen
+      --no-splash[=true|false]    Skip the DeviceChain logo shown before the first screen
 ```
 
 ### SEE ALSO
 
-* [dcctl setup](#dcctl-setup)	 - Preview. Guided set-up: a cluster, then an instance on it
+* [dcctl setup](#dcctl-setup)	 - Guided set-up: a cluster, then an instance on it
 
 ## dcctl sim {#dcctl-sim}
 
@@ -4704,7 +5507,7 @@ dcctl sim create <name> [flags]
   -h, --help[=true|false]            help for create
       --host-header string           Host the instance Gateway routes on, when --server is an address (an IP or localhost) rather than that host; the sim presents it too (default: the instance's recorded host)
       --ingress string               device-plane HTTP ingress base URL (default http(s)://<server>:8081)
-      --manifest string              built-in scenario to run (devicepulse, buildingpulse, widgetlab, sitepulse, fleetpulse, towerpulse, harborpulse) (default "devicepulse")
+      --manifest string              built-in scenario to run (devicepulse, buildingpulse, widgetlab, sitepulse, fleetpulse, towerpulse, harborpulse, officepulse, drone-race, airpulse, campuspulse) (default "devicepulse")
       --mqtt-broker string           NATS MQTT gateway a scenario's command far end dials (default: the local cluster's published MQTT port on a loopback --server, else ssl://<server>:1883; set it explicitly for any other topology)
       --mqtt-insecure[=true|false]   skip verification of the MQTT gateway's certificate (defaults ON without --tls, since a local bring-up's gateway cert is self-signed; pass --mqtt-insecure=false to force verification)
       --seed int                     deterministic generation seed for the sim's populations (default 1)
@@ -4756,17 +5559,9 @@ The shared owner address an earlier simulator attached loses its membership here
 never deleted. Anyone else -- including an account that merely carries the sim's tag -- is not
 touched, and the tenant delete will say so.
 
-🔴 THE NAME STAYS TAKEN UNTIL THE PURGE FINISHES. 'dcctl sim create \<name>' refuses a
-name whose tenant is still being deleted, and that refusal is the point: the tenant
-token is the key every functional area stores its rows under, so a sim recreated at a
-name whose data is still there would attach to the previous run's devices, dashboards
-and telemetry instead of starting clean. Once every area reports its rows reclaimed the
-name is free again.
-
-What this does NOT delete, yet: those rows in the other functional areas. Nothing
-cascades a tenant delete to them today, so they are kept (telemetry too, unless the
-instance opted in to a retention policy) until the tenant purge reclaims them — which
-means, until that sweep exists, the name does not come back.
+Destroying the simulator starts a background purge of its tenant data, including devices,
+dashboards and telemetry. Use a fresh simulator name for a replacement. The deleted
+simulator's tenant token is permanently retired.
 
 Human access ends at once: no membership remains and no token can be minted. The DEVICE
 plane is cut too, but it drains rather than stopping dead, and the difference matters if
@@ -5020,6 +5815,72 @@ dcctl sim windows <name> [flags]
 
 * [dcctl sim](#dcctl-sim)	 - Create and drive DeviceChain simulations
 
+## dcctl tenant {#dcctl-tenant}
+
+Manage tenants on an instance
+
+### Options
+
+```
+      --email string        operator identity to authenticate as (required)
+  -h, --help[=true|false]   help for tenant
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the operator identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+      --tls[=true|false]    use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl](#dcctl)	 - DeviceChain CLI
+* [dcctl tenant create](#dcctl-tenant-create)	 - Create a tenant or resume a saved creation
+
+## dcctl tenant create {#dcctl-tenant-create}
+
+Create a tenant or resume a saved creation
+
+### Synopsis
+
+Create an enabled tenant with the given name and tier using an operator identity. dcctl saves the request locally before sending it. After a lost answer, use --resume with the same instance and email.
+
+```
+dcctl tenant create [flags]
+```
+
+### Examples
+
+```
+  dcctl tenant create --name "Acme Manufacturing" --tier silver --email ops@example.com --password <password>
+  dcctl tenant create --resume --email ops@example.com --password <password>
+```
+
+### Options
+
+```
+  -h, --help[=true|false]     help for create
+      --id string             explicit tenant ID (default: generate a UUIDv4)
+      --name string           tenant display name (required for a new attempt)
+  -o, --output string         output format: table or json (default "table")
+      --resume[=true|false]   resend the saved attempt for this instance and operator
+      --tier string           tenant tier token (required for a new attempt)
+```
+
+### Options inherited from parent commands
+
+```
+      --email string       operator identity to authenticate as (required)
+  -i, --instance string    instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string         one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string    password for the operator identity (required)
+  -s, --server string      instance host for platform API calls (default "localhost")
+      --tls[=true|false]   use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl tenant](#dcctl-tenant)	 - Manage tenants on an instance
+
 ## dcctl tenant-deletion {#dcctl-tenant-deletion}
 
 Check whether a deleted tenant's data is established as erased
@@ -5052,9 +5913,9 @@ established as erased.
 
 "Erased" is the platform's own claim, read from the deletion record: every storage system has
 reported clean and has stayed clean for the settle window. It is not inferred here from an empty
-list of blockers. It comes before the deletion completes, because the tenant's token is then held
-for a further period (12 hours by default) before it can be reused. Use --until complete to wait
-for that release instead.
+list of blockers. It comes before the deletion completes. Completion also waits for the
+quarantine period (12 hours by default). Use --until complete to wait for final confirmation.
+The deleted tenant's token is permanently retired.
 
 -o json prints the deletion record as JSON on stdout (progress and errors go to stderr); the
 exit status is unchanged.
@@ -5062,7 +5923,7 @@ exit status is unchanged.
 With --wait the command polls until the target is reached, and exits non-zero if --timeout passes
 first. A tenant with no deletion record is an error, never a success.
 
-A token can be reused, so the command never reports "the newest record for the token". A tenant
+A token can have multiple deletion records from before the upgrade. A tenant
 that is being deleted is bound to its own deletion (its current epoch); a tenant that is not being
 deleted is an error; and once the tenant is gone, the newest completed deletion of the token is
 reported with its epoch printed. Pass --epoch to bind to one specific deletion regardless.
@@ -5092,7 +5953,7 @@ dcctl tenant-deletion status <token> [flags]
       --interval duration   how often --wait polls (default 10s)
   -o, --output string       output format: table or json (default "table")
       --timeout duration    how long --wait polls before giving up (default 30m0s)
-      --until string        what to wait for and require: erased (data established as gone) or complete (token released) (default "erased")
+      --until string        what to wait for and require: erased (data established as gone) or complete (erasure finalized) (default "erased")
       --wait[=true|false]   poll until the target is reached
 ```
 
@@ -5201,10 +6062,12 @@ Upgrades an existing instance: its message broker and event store, applied
 from this release's OpenTofu configuration; the configuration document its
 services read; and the Helm release that runs them.
 
-For an instance installed directly with the Helm chart, use 'helm upgrade' and carry
-forward the existing Helm values. If you use instance.existingSecret, keep the external
-configuration Secret and its checksum current. Create any versioned mount copy yourself
-before setting instance.configMountSecret.
+For a new instance, use 'dcctl install' and 'dcctl bootstrap' or their terminal UI.
+Install guide: https://docs.devicechain.io/deployment/bootstrap
+
+If you already installed the instance directly with Helm, follow the upgrade
+procedure for existing Helm installations:
+https://docs.devicechain.io/deployment/releases-and-upgrades#chart-only-upgrade
 
 A DeviceChain release is one version across the service images, the Helm chart,
 the operator and dcctl — but this command moves ONE INSTANCE, not the cluster.
@@ -5284,19 +6147,13 @@ The fail-closed MQTT acknowledgement is the other: '--mqtt-fail-closed' (or
 choice. A plain upgrade with no flag keeps whatever was recorded, so an instance built
 with it stays on, and one told off stays off.
 
-ingress-nginx is DEPRECATED. A new instance is served by the Gateway; an instance already on
-ingress-nginx stays on it, with a warning, until the cluster has Traefik and you move it.
-
-Where the cluster runs Traefik (the Gateway API controller that replaces ingress-nginx) an
-upgrade moves the instance's routing to a Gateway and HTTPRoutes. While ingress-nginx is still
-on the cluster the instance's Ingress objects are rendered beside them under a certificate
-Secret of their own, so the host keeps answering where it did until DNS points at the new
-controller; '--drop-legacy-ingress' then stops rendering them, and 'dcctl install
---remove-legacy-ingress' removes ingress-nginx once no instance has one. '--ingress-controller'
-chooses the front end by hand, records the choice on the instance, and 'nginx' is the way back
-that later upgrades keep ('--ingress-controller auto' returns to deciding from the cluster). The
-Gateway names a new certificate Secret while the Ingress objects remain, so the host DNS still
-reaches never waits for a certificate; the upgrade waits for the Gateway's own to be Ready.
+The instance is served by a Gateway and HTTPRoutes (Traefik). This release's chart renders no
+Ingress objects for ingress-nginx, so an instance still served by them is refused before anything
+is applied, with the steps that finish its cutover on a v1.18 dcctl. '--ingress-controller nginx'
+was removed for the same reason; 'gateway' and 'auto' are what remain. '--drop-legacy-ingress'
+(DEPRECATED, kept for that cutover) drops the instance's Ingress objects once DNS points at
+Traefik, and 'dcctl install --remove-legacy-ingress' (also DEPRECATED) removes ingress-nginx once
+no instance has one. The upgrade waits for the Gateway's certificate to be Ready.
 
 LwM2M identities ('--lwm2m-identities \<file>') are kept the same way. The pre-shared keys are not in the Helm
 release: dcctl writes them into a Secret of its own, dci-\<instance>-lwm2m-identities, which the upgrade leaves
@@ -5354,7 +6211,7 @@ store), says so when it rises, and warns when the volume has less free space tha
   # Keep the event store's previous 1 GiB WAL allowance (a nearly full volume)
   dcctl upgrade local devicechain --event-store-max-wal-mib 1024
 
-  # Once DNS points at the new controller, stop serving the host from ingress-nginx too
+  # Finishing a cutover: once DNS points at Traefik, drop the instance's Ingress objects (DEPRECATED)
   dcctl upgrade local devicechain --drop-legacy-ingress
 
   # Connect a Sparkplug broker (the file is kept: later upgrades carry it)
@@ -5381,6 +6238,7 @@ dcctl upgrade <provider> <instance> [flags]
 ### Options
 
 ```
+      --accept-major-pause[=true|false]           accept the planned service pause when upgrading from v1.18 to v2.0
       --alert-config string                       use this Alertmanager configuration file as it is, for receivers beyond webhook and email (Slack, PagerDuty, OpsGenie, Teams...). It replaces what --alert-webhook and --alert-email would build, so route the Watchdog alert inside it; dcctl checks that it parses and that every route names a receiver it defines
       --alert-email strings                       send alerts to this address (repeatable). Needs --alert-smtp-host and --alert-smtp-from
       --alert-smtp-from string                    sender address for --alert-email
@@ -5394,14 +6252,14 @@ dcctl upgrade <provider> <instance> [flags]
       --broker-max-connections int                cap the platform broker's simultaneous client connections (nats-server max_connections), devices and platform clients alike. It bounds a connection flood against the MQTT port when that is exposed (--mqtt-exposure): every connection costs a TLS handshake and, for a device, an authentication round trip. Size it above your fleet with headroom for a reconnect storm; devices past it are refused. 0 returns to the server's own limit, which is also what an instance that never set it has. Recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted
       --clear-alert-routing[=true|false]          remove the alert routing: alerts go back to no receiver and the instance reports ALERTS NOT ROUTED
       --dev-allow-egress strings                  DEVELOPMENT ONLY, local clusters only (kind, minikube, k3d, docker-desktop, rancher-desktop): let tenant webhooks and connectors reach these private destinations (IP addresses or CIDRs, repeatable or comma-separated), for example a service on your own machine or LAN. Recorded on the instance so every upgrade keeps it, shown by 'dcctl instances', and logged as a warning by every service that uses it. The cloud metadata addresses, loopback, link-local and multicast stay blocked whatever you list. 'none' removes it. Refused on any other cluster
-      --drop-legacy-ingress[=true|false]          stop rendering the Ingress objects beside the Gateway: run it once DNS points at the new controller, and before 'dcctl install --remove-legacy-ingress' removes ingress-nginx, which it refuses to do while any Ingress object still names its class
+      --drop-legacy-ingress[=true|false]          drop the instance's Ingress objects once DNS points at Traefik and the Gateway's certificate is Ready (the upgrade refuses until it is). Run it before 'dcctl install --remove-legacy-ingress' removes ingress-nginx, which refuses while any Ingress object still names its class (DEPRECATED: kept so a cutover off ingress-nginx can be finished; it may be removed in a later major)
       --dry-run[=true|false]                      print what would happen without changing anything
       --escrow-file string                        where this instance's root-key escrow artifact lives (default ~/.devicechain/escrow/<instance>-rootkey.escrow). The upgrade checks it still protects the key the instance is running on
       --escrow-passphrase-file string             read the escrow passphrase from this file (or $DCCTL_ESCROW_PASSPHRASE). Needed to write a missing escrow or open an existing one; without it, only the cleartext header is checked
       --event-store-checkpoint-timeout string     set the event store's checkpoint_timeout, a Postgres time such as 15min (between 30s and 1d; default 15min). An empty value returns to the default. Applied now and kept by later upgrades when the flag is omitted (recorded beside the instance's infrastructure state on this machine). Reload-only: the event store does not restart
       --event-store-max-wal-mib int               set the event store's max_wal_size, in MiB (at least 64). An upgrade derives it as a fifth of the event store volume, never below 1024, so a store close to full can keep the previous allowance with 1024. 0 returns to the derived value. Applied now and kept by later upgrades when the flag is omitted (recorded beside the instance's infrastructure state on this machine). Reload-only: the event store does not restart
   -h, --help[=true|false]                         help for upgrade
-      --ingress-controller string                 which front end serves the instance's host: gateway (a Gateway API Gateway and HTTPRoutes, served by Traefik), nginx (Ingress objects, served by ingress-nginx) or auto. nginx is DEPRECATED: ingress-nginx is retired upstream, and the choice is kept for one more minor so an instance can be moved off it in its own time. The choice is RECORDED on the instance and kept by every later upgrade, so 'nginx' stays a rollback until 'gateway' or 'auto' says otherwise; auto drops the record and decides from the cluster. With no choice recorded or given, where Traefik runs the instance is served by the Gateway, and while it still has Ingress objects and ingress-nginx remains they are rendered beside it, so the host keeps answering there until --drop-legacy-ingress. nginx needs ingress-nginx on the cluster, and gateway needs Traefik
+      --ingress-controller string                 which front end serves the instance's host: gateway (a Gateway API Gateway and HTTPRoutes, served by Traefik) or auto, which also selects gateway. nginx was removed in v2.0: this release's chart renders no Ingress objects for ingress-nginx, and the flag refuses it, naming gateway as its replacement
       --kube-context string                       kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)
       --lwm2m-identities string                   path to a JSON file of LwM2M DTLS-PSK credentials to provision: [{identity, psk(base64), tenant, externalId, deviceTypeToken, autoRegister}]. The identities bind each credential to lwm2m-ingest; the pre-shared keys are written by dcctl into a Secret of its own, dci-<instance>-lwm2m-identities, OUTSIDE the Helm release: the release records only the Secret's name and a version stamp, never a key. The identities are kept by every later upgrade, and a run given the file again replaces them and rewrites the Secret (a rotation). Implies --enable-area lwm2m-ingest on a bootstrap (on an upgrade the area must already run). Validated up front (short PSK / missing tenancy fails before any cluster). A bootstrap over an instance that has identities, given none, is refused unless --withdraw-lwm2m-identities is given
       --mqtt-device-uplinks[=true|false]          let a device publish its own payload to its raw-payload MQTT topic for the decoder on its device type's profile (infrastructure.nats.mqttDeviceUplinks). Off by default; turn it on only after every event-sources and device-management replica runs a release that knows the topic, in an upgrade of its own. =false turns it off; a connected device keeps its grant until it reconnects or its session token expires. Recorded on the instance and kept by upgrade when omitted

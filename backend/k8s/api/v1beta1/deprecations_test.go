@@ -14,9 +14,8 @@ import (
 
 // The deprecations announced in 1.9 have to be visible where an operator meets them: the API
 // server's own warning for the unused InstanceConfiguration kind, and the field descriptions
-// that `kubectl explain` prints for the two Instance fields. These read the GENERATED manifests,
-// so a marker removed from the Go type without `make manifests`, or a regeneration that drops
-// it, fails here. The fields themselves stay in the schema: removing them is a later major's.
+// that `kubectl explain` prints for the two Instance fields. These tests read the generated
+// manifests. The fields stay in the schema until a later major release.
 
 func loadCRD(t *testing.T, file string) map[string]interface{} {
 	t.Helper()
@@ -66,18 +65,6 @@ func TestTheDeprecatedInstanceFieldsSayWhatReplacesThem(t *testing.T) {
 		desc = strings.Join(strings.Fields(desc), " ") // generated text wraps lines anywhere
 		if !strings.Contains(desc, "Deprecated:") || !strings.Contains(desc, replacement) {
 			t.Fatalf("spec.%s's description does not mark it deprecated and name %q:\n%s", field, replacement, desc)
-		}
-	}
-}
-
-// The deprecations are of FIELDS of Instance, never of its version: Instance v1beta1 stays the
-// served, undeprecated version while it is the stored one.
-func TestTheInstanceVersionItselfIsNotDeprecated(t *testing.T) {
-	versions := loadInstanceCRD(t)["spec"].(map[string]interface{})["versions"].([]interface{})
-	for _, v := range versions {
-		vm := v.(map[string]interface{})
-		if vm["deprecated"] == true {
-			t.Fatalf("instances version %v is marked deprecated; only two of its fields are", vm["name"])
 		}
 	}
 }

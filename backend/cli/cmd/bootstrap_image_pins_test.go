@@ -82,6 +82,9 @@ func TestBootstrapRefusesMissingFrontendIndexBeforeRecordingInstance(t *testing.
 			body = fmt.Sprintf(`{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":%q}}`, filepath.Base(r.URL.Path))
 		case r.URL.Path == "/apis/core.devicechain.io/v1beta1/instanceoperations":
 			body = `{"apiVersion":"core.devicechain.io/v1beta1","kind":"InstanceOperationList","items":[]}`
+		case r.URL.Path == "/api/v1/namespaces/dc-k8s-system/configmaps/dcctl-infra-custody":
+			http.NotFound(w, r)
+			return
 		default:
 			t.Errorf("unexpected cluster read %s", r.URL.Path)
 			http.NotFound(w, r)

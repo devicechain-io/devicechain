@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -64,13 +65,55 @@ func TestControlClaimSweepServiceLifecycle(t *testing.T) {
 	}
 	source, err := os.ReadFile("control_claim_sweep.go")
 	require.NoError(t, err)
-	require.Contains(t, string(source), "Api.SweepAllExpiredControlClaims")
+	require.True(t, functionMentions(t, "control_claim_sweep.go", "initControlClaimSweep", "api.SweepAllExpiredControlClaims"),
+		"initControlClaimSweep must hand the store's all-tenant sweep to the task's pass")
+	require.True(t, functionCalls(t, "control_claim_sweep.go", "initControlClaimSweep", "controlClaimSweepPass"),
+		"the task's pass must be built by controlClaimSweepPass")
 	require.Contains(t, string(source), "core.WithImmediateFirstPass()")
 	sweep, err := os.ReadFile("model/api_control_claims_sweep.go")
 	require.NoError(t, err)
-	require.Contains(t, string(sweep), "api.RDB.SingletonPass(ctx, controlClaimSweepLockName, pass)")
+	require.Contains(t, string(sweep), "api.runSingletonPass(ctx, controlClaimSweepLockName, pass)")
 	require.True(t, functionCalls(t, "model/api_control_claims_sweep.go", "SweepAllExpiredControlClaims", "api.SweepExpiredControlClaims"),
 		"the scheduled pass must call the store's sweep")
+}
+
+// functionMentions reports whether fn's body in path names selector (a method value counts), by AST.
+func functionMentions(t *testing.T, path, fn, selector string) bool {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+	require.NoError(t, err)
+	found := false
+	for _, decl := range file.Decls {
+		f, ok := decl.(*ast.FuncDecl)
+		if !ok || f.Name.Name != fn || f.Body == nil {
+			continue
+		}
+		ast.Inspect(f.Body, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				if x, ok := sel.X.(*ast.Ident); ok && x.Name+"."+sel.Sel.Name == selector {
+					found = true
+				}
+			}
+			return true
+		})
+	}
+	return found
+}
+
+// The scheduled pass runs the store's sweep AND the publish read-back on every pass, and reports
+// both failures; a pass that calls nothing would leave lapsed claims and unproven publishes alone.
+func TestControlClaimSweepPassRunsBothSweeps(t *testing.T) {
+	var sweeps, recoveries int
+	errSweep, errRecover := errors.New("sweep failed"), errors.New("recovery failed")
+	pass := controlClaimSweepPass(
+		func(context.Context) error { sweeps++; return errSweep },
+		func(context.Context) error { recoveries++; return errRecover })
+	err := pass(t.Context())
+	require.Equal(t, 1, sweeps, "the store's all-tenant sweep must run in every pass")
+	require.Equal(t, 1, recoveries, "the publish read-back must run in every pass, even when the sweep failed")
+	require.ErrorIs(t, err, errSweep)
+	require.ErrorIs(t, err, errRecover)
+	require.NoError(t, controlClaimSweepPass(func(context.Context) error { return nil }, func(context.Context) error { return nil })(t.Context()))
 }
 
 // anyFunctionCalls reports whether any function in path makes the call, by AST.

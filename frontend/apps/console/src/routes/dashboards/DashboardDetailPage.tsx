@@ -1,8 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { useMemo } from 'react';
-import { useParams } from 'react-router-dom';
+import { Suspense, useMemo } from 'react';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   createDeviceResolver,
@@ -13,9 +13,11 @@ import {
   type DashboardDefinition,
 } from '@devicechain/dashboards';
 import { PageShell } from '@/components/ui/page-shell';
+import { Button } from '@/components/ui/button';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { useQuery } from '@/lib/hooks/use-query';
+import { lazyRetry } from '@/lib/lazyRetry';
 import { mayWrite } from '@/lib/scope';
 import { useAuth } from '@/auth/AuthProvider';
 import {
@@ -25,12 +27,13 @@ import {
   type Dashboard,
 } from '@/lib/api/dashboards';
 import { preloadWidgets } from '@devicechain/widgets';
-import { DashboardWorkspace } from './editor/DashboardWorkspace';
 import { defaultWidgetRegistry } from './editor/widgetRegistry';
 import '@/i18n/lazy/dashboards';
 
 // The marker loadPublished answers for a dashboard that exists but was never published.
 const NOT_PUBLISHED = Symbol('not-published');
+const loadWorkspace = () => import('./editor/DashboardWorkspace');
+const DashboardWorkspace = lazyRetry(() => loadWorkspace().then(({ DashboardWorkspace }) => ({ default: DashboardWorkspace })));
 
 // Adapts the published snapshot to the shape the page renders from the draft. The
 // snapshot has no updatedAt: a viewer never saves, so there is no baseline to carry.
@@ -82,7 +85,12 @@ export default function DashboardDetailPage() {
   const { claims } = useAuth();
   // A member limited to part of the tenant (a customer user) is served only the published
   // versions shared with their customers, whatever their role says about writing.
-  const canEdit = mayWrite(claims, 'dashboard:write');
+  const location = useLocation();
+  const navigate = useNavigate();
+  const publishedOnly = new URLSearchParams(location.search).get('published') === '1';
+  const drill = publishedOnly ? location.state?.boardDrill : undefined;
+  const back = drill ? <Button variant="quiet" size="inline" onClick={() => navigate(-1)}>{t('boardBack')}</Button> : undefined;
+  const canEdit = !publishedOnly && mayWrite(claims, 'dashboard:write');
   // The one widget registry this deployment composed (shared with /dash and the replay
   // player): parse, edit, validate, preview and render all go through it.
   const registry = defaultWidgetRegistry();
@@ -92,15 +100,19 @@ export default function DashboardDetailPage() {
       // The page stays on its loading state until the code of the board's lazily loaded widgets
       // has arrived too, so the board's first frame is the whole board rather than empty boxes
       // still filling in. Never rejects: a chunk that fails still fails in its widget's boundary.
-      if (loaded && loaded !== NOT_PUBLISHED) await preloadWidgets(registry, widgetTypesOf(loaded.definition));
+      if (loaded && loaded !== NOT_PUBLISHED) {
+        void loadWorkspace().catch(() => undefined);
+        await preloadWidgets(registry, widgetTypesOf(loaded.definition));
+      }
       return loaded;
     },
+    [token, canEdit],
     [token, canEdit],
   );
 
   // The resolver (anchor → device tokens) that backs the hub's stream resolution.
   // The hub itself is created by the workspace, once per (resolver, authorities).
-  const resolver = useMemo(() => createDeviceResolver(), []);
+  const resolver = useMemo(() => createDeviceResolver(), [token, publishedOnly, drill]);
 
   // Parse the stored JSON into a DashboardDefinition. A malformed definition must
   // surface as an error state, not a white screen — hence the guarded parse. The
@@ -132,42 +144,42 @@ export default function DashboardDetailPage() {
 
   if (loading) {
     return (
-      <PageShell title={token} banner="dashboard">
+      <PageShell title={token} banner="dashboard" description={back}>
         <LoadingState description={t('detailLoading')} />
       </PageShell>
     );
   }
   if (error) {
     return (
-      <PageShell title={token} banner="dashboard">
+      <PageShell title={token} banner="dashboard" description={back}>
         <ErrorState description={error} />
       </PageShell>
     );
   }
   if (data === NOT_PUBLISHED) {
     return (
-      <PageShell title={token} banner="dashboard">
+      <PageShell title={token} banner="dashboard" description={back}>
         <ErrorState description={t('detailNotPublished', { token })} />
       </PageShell>
     );
   }
   if (!data) {
     return (
-      <PageShell title={token} banner="dashboard">
+      <PageShell title={token} banner="dashboard" description={back}>
         <ErrorState description={t('detailNotFound', { token })} />
       </PageShell>
     );
   }
   if (parsed && 'error' in parsed) {
     return (
-      <PageShell title={data.name || token} banner="dashboard">
+      <PageShell title={data.name || token} banner="dashboard" description={back}>
         <ErrorState description={t('detailParseError', { error: parsed.error })} />
       </PageShell>
     );
   }
   if (parsed && 'tooNew' in parsed) {
     return (
-      <PageShell title={data.name || token} banner="dashboard">
+      <PageShell title={data.name || token} banner="dashboard" description={back}>
         <ErrorState description={t('schemaTooNew')} />
       </PageShell>
     );
@@ -175,16 +187,22 @@ export default function DashboardDetailPage() {
   if (!parsed) return null;
 
   return (
-    <DashboardWorkspace
-      // Remount on token change so the workspace re-seeds working/saved from the
-      // newly loaded definition (its state is initialized once from `loaded`).
-      key={token}
-      token={token}
-      name={data.name ?? null}
-      updatedAt={data.updatedAt ?? null}
-      loaded={parsed.definition}
-      resolver={resolver}
-      registry={registry}
-    />
+    <Suspense fallback={<PageShell title={data.name || token} banner="dashboard" description={back}>
+      <LoadingState description={t('detailLoading')} />
+    </PageShell>}>
+      <DashboardWorkspace
+        // Remount on token change so the workspace re-seeds working/saved from the
+        // newly loaded definition (its state is initialized once from `loaded`).
+        key={`${token}:${publishedOnly}:${drill ?? ''}`}
+        publishedOnly={publishedOnly}
+        drilled={!!drill}
+        token={token}
+        name={data.name ?? null}
+        updatedAt={data.updatedAt ?? null}
+        loaded={parsed.definition}
+        resolver={resolver}
+        registry={registry}
+      />
+    </Suspense>
   );
 }

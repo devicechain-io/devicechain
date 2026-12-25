@@ -740,3 +740,39 @@ func TestColumnarUpsertSplitsAWideBatchOnSQLite(t *testing.T) {
 	require.EqualValues(t, len(keys), n)
 	require.Len(t, storedUps(t, db), len(keys))
 }
+
+// UpsertFresh on sqlite: the same answer as Postgres's RETURNING, from a read of the keys
+// that existed before the write, whatever times the rows carry.
+func TestColumnarUpsertFreshNamesOnlyInsertedRows(t *testing.T) {
+	db, _ := newColUpDB(t, false)
+	ctx := tenantCtx("acme")
+	_, err := colUps.Upsert(db.WithContext(ctx), upRows(10, "held", "moved"))
+	require.NoError(t, err)
+	_, err = colUps.Upsert(db.WithContext(tenantCtx("other")), upRows(1, "elsewhere"))
+	require.NoError(t, err)
+	n, fresh, err := colUps.UpsertFresh(db.WithContext(ctx),
+		[]*colUp{upRow("held", 4), upRow("moved", 11), upRow("new", 1), upRow("elsewhere", 1)})
+	require.NoError(t, err)
+	require.EqualValues(t, 3, n)
+	require.ElementsMatch(t, []string{"new", "elsewhere"}, fresh)
+}
+
+// The statement counter recognizes the stand-in read by the text this package writes.
+func TestSQLiteFreshReadMarkerMatchesTheCounter(t *testing.T) {
+	require.Equal(t, rdbtest.SQLiteFreshRead, sqliteFreshRead)
+	db, counter := newColUpDB(t, false)
+	counter.Reset()
+	_, _, err := colUps.UpsertFresh(db.WithContext(tenantCtx("acme")), upRows(1, "a"))
+	require.NoError(t, err)
+	all, _ := counter.Counts()
+	require.EqualValues(t, 1, all, "only the upsert is counted")
+}
+
+// A table keyed on more than the tenant and one text column has no single key to report.
+func TestColumnarUpsertFreshRefusesACompositeKey(t *testing.T) {
+	db, _ := newColUpDB(t, false)
+	table := NewColumnUpsert(colUpTenant, []string{"tenant_id", "key", "rev"},
+		Upsert{Set: colUpSet[:1]}, colUpCols...)
+	_, _, err := table.UpsertFresh(db.WithContext(tenantCtx("acme")), upRows(1, "a"))
+	require.ErrorIs(t, err, ErrNoFreshKey)
+}

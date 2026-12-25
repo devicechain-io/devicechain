@@ -14,6 +14,7 @@
 #   DC_IT_PGPORT=5432 hack/integration-tests.sh --no-container   # against a server you started
 #   hack/integration-tests.sh --matrix     # print CI legs using cheap discovery only
 #   hack/integration-tests.sh --modules "backend/core"  # run only these discovered modules
+#   DC_IT_SHARD=model-1 hack/integration-tests.sh --modules backend/services/device-management
 #   hack/integration-tests.sh --self-test  # prove the test and plan guards (no docker or go)
 # --modules and --no-container can be combined in either order.
 #
@@ -36,9 +37,13 @@
 # an untested file. Tagged Benchmarks are measurement rigs and are listed, not run.
 set -uo pipefail
 
-# These modules each take minutes, so each gets its own CI leg; everything else shares one
-# "small" leg. This list decides GROUPING, never coverage: an unlisted module still runs there.
+# Heavy modules have their own legs. Batch command-delivery with the shorter event-processing
+# leg so its three suites run off small's serial path, sharing Go and PostgreSQL setup.
+# An unlisted module still runs in small.
 HEAVY=(backend/core backend/services/device-management backend/services/event-management backend/services/user-management backend/services/event-processing)
+REBALANCED=backend/services/command-delivery
+DM_MODULE=backend/services/device-management
+DM_SHARDS=(rest processor model-1 model-2 model-3)
 
 # Compare independently derived newline lists and name every coverage difference.
 check_plan_covers() {
@@ -54,18 +59,32 @@ check_plan_covers() {
 
 # Pure grouping of discovered workspace-relative modules; coverage is checked before JSON leaves.
 build_plan() {
-  local h m found heavy name cache plan planned discovered
-  local legs=() small=()
+  local h m found heavy name shard cache plan planned discovered
+  local legs=() small=() batch=()
   [ $# -gt 0 ] || { echo "no discovered integration modules; refusing an empty plan" >&2; return 1; }
   discovered=$(printf '%s\n' "$@")
   for h in "${HEAVY[@]}"; do
     found=0
     for m in "$@"; do [ "$m" != "$h" ] || found=1; done
     [ "$found" = 1 ] || { echo "stale HEAVY entry: $h lost its tagged tests or moved; edit HEAVY" >&2; return 1; }
-    cache=$(printf '%s/go.mod\n%s/go.sum' "$h" "$h")
-    legs+=("$(jq -cn --arg name "${h##*/}" --arg modules "$h" --arg cache "$cache" '{name:$name,modules:$modules,cache:$cache}')") || return 1
+    batch=("$h")
+    if [ "$h" = backend/services/event-processing ]; then
+      for m in "$@"; do [ "$m" != "$REBALANCED" ] || batch+=("$m"); done
+    fi
+    cache=$(for m in "${batch[@]}"; do printf '%s/go.mod\n%s/go.sum\n' "$m" "$m"; done)
+    if [ "$h" = "$DM_MODULE" ]; then
+      for shard in "${DM_SHARDS[@]}"; do
+        name=device-management
+        # Keep the original PG16 and PG17 check names on the remaining packages.
+        if [ "$shard" != rest ]; then name+=" $shard"; fi
+        legs+=("$(jq -cn --arg name "$name" --arg modules "$h" --arg cache "$cache" --arg shard "$shard" '{ $name, $modules, $cache, $shard }')") || return 1
+      done
+    else
+      legs+=("$(jq -cn --arg name "${h##*/}" --arg modules "${batch[*]}" --arg cache "$cache" '{ $name, $modules, $cache }')") || return 1
+    fi
   done
   for m in "$@"; do
+    [ "$m" != "$REBALANCED" ] || continue
     heavy=0
     for h in "${HEAVY[@]}"; do [ "$m" != "$h" ] || heavy=1; done
     [ "$heavy" = 1 ] || small+=("$m")
@@ -75,6 +94,11 @@ build_plan() {
     legs+=("$(jq -cn --arg modules "${small[*]}" --arg cache "$cache" '{name:"small",modules:$modules,cache:$cache}')") || return 1
   fi
   plan=$(printf '%s\n' "${legs[@]}" | jq -cs '.') || return 1
+  jq -e --arg dm "$DM_MODULE" --args '
+    (map(.name) | length == (unique | length))
+    and ([.[] | select(.modules == $dm) | .shard] == $ARGS.positional)
+    and ([.[] | select(.modules != $dm) | .modules | split(" ")[]] | length == (unique | length))
+  ' "${DM_SHARDS[@]}" <<<"$plan" >/dev/null || { echo "duplicate or missing integration assignments" >&2; return 1; }
   planned=$(jq -r '.[].modules | split(" ")[]' <<<"$plan") || return 1
   check_plan_covers "${planned//$'\r'/}" "$discovered" >&2 || return 1
   printf '%s\n' "$plan"
@@ -115,12 +139,15 @@ TAG_RE='^(//go:build (.* )?integration( .*)?|// \+build .*integration.*)$'
 #
 # A file whose constraint also names `perf` (`integration && perf`) is the perf lane's, run by
 # .github/workflows/perf.yml; it does not compile under `-tags integration`, so it is not one of
-# this script's tests.
+# this script's tests. The same holds for `claimsfixture` (`integration && claimsfixture`): the
+# claims owner qualification fixture, which hack/migration-diff.sh verify runs under
+# `-tags integration,claimsfixture` and requires by name.
+FOREIGN_TAG_RE='^//go:build .*\b(perf|claimsfixture)\b'
 tagged_files() {
   local f matches status
   matches=$(grep -rlE "$TAG_RE" . --include='*_test.go') || { [ "$?" -eq 1 ] && return 0; return 1; }
   while IFS= read -r f; do
-    if grep -qE '^//go:build .*\bperf\b' "$f"; then
+    if grep -qE "$FOREIGN_TAG_RE" "$f"; then
       continue
     else
       status=$?
@@ -221,6 +248,16 @@ by_package() {
   awk '{ buf[n++] = $0 }
     /^(ok|FAIL|\?)[ \t]+[^ \t]/ { for (i = 0; i < n; i++) print $2 "\t" buf[i]; n = 0 }
     END { for (i = 0; i < n; i++) print "?\t" buf[i] }'
+}
+
+# Shards must actually start every assigned top-level test once, including
+# same-name matches in other packages that the old module-wide filter ran.
+check_shard_run() {
+  local started
+  started=$(by_package | awk -F '\t' '$2 ~ /^=== RUN +Test[^ /]+$/ {
+    split($2, fields, " "); print $1 " " fields[3]
+  }' | LC_ALL=C sort) || return 1
+  diff -u --label assigned --label started <(LC_ALL=C sort <<<"$1") <(printf '%s\n' "$started")
 }
 
 # Require a start and a PASS in the same package. A passing parent cannot
@@ -355,9 +392,66 @@ failing_only() {
     !quiet { print }' <(printf '%s\n' "$passed") - <<<"$transcript"
 }
 
-# failure_evidence reads a `go test -v` transcript on stdin and prints what a red module shows,
-# each part under its own cap so no part can spend another's lines: the `--- FAIL` lines, then
-# what each failing test printed (its assertion lines), then the filtered dump (every
+# failure_roster lists failed tests and starts with no terminal verdict, including paused
+# parallel tests and subtests. A truncated final package has no import path in the -v stream.
+failure_roster() {
+  by_package | awk '
+    {
+      pkg = substr($0, 1, index($0, "\t") - 1)
+      sub(/^[^\t]*\t/, "")
+      if (/^(ok|\?)[ \t]/) passed[pkg] = 1
+      if (/^=== RUN / || /^[[:space:]]*--- FAIL: /) {
+        key = pkg SUBSEP $3
+        if (!(key in verdict)) order[++n] = key
+        verdict[key] = ($2 == "FAIL:") ? "failed" : "unfinished"
+      }
+      if (/^[[:space:]]*--- (PASS|SKIP): /) verdict[pkg SUBSEP $3] = ""
+    }
+    END {
+      for (i = 1; i <= n; i++) {
+        key = order[i]
+        split(key, pair, SUBSEP)
+        if (verdict[key] != "" && !passed[pair[1]])
+          printf "  %s: %s %s\n", verdict[key], pair[1], pair[2]
+      }
+    }'
+}
+
+# Keep each failed package's first crash header and its context even when stack frames would
+# fill the dump cap. With no crash, show its first FAIL block; failing_test_output below also
+# finds the assertion lines that -v prints before that verdict.
+first_failure_block() {
+  by_package | awk '
+    function emit(   i) {
+      if (!n || passed) return
+      print crash ? "  First panic or runtime fatal error:" : "  First test failure:"
+      for (i = 1; i <= n; i++) print block[i]
+    }
+    {
+      nextPkg = substr($0, 1, index($0, "\t") - 1)
+      if (nextPkg != pkg) {
+        emit()
+        pkg = nextPkg
+        crash = fail = closed = passed = n = 0
+      }
+      sub(/^[^\t]*\t/, "")
+    }
+    /^(ok|\?)[ \t]/ { passed = 1; next }
+    !crash && /^(panic:|fatal error:)/ { crash = NR; closed = n = 0 }
+    crash {
+      if (/^FAIL([[:space:]]|$)/) closed = 1
+      if (!closed && n < 20) block[++n] = $0
+      next
+    }
+    !fail && /^[[:space:]]*--- FAIL: / { fail = NR }
+    fail && NR > fail && /^(=== |--- |PASS$|FAIL([[:space:]]|$)|ok[[:space:]])/ { closed = 1 }
+    fail && !closed && n < 20 { block[++n] = $0 }
+    END { emit() }'
+}
+
+# failure_evidence reads a `go test -v` transcript on stdin and prints what a red module shows.
+# The test roster comes first. The other parts have separate caps: the first crash or FAIL
+# block per package, the `--- FAIL` lines, what each failing test printed, and the filtered dump (every
 # `_test.go:N:` line no passing test printed, and the frames of a panic that was not recovered;
 # see failing_only). Recovered graphql panic
 # stacks are stripped from all of it first, and counted.
@@ -367,6 +461,8 @@ failure_evidence() {
   recovered=$(printf '%s\n' "$raw" | grep -cE '^[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9](\.[0-9]+)? graphql: panic occurred: ' || true)
   clean=$(printf '%s\n' "$raw" | strip_recovered_stacks)
   names=$(sed -n 's/^[[:space:]]*--- FAIL: \([^ ]*\) .*/\1/p' <<<"$raw") || return 1
+  failure_roster <<<"$clean"
+  first_failure_block <<<"$clean"
   printf '%s\n' "$clean" | grep -E '^\s*--- FAIL' | sed -n '1,40p'
   printf '%s\n' "$clean" | failing_test_output | sed -n '1,80p'
   # A recovered panic is not by itself a failure, but one logged while a test that FAILED was
@@ -402,8 +498,8 @@ allowed_skips_here() {
 # 🔴 ONLY THE PACKAGES THE TAG CHANGES, AND THAT IS NOT A CUT. The tag is a build constraint and
 # nothing else: a package whose test binary links no file the tag adds or removes (in itself, its
 # tests, or any package it links) compiles to the SAME binary with `-tags integration` as without
-# it, and the `go` job already runs that binary for every package of every module, under -race as
-# well. Running it here again only bought time: integration (core) spent ~19 of its 21 minutes
+# it, and the `go` job already runs that binary for every package of every module (and under
+# -race on the nightly and dispatched runs). Running it here again only bought time: integration (core) spent ~19 of its 21 minutes
 # re-running untagged packages (core/messaging alone ~17) and was the last job of the run to finish.
 # The only environment this script adds is the DC_IT_PG*
 # server. The run below also includes packages of required untagged PostgreSQL tests.
@@ -591,14 +687,36 @@ if [ "$MODE" = "self-test" ]; then
   for no in '//go:build !integration' '//go:build interop' '//go:build integrationx' '// integration notes'; do
     if grep -qE "$TAG_RE" <<<"$no"; then echo "self-test FAILED: tag matcher accepted [$no]"; exit 1; fi
   done
+  # A file another job runs is not this script's: perf and the claims fixture, and nothing else.
+  for ok in '//go:build integration && perf' '//go:build integration && claimsfixture' '//go:build claimsfixture && integration'; do
+    grep -qE "$FOREIGN_TAG_RE" <<<"$ok" || { echo "self-test FAILED: foreign-tag matcher missed [$ok]"; exit 1; }
+  done
+  for no in '//go:build integration' '//go:build integration && claimsfixturex' '//go:build integration && unix'; do
+    if grep -qE "$FOREIGN_TAG_RE" <<<"$no"; then echo "self-test FAILED: foreign-tag matcher accepted [$no]"; exit 1; fi
+  done
   # Plan counterweights prove grouping, ordering and cache inputs, not merely rejection.
-  plan=$(build_plan "${HEAVY[@]}" backend/other-one backend/other-two) || exit 1
-  jq -e 'length == 6 and (map(.name) == ["core","device-management","event-management","user-management","event-processing","small"]) and (.[5].modules == "backend/other-one backend/other-two") and (.[5].cache == "backend/other-one/go.mod\nbackend/other-one/go.sum\nbackend/other-two/go.mod\nbackend/other-two/go.sum")' <<<"$plan" >/dev/null || { echo "self-test FAILED: mixed plan"; exit 1; }
+  plan=$(build_plan "${HEAVY[@]}" "$REBALANCED" backend/other-one backend/other-two) || exit 1
+  jq -e 'length == 10
+    and (map(select(.shard) | .shard) == ["rest","processor","model-1","model-2","model-3"])
+    and .[1].name == "device-management" and .[-1].name == "small"
+    and .[-2].name == "event-processing"
+    and .[-2].modules == "backend/services/event-processing backend/services/command-delivery"
+    and .[-2].cache == "backend/services/event-processing/go.mod\nbackend/services/event-processing/go.sum\nbackend/services/command-delivery/go.mod\nbackend/services/command-delivery/go.sum"
+    and .[-1].modules == "backend/other-one backend/other-two"
+    and .[-1].cache == "backend/other-one/go.mod\nbackend/other-one/go.sum\nbackend/other-two/go.mod\nbackend/other-two/go.sum"
+  ' <<<"$plan" >/dev/null || { echo "self-test FAILED: mixed plan"; exit 1; }
   plan=$(build_plan "${HEAVY[@]}") || exit 1
-  jq -e 'length == 5 and all(.name != "small")' <<<"$plan" >/dev/null || { echo "self-test FAILED: heavy-only plan"; exit 1; }
+  jq -e 'length == 9 and all(.name != "small")' <<<"$plan" >/dev/null || { echo "self-test FAILED: heavy-only plan"; exit 1; }
   if out=$(build_plan "${HEAVY[@]:1}" 2>&1); then echo "self-test FAILED: stale HEAVY accepted"; exit 1; fi
   [[ "$out" == *"${HEAVY[0]}"* ]] || { echo "self-test FAILED: stale entry not named"; exit 1; }
   if build_plan >/dev/null 2>&1; then echo "self-test FAILED: empty plan accepted"; exit 1; fi
+  ok_run=$(printf '=== RUN   TestShared\n=== RUN   TestShared/child\nok  example/a\n')
+  check_shard_run 'example/a TestShared' <<<"$ok_run" || exit 1
+  if check_shard_run 'example/b TestShared' <<<"$ok_run" >/dev/null ||
+     check_shard_run 'example/a TestShared' <<<"$ok_run"$'\n'"$ok_run" >/dev/null; then
+    echo "self-test FAILED: shard transcript accepted the wrong package or a duplicate start"
+    exit 1
+  fi
   out=$(check_plan_covers $'one\ntwo' $'two\none') || { echo "self-test FAILED: identical coverage rejected"; exit 1; }
   [ -z "$out" ] || { echo "self-test FAILED: identical coverage noisy"; exit 1; }
   if out=$(check_plan_covers one $'one\nmissing'); then echo "self-test FAILED: missing module accepted"; exit 1; fi
@@ -709,17 +827,33 @@ if [ "$MODE" = "self-test" ]; then
   old=$(printf '%s\n' "$incident" | grep -E '^--- FAIL|_test\.go:[0-9]+:|^panic|^\s+/.*\.go:[0-9]+')
   [[ "$old" == *"excess 38.5"* ]] || { echo "self-test FAILED: the plant does not reproduce the passing control's line in the unscoped dump"; exit 1; }
   ev=$(printf '%s\n' "$incident" | failure_evidence)
+  [[ "$ev" == *"failed: example.com/em/model TestParent/fails"* &&
+     "$ev" == *"failed: example.com/em/model TestParent"$'\n'* &&
+     "$ev" == *"First test failure:"$'\n'*"--- FAIL:"* ]] || { echo "self-test FAILED: the evidence lost the failure roster or first block: [$ev]"; exit 1; }
   [[ "$ev" != *"excess 38.5"* ]] || { echo "self-test FAILED: the evidence still shows a passing test's log line: [$ev]"; exit 1; }
   [[ "$ev" != *"a passing subtest of a failing parent"* ]] || { echo "self-test FAILED: the evidence shows a passing subtest's line"; exit 1; }
   [[ "$ev" != *"a passing parent after its subtest"* ]] || { echo "self-test FAILED: the evidence shows a passing parent's line"; exit 1; }
   [[ "$ev" == *'"0" is not positive'* && "$ev" == *"the failing subtest"* ]] || { echo "self-test FAILED: the evidence lost a failing test's assertion: [$ev]"; exit 1; }
   # ...a test timeout, which names no test failing, keeps its panic and the hung test's frame...
   hung=$(printf '=== RUN   TestOk\n    ok_test.go:2: fine\n--- PASS: TestOk (0.00s)\n=== RUN   TestHang\n    hang_test.go:4: waiting\npanic: test timed out after 10m0s\n\trunning tests:\n\t\tTestHang (10m0s)\n\ngoroutine 9 [chan receive]:\nexample.com/x.TestHang(0xc000102340)\n\t/w/x/hang_test.go:5 +0x25\nFAIL\texample.com/x\t600.0s\n' | failure_evidence)
+  [[ "$hung" == *"unfinished: example.com/x TestHang"* &&
+     "$hung" == *"First panic or runtime fatal error:"$'\n'"panic: test timed out"* &&
+     "$hung" != *"unfinished: example.com/x TestOk"* ]] || { echo "self-test FAILED: the evidence lost the unfinished test or first panic block: [$hung]"; exit 1; }
+  unfinished=$(printf '=== RUN   TestParent\n=== RUN   TestParent/child\n    --- PASS: TestParent/child (0.00s)\n--- PASS: TestParent (0.00s)\nok\texample.com/green\t0.01s\n=== RUN   TestParent\n=== RUN   TestParent/child\n=== PAUSE TestParent/child\n' | failure_roster)
+  [[ "$unfinished" == $'  unfinished: ? TestParent\n  unfinished: ? TestParent/child' ]] || { echo "self-test FAILED: the evidence lost paused tests in a truncated package: [$unfinished]"; exit 1; }
   [[ "$hung" == *"panic: test timed out"* && "$hung" == *"/w/x/hang_test.go:5 +0x25"* && "$hung" == *"hang_test.go:4: waiting"* ]] || { echo "self-test FAILED: the evidence dropped a test timeout's panic or its last log: [$hung]"; exit 1; }
   [[ "$hung" != *"ok_test.go:2: fine"* ]] || { echo "self-test FAILED: the timeout evidence shows a passing test's line"; exit 1; }
   # ...and so does a runtime crash, which is not a panic and names no test.
   crash=$(printf '=== RUN   TestRace\n    race_test.go:3: writing\nfatal error: concurrent map writes\n\ngoroutine 12 [running]:\nexample.com/x.TestRace.func1()\n\t/w/x/race_test.go:8 +0x45\nFAIL\texample.com/x\t0.2s\n' | failure_evidence)
+  [[ "$crash" == *"unfinished: example.com/x TestRace"* &&
+     "$crash" == *"First panic or runtime fatal error:"$'\n'"fatal error: concurrent map writes"* ]] || { echo "self-test FAILED: the evidence lost the runtime fatal header: [$crash]"; exit 1; }
   [[ "$crash" == *"race_test.go:3: writing"* && "$crash" == *"/w/x/race_test.go:8 +0x45"* ]] || { echo "self-test FAILED: the evidence dropped a runtime crash: [$crash]"; exit 1; }
+  blocks=$(printf '%s\n' 'panic: logged by green package' $'ok\texample.com/green\t0.01s' \
+    '--- FAIL: TestFailed (0.00s)' $'FAIL\texample.com/red\t0.01s' \
+    'panic: first crash' 'panic: repanic' $'FAIL\texample.com/crash\t0.01s' | first_failure_block)
+  [[ "$blocks" == $'  First test failure:\n--- FAIL: TestFailed (0.00s)\n  First panic or runtime fatal error:\npanic: first crash\npanic: repanic' ]] || {
+    echo "self-test FAILED: first blocks were not scoped to failed packages: [$blocks]"; exit 1;
+  }
   # ...and without -v headers nothing is dropped.
   plain=$(printf -- '--- FAIL: TestX (0.00s)\n    x_test.go:3: boom\nFAIL\n' | failing_only)
   [[ "$plain" == *"x_test.go:3: boom"* ]] || { echo "self-test FAILED: failing_only dropped non -v output: [$plain]"; exit 1; }
@@ -819,6 +953,17 @@ fi
 
 root=$(git rev-parse --show-toplevel) || exit 1
 cd "$root" || exit 1
+shard=${DC_IT_SHARD:-}
+if [ -n "$shard" ]; then
+  if [[ "${requested[*]}" != "$DM_MODULE" || " ${DM_SHARDS[*]} " != *" $shard "* ||
+        "${DC_IT_RUN_ALL:-}" == 1 ]]; then
+    echo "invalid device-management shard or module selection: $shard" >&2
+    exit 1
+  fi
+elif [[ "${DC_IT_PLAN+x}" == x && "${requested[*]}" == "$DM_MODULE" ]]; then
+  echo "CI requires a device-management shard" >&2
+  exit 1
+fi
 # Only CI provides a plan. Validate assignments before invoking the downloader, whose
 # zero-argument default is the current directory. Local runs still audit the workspace.
 audit=true
@@ -877,12 +1022,14 @@ if [ "$audit" = false ]; then
 fi
 
 NAME=dc-integration-tests
+pg_container=${DC_IT_PG_CONTAINER:-}
 # The SAME digest-pinned image hack/migration-diff.sh uses. Pinned rather than tracking
 # `latest-pg16` because a moving tag can change what this gate means without a commit, and
 # identical to migration-diff's so the two gates never disagree about which server they mean.
 IMAGE=${DC_IT_IMAGE:-timescale/timescaledb:latest-pg16@sha256:61f891691050da6032023c01ea885730eeeba06b7c17b403e7d0b9c49c37dfe9}
 
 if [ "$CONTAINER" = "1" ]; then
+  pg_container=$NAME
   docker rm -f "$NAME" >/dev/null 2>&1
   # The password is "postgres" everywhere. hack/migration-diff.sh starts its server with it and
   # core/rdb's and migrationdiff's suites hardcode it; event-management's alone DEFAULTS to
@@ -931,14 +1078,32 @@ if [ "$CONTAINER" = "1" ]; then
   [ "$ready" = 1 ] || { echo "postgres never became ready"; exit 1; }
 fi
 
+# Both CI matrices verify the server after startup and before running any tests.
+if [ -n "${DC_IT_EXPECT_PG_MAJOR:-}" ]; then
+  if [ -z "$pg_container" ] ||
+     ! server_version="$(docker exec "$pg_container" psql -h 127.0.0.1 -U postgres -d postgres -X -tAc 'SHOW server_version_num')"; then
+    echo "::error::could not query the PostgreSQL $DC_IT_EXPECT_PG_MAJOR integration server version" >&2
+    exit 1
+  fi
+  server_version=${server_version%$'\r'}
+  if [[ ! "$server_version" =~ ^[0-9]{5,}$ || "${server_version:0:-4}" != "$DC_IT_EXPECT_PG_MAJOR" ]]; then
+    echo "::error::expected PostgreSQL $DC_IT_EXPECT_PG_MAJOR, got server_version_num=$server_version" >&2
+    exit 1
+  fi
+  echo "Verified integration server PostgreSQL $DC_IT_EXPECT_PG_MAJOR (server_version_num=$server_version)"
+fi
+
 export DC_IT_PGPORT="${DC_IT_PGPORT:-5432}"
 export DC_IT_PGHOST="${DC_IT_PGHOST:-127.0.0.1}"
 export DC_IT_PGUSER="${DC_IT_PGUSER:-postgres}"
 export DC_IT_PGPASSWORD="${DC_IT_PGPASSWORD:-postgres}"
 echo "postgres on ${DC_IT_PGHOST}:${DC_IT_PGPORT}"
+echo "  integration runner setup=${SECONDS}s"
 
 rc=0
+total_ran=0
 for m in "${modules[@]}"; do
+  module_start=$SECONDS
   name=$m
   m="$root/$m"
   echo "=== $name ==="
@@ -974,19 +1139,28 @@ for m in "${modules[@]}"; do
   sel=$(printf '%s\n%s\n' "$sel" "$expected" | cut -d' ' -f1 | sort -u) || exit 1
   mapfile -t pkgs <<<"$sel"
   echo "  packages: ${pkgs[*]}"
-  if ! (cd "$m" && "${PYTHON:-python3}" "$root/hack/ci-test-inventory.py" integration "${pkgs[@]}" <<<"$expected"); then
+  assigned=$expected
+  if [ -n "$shard" ]; then
+    assigned=$(cd "$m" && "${PYTHON:-python3}" "$root/hack/ci-test-inventory.py" dm-shard "$shard" "${pkgs[@]}" <<<"$expected") || exit 1
+    assigned=${assigned//$'\r'/}
+    [ -n "$assigned" ] || { echo "empty integration shard: $shard" >&2; exit 1; }
+    shard_packages=$(cut -d' ' -f1 <<<"$assigned" | sort -u) || exit 1
+    mapfile -t pkgs <<<"$shard_packages"
+    printf '  shard %s: %s\n' "$shard" "${pkgs[*]}"
+  elif ! (cd "$m" && "${PYTHON:-python3}" "$root/hack/ci-test-inventory.py" integration "${pkgs[@]}" <<<"$expected"); then
     echo "  FAILED: $name integration inventory disagrees with the test binaries"
     rc=1
     continue
   fi
   runre=""
   if [ "${DC_IT_RUN_ALL:-}" != 1 ]; then
-    runre=$(cut -d' ' -f2 <<<"$expected" | run_regexp) || exit 1
+    runre=$(cut -d' ' -f2 <<<"$assigned" | run_regexp) || exit 1
   fi
   # -timeout: go test's default of 10 minutes is per PACKAGE, and event-management's model
   # package builds tables of hundreds of chunks to test the chunk ceiling of its startup
   # migrations, which takes several minutes on its own. A package that hits the default dies
   # with a panic naming whichever test happened to be running, which reads as that test's fault.
+  test_start=$SECONDS
   if [ -n "$runre" ]; then
     out=$(cd "$m" && go test -tags integration -count=1 -p 2 -timeout 30m -v -run "$runre" "${pkgs[@]}" 2>&1)
   else
@@ -994,9 +1168,22 @@ for m in "${modules[@]}"; do
   fi
   status=$?
   ran=$(printf '%s\n' "$out" | ran_count)
+  total_ran=$((total_ran + ran))
+  echo "  inventory=$((test_start - module_start))s go_test=$((SECONDS - test_start))s"
   # Summaries always; PASS lines are not summaries — core alone emits 1131 of them and they
   # bury everything worth reading.
   printf '%s\n' "$out" | grep -E '^(ok|FAIL|panic)' | sed -n '1,40p'
+  # Keep the top-level model timings needed to rebalance device-management on either major.
+  if [ -n "$shard" ]; then
+    printf '%s\n' "$out" | by_package | awk -F '\t' '
+      $1 == "github.com/devicechain-io/dc-device-management/model" &&
+      $2 ~ /^--- PASS: Test[[:alnum:]_]+ \([0-9]+\.[0-9]+s\)$/ { print $2 }'
+  else
+    printf '%s\n' "$out" | by_package | awk -F '\t' '
+      $2 ~ /^--- PASS: Test[[:alnum:]_]+ \([0-9]+\.[0-9]+s\)$/ {
+        split($2, fields, " "); print substr(fields[4], 2) + 0, $1, fields[3]
+      }' | sort -nr | sed -n '1,5{s/^/  test seconds: /;p;}'
+  fi
   echo "  rc=$status tests_run=$ran"
   # 🔴 ON FAILURE, PRINT THE EVIDENCE. The first version showed a filtered head -40 and nothing
   # else, so a module with 643 tests failed with its `--- FAIL` past the cut and a lone
@@ -1004,7 +1191,7 @@ for m in "${modules[@]}"; do
   # say WHY sends its reader to reproduce the run by hand, which is most of what it was for.
   if [ $status -ne 0 ]; then
     echo "  ---- failures in $name ----"
-    # 🔴 THE `--- FAIL` LINES COME FIRST, THEN WHAT THE FAILING TESTS PRINTED. The evidence is
+    # 🔴 THE TEST ROSTER AND FIRST CRASH COME BEFORE THE FILTERED OUTPUT. The evidence is
     # capped, and a PASSING package that logs a recovered panic (graphql-go prints the stack of
     # every resolver panic it catches, ~20 frame lines each) once spent the whole cap before the
     # failing package's output began: a red job that named its test and then showed 60 lines of
@@ -1022,7 +1209,16 @@ for m in "${modules[@]}"; do
     rc=1
   fi
   [ $status -eq 0 ] || { echo "  FAILED: $name"; rc=1; }
-  mapfile -t names <<<"$expected"
+  if [ -n "$shard" ]; then
+    if ! check_shard_run "$assigned" <<<"$out"; then
+      echo "  FAILED: $name $shard ran a different test inventory" >&2
+      rc=1
+    fi
+    # Preserve the previous required passes and skip rules within this shard.
+    expected=$(LC_ALL=C comm -12 <(LC_ALL=C sort <<<"$expected") <(LC_ALL=C sort <<<"$assigned")) || exit 1
+  fi
+  names=()
+  if [ -n "$expected" ]; then mapfile -t names <<<"$expected"; fi
   skip_ok=$(cd "$m" && allowed_skips_here "${files[@]}") || exit 1
   gone=$(SKIP_OK="$skip_ok" never_started "${names[@]}" <<<"$out") || exit 1
   echo "  integration tests expected=${#names[@]}"
@@ -1033,5 +1229,11 @@ for m in "${modules[@]}"; do
   benches=$(cd "$m" && grep -hoE '^func Benchmark[A-Za-z0-9_]*' "${files[@]}" 2>/dev/null | sed 's/^func //' | sort -u | tr '\n' ' ')
   if [ -n "${benches// /}" ]; then echo "  note: tagged benchmarks, measurement rigs this script does not run: $benches"; fi
 done
+if [ "$rc" = 0 ] && [ -n "${DC_IT_RECEIPT:-}" ]; then
+  [ "$total_ran" -gt 0 ] || { echo "no integration tests ran" >&2; exit 1; }
+  jq -cn --arg job "$GITHUB_JOB" --arg name "$DC_IT_LEG" --arg modules "${modules[*]}" \
+    --arg shard "$shard" --argjson tests "$total_ran" \
+    '{ $job, $name, $modules, $shard, $tests }' > "$DC_IT_RECEIPT" || exit 1
+fi
 echo "INTEGRATION_OVERALL_RC=$rc"
 exit "$rc"

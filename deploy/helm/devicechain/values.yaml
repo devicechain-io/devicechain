@@ -35,6 +35,8 @@ enabledFunctionalAreas: []
 # (visible to `helm get values`, and in every revision the release keeps), so prefer a
 # Secret you manage outside the chart for anything you would not print. A value-only
 # change does not roll pods (the pod stamp covers names and key names, not values).
+# The chart refuses the name of a Secret that holds the instance's configuration or root
+# key, or an enabled area's configuration.
 #   extraSecrets:
 #     - name: my-extra-secret
 #       stringData:
@@ -137,6 +139,8 @@ instance:
   # Secret `dcctl` writes. The area-bound endpoint enforces the area's authority ceiling on every
   # token minted through it, and the area's pod mounts a reduced instance document (below) that
   # carries no shared credential, the shared service secret included.
+  # With update-management installed, the fleet-ota entry names device-management's peer
+  # credential. Supply its stamp below to project it into device-management and user-management.
   areaMintSecrets: {}
   # Per-area relational-store logins: a map of area name to the name of the Secret holding THAT
   # area's own database login (keys `username` and `password`). Only the areas whose serving pods
@@ -147,19 +151,26 @@ instance:
   # not listed is REFUSED at render: the release cannot create the login, so it must be told where
   # it is. `dcctl` writes `dci-<id>-rdb-<area>` and sets this; without dcctl, create the login and
   # its Secret before the install or upgrade and name the Secret here.
+  # device-management and command-delivery sign in as `<id>_dm-serve` and `<id>_cd-serve`, so their
+  # entries are named `dm-serve` and `cd-serve`. Each login acts as the role that owns the schema.
+  # The `tenant-purge` entry is not an area: it is the login `<id>_tenant-purge`, which
+  # user-management erases deleted tenants with. It is projected into user-management ALONE, as
+  # DC_RDB_PURGE_USER and DC_RDB_PURGE_PASSWORD.
   areaDatabaseSecrets: {}
   # Per-area generation of that login: a map of area name to a non-secret stamp that changes
   # whenever the login's password does. It is written onto the area's pod template, so a new
   # password rolls the pods still holding the old one. `dcctl` sets it from the stamp it writes on
   # the Secret; an install that manages its own Secrets sets it, or restarts the area's pods itself.
   areaDatabaseLoginGenerations: {}
-  # Per-area stamp of each area-bound area's mint credential Secret: a map of area name to a
+  # Stamp of each bound mint credential Secret: a map of mint subject to a
   # non-secret stamp that changes whenever that Secret is re-created or its value is edited. It is
   # written onto the pod template of every Deployment that mounts the credential (user-management
-  # and the area), so a new credential rolls the pods still holding the old one. `dcctl` sets it
+  # and the caller), so a new credential rolls the pods still holding the old one. `dcctl` sets it
   # from the Secret's identity and version; an install that manages its own Secrets sets it, or
   # restarts those pods itself.
   areaMintCredentialStamps: {}
+  # dcctl records preparation and opens admission after compatible workloads roll out.
+  fleetOTAAdmission: ""
   # The area-bound areas' reduced instance documents. Each such area (automation) mounts
   # `dci-<id>-config-<area>` at /etc/dci-config in place of the instance document: the same
   # document reduced to an allow-list of leaves (devicechain.areaDocumentPaths, held to the Go
@@ -172,7 +183,9 @@ instance:
   # upgrade (dcctl writes it), and its sha256 stated in areaMigrateConfigChecksums.<area>.
   areaConfigChecksums: {}
   # The sha256 of each such area's migrate document, required under existingSecret (dcctl sets it):
-  # without it the chart refuses to render and names the Secret to create.
+  # without it the chart refuses to render and names the Secret to create. Also required for
+  # device-management, whose replacement preflight Job mounts
+  # dci-<id>-config-device-management-migrate and checks it against this digest before connecting.
   areaMigrateConfigChecksums: {}
   # Instance-wide configuration mounted at /etc/dci-config/instance and read by
   # every service (infrastructure endpoints + persistence). Rendered verbatim as
@@ -634,7 +647,7 @@ instance:
       # mcpResources (mcp's resolved resourceUrl, when mcp is deployed) from the ingress and the
       # enabled areas, and refuses to render if either is set here. The operator's keys:
       #   enforcement: enforce                      (unset = enforce; v1.4 always enforces)
-      #   unscopedClientCredentials: observe          (enforce is refused until the next major release)
+      #   unscopedClientCredentials: observe        (shared-document compatibility)
       #   externalResources: [https://api.example.com]   (resource servers outside the platform)
       # Under instance.existingSecret the chart does not write the document, so the supplier
       # writes the keys they need. dcctl checks that mcpResources lists mcp's resourceUrl;
@@ -832,7 +845,7 @@ areaMigration:
 # The web console (single-page app). Unlike the functional areas this is a static
 # nginx image (frontend/Dockerfile), not a Go service, so it is a standalone
 # workload rather than part of the area machinery. The cluster ingress serves it
-# at "/" and routes /api/<area> to the services (see templates/ingress.yaml).
+# at "/" and routes /api/<area> to the services (see templates/gateway.yaml).
 frontend:
   enabled: true
   # Image defaults to "{image.registry}/frontend:{image.tag}"; override repository
@@ -1267,16 +1280,24 @@ serviceAccount:
   name: ""
   automountToken: false
 
-# Optional namespace pod inventory for control-admission readiness.
+# Optional namespace pod inventory for control-admission readiness. Needs Kubernetes 1.30 or
+# newer: dcctl refuses it on an older cluster before it changes anything.
 claimReadinessCensus:
   enabled: false
+  # The candidate release's image catalogue, which the census uses to recognise the release's
+  # own pods by image digest. Written by dcctl from the release record it was built with; not
+  # an operator setting. Empty: the census recognises no pod by digest.
+  release: ""
 
 # Preview. Opt in to 100,000-target snapshot bulk changes on this instance. Off, every
 # device-management replica keeps the 256-target planner cap and snapshot activation stays
 # closed. On, device-management runs under a dedicated ServiceAccount that may only list the
 # instance namespace's pods, and opens activation only while every device-management pod it
-# sees runs its own image digest with this value on; a pod of any other release, or one
-# without the value, closes it at once. Until it opens, the replica drives no bulk change.
+# sees runs its own image digest with this value on. A pod of any other release, or one
+# without the value, closes it at the next census (every few seconds), or when the last
+# clean census's short lease runs out; a post already in progress can still commit. Until
+# it opens, the replica drives no bulk change. Drain or abort snapshot bulk changes before
+# turning this off.
 fleetSnapshotScalePreview:
   enabled: false
 
@@ -1420,55 +1441,24 @@ securityContext:
 # stripped before the request reaches the service).
 ingress:
   enabled: false
-  # Which front end serves the host: "gateway" (the default) renders a Gateway API Gateway
-  # + HTTPRoutes (any conformant controller; the OpenTofu install registers Traefik's
-  # GatewayClass), "nginx" renders Ingress objects for the ingress-nginx controller. nginx is
-  # DEPRECATED: the Kubernetes project has retired ingress-nginx, and the value is kept
-  # for one more minor so an existing instance can be moved off it in its own time. Exactly one is
-  # rendered. They serve the same hosts, paths and backends; a test pins that.
-  #
-  # The settings below that name nginx (className, annotations, uploadMaxBodySize) apply
-  # to "nginx" only. With "gateway", ingress.annotations must be empty (the render
-  # refuses it rather than ignore it) and the controller's own installation owns what
-  # those annotations did: the request body is not capped or buffered, the 60s response
-  # timeout is the controller's, and the download's query string is kept out of its
-  # access log. See the chart README.
+  # The front end that serves the host: "gateway" renders a Gateway API Gateway + HTTPRoutes
+  # (any conformant controller; the OpenTofu install registers Traefik's GatewayClass). It is
+  # the only front end this chart has: the Ingress objects for ingress-nginx are gone.
   controller: gateway
-  # Must match the IngressClass the controller registered (OpenTofu `ingress_class`).
-  # Used when controller is nginx (deprecated).
-  className: nginx
-  # The Gateway front end (controller: gateway).
+  # Acknowledge that the old Ingress objects can be deleted. When false, an upgrade that can
+  # read the cluster stops if it finds legacy Ingress objects. Offline renders skip the check.
+  # Move traffic before applying with pruning. dcctl sets this after checking the Gateway.
+  removeLegacyRoutes: false
   gateway:
     # Must match the GatewayClass the controller registered (OpenTofu `gateway_class`).
     className: traefik
     # Annotations merged onto the Gateway, after the cert-manager issuer annotation.
     annotations: {}
     # The certificate Secret the Gateway's https listener names; empty is ingress.tls.secretName.
-    # dcctl sets it while it moves an instance off its Ingress objects, so the Gateway (which
-    # serves nothing until DNS moves) is the side that waits for a new Secret, and keeps it
-    # afterwards. It must differ from ingress.tls.secretName while ingress.legacy.enabled.
+    # dcctl sets it when it moved an instance off its Ingress objects, so the Gateway keeps
+    # the Secret name it was given then.
     tlsSecretName: ""
-  # The cutover window from the Ingress front end to the Gateway one. With controller
-  # "gateway" and legacy.enabled, the Ingress objects (class ingress.className) are rendered
-  # BESIDE the Gateway, so a cluster that still runs ingress-nginx keeps serving the host
-  # there while the operator moves DNS to the new controller. dcctl computes it from the
-  # cluster and from whether the instance already had Ingress objects; it is not meant to be
-  # set by hand, and dcctl refuses it in a values overlay. Remove it (dcctl upgrade
-  # --drop-legacy-ingress) once DNS has moved, before ingress-nginx is removed.
-  legacy:
-    enabled: false
   host: devicechain.local
-  # Extra annotations merged onto the Ingress (e.g. body size, timeouts). nginx only.
-  annotations: {}
-  # Largest request body the update-artifact upload route accepts at the edge. That route
-  # (PUT /api/update-management/updates/artifacts/<token>/content) is rendered on its own
-  # Ingress with this body limit and with request buffering OFF, so the body streams to the
-  # service, which authenticates before it reads it. Keep it at or above
-  # functionalAreas.update-management.config.updates.maxArtifactBytes (default 512 MiB).
-  # nginx only (and the legacy Ingress set of a cutover window): a Gateway API controller of the
-  # shipped kind caps and buffers no request body, so dcctl refuses this key in an overlay once
-  # an instance is on the Gateway front end.
-  uploadMaxBodySize: 1g
   tls:
     enabled: true
     # selfSigned renders a cert-manager self-signed CA chain in the instance
@@ -1519,28 +1509,29 @@ functionalAreas:
     # enforce (the default from v1.13) refuses a mint outside the caller's ceiling with
     # HTTP 403; observe only counts it and issues the token as v1.12 did.
     serviceTokenCeilingMode: enforce
+    # Set enforce on v1.18 and finish that rollout before upgrading to v2.0.
+    # v2.0 always refuses resource-bound client_credentials requests without a scope.
+    # unscopedClientCredentials: enforce
     # Tenant-purge coordinator. Deleting a tenant cuts its access immediately and
     # marks its row; this loop then erases its data across every store and removes
-    # the row, which is what releases its token for reuse.
+    # the row at completion. The token is permanently retired.
     #   config:
     #     tenantPurge:
     #       intervalSeconds: 60   # pass cadence. A negative value disables the
     #                             # coordinator — deletions then stay pending rather
-    #                             # than being lost, and no token is released.
+    #                             # than being lost.
     #       settleSeconds: 300    # how long every store must keep reporting clean
     #                             # before the purge completes. It covers a write that
     #                             # was already admitted when the fence closed and is
     #                             # still on its way to storage. Negative is rejected.
     #       tokenHoldSeconds: 43200
-    #                             # how long the token stays reserved, measured from the
-    #                             # deletion rather than from when the stores went quiet.
+    #                             # quarantine before finalizing the purge, measured from
+    #                             # the last clean sweep.
     #                             # It covers a device session established BEFORE the
     #                             # delete, which keeps its broker credential until that
-    #                             # credential expires — and completion is what removes
-    #                             # the fence refusing it. Defaults to the credential
-    #                             # lifetime (12h). Lowering it lets a deleted tenant's
-    #                             # name be reused sooner and narrows the guarantee that
-    #                             # its successor inherits nothing. Negative is rejected.
+    #                             # credential expires. Defaults to the credential lifetime
+    #                             # (12h). Lowering it shortens the wait for late writes.
+    #                             # Negative is rejected.
     #
     # Dead-letter store. Four consumers write to a shared stream when they accept a
     # message and then give up on it — a detection whose actions could not be
@@ -1704,6 +1695,10 @@ functionalAreas:
       # rejects any inbound event that does not present a valid device credential;
       # relax to optional/disabled only for a trusted/bootstrapping transport.
       deviceAuthMode: required
+      # Whole days to retain history after an alarm clears (1 to 106751).
+      # Omitted or 0 uses 30. Leave unset until all device-management pods
+      # understand this key, then set it in a separate upgrade.
+      # alarmCycleRetentionDays: 30
       # How far a device-reported timestamp may lead the platform's own clock before
       # resolution replaces it with that ceiling. Resolution is the ONE place the
       # event time is decided, so this single value governs the stored history, both
@@ -2639,10 +2634,10 @@ functionalAreas:
     # store, so it counts toward an instance's connection budget.
     config: {}
   automation:
-    # The automation area (Preview): the home of the intent layer. In this release it serves
-    # automationInfo (its limits, its compiler build, and that intents may not act) to a holder of
-    # intent:read, which no role grants by default. OPT-IN: held back from `default` while it is a
-    # Preview, shipped by `full`, or named explicitly (enabledFunctionalAreas: [..., automation]).
+    # The automation area hosts the intent layer. It serves automationInfo (limits, compiler build,
+    # and activation availability) to holders of intent:read, which no role grants by default.
+    # Intent activation remains in Preview and is unavailable in this release.
+    # OPT-IN: shipped by `full`, or named explicitly (enabledFunctionalAreas: [..., automation]).
     # It hard-depends on device-management (an intent targets devices) and reads a tenant's
     # standing from user-management, refusing every request while it cannot confirm it.
     #

@@ -166,23 +166,21 @@ describe('the built SDK /echarts entry', () => {
     expect(chartImports).toContain('echarts/charts');
   });
 
-  // The categorical widgets (bar, pie) are SVG, so the chart engine's registration does not grow:
-  // line and gauge are the only chart types it imports, and no lazily loaded chart-type chunk
-  // exists beside the threshold markers. A bar or pie type here would cost ~7 KB gzip each, and a
-  // second lazily loaded ECharts module makes the app bundler split the whole engine out of the
-  // entry chunk (measured: about +8 KB on the initial download), so this is a budget line.
-  it('registers only the line and gauge chart types, with no bar or pie module in the build', () => {
+  // Time-series bars share the same engine as lines and gauges. The categorical charts still
+  // draw their own SVG, and a separate ECharts importer would split the engine across chunks.
+  it('registers only line, bar and gauge chart types in the single engine', () => {
     const chartTypes = [...readFileSync(engineChunk(), 'utf8').matchAll(/import\s*\{([^}]*)\}\s*from\s*"echarts\/charts"/g)]
       .flatMap((m) => m[1].split(','))
       .map((n) => n.trim())
       .filter(Boolean)
       .sort();
-    expect(chartTypes).toEqual(['GaugeChart', 'LineChart']);
+    expect(chartTypes).toEqual(['BarChart', 'GaugeChart', 'LineChart']);
     const chunks = readdirSync(path.join(distDir, 'chunks')).filter((f) => f.endsWith('.js'));
     expect(chunks.some((f) => /echart-markers/.test(f)), 'the pattern cannot see the markers chunk').toBe(true);
     expect(chunks.filter((f) => /bar|pie/i.test(f))).toEqual([]);
     for (const f of chunks) {
-      expect(readFileSync(path.join(distDir, 'chunks', f), 'utf8'), `${f} imports a bar or pie chart type`).not.toMatch(/\b(BarChart|PieChart)\b/);
+      const unexpected = f === path.basename(engineChunk()) ? /\bPieChart\b/ : /\b(BarChart|PieChart)\b/;
+      expect(readFileSync(path.join(distDir, 'chunks', f), 'utf8'), `${f} imports an unexpected chart type`).not.toMatch(unexpected);
     }
   });
 

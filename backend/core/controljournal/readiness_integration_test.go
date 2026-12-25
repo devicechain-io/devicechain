@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
@@ -203,6 +204,161 @@ func TestBudgetRechecksObservationAfterPostgresLockWait(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, row.CapturedAt.Before(observed.Add(time.Second)))
 			checkBudgetResult(t, age, row, slot, leases)
+		})
+	}
+}
+
+// The refresher reads the stages after it waits for the owner lock. On a
+// connection whose default is REPEATABLE READ its snapshot would be taken by
+// the lock statement, before the owner committed, and miss the stage the owner
+// inserted while the refresher waited, advancing the projection past a
+// prepared transition. The refresh pins READ COMMITTED, so it sees the stage.
+func TestPolicyRefreshSeesStageCommittedDuringOwnerLockWait(t *testing.T) {
+	for area, exclusive := range map[string]string{
+		DeviceManagement: "SELECT pg_advisory_xact_lock(hashtextextended('dm:control:' || ?, 0))",
+		CommandDelivery:  "SELECT pg_advisory_xact_lock(hashtextextended(?, 20270405000106))",
+	} {
+		t.Run(area, func(t *testing.T) {
+			db, schema := journalPostgres(t)
+			ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), "a"), 10*time.Second)
+			defer cancel()
+			require.NoError(t, db.Connection(func(conn *gorm.DB) error {
+				conn = conn.Session(&gorm.Session{NewDB: true, SkipDefaultTransaction: true})
+				require.NoError(t, conn.Exec("SET search_path TO "+schema).Error)
+				require.NoError(t, conn.Migrator().CreateTable(&ActivationStage{}, &Policy{}))
+				require.NoError(t, conn.Exec("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ").Error)
+				defer func() {
+					require.NoError(t, conn.Exec("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED").Error)
+				}()
+				var pid int
+				require.NoError(t, conn.Raw("SELECT pg_backend_pid()").Row().Scan(&pid))
+				j := &Journal{
+					live:   &rdb.RdbManager{Microservice: &core.Microservice{FunctionalArea: area}},
+					stores: map[int]*gorm.DB{0: conn},
+					source: func(context.Context, string) (Policy, error) {
+						return Policy{TenantId: "a", Requested: control.ModeShadow, Effective: control.ModeShadow, Revision: 7}, nil
+					},
+				}
+
+				owner := db.WithContext(ctx).Begin()
+				require.NoError(t, owner.Error)
+				defer owner.Rollback()
+				require.NoError(t, owner.Exec("SET LOCAL search_path TO "+schema).Error)
+				require.NoError(t, owner.Exec(exclusive, "a").Error)
+
+				// The refresh has its own one-second database budget, which covers
+				// the wait below and the owner's commit: a deadline error here means
+				// the runner was too slow, not that the stage was missed.
+				refreshed := make(chan error, 1)
+				go func() { refreshed <- j.refreshPolicy(ctx, "a") }()
+				// The refresher is blocked by the owner's lock before the stage exists.
+				require.Eventually(t, func() bool {
+					var waiting bool
+					err := owner.Raw("SELECT pg_backend_pid() = ANY(pg_blocking_pids(?))", pid).Row().Scan(&waiting)
+					return err == nil && waiting
+				}, 5*time.Second, 10*time.Millisecond)
+				require.NoError(t, owner.Create(&ActivationStage{TenantId: "a", PreparedEpoch: 2, PreparedRevision: 7}).Error)
+				require.NoError(t, owner.Commit().Error)
+				require.NoError(t, <-refreshed)
+
+				var count int64
+				require.NoError(t, conn.Model(&Policy{}).Count(&count).Error)
+				require.Zero(t, count, "the refresh advanced the projection past a stage committed while it waited")
+				return nil
+			}))
+		})
+	}
+}
+
+func TestPolicyRefreshUsesOwnerLockOnPostgres(t *testing.T) {
+	for area, exclusive := range map[string]string{
+		DeviceManagement: "SELECT pg_advisory_xact_lock(hashtextextended('dm:control:' || ?, 0))",
+		CommandDelivery:  "SELECT pg_advisory_xact_lock(hashtextextended(?, 20270405000106))",
+	} {
+		t.Run(area, func(t *testing.T) {
+			db, schema := journalPostgres(t)
+			ctx := core.WithTenant(t.Context(), "a")
+			require.NoError(t, db.Connection(func(conn *gorm.DB) error {
+				conn = conn.Session(&gorm.Session{NewDB: true, SkipDefaultTransaction: true})
+				require.NoError(t, conn.Exec("SET search_path TO "+schema).Error)
+				require.NoError(t, conn.Exec("SET lock_timeout = '50ms'").Error)
+				require.NoError(t, conn.Migrator().CreateTable(&ActivationStage{}, &Policy{}))
+				j := &Journal{
+					live:   &rdb.RdbManager{Microservice: &core.Microservice{FunctionalArea: area}},
+					stores: map[int]*gorm.DB{0: conn},
+					source: func(context.Context, string) (Policy, error) {
+						return Policy{TenantId: "a", Requested: control.ModeShadow, Effective: control.ModeShadow, Revision: 7}, nil
+					},
+				}
+				holder := db.Begin()
+				defer holder.Rollback()
+				require.NoError(t, holder.Exec(exclusive, "a").Error)
+				require.Equal(t, "55P03", rdb.SQLState(j.refreshPolicy(ctx, "a")))
+				require.NoError(t, holder.Rollback().Error)
+				stage := ActivationStage{TenantId: "a", PreparedEpoch: 2, PreparedRevision: 7}
+				require.NoError(t, conn.Create(&stage).Error)
+				require.NoError(t, j.refreshPolicy(ctx, "a"))
+				var count int64
+				require.NoError(t, conn.Model(&Policy{}).Count(&count).Error)
+				require.Zero(t, count)
+				require.NoError(t, conn.Delete(&stage).Error)
+				require.NoError(t, j.refreshPolicy(ctx, "a"))
+				var projection Policy
+				require.NoError(t, conn.Take(&projection).Error)
+				require.EqualValues(t, 7, projection.Revision)
+				return nil
+			}))
+		})
+	}
+}
+
+// The refresher reads the stage after its wait on the owner lock. Under a REPEATABLE READ default
+// a snapshot taken before that wait would miss a stage the owner committed meanwhile, and copy
+// user-management's policy over the projection the stage is fencing.
+func TestPolicyRefreshReadsTheStageAfterItsLockWait(t *testing.T) {
+	for area, exclusive := range map[string]string{
+		DeviceManagement: "SELECT pg_advisory_xact_lock(hashtextextended('dm:control:' || ?, 0))",
+		CommandDelivery:  "SELECT pg_advisory_xact_lock(hashtextextended(?, 20270405000106))",
+	} {
+		t.Run(area, func(t *testing.T) {
+			db, schema := journalPostgres(t)
+			ctx := core.WithTenant(t.Context(), "a")
+			synced := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+			require.NoError(t, db.Connection(func(conn *gorm.DB) error {
+				conn = conn.Session(&gorm.Session{NewDB: true, SkipDefaultTransaction: true})
+				require.NoError(t, conn.Exec("SET search_path TO "+schema).Error)
+				require.NoError(t, conn.Exec("SET default_transaction_isolation = 'repeatable read'").Error)
+				defer func() { require.NoError(t, conn.Exec("RESET default_transaction_isolation").Error) }()
+				require.NoError(t, conn.Migrator().CreateTable(&ActivationStage{}, &Policy{}))
+				require.NoError(t, conn.Create(&Policy{TenantId: "a", Requested: control.ModeShadow, Effective: control.ModeShadow, Revision: 6, SyncedAt: synced}).Error)
+				var pid int
+				require.NoError(t, conn.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+				j := &Journal{
+					live:   &rdb.RdbManager{Microservice: &core.Microservice{FunctionalArea: area}},
+					stores: map[int]*gorm.DB{0: conn},
+					source: func(context.Context, string) (Policy, error) {
+						return Policy{TenantId: "a", Requested: control.ModeShadow, Effective: control.ModeShadow, Revision: 7}, nil
+					},
+				}
+				owner := db.Begin()
+				defer owner.Rollback()
+				require.NoError(t, owner.Exec("SET LOCAL search_path TO "+schema).Error)
+				require.NoError(t, owner.Exec(exclusive, "a").Error)
+				done := make(chan error, 1)
+				go func() { done <- j.refreshPolicy(ctx, "a") }()
+				require.Eventually(t, func() bool {
+					var blocked bool
+					return owner.Raw("SELECT pg_backend_pid() = ANY(pg_blocking_pids(?))", pid).Scan(&blocked).Error == nil && blocked
+				}, 10*time.Second, 10*time.Millisecond, "the refresher must wait on the owner lock")
+				require.NoError(t, owner.Create(&ActivationStage{TenantId: "a", PreparedEpoch: 2, PreparedRevision: 7}).Error)
+				require.NoError(t, owner.Commit().Error)
+				require.NoError(t, <-done)
+				var projection Policy
+				require.NoError(t, conn.Take(&projection).Error)
+				require.EqualValues(t, 6, projection.Revision, "the stage fenced the refresh")
+				require.True(t, projection.SyncedAt.Equal(synced), "not even the timestamp moved")
+				return nil
+			}))
 		})
 	}
 }

@@ -47,10 +47,11 @@ type recordedFailure struct {
 func recordFailures(r *batchRig) func() []recordedFailure {
 	var mu sync.Mutex
 	var out []recordedFailure
-	r.ep.Failed = func(_ string, reason uint, ev resolvedevent.ResolvedEvent, _ error, _, dedup string) {
+	r.ep.Failed = func(_ string, reason uint, ev resolvedevent.ResolvedEvent, _ error, _, dedup string, complete func(error)) {
 		mu.Lock()
 		defer mu.Unlock()
 		out = append(out, recordedFailure{device: ev.SourceDeviceToken, reason: reason, dedup: dedup})
+		complete(nil)
 	}
 	return func() []recordedFailure {
 		mu.Lock()
@@ -141,6 +142,26 @@ func TestRedeliveringAWholeEnvelopeStoresEachEventOnce(t *testing.T) {
 	require.Equal(t, map[int]int{0: 3}, r.acks.acked(), "each delivery was acknowledged once it was stored")
 }
 
+func TestFencedLiveEnvelopeSettlesOnlyAfterItsMembersCommit(t *testing.T) {
+	fastProbes(t)
+	r := newBatchRig(t, 16)
+	r.lookup = func(context.Context, string) error { return nil }
+	plantFence(t, r.db, fenceCostTenant)
+	done := r.runAsync([]messaging.Message{
+		envelopeOf(t, r.acks, 0, fenceCostTenant, 77, messaging.MaxDeliver, envelopeEvents(3)...),
+	})
+	t.Cleanup(func() { r.finishWithin(t, done) })
+	waitUntil(t, "the envelope members to be held", func() bool { return r.gauge(t, metricFenceHeld) == 3 })
+	require.Empty(t, r.acks.acked())
+	require.Empty(t, r.reported())
+	liftFence(t, r.db, fenceCostTenant)
+	waitUntil(t, "the envelope to be acknowledged", func() bool { return len(r.acks.acked()) == 1 })
+	waitUntil(t, "the held gauge to clear", func() bool { return r.gauge(t, metricFenceHeld) == 0 })
+	require.EqualValues(t, 3, tenantEvents(t, r.db, fenceCostTenant))
+	require.Equal(t, map[int]int{0: 1}, r.acks.acked())
+	require.Empty(t, r.reported())
+}
+
 // An envelope no reader can open is poison: reported once, acknowledged, and costs the others
 // nothing.
 func TestAnUnreadableEnvelopeIsPoison(t *testing.T) {
@@ -198,9 +219,9 @@ func TestTenantMismatchNeverArchivesForeignEnvelopeBytes(t *testing.T) {
 			original := append([]byte(nil), m.Value...)
 			r.run([]messaging.Message{m})
 
+			require.False(t, eproc.ProcessFailedEvent(context.Background()))
 			require.Equal(t, map[int]int{0: 1}, r.acks.acked(), "refused once, terminally")
 			require.Zero(t, tenantEvents(t, r.db, fenceCostTenant))
-			require.True(t, eproc.ProcessFailedEvent(context.Background()) == false)
 			require.Len(t, writer.messages, 1, "the refusal is still reported")
 			want := fenceCostTenant
 			if !tc.mismatch {

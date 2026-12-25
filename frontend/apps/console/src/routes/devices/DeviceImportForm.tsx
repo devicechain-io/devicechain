@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Progress } from '@/components/ui/progress';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, FileUp } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -44,6 +45,7 @@ import {
   countOutcomes,
   failedRowsCsv,
   fieldsForMode,
+  normalizeHeader,
   resultsCsv,
   runImport,
   stripSecrets,
@@ -115,6 +117,11 @@ export function DeviceImportForm({ onDone }: { onDone: (message: string) => void
   const load = (rows: string[][], name: string | null) => {
     setError(null);
     setNotice(null);
+    const esimHeaders = new Set(['esim', 'eid', 'iccid', 'esimeid', 'esimiccid', 'esimactiveprofile', 'esimconnectivityprovider']);
+    if (rows[0].some((header, i) => esimHeaders.has(normalizeHeader(header)) && rows.slice(1).some((row) => row[i]?.trim()))) {
+      setError(t('importESIMUnsupported'));
+      return;
+    }
     setTable(rows);
     setFileName(name);
     setMapping(autoMap(rows[0], mode));
@@ -430,7 +437,7 @@ export function DeviceImportForm({ onDone }: { onDone: (message: string) => void
               <p role="status" className="text-sm tabular-nums">
                 {t('importProgress', { done: progress, total: rowsToSend.length })}
               </p>
-              <progress
+              <Progress
                 className="h-2 w-full"
                 value={progress}
                 max={Math.max(rowsToSend.length, 1)}

@@ -6,8 +6,8 @@
 // thresholds.test.ts); these prove each widget WIRES them.
 
 import type { MeasurementSample, WidgetInstance, WidgetType } from '@devicechain/dashboards';
-import { type MeasurementStreamState } from '@devicechain/widget-sdk';
-import { cleanup, render, screen } from '@testing-library/react';
+import { WidgetDepthProvider, type MeasurementStreamState } from '@devicechain/widget-sdk';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 afterEach(cleanup);
@@ -61,6 +61,15 @@ const thresholds = [
 const levelOf = () => document.querySelector('[data-threshold-level]')?.getAttribute('data-threshold-level');
 
 describe('latest-card colours its value by the band it falls in', () => {
+  it('reports only its displayed threshold to the Depth board', async () => {
+    const card = widget('latest-card', { thresholds });
+    const view = render(
+      <WidgetDepthProvider depth="solid"><LatestCard widget={card} data={data(sample(91))} /></WidgetDepthProvider>,
+    );
+    expect(screen.getByText('91')).toBeTruthy();
+    await waitFor(() => expect(view.container.querySelector('[data-dc-lift="major"]')).toBeTruthy());
+  });
+
   it.each([
     [-1, undefined], // below the lowest threshold: the card's own colour
     [0, 'critical'], // ON a threshold: the band it starts

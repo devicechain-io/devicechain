@@ -310,11 +310,9 @@ func TestALateEventResolvedBeforeTheMoveDoesNotHandTheDeviceBack(t *testing.T) {
 	require.Equal(t, map[string]float64{"pump-1": 4}, liveView(t, asViewer(ctx, scopeGlobexAnchor), "pump-1").Temp)
 }
 
-// An ownership fact for a device that has not reported is acknowledged and not kept, as in the
-// previous release: the first report's own owners stand until a later report or the orphan
-// sweep's answer from the authority replaces them. Keeping it needs a table of its own, which
-// the next release adds once this one has approved the tenant purge routine that covers it.
-func TestOwnershipFactBeforeFirstReportIsNotKept(t *testing.T) {
+// An ownership fact that arrives before the device's first report is kept until that report, whose
+// older owners cannot hand the device back.
+func TestOwnershipFactBeforeFirstReportCannotRestoreFormerOwner(t *testing.T) {
 	sp, op, ctx := scopeFixture(t)
 	t1 := time.Date(2026, 10, 16, 9, 0, 0, 0, time.UTC)
 	ack := &factAck{}
@@ -337,8 +335,8 @@ func TestOwnershipFactBeforeFirstReportIsNotKept(t *testing.T) {
 	acme, globex := asViewer(ctx, scopeAcmeAnchor), asViewer(ctx, scopeGlobexAnchor)
 	pump := sees{ByToken: []string{"pump-1"}, Searched: []string{"pump-1"},
 		Temp: map[string]float64{"pump-1": 21.5}, Lat: map[string]float64{"pump-1": 41.5}}
-	require.Equal(t, pump, liveView(t, acme, "pump-1"))
-	require.Equal(t, nothing(), liveView(t, globex, "pump-1"))
+	require.Equal(t, nothing(), liveView(t, acme, "pump-1"))
+	require.Equal(t, pump, liveView(t, globex, "pump-1"))
 
 	report(eventtype.Measurement, t1.Add(2*time.Minute), "22", scopeGlobexAnchor)
 	pump.Temp["pump-1"] = 22

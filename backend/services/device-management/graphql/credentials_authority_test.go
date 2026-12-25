@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"testing"
 
 	"github.com/devicechain-io/dc-device-management/model"
@@ -43,10 +44,11 @@ func credentialTestCtx(t *testing.T) context.Context {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
+	controltest.Tables(t, db)
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Device{}, &model.DeviceCredential{}); err != nil {
+	if err := db.AutoMigrate(&model.Device{}, &model.DeviceESIM{}, &model.DeviceCredential{}, &model.DeviceReplacement{}, &model.UnitReplacement{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 
@@ -269,7 +271,8 @@ func TestDeviceCredentialIsReachableOnlyThroughTheGatedQueries(t *testing.T) {
 		// three queries are: the mutation is gated on device:write, the authority
 		// createDeviceCredential already requires, so the holder could mint the same
 		// bearer through that door anyway.
-		"DeviceReplaceResult.newCredential": "payload of replaceDevice, gated on device:write",
+		"DeviceReplaceResult.newCredential":           "payload of replaceDevice, gated on device:write",
+		"DeviceReplacementResumeResult.newCredential": "payload of resumeDeviceReplacement, gated on device:write",
 	}
 
 	schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{})

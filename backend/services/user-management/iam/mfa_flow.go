@@ -226,25 +226,6 @@ func (s *Store) PruneStaleMfaSourceFailures(ctx context.Context, cutoff time.Tim
 	return res.RowsAffected, res.Error
 }
 
-// MfaRequiredAmong returns which of the given tenant tokens effectively require a second factor
-// (the tenant's own flag or its tier's floor).
-func (s *Store) MfaRequiredAmong(ctx context.Context, tokens []string) (map[string]bool, error) {
-	out := map[string]bool{}
-	if len(tokens) == 0 {
-		return out, nil
-	}
-	var tenants []Tenant
-	if err := s.sys(ctx).Preload("Tier").Where("token IN ?", tokens).Find(&tenants).Error; err != nil {
-		return nil, err
-	}
-	for i := range tenants {
-		if tenants[i].MfaEffectivelyRequired() {
-			out[tenants[i].Token] = true
-		}
-	}
-	return out, nil
-}
-
 // ActiveMfaFactorFor returns the identity's ACTIVE factor, or ErrMfaFactorNotFound. A pending
 // factor (an enrolment not yet confirmed) is not one: it does not gate a sign-in.
 func (s *Store) ActiveMfaFactorFor(ctx context.Context, identityID uint) (*MfaFactor, error) {

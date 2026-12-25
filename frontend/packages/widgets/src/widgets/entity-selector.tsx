@@ -13,7 +13,7 @@
 
 import { selectionStrings } from '../selection-strings';
 import type { SlotBinding } from '@devicechain/dashboards';
-import { useEffect, useState, type ChangeEvent, type CSSProperties } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 
 import {
   css,
@@ -24,6 +24,7 @@ import {
   WidgetFrame,
   type WidgetProps,
 } from '@devicechain/widget-sdk';
+import { Select } from '../controls/select';
 
 
 // A binding's stable option value — the device token or the anchor's target token. Used as
@@ -72,8 +73,7 @@ export function EntitySelector({ widget }: WidgetProps<null>) {
   const inert = !select || !target || !wired;
   const value = pending ?? selectedToken;
 
-  const onChange = (e: ChangeEvent<HTMLSelectElement>) => {
-    const token = e.target.value;
+  const onChange = (token: string) => {
     if (!token) return; // the disabled placeholder ('') — nothing to select
     const candidate = candidates.find((c) => tokenOf(c.binding) === token);
     if (select && target && candidate) {
@@ -100,24 +100,15 @@ export function EntitySelector({ widget }: WidgetProps<null>) {
           </span>
         ) : (
           <>
-            <select
+            <Select
               style={{ ...control, opacity: loading ? 0.6 : 1 }}
               value={value}
               disabled={candidates.length === 0}
-              onChange={onChange}
+              onValueChange={onChange}
               aria-label={title || selectionStrings().selectTarget(target)}
-            >
-              {/* A blank option so an unbound slot (no member picked yet, or the prior pick
-                  is out of the new context) shows a prompt rather than defaulting to a row. */}
-              <option value="" disabled>
-                {loading ? selectionStrings().loading : candidates.length === 0 ? selectionStrings().noOptions : selectionStrings().select}
-              </option>
-              {candidates.map((c) => (
-                <option key={tokenOf(c.binding)} value={tokenOf(c.binding)}>
-                  {c.label}
-                </option>
-              ))}
-            </select>
+              placeholder={loading ? selectionStrings().loading : candidates.length === 0 ? selectionStrings().noOptions : selectionStrings().select}
+              options={candidates.map((c) => ({ value: tokenOf(c.binding), label: c.label }))}
+            />
             {error ? <span style={hint}>{selectionStrings().optionsFailed}</span> : null}
           </>
         )}

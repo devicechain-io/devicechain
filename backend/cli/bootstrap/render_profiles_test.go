@@ -98,6 +98,15 @@ var renderProfiles = []renderProfile{
 	{name: "--ha --profile telemetry", st: profileState(true, false, "telemetry")},
 	{name: "--ha --profile ingest-only", st: profileState(true, false, "ingest-only")},
 	{
+		name: "claim readiness with a release catalogue",
+		st:   profileState(false, false, "default"),
+		overrides: func() map[string]interface{} {
+			return map[string]interface{}{"claimReadinessCensus": map[string]interface{}{
+				"enabled": true, "release": "fixture",
+			}}
+		},
+	},
+	{
 		name:      "--ha, every area at replicas 2",
 		st:        profileState(true, false, "default"),
 		overrides: func() map[string]interface{} { return map[string]interface{}{"replicas": 2} },
@@ -141,33 +150,13 @@ var renderProfiles = []renderProfile{
 		},
 	},
 	{
-		// The Gateway API front end (ingress.controller: gateway), which renders a Gateway and
-		// HTTPRoutes in place of the Ingress objects. The full profile, so every route kind
+		// The Gateway API front end (ingress.controller: gateway), the only one: a Gateway and
+		// HTTPRoutes. The full profile, so every route kind
 		// (the API, the well-known discovery route, the console) is in the release.
 		name: "--ha --profile full, Gateway API front end",
 		st:   profileState(true, false, "full"),
 		overrides: func() map[string]interface{} {
 			return map[string]interface{}{"ingress": map[string]interface{}{"controller": "gateway"}}
-		},
-	},
-	{
-		// The Ingress front end (a cluster that still runs ingress-nginx and an instance not yet
-		// moved), which renders the Ingress objects in place of the Gateway.
-		name: "--ha --profile full, Ingress front end",
-		st: func(instance string) *State {
-			st := profileState(true, false, "full")(instance)
-			st.IngressController = frontEndNginx
-			return st
-		},
-	},
-	{
-		// The cutover window: the Gateway and the Ingress objects beside it, on distinct
-		// certificate Secrets (the Gateway waits for a new one, the Ingress objects keep theirs).
-		name: "--ha --profile full, cutover (Gateway and Ingress)",
-		st: func(instance string) *State {
-			st := profileState(true, false, "full")(instance)
-			st.IngressController, st.LegacyIngress, st.GatewayTLSSecret = frontEndGateway, true, gatewayCutoverSecret
-			return st
 		},
 	},
 	{
@@ -245,10 +234,14 @@ func profileValuesE(ctx context.Context, ch *chart.Chart, p renderProfile, insta
 	if err != nil {
 		return nil, fmt.Errorf("%s: composing the release values: %w", p.name, err)
 	}
+	return p.withOverrides(vals), nil
+}
+
+func (p renderProfile) withOverrides(vals map[string]interface{}) map[string]interface{} {
 	if p.overrides == nil {
-		return vals, nil
+		return vals
 	}
-	return chartutil.MergeTables(p.overrides(), vals), nil
+	return chartutil.MergeTables(p.overrides(), vals)
 }
 
 // podTemplateSpread is the part of a rendered object these checks read: its kind,

@@ -200,6 +200,10 @@ func (f *fakeApi) StrandedSentCommands(_ context.Context, cursor model.StrandedC
 	return page, model.StrandedCursor{SentTime: last.SentTime.Time, ID: last.ID}, nil
 }
 
+func (f *fakeApi) ParkStranded(ctx context.Context, cmd *model.Command) (model.CommandStatus, bool, error) {
+	return f.ParkClaim(ctx, cmd.Token, cmd.DispatchNonce.String)
+}
+
 // ParkClaim answers with the status the row landed on as well as whether it moved.
 // parkLandsOn lets a test stage the CANCELLED branch — the one a caller cannot derive and
 // must be told about.
@@ -354,6 +358,15 @@ func (f *fakeApi) MarkSent(_ context.Context, id uint) (string, bool, error) {
 	}
 	return fmt.Sprintf("nonce-%d-%d", id, len(f.markedSent)), true, nil
 }
+
+func (*fakeApi) EnterShadowSend(ctx context.Context) (context.Context, func(), error) {
+	return ctx, func() {}, nil
+}
+
+// An ordinary tenant: not enforced, and its handoff is open. A build that enforces claims asks.
+func (*fakeApi) BrokerDispatchEnforced(context.Context) (bool, error) { return false, nil }
+
+func (*fakeApi) CheckDispatchHandoff(context.Context, *model.Command, string) error { return nil }
 
 func (f *fakeApi) DeferClaim(ctx context.Context, id uint, nonce string) error {
 	_, _, err := f.ReleaseClaim(ctx, id, nonce)

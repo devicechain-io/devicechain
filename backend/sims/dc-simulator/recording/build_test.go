@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-simulator/sim"
+	"github.com/stretchr/testify/require"
 )
 
 var t0 = time.Date(2026, 10, 15, 18, 0, 0, 0, time.UTC)
@@ -97,6 +98,39 @@ func fixture() (*fakePlatform, Options) {
 func jsonNum(v float64) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+func TestRecordingPreservesOptionalElevation(t *testing.T) {
+	p, o := fixture()
+	o.LiveFrom = o.From
+	rec, _, err := Build(t.Context(), p, o)
+	require.NoError(t, err)
+	var buf bytes.Buffer
+	require.NoError(t, Write(&buf, rec))
+	require.NotContains(t, buf.String(), `"elev"`)
+
+	p.fixes[1].Elevation = ptr(0)
+	p.fixes[2].Elevation = ptr(-12.3456)
+	logLines := strings.Split(string(o.PublishLog), "\n")
+	for _, i := range []int{1, 2} {
+		var entry sim.PublishLogEntry
+		require.NoError(t, json.Unmarshal([]byte(logLines[2*i+1]), &entry))
+		entry.Values["elevation"] = jsonNum(*p.fixes[i].Elevation)
+		logLines[2*i+1] = strings.TrimSpace(line(entry))
+	}
+	o.PublishLog = []byte(strings.Join(logLines, "\n"))
+	rec, _, err = Build(t.Context(), p, o)
+	require.NoError(t, err)
+	buf.Reset()
+	require.NoError(t, Write(&buf, rec))
+	var parsed Recording
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &parsed))
+	require.Len(t, parsed.Locations.Elev, len(parsed.Locations.T))
+	require.Equal(t, []*float64{nil, ptr(0), ptr(-12.3456), nil}, parsed.Locations.Elev[:4])
+
+	p.fixes[1].Elevation = nil
+	_, _, err = Build(t.Context(), p, o)
+	require.ErrorContains(t, err, "is not the one the device sent")
 }
 
 func TestBuildKeepsCheckedRowsThinsTheHistoryAndFoldsTheAlarms(t *testing.T) {

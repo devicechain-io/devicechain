@@ -1,0 +1,21 @@
+{
+  "copyright": "The DeviceChain Authors",
+  "spdxLicense": "Apache-2.0",
+  "origin": {"latitude": 35.25, "longitude": -115.75, "elevationM": 800},
+  "axes": "east-north-up",
+  "sectorEndGates": ["G05", "G09", "G01"],
+  "gates": [
+    {"id":"G01","centerM":[112,0,33.17482767],"normalDegrees":90,"halfSizeM":[0.7,4.5,3]},
+    {"id":"G02","centerM":[96.99484522,56,45.02851495],"normalDegrees":120,"halfSizeM":[0.7,4.5,3]},
+    {"id":"G03","centerM":[56,96.99484522,38.35145177],"normalDegrees":150,"halfSizeM":[0.7,4.5,3]},
+    {"id":"G04","centerM":[0,112,26.49776449],"normalDegrees":180,"halfSizeM":[0.7,4.5,3]},
+    {"id":"G05","centerM":[-56,96.99484522,23.64854823],"normalDegrees":210,"halfSizeM":[0.7,4.5,3]},
+    {"id":"G06","centerM":[-96.99484522,56,25.97595607],"normalDegrees":240,"halfSizeM":[0.7,4.5,3]},
+    {"id":"G07","centerM":[-112,0,28.82517233],"normalDegrees":270,"halfSizeM":[0.7,4.5,3]},
+    {"id":"G08","centerM":[-96.99484522,-56,36.02404393],"normalDegrees":300,"halfSizeM":[0.7,4.5,3]},
+    {"id":"G09","centerM":[-56,-96.99484522,42.70110711],"normalDegrees":330,"halfSizeM":[0.7,4.5,3]},
+    {"id":"G10","centerM":[0,-112,35.50223551],"normalDegrees":0,"halfSizeM":[0.7,4.5,3]},
+    {"id":"G11","centerM":[56,-96.99484522,19.29889289],"normalDegrees":30,"halfSizeM":[0.7,4.5,3]},
+    {"id":"G12","centerM":[96.99484522,-56,16.97148505],"normalDegrees":60,"halfSizeM":[0.7,4.5,3]}
+  ]
+}

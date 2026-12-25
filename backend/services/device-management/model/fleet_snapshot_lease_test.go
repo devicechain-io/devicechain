@@ -116,7 +116,7 @@ func TestSnapshotScaleRouteControlsResume(t *testing.T) {
 	require.NoError(t, err)
 	c.withdraw()
 	_, err = e.api.ResumeFleetOperation(e.ctx, e.op.Token, e.op.ContractDigest, nil, alice)
-	requireFleetCode(t, err, FleetCodeNewerThanServer) // a closed census, as a closed ledger lease
+	requireFleetCode(t, err, FleetCodeNotActivated)
 	settle(t, c, clock, []SnapshotScalePod{scalePod("self")})
 	resumed, err := e.api.ResumeFleetOperation(e.ctx, e.op.Token, e.op.ContractDigest, nil, alice)
 	require.NoError(t, err)

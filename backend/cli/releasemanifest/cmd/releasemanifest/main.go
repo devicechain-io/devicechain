@@ -98,6 +98,13 @@ func checkBridge(value string, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("the approved bridge manifest does not decode as dcctl decodes it: %w", err)
 	}
+	// Every v1.18 release generates its manifest with --require-indexes. A schema 1 stamp
+	// would let v2 entry approve tag-only images and skip the platform-index checks, so
+	// the bridge boundary takes only schema 2.
+	if m.Schema != releasemanifest.IndexSchema {
+		return fmt.Errorf("the approved bridge manifest is schema %d; a v1.18 bridge must be schema %d (image index digests)",
+			m.Schema, releasemanifest.IndexSchema)
+	}
 	digest, err := releasemanifest.Digest(m)
 	if err != nil {
 		return err

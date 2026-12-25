@@ -72,6 +72,25 @@ func TestSingleServedLoginIsAcceptedAndMintsAToken(t *testing.T) {
 	}
 	require.Equal(t, int64(1), count(rdb.AuditOpLogin))
 	require.Equal(t, int64(0), count(rdb.AuditOpLoginFailed))
+
+	// Tenant and instance-admin clients use this same login mutation.
+	store := iam.NewStore(rdbm)
+	require.NoError(t, store.CreateIdentity(sys, &iam.Identity{
+		Email: "disabled@example.org", PasswordHash: string(hash),
+	}))
+	require.NoError(t, store.CreateIdentity(sys, &iam.Identity{
+		Email: "passwordless@example.org", Enabled: true,
+	}))
+	badPassword := `mutation($e:String!){login(email:$e,password:"wrong password"){identityToken}}`
+	for _, address := range []string{email, "unknown@example.org", "disabled@example.org", "passwordless@example.org"} {
+		t.Run(address, func(t *testing.T) {
+			before := compares.Load()
+			r := post(t, h, badPassword, map[string]any{"e": address}, "", "192.0.2.1:1234", "")
+			require.Len(t, r.Errors, 1)
+			require.Equal(t, "invalid credentials", r.Errors[0].Message)
+			require.Equal(t, int32(1), compares.Load()-before)
+		})
+	}
 }
 
 // A sign-in is not a mutation, and its audit row is written best effort: when the journal

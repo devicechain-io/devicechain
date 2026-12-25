@@ -119,6 +119,10 @@ export interface AlarmRow {
     acknowledgedTime: string | null;
     acknowledgedBy: string | null;
     lastValue: number | null;
+    originatorName?: string | null;
+    alarmName?: string | null;
+    unit?: string | null;
+    lastValueMetricKey?: string | null;
     deviceType?: AlarmDeviceType | null;
 }
 ```
@@ -258,6 +262,64 @@ export declare const BASE_BREAKPOINT = "base";
 export declare const BIND_PARAM_PREFIX = "bind.";
 ```
 
+## `.:BROADCAST_ALARM_QUEUE`
+
+```ts
+export declare const BROADCAST_ALARM_QUEUE = 4;
+```
+
+## `.:BROADCAST_HOLD_SECONDS`
+
+```ts
+export declare const BROADCAST_HOLD_SECONDS: readonly [
+    3,
+    60
+];
+```
+
+## `.:BROADCAST_MAX_SCENES`
+
+```ts
+export declare const BROADCAST_MAX_SCENES = 24;
+```
+
+## `.:BROADCAST_MAX_WIDGETS`
+
+```ts
+export declare const BROADCAST_MAX_WIDGETS = 4;
+```
+
+## `.:BROADCAST_SCENE_SECONDS`
+
+```ts
+export declare const BROADCAST_SCENE_SECONDS: readonly [
+    3,
+    300
+];
+```
+
+## `.:BROADCAST_SEVERITIES`
+
+```ts
+export declare const BROADCAST_SEVERITIES: readonly [
+    'INDETERMINATE',
+    'WARNING',
+    'MINOR',
+    'MAJOR',
+    'CRITICAL'
+];
+```
+
+## `.:BROADCAST_TRANSITIONS`
+
+```ts
+export declare const BROADCAST_TRANSITIONS: readonly [
+    'push',
+    'pan',
+    'reveal'
+];
+```
+
 ## `.:BindCheck`
 
 ```ts
@@ -298,6 +360,16 @@ export type BindParamIssue = {
     slot: string;
     token: string;
 };
+```
+
+## `.:BoardFreshness`
+
+```ts
+export interface BoardFreshness {
+    lastUpdated: number | null;
+    stale: boolean;
+    canRefresh: boolean;
+}
 ```
 
 ## `.:BoardRecording`
@@ -345,6 +417,34 @@ export interface BoardRecording {
 }
 ```
 
+## `.:BoardRefresh`
+
+```ts
+export declare class BoardRefresh {
+    private readonly feeds;
+    private readonly listeners;
+    private state;
+    readonly snapshot: () => BoardFreshness;
+    readonly subscribe: (listener: () => void) => (() => void);
+    refresh(): void;
+    watch(reload?: () => void): {
+        settle: (outcome: 'ready' | 'failed' | 'unavailable') => void;
+        dispose: () => void;
+    };
+    private publish;
+}
+```
+
+## `.:BoardTarget`
+
+```ts
+export interface BoardTarget {
+    boardToken: string;
+    slot: string;
+    deviceToken: string;
+}
+```
+
 ## `.:BoardTimeRange`
 
 ```ts
@@ -374,6 +474,85 @@ export type BreakpointSpec = number | {
 
 ```ts
 export type Breakpoints = Record<string, BreakpointSpec>;
+```
+
+## `.:BroadcastAlarm`
+
+```ts
+export interface BroadcastAlarm {
+    row: AlarmRow;
+    scene: number;
+}
+```
+
+## `.:BroadcastAlarmScope`
+
+```ts
+export interface BroadcastAlarmScope {
+    datasource: AlarmDatasource;
+    frames: {
+        scene: number;
+        focusSize?: number;
+        measurements: readonly string[];
+    }[];
+}
+```
+
+## `.:BroadcastEvent`
+
+```ts
+export type BroadcastEvent = {
+    type: 'tick' | 'pause' | 'next' | 'previous';
+} | {
+    type: 'alarms';
+    alarms: readonly BroadcastAlarm[];
+};
+```
+
+## `.:BroadcastScene`
+
+```ts
+export interface BroadcastScene {
+    title: string;
+    caption?: string;
+    widgetIds?: string[];
+    durationSeconds: number;
+    transition: (typeof BROADCAST_TRANSITIONS)[number];
+}
+```
+
+## `.:BroadcastShow`
+
+```ts
+export interface BroadcastShow {
+    site?: string;
+    scenes: BroadcastScene[];
+    alarm?: {
+        minimumSeverity: (typeof BROADCAST_SEVERITIES)[number];
+        holdSeconds: number;
+    };
+}
+```
+
+## `.:BroadcastState`
+
+```ts
+export interface BroadcastState {
+    scene: number;
+    deadline: number;
+    remaining: number;
+    paused: boolean;
+    cut: (Cue & {
+        until: number;
+    }) | null;
+    queue: readonly Cue[];
+    overflow: readonly string[];
+    seen: readonly {
+        id: string;
+        raised: number;
+    }[];
+    cutoff: number;
+}
 ```
 
 ## `.:BuiltinWidgetId`
@@ -430,6 +609,8 @@ export interface Canvas {
     background?: CanvasBackground;
     density?: CanvasDensity;
     palette?: CanvasPalette;
+    depth?: CanvasDepth;
+    fullPage?: true;
     grid: CanvasGrid;
     sizing: CanvasSizing;
     breakpoints: Breakpoints;
@@ -450,6 +631,12 @@ export interface CanvasBackground {
 
 ```ts
 export type CanvasDensity = (typeof CANVAS_DENSITIES)[number];
+```
+
+## `.:CanvasDepth`
+
+```ts
+export type CanvasDepth = 'solid' | 'glass';
 ```
 
 ## `.:CanvasGrid`
@@ -500,6 +687,9 @@ export type ChannelBindingPolicy<C extends WidgetChannel, S extends WidgetOption
     });
     presence?: ConstBinding<true>;
     history?: ConstBinding<true>;
+    distribution?: ConstBinding<'raw' | 'daily'>;
+    hostRead?: ConstBinding<true>;
+    incidentHistory?: ConstBinding<true>;
 } : C extends 'alarm' ? {
     pageSize: PageSize<S>;
     state?: StringOptionRef<S>;
@@ -597,6 +787,14 @@ export interface CommandRow {
     queuedTime: string | null;
     sentTime: string | null;
     respondedTime: string | null;
+}
+```
+
+## `.:CommandSendOptions`
+
+```ts
+export interface CommandSendOptions {
+    token?: string;
 }
 ```
 
@@ -758,8 +956,12 @@ export interface DashboardDefinition {
     title: string;
     canvas: Canvas;
     widgets: WidgetInstance[];
+    states?: DashboardState[];
     slots?: Record<string, SlotDefinition>;
+    inventorySlot?: string;
     timeRange?: BoardTimeRange;
+    broadcast?: import('./broadcast').BroadcastShow;
+    wallboardEvidence?: boolean;
     convertedFrom?: number;
     convertedWindows?: string[];
 }
@@ -779,13 +981,16 @@ export declare class DashboardDefinitionError extends Error {
 
 ```ts
 export declare class DashboardHub implements WidgetDataSource, WidgetActions {
+    private refreshTracker?;
+    get boardRefresh(): BoardRefresh | undefined;
+    enableBoardRefresh(): BoardRefresh;
     private readonly resolver;
     private readonly authorities;
     private readonly alarmReconcilers;
     private readonly commandReconcilers;
     private readonly streams;
     private readonly groups;
-    private multiDeviceUnsupported;
+    private readonly multiDeviceSchema;
     private readonly alarmDisposers;
     private readonly commandDisposers;
     private readonly locationDisposers;
@@ -806,8 +1011,21 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     readMemberSeeds(deviceTokens: readonly string[], plan: MemberSeedPlan, onSeed: (deviceToken: string, seed: MemberSeed | null, failure?: SeedFailure) => void, cancelled?: () => boolean): Promise<void>;
     private memberBuckets;
     private readonly bucketReads;
+    readonly fleetSession: {
+        getSnapshot: () => number;
+        subscribe: (listener: () => void) => () => void;
+    };
+    private readonly fleetReader;
+    fleetLatest(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome>;
+    latestMeasurements(deviceToken: string, measurements: readonly string[], bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<MeasurementSample[]>;
+    rawMeasurementValues(deviceToken: string, name: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<{
+        values: number[];
+        truncated: boolean;
+    }>;
     bucketMeasurements(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]>;
     private readBuckets;
+    readAlarmCycles(deviceToken: string, window: RangeWindow): Promise<IncidentPage<AlarmRow>>;
+    readPresenceTransitions(deviceToken: string, window: RangeWindow): Promise<IncidentPage<PresenceTransition>>;
     subscribeAlarms(subscription: AlarmSubscription, sink: AlarmStreamSink): () => void;
     private resolveAlarmScope;
     private queryAlarms;
@@ -816,20 +1034,26 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     subscribeCommands(subscription: CommandSubscription, sink: CommandStreamSink): () => void;
     private resolveCommandScope;
     private queryCommands;
+    readMapEntityLocations(): Promise<MapEntityLocations>;
+    readMapGeofences(tokens: readonly string[]): Promise<readonly MapGeofence[]>;
     subscribeLocations(subscription: LocationSubscription, sink: LocationStreamSink): () => void;
     private resolveLocationScope;
     private queryLocations;
     subscribePresence(datasource: DatasourceSelector, sink: PresenceSink): () => void;
+    subscribeDevicePresence(tokens: readonly string[], sink: Omit<PresenceSink, 'roster'>): () => void;
+    private pollPresence;
     private queryPresence;
+    readDeviceInfo(tokens: readonly string[], includeAnchors?: boolean): Promise<DeviceInfo[]>;
     can(authority: string): boolean;
     acknowledgeAlarm(alarmToken: string): Promise<void>;
     clearAlarm(alarmToken: string): Promise<void>;
-    sendCommand(deviceToken: string, name: string, payload?: string): Promise<CommandDispatch>;
+    sendCommand(deviceToken: string, name: string, payload?: string, options?: CommandSendOptions): Promise<CommandDispatch>;
     private reconcileAlarms;
     private reconcileCommands;
     disposeAll(): void;
     get openStreamCount(): number;
     isDatasourceAvailable(datasource: DatasourceSelector | undefined): Promise<boolean>;
+    loadedDeviceName(deviceToken: string): string | undefined;
     isDatasourceSupported(datasource: DatasourceSelector | undefined): Promise<boolean>;
     private availabilityToken;
     private resolveDevices;
@@ -849,6 +1073,29 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
 export interface DashboardHubConfig {
     resolver: DeviceResolver;
     authorities?: string[];
+}
+```
+
+## `.:DashboardInventory`
+
+```ts
+export interface DashboardInventory {
+    devices(page: number, deviceType: string | undefined, signal: AbortSignal): Promise<InventoryPage<InventoryRow>>;
+    assets(parent: string | null, page: number, signal: AbortSignal): Promise<InventoryPage<InventoryRow>>;
+    assetDevices(asset: string, page: number, deviceType: string | undefined, signal: AbortSignal): Promise<InventoryPage<InventoryRow>>;
+    groups(page: number, signal: AbortSignal): Promise<InventoryPage<InventoryGroup>>;
+    groupDevices(group: InventoryGroup, after: string | null, deviceType: string | undefined, signal: AbortSignal): Promise<InventoryPage<InventoryRow, string>>;
+}
+```
+
+## `.:DashboardState`
+
+```ts
+export interface DashboardState {
+    id: string;
+    name: string;
+    widgets: WidgetInstance[];
+    deviceSlot?: string;
 }
 ```
 
@@ -874,13 +1121,13 @@ export type DatasourcePolicyFor<C extends WidgetChannel> = C extends 'none' | 's
 ## `.:DatasourceSelector`
 
 ```ts
-export type DatasourceSelector = DeviceSelector | AnchorSelector | DevicesSelector | RelatedTraversalSelector | SlotSelector | UnboundSelector;
+export type DatasourceSelector = DeviceSelector | AnchorSelector | DevicesSelector | RelatedTraversalSelector | SlotSelector | UnboundSelector | FleetSelector;
 ```
 
 ## `.:DatasourceSelectorKind`
 
 ```ts
-export type DatasourceSelectorKind = 'device' | 'anchor' | 'slot';
+export type DatasourceSelectorKind = 'device' | 'anchor' | 'slot' | 'fleet';
 ```
 
 ## `.:DefaultsOf`
@@ -901,6 +1148,33 @@ export interface DescriptorIssue {
 }
 ```
 
+## `.:DeviceInfo`
+
+```ts
+export interface DeviceInfo {
+    token: string;
+    name: string | null;
+    description: string | null;
+    externalId: string | null;
+    deviceType: {
+        token: string;
+        name: string | null;
+    };
+    metadata: string | null;
+    installedPosition: {
+        latitude: number;
+        longitude: number;
+    } | null;
+    positionWithheld: boolean;
+    anchors?: {
+        status: 'ready';
+        values: readonly string[];
+    } | {
+        status: 'forbidden' | 'failed';
+    };
+}
+```
+
 ## `.:DevicePresence`
 
 ```ts
@@ -908,6 +1182,8 @@ export interface DevicePresence {
     deviceToken: string;
     active: boolean;
     lastActivityTime: string | null;
+    lastConnectTime?: string | null;
+    lastDisconnectTime?: string | null;
     inactivityTimeout: number;
 }
 ```
@@ -918,6 +1194,7 @@ export interface DevicePresence {
 export interface DeviceResolver {
     devicesForAnchor(anchor: AnchorTarget): Promise<string[]>;
     deviceExists(deviceToken: string): Promise<boolean>;
+    loadedDeviceName?(deviceToken: string): string | undefined;
     anchorMembers?(anchor: AnchorTarget): Promise<{
         members: MemberRef[];
         total: number;
@@ -1005,6 +1282,7 @@ export type EntityListKind = 'device' | 'customer' | 'area' | 'asset';
 export interface EnumOptionSpec<V extends string = string> extends OptionSpecBase {
     kind: 'enum';
     values: readonly V[];
+    disabledOptions?: Readonly<Partial<Record<V, readonly string[]>>>;
     valueLabels?: Readonly<Record<string, string>>;
     valueLabelIds?: Readonly<Record<string, string>>;
     placeholder?: string;
@@ -1049,6 +1327,24 @@ export type ExtensionWidgetType = `${string}/${string}`;
 export declare const FALLBACK_DEFAULT_SPAN: Readonly<WidgetSpan>;
 ```
 
+## `.:FLEET_DEADLINE_MS`
+
+```ts
+export declare const FLEET_DEADLINE_MS = 8000;
+```
+
+## `.:FLEET_REFRESH_FLOOR_MS`
+
+```ts
+export declare const FLEET_REFRESH_FLOOR_MS = 30000;
+```
+
+## `.:FLEET_REFRESH_MS`
+
+```ts
+export declare const FLEET_REFRESH_MS = 60000;
+```
+
 ## `.:FRAME_BORDER_WIDTHS`
 
 ```ts
@@ -1091,6 +1387,89 @@ export declare const FRAME_VARIANTS: readonly [
 ];
 ```
 
+## `.:FleetCoverage`
+
+```ts
+export interface FleetCoverage {
+    visibleMembers: number;
+    contributing: number;
+    stale: number;
+    missing: number;
+}
+```
+
+## `.:FleetLatest`
+
+```ts
+export interface FleetLatest {
+    sum: number | null;
+    average: number | null;
+    min: number | null;
+    max: number | null;
+    count: number;
+    unit: string | null;
+    asOf: string;
+    coverage: FleetCoverage;
+}
+```
+
+## `.:FleetLatestOutcome`
+
+```ts
+export type FleetLatestOutcome = {
+    ok: true;
+    value: FleetLatest;
+} | {
+    ok: false;
+    code: FleetRefusalCode;
+    retry: FleetRetry;
+};
+```
+
+## `.:FleetLatestReader`
+
+```ts
+export declare class FleetLatestReader {
+    private readonly config;
+    private readonly now;
+    private readonly random;
+    private readonly floorMs;
+    private readonly deadlineMs;
+    private readonly busyRetries;
+    private readonly busyBaseMs;
+    private readonly busyCapMs;
+    private readonly jobs;
+    private queue;
+    private running;
+    private wake;
+    private settled;
+    private viewerKey;
+    private generation;
+    constructor(config: FleetReaderOptions);
+    private currentGeneration;
+    private reset;
+    private abandon;
+    read(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome>;
+    private drop;
+    backoffMs(n: number): number;
+    private pump;
+    private dispatch;
+    private owns;
+    private wanted;
+    private attempt;
+}
+```
+
+## `.:FleetLatestRequest`
+
+```ts
+export interface FleetLatestRequest {
+    target: FleetTarget;
+    name: string;
+    maxAgeSeconds: number;
+}
+```
+
 ## `.:FleetMember`
 
 ```ts
@@ -1106,6 +1485,55 @@ export interface FleetMember {
 }
 ```
 
+## `.:FleetReadOptions`
+
+```ts
+export interface FleetReadOptions {
+    signal?: AbortSignal;
+    wanted?: () => boolean;
+}
+```
+
+## `.:FleetReaderOptions`
+
+```ts
+export interface FleetReaderOptions {
+    fetch: (request: FleetLatestRequest, signal: AbortSignal, wanted: () => boolean) => Promise<unknown>;
+    generation?: () => number;
+    viewer?: () => Promise<string | null>;
+    now?: () => number;
+    random?: () => number;
+    floorMs?: number;
+    deadlineMs?: number;
+    busyRetries?: number;
+    busyBaseMs?: number;
+    busyCapMs?: number;
+}
+```
+
+## `.:FleetRefusalCode`
+
+```ts
+export type FleetRefusalCode = 'INVALID_REQUEST' | 'FLEET_LIMIT_20000' | 'FLEET_MEMBERSHIP_UNVERIFIED' | 'FLEET_UNKNOWN_UNIT' | 'FLEET_MIXED_UNITS' | 'FLEET_INVALID_VALUE' | 'FLEET_BUSY' | 'FLEET_READ_UNAVAILABLE' | 'FORBIDDEN' | 'UNSUPPORTED_SERVER' | 'UNAVAILABLE' | 'CANCELLED';
+```
+
+## `.:FleetRetry`
+
+```ts
+export type FleetRetry = 'later' | 'never';
+```
+
+## `.:FleetSelector`
+
+```ts
+export interface FleetSelector {
+    kind: 'fleet';
+    target: FleetTarget;
+    measurements: string[];
+    location?: undefined;
+}
+```
+
 ## `.:FleetState`
 
 ```ts
@@ -1115,6 +1543,21 @@ export interface FleetState {
     total: number;
     truncated: boolean;
 }
+```
+
+## `.:FleetTarget`
+
+```ts
+export interface FleetTarget {
+    kind: FleetTargetKind;
+    token: string;
+}
+```
+
+## `.:FleetTargetKind`
+
+```ts
+export type FleetTargetKind = 'group' | 'deviceType' | 'customer';
 ```
 
 ## `.:FrameBorder`
@@ -1131,6 +1574,12 @@ export interface FrameBorder {
 
 ```ts
 export type FrameBorderWidth = (typeof FRAME_BORDER_WIDTHS)[number];
+```
+
+## `.:FrameElevation`
+
+```ts
+export type FrameElevation = 'flat' | 'raised' | 'floating';
 ```
 
 ## `.:FrameHeader`
@@ -1239,6 +1688,15 @@ export type HostOptionControl = (typeof HOST_OPTION_CONTROLS)[number];
 export type HubConnectionState = 'live' | 'reconnecting' | 'offline';
 ```
 
+## `.:IncidentPage`
+
+```ts
+export interface IncidentPage<Row> {
+    rows: Row[];
+    truncated: boolean;
+}
+```
+
 ## `.:Insets`
 
 ```ts
@@ -1263,6 +1721,32 @@ export type InteractionsFor<C extends WidgetChannel> = {
 } : unknown);
 ```
 
+## `.:InventoryGroup`
+
+```ts
+export interface InventoryGroup extends InventoryRow {
+    version: number | null;
+}
+```
+
+## `.:InventoryPage`
+
+```ts
+export interface InventoryPage<Row, Cursor = number> {
+    rows: Row[];
+    next: Cursor | null;
+}
+```
+
+## `.:InventoryRow`
+
+```ts
+export interface InventoryRow {
+    token: string;
+    name: string | null;
+}
+```
+
 ## `.:KnownWidgetInstance`
 
 ```ts
@@ -1273,6 +1757,7 @@ export interface KnownWidgetInstance {
     layout: WidgetLayout;
     datasource?: DatasourceSelector;
     options?: Record<string, unknown>;
+    pushState?: string;
     frame?: WidgetFrameSpec;
     raw?: undefined;
     reason?: undefined;
@@ -1283,6 +1768,14 @@ export interface KnownWidgetInstance {
 
 ```ts
 export declare const LEGACY_REFERENCE_WIDTH = 1366;
+```
+
+## `.:LatestMeasurementPageLimitError`
+
+```ts
+export declare class LatestMeasurementPageLimitError extends Error {
+    constructor();
+}
 ```
 
 ## `.:LayoutFinding`
@@ -1429,6 +1922,12 @@ export declare const MAX_ABSOLUTE_SPAN_SECONDS: number;
 export declare const MAX_SEED_BUCKETS = 240;
 ```
 
+## `.:MAX_STATE_DEPTH`
+
+```ts
+export declare const MAX_STATE_DEPTH = 12;
+```
+
 ## `.:MAX_TIME_RANGE_SECONDS`
 
 ```ts
@@ -1445,6 +1944,37 @@ export declare const MIN_ABSOLUTE_SPAN_SECONDS = 60;
 
 ```ts
 export declare const MIN_TIME_RANGE_SECONDS = 60;
+```
+
+## `.:MapEntityLocation`
+
+```ts
+export interface MapEntityLocation {
+    kind: 'asset' | 'area';
+    token: string;
+    name: string | null;
+    latitude: number;
+    longitude: number;
+}
+```
+
+## `.:MapEntityLocations`
+
+```ts
+export interface MapEntityLocations {
+    locations: readonly MapEntityLocation[];
+    status: 'ready' | 'partial' | 'forbidden' | 'unavailable';
+}
+```
+
+## `.:MapGeofence`
+
+```ts
+export interface MapGeofence {
+    token: string;
+    name: string | null;
+    geometry: string;
+}
 ```
 
 ## `.:MeasurementAggregate`
@@ -1465,6 +1995,7 @@ export interface MeasurementAggregate {
 export interface MeasurementBucket {
     bucketStart: string;
     name: string;
+    displayName?: string | null;
     avg: number | null;
     min?: number | null;
     max?: number | null;
@@ -1486,6 +2017,7 @@ export interface MeasurementSample {
     textValue?: string | null;
     classifier: string | null;
     bucketSeconds?: number;
+    displayName?: string | null;
 }
 ```
 
@@ -1841,6 +2373,21 @@ export interface PresenceSink {
 }
 ```
 
+## `.:PresenceTransition`
+
+```ts
+export interface PresenceTransition {
+    occurredTime: string;
+    state: 'CONNECTED' | 'DISCONNECTED';
+}
+```
+
+## `.:RAW_MEASUREMENT_ROW_LIMIT`
+
+```ts
+export declare const RAW_MEASUREMENT_ROW_LIMIT = 1000;
+```
+
 ## `.:RECORDED_HISTORY_WINDOW_MS`
 
 ```ts
@@ -2056,6 +2603,7 @@ export interface RecordedLocationColumns {
     t: number[];
     lat: number[];
     lon: number[];
+    elev?: Array<number | null>;
     hdg: Array<number | null>;
     spd: Array<number | null>;
 }
@@ -2197,6 +2745,7 @@ export interface ResolvedFrame {
     padding: SpaceTokenName;
     background: ThemeColorToken | 'transparent';
     header: FrameHeader;
+    elevation?: FrameElevation;
 }
 ```
 
@@ -2228,6 +2777,12 @@ export declare const SPACE_TOKEN_PX: {
 
 ```ts
 export declare const STACK_BELOW_WIDTH = 600;
+```
+
+## `.:STATES_SCHEMA_VERSION`
+
+```ts
+export declare const STATES_SCHEMA_VERSION = 5;
 ```
 
 ## `.:SYNTHETIC_GENERATORS`
@@ -2270,6 +2825,7 @@ export type SlotBinding = {
 } | {
     kind: 'anchor';
     anchor: AnchorTarget;
+    displayName?: string;
 };
 ```
 
@@ -2288,6 +2844,7 @@ export interface SlotCandidates {
 ```ts
 export interface SlotDefinition {
     type: 'device' | 'anchor';
+    boardPicker?: boolean;
     label?: string;
     defaultBinding?: SlotBinding;
     scope?: SlotScope;
@@ -2348,6 +2905,15 @@ export type SpecValue<S> = S extends {
 } ? string : never;
 ```
 
+## `.:StateFrame`
+
+```ts
+export interface StateFrame {
+    id: string;
+    deviceToken?: string;
+}
+```
+
 ## `.:Step`
 
 ```ts
@@ -2396,6 +2962,10 @@ export declare class SyntheticDataSource implements WidgetDataSource, WidgetActi
     acknowledgeAlarm(): Promise<void>;
     clearAlarm(): Promise<void>;
     sendCommand(): Promise<CommandDispatch>;
+    rawMeasurementValues(_deviceToken: string, name: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<{
+        values: number[];
+        truncated: boolean;
+    }>;
     bucketMeasurements(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]>;
     private previewMembers;
     subscribeMembers(datasource: DatasourceSelector, sink: MemberSink): () => void;
@@ -2637,6 +3207,7 @@ export declare const WIDGET_TYPES: readonly [
     'command-slider',
     'command-toggle',
     'stat-card',
+    'fleet-total',
     'bar-chart',
     'pie-chart',
     'fleet-table',
@@ -2656,7 +3227,7 @@ export declare const WIDGET_TYPES: readonly [
 export interface WidgetActions {
     acknowledgeAlarm(alarmToken: string): Promise<void>;
     clearAlarm(alarmToken: string): Promise<void>;
-    sendCommand?(deviceToken: string, name: string, payload?: string): Promise<CommandDispatch>;
+    sendCommand?(deviceToken: string, name: string, payload?: string, options?: CommandSendOptions): Promise<CommandDispatch>;
     can(authority: string): boolean;
 }
 ```
@@ -2702,19 +3273,37 @@ export interface WidgetClipboard {
 
 ```ts
 export interface WidgetDataSource {
+    readAlarmCycles?(deviceToken: string, window: RangeWindow): Promise<IncidentPage<AlarmRow>>;
+    readPresenceTransitions?(deviceToken: string, window: RangeWindow): Promise<IncidentPage<PresenceTransition>>;
+    readonly boardRefresh?: BoardRefresh;
     subscribeWidget(datasource: DatasourceSelector, sink: WidgetStreamSink): () => void;
     subscribeAlarms(subscription: AlarmSubscription, sink: AlarmStreamSink): () => void;
     subscribeCommands(subscription: CommandSubscription, sink: CommandStreamSink): () => void;
     subscribeLocations(subscription: LocationSubscription, sink: LocationStreamSink): () => void;
+    readMapEntityLocations?(): Promise<MapEntityLocations>;
+    readMapGeofences?(tokens: readonly string[]): Promise<readonly MapGeofence[]>;
     isDatasourceAvailable(datasource: DatasourceSelector | undefined): Promise<boolean>;
+    loadedDeviceName?(deviceToken: string): string | undefined;
     isDatasourceSupported?(datasource: DatasourceSelector | undefined): Promise<boolean>;
     now?(): number;
     bucketMeasurements?(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]>;
+    latestMeasurements?(deviceToken: string, measurements: readonly string[], bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<MeasurementSample[]>;
+    rawMeasurementValues?(deviceToken: string, name: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<{
+        values: number[];
+        truncated: boolean;
+    }>;
+    fleetLatest?(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome>;
+    fleetSession?: {
+        getSnapshot: () => number;
+        subscribe: (listener: () => void) => () => void;
+    };
     subscribeMembers?(datasource: DatasourceSelector, sink: MemberSink): () => void;
     readMemberSeeds?(deviceTokens: readonly string[], plan: MemberSeedPlan, onSeed: (deviceToken: string, seed: MemberSeed | null, failure?: SeedFailure) => void, cancelled?: () => boolean): Promise<void>;
     declaredMetrics?(deviceType: string): Promise<readonly string[] | null>;
     declaredMetricsForDevice?(deviceToken: string): Promise<readonly string[] | null>;
     subscribePresence?(datasource: DatasourceSelector, sink: PresenceSink): () => void;
+    subscribeDevicePresence?(tokens: readonly string[], sink: Omit<PresenceSink, 'roster'>): () => void;
+    readDeviceInfo?(tokens: readonly string[], includeAnchors?: boolean): Promise<DeviceInfo[]>;
 }
 ```
 
@@ -2760,6 +3349,7 @@ export interface WidgetFrameSpec {
     padding?: SpaceTokenName;
     background?: ThemeColorToken | 'transparent';
     header?: FrameHeader;
+    elevation?: FrameElevation;
 }
 ```
 
@@ -2953,6 +3543,18 @@ export declare function bindsToSelection(binds: Record<string, string>): Record<
 export declare function blockingLayoutFindings(findings: readonly LayoutFinding[]): LayoutFinding[];
 ```
 
+## `.:boardSpanFromSearch`
+
+```ts
+export declare function boardSpanFromSearch(search: string): number | undefined;
+```
+
+## `.:boardTargetParams`
+
+```ts
+export declare function boardTargetParams(search: string, target: BoardTarget, range: TimeRangeState): URLSearchParams;
+```
+
 ## `.:breakpointColumns`
 
 ```ts
@@ -2965,6 +3567,24 @@ export declare function breakpointColumns(canvas: Pick<Canvas, 'grid' | 'breakpo
 export declare function breakpointMinWidth(spec: BreakpointSpec): number;
 ```
 
+## `.:broadcastAlarmPriority`
+
+```ts
+export declare function broadcastAlarmPriority(alarm: BroadcastAlarm, focusSize: number | undefined, exactDevice: boolean, measurements: readonly string[]): number;
+```
+
+## `.:broadcastAlarmScopes`
+
+```ts
+export declare function broadcastAlarmScopes(definition: DashboardDefinition, show: BroadcastShow, bindings: Record<string, SlotBinding> | undefined): BroadcastAlarmScope[];
+```
+
+## `.:broadcastFrame`
+
+```ts
+export declare function broadcastFrame(definition: DashboardDefinition, scene: BroadcastScene): DashboardDefinition;
+```
+
 ## `.:bucketSecondsFor`
 
 ```ts
@@ -2975,6 +3595,12 @@ export declare function bucketSecondsFor(spanSeconds: number): number;
 
 ```ts
 export declare function canHostRelative(def: DashboardDefinition, id: string, hostId: string): boolean;
+```
+
+## `.:canPushState`
+
+```ts
+export declare function canPushState(widget: WidgetInstance): widget is KnownWidgetInstance;
 ```
 
 ## `.:canRedo`
@@ -3055,6 +3681,15 @@ export declare function containerWidthFor(grid: CanvasGrid, cell: number, column
 export declare function copyWidget(def: DashboardDefinition, id: string, origin: ClipboardOrigin): WidgetClipboard | undefined;
 ```
 
+## `.:createBroadcastDirector`
+
+```ts
+export declare function createBroadcastDirector(show: BroadcastShow, clock: () => number): {
+    start: () => BroadcastState;
+    reduce: (previous: BroadcastState, event: BroadcastEvent) => BroadcastState;
+};
+```
+
 ## `.:createDeviceResolver`
 
 ```ts
@@ -3099,6 +3734,12 @@ export declare function createRecordedResolver(rec: BoardRecording, options?: Re
 
 ```ts
 export declare function createWidgetCatalog(descriptors: readonly WidgetDescriptor[]): WidgetCatalog;
+```
+
+## `.:dashboardWidgets`
+
+```ts
+export declare function dashboardWidgets(definition: Pick<DashboardDefinition, 'widgets' | 'states'>): WidgetInstance[];
 ```
 
 ## `.:defaultHistoryWindow`
@@ -3186,6 +3827,30 @@ export declare function firstFreeSlot(occupied: readonly GridPlacement[], cols: 
 
 ```ts
 export declare function fitToLimits(def: DashboardDefinition, spanLimitsOf: (widget: WidgetInstance) => SpanLimits | undefined): DashboardDefinition;
+```
+
+## `.:fleetRefusalCode`
+
+```ts
+export declare function fleetRefusalCode(err: unknown): FleetRefusalCode;
+```
+
+## `.:fleetRequestKey`
+
+```ts
+export declare const fleetRequestKey: (r: FleetLatestRequest) => string;
+```
+
+## `.:fleetRetryOf`
+
+```ts
+export declare const fleetRetryOf: (code: FleetRefusalCode) => FleetRetry;
+```
+
+## `.:fleetViewerKey`
+
+```ts
+export declare function fleetViewerKey(token: string | null): string | null;
 ```
 
 ## `.:formatSpan`
@@ -3297,6 +3962,12 @@ export declare function isCanvasDensity(value: unknown): value is CanvasDensity;
 export declare function isCanvasPalette(value: unknown): value is CanvasPalette;
 ```
 
+## `.:isDashboardStateId`
+
+```ts
+export declare function isDashboardStateId(value: unknown): value is string;
+```
+
 ## `.:isDirty`
 
 ```ts
@@ -3319,6 +3990,12 @@ export declare function isResolvedWidget(widget: WidgetInstance): widget is Reso
 
 ```ts
 export declare function isSpaceToken(v: unknown): v is SpaceTokenName;
+```
+
+## `.:isStateDeviceSlot`
+
+```ts
+export declare function isStateDeviceSlot(slot: SlotDefinition | undefined): boolean;
 ```
 
 ## `.:isTerminalCommandStatus`
@@ -3369,6 +4046,12 @@ export declare function lintLayout(def: DashboardDefinition, options: LayoutLint
 
 ```ts
 export declare function liveColumns(grid: CanvasGrid, containerWidth: number, authored: number, scale?: number): number;
+```
+
+## `.:liveDashboardInventory`
+
+```ts
+export declare const liveDashboardInventory: DashboardInventory;
 ```
 
 ## `.:migrateToSlots`
@@ -3423,6 +4106,12 @@ export declare function parseBindingManifest(raw: unknown): ParsedBindingManifes
 
 ```ts
 export declare function parseBoardRecording(input: unknown): BoardRecording;
+```
+
+## `.:parseBroadcastShow`
+
+```ts
+export declare function parseBroadcastShow(raw: unknown): BroadcastShow | undefined;
 ```
 
 ## `.:parseDashboardDefinition`
@@ -3502,6 +4191,12 @@ export declare function placeRelative(def: DashboardDefinition, id: string, host
 export declare function placeRelative(def: DashboardDefinition, id: string, hostId: string, anchor: PlacementAnchor, breakpoint?: string): DashboardDefinition;
 ```
 
+## `.:popDashboardState`
+
+```ts
+export declare function popDashboardState(stack: readonly StateFrame[], depth?: number): StateFrame[];
+```
+
 ## `.:presetIdOf`
 
 ```ts
@@ -3518,6 +4213,12 @@ export declare function pruneSlots(def: DashboardDefinition): DashboardDefinitio
 
 ```ts
 export declare function pushAside(items: readonly PlacedGrid[], first?: readonly string[]): Map<string, GridPlacement>;
+```
+
+## `.:pushDashboardState`
+
+```ts
+export declare function pushDashboardState(definition: DashboardDefinition, stack: readonly StateFrame[], id: string, deviceToken: string): StateFrame[] | null;
 ```
 
 ## `.:pushDown`
@@ -3542,6 +4243,18 @@ export declare function rangeEnd(state: TimeRangeState, now: number): number;
 
 ```ts
 export declare function rangeWindow(state: TimeRangeState, now: number): RangeWindow;
+```
+
+## `.:readFleetLatest`
+
+```ts
+export declare function readFleetLatest(raw: unknown): FleetLatest | null;
+```
+
+## `.:readStateStack`
+
+```ts
+export declare function readStateStack(search: string): StateFrame[] | null;
 ```
 
 ## `.:rebaseHistory`
@@ -3629,6 +4342,19 @@ export declare function resolvePlacement(layout: WidgetLayout, breakpoint: strin
 export declare function resolveSlotCandidates(definition: DashboardDefinition, slot: string, bindings: Record<string, SlotBinding>, resolver: MemberResolver, lister: EntityCandidateLister): Promise<SelectionCandidate[]>;
 ```
 
+## `.:resolveStateStack`
+
+```ts
+export declare function resolveStateStack(definition: DashboardDefinition, stack: readonly StateFrame[] | null): {
+    widgets: WidgetInstance[];
+    names: string[];
+    device: {
+        slot: string;
+        token: string;
+    } | undefined;
+} | null;
+```
+
 ## `.:resolveViewerBindings`
 
 ```ts
@@ -3665,6 +4391,12 @@ export declare function sameBinding(a: SlotBinding | undefined, b: SlotBinding |
 export declare function sameLabel(a: string | null | undefined, b: string | null | undefined): boolean;
 ```
 
+## `.:schemaVersionOf`
+
+```ts
+export declare function schemaVersionOf(definition: Pick<DashboardDefinition, 'widgets' | 'states' | 'canvas' | 'wallboardEvidence' | 'inventorySlot'>): number;
+```
+
 ## `.:sealHistory`
 
 ```ts
@@ -3695,6 +4427,12 @@ export declare function serializeDefinition(def: DashboardDefinition): string;
 export declare function serializeWidgetClipboard(clip: WidgetClipboard): string;
 ```
 
+## `.:setBoardPicker`
+
+```ts
+export declare function setBoardPicker(def: DashboardDefinition, slotName: string, enabled: boolean): DashboardDefinition;
+```
+
 ## `.:setBoardTimeRange`
 
 ```ts
@@ -3723,6 +4461,12 @@ export declare function setCanvasPalette(def: DashboardDefinition, palette: Canv
 
 ```ts
 export declare function setCanvasSizing(def: DashboardDefinition, sizing: CanvasSizing): DashboardDefinition;
+```
+
+## `.:setInventorySlot`
+
+```ts
+export declare function setInventorySlot(def: DashboardDefinition, slotName: string, enabled: boolean): DashboardDefinition;
 ```
 
 ## `.:setRelativeAnchor`
@@ -3821,6 +4565,12 @@ export declare function storedDefinition(def: DashboardDefinition): StoredDashbo
 export declare function stripDefaultBindings(def: DashboardDefinition): DashboardDefinition;
 ```
 
+## `.:stripUnknownDefinitionFields`
+
+```ts
+export declare function stripUnknownDefinitionFields(def: DashboardDefinition): DashboardDefinition;
+```
+
 ## `.:timeRangeFromSearch`
 
 ```ts
@@ -3845,7 +4595,7 @@ export declare function undoEdit<T, L>(h: EditHistory<T, L>): Step<T, L>;
 ## `.:unresolvedWidgets`
 
 ```ts
-export declare function unresolvedWidgets(definition: Pick<DashboardDefinition, 'widgets'>): UnresolvedWidgetReport[];
+export declare function unresolvedWidgets(definition: Pick<DashboardDefinition, 'widgets' | 'states'>): UnresolvedWidgetReport[];
 ```
 
 ## `.:updateWidget`
@@ -3854,10 +4604,17 @@ export declare function unresolvedWidgets(definition: Pick<DashboardDefinition, 
 export declare function updateWidget(def: DashboardDefinition, id: string, next: WidgetInstance): DashboardDefinition;
 ```
 
+## `.:usesDashboardStates`
+
+```ts
+export declare function usesDashboardStates(definition: Pick<DashboardDefinition, 'widgets' | 'states' | 'canvas'>): boolean;
+```
+
 ## `.:validateBinds`
 
 ```ts
 export declare function validateBinds(binds: Record<string, string>, resolver: Pick<DeviceResolver, 'deviceExists'>): Promise<BindCheck>;
+export declare function validateBinds(binds: Record<string, string>, resolver: Pick<DeviceResolver, 'deviceExists'> & Pick<DeviceResolver, 'deviceType'>, definition: DashboardDefinition): Promise<BindCheck>;
 ```
 
 ## `.:validateOptions`
@@ -3884,6 +4641,12 @@ export declare function widgetBinding(def: DashboardDefinition, widget: WidgetIn
 export declare function widgetSlotName(widget: WidgetInstance): string | undefined;
 ```
 
+## `.:widgetStateTarget`
+
+```ts
+export declare function widgetStateTarget(widget: WidgetInstance): string | undefined;
+```
+
 ## `.:widgetVersionNotice`
 
 ```ts
@@ -3896,10 +4659,22 @@ export declare function widgetVersionNotice(id: string, ref: WidgetImplementatio
 export declare function withBindParams(search: string, binds: Record<string, string>): string;
 ```
 
+## `.:withBoardRange`
+
+```ts
+export declare function withBoardRange(search: string, range: TimeRangeState): URLSearchParams;
+```
+
 ## `.:withSpan`
 
 ```ts
 export declare function withSpan(state: TimeRangeState, spanSeconds: number): TimeRangeState;
+```
+
+## `.:withStateStack`
+
+```ts
+export declare function withStateStack(search: string, stack: readonly StateFrame[]): URLSearchParams;
 ```
 
 ## `.:withoutConversionMark`
@@ -3921,12 +4696,38 @@ types: ./dist/index.d.ts
 default: ./package.json
 ```
 
+## `~broadcast-director:Cue`
+
+```ts
+interface Cue extends BroadcastAlarm {
+    id: string;
+    raised: number;
+}
+```
+
+## `~broadcast:AlarmDatasource`
+
+```ts
+type AlarmDatasource = Extract<DatasourceSelector, {
+    kind: 'device' | 'anchor';
+}>;
+```
+
 ## `~definition:StoredDashboardDefinition`
 
 ```ts
-export type StoredDashboardDefinition = Omit<DashboardDefinition, 'widgets'> & {
-    widgets: Array<KnownWidgetInstance | ExtensionWidgetInstance | Record<string, unknown>>;
+export type StoredDashboardDefinition = Omit<DashboardDefinition, 'widgets' | 'states'> & {
+    widgets: StoredWidget[];
+    states?: (Omit<DashboardState, 'widgets'> & {
+        widgets: StoredWidget[];
+    })[];
 };
+```
+
+## `~definition:StoredWidget`
+
+```ts
+type StoredWidget = KnownWidgetInstance | ExtensionWidgetInstance | Record<string, unknown>;
 ```
 
 ## `~option-schema:OptionSpecBase`

@@ -25,6 +25,8 @@ import {
   type ConcreteSelector,
   type DatasourceSelector,
   type DeviceSelector,
+  type FleetSelector,
+  type FleetTargetKind,
   type LocationSelection,
   type SlotCandidates,
   type SlotDefinition,
@@ -33,17 +35,20 @@ import {
   type UnknownWidgetInstance,
 } from '@devicechain/dashboards';
 import type { WidgetEditorProps, WidgetEditorServices } from '@devicechain/widget-sdk';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { IconButton } from '@/components/ui/icon-button';
+import { NumberValidityScope, useNumberValidity, useNumberValidityReport } from '@/components/ui/number-validity';
+import { useToast } from '@/components/ui/toast';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { EntityPicker, type EntityKind } from './EntityPicker';
+import { Checkbox } from '@/components/ui/checkbox';
 import { MetricChoices } from './MetricChoices';
 import { commandChoicesService } from './editorServices';
 import { resolveText, useMessageLookup } from './optionWording';
@@ -110,6 +115,15 @@ function kindOptions(t: TFunction): ComboboxOption[] {
   ];
 }
 
+// eslint-disable-next-line i18next/no-literal-string -- FleetTargetKind discriminants, not user text.
+function fleetTargetOptions(t: TFunction): ComboboxOption[] {
+  return [
+    { value: 'group', label: t('widgetFleetTargetGroup') },
+    { value: 'deviceType', label: t('widgetFleetTargetDeviceType') },
+    { value: 'customer', label: t('common:familyCustomer') },
+  ];
+}
+
 // eslint-disable-next-line i18next/no-literal-string -- target-type API values.
 function targetTypeOptions(t: TFunction): ComboboxOption[] {
   return [
@@ -141,6 +155,7 @@ export interface WidgetConfigPanelProps {
   // Only a widget some installed implementation resolved (a built-in or a registered
   // extension) is configurable here; a placeholder gets UnknownWidgetPanel instead.
   widget: ResolvedWidgetInstance;
+  depth?: boolean;
   // The widget's data source resolved to a slot-free entity view (device/anchor +
   // measurements), or undefined when unbound. The panel edits THIS; the workspace
   // maps changes back to slot storage (find-or-create slot, prune).
@@ -162,24 +177,36 @@ export interface WidgetConfigPanelProps {
   onChange: (next: ResolvedWidgetInstance) => void;
   // Data-source edits: the new entity view, or undefined for "None".
   onDatasource: (next: ConcreteSelector | undefined) => void;
+  // Edits of a fleet source (a fleet total's source over a group, device type or customer): the new
+  // selector. A fleet is not a slot binding, so it is stored as the widget's own datasource. Absent
+  // where the host stores no fleet, and the panel then offers none.
+  onFleet?: (next: FleetSelector) => void;
   // Set (or, with undefined, clear) the scope of the selected widget's slot — the scoped-slot
   // context authoring (ADR-039). Undefined when the widget has no slot to scope.
   onScope?: (scope: SlotScope | undefined) => void;
   // Set (or, with undefined, clear) the picker type filter of the selected widget's ROOT anchor
   // slot. Undefined when the widget has no slot to filter.
   onCandidates?: (candidates: SlotCandidates | undefined) => void;
+  onBoardPicker?: (enabled: boolean) => void;
+  inventorySlot?: string;
+  onInventorySlot?: (enabled: boolean) => void;
   onClose: () => void;
 }
 
-export function WidgetConfigPanel({
+function WidgetConfigPanelBody({
   widget,
+  depth,
   datasource,
   slotName,
   slotScoped,
   slots,
   onCandidates,
+  onBoardPicker,
+  inventorySlot,
+  onInventorySlot,
   onChange,
   onDatasource,
+  onFleet,
   onScope,
   onClose,
   registry = defaultWidgetRegistry(),
@@ -264,6 +291,8 @@ export function WidgetConfigPanel({
   const isAlarm = channel === 'alarm';
   const isControl = channel === 'control';
   const isLocation = channel === 'location';
+  // A widget whose only source is a fleet (the fleet total) has no device or anchor to choose.
+  const fleetOnly = ((policy as { selectors?: readonly string[] }).selectors ?? []).join() === 'fleet';
 
   // Host CALLBACKS go only to an editor whose descriptor declared the control that needs them.
   // `slots` and `deviceToken` are not callbacks: they are read-only facts about the board and
@@ -303,6 +332,28 @@ export function WidgetConfigPanel({
       </div>
 
       <div className="space-y-4">
+        {depth && widget.frame?.variant !== 'none' && widget.frame?.background !== 'transparent' && (
+          <FormField label={t('widgetElevation')}>
+            <Combobox
+              options={[
+                // The values are stored elevations. The labels are translated.
+                // eslint-disable-next-line i18next/no-literal-string
+                { value: 'flat', label: t('workspaceLookFlat') },
+                // eslint-disable-next-line i18next/no-literal-string
+                { value: 'raised', label: t('widgetElevationRaised') },
+                // eslint-disable-next-line i18next/no-literal-string
+                { value: 'floating', label: t('widgetElevationFloating') },
+              ]}
+              value={widget.frame?.elevation ?? 'flat'}
+              onChange={(level) => {
+                if (level === 'flat' || level === 'raised' || level === 'floating') {
+                  onChange({ ...widget, frame: { ...widget.frame, elevation: level } });
+                }
+              }}
+              allowClear={false}
+            />
+          </FormField>
+        )}
         {versionDrift && (
           <p className="rounded-md border border-border bg-muted/50 p-2 text-xs text-muted-foreground" data-testid="widget-version-drift">
             {t('widgetVersionDrift', { authored: authoredVersion, installed: descriptor.version })}
@@ -356,7 +407,8 @@ export function WidgetConfigPanel({
             )}
 
             {onCandidates && slotName && slots && (
-              <SlotCandidatesFields slot={slots[slotName]} onCandidates={onCandidates} />
+              <SlotCandidatesFields slot={slots[slotName]} onCandidates={onCandidates} onBoardPicker={onBoardPicker}
+                inventory={inventorySlot === slotName} onInventorySlot={onInventorySlot} />
             )}
 
             {slotScoped ? (
@@ -398,16 +450,23 @@ export function WidgetConfigPanel({
                   // A map reads a LOCATION series, not named scalar series, so it hides
                   // the measurements field for the same reason the alarm widgets do —
                   // measurement names on a map selector would be read by nothing. A presence
-                  // widget (device status, online doughnut) reads device-state, not readings, so
-                  // it hides them for the same reason.
-                  showMeasurements={(channel === 'measurement' && !('presence' in descriptor.binding)) || channel === 'aggregate'}
+                  // widget, a host-read widget or an incident timeline reads a device without naming measurements.
+                  showMeasurements={!fleetOnly && ((channel === 'measurement' && !('presence' in descriptor.binding) && !('hostRead' in descriptor.binding) && !('incidentHistory' in descriptor.binding)) || channel === 'aggregate')}
                   // The kinds the descriptor accepts: a widget that does not accept an
-                  // anchor offers only the device kind.
-                  deviceOnly={!(policy.selectors as readonly string[]).includes('anchor')}
+                  // anchor offers only the device kind. A fleet total names no device: it has a target
+                  // of its own (a group, device type or customer) and no kind to choose.
+                  allowAnchor={(policy.selectors as readonly string[]).includes('anchor')}
+                  fleet={fleetOnly ? (widget.datasource?.kind === 'fleet' ? widget.datasource : EMPTY_FLEET) : undefined}
+                  onFleet={fleetOnly ? onFleet : undefined}
                   onChange={(ds) =>
                     onDatasource(withLocationSeries(ds, isLocation) as ConcreteSelector | undefined)
                   }
                 />
+                {fleetOnly && (
+                  <p className="text-xs text-muted-foreground" data-testid="widget-fleet-notice">
+                    {t('widgetFleetNotice')}
+                  </p>
+                )}
                 {datasource && slotName && (
                   <p className="text-xs text-muted-foreground">
                     <Trans
@@ -436,6 +495,7 @@ export function WidgetConfigPanel({
 // ---- Datasource -------------------------------------------------------------
 
 const EMPTY_DEVICE: DeviceSelector = { kind: 'device', deviceToken: '', measurements: [] };
+const EMPTY_FLEET: FleetSelector = { kind: 'fleet', target: { kind: 'group', token: '' }, measurements: [] };
 const EMPTY_ANCHOR: AnchorSelector = {
   kind: 'anchor',
   anchor: { relationship: '', targetType: 'customer', targetToken: '' },
@@ -446,7 +506,9 @@ function DatasourceFields({
   datasource,
   label,
   showMeasurements = true,
-  deviceOnly = false,
+  allowAnchor = true,
+  fleet,
+  onFleet,
   onChange,
 }: {
   datasource: DatasourceSelector | undefined;
@@ -454,8 +516,12 @@ function DatasourceFields({
   // Alarm widgets scope by entity but carry no measurement names, so they hide the
   // measurements field.
   showMeasurements?: boolean;
-  // The command-button targets a single device, so it offers only the device kind.
-  deviceOnly?: boolean;
+  // Whether the anchor kind is offered: a widget that shows one device's readings (a command target,
+  // a stat card) offers only the device kind.
+  allowAnchor?: boolean;
+  // A fleet source in place of a device or anchor, and how to edit it; offered only with `onFleet`.
+  fleet?: FleetSelector;
+  onFleet?: (next: FleetSelector) => void;
   onChange: (next: DatasourceSelector | undefined) => void;
 }) {
   const { t } = useTranslation(['dashboards', 'common']);
@@ -466,7 +532,7 @@ function DatasourceFields({
   // (devices, slot, …) reads as unset here rather than being shown in a form that can't
   // edit it.
   const kind = datasource?.kind === 'anchor' ? 'anchor' : datasource?.kind === 'device' ? 'device' : '';
-  const options = deviceOnly ? kindOptions(t).filter((o) => o.value === 'device') : kindOptions(t);
+  const options = kindOptions(t).filter((o) => o.value === 'device' || (o.value === 'anchor' && allowAnchor));
 
   const onKind = (next: string) => {
     if (next === 'device') onChange(EMPTY_DEVICE);
@@ -479,9 +545,11 @@ function DatasourceFields({
       <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
         {resolvedLabel}
       </div>
-      <FormField label={t('widgetLabelKind')}>
-        <Combobox options={options} value={kind} onChange={onKind} placeholder={t('widgetPlaceholderNone')} />
-      </FormField>
+      {!fleet && (
+        <FormField label={t('widgetLabelKind')}>
+          <Combobox options={options} value={kind} onChange={onKind} placeholder={t('widgetPlaceholderNone')} />
+        </FormField>
+      )}
 
       {datasource?.kind === 'device' && (
         <DeviceFields selector={datasource} showMeasurements={showMeasurements} onChange={onChange} />
@@ -489,7 +557,34 @@ function DatasourceFields({
       {datasource?.kind === 'anchor' && (
         <AnchorFields selector={datasource} showMeasurements={showMeasurements} onChange={onChange} />
       )}
+      {fleet && onFleet && <FleetFields selector={fleet} onChange={onFleet} />}
     </div>
+  );
+}
+
+// The target of a fleet total: a device group, a device type or a customer. The measurement is the
+// card's own `measurement` option, so it is not asked for twice here.
+function FleetFields({ selector, onChange }: { selector: FleetSelector; onChange: (next: FleetSelector) => void }) {
+  const { t } = useTranslation(['dashboards', 'common']);
+  return (
+    <>
+      <FormField label={t('widgetLabelFleetTargetKind')}>
+        <Combobox
+          options={fleetTargetOptions(t)}
+          value={selector.target.kind}
+          // Changing the kind clears the now-mismatched token.
+          onChange={(v) => onChange({ ...selector, target: { kind: v as FleetTargetKind, token: '' } })}
+          allowClear={false}
+        />
+      </FormField>
+      <FormField label={t('widgetLabelTarget')}>
+        <EntityPicker
+          kind={selector.target.kind as EntityKind}
+          value={selector.target.token}
+          onChange={(token) => onChange({ ...selector, target: { ...selector.target, token } })}
+        />
+      </FormField>
+    </>
   );
 }
 
@@ -658,13 +753,45 @@ function SlotScopeFields({
 function SlotCandidatesFields({
   slot,
   onCandidates,
+  onBoardPicker,
+  inventory,
+  onInventorySlot,
 }: {
   slot: SlotDefinition | undefined;
   onCandidates: (candidates: SlotCandidates | undefined) => void;
+  onBoardPicker?: (enabled: boolean) => void;
+  inventory: boolean;
+  onInventorySlot?: (enabled: boolean) => void;
 }) {
   const { t } = useTranslation('dashboards');
+  if (!slot || slot.scope) return null;
+  if (slot.type === 'device') {
+    if (!onBoardPicker) return null;
+    const kind: EntityKind = 'deviceType';
+    return (
+      <>
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox checked={!!slot.boardPicker} onCheckedChange={(checked) => onBoardPicker(checked === true)} />
+          {t('widgetBoardPicker')}
+        </label>
+        {onInventorySlot && <div>
+          <label className="flex items-center gap-2 text-sm">
+            <Checkbox checked={inventory} onCheckedChange={(checked) => onInventorySlot(checked === true)} />
+            {t('widgetFleetInventory')}
+          </label>
+          <p className="text-xs text-muted-foreground">{t('widgetFleetInventoryHint')}</p>
+        </div>}
+        {(slot.boardPicker || inventory) && (
+          <FormField label={t('widgetLabelPickerDeviceType')}>
+            <EntityPicker kind={kind} value={slot.candidates?.deviceType ?? ''}
+              onChange={(token) => onCandidates(token ? { deviceType: token } : undefined)} />
+          </FormField>
+        )}
+      </>
+    );
+  }
   const binding = slot?.defaultBinding;
-  if (!slot || slot.type !== 'anchor' || slot.scope || binding?.kind !== 'anchor') return null;
+  if (binding?.kind !== 'anchor') return null;
   const kind = binding.anchor.targetType;
   if (kind !== 'area' && kind !== 'asset') return null;
   const value = (kind === 'area' ? slot.candidates?.areaType : slot.candidates?.assetType) ?? '';
@@ -739,5 +866,36 @@ export function UnknownWidgetPanel({ widget, onClose }: { widget: UnknownWidgetI
         <p>{t('widgetUnknownBody')}</p>
       </div>
     </aside>
+  );
+}
+
+// A number box whose text is not a number keeps the previous number (the workspace refuses to save
+// meanwhile). Closing the panel with such text would drop it without a word, so say so.
+function DiscardedNumberNotice({ children }: { children: ReactNode }) {
+  const { t } = useTranslation('dashboards');
+  const { toast } = useToast();
+  const outer = useNumberValidityReport();
+  const local = useNumberValidity();
+  const unreadable = useRef(false);
+  unreadable.current = local.unreadable;
+  const { report: reportLocal } = local;
+  const report = useCallback((id: string, bad: boolean) => {
+    reportLocal(id, bad);
+    outer?.(id, bad);
+  }, [reportLocal, outer]);
+  const scope = useMemo(() => ({ unreadable: local.unreadable, report }), [local.unreadable, report]);
+  const say = useRef(() => {});
+  say.current = () => toast(t('widgetNumberDiscarded'), 'error');
+  useEffect(() => () => {
+    if (unreadable.current) say.current();
+  }, []);
+  return <NumberValidityScope validity={scope}>{children}</NumberValidityScope>;
+}
+
+export function WidgetConfigPanel(props: WidgetConfigPanelProps) {
+  return (
+    <DiscardedNumberNotice>
+      <WidgetConfigPanelBody {...props} />
+    </DiscardedNumberNotice>
   );
 }

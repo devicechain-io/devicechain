@@ -73,76 +73,65 @@ func TestTheMaximumAgeRunsFromTheFirstHold(t *testing.T) {
 	require.Equal(t, first, h.entries[c].since)
 }
 
-// A source whose outputs are queued or being re-sent is not expired: its re-send is in flight,
-// and the hold stays its heartbeat owner until it settles or is held (idle) again.
-//
-// The age is read from an injected clock, so "past the maximum age" is the test's decision and
-// not a race between a sleep and the poll ticker: the clock is moved well past the age while the
-// re-send is blocked, and the test waits until the loop has completed an expiry poll that read
-// the moved clock before it judges the hold.
+// Drive the poll and worker steps directly, including the real refusal and success
+// callbacks. The second source makes placement ready for the same tenant in both orders.
 func TestABusyHoldIsNotExpiredUntilIdle(t *testing.T) {
-	sending, release := make(chan struct{}), make(chan struct{})
-	gauge := prometheus.NewGauge(prometheus.GaugeOpts{Name: "held"})
-	fallback := newFallbackCounter()
-	clock := newHoldClock(time.Unix(1700000000, 0))
-	h := startPlacementHolds(placementHoldConfig{check: func(string) error { return nil },
-		gauge: gauge, fallback: fallback, beat: time.Millisecond, poll: time.Millisecond,
-		maxAge: time.Minute, now: clock.now},
-		func(ctx context.Context, _ resolvedItem) bool {
-			close(sending)
-			select {
-			case <-release:
-			case <-ctx.Done():
+	for _, order := range []string{"before placement check", "between placement check and scan"} {
+		t.Run(order, func(t *testing.T) {
+			now := time.Unix(1700000000, 0)
+			gauge := prometheus.NewGauge(prometheus.GaugeOpts{Name: "held"})
+			fallback := newFallbackCounter()
+			h := &placementHolds{ctx: t.Context(), entries: make(map[*ackCoord]*holdEntry),
+				queue: make(chan *ackCoord, placementHoldLimit), check: func(string) error { return nil },
+				gauge: gauge, fallback: fallback, maxAge: time.Minute, now: func() time.Time { return now }}
+			iproc := &InboundEventsProcessor{}
+			ack := &beatAck{}
+			c := heldCoord(1, ack)
+			c.holds = h
+			require.True(t, h.hold(c))
+			h.poll()
+			require.Len(t, h.queue, 1)
+			var sending resolvedItem
+			h.resend(<-h.queue, func(_ context.Context, item resolvedItem) bool {
+				sending = item
+				return true
+			})
+
+			now = now.Add(10 * time.Minute)
+			h.poll()
+			require.EqualValues(t, 1, testutil.ToFloat64(gauge), "the in-flight resend keeps its hold")
+			require.Zero(t, testutil.ToFloat64(fallback.WithLabelValues(placementFallbackExpired)))
+			require.Empty(t, h.queue)
+
+			freshAck := &beatAck{}
+			fresh := heldCoord(2, freshAck)
+			fresh.holds = h
+			require.True(t, h.hold(fresh))
+			refuse := func() { iproc.settleResolved(sending.coord, sending.index, unplaced()) }
+			if order == "before placement check" {
+				refuse()
+			} else {
+				h.check = func(string) error {
+					refuse()
+					return nil
+				}
 			}
-			return true
+			h.poll()
+			require.EqualValues(t, 1, testutil.ToFloat64(fallback.WithLabelValues(placementFallbackExpired)))
+			require.NotContains(t, h.entries, c)
+			require.Zero(t, ack.acks.Load(), "the expired source is left for the max-delivery recorder")
+			require.Len(t, h.queue, 1)
+			next := <-h.queue
+			require.Same(t, fresh, next, "only the fresh hold is sent")
+			h.resend(next, func(_ context.Context, item resolvedItem) bool {
+				iproc.settleResolved(item.coord, item.index, nil)
+				return true
+			})
+			require.EqualValues(t, 1, freshAck.acks.Load())
+			require.Empty(t, h.entries)
+			require.Zero(t, testutil.ToFloat64(gauge))
 		})
-	defer func() { h.cancel(); <-h.done }()
-	c := heldCoord(1, &beatAck{})
-	require.True(t, h.hold(c))
-	<-sending
-	clock.advance(10 * time.Minute) // well past the maximum age
-	clock.awaitReads(t, 2)          // the second read starts a poll after one that saw the moved clock
-	require.EqualValues(t, 1, testutil.ToFloat64(gauge), "a re-send in flight keeps its hold")
-	require.Zero(t, testutil.ToFloat64(fallback.WithLabelValues(placementFallbackExpired)))
-	close(release)
-	// Refused again: idle and past the age, so it expires on the next poll.
-	require.True(t, h.hold(c))
-	require.Eventually(t, func() bool { return testutil.ToFloat64(gauge) == 0 }, 2*time.Second, time.Millisecond)
-	require.EqualValues(t, 1, testutil.ToFloat64(fallback.WithLabelValues(placementFallbackExpired)))
-}
-
-// holdClock is a clock that moves only when the test moves it, and counts its reads so a test can
-// wait for the reader to have seen a move.
-type holdClock struct {
-	at    atomic.Int64 // UnixNano
-	reads atomic.Int64
-	// mark is reads when the clock was last moved.
-	mark atomic.Int64
-}
-
-func newHoldClock(start time.Time) *holdClock {
-	c := &holdClock{}
-	c.at.Store(start.UnixNano())
-	return c
-}
-
-// now counts the read BEFORE loading the time, so a read counted after advance returned sees
-// the moved clock.
-func (c *holdClock) now() time.Time {
-	c.reads.Add(1)
-	return time.Unix(0, c.at.Load())
-}
-
-func (c *holdClock) advance(d time.Duration) {
-	c.at.Add(int64(d))
-	c.mark.Store(c.reads.Load())
-}
-
-// awaitReads waits until the clock has been read n times since it was last moved.
-func (c *holdClock) awaitReads(t *testing.T, n int64) {
-	t.Helper()
-	require.Eventually(t, func() bool { return c.reads.Load()-c.mark.Load() >= n }, 5*time.Second, time.Millisecond,
-		"the hold loop did not read the moved clock")
+	}
 }
 
 // A full hold counts every source it turns away, by reason.

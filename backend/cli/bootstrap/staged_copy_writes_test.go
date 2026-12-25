@@ -59,6 +59,8 @@ func TestRefuseStagedMountCopyWrites(t *testing.T) {
 		{"no extraSecrets", map[string]interface{}{}, ""},
 		{"the root key Secret", vals(rootKeySecretName(instance)), "extraSecrets cannot write the reserved Secret " + rootKeySecretName(instance)},
 		{"the instance config Secret", vals(instanceConfigSecretName(instance)), "extraSecrets cannot write the reserved Secret " + instanceConfigSecretName(instance)},
+		{"device-management's preflight document", vals("dci-" + instance + "-config-device-management-migrate"),
+			"extraSecrets cannot write the reserved Secret dci-" + instance + "-config-device-management-migrate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := fake.NewSimpleClientset(objects...)
@@ -209,6 +211,15 @@ func upgradeExitsBeforeCarriedPrecheck(t *testing.T) []string {
 			}
 			return stray
 		}
+		// A pause resume takes its own claim. It checks carried values before
+		// handing off, since the fresh-upgrade preflight assumes running pods.
+		if branch, ok := stmt.(*ast.IfStmt); ok && branch.Init == nil && branch.Else == nil &&
+			len(branch.Body.List) == 2 && calls(branch.Body.List[0], "precheckCarriedRelease") {
+			if guard := branch.Body.List[0].(*ast.IfStmt); len(guard.Body.List) == 1 &&
+				returnsCall(branch.Body.List[1], "resumeUpgradePauseAdmission") {
+				continue
+			}
+		}
 		ast.Inspect(stmt, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.FuncLit:
@@ -262,6 +273,19 @@ func upgradeExitsBeforeCarriedPrecheck(t *testing.T) []string {
 	}
 	t.Fatal("Upgrade has no top-level precheckCarriedRelease statement")
 	return nil
+}
+
+func returnsCall(s ast.Stmt, name string) bool {
+	ret, ok := s.(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return false
+	}
+	call, ok := ret.Results[0].(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	id, ok := call.Fun.(*ast.Ident)
+	return ok && id.Name == name
 }
 
 // constructsError reports whether e builds a new error (fmt.Errorf, errors.New): a value

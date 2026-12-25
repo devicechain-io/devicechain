@@ -292,7 +292,7 @@ func (r *AdminResolver) DeleteRole(ctx context.Context, args struct {
 
 // adminTenantCreateInput mirrors AdminTenantCreateRequest.
 type adminTenantCreateInput struct {
-	Token                              string
+	Token                              *string
 	Name                               *string
 	TierToken                          string
 	Config                             *string

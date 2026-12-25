@@ -292,3 +292,22 @@ describe('the stat card when there is no figure', () => {
     expect(show({ stat: 'max' }, data(ready())).caption).toBe('Maximum · 1h');
   });
 });
+
+it('changes the interpretation of a delta without changing its direction or the saved default', () => {
+  const delta = (change: number, deltaPolarity?: string) => {
+    const state = { ...data(ready()), comparison: { status: 'ready' as const, change, percent: change } };
+    const view = render(<StatCard widget={widget({ previousPeriodDelta: true, deltaPolarity })} data={state} />);
+    const mark = view.container.querySelector<HTMLElement>('[data-kpi-delta] span')!;
+    const result = { text: mark.textContent, color: mark.style.color };
+    view.unmount();
+    return result;
+  };
+  const up = delta(10);
+  const down = delta(-10);
+  expect(up.color).not.toBe(down.color);
+  expect(delta(10, 'higherIsBetter')).toEqual(up);
+  expect(delta(10, 'lowerIsBetter')).toEqual({ text: up.text, color: down.color });
+  expect(delta(-10, 'lowerIsBetter')).toEqual({ text: down.text, color: up.color });
+  expect(delta(10, 'neutral').color).toBe(delta(0).color);
+  expect(delta(-10, 'neutral').color).toBe(delta(0).color);
+});

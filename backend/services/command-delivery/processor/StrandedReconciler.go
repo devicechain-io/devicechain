@@ -83,8 +83,6 @@ const strandedPageSize = 500
 // series needs to know which.
 const (
 	// skipTransport: the device's projected transport is not one this pass may act on.
-	// On an MQTT-heavy instance this is the DOMINANT series BY DESIGN, and an alert must
-	// not read it as a fault. See the gate in reconcileStrandedCommand.
 	skipTransport = "transport"
 	// skipPresenceUnknown: the presence read could not cover this device, so its
 	// transport is unknown. Fails closed.
@@ -130,8 +128,8 @@ const (
 //   - it re-arms to PARKED, not QUEUED, so nothing is re-sent on a timer. A parked
 //     command moves only when the device itself proves it is awake, and the wake drain
 //     CLAIMS the row before actuating.
-//   - it acts only on transports where the platform genuinely cannot have delivered
-//     silently — see the gate below.
+//   - it requires an LwM2M route at dispatch and recovery. A shared publication
+//     can still reach a dual-connected device over MQTT.
 //
 // The alternative is not "no duplicate actuation", it is a guaranteed TIMEOUT on a
 // command the platform never delivered, written against an innocent device.
@@ -148,13 +146,7 @@ func (cproc *CommandDeliveryProcessor) reconcileStranded(ctx context.Context) er
 
 // reconcileStrandedPage walks one bounded page of long-lived SENT commands.
 func (cproc *CommandDeliveryProcessor) reconcileStrandedPage(ctx context.Context) error {
-	// 🔴 NO PRESENCE MEANS NO TRANSPORT, AND NO TRANSPORT MEANS DO NOTHING. The gate
-	// below is an ALLOW list keyed on the device's projected source, and the projection
-	// is the only place that value exists — command-delivery persists no transport of its
-	// own. With no reader there is nothing to allow on, and defaulting to "act" would
-	// park MQTT commands, which asserts the command went NOWHERE when a QoS-0 publish
-	// cannot know that.
-	//
+	// A recorded attempt still needs current presence on the same route.
 	// 🔑 THIS IS THE SAME FAIL-CLOSED DIRECTION AS THE HOLD RECONCILER AND THE OPPOSITE
 	// OF THE SWEEP'S, and all three follow one rule: never act on information you do not
 	// have. The sweep's new behaviour is WITHHOLDING, so missing information means don't
@@ -242,12 +234,9 @@ func (cproc *CommandDeliveryProcessor) reconcileStrandedCommand(ctx context.Cont
 	// minted transport, which is what makes this gate trustworthy rather than merely
 	// plausible.
 	//
-	// ⚠️ The source is LAST-WRITER-WINS, so for a dual-stack device this reads "the
-	// transport of the last event that touched it", not "the transport it is on". That is
-	// tolerable HERE and would not be everywhere: the cost of reading it wrong is a park
-	// on a device that also speaks MQTT, and a parked row still only moves when the device
-	// proves it is awake and the drain claims it.
-	if transport.Of(states[cmd.DeviceToken].Source) != transport.LwM2M {
+	// A pull overlay retains the last source even when it supersedes it.
+	state := states[cmd.DeviceToken]
+	if state.PullChannel || state.PullUnknown || routingOf(state.Known, state.Source).transport != transport.LwM2M {
 		incrLabel(cproc.StrandedSkipped, skipTransport)
 		return
 	}
@@ -265,7 +254,7 @@ func (cproc *CommandDeliveryProcessor) reconcileStrandedCommand(ctx context.Cont
 		incrLabel(cproc.StrandedSkipped, skipNoNonce)
 		return
 	}
-	landed, parked, err := cproc.Api.ParkClaim(ctx, cmd.Token, cmd.DispatchNonce.String)
+	landed, parked, err := cproc.Api.ParkStranded(ctx, cmd)
 	if err != nil {
 		incrLabel(cproc.StrandedSkipped, skipError)
 		log.Error().Err(err).Str("command", cmd.Token).Str("device", cmd.DeviceToken).

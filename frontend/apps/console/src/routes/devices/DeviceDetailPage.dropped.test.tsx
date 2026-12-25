@@ -24,7 +24,7 @@ vi.mock('@devicechain/client', async (importOriginal) => {
 });
 vi.mock('react-router-dom', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-router-dom')>();
-  return { ...actual, useNavigate: () => vi.fn(), useParams: () => ({ token: params.token }) };
+  return { ...actual, useParams: () => ({ token: params.token }) };
 });
 vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: claims.value }) }));
 vi.mock('@/lib/updateAuthority', () => ({

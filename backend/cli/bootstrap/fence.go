@@ -127,17 +127,13 @@ var retiredStateAddresses = []string{
 //   - AN INSTANCE dcctl BUILT before the cutover has the retired resources in its
 //     OpenTofu state, so it is refused here and never reaches the takeover. The
 //     takeover could not help it anyway — its credentials are still OpenTofu's.
-//   - AN INSTANCE INSTALLED WITH PLAIN HELM has no OpenTofu state at all, so
-//     nothing here fires, and it arrives at the Helm step with a chart-written
-//     Secret that is exactly what the takeover claims. That is not a hypothetical
-//     population: `helm install dc deploy/helm/devicechain` is what the published
-//     deployment documentation tells an operator to run, and `dc` in namespace
-//     `default` is precisely what the takeover matches on.
+//   - AN INSTANCE INSTALLED DIRECTLY WITH HELM has no OpenTofu state, so it
+//     reaches the Helm step with a chart-written Secret the takeover can claim.
+//     Earlier installation docs used release "dc" in release namespace "default".
 //
-// So the takeover stays until plain Helm is withdrawn, and goes in that change.
-// TestTheChartWrittenTakeoverIsStillReachablePastTheFence holds the first half;
-// TestTheTakeoverGoesWhenPlainHelmDoes fails in front of whoever removes the
-// documented install path, which is the person who needs to be told.
+// TestTheChartWrittenTakeoverIsStillReachablePastTheFence covers that case.
+// TestExistingHelmUpgradeProcedureIsDocumented checks the upgrade guidance for
+// those installations.
 //
 // Recreating is the remedy because there is no in-place one that is honest. The
 // database passwords, the object-store credentials and the broker's certificate

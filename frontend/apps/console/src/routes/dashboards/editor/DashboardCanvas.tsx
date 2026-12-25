@@ -69,10 +69,12 @@ import {
   OperatorThemeStyles,
   tokenStyle,
   WidgetDensityProvider,
+  WidgetDepthProvider,
   WidgetFrameStyleProvider,
+  WidgetSubjectProvider,
   WidgetThemeRootProvider,
 } from '@devicechain/widget-sdk';
-import { ConnectedWidget, WidgetSubjectProvider, resolveWidgets, widgetSubjectLabel } from '@devicechain/widgets';
+import { ConnectedWidget, resolveWidgets, widgetSubjectLabel } from '@devicechain/widgets';
 import { defaultWidgetRegistry, type EditorWidgetRegistry } from './widgetRegistry';
 import { Button } from '@/components/ui/button';
 import { Select, SelectItem } from '@/components/ui/select';
@@ -504,7 +506,12 @@ export function DashboardCanvas({
   const toolbar = (widget: WidgetInstance, rect: Rect) => {
     const placement = placementOf(widget);
     return (
-      <FloatingToolbar rect={rect} canvasWidth={measuredWidth} roomAbove={rect.y + pad.top + TOOLBAR_ROOM}>
+      <FloatingToolbar
+        rect={rect}
+        canvasWidth={measuredWidth}
+        roomAbove={rect.y + pad.top + TOOLBAR_ROOM}
+        labelOverflowMessage={t('canvasLabelOverflow')}
+      >
         <div role="group" aria-label={t('canvasPlacementLabel')} className="flex gap-px">
           <ToolbarButton
             data-testid="placement-grid"
@@ -673,9 +680,15 @@ export function DashboardCanvas({
         ref={setPaletteEl}
         data-density={definition.canvas.density ?? DEFAULT_CANVAS_DENSITY}
         data-palette={definition.canvas.palette ?? DEFAULT_CANVAS_PALETTE}
+        data-dc-depth={definition.canvas.depth}
         className={operator ? OPERATOR_THEME_CLASS : undefined}
         style={{
           ...(operator ? { backgroundColor: 'hsl(var(--background))', color: 'hsl(var(--foreground))' } : {}),
+          ...(definition.canvas.depth && {
+            backgroundColor: definition.canvas.background?.color ?? undefined,
+            backgroundImage: definition.canvas.background?.imageUrl ? `url(${definition.canvas.background.imageUrl})` : undefined,
+            backgroundSize: 'cover',
+          }),
           width: '100%',
           maxWidth,
           // The extra room on top is the editor's, not the board's: it is where the selected
@@ -687,8 +700,9 @@ export function DashboardCanvas({
       >
         <div ref={contentRef} style={{ position: 'relative', width: '100%', minHeight: contentHeight }}>
           {operator && <OperatorThemeStyles />}
-          <WidgetThemeRootProvider root={operator ? (paletteEl ?? undefined) : undefined}>
+          <WidgetThemeRootProvider root={operator || definition.canvas.depth ? (paletteEl ?? undefined) : undefined}>
           <WidgetDensityProvider scale={scale}>
+          <WidgetDepthProvider depth={definition.canvas.depth}>
             {ghost && (
               <div
                 data-testid="drag-ghost"
@@ -815,6 +829,7 @@ export function DashboardCanvas({
             >
               {guides}
             </svg>
+          </WidgetDepthProvider>
           </WidgetDensityProvider>
           </WidgetThemeRootProvider>
         </div>
@@ -841,16 +856,19 @@ function FloatingToolbar({
   rect,
   canvasWidth,
   roomAbove,
+  labelOverflowMessage,
   children,
 }: {
   rect: Rect;
   canvasWidth: number;
   // From the widget's top edge up to the top of what the canvas can scroll to.
   roomAbove: number;
+  labelOverflowMessage: string;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
+  const [labelOverflows, setLabelOverflows] = useState(false);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -860,6 +878,23 @@ function FloatingToolbar({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    const text = ref.current?.parentElement?.querySelector('[data-label-text]');
+    const viewport = text?.parentElement;
+    if (!text || !viewport) return;
+    // Read the rendered label and its content box. Wrapping, font changes and row resizing
+    // affect one of these boxes, and the notice itself sits outside both.
+    const measure = () => {
+      const { paddingTop, paddingBottom } = getComputedStyle(viewport);
+      const available = viewport.getBoundingClientRect().height - parseFloat(paddingTop) - parseFloat(paddingBottom);
+      setLabelOverflows(text.getBoundingClientRect().height > available + 0.5);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(text);
+    observer.observe(viewport);
+    return () => observer.disconnect();
   }, []);
   const w = size?.w ?? 0;
   const h = size?.h ?? 0;
@@ -872,17 +907,13 @@ function FloatingToolbar({
       data-no-drag
       data-testid="widget-toolbar"
       data-side={above ? 'above' : 'below'}
+      className="flex flex-col gap-1"
       style={{
         position: 'absolute',
         left: x - rect.x,
         top: above ? -(h + TOOLBAR_GAP) : rect.h + TOOLBAR_GAP,
         width: 'max-content',
         maxWidth: Math.max(0, canvasWidth),
-        display: 'flex',
-        flexWrap: 'wrap',
-        justifyContent: 'flex-end',
-        alignItems: 'center',
-        gap: 4,
         pointerEvents: 'auto',
         // Over its neighbours (and the resize handles), under the placement guides.
         zIndex: 250,
@@ -890,7 +921,19 @@ function FloatingToolbar({
         visibility: size ? undefined : 'hidden',
       }}
     >
-      {children}
+      <div className="flex flex-wrap items-center justify-end gap-1">{children}</div>
+      {labelOverflows && (
+        <p
+          role="status"
+          data-testid="label-text-overflow"
+          className={cn(
+            'max-w-80 rounded-md bg-amber-200 px-2 py-1.5 text-xs font-medium leading-snug text-amber-950',
+            !above && 'order-first',
+          )}
+        >
+          {labelOverflowMessage}
+        </p>
+      )}
     </div>
   );
 }
@@ -913,7 +956,7 @@ function AnchorPicker({ value, onPick }: { value: PlacementAnchor; onPick: (anch
           data-testid={`anchor-${anchor}`}
           aria-label={t(ANCHOR_KEYS[anchor])}
           aria-pressed={value === anchor}
-          title={t(ANCHOR_KEYS[anchor])}
+          tooltip={t(ANCHOR_KEYS[anchor])}
           className={cn(
             'h-3.5 w-3.5 min-w-0 rounded-sm border-border p-0',
             value === anchor ? 'bg-primary hover:bg-primary' : 'bg-muted hover:bg-accent',

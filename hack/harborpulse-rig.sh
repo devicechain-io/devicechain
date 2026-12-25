@@ -37,6 +37,9 @@
 #   burst-caught-up             refused entries are retried and stored exactly with original values
 #   replacement-identity       one physical replacement preserves logical identity and readings
 #   replacement-credential     retired credentials disabled and refused by ingress; new one enabled
+#                              (while replaceDevice is withheld, sim.HarborpulseReplacementWithheld,
+#                              both instead hold that the refusal changed nothing: same gauge, no
+#                              record, original credential enabled and accepted, readings throughout)
 #   charger-mqtt-stored         token MQTT chargers store readings and have asserted ONLINE presence
 #   charger-x509-admitted       pinned certificate chargers store; revoked charger is refused afterwards
 #   connectivity-alarm         the planted MQTT disconnect raises, reconnect clears
@@ -106,6 +109,10 @@
 #   burst-drop-on-429   --scenario-defect burst-drop-on-429   burst-caught-up
 #   replacement-new-device --scenario-defect replacement-new-device replacement-identity
 #   replacement-old-credential-left-live --scenario-defect replacement-old-credential-left-live replacement-credential
+#   replacement-requested-credential-created --scenario-defect replacement-requested-credential-created replacement-credential
+#     (withheld build: new-device declares a replacement the build refused; left-live retires the
+#     original credential after the refusal; requested-credential-created writes the incoming
+#     credential the refused request named; each turns its invariant red)
 #   attribute-not-updated --scenario-defect attribute-not-updated attribute-threshold-moves
 #   downlink-nack       --scenario-defect downlink-nack       downlink-acknowledged
 #   backfill-wrong-window --scenario-defect backfill-wrong-window backfill-completes
@@ -180,7 +187,7 @@
 # Requires: kind, kubectl, docker, jq, curl, go and ko (ko builds the sink image).
 # A batch can take about 50 minutes: the verifier waits for a complete watch, continues through
 # 02:00 the following night and then watches the once-per-run rollout (up to six more minutes).
-# Every run (42 at S7) is four batches of 12.
+# All 48 runs fit in four default batches of 12, or 12 stamped batches of four.
 
 set -euo pipefail
 
@@ -201,7 +208,7 @@ batch_size="${DC_HPRIG_BATCH:-12}"
 min_free_gb="${DC_HPRIG_MIN_FREE_GB:-60}"
 exe=""
 case "${1:-}" in up|run|all|down) exe="$(go env GOEXE 2>/dev/null || true)" ;; esac
-dcctl="$repo_root/backend/cli/build/dcctl$exe"
+dcctl="${DC_RIG_STAMPED_CLI:-$repo_root/backend/cli/build/dcctl$exe}"
 simulator="$state_dir/bin/dc-simulator$exe"
 verifier="$state_dir/bin/scenario-verify$exe"
 
@@ -334,6 +341,7 @@ runs=(
   "burst-drop-on-429|--scenario-defect burst-drop-on-429|burst-caught-up"
   "replacement-new-device|--scenario-defect replacement-new-device|replacement-identity"
   "replacement-old-credential-left-live|--scenario-defect replacement-old-credential-left-live|replacement-credential"
+  "replacement-requested-credential-created|--scenario-defect replacement-requested-credential-created|replacement-credential"
   "mqtt-wrong-topic|--scenario-defect mqtt-wrong-topic|charger-mqtt-stored"
   "x509-revocation-skipped|--scenario-defect x509-revocation-skipped|charger-x509-admitted"
   "mqtt-never-disconnect|--scenario-defect mqtt-never-disconnect|connectivity-alarm"
@@ -363,6 +371,7 @@ judge() {
         return 0 ;;
       1) echo "the clean day FAILED: $(jq -r '[.invariants[] | select(.passed | not) | "\(.name): \(.detail)"] | join("; ")' "$report" 2>/dev/null)" ;;
       2) echo "the clean day has NO VERDICT: $(jq -r '.noVerdict // "no report"' "$report" 2>/dev/null)" ;;
+      3) echo "the clean day stayed INCONCLUSIVE after its reruns, which is a failure: $(jq -r '[.invariants[] | select(.inconclusive == true) | "\(.name): \(.detail)"] | join("; ")' "$report" 2>/dev/null)" ;;
       *) echo "the verifier exited $rc" ;;
     esac
     return 1
@@ -371,6 +380,7 @@ judge() {
     0) echo "the control PASSED: $want cannot fail"; return 1 ;;
     1) ;;
     2) echo "the control has NO VERDICT, so it shows nothing: $(jq -r '.noVerdict // "no report"' "$report" 2>/dev/null)"; return 1 ;;
+    3) echo "the control stayed INCONCLUSIVE after its reruns, which is a failure: $(jq -r '[.invariants[] | select(.inconclusive == true) | "\(.name): \(.detail)"] | join("; ")' "$report" 2>/dev/null)"; return 1 ;;
     *) echo "the verifier exited $rc"; return 1 ;;
   esac
   passed="$(jq -r --arg n "$want" '[.invariants[] | select(.name == $n) | .passed] | if length == 1 then .[0] else "missing" end' "$report" 2>/dev/null || echo unreadable)"
@@ -388,6 +398,28 @@ judge() {
     *) echo "the report has no single $want invariant ($passed)" ;;
   esac
   return 1
+}
+
+# run_want <run name>: the invariant that run's control must turn red (empty for the clean day).
+run_want() {
+  local r name flags want
+  for r in "${runs[@]}"; do
+    IFS='|' read -r name flags want _ <<<"$r"
+    [[ "$name" != "$1" ]] || { printf '%s' "$want"; return 0; }
+  done
+  return 1
+}
+
+# ---------------------------------------------------------------------------
+# An evidence gap is not a verdict. When the verifier could only name a SHADOW decision the platform
+# failed to read (a report invariant with "inconclusive": true; exit 3 when nothing else failed), the
+# run's day is run again, at most DC_HPRIG_GAP_RETRIES more times (default 2). A gap is never a pass:
+# the judge refuses an exit 3, and the last attempt is judged as it stands.
+#   gap_retry <report.json> <reruns so far> <most reruns>
+# ---------------------------------------------------------------------------
+gap_retry() {
+  (($2 < $3)) || return 1
+  jq -e '[.invariants[]? | select(.inconclusive == true)] | length > 0' "$1" >/dev/null 2>&1
 }
 
 # ---------------------------------------------------------------------------
@@ -421,7 +453,7 @@ observer_grant() {
 offline_controls() {
   say "offline controls (no cluster)"
   (cd "$repo_root/backend/sims/dc-simulator" &&
-    go test -count=1 -timeout 15m -run 'TestCleanDayPassesEveryInvariant|TestEachControlTurnsExactlyItsInvariantRed|TestEachS3ControlTurnsExactlyItsInvariantRed|TestEachS3bControlTurnsExactlyItsInvariantRed|TestEachS4ControlTurnsExactlyItsInvariantRed|TestEachS5OTAControlModelsLiveEvidence|TestEachS5BurstControlModelsLiveEvidence|TestEachS5ReplacementControlModelsLiveEvidence|TestWithoutASinkTheSinkInvariantsAreNotJudged|TestCorrelationJudgesANonFiringRed|TestCoverageRefusesAGapATierCouldHideIn|TestFoldedDecodeFailures|TestFoldedGrowthOfOne|TestNotificationAttemptsAreJudgedOnTheWatchedDayOnly|TestDutyMailIsAttributed|TestMaintenance|TestHarborLamp' ./scenarioverify/ ./sim/ >/dev/null &&
+    go test -count=1 -timeout 15m -run 'TestCleanDayPassesEveryInvariant|TestEachControlTurnsExactlyItsInvariantRed|TestEachS3ControlTurnsExactlyItsInvariantRed|TestEachS3bControlTurnsExactlyItsInvariantRed|TestEachS4ControlTurnsExactlyItsInvariantRed|TestEachS5OTAControlModelsLiveEvidence|TestEachS5BurstControlModelsLiveEvidence|TestEachS5ReplacementControlModelsLiveEvidence|TestS5ReplacementWithheldStateIsJudged|TestHarborpulseReplacementWithheld|TestHarborpulseReplacementWithheldDefectCreatesTheRequestedCredential|TestHarborpulseReplacementUnexpectedRefusalIsRetried|TestWithoutASinkTheSinkInvariantsAreNotJudged|TestCorrelationJudgesANonFiringRed|TestCoverageRefusesAGapATierCouldHideIn|TestFoldedDecodeFailures|TestFoldedGrowthOfOne|TestNotificationAttemptsAreJudgedOnTheWatchedDayOnly|TestDutyMailIsAttributed|TestMaintenance|TestHarborLamp|TestPreview' ./scenarioverify/ ./sim/ >/dev/null &&
     go test -count=1 -timeout 15m ./scenariosink/ >/dev/null) ||
     fail "the verifier's or the sink's own controls failed (go test ./scenarioverify/ ./scenariosink/ in backend/sims/dc-simulator)"
   (cd "$repo_root/backend/sims/dc-simulator" && go test -count=1 -timeout 15m -run 'TestEachS6ControlTurnsExactlyItsInvariantRed|TestS6|TestHarborpulseS6' ./scenarioverify/ ./sim/ >/dev/null) || fail "S6 controls failed"
@@ -432,9 +464,52 @@ offline_controls() {
   shell_selftest
 }
 
+# A planted follower that dies after one record, as the real one did after four hours. Without the
+# reconnect the copy holds one record however long it runs; with it, the copy keeps growing, every
+# restart reaches back over the gap, and stopping the group stops the loop and its follower.
+follower_selftest() {
+  local d="$1" log="$1/follower.log" seen="$1/follower.since" n why
+  # shellcheck disable=SC2329 # run as the follower command
+  dying_follower() { printf 'record\n'; printf '%s\n' "${1#--since=}" >>"$seen"; }
+  : >"$seen"
+  : >"$log"
+  dying_follower --since=60s >>"$log" # the rig before the fix: one stream, then nothing
+  n="$(wc -l <"$log")"
+  ((n == 1)) || fail "follower: the planted follower did not die after one record"
+  red "no reconnect: the copy holds $n record and never grows"
+  : >"$seen"
+  : >"$log"
+  FOLLOW_FIRST_SINCE=60 FOLLOW_OVERLAP=30 start_bg "$log" follow_reconnect 0.2 dying_follower
+  local pid="$last_bg" i
+  for ((i = 0; i < 50; i++)); do
+    (($(wc -l <"$log") >= 4)) && break
+    sleep 0.2
+  done
+  n="$(wc -l <"$log")"
+  stop_group "$pid"
+  ((n >= 4)) || fail "follower: the reconnecting follower grew the copy to only $n records"
+  [[ "$(sed -n 1p "$seen")" == 60s ]] || fail "follower: the first stream did not start from FOLLOW_FIRST_SINCE"
+  while read -r i; do
+    [[ "$i" == 60s ]] || { ((${i%s} >= 30)) || fail "follower: a restart reached back only $i, under the overlap, so a gap is possible"; }
+  done <"$seen"
+  kill -0 "$pid" 2>/dev/null && fail "follower: the follower outlived stop_group"
+  local before
+  before="$(wc -l <"$log")"
+  sleep 0.6
+  [[ "$(wc -l <"$log")" == "$before" ]] || fail "follower: the copy kept growing after the rig stopped it"
+  pass "follower: a follower that dies is run again from before its last record, and stops with the rig ($n records)"
+  : >"$log"
+  [[ -z "$(callout_log_stale "$log" "$(($(date +%s) + 10))" 300)" ]] || fail "follower: a fresh copy was called stale"
+  why="$(callout_log_stale "$log" "$(($(date +%s) + 3600))" 300)"
+  [[ "$why" == *"OWN COPY OF THE SERVICE LOG IS STALE"* ]] || fail "follower: a copy an hour old was not called stale"
+  red "a stale copy -> $why"
+  [[ "$(callout_log_stale "$d/absent" "$(date +%s)" 300)" == *"no copy"* ]] || fail "follower: a missing copy was not named"
+}
+
 shell_selftest() {
   local d="$state_dir/judge" out
   mkdir -p "$d"
+  follower_selftest "$d"
   printf '%s\n' '{"invariants":[{"name":"east-quay-hold","passed":true},{"name":"flood-escalates","passed":true},{"name":"backfill-stored","passed":true}]}' >"$d/green.json"
   printf '%s\n' '{"invariants":[{"name":"flood-escalates","passed":false,"detail":"x"},{"name":"backfill-stored","passed":true}]}' >"$d/flood-red.json"
   printf '%s\n' '{"noVerdict":"the day never started"}' >"$d/none.json"
@@ -459,6 +534,18 @@ shell_selftest() {
     if judge "$invariant" 0 "$d/s6-red.json" >/dev/null; then fail "S6 judge accepted a passing control"; fi
     if judge "$invariant" 1 "$d/flood-red.json" >/dev/null; then fail "S6 judge accepted a missing invariant"; fi
   done
+
+  printf '%s\n' '{"invariants":[{"name":"east-quay-hold","passed":false,"inconclusive":true,"detail":"evidence gap: x"},{"name":"flood-escalates","passed":true}]}' >"$d/gap.json"
+  printf '%s\n' '{"invariants":[{"name":"east-quay-hold","passed":false,"detail":"x"},{"name":"flood-escalates","passed":true}]}' >"$d/hold-red.json"
+  gap_retry "$d/gap.json" 0 2 || fail "gap: a gap with reruns left was not rerun"
+  gap_retry "$d/gap.json" 1 2 || fail "gap: the last rerun was refused"
+  if gap_retry "$d/gap.json" 2 2; then fail "gap: reruns are not bounded"; fi
+  if gap_retry "$d/hold-red.json" 0 2; then fail "gap: a plain failure was rerun"; fi
+  if gap_retry "$d/green.json" 0 2; then fail "gap: a pass was rerun"; fi
+  if judge "" 3 "$d/gap.json" >/dev/null; then fail "gap: a clean day that stayed a gap was accepted"; fi
+  if judge east-quay-hold 3 "$d/gap.json" >/dev/null; then fail "gap: a control that stayed a gap was accepted"; fi
+  judge east-quay-hold 1 "$d/hold-red.json" >/dev/null || fail "gap: a plain red hold was not accepted for claim-stage-missing"
+  pass "gap: an unread decision is rerun a bounded number of times and never passes"
 
   jwt() { printf 'h.%s.s' "$(printf '%s' "$1" | base64 | tr -d '=\n' | tr '/+' '_-')"; }
   observer_grant "$(jwt '{"tenant":"t","authorities":["*"]}')" >/dev/null || fail "observer: a tenant-admin token was refused"
@@ -553,16 +640,65 @@ disk_guard() {
 
 cluster_exists() { grep -qx -- "$cluster" <<<"$(kind get clusters 2>/dev/null)"; }
 
+# Release installs skip --build, but the sink still needs the cluster's localhost:5000 mirror.
+ensure_registry() {
+  local registry_container=kind-registry state img error config ref id published digests connected
+  local registry_image="registry:3.1.2@sha256:01cd312e67026f06f5d89c3e133a4a9adc7cb9eeb9b1194e0b2954dfd770efd2"
+  local -a lookup=(docker ps -a --filter "name=^/$registry_container$" --format '{{.State}}')
+  local -a networks=(docker inspect -f '{{if index .NetworkSettings.Networks "kind"}}true{{end}}' "$registry_container")
+
+  state="$("${lookup[@]}")" || fail "could not check $registry_container"
+  if [[ -z $state ]]; then
+    img="$("$repo_root/hack/docker-pull.sh" "$registry_image")" || fail "could not pull $registry_image"
+    if ! error="$(docker run -d --restart=always -p 127.0.0.1:5000:5000 --name "$registry_container" "$img" 2>&1)"; then
+      [[ $error == *'container name'*'already in use'* ]] || fail "$error"
+      state="$("${lookup[@]}")" || fail "$error"
+      [[ -n $state ]] || fail "$error"
+    fi
+  fi
+  case "$state" in
+    '') ;; # Newly started above.
+    running|exited|created)
+      # HostConfig includes the configured port even before docker start.
+      config="$(docker inspect -f '{{.Config.Image}} {{.Image}}{{range index .HostConfig.PortBindings "5000/tcp"}} {{.HostIp}}:{{.HostPort}}{{end}}' "$registry_container")" ||
+        fail "could not inspect $registry_container"
+      read -r ref id published <<<"$config"
+      [[ $published == 127.0.0.1:5000 ]] || fail "$registry_container must publish 5000/tcp on 127.0.0.1:5000, got '$published'"
+      if [[ $ref == "${registry_image%@*}" ]]; then
+        # docker-pull.sh tags mirror pulls locally. Verify the actual image ID.
+        digests="$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$id")" ||
+          fail "could not inspect $registry_container image"
+        grep -q -- "@${registry_image#*@}$" <<<"$digests" || fail "$registry_container image does not match $registry_image"
+      elif [[ $ref != "$registry_image" && $ref != "registry@${registry_image#*@}" ]]; then
+        fail "$registry_container uses image $ref, expected $registry_image"
+      fi
+      if [[ $state != running ]]; then
+        docker start "$registry_container" >/dev/null || fail "could not start $registry_container"
+      fi ;;
+    *) fail "unexpected $registry_container state '$state'" ;;
+  esac
+
+  connected="$("${networks[@]}")" || fail "could not check $registry_container network"
+  if [[ $connected != true ]] && ! docker network connect kind "$registry_container"; then
+    connected="$("${networks[@]}")" || fail "could not recheck $registry_container network"
+    [[ $connected == true ]] || fail "could not connect $registry_container to kind"
+  fi
+}
+
 # deploy_sinks builds the sink image into the cluster's local registry and runs it; prints nothing.
 deploy_sinks() {
   need ko
+  if ((own_cluster)); then
+    need docker
+    ensure_registry
+  fi
   local tag image
   tag="hprig-sink-$(git -C "$repo_root" rev-parse --short=8 HEAD)-$(date -u +%Y%m%dT%H%M%SZ)"
   image="localhost:5000/scenario-sink:$tag"
   (cd "$repo_root/backend/sims/dc-simulator" &&
     KO_DOCKER_REPO=localhost:5000/scenario-sink \
       "$repo_root/hack/ko-build.sh" --bare --tags "$tag" --platform linux/amd64 ./cmd/scenario-sink >/dev/null) ||
-    fail "could not build the sink image (ko, and the localhost:5000 registry dcctl install creates)"
+    fail "could not build or push the sink image (check ko and the local registry at localhost:5000)"
   k apply -f - >/dev/null <<EOF
 apiVersion: v1
 kind: Namespace
@@ -642,7 +778,7 @@ nodes:
 EOF
     kind create cluster --name "$cluster" --kubeconfig "$kubeconfig" --config "$(winpath "$state_dir/kind.yaml")" --wait 120s
   fi
-  make -C "$(winpath "$repo_root")/backend/cli" build >/dev/null
+  [[ -n "${DC_RIG_STAMPED_CLI:-}" ]] || make -C "$(winpath "$repo_root")/backend/cli" build >/dev/null
   local images=(--build --version "hprig-$(git -C "$repo_root" rev-parse --short=8 HEAD)-$(date -u +%Y%m%dT%H%M%SZ)")
   [[ -z "$version" ]] || images=(--version "$version")
   say "installing prerequisites (${images[*]})"
@@ -734,6 +870,36 @@ start_bg() { # start_bg <log> <command...>; leaves the pid (= its process group)
   "$@" </dev/null >"$log" 2>&1 &
   last_bg="$!"
   set +m
+}
+# follow_reconnect <pause-seconds> <command...>: run a log follower, and run it again whenever it ends.
+# One `kubectl logs --follow` does not last a whole run: the stream ended exactly four hours after it began
+# (a kubelet stream limit is the likely cause), and a judge that reads the copy then finds no record of what
+# happened after. Each run of the command gets --since=<N>s appended, N reaching back past the moment the last
+# stream ended by FOLLOW_OVERLAP seconds, so a record is read twice rather than missed (the readers of these
+# logs count a repeated record harmlessly; a missing one they cannot supply). The first run uses
+# FOLLOW_FIRST_SINCE. It ends with its process group, which stop_group terminates.
+FOLLOW_OVERLAP="${DC_HPRIG_FOLLOW_OVERLAP:-30}"
+FOLLOW_FIRST_SINCE="${DC_HPRIG_FOLLOW_FIRST_SINCE:-60}"
+follow_reconnect() {
+  local pause="$1" since="$FOLLOW_FIRST_SINCE" ended
+  shift
+  while :; do
+    "$@" "--since=${since}s" || true
+    ended="$(date +%s)"
+    sleep "$pause"
+    since=$(($(date +%s) - ended + FOLLOW_OVERLAP))
+  done
+}
+# callout_log_stale <file> <now> <limit-seconds>: prints why when the rig's copy of the log stopped growing
+# long before the check, and is silent otherwise. Judged by the copy's last write, which is its last record.
+callout_log_stale() {
+  local f="$1" now="$2" limit="$3" last
+  last="$(stat -c %Y "$f" 2>/dev/null)" || { printf 'the rig has no copy of the service log at %s' "$f"; return 0; }
+  if ((now - last > limit)); then
+    printf "THE RIG'S OWN COPY OF THE SERVICE LOG IS STALE, not necessarily the product at fault: %s last grew %ds before this check (limit %ds), so its follower stopped. Judgements that read it (certificate rejections) are void; read the pod logs directly" \
+      "$f" "$((now - last))" "$limit"
+  fi
+  return 0
 }
 stop_group() { # stop_group <pid...>: TERM each process group, then reap its leader
   local p
@@ -1072,6 +1238,9 @@ wait_hold_floor() {
 # A run that fails its judgement sets rig_bad; a broken environment still fails at once. It is
 # never called in a condition, which would switch errexit off for everything it runs.
 rig_bad=0
+gap_retries="${DC_HPRIG_GAP_RETRIES:-2}"
+gap_rerun=0
+gap_queue=()
 run_batch() {
   local batch_no="$1" nbatches="$2"
   shift 2
@@ -1170,13 +1339,18 @@ run_batch() {
     vpids+=("$last_bg")
   done
 
-  local bad=0 rc why idx=0
+  local bad=0 rc why idx=0 stale
   for s in "${sims[@]}"; do
     IFS='|' read -r sname port want_inv hsp <<<"$s"
     rc=0
     [[ "$hsp" != "$s7_peer_handshake" ]] || continue
     wait "${vpids[$idx]}" || rc=$?
     idx=$((idx + 1))
+    if gap_retry "$state_dir/$sname.report.json" "$gap_rerun" "$gap_retries"; then
+      note "$sname: an evidence gap, not a verdict ($(jq -r '[.invariants[] | select(.inconclusive == true) | .name + ": " + .detail] | join("; ")' "$state_dir/$sname.report.json")); running it again"
+      gap_queue+=("${sname#hprig-}")
+      continue
+    fi
     if why="$(judge "$want_inv" "$rc" "$state_dir/$sname.report.json")"; then
       if [[ -z "$want_inv" ]]; then
         pass "$sname: every invariant holds"
@@ -1189,6 +1363,8 @@ run_batch() {
     else
       printf '    FAIL %s: %s (see %s)\n' "$sname" "$why" "$state_dir/$sname.verify.log" >&2
       bad=1
+      stale="$(callout_log_stale "$auth_log" "$(date +%s)" "${DC_HPRIG_CALLOUT_STALE:-300}")"
+      [[ -z "$stale" ]] || printf '    NOTE %s\n' "$stale" >&2
     fi
   done
 
@@ -1221,8 +1397,8 @@ cmd_run() {
   local auth_selector auth_log="$state_dir/auth-callout.jsonl"
   auth_selector="$(k -n "$namespace" get deployment device-management -o json | jq -r '.spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",")')"
   [[ -n "$auth_selector" ]] || fail "S6: no device-management pod selector"
-  start_bg "$auth_log" k -n "$namespace" logs -l "$auth_selector" --all-containers=true \
-    --max-log-requests=50 --since=1m --follow=true --prefix=false
+  start_bg "$auth_log" follow_reconnect "${DC_HPRIG_FOLLOW_PAUSE:-3}" kubectl --kubeconfig "$kubeconfig" --context "$kube_context" \
+    -n "$namespace" logs -l "$auth_selector" --all-containers=true --max-log-requests=50 --follow=true --prefix=false
   aux_pids+=("$last_bg")
 
   local selected_runs=() r name plan why b batches=()
@@ -1238,6 +1414,23 @@ cmd_run() {
   for b in "${!batches[@]}"; do
     # shellcheck disable=SC2086 # a batch line is its run names
     run_batch "$((b + 1))" "${#batches[@]}" ${batches[$b]}
+  done
+  # Each run that only had a gap runs again by itself, with the witness when its judgement needs the shared B session.
+  while ((${#gap_queue[@]} > 0 && gap_rerun < gap_retries)); do
+    gap_rerun=$((gap_rerun + 1))
+    local again=() g w
+    for g in "${gap_queue[@]}"; do
+      w="${g%-*}"
+      again+=("$w")
+    done
+    gap_queue=()
+    say "evidence gap: running ${again[*]} again ($gap_rerun of $gap_retries)"
+    for w in "${again[@]}"; do
+      case "$(run_want "$w")" in
+        ""|tenant-isolation|mcp-fleet-qa) run_batch "rerun $gap_rerun" "$gap_retries" witness "$w" ;;
+        *) run_batch "rerun $gap_rerun" "$gap_retries" "$w" ;;
+      esac
+    done
   done
 
   stop_procs

@@ -34,6 +34,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/httptransport"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -204,8 +205,7 @@ func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLa
 // rather than retrying the endpoint that would let the caller name any subject and any authority.
 //
 // A bound SERVICE caller (auth.IsBoundServiceCaller, such as the fleet manager) mints the same way,
-// with the credential mounted for it, and has no tenant plane: its Client serves Token and refuses
-// Query.
+// with its own mounted credential. Only the fleet OTA subject also supports tenant queries.
 // NewExplicitToken returns a client that never mints. It sends only a credential its
 // caller issued, through QueryWithServiceToken; Query and QueryOnBehalfOfScopedCaller
 // fail with ErrServiceToken rather than fall back to a minted token. subject labels
@@ -323,7 +323,7 @@ func (c *Client) QueryWithServiceToken(ctx context.Context, baseURL, tenant, que
 // query is the call itself, with the scoped-caller decision already made by the caller.
 func (c *Client) query(ctx context.Context, baseURL, tenant, query string, variables map[string]any, out any, token string) (err error) {
 	defer observeQuery(time.Now(), &err)
-	if auth.IsBoundServiceCaller(c.subject) {
+	if auth.IsBoundServiceCaller(c.subject) && c.subject != auth.FleetOTACaller {
 		return fmt.Errorf("%w: %s", ErrNoTenantPlane, c.subject)
 	}
 	if strings.TrimSpace(tenant) == "" {
@@ -351,6 +351,9 @@ func (c *Client) query(ctx context.Context, baseURL, tenant, query string, varia
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set(auth.ServiceTenantHeader, tenant)
+	if core.EvidenceWaitFromContext(ctx) {
+		req.Header.Set(core.EvidenceWaitHeader, core.EvidenceWaitEnqueue)
+	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -455,6 +458,23 @@ type cachedTokenOnlyKey struct{}
 // Background workers can use it to avoid starting a mint that would outlive their context.
 func WithCachedTokenOnly(ctx context.Context) context.Context {
 	return context.WithValue(ctx, cachedTokenOnlyKey{}, true)
+}
+
+// CachedToken is the service token currently usable from cache, or "" when there
+// is none. It never mints and never blocks.
+func (c *Client) CachedToken() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.token != "" && time.Now().Before(c.expiresAt.Add(-refreshSkew)) {
+		return c.token
+	}
+	return ""
+}
+
+// Warm mints or renews the service token if the cached one is not usable.
+func (c *Client) Warm(ctx context.Context) error {
+	_, err := c.serviceToken(ctx)
+	return err
 }
 
 // serviceToken returns a valid cached token, or mints a fresh one. A still-valid

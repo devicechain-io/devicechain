@@ -9,7 +9,8 @@
 // profile-owned AlarmDefinition to the DETECT DetectionRule path (ADR-057); the
 // Detection Rules tab is that path's console form (slice 7a).
 
-import { lazy, Suspense, useState } from 'react';
+import { Suspense, useState } from 'react';
+import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -226,7 +227,7 @@ const metricColumns: DefinitionColumn<MetricDefinition>[] = [
 function CalculatedBadge() {
   const { t } = useTranslation('deviceProfiles');
   return (
-    <Badge variant="secondary" title={t('metricCalculatedBadgeTitle')}>
+    <Badge variant="secondary" tooltip={t('metricCalculatedBadgeTitle')}>
       {t('metricKindCalculated')}
     </Badge>
   );

@@ -64,6 +64,22 @@ function render(option: unknown) {
 }
 
 describe('ECharts component registration', () => {
+  it('draws every registered time-axis bar, including zero, with no bar for a gap', () => {
+    const start = Date.parse('2026-11-01T00:00:00.000Z');
+    const { svg } = render({
+      animation: false,
+      xAxis: { type: 'time' },
+      yAxis: { type: 'value' },
+      series: [{
+        type: 'bar',
+        itemStyle: { color: '#c04520' },
+        barMinHeight: 2,
+        data: [[start, 0], [start + 2 * 86_400_000, 4], [start + 3 * 86_400_000, 8]],
+      }],
+    });
+    expect(svg.match(/fill="#c04520"/g)).toHaveLength(3);
+  });
+
   it('draws the compass through the registered gauge: its four points are real text, and the needle is the heading', () => {
     const { chart: c, svg } = render(buildCompassOption(10, theme, { cardinals: ['N', 'E', 'S', 'W'] }));
     // The gauge series is only created when GaugeChart is registered; the labels exist only
@@ -134,4 +150,31 @@ describe('ECharts component registration', () => {
     const { svg } = render(buildGaugeOption(42, theme, { thresholds: [{ value: 50, level: 'minor' }] }));
     expect(svg.length).toBeGreaterThan(200);
   });
+});
+
+it('keeps wrapped legends above the axis unit and upper tick at 390 to 1920 pixels', () => {
+  for (const width of [390, 680, 1366, 1920]) {
+    for (const count of [1, 2, 8, 12]) {
+      chart?.dispose();
+      const height = 300;
+      const names = Array.from({ length: count }, (_, i) => `Room ${i + 1}`);
+      const unit = count % 2 ? 'kWh' : 'ppm';
+      const option = buildLineOption(names.map((name) => s(name, 1600, '2026-07-02T10:05:00Z')), theme,
+        { unit, min: 0, max: 1600 }, { width, height });
+      chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width, height });
+      chart.setOption(option);
+      const svg = new DOMParser().parseFromString(chart.renderToSVGString(), 'image/svg+xml');
+      const text = [...svg.querySelectorAll('text')];
+      const y = (node: SVGTextElement) => Number(node.getAttribute('transform')?.match(/translate\([^ ]+ ([^ )]+)\)/)?.[1]);
+      const labels = text.filter((node) => names.includes(node.textContent ?? ''));
+      const axisUnit = text.find((node) => node.textContent === unit)!;
+      const ticks = text.filter((node) => /^\d[\d,]*$/.test(node.textContent ?? '')).map(y);
+      expect(ticks.length).toBeGreaterThan(0);
+      expect(y(axisUnit), `${width}px, ${count} series`).toBeLessThan(Math.min(...ticks));
+      if (count > 1) {
+        expect(labels).toHaveLength(count);
+        expect(Math.max(...labels.map(y)) + 12, `${width}px, ${count} series`).toBeLessThan(y(axisUnit));
+      }
+    }
+  }
 });

@@ -137,7 +137,7 @@ func TestTheClientSendsOnlyRegisteredDocuments(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	require.NoError(t, err)
 	fset := token.NewFileSet()
-	literals, sends := 0, 0
+	literals, sends, standingSends := 0, 0, 0
 	for _, e := range entries {
 		if !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
 			continue
@@ -158,6 +158,14 @@ func TestTheClientSendsOnlyRegisteredDocuments(t *testing.T) {
 				if !ok || sel.Sel.Name != "Query" {
 					return true
 				}
+				if e.Name() == "promotion_standing.go" {
+					standingSends++
+					require.Equal(t, "CheckIntentReviewers", fn)
+					arg, ok := n.Args[3].(*ast.Ident)
+					require.True(t, ok, "the reviewer standing client sends only the registered query")
+					require.Equal(t, "reviewStandingQuery", arg.Name)
+					return true
+				}
 				sends++
 				require.Equal(t, "query", fn, "%s: only query sends", fset.Position(n.Pos()))
 				arg, ok := n.Args[3].(*ast.SelectorExpr)
@@ -167,5 +175,6 @@ func TestTheClientSendsOnlyRegisteredDocuments(t *testing.T) {
 		})
 	}
 	require.Equal(t, len(Documents()), literals, "a Document built outside the registry")
-	require.Equal(t, 1, sends, "the client sends from exactly one place")
+	require.Equal(t, 1, sends, "the device observation client sends from exactly one place")
+	require.Equal(t, 1, standingSends, "the reviewer standing client sends from exactly one place")
 }

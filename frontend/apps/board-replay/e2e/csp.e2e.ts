@@ -39,7 +39,8 @@ const STRICT_CSP = [
 // timeseries with data, so a hover must visibly draw a tooltip.
 const CASES = [
   { name: 'towerpulse', board: 'tp-dashboard.json', recording: 'towerpulse-fixture.json', theme: 'dark', tooltip: true },
-  { name: 'sitepulse', board: 'sp-dashboard.json', recording: 'sitepulse-showcase.json', theme: 'dark', tooltip: false },
+  { name: 'sitepulse', board: 'sp-dashboard.json', recording: 'sitepulse-showcase.json', theme: 'dark', tooltip: false, map: true },
+  { name: 'sitepulse (light theme)', board: 'sp-dashboard.json', recording: 'sitepulse-showcase.json', theme: 'light', tooltip: false, map: true },
   { name: 'towerpulse (light theme)', board: 'tp-dashboard.json', recording: 'towerpulse-fixture.json', theme: 'light', tooltip: true },
 ].map((c) => {
   const board = readFileSync(path.join(FRONTEND, 'testdata/sim-dashboards', c.board));
@@ -147,12 +148,17 @@ test(`the ${c.name} replay draws and plays under style-src self with zero violat
   // Let it play, and sweep the pointer across every chart: a tooltip is built only on interaction
   // (an HTML one carries style attributes in its markup, which this policy refuses).
   const bar = page.getByTestId('transport-bar');
+  if (c.map) await bar.getByRole('button', { name: /^showcase ·/i }).click();
   await bar.locator('[role=group] button').last().click(); // the fastest speed
   await bar.locator('button').first().click(); // Play
   await expect(page.getByTestId('replay-state')).toHaveText(/play/i);
   await page.waitForTimeout(4000);
   await bar.locator('button').first().click(); // Pause: the charts hold still for the tooltip check
   await expect(page.getByTestId('replay-state')).toHaveText(/paus/i);
+  if (c.map) {
+    await expect(page.getByTestId('map-canvas').locator('canvas').first()).toBeVisible();
+    await expect(page.getByText(/Made with Natural Earth/)).toBeAttached();
+  }
   const canvases = page.locator('canvas');
 
   // A tooltip really was drawn. It is canvas-drawn, so there is no element to find: compare the

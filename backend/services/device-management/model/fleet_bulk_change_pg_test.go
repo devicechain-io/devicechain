@@ -33,6 +33,31 @@ import (
 // Each control uses the deployed migrations and tenant callbacks in a private database.
 func newF6SPostgres(t *testing.T) (*Api, context.Context) {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(attributeTestTenant("f6s"), fleetTestStepBudget)
+	t.Cleanup(cancel)
+	return openF6SPostgres(t, ctx), ctx
+}
+
+func openF6SPostgres(t *testing.T, ctx context.Context) *Api {
+	t.Helper()
+	var mgr *rdb.RdbManager
+	fleetTestStep(t, ctx, "create PostgreSQL fixture database", func(ctx context.Context) {
+		mgr = createF6SPostgres(t, ctx)
+	})
+	fleetTestStep(t, ctx, "migrate PostgreSQL fixture database", func(ctx context.Context) {
+		require.NoError(t, mgr.ExecuteInitialize(ctx))
+		pool, err := mgr.Database.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			checkFleetTestDispatching(t, mgr.Database)
+			require.NoError(t, pool.Close())
+		})
+	})
+	return NewApi(mgr)
+}
+
+func createF6SPostgres(t *testing.T, ctx context.Context) *rdb.RdbManager {
+	t.Helper()
 	dsn := os.Getenv("DC_FLEET_PG_DSN")
 	require.NotEmpty(t, dsn, "DC_FLEET_PG_DSN is required with -tags fleetpg")
 	u, err := url.Parse(dsn)
@@ -40,8 +65,6 @@ func newF6SPostgres(t *testing.T) (*Api, context.Context) {
 		"DC_FLEET_PG_DSN must be a PostgreSQL URL")
 	pg, err := pgx.ParseConfig(dsn)
 	require.True(t, err == nil, "invalid DC_FLEET_PG_DSN")
-	ctx, cancel := context.WithTimeout(attributeTestTenant("f6s"), 2*time.Minute)
-	t.Cleanup(cancel)
 	admin, err := pgx.ConnectConfig(ctx, pg)
 	require.NoError(t, err, "connect to DC_FLEET_PG_DSN")
 	t.Cleanup(func() { require.NoError(t, admin.Close(context.Background())) })
@@ -59,7 +82,7 @@ func newF6SPostgres(t *testing.T) (*Api, context.Context) {
 		_, err := admin.Exec(dropCtx, "DROP DATABASE "+safeName+" WITH (FORCE)")
 		require.NoError(t, err)
 	})
-	mgr := &rdb.RdbManager{
+	return &rdb.RdbManager{
 		Microservice: &core.Microservice{InstanceId: name, FunctionalArea: "device-management"},
 		Migrations:   schema.Migrations,
 		InstanceConfig: config.DatastoreConfiguration{
@@ -70,14 +93,6 @@ func newF6SPostgres(t *testing.T) (*Api, context.Context) {
 			},
 		},
 	}
-	require.NoError(t, mgr.ExecuteInitialize(ctx))
-	pool, err := mgr.Database.DB()
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		checkFleetTestDispatching(t, mgr.Database)
-		require.NoError(t, pool.Close())
-	})
-	return NewApi(mgr), ctx
 }
 
 // The mutation runner requires this observation and the named test result from both runs.

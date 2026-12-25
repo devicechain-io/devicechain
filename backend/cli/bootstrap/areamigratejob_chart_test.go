@@ -327,8 +327,16 @@ func TestTheMigrationJobDoesNotDependOnTheBrokerAdministrator(t *testing.T) {
 	if job, _ := migrateHookJob(t, rel, areaMigrateJobName(st.Instance, "automation")); job == nil {
 		t.Fatal("brokerAdmin.enabled=false removed automation's migration Job")
 	}
-	if len(areaMigrateHooks(t, rel)) != len(rel.Hooks) {
-		t.Errorf("brokerAdmin.enabled=false still rendered hooks other than the migration Job's: %d of %d", len(areaMigrateHooks(t, rel)), len(rel.Hooks))
+	// The replacement preflight is device-management's and needs no broker either (with inline
+	// config its document is a hook-scoped Secret beside it).
+	preflight := 0
+	for _, h := range rel.Hooks {
+		if strings.Contains(h.Manifest, "devicechain.io/component: replacement-preflight") {
+			preflight++
+		}
+	}
+	if len(areaMigrateHooks(t, rel))+preflight != len(rel.Hooks) || preflight == 0 {
+		t.Errorf("brokerAdmin.enabled=false still rendered hooks other than the migration Job's and the replacement preflight: %d of %d", len(areaMigrateHooks(t, rel)), len(rel.Hooks))
 	}
 }
 
@@ -343,6 +351,11 @@ func TestAnInstanceWithoutALoginAreaRendersNoneOfIt(t *testing.T) {
 			vals["instance"].(map[string]interface{})["areaDatabaseLoginGenerations"] = map[string]interface{}{"automation": "g1"}
 			rel := renderReleaseOf(t, shippedChart(t), vals)
 			hooks := areaMigrateHooks(t, rel)
+			// The areas that own their schema: each one it runs has its login, and no migration Job.
+			serving := 1
+			if profile == "default" || profile == "full" {
+				serving = 2
+			}
 			var withLogin []string
 			for _, doc := range splitManifests(rel.Manifest) {
 				d := &appsv1.Deployment{}
@@ -351,14 +364,24 @@ func TestAnInstanceWithoutALoginAreaRendersNoneOfIt(t *testing.T) {
 				}
 				_, stamped := d.Spec.Template.Annotations[areaDatabaseGenerationAnnotation]
 				for _, e := range d.Spec.Template.Spec.Containers[0].Env {
-					if e.Name == config.EnvRdbUser || e.Name == config.EnvRdbPassword {
-						withLogin = append(withLogin, d.Name)
-						break
+					if e.Name != config.EnvRdbUser && e.Name != config.EnvRdbPassword {
+						continue
 					}
+					if key := config.SchemaOwnerLoginKey(d.Name); key == "" {
+						withLogin = append(withLogin, d.Name)
+					} else if got := e.ValueFrom.SecretKeyRef.Name; got != areaDatabaseSecretName(st.Instance, key) {
+						t.Errorf("%s takes its login from %s", d.Name, got)
+					} else {
+						serving--
+					}
+					break
 				}
 				if stamped && d.Name != "automation" {
 					t.Errorf("Deployment %s carries the login generation stamp", d.Name)
 				}
+			}
+			if serving != 0 {
+				t.Errorf("%d areas that own their schema have no login", serving)
 			}
 			if profile == "full" {
 				if len(hooks) == 0 || !slices.Equal(withLogin, []string{"automation"}) {
@@ -459,7 +482,7 @@ func TestTheLoginGenerationIsReadFromTheAreasSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := fake.NewClientset()
-	if _, err := ensureAreaDatabaseSecrets(ctx, c, st, need.Areas); err != nil {
+	if _, err := ensureAreaDatabaseSecrets(ctx, c, st, append(need.Areas, areaLimit{Area: tenantPurgeLogin})); err != nil {
 		t.Fatal(err)
 	}
 	gens, err := areaDatabaseLoginGenerations(ctx, c, st)
@@ -471,7 +494,7 @@ func TestTheLoginGenerationIsReadFromTheAreasSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := s.Annotations[areaDatabaseGenerationAnnotation]; want == "" || gens["automation"] != want || len(gens) != 1 {
+	if want := s.Annotations[areaDatabaseGenerationAnnotation]; want == "" || gens["automation"] != want || len(gens) != 4 || gens[tenantPurgeLogin] == "" {
 		t.Fatalf("generations %v, the Secret's stamp %q", gens, want)
 	}
 	vals := map[string]interface{}{"instance": map[string]interface{}{"id": st.Instance}}
@@ -502,12 +525,13 @@ func TestTheLoginGenerationIsReadFromTheAreasSecret(t *testing.T) {
 		t.Error("a missing Secret was released without a generation")
 	}
 
-	// An instance without the area reads nothing and opens nothing.
+	// An instance without the area reads the logins that every instance has.
 	def := mintState(t)
 	def.Profile = string(functionalarea.ProfileDefault)
 	quiet := fake.NewClientset()
-	if gens, err := areaDatabaseLoginGenerations(ctx, quiet, def); err != nil || gens != nil || len(quiet.Actions()) != 0 {
-		t.Fatalf("the default profile read generations %v (%v), actions %v", gens, err, quiet.Actions())
+	mintPurgeSecret(t, quiet, def)
+	if gens, err := areaDatabaseLoginGenerations(ctx, quiet, def); err != nil || len(gens) != 3 || gens[tenantPurgeLogin] == "" {
+		t.Fatalf("the default profile read generations %v (%v)", gens, err)
 	}
 }
 
@@ -611,7 +635,7 @@ func TestAnExternalConfigReleaseStatesItsMigrateDocument(t *testing.T) {
 		want string
 	}{
 		"no migrate digest (a Helm-only upgrade from a release before it)": {func(vals map[string]interface{}) {
-			delete(vals["instance"].(map[string]interface{}), "areaMigrateConfigChecksums")
+			delete(vals["instance"].(map[string]interface{})["areaMigrateConfigChecksums"].(map[string]interface{}), "automation")
 		}, "instance.areaMigrateConfigChecksums.automation must be set too"},
 		"a malformed migrate digest": {func(vals map[string]interface{}) {
 			vals["instance"].(map[string]interface{})["areaMigrateConfigChecksums"] = map[string]interface{}{"automation": "abc"}

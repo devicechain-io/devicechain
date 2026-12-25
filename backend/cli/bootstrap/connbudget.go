@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/devicechain-io/dc-k8s/functionalarea"
+	"github.com/devicechain-io/dc-microservice/config"
 )
 
 // relationalAreas are the functional areas whose services open a pool on the shared
@@ -199,6 +200,9 @@ func instanceConnectionNeed(st *State) (connectionNeed, error) {
 			replicas = overlayAreaReplicas(chartDefaults, effective, string(a))
 			pool = overlayAreaPool(effective, string(a))
 		}
+		if st.pauseTarget.Replicas != nil {
+			replicas = int(st.pauseTarget.Replicas[string(a)])
+		}
 		switch a {
 		case functionalarea.OutboundConn, functionalarea.AiInference:
 			// Each receipt pool uses the same login as the pod's live pool.
@@ -206,6 +210,10 @@ func instanceConnectionNeed(st *State) (connectionNeed, error) {
 		}
 		n := replicas * pool * rolloutSurge
 		need.shares = append(need.shares, areaLimit{Area: string(a), Limit: n})
+		if key := config.SchemaOwnerLoginKey(string(a)); key != "" {
+			need.Areas = append(need.Areas, areaLimit{Area: key, Limit: n})
+			continue
+		}
 		if !hasAreaLogin(st, string(a)) {
 			need.Instance += n
 			continue

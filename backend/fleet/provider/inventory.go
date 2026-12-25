@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package provider serves the read-only Preview fleet Instance API.
+// Package provider serves the observe-only Preview fleet Instance API.
 package provider
 
 import (
@@ -36,6 +36,8 @@ type InventoryRecord struct {
 	ObservedAt                       time.Time
 	Spec                             dcv1.InstanceSpec
 	Status                           dcv1.InstanceStatus
+	// Populated only by the requester's joined read.
+	managementDigest string
 }
 
 type Instance struct {

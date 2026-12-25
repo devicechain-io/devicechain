@@ -34,6 +34,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -226,6 +227,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if control.Enforced && len(clients) > 0 {
+		wireRepairIssuers(infra, peers, clients)
+	}
 	Manager = host.NewManager(clients)
 	log.Info().Int("sources", len(clients)).Msg("Built Sparkplug source connections.")
 
@@ -314,6 +318,22 @@ func commandDeliveryEndpoint(infra mscfg.InfrastructureConfiguration) (string, e
 		return "", fmt.Errorf("command-delivery endpoint not configured (infrastructure.commandDelivery) — sparkplug-ingest has sources with commands enabled and cannot claim, park or answer them")
 	}
 	return infra.CommandDelivery.Endpoint().GraphQLURL(), nil
+}
+
+// wireRepairIssuers gives each source the grant it needs to ask a node to rebirth in an enforcing
+// build. Without a way to reach command-delivery the service still starts and ingests: every
+// automatic rebirth is refused, and this says so once rather than on each attempt.
+func wireRepairIssuers(infra mscfg.InfrastructureConfiguration, peers *svcclient.Peers, clients []*host.Client) bool {
+	url, err := commandDeliveryEndpoint(infra)
+	if err != nil {
+		log.Warn().Err(err).Msg("Automatic Sparkplug rebirth is unavailable: no grant can be requested from command-delivery.")
+		return false
+	}
+	claims := peers.Client(auth.CommandClaim)
+	for _, c := range clients {
+		c.SetRepairBegin(c.RepairIssuer(claims, url))
+	}
+	return true
 }
 
 // buildDispatcher assembles the command dispatcher over the built sources. It is called only when

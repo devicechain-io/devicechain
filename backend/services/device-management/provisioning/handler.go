@@ -448,6 +448,11 @@ func (h *Handler) refuse(w http.ResponseWriter, err error) string {
 	case errors.As(err, &refusal):
 	case errors.Is(err, rdb.ErrTenantPurged):
 		refusal = model.ErrProvisioningFailed
+	case errors.Is(err, model.ErrProvisioningBusy):
+		// Transient contention: nothing was written and the same request may succeed. It is
+		// the answer the slot and connection budgets give, not an internal failure.
+		return h.write(w, ResultBusy, http.StatusServiceUnavailable, model.ProvisioningCodeUnavailable,
+			"the service is busy; retry later", time.Second)
 	default:
 		h.logs.errorf("internal", "Provisioning failed internally: %v", err)
 		return h.write(w, ResultError, http.StatusInternalServerError, model.ProvisioningCodeUnavailable,

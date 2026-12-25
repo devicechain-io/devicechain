@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -19,7 +20,9 @@ import (
 	"github.com/devicechain-io/dc-command-delivery/model"
 	"github.com/devicechain-io/dc-microservice/control"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	gql "github.com/graph-gophers/graphql-go"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,9 +43,13 @@ import (
 type stubEnqueueValidator struct {
 	err     error
 	anchors []string
+	calls   *atomic.Int32
 }
 
 func (s stubEnqueueValidator) ValidateEnqueue(context.Context, string, string, []byte) ([]string, uint64, error) {
+	if s.calls != nil {
+		s.calls.Add(1)
+	}
 	return s.anchors, 0, s.err
 }
 
@@ -53,9 +60,10 @@ const createCommandMutation = `mutation($request: CommandCreateRequest!) {
   }
 }`
 
-type wireControlEvidenceReader struct{}
+type wireControlEvidenceReader struct{ calls atomic.Int32 }
 
-func (wireControlEvidenceReader) ReadControlEvidence(context.Context, []string, string, model.ControlEffect) (model.ControlEvidenceAnswer, error) {
+func (r *wireControlEvidenceReader) ReadControlEvidence(context.Context, []string, string, model.ControlEffect) (model.ControlEvidenceAnswer, error) {
+	r.calls.Add(1)
 	return model.ControlEvidenceAnswer{Evidence: map[string]model.ControlEvidence{
 		"device-1": {WouldRefuse: control.CodeControlHold, Generation: 7},
 	}}, nil
@@ -63,7 +71,13 @@ func (wireControlEvidenceReader) ReadControlEvidence(context.Context, []string, 
 
 func TestGraphQLExecutionDeadlineAllowsShadowEvidence(t *testing.T) {
 	ctx, api := newWireTestCtx(t)
-	api.ControlEvidence = wireControlEvidenceReader{}
+	require.False(t, control.Enforced)
+	var validations atomic.Int32
+	api.EnqueueValidator = stubEnqueueValidator{calls: &validations}
+	reader := &wireControlEvidenceReader{}
+	api.ControlEvidence = reader
+	counter := rdbtest.NewStatementCounter("control_writer_")
+	api.RDB.Database.Logger = counter
 	handler := gqlcore.NewHttpHandler(gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{}), nil, nil)
 	handler.ExecTimeout = 5 * time.Second
 	body, err := json.Marshal(map[string]any{
@@ -77,6 +91,12 @@ func TestGraphQLExecutionDeadlineAllowsShadowEvidence(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/graphql", bytes.NewReader(body)).WithContext(ctx)
 	handler.ServeHTTP(recorder, request)
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	all, writer := counter.Counts()
+	assert.EqualValues(t, 3, all)
+	assert.Zero(t, writer)
+	assert.EqualValues(t, 1, validations.Load())
+	assert.EqualValues(t, 1, reader.calls.Load())
+	assert.Equal(t, `{"data":{"createCommand":{"command":{"token":"wire-shadow","status":"QUEUED"},"rejection":null}}}`, recorder.Body.String())
 	var response struct {
 		Data   createCommandResult
 		Errors []json.RawMessage

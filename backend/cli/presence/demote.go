@@ -18,11 +18,14 @@ package presence
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
+
+	"github.com/devicechain-io/dc-microservice/userclient"
 )
 
 // Client is the GraphQL seam this package drives: one operation, decoded into out.
@@ -220,10 +223,22 @@ func walk(ctx context.Context, c Client, opts Options) (Summary, error) {
 			Result page `json:"demoteAssertedPresence"`
 		}
 		if err := c.Query(ctx, opts.Endpoint, demoteMutation, opts.buildVariables(afterId), &out); err != nil {
-			// The page that failed wrote nothing (the server abandons a page rather
-			// than partially reporting it), and the cursor is still where it was — so
-			// re-running the identical command resumes from the last completed page.
-			return sum, fmt.Errorf("demoting %q after page %d (%d demoted so far): %w",
+			var gqlErr *userclient.GraphQLError
+			if errors.As(err, &gqlErr) && len(gqlErr.Extensions) == 1 {
+				var progress struct {
+					Acknowledged       *int    `json:"acknowledged"`
+					LastAcknowledgedId *uint64 `json:"lastAcknowledgedId,string"`
+				}
+				if json.Unmarshal(gqlErr.Extensions[0], &progress) == nil && progress.Acknowledged != nil &&
+					*progress.Acknowledged >= 0 && *progress.Acknowledged <= opts.PageSize {
+					fmt.Fprintf(opts.Out, "Broker acknowledged %d demotion(s) on the failed page", *progress.Acknowledged)
+					if progress.LastAcknowledgedId != nil {
+						fmt.Fprintf(opts.Out, " through cursor %d", *progress.LastAcknowledgedId)
+					}
+					fmt.Fprintln(opts.Out, ". It is safe to run the command again.")
+				}
+			}
+			return sum, fmt.Errorf("demoting %q after page %d (%d demoted on completed pages): %w",
 				opts.Source, sum.Pages, sum.Demoted, err)
 		}
 		p := out.Result

@@ -38,7 +38,7 @@ export function LinearGauge({ widget, data }: WidgetProps) {
   // A thermometer is always vertical; `orientation` applies to the bar.
   const vertical = thermometer || optString(widget.options, 'orientation') === 'vertical';
   return (
-    <WidgetFrame title={title} sampleTime={reading.sample?.occurredTime ?? null}>
+    <WidgetFrame title={title} severity={reading.band?.level} sampleTime={reading.sample?.occurredTime ?? null}>
       {(scale) => <LinearBody reading={reading} thermometer={thermometer} vertical={vertical} scale={scale} />}
     </WidgetFrame>
   );

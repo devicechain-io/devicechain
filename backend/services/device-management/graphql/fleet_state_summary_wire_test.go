@@ -169,9 +169,9 @@ func TestFleetStateSummaryAuthorization(t *testing.T) {
 	})
 }
 
-// TestTheFleetStateSummarySurfaceIsPreview: every element this surface adds is described, and
-// described as Preview, so it is outside the compatibility promise until it is promoted.
-func TestTheFleetStateSummarySurfaceIsPreview(t *testing.T) {
+// TestTheFleetStateSummarySurfaceIsCovered: every element this surface adds is described, and
+// described, and no longer as Preview: the surface has been promoted into the compatibility promise.
+func TestTheFleetStateSummarySurfaceIsCovered(t *testing.T) {
 	// graphql-go itself, not the served wrapper: the service disables introspection.
 	schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{}, gql.UseStringDescriptions())
 	const typeFields = `description fields { name description args { name description } } inputFields { name description } enumValues { name description }`
@@ -196,7 +196,8 @@ func TestTheFleetStateSummarySurfaceIsPreview(t *testing.T) {
 	preview := func(where, description string) {
 		t.Helper()
 		checked++
-		require.True(t, strings.HasPrefix(strings.TrimSpace(description), "Preview."), "%s is not described as Preview: %q", where, description)
+		require.NotEmpty(t, strings.TrimSpace(description), "%s is not described", where)
+		require.False(t, strings.HasPrefix(strings.TrimSpace(description), "Preview."), "%s is still described as Preview: %q", where, description)
 	}
 	for _, f := range out["q"].Fields {
 		if f.Name != "fleetStateSummary" {

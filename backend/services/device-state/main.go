@@ -15,7 +15,6 @@ import (
 	"github.com/devicechain-io/dc-device-state/processor"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/devicechain-io/dc-microservice/deadletter"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -210,6 +209,9 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		}
 		StateProcessors = append(StateProcessors, sp)
 	}
+	// Every group writes through the same projection API. The recorder routes
+	// advisories from all resolved-events groups to this repair.
+	nmgr.RecoverFinal(streams.ResolvedEvents, StateProcessors[0].RecoverReading)
 
 	// The device ownership-changed facts: a second, much quieter stream, consumed on its own
 	// so a backlog of events never delays a device leaving its old owner's view. How a fact
@@ -309,9 +311,16 @@ func serviceSpec(onCreate projectionFactory) service.Spec {
 	return service.Spec{
 		Rdb: rdbSpec,
 		// Runs once the rdb manager is initialized and before the other two are built.
-		AfterRdb:  afterRdb,
-		Nats:      &service.NatsSpec{OnCreate: onCreate},
-		AfterNats: recoverOwnershipDeliveries,
+		AfterRdb: afterRdb,
+		Nats: &service.NatsSpec{OnCreate: func(n *messaging.NatsManager) error {
+			if err := onCreate(n); err != nil {
+				return err
+			}
+			if AffinityGate == nil {
+				n.RecoverFinal(streams.DeviceOwnership, OwnershipProcessor.RecoverOwnership)
+			}
+			return nil
+		}},
 		GraphQL: &service.GraphQLSpec{
 			Schema:   graphql.SchemaContent,
 			Resolver: func() interface{} { return &graphql.SchemaResolver{} },
@@ -323,25 +332,6 @@ func serviceSpec(onCreate projectionFactory) service.Spec {
 			},
 		},
 	}
-}
-
-// A shutdown during a store hold can spend the last delivery. Preserve the
-// platform recorder and use the original it fetches to repair the projection,
-// without changing the durable shared with older pods.
-func recoverOwnershipDeliveries(_ context.Context, m *service.Managers) error {
-	if AffinityGate != nil {
-		return nil
-	}
-	build := deadletter.MaxDeliveryRecorder(m.DeadLetters)
-	m.Nats.RecordMaxDeliveries(func(n *messaging.NatsManager) (messaging.MaxDeliveryFunc, error) {
-		record, err := build(n)
-		if err != nil {
-			return nil, err
-		}
-		// OnCreate has built this connection's ownership processor by now.
-		return OwnershipProcessor.RecoverDeliveries(record), nil
-	})
-	return nil
 }
 
 // afterRdb runs once the rdb manager is initialized and before the other two are built. The Api
@@ -360,6 +350,9 @@ func afterRdb(ctx context.Context, m *service.Managers) error {
 	}
 	model.InitializeCaches(RdbManager)
 	Api = model.NewApi(RdbManager)
+	if dm := Microservice.InstanceConfiguration.Infrastructure.DeviceManagement; dm.Endpoint().Configured() {
+		Api.FleetMembership = newFleetMembershipReader(dm.Endpoint().GraphQLURL())
+	}
 	// Build every Prometheus instrument this service exports, before the NATS
 	// manager that consumes them.
 	buildMetrics()

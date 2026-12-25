@@ -17,10 +17,10 @@ const pillBase =
 // INDETERMINATE (ADR-041 ordering). Warm-to-cool so the eye ranks rows without
 // reading the label. An unknown value falls back neutral rather than blank.
 const SEVERITY_STYLES: Record<string, string> = {
-  CRITICAL: 'border-transparent bg-red-600 text-white dark:bg-red-500',
-  MAJOR: 'border-transparent bg-orange-500 text-white dark:bg-orange-500',
+  CRITICAL: 'border-transparent bg-red-700 text-white',
+  MAJOR: 'border-transparent bg-orange-700 text-white',
   MINOR: 'border-transparent bg-amber-400 text-amber-950 dark:bg-amber-400 dark:text-amber-950',
-  WARNING: 'border-transparent bg-sky-500 text-white dark:bg-sky-500',
+  WARNING: 'border-transparent bg-sky-700 text-white',
   INDETERMINATE: 'border-border bg-muted text-muted-foreground',
 };
 

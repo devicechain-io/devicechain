@@ -10,7 +10,8 @@ import { viewerLocale } from '@devicechain/widget-sdk';
 export interface AlarmStrings {
   countUnit: (count: number) => string;
   worst: (severity: string) => string;
-  countLabel: (count: number, severity: string | undefined) => string;
+  worstLoaded: (severity: string) => string;
+  countLabel: (count: number, severity: string | undefined, partialCaption?: string) => string;
   // The tab strip's accessible name.
   tabsLabel: string;
   // The first tab: every alarm in scope.
@@ -35,6 +36,10 @@ export interface AlarmStrings {
     cleared: string;
     loading: string;
     empty: string;
+    noMatches: string;
+    noLoadedMatches: string;
+    readFailed: string;
+    filteredPage: (matches: number, loaded: number, total: number) => string;
     acknowledge: string;
     clear: string;
     acknowledgeAlarm: (key: string) => string;
@@ -65,7 +70,8 @@ export const ALARM_STRINGS: Record<'en' | 'es' | 'zh-CN', AlarmStrings> = {
   en: {
     countUnit: (n) => n === 1 ? 'alarm' : 'alarms',
     worst: (severity) => `worst ${severity}`,
-    countLabel: (n, severity) => `${n} ${n === 1 ? 'alarm' : 'alarms'}${severity ? `, worst severity ${severity}` : ''}`,
+    worstLoaded: (severity) => `worst in loaded alarms: ${severity}`,
+    countLabel: (n, severity, partialCaption) => `${n} ${n === 1 ? 'alarm' : 'alarms'}${partialCaption ? `, ${partialCaption}` : severity ? `, worst severity ${severity}` : ''}`,
     tabsLabel: 'Alarms by device type',
     all: 'All',
     deviceType: 'Device type',
@@ -87,6 +93,10 @@ export const ALARM_STRINGS: Record<'en' | 'es' | 'zh-CN', AlarmStrings> = {
       empty: 'No alarms',
       acknowledge: 'Ack',
       clear: 'Clear',
+      noMatches: 'No alarms match the filters',
+      noLoadedMatches: 'No matching alarms in the loaded rows',
+      readFailed: 'The alarms could not be read. Any rows shown are from the last successful read.',
+      filteredPage: (matches, loaded, total) => `${matches} matching in ${loaded} loaded of ${total} alarms`,
       acknowledgeAlarm: (key) => `Acknowledge alarm ${key}`,
       clearAlarm: (key) => `Clear alarm ${key}`,
       failed: 'Action failed — retry',
@@ -106,7 +116,8 @@ export const ALARM_STRINGS: Record<'en' | 'es' | 'zh-CN', AlarmStrings> = {
   es: {
     countUnit: (n) => n === 1 ? 'alarma' : 'alarmas',
     worst: (severity) => `la peor: ${severity}`,
-    countLabel: (n, severity) => `${n} ${n === 1 ? 'alarma' : 'alarmas'}${severity ? `, mayor severidad: ${severity}` : ''}`,
+    worstLoaded: (severity) => `mayor severidad entre las alarmas cargadas: ${severity}`,
+    countLabel: (n, severity, partialCaption) => `${n} ${n === 1 ? 'alarma' : 'alarmas'}${partialCaption ? `, ${partialCaption}` : severity ? `, mayor severidad: ${severity}` : ''}`,
     tabsLabel: 'Alarmas por tipo de dispositivo',
     all: 'Todas',
     deviceType: 'Tipo de dispositivo',
@@ -128,6 +139,10 @@ export const ALARM_STRINGS: Record<'en' | 'es' | 'zh-CN', AlarmStrings> = {
       empty: 'No hay alarmas',
       acknowledge: 'Reconocer',
       clear: 'Despejar',
+      noMatches: 'Ninguna alarma coincide con los filtros',
+      noLoadedMatches: 'Ninguna de las alarmas cargadas coincide',
+      readFailed: 'No se pudieron leer las alarmas. Las filas visibles proceden de la última lectura correcta.',
+      filteredPage: (matches, loaded, total) => `${matches} coincidencias en ${loaded} de ${total} alarmas cargadas`,
       acknowledgeAlarm: (key) => `Reconocer alarma ${key}`,
       clearAlarm: (key) => `Despejar alarma ${key}`,
       failed: 'La acción falló — inténtalo de nuevo',
@@ -147,7 +162,8 @@ export const ALARM_STRINGS: Record<'en' | 'es' | 'zh-CN', AlarmStrings> = {
   'zh-CN': {
     countUnit: () => '条告警',
     worst: (severity) => `最高严重程度：${severity}`,
-    countLabel: (n, severity) => `${n} 条告警${severity ? `，最高严重程度：${severity}` : ''}`,
+    worstLoaded: (severity) => `已加载告警的最高严重程度：${severity}`,
+    countLabel: (n, severity, partialCaption) => `${n} 条告警${partialCaption ? `，${partialCaption}` : severity ? `，最高严重程度：${severity}` : ''}`,
     tabsLabel: '按设备类型查看告警', all: '全部', deviceType: '设备类型',
     activeBadge: (n, worst) => `${n} 条活动告警，最高严重程度：${worst}`,
     severity: { CRITICAL: '危急', MAJOR: '严重', MINOR: '次要', WARNING: '警告', INDETERMINATE: '未确定' },
@@ -155,6 +171,10 @@ export const ALARM_STRINGS: Record<'en' | 'es' | 'zh-CN', AlarmStrings> = {
       scrollLabel: '告警', severity: '严重程度', status: '状态', originator: '来源', alarm: '告警', value: '值',
       raised: '触发时间', actions: '操作', active: '活动', acknowledged: '已确认', cleared: '已清除',
       loading: '正在加载…', empty: '暂无告警', acknowledge: '确认', clear: '清除',
+      noMatches: '没有符合筛选条件的告警',
+      noLoadedMatches: '已加载的告警中没有匹配项',
+      readFailed: '无法读取告警。当前显示的记录来自上一次成功读取。',
+      filteredPage: (matches, loaded, total) => `共 ${total} 条告警，已加载 ${loaded} 条，其中 ${matches} 条匹配`,
       acknowledgeAlarm: (key) => `确认告警 ${key}`, clearAlarm: (key) => `清除告警 ${key}`,
       failed: '操作失败，请重试', drill: (token) => `在关联组件中显示 ${token}`,
       shown: (shown, total) => `显示 ${total} 条中的 ${shown} 条`,

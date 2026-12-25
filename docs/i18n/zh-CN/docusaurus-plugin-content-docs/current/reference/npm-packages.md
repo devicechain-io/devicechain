@@ -90,9 +90,12 @@ const definition = parseDashboardDefinition(json);
 <DashboardRenderer definition={definition} hub={hub} actions={hub} />;
 ```
 
-渲染器会按看板自身的默认时间范围实时绘制，不提供任何控件。若要向查看者提供时间范围选择和暂停，请用 `useBoardTimeRange` 保存时间范围并作为 `timeRange` 传入，再把 `TimeRangeBar` 放在你的顶栏中。若要显示实时数据是否正在到达，请用 `useHubConnectionState(hub)` 的状态渲染 `HubConnectionBadge`。它们都来自 `@devicechain/widgets`；徽标的文字由你通过 `labels` 提供，时间范围栏也一样（未提供时使用英文），因此两者都能跟随应用的语言。`density` 会覆盖看板创作时设定的密度，`palette` 会覆盖配色（`operator` 使用操作员配色绘制看板，仅作用于看板自身的元素；`@devicechain/widget-sdk` 将其令牌导出为 `OPERATOR_THEME_TOKENS`、将其类名导出为 `OPERATOR_THEME_CLASS`，供需要让自身界面与之匹配的宿主使用）。
+渲染器会按看板自身的默认时间范围实时绘制，不提供任何控件。若要向查看者提供时间范围选择和暂停，请用 `useBoardTimeRange` 保存时间范围并作为 `timeRange` 传入，再把 `TimeRangeBar` 放在你的顶栏中。若要显示实时数据是否正在到达，请用 `useHubConnectionState(hub)` 的状态渲染 `HubConnectionBadge`。这两项都来自 `@devicechain/widget-sdk`；徽标的文字由你通过 `labels` 提供，时间范围栏也一样（未提供时使用英文），因此两者都能跟随应用的语言。`density` 会覆盖看板创作时设定的密度，`palette` 会覆盖配色（`operator` 使用操作员配色绘制看板，仅作用于看板自身的元素；`@devicechain/widget-sdk` 将其令牌导出为 `OPERATOR_THEME_TOKENS`、将其类名导出为 `OPERATOR_THEME_CLASS`，供需要让自身界面与之匹配的宿主使用）。
 
 ```tsx
+import { HubConnectionBadge, useHubConnectionState } from '@devicechain/widget-sdk';
+import { DashboardRenderer, TimeRangeBar, useBoardTimeRange } from '@devicechain/widgets';
+
 const [range, controls] = useBoardTimeRange(definition.timeRange?.defaultSeconds);
 const connection = useHubConnectionState(hub);
 
@@ -112,6 +115,15 @@ const connection = useHubConnectionState(hub);
 
 参见[仪表板](../concepts/dashboards.md)，了解定义的含义、槽位和绑定清单如何让一个定义服务于多个设备，
 以及独立 `/dash` 查看器如何使用它们。
+
+## v2.0 组件导入 {#widget-imports-v20}
+
+从 `@devicechain/widget-sdk` 导入组件开发辅助工具、钩子、提供器、样式和类型。从 `@devicechain/widget-sdk/echarts` 导入 ECharts 组件、选项构建器和图表主题辅助工具。已移除 `@devicechain/widgets` 的旧版重导出。
+
+- 从 `@devicechain/widgets` 导入 `BuiltinOptionIssue`，替代 `OptionIssue`。
+- 使用 `builtinWidgetDescriptors[id].channel` 和 `builtinWidgetDescriptors[id].datasource.mode !== 'none'`，分别替代 `WIDGET_CHANNEL[id]` 和 `WIDGET_BINDS_DATASOURCE[id]`。
+- 从 `@devicechain/dashboards` 导入 `isTerminalCommandStatus`，替代 `isTerminalStatus`。
+- 在针对 `DatasourceSelector['kind']` 或 `DatasourceSelectorKind` 的穷尽式 switch 中处理 `fleet`，在针对 `WidgetType` 的 switch 中处理 `fleet-total`。
 
 ## 渲染地图 {#map-host-wiring}
 

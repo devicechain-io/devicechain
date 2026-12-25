@@ -31,13 +31,14 @@ func newBatchTestApi(t *testing.T) *Api {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
+	controlTables(t, db)
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
 	if err := rdb.RegisterTokenGrammar(db); err != nil {
 		t.Fatalf("register token grammar: %v", err)
 	}
-	if err := db.AutoMigrate(&Command{}, &CommandBatch{}, &DeviceGate{}, &DeviceGateSync{}); err != nil {
+	if err := db.AutoMigrate(&CommandDispatchAttempt{}, &Command{}, &CommandUnit{}, &CommandBatch{}, &DeviceGate{}, &DeviceGateSync{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	for _, model := range []any{&Command{}, &CommandBatch{}} {

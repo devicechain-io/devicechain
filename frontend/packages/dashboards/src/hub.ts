@@ -11,9 +11,10 @@
 // lifecycle; widgets just hand it a datasource selector and a sink.
 
 import { windowCriteria, type EventWindow } from './event-window';
-import { gql, isForbiddenError, isScopeUnsupportedError, subscribe, type Area, type SubscriptionSink } from '@devicechain/client';
+import { getAuthSessionGeneration, gql, isForbiddenError, isScopeUnsupportedError, resolveAuthToken, subscribe, subscribeAuthSession, type Area, type SubscriptionSink } from '@devicechain/client';
 
 import { ConnectionTracker, type HubConnectionState } from './connection';
+import { BoardRefresh } from './board-refresh';
 import type { HistoryWindow } from './history';
 import {
   ACKNOWLEDGE_ALARM,
@@ -21,17 +22,24 @@ import {
   ALARM_DEVICE_TYPES,
   ALARM_SEVERITY_COUNTS,
   ALARM_TYPE_COUNTS,
-  ALARMS_QUERY,
   CLEAR_ALARM,
   type AlarmAnchorInput,
   type AlarmSearchCriteriaInput,
   type AlarmStreamResult,
 } from './internal/alarm-doc';
+import { readAlarmPages } from './internal/alarm-read';
+import { matchesSchemaRefusal, SchemaFallback } from './internal/schema-fallback';
 import {
   COMMANDS_QUERY,
   CREATE_COMMAND,
 } from './internal/command-doc';
 import { LATEST_LOCATIONS_QUERY } from './internal/location-doc';
+import { readAlarmCycles, readPresenceTransitions, type IncidentPage, type PresenceTransition } from './internal/incident-reads';
+import { readLatestMeasurements, readRawMeasurementValues } from './internal/latest-measurements';
+import { FLEET_LATEST_MEASUREMENT_QUERY } from './internal/fleet-latest-doc';
+import { FleetLatestReader, fleetViewerKey, type FleetLatestOutcome, type FleetLatestRequest, type FleetReadOptions } from './fleet-latest';
+import { fetchMapEntityLocations, fetchMapGeofences, type MapEntityLocations, type MapGeofence } from './map-entities';
+import { DEVICE_INFO_ANCHORS_QUERY, DEVICE_INFO_QUERY } from './internal/device-info-doc';
 import { DEVICE_PRESENCE_QUERY } from './internal/presence-doc';
 import { createLimiter, MEMBER_SEED_CONCURRENCY, SEED_CANCELLED } from './members';
 import type { MemberBucketCriteria, MemberRef, MemberRoster, MemberSeed, MemberSeedPlan, MemberSink, PresenceSink, SeedFailure } from './members';
@@ -50,11 +58,13 @@ import type {
   AnchorTarget,
   CommandRow,
   DatasourceSelector,
+  DeviceInfo,
   DevicePresence,
   LocationSample,
   MeasurementSample,
   SlotBinding,
 } from './types';
+import type { RangeWindow } from './time-range';
 
 const EVENT_AREA: Area = 'event-management';
 const DEVICE_AREA: Area = 'device-management';
@@ -78,7 +88,7 @@ function randomToken(): string {
 const ALARM_RECONCILE_DEBOUNCE_MS = 800;
 const ALARM_POLL_MS = 30_000;
 // devicesByToken takes at most 1000 tokens.
-const ALARM_DEVICE_TYPES_CHUNK = 1000;
+const DEVICE_LOOKUP_CHUNK = 1000;
 
 // Command channel cadence. command-delivery exposes NO subscription, so the control
 // channel is poll-only — but a command's lifecycle (QUEUED→SENT→SUCCESSFUL)
@@ -127,6 +137,8 @@ export interface DeviceResolver {
   // widget availability check: a dashboard references a device by a stable token
   // (ADR-044), and a since-deleted device's token no longer resolves.
   deviceExists(deviceToken: string): Promise<boolean>;
+  /** Return a name from an already loaded device or roster read. */
+  loadedDeviceName?(deviceToken: string): string | undefined;
   // The anchor's members with their names, and the anchor's true size (which can exceed the page
   // the resolver reads). Optional: a resolver without it yields tokens only, and a fleet widget then
   // labels rows by token and cannot report a truncated anchor.
@@ -278,6 +290,18 @@ export type CommandDispatch =
   | { status: 'sent'; token: string }
   | { status: 'rejected'; code: string; reason: string };
 
+// CommandSendOptions are the optional parts of one send.
+//
+// `token` is the command's idempotency key. A caller that may RETRY a send whose answer it never
+// received (the request timed out, the connection dropped after the server accepted it) passes
+// the same token on every attempt of that one submission: the server answers a repeat with the
+// command it already created instead of enqueuing a second one. Omitted, the runtime mints a fresh
+// token, which is right for a genuinely new submission and wrong for a retry. A host that
+// predates this argument ignores it and mints its own, exactly as before.
+export interface CommandSendOptions {
+  token?: string;
+}
+
 // ── Location channel ─────────────────────────────────────────────────────
 //
 // The map widget consumes a fifth surface: where the bound devices ARE. Like the
@@ -345,8 +369,9 @@ export interface WidgetActions {
   // could not be decided at all. OPTIONAL: added after this interface shipped, so a host
   // predating it (or a strictly read-only one) may omit it — a command widget then
   // renders its Send control disabled. `payload` is the request body sent to the device
-  // verbatim (the widget serializes its typed parameter form to JSON).
-  sendCommand?(deviceToken: string, name: string, payload?: string): Promise<CommandDispatch>;
+  // verbatim (the widget serializes its typed parameter form to JSON). `options.token`, when
+  // given, is used as the dispatch token instead of a fresh one (see CommandSendOptions).
+  sendCommand?(deviceToken: string, name: string, payload?: string, options?: CommandSendOptions): Promise<CommandDispatch>;
   // Whether the current viewer holds an authority (e.g. 'alarm:write'). Drives whether
   // an action control renders at all.
   can(authority: string): boolean;
@@ -371,6 +396,11 @@ export interface DashboardHubConfig {
 // is the offline preview implementation. The widget layer depends on THIS interface,
 // not the concrete class, so a host can feed either without widgets knowing which.
 export interface WidgetDataSource {
+  /** Bounded reads for incident review. A source without history can omit them. */
+  readAlarmCycles?(deviceToken: string, window: RangeWindow): Promise<IncidentPage<AlarmRow>>;
+  readPresenceTransitions?(deviceToken: string, window: RangeWindow): Promise<IncidentPage<PresenceTransition>>;
+  /** Optional board refresh and read health for hosts that surface freshness. */
+  readonly boardRefresh?: BoardRefresh;
   subscribeWidget(datasource: DatasourceSelector, sink: WidgetStreamSink): () => void;
   // Bind an alarm widget's scope+filters to a sink; returns a disposer. Delivers
   // whole snapshots (query-then-reconcile), not incremental events. Implemented by
@@ -386,6 +416,10 @@ export interface WidgetDataSource {
   // reports a `location:read` refusal as a snapshot state rather than an error.
   // Implemented by both the live hub and the synthetic preview source.
   subscribeLocations(subscription: LocationSubscription, sink: LocationStreamSink): () => void;
+  /** Optional map layer. Return only entity locations the current viewer can read. */
+  readMapEntityLocations?(): Promise<MapEntityLocations>;
+  /** Optional map layer. Read the selected current geofences under the viewer's own authorization. */
+  readMapGeofences?(tokens: readonly string[]): Promise<readonly MapGeofence[]>;
   // Whether a widget's bound entity still exists. Optimistic + async: a widget renders
   // from its stream immediately, and this resolves separately — only a device selector
   // (or a slot bound to a device) whose token no longer resolves reports false, so the
@@ -394,6 +428,8 @@ export interface WidgetDataSource {
   // OPEN (true) on an inconclusive check, so a device-management blip never falsely marks
   // a live device unavailable.
   isDatasourceAvailable(datasource: DatasourceSelector | undefined): Promise<boolean>;
+  /** Return a display name from previously loaded data, without starting a request. */
+  loadedDeviceName?(deviceToken: string): string | undefined;
   // Whether the platform offers this binding to the viewer at all. False only when the server
   // refuses it as not available to a member limited to part of the tenant (a customer user):
   // an area or asset anchor, whose members are found through the relationship graph such a
@@ -411,6 +447,27 @@ export interface WidgetDataSource {
   // Optional: a source that cannot produce them omits it, and the widget then says so instead of
   // showing a number. Rejects when the read fails.
   bucketMeasurements?(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]>;
+  /** Actual latest readings per name. Bounds select stored events in a historical window. */
+  latestMeasurements?(
+    deviceToken: string,
+    measurements: readonly string[],
+    bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>,
+  ): Promise<MeasurementSample[]>;
+  /** Numeric raw readings for one device and name in a bounded time range. Truncation includes unscanned rows of other names. */
+  rawMeasurementValues?(
+    deviceToken: string,
+    name: string,
+    bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>,
+  ): Promise<{ values: number[]; truncated: boolean }>;
+  // One measurement totalled over the devices of a group, device type or customer the viewer may see
+  // (a fleet total). Never rejects: a refused or failed read is an outcome that says so and
+  // whether asking again can change it. A source asks the server once per question per refresh floor
+  // and one question at a time. Optional: a source with no fleet to read (the synthetic preview, a
+  // recorded run) omits it, and the card then says it cannot total a fleet instead of a number.
+  fleetLatest?(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome>;
+  // Synchronous generation and change notification for sources that serve signed-in viewers.
+  // Change the generation at sign-in, sign-out and tenant switch, before any new viewer lookup.
+  fleetSession?: { getSnapshot: () => number; subscribe: (listener: () => void) => () => void };
   // A fleet widget's roster and live feed: the members the selector resolves to (delivered once),
   // then every member's samples, each tagged with its device. ONE subscription per widget, however
   // many members; the hub shares each member's upstream stream with every other widget on it.
@@ -440,6 +497,10 @@ export interface WidgetDataSource {
   // Optional: a source with no device-state to read (a recorded run) omits it, and the widget then
   // says so rather than draw a status it cannot know.
   subscribePresence?(datasource: DatasourceSelector, sink: PresenceSink): () => void;
+  // Presence for a widget that already resolved its visible roster.
+  subscribeDevicePresence?(tokens: readonly string[], sink: Omit<PresenceSink, 'roster'>): () => void;
+  // Identity and metadata for visible devices. Omitted devices stay unavailable.
+  readDeviceInfo?(tokens: readonly string[], includeAnchors?: boolean): Promise<DeviceInfo[]>;
 }
 
 // One widget's interest in a device stream: the measurement names it wants (an
@@ -463,16 +524,19 @@ interface GroupStream {
 
 // Only a schema refusal of this argument establishes an older server. Merely naming
 // deviceTokens (an authorization or size error, for example) does not.
-function refusesDeviceTokens(err: unknown): boolean {
-  if (Array.isArray(err)) return err.some(refusesDeviceTokens);
-  if (!err || typeof err !== 'object') return false;
-  const e = err as { message?: unknown; errors?: unknown; graphQLErrors?: unknown };
-  if (typeof e.message === 'string' &&
-      /(?:unknown argument ["']deviceTokens["']|argument ["']deviceTokens["'][^\n]*not defined)/i.test(e.message)) return true;
-  return refusesDeviceTokens(e.errors) || refusesDeviceTokens(e.graphQLErrors);
-}
+const DEVICE_TOKENS_REFUSAL = /(?:unknown argument ["']deviceTokens["']|argument ["']deviceTokens["'][^\n]*not defined)/i;
 
 export class DashboardHub implements WidgetDataSource, WidgetActions {
+  private refreshTracker?: BoardRefresh;
+
+  get boardRefresh(): BoardRefresh | undefined {
+    return this.refreshTracker;
+  }
+
+  /** Enable read health before mounting this hub's widgets. */
+  enableBoardRefresh(): BoardRefresh {
+    return this.refreshTracker ??= new BoardRefresh();
+  }
   private readonly resolver: DeviceResolver;
   // The viewer's authorities (for can()); '*' is the superuser wildcard.
   private readonly authorities: ReadonlySet<string>;
@@ -485,7 +549,8 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
   // One entry per distinct device token that has at least one subscriber.
   private readonly streams = new Map<string, DeviceStream>();
   private readonly groups = new Set<GroupStream>();
-  private multiDeviceUnsupported = false;
+  // A subscription can be valid and idle, so learn from refusals before reserving retries.
+  private readonly multiDeviceSchema = new SchemaFallback(false);
   // Live alarm-subscription disposers. The alarm channel isn't ref-counted through
   // `streams` (it holds a poll/debounce/trigger per subscription, not a shared device
   // stream), so its disposers are tracked here for disposeAll() to reach — otherwise an
@@ -680,6 +745,45 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
   // and span read on the same minute boundaries, so a board of them costs one read per question.
   private readonly bucketReads = new Map<string, Promise<MeasurementBucket[]>>();
 
+  // Every fleet total this hub asks goes through ONE reader: identical questions are answered once,
+  // different ones one after another, a request that hangs is aborted, a busy tenant is waited out,
+  // and what it holds belongs to the viewer who asked (fleet-latest.ts).
+  readonly fleetSession = {
+    getSnapshot: () => getAuthSessionGeneration(),
+    subscribe: (listener: () => void) => subscribeAuthSession(listener),
+  };
+
+  private readonly fleetReader = new FleetLatestReader({
+    generation: this.fleetSession.getSnapshot,
+    fetch: async (request, signal, wanted) => {
+      const { kind, token } = request.target;
+      const target = kind === 'group' ? { groupToken: token } : kind === 'deviceType' ? { deviceTypeToken: token } : { customerToken: token };
+      const data = await gql(STATE_AREA, FLEET_LATEST_MEASUREMENT_QUERY, { target, name: request.name, maxAgeSeconds: request.maxAgeSeconds }, { signal, ownsSession: wanted });
+      return data.fleetLatestMeasurement;
+    },
+    viewer: async () => fleetViewerKey(await resolveAuthToken()),
+  });
+
+  fleetLatest(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome> {
+    return this.fleetReader.read(request, options);
+  }
+
+  latestMeasurements(
+    deviceToken: string,
+    measurements: readonly string[],
+    bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>,
+  ): Promise<MeasurementSample[]> {
+    return this.seedLimiter(() => readLatestMeasurements(deviceToken, measurements, bounds));
+  }
+
+  rawMeasurementValues(
+    deviceToken: string,
+    name: string,
+    bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>,
+  ): Promise<{ values: number[]; truncated: boolean }> {
+    return this.seedLimiter(() => readRawMeasurementValues(deviceToken, name, bounds));
+  }
+
   bucketMeasurements(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]> {
     const key = JSON.stringify([datasource, window]);
     let read = this.bucketReads.get(key);
@@ -694,12 +798,31 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
 
   private async readBuckets(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]> {
     const groups = await this.resolveDevices(datasource);
-    const reads = groups.flatMap((g) =>
-      (g.names.size ? [...g.names] : [undefined]).map((name) =>
-        gql(EVENT_AREA, BUCKETED_MEASUREMENTS, { criteria: { deviceToken: g.deviceToken, name, ...window } }),
-      ),
-    );
-    return (await Promise.all(reads)).flatMap((r) => r.bucketedMeasurements);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    try {
+      const reads = groups.flatMap((g) =>
+        (g.names.size ? [...g.names] : [undefined]).map((name) =>
+          this.seedLimiter(
+            () => gql(EVENT_AREA, BUCKETED_MEASUREMENTS, { criteria: { deviceToken: g.deviceToken, name, ...window } }, { signal }),
+            () => signal.aborted,
+          ),
+        ),
+      );
+      return (await Promise.all(reads)).flatMap((r) => r.bucketedMeasurements);
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+    }
+  }
+
+  readAlarmCycles(deviceToken: string, window: RangeWindow): Promise<IncidentPage<AlarmRow>> {
+    return readAlarmCycles(deviceToken, window);
+  }
+
+  readPresenceTransitions(deviceToken: string, window: RangeWindow): Promise<IncidentPage<PresenceTransition>> {
+    return readPresenceTransitions(deviceToken, window);
   }
 
   // subscribeAlarms binds an alarm widget's scope+filters to a sink and returns a
@@ -719,9 +842,11 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     // Monotonic generation: only the newest reconcile's result may be emitted, so a
     // slow query that resolves after a newer one can't overwrite fresher rows.
     let generation = 0;
+    let freshness: ReturnType<BoardRefresh['watch']> | undefined;
 
     const dispose = (): void => {
       disposed = true;
+      freshness?.dispose();
       if (debounce) clearTimeout(debounce);
       if (poll) clearInterval(poll);
       unsubscribe?.();
@@ -734,10 +859,14 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       const gen = ++generation;
       this.queryAlarms(subscription, scope)
         .then((snapshot) => {
-          if (!disposed && gen === generation) sink.next(snapshot);
+          if (disposed || gen !== generation) return;
+          freshness?.settle('ready');
+          sink.next(snapshot);
         })
         .catch((err) => {
-          if (!disposed && gen === generation) sink.error?.(err);
+          if (disposed || gen !== generation) return;
+          freshness?.settle(isForbiddenError(err) ? 'unavailable' : 'failed');
+          sink.error?.(err);
         });
     };
 
@@ -779,6 +908,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
           handle.release();
           closeSocket();
         };
+        freshness = this.boardRefresh?.watch(() => reconcile(scope));
         poll = setInterval(() => reconcile(scope), ALARM_POLL_MS);
         // Register a reconcile trigger so an ack/clear (via the action seam) refreshes
         // this widget immediately, not on the next poll tick.
@@ -869,9 +999,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       deviceType: sub.deviceType ?? null,
       ...windowCriteria(sub.window, Date.now()),
     } satisfies Partial<AlarmSearchCriteriaInput>;
-    const pages = await Promise.all(
-      originators.map((o) => gql(DEVICE_AREA, ALARMS_QUERY, { criteria: { ...base, ...o } })),
-    );
+    const pages = await readAlarmPages(originators.map((o) => ({ ...base, ...o })));
     const byToken = new Map<string, AlarmRow>();
     let total = 0;
     for (const page of pages) {
@@ -882,7 +1010,15 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       .sort((a, b) => (b.raisedTime ?? '').localeCompare(a.raisedTime ?? ''))
       .slice(0, sub.pageSize);
     if (sub.enrichDeviceType === true) alarms = await this.withDeviceTypes(alarms);
-    return { alarms, total };
+    return {
+      alarms: alarms.map((row) => {
+        const name = row.originatorType === 'device' && row.originatorToken
+          ? row.originatorName ?? this.loadedDeviceName(row.originatorToken)
+          : undefined;
+        return name ? { ...row, originatorName: name } : row;
+      }),
+      total,
+    };
   }
 
   // Each device's type, for the lifetime of the hub: a device's type is fixed for a viewing session,
@@ -890,7 +1026,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
   // tokens (the server takes 1000), never one per alarm. A failed read leaves those rows with no
   // `deviceType` (unknown, so a grouping widget lists them under All only) instead of failing the
   // whole alarm table, and is retried on the next reconcile because a failure is not cached.
-  private readonly alarmDeviceTypes = new Map<string, AlarmDeviceType>();
+  private readonly alarmDeviceTypes = new Map<string, { deviceType: AlarmDeviceType; name?: string | null }>();
 
   private async withDeviceTypes(rows: AlarmRow[]): Promise<AlarmRow[]> {
     const missing = [
@@ -900,18 +1036,18 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
           .map((r) => r.originatorToken as string),
       ),
     ];
-    for (let i = 0; i < missing.length; i += ALARM_DEVICE_TYPES_CHUNK) {
+    for (let i = 0; i < missing.length; i += DEVICE_LOOKUP_CHUNK) {
       try {
-        const r = await gql(DEVICE_AREA, ALARM_DEVICE_TYPES, { tokens: missing.slice(i, i + ALARM_DEVICE_TYPES_CHUNK) });
-        for (const d of r.devicesByToken) this.alarmDeviceTypes.set(d.token, d.deviceType);
+        const r = await gql(DEVICE_AREA, ALARM_DEVICE_TYPES, { tokens: missing.slice(i, i + DEVICE_LOOKUP_CHUNK) });
+        for (const d of r.devicesByToken) this.alarmDeviceTypes.set(d.token, d);
       } catch {
         // rows stay unresolved; see above
       }
     }
     return rows.map((r) => {
       if (r.originatorType !== 'device' || !r.originatorToken) return { ...r, deviceType: null };
-      const deviceType = this.alarmDeviceTypes.get(r.originatorToken);
-      return deviceType ? { ...r, deviceType } : r;
+      const device = this.alarmDeviceTypes.get(r.originatorToken);
+      return device ? { ...r, deviceType: device.deviceType } : r;
     });
   }
 
@@ -930,9 +1066,11 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     // Monotonic generation: a slow poll that resolves after a newer one can't overwrite
     // fresher rows.
     let generation = 0;
+    let freshness: ReturnType<BoardRefresh['watch']> | undefined;
 
     const dispose = (): void => {
       disposed = true;
+      freshness?.dispose();
       if (poll) clearInterval(poll);
       if (reconciler) this.commandReconcilers.delete(reconciler);
       this.commandDisposers.delete(dispose);
@@ -943,10 +1081,14 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       const gen = ++generation;
       this.queryCommands(subscription, deviceToken)
         .then((snapshot) => {
-          if (!disposed && gen === generation) sink.next(snapshot);
+          if (disposed || gen !== generation) return;
+          freshness?.settle('ready');
+          sink.next(snapshot);
         })
         .catch((err) => {
-          if (!disposed && gen === generation) sink.error?.(err);
+          if (disposed || gen !== generation) return;
+          freshness?.settle(isForbiddenError(err) ? 'unavailable' : 'failed');
+          sink.error?.(err);
         });
     };
 
@@ -961,6 +1103,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
           sink.next({ deviceToken: null, commands: [], total: 0 });
           return;
         }
+        freshness = this.boardRefresh?.watch(reconcile);
         poll = setInterval(reconcile, COMMAND_POLL_MS);
         reconciler = reconcile;
         this.commandReconcilers.add(reconciler);
@@ -1005,6 +1148,17 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
 
   // ── Location channel ─────────────────────────────────────────────────────
 
+  async readMapEntityLocations(): Promise<MapEntityLocations> {
+    if (!this.can('location:installed:read') && !this.can('location:read')) {
+      return { locations: [], status: 'forbidden' };
+    }
+    return fetchMapEntityLocations();
+  }
+
+  async readMapGeofences(tokens: readonly string[]): Promise<readonly MapGeofence[]> {
+    return tokens.length > 0 && this.can('device:read') ? fetchMapGeofences(tokens) : [];
+  }
+
   // subscribeLocations binds a map widget's selector to a sink and returns a disposer.
   // Poll-only (device-state has no location subscription): resolve the bound devices
   // once, then re-read their last-known positions on an interval. Scope resolution is
@@ -1017,9 +1171,11 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     // Monotonic generation: a slow poll that resolves after a newer one can't overwrite
     // fresher positions.
     let generation = 0;
+    let freshness: ReturnType<BoardRefresh['watch']> | undefined;
 
     const dispose = (): void => {
       disposed = true;
+      freshness?.dispose();
       if (poll) clearInterval(poll);
       this.locationDisposers.delete(dispose);
     };
@@ -1029,10 +1185,14 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       const gen = ++generation;
       this.queryLocations(deviceTokens)
         .then((snapshot) => {
-          if (!disposed && gen === generation) sink.next(snapshot);
+          if (disposed || gen !== generation) return;
+          freshness?.settle(snapshot.kind === 'forbidden' ? 'unavailable' : 'ready');
+          sink.next(snapshot);
         })
         .catch((err) => {
-          if (!disposed && gen === generation) sink.error?.(err);
+          if (disposed || gen !== generation) return;
+          freshness?.settle('failed');
+          sink.error?.(err);
         });
     };
 
@@ -1048,6 +1208,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
           sink.next({ kind: 'positions', deviceTokens: [], locations: [] });
           return;
         }
+        freshness = this.boardRefresh?.watch(reconcile);
         poll = setInterval(reconcile, LOCATION_POLL_MS);
         reconcile(); // initial load
       })
@@ -1099,12 +1260,23 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
   // and every other failure stays an error, as for the location channel. A slow read that lands after
   // a newer one is dropped, so an old answer never overwrites a fresher one.
   subscribePresence(datasource: DatasourceSelector, sink: PresenceSink): () => void {
+    return this.pollPresence(this.resolveRoster(datasource).then(({ roster }) => roster), sink);
+  }
+
+  subscribeDevicePresence(tokens: readonly string[], sink: Omit<PresenceSink, 'roster'>): () => void {
+    const members = [...new Set(tokens)].map((token) => ({ token, name: null }));
+    return this.pollPresence(Promise.resolve({ members, total: members.length, unbound: false }), sink);
+  }
+
+  private pollPresence(pending: Promise<MemberRoster>, sink: Omit<PresenceSink, 'roster'> & Partial<Pick<PresenceSink, 'roster'>>): () => void {
     let disposed = false;
     let poll: ReturnType<typeof setInterval> | undefined;
     let shown: (() => void) | undefined;
     let generation = 0;
+    let freshness: ReturnType<BoardRefresh['watch']> | undefined;
     const dispose = (): void => {
       disposed = true;
+      freshness?.dispose();
       if (poll) clearInterval(poll);
       if (shown) document.removeEventListener('visibilitychange', shown);
       this.presenceDisposers.delete(dispose);
@@ -1115,20 +1287,23 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       const gen = ++generation;
       this.queryPresence(tokens).then(
         (states) => {
-          if (!disposed && gen === generation) sink.next(states);
+          if (disposed || gen !== generation) return;
+          freshness?.settle('ready');
+          sink.next(states);
         },
         (err) => {
           if (disposed || gen !== generation) return;
+          freshness?.settle(isForbiddenError(err) ? 'unavailable' : 'failed');
           if (isForbiddenError(err)) sink.forbidden?.();
           else sink.error?.(err);
         },
       );
     };
 
-    this.resolveRoster(datasource).then(
-      ({ roster }) => {
+    pending.then(
+      (roster) => {
         if (disposed) return;
-        sink.roster(roster);
+        sink.roster?.(roster);
         const tokens = roster.members.map((m) => m.token);
         if (tokens.length === 0) {
           sink.next([]);
@@ -1137,6 +1312,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
         // A hidden tab reads nothing: nobody is looking, and a board left open in a background tab
         // would otherwise poll device-state for as long as the browser lives. Shown again, it reads at
         // once rather than drawing the snapshot it last had until the next tick.
+        freshness = this.boardRefresh?.watch(() => reconcile(tokens));
         const hidden = (): boolean => typeof document !== 'undefined' && document.hidden;
         poll = setInterval(() => {
           if (!hidden()) reconcile(tokens);
@@ -1163,6 +1339,31 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     for (let i = 0; i < tokens.length; i += PRESENCE_CHUNK) chunks.push(tokens.slice(i, i + PRESENCE_CHUNK));
     const reads = await Promise.all(chunks.map((deviceTokens) => gql(STATE_AREA, DEVICE_PRESENCE_QUERY, { deviceTokens })));
     return reads.flatMap((r) => r.deviceStatesByDeviceToken);
+  }
+
+  async readDeviceInfo(tokens: readonly string[], includeAnchors = false): Promise<DeviceInfo[]> {
+    const unique = [...new Set(tokens)];
+    const reads: Array<Promise<DeviceInfo[]>> = [];
+    for (let i = 0; i < unique.length; i += DEVICE_LOOKUP_CHUNK) {
+      const page = unique.slice(i, i + DEVICE_LOOKUP_CHUNK);
+      const requested = new Set(page);
+      reads.push(gql(DEVICE_AREA, DEVICE_INFO_QUERY, { tokens: page }).then(async ({ devicesByToken }) => {
+        const visible = devicesByToken.filter((row) => requested.has(row.token));
+        if (!includeAnchors || visible.length === 0) return visible;
+        try {
+          const result = await gql(DEVICE_AREA, DEVICE_INFO_ANCHORS_QUERY, { deviceTokens: visible.map((row) => row.token) });
+          const byDevice = new Map(result.deviceScopeAnchors.map((row) => [row.deviceToken, row.anchors]));
+          return visible.map((row) => {
+            const values = byDevice.get(row.token);
+            return { ...row, anchors: values ? { status: 'ready', values } : { status: 'failed' } };
+          });
+        } catch (error) {
+          const status = isForbiddenError(error) ? 'forbidden' : 'failed';
+          return visible.map((row) => ({ ...row, anchors: { status } }));
+        }
+      }));
+    }
+    return (await Promise.all(reads)).flat();
   }
 
   // ── WidgetActions (the write seam) ───────────────────────────────────────
@@ -1196,8 +1397,11 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
   // created in that case, so the open command widgets are NOT reconciled — a re-poll
   // would only re-render the same history and make a refused send look like it did
   // something.
-  async sendCommand(deviceToken: string, name: string, payload?: string): Promise<CommandDispatch> {
-    const token = randomToken();
+  //
+  // A caller-supplied token (options.token) is the retry of one submission: the server returns
+  // the command it already created under that token rather than enqueuing another.
+  async sendCommand(deviceToken: string, name: string, payload?: string, options?: CommandSendOptions): Promise<CommandDispatch> {
+    const token = options?.token || randomToken();
     const result = await gql(COMMAND_AREA, CREATE_COMMAND, {
       request: { token, deviceToken, name, payload: payload ?? null },
     });
@@ -1279,6 +1483,10 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     } catch {
       return true;
     }
+  }
+
+  loadedDeviceName(deviceToken: string): string | undefined {
+    return this.resolver.loadedDeviceName?.(deviceToken) ?? this.alarmDeviceTypes.get(deviceToken)?.name ?? undefined;
   }
 
   // isDatasourceSupported reports whether the viewer is offered the binding at all: false only
@@ -1369,7 +1577,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     sink: WidgetStreamSink,
     grouped: boolean,
   ): Array<() => void> {
-    if (!grouped || this.multiDeviceUnsupported) {
+    if (!grouped) {
       return devices.map((d) => this.attach(d.deviceToken, d.names, sink));
     }
     const missing = [...new Set(devices.map((d) => d.deviceToken))].filter((t) => !this.streams.has(t));
@@ -1390,11 +1598,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       pending.push(group);
     }
     const detachers = devices.map((d) => this.attach(d.deviceToken, d.names, sink));
-    for (const group of pending) {
-      // An earlier chunk can have refused synchronously.
-      if (this.multiDeviceUnsupported) this.fallbackGroup(group);
-      else this.openGroup(group);
-    }
+    for (const group of pending) this.openGroup(group);
     return detachers;
   }
 
@@ -1416,10 +1620,12 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     let operationOpen = true;
     let up = true;
     let ended = 0;
+    let attempt: ReturnType<SchemaFallback['begin']>;
     let reopen: ReturnType<typeof setTimeout> | undefined;
     const closeOperation = (): void => {
       if (!operationOpen) return;
       operationOpen = false;
+      attempt?.finish();
       clearTimeout(reopen);
       closeSocket?.();
     };
@@ -1435,18 +1641,25 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       }
     };
     const open = (): void => {
+      attempt = this.multiDeviceSchema.begin({ canStayIdle: true });
+      if (!attempt) {
+        this.fallbackGroup(group);
+        return;
+      }
       closeSocket = subscribe(EVENT_AREA, MEASUREMENT_STREAM_MULTI, variables, adapter);
       if (!operationOpen) closeSocket(); // synchronous refusal, including on reopen
     };
+    const fallBackIfRefused = (err: unknown): boolean => {
+      if (!operationOpen || !matchesSchemaRefusal(err, DEVICE_TOKENS_REFUSAL)) return false;
+      attempt?.refused();
+      this.fallbackGroup(group);
+      return true;
+    };
     const adapter: SubscriptionSink<MeasurementStreamResult> = {
-      errors: (errs) => {
-        if (operationOpen && refusesDeviceTokens({ errors: errs })) {
-          this.multiDeviceUnsupported = true;
-          this.fallbackGroup(group);
-        }
-      },
+      errors: (errs) => { fallBackIfRefused(errs); },
       next: (data) => {
         if (!operationOpen) return;
+        attempt?.supported();
         ended = 0;
         const sample = data.measurementStream;
         const stream = group.members.get(sample.deviceToken);
@@ -1463,6 +1676,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       },
       complete: () => {
         // Same reopen rules as the per-device operation: never revive sign-out or teardown.
+        attempt?.finish();
         if (!operationOpen || !up) return;
         closeSocket?.();
         reopen = setTimeout(() => {
@@ -1472,11 +1686,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       },
       error: (err) => {
         if (!operationOpen) return;
-        if (refusesDeviceTokens(err)) {
-          this.multiDeviceUnsupported = true;
-          this.fallbackGroup(group);
-          return;
-        }
+        if (fallBackIfRefused(err)) return;
         closeOperation();
         // Evict with the same identity guard as ensureStream. Keep the shared connection
         // handle until EVERY member detaches, even after a fatal socket close.

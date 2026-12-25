@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useToast } from '@/components/ui/toast';
+import { ListFilters } from '@/components/ui/list-filters';
 import { PageShell } from '@/components/ui/page-shell';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Pagination } from '@/components/ui/pagination';
@@ -108,8 +109,10 @@ function Inbox() {
         {PROPOSAL_AREAS.map(value => <Button key={value} role="tab" aria-selected={area === value}
           variant={area === value ? 'default' : 'outline'} onClick={() => setArea(value)}>{t(value === COMMAND_PROPOSAL_AREA ? 'commandsTab' : 'alarmsTab')}</Button>)}
       </div>
-      <Combobox value={state} allowClear={false} aria-label={t('state')} options={STATES.map(value => ({ value, label: t(value) }))}
-        onChange={value => { setState(value as AgentProposalState); setPageNumber(1); }} />
+      <ListFilters values={[state !== 'PROPOSED']}>
+        <Combobox value={state} allowClear={false} aria-label={t('state')} options={STATES.map(value => ({ value, label: t(value) }))}
+          onChange={value => { setState(value as AgentProposalState); setPageNumber(1); }} />
+      </ListFilters>
       {loading ? <LoadingState description={t('loading')} /> : error ? <ErrorState description={error} />
         : !data?.results.length ? <EmptyState description={t('empty')} /> : <>
           <DataTable><DataTableHead>

@@ -82,6 +82,7 @@ export interface VersionHistorySheetProps {
   token: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onCloseAutoFocus?: (event: Event) => void;
   // The definition that will be frozen: the last SAVED one, paired with the
   // expectedUpdatedAt below. Forwarded to publishDashboard, which validates it.
   saved: DashboardDefinition;
@@ -115,6 +116,7 @@ export function VersionHistorySheet({
   token,
   open,
   onOpenChange,
+  onCloseAutoFocus,
   saved,
   dirty,
   saving,
@@ -128,7 +130,7 @@ export function VersionHistorySheet({
   const { t } = useTranslation(['dashboards', 'common']);
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-2xl">
+      <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-2xl" onCloseAutoFocus={onCloseAutoFocus}>
         <SheetHeader className="mb-6">
           <SheetTitle>{t('versionHistoryTitle')}</SheetTitle>
           <SheetDescription>{t('versionHistoryDescription')}</SheetDescription>

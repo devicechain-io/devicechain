@@ -9,10 +9,11 @@
 import i18next from 'eslint-plugin-i18next';
 import i18nextDefaults from 'eslint-plugin-i18next/lib/options/defaults.js';
 import babelParser from '@babel/eslint-parser';
+import { nativeControlRules } from '../../eslint.native-controls.js';
 
 // The rule REPLACES (does not merge) an option list it is given, so extend the plugin's own
 // defaults rather than hand-copying them.
-const EXTRA_ATTRS = ['type', 'spellCheck', 'rel', 'target', 'role', 'data-testid', 'data-state'];
+const EXTRA_ATTRS = ['type', 'spellCheck', 'rel', 'target', 'role', 'data-testid', 'data-state', 'className', 'aria-keyshortcuts'];
 
 export default [
   {
@@ -42,4 +43,9 @@ export default [
       ],
     },
   },
+  ...nativeControlRules(['src/**/*.{ts,tsx}', 'fixtures/**/*.{ts,tsx}'], {
+    components: ['src/components/ui/**/*.{ts,tsx}'],
+    // The opt-in 3D prototype is exercised by Widget Lab's scene bench.
+    harnesses: ['src/scene3d/index.tsx'],
+  }),
 ];

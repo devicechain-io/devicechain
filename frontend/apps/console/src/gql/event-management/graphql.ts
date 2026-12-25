@@ -92,7 +92,10 @@ export type EventSearchCriteria = {
    * An empty count-free page has pageEnd = pageStart - 1 and hasMore false.
    */
   includeTotal?: boolean | null | undefined;
-  /** Page to return, starting at 1; values below 1 are treated as 1. */
+  /**
+   * Page to return in page-number mode, starting at 1. Values below 1 are treated as 1.
+   * stateChangeEvents ignores this value when after is supplied.
+   */
   pageNumber: number;
   /** Results per page. Values below 1 become 100; values above 1000 are capped at 1000. */
   pageSize: number;
@@ -289,6 +292,13 @@ export type HourlyMeasurementCountsQueryVariables = Exact<{
 
 
 export type HourlyMeasurementCountsQuery = { bucketedMeasurements: Array<{ bucketStart: string, count: number }> };
+
+export type DeviceReadingTrendsQueryVariables = Exact<{
+  criteria: MeasurementAggregationCriteria;
+}>;
+
+
+export type DeviceReadingTrendsQuery = { bucketedMeasurements: Array<{ name: string, bucketStart: string, avg: number | null }> };
 
 export type FailedEventsQueryVariables = Exact<{
   criteria: FailedEventSearchCriteria;
@@ -505,6 +515,15 @@ export const HourlyMeasurementCountsDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<HourlyMeasurementCountsQuery, HourlyMeasurementCountsQueryVariables>;
+export const DeviceReadingTrendsDocument = new TypedDocumentString(`
+    query DeviceReadingTrends($criteria: MeasurementAggregationCriteria!) {
+  bucketedMeasurements(criteria: $criteria) {
+    name
+    bucketStart
+    avg
+  }
+}
+    `) as unknown as TypedDocumentString<DeviceReadingTrendsQuery, DeviceReadingTrendsQueryVariables>;
 export const FailedEventsDocument = new TypedDocumentString(`
     query FailedEvents($criteria: FailedEventSearchCriteria!) {
   failedEvents(criteria: $criteria) {

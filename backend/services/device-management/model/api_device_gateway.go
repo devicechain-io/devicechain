@@ -46,21 +46,17 @@ func gatewayHasChildren(n int64) error {
 	return fmt.Errorf("%w (%d device(s))", ErrGatewayHasChildren, n)
 }
 
-// readLockedDevices reads the devices named by tokens on tx, locking the rows in id order so two
-// concurrent gateway writes (an assignment and a delete, or two assignments touching the same
-// pair) cannot interleave. The lock is a no-op on the SQLite test harness (see ReplaceDevice).
-// Tokens that name nothing in the tenant are simply absent from the result.
-func readLockedDevices(tx *gorm.DB, tokens ...string) (map[string]*Device, error) {
-	var found []*Device
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("token IN ?", tokens).Order("id ASC").Find(&found).Error; err != nil {
+// A writer holding an earmark must yield even on the first device.
+func readLockedDevice(tx *gorm.DB, token string, parentHeld bool) (*Device, error) {
+	lock := clause.Locking{Strength: unitLockStrength}
+	if parentHeld {
+		lock.Options = "NOWAIT"
+	}
+	var d Device
+	if err := tx.Clauses(lock).Where("token = ?", token).First(&d).Error; err != nil {
 		return nil, err
 	}
-	out := make(map[string]*Device, len(found))
-	for _, d := range found {
-		out[d.Token] = d
-	}
-	return out, nil
+	return &d, nil
 }
 
 // checkGatewayPair applies the assignment rules to (child, gateway), both read on tx. A device
@@ -91,20 +87,16 @@ func checkGatewayPair(tx *gorm.DB, child, gateway *Device) error {
 // not itself be behind a gateway. It reads the gateway LOCKED on the create's transaction (see
 // CreateDevice), so neither an assignment nor a delete of the gateway can land between the check
 // and the insert.
-func gatewayForNewDevice(tx *gorm.DB, token string, gatewayToken *string) (*uint, error) {
+func gatewayForNewDevice(tx *gorm.DB, token string, gatewayToken *string, parentHeld bool) (*uint, error) {
 	if gatewayToken == nil || *gatewayToken == "" {
 		return nil, nil
 	}
 	if *gatewayToken == token {
 		return nil, ErrGatewayIsSelf
 	}
-	devices, err := readLockedDevices(tx, *gatewayToken)
+	gateway, err := readLockedDevice(tx, *gatewayToken, parentHeld)
 	if err != nil {
 		return nil, err
-	}
-	gateway := devices[*gatewayToken]
-	if gateway == nil {
-		return nil, gorm.ErrRecordNotFound
 	}
 	if gateway.GatewayId != nil {
 		return nil, ErrGatewayHasGateway
@@ -125,18 +117,34 @@ func gatewayForNewDevice(tx *gorm.DB, token string, gatewayToken *string) (*uint
 // evicted on every replica, and the gateway's live session is not touched (its grant never
 // named a child). The device's other writes (credentials, sessions) are left alone.
 func (api *Api) AssignDeviceGateway(ctx context.Context, deviceToken, gatewayToken string) (*Device, error) {
+	if deviceToken == gatewayToken {
+		return nil, ErrGatewayIsSelf
+	}
+	db := api.RDB.DB(ctx)
+	// Resolve once so a rollback cannot redirect an assignment to a
+	// recreated child or gateway. Recheck both tokens under the locks.
+	var pair []Device
+	if err := db.Select("id", "token").Where("token IN ?", []string{deviceToken, gatewayToken}).Order("id").Find(&pair).Error; err != nil {
+		return nil, err
+	}
+	if len(pair) != 2 {
+		return nil, gorm.ErrRecordNotFound
+	}
 	var child *Device
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if deviceToken == gatewayToken {
-			return ErrGatewayIsSelf
-		}
-		devices, err := readLockedDevices(tx, deviceToken, gatewayToken)
+	err := unitTransaction(db, func(tx *gorm.DB) error {
+		c, err := rdb.LockPinned[Device](tx, pair[0].ID, unitLockStrength)
 		if err != nil {
 			return err
 		}
-		c, g := devices[deviceToken], devices[gatewayToken]
-		if c == nil || g == nil {
-			return gorm.ErrRecordNotFound
+		g := new(Device)
+		if err := tx.Clauses(clause.Locking{Strength: unitLockStrength, Options: "NOWAIT"}).First(g, pair[1].ID).Error; err != nil {
+			return err
+		}
+		if c.Token != pair[0].Token || g.Token != pair[1].Token {
+			return rdb.NewStaleWriteError("device")
+		}
+		if g.Token == deviceToken {
+			c, g = g, c
 		}
 		if err := checkGatewayPair(tx, c, g); err != nil {
 			return err
@@ -164,13 +172,9 @@ func (api *Api) AssignDeviceGateway(ctx context.Context, deviceToken, gatewayTok
 func (api *Api) ClearDeviceGateway(ctx context.Context, deviceToken string) (*Device, error) {
 	var child *Device
 	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		devices, err := readLockedDevices(tx, deviceToken)
+		c, err := readLockedDevice(tx, deviceToken, false)
 		if err != nil {
 			return err
-		}
-		c := devices[deviceToken]
-		if c == nil {
-			return gorm.ErrRecordNotFound
 		}
 		if c.GatewayId != nil {
 			if err := tx.Model(c).Update("gateway_id", nil).Error; err != nil {
@@ -221,6 +225,9 @@ func (api *Api) DeviceGateway(ctx context.Context, device *Device) (*Device, err
 	if err != nil {
 		return nil, err
 	}
+	if err := loadESIM(api.RDB.DB(ctx), &gateway); err != nil {
+		return nil, err
+	}
 	return &gateway, nil
 }
 
@@ -246,6 +253,9 @@ func (api *Api) deviceChildrenOf(ctx context.Context, gatewayId uint, pagination
 	if db.Error != nil {
 		return nil, db.Error
 	}
+	if err := loadDevicePageESIM(api.RDB.DB(ctx), results); err != nil {
+		return nil, err
+	}
 	return &DeviceSearchResults{Results: results, Pagination: pag}, nil
 }
 
@@ -254,9 +264,7 @@ func (api *Api) deviceChildrenOf(ctx context.Context, gatewayId uint, pagination
 // is committing at this moment is either seen by the count or blocked until the delete is done
 // (and then finds no gateway).
 func refuseDeleteOfGateway(tx *gorm.DB, id uint) error {
-	var locked Device
-	if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("id = ?", id).First(&locked).Error; err != nil {
+	if _, err := rdb.LockPinned[Device](tx.Unscoped(), id, "UPDATE"); err != nil {
 		return err
 	}
 	var children int64

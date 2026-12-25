@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,13 +25,29 @@ const EnvSnapshotScalePreview = "DC_FLEET_SNAPSHOT_SCALE_PREVIEW"
 // SnapshotScalePreviewEnabled reads the opt-in. Any value but "", "false" or "true"
 // refuses to start, so a typo never decides the question either way.
 func SnapshotScalePreviewEnabled(getenv func(string) string) (bool, error) {
-	switch getenv(EnvSnapshotScalePreview) {
+	return fleetPreviewEnabled(getenv, EnvSnapshotScalePreview)
+}
+
+// ConfigureFleetStriping controls only new reservations. Enable this only
+// after every replica runs this release. Each striped reservation reads the pod
+// inventory again before it commits to the format, but a read is not a fence: a
+// predecessor pod that starts after it, or a predecessor process that still has
+// database access without a pod, is not seen. It would read zero from the
+// legacy counters of a striped operation.
+func (api *Api) ConfigureFleetStriping(getenv func(string) string) error {
+	enabled, err := fleetPreviewEnabled(getenv, "DC_FLEET_STRIPED_ACCOUNTING")
+	api.stripeNewPlans = enabled
+	return err
+}
+
+func fleetPreviewEnabled(getenv func(string) string, key string) (bool, error) {
+	switch getenv(key) {
 	case "", "false":
 		return false, nil
 	case "true":
 		return true, nil
 	default:
-		return false, fmt.Errorf("%s must be true or false", EnvSnapshotScalePreview)
+		return false, fmt.Errorf("%s must be true or false", key)
 	}
 }
 
@@ -84,6 +102,44 @@ type snapshotScaleCensus struct {
 	// published is the lease this census last stored. When the cell no longer holds
 	// it (a reader closed it at expiry), the clean run it extended is over.
 	published *snapshotLease
+	// members is the membership of the clean read that last opened or renewed the
+	// lease, in that lease's generation. It only schedules work (fleetScaleMode pins
+	// it to a pass); the lease alone grants authority.
+	members atomic.Pointer[snapshotScaleMembers]
+}
+
+// snapshotScaleMembers is one clean census's participating replicas: the distinct UIDs
+// of every pod that is not finished, this replica's own included, sorted. A pod may be
+// listed once per writer container; every container was validated before it is folded.
+type snapshotScaleMembers struct {
+	gen  uint64
+	self string
+	uids []string
+}
+
+func (m *snapshotScaleMembers) ConvergedPods() (string, []string, bool) {
+	return m.self, m.uids, true
+}
+
+// snapshotScaleMembership folds a clean read into its participating pod UIDs, or nil
+// when a pod has no UID: an unusable view leaves selection on the whole wave.
+func snapshotScaleMembership(self string, pods []SnapshotScalePod) []string {
+	var uids []string
+	for _, p := range pods {
+		if p.Finished {
+			continue
+		}
+		if p.UID == "" {
+			return nil
+		}
+		uids = append(uids, p.UID)
+	}
+	slices.Sort(uids)
+	uids = slices.Compact(uids)
+	if !slices.Contains(uids, self) {
+		return nil
+	}
+	return uids
 }
 
 // observe judges one census whose read started at started. A failed or slow read, a
@@ -117,6 +173,9 @@ func (c *snapshotScaleCensus) observe(started time.Time, pods []SnapshotScalePod
 	if started.Sub(c.cleanSince) < snapshotScaleSettle {
 		return
 	}
+	// The membership is built before the final clock reading, so the sort it costs never
+	// sits between that reading and the publish it judges.
+	uids := snapshotScaleMembership(c.self, pods)
 	// Renew only from the very lease judged live above, or open from a closed one, judged
 	// again on a fresh clock reading: this goroutine may have stalled since the first.
 	at := c.now()
@@ -124,14 +183,31 @@ func (c *snapshotScaleCensus) observe(started time.Time, pods []SnapshotScalePod
 		c.closeLocked()
 		return
 	}
+	// The membership is stored before the lease it belongs to, in the generation
+	// publish keeps: a pass that sees the lease open finds its own read's members,
+	// and a publish that fails closes into a new generation that ignores them.
+	if uids != nil {
+		c.members.Store(&snapshotScaleMembers{gen: cur.gen, self: c.self, uids: uids})
+	} else {
+		c.members.Store(nil)
+	}
 	if c.published = c.lease.publish(cur, at, started.Add(snapshotScaleLease)); c.published == nil {
 		c.closeLocked()
 	}
 }
 
+// postingMembers returns the membership stored for lease l's generation, or nil.
+func (c *snapshotScaleCensus) postingMembers(l snapshotLease) fleetPostingInventory {
+	if m := c.members.Load(); m != nil && m.gen == l.gen {
+		return m
+	}
+	return nil
+}
+
 func (c *snapshotScaleCensus) closeLocked() {
 	c.cleanSince, c.lastClean = time.Time{}, time.Time{}
 	c.published = nil
+	c.members.Store(nil)
 	c.lease.close()
 }
 
@@ -157,6 +233,29 @@ func snapshotScaleClean(self string, pods []SnapshotScalePod) bool {
 		}
 	}
 	return true
+}
+
+// confirm reads the inventory again, now, and reports whether activation still stands
+// against it. The lease alone may rest on a read up to snapshotScaleLease old. It never
+// opens or renews anything, so it cannot disturb the periodic census; a read that sees
+// another build withdraws activation at once. A read that failed decides only the caller:
+// a cancelled request must not close activation for everyone.
+func (c *snapshotScaleCensus) confirm(ctx context.Context) bool {
+	if c == nil || c.inventory == nil {
+		return false
+	}
+	started := c.now()
+	readCtx, cancel := context.WithTimeout(ctx, snapshotScaleReadBound)
+	defer cancel()
+	pods, err := c.inventory(readCtx)
+	if err != nil || c.now().Sub(started) > snapshotScaleReadBound {
+		return false
+	}
+	if !snapshotScaleClean(c.self, pods) {
+		c.withdraw()
+		return false
+	}
+	return c.activated()
 }
 
 func (c *snapshotScaleCensus) activated() bool {

@@ -39,6 +39,8 @@ curl -s https://docs.devicechain.io/schema/device-management.graphql
 
 ## Endpoints {#endpoints}
 
+Request `tenantName` alongside `tenant` in the user-management membership list returned by password sign-in, MFA verification, SSO, invitation acceptance, or `identityMemberships`. Use the name for display and keep `tenant` as the ID passed to `selectTenant`. A null name means the tenant is unnamed, missing, inactive, or unavailable to the current sign-in. Use the ID as the display fallback. Call `identityMemberships` again to read a renamed tenant’s current name.
+
 The console and dashboard viewer recover from an authenticated HTTP 401 with one forced
 tenant-token refresh and one replay of the same operation. A refused refresh or a second 401
 ends that session. A refresh that fails transiently (no response, a 5xx or a 429) fails the
@@ -67,9 +69,9 @@ the request reaches that service's own `/graphql`. Every endpoint below is there
 | `notification-management` | notification channels and policies |
 | `update-management` | over-the-air updates: the artifact catalogue, device assignments and group rollouts. The `default` and `full` profiles include the area; deployments using `telemetry` or `ingest-only` must opt in (see below) |
 | `ai-inference` | a single call, `inferRuleCandidate`, backing natural-language rule authoring — present only when the optional inference service is enabled |
-| `automation` | Preview. When the area is deployed, `/api/automation/graphql` serves declared intents, shadow evaluations, configuration counts and intent events |
+| `automation` | When the area is deployed, `/api/automation/graphql` serves declared intents, shadow evaluations, configuration counts and intent events |
 
-In Preview, `deviceCapabilityDiscovery(deviceToken:)` on `device-management` reads bindings from a device's active published profile version and requires unscoped `device:read`. When capability authoring is enabled, `setDeviceProfileCapabilityBindings` replaces the draft bindings using the current revision and requires unscoped `device:write`.
+`deviceCapabilityDiscovery(deviceToken:)` on `device-management` reads bindings from a device's active published profile version and requires unscoped `device:read`. When capability authoring is enabled, `setDeviceProfileCapabilityBindings` replaces the draft bindings using the current revision and requires unscoped `device:write`.
 
 **Delegated alarm acknowledgement (Preview)** on `device-management` lets you propose acknowledgements for one customer. Use `previewDelegatedAlarmAck`, then pass the same input and returned digest to `submitDelegatedAlarmAck` with a unique request ID. Read your receipts with `delegatedAlarmAckReceipt` or `delegatedAlarmAckReceipts`. A different person uses `delegatedAlarmAckForReview`, then `approveDelegatedAlarmAck` or `rejectDelegatedAlarmAck`. Only approval acknowledges the alarms.
 
@@ -80,12 +82,12 @@ are authorized for the superuser or operator:
 |---|---|
 | `/api/user-management/admin/graphql` | the instance admin API — identity directory, memberships, role catalog, tenant registry and tiers |
 | `/api/user-management/settings/graphql` | instance settings |
-| `/api/ai-inference/admin/graphql` | operator-registered inference providers and daily inference admissions (`tenantInferenceUsage`, Preview) |
-| `/api/outbound-connectors/admin/graphql` | daily connector dispatch attempts (`tenantConnectorUsage`, Preview) |
+| `/api/ai-inference/admin/graphql` | operator-registered inference providers and daily inference admissions (`tenantInferenceUsage`) |
+| `/api/outbound-connectors/admin/graphql` | daily connector dispatch attempts (`tenantConnectorUsage`) |
 | `/api/event-management/admin/graphql` | per-tenant event usage (`tenantEventUsage`), read-only, for operators |
-| `/api/device-management/admin/graphql` | the bulk-change evidence issuer: initialize it and publish its public trust document (Preview) |
+| `/api/device-management/admin/graphql` | initialization of the bulk-change evidence issuer and publication of its public trust document |
 
-Both Preview usage queries require `usage:read`. Pass `tenant`, `from` and `to` for up to 366 UTC days, including both dates (`YYYY-MM-DD`). Each `count` is a lower bound by receipt date (`quality` is `LOWER_BOUND`). A zero can mean that receipts are missing.
+Both usage queries require `usage:read`. Pass `tenant`, `from` and `to` for up to 366 UTC days, including both dates (`YYYY-MM-DD`). Each `count` is a whole-number lower bound by receipt date (`quality` is `LOWER_BOUND`). A zero can mean that receipts are missing.
 
 Each `tenantEventUsage` request reads the daily totals and `complete` from the same database snapshot. `complete=true` means all 24 hourly rollups are final; an event stored after its hour was finalized is not counted.
 
@@ -133,22 +135,14 @@ as `CANCELLED` with your reason recorded, journals the change under your name, a
 find out what the device runs, which may be either version, so check its inventory before relying on either.
 [Over-the-air updates](../concepts/over-the-air-updates.md) describes the lifecycle and the settings. The artifact content itself is not sent
 through GraphQL: it is uploaded with `PUT /api/update-management/updates/artifacts/{token}/content`,
-authenticated with a tenant access token that holds `artifact:write`. The chart gives that route an Ingress of its own, with the request-body limit set by
-`ingress.uploadMaxBodySize` (default `1g`) and request buffering turned off. On the Gateway front end, which a
-new install uses, the controller's own installation does this instead: Traefik streams the body uncapped and the
-service enforces its ceiling. Behind any other ingress
-controller set the same two things on that path: for ingress-nginx, `nginx.ingress.kubernetes.io/proxy-body-size`
-at or above your largest artifact, and `nginx.ingress.kubernetes.io/proxy-request-buffering: "off"`. Without the
-second, nginx reads the whole body to disk before the service sees the request, so the token is not checked
-until the entire image has arrived.
+authenticated with a tenant access token that holds `artifact:write`. The Gateway serves that route with no body cap and no buffering: Traefik streams the body and the service enforces its ceiling, so the token is checked before the image is read. If you route the API through a controller of your own, make sure it does not buffer the request body to disk before the service sees it, and that its body limit is at or above your largest artifact.
 
 A device fetches an assigned artifact from `GET /api/update-management/updates/download/{artifact}?cap=...`.
 The request carries no tenant credential: `cap` is a capability the platform sent the device over its
 authenticated MQTT session, naming one artifact for one device under one assignment, and it expires within
 fifteen minutes. A device that needs longer asks again and is given a new capability for the same artifact.
-Because `cap` is in the query string, the chart renders this route on an Ingress of its own with the
-ingress-nginx access log turned off; behind any other ingress controller, make sure the query string of
-`/api/update-management/updates/download/` is not written to an access log.
+Because `cap` is in the query string, it must not reach an access log. Traefik's access log is off by default; if you turn it on, or put another proxy in front, make sure the query string of
+`/api/update-management/updates/download/` is not written to it.
 The endpoint answers `Range` requests with `206`, so an interrupted download resumes where it stopped, and it
 refuses a forged, expired or no-longer-current capability before it reads any of the artifact. The public
 URL a device is sent to is `updates.downloadBaseUrl`. Unless you set it, the chart derives it from the
@@ -750,8 +744,8 @@ Some refusals look similar and do not carry `CONFLICT`:
 
 - A save refused because the record changed since you read it ("modified by another writer; reload
   and try again") is a stale write, not a duplicate.
-- A deleted tenant's token is reserved until the deletion finishes. Creating a tenant at it is
-  refused without `CONFLICT`, because the token is not held by a tenant you could use.
+- A deleted tenant's token is permanently retired. The current service refuses a create at that
+  token with `TENANT_DELETED`. An exact duplicate of a live tenant still returns `CONFLICT`.
 - Creating a command with a token already in use is not refused at all: you get the original
   command back. See [Issue a command](../guides/sending-commands.md#issue-it).
 - Deleting a record that other records still refer to carries `REFERENCE_VIOLATION`. See
@@ -912,6 +906,14 @@ and nothing is changed. A share with a group that later stops being an access sc
 A deleted group's token is retired as a customer's is, because a member's access and these records
 name the group by its token. `createEntityGroup` at a retired token answers `INVALID_VALUE`.
 
+### Creating tenants {#creating-tenants}
+
+On the instance admin API, omit `createTenant.request.token` or pass null to generate a UUIDv4.
+Each such request can create a separate tenant. If your client may retry, generate and save its
+own UUID before the first request, then resend that same value. An exact live duplicate returns
+`CONFLICT`. A different capitalization of a live ID returns `TENANT_TOKEN_CASE_MISMATCH`. A retired ID returns
+`TENANT_DELETED`. Use an explicit ID while older API pods are still serving requests.
+
 ### Refusals when administering a tenant {#tenant-administration-refusals}
 
 A tenant's own administrators manage its members, invitations and roles through user-management's
@@ -970,7 +972,7 @@ mutation Verify($challenge: String!, $code: String!) {
 
 `verifyMfa` returns what `login` returns, and the client carries on with `selectTenant` as before. `code` is the six-digit app code or a recovery code (`ABCD-EFGH-JKMN-PQRS`, in any case, with or without the hyphens). A challenge lasts five minutes, takes five attempts and signs in once.
 
-**In-session step-up (Preview: may change in a minor release).** When an agent approval or policy loosening returns `STEP_UP_REQUIRED`, send your own tenant access token in `Authorization: Bearer ...` and your console refresh token with a fresh authenticator code:
+**In-session step-up.** When an agent approval or policy loosening returns `STEP_UP_REQUIRED`, send your own tenant access token in `Authorization: Bearer ...` and your console refresh token with a fresh authenticator code:
 
 ```graphql
 mutation StepUp($refreshToken: String!, $code: String!) {
@@ -1280,14 +1282,14 @@ When the alert fires, someone is most likely trying many addresses:
 
 `SECRET_RESUPPLY_REQUIRED` means an update would send a stored credential to a different destination or present it differently. On `updateConnector`, `updateNotificationChannel` or `updateAiProvider`, supply `secret` again in the same request, or clear it with `secret: null`. For a connector rollback with a different binding, use `updateConnector` with the target configuration and its credential instead.
 
-## Bulk change readiness (Preview) {#fleet-operation-readiness}
+## Bulk change readiness {#fleet-operation-readiness}
 
 In v1.10, device fleet operations are called **bulk changes**. Use `bulkChangeReadiness: BulkChangeReadiness!` and
 `BulkChangeEnforcement`. The deprecated `fleetOperationReadiness` field and its
 `FleetOperationReadiness` / `FleetOperationEnforcement` types keep working for v1.9 clients.
 `dcctl fleet-op readiness` also keeps working and prints a one-line deprecation notice to stderr.
 
-Preview. The device-management tenant data plane exposes `bulkChangeReadiness` to callers
+The device-management tenant data plane exposes `bulkChangeReadiness` to callers
 with `fleet:operate`; scoped members are refused. It reports the build's writer protocol version,
 fresh database enforcement state, executable operation kinds and a fresh count of orphaned
 device attribute and generation rows in the caller's tenant (including soft-deleted attributes).
@@ -1296,15 +1298,15 @@ release that installs enforcement, which is v1.10: once an instance has finished
 enforcement reads `ENFORCED`. A failed catalog read reports `UNREADABLE` while preserving
 the other facts. Only a trigger enabled `ALWAYS` counts as `ENFORCED`; ordinary, replica-only
 and disabled triggers report `DISABLED`. Missing or mismatched enforcement reports `NOT_INSTALLED`.
-The query counts rows, so treat it as a diagnostic to run when you need the answer, not something to poll. The preview clock starts at v1.9.
+The query counts rows, so treat it as a diagnostic to run when you need the answer, not something to poll. Readiness entered Preview in v1.9 and has been covered since v1.11.
 
 From v1.10, `executableKinds` lists `config.set` when enforcement is `ENFORCED` and the orphan
 count is zero, the same two facts `startBulkChange` and `resumeBulkChange` check; otherwise it is
-empty. The bulk-change queries and mutations themselves (`planBulkChange`, `createBulkChange`,
-`startBulkChange` and the rest) are Preview from v1.10; see
-[Device bulk changes](../guides/bulk-changes.md).
+empty. The original bulk-change queries and mutations, including `planBulkChange`,
+`createBulkChange` and `startBulkChange`, have been covered since v1.12.
+See [Device bulk changes](../guides/bulk-changes.md).
 
-The Preview command prints the same four facts and exits successfully only when enforcement is
+The readiness command reports these facts and exits successfully only when enforcement is
 `ENFORCED` and the orphan count is zero. The v1.9 non-zero exit is expected. Use the same login
 and instance flags as `dcctl attr`:
 
@@ -1312,9 +1314,9 @@ and instance flags as `dcctl attr`:
 dcctl bulk-change readiness --tenant acme --email ops@example.com --password <password> -o json
 ```
 
-## Fleet target snapshots (Preview) {#fleet-target-snapshots}
+## Fleet target snapshots {#fleet-target-snapshots}
 
-Preview from v1.11. A fleet target snapshot is a frozen list of the devices in one device group.
+Covered since v1.13. A fleet target snapshot is a frozen list of the devices in one device group.
 The snapshot preserves the device identities it captured even if the source group later changes. A
 whole-tenant reader sees the stored list. A scoped reader sees only devices in that list that still
 exist and are currently readable within their scope. The device-management tenant data plane serves three operations for it, each
@@ -1354,11 +1356,11 @@ devices it can read now, whatever it could read when the snapshot was made, and 
 those. A snapshot is created by a person under their own access token: an agent or a service
 identity can read one and cannot create one (`AGENT_NOT_PERMITTED`).
 
-A snapshot cannot yet be named as the target of a bulk change, a command batch or an update rollout.
+Snapshot capability discovery through `bulkChangeSnapshotCapabilities` is covered from v1.18. Running `config.set` against a snapshot remains an opt-in Preview feature. Check `startActivated` before creating, starting or resuming the change. Command batches and update rollouts cannot target a snapshot.
 
-## Fleet state summaries (Preview) {#fleet-state-summaries}
+## Fleet state summaries {#fleet-state-summaries}
 
-Preview from v1.12. `fleetStateSummary` counts the devices of one target by one dimension, so you
+Covered since v1.14. `fleetStateSummary` counts the devices of one target by one dimension, so you
 can see what a set of devices looks like before you change it and after. It is served by the
 device-management tenant data plane, requires `device:read` and writes nothing.
 
@@ -1416,3 +1418,23 @@ dcctl bulk-change state --group field-sensors --by device-type --first 10 -o jso
 The table lists each value with its device count and, when values were left out by `--first`, one
 `(other values)` row holding the rest. A refusal exits non-zero with the server's code first, for
 example `SNAPSHOT_NOT_FOUND`, `SNAPSHOT_INCOMPLETE`, `GROUP_NOT_FOUND` or `TARGET_TOO_LARGE`.
+
+## Fleet latest readings {#fleet-latest-readings}
+
+On the device-state endpoint, call `fleetLatestMeasurement(target, name, maxAgeSeconds)` with `state:read` and `device:read`. Supply exactly one device group, device type or customer, the exact measurement name and a positive maximum age in seconds. The result contains summary statistics, a calculation time and coverage counts for contributing, stale and missing readings across the caller’s visible devices. With no contributing readings, count is zero and sum, average, minimum and maximum are null.
+
+The request checks membership on every call. It refuses more than 20,000 visible devices, mixed or unknown units, or membership that cannot be verified. One aggregate can run per tenant at a time. Use the schema’s documented `extensions.code` values to handle refusals. During a rolling upgrade, an older device-state pod can reject the field.
+
+For example, read the total power for a device group and check how many readings contributed.
+
+```graphql
+# schema: device-state
+query FleetPower($group: String!) {
+  fleetLatestMeasurement(target: { groupToken: $group }, name: "power", maxAgeSeconds: 60) {
+    sum
+    unit
+    asOf
+    coverage { visibleMembers contributing stale missing }
+  }
+}
+```

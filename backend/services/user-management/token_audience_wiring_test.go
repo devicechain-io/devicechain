@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -55,4 +56,16 @@ func TestTokenAudienceCountersAreBuiltFromTheMicroservice(t *testing.T) {
 		mscfg.InfrastructureConfiguration{TokenAudience: mscfg.TokenAudienceConfiguration{Enforcement: "enforce"}})
 	require.NoError(t, err)
 	require.Equal(t, mscfg.TokenAudienceEnforce, m.ResourceEnforcement())
+}
+
+// A mode this build does not know stops startup, through main's own initializer.
+func TestStartupRejectsAnUnknownScopeRule(t *testing.T) {
+	old := Microservice
+	t.Cleanup(func() { Microservice = old })
+	Microservice = &core.Microservice{MicroserviceConfigurationRaw: []byte("{")}
+	for _, invalid := range []string{"", "Enforce", "off"} {
+		t.Setenv(envUnscopedClientCredentials, invalid)
+		err := lifecycleCallbacks().Initializer.Postprocess(context.Background())
+		require.ErrorContains(t, err, "DC_UNSCOPED_CLIENT_CREDENTIALS=")
+	}
 }

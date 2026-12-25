@@ -23,6 +23,8 @@ ADR-022 review hardening:
 {{- $blobMountAreas := include "devicechain.blobMountAreas" . | fromJsonArray }}
 {{- $enabledAreas := splitList "," (include "devicechain.enabledAreas" .) }}
 {{- $areaBound := splitList "," (include "devicechain.areaBoundAreas" .) }}
+{{- $otaPeer := has "update-management" $enabledAreas }}
+{{- $mintStamps := .Values.instance.areaMintCredentialStamps | default dict }}
 {{- $rootKeyAreas := splitList "," (include "devicechain.areasUsingRootKey" .) }}
 {{- $dbLoginAreas := splitList "," (include "devicechain.areaDatabaseLoginAreas" .) }}
 {{- /* device-state signs in as a login of its own only with projection.deviceAffinity on: its `on`
@@ -35,6 +37,9 @@ pods are verify-only as <id>_device-state (devicechain.deviceAffinityOn). Off, t
 {{- range $area := $enabledAreas }}
 {{- $claimReadinessCensus := and (eq $area "user-management") $census.enabled }}
 {{- $snapshotScale := and (eq $area "device-management") (($root.Values.fleetSnapshotScalePreview | default dict).enabled) }}
+{{- $enrol := include "devicechain.claimReadinessReleaseName" $root }}
+{{- $owner := and $enrol (has $area (list "device-management" "command-delivery")) }}
+{{- $issuer := and $enrol $claimReadinessCensus }}
 {{- $mountRootKey := has $area $rootKeyAreas }}
 {{- /* The area-bound mint credentials this Deployment mounts: user-management mounts every
 enabled area-bound area's (it checks them), an area-bound area mounts its own, and no other
@@ -44,6 +49,9 @@ Deployment mounts any. */}}
 {{- if and (has $b $enabledAreas) (or (eq $area "user-management") (eq $area $b)) }}
 {{- $mintAreas = append $mintAreas $b }}
 {{- end }}
+{{- end }}
+{{- if and $otaPeer (get $mintStamps "fleet-ota") (has $area (list "device-management" "user-management")) }}
+{{- $mintAreas = append $mintAreas "fleet-ota" }}
 {{- end }}
 {{- $areaCfg := get ($root.Values.functionalAreas | default dict) $area | default dict }}
 {{/*
@@ -258,8 +266,9 @@ spec:
         instance; the Secret's value is never a chart value, nor is anything computed from it. */}}
         checksum/area-credentials: {{ . | quote }}
         {{- end }}
-        {{- if has $area $dbLoginAreas }}
-        {{- with get (($root.Values.instance.areaDatabaseLoginGenerations) | default dict) $area }}
+        {{- $dbLoginKey := include "devicechain.areaDatabaseLoginKey" (dict "areas" $dbLoginAreas "area" $area) }}
+        {{- if $dbLoginKey }}
+        {{- with get (($root.Values.instance.areaDatabaseLoginGenerations) | default dict) $dbLoginKey }}
         {{/* The area's own database login is read once, at container start, from a Secret that keeps
         its name when dcctl mints it again. dcctl stamps every mint with a fresh, non-secret
         generation and passes it here, so a new password rolls the pods that hold the old one. A
@@ -267,13 +276,21 @@ spec:
         devicechain.io/rdb-login-generation: {{ . | quote }}
         {{- end }}
         {{- end }}
+        {{- if eq $area "user-management" }}{{/* The same, for the tenant deletion login. */}}
+        {{- with get (($root.Values.instance.areaDatabaseLoginGenerations) | default dict) "tenant-purge" }}
+        devicechain.io/tenant-purge-login-generation: {{ . | quote }}
+        {{- end }}
+        {{- end }}
         {{- /* This build accounts for the rollout fence in the instance database: a verify-only area
         approves its SECURITY DEFINER routines, and the tenant purge classifies its tables. A Pod of
         an earlier release would refuse both, so dcctl installs the fence only once every live area
         Pod carries this mark (fenceReadyAnnotation in backend/cli/bootstrap). */}}
         devicechain.io/rollout-fence: "v1"
+        {{- if and $otaPeer (get $mintStamps "fleet-ota") $root.Values.instance.fleetOTAAdmission (has $area (list "device-management" "user-management" "update-management")) }}
+        devicechain.io/fleet-ota-protocol: "4"
+        {{- end }}
         {{- range $b := $mintAreas }}
-        {{- with get (($root.Values.instance.areaMintCredentialStamps) | default dict) $b }}
+        {{- with get $mintStamps $b }}
         {{/* An area-bound area's mint credential is a Secret volume, and a running pod sees a Secret
         that was re-created or edited only once the kubelet syncs it, minutes later: until then
         user-management refuses the area's mint and the area refuses tenant work. dcctl stamps the
@@ -313,6 +330,9 @@ spec:
       {{- if $claimReadinessCensus }}
       serviceAccountName: {{ include "devicechain.claimReadinessCensusName" $root }}
       automountServiceAccountToken: false
+      {{- else if $owner }}
+      serviceAccountName: {{ include "devicechain.ownerAccount" (dict "root" $root "area" $area) }}
+      automountServiceAccountToken: false
       {{- else if $snapshotScale }}
       serviceAccountName: {{ include "devicechain.snapshotScaleCensusName" $root }}
       automountServiceAccountToken: false
@@ -341,6 +361,14 @@ spec:
             {{- end }}
             - name: DC_INSTANCE_ID
               value: {{ $root.Values.instance.id | quote }}
+            {{- if and $otaPeer (eq $area "device-management") }}
+            - name: DC_FLEET_OTA_PEER_URL
+              value: {{ printf "http://update-management:%v/graphql" $root.Values.service.port | quote }}
+            {{- if and (eq $root.Values.instance.fleetOTAAdmission "open") (get $mintStamps "fleet-ota") }}
+            - name: DC_FLEET_OTA_ADMISSION
+              value: "4"
+            {{- end }}
+            {{- end }}
             {{- if $snapshotScale }}
             - name: DC_FLEET_SNAPSHOT_SCALE_PREVIEW
               value: "true"
@@ -355,6 +383,30 @@ spec:
             {{- end }}
             {{/* The pod's UID names this replica to failed-event replay's coverage ledger: it is
             unique per pod, unlike a hostname, and a restarted container keeps it. */}}
+            {{- if $issuer }}
+            - name: DC_OWNER_DM_ACCOUNT
+              value: {{ include "devicechain.ownerAccount" (dict "root" $root "area" "device-management") | quote }}
+            - name: DC_OWNER_CD_ACCOUNT
+              value: {{ include "devicechain.ownerAccount" (dict "root" $root "area" "command-delivery") | quote }}
+            {{- end }}
+            {{- if $owner }}
+            - name: DC_OWNER_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- end }}
+            {{- if eq $area "command-delivery" }}
+            - name: DC_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: DC_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: DC_COMMAND_RELEASE
+              value: {{ include "devicechain.image" (dict "root" $root "area" $area) | quote }}
+            {{- end }}
             - name: DC_POD_UID
               valueFrom:
                 fieldRef:
@@ -432,6 +484,9 @@ spec:
                   optional: true
             - name: DC_SERVICE_TOKEN_CEILING_MODE
               value: {{ get $areaCfg "serviceTokenCeilingMode" | default "enforce" | quote }}
+            {{- /* v1.18 pods read this bridge setting from their environment. */}}
+            - name: DC_UNSCOPED_CLIENT_CREDENTIALS
+              value: {{ get $areaCfg "unscopedClientCredentials" | default "observe" | quote }}
             {{- end }}
             {{- /* The device auth callout's SEEDS, from the instance's own callout Secret
             (devicechain.calloutSecret) into device-management and NO OTHER AREA — that
@@ -452,6 +507,13 @@ spec:
               value: {{ mul (int (get $areaCfg "evidenceSpoolMiB" | default 320)) 1048576 | quote }}
             {{- end }}
             {{- if eq $area "device-management" }}
+            {{- if $owner }}
+            - name: DC_PUBLISHER_OBSERVER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "devicechain.calloutSecret" $root | quote }}
+                  key: observerPassword
+            {{- end }}
             {{- range $env, $key := dict "DC_CALLOUT_ISSUER_SEED" "issuerSeed" "DC_CALLOUT_XKEY_SEED" "xkeySeed" }}
             - name: {{ $env }}
               valueFrom:
@@ -518,12 +580,23 @@ spec:
             login: the service has no other login it is allowed to use (it refuses the instance's),
             so a pod without its Secret has nothing to start with, and saying so at the pod is
             clearer than a crash loop. The area's migration Job is never given it. */}}
-            {{- if has $area $dbLoginAreas }}
+            {{- if $dbLoginKey }}
             {{- range $env, $key := dict "DC_RDB_USER" "username" "DC_RDB_PASSWORD" "password" }}
             - name: {{ $env }}
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "devicechain.areaDatabaseSecret" (dict "root" $root "area" $area) | quote }}
+                  name: {{ include "devicechain.areaDatabaseSecret" (dict "root" $root "area" $dbLoginKey) | quote }}
+                  key: {{ $key }}
+            {{- end }}
+            {{- end }}
+            {{- /* The login tenant deletion signs in to the relational store as. Named by this
+            Deployment alone. REQUIRED: the service refuses to erase tenants as the instance. */}}
+            {{- if eq $area "user-management" }}
+            {{- range $env, $key := dict "DC_RDB_PURGE_USER" "username" "DC_RDB_PURGE_PASSWORD" "password" }}
+            - name: {{ $env }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "devicechain.areaDatabaseSecret" (dict "root" $root "area" "tenant-purge") | quote }}
                   key: {{ $key }}
             {{- end }}
             {{- end }}
@@ -537,6 +610,9 @@ spec:
             duplicate name later in the list wins, so an entry here would replace that login. Refused
             for every area, literal or valueFrom alike. */}}
             {{- range $e := get $areaCfg "extraEnv" | default list }}
+            {{- if and (eq $area "device-management") (has (get $e "name") (list "DC_FLEET_OTA_ADMISSION" "DC_FLEET_OTA_PEER_URL")) }}
+            {{- fail "device-management extraEnv cannot replace the fleet OTA rollout wiring" }}
+            {{- end }}
             {{- if hasPrefix "DC_RDB_" (toString (get $e "name")) }}
             {{- fail (printf "functionalAreas.%s.extraEnv sets %s. Variables named DC_RDB_* carry an area's own database login, which the chart projects from that area's own Secret; an extraEnv entry of the same name would replace it. Remove the entry: to change an area's database login, change the Secret named by instance.areaDatabaseSecrets.%s." $area (toString (get $e "name")) $area) }}
             {{- end }}
@@ -546,6 +622,12 @@ spec:
             {{- if and $drainNotifications (eq (toString (get $e "name")) "DC_NOTIFICATION_ROLLOUT") }}
             {{- fail "functionalAreas.notification-management.extraEnv sets DC_NOTIFICATION_ROLLOUT. Remove the entry so the service reads its Deployment strategy." }}
             {{- end }}
+            {{- if eq (toString (get $e "name")) "DC_PUBLISHER_OBSERVER_PASSWORD" }}
+            {{- fail "extraEnv cannot replace the publisher observer credential" }}
+            {{- end }}
+            {{- if and (or $owner $issuer) (has (toString (get $e "name")) (list "DC_OWNER_DM_ACCOUNT" "DC_OWNER_CD_ACCOUNT" "DC_OWNER_POD_NAME")) }}
+            {{- fail "extraEnv cannot replace an owner enrolment identity" }}
+            {{- end }}
             {{- if eq (toString (get $e "name")) "DC_POD_UID" }}
             {{- fail (printf "functionalAreas.%s.extraEnv sets DC_POD_UID. The chart sets it from the pod's own UID, which names the replica to the replay coverage ledger, and an extraEnv entry of the same name would replace it. Remove the entry." $area) }}
             {{- end }}
@@ -554,6 +636,9 @@ spec:
             {{- end }}
             {{- if and (eq $area "user-management") (eq (get $e "name") "DC_SERVICE_TOKEN_CEILING_MODE") }}
             {{- fail "Set functionalAreas.user-management.serviceTokenCeilingMode to configure DC_SERVICE_TOKEN_CEILING_MODE, and remove the duplicate entry from extraEnv." }}
+            {{- end }}
+            {{- if and (eq $area "user-management") (eq (get $e "name") "DC_UNSCOPED_CLIENT_CREDENTIALS") }}
+            {{- fail "Set functionalAreas.user-management.unscopedClientCredentials to configure DC_UNSCOPED_CLIENT_CREDENTIALS, and remove the duplicate entry from extraEnv." }}
             {{- end }}
             {{- end }}
             {{- if eq $area "dashboard-management" }}
@@ -570,7 +655,15 @@ spec:
             {{- end }}
             {{- end }}
             {{- end }}
-            {{- with get $areaCfg "extraEnv" }}
+            {{- /* command-delivery's boot identity is the chart's, set above. An older values file
+            may carry an entry of the same name, so that entry is left out rather than refused. */}}
+            {{- $extraEnv := list }}
+            {{- range get $areaCfg "extraEnv" | default list }}
+            {{- if not (and (eq $area "command-delivery") (has (toString (get . "name")) (list "DC_POD_NAME" "DC_NODE_NAME" "DC_COMMAND_RELEASE"))) }}
+            {{- $extraEnv = append $extraEnv . }}
+            {{- end }}
+            {{- end }}
+            {{- with $extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
             {{/* The s3 object store's credentials, projected from the Secret named by
@@ -594,13 +687,22 @@ spec:
             - name: ops
               containerPort: {{ include "devicechain.opsPort" $root }}
               protocol: TCP
+            {{- if $owner }}
+            - name: owner-rpc
+              containerPort: {{ include "devicechain.ownerRPCPort" $root }}
+              protocol: TCP
+            {{- end }}
             {{- if eq $area "user-management" }}
+            {{- if $issuer }}
+            - name: owner-tls
+              containerPort: 8444
+            {{- end }}
             - name: internal-auth
               containerPort: {{ include "devicechain.authInternalPort" $root }}
               protocol: TCP
             {{- end }}
             {{- if or (eq $area "device-management") (eq $area "event-management") }}
-            {{- /* The share-link reader (Preview): answers only dashboard-management's service token. */}}
+            {{- /* The share-link reader: answers only dashboard-management's service token. */}}
             - name: internal-share
               containerPort: 8082 # sharelink.InternalPort
               protocol: TCP
@@ -641,6 +743,11 @@ spec:
           resources:
             {{- include "devicechain.areaResources" (dict "area" $area "areaCfg" $areaCfg "root" $root) | nindent 12 }}
           volumeMounts:
+            {{- if or $owner $issuer }}
+            - name: owner-enrolment
+              mountPath: /var/run/devicechain/owner
+              readOnly: true
+            {{- end }}
             {{- if $claimReadinessCensus }}
             - name: claim-readiness-census
               mountPath: /var/run/devicechain/claim-readiness
@@ -680,7 +787,39 @@ spec:
             - name: evidence-spool
               mountPath: /var/run/dc-evidence-spool
             {{- end }}
+            {{- if and $owner (eq $area "command-delivery") }}
+            - name: publisher-key
+              mountPath: /var/run/devicechain/publisher
+            {{- end }}
+          {{- if and $owner (eq $area "command-delivery") }}
+          {{- /* The process leaves its key ID here for the census. FallbackToLogsOnError would
+          put log lines in its place. */}}
+          terminationMessagePath: /dev/termination-log
+          terminationMessagePolicy: File
+          {{- end }}
       volumes:
+        {{- if and $owner (eq $area "command-delivery") }}
+        - name: publisher-key
+          emptyDir:
+            sizeLimit: 1Mi
+        {{- end }}
+        {{- if $owner }}
+        - name: owner-enrolment
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: devicechain/claims/v2/enrol
+                  expirationSeconds: 600
+              - configMap:
+                  name: dc-{{ $root.Values.instance.id }}-owner-ca
+                  optional: true
+        {{- else if $issuer }}
+        - name: owner-enrolment
+          secret:
+            secretName: dc-{{ $root.Values.instance.id }}-owner-tls
+            optional: true
+        {{- end }}
         {{- if $claimReadinessCensus }}
         - name: claim-readiness-census
           projected:
@@ -698,6 +837,17 @@ spec:
                     - path: namespace
                       fieldRef:
                         fieldPath: metadata.namespace
+              {{- with include "devicechain.claimReadinessReleaseName" $root }}
+              {{- /* Optional so that a pod of a superseded template, restarted after Helm
+              removed its catalogue, still starts: without the file the census clears no pod
+              by digest, which is the safe direction. */}}
+              - configMap:
+                  name: {{ . }}
+                  optional: true
+                  items:
+                    - key: release.json
+                      path: release.json
+              {{- end }}
         {{- end }}
         {{- if $snapshotScale }}
         - name: snapshot-scale-census
@@ -758,12 +908,13 @@ spec:
             name: {{ include "devicechain.microserviceConfigMap" $root }}
         {{- /* OPTIONAL in user-management, which must start whether or not an area-bound area's
         credential exists yet (with none it mints nothing for that area); REQUIRED in the area
-        itself, which can do nothing without it and must not start as if it could. */}}
+        itself, which can do nothing without it and must not start as if it could.
+        The OTA peer is optional in device-management too: its absence only withholds OTA. */}}
         {{- range $b := $mintAreas }}
         - name: mint-{{ $b }}
           secret:
             secretName: {{ include "devicechain.areaMintSecret" (dict "root" $root "area" $b) | quote }}
-            optional: {{ eq $area "user-management" }}
+            optional: {{ or (eq $area "user-management") (eq $b "fleet-ota") }}
             items:
               - key: credential
                 path: credential

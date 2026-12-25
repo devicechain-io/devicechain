@@ -17,18 +17,7 @@ set -uo pipefail
 
 ROOT="${GITHUB_WORKSPACE:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
-ko_build_retry() {
-  local attempt
-  for attempt in 1 2 3; do
-    if "$ROOT/hack/ko-build.sh" --local --base-import-paths ./; then
-      return 0
-    fi
-    echo "::warning::ko build attempt ${attempt}/3 failed (likely a transient base-image registry blip); retrying..." >&2
-    sleep $((attempt * ${DC_SMOKE_SLEEP_UNIT:-15}))
-  done
-  echo "::error::ko build failed after 3 attempts" >&2
-  return 1
-}
+export DC_CI_KO_RETRY=1
 
 # The break-glass path, in the REAL image: see the history of this check in ci.yml's old step. The
 # binary is named after the last element of the main package's import path, which only a built
@@ -50,15 +39,8 @@ check_break_glass() {
 # reproducible across commits. It builds reproducibly: from its own go.mod (GOWORK=off) and with no
 # VCS stamp, which every path that builds it sets (build_paths_test.go checks).
 check_broker() {
-  local ref="" attempt
-  for attempt in 1 2 3; do
-    if ref="$(KO_DOCKER_REPO=ko.local/dc-nats-server "$ROOT/hack/ko-build.sh" --bare --local --platform=linux/amd64 ./ | tail -n1)" && [ -n "$ref" ]; then
-      break
-    fi
-    echo "::warning::ko build attempt ${attempt}/3 failed; retrying..." >&2
-    ref=""
-    sleep $((attempt * ${DC_SMOKE_SLEEP_UNIT:-15}))
-  done
+  local ref
+  ref="$(KO_DOCKER_REPO=ko.local/dc-nats-server "$ROOT/hack/ko-build.sh" --bare --local --platform=linux/amd64 ./ | tail -n1)" || return 1
   [ -n "$ref" ] || { echo "::error::could not build the broker image" >&2; return 1; }
   echo "built $ref"
   "$ROOT/hack/broker-image-smoke.sh" "$ref" || return 1
@@ -69,7 +51,7 @@ check_broker() {
 # smoke_module <module>: the checks for one image, run from the repository root. Stops at its own
 # first failure (set -e inside the subshell), never at another image's.
 smoke_module() {
-  local module="$1"
+  local module="$1" package=./
   (
     set -euo pipefail
     cd "$ROOT"
@@ -79,7 +61,10 @@ smoke_module() {
     if [ "$module" = backend/broker/dc-nats-server ]; then
       export GOWORK=off GOFLAGS=-buildvcs=false
     fi
-    ko_build_retry
+    if [ "$module" = backend/fleet ]; then
+      package=./provider/cmd/fleet-provider
+    fi
+    "$ROOT/hack/ko-build.sh" --local --base-import-paths "$package"
     case "$module" in
       backend/services/user-management)
         echo "::group::break-glass subcommand exists at the path dcctl execs"
@@ -135,12 +120,18 @@ make_stubs() {
   local d="$1"
   mkdir -p "$d/hack" "$d/bin" "$d/backend/cli/bootstrap" "$d/good" "$d/bad"
   local m
-  for m in backend/services/user-management backend/k8s backend/broker/dc-nats-server backend/services/plain; do
+  for m in backend/services/user-management backend/k8s backend/broker/dc-nats-server backend/services/plain backend/fleet; do
     mkdir -p "$d/$m"
   done
   echo 'userManagementBinary = "/dc-user-management"' > "$d/backend/cli/bootstrap/breakglass.go"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$d/hack/go-mod-download.sh"
-  printf '#!/usr/bin/env bash\n[ "${STUB_FAIL:-}" = "ko:$(basename "$PWD")" ] && exit 1\necho ko.local/image\n' > "$d/hack/ko-build.sh"
+  cat > "$d/hack/ko-build.sh" <<'EOF'
+#!/usr/bin/env bash
+module="$(basename "$PWD")"
+[ "${STUB_FAIL:-}" = "ko:$module" ] && exit 1
+if [ "$module" = fleet ] && [ "${!#}" != ./provider/cmd/fleet-provider ]; then exit 1; fi
+echo ko.local/image
+EOF
   printf '#!/usr/bin/env bash\n[ "${STUB_FAIL:-}" = base ] && exit 1\nexit 0\n' > "$d/hack/check-ko-base-used.sh"
   printf '#!/usr/bin/env bash\n[ "${STUB_FAIL:-}" = broker ] && exit 1\nexit 0\n' > "$d/hack/broker-image-smoke.sh"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$d/hack/broker-image-reproducible.sh"
@@ -155,7 +146,7 @@ self_test() {
   trap 'rm -rf "$SELFTEST_TMP"' EXIT
   make_stubs "$tmp"
   ROOT="$tmp"
-  export PATH="$tmp/bin:$PATH" DC_SMOKE_SLEEP_UNIT=0
+  export PATH="$tmp/bin:$PATH"
   unset GITHUB_STEP_SUMMARY
   expect() { # label, STUB_FAIL, expected rc, modules...
     local label="$1" fail="$2" want="$3"; shift 3
@@ -164,8 +155,9 @@ self_test() {
   }
   expect "a clean batch" "" 0 backend/services/plain backend/services/user-management backend/k8s backend/broker/dc-nats-server
   grep -q '^PASS backend/k8s$' <<<"$out" || { echo "self-test: no PASS line"; exit 1; }
+  expect "the provider builds from its command package" "" 0 backend/fleet
   local u=backend/services/user-management
-  expect "three failed ko builds" "ko:plain" 1 backend/services/plain
+  expect "a failed ko build" "ko:plain" 1 backend/services/plain
   grep -q '^FAIL backend/services/plain$' <<<"$out" || { echo "self-test: a failed ko build did not name its image"; echo "$out"; exit 1; }
   expect "a wrong break-glass refusal" refusal 1 $u
   expect "a failed pinned-base check" base 1 backend/k8s

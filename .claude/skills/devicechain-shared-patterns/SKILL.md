@@ -5,6 +5,9 @@ description: Use before writing or reviewing code that touches SQL IN lists or b
 
 # DeviceChain shared patterns
 
+Read the matching practice in [backend/PRACTICES.md](../../../backend/PRACTICES.md) before you choose
+or write a helper.
+
 Most repeated DeviceChain bugs came from a correct mechanism written once in one service and then
 rebuilt by hand in the next. Before you write a helper, a retry loop, a chunking loop, a cache or a
 lock sequence, find the need in the index below and use the helper that is already there.
@@ -33,19 +36,44 @@ How to choose:
 
 | Need | Use | Package |
 | --- | --- | --- |
-| classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure` | `backend/core/rdb` |
+| add a trigger or constraint to tables that live pods keep writing | `rdb.AlterBusyTable`, `rdb.AlterBusyTables`, `rdb.WithMigrationLockBudget` | `backend/core/rdb` |
+| bound connections and requests to a claims listener by source | `controljournal.LimitOwnerConnections`, `controljournal.NewOwnerLimit`, `controljournal.OwnerSource` | `backend/core/controljournal` |
+| check the isolation defaults of device attribute writers before upgrading | `controljournal.CheckWriterIsolation` | `backend/core/controljournal` |
+| classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure`, `rdb.IsInvalidPassword` | `backend/core/rdb` |
+| confirm a live dispatch for one transport attempt | `cmddownlink.ConfirmOnce`, `cmddownlink.ConfirmedDispatch.Send`, `cmddownlink.ConfirmedDispatch.Nonce` | `backend/core/cmddownlink` |
+| connect a test MQTT client and report whether the broker resumed its session | `test.ConnectPersistentMQTT` | `backend/core/test` |
+| continue a tenant-scoped page from a saved row position | `rdb.FindKeysetPage`, `rdb.KeysetPage` | `backend/core/rdb` |
 | decide or stamp something with the database's wall clock after a lock wait | `rdb.WallNow`, `rdb.WallNowExpr` | `backend/core/rdb` |
+| discover tenants with rows matching a sweep's work filter | `rdb.RdbManager.TenantsWithMatching`, `rdb.RdbManager.TenantsWith` | `backend/core/rdb` |
+| expire unsent tenant messages waiting in a local publish queue | `messaging.PublishQueueExpired` | `backend/core/messaging` |
+| hold a PostgreSQL session advisory lock across a job | `rdb.RdbManager.WithAdvisoryLock`, `rdb.RdbManager.SingletonPass`, `rdb.RdbManager.SingletonPassSession`, `rdb.RdbManager.TryAdvisoryLock`, `rdb.RdbManager.TryAdvisoryLockSession` | `backend/core/rdb` |
+| hold off a tenant purge until a transaction that read the incarnation commits | `controljournal.LockCaptureFence` | `backend/core/controljournal` |
 | insert many rows in one transaction | `rdb.CreateChunked`, `rdb.RowsPerInsert`, `rdb.IsStatementTooLarge` | `backend/core/rdb` |
+| keep a standalone JetStream store across worker restarts | `test.StartJetStream` | `backend/core/test` |
 | lock a row you read earlier, and refuse if it was replaced meanwhile | `rdb.LockPinned` | `backend/core/rdb` |
 | look up rows by a caller-supplied list of tokens or ids | `rdb.FindByKeys`, `rdb.FindByIds` | `backend/core/rdb` |
 | page an in-memory result or apply a request's page to a query | `rdb.Paginate`, `rdb.PageSlice`, `rdb.RdbManager.FindPage` | `backend/core/rdb` |
+| park a test worker at a selected checkpoint | `handoffqual.Arm`, `handoffqual.ArmCheckpoint`, `handoffqual.Pause.Hit`, `handoffqual.Pause.Wait`, `handoffqual.Pause.Release` | `backend/core/test/handoffqual` |
+| pay for one bcrypt compare after an identity password attempt has already been refused | `credential.Checker.CompareDummyIdentityPassword` | `backend/core/credential` |
+| prove a failed device publish has left the NATS reconnect buffer | `messaging.DevicePublishBarrier`, `messaging.PublishBarrier.Clear` | `backend/core/messaging` |
 | read or lock an internally generated set of ids or tokens that may exceed the driver's 65,535-parameter limit | `rdb.ForEachKeyBatch`, `rdb.LoadByKeyBatches`, `rdb.KeyBatchSize`, `rdb.MaxLookupKeys` | `backend/core/rdb` |
-| read several statements that must agree, or a page together with its total | `rdb.RdbManager.ReadSnapshot`, `rdb.ReadSnapshotDB`, `rdb.RdbManager.FindPage`, `rdb.SnapshotOptions` | `backend/core/rdb` |
+| read several statements that must agree, or a page together with its total | `rdb.RdbManager.ReadSnapshot`, `rdb.ReadSnapshotDB`, `rdb.RdbManager.FindPage`, `rdb.SnapshotOptions`, `rdb.SnapshotTimeoutForCaller` | `backend/core/rdb` |
 | read the ids (and optionally incarnation creation times) of a set of device tokens from device-management without acting on an answer you did not ask for or cannot read | `deviceidentity.Lookup`, `deviceidentity.ParseID`, `deviceidentity.ValidateID` | `backend/core/deviceidentity` |
+| register control writer logins and raise an owner's control writer floor | `controljournal.WriterFloor.Ensure`, `controljournal.WriterFloor.Register`, `controljournal.WriterFloor.Raise`, `controljournal.WriterFloor.Generation` | `backend/core/controljournal` |
+| repair work abandoned on the last delivery | `messaging.NatsManager.RecoverFinal` | `backend/core/messaging` |
+| report a broker connection error without disclosing credentials | `messaging.SanitizeNATSError` | `backend/core/messaging` |
+| restore a prepared activation under the owner lock | `controljournal.CaptureUndo`, `controljournal.AbortPrepared`, `controljournal.CheckOwnerRecovery` | `backend/core/controljournal` |
+| restrict the audit rows produced by a sensitive mutation | `rdb.WithAuditReadAuthority`, `rdb.AuditEventSearchCriteria` | `backend/core/rdb` |
 | run a pass over every tenant, one tenant's failure not stopping the rest | `core.ForEachTenant`, `core.ForEachTenantN`, `core.ErrStopSweep`, `core.PassResult` | `backend/core/core` |
+| send and recover a reserved command handoff | `cmddownlink.NewReservationClient`, `cmddownlink.ReservedDispatch.Send`, `cmddownlink.ReservationClient.ReplaySettlement` | `backend/core/cmddownlink` |
+| sign or verify exact activation evidence for a single purpose | `controljournal.SignActivationEvidence`, `controljournal.VerifyActivationEvidence`, `controljournal.ActivationKeyID` | `backend/core/controljournal` |
+| start a fresh copy of the current test binary | `test.Subprocess`, `test.RunInSubprocess` | `backend/core/test` |
 | stop a shared test resource after m.Run without a silent hang | `test.BoundedTeardown`, `test.GuardTeardown` | `backend/core/test` |
+| test one operation across a process restart | `restarttest.Run`, `restarttest.Operation` | `backend/core/test/restarttest` |
+| track the socket that may have sent a device publish | `messaging.WriteTracked` | `backend/core/messaging` |
 | turn the text of a LONG, DOUBLE or BOOLEAN value into the spelling device-management stores and digests, refusing a value the type cannot hold exactly | `typedvalue.CanonicalLong`, `typedvalue.CanonicalDouble`, `typedvalue.CanonicalBool`, `typedvalue.RoundedLong` | `backend/core/typedvalue` |
 | update a loaded row without clobbering a concurrent edit | `rdb.UpdateIfUnmoved`, `rdb.UpdateLoaded`, `rdb.AdvancingFrom`, `rdb.RefuseIfMoved`, `rdb.NewStaleWriteError` | `backend/core/rdb` |
+| verify a serving pool against the migration ledger and runtime grants | `rdb.VerifyMigrationChain`, `rdb.VerifyRuntimePrivileges` | `backend/core/rdb` |
 | write to the Instance object from dcctl with a compare-and-set that survives the operator's own status writes | `bootstrap.retryInstanceCAS`, `bootstrap.instanceCAS`, `bootstrap.updateInstanceMetadata` | `backend/cli/bootstrap` |
 
 ## Patterns
@@ -58,6 +86,70 @@ How to choose:
 - **Not for:** writes to anything other than the Instance
 - **Tags:** dcctl, instance, compare and set, resourceVersion, retry on conflict
 
+### confirm a live dispatch for one transport attempt
+
+- **Use:** `cmddownlink.ConfirmOnce`, `cmddownlink.ConfirmedDispatch.Send`, `cmddownlink.ConfirmedDispatch.Nonce` (`backend/core/cmddownlink`)
+- **Replaces:** adapter checks for nonce rotation and single use of the winning confirmation
+- **Example:** backend/services/outbound-connectors/lpwan/adapter.go Adapter.handle confirms a prepared enqueue before Send
+- **Not for:** signed reservations, SHADOW claims or retries of outcome recording
+- **Tags:** commands, dispatch, nonce, confirmation
+
+### send and recover a reserved command handoff
+
+- **Use:** `cmddownlink.NewReservationClient`, `cmddownlink.ReservedDispatch.Send`, `cmddownlink.ReservationClient.ReplaySettlement` (`backend/core/cmddownlink`)
+- **Replaces:** a transport-specific begin, send and settlement retry sequence
+- **Example:** backend/services/command-delivery/processor/broker_handoff.go Reserve then Send with the prepared broker message
+- **Not for:** legacy SHADOW claims or independent reconciliation of an uncertain send
+- **Tags:** commands, dispatch, reservation, settlement, retry
+
+### sign or verify exact activation evidence for a single purpose
+
+- **Use:** `controljournal.SignActivationEvidence`, `controljournal.VerifyActivationEvidence`, `controljournal.ActivationKeyID` (`backend/core/controljournal`)
+- **Replaces:** re-marshaling a stored activation statement or trying JWT verification keys in sequence
+- **Example:** backend/services/user-management/identity/control_activation.go ActivationSigner.Sign and ActivationSigner.Verify
+- **Not for:** JWTs, tenant-facing signing, deciding whether an authenticated statement authorizes a phase, or authenticating the public-key source
+- **Tags:** control activation, journal, signature, purpose, exact bytes
+
+### hold off a tenant purge until a transaction that read the incarnation commits
+
+- **Use:** `controljournal.LockCaptureFence` (`backend/core/controljournal`)
+- **Replaces:** checking the purge fence without a lock, or waiting behind a running purge
+- **Example:** backend/services/device-management/model/control_floor.go acknowledgeControlFloor
+- **Not for:** refusing writes to a purged tenant; the write path already checks its fence
+- **Tags:** tenant purge, fence, incarnation, lock, NOWAIT
+
+### bound connections and requests to a claims listener by source
+
+- **Use:** `controljournal.LimitOwnerConnections`, `controljournal.NewOwnerLimit`, `controljournal.OwnerSource` (`backend/core/controljournal`)
+- **Replaces:** separate per-IP counters and pre-TLS connection wrappers on each listener
+- **Example:** backend/services/user-management/internal/claimreadiness/owner_server.go LimitOwnerConnections
+- **Not for:** tenant quotas or limits shared across replicas
+- **Tags:** claims, admission, listener, rate limit
+
+### restore a prepared activation under the owner lock
+
+- **Use:** `controljournal.CaptureUndo`, `controljournal.AbortPrepared`, `controljournal.CheckOwnerRecovery` (`backend/core/controljournal`)
+- **Replaces:** separate owner-specific tombstone checks and before-image restoration
+- **Example:** backend/services/device-management/model/control_activation_v20.go check the epoch before any transition
+- **Not for:** deciding ABORT, authenticating operations or undoing a committed policy
+- **Tags:** activation, abort, recovery, delivery
+
+### register control writer logins and raise an owner's control writer floor
+
+- **Use:** `controljournal.WriterFloor.Ensure`, `controljournal.WriterFloor.Register`, `controljournal.WriterFloor.Raise`, `controljournal.WriterFloor.Generation` (`backend/core/controljournal`)
+- **Replaces:** raising the floor with a bare UPDATE, which the database accepts with a guard that never fires or a login nobody qualified
+- **Example:** backend/services/device-management/schema/control_writer_floor.go ControlWriterFloor
+- **Not for:** routine writes by a serving login, or lowering a floor (nothing can)
+- **Tags:** PostgreSQL, writer admission, floor, registration, upgrade
+
+### check the isolation defaults of device attribute writers before upgrading
+
+- **Use:** `controljournal.CheckWriterIsolation` (`backend/core/controljournal`)
+- **Replaces:** checking only the migrator or only logins with explicit settings
+- **Example:** backend/services/device-management/schema/migration_control_guard_v20.go requireReadCommittedDefault
+- **Not for:** checking transactions already open in a connection pool
+- **Tags:** PostgreSQL, isolation, role membership, upgrade
+
 ### run a pass over every tenant, one tenant's failure not stopping the rest
 
 - **Use:** `core.ForEachTenant`, `core.ForEachTenantN`, `core.ErrStopSweep`, `core.PassResult` (`backend/core/core`)
@@ -66,6 +158,13 @@ How to choose:
 - **Not for:** work that must stop at the first error or must run under one transaction across tenants; ForEachTenant refuses a system context and an empty tenant token rather than visiting them
 - **Tags:** tenant sweep, per-tenant pass, tenant context, outbox drain, reconciler
 
+### pay for one bcrypt compare after an identity password attempt has already been refused
+
+- **Use:** `credential.Checker.CompareDummyIdentityPassword` (`backend/core/credential`)
+- **Replaces:** returning early from provider enrolment before doing the password-checking work
+- **Example:** backend/services/user-management/identity/provider_enrollment.go equalizes refusals before the temporary password check
+- **Not for:** authenticating an identity or changing its attempt-store state (use Checker.Check for authentication)
+
 ### read the ids (and optionally incarnation creation times) of a set of device tokens from device-management without acting on an answer you did not ask for or cannot read
 
 - **Use:** `deviceidentity.Lookup`, `deviceidentity.ParseID`, `deviceidentity.ValidateID` (`backend/core/deviceidentity`)
@@ -73,6 +172,46 @@ How to choose:
 - **Example:** backend/services/command-delivery/verify/device_incarnation.go deviceidentity.Lookup(ctx, tokens, fetch, false), which pages with slices.Chunk and calls Lookup once per chunk
 - **Not for:** deciding that a device was deleted; Lookup only reports what the owner answered, and a deletion decision keeps its own local predicate (device-state's orphan repair requires exact equality). Set Answer.OmittedAreAbsent only for a source that omits nonexistent devices authoritatively; left false, an omission fails the lookup
 - **Tags:** device identity, devicesByToken, incarnation, createdAt, token to id
+
+### prove a failed device publish has left the NATS reconnect buffer
+
+- **Use:** `messaging.DevicePublishBarrier`, `messaging.PublishBarrier.Clear` (`backend/core/messaging`)
+- **Replaces:** treating a publish timeout or reconnect notification as proof of wire exit
+- **Example:** backend/services/command-delivery/processor/CommandDeliveryProcessor.go capture the writer connection before the SHADOW send
+- **Not for:** proving delivery, settlement, or the outcome of a reserved send
+- **Tags:** NATS, reconnect, SHADOW, flush
+
+### track the socket that may have sent a device publish
+
+- **Use:** `messaging.WriteTracked` (`backend/core/messaging`)
+- **Replaces:** taking a publish barrier before the device turn and connection wait
+- **Example:** backend/services/device-management/processor/desired_publisher.go messaging.WriteTracked returns the first possible sending socket
+- **Not for:** pushes whose outcome nothing settles, or reserved command handoffs
+- **Tags:** NATS, desired configuration, SHADOW, settlement
+
+### report a broker connection error without disclosing credentials
+
+- **Use:** `messaging.SanitizeNATSError` (`backend/core/messaging`)
+- **Replaces:** returning or logging raw NATS client errors
+- **Example:** backend/services/event-sources/presence_wiring.go SanitizeNATSError protects disconnect logs
+- **Not for:** classifying a broker error before reporting it
+- **Tags:** NATS, credentials, diagnostics
+
+### expire unsent tenant messages waiting in a local publish queue
+
+- **Use:** `messaging.PublishQueueExpired` (`backend/core/messaging`)
+- **Replaces:** starting a new timeout after dequeue or checking only one clock
+- **Example:** backend/services/event-sources/processor/decode_worker.go messaging.PublishQueueExpired(raw.queuedAt)
+- **Not for:** durable redelivery, event timestamps or acknowledgement deadlines
+- **Tags:** NATS, MQTT, outage, queue, monotonic, wall clock
+
+### repair work abandoned on the last delivery
+
+- **Use:** `messaging.NatsManager.RecoverFinal` (`backend/core/messaging`)
+- **Replaces:** wrapping the dead-letter recorder and repeating its outcome checks in each service
+- **Example:** backend/services/device-state/main.go n.RecoverFinal(streams.DeviceOwnership, OwnershipProcessor.RecoverOwnership)
+- **Not for:** replay-covered readers or effects that cannot safely repeat
+- **Tags:** JetStream, advisory, exhaustion, recovery
 
 ### look up rows by a caller-supplied list of tokens or ids
 
@@ -100,7 +239,7 @@ How to choose:
 
 ### read several statements that must agree, or a page together with its total
 
-- **Use:** `rdb.RdbManager.ReadSnapshot`, `rdb.ReadSnapshotDB`, `rdb.RdbManager.FindPage`, `rdb.SnapshotOptions` (`backend/core/rdb`)
+- **Use:** `rdb.RdbManager.ReadSnapshot`, `rdb.ReadSnapshotDB`, `rdb.RdbManager.FindPage`, `rdb.SnapshotOptions`, `rdb.SnapshotTimeoutForCaller` (`backend/core/rdb`)
 - **Replaces:** db.Begin(&sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}) built by hand, and a COUNT and a page run on separate connections, which can disagree
 - **Example:** backend/services/device-management/model/api_agent_proposals.go api.RDB.FindPage(ctx, &AgentProposal{}, filters, criteria.Pagination, &results)
 - **Not for:** a read that streams for a long time or writes (open the transaction yourself); user-management's iam.Store.ReadSnapshot predates this and keeps its own seam
@@ -113,6 +252,38 @@ How to choose:
 - **Example:** backend/services/command-delivery/model/agent_approval.go api.RDB.FindPage(...)
 - **Not for:** a feed that must not skip or repeat rows while it is written to (use a keyset cursor)
 - **Tags:** pagination, page size, page metadata
+
+### continue a tenant-scoped page from a saved row position
+
+- **Use:** `rdb.FindKeysetPage`, `rdb.KeysetPage` (`backend/core/rdb`)
+- **Replaces:** using OFFSET or looking the boundary row up again when inserts, moves, or deletions can shift it between reads
+- **Example:** backend/services/device-management/model/api_alarm_state.go rdb.FindKeysetPage
+- **Not for:** random access by page number or a consistent snapshot across requests; the caller supplies a unique, ordered tuple and a matching strict seek predicate
+- **Tags:** keyset pagination, cursor, lookahead, live window
+
+### restrict the audit rows produced by a sensitive mutation
+
+- **Use:** `rdb.WithAuditReadAuthority`, `rdb.AuditEventSearchCriteria` (`backend/core/rdb`)
+- **Replaces:** inferring an audit row's visibility from an entity that retention may have deleted, or filtering after paging
+- **Example:** backend/services/device-management/model/fleet_kinds.go rdb.WithAuditReadAuthority
+- **Not for:** journals without a read_authority column; the service adds it in a migration and sets VisibleTo from verified grants
+- **Tags:** audit, permissions, pagination, totals
+
+### discover tenants with rows matching a sweep's work filter
+
+- **Use:** `rdb.RdbManager.TenantsWithMatching`, `rdb.RdbManager.TenantsWith` (`backend/core/rdb`)
+- **Replaces:** hand-written system-scope distinct tenant queries, or scanning every tenant's historical rows when only a subset needs work
+- **Example:** backend/services/device-management/model/tenant_row_sweep.go api.RDB.TenantsWithMatching(ctx, model, filter)
+- **Not for:** reading work across tenants or writing rows under system authority; use ForEachTenant to visit the returned IDs
+- **Tags:** tenant sweep, distinct tenant IDs, work discovery
+
+### hold a PostgreSQL session advisory lock across a job
+
+- **Use:** `rdb.RdbManager.WithAdvisoryLock`, `rdb.RdbManager.SingletonPass`, `rdb.RdbManager.SingletonPassSession`, `rdb.RdbManager.TryAdvisoryLock`, `rdb.RdbManager.TryAdvisoryLockSession` (`backend/core/rdb`)
+- **Replaces:** borrowing a connection and issuing session lock SQL without confirming release before pool reuse
+- **Example:** backend/services/device-management/model/api_attribute_orphans.go api.RDB.TryAdvisoryLock(ctx, attributeOrphanSweepLockKey, fn)
+- **Not for:** transaction locks. WithAdvisoryLock waits at startup and reports lock loss. Periodic passes skip contention. Use the Session variant when the work must stop with the lock connection. Prefer SingletonPass for named jobs and keep existing keys during upgrades.
+- **Tags:** postgres, advisory lock, singleton, periodic pass
 
 ### lock a row you read earlier, and refuse if it was replaced meanwhile
 
@@ -140,11 +311,34 @@ How to choose:
 
 ### classify a Postgres error
 
-- **Use:** `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure` (`backend/core/rdb`)
+- **Use:** `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure`, `rdb.IsInvalidPassword` (`backend/core/rdb`)
 - **Replaces:** comparing a raw SQLSTATE string, a pgconn.PgError code, or strings.Contains(err.Error(), "deadlock"), which misses the sibling state (a 55P03-only check missed 40P01)
 - **Example:** backend/services/device-state/processor/StateProcessor.go rdb.IsTransactionConflict(err)
 - **Not for:** a decision that hangs on a constraint's name or a column; read pgconn.PgError directly for that
 - **Tags:** deadlock, 40P01, 40001, 55P03, unique violation, retry
+
+### add a trigger or constraint to tables that live pods keep writing
+
+- **Use:** `rdb.AlterBusyTable`, `rdb.AlterBusyTables`, `rdb.WithMigrationLockBudget` (`backend/core/rdb`)
+- **Replaces:** one LOCK TABLE a, b, c, or CREATE TRIGGER on several tables in one transaction, which deadlocks with writers that use them in another order, and a short lock_timeout with a fixed number of tries, which sustained writes can exhaust
+- **Example:** backend/services/device-management/schema/migration_control_writer_admission.go rdb.AlterBusyTable(ctx, db, table, change)
+- **Not for:** row locks or a caller-owned transaction. Reserve AlterBusyTables for an atomic change in writer order or an ACCESS EXCLUSIVE change that must drain readers
+- **Tags:** LOCK TABLE, SHARE ROW EXCLUSIVE, CREATE TRIGGER, lock_timeout, deadlock, migration, writer stall
+
+### verify a serving pool against the migration ledger and runtime grants
+
+- **Use:** `rdb.VerifyMigrationChain`, `rdb.VerifyRuntimePrivileges` (`backend/core/rdb`)
+- **Replaces:** checking only the last migration ID, pinging a pool, or testing access to one table
+- **Example:** backend/fleet/provider/cmd/fleet-provider/provider_upgrade.go verifyConsoleDatabase
+- **Not for:** owner migrations or a service already using ModeVerifyOnly, which also waits for the chain
+- **Tags:** migration verification, schema, additive upgrades, runtime grants
+
+### keep a standalone JetStream store across worker restarts
+
+- **Use:** `test.StartJetStream` (`backend/core/test`)
+- **Replaces:** local embedded broker setup and store teardown code
+- **Example:** backend/services/device-management/processor/resolved_envelope_cluster_test.go checks resolved sends against a retained broker stream
+- **Not for:** replicated stream and route fault tests, which use StartJetStreamCluster
 
 ### stop a shared test resource after m.Run without a silent hang
 
@@ -153,6 +347,34 @@ How to choose:
 - **Example:** backend/services/event-processing/processor/logsink_test.go dctest.BoundedTeardown("shared JetStream broker shutdown", 30*time.Second, stopSharedBroker)
 - **Not for:** work inside a test (go test's -timeout covers it), a teardown that may legitimately take minutes (raise the limit instead), or abandoning a hung call: expiry only panics with every goroutine stack
 - **Tags:** TestMain, teardown, shutdown, watchdog, goroutine dump, hang, embedded server
+
+### connect a test MQTT client and report whether the broker resumed its session
+
+- **Use:** `test.ConnectPersistentMQTT` (`backend/core/test`)
+- **Replaces:** repeating the persistent-session setup, bounded CONNECT and CONNACK checks in broker tests
+- **Example:** backend/core/messaging/tenant_purge_mqtt_test.go connectDevice opens a session for a device to leave behind
+- **Not for:** tests of rejected CONNECTs or clean sessions
+
+### start a fresh copy of the current test binary
+
+- **Use:** `test.Subprocess`, `test.RunInSubprocess` (`backend/core/test`)
+- **Replaces:** hand-built test filters and platform-specific child process launchers
+- **Example:** backend/core/test/restarttest/restart.go re-executes one restart scenario
+- **Not for:** external services with their own fixture launchers
+
+### park a test worker at a selected checkpoint
+
+- **Use:** `handoffqual.Arm`, `handoffqual.ArmCheckpoint`, `handoffqual.Pause.Hit`, `handoffqual.Pause.Wait`, `handoffqual.Pause.Release` (`backend/core/test/handoffqual`)
+- **Replaces:** timed sleeps to guess whether an operation reached a fault boundary
+- **Example:** backend/core/test/restarttest/restart.go waits for the selected checkpoint before killing a child
+- **Not for:** production coordination or a worker that cannot stop on a cancelled Hit
+
+### test one operation across a process restart
+
+- **Use:** `restarttest.Run`, `restarttest.Operation` (`backend/core/test/restarttest`)
+- **Replaces:** per-service crash simulation and subprocess supervision
+- **Example:** backend/services/event-management/processor/persist_restart_test.go interrupts a persistence batch before the broker ack
+- **Not for:** storage server crashes or concurrent owners
 
 ### turn the text of a LONG, DOUBLE or BOOLEAN value into the spelling device-management stores and digests, refusing a value the type cannot hold exactly
 

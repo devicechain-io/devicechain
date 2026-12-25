@@ -19,14 +19,17 @@
 import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/device-management';
 import type {
+  ProvisioningProfileByTokenQuery,
   ProvisioningProfilesQuery,
   ProvisioningProfileCreateRequest,
   ProvisioningProfileUpdateRequest,
+  X509RenewalPolicyInput,
 } from '@/gql/device-management/graphql';
 
 export type ProvisioningProfile = ProvisioningProfilesQuery['provisioningProfiles']['results'][number];
+export type ProvisioningProfileDetail = ProvisioningProfileByTokenQuery['provisioningProfilesByToken'][number];
 export type ProvisioningProfileSearchResults = ProvisioningProfilesQuery['provisioningProfiles'];
-export type { ProvisioningProfileCreateRequest, ProvisioningProfileUpdateRequest };
+export type { ProvisioningProfileCreateRequest, ProvisioningProfileUpdateRequest, X509RenewalPolicyInput };
 
 /** The two strategies a profile can carry; the server refuses anything else. */
 export const PROVISIONING_STRATEGIES = ['ALLOW_NEW', 'CHECK_PRE_PROVISIONED'] as const;
@@ -110,6 +113,9 @@ const PROFILE_BY_TOKEN = graphql(`
       maxDevices
       provisionedDeviceCount
       secretIssued
+      x509RenewalEnabled
+      x509RenewalGraceSeconds
+      x509RetireOnFirstUse
       createdAt
       updatedAt
       deviceType {
@@ -125,9 +131,25 @@ const PROFILE_BY_TOKEN = graphql(`
   }
 `);
 
-export async function getProvisioningProfile(token: string): Promise<ProvisioningProfile | null> {
+export async function getProvisioningProfile(token: string): Promise<ProvisioningProfileDetail | null> {
   const data = await gql('device-management', PROFILE_BY_TOKEN, { tokens: [token] });
   return data.provisioningProfilesByToken[0] ?? null;
+}
+
+const SET_RENEWAL = graphql(`
+  mutation SetProvisioningProfileRenewal($token: String!, $input: X509RenewalPolicyInput!) {
+    setProvisioningProfileRenewal(token: $token, input: $input) {
+      x509RenewalEnabled
+      x509RenewalGraceSeconds
+      x509RetireOnFirstUse
+    }
+  }
+`);
+
+/** Omitted settings keep their stored values. */
+export async function setProvisioningProfileRenewal(token: string, input: X509RenewalPolicyInput) {
+  const data = await gql('device-management', SET_RENEWAL, { token, input });
+  return data.setProvisioningProfileRenewal;
 }
 
 const CREATE_PROFILE = graphql(`

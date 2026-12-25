@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/durability"
 	"github.com/devicechain-io/dc-microservice/kv"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -297,6 +298,19 @@ func TestNoGrantNamesAnotherInstance(t *testing.T) {
 	for _, s := range append(slices.Clone(other.Publish.Allow), other.Subscribe.Allow...) {
 		if strings.Contains(s, "inst2") {
 			require.False(t, mine.publishes(s) || mine.subscribes(s), "%s leaks across instances", s)
+		}
+	}
+}
+
+func TestRecorderRetryPublishIsScopedToItsArea(t *testing.T) {
+	all := allAreaPermissions(t)
+	for _, recorder := range streams.RecorderAreas() {
+		subject := messaging.RecorderRetrySubject(permInstance, recorder)
+		brokerAdvisory := messaging.AdvisorySubject(messaging.StreamName(permInstance, streams.DeadLetters),
+			messaging.DurableName(permInstance, recorder, streams.DeadLetters))
+		for area, p := range all {
+			require.Equal(t, area == recorder, p.publishes(subject), "%s publishing to %s", area, subject)
+			require.False(t, p.publishes(brokerAdvisory))
 		}
 	}
 }
@@ -733,6 +747,14 @@ func TestEveryDeclaredBucketHasAConcreteName(t *testing.T) {
 func TestSystemLoginKeepsItsAllowLists(t *testing.T) {
 	sys := SysPermissions()
 	require.ElementsMatch(t, SysPublishAllow(), sys.Publish.Allow)
+	extra := []string{"$SYS.REQ.SERVER.*.LEAFZ", "$SYS.REQ.SERVER.*.GATEWAYZ", "$SYS.REQ.SERVER.*.ROUTEZ"}
+	for _, s := range extra {
+		require.NotContains(t, sys.Publish.Allow, s)
+	}
+	observer := PublisherCensusPermissions()
+	require.ElementsMatch(t, append(extra, "$SYS.REQ.SERVER.PING", "$SYS.REQ.SERVER.*.CONNZ"), observer.Publish.Allow)
+	require.Equal(t, []string{"_INBOX_dc_observer.>"}, observer.Subscribe.Allow)
+	require.Contains(t, sys.Subscribe.Allow, "_INBOX.>")
 	require.ElementsMatch(t, SysSubscribeAllow(), sys.Subscribe.Allow)
 	require.False(t, sys.AllowResponses)
 }
@@ -1002,6 +1024,22 @@ func TestDeviceGrantCoversItsOwnUplinkSubjectOnlyWhenOptedIn(t *testing.T) {
 	// A wildcard in the token never reaches the grant, with the option on as with it off.
 	_, err = DevicePermissions(permInstance, "acme", "x.*", WithDeviceUplink(true))
 	require.Error(t, err)
+}
+
+// The eSIM report subject of a replaced device's unit is one literal, and absent by default: a device
+// that was never replaced keeps exactly the grant it had.
+func TestReplacementGrantIsOneLiteralReportSubject(t *testing.T) {
+	off, err := DevicePermissions(permInstance, "acme", "pump-1")
+	require.NoError(t, err)
+	zero, err := DevicePermissions(permInstance, "acme", "pump-1", WithReplacement(0))
+	require.NoError(t, err)
+	require.Equal(t, off, zero)
+	on, err := DevicePermissions(permInstance, "acme", "pump-1", WithReplacement(42))
+	require.NoError(t, err)
+	own := messaging.DeviceScopedSubject(permInstance, "acme", messaging.SubjectDeviceReports, "pump-1~42")
+	require.Equal(t, append(append(jwt.StringList{}, off.Pub.Allow...), own), on.Pub.Allow)
+	require.Equal(t, off.Sub.Allow, on.Sub.Allow)
+	require.Error(t, core.ValidateToken("pump-1~42"), "no device can be named like the subject")
 }
 
 // A service login can publish to no raw-payload subject, in either form the gateway stores it under.

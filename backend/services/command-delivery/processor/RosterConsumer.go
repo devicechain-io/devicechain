@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sync"
 
+	dmcontract "github.com/devicechain-io/dc-device-management/contract"
 	dmproto "github.com/devicechain-io/dc-device-management/proto"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
@@ -21,9 +22,7 @@ const maxDeadLetterPayload = 4096
 
 // RosterApi is the slice of the command-delivery API the roster consumer writes through.
 type RosterApi interface {
-	// SetDeviceDisabled records a device's state for the context's tenant and reports whether it
-	// was disabled until now.
-	SetDeviceDisabled(ctx context.Context, deviceToken string, disabled bool) (bool, error)
+	ApplyRosterFact(context.Context, *dmcontract.DeviceRosterEvent) (resume bool, err error)
 }
 
 // TenantSyncer fills a tenant's record on its first fact (CommandDeliveryProcessor.EnsureTenantSynced).
@@ -126,25 +125,22 @@ func (rc *RosterConsumer) handle(ctx context.Context, msg messaging.Message) {
 	if syncer, ok := rc.Resumer.(TenantSyncer); ok {
 		syncer.EnsureTenantSynced(ctx, tenant)
 	}
-	var wasDisabled bool
+	var resume bool
 	err = rc.Hold.RunCtx(ctx, msgctx, []messaging.Message{msg}, func(c context.Context) (e error) {
-		wasDisabled, e = rc.Api.SetDeviceDisabled(c, ev.DeviceToken, ev.Disabled)
+		resume, e = rc.Api.ApplyRosterFact(c, ev)
 		return e
 	})
 	if err != nil {
 		rc.retryOrDrop(msgctx, msg, ev.DeviceToken, err)
 		return
 	}
-	// An enable resumes the device. The explicit toggle flag is the signal; a device the record
-	// had as disabled and the fact now says is not is the same event seen through a lost one.
-	//
 	// 🔴 THE RESUME COMES BEFORE THE ACK. By now the record already says "enabled", so the
 	// corrective sync will never see a flip to act on; a fact acked over a resume that failed (or
 	// over a pod that died between the two) would leave the device's commands HELD until the hold
 	// reconciler found them. Unacked, the fact is redelivered and tried again. The redelivery
-	// carries the toggle flag but, if it was the record that told us, not wasDisabled: the hold
-	// reconciler's release of an enabled device's holds covers that remainder.
-	if !ev.Disabled && (ev.Enabled || wasDisabled) && rc.Resumer != nil {
+	// can retry an explicit enable while the same incarnation's gate is open. For implicit
+	// enables, the hold reconciler can release the remaining holds.
+	if resume && rc.Resumer != nil {
 		if err := rc.Hold.RunCtx(ctx, ctx, []messaging.Message{msg}, func(c context.Context) error {
 			return rc.Resumer.ResumeDevice(c, tenant, ev.DeviceToken)
 		}); err != nil {
@@ -155,12 +151,11 @@ func (rc *RosterConsumer) handle(ctx context.Context, msg messaging.Message) {
 	msg.Ack()
 }
 
-// retryOrDrop leaves a transiently failed fact unacked for redelivery, or dead-letters and acks it
-// once the redelivery cap is reached. A deleted tenant is settled where it stands (messaging.Dispose).
+// retryOrDrop leaves a transiently failed fact unacked for redelivery. At the cap it
+// tries to dead-letter before acking. An erased tenant is settled where it stands.
 func (rc *RosterConsumer) retryOrDrop(ctx context.Context, msg messaging.Message, token string, err error) {
 	lossCtx := log.With().Str("device", token).Logger().WithContext(ctx)
 	d, _ := rc.dead.Settle(lossCtx, msg, err, deadletter.Exhausted{
-		Lost:      "LOST device-roster fact: it could be neither applied nor dead-lettered.",
 		Summary:   "a device-roster fact could not be applied after every delivery attempt",
 		Reference: token, MaxPayload: maxDeadLetterPayload,
 	})

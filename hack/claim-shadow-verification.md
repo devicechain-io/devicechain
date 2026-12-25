@@ -143,14 +143,14 @@ before step 3 and exercise the same mutation on that pod in step 4.
    additive schema for this rehearsal and return the instance to the
    candidate images before running Harborpulse.
 
-## v1.17 mixed writers on kind
+## v1.18.0 and v2.0 mixed writers on kind
 
 Run `bash hack/claim-activation-rig.sh selftest` for the offline judges.
-Run `bash hack/upgrade-rig.sh all` for the disposable kind drill. The data
+Run `DC_BASELINE_TAG=v1.18.0 bash hack/upgrade-rig.sh all` for the disposable kind drill. The data
 upgrade job runs the same `claims` phase after `bulkchange`. To repeat just
 that phase use `bash hack/upgrade-rig.sh claims` with the rig's original
 context and work directory. It needs both seed receipts, the published
-v1.15.0 and v1.16.0 images, and permission to create namespace RBAC. Do
+v1.15.0, v1.16.0 and v1.18.0 images, and permission to create namespace RBAC. Do
 not run it against a shared instance. It temporarily changes triggers and
 retained observations. Discard the drill cluster after an interrupted run.
 
@@ -172,11 +172,18 @@ For each area independently the rig adds one copy, checks the exact
 blocker multiset, removes the copy and requires the original multiset.
 The observed response never defines the expected baseline.
 
+Every reply must also carry the nine `_EXCLUSION_UNPROVEN` command route
+blockers, once each. Nothing clears them in this build. Their subjects are
+a setting and a count, so one that names a seeded object fails. The rig
+removes them before it compares the rest. So the cases below leave them out,
+and `prepared` below means prepared except for the routes.
+
 | Writer or defect | Expected evidence |
 | --- | --- |
-| Candidate DM or CD | `WRITER_ENFORCEMENT_UNAVAILABLE` for each named writer. This build advertises protocol 1 and cannot enforce. |
-| Another service with the shared instance document | `WRITER_UNVERIFIED` for each owner it cannot prove. |
-| v1.15.0 (no probe), v1.16.0 (no capability fields), relabeled old credential holder | `LIVE_OLD_WRITER` with the actual pod name for its owner. Keep the container name and the volume. |
+| Candidate DM or CD | `WRITER_ENFORCEMENT_UNAVAILABLE` for each named writer. This build advertises protocol 3 and cannot enforce. |
+| Another service with the shared instance document and no release attestation | `WRITER_UNVERIFIED` for each owner it cannot prove. |
+| Published v1.18.0, also with the area label removed | The matching pod UID and protocol 1 yield `LIVE_OLD_WRITER` before the capability check. The container name still identifies the owner. |
+| v1.15.0 (no probe), v1.16.0 (no capability fields) | Keep these independent checks of the older GraphQL errors that also yield `LIVE_OLD_WRITER`. |
 | Wrong downward UID, no listener, terminating | `WRITER_UNVERIFIED` with the actual pod name, even with a healthy candidate beside it. |
 | Remove DIRECT or enqueue receipts | `PATH_OBSERVATION_MISSING` for `shared_attribute` or `command_enqueue`. |
 | Age the policy projection, floor or active command verdict | `POLICY_FLOOR_STALE`, `CLAIM_FLOOR_STALE` or `COMMAND_VERDICT_STALE` respectively. |
@@ -190,8 +197,11 @@ The served ENFORCE request must fail for its mode. Compare authoritative
 policy history and both projections before and after each probe. Require
 no activation events or stages and NULL epochs, including verdicts.
 
-Delete a winning enqueue receipt inside a rolled-back transaction and
-repeat the join. Only the receipt check may fail. Submit a real batch
+Require a decided write from each v1.18.0 copy. Read the exact stored
+SHARED value and generation or the batch's command and enqueue receipt
+before writing through the candidate. Delete each winning bridge receipt
+and a candidate enqueue receipt inside rolled-back transactions and
+repeat the joins. Only the receipt check may fail. Submit a real batch
 without a target. Inject its `BATCH_TARGET_AMBIGUOUS` rejection into the
 otherwise successful sample. Only the effect check may fail. An HTTP
 error, a missing response or an unexpected refusal is a failed drill.
@@ -219,57 +229,93 @@ export DC_IT_PGHOST=127.0.0.1
 (cd backend/services/command-delivery && go test -tags integration -count=1 -v -run '^TestPostgresDispatchGuardEnforcingFixture$' ./model)
 ```
 
-## Activation qualification for the serving release
+## Activation on a release candidate
 
 This is a separate, mandatory RC run once activation is served. A SHADOW
-pass or a fixture pass supplies no activation evidence. This tree has
-no served transition, drain proofs or coordinator pause hooks. The RC
-must supply an executable adapter for those operations. The rig owns
-the writer copies, coordinator kills, ordering and verdicts.
+pass and an offline pass are prerequisites for the live run.
 
 ```bash
-bash hack/claim-activation-rig.sh activation "$adapter" "$kind_context" "$namespace" "$tenant" "$peer"
+bash hack/claims-release-qualification-rig.sh selftest
 ```
 
-The adapter receives `CLAIM_CONTEXT`, `CLAIM_NAMESPACE`, `CLAIM_TENANT`
-and `CLAIM_PEER`. Keep driver state across invocations. Emit only the
-requested result on stdout and fail on timeout or missing evidence.
+The [qualification rig](claims-release-qualification-rig.sh) documents the
+live command and its inputs. It checks the candidate's CLI attestation,
+signatures, charts, images and release catalogue, and installs exactly that
+candidate on its own kind cluster. No earlier release runs beside it. In one of
+two tenants it makes a shared-attribute change, a bulk attribute change, a
+command and a one-device campaign, then activates that tenant. The other
+tenant stays in SHADOW throughout.
 
-1. `readiness` returns the admin GraphQL envelope. Start prepared and
-   inactive. During each overlap `request-blocked` attempts activation
-   and returns `refused`, counts of new `requests`, `events`, `stages` and
-   `epochs`, and `policyChanged` from the stores. The census must recover
-   after the last copy exits.
-2. `hold-old-sql-and-grants` parks an old transaction and retains a SENT
-   grant and an OTA grant. `request-enforce` starts one asynchronous
-   request. Use `wait-prepare-contention` to observe PREPARE waiting for the old
-   write before `release-old-sql`.
-   After PREPARE recovery, `wait-drain sent ota` checks both grants,
-   `release-sent` clears one, `wait-drain ota` checks that the other still
-   blocks commit, and `release-ota` clears the last one.
-3. `wait-barrier STEP` returns the paused coordinator pod. After its
-   deletion `wait-recovery STEP` returns the recovering pod.
-   `read-barrier STEP` reads the durable receipt with `step`, `tenant`,
-   `incarnation`, `epoch`, `revision`, `recovered` and `fenced`.
-   `resume STEP` allows the next barrier. The rig checks the actual pod
-   UIDs, the common stamp, and fencing through both acknowledgements.
-4. `held-bulk-command-and-missing-evidence` exercises the served effects
-   under live holds and unavailable evidence. `legacy-write AREA POD`
-   pins traffic to each resurrected v1.18.0 pod. Observe SQLSTATE and
-   committed claims independently of the API, and observe handoff at
-   the transport. `return-shadow-and-retry` explicitly returns the tenant
-   to SHADOW and repeats the effects before any binary fallback.
-5. `observations` emits the measured fields consumed by
-   `activation_failures` in the rig. Keep the peer in SHADOW throughout.
-   The clean evidence must pass before injecting damage. Each planted
-   guard, ACK, drain, admission, legacy or return defect must fail only
-   the corresponding check. Preserve the raw run evidence with the RC.
+The same hold is placed in both tenants, because the held effect must differ by
+mode alone. The effect is a command batch: a person's direct command may pass a
+person's hold by design. The batch is refused with `CONTROL_HOLD` in the
+activated tenant and leaves nothing stored, and it is accepted in the other.
+The same request succeeds after the hold is released, and the tenant returns to
+SHADOW. Every fact is read back from both owners' stores.
+
+`rehearse` takes the same steps on an instance that is already installed, up to
+the activation request. It passes only when the build refuses that request as
+compiled off, and it never writes a receipt.
 
 Keep intent activation unserved until writer coverage, transport coverage
 and the guards qualify. Check that a live hold becomes tenant-owned when
-the placer loses access. Require protocol 2 with ControlClaims, a current
+the placer loses access. Require protocol 3 with ControlClaims, a current
 tenant floor and matching projections. Include OTA assignment, outstanding
 grants, re-pull, nonce rotation and reconnect. A partial activation must
 leave the tenant fenced. Future intent actuation uses the ordinary DM bulk
 posting boundary with a verified intent and contract as the holder and a
 current claim at posting.
+
+## Slice 4 handoff observers
+
+The integrated matrix uses `backend/core/test/handoffqual`. Give each case
+its own tenant/device, command payload, and receiving fixture. Start capture
+before triggering the attempt. At each checkpoint, keep the transition
+paused while taking the wire and owner-store samples.
+
+| Site | Source of wire evidence |
+| --- | --- |
+| MQTT | The stored JetStream message on the exact device-commands subject. Take a `Broker.Cursor` before dispatch and use `Broker.Read` at the checkpoint. This witnesses the initial broker handoff even for commands routed to an adapter. |
+| LwM2M live | The independent registered device calls `Peer.ReceiveCoAP` for each decoded CoAP operation before answering. |
+| LwM2M wake drain | A separate registration case receives commands planted in PARKED before wake. Record every CoAP operation, including each GET of a multi-operation command. |
+| Sparkplug live | A dedicated Sparkplug edge client subscribes to the exact DCMD/NCMD topic before triggering the live attempt. |
+| Sparkplug wake drain | Subscribe on a separate parked-command case before re-establishing the edge/device session. For both Sparkplug cases, use `SparkplugCapture.Finish` after dispatch reaches the checkpoint. It uses a private MQTT topic to fence the ordered receive callback. |
+| LPWAN | The connector POSTs to the fixture's `Peer.ChirpStack` handler, which records the request before returning its queue-item ID. |
+| HTTP pull and re-pull | The device calls `Peer.Pull` on each GET, fingerprinting the full ordered response and status. Keep the same fixture for the first pull and re-pull. The response carries attempt numbers. Read the winning nonces from CD. |
+
+Use the native endpoint and payload bytes (or fingerprints) expected from the
+fixture when judging the transcript. Keep duplicate and reordered frames in
+the evidence. Live and wake have identical wire formats, so isolate their
+capture windows and verify the parked row independently before waking it.
+Verify capture setup with known-good traffic before using an empty window
+as a refusal witness. For the broker capture, use a limits-retention stream
+that retains the entire observation interval. For CoAP and LPWAN, take the
+window after synchronizing the receiving fixture with the checkpoint.
+
+For each site, `Stores.Read` takes one read-only snapshot on each owner's
+primary database using observer credentials. The integration driver supplies
+the SQL projections once the owner migrations land. Project CD's gate,
+reservation, receipt and command rows and DM's intent and receipt rows, with
+`@tenant` predicates, aliases matching the evidence structs, and stable
+ordering by primary key. Preserve row identity, phase, producer, hash and
+sequence when projecting a receipt. Scope the rig to the current test tenant
+but keep rows from previous incarnations in the observation. Read CD and DM
+while DM is paused before its terminal transaction and take another pair of
+snapshots after decision recovery. The judges use those causal checkpoints
+and the decision hash.
+
+In disposable integration builds, invoke `Pause.Hit` inline before reserve,
+after the committed reservation, after successful begin, immediately before
+the irreversible call, and before settlement. Scope the mark to the exact
+site and attempt or HTTP batch. The controller uses `Wait` before taking
+observations, then calls `Release` or cancels the attempt to simulate
+interruption. Stop the operation if the hook returns an error. For HTTP,
+exercise both pulls and pass every member's expected durable reservation
+to the handoff judge. For legacy and replay probes, record the refusal from
+the pinned receiver and compare both owner snapshots and the wire window.
+
+The CI self-tests job runs the offline recordings, including a dropped
+handoff receipt, an admitted resurrected writer, a previous-incarnation
+replay, and a gate opened while DM was still pending. Each recording goes
+through the same judge as the clean and restored controls. The seven-site
+live pause/crash matrix follows after the serving lanes are integrated.

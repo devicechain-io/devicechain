@@ -27,6 +27,8 @@ export const DEVICE_PRESENCE_QUERY = `
       active
       lastActivityTime
       inactivityTimeout
+      lastConnectTime
+      lastDisconnectTime
     }
   }
 ` as unknown as TypedDocument<DeviceStatesResult, DeviceStatesVariables>;

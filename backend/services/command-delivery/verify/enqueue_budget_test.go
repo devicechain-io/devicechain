@@ -227,8 +227,8 @@ func TestEvidenceBudgetUsesMedianOfThreeFullRounds(t *testing.T) {
 }
 
 func TestEvidenceBudgetDispatchOperations(t *testing.T) {
-	db := putest.NewSQLiteDB(t, &model.Command{}, &model.CommandBatch{}, &model.DeviceGate{}, &model.DeviceGateSync{},
-		&controljournal.Row{}, &controljournal.Policy{})
+	db := putest.NewSQLiteDB(t, &model.CommandDispatchAttempt{}, &model.Command{}, &model.CommandBatch{}, &model.DeviceGate{}, &model.DeviceGateSync{},
+		&controljournal.Row{})
 	h := &ebHarness{tb: t, api: model.NewApi(&rdb.RdbManager{Database: db})}
 	ctx := h.caller("budget")
 	h.api.ControlJournal = controljournal.New(nil, h.api.RDB, controljournal.StageCommandDispatch, nil)
