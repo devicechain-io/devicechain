@@ -1354,6 +1354,7 @@ func (api *Api) MarkSent(ctx context.Context, id uint) (string, bool, error) {
 	nonce := newDispatchNonce()
 	ctx, capture := api.beginDispatchCapture(ctx, time.Now())
 	capture.row = []any{"id = ?", id}
+	capture.gateway, capture.gatewayCommand = gatewayDispatchOf(ctx), id
 	var cmd Command
 	cmd.ID = id
 	if broker, _ := ctx.Value(lwmBrokerKey{}).(bool); broker {

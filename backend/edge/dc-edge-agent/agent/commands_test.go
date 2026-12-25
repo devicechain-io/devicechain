@@ -1157,3 +1157,60 @@ func TestWithheldAckOnCleanSessionIsNotRedelivered(t *testing.T) {
 		t.Fatal("a fresh dispatch was not received after the reconnect")
 	}
 }
+
+// firstSent is the envelope field the platform puts on a repeat.
+func firstSent(at time.Time) string {
+	return fmt.Sprintf(`,"firstSentAt":%q`, at.UTC().Format(time.RFC3339Nano))
+}
+
+// TestAPlatformRepeatIsAnsweredAgain: the platform repeats a dispatch only when no answer reached
+// it, so an answered command gives its answer again, every time, and never acts twice.
+func TestAPlatformRepeatIsAnsweredAgain(t *testing.T) {
+	r := newCmdRig(t, nil, nil)
+	child := r.child("dev1")
+	sent := time.Now()
+	r.send("dev1", cmdEnvelope("cmd-1", "dev1", "n1", ""))
+	<-r.childGot
+	respond(child, t, "dev1", `{"commandToken":"cmd-1","success":true,"dispatchNonce":"n1"}`)
+	r.nextResponse(15 * time.Second)
+	waitUntil(t, 5*time.Second, func() bool { return r.ledger("cmd-1").State == stAnswered })
+	for range 2 {
+		r.send("dev1", cmdEnvelope("cmd-1", "dev1", "n1", firstSent(sent)))
+		if cr, _ := r.nextResponse(15 * time.Second); !cr.Success || cr.DispatchNonce != "n1" {
+			t.Errorf("repeated answer = %+v", cr)
+		}
+	}
+	select {
+	case got := <-r.childGot:
+		t.Fatalf("the child was actuated again: %s", got)
+	case <-time.After(time.Second):
+	}
+}
+
+// TestARepeatTheAgentNeverGotIsDelivered: the first copy was lost on the way to this box, whose
+// ledger is older than the command, so the repeat is the command.
+func TestARepeatTheAgentNeverGotIsDelivered(t *testing.T) {
+	fa := &fakeAdapter{}
+	r := newCmdRig(t, fa, nil)
+	r.send("dev1", cmdEnvelope("cmd-1", "dev1", "n1", firstSent(time.Now())))
+	waitUntil(t, 10*time.Second, func() bool { return fa.count() == 1 })
+}
+
+// TestAReplacedBoxDoesNotActOnARepeat: a command first sent before this box's ledger existed may
+// have been carried out through the box it replaced. GUARD: kills acting twice after a box swap.
+func TestAReplacedBoxDoesNotActOnARepeat(t *testing.T) {
+	fa := &fakeAdapter{}
+	r := newCmdRig(t, fa, nil)
+	env := cmdEnvelope("cmd-1", "dev1", "n1", firstSent(r.a.cmd.ledgerBorn.Add(-time.Minute)))
+	r.send("dev1", env)
+	cr, _ := r.nextResponse(15 * time.Second)
+	if cr.Success || cr.Reach != reachUnanswered || cr.DispatchNonce != "n1" {
+		t.Errorf("answer = %+v, want UNANSWERED for n1", cr)
+	}
+	waitUntil(t, 5*time.Second, func() bool { return r.ledger("cmd-1").State == stAnswered })
+	r.send("dev1", env)
+	r.nextResponse(15 * time.Second)
+	if fa.count() != 0 {
+		t.Errorf("the device was handed the command %d times", fa.count())
+	}
+}

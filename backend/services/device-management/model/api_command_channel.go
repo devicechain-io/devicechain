@@ -167,3 +167,50 @@ func (api *Api) PullDevices(ctx context.Context, deviceTokens []string) ([]strin
 	}
 	return out, nil
 }
+
+// CommandGateway is a device behind a gateway, and that gateway.
+type CommandGateway struct {
+	DeviceToken, GatewayToken string
+	// Enabled is false while an operator has disabled the gateway.
+	Enabled bool
+}
+
+// CommandGateways returns the gateway of each named device that is behind one. It reads the
+// device rows, never the cache, so a child that was moved is not commanded through its old gateway
+// for longer than the caller itself remembers the answer.
+func (api *Api) CommandGateways(ctx context.Context, deviceTokens []string) ([]CommandGateway, error) {
+	if len(deviceTokens) > maxPullDeviceTokens {
+		return nil, ErrTooManyPullDevices
+	}
+	ordered := dedupeTokens(deviceTokens)
+	out := make([]CommandGateway, 0)
+	for start := 0; start < len(ordered); start += deviceLookupChunk {
+		var children []Device
+		if err := api.RDB.DB(ctx).Select("id", "token", "gateway_id").
+			Where("token IN ? AND gateway_id IS NOT NULL", ordered[start:min(start+deviceLookupChunk, len(ordered))]).
+			Order("id").Find(&children).Error; err != nil {
+			return nil, err
+		}
+		if len(children) == 0 {
+			continue
+		}
+		ids := make([]uint, 0, len(children))
+		for i := range children {
+			ids = append(ids, *children[i].GatewayId)
+		}
+		var gateways []Device
+		if err := api.RDB.DB(ctx).Where("id IN ?", ids).Find(&gateways).Error; err != nil {
+			return nil, err
+		}
+		byID := make(map[uint]*Device, len(gateways))
+		for i := range gateways {
+			byID[gateways[i].ID] = &gateways[i]
+		}
+		for i := range children {
+			if g := byID[*children[i].GatewayId]; g != nil {
+				out = append(out, CommandGateway{DeviceToken: children[i].Token, GatewayToken: g.Token, Enabled: !g.IsDisabled()})
+			}
+		}
+	}
+	return out, nil
+}

@@ -1271,6 +1271,16 @@ type CommandPullUnit {
     """Replacement journal ID in decimal, or zero for the original unit.""" generation: String!
 }
 
+"""Preview. The gateway that carries a device's commands."""
+type CommandGateway {
+    """Token of the device behind the gateway."""
+    deviceToken: String!
+    """Token of the gateway device."""
+    gatewayToken: String!
+    """False while the gateway is disabled: nothing is sent through it."""
+    enabled: Boolean!
+}
+
 """
 The maintenance-window part of an enqueue decision for one or many devices: which commands
 must wait, and which are refused because the window opens only after they expire.
@@ -9055,6 +9065,15 @@ type Query {
         """Tokens of the devices to ask about, at most 2000."""
         deviceTokens: [String!]!
     ): [String!]!
+    """
+    Preview. Which of the named devices are behind a gateway, and which gateway carries their
+    commands. A device that does not exist or is behind no gateway is absent from the answer.
+    Requires device:read.
+    """
+    commandGateways(
+        """Tokens of the devices to ask about, at most 2000."""
+        deviceTokens: [String!]!
+    ): [CommandGateway!]!
     """
     Service plane. Proves a device's access token for the HTTP command endpoints and says which
     device it belongs to. Null when the token is unknown, revoked or expired, or the device is

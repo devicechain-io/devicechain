@@ -765,7 +765,32 @@ Finish the platform upgrade first: every `event-sources` and `device-management`
 
 **What a gateway is trusted for.** A gateway speaks for its assigned devices. A compromised gateway can forge events only for devices assigned to it, and only until it is disabled or its credential is revoked. Its word about *which local client* sent an event is only as strong as the site's local authentication.
 
-Commands to devices behind a gateway are not routed yet, and the agent forwards events only.
+### Commands to devices behind the agent {#agent-commands}
+
+:::note Preview
+Commands through an edge agent are a [Preview](./versioning-policy.md) in this release.
+:::
+
+You send a command to a device behind the agent as you do to any other device. The platform finds the gateway the device is assigned to and sends the command there; the agent hands it to the device on the device's ordinary command topic, and the device's answer comes back the same way. The device needs no change.
+
+Turn it on in the agent's configuration with `commands.enabled`, after every `command-delivery` and `device-management` replica and the broker's permissions have been upgraded. Assign the device to the gateway first. A device that has a live session of its own with the platform's broker keeps receiving its commands there.
+
+What happens to a command:
+
+| Situation | What you see |
+| --- | --- |
+| The agent is offline, or its `commands.enabled` is off | The command waits, and goes out when the agent is back. If it expires first, it ends `EXPIRED` and never reached the device. |
+| The agent has it, but the device is not listening yet | The agent holds it on disk until the command's expiry or `commands.maxAgeSeconds`, whichever is earlier. After that it is not delivered. The agent reports it, and the command ends `FAILED` with the outcome `NOT_DELIVERED`. If the command itself expired first, it ends `TIMEOUT`. |
+| The device answers while the uplink is down | The agent keeps the answer on disk and sends it on reconnection. |
+| The device got it and never answers | The command ends `TIMEOUT`: the device may have acted. |
+
+Each command ends once, and the agent hands it to the device at most once. When no answer has reached the platform after two minutes, it sends the same command to the agent again. An agent that already has the command does not hand it over again; it repeats the answer it stored. The agent remembers commands for 14 days.
+
+:::warning Replacing the box
+A new box, or one whose store was lost, does not know what the old one delivered. A command that was first sent before the new store existed is not handed to the device. It ends `TIMEOUT`, because the old box may have delivered it. Check the device, then send the command again if it is still needed.
+:::
+
+**Control claims.** A command that goes through an agent is not covered by control claims, because the agent delivers it later. A tenant that enforces claims cannot send commands this way: they stay undelivered until they expire. A tenant that has sent commands through an agent cannot turn enforcement on.
 
 ### The spool {#the-spool}
 
@@ -889,6 +914,10 @@ impossible. Size the spool for the safety traffic of your longest outage.
 | `uplink.backoffMinSeconds` / `uplink.backoffMaxSeconds` | `1` / `60` | Reconnection backoff bounds while the link is down. |
 | `uplink.retireOn` | `puback` | What removes an event from the spool: `puback` (the broker acknowledged the publish) or `accept` (the platform said it durably holds the event). See [retiring events on the platform's acceptance](#retire-on-accept). |
 | `uplink.acceptTimeoutSeconds` | `120` | With `retireOn: accept`, how long to wait for the platform's answer before offering the event again. Set it above the link's round trip plus the platform's ingest time. |
+| `commands.enabled` | `false` | Takes commands for the devices behind this agent. See [commands to devices behind the agent](#agent-commands). |
+| `commands.maxAgeSeconds` | `3600` | The longest a command waits on the box for its device. A command that expires earlier is held to its own expiry. At most 604800 (7 days). |
+| `commands.inboxMaxBytes` / `commands.responsesMaxBytes` | `64 MiB` each | Disk budgets for waiting commands and for answers. A full inbox refuses new commands; it never drops one it holds. The floor is 1 MiB. |
+| `commands.retryDelaySeconds` | `5` | The wait before a failed local delivery is tried again. |
 | `local.priority.rules` | none | Priority classes by device token glob: `safety`, `standard`, `bulk`. See [shedding by priority class](#priority-classes). |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | The spool fill at which shedding starts, and the fill it stops at. |
 

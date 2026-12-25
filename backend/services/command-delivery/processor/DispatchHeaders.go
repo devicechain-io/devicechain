@@ -28,6 +28,17 @@ type routing struct {
 	// qualifier is the integration's token, which the LPWAN adapter needs to find the network-server
 	// link). Empty for every other transport.
 	source string
+	// gateway is the gateway the command goes through, empty for a device that is reached
+	// directly. Nothing else is set then: no adapter takes part.
+	gateway string
+}
+
+// routeFor is the routing of one device's presence state.
+func routeFor(s presence.State) routing {
+	if s.Gateway != "" {
+		return routing{gateway: s.Gateway}
+	}
+	return routingOf(s.Known, s.Source)
 }
 
 // routingOf reduces a device's presence state to its routing.
@@ -129,7 +140,7 @@ func (cproc *CommandDeliveryProcessor) resolveImpacts(ctx context.Context, batch
 	for _, cmd := range batch.commands {
 		state := states[cmd.DeviceToken]
 		if presence.Decide(state, presence.Capabilities{Sparkplug: true}) != presence.Dispatch ||
-			routingOf(state.Known, state.Source).transport != transport.Sparkplug {
+			routeFor(state).transport != transport.Sparkplug {
 			continue
 		}
 		k := impactKey{tenant: cmd.TenantId, device: cmd.DeviceToken, command: cmd.Name}

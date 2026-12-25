@@ -46,8 +46,8 @@ type Configuration struct {
 
 // CommandsConfiguration is the opt-in command downlink.
 type CommandsConfiguration struct {
-	// Enabled turns the downlink on. Default false. Enable it only after the platform routes
-	// gateway commands: an agent that subscribes earlier simply receives nothing.
+	// Enabled turns the downlink on. Default false. Enable it only once the platform is on v2.1,
+	// which routes gateway commands: an agent that subscribes earlier simply receives nothing.
 	Enabled bool `json:"enabled"`
 
 	// MaxAgeSeconds bounds how long a received command may wait for local delivery before the

@@ -69,9 +69,12 @@ Una pasarela (el [agente de borde](../deployment/edge-services.md#gateway-identi
 | Mensaje | Dirección | Topic MQTT |
 | --- | --- | --- |
 | [Evento](#device-event) de un dispositivo tras la pasarela | pasarela → plataforma | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/events` |
+| [Comando](#command-delivery) para un dispositivo tras la pasarela | plataforma → pasarela | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/commands` |
+| [Respuesta al comando](#command-response) de ese dispositivo | pasarela → plataforma | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/responses` |
 | Aviso de que se rechazó un evento | plataforma → pasarela | `{instanceId}/{tenant}/gateways/{gatewayToken}/notices` |
 | Aceptación de eventos que la plataforma ya tiene | plataforma → pasarela | `{instanceId}/{tenant}/gateways/{gatewayToken}/accepts` |
 
+- Un comando en el espacio de nombres de la pasarela es la [entrega de comando](#command-delivery) habitual con dos campos opcionales para la pasarela: `expiresAt`, cuándo termina el comando, y `firstSentAt`, en un comando enviado de nuevo, desde cuándo puede tenerlo ya la pasarela. Dos veces el mismo `dispatchNonce` es el mismo comando: la pasarela no debe entregarlo otra vez al dispositivo. (Vista previa)
 - Una pasarela está autorizada a publicar solo bajo su token **propio**, con cualquier token hijo tras `devices/`, y a suscribirse solo a sus propios avisos y aceptaciones. No puede publicar en el espacio de nombres de otra pasarela ni de otro tenant, ni en el topic propio de un hijo. La concesión tiene el mismo tamaño sea cual sea el número de dispositivos que representa la pasarela, y la tiene cada dispositivo, así que asignar un primer dispositivo a una pasarela no requiere reconexión.
 - La plataforma acepta un evento solo si el dispositivo nombrado en el topic existe, está **asignado a esa pasarela** y la pasarela está habilitada. En caso contrario rechaza el evento con el motivo `NotGatewayChild` ([más abajo](#rejections-after-acceptance)) y envía un aviso a la pasarela. El broker confirma la publicación en ambos casos, porque MQTT 3.1.1 no puede rechazar una.
 - La identidad es el topic más la asignación. El cuerpo no lleva ninguna: se rechaza un evento de este espacio de nombres que lleve `credentialType`, `credentialId` o `credentialSecret`, y también un `device` del cuerpo que nombre a otro dispositivo. El evento se atribuye al hijo, y el evento resuelto lleva además el token de la pasarela.

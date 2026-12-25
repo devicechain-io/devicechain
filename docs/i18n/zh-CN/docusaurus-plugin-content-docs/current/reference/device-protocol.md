@@ -67,9 +67,12 @@ Schema 表达不了的内容：
 | 消息 | 方向 | MQTT 主题 |
 | --- | --- | --- |
 | 网关后设备的[事件](#device-event) | 网关 → 平台 | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/events` |
+| 发往网关后设备的[命令](#command-delivery) | 平台 → 网关 | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/commands` |
+| 该设备的[命令应答](#command-response) | 网关 → 平台 | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/responses` |
 | 事件被拒绝的通知 | 平台 → 网关 | `{instanceId}/{tenant}/gateways/{gatewayToken}/notices` |
 | 平台已持有事件的接受确认 | 平台 → 网关 | `{instanceId}/{tenant}/gateways/{gatewayToken}/accepts` |
 
+- 网关命名空间中的命令就是普通的[命令交付](#command-delivery)，另有两个供网关使用的可选字段：`expiresAt` 表示命令何时结束；`firstSentAt` 出现在重发的命令上，表示网关可能从何时起已持有它。相同的 `dispatchNonce` 出现两次即为同一条命令：网关不得再次把它交给设备。（预览）
 - 网关只被授权在**自己的**令牌下发布（`devices/` 之后可以是任意子设备令牌），并且只订阅自己的通知和接受确认。它不能在其他网关或其他租户的命名空间中发布，也不能在子设备自己的主题上发布。无论网关代表多少台设备，授权的大小都相同，并且每台设备都持有该授权，因此给网关分配第一台设备不需要重连。
 - 只有当主题中指明的设备存在、**已分配给该网关**，并且网关已启用时，平台才接受事件。否则平台以原因 `NotGatewayChild`（见[下文](#rejections-after-acceptance)）拒绝事件，并向网关发送通知。无论哪种情况，消息代理都会确认该发布，因为 MQTT 3.1.1 无法拒绝发布。
 - 身份由主题加分配决定，正文不携带身份：此命名空间上携带 `credentialType`、`credentialId` 或 `credentialSecret` 的事件会被拒绝，正文 `device` 指向其他设备的事件也会被拒绝。事件归属于子设备，已解析的事件还会携带网关的令牌。

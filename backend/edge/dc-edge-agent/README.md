@@ -245,7 +245,7 @@ fails the build, and a new `devicechain_edge_*` metric fails it until a panel re
 - **`reports` are not forwarded yet.** The platform grants the gateway the `reports` leaf of its
   namespace, but nothing captures it. The agent publishes events, and (with the command
   downlink on) command responses.
-- **Commands reach children only with the downlink on, and only once the platform routes them.**
+- **Commands reach children only with the downlink on, and only from a platform of v2.1 or later.**
   See [Command downlink](#command-downlink). `desired` is not delivered yet.
 - **The plain NATS client port is unbound** (`DontListen`) so the MQTT gateway is the
   only exposed surface — this is enforced and tested, not incidental.
@@ -298,7 +298,12 @@ Metrics (when enabled): `commands_received_total`, `commands_delivered_total`,
 `command_responses_forwarded_total`, `command_responses_refused_total{reason}`,
 `command_responses_dropped_total`, `command_inbox_depth`.
 
-Enable it only after the platform routes gateway commands: an agent that subscribes earlier simply
+The platform sends a dispatch again, with the same nonce and a `firstSentAt`, when no answer has
+reached it. An answered command then gives its stored answer again. A command the ledger does not
+know, first sent before this ledger was created (a replaced box), is answered `UNANSWERED` and not
+delivered: the old box may have delivered it.
+
+Enable it only after the platform is on v2.1: an agent that subscribes earlier simply
 receives nothing. Switching it off later leaves the streams and ledger on disk untouched; delete
 `edge-command-*` from the store deliberately if you want them gone.
 

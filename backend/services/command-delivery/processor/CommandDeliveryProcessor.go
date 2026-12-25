@@ -5,6 +5,7 @@ package processor
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -229,6 +230,10 @@ type CommandDeliveryProcessor struct {
 	// WindowOpenings reads a maintenance window's current schedule from its owner, for the
 	// re-stamp pass. MAY BE NIL, which turns the pass off and leaves stamps as written.
 	WindowOpenings model.WindowOpeningResolver
+
+	// GatewayCommands sends the command of a device behind a gateway. MAY BE NIL, and such a
+	// command then stays queued.
+	GatewayCommands GatewayCommandSender
 
 	// Presence answers, for a batch of one tenant's devices, whether dispatching to
 	// each is worth doing right now. MAY BE NIL — read it through presenceStates, never
@@ -643,7 +648,11 @@ func (cproc *CommandDeliveryProcessor) deliverTenantBatch(ctx context.Context, b
 	// this device's backlog even if the link recovers during this batch.
 	refused := make(map[string]bool)
 	for _, cmd := range batch.commands {
-		if refused[cmd.DeviceToken] {
+		state := states[cmd.DeviceToken]
+		route := routeFor(state)
+		// A gateway that is not listening refuses every device behind it.
+		link := cmp.Or(route.gateway, cmd.DeviceToken)
+		if refused[link] {
 			continue
 		}
 		// Every path finishes a started claim without cancellation; stop here
@@ -655,7 +664,6 @@ func (cproc *CommandDeliveryProcessor) deliverTenantBatch(ctx context.Context, b
 		// That is the fail-open, and it carries three separate cases on one line: a
 		// device the projection has never seen, a device whose chunk of the read failed,
 		// and an instance with no gate wired at all. All three must deliver.
-		state := states[cmd.DeviceToken]
 		switch presence.Decide(state, cproc.capabilities()) {
 		case presence.Defer:
 			incr(cproc.DispatchDeferred, 1)
@@ -665,9 +673,9 @@ func (cproc *CommandDeliveryProcessor) deliverTenantBatch(ctx context.Context, b
 			cproc.failUndeliverable(tenantCtx, cmd)
 		default:
 			cproc.noteUngatedDispatch(time.Now())
-			if err := cproc.deliverCommand(ctx, cmd, path, routingOf(state.Known, state.Source)); err != nil {
+			if err := cproc.deliverCommand(ctx, cmd, path, route); err != nil {
 				if errors.Is(err, messaging.ErrDevicePublishUnavailable) {
-					refused[cmd.DeviceToken] = true
+					refused[link] = true
 				}
 				log.Error().Err(err).Uint("command", cmd.ID).Str("device", cmd.DeviceToken).
 					Msg("unable to deliver command")
@@ -897,6 +905,9 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 	if route.transport == transport.LwM2M {
 		claimCtx = model.WithLwM2MBroker(claimCtx)
 	}
+	if route.gateway != "" {
+		claimCtx = model.WithGatewayDispatch(claimCtx, route.gateway)
+	}
 	nonce, claimed, err := cproc.Api.MarkSent(model.WithDispatchRoute(claimCtx, string(path)), cmd.ID)
 	if err != nil {
 		return err
@@ -920,6 +931,9 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 	// since been re-claimed and run. Marshalling before the claim would have nothing to
 	// name. (See model.Command.DispatchNonce.)
 	msg, err := cproc.commandMessage(cmd, nonce, route)
+	if err == nil && route.gateway != "" {
+		msg.Value, err = cproc.gatewayEnvelope(tenantCtx, cmd, msg.Value)
+	}
 	if err != nil {
 		// The claim is already placed, so a marshal failure must undo it rather than
 		// leave a row reading SENT for a command no transport will ever see.
@@ -968,7 +982,14 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 	// The link may connect, or change sockets, after the capture above. Take
 	// the socket that carried the request, or none if it was never sent.
 	var notSent bool
-	barrier, notSent, err = messaging.WriteTracked(tenantCtx, writer, cmd.DeviceToken, msg)
+	if route.gateway != "" {
+		// This does not use the writer's socket, so nothing can prove later that a failed send
+		// ended: an unconfirmed one stays on record until the process stops.
+		barrier = messaging.PublishBarrier{}
+		err = cproc.sendThroughGateway(tenantCtx, cmd, route.gateway, nonce, msg.Value)
+	} else {
+		barrier, notSent, err = messaging.WriteTracked(tenantCtx, writer, cmd.DeviceToken, msg)
+	}
 	refused := errors.Is(err, messaging.ErrDevicePublishUnavailable)
 	uncertain = err != nil && !refused && !notSent
 	open, settleErr := model.SettleShadowPublish(claimCtx, cmd.ID, nonce, err, !uncertain)
@@ -1390,6 +1411,7 @@ func (cproc *CommandDeliveryProcessor) sweepLocked(ctx context.Context) error {
 		}
 		cproc.failUnacknowledgedPulls(ctx)
 		delivered := cproc.deliverPendingCommands(ctx)
+		cproc.repeatGatewayCommands(ctx, time.Now())
 		// After delivery, so a row whose window just opened is claimed this tick and a row
 		// whose window just closed is rolled on, not the other way round.
 		if err := cproc.restampWindows(ctx); err != nil {

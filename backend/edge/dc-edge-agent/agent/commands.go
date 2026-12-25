@@ -146,12 +146,15 @@ func (m *mqttChildAdapter) Deliver(ctx context.Context, child string, envelope [
 }
 
 // commandEnvelope is the part of the platform's command envelope the agent reads. The
-// envelope is forwarded to the child byte for byte; ExpiresAt is the one additive field.
+// envelope is forwarded to the child byte for byte. ExpiresAt and FirstSentAt are what the
+// platform adds for a gateway: when the command ends, and, on every copy but the first, since when
+// this agent may already hold it.
 type commandEnvelope struct {
 	Token         string     `json:"token"`
 	DeviceToken   string     `json:"deviceToken"`
 	DispatchNonce string     `json:"dispatchNonce"`
 	ExpiresAt     *time.Time `json:"expiresAt,omitempty"`
+	FirstSentAt   *time.Time `json:"firstSentAt,omitempty"`
 }
 
 // ledgerEntry is what the agent remembers about one command token.
@@ -182,10 +185,13 @@ type ledgerEntry struct {
 
 // commandPlane is the downlink's state, present only when commands.enabled.
 type commandPlane struct {
-	kv      nats.KeyValue
-	adapter ChildAdapter
-	inbox   *nats.Subscription
-	resp    *nats.Subscription
+	kv nats.KeyValue
+	// ledgerBorn is when this box's ledger was created. The ledger knows nothing of a command
+	// sent before that: the box was replaced or its store was lost.
+	ledgerBorn time.Time
+	adapter    ChildAdapter
+	inbox      *nats.Subscription
+	resp       *nats.Subscription
 
 	maxAge     time.Duration
 	retryDelay time.Duration
@@ -297,6 +303,13 @@ func (a *Agent) startCommandPlane(ctx context.Context) error {
 	}
 	cp := a.cmd // built in New so the metrics, which read its counters, can be registered first
 	cp.kv = kv
+	status, err := kv.Status()
+	if err != nil {
+		return fmt.Errorf("read ledger status: %w", err)
+	}
+	if bucket, ok := status.(*nats.KeyValueBucketStatus); ok {
+		cp.ledgerBorn = bucket.StreamInfo().Created
+	}
 
 	if a.adapterOverride != nil {
 		cp.adapter = a.adapterOverride
@@ -497,6 +510,9 @@ func (a *Agent) acceptCommand(child string, raw []byte) bool {
 		a.log.Warn("command ledger unreadable; leaving the command unacknowledged", "err", err)
 		return false
 	}
+	if env.FirstSentAt != nil && (env.FirstSentAt.Before(cp.ledgerBorn) || time.Since(*env.FirstSentAt) > cmdLedgerTTL) {
+		return a.answerForgottenCommand(child, &env)
+	}
 
 	if err := a.sealedPublish(cmdInboxPrefix+child, raw, env.Token+":"+env.DispatchNonce); err != nil {
 		if strings.Contains(err.Error(), "maximum bytes exceeded") {
@@ -521,6 +537,19 @@ func (a *Agent) acceptCommand(child string, raw []byte) bool {
 	return true
 }
 
+// answerForgottenCommand settles a repeated command that the ledger cannot speak for, because it
+// was first sent before the ledger existed or longer ago than it remembers. The device may have
+// acted on the first copy, so this one is not delivered: the cloud is told the outcome is unknown.
+func (a *Agent) answerForgottenCommand(child string, env *commandEnvelope) bool {
+	if err := a.cmd.create(env.Token, &ledgerEntry{Device: child, Nonce: env.DispatchNonce, State: stDelivered, Deadline: time.Now()}); err != nil &&
+		!errors.Is(err, nats.ErrKeyExists) {
+		a.log.Warn("could not record a command first sent before this store existed; leaving it unacknowledged", "command", env.Token, "err", err)
+		return false
+	}
+	return a.emitSynthetic(child, env.Token, env.DispatchNonce, reachUnanswered,
+		"the command was first sent before the edge agent's store was created; whether the device received it is unknown", "forgotten:"+env.Token)
+}
+
 // commandDeadline is the first and only effective deadline of a command: the earlier of the
 // envelope own expiresAt and the configured maximum age from when it was accepted.
 func (a *Agent) commandDeadline(from time.Time, env *commandEnvelope) time.Time {
@@ -542,6 +571,11 @@ func (a *Agent) repeatCommand(child string, env *commandEnvelope, le *ledgerEntr
 		if le.State == stExpired {
 			// A redelivery of a refused command: the owed answer may not have been queued.
 			return a.emitSynthetic(child, env.Token, env.DispatchNonce, reachUnsent, refusedWhy, "refuse:"+env.Token+":"+env.DispatchNonce)
+		}
+		if env.FirstSentAt != nil && le.State == stAnswered && !le.ReplayPending && len(le.Response) > 0 {
+			// The platform sends a dispatch again only when it has no answer, so the one sent before
+			// was lost after the broker took it. Each request is owed its own copy.
+			return a.emitReplay(child, env.Token, fmt.Sprintf("%s:%d", le.Nonce, time.Now().UnixNano()), le.Response)
 		}
 		// A redelivery may be the chance to finish a replay a failure left owing.
 		return a.settleReplay(child, env.Token)
@@ -661,12 +695,14 @@ func (a *Agent) emitSynthetic(child, token, nonce, reach, why, msgID string) boo
 	return true
 }
 
-func (a *Agent) emitReplay(child, token, nonce string, stored json.RawMessage) bool {
+// emitReplay queues a stored answer again. id tells this replay from others of the same command:
+// a second one with the same id is dropped as a duplicate.
+func (a *Agent) emitReplay(child, token, id string, stored json.RawMessage) bool {
 	m := nats.NewMsg(cmdSyntheticPrefix + child)
 	m.Data = []byte(stored)
 	m.Header.Set(hdrSeal, a.cmdSeal)
 	m.Header.Set(hdrReplay, "1")
-	m.Header.Set(nats.MsgIdHdr, "replay:"+token+":"+nonce)
+	m.Header.Set(nats.MsgIdHdr, "replay:"+token+":"+id)
 	if _, err := a.js.PublishMsg(m); err != nil {
 		a.log.Warn("could not queue a replayed answer for the cloud", "device", child, "command", token, "err", err)
 		return false

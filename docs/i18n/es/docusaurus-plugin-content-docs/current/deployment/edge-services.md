@@ -808,7 +808,32 @@ Termina primero la actualización de la plataforma: todas las réplicas de `even
 
 **De qué es de fiar una pasarela.** Una pasarela habla por los dispositivos que tiene asignados. Una pasarela comprometida puede falsificar eventos solo de los dispositivos que tiene asignados, y solo hasta que se la deshabilita o se revoca su credencial. Lo que afirma sobre *qué cliente local* envió un evento es tan fiable como la autenticación local de la planta.
 
-Los comandos a dispositivos tras una pasarela aún no se enrutan, y el agente solo reenvía eventos.
+### Comandos a dispositivos tras el agente {#agent-commands}
+
+:::note Vista previa
+Los comandos a través de un agente de borde son una [vista previa](./versioning-policy.md) en esta versión.
+:::
+
+Envías un comando a un dispositivo tras el agente igual que a cualquier otro. La plataforma encuentra la pasarela a la que está asignado el dispositivo y envía allí el comando; el agente se lo entrega al dispositivo en su topic de comandos habitual, y la respuesta vuelve por el mismo camino. El dispositivo no necesita ningún cambio.
+
+Actívalo en la configuración del agente con `commands.enabled`, después de actualizar todas las réplicas de `command-delivery` y `device-management` y los permisos del broker. Asigna antes el dispositivo a la pasarela. Un dispositivo que tiene su propia sesión activa con el broker de la plataforma sigue recibiendo ahí sus comandos.
+
+Qué ocurre con un comando:
+
+| Situación | Lo que ves |
+| --- | --- |
+| El agente está desconectado, o su `commands.enabled` está desactivado | El comando espera y sale cuando el agente vuelve. Si caduca antes, termina en `EXPIRED` y nunca llegó al dispositivo. |
+| El agente lo tiene, pero el dispositivo aún no escucha | El agente lo guarda en disco hasta la caducidad del comando o `commands.maxAgeSeconds`, lo que llegue antes. Después no se entrega. El agente lo comunica, y el comando termina en `FAILED` con el resultado `NOT_DELIVERED`. Si antes caducó el propio comando, termina en `TIMEOUT`. |
+| El dispositivo responde mientras el enlace ascendente está caído | El agente guarda la respuesta en disco y la envía al reconectar. |
+| El dispositivo lo recibió y nunca responde | El comando termina en `TIMEOUT`: puede que el dispositivo haya actuado. |
+
+Cada comando termina una sola vez, y el agente se lo entrega al dispositivo como máximo una vez. Si a los dos minutos no ha llegado ninguna respuesta a la plataforma, esta vuelve a enviar el mismo comando al agente. Un agente que ya tiene el comando no lo entrega de nuevo; repite la respuesta que guardó. El agente recuerda los comandos durante 14 días.
+
+:::warning Sustituir el equipo
+Un equipo nuevo, o uno que perdió su almacén, no sabe qué entregó el anterior. Un comando enviado por primera vez antes de que existiera el nuevo almacén no se entrega al dispositivo. Termina en `TIMEOUT`, porque el equipo anterior pudo haberlo entregado. Comprueba el dispositivo y, si aún hace falta, envía el comando de nuevo.
+:::
+
+**Reclamaciones de control.** Un comando que pasa por un agente no queda cubierto por las reclamaciones de control, porque el agente lo entrega más tarde. Un inquilino que las hace cumplir no puede enviar comandos por esta vía: quedan sin entregar hasta que caducan. Un inquilino que ha enviado comandos a través de un agente no puede activar ese cumplimiento.
 
 ### El almacén local {#the-spool}
 
@@ -940,6 +965,10 @@ caída más larga.
 | `uplink.backoffMinSeconds` / `uplink.backoffMaxSeconds` | `1` / `60` | Cotas de la espera creciente de reconexión mientras el enlace está caído. |
 | `uplink.retireOn` | `puback` | Qué quita un evento del spool: `puback` (el broker confirmó la publicación) o `accept` (la plataforma dijo que almacena el evento de forma duradera). Consulta [retirar eventos con la aceptación de la plataforma](#retire-on-accept). |
 | `uplink.acceptTimeoutSeconds` | `120` | Con `retireOn: accept`, cuánto esperar la respuesta de la plataforma antes de ofrecer el evento de nuevo. Ponlo por encima del viaje de ida y vuelta del enlace más el tiempo de ingesta de la plataforma. |
+| `commands.enabled` | `false` | Acepta comandos para los dispositivos tras este agente. Consulta [comandos a dispositivos tras el agente](#agent-commands). |
+| `commands.maxAgeSeconds` | `3600` | Lo máximo que un comando espera a su dispositivo en el equipo. Un comando que caduca antes se atiene a su propia caducidad. Como máximo 604800 (7 días). |
+| `commands.inboxMaxBytes` / `commands.responsesMaxBytes` | `64 MiB` cada uno | Presupuestos de disco para los comandos en espera y para las respuestas. Una bandeja llena rechaza comandos nuevos; nunca descarta uno que ya guarda. El mínimo es 1 MiB. |
+| `commands.retryDelaySeconds` | `5` | La espera antes de reintentar una entrega local fallida. |
 | `local.priority.rules` | ninguna | Clases de prioridad por glob de token de dispositivo: `safety`, `standard`, `bulk`. Consulta [descarte por clase de prioridad](#priority-classes). |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | El llenado del spool en el que empieza el descarte y el llenado en el que se detiene. |
 

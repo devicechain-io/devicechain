@@ -302,3 +302,25 @@ func TestAnEditRacingAClearDoesNotPutTheGatewayBack(t *testing.T) {
 	require.Nil(t, gatewayOf(t, api, ctx, "c1"), "an edit wrote back the gateway it had loaded")
 	require.Equal(t, name, deviceOf(t, api, ctx, "c1").Name.String, "the edit itself was not applied")
 }
+
+// CommandGateways answers for children only, says when the gateway is disabled, and never reads
+// another tenant's devices.
+func TestCommandGatewaysNamesEachChildsGateway(t *testing.T) {
+	api, ctx := gatewayFixture(t, "gw", "gw2", "c1", "c2", "alone")
+	for child, gateway := range map[string]string{"c1": "gw", "c2": "gw2"} {
+		_, err := api.AssignDeviceGateway(ctx, child, gateway)
+		require.NoError(t, err)
+	}
+	_, err := api.UpdateDevice(ctx, "gw2", &DeviceUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(false)})
+	require.NoError(t, err)
+
+	ask := []string{"c1", "c2", "alone", "gw", "no-such", "c1"}
+	got, err := api.CommandGateways(ctx, ask)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []CommandGateway{
+		{DeviceToken: "c1", GatewayToken: "gw", Enabled: true}, {DeviceToken: "c2", GatewayToken: "gw2"}}, got)
+
+	got, err = api.CommandGateways(core.WithTenant(context.Background(), "other"), ask)
+	require.NoError(t, err)
+	require.Empty(t, got)
+}

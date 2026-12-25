@@ -267,15 +267,21 @@ var claimsPaths = []claimsPath{
 	{claimsOTA + "model/api_ota_assignment_receipts.go", "Api.assignOTAInTx", "assignInTx", "", nil},
 	{claimsOTA + "model/api_ota_assignment_receipts.go", "Api.AssignWithOTAReceipt", "assignOTAInTx", "prepareOTAReceiptAssignment", nil},
 	// The edge agent redelivers commands from its own durable inbox, where no cloud fence reaches.
-	// Reviewed exemption: no cloud service publishes on a gateway's command subject, so the inbox
-	// stays empty. The GatewayDeviceSubject entries hold that premise. Routing commands to devices
-	// behind a gateway has to add a route exclusion for the inbox first.
-	{claimsED + "agent/commands.go", "Agent.deliverCommand", "adapter.Deliver", "", &claimsException{1, "Gateway command routing is not available in the cloud yet."}},
-	{claimsED + "agent/commands.go", "mqttChildAdapter.Deliver", "client.Publish", "", &claimsException{1, "Gateway command routing is not available in the cloud yet."}},
+	// Reviewed exemption: the inbox is filled only by claims made WithGatewayDispatch. Those take
+	// the legacy MARK_COMMAND_SENT route, which an enforcing tenant has closed, and each records an
+	// external grant, so a tenant that ever filled an inbox cannot start enforcing.
+	{claimsED + "agent/commands.go", "Agent.deliverCommand", "adapter.Deliver", "", &claimsException{1, "Only commands claimed on a route that enforcement closes reach the inbox."}},
+	{claimsED + "agent/commands.go", "mqttChildAdapter.Deliver", "client.Publish", "", &claimsException{1, "Only commands claimed on a route that enforcement closes reach the inbox."}},
 	{claimsED + "agent/commands.go", "Agent.sealedPublish", "js.PublishMsg", "", &claimsException{1, "Stores a message in the agent's own inbox or answer stream."}},
 	{claimsED + "agent/commands.go", "Agent.emitReplay", "js.PublishMsg", "", &claimsException{1, "Repeats a stored device answer to the cloud."}},
 	{claimsED + "agent/uplink.go", "Uplink.Begin", "c.Publish", "", &claimsException{1, "Forwards events and answers from the agent to the cloud."}},
 	{claimsED + "agent/uplink.go", "Uplink.childTopic", "GatewayDeviceSubject", "", &claimsException{1, "Builds the agent's own uplink topics."}},
+	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverCommand", "sendThroughGateway", "CheckDispatchHandoff", nil},
+	{claimsCD + "processor/gateway_commands.go", "CommandDeliveryProcessor.sendThroughGateway", "PublishGatewayCommand", "", nil},
+	{claimsCD + "processor/gateway_commands.go", "CommandDeliveryProcessor.repeatGatewayCommand", "PublishGatewayCommand", "BrokerDispatchEnforced", nil},
+	{claimsMSG + "gateway_command.go", "GatewayCommandPublisher.PublishGatewayCommand", "GatewayDeviceSubject", "", nil},
+	{claimsMSG + "gateway_command.go", "GatewayCommandsWildcard", "GatewayDeviceSubject", "", &claimsException{1, "Builds a wildcard for grants. Nothing can publish on it."}},
+	{claimsMSG + "gateway_command.go", "GatewayResponsesWildcard", "GatewayDeviceSubject", "", &claimsException{1, "Builds a wildcard for grants and subscriptions. Nothing can publish on it."}},
 	{claimsMSG + "messaging.go", "GatewayEventsSubject", "GatewayDeviceSubject", "", &claimsException{1, "Builds the events subject, which flows to the cloud."}},
 	{claimsMSG + "messaging.go", "GatewayLeafWildcard", "GatewayDeviceSubject", "", &claimsException{1, "Builds a wildcard for grants and subscriptions. Nothing can publish on it."}},
 	{claimsOTA + "processor/desired_writer.go", "DesiredWriter.PublishDesired", "WriteTracked", "", nil},
@@ -878,11 +884,13 @@ var claimsSinks = map[claimsSinkSite][2]int{
 	{claimsED + "agent/commands.go", "Agent.emitReplay", "nats.PublishMsg"}:      {1, 0},
 	{claimsED + "agent/uplink.go", "Uplink.Begin", "mqtt.Publish"}:               {1, 0},
 	// Broker control, uplink persistence, replay and qualification fixtures.
-	{claimsMSG + "affinity.go", "affinity.answerCensus", "nats.Publish"}:                                                       {1, 0},
-	{claimsMSG + "affinity.go", "affinity.census", "nats.PublishRequest"}:                                                      {1, 0},
-	{claimsMSG + "cache_evict.go", "EvictionBroadcast.Publish", "nats.Publish"}:                                                {1, 0},
-	{claimsMSG + "cache_evict.go", "EvictionBroadcast.PublishTenant", "nats.Publish"}:                                          {1, 0},
-	{claimsMSG + "envelope_publish.go", "roundPublisher.Publish", "nats.PublishMsg"}:                                           {1, 0},
+	{claimsMSG + "affinity.go", "affinity.answerCensus", "nats.Publish"}:              {1, 0},
+	{claimsMSG + "affinity.go", "affinity.census", "nats.PublishRequest"}:             {1, 0},
+	{claimsMSG + "cache_evict.go", "EvictionBroadcast.Publish", "nats.Publish"}:       {1, 0},
+	{claimsMSG + "cache_evict.go", "EvictionBroadcast.PublishTenant", "nats.Publish"}: {1, 0},
+	{claimsMSG + "envelope_publish.go", "roundPublisher.Publish", "nats.PublishMsg"}:  {1, 0},
+	// The gateway claim is a legacy route: refused by enforcement, recorded as an external grant.
+	{claimsMSG + "gateway_command.go", "GatewayCommandPublisher.PublishGatewayCommand", "nats.PublishRequest"}:                 {1, 0},
 	{claimsMSG + "gateway_notice.go", "GatewayNoticePublisher.Notice", "nats.Publish"}:                                         {1, 0},
 	{claimsMSG + "gateway_notice.go", "GatewayNoticePublisher.Accept", "nats.Publish"}:                                         {1, 0},
 	{claimsMSG + "mqtt5_sessions.go", "previewRequest", "nats.PublishRequest"}:                                                 {1, 0},

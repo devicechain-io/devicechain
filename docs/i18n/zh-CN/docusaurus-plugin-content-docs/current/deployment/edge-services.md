@@ -482,7 +482,32 @@ topic write spBv1.0/plant-a/DCMD/+/+
 
 **网关的可信范围。** 网关代表分配给它的设备发言。被攻陷的网关只能伪造分配给它的设备的事件，并且只在它被停用或其凭据被吊销之前有效。它所称事件来自*哪个本地客户端*，其可信度只取决于现场本地认证的强度。
 
-目前尚不路由发往网关后设备的命令，代理只转发事件。
+### 发往代理后设备的命令 {#agent-commands}
+
+:::note 预览
+通过边缘代理发送命令在此版本中为[预览](./versioning-policy.md)功能。
+:::
+
+向代理后的设备发送命令，与向其他设备发送完全相同。平台找到该设备所分配的网关并把命令发到那里；代理在设备平常的命令主题上把命令交给设备，设备的应答沿同一路径返回。设备无需任何改动。
+
+先升级所有 `command-delivery` 和 `device-management` 副本以及消息代理的权限，再在代理配置中用 `commands.enabled` 开启。请先把设备分配给网关。与平台消息代理有自己的活动会话的设备，仍在那里接收命令。
+
+命令会经历什么：
+
+| 情形 | 你看到的结果 |
+| --- | --- |
+| 代理离线，或其 `commands.enabled` 已关闭 | 命令等待，代理恢复后发出。如果先过期，则以 `EXPIRED` 结束，从未到达设备。 |
+| 代理已收到，但设备尚未监听 | 代理把命令保存在磁盘上，直到命令过期或达到 `commands.maxAgeSeconds`，以较早者为准。之后不再交付。代理会报告这一点，命令以 `FAILED` 结束，结果为 `NOT_DELIVERED`。如果命令自身先过期，则以 `TIMEOUT` 结束。 |
+| 设备在上行断开时应答 | 代理把应答保存在磁盘上，重新连接后发送。 |
+| 设备已收到但始终不应答 | 命令以 `TIMEOUT` 结束：设备可能已经执行。 |
+
+每条命令只结束一次，代理最多把它交给设备一次。如果两分钟后平台仍未收到应答，会把同一条命令再次发给代理。已经持有该命令的代理不会再次交付，而是重发它保存的应答。代理会记住命令 14 天。
+
+:::warning 更换设备主机
+新主机，或丢失了存储的主机，并不知道旧主机交付过什么。首次发送时间早于新存储创建时间的命令不会交给设备。它以 `TIMEOUT` 结束，因为旧主机可能已经交付。请检查设备，如仍需要再重新发送命令。
+:::
+
+**控制声明。** 经由代理的命令不受控制声明保护，因为代理会在之后才交付。强制执行声明的租户不能以这种方式发送命令：命令会一直未交付，直到过期。曾通过代理发送过命令的租户不能开启强制执行。
 
 ### 缓冲存储 {#the-spool}
 
@@ -558,6 +583,10 @@ topic write spBv1.0/plant-a/DCMD/+/+
 | `uplink.backoffMinSeconds` / `uplink.backoffMaxSeconds` | `1` / `60` | 链路中断期间重连退避边界。 |
 | `uplink.retireOn` | `puback` | 什么会把事件从 spool 中移除：`puback`（消息代理确认了发布）或 `accept`（平台表示已持久持有该事件）。参见[以平台的接受确认来清除事件](#retire-on-accept)。 |
 | `uplink.acceptTimeoutSeconds` | `120` | 使用 `retireOn: accept` 时，等待平台答复多久后再次提供该事件。请设为大于链路往返时间加平台摄取时间。 |
+| `commands.enabled` | `false` | 接收发往此代理后设备的命令。参见[发往代理后设备的命令](#agent-commands)。 |
+| `commands.maxAgeSeconds` | `3600` | 命令在主机上等待其设备的最长时间。更早过期的命令以其自身的过期时间为准。最大 604800（7 天）。 |
+| `commands.inboxMaxBytes` / `commands.responsesMaxBytes` | 各 `64 MiB` | 等待中的命令和应答的磁盘预算。收件箱满时拒绝新命令，绝不丢弃已持有的命令。下限为 1 MiB。 |
+| `commands.retryDelaySeconds` | `5` | 本地交付失败后再次尝试前的等待时间。 |
 | `local.priority.rules` | 无 | 按设备令牌 glob 划分的优先级类别：`safety`、`standard`、`bulk`。参见[按优先级类别丢弃](#priority-classes)。 |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | 开始丢弃时的 spool 填充比例，以及停止丢弃时的填充比例。 |
 

@@ -145,6 +145,9 @@ const (
 	// (the capture reader's settle), or shed at the tenant's ceiling: a core publish on the
 	// gateway's own accepts and notices subjects.
 	gatewayAcceptArea = "event-sources"
+	// gatewayCommandArea sends the commands of devices behind a gateway on the gateway's own
+	// subjects, and reads the answers the gateway sends for them.
+	gatewayCommandArea = "command-delivery"
 	// tenantPurgeArea erases a deleted tenant's data across every stream and bucket.
 	tenantPurgeArea = "user-management"
 )
@@ -363,6 +366,10 @@ func controlGrant(g *grant, instance, area string) {
 	if area == gatewayAcceptArea {
 		g.publish(messaging.GatewayAcceptsWildcard(instance))
 		g.publish(messaging.GatewayNoticesWildcard(instance))
+	}
+	if area == gatewayCommandArea {
+		g.publish(messaging.GatewayCommandsWildcard(instance))
+		g.subscribe(messaging.GatewayResponsesWildcard(instance))
 	}
 	if area == detectPurgeResponderArea {
 		g.subscribe(messaging.DetectPurgeSubject(instance))
