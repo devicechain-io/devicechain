@@ -164,11 +164,12 @@ resourceVersion 均与归档一致。仅凭 Lease 过期无法确认工作已停
 运行的 `dcctl`：它使用该机器上的实例基础设施状态和托管文件，两者都不会离开该机器。
 
 ```bash
-dcctl executor manage prod --plan sha256:<plan digest> --kube-context prod
+dcctl executor manage prod --plan "$PLAN" --kube-context prod
 dcctl executor run local --kube-context prod
 ```
 
-- `dcctl executor manage` 允许已注册的提供方按照指定的纳管计划请求更改一个实例，该计划的摘要由提供方提供。
+- `dcctl executor manage` 允许已注册的提供方按照指定的纳管计划请求更改一个实例，该计划的摘要（`sha256:` 加 64 个字符）由提供方提供，
+  此处保存在 `$PLAN` 中。
   `dcctl executor unmanage` 用于撤回。
 - `dcctl executor run` 逐个执行已接受的请求，直到您停止它。每个请求都会先预演，并经过与手动输入命令相同的检查。
   运行器只部署其自身 `dcctl` 的版本，因此在升级到新版本之前，请先用新版本运行 `dcctl install`、

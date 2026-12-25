@@ -218,12 +218,13 @@ connected. The runner is `dcctl` on a machine that already manages the instance:
 instance's infrastructure state and escrow there, and neither leaves that machine.
 
 ```bash
-dcctl executor manage prod --plan sha256:<plan digest> --kube-context prod
+dcctl executor manage prod --plan "$PLAN" --kube-context prod
 dcctl executor run local --kube-context prod
 ```
 
 - `dcctl executor manage` allows the enrolled provider to request changes to one instance, under
-  the adoption plan whose digest the provider gave you. `dcctl executor unmanage` withdraws it.
+  the adoption plan whose digest (`sha256:` and 64 characters) the provider gave you, here in `$PLAN`.
+  `dcctl executor unmanage` withdraws it.
 - `dcctl executor run` performs the accepted requests one at a time until you stop it. Each one is
   rehearsed first and has the same checks as the command you would type. A runner deploys only the
   release of its own `dcctl`, so before an upgrade to a new release run `dcctl install`,

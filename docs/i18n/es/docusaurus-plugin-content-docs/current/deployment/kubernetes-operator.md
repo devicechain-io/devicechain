@@ -233,12 +233,13 @@ conectado. El runner es `dcctl` en una máquina que ya administra la instancia: 
 infraestructura y el archivo de custodia de la instancia, y ninguno sale de esa máquina.
 
 ```bash
-dcctl executor manage prod --plan sha256:<plan digest> --kube-context prod
+dcctl executor manage prod --plan "$PLAN" --kube-context prod
 dcctl executor run local --kube-context prod
 ```
 
 - `dcctl executor manage` permite al proveedor registrado solicitar cambios en una instancia, según
-  el plan de adopción cuyo resumen te dio el proveedor. `dcctl executor unmanage` lo retira.
+  el plan de adopción cuyo resumen (`sha256:` y 64 caracteres) te dio el proveedor, aquí en `$PLAN`.
+  `dcctl executor unmanage` lo retira.
 - `dcctl executor run` realiza las solicitudes aceptadas de una en una hasta que lo detengas. Cada una
   se ensaya primero y pasa las mismas comprobaciones que el comando que escribirías. Un runner solo
   despliega la versión de su propio `dcctl`, así que antes de actualizar a una versión nueva ejecuta
