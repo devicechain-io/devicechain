@@ -95,10 +95,10 @@ type intentPermitLine struct{ IntentPermitId sql.NullInt64 }
 
 func (intentPermitLine) TableName() string { return "fleet_operation_lines" }
 
-// Four new tables, empty until a tenant turns acting on, and a nullable column on the bulk changes and
+// IntentExecutionsSchema adds four new tables, empty until a tenant turns acting on, and a nullable column on the bulk changes and
 // their lines, which a previous release's inserts leave out. AutoMigrate adds only what is missing, so a
 // replay after a failure is safe.
-var _ = MigrationChain.Register(&gormigrate.Migration{
+var IntentExecutionsSchema = MigrationChain.Register(&gormigrate.Migration{
 	ID: "20270601080100",
 	Migrate: func(db *gorm.DB) error {
 		return db.AutoMigrate(&intentExecutionPolicy{}, &intentOffer{}, &intentPermit{}, &intentPermitDevice{},

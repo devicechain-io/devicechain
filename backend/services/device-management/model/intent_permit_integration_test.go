@@ -137,6 +137,7 @@ func TestAStartAndAPostThatWaitForAStopSeeItOnPostgres(t *testing.T) {
 		return <-done
 	}
 	require.NoError(t, e.create("late", permit))
+	cleanupFleetTestOperation(t, e.api, e.ctx, "late")
 	op := e.operation(t)
 	err := stop(func() error {
 		by := FleetApprover{Name: permit.StartedBy, Authorities: fleetStartAuthorities, Session: permit.StartedSession, permit: &permit}
