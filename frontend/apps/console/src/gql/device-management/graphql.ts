@@ -3262,6 +3262,20 @@ export type TestMetricFormulaQueryVariables = Exact<{
 
 export type TestMetricFormulaQuery = { testMetricFormula: { compileError: string | null, value: string | null, skippedReason: string | null, inputs: Array<string>, chain: Array<string>, measuredInputs: Array<string>, constants: Array<string>, windows: Array<string>, warnings: Array<string>, estimatedCost: number | null } };
 
+export type TestMetricFormulaPreviousQueryVariables = Exact<{
+  profileToken: string;
+  expression: string;
+  dataType: string;
+  metricKey?: string | null | undefined;
+  minValue?: number | null | undefined;
+  maxValue?: number | null | undefined;
+  sample: Array<MetricValueInput> | MetricValueInput;
+  constants?: Array<MetricValueInput> | MetricValueInput | null | undefined;
+}>;
+
+
+export type TestMetricFormulaPreviousQuery = { testMetricFormula: { compileError: string | null, value: string | null, skippedReason: string | null, inputs: Array<string>, chain: Array<string>, measuredInputs: Array<string>, constants: Array<string>, warnings: Array<string>, estimatedCost: number | null } };
+
 export type DeleteMetricDefinitionMutationVariables = Exact<{
   token: string;
 }>;
@@ -3369,6 +3383,14 @@ export type CalculatedMetricPlanQueryVariables = Exact<{
 
 
 export type CalculatedMetricPlanQuery = { calculatedMetricPlan: { version: number, activeSince: string | null, calculated: Array<{ key: string, unit: string | null, expression: string, dataType: string, minValue: number | null, maxValue: number | null, newInVersion: boolean, changedSinceEarlier: boolean, nameSharedWithOtherProfiles: boolean, inputs: Array<string> | null, measuredInputs: Array<string> | null, constants: Array<string> | null, windows: Array<string> | null }>, measured: Array<{ key: string, dataType: string }> } };
+
+export type CalculatedMetricPlanPreviousQueryVariables = Exact<{
+  profileToken: string;
+  version?: number | null | undefined;
+}>;
+
+
+export type CalculatedMetricPlanPreviousQuery = { calculatedMetricPlan: { version: number, activeSince: string | null, calculated: Array<{ key: string, unit: string | null, expression: string, dataType: string, minValue: number | null, maxValue: number | null, newInVersion: boolean, changedSinceEarlier: boolean, nameSharedWithOtherProfiles: boolean, inputs: Array<string> | null, measuredInputs: Array<string> | null, constants: Array<string> | null }>, measured: Array<{ key: string, dataType: string }> } };
 
 export type EntityAttributesQueryVariables = Exact<{
   criteria: EntityAttributeSearchCriteria;
@@ -6088,6 +6110,30 @@ export const TestMetricFormulaDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<TestMetricFormulaQuery, TestMetricFormulaQueryVariables>;
+export const TestMetricFormulaPreviousDocument = new TypedDocumentString(`
+    query TestMetricFormulaPrevious($profileToken: String!, $expression: String!, $dataType: String!, $metricKey: String, $minValue: Float, $maxValue: Float, $sample: [MetricValueInput!]!, $constants: [MetricValueInput!]) {
+  testMetricFormula(
+    profileToken: $profileToken
+    expression: $expression
+    dataType: $dataType
+    metricKey: $metricKey
+    minValue: $minValue
+    maxValue: $maxValue
+    sample: $sample
+    constants: $constants
+  ) {
+    compileError
+    value
+    skippedReason
+    inputs
+    chain
+    measuredInputs
+    constants
+    warnings
+    estimatedCost
+  }
+}
+    `) as unknown as TypedDocumentString<TestMetricFormulaPreviousQuery, TestMetricFormulaPreviousQueryVariables>;
 export const DeleteMetricDefinitionDocument = new TypedDocumentString(`
     mutation DeleteMetricDefinition($token: String!) {
   deleteMetricDefinition(token: $token)
@@ -6270,6 +6316,32 @@ export const CalculatedMetricPlanDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<CalculatedMetricPlanQuery, CalculatedMetricPlanQueryVariables>;
+export const CalculatedMetricPlanPreviousDocument = new TypedDocumentString(`
+    query CalculatedMetricPlanPrevious($profileToken: String!, $version: Int) {
+  calculatedMetricPlan(profileToken: $profileToken, version: $version) {
+    version
+    activeSince
+    calculated {
+      key
+      unit
+      expression
+      dataType
+      minValue
+      maxValue
+      newInVersion
+      changedSinceEarlier
+      nameSharedWithOtherProfiles
+      inputs
+      measuredInputs
+      constants
+    }
+    measured {
+      key
+      dataType
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<CalculatedMetricPlanPreviousQuery, CalculatedMetricPlanPreviousQueryVariables>;
 export const EntityAttributesDocument = new TypedDocumentString(`
     query EntityAttributes($criteria: EntityAttributeSearchCriteria!) {
   entityAttributes(criteria: $criteria) {

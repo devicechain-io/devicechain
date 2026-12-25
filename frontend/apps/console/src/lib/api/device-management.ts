@@ -4,7 +4,7 @@
 // Typed GraphQL operations against the device-management service.
 import { tenantSession } from '@/auth/tenantSession';
 import { listAll } from './list-all';
-import { refusedAsUnserved, unservedField, unservedInputField } from './rolling-upgrade';
+import { refusedAsUnserved, unservedArgument, unservedField, unservedInputField } from './rolling-upgrade';
 import { gql, GraphQLRequestError, type RequestOptions } from '@devicechain/client';
 import { graphql } from '@/gql/device-management';
 import type {
@@ -1539,14 +1539,61 @@ const TEST_METRIC_FORMULA = graphql(`
   }
 `);
 
+// The previous release serves no time functions; a formula without them is checked the same there.
+const TEST_METRIC_FORMULA_PREVIOUS = graphql(`
+  query TestMetricFormulaPrevious(
+    $profileToken: String!
+    $expression: String!
+    $dataType: String!
+    $metricKey: String
+    $minValue: Float
+    $maxValue: Float
+    $sample: [MetricValueInput!]!
+    $constants: [MetricValueInput!]
+  ) {
+    testMetricFormula(
+      profileToken: $profileToken
+      expression: $expression
+      dataType: $dataType
+      metricKey: $metricKey
+      minValue: $minValue
+      maxValue: $maxValue
+      sample: $sample
+      constants: $constants
+    ) {
+      compileError
+      value
+      skippedReason
+      inputs
+      chain
+      measuredInputs
+      constants
+      warnings
+      estimatedCost
+    }
+  }
+`);
+
+const FORMULA_WINDOWS_REFUSALS = [
+  unservedArgument('Query', 'testMetricFormula', 'windows'),
+  unservedField('MetricFormulaTest', 'windows'),
+];
+
 export type MetricFormulaTest = TestMetricFormulaQuery['testMetricFormula'];
 
 /** Checks a draft calculated-metric formula and evaluates it for a hand-typed sample. Stores nothing. */
 export async function testMetricFormula(
   vars: TestMetricFormulaQueryVariables,
 ): Promise<MetricFormulaTest> {
-  const data = await gql('device-management', TEST_METRIC_FORMULA, vars);
-  return data.testMetricFormula;
+  try {
+    const data = await gql('device-management', TEST_METRIC_FORMULA, vars);
+    return data.testMetricFormula;
+  } catch (err) {
+    if (!refusedAsUnserved(err, FORMULA_WINDOWS_REFUSALS)) throw err;
+    const { windows: _windows, ...previous } = vars;
+    const data = await gql('device-management', TEST_METRIC_FORMULA_PREVIOUS, previous);
+    return { ...data.testMetricFormula, windows: [] };
+  }
 }
 
 const DELETE_METRIC_DEFINITION = graphql(`
@@ -1944,6 +1991,35 @@ const CALCULATED_METRIC_PLAN = graphql(`
   }
 `);
 
+const CALCULATED_METRIC_PLAN_PREVIOUS = graphql(`
+  query CalculatedMetricPlanPrevious($profileToken: String!, $version: Int) {
+    calculatedMetricPlan(profileToken: $profileToken, version: $version) {
+      version
+      activeSince
+      calculated {
+        key
+        unit
+        expression
+        dataType
+        minValue
+        maxValue
+        newInVersion
+        changedSinceEarlier
+        nameSharedWithOtherProfiles
+        inputs
+        measuredInputs
+        constants
+      }
+      measured {
+        key
+        dataType
+      }
+    }
+  }
+`);
+
+const PLAN_WINDOWS_REFUSAL = [unservedField('CalculatedMetricPlanMetric', 'windows')];
+
 export type CalculatedMetricPlanResult = CalculatedMetricPlanQuery['calculatedMetricPlan'];
 
 /** The calculated metrics of a published profile version (the active one when `version` is omitted). */
@@ -1951,6 +2027,12 @@ export async function getCalculatedMetricPlan(
   profileToken: string,
   version?: number,
 ): Promise<CalculatedMetricPlanResult> {
-  const data = await gql('device-management', CALCULATED_METRIC_PLAN, { profileToken, version });
-  return data.calculatedMetricPlan;
+  try {
+    const data = await gql('device-management', CALCULATED_METRIC_PLAN, { profileToken, version });
+    return data.calculatedMetricPlan;
+  } catch (err) {
+    if (!refusedAsUnserved(err, PLAN_WINDOWS_REFUSAL)) throw err;
+    const { calculatedMetricPlan: plan } = await gql('device-management', CALCULATED_METRIC_PLAN_PREVIOUS, { profileToken, version });
+    return { ...plan, calculated: plan.calculated.map((m) => ({ ...m, windows: [] })) };
+  }
 }
