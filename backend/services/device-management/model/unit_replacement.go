@@ -807,7 +807,7 @@ func checkPreparedUnitOn(db *gorm.DB, b unitswap.Binding) error {
 }
 
 // Record each reply separately. A lost response replays the same owner
-// operation. Concurrent outbox drivers may only fill the same empty slot.
+// operation. Concurrent callers fill the same slot once, and each counts it as done.
 func (api *Api) exchangeUnit(ctx context.Context, op UnitReplacement) error {
 	b := op.binding()
 	if err := b.Validate(ctx); err != nil {
@@ -859,17 +859,22 @@ func (api *Api) exchangeUnit(ctx context.Context, op UnitReplacement) error {
 			if err := unitswap.CheckIncarnation(tx, b); err != nil {
 				return err
 			}
-			db := operationRow(tx, b)
-			if generation == 0 {
-				db = db.Where("generation IS NULL")
-			} else {
-				db = db.Where("generation = ?", generation)
+			row := func() *gorm.DB {
+				if generation == 0 {
+					return operationRow(tx, b).Where("generation IS NULL")
+				}
+				return operationRow(tx, b).Where("generation = ?", generation)
 			}
-			result := db.Where(column+" IS NULL").Update(column, rdb.WallNowExpr(db, time.Now))
-			if result.Error != nil {
+			result := row().Where(column+" IS NULL").Update(column, rdb.WallNowExpr(tx, time.Now))
+			if result.Error != nil || result.RowsAffected == 1 {
 				return result.Error
 			}
-			if result.RowsAffected != 1 {
+			// Another caller may have recorded the same answer first. That counts as done.
+			var filled int64
+			if err := row().Where(column + " IS NOT NULL").Count(&filled).Error; err != nil {
+				return err
+			}
+			if filled != 1 {
 				return unitswap.ErrBlocked
 			}
 			return nil

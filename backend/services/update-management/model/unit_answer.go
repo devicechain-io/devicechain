@@ -7,8 +7,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/devicechain-io/dc-microservice/auth"
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"gorm.io/gorm"
 )
@@ -77,15 +75,3 @@ func unitWorkPrefix(device uint) string { return fmt.Sprintf("unit:%d:", device)
 
 // EnableIssuerForTest issues tickets while enforcement is compiled off.
 func (api *Api) EnableIssuerForTest() { api.issuerEnabledForTest = true }
-
-// admitResolvedUnit asks the local gate for a resolved unit. A peer's service token names no tenant of its
-// own, the request does, so the gate is given that tenant.
-func admitResolvedUnit(tx *gorm.DB, unit unitswap.ResolvedUnit) error {
-	ctx := tx.Statement.Context
-	if claims, ok := auth.ClaimsFromContext(ctx); ok && claims.TokenType == auth.TokenTypeService && claims.Tenant == "" {
-		bound := *claims
-		bound.Tenant, _ = core.TenantFromContext(ctx)
-		tx = tx.WithContext(auth.WithClaims(ctx, &bound))
-	}
-	return unitswap.AdmitResolved(tx, unit)
-}

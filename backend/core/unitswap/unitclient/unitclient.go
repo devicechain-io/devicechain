@@ -119,7 +119,7 @@ func (c *Client) Settle(ctx context.Context, owner string, b unitswap.Binding, d
 func (c *Client) StillLive(ctx context.Context, open []unitswap.OpenUpdate) []unitswap.OpenUpdate {
 	var pods []string
 	for _, u := range open {
-		if u.Live {
+		if u.Live && !slices.Contains(pods, u.PodUID) {
 			pods = append(pods, u.PodUID)
 		}
 	}
@@ -129,6 +129,7 @@ func (c *Client) StillLive(ctx context.Context, open []unitswap.OpenUpdate) []un
 	gone, err := c.Gone(ctx, pods)
 	if err != nil {
 		log.Warn().Err(err).Msg("Cannot check whether the pods of open firmware messages still exist.")
+		return open
 	}
 	for i := range open {
 		open[i].Live = open[i].Live && !slices.Contains(gone, open[i].PodUID)

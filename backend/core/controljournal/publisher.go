@@ -139,7 +139,10 @@ func (p *OwnerProcess) GonePods(ctx context.Context, uids []string) (gone []stri
 		gone = a.Gone
 		return err
 	})
-	return gone, err
+	if err != nil {
+		return nil, err
+	}
+	return gone, nil
 }
 
 // The chart's startup probe allows 150 seconds. The database comes before this

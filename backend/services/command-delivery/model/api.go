@@ -489,18 +489,11 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		}
 	}
 
-	// An instance-wide service presents the tenant in the authenticated request context.
-	// Bind its claims before the unitswap gate checks that tenant under the write lock.
 	automation := false
 	if api.Replacement != nil {
 		claims, _ := auth.ClaimsFromContext(ctx)
-		service := claims != nil && claims.TokenType == auth.TokenTypeService
-		automation = request.SourceUnit != nil || request.Cause != nil || service && claims.Username == "event-processing"
-		if automation && service && claims.Tenant == "" {
-			bound := *claims
-			bound.Tenant, _ = core.TenantFromContext(ctx)
-			ctx = auth.WithClaims(ctx, &bound)
-		}
+		automation = request.SourceUnit != nil || request.Cause != nil ||
+			claims != nil && claims.TokenType == auth.TokenTypeService && claims.Username == "event-processing"
 	}
 
 	// Reject a malformed JSON payload here, with a code, rather than letting it reach the

@@ -1088,7 +1088,7 @@ func (api *Api) checkPublicationUnit(ctx context.Context, asg UpdateAssignment) 
 	// device-management names the old unit until the swap commits, so the local gate is asked too,
 	// after the ticket is committed. It waits for a close in progress.
 	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		return admitResolvedUnit(tx, *facts.Unit)
+		return unitswap.AdmitResolved(tx, *facts.Unit)
 	})
 }
 
