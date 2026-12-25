@@ -2,4 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 TestClaimsV20CDBrokerDormantPostgres
+TestFinishOwnDormantPG
+TestPostgresDispatchGuardShadowRollAndReplay
+TestPostgresGrantDrainWaitsForLegacyClaim
 TestPostgresVerdictCampaignDormant

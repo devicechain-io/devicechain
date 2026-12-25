@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	h "github.com/devicechain-io/dc-microservice/handoff"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -275,4 +277,90 @@ func TestFinishRestartPG(t *testing.T) {
 	require.NoError(t, api.stopShadowSends(t.Context(), true))
 	require.NoError(t, sys.Model(&dispatchReservation{}).Where("state = ?", h.HandedOff).Count(&pending).Error)
 	require.EqualValues(t, 3*h.MaxPerTenant+2, pending)
+}
+
+// checkFinishOwn runs under claimsfixture on the enforcing build and under
+// claims_dormant on the switched-off one.
+func checkFinishOwn(t *testing.T) {
+	f, sys, requests := pgDispatchFixture(t, "dcfinishown", "first", "late")
+	api := f.API
+	api.Dispatch = f.DispatchStore
+	s := api.shadow
+	s.boot = cj.ShadowBoot{BootID: "holder", PodUID: "pod"}
+	s.keyID = "key"
+	require.NoError(t, sys.Exec("TRUNCATE command_shadow_boots CASCADE").Error)
+	require.NoError(t, sys.Create(&shadowBoot{ShadowBoot: s.boot, NodeName: "node", ProcessKeyID: s.boot.BootID, StartedAt: time.Now()}).Error)
+	reserve := func(i int) {
+		f.request = requests[i]
+		f.request.Certificate.Producer.PodUID = "pod"
+		f.request.Certificate.Producer.KeyID = "key"
+		f.request.Certificate.Producer.Release = "old"
+		f.reserve(t)
+	}
+	state := func(i int) h.AttemptState {
+		r, err := storedAttempt(f.db, requests[i].Body.Binding)
+		require.NoError(t, err)
+		return r.State
+	}
+	ctx, leave, err := api.enterShadowSend(f.ctx, true)
+	require.NoError(t, err)
+	reserve(0)
+	t.Run("open", func(t *testing.T) {
+		require.Error(t, api.finishTenant(f.ctx, "acme"))
+		require.Equal(t, h.Reserved, state(0))
+	})
+	ShadowPublishFailed(ctx, messaging.PublishBarrier{})
+	leave()
+	t.Run("barrier", func(t *testing.T) {
+		require.Error(t, api.finishTenant(f.ctx, "acme"))
+		require.Equal(t, h.Reserved, state(0))
+	})
+	// Simulate a clean connection in the remaining schedules.
+	s.count("acme").pending = nil
+	t.Run("off", func(t *testing.T) {
+		if control.Enforced {
+			return // The switched-off build's subject: TestFinishOwnDormantPG.
+		}
+		var after string
+		api.finishTurn(t.Context(), 0, &after)
+		require.Equal(t, h.Reserved, state(0))
+	})
+	r, err := storedAttempt(f.db, requests[0].Body.Binding)
+	require.NoError(t, err)
+	proof, err := s.ownDrain(f.ctx, []dispatchReservation{r})
+	require.NoError(t, err)
+	require.NotZero(t, proof.digest)
+	r.Attempt.Holder.Release = "new"
+	renewed, err := s.ownDrain(f.ctx, []dispatchReservation{r})
+	require.NoError(t, err)
+	require.Equal(t, proof.digest, renewed.digest)
+	r.ReservationID = uuid.NewString()
+	other, err := s.ownDrain(f.ctx, []dispatchReservation{r})
+	require.NoError(t, err)
+	require.NotEqual(t, proof.digest, other.digest)
+
+	var started bool
+	require.NoError(t, f.db.Callback().Query().After("gorm:query").Register("test:late_send", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*[]dispatchReservation); !ok || started {
+			return
+		}
+		started = true
+		_, exit, err := api.enterShadowSend(f.ctx, true)
+		require.NoError(t, err)
+		defer exit()
+		reserve(1)
+	}))
+	t.Cleanup(func() { require.NoError(t, f.db.Callback().Query().Remove("test:late_send")) })
+	require.NoError(t, api.finishTenant(f.ctx, "acme"))
+	require.True(t, started)
+	require.Equal(t, h.NotSent, state(0))
+	require.Equal(t, h.Reserved, state(1), "new reservation spent by an earlier proof")
+	api.Dispatch = nil
+	require.Error(t, api.stopShadowSends(t.Context(), true))
+	var boot shadowBoot
+	require.NoError(t, sys.Take(&boot).Error, "RESERVED still pins the boot")
+	api.Dispatch = f.DispatchStore
+	require.NoError(t, api.stopShadowSends(t.Context(), true))
+	require.Equal(t, h.NotSent, state(1))
+	require.ErrorIs(t, sys.Take(&shadowBoot{}).Error, gorm.ErrRecordNotFound)
 }

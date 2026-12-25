@@ -29,7 +29,7 @@ type floorOwner struct {
 
 func newFloorOwner(t *testing.T) *floorOwner {
 	t.Helper()
-	o := ownerqual.New(t, commandOwnerFixture(control.ModeEnforce, time.Now()).Boot)
+	o := ownerqual.New(t, commandOwnerFixture(control.ModeEnforce, time.Now().UTC().Truncate(time.Microsecond)).Boot)
 	o.Table.Generation = 0
 	return &floorOwner{owner: o}
 }
@@ -128,7 +128,7 @@ func (f *lapseFixture) release(t *testing.T, tenant string) {
 }
 
 func (f *lapseFixture) ownerBoot() controljournal.OwnerBoot {
-	boot := commandOwnerFixture(control.ModeEnforce, time.Now()).Boot
+	boot := commandOwnerFixture(control.ModeEnforce, time.Now().UTC().Truncate(time.Microsecond)).Boot
 	boot.Instance = "instance"
 	return boot
 }

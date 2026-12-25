@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
@@ -88,59 +87,4 @@ func (r *verdictTrace) Warn(_ context.Context, msg string, args ...any) {
 }
 func (r *verdictTrace) Error(_ context.Context, msg string, args ...any) {
 	r.logs = append(r.logs, "error "+fmt.Sprintf(msg, args...))
-}
-
-// Compare a normal tick with main's SHADOW scan and expiry directly.
-// A previous-release writer wins while the first observation is in flight.
-func TestPostgresVerdictCampaignDormant(t *testing.T) {
-	replicas, db := verdictReplicas(t, "dcverdictdormant")
-	cmd := scaleCommands(t, replicas[0], "acme", 1, CommandQueued)[0]
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	require.NoError(t, db.Exec("INSERT INTO command_control_floors VALUES ('acme',0,0,'PRESENT',7,4,0,?,?)", now, now).Error)
-	ctx := core.WithTenant(t.Context(), "acme")
-	peer := replicas[1].RDB.DB(ctx)
-	type observation struct {
-		sql, logs []string
-		trace     shadowTrace
-	}
-	run := func(tick bool) observation {
-		t.Helper()
-		require.NoError(t, peer.Exec("DELETE FROM command_control_verdicts WHERE tenant_id='acme'").Error)
-		require.NoError(t, peer.Exec("UPDATE commands SET status='QUEUED', dispatch_nonce=NULL WHERE id=?", cmd.ID).Error)
-		api := NewApi(replicas[0].RDB)
-		require.False(t, api.checksControl())
-		var got observation
-		recorder := &verdictTrace{sqlRecorder: sqlRecorder{captured: &got.sql}}
-		old := api.RDB.Database.Logger
-		api.RDB.Database.Logger = recorder
-		defer func() { api.RDB.Database.Logger = old }()
-		scaleJournal(t, api)
-		api.dispatchNow = func() time.Time { return now }
-		api.ControlEvidence = shadowReader{api.ControlEvidence, &got.trace, now, func() {
-			if len(got.trace.requests) == 1 {
-				res := peer.Exec("UPDATE commands SET status='SENT', dispatch_nonce='v118' WHERE id=? AND status='QUEUED'", cmd.ID)
-				require.NoError(t, res.Error)
-				require.EqualValues(t, 1, res.RowsAffected)
-			}
-		}}
-		var scan dispatchScan
-		for range 2 {
-			if tick {
-				api.syncDispatchEvidence(t.Context(), 0, &scan)
-			} else {
-				api.syncShadowVerdicts(t.Context(), 0, &scan, allActive, now)
-				api.expireDispatchVerdicts(t.Context(), 0, now)
-			}
-		}
-		require.NoError(t, api.ControlJournal.Close(t.Context()))
-		got.logs = recorder.logs
-		require.NotEmpty(t, got.sql)
-		require.Len(t, got.trace.requests, 2)
-		require.NoError(t, peer.Find(&got.trace.verdicts).Error)
-		require.Len(t, got.trace.verdicts, 1)
-		require.Equal(t, "v118", got.trace.verdicts[0].DispatchNonce.String)
-		require.Equal(t, control.OutcomeAdmitted, got.trace.verdicts[0].Decision.Result)
-		return got
-	}
-	require.Equal(t, run(false), run(true))
 }

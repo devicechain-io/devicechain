@@ -6,7 +6,6 @@
 package model
 
 import (
-	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -14,12 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	dctest "github.com/devicechain-io/dc-microservice/test"
-	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,41 +25,6 @@ var brokerLogs *dctest.LogSink
 func TestMain(m *testing.M) {
 	brokerLogs = dctest.InstallLogSink()
 	os.Exit(m.Run())
-}
-
-func TestClaimsV20CDBrokerDormantPostgres(t *testing.T) {
-	require.False(t, control.Enforced)
-	api := newPostgresApiOn(t, "dcbrokerdormant")
-	ctx, cancel := context.WithTimeout(core.WithSystemContext(t.Context()), 4*time.Second)
-	defer cancel()
-	db := api.RDB.Database.WithContext(ctx)
-	maintenance := db.Begin()
-	defer maintenance.Rollback()
-	require.NoError(t, maintenance.Exec("LOCK TABLE command_shadow_brokers IN ACCESS EXCLUSIVE MODE").Error)
-	t.Setenv("DC_OWNER_POD_NAME", "")
-	ms := &core.Microservice{StartTime: time.Now()}
-	p := cj.NewOwner(ms, cj.CommandDelivery)
-	var sql []string
-	api.RDB.Database.Logger = sqlRecorder{captured: &sql}
-	logs := brokerLogs.Capture(t)
-	log.Warn().Msg("broker sink attached")
-	before := logs.String()
-	require.Contains(t, before, "broker sink attached")
-	require.NoError(t, api.RegisterShadowBoot(ctx, ms, p))
-	require.Equal(t, p.KeyID(), api.shadow.boot.BootID)
-	require.NoError(t, api.StopShadowSends(ctx))
-	require.Len(t, sql, 2)
-	require.Contains(t, sql[0], `INSERT INTO "command_shadow_boots"`)
-	require.Contains(t, sql[1], `DELETE FROM "command_shadow_boots"`)
-	require.Equal(t, before, logs.String())
-	// Projected SHADOW also keeps the publisher-only transaction.
-	row := shadowBoot{ShadowBoot: cj.ShadowBoot{BootID: p.KeyID(), PodUID: "pod"}, NodeName: "node", ProcessKeyID: p.KeyID(), StartedAt: ms.StartTime}
-	pin := cj.PublisherIdentity{NodeUID: "node", ContainerID: "cd", ContainerStartedAt: ms.StartTime, ProcessStartedAt: ms.StartTime}
-	require.NoError(t, insertShadowBoot(api.RDB.Database.WithContext(ctx), row, pin))
-	require.NoError(t, deleteShadowBoot(api.RDB.Database.WithContext(ctx), row.BootID))
-	require.Len(t, sql, 5)
-	require.Contains(t, sql[3], `INSERT INTO "command_shadow_publishers"`)
-	require.Equal(t, before, logs.String())
 }
 
 func TestClaimsV20CDBrokerRegistrationPostgres(t *testing.T) {
