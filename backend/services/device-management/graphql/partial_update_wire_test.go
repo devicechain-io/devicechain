@@ -82,6 +82,7 @@ var partialUpdateMutations = []partialUpdateMutation{
 	{mutation: "updateAlarmSuppressionWindow", input: "AlarmSuppressionWindowUpdateRequest", forbidden: []string{"createdBy", "endedBy", "endedAt", "creatorScope", "version"}},
 	{mutation: "updateDetectionRule", input: "DetectionRuleUpdateRequest"},
 	{mutation: "updateGeoFence", input: "GeoFenceUpdateRequest"},
+	{mutation: "updateLocalFrame", input: "LocalFrameUpdateRequest"},
 	{
 		mutation: "updateEntityGroup", input: "EntityGroupUpdateRequest",
 		// An entity group's member family and membership mode are identity: changing
@@ -152,7 +153,8 @@ func newPartialUpdateWireCtx(t *testing.T) context.Context {
 		&model.AreaType{}, &model.Area{}, &model.GeoFence{}, &model.GeoFenceSetVersion{},
 		&model.EntityGroup{}, &model.IssuedGroupToken{}, &model.DeviceCredential{}, &model.DeviceReplacement{}, &model.UnitReplacement{}, &model.ProvisioningProfile{},
 		&model.Integration{}, &model.IntegrationDeviceType{},
-		&model.EntityRelationshipType{}, &model.MaintenanceWindow{}); err != nil {
+		&model.EntityRelationshipType{}, &model.MaintenanceWindow{},
+		&model.LocalFrame{}, &model.LocalFrameRevision{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	ctx := core.WithTenant(context.Background(), "acme")

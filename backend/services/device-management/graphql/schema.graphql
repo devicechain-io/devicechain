@@ -1210,6 +1210,110 @@ type MaintenanceWindowSearchResults {
     pagination: SearchResultsPagination!
 }
 
+"""
+Preview. A local coordinate frame: metres from an origin, so that a site can be described in its
+own coordinates. x and y lie in the plane that touches the WGS84 ellipsoid at the origin and z
+points up.
+"""
+type LocalFrame implements Model & TokenReference & NamedEntity {
+    """Server-assigned numeric identifier, as a string."""
+    id: ID!
+    """When the frame was created, as an RFC 3339 timestamp."""
+    createdAt: String
+    """When the frame was last written, as an RFC 3339 timestamp."""
+    updatedAt: String
+    """Always null: deleted frames are not returned."""
+    deletedAt: String
+    """Identifier of the frame, unique within the tenant."""
+    token: String!
+    """Human-readable name, up to 128 characters. Null when none is set."""
+    name: String
+    """Free-text description, up to 1024 characters. Null when none is set."""
+    description: String
+    """How many placements the frame has had, from 1. Changing only its labels does not add one."""
+    revision: Int!
+    """Latitude of the origin, WGS84 decimal degrees."""
+    latitude: Float!
+    """Longitude of the origin, WGS84 decimal degrees."""
+    longitude: Float!
+    """Height of the origin in metres above the WGS84 ellipsoid."""
+    elevationMeters: Float!
+    """
+    The compass heading the y axis points at, in degrees clockwise from true north, 0 up to but not
+    including 360. With 0, x points east and y north.
+    """
+    yawDegrees: Float!
+}
+
+"""Preview. One placement a local frame has had. Revisions never change."""
+type LocalFrameRevision {
+    """The number of this placement, from 1."""
+    revision: Int!
+    """When this placement was saved, as an RFC 3339 timestamp."""
+    createdAt: String
+    """Latitude of the origin, WGS84 decimal degrees."""
+    latitude: Float!
+    """Longitude of the origin, WGS84 decimal degrees."""
+    longitude: Float!
+    """Height of the origin in metres above the WGS84 ellipsoid."""
+    elevationMeters: Float!
+    """
+    The compass heading the y axis points at, in degrees clockwise from true north, 0 up to but not
+    including 360. With 0, x points east and y north.
+    """
+    yawDegrees: Float!
+}
+
+"""Preview. Fields for a new local frame."""
+input LocalFrameCreateRequest {
+    """Identifier for the new frame. A token already in use in the tenant is refused with CONFLICT."""
+    token: String!
+    """Human-readable name, up to 128 characters."""
+    name: String
+    """Free-text description, up to 1024 characters."""
+    description: String
+    """Latitude of the origin, WGS84 decimal degrees."""
+    latitude: Float!
+    """Longitude of the origin, WGS84 decimal degrees."""
+    longitude: Float!
+    """Height of the origin in metres above the WGS84 ellipsoid, within 100000 of zero."""
+    elevationMeters: Float!
+    """The compass heading the y axis points at, 0 up to but not including 360. Omitted means 0."""
+    yawDegrees: Float
+}
+
+"""Preview. A partial update to a local frame: omit a field to leave it alone."""
+input LocalFrameUpdateRequest {
+    """New name, or null to clear it."""
+    name: String
+    """New description, or null to clear it."""
+    description: String
+    """New latitude of the origin. An explicit null is refused."""
+    latitude: Float
+    """New longitude of the origin. An explicit null is refused."""
+    longitude: Float
+    """New height of the origin above the ellipsoid, in metres. An explicit null is refused."""
+    elevationMeters: Float
+    """New heading of the y axis. An explicit null is refused."""
+    yawDegrees: Float
+}
+
+"""Preview. Criteria for searching local frames. Results are newest first."""
+input LocalFrameSearchCriteria {
+    """Page to return, starting at 1. Values below 1 are read as 1."""
+    pageNumber: Int!
+    """Results per page. Below 1 means the default of 100; above 1000 is capped at 1000."""
+    pageSize: Int!
+}
+
+"""Preview. One page of local frames matching a search."""
+type LocalFrameSearchResults {
+    """The frames on this page."""
+    results: [LocalFrame!]!
+    """Where this page sits in the full result set."""
+    pagination: SearchResultsPagination!
+}
+
 """When an operation under a maintenance window may start."""
 type MaintenanceWindowOpening {
     """False when no window has the token (it was deleted or never existed); the other fields are then meaningless."""
@@ -1815,7 +1919,12 @@ type GeoFence implements Model & TokenReference & NamedEntity & MetadataEntity {
     {"kind":"POLYGON_2D","geometry":{"type":"Polygon","coordinates":[[[lon,lat],...]]}}. Coordinates
     are WGS84 (EPSG:4326) decimal degrees in longitude, latitude order. A POLYGON_2_5D document adds
     "altitude":{"minMeters":0,"maxMeters":120}, both in metres above the WGS84 ellipsoid (not above
-    ground or sea level) and both inside the fence. Returned in a canonical form that can differ in
+    ground or sea level) and both inside the fence. A BOX_3D document (Preview) has a "box" instead of
+    a drawn polygon: {"frame":{"token":"hall"},"center":{"x":0,"y":0,"z":3},"headingDegrees":90,
+    "size":{"depth":1.4,"width":9,"height":6}}, in metres of the local frame it names. Depth is
+    measured along the heading, which turns clockwise from the frame's y axis. The server adds the
+    frame's current revision and placement to the document, and derives "geometry", the outline for a
+    map. Returned in a canonical form that can differ in
     whitespace and number formatting from what was written.
     """
     geometry: String!
@@ -1825,8 +1934,8 @@ type GeoFence implements Model & TokenReference & NamedEntity & MetadataEntity {
     # to the FENCE, not to the rule language — a rule asks whether a device is inside a
     # fence, and that question does not change when the fence gains a third dimension.
     """
-    The geometry kind, read from the geometry document: POLYGON_2D, or POLYGON_2_5D (Preview), a
-    polygon with a height range. geoFenceKinds lists the kinds this instance accepts on write.
+    The geometry kind, read from the geometry document: POLYGON_2D, POLYGON_2_5D (Preview), a
+    polygon with a height range, or BOX_3D (Preview), a box in a local frame. geoFenceKinds lists the kinds this instance accepts on write.
     VOXEL_3D is a reserved name that is refused.
     """
     kind: String!
@@ -8209,8 +8318,8 @@ type Query {
         tokens: [String!]!
     ): [GeoFence!]!
     """
-    The geofence geometry kinds this instance accepts on write. Preview: POLYGON_2_5D is listed only
-    where an operator has turned three-dimensional areas on. Requires device:read.
+    The geofence geometry kinds this instance accepts on write. Preview: POLYGON_2_5D and BOX_3D are
+    listed only where an operator has turned three-dimensional areas on. Requires device:read.
     """
     geoFenceKinds: [String!]!
     """Lists the tenant's geofences, one page at a time. Requires device:read."""
@@ -8995,6 +9104,25 @@ type Query {
         """Token of the asset type."""
         token: String!
     ): AssetTypeVersion
+
+    """Preview. List the tenant's local coordinate frames, one page at a time. Requires device:read."""
+    localFrames(
+        """Which page to return."""
+        criteria: LocalFrameSearchCriteria!
+    ): LocalFrameSearchResults!
+    """Preview. Find local frames by unique token. Tokens that match nothing are omitted. Requires device:read."""
+    localFramesByToken(
+        """Tokens of the frames to find."""
+        tokens: [String!]!
+    ): [LocalFrame!]!
+    """
+    Preview. The placements a local frame has had, newest first, at most 200. Empty when no frame has
+    the token. Requires device:read.
+    """
+    localFrameRevisions(
+        """Token of the frame."""
+        token: String!
+    ): [LocalFrameRevision!]!
 
     """Find maintenance windows by unique id. Ids that match nothing are omitted. Requires device:read."""
     maintenanceWindowsById(
@@ -10584,6 +10712,29 @@ type Mutation {
     """
     deleteCustomerType(
         """Token of the customer type to delete."""
+        token: String!
+    ): Boolean!
+    """Preview. Create a local coordinate frame. Requires device:write."""
+    createLocalFrame(
+        """The frame to create."""
+        request: LocalFrameCreateRequest!
+    ): LocalFrame!
+    """
+    Preview. Update a local frame. Changing where it sits adds a revision; a geofence drawn in the
+    frame keeps the placement it was saved with until it is saved again. Requires device:write.
+    """
+    updateLocalFrame(
+        """Token of the frame to update."""
+        token: String!
+        """The fields to change."""
+        request: LocalFrameUpdateRequest!
+    ): LocalFrame!
+    """
+    Preview. Delete a local frame. Geofences drawn in it keep working and keep its placement. False
+    when no frame has the token. Requires device:write.
+    """
+    deleteLocalFrame(
+        """Token of the frame to delete."""
         token: String!
     ): Boolean!
     """
