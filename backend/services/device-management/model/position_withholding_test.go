@@ -226,7 +226,7 @@ func TestUnclassifiedAlarmsAreWithheld(t *testing.T) {
 // unstamped copy must not agree either, so a service that dropped the stamp would be seen.
 func TestClassifierMatchesTheMigration(t *testing.T) {
 	// Crossing rules are newer than the migration: that one clause is the whole difference.
-	const crossing = " OR d.def LIKE '%crossing%'"
+	const crossing = ` OR d.def LIKE '%: "crossing"%'`
 	if strings.Count(classifyAlarmsSQL, crossing) != 1 {
 		t.Fatal("the classifier must recognise a crossing rule")
 	}

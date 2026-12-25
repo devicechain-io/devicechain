@@ -71,7 +71,8 @@ import (
 // tags, so the stored key is the Go field name). TestProfileSnapshotStoredKeysArePinned pins them.
 //
 // It recognises a rule that reads a position by its text: inFence in a condition, or the crossing type,
-// which names a gate and has no condition. The migrations carry the first alone, as crossing rules are
+// which names a gate and has no condition (matched as a whole value, as jsonb prints it, because a
+// rule's name may well say "crossing"). The migrations carry the first alone, as crossing rules are
 // newer than they are.
 const classifyAlarmsSQL = `
 UPDATE alarms AS a
@@ -81,7 +82,7 @@ UPDATE alarms AS a
            SELECT 1
              FROM jsonb_object_keys(a.contributors) AS k(key)
              CROSS JOIN LATERAL (
-                 SELECT count(*) AS found, coalesce(bool_or(d.def LIKE '%inFence%' OR d.def LIKE '%crossing%'), false) AS fence
+                 SELECT count(*) AS found, coalesce(bool_or(d.def LIKE '%inFence%' OR d.def LIKE '%: "crossing"%'), false) AS fence
                    FROM (
                        SELECT r.definition::text AS def
                          FROM device_profiles AS p
