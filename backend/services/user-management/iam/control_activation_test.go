@@ -151,8 +151,9 @@ func cleanCensusFor(tenant string, incarnation uint) cr.Census {
 		Evidence: map[string]cj.ReadinessEvidence{
 			cj.DeviceManagement: {Tenant: tenant, Routes: []cj.RouteEvidence{
 				{Route: "HTTP_PULL", Excluded: true},
-				{Route: "MQTT5", Excluded: true}, {Route: "OTA", Excluded: true}, {Route: "DESIRED_CONFIGURATION", Excluded: true},
+				{Route: "MQTT5", Excluded: true}, {Route: "DESIRED_CONFIGURATION", Excluded: true},
 			}, Guard: cj.GuardArmed, CanEnforce: true, WriterProtocol: cj.WriterProtocol},
+			cj.UpdateManagement: {Tenant: tenant, Routes: []cj.RouteEvidence{{Route: "OTA", Excluded: true}}},
 			cj.CommandDelivery: {Tenant: tenant, Routes: []cj.RouteEvidence{
 				{Route: "LORAWAN", Excluded: true}, {Route: "LWM2M", Excluded: true}, {Route: "SPARKPLUG", Excluded: true},
 				{Route: "MARK_COMMAND_SENT", Excluded: true}, {Route: "CONFIRM_COMMAND_DISPATCH", Excluded: true},

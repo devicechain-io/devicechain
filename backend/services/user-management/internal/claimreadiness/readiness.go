@@ -60,7 +60,7 @@ type Census struct {
 	RoutePin *controljournal.RoutePin
 	Routes   controljournal.RouteProof
 	// IssuerFloor is update-management's verified erasure floor, zero included.
-	// Nothing supplies it yet, and nil never reads as zero.
+	// Only its evidence of a closed route supplies it, and nil never reads as zero.
 	IssuerFloor *int64
 	mqtt5       mqtt5Observation
 	// Continuity is the plain placement statement: the registry read-back and
@@ -132,6 +132,19 @@ func NewScanner(client querier, issue issueEvidenceToken, inventory Inventory, d
 					inspectArea(ctx, client, issue, tenant, area, endpoints[i], writers[area], false)
 			})
 		}
+		// It has no configured endpoint: every area serves GraphQL on one port, and its
+		// pods are dialled by address. Update-management's answer can only add a part of the route manifest. It is kept
+		// only from a clean read, and nothing about it blocks by itself: an instance
+		// without the area, or with it down, has no firmware evidence and no more.
+		var firmware *controljournal.ReadinessEvidence
+		if installed := writers[controljournal.UpdateManagement]; firmwareInstalled(installed) {
+			wg.Go(func() {
+				found, blockers := inspectArea(ctx, client, issue, tenant, controljournal.UpdateManagement, dm, installed, false)
+				if len(blockers) == 0 {
+					firmware = found
+				}
+			})
+		}
 		wg.Wait()
 		evidence := make(map[string]controljournal.ReadinessEvidence, len(areas))
 		blockers := make([]controljournal.ReadinessBlocker, 0)
@@ -141,7 +154,9 @@ func NewScanner(client querier, issue issueEvidenceToken, inventory Inventory, d
 			}
 			blockers = append(blockers, observed.blockers...)
 		}
-		return Census{Writers: writers, Evidence: evidence, Blockers: controljournal.AssessReadiness(tenant, revision, evidence, blockers)}
+		out := Census{Writers: writers, Evidence: evidence, Blockers: controljournal.AssessReadiness(tenant, revision, evidence, blockers)}
+		out.addFirmware(firmware)
+		return out
 	}
 }
 

@@ -20,13 +20,14 @@ var excludedRoutes = []struct{ route, owner, area, setting string }{
 	{"LORAWAN", cj.CommandDelivery, cj.CommandDelivery, "LoRaWAN integration downlink connector"},
 	{"LWM2M", cj.CommandDelivery, cj.CommandDelivery, "LwM2M security.identities tenant binding"},
 	{"SPARKPLUG", cj.CommandDelivery, cj.CommandDelivery, "Sparkplug source commands for the tenant"},
-	{"OTA", cj.DeviceManagement, "update-management", "update assignments and outstanding download grants"},
+	{"OTA", cj.UpdateManagement, "update-management", "update assignments and outstanding download grants"},
 	{"MQTT5", cj.DeviceManagement, "event-sources", "MQTT 5 device sessions and queued downlinks"},
 	{"DESIRED_CONFIGURATION", cj.DeviceManagement, cj.DeviceManagement, "profile configuration and stored desired revisions"},
 }
 
 // Device-management still supplies the operator's inventory counts. Only
-// command-delivery can attest an adapter exclusion. Never accept a positive
+// command-delivery can attest an adapter exclusion, and only update-management
+// the firmware one. Never accept a positive
 // assertion or an empty report from the former owner as a diagnostic.
 func adapterDiagnostic(owner string, v cj.RouteEvidence) bool {
 	if owner == cj.CommandDelivery && v.Route == "HTTP_PULL" {
@@ -34,13 +35,19 @@ func adapterDiagnostic(owner string, v cj.RouteEvidence) bool {
 		return !v.Excluded
 	}
 	return owner == cj.DeviceManagement && !v.Excluded && v.Subject != "" &&
-		(v.Route == "LORAWAN" || v.Route == "LWM2M" || v.Route == "SPARKPLUG")
+		(v.Route == "LORAWAN" || v.Route == "LWM2M" || v.Route == "SPARKPLUG" || v.Route == "OTA")
 }
 
 func (c Census) RouteBlockers(tenant string) []cj.ReadinessBlocker {
 	var out []cj.ReadinessBlocker
 	for _, r := range excludedRoutes {
 		e := c.Evidence[r.owner]
+		// Where other owners answered, silence from the optional area is not a lost
+		// exclusion: a recovery census never asks it. An activation still needs its
+		// manifest part, which ReadinessBlockers names.
+		if _, answered := c.Evidence[r.owner]; r.owner == cj.UpdateManagement && !answered && len(c.Evidence) != 0 {
+			continue
+		}
 		subject := r.setting
 		if dm := c.Evidence[cj.DeviceManagement]; tenant != "" && dm.Tenant == tenant {
 			for _, v := range dm.Routes {

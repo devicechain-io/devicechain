@@ -138,7 +138,7 @@ func (e ReadinessEvidence) WriterBlocker(area string) string {
 		return "WRITER_ENFORCEMENT_UNAVAILABLE"
 	}
 	switch area {
-	case DeviceManagement:
+	case DeviceManagement, UpdateManagement:
 	case CommandDelivery:
 		for _, transport := range []string{"mqtt", "lwm2m", "http_pull", "sparkplug", "lpwan"} {
 			if !slices.Contains(e.Transports, transport) {

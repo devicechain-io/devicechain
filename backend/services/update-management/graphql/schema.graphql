@@ -826,6 +826,12 @@ type Query {
         """
         criteria: UpdateRolloutTargetSearchCriteria!
     ): UpdateRolloutTargetSearchResults
+    """This store's claims readiness answer: whether firmware updates are closed for the tenant.
+    Only the platform's readiness caller may use it."""
+    controlAdmissionReadinessEvidence(
+        """Check this writer's evidence protocol without reading its store."""
+        probeOnly: Boolean!
+    ): ControlAdmissionReadinessEvidence!
 }
 
 """The update-management write operations."""
@@ -1071,4 +1077,76 @@ type Mutation {
         """
         token: String!
     ): UpdateRollout!
+    """Report, close or reopen firmware updates for the request's tenant. Only the platform's
+    readiness caller may use it."""
+    controlFirmwareRoute(
+        """CHECK, CLOSE or OPEN."""
+        verb: String!
+        """Who asked."""
+        actor: String!
+        """Why."""
+        reason: String!
+    ): ControlFirmwareRoute!
+}
+
+"""One route outside per-process command send accounting."""
+type ControlRouteEvidence {
+    """Route checked by the owning store."""
+    route: String!
+    """Tenant setting requiring attention, and how many objects hold it. Never names one."""
+    subject: String!
+    """Whether previous sends have drained and the route is fenced against reopening."""
+    excluded: Boolean!
+}
+
+"""Proof of one part of a closed route, reported only while the closure stands."""
+type ControlRouteComponent {
+    """Route the part belongs to."""
+    route: String!
+    """Part of the route this store proves closed or clear."""
+    part: String!
+    """Generation of the closure or history record, as a decimal number."""
+    generation: String!
+    """SHA-256 digest of that record, base64 encoded."""
+    digest: String!
+    """Generation of the writer floor that keeps older releases out, as a decimal number."""
+    admissionGeneration: String!
+}
+
+"""Evidence for the platform's observe-only control admission readiness check."""
+type ControlAdmissionReadinessEvidence {
+    """Durable route observations from the full read. Empty on a capability probe."""
+    routes: [ControlRouteEvidence!]!
+    """Proven parts of closed routes, from the same read. Empty on a capability probe."""
+    routeComponents: [ControlRouteComponent!]!
+    """Tenant whose store was examined."""
+    tenant: String!
+    """Identity of the probed Kubernetes pod, when available."""
+    writerUID: String!
+    """Version of the writer's control admission capability protocol."""
+    writerProtocol: Int!
+    """Whether this writer supports enforcement across its write paths."""
+    canEnforce: Boolean!
+    """Command transports covered by enforcement, including retries and final handoff."""
+    transports: [String!]!
+    """Catalog status of this store's dormant claim guard."""
+    guard: String!
+    """Write paths with retained committed SHADOW observations."""
+    paths: [String!]!
+    """Locally observed policy revision, or empty when unavailable or stale."""
+    policyRevision: String!
+    """Identity of the current claim floor, or empty when unavailable."""
+    floor: String!
+    """Whether the command floor has a fresh corrective observation. Applies to command-delivery."""
+    floorCurrent: Boolean!
+    """Whether live dispatch effects have current verdicts. Applies to command-delivery."""
+    verdictsCurrent: Boolean!
+}
+
+"""The state of the tenant's firmware route."""
+type ControlFirmwareRoute {
+    """OPEN, CLOSED, or WITHDRAWN: still refusing firmware work, but no longer evidence."""
+    state: String!
+    """Why a close or a reopen did not happen yet, or empty."""
+    note: String!
 }

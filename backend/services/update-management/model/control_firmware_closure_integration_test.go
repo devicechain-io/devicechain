@@ -199,3 +199,51 @@ func TestClaimsV20OTAFirmwareReopenPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, f.assign())
 }
+
+// The route verbs and the evidence: a part and a floor exist only while the closure stands.
+func TestClaimsV20OTAFirmwareRoutePostgres(t *testing.T) {
+	f := newClosurePG(t, 1)
+	require.NoError(t, f.assign())
+	run := func(verb string) (string, string) {
+		state, note, err := f.api.ControlFirmwareRoute(f.ctx(), verb, "operator", "claims enforcement request r1")
+		require.NoError(t, err)
+		return state, note
+	}
+	read := func() FirmwareRoute {
+		route, err := f.api.ReadFirmwareRoute(f.ctx())
+		require.NoError(t, err)
+		return route
+	}
+
+	state, note := run(cj.RouteClose)
+	require.Equal(t, FirmwareOpen, state)
+	require.Contains(t, note, "1 unfinished updates")
+	require.Nil(t, read().Closed)
+
+	require.NoError(t, f.mgr.DB(f.ctx()).Model(&UpdateAttempt{}).Where("tenant_id = ?", f.tenant).
+		Update("state", string(ota.StateUpdated)).Error)
+	state, note = run(cj.RouteClose)
+	require.Equal(t, FirmwareClosed, state)
+	require.Empty(t, note)
+	route := read()
+	require.NotNil(t, route.Closed)
+	require.Equal(t, "READY_TO_FENCE", route.Closed.Part)
+	require.Positive(t, route.Closed.Generation)
+	require.Positive(t, route.Closed.AdmissionGeneration)
+	require.Len(t, route.Closed.Digest, 32)
+	scope, err := f.api.issuers().capture(f.ctx())
+	require.NoError(t, err)
+	require.Equal(t, scope.ErasureEpoch, route.Floor)
+
+	f.policy.Requested = control.ModeEnforce
+	state, note = run(cj.RouteOpen)
+	require.Equal(t, FirmwareWithdrawn, state)
+	require.Equal(t, ErrFirmwareReopenFenced.Error(), note)
+	require.Nil(t, read().Closed, "a record being reopened is no evidence")
+
+	f.policy.Requested = control.ModeShadow
+	state, _ = run(cj.RouteOpen)
+	require.Equal(t, FirmwareOpen, state)
+	_, _, err = f.api.ControlFirmwareRoute(f.ctx(), "DROP", "operator", "r")
+	require.Error(t, err)
+}

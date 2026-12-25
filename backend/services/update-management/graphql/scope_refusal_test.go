@@ -44,6 +44,9 @@ var scopedRefusals = map[string]string{
 	"otaFleetHandoff":          `mutation { otaFleetHandoff(request:` + scopedOTARequest + `){ attemptToken } }`,
 	"otaFleetUnitClose":        `mutation { otaFleetUnitClose(tenant:"acme",tenantEpoch:"0001-01-01T00:00:00Z",deviceId:"1",expected:"0",next:"7",operation:"00000000-0000-4000-8000-000000000001"){ owner } }`,
 	"otaFleetUnitRelease":      `mutation { otaFleetUnitRelease(tenant:"acme",tenantEpoch:"0001-01-01T00:00:00Z",deviceId:"1",expected:"0",next:"7",operation:"00000000-0000-4000-8000-000000000001"){ owner } }`,
+	// Only user-management's readiness caller may read or change the firmware closure.
+	"controlAdmissionReadinessEvidence": `{ controlAdmissionReadinessEvidence(probeOnly: true) { tenant } }`,
+	"controlFirmwareRoute":              `mutation { controlFirmwareRoute(verb: "CHECK", actor: "a", reason: "r") { state } }`,
 	// A rollout spans a group of devices, most of them outside any one member's scope.
 	"updateRollout":             `{ updateRollout(token: "r") { token } }`,
 	"updateRollouts":            `{ updateRollouts(criteria: {pageNumber: 1, pageSize: 5}) { results { token } } }`,
