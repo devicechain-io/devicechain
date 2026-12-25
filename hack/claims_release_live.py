@@ -287,15 +287,21 @@ class Drill:
         return row
 
     def request(self, mutation, **confirm):
-        """Send one audited request, and repeat it under the same ID while its routes are still closing."""
+        """Send one audited request, and repeat it under the same ID while an owner is busy or a route is closing."""
         policy = self.admin("query($t:String!){tenantControlAdmissionPolicy(tenant:$t)"
                             "{activationRevision effectiveRevision}}", t=EAST)
         body = dict(tenant=EAST, expectedRevision=policy["activationRevision"], requestId=str(uuid.uuid4()),
                     expectedEffectiveRevision=policy["effectiveRevision"], reason="claims release check", **confirm)
 
         def send():
-            status = self.admin("mutation($r:ControlActivationRequest!){" + mutation + "(request:$r){" + STATUS + "}}",
-                                r=body)
+            try:
+                status = self.admin("mutation($r:ControlActivationRequest!){" + mutation + "(request:$r){" + STATUS
+                                    + "}}", r=body)
+            except Refused as exc:
+                if "claim store is unavailable" not in str(exc):
+                    raise
+                print(mutation, str(exc), flush=True)  # an owner did not answer in time; an operator repeats it
+                return None
             print(mutation, status["phase"], [b["subject"] for b in status["blockers"]], flush=True)
             return status["phase"] != "CLOSING_ROUTES" and status
         return until("the routes to close", send, 600, 5)
