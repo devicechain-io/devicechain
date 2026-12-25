@@ -4,16 +4,22 @@
 package inference
 
 import (
-	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 
-	"github.com/rs/zerolog"
-	"github.com/rs/zerolog/log"
+	dctest "github.com/devicechain-io/dc-microservice/test"
 	"github.com/stretchr/testify/require"
 )
+
+var inferenceLogs *dctest.LogSink
+
+func TestMain(m *testing.M) {
+	inferenceLogs = dctest.InstallLogSink()
+	os.Exit(m.Run())
+}
 
 // A provider's error can quote the prompt, which is a person's own words. The log says what kind of
 // failure it was and nothing the person wrote.
@@ -40,19 +46,18 @@ func TestAProviderErrorIsLoggedWithoutItsBody(t *testing.T) {
 			require.NoError(t, err)
 			openAI, err := newOpenAICompatibleProvider(srv.Client(), srv.URL, "m", "kkkkkkkk", 16)
 			require.NoError(t, err)
-			for _, p := range []Provider{claude, openAI} {
-				var out bytes.Buffer
-				previous := log.Logger
-				log.Logger = zerolog.New(&out)
-				_, err := p.Infer(context.Background(), Input{Prompt: said})
-				log.Logger = previous
-				require.ErrorContains(t, err, "400")
-				require.Contains(t, out.String(), `"status":400`)
-				require.NotContains(t, out.String()+err.Error(), "Harbor")
-				require.NotContains(t, out.String(), "kkkkkkkk")
-				for _, w := range tc.want {
-					require.Contains(t, out.String(), w)
-				}
+			for adapter, p := range map[string]Provider{"claude": claude, "openai": openAI} {
+				t.Run(adapter, func(t *testing.T) {
+					out := inferenceLogs.Capture(t)
+					_, err := p.Infer(context.Background(), Input{Prompt: said})
+					require.ErrorContains(t, err, "400")
+					require.Contains(t, out.String(), `"status":400`)
+					require.NotContains(t, out.String()+err.Error(), "Harbor")
+					require.NotContains(t, out.String(), "kkkkkkkk")
+					for _, w := range tc.want {
+						require.Contains(t, out.String(), w)
+					}
+				})
 			}
 		})
 	}
