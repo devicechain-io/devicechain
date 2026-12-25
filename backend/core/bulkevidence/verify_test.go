@@ -359,11 +359,11 @@ func TestAnIntentsBulkChangeVerifiesUnderItsStandingApproval(t *testing.T) {
 		rows[1] = strings.ReplaceAll(replace(t, rows[1], contract.Digest, digest), "HUMAN_DIRECT", kind)
 		return rows
 	}
-	if _, err := Verify(strings.NewReader(sign(t, build("5", "INTENT_STANDING"), nil)), trust, pinnedExpected); err != nil {
+	if _, err := Verify(strings.NewReader(sign(t, build("6", "INTENT_STANDING"), nil)), trust, pinnedExpected); err != nil {
 		t.Fatal(err)
 	}
 	// Neither may be read as the other: who authorized the change is part of the evidence.
-	assertFailure(t, sign(t, build("5", "HUMAN_DIRECT"), nil), trust, pinnedExpected, ErrSchema)
+	assertFailure(t, sign(t, build("6", "HUMAN_DIRECT"), nil), trust, pinnedExpected, ErrSchema)
 	assertFailure(t, sign(t, build("1", "INTENT_STANDING"), nil), trust, pinnedExpected, ErrSchema)
 }
 
