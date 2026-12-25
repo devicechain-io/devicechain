@@ -184,7 +184,9 @@ func prepareReplayInput(req resolvedevent.ReplayResolveRequest) (*esmodel.Unreso
 		return nil, "ARCHIVE_MISMATCH"
 	}
 	switch event.EventType {
-	case eventtype.Measurement, eventtype.Location, eventtype.Alert, eventtype.StateChange:
+	case eventtype.StateChange:
+		return nil, resolvedevent.ReplayPresenceRefused
+	case eventtype.Measurement, eventtype.Location, eventtype.Alert:
 		if req.Provenance.Stage != resolvedevent.FailureStage_POST_AUTH_RESOLVE {
 			return nil, "ARCHIVE_MISMATCH"
 		}

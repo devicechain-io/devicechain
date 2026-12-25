@@ -12,6 +12,7 @@ import (
 
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/eventtype"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
@@ -52,6 +53,22 @@ func TestReplayPersistenceArchiveRequiresTrackedSource(t *testing.T) {
 	require.Nil(t, prepared)
 	require.Equal(t, model.ReplayNotReplayable, item.Status)
 	require.Equal(t, "SOURCE_ID_UNAVAILABLE", item.DetailCode)
+
+	presence := event
+	presence.EventType, presence.Payload = eventtype.StateChange, &resolvedevent.ResolvedStateChangePayload{}
+	tracked := wire
+	payload, err = resolvedevent.MarshalResolvedEvent(&presence)
+	require.NoError(t, err)
+	wire, err = proto.Marshal(&resolvedevent.PFailedEvent{Service: row.SourceArea,
+		Reason: resolvedevent.FailureReason(row.Reason), Payload: payload, Provenance: p})
+	require.NoError(t, err)
+	for _, preview := range []bool{true, false} {
+		item, prepared = engine.prepare(ctx, row, model.ReplayItem{}, preview)
+		require.Nil(t, prepared)
+		require.Equal(t, model.ReplayNotReplayable, item.Status)
+		require.Equal(t, resolvedevent.ReplayPresenceRefused, item.DetailCode)
+	}
+	wire = tracked
 
 	// Dry-run may read a recorded cutoff, but must not establish one for a
 	// newly observed stream generation. Activation belongs to the worker.
