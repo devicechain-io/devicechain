@@ -85,9 +85,9 @@ dcctl attr unset device meter-0042 floor --tenant acme --email you@example.com -
 
 ### 保存动态分组 {#saving-a-dynamic-group}
 
-当筛选条件匹配了你想要的内容，点击 **Save as group**（另存为分组）。抽屉再次显示选择器，并要求填写 **Token**（令牌，旁边的按钮可生成一个）和可选的 **Name**（名称）。点击 **Save group**（保存分组）。
+当筛选条件匹配了你想要的内容，点击 **Save as group**（另存为分组）。抽屉再次显示选择器，并要求填写 **ID**（旁边的按钮可生成一个）和可选的 **Name**（名称）。点击 **Save group**（保存分组）。
 
-<GuideShot id="browse-save-group" alt="Save as dynamic group 抽屉，显示选择器 attr zone equals offices、带生成按钮的 Token 字段、可选的 Name 字段以及“Save group”按钮。" />
+<GuideShot id="browse-save-group" alt="Save as dynamic group 抽屉，显示选择器 attr zone equals offices、带生成按钮的 ID 字段、可选的 Name 字段以及“Save group”按钮。" />
 
 保存时平台会再次检查选择器，并拒绝它无法高效运行的选择器。保存后，该分组会出现在该类别的 **Saved dynamic groups** 下，显示其令牌、名称和选择器。点击 **Members** 可查看当前属于它的成员；每次打开时都会根据选择器重新计算该列表。
 

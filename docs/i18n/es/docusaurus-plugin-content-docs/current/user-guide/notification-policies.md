@@ -27,7 +27,7 @@ para abrir la política.
 
 Haz clic en **Nueva política de notificación**. El formulario pide:
 
-- **Token**: el identificador de la política. No puede cambiar después de crearla.
+- **ID**: el identificador de la política. No puede cambiar después de crearla.
 - **Nombre** y **Descripción**.
 - **Habilitado**: una política deshabilitada no envía nada y descarta las notificaciones que
   estuviera reteniendo por las horas de silencio.

@@ -80,7 +80,6 @@
   "tabConfiguration": "配置",
   "tabVersions": "版本",
   "title": "连接器",
-  "tokenPlaceholder": "pagerduty-webhook",
   "typeDescription": "此连接器用于发布的传输方式。",
   "typeLabel": "类型",
   "undo": "撤销",

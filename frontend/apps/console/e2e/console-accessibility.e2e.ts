@@ -143,7 +143,7 @@ test('keyboard creates a device after an announced save error', async ({ page, b
   const clear = drawer.getByRole('button', { name: 'Clear', exact: true });
   await expect(clear).toBeFocused();
   await page.keyboard.press('Tab');
-  const token = drawer.getByRole('textbox', { name: 'Token', exact: true });
+  const token = drawer.getByRole('textbox', { name: 'ID', exact: true });
   await expect(token).toBeFocused();
   await page.keyboard.type('keyboard-sensor');
   await tabTo(page, drawer.getByRole('textbox', { name: 'Name', exact: true }));

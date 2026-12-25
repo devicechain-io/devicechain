@@ -51,7 +51,7 @@ const pem = () => screen.getByLabelText('CA certificate (PEM)') as HTMLTextAreaE
 describe('TrustAnchorForm', () => {
   it('starts empty with the button off and no complaint about the empty box', () => {
     render(<TrustAnchorForm onCreated={vi.fn()} />);
-    expect((screen.getByLabelText('Token') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('ID') as HTMLInputElement).value).toBe('');
     expect(pem().value).toBe('');
     expect(create().disabled).toBe(true);
     expect(screen.queryByRole('alert')).toBeNull();
@@ -61,13 +61,13 @@ describe('TrustAnchorForm', () => {
     render(<TrustAnchorForm onCreated={vi.fn()} />);
     fireEvent.change(pem(), { target: { value: CERT } });
     expect(create().disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText('Token'), { target: { value: 'acme-ca' } });
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'acme-ca' } });
     await waitFor(() => expect(create().disabled).toBe(false));
   });
 
   it('says what is wrong with text that is not one certificate', async () => {
     render(<TrustAnchorForm onCreated={vi.fn()} />);
-    fireEvent.change(screen.getByLabelText('Token'), { target: { value: 'acme-ca' } });
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'acme-ca' } });
 
     fireEvent.change(pem(), { target: { value: 'hello' } });
     expect((await screen.findByRole('alert')).textContent).toMatch(/certificate/i);
@@ -86,7 +86,7 @@ describe('TrustAnchorForm', () => {
   it('sends the trimmed token, the name and the trimmed certificate, then hands back the token', async () => {
     const onCreated = vi.fn();
     render(<TrustAnchorForm onCreated={onCreated} />);
-    fireEvent.change(screen.getByLabelText('Token'), { target: { value: ' acme-ca ' } });
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: ' acme-ca ' } });
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: ' Acme device CA ' } });
     fireEvent.change(pem(), { target: { value: `\n${CERT}\n\n` } });
     await waitFor(() => expect(create().disabled).toBe(false));
@@ -101,14 +101,14 @@ describe('TrustAnchorForm', () => {
     ]);
     const onCreated = vi.fn();
     render(<TrustAnchorForm onCreated={onCreated} />);
-    fireEvent.change(screen.getByLabelText('Token'), { target: { value: 'acme-ca' } });
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'acme-ca' } });
     fireEvent.change(pem(), { target: { value: CERT } });
     await waitFor(() => expect(create().disabled).toBe(false));
     fireEvent.click(create());
     expect(await screen.findByText(/certificate has expired/)).toBeTruthy();
     expect(onCreated).not.toHaveBeenCalled();
     expect(pem().value).toBe(CERT);
-    expect((screen.getByLabelText('Token') as HTMLInputElement).value).toBe('acme-ca');
+    expect((screen.getByLabelText('ID') as HTMLInputElement).value).toBe('acme-ca');
     expect(create().disabled).toBe(false);
   });
 });

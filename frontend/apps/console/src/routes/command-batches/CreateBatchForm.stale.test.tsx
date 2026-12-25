@@ -66,7 +66,7 @@ function deferred<T>() {
 }
 
 const paste = (text: string) =>
-  fireEvent.change(screen.getByLabelText('Paste device tokens'), { target: { value: text } });
+  fireEvent.change(screen.getByLabelText('Paste device IDs'), { target: { value: text } });
 
 describe('CreateBatchForm never offers another device’s commands', () => {
   it('offers no command of the previous reference device while the next one loads', async () => {

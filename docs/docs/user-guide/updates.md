@@ -56,7 +56,7 @@ computes the file's size and SHA-256 in your browser, declares the artifact, and
 3. Enter the **Name**, **Version** and **Component**. The version is a label the platform does not
    interpret. The component is the part of the device this updates, such as `firmware` or
    `app/agent`. Name, component and version together must be unique.
-4. The **Token** is filled in from the name and version. You can change it.
+4. The **ID** is filled in from the name and version. You can change it.
 5. Choose the **Compatible device profiles**. The artifact can only be assigned to devices on these
    profiles, so choose at least one.
 6. Optionally, set the **Media type** (left empty, it is `application/octet-stream`), a **Source** and
@@ -240,7 +240,7 @@ is enabled again and confirms, or the update ends as timed out at its stage dead
 **Rollouts** update a whole device group, a few devices at a time. Use it when one device at a time
 is too slow and every device at once is too risky.
 
-**New rollout** asks for a token, an optional name, an **Artifact** (only available ones are offered),
+**New rollout** asks for an ID, an optional name, an **Artifact** (only available ones are offered),
 a **Device group**, **Devices updating at once** and an optional **Failure threshold**. The rollout is
 created as a draft and nothing is sent to any device yet.
 

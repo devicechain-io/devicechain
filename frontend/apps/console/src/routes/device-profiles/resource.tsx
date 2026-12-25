@@ -16,7 +16,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ENTITY_TYPE } from '@/lib/entity-types';
 import { SuggestField } from '@/components/ui/suggest-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
@@ -144,27 +144,17 @@ function ProfileForm({ entity, onDone }: { entity?: DeviceProfile; onDone: (mess
   return (
     <div className="space-y-4">
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
-      <FormField
-        label={t('common:colToken')}
-        htmlFor="p-token"
-        description={editing ? t('deviceProfiles:profileTokenLockedHint') : undefined}
-      >
-        {editing ? (
-          <Input id="p-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="p-token"
-            entityType={ENTITY_TYPE.deviceProfile}
-            value={token}
-            onChange={setToken}
-            seed={name}
-            placeholder={t('deviceProfiles:profileTokenPlaceholder')}
-          />
-        )}
-      </FormField>
       <FormField label={t('common:colName')} htmlFor="p-name">
         <Input id="p-name" value={name} onChange={(e) => setName(e.target.value)} />
       </FormField>
+      <IdField
+        id="p-token"
+        entityType={ENTITY_TYPE.deviceProfile}
+        value={token}
+        onChange={setToken}
+        seed={name}
+        locked={editing}
+      />
       <FormField
         label={t('entities:deviceProfileColCategory')}
         htmlFor="p-category"

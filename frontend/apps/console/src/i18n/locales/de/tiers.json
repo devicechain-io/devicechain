@@ -42,7 +42,6 @@
   "tierUpdatedToast": "Stufe „{{token}}“ aktualisiert",
   "title": "Stufen",
   "tokenDescription": "Die auf der gesamten Plattform verwendete Stufen-ID; sie kann nicht geändert werden.",
-  "tokenPlaceholder": "platinum",
   "truncatedProvidersNotice": "Es werden die ersten {{count}} von {{total}} Anbietern angezeigt. Diese Stufe kann einen Anbieter gewähren, der hier nicht aufgeführt ist.",
   "heldCommandCeilingLabel": "Obergrenze für zurückgehaltene Befehle",
   "heldCommandCeilingDescription": "Die höchste Anzahl an Befehlen, die ein Mandant dieser Stufe zur Zustellung bereithalten darf, einschließlich der für Offline-Geräte zurückgehaltenen. Leer übernimmt den Plattformstandard, der ein echtes Limit ist.",

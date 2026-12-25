@@ -14,7 +14,7 @@ import { DateTimePicker } from '@/components/ui/date-time-field';
 import { Textarea } from '@/components/ui/textarea';
 import { Checkbox } from '@/components/ui/checkbox';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { AsyncCombobox } from '@/components/ui/async-combobox';
@@ -111,28 +111,18 @@ export function ProvisioningProfileForm({
           {t('provisioning:rotateRequiredNotice')}
         </p>
       )}
-      <FormField
-        label={t('common:colToken')}
-        htmlFor="pp-token"
-        description={editing ? t('provisioning:tokenFixed') : undefined}
-      >
-        {editing ? (
-          <Input id="pp-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="pp-token"
-            entityType="provisioning-profile"
-            value={token}
-            onChange={setToken}
-            seed={draft.name}
-            placeholder={t('provisioning:tokenPlaceholder')}
-            checkAvailability={(tok) => getProvisioningProfile(tok).then((p) => p === null)}
-          />
-        )}
-      </FormField>
       <FormField label={t('common:colName')} htmlFor="pp-name">
         <Input id="pp-name" value={draft.name} disabled={disabled} onChange={(e) => set({ name: e.target.value })} />
       </FormField>
+      <IdField
+        id="pp-token"
+        entityType="provisioning-profile"
+        value={token}
+        onChange={setToken}
+        seed={draft.name}
+        locked={editing}
+        checkAvailability={(tok) => getProvisioningProfile(tok).then((p) => p === null)}
+      />
       <FormField label={t('common:colDescription')} htmlFor="pp-description">
         <Textarea
           id="pp-description"

@@ -121,10 +121,10 @@ on a device's [Commands tab](/user-guide/devices#commands).
 
 Choose **New command** to add one.
 
-<GuideShot id="profile-command-new" alt="The New command panel. It has a Command key field with the example set_point, a Token field with a regenerate button, Name and Description fields, an Impact picker set to Normal with the hint 'Disruptive and destructive commands wait for the device type's maintenance window; normal commands are never held.', a Parameter schema box with an example JSON array, and a Create command button." />
+<GuideShot id="profile-command-new" alt="The New command panel. It has a Command key field with the example set_point, an ID field with a regenerate button, Name and Description fields, an Impact picker set to Normal with the hint 'Disruptive and destructive commands wait for the device type's maintenance window; normal commands are never held.', a Parameter schema box with an example JSON array, and a Create command button." />
 
 - **Command key**: the command the device accepts, such as `set_point`.
-- **Token**, **Name** and **Description**.
+- **ID**, **Name** and **Description**.
 - **Impact**: **Normal**, **Disruptive** or **Destructive**. Disruptive and destructive commands
   wait for the device type's maintenance window. Normal commands are never held.
 - **Parameter schema** (optional): a JSON array describing the command's parameters, each with

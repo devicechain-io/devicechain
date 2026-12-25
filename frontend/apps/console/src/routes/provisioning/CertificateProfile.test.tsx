@@ -134,7 +134,7 @@ describe('creating a certificate profile', () => {
       </MemoryRouter>,
     );
     fireEvent.click(await screen.findByRole('button', { name: 'New provisioning profile' }));
-    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'cert-fleet' } });
+    fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'cert-fleet' } });
     fireEvent.click(screen.getByRole('radio', { name: 'Certificate' }));
     // No key to choose for a certificate profile.
     expect(screen.queryByLabelText('Provision key')).toBeNull();
@@ -172,7 +172,7 @@ describe('creating a certificate profile', () => {
       </MemoryRouter>,
     );
     fireEvent.click(await screen.findByRole('button', { name: 'New provisioning profile' }));
-    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'cert-fleet' } });
+    fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'cert-fleet' } });
     fireEvent.click(screen.getByRole('radio', { name: 'Certificate' }));
     fireEvent.click(document.getElementById('pp-type') as HTMLButtonElement);
     fireEvent.click(await screen.findByText('Gateway'));
@@ -331,7 +331,7 @@ describe('a certificate profile on screen', () => {
     renderDetail();
     const link = await screen.findByRole('link', { name: 'Acme device CA' });
     expect(link.getAttribute('href')).toBe('/trust-anchors/acme-ca');
-    expect(screen.getByText(/takes its token from its certificate: pv- followed by the common name/)).toBeTruthy();
+    expect(screen.getByText(/takes its ID from its certificate: pv- followed by the common name/)).toBeTruthy();
   });
 
   it('shows the anchor picker instead of a provision key, and does not offer a withdrawn anchor', async () => {
@@ -352,7 +352,7 @@ describe('the earmark picker on the device form', () => {
       return <ProvisioningProfilePicker value={v} onChange={setV} deviceTypeToken="gateway" />;
     };
     render(<Harness />);
-    expect(await screen.findByText(/derived from its certificate's common name as pv- followed by the CN/)).toBeTruthy();
+    expect(await screen.findByText(/certificate.s common name \(CN\) with pv- in front/)).toBeTruthy();
   });
 
   it('keeps the ordinary help for a secret profile', async () => {

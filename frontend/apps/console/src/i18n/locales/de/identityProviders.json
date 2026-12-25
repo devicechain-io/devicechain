@@ -184,8 +184,8 @@
   "tenantsTab": "Mandanten",
   "tenantsTitle": "Bediente Mandanten",
   "title": "Identitätsanbieter",
-  "tokenDescription": "Buchstaben, Ziffern und Bindestriche. Er erscheint in der Callback-Adresse der Verbindung und kann nicht geändert werden.",
+  "tokenDescription": "Buchstaben, Ziffern und Bindestriche. Sie erscheint in der Callback-Adresse der Verbindung.",
   "tokenEndpointLabel": "Token-Endpunkt",
-  "tokenInvalidError": "Das Token darf nur Buchstaben, Ziffern und Bindestriche enthalten.",
-  "tokenRequiredError": "Token ist erforderlich."
+  "tokenInvalidError": "Die ID darf nur Buchstaben, Ziffern und Bindestriche enthalten.",
+  "tokenRequiredError": "Eine ID ist erforderlich."
 }

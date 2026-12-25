@@ -77,8 +77,6 @@
   "summaryViewEarmarked": "Geräte anzeigen",
   "summaryViewRegistered": "Geräte anzeigen",
   "title": "Bereitstellungsprofile",
-  "tokenFixed": "Die ID des Profils; sie kann nicht geändert werden.",
-  "tokenPlaceholder": "acme-sensors-2026",
   "typeHelp": "Der Typ jedes Geräts, das dieses Profil anlegt, und der einzige Typ, den es übernimmt.",
   "typeLabel": "Gerätetyp",
   "typeSelect": "Gerätetyp wählen",

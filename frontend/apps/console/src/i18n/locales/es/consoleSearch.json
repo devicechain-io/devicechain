@@ -1,6 +1,6 @@
 {
   "title": "Buscar en la consola",
-  "placeholder": "Busca páginas, nombres o tokens",
+  "placeholder": "Busca páginas, nombres o ID",
   "instructions": "Escribe para buscar páginas y recursos. Usa las flechas para recorrer los resultados y pulsa Intro para abrir uno.",
   "actions": "Acciones",
   "pages": "Páginas",

@@ -25,7 +25,7 @@ in, or a dash when it has none. Click a row to open the policy.
 
 Click **New notification policy**. The form asks for:
 
-- **Token**: the identifier of the policy. It cannot change after you create it.
+- **ID**: the identifier of the policy. It cannot change after you create it.
 - **Name** and **Description**.
 - **Enabled**: a disabled policy sends nothing, and drops any notifications it was holding for
   quiet hours.

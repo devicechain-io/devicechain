@@ -11,7 +11,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { errMessage } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
@@ -206,28 +206,10 @@ export function GeoFenceForm({
     <div className="space-y-4">
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
 
-      <FormField
-        label={t('common:colToken')}
-        htmlFor="gf-token"
-        description={editing ? t('entities:geofenceTokenFixed') : undefined}
-      >
-        {editing ? (
-          <Input id="gf-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="gf-token"
-            entityType="geofence"
-            value={token}
-            onChange={setToken}
-            seed={name}
-            placeholder={t('entities:geofenceTokenPlaceholder')}
-          />
-        )}
-      </FormField>
-
       <FormField label={t('common:colName')} htmlFor="gf-name">
         <Input id="gf-name" value={name} onChange={(ev) => setName(ev.target.value)} />
       </FormField>
+      <IdField id="gf-token" entityType="geofence" value={token} onChange={setToken} seed={name} locked={editing} />
 
       <FormField label={t('common:colDescription')} htmlFor="gf-description">
         <Textarea

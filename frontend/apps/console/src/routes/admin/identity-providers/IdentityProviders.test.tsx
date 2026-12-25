@@ -58,6 +58,7 @@ vi.mock('@/lib/api/identity-providers', () => ({
   rejectSsoLinkRequest: (...a: unknown[]) => api.rejectSsoLinkRequest(...a),
 }));
 vi.mock('@/lib/api/admin', () => ({ listTenants: () => Promise.resolve([{ token: 'acme', name: 'Acme' }]) }));
+vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ isAuthenticated: false, isIdentityAuthenticated: true }) }));
 vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ toast: api.toast }) }));
 vi.mock('@/components/ui/confirm-dialog', () => ({ useConfirm: () => api.confirm }));
 
@@ -194,7 +195,7 @@ describe('creating a connection', () => {
 
   async function fillValid() {
     await openCreate();
-    fill('Token', 'acme-sso');
+    fill('ID', 'acme-sso');
     fill('Name', 'Acme SSO');
     fill('Issuer', 'https://login.example.com');
     fill('Client ID', 'client-1');
@@ -209,7 +210,7 @@ describe('creating a connection', () => {
 
   it('refuses a non-https issuer before any request is made', async () => {
     await openCreate();
-    fill('Token', 'acme-sso');
+    fill('ID', 'acme-sso');
     fill('Name', 'Acme SSO');
     fill('Issuer', 'http://login.example.com');
     fill('Client ID', 'client-1');

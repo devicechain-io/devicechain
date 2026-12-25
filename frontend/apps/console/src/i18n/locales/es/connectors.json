@@ -80,7 +80,6 @@
   "tabConfiguration": "Configuración",
   "tabVersions": "Versiones",
   "title": "Conectores",
-  "tokenPlaceholder": "pagerduty-webhook",
   "typeDescription": "El transporte a través del cual publica este conector.",
   "typeLabel": "Tipo",
   "undo": "Deshacer",

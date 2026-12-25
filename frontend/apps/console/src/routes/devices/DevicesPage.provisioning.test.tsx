@@ -153,7 +153,7 @@ describe('the device list provisioning filters', () => {
   it('says so when a filter matches nothing', async () => {
     deviceRows = [];
     renderPage('?provisioningProfile=ghost');
-    expect(await screen.findByText('No devices match these filters.')).toBeTruthy();
+    expect(await screen.findByText('Nothing matches these filters.')).toBeTruthy();
   });
 });
 

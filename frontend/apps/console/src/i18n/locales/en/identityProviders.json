@@ -184,8 +184,8 @@
   "tenantsTab": "Tenants",
   "tenantsTitle": "Served tenants",
   "title": "Identity providers",
-  "tokenDescription": "Letters, digits and hyphens. It appears in the connection's callback address and cannot be changed.",
+  "tokenDescription": "Letters, digits and hyphens. It appears in the connection's callback address.",
   "tokenEndpointLabel": "Token endpoint",
-  "tokenInvalidError": "Token may contain only letters, digits and hyphens.",
-  "tokenRequiredError": "Token is required."
+  "tokenInvalidError": "The ID may contain only letters, digits and hyphens.",
+  "tokenRequiredError": "An ID is required."
 }

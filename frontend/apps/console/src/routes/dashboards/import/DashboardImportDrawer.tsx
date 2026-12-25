@@ -21,7 +21,7 @@ import { ErrorBanner } from '@/components/ui/error-banner';
 import { FilePicker } from '@/components/ui/file-picker';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { Textarea } from '@/components/ui/textarea';
 import { createDashboard, getDashboard } from '@/lib/api/dashboards';
 import { errMessage } from '@/routes/common';
@@ -222,20 +222,17 @@ function ImportFlow({ source, onCreated }: { source: ImportSource; onCreated: (t
 
       {review && (
         <>
-          <FormField label={t('common:colToken')} htmlFor="import-token" description={t('importTokenHint')}>
-            <TokenField
-              id="import-token"
-              entityType="dashboard"
-              value={token}
-              onChange={setToken}
-              seed={name}
-              placeholder={t('createTokenPlaceholder')}
-              checkAvailability={(candidate) => getDashboard(candidate).then((d) => d === null)}
-            />
-          </FormField>
           <FormField label={t('common:colName')} htmlFor="import-name">
             <Input id="import-name" value={name} onChange={(e) => setName(e.target.value)} />
           </FormField>
+          <IdField
+            id="import-token"
+            entityType="dashboard"
+            value={token}
+            onChange={setToken}
+            seed={name}
+            checkAvailability={(candidate) => getDashboard(candidate).then((d) => d === null)}
+          />
           <FormField label={t('common:colDescription')} htmlFor="import-description">
             <Textarea id="import-description" value={description} onChange={(e) => setDescription(e.target.value)} />
           </FormField>

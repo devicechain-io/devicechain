@@ -25,7 +25,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { HintText } from '@/components/ui/hint-text';
 import { LoadingState } from '@/components/ui/loading-state';
@@ -295,27 +295,17 @@ function ChannelForm({
               ))}
           </Select>
         </FormField>
-        <FormField
-          label={t('common:colToken')}
-          htmlFor="nc-token"
-          description={editing ? t('entities:notificationChannelTokenFixed') : undefined}
-        >
-          {editing ? (
-            <Input id="nc-token" value={token} disabled />
-          ) : (
-            <TokenField
-              id="nc-token"
-              entityType="notification-channel"
-              value={token}
-              onChange={setToken}
-              seed={draft.name}
-              placeholder={t('entities:notificationChannelTokenPlaceholder')}
-            />
-          )}
-        </FormField>
         <FormField label={t('common:colName')} htmlFor="nc-name">
           <Input id="nc-name" value={draft.name} onChange={(e) => set({ name: e.target.value })} />
         </FormField>
+        <IdField
+          id="nc-token"
+          entityType="notification-channel"
+          value={token}
+          onChange={setToken}
+          seed={draft.name}
+          locked={editing}
+        />
         <FormField label={t('common:colDescription')} htmlFor="nc-description">
           <Textarea
             id="nc-description"

@@ -20,7 +20,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { Combobox } from '@/components/ui/combobox';
 import { Select, SelectItem } from '@/components/ui/select';
@@ -181,27 +181,17 @@ export function NotificationPolicyForm({
         {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
         {!canWrite && <HintText size="md">{t('entities:notificationPolicyReadOnly')}</HintText>}
         <fieldset disabled={!canWrite} className="contents">
-        <FormField
-          label={t('common:colToken')}
-          htmlFor="np-token"
-          description={editing ? t('entities:notificationPolicyTokenFixed') : undefined}
-        >
-          {editing ? (
-            <Input id="np-token" value={token} disabled />
-          ) : (
-            <TokenField
-              id="np-token"
-              entityType="notification-policy"
-              value={token}
-              onChange={setToken}
-              seed={name}
-              placeholder={t('entities:notificationPolicyTokenPlaceholder')}
-            />
-          )}
-        </FormField>
         <FormField label={t('common:colName')} htmlFor="np-name">
           <Input id="np-name" value={name} onChange={(ev) => setName(ev.target.value)} />
         </FormField>
+        <IdField
+          id="np-token"
+          entityType="notification-policy"
+          value={token}
+          onChange={setToken}
+          seed={name}
+          locked={editing}
+        />
         <FormField label={t('common:colDescription')} htmlFor="np-description">
           <Textarea
             id="np-description"

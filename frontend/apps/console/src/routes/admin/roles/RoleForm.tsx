@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { MultiSelect } from '@/components/ui/multi-select';
 import type { ComboboxOption } from '@/components/ui/combobox';
 import { ErrorBanner } from '@/components/ui/error-banner';
@@ -122,23 +122,10 @@ export function RoleForm({ role, onDone }: { role?: AdminRole; onDone: (message:
           ))}
         </div>
       </FormField>
-      <FormField label={t('common:colToken')} htmlFor="r-token">
-        {editing ? (
-          <Input id="r-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="r-token"
-            entityType="role"
-            value={token}
-            onChange={setToken}
-            seed={name}
-            placeholder={t('tokenPlaceholder')}
-          />
-        )}
-      </FormField>
       <FormField label={t('common:colName')} htmlFor="r-name">
         <Input id="r-name" value={name} placeholder={t('namePlaceholder')} onChange={(e) => setName(e.target.value)} />
       </FormField>
+      <IdField id="r-token" entityType="role" value={token} onChange={setToken} seed={name} locked={editing} />
       <FormField label={t('common:colDescription')} htmlFor="r-desc">
         <Input id="r-desc" value={description} onChange={(e) => setDescription(e.target.value)} />
       </FormField>

@@ -24,6 +24,5 @@
   "scopeSystem": "sistema",
   "scopeTenant": "inquilino",
   "selectAuthoritiesPlaceholder": "Seleccionar permisos…",
-  "title": "Roles",
-  "tokenPlaceholder": "operator"
+  "title": "Roles"
 }

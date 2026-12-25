@@ -77,8 +77,6 @@
   "summaryViewEarmarked": "查看设备",
   "summaryViewRegistered": "查看设备",
   "title": "预配配置文件",
-  "tokenFixed": "配置文件 ID，无法更改。",
-  "tokenPlaceholder": "acme-sensors-2026",
   "typeHelp": "此配置文件创建的所有设备的类型，也是它唯一会接纳的类型。",
   "typeLabel": "设备类型",
   "typeSelect": "选择设备类型",

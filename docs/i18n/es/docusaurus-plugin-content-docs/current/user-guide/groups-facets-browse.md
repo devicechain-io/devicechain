@@ -142,10 +142,10 @@ usan las reglas de detección.
 ### Guardar un grupo dinámico
 
 Cuando el filtro coincide con lo que buscas, haz clic en **Guardar como grupo**. El panel vuelve a
-mostrar el selector y pide un **Token** (el botón de al lado genera uno) y un **Nombre** opcional. Haz
+mostrar el selector y pide un **ID** (el botón de al lado genera uno) y un **Nombre** opcional. Haz
 clic en **Guardar grupo**.
 
-<GuideShot id="browse-save-group" alt="El panel Guardar como grupo dinámico, con el selector attr zone igual a offices, un campo Token con un botón para generarlo, un campo Nombre opcional y el botón Guardar grupo." />
+<GuideShot id="browse-save-group" alt="El panel Guardar como grupo dinámico, con el selector attr zone igual a offices, un campo ID con un botón para generarlo, un campo Nombre opcional y el botón Guardar grupo." />
 
 La plataforma vuelve a comprobar el selector al guardar y rechaza uno que no puede ejecutar de forma
 eficiente. Una vez guardado, el grupo aparece en **Grupos dinámicos guardados** de esa familia, con su

@@ -42,7 +42,6 @@
   "tierUpdatedToast": "已更新层级“{{token}}”",
   "title": "层级",
   "tokenDescription": "整个平台使用的层级 ID，不可更改。",
-  "tokenPlaceholder": "platinum",
   "truncatedProvidersNotice": "仅显示 {{total}} 个提供商中的前 {{count}} 个。此层级可能授予了未在此列出的提供商。",
   "heldCommandCeilingLabel": "待投递命令上限",
   "heldCommandCeilingDescription": "此层级的租户最多可有多少条命令等待投递，包括为离线设备暂存的命令。留空则继承平台默认值，这是一个真实的限制。",

@@ -27,7 +27,7 @@ Cada fila es un evento rechazado.
 | --- | --- |
 | **Registrado** | Cuándo registró la plataforma el rechazo. Es el reloj de la plataforma, no el del dispositivo. |
 | **Motivo** | Por qué se rechazó el evento. Una fila con el motivo **Otro motivo** muestra además su código de motivo. |
-| **Token del dispositivo** | El token que nombró el emisor. Es lo que afirma el emisor, no una prueba de que el dispositivo exista. Una fila que dice **Más registros de este motivo** representa los registros que exceden el límite de avalancha, más abajo. |
+| **ID del dispositivo** | El ID que nombró el emisor. Es lo que afirma el emisor, no una prueba de que el dispositivo exista. Una fila que dice **Más registros de este motivo** representa los registros que exceden el límite de avalancha, más abajo. |
 | **Lo que indicó la plataforma** | El texto de la propia plataforma, abreviado. Debajo, **El evento original ya no se conserva; solo queda este resumen.** o **El original no se conservó.** indica qué ocurrió con el evento en sí. |
 | **Agrupados además** | **+N más**: cuántos registros adicionales del mismo motivo y del mismo dispositivo se contaron en esta fila. |
 
@@ -53,7 +53,7 @@ Para saber qué revisar en cada motivo, consulta [Por qué no aparecen los datos
 
 - **Intervalo**: **Última hora**, **Últimas 24 horas** (el predeterminado) o **Últimos 7 días**. La plataforma conserva los registros durante una ventana de retención que fija un operador, siete días por defecto, así que un intervalo más largo muestra simplemente lo que aún se conserva.
 - **Motivo**: las etiquetas descritas arriba.
-- **Dispositivo**: escribe un token de dispositivo en **Filtrar por token de dispositivo…** para ver solo los rechazos de ese dispositivo.
+- **Dispositivo**: escribe un ID de dispositivo en **Filtrar por ID de dispositivo…** para ver solo los rechazos de ese dispositivo.
 
 La lista muestra 25 filas por página y te indica si no hay registros que coincidan. En v1.12 el resolvedor descarta el tráfico de los dispositivos deshabilitados y lo cuenta en `devicechain_devicemanagement_resolve_device_disabled_total`. Para diagnosticar ese tráfico, comprueba el estado del dispositivo y pide al operador que revise el contador.
 

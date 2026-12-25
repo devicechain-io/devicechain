@@ -21,7 +21,7 @@ import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
@@ -303,20 +303,17 @@ function DashboardCreateForm({ onDone }: { onDone: (token: string) => void }) {
   return (
     <div className="space-y-4">
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
-      <FormField label={t('common:colToken')} htmlFor="d-token">
-        <TokenField
-          id="d-token"
-          entityType="dashboard"
-          value={token}
-          onChange={setToken}
-          seed={name}
-          placeholder={t('createTokenPlaceholder')}
-          checkAvailability={(token) => getDashboard(token).then((d) => d === null)}
-        />
-      </FormField>
       <FormField label={t('common:colName')} htmlFor="d-name">
         <Input id="d-name" value={name} onChange={(e) => setName(e.target.value)} />
       </FormField>
+      <IdField
+        id="d-token"
+        entityType="dashboard"
+        value={token}
+        onChange={setToken}
+        seed={name}
+        checkAvailability={(token) => getDashboard(token).then((d) => d === null)}
+      />
       <FormField label={t('common:colDescription')} htmlFor="d-description">
         <Textarea
           id="d-description"

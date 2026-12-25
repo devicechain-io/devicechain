@@ -31,7 +31,7 @@ import { Badge } from '@/components/ui/badge';
 import { FormField } from '@/components/ui/form-field';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { MultiSelect } from '@/components/ui/multi-select';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
@@ -578,16 +578,6 @@ function SaveGroupForm({
         </div>
         <code className="block break-words font-mono text-xs text-foreground">{selector}</code>
       </div>
-      <FormField label={t('common:colToken')} htmlFor="grp-token">
-        <TokenField
-          id="grp-token"
-          entityType="group"
-          value={token}
-          onChange={setToken}
-          seed={name}
-          placeholder={t('tokenPlaceholder')}
-        />
-      </FormField>
       <FormField label={t('common:colName')} htmlFor="grp-name" description={t('nameFieldDescription')}>
         <Input
           id="grp-name"
@@ -596,6 +586,7 @@ function SaveGroupForm({
           placeholder={t('namePlaceholder')}
         />
       </FormField>
+      <IdField id="grp-token" entityType="group" value={token} onChange={setToken} seed={name} />
       <div className="flex gap-2">
         <Button onClick={submit} loading={busy} disabled={busy || !token.trim()}>
           {t('saveGroup')}

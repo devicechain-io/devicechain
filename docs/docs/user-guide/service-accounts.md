@@ -40,7 +40,7 @@ A tenant can hold up to 200 service accounts.
 
 Choose **New service account** and fill in:
 
-- **Token**, a unique identifier within the tenant (letters, digits, hyphens and underscores). It
+- **ID**, a unique identifier within the tenant (letters, digits, hyphens and underscores). It
   names the account in the audit log and cannot be changed later.
 - **Name** and **Description**, optional.
 - **Roles**, what the account may do.

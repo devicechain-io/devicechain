@@ -58,7 +58,6 @@
   "testProviderTitle": "Test provider",
   "testTab": "Test",
   "title": "AI Providers",
-  "tokenPlaceholder": "claude-primary",
   "undoButton": "Undo",
   "unsavedChanges": "Unsaved changes"
 }

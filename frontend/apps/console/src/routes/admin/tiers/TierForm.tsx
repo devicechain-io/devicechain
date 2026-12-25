@@ -10,7 +10,7 @@ import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-v
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
@@ -152,24 +152,6 @@ export function TierForm({
   // color. Held as a fragment so create renders it inline and edit renders it in a tab.
   const identityFields = (
     <>
-      <FormField
-        label={t('common:colToken')}
-        htmlFor="tier-token"
-        description={editing ? t('tokenDescription') : undefined}
-      >
-        {editing ? (
-          <Input id="tier-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="tier-token"
-            entityType="tenant-tier"
-            value={token}
-            onChange={setToken}
-            seed={name}
-            placeholder={t('tokenPlaceholder')}
-          />
-        )}
-      </FormField>
       <FormField label={t('common:colName')} htmlFor="tier-name">
         <Input
           id="tier-name"
@@ -178,6 +160,14 @@ export function TierForm({
           onChange={(e) => identity.edit({ name: e.target.value })}
         />
       </FormField>
+      <IdField
+        id="tier-token"
+        entityType="tenant-tier"
+        value={token}
+        onChange={setToken}
+        seed={name}
+        locked={editing}
+      />
       <FormField
         label={t('common:colDescription')}
         htmlFor="tier-description"

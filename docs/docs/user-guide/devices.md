@@ -20,7 +20,7 @@ Device types are covered in the [next chapter](/user-guide/device-types-and-prof
 
 Open **Devices** in the sidebar, then **Devices** under it.
 
-<GuideShot id="devices-list" alt="The Devices page. Buttons along the top right read Export CSV, Import, Bulk create and New device. Below is a table with the columns Status, Token, Name, Type, Description and Created. Twelve rows show Online, and the first row, Boiler room thermostat, shows a dash for its status. Every row's type is Building Pulse Thermostat. The footer reads 'Showing 1–13 of 13 results' with Prev and Next buttons." />
+<GuideShot id="devices-list" alt="The Devices page. Buttons along the top right read Export CSV, Import, Bulk create and New device. Below is a table with the columns Status, ID, Name, Type, Description and Created. Twelve rows show Online, and the first row, Boiler room thermostat, shows a dash for its status. Every row's type is Building Pulse Thermostat. The footer reads 'Showing 1–13 of 13 results' with Prev and Next buttons." />
 
 The list shows 20 devices per page. Select a row to open that device's page. The columns are:
 
@@ -28,7 +28,8 @@ The list shows 20 devices per page. Select a row to open that device's page. The
   has reported recently. **Disconnected** means its connection reported that it went away.
   **Offline** means it has simply not been heard from for a while. A dash means nothing is
   known yet: the device has never reported, or you are not allowed to see its state.
-- **Token**: the device's unique id in this tenant. It cannot change.
+- **ID**: the device's unique ID in this tenant. It cannot change. The API, `dcctl` and
+  parts of this guide call it the **token**; it is the same value.
 - **Name**: a readable name. A disabled device has a **Disabled** badge next to its name.
 - **Type**: the device type, in the colors and icon the type was given.
 - **Description** and **Created**.
@@ -50,13 +51,12 @@ After every user-management replica has upgraded, grant `device:esim:identifiers
 
 Choose **New device**.
 
-<GuideShot id="devices-new" alt="The New device panel open over the device list. It has a Device type picker reading 'Select a device type…', a Token field showing {slug} with a regenerate button and the hint 'Pattern: {slug}', a Name field, a Description field and a Create device button." />
+<GuideShot id="devices-new" alt="The New device panel open over the device list. It has a Device type picker reading 'Select a device type…', an ID field with a regenerate button, a Name field, a Description field and a Create device button." />
 
 1. Choose the **Device type**.
-2. Enter a **Token**, or use the button next to the field to generate one from your
-   installation's token pattern. The pattern is shown under the field. `{slug}` is filled in
-   from the name you enter.
-3. Enter a **Name** and, if you like, a **Description**.
+2. Enter a **Name** and, if you like, a **Description**.
+3. The **ID** is filled in from the name, following your installation's pattern. You can type
+   your own, or use the button next to the field to get another one.
 4. If the device reports through a LoRaWAN network server or another sender instead of connecting
    itself, add its [aliases](#aliases).
 5. Choose **Create device**.
@@ -87,14 +87,14 @@ about by its alias. See [Inbound integrations](/guides/inbound-integrations#alia
 - **Device type**: every device in the batch gets this type.
 - **Count**: how many devices to create, from 1 to 1000.
 - **Start index**: the first number to use.
-- **Token template**: must include `{n}`, or `{n:0Wd}` to pad the number with zeros to
+- **ID template**: must include `{n}`, or `{n:0Wd}` to pad the number with zeros to
   width W. `device-{n:04d}` gives `device-0001`, `device-0002`, and so on.
 - **Name template** (optional): may use `{n}` or `{n:0Wd}`.
 - **External ID template** (optional): your own business id for each device. It may also use
   `{random}` for a random id per device. When you create more than one device, it must include
   `{n}`, `{n:0Wd}` or `{random}`, so that each device gets a different id.
 
-The **Preview** box shows the first and last tokens and names the batch will get. Check it, then
+The **Preview** box shows the first and last IDs and names the batch will get. Check it, then
 choose **Create N devices**.
 
 ## Importing devices from a CSV file
@@ -109,7 +109,7 @@ spreadsheet, or a file your manufacturer supplied.
    supplied for it.
 2. Choose a CSV file with **Choose a CSV file**, or paste the rows and choose
    **Use pasted rows**. The file needs a header row, and can hold up to 10,000 rows and 5 MiB.
-3. Under **Map the columns**, check which column of your file feeds each field. The token column
+3. Under **Map the columns**, check which column of your file feeds each field. The ID column
    must be mapped, and every row needs a device type: map a type column, or choose a
    **Device type for the whole file**. With **Factory credentials**, the credential type and
    credential id columns must be mapped too. A preview shows the first rows as they will be sent.
@@ -136,8 +136,8 @@ The columns, the credential modes and every outcome are described in full in
 
 ## Exporting the list
 
-**Export CSV** downloads every device in the list as a CSV file. The file has the token, name,
-type, type token, description and creation time of each device, with times in ISO-8601 format.
+**Export CSV** downloads every device in the list as a CSV file. The file has the ID, name,
+type, type ID, description and creation time of each device, with times in ISO-8601 format.
 It does not include the live status. The headers match what **Import** expects, so an exported
 file can be imported again as it is.
 
@@ -282,7 +282,7 @@ See [Managing device assignments](/guides/managing-assignments).
 ### Gateway
 
 **Gateway** shows the gateway this device is behind and the devices behind this device.
-With permission to change devices, enter a **Gateway device token** and choose **Assign gateway**,
+With permission to change devices, enter a **Gateway device ID** and choose **Assign gateway**,
 or **Move** to change an existing gateway. **Clear gateway** removes the relationship; the old
 gateway's next publish for this device is refused. A gateway cannot itself be behind another gateway.
 

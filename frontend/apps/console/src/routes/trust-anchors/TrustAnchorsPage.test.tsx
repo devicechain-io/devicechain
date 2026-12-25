@@ -91,7 +91,7 @@ const refusal = (code: string, message: string) =>
 
 async function openDrawer() {
   fireEvent.click(await screen.findByRole('button', { name: 'New trust anchor' }));
-  return screen.findByLabelText('Token');
+  return screen.findByLabelText('ID');
 }
 
 beforeEach(() => {

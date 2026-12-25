@@ -59,7 +59,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import type { EntityType } from '@/lib/entity-types';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
@@ -152,28 +152,18 @@ export function RegistryTypeForm<T extends NamedEntity>({
   return (
     <div className="space-y-4">
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
-      <FormField
-        label={t('common:colToken')}
-        htmlFor="r-token"
-        description={editing ? e('TokenFixed') : undefined}
-      >
-        {editing ? (
-          <Input id="r-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="r-token"
-            entityType={entityType}
-            value={token}
-            onChange={setToken}
-            seed={name}
-            placeholder={e('TokenPlaceholder')}
-            checkAvailability={checkAvailability}
-          />
-        )}
-      </FormField>
       <FormField label={t('common:colName')} htmlFor="r-name">
         <Input id="r-name" value={name} onChange={(ev) => setName(ev.target.value)} />
       </FormField>
+      <IdField
+        id="r-token"
+        entityType={entityType}
+        value={token}
+        onChange={setToken}
+        seed={name}
+        locked={editing}
+        checkAvailability={checkAvailability}
+      />
       <FormField label={t('common:colDescription')} htmlFor="r-description">
         <Textarea id="r-description" value={description} onChange={(ev) => setDescription(ev.target.value)} />
       </FormField>
@@ -284,9 +274,9 @@ export function RegistryInstanceForm<T extends NamedEntity>({
   return (
     <div className="space-y-4">
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
-      {/* Type then token on one line: pick the classifying type first, then name
-          the instance. (Live token-availability checking can hang off the token
-          field later.) */}
+      <FormField label={t('common:colName')} htmlFor="r-name">
+        <Input id="r-name" value={name} disabled={readOnly} onChange={(ev) => setName(ev.target.value)} />
+      </FormField>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <FormField
           label={e('TypeLabel')}
@@ -315,29 +305,16 @@ export function RegistryInstanceForm<T extends NamedEntity>({
             />
           )}
         </FormField>
-        <FormField
-          label={t('common:colToken')}
-          htmlFor="r-token"
-          description={editing ? e('TokenFixed') : undefined}
-        >
-          {editing ? (
-            <Input id="r-token" value={token} disabled />
-          ) : (
-            <TokenField
-              id="r-token"
-              entityType={entityType}
-              value={token}
-              onChange={setToken}
-              seed={name}
-              placeholder={e('TokenPlaceholder')}
-              checkAvailability={checkAvailability}
-            />
-          )}
-        </FormField>
+        <IdField
+          id="r-token"
+          entityType={entityType}
+          value={token}
+          onChange={setToken}
+          seed={name}
+          locked={editing}
+          checkAvailability={checkAvailability}
+        />
       </div>
-      <FormField label={t('common:colName')} htmlFor="r-name">
-        <Input id="r-name" value={name} disabled={readOnly} onChange={(ev) => setName(ev.target.value)} />
-      </FormField>
       <FormField label={t('common:colDescription')} htmlFor="r-description">
         <Textarea id="r-description" value={description} disabled={readOnly} onChange={(ev) => setDescription(ev.target.value)} />
       </FormField>

@@ -58,7 +58,6 @@
   "testProviderTitle": "Probar proveedor",
   "testTab": "Prueba",
   "title": "Proveedores de IA",
-  "tokenPlaceholder": "claude-primary",
   "undoButton": "Deshacer",
   "unsavedChanges": "Cambios sin guardar"
 }

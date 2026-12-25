@@ -77,8 +77,6 @@
   "summaryViewEarmarked": "Ver dispositivos",
   "summaryViewRegistered": "Ver dispositivos",
   "title": "Perfiles de aprovisionamiento",
-  "tokenFixed": "El id del perfil; no puede cambiar.",
-  "tokenPlaceholder": "acme-sensores-2026",
   "typeHelp": "El tipo de cada dispositivo que crea este perfil, y el único tipo que adoptará.",
   "typeLabel": "Tipo de dispositivo",
   "typeSelect": "Elige un tipo de dispositivo",

@@ -11,6 +11,7 @@ import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { IconButton } from '@/components/ui/icon-button';
+import { IdField } from '@/components/ui/id-field';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { MultiSelect } from '@/components/ui/multi-select';
@@ -428,12 +429,10 @@ export function AccountForm({
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
       {!account && (
         <>
-          <FormField label={t('saTokenLabel')} htmlFor="sa-token" description={t('saTokenDescription')}>
-            <Input id="sa-token" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />
-          </FormField>
           <FormField label={t('saNameLabel')} htmlFor="sa-name">
             <Input id="sa-name" autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} />
           </FormField>
+          <IdField id="sa-token" entityType="service-account" value={token} onChange={setToken} seed={name} />
           <FormField label={t('saDescriptionLabel')} htmlFor="sa-description">
             <Input id="sa-description" autoComplete="off" value={description} onChange={(e) => setDescription(e.target.value)} />
           </FormField>

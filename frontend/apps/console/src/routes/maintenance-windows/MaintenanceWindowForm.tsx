@@ -15,7 +15,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { Combobox } from '@/components/ui/combobox';
 import { errMessage } from '@/routes/common';
@@ -142,27 +142,17 @@ export function MaintenanceWindowForm({
             token={entity.token}
           />
         )}
-        <FormField
-          label={t('common:colToken')}
-          htmlFor="mw-token"
-          description={editing ? t('entities:maintenanceWindowTokenFixed') : undefined}
-        >
-          {editing ? (
-            <Input id="mw-token" value={token} disabled />
-          ) : (
-            <TokenField
-              id="mw-token"
-              entityType="maintenance-window"
-              value={token}
-              onChange={setToken}
-              seed={name}
-              placeholder={t('entities:maintenanceWindowTokenPlaceholder')}
-            />
-          )}
-        </FormField>
         <FormField label={t('common:colName')} htmlFor="mw-name">
           <Input id="mw-name" value={name} onChange={(ev) => setName(ev.target.value)} />
         </FormField>
+        <IdField
+          id="mw-token"
+          entityType="maintenance-window"
+          value={token}
+          onChange={setToken}
+          seed={name}
+          locked={editing}
+        />
         <FormField label={t('common:colDescription')} htmlFor="mw-description">
           <Textarea
             id="mw-description"

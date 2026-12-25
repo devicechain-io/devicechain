@@ -53,7 +53,7 @@ Open a device profile and choose the **Metrics** tab (see
 [Metrics](device-types-and-profiles.md#metrics)). Choose **New metric**.
 
 1. Set **Kind** to **Calculated**. The choice is final, so it is locked when you edit a metric.
-2. Fill in the **Metric key**, the **Token** and the **Data type**: **Double**, **Integer** or
+2. Fill in the **Metric key**, the **ID** and the **Data type**: **Double**, **Integer** or
    **Boolean**. The formula must produce exactly that type (see [Types](#types)). Calculated
    metrics cannot be strings.
 3. Optionally set a **Unit**, and a **Min** and **Max**. A result outside that range is skipped,
@@ -90,7 +90,7 @@ stored.
 ### Trying a formula on recent history
 
 Below the sample, **Try it on recent history** runs the formula over one device's stored readings.
-Enter a **Device token**, choose a window (the last 1, 24 or 168 hours) and choose
+Enter a **Device ID**, choose a window (the last 1, 24 or 168 hours) and choose
 **Run on history**. The panel shows how many samples it evaluated, how many produced a value, how
 many were skipped and why, and the newest 50 samples with the inputs the formula read and what it
 gave. A sample is the readings one message carried for one instant, which is exactly what a formula

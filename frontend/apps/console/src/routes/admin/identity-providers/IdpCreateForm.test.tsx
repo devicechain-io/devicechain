@@ -13,6 +13,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({ createIdpConnection: vi.fn() }));
 vi.mock('@/lib/api/identity-providers', () => ({ createIdpConnection: api.createIdpConnection }));
 
+vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ isAuthenticated: false, isIdentityAuthenticated: true }) }));
+
 import { IdpCreateForm } from './IdpCreateForm';
 
 const CERT = '-----BEGIN CERTIFICATE-----\nMIIBabc\n-----END CERTIFICATE-----';
@@ -33,7 +35,7 @@ const fill = (label: string, value: string) =>
 const create = () => screen.getByRole('button', { name: 'Create connection' });
 
 function fillValid() {
-  fill('Token', 'acme-sso');
+  fill('ID', 'acme-sso');
   fill('Name', 'Acme SSO');
   fill('Issuer', 'https://login.example.com');
   fill('Client ID', 'client-1');
@@ -44,7 +46,7 @@ describe('IdpCreateForm', () => {
     render(<IdpCreateForm onDone={vi.fn()} />);
     expect(screen.getByRole('radio', { name: 'Tenant' }).getAttribute('aria-checked')).toBe('true');
     expect(screen.getByRole('radio', { name: 'Instance' }).getAttribute('aria-checked')).toBe('false');
-    for (const label of ['Token', 'Name', 'Issuer', 'Client ID', 'Scopes', 'Email claim']) {
+    for (const label of ['ID', 'Name', 'Issuer', 'Client ID', 'Scopes', 'Email claim']) {
       expect((screen.getByLabelText(label) as HTMLInputElement).value).toBe('');
     }
     const secret = screen.getByLabelText('Client secret') as HTMLInputElement;
@@ -63,10 +65,10 @@ describe('IdpCreateForm', () => {
       expect(api.createIdpConnection).not.toHaveBeenCalled();
     };
 
-    await expectRefusal('Token is required.');
-    fill('Token', 'acme sso');
-    await expectRefusal('Token may contain only letters, digits and hyphens.');
-    fill('Token', 'acme-sso');
+    await expectRefusal('An ID is required.');
+    fill('ID', 'acme sso');
+    await expectRefusal('The ID may contain only letters, digits and hyphens.');
+    fill('ID', 'acme-sso');
     await expectRefusal('Name is required.');
     fill('Name', 'Acme SSO');
     await expectRefusal('Issuer is required.');
@@ -102,7 +104,7 @@ describe('IdpCreateForm', () => {
   it('sends exactly the request a fully filled form describes, trimmed and split', async () => {
     const onDone = vi.fn();
     render(<IdpCreateForm onDone={onDone} />);
-    fill('Token', ' acme-sso ');
+    fill('ID', ' acme-sso ');
     fill('Name', ' Acme SSO ');
     fill('Issuer', ' https://login.example.com ');
     fill('Client ID', ' client-1 ');

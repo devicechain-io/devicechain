@@ -93,7 +93,7 @@ describe('IngestFailuresPage', () => {
     await waitFor(() =>
       expect(listFailedEvents).toHaveBeenLastCalledWith(expect.objectContaining({ reason: 'DEVICE_NOT_FOUND' })),
     );
-    expect(screen.getByText(/No device has the token the sender named/)).toBeTruthy();
+    expect(screen.getByText(/No device has the ID the sender named/)).toBeTruthy();
     expect(screen.getByText(/Most affected: ghost-1 \(42\)/)).toBeTruthy();
   });
 

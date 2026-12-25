@@ -135,7 +135,7 @@ describe('DeviceGatewayPanel', () => {
     gqlMock.mockResolvedValue(page());
     mount();
     fireEvent.click(await screen.findByRole('button', { name: /Assign gateway/ }));
-    await waitFor(() => expect(toastMock).toHaveBeenCalledWith('Enter the token of the gateway device.', 'error'));
+    await waitFor(() => expect(toastMock).toHaveBeenCalledWith('Enter the ID of the gateway device.', 'error'));
     expect(gqlMock).toHaveBeenCalledTimes(1);
   });
 });

@@ -112,7 +112,7 @@ async function findRevealDialog(): Promise<HTMLElement> {
 
 async function openCreate() {
   fireEvent.click(await screen.findByRole('button', { name: 'New integration' }));
-  fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'eu868-gw' } });
+  fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'eu868-gw' } });
 }
 
 async function chooseScope(...names: string[]) {

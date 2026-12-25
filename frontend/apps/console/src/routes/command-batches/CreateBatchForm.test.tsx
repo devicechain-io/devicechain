@@ -191,7 +191,7 @@ function renderForm() {
 }
 
 function pasteDevices(text: string) {
-  fireEvent.change(screen.getByLabelText('Paste device tokens'), { target: { value: text } });
+  fireEvent.change(screen.getByLabelText('Paste device IDs'), { target: { value: text } });
 }
 
 // Awaits the field: with a reference device named, the form does not decide between a

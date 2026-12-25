@@ -7,6 +7,7 @@ import { hasAuthority } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
 import { Button } from '@/components/ui/button';
 import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
+import { IdField } from '@/components/ui/id-field';
 import { Input } from '@/components/ui/input';
 import { DateTimePicker } from '@/components/ui/date-time-field';
 import { Textarea } from '@/components/ui/textarea';
@@ -101,9 +102,9 @@ export function WindowForm({ entity, onDone }: { entity?: MaintenanceWindow; onD
       {entity.openings.map(o => <p key={o.start}>{t('opening', { start: new Date(o.start).toLocaleString(i18n.language), end: new Date(o.end).toLocaleString(i18n.language) })}</p>)}
       {!entity.openings.length && <p>{t('noOpenings')}</p>}
     </div> : <p className="text-sm text-muted-foreground">{t('previewAfterSave')}</p>}
-    {!entity && <TextField id="am-token" label={t('token')} value={token} onChange={setToken} />}
-    {<TextField id="am-name" label={t('name')} value={name} onChange={setName} />}
-    {<TextField id="am-reason" label={t('reason')} value={reason} onChange={setReason} />}
+    <TextField id="am-name" label={t('name')} value={name} onChange={setName} />
+    <IdField id="am-token" entityType="alarm-maintenance" value={token} onChange={setToken} seed={name} locked={!!entity} />
+    <TextField id="am-reason" label={t('reason')} value={reason} onChange={setReason} />
     <FormField label={t('description')} htmlFor="am-description"><Textarea id="am-description" value={description} onChange={e => setDescription(e.target.value)} /></FormField>
     <fieldset className="space-y-2"><legend>{t('targets')}</legend>
       {targets.map((target, index) => <div key={index} className="flex flex-wrap gap-2" data-testid="maintenance-target">

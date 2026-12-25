@@ -109,7 +109,7 @@ describe('device search and type filter', () => {
   it('says the filters matched nothing when only a name is set', async () => {
     deviceRows = [];
     renderPage('?q=zzz');
-    expect(await screen.findByText('No devices match these filters.')).toBeTruthy();
+    expect(await screen.findByText('Nothing matches these filters.')).toBeTruthy();
   });
 
   it('reads the name and type from the URL', async () => {

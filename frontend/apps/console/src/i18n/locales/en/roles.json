@@ -24,6 +24,5 @@
   "scopeSystem": "system",
   "scopeTenant": "tenant",
   "selectAuthoritiesPlaceholder": "Select authorities…",
-  "title": "Roles",
-  "tokenPlaceholder": "operator"
+  "title": "Roles"
 }

@@ -16,7 +16,7 @@ import { Button } from '@/components/ui/button';
 import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { Combobox } from '@/components/ui/combobox';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { errMessage } from '@/routes/common';
@@ -192,20 +192,14 @@ export function MetricDefinitionForm({
             placeholder={t('deviceProfiles:defMetricKeyPlaceholder')}
           />
         </FormField>
-        <FormField label={t('common:colToken')} htmlFor="m-token" description={editing ? t('deviceProfiles:defTokenLockedHint') : undefined}>
-          {editing ? (
-            <Input id="m-token" value={token} disabled />
-          ) : (
-            <TokenField
-              id="m-token"
-              entityType="metric-definition"
-              value={token}
-              onChange={setToken}
-              seed={metricKey}
-              placeholder={t('deviceProfiles:defMetricTokenPlaceholder')}
-            />
-          )}
-        </FormField>
+        <IdField
+          id="m-token"
+          entityType="metric-definition"
+          value={token}
+          onChange={setToken}
+          seed={metricKey}
+          locked={editing}
+        />
         <div className={isText ? 'grid grid-cols-1 gap-4' : 'grid grid-cols-1 gap-4 sm:grid-cols-3'}>
           <FormField
             label={t('deviceProfiles:defDataTypeLabel')}
@@ -329,23 +323,17 @@ export function CommandDefinitionForm({
           placeholder={t('deviceProfiles:defCommandKeyPlaceholder')}
         />
       </FormField>
-      <FormField label={t('common:colToken')} htmlFor="c-token" description={editing ? t('deviceProfiles:defTokenLockedHint') : undefined}>
-        {editing ? (
-          <Input id="c-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="c-token"
-            entityType="command-definition"
-            value={token}
-            onChange={setToken}
-            seed={commandKey}
-            placeholder={t('deviceProfiles:defCommandTokenPlaceholder')}
-          />
-        )}
-      </FormField>
       <FormField label={t('common:colName')} htmlFor="c-name">
         <Input id="c-name" value={name} onChange={(e) => setName(e.target.value)} />
       </FormField>
+      <IdField
+        id="c-token"
+        entityType="command-definition"
+        value={token}
+        onChange={setToken}
+        seed={commandKey}
+        locked={editing}
+      />
       <FormField label={t('common:colDescription')} htmlFor="c-desc">
         <Textarea id="c-desc" value={description} onChange={(e) => setDescription(e.target.value)} />
       </FormField>

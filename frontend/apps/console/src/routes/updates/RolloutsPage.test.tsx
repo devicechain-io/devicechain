@@ -123,7 +123,7 @@ describe('NewRolloutForm', () => {
     const artifactsCall = gqlMock.mock.calls.find((c) => opName(c) === 'Artifacts')!;
     expect((artifactsCall[2] as { criteria: { state: string } }).criteria.state).toBe('AVAILABLE');
 
-    fireEvent.change(screen.getByLabelText('Token'), { target: { value: 'r1' } });
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'r1' } });
     fireEvent.change(screen.getByLabelText('Devices updating at once'), { target: { value: '0' } });
     expect(screen.getByText('Enter a whole number from 1 to 1000.')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Devices updating at once'), { target: { value: '3' } });

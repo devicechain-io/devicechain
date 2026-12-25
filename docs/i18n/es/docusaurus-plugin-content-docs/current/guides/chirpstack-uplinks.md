@@ -67,7 +67,7 @@ Una clave decodificada sin métrica se guarda igualmente, sin unidad.
 En la consola, abre **Conectar → Integraciones** y elige **Nueva integración**:
 
 - **Tipo de remitente**: **ChirpStack v4**. No se puede cambiar después.
-- **Token**: el nombre de la integración en la URL, como `chirpstack-eu868`. No se puede cambiar después.
+- **ID**: el nombre de la integración en la URL, como `chirpstack-eu868`. No se puede cambiar después.
 - **Tipos de dispositivo**: `Room sensor`.
 - **Identificador del dispositivo**: **DevEUI**.
 - **Guardar métricas del enlace**: actívalo si quieres guardar junto a las lecturas de cada uplink la intensidad de señal, la relación señal-ruido y el número de pasarelas, como `lorawan.rssi`, `lorawan.snr` y `lorawan.gateways`.

@@ -42,7 +42,7 @@ Un inquilino puede tener hasta 200 cuentas de servicio.
 
 Elige **Nueva cuenta de servicio** y rellena:
 
-- **Token**, un identificador único dentro del inquilino (letras, dígitos, guiones y guiones
+- **ID**, un identificador único dentro del inquilino (letras, dígitos, guiones y guiones
   bajos). Da nombre a la cuenta en el registro de auditoría y no se puede cambiar después.
 - **Nombre** y **Descripción**, opcionales.
 - **Roles**, lo que la cuenta puede hacer.

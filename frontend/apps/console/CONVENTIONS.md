@@ -15,7 +15,7 @@ rules do not apply to them.
 
 The tenant, tier, and AI-provider detail pages share one shape. Copy it for the next one.
 
-- **Header.** Title is the human name, falling back to the token when unnamed
+- **Header.** (`token` below is the field; its label on screen is "ID".) Title is the human name, falling back to the token when unnamed
   (`entity.name || entity.token`). When the entity has a human name *distinct from its
   token*, that **token rides on the same line as the title** via `titleAdornment`, as a
   click-to-copy [`CopyToken`](src/components/ui/copy-token.tsx) chip — a token is the id
@@ -77,6 +77,11 @@ The tenant, tier, and AI-provider detail pages share one shape. Copy it for the 
   saves with a button therefore calls `useNumberValidity()`, wraps its fields in
   `NumberValidityScope`, and turns Save off (with `disabledReason`) while `unreadable` is true.
   The shared ESLint restrictions are enabled as each surface completes its migration.
+- **A record's `token` is called "ID" on screen.** "Token" is kept for secrets: access tokens,
+  bearer tokens. On a create form the name comes first and the ID follows with
+  [`IdField`](src/components/ui/id-field.tsx) (`seed` is the name): it fills itself in, adds
+  "-2" when the ID is taken, and stops following once the user types. An edit form shows the
+  same field `locked`. Don't write another placeholder or hint for it.
 - **Closed enums use [`Combobox`](src/components/ui/combobox.tsx), never a native
   `<select>`.** A native select renders an OS-drawn arrow that doesn't match the theme (a
   visible tell). Set `allowClear={false}` when the field is required. This applies even to

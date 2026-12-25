@@ -65,7 +65,7 @@ calcula el tamaño y el SHA-256 del archivo en tu navegador, declara el artefact
 3. Escribe el **Nombre**, la **Versión** y el **Componente**. La versión es una etiqueta que la
    plataforma no interpreta. El componente es la parte del dispositivo que actualiza, como `firmware`
    o `app/agent`. Nombre, componente y versión deben ser únicos en conjunto.
-4. El **Token** se rellena a partir del nombre y la versión. Puedes cambiarlo.
+4. El **ID** se rellena a partir del nombre y la versión. Puedes cambiarlo.
 5. Elige los **Perfiles de dispositivo compatibles**. El artefacto solo se puede asignar a
    dispositivos con esos perfiles, así que elige al menos uno.
 6. Si quieres, indica el **Tipo de medio** (vacío, es `application/octet-stream`), un **Origen** y
@@ -257,7 +257,7 @@ confirma, o la actualización termina por tiempo agotado al vencer el plazo de s
 **Despliegues** actualiza un grupo de dispositivos completo, unos pocos dispositivos a la vez. Úsalo
 cuando un dispositivo cada vez sea demasiado lento y todos a la vez sea demasiado arriesgado.
 
-**Nuevo despliegue** pide un token, un nombre opcional, un **Artefacto** (solo se ofrecen los
+**Nuevo despliegue** pide un ID, un nombre opcional, un **Artefacto** (solo se ofrecen los
 disponibles), un **Grupo de dispositivos**, **Dispositivos actualizándose a la vez** y un **Umbral de
 fallos** opcional. El despliegue se crea como borrador y todavía no se envía nada a ningún dispositivo.
 

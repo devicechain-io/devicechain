@@ -1,6 +1,6 @@
 {
   "title": "Search console",
-  "placeholder": "Search pages, names, or tokens",
+  "placeholder": "Search pages, names, or IDs",
   "instructions": "Type to find pages and resources. Use the arrow keys to move through results and Enter to open one.",
   "actions": "Actions",
   "pages": "Pages",

@@ -31,11 +31,11 @@ For how these entities relate to devices and to each other, see the
 ## Lists
 
 Each list shows the family's instances in pages, with **Prev** and **Next** below the table. For
-assets, customers and areas, the columns are Token, Name, Type and Created. Click a row to open it.
+assets, customers and areas, the columns are ID, Name, Type and Created. Click a row to open it.
 
-<GuideShot id="assets-list" alt="The Assets list: five assets, three HVAC units and two of their components, each with a token, a name, the HVAC Unit type and a creation date. A New asset button is at the top right." />
+<GuideShot id="assets-list" alt="The Assets list: five assets, three HVAC units and two of their components, each with an ID, a name, the HVAC Unit type and a creation date. A New asset button is at the top right." />
 
-The **token** is the instance's identifier. Other screens, rules and the API refer to it by token,
+The **ID** is the instance's identifier. Other screens and rules refer to it by ID (the API calls it `token`),
 so it never changes after you create the instance. The **name** is the label people read, and you
 can change it at any time.
 
@@ -50,15 +50,15 @@ every family:
 
 - **Asset type** (or customer type, area type): the template this instance belongs to. If none
   exists yet, the picker tells you to create a type first.
-- **Token**: the identifier. The button beside it fills in a token from the token pattern your
-  operator has set for this kind of entity, shown below the field. You can also type your own. A token may contain letters, digits,
+- **ID**: the identifier. The button beside it gets another one. It is filled in from
+  the name, following the pattern your operator has set for this kind of entity. You can also type your own. An ID may contain letters, digits,
   hyphens and underscores, and must start with a letter or digit.
 - **Name** and **Description**: free text.
 
-<GuideShot id="assets-new" alt="The New asset drawer, with an Asset type picker, a Token field showing the pattern {slug} and a button to generate a token, Name and Description fields, and a Create asset button." />
+<GuideShot id="assets-new" alt="The New asset drawer, with an Asset type picker, an ID field with a button to generate an ID, Name and Description fields, and a Create asset button." />
 
-Click **Create asset** to save. The button stays disabled until you have chosen a type and entered a
-token.
+Click **Create asset** to save. The button stays disabled until you have chosen a type and entered an
+ID.
 
 ## The detail page
 

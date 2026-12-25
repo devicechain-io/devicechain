@@ -70,7 +70,7 @@ async function save(name: string) {
 
 describe('creating a device with an alias', () => {
   async function fillToken() {
-    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'meter-7' } });
+    fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'meter-7' } });
     fireEvent.click(document.getElementById('r-type') as HTMLButtonElement);
     fireEvent.click(await screen.findByText('Meter'));
     // Closing a combobox popover hands focus back from a timer when its content unmounts. A test that opens
@@ -120,7 +120,7 @@ describe('creating a device with an alias', () => {
   it('starts from an alias an integration saw, and the type it can resolve', async () => {
     render(<DeviceForm offerAliases initialAliases={[rowOf('lorawan.deveui', '70B3D57ED0012345')]} initialTypeToken="meter" onDone={vi.fn()} />);
     expect((await screen.findByLabelText('Alias value')) as HTMLInputElement).toHaveProperty('value', '70B3D57ED0012345');
-    fireEvent.change(screen.getByLabelText('Token'), { target: { value: 'meter-7' } });
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'meter-7' } });
     await save('Create device');
     await waitFor(() => expect(requestOf('CreateDevice')).toBeDefined());
     expect(requestOf('CreateDevice')).toMatchObject({

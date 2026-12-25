@@ -1,6 +1,6 @@
 {
   "title": "搜索控制台",
-  "placeholder": "搜索页面、名称或令牌",
+  "placeholder": "搜索页面、名称或 ID",
   "instructions": "输入文字搜索页面和资源。用方向键浏览结果，按回车键打开。",
   "actions": "操作",
   "pages": "页面",

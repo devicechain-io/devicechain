@@ -25,9 +25,9 @@ import GuideShot from '@site/src/components/GuideShot';
 
 每个列表分页显示该类别的实例，表格下方有 **Prev**（上一页）和 **Next**（下一页）。资产、客户和区域的列分别是 Token、Name、Type 和 Created。点击某一行即可打开。
 
-<GuideShot id="assets-list" alt="Assets 列表：五个资产，包括三台暖通空调机组及其两个部件，每个都有令牌、名称、HVAC Unit 类型和创建日期。右上角有“New asset”按钮。" />
+<GuideShot id="assets-list" alt="Assets 列表：五个资产，包括三台暖通空调机组及其两个部件，每个都有 ID、名称、HVAC Unit 类型和创建日期。右上角有“New asset”按钮。" />
 
-**令牌**（token）是实例的标识符。其他界面、规则和 API 都通过令牌引用它，因此创建后不可更改。**名称**是供人阅读的标签，可以随时修改。
+**ID** 是实例的标识符。其他界面和规则都通过 ID 引用它（API 中称为 `token`），因此创建后不可更改。**名称**是供人阅读的标签，可以随时修改。
 
 <GuideShot id="customers-list" alt="Customers 列表，只有一个客户 Acme Properties，类型为 Facility Owner。" />
 
@@ -38,12 +38,12 @@ import GuideShot from '@site/src/components/GuideShot';
 点击 **New asset**（新建资产；客户和区域分别为 **New customer** 和 **New area**）。会弹出一个抽屉，所有类别都有相同的四个字段：
 
 - **Asset type**（资产类型；客户、区域对应 customer type、area type）：该实例所属的模板。如果尚不存在任何类型，选择器会提示你先创建类型。
-- **Token**（令牌）：标识符。旁边的按钮会按运维人员为此类实体设定的令牌模式生成令牌，该模式显示在字段下方。你也可以自己输入。令牌可以包含字母、数字、连字符和下划线，且必须以字母或数字开头。
+- **ID**：标识符。会按运维人员为此类实体设定的模式根据名称自动填入。旁边的按钮可以换一个。你也可以自己输入。ID 可以包含字母、数字、连字符和下划线，且必须以字母或数字开头。
 - **Name**（名称）和 **Description**（描述）：自由文本。
 
-<GuideShot id="assets-new" alt="New asset 抽屉，包含 Asset type 选择器、显示令牌模式 {slug} 并带有生成令牌按钮的 Token 字段、Name 和 Description 字段，以及“Create asset”按钮。" />
+<GuideShot id="assets-new" alt="New asset 抽屉，包含 Asset type 选择器、带有生成按钮的 ID 字段、Name 和 Description 字段，以及“Create asset”按钮。" />
 
-点击 **Create asset**（创建资产）保存。在选择类型并输入令牌之前，该按钮保持禁用。
+点击 **Create asset**（创建资产）保存。在选择类型并输入 ID 之前，该按钮保持禁用。
 
 ## 详情页 {#the-detail-page}
 

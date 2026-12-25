@@ -11,7 +11,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { createTrustAnchor, getTrustAnchor } from '@/lib/api/trust-anchors';
 import { PemInput } from './PemInput';
@@ -50,20 +50,17 @@ export function TrustAnchorForm({ onCreated }: { onCreated: (token: string) => v
   return (
     <div className="space-y-4">
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
-      <FormField label={t('common:colToken')} htmlFor="ta-token">
-        <TokenField
-          id="ta-token"
-          entityType="trust-anchor"
-          value={token}
-          onChange={setToken}
-          seed={name}
-          placeholder={t('trustAnchors:tokenPlaceholder')}
-          checkAvailability={(tok) => getTrustAnchor(tok).then((a) => a === null)}
-        />
-      </FormField>
       <FormField label={t('common:colName')} htmlFor="ta-name">
         <Input id="ta-name" value={name} onChange={(e) => setName(e.target.value)} />
       </FormField>
+      <IdField
+        id="ta-token"
+        entityType="trust-anchor"
+        value={token}
+        onChange={setToken}
+        seed={name}
+        checkAvailability={(tok) => getTrustAnchor(tok).then((a) => a === null)}
+      />
       <FormField label={t('trustAnchors:pemLabel')} htmlFor="ta-pem" description={t('trustAnchors:pemHelp')}>
         <PemInput
           id="ta-pem"

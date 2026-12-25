@@ -38,7 +38,7 @@ import GuideShot from '@site/src/components/GuideShot';
 1. 点击 **Choose file**（选择文件）。按钮下方显示你的实例接受的最大文件；更大的文件在发送任何内容之前就会被拒绝。
 2. 选择 **Kind**（类型）：Firmware、Software 或 Configuration。
 3. 输入 **Name**（名称）、**Version**（版本）和 **Component**（部件）。版本是平台不解析的标签。部件是此更新所针对的设备部分，例如 `firmware` 或 `app/agent`。名称、部件和版本的组合必须唯一。
-4. **Token**（令牌）会根据名称和版本自动填入，你可以修改。
+4. **ID**会根据名称和版本自动填入，你可以修改。
 5. 选择 **Compatible device profiles**（兼容的设备配置文件）。制品只能分配给使用这些配置文件的设备，因此至少选择一个。
 6. 可选：设置 **Media type**（媒体类型，留空则为 `application/octet-stream`）、**Source**（来源）和 **Notes**（备注）。
 7. 点击 **Declare and upload**（声明并上传）。
@@ -154,7 +154,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **Rollouts**（发布）每次只更新少量设备，从而更新整个设备组。当一次一台太慢、一次全部又风险太大时使用它。
 
-**New rollout**（新建发布）需要填写令牌、可选的名称、**Artifact**（制品，仅列出可用的制品）、**Device group**（设备组）、**Devices updating at once**（同时更新的设备数）以及可选的 **Failure threshold**（失败阈值）。发布以草稿形式创建，此时不会向任何设备发送内容。
+**New rollout**（新建发布）需要填写 ID、可选的名称、**Artifact**（制品，仅列出可用的制品）、**Device group**（设备组）、**Devices updating at once**（同时更新的设备数）以及可选的 **Failure threshold**（失败阈值）。发布以草稿形式创建，此时不会向任何设备发送内容。
 
 在发布页面上：
 

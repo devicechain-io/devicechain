@@ -7,6 +7,7 @@
 // cleartext key — only whether one exists (`existingHasSecret`) — matching the
 // ADR-059 write-only contract.
 
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { Button } from '@/components/ui/button';
@@ -127,10 +128,13 @@ export function ProviderBasicFields({
   state,
   onChange,
   kinds,
+  idField,
 }: {
   state: ProviderEditorState;
   onChange: (next: ProviderEditorState) => void;
   kinds: string[];
+  /** The ID row of a new provider; it follows the name, which it is filled in from. */
+  idField?: ReactNode;
 }) {
   const { t } = useTranslation('aiProviders');
   const set = (patch: Partial<ProviderEditorState>) => onChange({ ...state, ...patch });
@@ -164,6 +168,7 @@ export function ProviderBasicFields({
       <FormField label={t('common:colName')} htmlFor="ai-name">
         <Input id="ai-name" value={state.name} onChange={(e) => set({ name: e.target.value })} />
       </FormField>
+      {idField}
 
       <FormField label={t('common:colDescription')} htmlFor="ai-description">
         <Textarea
@@ -240,19 +245,21 @@ export function AiProviderForm({
   kinds,
   mode,
   existingHasSecret,
+  idField,
 }: {
   state: ProviderEditorState;
   onChange: (next: ProviderEditorState) => void;
   kinds: string[];
   mode: 'create' | 'edit';
   existingHasSecret: boolean;
+  idField?: ReactNode;
 }) {
   const setSecret = (next: Partial<SecretState>) =>
     onChange({ ...state, secret: { ...state.secret, ...next } });
 
   return (
     <div className="space-y-4">
-      <ProviderBasicFields state={state} onChange={onChange} kinds={kinds} />
+      <ProviderBasicFields state={state} onChange={onChange} kinds={kinds} idField={idField} />
       <ProviderConnectionFields state={state} onChange={onChange} />
       <ProviderApiKeyControl
         mode={mode}

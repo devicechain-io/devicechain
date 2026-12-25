@@ -239,7 +239,7 @@ describe('calculated-metric health', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Why?' }));
     const hist = await screen.findByTestId('formula-history');
     expect(within(hist).getByText('Try it on recent history')).toBeTruthy();
-    fireEvent.change(within(hist).getByLabelText('Device token'), { target: { value: 'dev-1' } });
+    fireEvent.change(within(hist).getByLabelText('Device ID'), { target: { value: 'dev-1' } });
     fireEvent.click(within(hist).getByRole('button', { name: 'Run on history' }));
     await waitFor(() => expect(calls.some((c) => c.op === 'CalculatedEvents')).toBe(true));
     const run = calls.find((c) => c.op === 'CalculatedEvents')!;
@@ -296,7 +296,7 @@ describe('calculated-metric health', () => {
     await statusOf();
     fireEvent.click(screen.getByRole('button', { name: 'Why?' }));
     const hist = await screen.findByTestId('formula-history');
-    fireEvent.change(within(hist).getByLabelText('Device token'), { target: { value: 'dev-1' } });
+    fireEvent.change(within(hist).getByLabelText('Device ID'), { target: { value: 'dev-1' } });
     fireEvent.click(within(hist).getByRole('button', { name: 'Run on history' }));
     expect((await screen.findAllByTestId('formula-history-lacked')).map((e) => e.textContent)).toEqual(['lacked: device.gain']);
     expect(calls.some((c) => c.op === 'CalculatedEvents')).toBe(true);
@@ -311,7 +311,7 @@ describe('calculated-metric health', () => {
     await statusOf();
     fireEvent.click(screen.getByRole('button', { name: 'Why?' }));
     const hist = await screen.findByTestId('formula-history');
-    fireEvent.change(within(hist).getByLabelText('Device token'), { target: { value: 'dev-1' } });
+    fireEvent.change(within(hist).getByLabelText('Device ID'), { target: { value: 'dev-1' } });
     fireEvent.click(within(hist).getByRole('button', { name: 'Run on history' }));
     await screen.findByTestId('formula-history-result');
     expect(screen.queryByTestId('formula-history-lacked')).toBeNull();
@@ -330,7 +330,7 @@ describe('calculated-metric health', () => {
     await statusOf();
     fireEvent.click(screen.getByRole('button', { name: 'Why?' }));
     const hist = await screen.findByTestId('formula-history');
-    fireEvent.change(within(hist).getByLabelText('Device token'), { target: { value: 'dev-1' } });
+    fireEvent.change(within(hist).getByLabelText('Device ID'), { target: { value: 'dev-1' } });
     fireEvent.click(within(hist).getByRole('button', { name: 'Run on history' }));
     const lacked = await screen.findAllByTestId('formula-history-lacked');
     // Only the missing_input sample, and only for the input it did not carry.

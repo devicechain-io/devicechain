@@ -77,8 +77,6 @@
   "summaryViewEarmarked": "View devices",
   "summaryViewRegistered": "View devices",
   "title": "Provisioning profiles",
-  "tokenFixed": "The profile id; it cannot change.",
-  "tokenPlaceholder": "acme-sensors-2026",
   "typeHelp": "The type of every device this profile creates, and the only type it will adopt.",
   "typeLabel": "Device type",
   "typeSelect": "Choose a device type",

@@ -134,10 +134,10 @@ language detection rules use.
 ### Saving a dynamic group
 
 When the filter matches what you want, click **Save as group**. The drawer shows the selector again
-and asks for a **Token** (the button beside it generates one) and an optional **Name**. Click
+and asks for an **ID** (the button beside it generates one) and an optional **Name**. Click
 **Save group**.
 
-<GuideShot id="browse-save-group" alt="The Save as dynamic group drawer, showing the selector attr zone equals offices, a Token field with a generate button, an optional Name field, and a Save group button." />
+<GuideShot id="browse-save-group" alt="The Save as dynamic group drawer, showing the selector attr zone equals offices, an ID field with a generate button, an optional Name field, and a Save group button." />
 
 The platform checks the selector again when you save, and refuses one it cannot run efficiently.
 Once saved, the group appears under **Saved dynamic groups** for that family, with its token, name and

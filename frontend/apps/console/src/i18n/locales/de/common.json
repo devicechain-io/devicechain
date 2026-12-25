@@ -20,7 +20,7 @@
   "colDescription": "Beschreibung",
   "colName": "Name",
   "colStatus": "Status",
-  "colToken": "Token",
+  "colToken": "ID",
   "colType": "Typ",
   "colUpdated": "Aktualisiert",
   "colValue": "Wert",
@@ -83,7 +83,7 @@
   "familyAsset": "Asset",
   "familyCustomer": "Kunde",
   "familyDevice": "Gerät",
-  "generateToken": "Token aus der Maske erzeugen",
+  "generateToken": "ID erzeugen",
   "hide": "ausblenden",
   "homeWelcome": "Willkommen, {{name}}",
   "homeWelcomeAnon": "Willkommen",
@@ -120,9 +120,9 @@
   "tenantFallback": "Mandant",
   "toggleSidebar": "Seitenleiste umschalten",
   "tokenInvalid": "Nur Buchstaben, Ziffern, Bindestriche und Unterstriche; muss mit einem Buchstaben oder einer Ziffer beginnen.",
-  "tokenMasksUnavailable": "Das Token-Muster dieser Instanz konnte nicht gelesen werden – es wird mit dem eingebauten Muster erzeugt, das möglicherweise nicht passt.",
+  "tokenMasksUnavailable": "Das ID-Muster dieser Instanz konnte nicht gelesen werden. Diese ID folgt dem eingebauten Muster, das abweichen kann.",
   "tokenPattern": "Muster: <mask>{{mask}}</mask>",
-  "tokenTaken": "Dieses Token ist bereits vergeben.",
+  "tokenTaken": "Diese ID ist bereits vergeben.",
   "tryAgain": "Erneut versuchen",
   "unitCallsPerSec": "Aufrufe/s",
   "unitReadingsPerSec": "Messwerte/s",
@@ -180,5 +180,7 @@
   "recordNotFound": "Es wurde nichts mit der ID „{{id}}“ gefunden. Es wurde möglicherweise gelöscht, oder Sie dürfen es nicht sehen.",
   "backToList": "Zurück zur Liste",
   "noFilterMatches": "Nichts entspricht diesen Filtern.",
-  "clearFilters": "Filter zurücksetzen"
+  "clearFilters": "Filter zurücksetzen",
+  "idFixed": "Beim Anlegen festgelegt. Sie kann nicht geändert werden.",
+  "idHint": "Wird aus dem Namen übernommen. Sie können sie jetzt ändern, später nicht mehr."
 }

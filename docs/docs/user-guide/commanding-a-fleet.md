@@ -38,11 +38,11 @@ Filter by command key, by group token or by target kind. Select a row to open th
 
 **New batch** opens a drawer.
 
-<GuideShot id="batches-new" alt="The New batch drawer. Target is set to Device list. Below are a Devices picker, a Paste device tokens box, a count reading 0 devices will be targeted, a Type the command against picker set to No device — write the command key and payload by hand, a Command key field and a Payload field." />
+<GuideShot id="batches-new" alt="The New batch drawer. Target is set to Device list. Below are a Devices picker, a Paste device IDs box, a count reading 0 devices will be targeted, a Type the command against picker set to No device — write the command key and payload by hand, a Command key field and a Payload field." />
 
 1. **Target.** Choose **Device list** to name devices, or **Group** to fire at a device group.
-   - With a device list, pick devices by name in **Devices**, or paste tokens into **Paste device
-     tokens**, one per line or separated by commas. Pasting is the way to name a large fleet, up to
+   - With a device list, pick devices by name in **Devices**, or paste IDs into **Paste device
+     IDs**, one per line or separated by commas. Pasting is the way to name a large fleet, up to
      the 10,000 devices a batch allows. Order matters: if only part of the batch can be admitted,
      devices are admitted in the order you gave. A device named twice is sent the command once.
    - With a group, choose the group. For a dynamic group you can pin a **Group version**, or leave

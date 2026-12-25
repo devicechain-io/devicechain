@@ -253,7 +253,7 @@ describe('GeoFenceForm', () => {
     const onDone = vi.fn();
     render(<GeoFenceForm onDone={onDone} />);
 
-    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'rome-yard' } });
+    fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'rome-yard' } });
     draw(ROME);
     fireEvent.click(button(CREATE_ACTION));
 
@@ -290,7 +290,7 @@ describe('GeoFenceForm', () => {
   it('enables the save only once the ring has three corners', async () => {
     render(<GeoFenceForm onDone={vi.fn()} />);
 
-    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'rome-yard' } });
+    fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'rome-yard' } });
     expect(button(CREATE_ACTION).disabled, 'nothing drawn').toBe(true);
 
     draw(ROME.slice(0, 1));
@@ -345,7 +345,7 @@ describe('GeoFenceForm', () => {
     const onDone = vi.fn();
     render(<GeoFenceForm onDone={onDone} />);
 
-    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'rome-yard' } });
+    fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'rome-yard' } });
     draw(ROME);
     fireEvent.click(button(CREATE_ACTION));
 
@@ -390,7 +390,7 @@ describe('closing the ring', () => {
 
   it('does not discard the ring — a closed shape is still saveable', async () => {
     render(<GeoFenceForm onDone={vi.fn()} />);
-    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'rome-yard' } });
+    fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'rome-yard' } });
     await closeIt();
     await waitFor(() =>
       expect(
@@ -619,7 +619,7 @@ describe('the personal basemap pair', () => {
       const onDone = vi.fn();
       render(<GeoFenceForm entity={editing ? fence() : undefined} onDone={onDone} />);
       if (!editing) {
-        fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'rome-yard' } });
+        fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'rome-yard' } });
         draw(ROME);
       }
       fireEvent.change(screen.getByLabelText('Tile URL'), { target: { value: tileUrl } });

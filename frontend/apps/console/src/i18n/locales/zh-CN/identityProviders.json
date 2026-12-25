@@ -184,8 +184,8 @@
   "tenantsTab": "租户",
   "tenantsTitle": "所服务的租户",
   "title": "身份提供商",
-  "tokenDescription": "字母、数字和连字符。它会出现在连接的回调地址中，且不可更改。",
+  "tokenDescription": "字母、数字和连字符。它会出现在连接的回调地址中。",
   "tokenEndpointLabel": "令牌端点",
-  "tokenInvalidError": "令牌只能包含字母、数字和连字符。",
-  "tokenRequiredError": "令牌为必填项。"
+  "tokenInvalidError": "ID 只能包含字母、数字和连字符。",
+  "tokenRequiredError": "ID 为必填项。"
 }

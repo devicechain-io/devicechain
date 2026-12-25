@@ -16,7 +16,7 @@ Planned: richer data source selectors for relationship-graph traversal, per-brea
 
 Open **States** in the console editor and add a state for the detail view. Each state has its own widgets, and the dashboard uses the same grid settings and look across its states. To make the detail view follow the device you clicked, configure a detail widget with a device slot, then choose that slot under **Clicked device slot**. Other detail widgets can reuse it with **Use the clicked device**.
 
-Switch back to **Overview**, select a table, fleet table, alarm table, map, or latest-value card, and set **On device click, open state**. Choose **Preview drill-down** to try the action with synthetic data. In the console and `/dash`, **Back** or a breadcrumb returns to an earlier state. The URL remembers the path and chosen devices, and reopening it checks device access again. To open a different published dashboard instead, use **Published board token** and **Device slot on destination board**.
+Switch back to **Overview**, select a table, fleet table, alarm table, map, or latest-value card, and set **On device click, open state**. Choose **Preview drill-down** to try the action with synthetic data. In the console and `/dash`, **Back** or a breadcrumb returns to an earlier state. The URL remembers the path and chosen devices, and reopening it checks device access again. To open a different published dashboard instead, use **Published board ID** and **Device slot on destination board**.
 
 For a public share link, a latest-value card can open a detail state that uses the public viewer’s supported widgets. The link freezes the reachable states and may show only the device and measurement pairs already shown in the overview. **Copy detail link** copies the URL for the current state with the share credential in its fragment.
 
@@ -109,7 +109,7 @@ Reading positions also requires the `location:read` authority. It is **not** gra
 
 Enable **Cluster nearby fixes** in the Map widget settings to group device markers at the current zoom. Open a numbered cluster with Enter or Space to browse its devices, including devices at the same coordinates. Press Escape to return to the map. Select a marker or cluster member to see when its last fix was reported. Fixes older than five minutes are marked stale by default. Set **Mark fixes stale after (seconds)** to match the fleet's reporting cadence. A new fix updates the marker in place and preserves the current view.
 
-Enter comma-separated **Geofence tokens** to overlay selected boundaries from the current geofence configuration. Find the tokens under **Geofences** in the console. The overlay uses the viewer's `device:read` authority and reports unavailable boundaries for missing fences or viewers whose scope excludes the geofence read. Device positions still follow the viewer's location access.
+Enter comma-separated **Geofence IDs** to overlay selected boundaries from the current geofence configuration. Find the IDs under **Geofences** in the console. The overlay uses the viewer's `device:read` authority and reports unavailable boundaries for missing fences or viewers whose scope excludes the geofence read. Device positions still follow the viewer's location access.
 
 ### Actions and permissions
 

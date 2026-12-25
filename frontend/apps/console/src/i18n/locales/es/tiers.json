@@ -42,7 +42,6 @@
   "tierUpdatedToast": "Nivel “{{token}}” actualizado",
   "title": "Niveles",
   "tokenDescription": "El id de nivel usado en toda la plataforma; no se puede cambiar.",
-  "tokenPlaceholder": "platinum",
   "truncatedProvidersNotice": "Mostrando los primeros {{count}} de {{total}} proveedores. Este nivel puede conceder un proveedor que no aparece aquí.",
   "heldCommandCeilingLabel": "Límite de comandos retenidos",
   "heldCommandCeilingDescription": "Máximo de comandos que un inquilino de este nivel puede tener a la espera de entrega, incluidos los retenidos para dispositivos sin conexión. En blanco hereda el valor predeterminado de la plataforma, que es un límite real.",

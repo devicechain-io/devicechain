@@ -76,7 +76,7 @@ afterEach(cleanup);
 const creates = () => sent.filter((s) => s.op === 'CreateDevice');
 
 async function fillDevice() {
-  fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'pump-7' } });
+  fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'pump-7' } });
   fireEvent.click(document.getElementById('r-type') as HTMLButtonElement);
   fireEvent.click(await screen.findByText('Gateway'));
 }

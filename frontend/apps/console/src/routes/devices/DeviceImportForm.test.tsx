@@ -125,7 +125,7 @@ describe('the device import wizard', () => {
       { token: 'd2', deviceTypeToken: 'gateway' },
     ]);
     // The column was recognised and offered for mapping, not guessed at.
-    expect(screen.getByText('Expected provisioning profile token')).toBeTruthy();
+    expect(screen.getByText('Expected provisioning profile ID')).toBeTruthy();
   });
 
   it('does not earmark when the file has no such column', async () => {
@@ -146,7 +146,7 @@ describe('the device import wizard', () => {
     render(<DeviceImportForm onDone={vi.fn()} />);
     fireEvent.change(screen.getByLabelText('Or paste the rows'), { target: { value: 'serial,deviceTypeToken\nd1,gateway' } });
     fireEvent.click(screen.getByRole('button', { name: 'Use pasted rows' }));
-    await screen.findByText('Map the token column.');
+    await screen.findByText('Choose which column holds the ID.');
     expect((screen.getByRole('button', { name: 'Check the file' }) as HTMLButtonElement).disabled).toBe(true);
   });
 

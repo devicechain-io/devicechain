@@ -20,18 +20,18 @@ beforeEach(() => { h.gql.mockReset().mockResolvedValue({ createAlarmSuppressionW
 describe('alarm window editor', () => {
   it('creates ONE_SHOT with a typed target and bounded interval', async () => {
     render(<WindowForm onDone={vi.fn()} />);
-    fireEvent.change(screen.getByLabelText('Token'), { target: { value: 'service' } });
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'service' } });
     fireEvent.change(screen.getByLabelText('Reason (required)'), { target: { value: 'Replace seal' } });
-    fireEvent.change(screen.getByLabelText('Target token'), { target: { value: 'pump' } });
+    fireEvent.change(screen.getByLabelText('Target ID'), { target: { value: 'pump' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create alarm maintenance window' }));
     await waitFor(() => expect(h.gql).toHaveBeenCalledTimes(1));
     expect(h.gql.mock.calls[0][2].request).toMatchObject({ token: 'service', kind: 'ONE_SHOT', reason: 'Replace seal', targets: [{ type: 'DEVICE', token: 'pump' }], bypassSeverity: 'CRITICAL' });
   });
   it('creates RECURRING with SlotEditor canonical JSON and previews after save', async () => {
     render(<WindowForm onDone={vi.fn()} />);
-    fireEvent.change(screen.getByLabelText('Token'), { target: { value: 'weekly' } });
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'weekly' } });
     fireEvent.change(screen.getByLabelText('Reason (required)'), { target: { value: 'Weekly service' } });
-    fireEvent.change(screen.getByLabelText('Target token'), { target: { value: 'pump' } });
+    fireEvent.change(screen.getByLabelText('Target ID'), { target: { value: 'pump' } });
     fireEvent.click(screen.getByRole('button', { name: /Schedule One shot/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'Recurring' }));
     fireEvent.click(screen.getByRole('button', { name: 'Add slot' }));

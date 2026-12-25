@@ -12,6 +12,7 @@
 // So the contract here is narrow and specific: the same token is still generated, and
 // the field stops claiming the pattern is authoritative.
 import '@/i18n/config';
+import { useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -31,11 +32,11 @@ beforeEach(() => {
 });
 
 function renderField(onChange = vi.fn()) {
-  render(<TokenField entityType="device" value="" onChange={onChange} seed="Pump 4" />);
+  render(<TokenField entityType="device" value="" onChange={onChange} />);
   return onChange;
 }
 
-const UNAVAILABLE = /Could not read this instance's token pattern/;
+const UNAVAILABLE = /Could not read this instance's ID pattern/;
 
 describe('when the masks could not be read', () => {
   it('says the pattern is the built-in one, not this instance’s', async () => {
@@ -55,7 +56,7 @@ describe('when the masks could not be read', () => {
     const onChange = renderField();
     await screen.findByText(UNAVAILABLE);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Generate a token from the mask' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate an ID' }));
     await waitFor(() => expect(onChange).toHaveBeenCalled());
     expect(onChange.mock.calls[0][0]).toBeTruthy();
   });
@@ -66,11 +67,12 @@ describe('when the masks could not be read', () => {
 // pattern, so warning would be false. Without this test, a component that showed the
 // warning unconditionally would pass every case above.
 describe('when the operator configured no masks', () => {
-  it('shows the pattern and no warning', async () => {
+  it('says where the ID comes from, without a raw pattern or a warning', async () => {
     masks.value = {};
     renderField();
 
-    expect(await screen.findByText(/^Pattern:/)).toBeTruthy();
+    expect(await screen.findByText(/Filled in from the name/)).toBeTruthy();
+    expect(screen.queryByText(/slug/)).toBeNull();
     expect(screen.queryByText(UNAVAILABLE)).toBeNull();
   });
 });
@@ -85,23 +87,62 @@ describe('when the masks were read', () => {
   });
 });
 
-describe('autoGenerate', () => {
-  it('mints a token once, as soon as the mask is known, when the field is empty', async () => {
-    masks.value = { device: '{slug}' };
-    const onChange = vi.fn();
-    render(<TokenField entityType="device" value="" onChange={onChange} seed="Pump 4" autoGenerate />);
-    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
-    expect(onChange.mock.calls[0][0]).toMatch(/^pump-4/);
+describe('following the name', () => {
+  type Props = Partial<Parameters<typeof TokenField>[0]>;
+  function Form({ name, initial = '', ...props }: Props & { name: string; initial?: string }) {
+    const [id, setId] = useState(initial);
+    return <TokenField id="id" entityType="device" value={id} onChange={setId} seed={name} {...props} />;
+  }
+  const field = () => screen.getByRole('textbox') as HTMLInputElement;
+  const shows = (id: string | RegExp) => waitFor(() => expect(field().value).toMatch(id));
+
+  beforeEach(() => {
+    masks.value = {};
   });
 
-  it('never overwrites what is already typed, and does nothing unless asked', async () => {
-    masks.value = { device: '{slug}' };
-    const typed = vi.fn();
-    render(<TokenField entityType="device" value="mine" onChange={typed} seed="Pump 4" autoGenerate />);
-    const plain = vi.fn();
-    render(<TokenField entityType="device" value="" onChange={plain} seed="Pump 4" />);
-    await screen.findAllByText(/Pattern:/);
-    expect(typed).not.toHaveBeenCalled();
-    expect(plain).not.toHaveBeenCalled();
+  it('fills the ID in from the name and keeps up with it', async () => {
+    const view = render(<Form name="" />);
+    await screen.findByText(/Filled in from the name/);
+    expect(field().value).toBe('');
+    view.rerender(<Form name="Bürogebäude" />);
+    await shows(/^burogebaude$/);
+    view.rerender(<Form name="Bürogebäude 2" />);
+    await shows(/^burogebaude-2$/);
+    view.rerender(<Form name="" />);
+    await shows(/^$/);
+  });
+
+  it('leaves an ID the user typed alone', async () => {
+    const view = render(<Form name="Pump 4" />);
+    await shows(/^pump-4$/);
+    fireEvent.change(field(), { target: { value: 'mine' } });
+    view.rerender(<Form name="Pump 5" />);
+    expect(field().value).toBe('mine');
+  });
+
+  it('does not change the random part of a mask while the name is typed', async () => {
+    masks.value = { device: '{slug}-{alphanumeric-4}' };
+    const view = render(<Form name="Pump" />);
+    await shows(/^pump-.{4}$/);
+    const random = field().value.slice(-4);
+    view.rerender(<Form name="Pump 4" />);
+    await shows(new RegExp(`^pump-4-${random}$`));
+  });
+
+  it('gives a name with no Latin letters a random ID', async () => {
+    render(<Form name="水泵" />);
+    await shows(/^[a-z0-9]{6}$/);
+  });
+
+  it('offers the next free ID when the first is taken', async () => {
+    render(<Form name="Pump 4" checkAvailability={taken} />);
+    await waitFor(() => expect(field().value).toBe('pump-4-3'), { timeout: 3000 });
+    expect(screen.queryByText('That ID is already in use.')).toBeNull();
+  });
+  const taken = async (id: string) => !['pump-4', 'pump-4-2'].includes(id);
+
+  it('fills in without a name only when asked to', async () => {
+    render(<Form name="" autoGenerate />);
+    await shows(/^[a-z0-9]{6}$/);
   });
 });

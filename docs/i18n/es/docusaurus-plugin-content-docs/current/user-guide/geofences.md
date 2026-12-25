@@ -27,9 +27,9 @@ Haz clic en una fila para abrirla.
 
 Haz clic en **Nueva geocerca**. El panel pide:
 
-- **Token**: el identificador con el que las reglas nombran la geocerca, por ejemplo en
-  `geo.inFence("acme-campus")`. El botón de al lado genera uno a partir del patrón de tokens de tu
-  instancia. El token no puede cambiar una vez creada la geocerca.
+- **ID**: el identificador con el que las reglas nombran la geocerca, por ejemplo en
+  `geo.inFence("acme-campus")`. El botón de al lado genera uno a partir del patrón de tu
+  instancia. El ID no puede cambiar una vez creada la geocerca.
 - **Nombre** y **Descripción**: texto libre que puedes cambiar cuando quieras.
 - **Límite**: la forma, dibujada sobre el mapa.
 

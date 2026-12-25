@@ -184,8 +184,8 @@
   "tenantsTab": "Inquilinos",
   "tenantsTitle": "Inquilinos atendidos",
   "title": "Proveedores de identidad",
-  "tokenDescription": "Letras, dígitos y guiones. Aparece en la dirección de callback de la conexión y no se puede cambiar.",
+  "tokenDescription": "Letras, dígitos y guiones. Aparece en la dirección de callback de la conexión.",
   "tokenEndpointLabel": "Endpoint de token",
-  "tokenInvalidError": "El token solo puede contener letras, dígitos y guiones.",
-  "tokenRequiredError": "El token es obligatorio."
+  "tokenInvalidError": "El ID solo puede contener letras, dígitos y guiones.",
+  "tokenRequiredError": "El ID es obligatorio."
 }

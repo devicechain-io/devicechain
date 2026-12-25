@@ -13,7 +13,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Checkbox } from '@/components/ui/checkbox';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { MultiSelect } from '@/components/ui/multi-select';
@@ -133,28 +133,19 @@ export function IntegrationForm({
           allowClear={false}
         />
       </FormField>
-      <FormField
-        label={t('common:colToken')}
-        htmlFor="ig-token"
-        description={editing ? t('integrations:tokenFixed') : t('integrations:tokenHelp')}
-      >
-        {editing ? (
-          <Input id="ig-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="ig-token"
-            entityType="integration"
-            value={token}
-            onChange={setToken}
-            seed={draft.name}
-            placeholder={t('integrations:tokenPlaceholder')}
-            checkAvailability={(tok) => getIntegration(tok).then((i) => i === null)}
-          />
-        )}
-      </FormField>
       <FormField label={t('common:colName')} htmlFor="ig-name">
         <Input id="ig-name" value={draft.name} disabled={disabled} onChange={(e) => set({ name: e.target.value })} />
       </FormField>
+      <IdField
+        id="ig-token"
+        entityType="integration"
+        value={token}
+        onChange={setToken}
+        seed={draft.name}
+        locked={editing}
+        description={t('integrations:tokenHelp')}
+        checkAvailability={(tok) => getIntegration(tok).then((i) => i === null)}
+      />
       <FormField label={t('common:colDescription')} htmlFor="ig-description">
         <Textarea
           id="ig-description"

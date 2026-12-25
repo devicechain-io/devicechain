@@ -20,7 +20,7 @@ import GuideShot from '@site/src/components/GuideShot';
 列表每页显示 20 台设备。选择某一行即可打开该设备的页面。各列含义如下：
 
 - **Status**（状态）：设备当前是否已连接。**Online**（在线）表示它已连接或最近有上报。**Disconnected**（已断开）表示它的连接报告自己已断开。**Offline**（离线）表示已经有一段时间没有收到它的消息。短横线表示目前还不知道其状态：设备从未上报，或者你无权查看其状态。
-- **Token**（令牌）：设备在此租户中的唯一标识，不可更改。
+- **ID**：设备在此租户中的唯一标识，不可更改。API、`dcctl` 和本指南的部分内容称之为**令牌**（token），是同一个值。
 - **Name**（名称）：便于阅读的名称。被禁用的设备在名称旁带有 **Disabled**（已禁用）徽章。
 - **Type**（类型）：设备类型，以该类型设置的颜色和图标显示。
 - **Description**（描述）和 **Created**（创建时间）。
@@ -41,11 +41,11 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 选择 **New device**（新建设备）。
 
-<GuideShot id="devices-new" alt="设备列表上方打开的 New device 面板。包含显示“Select a device type…”的 Device type 选择器、显示 {slug} 的 Token 输入框（带重新生成按钮和提示“Pattern: {slug}”）、Name 输入框、Description 输入框，以及 Create device 按钮。" />
+<GuideShot id="devices-new" alt="设备列表上方打开的 New device 面板。包含显示“Select a device type…”的 Device type 选择器、带重新生成按钮的 ID 输入框、Name 输入框、Description 输入框，以及 Create device 按钮。" />
 
 1. 选择 **Device type**（设备类型）。
-2. 输入 **Token**，或使用输入框旁的按钮，按安装环境的令牌模式生成一个。模式显示在输入框下方。`{slug}` 会根据你输入的名称自动填充。
-3. 输入 **Name**，也可以填写 **Description**。
+2. 输入 **Name**，也可以填写 **Description**。
+3. **ID** 会按安装环境的模式根据名称自动填入。你可以自己输入，也可以用输入框旁的按钮换一个。
 4. 如果设备不是自行连接，而是通过 LoRaWAN 网络服务器或其他发送方上报，请添加它的[别名](#aliases)。
 5. 选择 **Create device**（创建设备）。
 
@@ -70,11 +70,11 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 - **Device type**：这批设备都使用此类型。
 - **Count**（数量）：要创建的设备数，范围为 1 到 1000。
 - **Start index**（起始编号）：使用的第一个编号。
-- **Token template**（令牌模板）：必须包含 `{n}`，或使用 `{n:0Wd}` 将编号用零补齐到 W 位宽度。`device-{n:04d}` 会生成 `device-0001`、`device-0002`，依此类推。
+- **ID template**（ID 模板）：必须包含 `{n}`，或使用 `{n:0Wd}` 将编号用零补齐到 W 位宽度。`device-{n:04d}` 会生成 `device-0001`、`device-0002`，依此类推。
 - **Name template**（名称模板，可选）：可使用 `{n}` 或 `{n:0Wd}`。
 - **External ID template**（外部 ID 模板，可选）：每台设备你自己的业务 ID。也可以使用 `{random}` 为每台设备生成随机 ID。创建多台设备时，它必须包含 `{n}`、`{n:0Wd}` 或 `{random}`，以保证每台设备的 ID 各不相同。
 
-**Preview**（预览）框显示这批设备将得到的首尾令牌和名称。确认无误后，选择 **Create N devices**（创建 N 台设备）。
+**Preview**（预览）框显示这批设备将得到的首尾 ID 和名称。确认无误后，选择 **Create N devices**（创建 N 台设备）。
 
 ## 从 CSV 文件导入设备 {#importing-devices-from-a-csv-file}
 
@@ -84,7 +84,7 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 1. 在 **Credentials**（凭据）下，选择 **None** 表示只创建设备，或选择 **Factory credentials**（出厂凭据），在创建每台设备的同时创建工厂为其提供的凭据。
 2. 通过 **Choose a CSV file**（选择 CSV 文件）选择文件，或粘贴行内容并选择 **Use pasted rows**（使用粘贴的行）。文件需要包含表头行，最多 10,000 行、5 MiB。
-3. 在 **Map the columns**（映射列）下，检查文件中的哪一列对应哪个字段。必须映射令牌列，并且每一行都需要设备类型：映射一个类型列，或选择 **Device type for the whole file**（整个文件使用同一设备类型）。选择 **Factory credentials** 时，还必须映射凭据类型列和凭据 ID 列。预览会显示将要发送的前几行。
+3. 在 **Map the columns**（映射列）下，检查文件中的哪一列对应哪个字段。必须映射 ID 列，并且每一行都需要设备类型：映射一个类型列，或选择 **Device type for the whole file**（整个文件使用同一设备类型）。选择 **Factory credentials** 时，还必须映射凭据类型列和凭据 ID 列。预览会显示将要发送的前几行。
 4. 选择 **Check the file**（检查文件）。这是一次试运行：服务器对每一行的判定与真实导入完全一致，但不会创建任何内容。
 5. 阅读 **What an import would do**（导入将会执行的操作）。每一行都有一个结果：**Created**（已创建）、**Already exists**（已存在）、**Conflict**（冲突）、**Invalid**（无效）或 **Refused**（被拒绝），未创建的行附有详细说明。可以按结果筛选行。
 6. 选择 **Import N devices**（导入 N 台设备），其中 N 是检查发现将被创建的行数。进度条显示当前进度。**Stop after this batch**（本批完成后停止）会在批次之间干净地停止。再次导入同一文件会从停止处继续。
@@ -96,7 +96,7 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 ## 导出列表 {#exporting-the-list}
 
-**Export CSV**（导出 CSV）会把列表中的所有设备下载为 CSV 文件。文件包含每台设备的令牌、名称、类型、类型令牌、描述和创建时间，时间采用 ISO-8601 格式。文件不包含实时状态。表头与 **Import** 所需的一致，因此导出的文件可以原样再次导入。
+**Export CSV**（导出 CSV）会把列表中的所有设备下载为 CSV 文件。文件包含每台设备的 ID、名称、类型、类型 ID、描述和创建时间，时间采用 ISO-8601 格式。文件不包含实时状态。表头与 **Import** 所需的一致，因此导出的文件可以原样再次导入。
 
 导出过程中，按钮会显示已收集的行数，并附有 **Cancel export**（取消导出）按钮。导出完成后会有提示说明导出了多少行。导出最多 10,000 行。如果达到上限，控制台会告知文件只包含前 10,000 行。
 
@@ -186,7 +186,7 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 ### Gateway {#gateway}
 
-**Gateway**（网关）显示此设备所连接的网关，以及连接在此设备后面的设备。拥有修改设备的权限时，输入 **Gateway device token**（网关设备令牌）并选择 **Assign gateway**（分配网关），或选择 **Move**（移动）更换已有网关。**Clear gateway**（清除网关）会移除该关系；旧网关下次为此设备发布数据时将被拒绝。网关本身不能再连接在另一个网关后面。
+**Gateway**（网关）显示此设备所连接的网关，以及连接在此设备后面的设备。拥有修改设备的权限时，输入 **Gateway device ID**（网关设备 ID）并选择 **Assign gateway**（分配网关），或选择 **Move**（移动）更换已有网关。**Clear gateway**（清除网关）会移除该关系；旧网关下次为此设备发布数据时将被拒绝。网关本身不能再连接在另一个网关后面。
 
 ### Facets {#facets}
 

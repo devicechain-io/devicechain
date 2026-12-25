@@ -26,7 +26,7 @@ import GuideShot from '@site/src/components/GuideShot';
 开始之前，请为发送方背后的设备准备好设备类型，最好为每个想要带单位的解码值声明一个[指标](/user-guide/device-types-and-profiles#metrics)。然后选择 **New integration**（新建集成）并填写：
 
 - **Sender type**（发送方类型）：**ChirpStack v4**、**The Things Stack v3**、**Generic JSON** 或 **Generic binary**。它决定如何解析消息体，创建之后**无法更改**。
-- **Token**（令牌）：发送方所投递 URL 的一部分。创建之后无法更改。发送方用来认证的承载令牌由系统为你生成。
+- **ID**：发送方所投递 URL 的一部分。创建之后无法更改。发送方用来认证的承载令牌由系统为你生成。
 - **Name**（名称）和 **Description**（描述）。
 - **Device types**（设备类型）：无论发送方声称什么，只有这些类型的设备才能通过该集成访问。至少选择一个。
 - **Device identifier**（设备标识符，网络服务器）：发送方如何称呼设备，用 **DevEUI**，或者在 The Things Stack 中用网络服务器里的 **Device id**。

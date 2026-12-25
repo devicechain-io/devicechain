@@ -28,7 +28,7 @@ import type { TFunction } from 'i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ENTITY_TYPE } from '@/lib/entity-types';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { ErrorBanner } from '@/components/ui/error-banner';
@@ -874,20 +874,14 @@ export function DetectionRuleForm({
             placeholder={t('ruleDescriptionPlaceholder')}
           />
         </FormField>
-        <FormField label={t('common:colToken')} htmlFor="dr-token" description={editing ? t('ruleTokenLockedDescription') : undefined}>
-          {editing ? (
-            <Input id="dr-token" value={token} disabled />
-          ) : (
-            <TokenField
-              id="dr-token"
-              entityType={ENTITY_TYPE.detectionRule}
-              value={token}
-              onChange={setToken}
-              seed={name}
-              placeholder={t('ruleTokenPlaceholder')}
-            />
-          )}
-        </FormField>
+        <IdField
+          id="dr-token"
+          entityType={ENTITY_TYPE.detectionRule}
+          value={token}
+          onChange={setToken}
+          seed={name}
+          locked={editing}
+        />
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <FormField label={t('ruleTypePickerLabel')} htmlFor="dr-type" description={t('ruleTypePickerDescription')}>

@@ -20,7 +20,7 @@ Each row is one refused event, newest first:
 | --- | --- |
 | **Recorded** | When the platform recorded the refusal. It is the platform's clock, not the device's. |
 | **Reason** | Why. See the table below. |
-| **Device token** | The token the **sender named**. It is the sender's claim, not proof that the device exists: for an unknown device it names nothing in your registry. |
+| **Device ID** | The ID the **sender named**. It is the sender's claim, not proof that the device exists: for an unknown device it names nothing in your registry. |
 | **What the platform said** | The platform's own wording, shortened to 512 bytes. |
 | **Also folded in** | How many further records of the same reason from the same device were counted on this row. See [flood bound](#flood-bound). |
 

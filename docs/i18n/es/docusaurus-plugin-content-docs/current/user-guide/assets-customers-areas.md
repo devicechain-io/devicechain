@@ -31,13 +31,13 @@ Para ver cómo se relacionan estas entidades con los dispositivos y entre sí, c
 ## Listas
 
 Cada lista muestra las instancias de la familia por páginas, con **Anterior** y **Siguiente** bajo la
-tabla. Para activos, clientes y áreas, las columnas son Token, Nombre, Tipo y Creado. Haz clic en una
+tabla. Para activos, clientes y áreas, las columnas son ID, Nombre, Tipo y Creado. Haz clic en una
 fila para abrirla.
 
-<GuideShot id="assets-list" alt="La lista Activos: cinco activos, tres unidades HVAC y dos de sus componentes, cada uno con su token, su nombre, el tipo HVAC Unit y una fecha de creación. Arriba a la derecha está el botón Nuevo activo." />
+<GuideShot id="assets-list" alt="La lista Activos: cinco activos, tres unidades HVAC y dos de sus componentes, cada uno con su ID, su nombre, el tipo HVAC Unit y una fecha de creación. Arriba a la derecha está el botón Nuevo activo." />
 
-El **token** es el identificador de la instancia. Otras pantallas, las reglas y la API se refieren a
-ella por su token, así que nunca cambia una vez creada. El **nombre** es la etiqueta que leen las
+El **ID** es el identificador de la instancia. Otras pantallas y las reglas se refieren a ella por su
+ID (la API lo llama `token`), así que nunca cambia una vez creada. El **nombre** es la etiqueta que leen las
 personas, y puedes cambiarlo cuando quieras.
 
 <GuideShot id="customers-list" alt="La lista Clientes con un cliente, Acme Properties, de tipo Facility Owner." />
@@ -51,15 +51,15 @@ cuatro campos para todas las familias:
 
 - **Tipo de activo** (o tipo de cliente, tipo de área): la plantilla a la que pertenece la instancia.
   Si todavía no hay ninguna, el selector te pide que crees primero un tipo.
-- **Token**: el identificador. El botón de al lado genera un token a partir del patrón de tokens que
-  el operador ha definido para este tipo de entidad, que se muestra bajo el campo. También puedes escribir el tuyo. Un token puede llevar
+- **ID**: el identificador. Se rellena a partir del nombre, según el patrón que el operador ha
+  definido para este tipo de entidad. El botón de al lado genera otro. También puedes escribir el tuyo. Un ID puede llevar
   letras, dígitos, guiones y guiones bajos, y debe empezar por una letra o un dígito.
 - **Nombre** y **Descripción**: texto libre.
 
-<GuideShot id="assets-new" alt="El panel Nuevo activo, con un selector de tipo de activo, un campo Token con el patrón {slug} y un botón para generar el token, los campos Nombre y Descripción, y un botón Crear activo." />
+<GuideShot id="assets-new" alt="El panel Nuevo activo, con un selector de tipo de activo, un campo ID con un botón para generarlo, los campos Nombre y Descripción, y un botón Crear activo." />
 
 Haz clic en **Crear activo** para guardar. El botón sigue desactivado hasta que eliges un tipo y
-escribes un token.
+escribes un ID.
 
 ## La página de detalle
 

@@ -21,7 +21,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 点击 **New geofence**（新建地理围栏）。抽屉中需要填写：
 
-- **Token**（令牌）：规则用来指代该围栏的标识符，例如在 `geo.inFence("acme-campus")` 中。旁边的按钮会按实例的令牌模式生成一个。围栏创建后令牌不可更改。
+- **ID**：规则用来指代该围栏的标识符，例如在 `geo.inFence("acme-campus")` 中。旁边的按钮会按实例的模式生成一个。围栏创建后 ID 不可更改。
 - **Name**（名称）和 **Description**（描述）：自由文本，可随时修改。
 - **Boundary**（边界）：在地图上绘制的形状。
 

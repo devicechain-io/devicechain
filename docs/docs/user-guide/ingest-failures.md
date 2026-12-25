@@ -27,7 +27,7 @@ Each row is one refused event.
 | --- | --- |
 | **Recorded** | When the platform recorded the refusal. It is the platform's clock, not the device's. |
 | **Reason** | Why the event was refused. A row with the reason **Other reason** also shows its reason code. |
-| **Device token** | The token the sender named. It is the sender's claim, not proof that the device exists. A row reading **Further records for this reason** stands for records beyond the flood bound, below. |
+| **Device ID** | The ID the sender named. It is the sender's claim, not proof that the device exists. A row reading **Further records for this reason** stands for records beyond the flood bound, below. |
 | **What the platform said** | The platform's own wording, shortened. Under it, **The original event is no longer held; only this summary remains.** or **The original was not kept.** says what became of the event itself. |
 | **Also folded in** | **+N more**: how many further records of the same reason from the same device were counted on this row. |
 
@@ -53,7 +53,7 @@ For what to check for each reason, see [Why isn't my device's data showing up](.
 
 - **Time range**: **Last hour**, **Last 24 hours** (the default) or **Last 7 days**. The platform keeps the records for a retention window an operator sets, seven days by default, so a longer range simply shows what is still held.
 - **Reason**: the chips described above.
-- **Device**: type a device token in **Filter by device token…** to see only that device's refusals.
+- **Device**: type a device ID in **Filter by device ID…** to see only that device's refusals.
 
 The list shows 25 rows to a page and tells you when no records match. In v1.12 the resolver discards traffic from disabled devices and counts it in `devicechain_devicemanagement_resolve_device_disabled_total`. To diagnose that traffic, check the device's status and ask your operator to check the counter.
 

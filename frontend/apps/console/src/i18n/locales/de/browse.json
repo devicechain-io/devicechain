@@ -37,7 +37,6 @@
   "selectorLabel": "Selektor",
   "showingFirst": "Die ersten {{shown}} von {{total}} werden angezeigt.",
   "title": "Durchsuchen",
-  "tokenPlaceholder": "trockene-flotte",
-  "tokenRequired": "Eine Gruppe benötigt ein Token.",
+  "tokenRequired": "Eine Gruppe benötigt eine ID.",
   "valuePlaceholder": "Wert"
 }

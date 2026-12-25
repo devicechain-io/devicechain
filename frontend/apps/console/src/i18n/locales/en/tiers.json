@@ -42,7 +42,6 @@
   "tierUpdatedToast": "Tier “{{token}}” updated",
   "title": "Tiers",
   "tokenDescription": "The tier id used across the platform; it cannot change.",
-  "tokenPlaceholder": "platinum",
   "truncatedProvidersNotice": "Showing the first {{count}} of {{total}} providers. This tier may grant a provider that is not listed here.",
   "heldCommandCeilingLabel": "Held command ceiling",
   "heldCommandCeilingDescription": "Most commands a tenant at this tier may have waiting to be delivered, including those held for offline devices. Blank inherits the platform default, which is a real limit.",

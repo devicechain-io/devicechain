@@ -48,7 +48,7 @@ el lote.
 1. **Destino.** Elige **Lista de dispositivos** para nombrar dispositivos, o **Grupo** para enviar a
    un grupo de dispositivos.
    - Con una lista, elige los dispositivos por nombre en **Dispositivos**, o pega sus tokens en
-     **Pega tokens de dispositivo**, uno por línea o separados por comas. Pegar es la forma de nombrar
+     **Pega ID de dispositivo**, uno por línea o separados por comas. Pegar es la forma de nombrar
      una flota grande, hasta los 10.000 dispositivos que admite un lote. El orden importa: si solo se
      puede admitir una parte del lote, los dispositivos se admiten en el orden indicado. Un
      dispositivo nombrado dos veces recibe el comando una sola vez.

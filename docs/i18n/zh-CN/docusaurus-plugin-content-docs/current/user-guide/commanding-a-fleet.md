@@ -32,10 +32,10 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **New batch**（新建批次）会打开一个抽屉。
 
-<GuideShot id="batches-new" alt="New batch 抽屉。Target 设为 Device list。下方依次是 Devices 选择器、Paste device tokens 框、显示 0 devices will be targeted 的计数、设为“No device — write the command key and payload by hand”的 Type the command against 选择器、Command key 输入框和 Payload 输入框。" />
+<GuideShot id="batches-new" alt="New batch 抽屉。Target 设为 Device list。下方依次是 Devices 选择器、Paste device IDs 框、显示 0 devices will be targeted 的计数、设为“No device — write the command key and payload by hand”的 Type the command against 选择器、Command key 输入框和 Payload 输入框。" />
 
 1. **Target。** 选择 **Device list** 以指定设备，或选择 **Group** 向某个设备分组发送。
-   - 使用设备列表时，可以在 **Devices**（设备）中按名称选取设备，或在 **Paste device tokens**（粘贴设备令牌）中粘贴令牌，每行一个或用逗号分隔。粘贴是指定大型设备群的方式，一个批次最多允许 10,000 台设备。顺序很重要：如果只能接纳批次的一部分，设备会按你给出的顺序被接纳。同一台设备被指定两次，只会收到一次命令。
+   - 使用设备列表时，可以在 **Devices**（设备）中按名称选取设备，或在 **Paste device IDs**（粘贴设备 ID）中粘贴 ID，每行一个或用逗号分隔。粘贴是指定大型设备群的方式，一个批次最多允许 10,000 台设备。顺序很重要：如果只能接纳批次的一部分，设备会按你给出的顺序被接纳。同一台设备被指定两次，只会收到一次命令。
    - 使用分组时，选择分组。对于动态分组，可以固定一个 **Group version**（分组版本），也可以保持在生效的已发布版本上。分组会在批次发出的时刻被解析为其设备。
 2. **Command。** 使用设备列表时，表单跟随你指定的第一台设备，提供其配置文件发布的命令，并带有参数的类型化表单。使用 **Type the command against**（针对哪台设备输入命令）可以选择另一台设备，或清除它使其显示 *No device — write the command key and payload by hand*（不选设备，手动填写命令键和载荷），从而自己填写 **Command key**（命令键）和 **Payload**（载荷）。使用分组目标时，选择器一开始是空的。批次发出时，每台目标设备都会按其自身的配置文件检查，因此使用其他配置文件的设备仍可能被拒绝。
 3. **If some devices cannot receive it**（如果部分设备无法接收）。没有默认值，你必须选择：

@@ -15,7 +15,7 @@ import { Button } from '@/components/ui/button';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { useToast } from '@/components/ui/toast';
 import { useQuery } from '@/lib/hooks/use-query';
 import { createDashboard, getDashboard } from '@/lib/api/dashboards';
@@ -157,18 +157,14 @@ function BoardFlow({
       <FormField label={t('common:colName')} htmlFor="board-name">
         <Input id="board-name" value={name} onChange={(e) => setName(e.target.value)} />
       </FormField>
-      <FormField label={t('common:colToken')} htmlFor="board-token" description={t('importTokenHint')}>
-        <TokenField
-          id="board-token"
-          entityType="dashboard"
-          value={token}
-          onChange={setToken}
-          seed={name}
-          autoGenerate
-          placeholder={t('createTokenPlaceholder')}
-          checkAvailability={(candidate) => getDashboard(candidate).then((d) => d === null)}
-        />
-      </FormField>
+      <IdField
+        id="board-token"
+        entityType="dashboard"
+        value={token}
+        onChange={setToken}
+        seed={name}
+        checkAvailability={(candidate) => getDashboard(candidate).then((d) => d === null)}
+      />
 
       <div className="space-y-2" role="group" aria-label={t('boardFromProfilePreview')}>
         <p className="text-sm font-medium">{t('boardFromProfilePreview')}</p>

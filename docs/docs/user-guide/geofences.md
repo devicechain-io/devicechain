@@ -26,8 +26,8 @@ the fence.
 
 Click **New geofence**. The drawer asks for:
 
-- **Token**: the identifier rules use to name the fence, for example in `geo.inFence("acme-campus")`.
-  The button beside it generates one from your instance's token pattern. The token cannot change
+- **ID**: the identifier rules use to name the fence, for example in `geo.inFence("acme-campus")`.
+  The button beside it generates one from your instance's pattern. The ID cannot change
   after you create the fence.
 - **Name** and **Description**: free text you can change at any time.
 - **Boundary**: the shape, drawn on the map.

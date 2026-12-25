@@ -1,6 +1,6 @@
 {
   "title": "Konsole durchsuchen",
-  "placeholder": "Seiten, Namen oder Tokens suchen",
+  "placeholder": "Seiten, Namen oder IDs suchen",
   "instructions": "Geben Sie einen Suchbegriff ein. Wählen Sie mit den Pfeiltasten ein Ergebnis und öffnen Sie es mit der Eingabetaste.",
   "actions": "Aktionen",
   "pages": "Seiten",

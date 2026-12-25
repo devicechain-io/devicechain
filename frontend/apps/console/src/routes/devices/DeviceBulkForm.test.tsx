@@ -84,7 +84,7 @@ describe('DeviceBulkForm', () => {
     render(<DeviceBulkForm onDone={vi.fn()} />);
     expect(field('Count').value).toBe('10');
     expect(field('Start index').value).toBe('1');
-    expect(field('Token template').value).toBe('device-{n:04d}');
+    expect(field('ID template').value).toBe('device-{n:04d}');
     expect(field('Name template').value).toBe('Device {n}');
     expect(field('External ID template').value).toBe('');
     expect(button().textContent).toBe('Create 10 devices');
@@ -126,13 +126,13 @@ describe('DeviceBulkForm', () => {
     expect(screen.getByText('Start index must be a whole number ≥ 1.')).toBeTruthy();
     type('Start index', '1');
 
-    type('Token template', 'device');
+    type('ID template', 'device');
     expect(screen.getByText(/must contain an \{n\} placeholder/)).toBeTruthy();
-    type('Token template', 'dev-{random}');
+    type('ID template', 'dev-{random}');
     expect(screen.getByText(/must not use \{random\}/)).toBeTruthy();
-    type('Token template', '-{n}');
-    expect(screen.getByText('Rendered token “-1” is not valid: use letters, digits, hyphens and underscores.')).toBeTruthy();
-    type('Token template', 'device-{n}');
+    type('ID template', '-{n}');
+    expect(screen.getByText('The ID “-1” is not valid: use letters, digits, hyphens and underscores.')).toBeTruthy();
+    type('ID template', 'device-{n}');
 
     type('External ID template', 'fixed');
     expect(screen.getByText(/External ID template must include/)).toBeTruthy();
@@ -149,7 +149,7 @@ describe('DeviceBulkForm', () => {
     await chooseType();
     type('Count', '4');
     type('Start index', '7');
-    type('Token template', ' meter-{n:03d} ');
+    type('ID template', ' meter-{n:03d} ');
     type('External ID template', 'ERP-{random}');
     await waitFor(() => expect(button().disabled).toBe(false));
     fireEvent.click(button());

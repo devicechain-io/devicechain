@@ -48,6 +48,13 @@ describe('autoMap', () => {
     });
   });
 
+  it('reads the ID headers the export writes since v2.1', () => {
+    const wanted = { token: 0, name: 1, deviceTypeToken: 3 };
+    expect(autoMap(['ID', 'Name', 'Type', 'Type ID'], 'NONE')).toEqual(wanted);
+    expect(autoMap(['ID', 'Nombre', 'Tipo', 'ID del tipo'], 'NONE')).toEqual(wanted);
+    expect(autoMap(['ID', 'Name', 'Typ', 'Typ-ID'], 'NONE')).toEqual(wanted);
+  });
+
   it('only maps credential columns in factory-credentials mode', () => {
     const header = ['token', 'credentialType', 'credentialId', 'credentialValue'];
     expect(autoMap(header, 'NONE')).toEqual({ token: 0 });

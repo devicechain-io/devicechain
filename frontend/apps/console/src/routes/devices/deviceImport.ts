@@ -59,12 +59,12 @@ export function normalizeHeader(header: string): string {
 }
 
 // Header spellings that name each field: the field's own name (what dcctl and the docs use),
-// and the headers this console's own export writes, in English and Spanish, so an exported
-// list is importable as it is. The export's "Type" column holds the type NAME, not its
+// and the headers this console's own export writes ("ID", and "Token" before v2.1), so an
+// exported list is importable as it is. The export's "Type" column holds the type NAME, not its
 // token, and is deliberately not an alias of deviceTypeToken.
 const ALIASES: Record<ImportField, string[]> = {
-  token: ['token', 'devicetoken'],
-  deviceTypeToken: ['devicetypetoken', 'typetoken', 'tokendeltipo'],
+  token: ['token', 'devicetoken', 'id', 'deviceid'],
+  deviceTypeToken: ['devicetypetoken', 'typetoken', 'tokendeltipo', 'devicetypeid', 'typeid', 'iddeltipo', 'typid'],
   externalId: ['externalid', 'externaldeviceid'],
   name: ['name', 'devicename', 'nombre'],
   description: ['description', 'descripcion'],

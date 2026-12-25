@@ -31,7 +31,8 @@ dispositivo. Las columnas son:
   de que se fue. **Fuera de línea** significa simplemente que hace un tiempo que no se sabe nada de
   él. Un guion significa que aún no se sabe nada: el dispositivo nunca ha enviado datos, o no
   tienes permiso para ver su estado.
-- **Token**: el identificador único del dispositivo en este inquilino. No se puede cambiar.
+- **ID**: el identificador único del dispositivo en este inquilino. No se puede cambiar. La API,
+  `dcctl` y partes de esta guía lo llaman **token**; es el mismo valor.
 - **Nombre**: un nombre legible. Un dispositivo deshabilitado lleva el distintivo
   **Deshabilitado** junto a su nombre.
 - **Tipo**: el tipo de dispositivo, con los colores y el icono que se le dieron.
@@ -54,13 +55,12 @@ Cuando todas las réplicas de user-management se hayan actualizado, concede `dev
 
 Elige **Nuevo dispositivo**.
 
-<GuideShot id="devices-new" alt="El panel Nuevo dispositivo abierto sobre la lista. Tiene un selector Tipo de dispositivo, un campo Token que muestra {slug} con un botón para regenerarlo y la indicación 'Patrón: {slug}', un campo Nombre, un campo Descripción y un botón Crear dispositivo." />
+<GuideShot id="devices-new" alt="El panel Nuevo dispositivo abierto sobre la lista. Tiene un selector Tipo de dispositivo, un campo ID con un botón para regenerarlo, un campo Nombre, un campo Descripción y un botón Crear dispositivo." />
 
 1. Elige el **Tipo de dispositivo**.
-2. Escribe un **Token**, o usa el botón junto al campo para generar uno a partir del patrón de
-   tokens de tu instalación. El patrón se muestra bajo el campo. `{slug}` se rellena a partir del
-   nombre que escribas.
-3. Escribe un **Nombre** y, si quieres, una **Descripción**.
+2. Escribe un **Nombre** y, si quieres, una **Descripción**.
+3. El **ID** se rellena a partir del nombre, según el patrón de tu instalación. Puedes escribir
+   el tuyo, o usar el botón junto al campo para obtener otro.
 4. Si el dispositivo informa a través de un servidor de red LoRaWAN u otro remitente en lugar de
    conectarse por sí mismo, añade sus [alias](#aliases).
 5. Elige **Crear dispositivo**.
@@ -93,7 +93,7 @@ dispositivo al que se refiere un mensaje por su alias. Consulta
 - **Tipo de dispositivo**: todos los dispositivos del lote reciben este tipo.
 - **Cantidad**: cuántos dispositivos crear, de 1 a 1000.
 - **Índice inicial**: el primer número que se usa.
-- **Plantilla de token**: debe incluir `{n}`, o `{n:0Wd}` para rellenar el número con ceros
+- **Plantilla de ID**: debe incluir `{n}`, o `{n:0Wd}` para rellenar el número con ceros
   hasta el ancho W. `device-{n:04d}` da `device-0001`, `device-0002`, etc.
 - **Plantilla de nombre** (opcional): puede usar `{n}` o `{n:0Wd}`.
 - **Plantilla de ID externo** (opcional): tu propio identificador de negocio para cada
@@ -284,7 +284,7 @@ Al principio se muestran cuatro lecturas y hasta seis elementos de actividad rec
 
 **Básico** contiene el tipo, el token, el nombre y la descripción del dispositivo.
 
-<GuideShot id="device-detail-basic" alt="La página del dispositivo Lobby thermostat, token bp-therm-001, de tipo Building Pulse Thermostat. Arriba a la derecha están los botones Deshabilitar y Eliminar. Las pestañas son Básico, Asignación, Facetas, Conectividad, Eventos, Comandos, Configuración, Actualizaciones, Credenciales y Sustitución. La pestaña Básico está abierta, con el Tipo de dispositivo, un campo Token atenuado con la nota 'El id del dispositivo; no se puede cambiar.', Nombre y Descripción, y un botón Guardar cambios." />
+<GuideShot id="device-detail-basic" alt="La página del dispositivo Lobby thermostat, token bp-therm-001, de tipo Building Pulse Thermostat. Arriba a la derecha están los botones Deshabilitar y Eliminar. Las pestañas son Básico, Asignación, Facetas, Conectividad, Eventos, Comandos, Configuración, Actualizaciones, Credenciales y Sustitución. La pestaña Básico está abierta, con el Tipo de dispositivo, un campo ID atenuado con la nota 'El id del dispositivo; no se puede cambiar.', Nombre y Descripción, y un botón Guardar cambios." />
 
 Puedes cambiar el tipo, el nombre y la descripción y elegir **Guardar cambios**. El token no se
 puede cambiar.
@@ -307,7 +307,7 @@ Consulta [Gestión de asignaciones de dispositivos](../guides/managing-assignmen
 ### Pasarela {#gateway}
 
 **Pasarela** muestra la pasarela detrás de la que está este dispositivo y los dispositivos que están
-detrás de él. Con permiso para modificar dispositivos, introduce un **Token del dispositivo pasarela**
+detrás de él. Con permiso para modificar dispositivos, introduce un **ID del dispositivo pasarela**
 y elige **Asignar pasarela**, o **Mover** para cambiar una pasarela existente. **Quitar pasarela**
 elimina la relación; la siguiente publicación de la antigua pasarela para este dispositivo se rechaza.
 Una pasarela no puede estar a su vez detrás de otra pasarela.
@@ -465,7 +465,7 @@ actualizaciones. Se trata en el capítulo de actualizaciones remotas.
 
 **Credenciales** contiene lo que usa el dispositivo para demostrar quién es al conectarse.
 
-<GuideShot id="device-detail-credentials" alt="La pestaña Credenciales de Rooftop AHU 2 return air. Arriba, un formulario con un selector Tipo con el valor ACCESS_TOKEN, un campo Token de acceso con un botón Generar y un botón Agregar credencial. Debajo, una tabla enumera dos credenciales: MQTT_BASIC con el id rooftop-ahu-2 y la nota de que la contraseña está establecida y no se puede mostrar, habilitada, con los botones Establecer nueva contraseña y Eliminar; y ACCESS_TOKEN, cuyo id está oculto en esta captura, habilitada, con un botón Eliminar." />
+<GuideShot id="device-detail-credentials" alt="La pestaña Credenciales de Rooftop AHU 2 return air. Arriba, un formulario con un selector Tipo con el valor ACCESS_TOKEN, un campo ID de acceso con un botón Generar y un botón Agregar credencial. Debajo, una tabla enumera dos credenciales: MQTT_BASIC con el id rooftop-ahu-2 y la nota de que la contraseña está establecida y no se puede mostrar, habilitada, con los botones Establecer nueva contraseña y Eliminar; y ACCESS_TOKEN, cuyo id está oculto en esta captura, habilitada, con un botón Eliminar." />
 
 Hay tres tipos:
 

@@ -59,7 +59,7 @@ Abre un perfil de dispositivo y elige la pestaña **Métricas** (consulta
 
 1. Establece **Tipo** en **Calculada**. La elección es definitiva, por lo que queda bloqueada al
    editar una métrica.
-2. Rellena la **Clave de la métrica**, el **Token** y el **Tipo de datos**: **Double**,
+2. Rellena la **Clave de la métrica**, el **ID** y el **Tipo de datos**: **Double**,
    **Integer** o **Boolean**. La fórmula debe producir exactamente ese tipo (consulta
    [Tipos](#types)). Las métricas calculadas no pueden ser cadenas de texto.
 3. De forma opcional, define una **Unidad**, y un **Mín.** y un **Máx.** Un resultado fuera de ese
@@ -101,7 +101,7 @@ nada.
 ### Probar una fórmula con el historial reciente
 
 Debajo de la muestra, **Probar con el historial reciente** ejecuta la fórmula sobre las lecturas
-almacenadas de un dispositivo. Escribe un **Token del dispositivo**, elige una ventana (las últimas
+almacenadas de un dispositivo. Escribe un **ID del dispositivo**, elige una ventana (las últimas
 1, 24 o 168 horas) y elige **Ejecutar sobre el historial**. El panel muestra cuántas muestras
 evaluó, cuántas produjeron un valor, cuántas se omitieron y por qué, y las 50 muestras más recientes
 con las entradas que leyó la fórmula y lo que dio. Una muestra son las lecturas que un mensaje

@@ -11,7 +11,7 @@ import { SectionPanel } from '@/components/ui/section-panel';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
@@ -125,23 +125,10 @@ function RoleForm({ role, vocabulary }: { role: TenantRole | null; vocabulary: s
       {instanceRole && <p className="text-sm text-muted-foreground">{t('instanceRoleReadOnly')}</p>}
       <SectionPanel>
         <div className="space-y-4">
-          <FormField label={t('common:colToken')} htmlFor="tr-token">
-            {role ? (
-              <Input id="tr-token" value={token} disabled />
-            ) : (
-              <TokenField
-                id="tr-token"
-                entityType="role"
-                value={token}
-                onChange={setToken}
-                seed={name}
-                placeholder={t('roleTokenPlaceholder')}
-              />
-            )}
-          </FormField>
           <FormField label={t('common:colName')} htmlFor="tr-name">
             <Input id="tr-name" value={name} disabled={!editable} onChange={(e) => setName(e.target.value)} />
           </FormField>
+          <IdField id="tr-token" entityType="role" value={token} onChange={setToken} seed={name} locked={!!role} />
           <FormField label={t('common:colDescription')} htmlFor="tr-desc">
             <Input
               id="tr-desc"

@@ -58,7 +58,6 @@
   "testProviderTitle": "Anbieter testen",
   "testTab": "Test",
   "title": "KI-Anbieter",
-  "tokenPlaceholder": "claude-primary",
   "undoButton": "Rückgängig",
   "unsavedChanges": "Ungespeicherte Änderungen"
 }

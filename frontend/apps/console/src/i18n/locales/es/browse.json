@@ -37,7 +37,6 @@
   "selectorLabel": "Selector",
   "showingFirst": "Mostrando los primeros {{shown}} de {{total}}.",
   "title": "Explorar",
-  "tokenPlaceholder": "arid-fleet",
-  "tokenRequired": "Un grupo necesita un token.",
+  "tokenRequired": "Un grupo necesita un ID.",
   "valuePlaceholder": "valor"
 }

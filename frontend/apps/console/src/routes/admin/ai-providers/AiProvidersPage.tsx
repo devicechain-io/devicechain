@@ -31,8 +31,7 @@ import {
 import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
@@ -255,23 +254,22 @@ function AiProviderCreateForm({ kinds, onDone }: { kinds: string[]; onDone: (tok
   return (
     <div className="space-y-4">
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
-      <FormField label={t('common:colToken')} htmlFor="ai-token">
-        <TokenField
-          id="ai-token"
-          entityType="ai-provider"
-          value={token}
-          onChange={setToken}
-          seed={editor.name}
-          placeholder={t('tokenPlaceholder')}
-          checkAvailability={(candidate) => getAiProvider(candidate).then((p) => p === null)}
-        />
-      </FormField>
       <AiProviderForm
         state={editor}
         onChange={setEditor}
         kinds={kinds}
         mode="create"
         existingHasSecret={false}
+        idField={
+          <IdField
+            id="ai-token"
+            entityType="ai-provider"
+            value={token}
+            onChange={setToken}
+            seed={editor.name}
+            checkAvailability={(candidate) => getAiProvider(candidate).then((p) => p === null)}
+          />
+        }
       />
       <div className="flex gap-2">
         <Button onClick={submit} loading={busy} disabled={busy || !token.trim()}>

@@ -195,7 +195,7 @@ describe('creating and rotating', () => {
     h.create.mockResolvedValue(credentials);
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'New service account' }));
-    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: ' ci-bot ' } });
+    fireEvent.change(await screen.findByLabelText('ID'), { target: { value: ' ci-bot ' } });
     fireEvent.click(screen.getByLabelText('Roles'));
     fireEvent.click(await screen.findByText('Integrator'));
     fireEvent.click(screen.getByRole('button', { name: 'Create service account' }));
@@ -240,7 +240,7 @@ describe('creating and rotating', () => {
     );
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'New service account' }));
-    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'x' } });
+    fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'x' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create service account' }));
     expect(await screen.findByText(/only if you hold every authority it holds/i)).toBeTruthy();
   });
@@ -274,7 +274,7 @@ describe('copying the secret', () => {
     h.create.mockResolvedValue(credentials);
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'New service account' }));
-    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'ci-bot' } });
+    fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'ci-bot' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create service account' }));
     await screen.findByLabelText('Client secret');
   }

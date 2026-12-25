@@ -33,8 +33,8 @@ que la apuntes a otro, y la eliminación no se puede deshacer.
 
 Haz clic en **Nuevo conector**. El panel empieza con los campos que tienen todos los conectores:
 
-- **Token**: el identificador con el que las reglas nombran el conector. El botón de al lado genera
-  uno a partir del patrón de tokens de tu instancia.
+- **ID**: el identificador con el que las reglas nombran el conector. El botón de al lado genera
+  uno a partir del patrón de tu instancia.
 - **Nombre** y **Descripción**: texto libre.
 - **Tipo**: el transporte a través del cual publica el conector: MQTT, Apache Kafka, AWS SNS o AWS SQS.
   Cambiar el tipo vacía los campos de abajo, porque cada tipo necesita ajustes distintos.

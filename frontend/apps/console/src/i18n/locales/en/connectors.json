@@ -80,7 +80,6 @@
   "tabConfiguration": "Configuration",
   "tabVersions": "Versions",
   "title": "Connectors",
-  "tokenPlaceholder": "pagerduty-webhook",
   "typeDescription": "The transport this connector publishes through.",
   "typeLabel": "Type",
   "undo": "Undo",

@@ -20,7 +20,7 @@
   "colDescription": "Description",
   "colName": "Name",
   "colStatus": "Status",
-  "colToken": "Token",
+  "colToken": "ID",
   "colType": "Type",
   "colUpdated": "Updated",
   "colValue": "Value",
@@ -83,7 +83,7 @@
   "familyAsset": "Asset",
   "familyCustomer": "Customer",
   "familyDevice": "Device",
-  "generateToken": "Generate a token from the mask",
+  "generateToken": "Generate an ID",
   "hide": "hide",
   "homeWelcome": "Welcome, {{name}}",
   "homeWelcomeAnon": "Welcome",
@@ -120,9 +120,9 @@
   "tenantFallback": "Tenant",
   "toggleSidebar": "Toggle Sidebar",
   "tokenInvalid": "Only letters, digits, hyphens and underscores; must start with a letter or digit.",
-  "tokenMasksUnavailable": "Could not read this instance's token pattern — generating from the built-in one, which may not match it.",
+  "tokenMasksUnavailable": "Could not read this instance's ID pattern. This ID uses the built-in one, which may differ.",
   "tokenPattern": "Pattern: <mask>{{mask}}</mask>",
-  "tokenTaken": "That token is already in use.",
+  "tokenTaken": "That ID is already in use.",
   "tryAgain": "Try again",
   "unitCallsPerSec": "calls/sec",
   "unitReadingsPerSec": "readings/sec",
@@ -180,5 +180,7 @@
   "recordNotFound": "Nothing with the ID “{{id}}” was found. It may have been deleted, or you may not be allowed to see it.",
   "backToList": "Back to the list",
   "noFilterMatches": "Nothing matches these filters.",
-  "clearFilters": "Clear filters"
+  "clearFilters": "Clear filters",
+  "idFixed": "Set when this was created. It cannot be changed.",
+  "idHint": "Filled in from the name. You can change it now, but not later."
 }

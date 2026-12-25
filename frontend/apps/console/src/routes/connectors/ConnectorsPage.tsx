@@ -21,7 +21,7 @@ import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
@@ -221,20 +221,17 @@ function ConnectorCreateForm({ onDone }: { onDone: (token: string) => void }) {
   return (
     <div className="space-y-4">
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
-      <FormField label={t('common:colToken')} htmlFor="cx-token">
-        <TokenField
-          id="cx-token"
-          entityType="connector"
-          value={token}
-          onChange={setToken}
-          seed={name}
-          placeholder={t('tokenPlaceholder')}
-          checkAvailability={(tok) => getConnector(tok).then((c) => c === null)}
-        />
-      </FormField>
       <FormField label={t('common:colName')} htmlFor="cx-name">
         <Input id="cx-name" value={name} onChange={(e) => setName(e.target.value)} />
       </FormField>
+      <IdField
+        id="cx-token"
+        entityType="connector"
+        value={token}
+        onChange={setToken}
+        seed={name}
+        checkAvailability={(tok) => getConnector(tok).then((c) => c === null)}
+      />
       <FormField label={t('common:colDescription')} htmlFor="cx-description">
         <Textarea
           id="cx-description"

@@ -363,7 +363,7 @@ describe('creating a tenant', () => {
   it('sends every field of the create request, with a generated id nobody typed', async () => {
     render(<TenantForm onDone={vi.fn()} />);
     await fillAndPick();
-    expect(screen.queryByLabelText('Token')).toBeNull();
+    expect(screen.queryByLabelText('ID')).toBeNull();
     const id = shownId();
     expect(id).toMatch(UUID);
 

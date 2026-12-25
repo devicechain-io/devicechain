@@ -24,6 +24,5 @@
   "scopeSystem": "System",
   "scopeTenant": "Mandant",
   "selectAuthoritiesPlaceholder": "Befugnisse auswählen…",
-  "title": "Rollen",
-  "tokenPlaceholder": "betreiber"
+  "title": "Rollen"
 }

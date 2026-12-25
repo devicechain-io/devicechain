@@ -24,6 +24,5 @@
   "scopeSystem": "系统",
   "scopeTenant": "租户",
   "selectAuthoritiesPlaceholder": "选择权限…",
-  "title": "角色",
-  "tokenPlaceholder": "operator"
+  "title": "角色"
 }

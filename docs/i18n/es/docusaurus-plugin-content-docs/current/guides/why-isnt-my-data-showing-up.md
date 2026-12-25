@@ -20,7 +20,7 @@ Cada fila es un evento rechazado, del más reciente al más antiguo:
 | --- | --- |
 | **Registrado** | Cuándo registró la plataforma el rechazo. Es el reloj de la plataforma, no el del dispositivo. |
 | **Motivo** | Por qué. Ve la tabla siguiente. |
-| **Token del dispositivo** | El token que **indicó el remitente**. Es lo que afirma el remitente, no una prueba de que el dispositivo exista: para un dispositivo desconocido no nombra nada de su registro. |
+| **ID del dispositivo** | El ID que **indicó el remitente**. Es lo que afirma el remitente, no una prueba de que el dispositivo exista: para un dispositivo desconocido no nombra nada de su registro. |
 | **Lo que indicó la plataforma** | El texto de la propia plataforma, acortado a 512 bytes. |
 | **Agrupados además** | Cuántos registros adicionales del mismo motivo y del mismo dispositivo se contaron en esta fila. Ve el [límite de inundación](#flood-bound). |
 

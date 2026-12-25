@@ -93,7 +93,7 @@ import GuideShot from '@site/src/components/GuideShot';
 <GuideShot id="profile-command-new" alt="New command 面板。包含示例为 set_point 的 Command key 输入框、带重新生成按钮的 Token 输入框、Name 和 Description 输入框、设为 Normal 的 Impact 选择器（提示“Disruptive and destructive commands wait for the device type's maintenance window; normal commands are never held.”）、带示例 JSON 数组的 Parameter schema 框，以及 Create command 按钮。" />
 
 - **Command key**（命令键）：设备接受的命令，例如 `set_point`。
-- **Token**、**Name** 和 **Description**。
+- **ID**、**Name** 和 **Description**。
 - **Impact**（影响级别）：**Normal**（普通）、**Disruptive**（有中断）或 **Destructive**（破坏性）。有中断和破坏性的命令要等待设备类型的维护窗口。普通命令永远不会被暂扣。
 - **Parameter schema**（参数模式，可选）：描述命令参数的 JSON 数组，每个参数带有 `name` 和 `dataType`。不声明参数时可留空；此时平台不会检查命令携带的参数。控制台会据此模式为设备的 Commands 选项卡构建参数表单。
 

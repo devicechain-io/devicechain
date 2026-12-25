@@ -129,14 +129,14 @@ describe('EventHistory filters', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'Customer' }));
     // A type with no token yet is not a filter: no new search for it.
     expect(criteriaCalls().length).toBe(calls);
-    fireEvent.change(screen.getByRole('textbox', { name: /Asset, area, customer or group token/ }), { target: { value: 'acme' } });
+    fireEvent.change(screen.getByRole('textbox', { name: /Asset, area, customer or group ID/ }), { target: { value: 'acme' } });
     await waitFor(() => expect(lastCriteria()).toMatchObject({ anchor: { type: 'customer', token: 'acme' }, pageNumber: 1 }));
 
     fireEvent.click(next());
     await waitFor(() => expect(lastCriteria()).toMatchObject({ anchor: { type: 'customer', token: 'acme' }, pageNumber: 2 }));
     fireEvent.click(screen.getByRole('radio', { name: 'Area' }));
     await waitFor(() => expect(lastCriteria()).toMatchObject({ anchor: { type: 'area', token: 'acme' }, pageNumber: 1 }));
-    fireEvent.change(screen.getByRole('textbox', { name: /Asset, area, customer or group token/ }), { target: { value: 'north' } });
+    fireEvent.change(screen.getByRole('textbox', { name: /Asset, area, customer or group ID/ }), { target: { value: 'north' } });
     await waitFor(() => expect(lastCriteria()).toMatchObject({ anchor: { type: 'area', token: 'north' }, pageNumber: 1 }));
     // Every request kept the device filter alongside the anchor.
     for (const c of criteriaCalls()) expect(c.deviceToken).toBe('dev-1');

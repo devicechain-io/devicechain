@@ -125,10 +125,10 @@ ofrecen en la [pestaña Comandos](./devices.md#commands) de un dispositivo.
 
 Elige **Nuevo comando** para añadir uno.
 
-<GuideShot id="profile-command-new" alt="El panel Nuevo comando. Tiene un campo Clave del comando con el ejemplo set_point, un campo Token con un botón para regenerarlo, los campos Nombre y Descripción, un selector Impacto con el valor Normal y una indicación de que los comandos disruptivos y destructivos esperan la ventana de mantenimiento del tipo, un cuadro Esquema de parámetros con un ejemplo de arreglo JSON y un botón Crear comando." />
+<GuideShot id="profile-command-new" alt="El panel Nuevo comando. Tiene un campo Clave del comando con el ejemplo set_point, un campo ID con un botón para regenerarlo, los campos Nombre y Descripción, un selector Impacto con el valor Normal y una indicación de que los comandos disruptivos y destructivos esperan la ventana de mantenimiento del tipo, un cuadro Esquema de parámetros con un ejemplo de arreglo JSON y un botón Crear comando." />
 
 - **Clave del comando**: el comando que acepta el dispositivo, como `set_point`.
-- **Token**, **Nombre** y **Descripción**.
+- **ID**, **Nombre** y **Descripción**.
 - **Impacto**: **Normal**, **Disruptivo** o **Destructivo**. Los comandos disruptivos y
   destructivos esperan la ventana de mantenimiento del tipo de dispositivo. Los normales nunca se
   retienen.

@@ -18,6 +18,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { FormField } from '@/components/ui/form-field';
 import { IconButton } from '@/components/ui/icon-button';
+import { IdField } from '@/components/ui/id-field';
 import { Input } from '@/components/ui/input';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { errMessage } from '@/routes/common';
@@ -86,18 +87,18 @@ export function IdpCreateForm({ onDone }: { onDone: (token: string) => void }) {
         />
       </FormField>
 
-      <FormField label={t('common:colToken')} htmlFor="idp-token" description={t('tokenDescription')}>
-        <Input
-          id="idp-token"
-          value={state.token}
-          onChange={(e) => set({ token: e.target.value })}
-          autoComplete="off"
-        />
-      </FormField>
-
       <FormField label={t('common:colName')} htmlFor="idp-name">
         <Input id="idp-name" value={state.name} onChange={(e) => set({ name: e.target.value })} />
       </FormField>
+
+      <IdField
+        id="idp-token"
+        entityType="identity-provider"
+        value={state.token}
+        onChange={(token) => set({ token })}
+        seed={state.name}
+        description={t('tokenDescription')}
+      />
 
       <FormField label={t('issuerLabel')} htmlFor="idp-issuer" description={t('issuerDescription')}>
         <Input

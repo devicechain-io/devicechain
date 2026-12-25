@@ -20,7 +20,7 @@
   "colDescription": "描述",
   "colName": "名称",
   "colStatus": "状态",
-  "colToken": "令牌",
+  "colToken": "ID",
   "colType": "类型",
   "colUpdated": "更新时间",
   "colValue": "值",
@@ -83,7 +83,7 @@
   "familyAsset": "资产",
   "familyCustomer": "客户",
   "familyDevice": "设备",
-  "generateToken": "根据掩码生成令牌",
+  "generateToken": "生成 ID",
   "hide": "隐藏",
   "homeWelcome": "欢迎，{{name}}",
   "homeWelcomeAnon": "欢迎",
@@ -120,9 +120,9 @@
   "tenantFallback": "租户",
   "toggleSidebar": "切换侧边栏",
   "tokenInvalid": "只能包含字母、数字、连字符和下划线，且必须以字母或数字开头。",
-  "tokenMasksUnavailable": "无法读取此实例的令牌模式——将按内置模式生成，可能与实例的模式不一致。",
+  "tokenMasksUnavailable": "无法读取此实例的 ID 模式。此 ID 使用内置模式，可能有所不同。",
   "tokenPattern": "模式：<mask>{{mask}}</mask>",
-  "tokenTaken": "该令牌已被使用。",
+  "tokenTaken": "该 ID 已被使用。",
   "tryAgain": "重试",
   "unitCallsPerSec": "次调用/秒",
   "unitReadingsPerSec": "条读数/秒",
@@ -180,5 +180,7 @@
   "recordNotFound": "未找到 ID 为“{{id}}”的内容。它可能已被删除，或者您无权查看。",
   "backToList": "返回列表",
   "noFilterMatches": "没有符合这些筛选条件的内容。",
-  "clearFilters": "清除筛选条件"
+  "clearFilters": "清除筛选条件",
+  "idFixed": "创建时已确定，无法更改。",
+  "idHint": "根据名称自动填写。现在可以修改，之后无法更改。"
 }
