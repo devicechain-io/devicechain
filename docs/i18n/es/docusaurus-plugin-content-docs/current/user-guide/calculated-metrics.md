@@ -102,7 +102,7 @@ para ver qué obtiene un dispositivo que no la tiene. Si usa [funciones de tiemp
 un grupo **Funciones de tiempo** las enumera: escribe un valor que sustituya a cada una, o deja una en
 blanco para una ventana sin lecturas. La muestra se escribe a mano y no se almacena nada.
 
-### Probar una fórmula con el historial reciente
+### Probar una fórmula con el historial reciente {#trying-a-formula-on-recent-history}
 
 Debajo de la muestra, **Probar con el historial reciente** ejecuta la fórmula sobre las lecturas
 almacenadas de un dispositivo. Escribe un **Token del dispositivo**, elige una ventana (las últimas
@@ -179,7 +179,7 @@ ningún valor para sus lecturas. Si no se pueden leer las constantes, o el perfi
 Una métrica cuya fórmula usa una [función de tiempo](#time-functions) no se recalcula. La vista previa
 usa los valores que se almacenaron para ella cuando llegaron las lecturas, y lo indica. Si la métrica
 no estaba publicada entonces, no tiene valor en la vista previa: usa
-[Pruébala con el historial reciente](#trying-a-formula-on-recent-history) para ver qué da su fórmula.
+[Probar con el historial reciente](#trying-a-formula-on-recent-history) para ver qué da su fórmula.
 
 El recálculo lee los valores de cada lectura tal como los envió el dispositivo, con precisión
 completa, así que da el mismo valor que calcularía la fórmula publicada para esa lectura. Hay dos
