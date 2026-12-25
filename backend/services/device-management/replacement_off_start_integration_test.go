@@ -45,7 +45,7 @@ func TestReplacementOffStartReadsNoReplacementTablePostgres(t *testing.T) {
 	restoreAfter(t, &usageInventory, &AlarmEventDrain, &EntityDeletionDrain, &AgentEffectsDrain, &OwnershipDrain,
 		&SessionKickDrain, &AgentProposalReaper, &AlarmPositionClassifier, &CreateEnrollMarkerHeal,
 		&ConfigurationReportMaintenance, &DecodeAccounting, &AttributeOrphanSweep, &ControlClaimSweep,
-		&FleetDriver, &FleetExpirySweep, &FleetMaintenance, &FleetSettlement, &FleetSettlementDeadline,
+		&FleetDriver, &FleetExpirySweep, &CrlFetchSweep, &FleetMaintenance, &FleetSettlement, &FleetSettlementDeadline,
 		&FleetReconcilerLag, &SnapshotScaleCensus, &FleetTargetSnapshotSweep)
 	restoreAfter(t, &Microservice)
 	restoreAfter(t, &servicePeers)

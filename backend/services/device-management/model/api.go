@@ -245,6 +245,9 @@ type Api struct {
 	// repeated, to end a session admitted in the race with the revocation. Zero means
 	// DefaultRevocationResweepAfter; wiring validates it (ValidateRevocationResweepAfter).
 	RevocationResweepAfter time.Duration
+	// CrlFetcher downloads the revocation lists of configured sources (an *ocspclient.CRLFetcher
+	// over the egress guard). Nil refuses to add a source and fetches nothing.
+	CrlFetcher CrlFetcher
 	// CertificateSessionKicker accepts only a scoped broker connection or credential generation.
 	CertificateSessionKicker func(context.Context, PendingCertificateRetirementKick) error
 

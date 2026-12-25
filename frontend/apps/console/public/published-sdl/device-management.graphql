@@ -4747,6 +4747,8 @@ type DeviceTrustAnchor implements Model & TokenReference & NamedEntity & Metadat
     revocationStaleGrace: String!
     """The current CRL of each issuer the anchor holds one for."""
     revocationLists: [DeviceRevocationList!]!
+    """(Preview: may change in a minor release.) The addresses the anchor's CRLs are fetched from."""
+    revocationListSources: [DeviceRevocationListSource!]!
     """
     The worst freshness over the anchor's lists: NONE when it holds no list, otherwise the most
     stale of them.
@@ -4888,10 +4890,32 @@ type DeviceRevocationList {
     entryCount: Int!
     """SHA-256 of the CRL's DER, hex."""
     crlSha256: String!
-    """UPLOAD."""
+    """UPLOAD, or FETCH when it came from one of the anchor's revocationListSources."""
     source: String!
     """The list's freshness now."""
     status: RevocationStatus!
+}
+
+"""
+(Preview: may change in a minor release.) An address the CRLs of a trust anchor are fetched from. A
+fetched CRL is stored under the same rules as an uploaded one and is listed in revocationLists. A
+fetch that fails leaves the stored CRL in force and is tried again five minutes later.
+"""
+type DeviceRevocationListSource {
+    """The http or https address. With the anchor, identifies the source."""
+    url: String!
+    """The CRL signer's certificate first, then the CAs that link it to the anchor, PEM. Empty when the anchor signs its CRLs."""
+    issuerChainPem: String!
+    """How often the CRL is fetched, in seconds. It is fetched sooner when the stored CRL reaches its nextUpdate."""
+    refreshSeconds: Int!
+    """When the next fetch is due, as an RFC 3339 timestamp."""
+    nextFetchAt: String!
+    """When the last fetch began, as an RFC 3339 timestamp."""
+    lastAttemptAt: String
+    """When the last fetch whose CRL was accepted began, as an RFC 3339 timestamp."""
+    lastSuccessAt: String
+    """Why the last fetch was not accepted. Null when it was."""
+    lastError: String
 }
 
 """The outcome of storing a revocation list."""
@@ -10330,6 +10354,46 @@ type Mutation {
         issuerKey: String!
         """SHA-256 of the signer's subject, hex."""
         issuerName: String!
+    ): Boolean!
+    """
+    (Preview: may change in a minor release.) Fetch a trust anchor's CRL from an address, now and
+    then regularly, or replace the settings of an address already configured. The CRL is fetched and
+    stored before the call returns, and an address that does not serve an acceptable CRL is refused.
+    Private, loopback and link-local addresses are refused unless the operator allowed them for the
+    instance, and a redirect is not followed. The certificates the CRL names are refused as after an
+    upload.
+    """
+    setDeviceRevocationListSource(
+        """Token of the trust anchor."""
+        anchorToken: String!
+        """The http or https address of the CRL, DER or PEM."""
+        url: String!
+        """
+        The CRL signer's certificate first, then the CAs that link it to the anchor, PEM. Omit it
+        when the anchor itself signs the CRL.
+        """
+        issuerChainPem: String
+        """How often to fetch it, in seconds, from 300 to 86400. 3600 when omitted."""
+        refreshSeconds: Int
+        """
+        What the anchor does with a certificate whose issuer has no current CRL, for example because
+        the address stopped answering: REQUIRE_CURRENT refuses it, ENTRIES admits it unless a stored
+        CRL names it. Omitted, the anchor's first source sets REQUIRE_CURRENT and a later one
+        changes nothing. The anchor's revocationStaleGrace says how long past nextUpdate a CRL is
+        still current.
+        """
+        revocationMode: CertificateRevocationMode
+    ): DeviceRevocationListSource!
+    """
+    (Preview: may change in a minor release.) Stop fetching from an address. The CRL already stored
+    stays in force, and under REQUIRE_CURRENT the anchor's certificates are refused once it is no
+    longer current. True if there was such a source.
+    """
+    deleteDeviceRevocationListSource(
+        """Token of the trust anchor."""
+        anchorToken: String!
+        """The address."""
+        url: String!
     ): Boolean!
     """
     Create an inbound integration. The response carries the bearer token the server

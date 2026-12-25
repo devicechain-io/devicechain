@@ -26,9 +26,13 @@ type (
 	OptionalOcspMode                = identity.OptionalOcspMode
 	OptionalRevocationMode          = identity.OptionalRevocationMode
 
-	DeviceRevocationIssuer    = identity.DeviceRevocationIssuer
-	DeviceRevocationList      = identity.DeviceRevocationList
-	DevicePastRevokedSerial   = identity.DevicePastRevokedSerial
+	DeviceRevocationIssuer  = identity.DeviceRevocationIssuer
+	DeviceRevocationList    = identity.DeviceRevocationList
+	DevicePastRevokedSerial = identity.DevicePastRevokedSerial
+
+	DeviceRevocationListSource           = identity.DeviceRevocationListSource
+	DeviceRevocationListSourceSetRequest = identity.DeviceRevocationListSourceSetRequest
+
 	DeviceRevokedCertificate  = identity.DeviceRevokedCertificate
 	DeviceCredentialChainLink = identity.DeviceCredentialChainLink
 

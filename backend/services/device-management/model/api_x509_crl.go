@@ -88,6 +88,8 @@ type RevocationListPutRequest struct {
 	// is tighter than the REST upload's). Zero means the configured MaxCrlBytes; it can only
 	// narrow it.
 	MaxBytes int
+	// Fetched marks a list this service downloaded from a source, for the stored row's Source.
+	Fetched bool
 }
 
 // PutDeviceRevocationList stores a CRL as the current list of its issuer under a trust anchor,
@@ -169,6 +171,10 @@ func (api *Api) PutDeviceRevocationList(ctx context.Context, req *RevocationList
 	// prepareRevocationKicks). Bounded; what it leaves unlinked widens the kick.
 	linksWhole := api.prepareRevocationKicks(ctx, tenant, token)
 	keepNew := api.SessionKicker != nil
+	source := identity.RevocationSourceUpload
+	if req.Fetched {
+		source = identity.RevocationSourceFetch
+	}
 
 	var (
 		res        *RevocationListPutResult
@@ -211,7 +217,7 @@ func (api *Api) PutDeviceRevocationList(ctx context.Context, req *RevocationList
 		entryCount = len(rl.Entries)
 		rl.Entries = nil
 		var newList bool
-		res, newList, err = identity.StoreRevocationList(tx, tenant, anchor, rl, entryCount, lim, keepNew)
+		res, newList, err = identity.StoreRevocationList(tx, tenant, anchor, rl, entryCount, source, lim, keepNew)
 		if err != nil {
 			return err
 		}

@@ -1612,6 +1612,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err = initFleetExpirySweep(); err != nil {
 				return err
 			}
+			if err = initCrlFetchSweep(); err != nil {
+				return err
+			}
 			if err = initControlClaimSweep(); err != nil {
 				return err
 			}
@@ -1791,6 +1794,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		return err
 	}
 	if err = FleetExpirySweep.Start(ctx); err != nil {
+		return err
+	}
+	if err = CrlFetchSweep.Start(ctx); err != nil {
 		return err
 	}
 	if err = ControlClaimSweep.Start(ctx); err != nil {
@@ -2038,6 +2044,9 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	if err := FleetExpirySweep.Stop(ctx); err != nil {
 		return err
 	}
+	if err := CrlFetchSweep.Stop(ctx); err != nil {
+		return err
+	}
 	if err := ControlClaimSweep.Stop(ctx); err != nil {
 		return err
 	}
@@ -2198,6 +2207,9 @@ func beforeMicroserviceTerminated(ctx context.Context) error {
 		return err
 	}
 	if err := FleetExpirySweep.Terminate(ctx); err != nil {
+		return err
+	}
+	if err := CrlFetchSweep.Terminate(ctx); err != nil {
 		return err
 	}
 	if err := ControlClaimSweep.Terminate(ctx); err != nil {

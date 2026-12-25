@@ -301,6 +301,10 @@ ALTER TABLE ONLY "device-management".device_revocation_issuers
 ALTER TABLE ONLY "device-management".device_revocation_issuers
  ADD CONSTRAINT fk_device_revocation_issuers_trust_anchor FOREIGN KEY (trust_anchor_id) REFERENCES "device-management".device_trust_anchors(id) ON DELETE RESTRICT;
 ALTER TABLE ONLY "device-management".device_revocation_issuers ALTER COLUMN id SET DEFAULT nextval('"device-management".device_revocation_issuers_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".device_revocation_list_sources
+ ADD CONSTRAINT device_revocation_list_sources_pkey PRIMARY KEY (trust_anchor_id, url);
+ALTER TABLE ONLY "device-management".device_revocation_list_sources
+ ADD CONSTRAINT fk_device_revocation_list_sources_anchor FOREIGN KEY (trust_anchor_id) REFERENCES "device-management".device_trust_anchors(id) ON DELETE CASCADE;
 ALTER TABLE ONLY "device-management".device_revocation_lists
  ADD CONSTRAINT device_revocation_lists_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".device_revocation_lists
@@ -1589,6 +1593,7 @@ CREATE INDEX idx_device_certificate_renewals_serial ON "device-management".devic
 CREATE INDEX idx_device_credentials_provisioning_profile ON "device-management".device_credentials USING btree (provisioning_profile_id) WHERE (provisioning_profile_id IS NOT NULL);
 CREATE INDEX idx_device_credentials_trust_anchor ON "device-management".device_credentials USING btree (trust_anchor_id) WHERE (trust_anchor_id IS NOT NULL);
 CREATE INDEX idx_device_past_revoked_serials_anchor ON "device-management".device_past_revoked_serials USING btree (trust_anchor_id);
+CREATE INDEX idx_device_revocation_list_sources_tenant ON "device-management".device_revocation_list_sources USING btree (tenant_id);
 CREATE INDEX idx_devices_device_type ON "device-management".devices USING btree (tenant_id, device_type_id) WHERE (deleted_at IS NULL);
 CREATE INDEX idx_devices_disabled ON "device-management".devices USING btree (tenant_id, id) WHERE ((disabled_at IS NOT NULL) AND (deleted_at IS NULL));
 CREATE INDEX idx_devices_expected_provisioning_profile ON "device-management".devices USING btree (expected_provisioning_profile_id) WHERE (expected_provisioning_profile_id IS NOT NULL);
@@ -3052,6 +3057,19 @@ CREATE TABLE "device-management".device_revocation_issuers (
  issuer_key character varying(64) NOT NULL,
  issuer_name character varying(64) NOT NULL,
  high_water_crl_number numeric(50,0) NOT NULL
+);
+CREATE TABLE "device-management".device_revocation_list_sources (
+ trust_anchor_id bigint NOT NULL,
+ url character varying(2048) NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ issuer_chain_pem text NOT NULL,
+ refresh_seconds integer NOT NULL,
+ next_fetch_at timestamp with time zone NOT NULL,
+ last_attempt_at timestamp with time zone,
+ last_success_at timestamp with time zone,
+ last_error character varying(512),
+ created_at timestamp with time zone,
+ updated_at timestamp with time zone
 );
 CREATE TABLE "device-management".device_revocation_lists (
  id bigint NOT NULL,
