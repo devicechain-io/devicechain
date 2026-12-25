@@ -132,6 +132,11 @@ Para instancias nuevas, sigue la [guía de instalación con dcctl](./bootstrap.m
 `dcctl upgrade` requiere una declaración de instancia y una configuración escritas por
 `dcctl`. Para una instalación existente de Helm, conserva su release y sus valores.
 
+**El paso de v1.18 a v2.0 es una pausa planificada, y v2.0 necesita inicios de sesión de base de datos
+nuevos.** La forma admitida de hacerlo es `dcctl upgrade` en una instancia gestionada por `dcctl`: detiene
+los servicios, crea los inicios de sesión y migra las bases de datos. El chart no hace nada de esto. Los
+inicios de sesión que espera figuran en `instance.areaDatabaseSecrets`, en el [README del chart](https://github.com/devicechain-io/devicechain/blob/main/deploy/helm/devicechain/README.md).
+
 **Termina de trasladar el tráfico al Gateway mientras la instancia sigue en v1.18.** El chart de
 v2.0 solo acepta `ingress.controller: gateway` y ya no tiene `ingress.legacy`, `ingress.className`,
 `ingress.annotations` ni `ingress.uploadMaxBodySize`. Un archivo de valores que establezca

@@ -126,6 +126,11 @@ instances, follow the [dcctl installation guide](./bootstrap.md).
 `dcctl upgrade` requires an instance declaration and configuration written by
 `dcctl`. For an existing Helm installation, keep its Helm release and values.
 
+**The move from v1.18 to v2.0 is a planned pause, and v2.0 needs new database logins.** The supported way
+to make this move is `dcctl upgrade` on an instance that `dcctl` manages: it stops the services, creates
+the logins and migrates the databases. The chart does none of this. The logins it expects are listed
+under `instance.areaDatabaseSecrets` in the [chart README](https://github.com/devicechain-io/devicechain/blob/main/deploy/helm/devicechain/README.md).
+
 **Finish moving traffic to the Gateway while the instance is still on v1.18.** The v2.0 chart
 accepts only `ingress.controller: gateway` and no longer has `ingress.legacy`, `ingress.className`,
 `ingress.annotations` or `ingress.uploadMaxBodySize`. A values file that sets any of them is

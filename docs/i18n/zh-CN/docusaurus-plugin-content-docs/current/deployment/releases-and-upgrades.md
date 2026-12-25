@@ -101,6 +101,10 @@ dcctl bootstrap local devicechain --host localhost --no-tls --version <version>
 
 `dcctl upgrade` 需要由 `dcctl` 写入的实例声明和配置。对于现有的 Helm 安装，请保留其 Helm release 和取值。
 
+**从 v1.18 升级到 v2.0 是一次计划内停机，并且 v2.0 需要新的数据库登录账号。** 受支持的方式是对由
+`dcctl` 管理的实例运行 `dcctl upgrade`：它会停止服务、创建登录账号并迁移数据库。Chart 不会执行这些操作。
+Chart 所需的登录账号列在 [Chart README](https://github.com/devicechain-io/devicechain/blob/main/deploy/helm/devicechain/README.md) 的 `instance.areaDatabaseSecrets` 下。
+
 **实例仍在 v1.18 时，先把流量完全切换到 Gateway。** v2.0 chart 只接受
 `ingress.controller: gateway`，不再有 `ingress.legacy`、`ingress.className`、
 `ingress.annotations` 和 `ingress.uploadMaxBodySize`。设置了其中任何一项的值文件会被拒绝，
