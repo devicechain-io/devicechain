@@ -275,6 +275,14 @@ a container in this instance was restarted
 
 **含义与处理方式.** 影子模式适配器返回了意外动作。确认哪个功能区及构建版本增加了计数器，并查看对应日志条目的实际结果和应用动作。
 
+### ControlRoutesLeftClosed {#controlroutesleftclosed}
+
+**严重程度:** `warning` · **规则组:** `devicechain.control-admission`
+
+某个未强制执行控制声明的租户仍有命令通道处于关闭状态
+
+**含义与处理方式.** 强制执行控制声明的请求关闭了命令通道，但该租户仍未强制执行，因此依赖这些通道的功能对它不可用。按 `route` 查看 `control_routes_left_closed`。查询该租户 `tenantControlAdmissionReadiness` 的 `closedRoutes`。重复该请求以完成激活，或将租户恢复为 SHADOW，通道会随之重新打开。
+
 ## `devicechain.database-backup`
 
 ### BackupDestinationAlmostFull {#backupdestinationalmostfull}

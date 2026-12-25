@@ -1908,6 +1908,11 @@ input ControlActivationRequest {
     requestId: String!
     """Reason to include in the audit journal."""
     reason: String!
+    """
+    True to close the command routes the CONFIRM_ROUTE_CLOSURES answer named. Without it
+    nothing is closed. Ignored by a return to SHADOW.
+    """
+    confirmRouteClosures: Boolean
 }
 
 """Cancel an uncommitted activation by its original identity."""
@@ -1933,6 +1938,10 @@ type ControlActivationStatus {
     """
     Current barrier, QUEUED, ABORTING, ABORTED, COMPLETE, BLOCKED or RECOVERY_REQUIRED. RECOVERY_REQUIRED means the tenant holds
     enforcement state that this build cannot finish or undo. A request answered with it changed nothing.
+    CONFIRM_ROUTE_CLOSURES names the routes enforcement would close and what each costs; repeat the request with
+    confirmRouteClosures to close them. CLOSING_ROUTES means closing has begun and is not finished: repeat the
+    request to finish it, or return to SHADOW to reopen. ROUTES_CLOSED means routes are still closed although no
+    request is running; returnTenantControlToShadow reopens them.
     """
     phase: String!
     """Mode requested by this operation."""
@@ -1973,6 +1982,25 @@ type TenantControlAdmissionReadiness {
     active: Boolean!
     """Unsatisfied or unverified prerequisites."""
     blockers: [ControlAdmissionReadinessBlocker!]!
+    """
+    Routes of the tenant that are not open, asked of their owners when selected.
+    Empty in a build that cannot enforce; an error when an owner cannot be asked.
+    """
+    closedRoutes: [ControlClosedRoute!]!
+}
+
+"""A command route that is not open for the tenant."""
+type ControlClosedRoute {
+    """The service that owns the route."""
+    area: String!
+    """The route."""
+    route: String!
+    """CLOSING while it drains, CLOSED once settled."""
+    state: String!
+    """What the tenant cannot do while it is closed."""
+    cost: String!
+    """When it began closing, RFC 3339."""
+    since: String
 }
 
 """One prerequisite that was unsatisfied or could not be verified."""

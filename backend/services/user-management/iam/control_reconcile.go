@@ -497,6 +497,10 @@ func (c *Coordinator) advance(ctx context.Context, row journalRequest, generatio
 		if err != nil {
 			return err
 		}
+		// Before COMPLETE, so a failed reopening is tried again.
+		if err := c.reopenRoutes(ctx, row.TenantId, row.Actor, row.RequestID, row.Reason, row.Revision); err != nil {
+			return err
+		}
 	}
 	key := row.key()
 	return c.withLeasedRequest(ctx, row, generation, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, now time.Time) error {

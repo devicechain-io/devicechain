@@ -83,4 +83,20 @@ spec:
             # runbook_description_es: El adaptador en modo sombra devolvió una acción inesperada. Identifica el área y la compilación que emitieron el contador y consulta el resultado real y la acción aplicada en el registro.
             # runbook_summary_zh-CN: 控制准入适配器在影子模式下返回了强制执行动作
             # runbook_description_zh-CN: 影子模式适配器返回了意外动作。确认哪个功能区及构建版本增加了计数器，并查看对应日志条目的实际结果和应用动作。
+        - alert: ControlRoutesLeftClosed
+          expr: |
+            ((sum(devicechain_commanddelivery_control_routes_left_closed{namespace="{{ $ns }}"}) or vector(0))
+             + (sum(devicechain_devicemanagement_control_routes_left_closed{namespace="{{ $ns }}"}) or vector(0))) > 0
+          for: 30m
+          labels:
+            severity: warning
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#controlroutesleftclosed"
+            summary: "Command routes are closed for a tenant that does not enforce claims"
+            description: "A request for claims enforcement closed command routes and the tenant still does not enforce, so what those routes carry is off for it. Break the `control_routes_left_closed` series down by `route`. Ask `tenantControlAdmissionReadiness` for the tenant's `closedRoutes`. Repeat the request to finish the activation, or return the tenant to SHADOW, which reopens them."
+            # runbook_summary_es: Hay rutas de comandos cerradas para un inquilino que no aplica las reclamaciones
+            # runbook_description_es: Una solicitud de aplicación de reclamaciones cerró rutas de comandos y el inquilino aún no las aplica, por lo que lo que usa esas rutas está desactivado para él. Desglosa la serie `control_routes_left_closed` por `route`. Consulta `closedRoutes` en `tenantControlAdmissionReadiness` para el inquilino. Repite la solicitud para terminar la activación o devuelve el inquilino a SHADOW, lo que las vuelve a abrir.
+            # runbook_summary_zh-CN: 某个未强制执行控制声明的租户仍有命令通道处于关闭状态
+            # runbook_description_zh-CN: 强制执行控制声明的请求关闭了命令通道，但该租户仍未强制执行，因此依赖这些通道的功能对它不可用。按 `route` 查看 `control_routes_left_closed`。查询该租户 `tenantControlAdmissionReadiness` 的 `closedRoutes`。重复该请求以完成激活，或将租户恢复为 SHADOW，通道会随之重新打开。
 {{- end }}
