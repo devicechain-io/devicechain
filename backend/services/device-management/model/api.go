@@ -142,6 +142,9 @@ type Api struct {
 	// IntentSeam runs the automation area's observation statements under this process's seam
 	// limits. NewApi sets it; an Api without it refuses every seam question.
 	IntentSeam *intentseam.Seam
+	// IntentActing is this process's opt-in to acting intents. Off, none is offered, started or driven,
+	// and no line of an earlier wave is applied.
+	IntentActing bool
 	// skipReviewGuardForOldPodTest is test-only: emulate previous-release writes so triggers can be tested.
 	skipReviewGuardForOldPodTest bool
 
