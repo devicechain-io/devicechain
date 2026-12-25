@@ -74,5 +74,63 @@
   "signOut": "Cerrar sesión",
   "accept": "Aceptar solo para observación",
   "signInExternal": "Usar una cuenta externa",
-  "retry": "Volver a intentar"
+  "retry": "Volver a intentar",
+  "usage": {
+    "title": "Uso",
+    "open": "Ver el uso",
+    "toInstances": "Ver las instancias",
+    "month": "Mes (UTC)",
+    "figure": "Cifra",
+    "eventsIngested": "Eventos recibidos",
+    "registeredDevices": "Dispositivos registrados",
+    "commandsAccepted": "Comandos aceptados",
+    "total": {
+      "eventsIngested": "Eventos recibidos",
+      "registeredDevices": "Días-dispositivo registrados",
+      "commandsAccepted": "Comandos aceptados"
+    },
+    "unknown": "Sin datos",
+    "missingDays": "Días pendientes: {{days}}",
+    "collected": "Última recopilación",
+    "never": "Nunca",
+    "problem": {
+      "off": "La instancia no publica su uso",
+      "denied": "Se denegó el acceso a los informes de uso",
+      "unreachable": "El clúster no responde",
+      "damaged": "No se pudieron leer algunos informes"
+    },
+    "state": {
+      "complete": "Cerrado",
+      "partial": "Incompleto, aún puede aumentar",
+      "missing": "Pendiente",
+      "absent": "El inquilino no estaba en la instancia"
+    },
+    "day": "Día",
+    "status": "Estado",
+    "asTable": "Mostrar como tabla",
+    "asChart": "Mostrar como gráfico",
+    "noDays": "Aún no ha terminado ningún día de este mes.",
+    "csvMonth": "CSV por inquilino",
+    "csvDay": "CSV por día",
+    "empty": "Aún no se ha recopilado ningún uso.",
+    "explain": "Los totales solo cuentan los días cerrados. Los días-dispositivo suman los dispositivos registrados al final de cada día.",
+    "notAvailable": "No disponible: {{figures}}.",
+    "absentFigure": {
+      "aiCalls": "llamadas de IA",
+      "connectorDispatches": "envíos de conectores",
+      "logicalBytes": "bytes almacenados"
+    },
+    "instanceTitle": "Uso de {{instance}}",
+    "tenant": "ID del inquilino",
+    "corrections": "Correcciones",
+    "reused": "ID reutilizado desde {{time}}",
+    "noTenants": "Ningún inquilino tiene uso en este mes.",
+    "pages": "Páginas de inquilinos",
+    "back": "Todos los inquilinos",
+    "noCorrections": "No se cambió ninguna cifra cerrada de este mes.",
+    "before": "Antes",
+    "after": "Después",
+    "recorded": "Registrado el",
+    "noAccess": "No se encontró ningún uso. Comprueba la dirección o pide a tu administrador el permiso usage:read en este proyecto."
+  }
 }

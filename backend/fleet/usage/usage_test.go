@@ -93,7 +93,8 @@ func TestMonthShowsMissingDaysAndNeverCountsThemAsZero(t *testing.T) {
 	require.Equal(t, Total{count(11), 2, 2}, got.Totals.RegisteredDeviceDays, "b has no figure for day 1")
 	require.Nil(t, got.Totals.CommandsAccepted.Total)
 	require.Equal(t, []string{"2026-12-04"}, got.UnreportedDays)
-	require.Equal(t, Day{Day: "2026-12-02", EventsIngested: count(5), RegisteredDevices: count(4), Partial: true}, m.Days[1])
+	require.Equal(t, Day{Day: "2026-12-02", EventsIngested: count(5), RegisteredDevices: count(4), Missing: []string{figureCommands}}, m.Days[1])
+	require.Equal(t, []string{figureEvents, figureDevices, figureCommands}, m.Days[3].Missing)
 	require.Equal(t, NotAvailable, m.NotAvailable)
 
 	tenants, err := f.Tenants(t.Context(), "p", "2026-12", "east", "acme", "", 1)

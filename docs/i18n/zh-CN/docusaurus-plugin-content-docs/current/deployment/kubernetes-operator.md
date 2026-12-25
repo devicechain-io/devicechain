@@ -351,6 +351,10 @@ Instance `v1beta1` 自 v2.0 起弃用，并在整个 v2.x 系列中继续提供�
 
 读取用量需要项目授权 `usage:read`。新安装的提供方会将其授予首位管理员。对于现有提供方，请使用 [`dcctl fleet-manager provider grant`](../reference/dcctl.md#dcctl-fleet-manager-provider-grant) 授予。
 
+在[提供方控制台](./fleet-manager.md#provider-console)中打开您的项目，然后选择**查看用量**。页面显示当月总数、每日图表和实例表格。选择某个实例可查看其租户，选择某个租户可查看其每日用量和更正记录。图表中，缺失的日期以斜线填充，部分实例尚未封存的日期颜色较浅。您可以使用两个按钮将当月数据下载为 CSV。
+
+控制台使用的 API 也可供您自己的工具调用：
+
 | `/provider/v1/projects/{project}` 下的请求 | 返回内容 |
 |---|---|
 | `GET /usage?month=2027-05` | 按实例和按日汇总的当月用量 |

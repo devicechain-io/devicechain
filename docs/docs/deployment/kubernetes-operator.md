@@ -462,6 +462,10 @@ The provider can collect the sealed daily usage of every enrolled instance and a
 
 Reading usage needs the `usage:read` project grant. A new provider gives it to its first administrator. On an existing provider, grant it with [`dcctl fleet-manager provider grant`](../reference/dcctl.md#dcctl-fleet-manager-provider-grant).
 
+In the [provider console](./fleet-manager.md#provider-console), open your project and choose **View usage**. The page shows the month's totals, a chart by day and a table of instances. Select an instance to see its tenants, and a tenant to see its days and corrections. A missing day is hatched in the chart, and a day that some instances have not sealed yet is drawn lighter. Two buttons download the month as CSV.
+
+The console reads the same API that your own tools can use:
+
 | Request under `/provider/v1/projects/{project}` | Returns |
 |---|---|
 | `GET /usage?month=2027-05` | The month by instance and by day |

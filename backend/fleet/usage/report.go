@@ -83,8 +83,8 @@ type Day struct {
 	EventsIngested    *int64 `json:"eventsIngested"`
 	RegisteredDevices *int64 `json:"registeredDevices"`
 	CommandsAccepted  *int64 `json:"commandsAccepted"`
-	// Partial marks a day with a missing figure somewhere, so the sums can still grow.
-	Partial bool `json:"partial"`
+	// Missing names the figures at least one instance has not sealed, so their sums can still grow.
+	Missing []string `json:"missing"`
 }
 
 // Month is a project's usage. ClosedDays counts the month's days that have ended, in UTC.
@@ -235,14 +235,15 @@ func (s *Store) Month(ctx context.Context, project, month string) (Month, error)
 				}
 				row := byDay[dayKey{key, day}]
 				for _, f := range []struct {
+					name   string
 					total  *Total
 					day    **int64
 					sum    *int64
 					sealed int
 				}{
-					{&view.Totals.EventsIngested, &totals[i].EventsIngested, row.Events, row.EventsN},
-					{&view.Totals.RegisteredDeviceDays, &totals[i].RegisteredDevices, row.Devices, row.DevicesN},
-					{&view.Totals.CommandsAccepted, &totals[i].CommandsAccepted, row.Commands, row.CommandsN},
+					{figureEvents, &view.Totals.EventsIngested, &totals[i].EventsIngested, row.Events, row.EventsN},
+					{figureDevices, &view.Totals.RegisteredDeviceDays, &totals[i].RegisteredDevices, row.Devices, row.DevicesN},
+					{figureCommands, &view.Totals.CommandsAccepted, &totals[i].CommandsAccepted, row.Commands, row.CommandsN},
 				} {
 					f.total.add(f.sum)
 					sum := Total{Total: *f.day}
@@ -252,7 +253,9 @@ func (s *Store) Month(ctx context.Context, project, month string) (Month, error)
 						f.total.SealedDays++
 					} else {
 						f.total.MissingDays++
-						totals[i].Partial = true
+						if !slices.Contains(totals[i].Missing, f.name) {
+							totals[i].Missing = append(totals[i].Missing, f.name)
+						}
 					}
 				}
 			}
@@ -260,7 +263,11 @@ func (s *Store) Month(ctx context.Context, project, month string) (Month, error)
 		}
 		for i, day := range days {
 			totals[i].Day = day
-			totals[i].Partial = totals[i].Partial || len(sources) == 0
+			if len(sources) == 0 {
+				totals[i].Missing = []string{figureEvents, figureDevices, figureCommands}
+			} else if totals[i].Missing == nil {
+				totals[i].Missing = []string{}
+			}
 		}
 		out.Days = totals
 		return nil

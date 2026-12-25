@@ -74,5 +74,63 @@
   "signOut": "退出登录",
   "accept": "接受并仅观测",
   "signInExternal": "使用外部账户登录",
-  "retry": "重试"
+  "retry": "重试",
+  "usage": {
+    "title": "用量",
+    "open": "查看用量",
+    "toInstances": "查看实例",
+    "month": "月份（UTC）",
+    "figure": "指标",
+    "eventsIngested": "接收的事件",
+    "registeredDevices": "已注册设备",
+    "commandsAccepted": "已接受的命令",
+    "total": {
+      "eventsIngested": "接收的事件",
+      "registeredDevices": "已注册设备天数",
+      "commandsAccepted": "已接受的命令"
+    },
+    "unknown": "无数据",
+    "missingDays": "缺失天数：{{days}}",
+    "collected": "上次采集",
+    "never": "从未",
+    "problem": {
+      "off": "该实例未发布用量",
+      "denied": "无权访问用量报告",
+      "unreachable": "集群无响应",
+      "damaged": "部分报告无法读取"
+    },
+    "state": {
+      "complete": "已封存",
+      "partial": "不完整，仍可能增加",
+      "missing": "缺失",
+      "absent": "租户不在该实例上"
+    },
+    "day": "日期",
+    "status": "状态",
+    "asTable": "以表格显示",
+    "asChart": "以图表显示",
+    "noDays": "本月尚无已结束的日期。",
+    "csvMonth": "按租户导出 CSV",
+    "csvDay": "按日导出 CSV",
+    "empty": "尚未采集任何用量。",
+    "explain": "总数仅统计已封存的日期。设备天数为每天结束时已注册设备数之和。",
+    "notAvailable": "不可用：{{figures}}。",
+    "absentFigure": {
+      "aiCalls": "AI 调用",
+      "connectorDispatches": "连接器分发",
+      "logicalBytes": "存储字节数"
+    },
+    "instanceTitle": "{{instance}} 的用量",
+    "tenant": "租户 ID",
+    "corrections": "更正",
+    "reused": "该 ID 自 {{time}} 起被重新使用",
+    "noTenants": "本月没有租户产生用量。",
+    "pages": "租户分页",
+    "back": "所有租户",
+    "noCorrections": "本月没有已封存的数字被更改。",
+    "before": "更正前",
+    "after": "更正后",
+    "recorded": "记录时间",
+    "noAccess": "未找到用量。请检查地址，或向管理员申请此项目的 usage:read 权限。"
+  }
 }

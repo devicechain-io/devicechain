@@ -74,5 +74,63 @@
   "signOut": "Sign out",
   "accept": "Accept for observation only",
   "signInExternal": "Use an external account",
-  "retry": "Try again"
+  "retry": "Try again",
+  "usage": {
+    "title": "Usage",
+    "open": "View usage",
+    "toInstances": "View instances",
+    "month": "Month (UTC)",
+    "figure": "Figure",
+    "eventsIngested": "Events ingested",
+    "registeredDevices": "Registered devices",
+    "commandsAccepted": "Commands accepted",
+    "total": {
+      "eventsIngested": "Events ingested",
+      "registeredDevices": "Registered device-days",
+      "commandsAccepted": "Commands accepted"
+    },
+    "unknown": "No data",
+    "missingDays": "Missing days: {{days}}",
+    "collected": "Last collected",
+    "never": "Never",
+    "problem": {
+      "off": "The instance does not publish usage",
+      "denied": "Access to the usage reports was denied",
+      "unreachable": "The cluster does not answer",
+      "damaged": "Some reports could not be read"
+    },
+    "state": {
+      "complete": "Sealed",
+      "partial": "Incomplete, can still grow",
+      "missing": "Missing",
+      "absent": "Tenant not on the instance"
+    },
+    "day": "Day",
+    "status": "Status",
+    "asTable": "Show as table",
+    "asChart": "Show as chart",
+    "noDays": "No day of this month has ended yet.",
+    "csvMonth": "CSV by tenant",
+    "csvDay": "CSV by day",
+    "empty": "No usage has been collected yet.",
+    "explain": "Totals count sealed days only. Device-days add up the devices registered at the end of each day.",
+    "notAvailable": "Not available: {{figures}}.",
+    "absentFigure": {
+      "aiCalls": "AI calls",
+      "connectorDispatches": "connector dispatches",
+      "logicalBytes": "stored bytes"
+    },
+    "instanceTitle": "Usage of {{instance}}",
+    "tenant": "Tenant ID",
+    "corrections": "Corrections",
+    "reused": "ID reused since {{time}}",
+    "noTenants": "No tenant has usage in this month.",
+    "pages": "Tenant pages",
+    "back": "All tenants",
+    "noCorrections": "No sealed figure of this month was changed.",
+    "before": "Before",
+    "after": "After",
+    "recorded": "Recorded at",
+    "noAccess": "No usage found. Check the address, or ask your administrator for the usage:read permission in this project."
+  }
 }

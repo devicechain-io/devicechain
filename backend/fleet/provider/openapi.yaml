@@ -621,13 +621,13 @@ components:
         unreportedDays: {type: array, items: {type: string}}
     UsageDay:
       type: object
-      required: [day, eventsIngested, registeredDevices, commandsAccepted, partial]
+      required: [day, eventsIngested, registeredDevices, commandsAccepted, missing]
       properties:
         day: {type: string}
         eventsIngested: {oneOf: [{type: integer, format: int64}, {type: 'null'}]}
         registeredDevices: {oneOf: [{type: integer, format: int64}, {type: 'null'}]}
         commandsAccepted: {oneOf: [{type: integer, format: int64}, {type: 'null'}]}
-        partial: {type: boolean, description: A figure of this day is missing on at least one instance.}
+        missing: {type: array, items: {type: string, enum: [eventsIngested, registeredDevices, commandsAccepted]}, description: Figures of this day that at least one instance has not sealed.}
     UsageMonth:
       type: object
       required: [month, closedDays, notAvailable, instances, days]

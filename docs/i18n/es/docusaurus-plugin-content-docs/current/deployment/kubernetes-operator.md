@@ -486,6 +486,10 @@ El proveedor puede recopilar el uso diario cerrado de cada instancia inscrita y 
 
 Leer el uso requiere el permiso de proyecto `usage:read`. Un proveedor nuevo se lo concede a su primer administrador. En un proveedor existente, concédelo con [`dcctl fleet-manager provider grant`](../reference/dcctl.md#dcctl-fleet-manager-provider-grant).
 
+En la [consola del proveedor](./fleet-manager.md#provider-console), abre tu proyecto y elige **Ver el uso**. La página muestra los totales del mes, un gráfico por día y una tabla de instancias. Selecciona una instancia para ver sus inquilinos, y un inquilino para ver sus días y correcciones. Un día pendiente aparece rayado en el gráfico, y un día que alguna instancia aún no ha cerrado se dibuja más claro. Dos botones descargan el mes en CSV.
+
+La consola usa la misma API que pueden usar tus propias herramientas:
+
 | Solicitud bajo `/provider/v1/projects/{project}` | Devuelve |
 |---|---|
 | `GET /usage?month=2027-05` | El mes por instancia y por día |

@@ -74,5 +74,63 @@
   "signOut": "Abmelden",
   "accept": "Nur zur Beobachtung übernehmen",
   "signInExternal": "Mit externem Konto anmelden",
-  "retry": "Erneut versuchen"
+  "retry": "Erneut versuchen",
+  "usage": {
+    "title": "Nutzung",
+    "open": "Nutzung anzeigen",
+    "toInstances": "Instanzen anzeigen",
+    "month": "Monat (UTC)",
+    "figure": "Kennzahl",
+    "eventsIngested": "Empfangene Ereignisse",
+    "registeredDevices": "Registrierte Geräte",
+    "commandsAccepted": "Angenommene Befehle",
+    "total": {
+      "eventsIngested": "Empfangene Ereignisse",
+      "registeredDevices": "Registrierte Gerätetage",
+      "commandsAccepted": "Angenommene Befehle"
+    },
+    "unknown": "Keine Daten",
+    "missingDays": "Fehlende Tage: {{days}}",
+    "collected": "Zuletzt erfasst",
+    "never": "Nie",
+    "problem": {
+      "off": "Die Instanz veröffentlicht keine Nutzung",
+      "denied": "Der Zugriff auf die Nutzungsberichte wurde verweigert",
+      "unreachable": "Der Cluster antwortet nicht",
+      "damaged": "Einige Berichte konnten nicht gelesen werden"
+    },
+    "state": {
+      "complete": "Abgeschlossen",
+      "partial": "Unvollständig, kann noch steigen",
+      "missing": "Fehlt",
+      "absent": "Mandant nicht auf der Instanz"
+    },
+    "day": "Tag",
+    "status": "Status",
+    "asTable": "Als Tabelle anzeigen",
+    "asChart": "Als Diagramm anzeigen",
+    "noDays": "In diesem Monat ist noch kein Tag zu Ende.",
+    "csvMonth": "CSV nach Mandant",
+    "csvDay": "CSV nach Tag",
+    "empty": "Es wurde noch keine Nutzung erfasst.",
+    "explain": "Summen enthalten nur abgeschlossene Tage. Gerätetage addieren die am Ende jedes Tages registrierten Geräte.",
+    "notAvailable": "Nicht verfügbar: {{figures}}.",
+    "absentFigure": {
+      "aiCalls": "KI-Aufrufe",
+      "connectorDispatches": "Connector-Übermittlungen",
+      "logicalBytes": "gespeicherte Bytes"
+    },
+    "instanceTitle": "Nutzung von {{instance}}",
+    "tenant": "Mandanten-ID",
+    "corrections": "Korrekturen",
+    "reused": "ID wiederverwendet seit {{time}}",
+    "noTenants": "In diesem Monat hat kein Mandant Nutzung.",
+    "pages": "Mandantenseiten",
+    "back": "Alle Mandanten",
+    "noCorrections": "In diesem Monat wurde kein abgeschlossener Wert geändert.",
+    "before": "Vorher",
+    "after": "Nachher",
+    "recorded": "Erfasst am",
+    "noAccess": "Keine Nutzung gefunden. Prüfe die Adresse oder bitte deinen Administrator um die Berechtigung usage:read in diesem Projekt."
+  }
 }

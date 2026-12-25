@@ -3,15 +3,41 @@
 
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useRouteError } from 'react-router-dom';
+import { Link, useLocation, useRouteError, useSearchParams } from 'react-router-dom';
 import { ProviderError, readiness } from './provider';
 import type { Instance } from './contract.generated';
 
-export function Feedback() {
+/** notFound names a page's own text for a missing grant or resource. */
+export function Feedback({ notFound }: { notFound?: string }) {
   const { t } = useTranslation();
   const error = useRouteError();
   const key = error instanceof ProviderError ? error.key : 'unavailable';
-  return <p role="alert" className="panel p-6 text-destructive">{t('error.' + key)}</p>;
+  return <p role="alert" className="panel p-6 text-destructive">{t(key === 'notFound' && notFound ? notFound : 'error.' + key)}</p>;
+}
+
+/** Cursor pages. The search strings of earlier pages travel in the history state. */
+export function Pager({ nextAfter, label }: { nextAfter?: string; label: string }) {
+  const { t } = useTranslation();
+  const [params] = useSearchParams();
+  const location = useLocation();
+  const previous: string[] = location.state?.previous ?? [];
+  const next = new URLSearchParams(params);
+  if (nextAfter) next.set('after', nextAfter);
+  const paged = params.has('after');
+  const first = new URLSearchParams(params);
+  first.delete('after');
+  return (
+    <nav className="flex justify-between text-sm" aria-label={label}>
+      {paged && (
+        <Link className="link" to={{ search: previous.at(-1) ?? first.toString() }}
+          state={{ previous: previous.slice(0, -1) }}>{previous.length ? t('previous') : t('first')}</Link>
+      )}
+      {nextAfter && (
+        <Link className="link ml-auto" to={{ search: next.toString() }}
+          state={{ previous: [...previous, location.search] }}>{t('next')}</Link>
+      )}
+    </nav>
+  );
 }
 
 export function Fields({ rows }: { rows: [string, ReactNode][] }) {
