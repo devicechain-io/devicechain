@@ -95,3 +95,7 @@ backend/services/command-delivery postgres TestPostgresProposalControlAdmission
 backend/services/command-delivery postgres TestFinishOwnPG
 backend/services/command-delivery postgres TestPublisherAnswersOnListenerPG
 backend/services/command-delivery postgres TestPublisherReviewClearsStoppedBootPG
+backend/services/command-delivery postgres TestClaimsV20CDEnforcedSendPostgres
+backend/services/command-delivery postgres TestClaimsV20CDRouteAnswerPostgres
+backend/services/command-delivery postgres TestClaimsV20CDSwitchWithWaitingCommandsPostgres
+backend/services/device-management postgres TestClaimsV20DMRouteAnswerPostgres
