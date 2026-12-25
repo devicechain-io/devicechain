@@ -407,9 +407,10 @@ namespace DeviceChain.Harborpulse.Model.Director
             var east = anchors["hp-light-east-3"];
             poses.Add(StoryPoses.EastRise, new CameraPose(new Point3(east.X - 78, 34, east.Z - 14), new Point3(east.X + 4, 3, east.Z), 46));
             // The four lamps: low at the quay's edge and south of all of them, so each lantern stands against the sky. A tall frame is a third as
-            // wide, so there the eye turns to the row's middle and the lens opens until the first and the last lamp are both inside it.
+            // wide, so there the eye turns to the row's middle and the lens opens until the first and the last lamp are both inside it,
+            // and it looks higher, so the lanterns fall between the card above them and the caption below.
             var lamps = new CameraPose(new Point3(east.X - 18, 6, east.Z - 63.5), new Point3(east.X, 7, east.Z - .5), 40);
-            var tallLamps = new CameraPose(lamps.Camera, new Point3(east.X + 8, 7, east.Z - .5), 56);
+            var tallLamps = new CameraPose(lamps.Camera, new Point3(east.X + 8, 14.5, east.Z - .5), 56);
             poses.Add(StoryPoses.EastLamps, lamps);
             poses.Add(StoryPoses.EastLamps + StoryPoses.TallSuffix, tallLamps);
             tall.Add(lamps, tallLamps);

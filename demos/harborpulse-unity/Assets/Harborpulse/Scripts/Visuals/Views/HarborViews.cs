@@ -19,6 +19,8 @@ namespace DeviceChain.Harborpulse.Visuals
         readonly Dictionary<string, PullLampView> pullLamps = new Dictionary<string, PullLampView>();
         readonly List<(string Quay, Transform Spray, Transform Overtop)> sea = new List<(string, Transform, Transform)>();
         readonly HarborMaterials mats;
+        /// <summary>Whether a dimmed lamp's lantern looks dimmed. Off for a recorded day from before the lighting plan was recorded, so that day keeps its picture.</summary>
+        public bool ShowDimmed { get; set; } = true;
         readonly DeviceChain.Demos.Hud.PinAnchors pinAnchors = new DeviceChain.Demos.Hud.PinAnchors();
         readonly Transform feeder, rain;
         readonly Mesh rainMesh;
@@ -131,7 +133,7 @@ namespace DeviceChain.Harborpulse.Visuals
             foreach (var p in pumps) p.Value.Apply(f.Pumps[p.Key], dt, time, camera, forward, tallFrame);
             foreach (var p in gauges) p.Value.Apply(f);
             foreach (var p in chargers) p.Value.Apply(f.Chargers[p.Key], f.World);
-            foreach (var p in lamps) p.Value.Apply(f.Lamps[p.Key], f, sky, camera);
+            foreach (var p in lamps) p.Value.Apply(f.Lamps[p.Key], f, sky, camera, ShowDimmed);
             foreach (var p in linked) p.Value.Apply(f.LinkedChargers[p.Key]);
             foreach (var p in pullLamps) p.Value.Apply(f.PullLamps[p.Key], sky);
             truck?.Apply(f.Truck, dt, time);

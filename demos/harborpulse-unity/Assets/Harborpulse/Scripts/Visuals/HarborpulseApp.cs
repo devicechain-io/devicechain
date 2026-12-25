@@ -347,6 +347,7 @@ namespace DeviceChain.Harborpulse.Visuals
                 else using (var observed = new StreamReader(Path.Combine(path, "observed.ndjson"))) using (var worldSamples = new StreamReader(Path.Combine(path, "world.ndjson")))
                     replayDay = RecordedDay.Load(observed, worldSamples);
                 replaySource = new ReplaySource(replayDay, layout);
+                views.ShowDimmed = replayDay.Records.Any(o => o.Kind == "campaign");
                 var lookPath = CommandLineArgs.Get(args, LookFlag, out _);
                 if (lookPath != null)
                 {
