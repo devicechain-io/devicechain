@@ -53,13 +53,13 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ### 租户页面 {#a-tenants-page}
 
-打开租户即可编辑它。页面显示名称及旁边的令牌、层级和状态徽章，以及两个操作：**Disable**（禁用；已禁用时为 **Enable**，启用）和 **Delete**（删除）。被禁用的租户不允许其任何成员进入，直到你重新启用（实例超级用户仍可作为应急访问进入，每次进入都会被审计）。
+打开租户即可编辑它。页面显示名称及旁边的 ID、层级和状态徽章，以及两个操作：**Disable**（禁用；已禁用时为 **Enable**，启用）和 **Delete**（删除）。被禁用的租户不允许其任何成员进入，直到你重新启用（实例超级用户仍可作为应急访问进入，每次进入都会被审计）。
 
 选项卡上方的 **Single sign-on**（单点登录）面板说明该租户的人员是否必须通过单点登录登录。**Require SSO**（要求单点登录）会先让你确认，因为租户的密码会话会在下次刷新时结束。除非至少有一个已启用的身份提供商连接为该租户服务，否则会被拒绝。超级用户不受此限制，因此身份提供商故障不会把你锁在外面。参见[要求单点登录](/concepts/single-sign-on#require-sso)。
 
-**Basic**（基本信息）选项卡可编辑名称、层级和配置。令牌可见但不可更改。更改层级会在一分钟内生效。
+**Basic**（基本信息）选项卡可编辑名称、层级和配置。ID 可见但不可更改。更改层级会在一分钟内生效。
 
-<GuideShot id="admin-tenant-basic" alt="租户 acme (sim) 的页面，令牌 sim-acme，带有 silver 和 Enabled 徽章，以及 Disable 和 Delete 按钮。Single sign-on 面板说明该设置并显示 Not required，带有“Require SSO”按钮。下方的选项卡为 Basic、Settings、Effective settings 和 AI models，当前打开 Basic：Token sim-acme（灰色）、Name acme (sim)、Tier Silver 和空的 Config (JSON) 字段。" />
+<GuideShot id="admin-tenant-basic" alt="租户 acme (sim) 的页面，ID sim-acme，带有 silver 和 Enabled 徽章，以及 Disable 和 Delete 按钮。Single sign-on 面板说明该设置并显示 Not required，带有“Require SSO”按钮。下方的选项卡为 Basic、Settings、Effective settings 和 AI models，当前打开 Basic：ID sim-acme（灰色）、Name acme (sim)、Tier Silver 和空的 Config (JSON) 字段。" />
 
 租户页面还有一个 **Two-factor authentication（双重身份验证）** 面板，带有 **Require two-factor（要求双重验证）**（或 **Stop requiring（停止要求）**）。它对租户的密码登录要求第二因素；当租户的层级已要求时，该按钮不可用。超级用户不受约束，单点登录遵循其连接自身的要求。参见[双重身份验证](/guides/two-factor-authentication#require)。
 
@@ -97,7 +97,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ### 删除列表 {#the-deletions-list}
 
-**Tenants → Deletions**（租户 → 删除）按从新到旧的顺序列出实例上的所有租户删除。使用 **All**（全部）、**In progress**（进行中）和 **Completed**（已完成）按钮进行过滤。每一行显示令牌、删除的请求时间、状态（附带与该租户 Deletion 选项卡相同的一行摘要）、已擦除的记录数，以及已清理或仍保存数据的存储系统数量。
+**Tenants → Deletions**（租户 → 删除）按从新到旧的顺序列出实例上的所有租户删除。使用 **All**（全部）、**In progress**（进行中）和 **Completed**（已完成）按钮进行过滤。每一行显示 ID、删除的请求时间、状态（附带与该租户 Deletion 选项卡相同的一行摘要）、已擦除的记录数，以及已清理或仍保存数据的存储系统数量。
 
 这个列表是长期记录。删除完成后，租户的行和页面都会消失，因此已完成的删除只出现在这里。当有人要求你证明某个客户的数据已被擦除时，请打开它。完整时间线请参阅[租户删除](/deployment/tenant-deletion)。
 
@@ -111,9 +111,9 @@ import GuideShot from '@site/src/components/GuideShot';
 
 拖动某行的手柄可更改层级的列出顺序。该顺序仅用于展示：它不是排名，也不据此计算任何内容。**New tier**（新建层级）创建层级。定义层级本身不会改变任何东西；只有在租户以该层级创建或迁移到该层级之后才会生效。
 
-层级页面有三个选项卡。**Basic** 包含不可更改的令牌、名称、面向运维人员的描述，以及其标签的 **Color**（颜色）。颜色仅用于展示。
+层级页面有三个选项卡。**Basic** 包含不可更改的 ID、名称、面向运维人员的描述，以及其标签的 **Color**（颜色）。颜色仅用于展示。
 
-<GuideShot id="admin-tier-basic" alt="Pilot 层级的页面，令牌 pilot，带有 pilot 标签、0 个租户和 Delete 按钮。Basic 选项卡显示 Token pilot（灰色）、Name Pilot、描述“限时评估：摄取上限较小，负载下最先被卸载”、一排色板（其中青色被选中，旁边是预览标签），以及“Save changes”按钮。" />
+<GuideShot id="admin-tier-basic" alt="Pilot 层级的页面，ID pilot，带有 pilot 标签、0 个租户和 Delete 按钮。Basic 选项卡显示 ID pilot（灰色）、Name Pilot、描述“限时评估：摄取上限较小，负载下最先被卸载”、一排色板（其中青色被选中，旁边是预览标签），以及“Save changes”按钮。" />
 
 **Settings** 保存层级的 **Ceilings**（上限）：摄取、出站和 AI 起草的速率及突发量。字段留空则使用平台默认值。仍可在租户自己的 Settings 选项卡上为其设置覆盖值。当层级下有租户时，保存后新的上限会在一分钟内对它们生效，无需重启。
 
@@ -150,11 +150,11 @@ import GuideShot from '@site/src/components/GuideShot';
 
 <GuideShot id="admin-roles" alt="Roles 列表。superuser 是权限为 * 的 system 角色。facilities-viewer（Facilities viewer）是 tenant 角色，权限为 device:read、state:read、event:read、alarm:read、alarm:write、dashboard:read 和 location:read。tenant-admin（Tenant Administrator）是权限为 * 的 tenant 角色。viewer（Viewer）是 tenant 角色，权限为 device:read、event:read、state:read、command:read、alarm:read 和 dashboard:read。右上角有“New role”按钮。" />
 
-打开某个角色可修改其名称、描述和 **Authorities**（权限项），然后选择 **Save changes**。角色一旦创建，其范围和令牌即固定。**New role**（新建角色）创建角色；**Delete** 会从所有持有者身上移除该角色。
+打开某个角色可修改其名称、描述和 **Authorities**（权限项），然后选择 **Save changes**。角色一旦创建，其范围和 ID 即固定。**New role**（新建角色）创建角色；**Delete** 会从所有持有者身上移除该角色。
 
 租户自己的管理员会把这些租户角色分配给其成员，也可以定义自己的角色；这些角色只存在于该租户中，并且只携带租户权限项。他们无需管理控制台即可自行管理成员、邀请和角色；参见[成员、角色与客户用户](/user-guide/members-roles-and-customer-users)。
 
-<GuideShot id="admin-role-detail" alt="facilities-viewer 租户角色。Scope 显示 tenant 已选中，system 不可用。Token facilities-viewer（灰色）、Name Facilities viewer、描述“读取设备、实时状态、遥测和告警，并确认告警。不改动其他任何内容。”Authorities 列出 device:read、state:read、event:read、alarm:read、alarm:write、dashboard:read 和 location:read。有“Save changes”按钮和 Delete 按钮。" />
+<GuideShot id="admin-role-detail" alt="facilities-viewer 租户角色。Scope 显示 tenant 已选中，system 不可用。ID facilities-viewer（灰色）、Name Facilities viewer、描述“读取设备、实时状态、遥测和告警，并确认告警。不改动其他任何内容。”Authorities 列出 device:read、state:read、event:read、alarm:read、alarm:write、dashboard:read 和 location:read。有“Save changes”按钮和 Delete 按钮。" />
 
 ## 身份提供商 {#identity-providers}
 
@@ -169,15 +169,15 @@ import GuideShot from '@site/src/components/GuideShot';
 - **Tenant**（租户）：为一个或多个租户自己的人员提供的提供商。通过它登录的人只能进入它所服务的租户，永远无法触及持有系统角色的身份。
 - **Instance**（实例）：运维人员自己的提供商。它只能通过显式操作与身份关联，并且必须要求某种认证方法（例如 `mfa`），或被确认为强制多因素登录的提供商。它不服务任何租户，只能以超级用户身份进入租户。
 
-表单还需要令牌、名称、提供商的 **Issuer**（颁发者）、它给你的 **Client ID**（客户端 ID）和 **Client secret**（客户端密钥），以及可选的作用域、电子邮件声明，还有每次登录都必须携带的认证方法和声明。令牌和颁发者之后不可更改。客户端密钥是只写的：不会再次显示。如果提供商运行在你的网络内部，且其 TLS 证书由你自己的证书颁发机构签发，请把该 CA 证书（PEM）粘贴到 **Private CA certificates**（私有 CA 证书）下，或选择文件。
+表单还需要 ID、名称、提供商的 **Issuer**（颁发者）、它给你的 **Client ID**（客户端 ID）和 **Client secret**（客户端密钥），以及可选的作用域、电子邮件声明，还有每次登录都必须携带的认证方法和声明。ID 和颁发者之后不可更改。客户端密钥是只写的：不会再次显示。如果提供商运行在你的网络内部，且其 TLS 证书由你自己的证书颁发机构签发，请把该 CA 证书（PEM）粘贴到 **Private CA certificates**（私有 CA 证书）下，或选择文件。
 
-<GuideShot id="admin-identity-provider-new" alt="New identity provider 抽屉。Kind 选中 Tenant，另一选项是 Instance，并说明租户提供商的登录只能进入其所服务的租户。字段：Token、Name、Issuer（占位符 https://login.example.com）、Client ID、Client secret（只写）、Scopes（占位符 openid email profile）和 Email claim（占位符 email），每个都有简短说明。" />
+<GuideShot id="admin-identity-provider-new" alt="New identity provider 抽屉。Kind 选中 Tenant，另一选项是 Instance，并说明租户提供商的登录只能进入其所服务的租户。字段：ID、Name、Issuer（占位符 https://login.example.com）、Client ID、Client secret（只写）、Scopes（占位符 openid email profile）和 Email claim（占位符 email），每个都有简短说明。" />
 
 连接的页面有四个选项卡，顶部有 **Enable**（或 **Disable**）和 **Delete**。
 
 **Endpoints**（端点）显示发现快照：提供商最近一次获取到的授权、令牌、签名密钥和登出端点，以及指纹和批准情况。登录只使用在此处获批的端点。在批准之前，该选项卡提供 **Approve endpoints**（批准端点），而 **Enable** 保持不可用。**Refresh from provider**（从提供商刷新）会重新获取端点；如果它们发生了变化，批准会被撤回，通过该连接的登录会被拒绝，你需要审阅并批准新的端点后才能恢复。
 
-<GuideShot id="admin-identity-provider-discovery" alt="Acme Google Workspace 连接，令牌 acme-google，Disabled，种类 Tenant，带有 Enable 和 Delete 按钮。Endpoints 选项卡显示 Discovery snapshot：Google 的授权、令牌和签名密钥端点，Sign-out endpoint 为 None，Fetched 时间、指纹，以及 Approval：Approved by superuser@devicechain.local 并附时间戳。有“Refresh from provider”按钮。" />
+<GuideShot id="admin-identity-provider-discovery" alt="Acme Google Workspace 连接，ID acme-google，Disabled，种类 Tenant，带有 Enable 和 Delete 按钮。Endpoints 选项卡显示 Discovery snapshot：Google 的授权、ID 和签名密钥端点，Sign-out endpoint 为 None，Fetched 时间、指纹，以及 Approval：Approved by superuser@devicechain.local 并附时间戳。有“Refresh from provider”按钮。" />
 
 **Settings** 用于编辑连接。其 **General**（常规）部分显示固定的颁发者和 **Callback address**（回调地址，需在提供商处注册为重定向 URI），然后是名称、客户端 ID、作用域、电子邮件声明和必需的认证方法。其余部分处理客户端密钥、必需的声明、私有 CA，以及登出时是否同时在提供商处登出。
 
@@ -223,11 +223,11 @@ AI 提供商界面需要可选的 AI 服务。这些截图中的实例没有运�
 
 **Branding**（品牌）设置每个租户在未自行设置时获得的默认应用标题、颜色、标志高度和标志，并带有实时预览。此处的标志是一个 https 地址，与其他内容一起通过 **Save override** 保存。参见[白标](/concepts/white-labeling)。
 
-<GuideShot id="admin-settings" alt="System settings 页面的 Branding 选项卡，选项卡有 Token masks、Branding、Map 和 Language。设置 branding.default 带有 Default 徽章。字段：App title DeviceChain；Primary、Accent、Sidebar background 和 Sidebar foreground 颜色，均显示 inherit；Logo max height 28；以及 Logo 字段，其中是 https:// 占位符，帮助文字介绍了上传或 https 地址。Preview 卡片显示 DeviceChain、一个 Primary 按钮和示例文字。有 Save override 和 Reset to default 按钮。" />
+<GuideShot id="admin-settings" alt="System settings 页面的 Branding 选项卡，选项卡有 ID masks、Branding、Map 和 Language。设置 branding.default 带有 Default 徽章。字段：App title DeviceChain；Primary、Accent、Sidebar background 和 Sidebar foreground 颜色，均显示 inherit；Logo max height 28；以及 Logo 字段，其中是 https:// 占位符，帮助文字介绍了上传或 https 地址。Preview 卡片显示 DeviceChain、一个 Primary 按钮和示例文字。有 Save override 和 Reset to default 按钮。" />
 
 **Token masks**（令牌掩码）设置控制台为新记录生成令牌的方式。掩码由字面文本加占位符组成：`{slug}`（取自记录的名称）、`{uuid}`、`{alphanumeric-N}` 和 `{numeric-N}`。`default` 条目适用于没有自己掩码的任何类型，每行都会预览一个示例令牌。**Add a mask**（添加掩码）为某个实体类型添加一行。参见[令牌掩码](/concepts/system-settings#token-masks)。
 
-<GuideShot id="admin-settings-token-masks" alt="Token masks 选项卡。设置 entity.token_masks 带有 Default 徽章。先是占位符的说明，然后是一行：实体类型 default，掩码 {slug}，示例 sample-name，带删除图标。有 Add a mask、Save override 和 Reset to default 按钮。" />
+<GuideShot id="admin-settings-token-masks" alt="ID masks 选项卡。设置 entity.token_masks 带有 Default 徽章。先是占位符的说明，然后是一行：实体类型 default，掩码 {slug}，示例 sample-name，带删除图标。有 Add a mask、Save override 和 Reset to default 按钮。" />
 
 **Map**（地图）设置每个租户起始使用的底图（[底图](/concepts/basemaps)），**Language**（语言）设置在租户未设置时控制台打开所用的语言（[默认语言](/concepts/system-settings#locale-default)）。租户管理员可以为自己的租户覆盖品牌、地图和语言；参见[租户设置](/user-guide/tenant-settings)。
 

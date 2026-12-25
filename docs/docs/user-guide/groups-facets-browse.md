@@ -24,7 +24,7 @@ It is for tenant users and administrators who organize a fleet. For the model be
 
 Each family has its own group screen: **Devices → Device Groups**, **Organization → Assets → Asset Groups**,
 **Organization → Customers → Customer Groups** and **Organization → Areas → Area Groups**. A group holds members of one family
-only. The list shows each group's token, name, description and creation date.
+only. The list shows each group's name and ID, description and creation date.
 
 <GuideShot id="device-groups-list" alt="The Device Groups list under the Devices menu, with one group, rooftop-units, named Rooftop units and described as every thermostat on the roof. A New device group button is at the top right." />
 
@@ -91,7 +91,7 @@ change would move the entity into or out of. The tab is described in
 [Assets, customers and areas](/user-guide/assets-customers-areas#facets); devices have the same tab.
 
 To set values from a script, use `dcctl attr`. It addresses an entity by kind (`device`, `asset`,
-`area` or `customer`) and token, signs in as the identity you give it, and writes the same value the
+`area` or `customer`) and ID, signs in as the identity you give it, and writes the same value the
 Facets tab does:
 
 ```bash
@@ -140,7 +140,7 @@ and asks for an **ID** (the button beside it generates one) and an optional **Na
 <GuideShot id="browse-save-group" alt="The Save as dynamic group drawer, showing the selector attr zone equals offices, an ID field with a generate button, an optional Name field, and a Save group button." />
 
 The platform checks the selector again when you save, and refuses one it cannot run efficiently.
-Once saved, the group appears under **Saved dynamic groups** for that family, with its token, name and
+Once saved, the group appears under **Saved dynamic groups** for that family, with its ID, name and
 selector. Click **Members** to see who belongs to it right now; the list is worked out from the
 selector each time you open it.
 

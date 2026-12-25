@@ -71,7 +71,7 @@ Use `--tenant "Acme Manufacturing"` with bulk changes, intents, device credentia
 
 ### A tenant's page
 
-Open a tenant to edit it. Its page shows the name with the token beside it, the tier and status
+Open a tenant to edit it. Its page shows the name with the ID beside it, the tier and status
 badges, and two actions: **Disable** (or **Enable**) and **Delete**. A disabled tenant admits none of its members
 until you enable it again (an instance superuser can still enter it, as break-glass, and each entry is audited).
 
@@ -81,10 +81,10 @@ at their next refresh. It is refused unless at least one enabled identity provid
 the tenant. Superusers are never held to it, so an identity provider outage cannot lock you out.
 See [Requiring single sign-on](/concepts/single-sign-on#require-sso).
 
-The **Basic** tab edits the name, the tier and the config. The token is shown but cannot change.
+The **Basic** tab edits the name, the tier and the config. The ID is shown but cannot change.
 Changing the tier applies within a minute.
 
-<GuideShot id="admin-tenant-basic" alt="The page of the tenant acme (sim), token sim-acme, with silver and Enabled badges and Disable and Delete buttons. The Single sign-on panel explains the setting and shows Not required, with a Require SSO button. Below are the tabs Basic, Settings, Effective settings and AI models, with Basic open: Token sim-acme (greyed out), Name acme (sim), Tier Silver and an empty Config (JSON) field." />
+<GuideShot id="admin-tenant-basic" alt="The page of the tenant acme (sim), ID sim-acme, with silver and Enabled badges and Disable and Delete buttons. The Single sign-on panel explains the setting and shows Not required, with a Require SSO button. Below are the tabs Basic, Settings, Effective settings and AI models, with Basic open: ID sim-acme (greyed out), Name acme (sim), Tier Silver and an empty Config (JSON) field." />
 
 The tenant's page also has a **Two-factor authentication** panel with **Require two-factor** (or **Stop requiring**). It requires a second factor of the tenant's password sign-ins, and the button is unavailable when the tenant's tier already requires it. Superusers are exempt, and single sign-on follows its connection's own requirements. See [Two-factor authentication](/guides/two-factor-authentication#require).
 
@@ -148,7 +148,7 @@ if it is empty just after you delete, the first check has not run yet; it starts
 ### The deletions list
 
 **Tenants → Deletions** lists every tenant deletion on the instance, newest first. Use the **All**,
-**In progress** and **Completed** buttons to filter it. Each row shows the token, when the deletion
+**In progress** and **Completed** buttons to filter it. Each row shows the ID, when the deletion
 was requested, its status with the same one-line summary as the tenant's Deletion tab, the number of
 records erased, and how many storage systems are clean or still holding data.
 
@@ -170,10 +170,10 @@ Drag a row by its handle to change the order tiers are listed in. The order is p
 is not a ranking, and nothing is computed from it. **New tier** creates one. Defining a tier
 changes nothing on its own; it takes effect once tenants are created at it or moved to it.
 
-A tier's page has three tabs. **Basic** holds the token, which cannot change, the name, an
+A tier's page has three tabs. **Basic** holds the ID, which cannot change, the name, an
 operator-facing description, and the **Color** of its pill. The colour is presentation only.
 
-<GuideShot id="admin-tier-basic" alt="The page of the Pilot tier, token pilot, with a pilot pill, 0 tenants and a Delete button. The Basic tab shows Token pilot (greyed out), Name Pilot, the Description Time-boxed evaluations: a small ingest ceiling and the first to be shed under load, a row of colour swatches with a teal one selected beside a preview pill, and a Save changes button." />
+<GuideShot id="admin-tier-basic" alt="The page of the Pilot tier, ID pilot, with a pilot pill, 0 tenants and a Delete button. The Basic tab shows ID pilot (greyed out), Name Pilot, the Description Time-boxed evaluations: a small ingest ceiling and the first to be shed under load, a row of colour swatches with a teal one selected beside a preview pill, and a Save changes button." />
 
 **Settings** holds the tier's **Ceilings**: the ingest, outbound and AI drafting rates and bursts.
 Leave a field blank for the platform default. A tenant can still be given its own override on its
@@ -234,7 +234,7 @@ lists its authorities, the permissions it grants. `*` grants everything within t
 <GuideShot id="admin-roles" alt="The Roles list. superuser is a system role with authority *. facilities-viewer, Facilities viewer, is a tenant role with device:read, state:read, event:read, alarm:read, alarm:write, dashboard:read and location:read. tenant-admin, Tenant Administrator, is a tenant role with *. viewer, Viewer, is a tenant role with device:read, event:read, state:read, command:read, alarm:read and dashboard:read. A New role button is at the top right." />
 
 Open a role to change its name, description and **Authorities**, then choose **Save changes**. The
-scope and token are fixed once the role exists. **New role** creates one; **Delete** removes a role
+scope and ID are fixed once the role exists. **New role** creates one; **Delete** removes a role
 from everyone who holds it.
 
 A tenant's own administrators assign these tenant roles to their members, and can also define roles
@@ -242,7 +242,7 @@ of their own, which exist only in that tenant and carry only tenant authorities.
 members, invitations and roles themselves, without the admin console; see
 [Members, roles and customer users](/user-guide/members-roles-and-customer-users).
 
-<GuideShot id="admin-role-detail" alt="The facilities-viewer tenant role. Scope shows tenant selected and system unavailable. Token facilities-viewer (greyed out), Name Facilities viewer, Description Reads devices, live state, telemetry and alarms, and acknowledges alarms. Changes nothing else. Authorities lists device:read, state:read, event:read, alarm:read, alarm:write, dashboard:read and location:read. A Save changes button and a Delete button." />
+<GuideShot id="admin-role-detail" alt="The facilities-viewer tenant role. Scope shows tenant selected and system unavailable. ID facilities-viewer (greyed out), Name Facilities viewer, Description Reads devices, live state, telemetry and alarms, and acknowledges alarms. Changes nothing else. Authorities lists device:read, state:read, event:read, alarm:read, alarm:write, dashboard:read and location:read. A Save changes button and a Delete button." />
 
 ## Identity providers {#identity-providers}
 
@@ -267,14 +267,14 @@ it; **Reject** deletes it.
   that enforces multi-factor sign-in. It serves no tenants, and enters a tenant only as a
   superuser.
 
-The form also asks for a token, a name, the provider's **Issuer**, the **Client ID** and **Client
+The form also asks for an ID, a name, the provider's **Issuer**, the **Client ID** and **Client
 secret** it gave you, and optionally the scopes, the email claim and the authentication methods and
-claims every sign-in must carry. The token and issuer cannot be changed later. The client secret is
+claims every sign-in must carry. The ID and issuer cannot be changed later. The client secret is
 write-only: it is never shown again. If the provider runs inside your network and its TLS
 certificate was signed by your own certificate authority, paste that CA certificate (PEM) under
 **Private CA certificates**, or choose the file.
 
-<GuideShot id="admin-identity-provider-new" alt="The New identity provider drawer. Kind has Tenant selected, with Instance as the alternative, and explains that a tenant provider's sign-ins can enter only its tenants. Fields: Token, Name, Issuer (placeholder https://login.example.com), Client ID, Client secret (write-only), Scopes (placeholder openid email profile) and Email claim (placeholder email), each with a short explanation." />
+<GuideShot id="admin-identity-provider-new" alt="The New identity provider drawer. Kind has Tenant selected, with Instance as the alternative, and explains that a tenant provider's sign-ins can enter only its tenants. Fields: ID, Name, Issuer (placeholder https://login.example.com), Client ID, Client secret (write-only), Scopes (placeholder openid email profile) and Email claim (placeholder email), each with a short explanation." />
 
 A connection's page has four tabs, with **Enable** (or **Disable**) and **Delete** at the top.
 

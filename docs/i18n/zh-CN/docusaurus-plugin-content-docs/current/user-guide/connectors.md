@@ -29,7 +29,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 表单其余部分取决于类型。标有 `*` 的字段为必填。
 
-<GuideShot id="connectors-new" alt="New connector 抽屉，包含 Token、Name、Description 以及设置为 MQTT 的 Type，随后是 MQTT 字段：Broker URLs、Topic、设置为 Default (1) 的 QoS 和 Client ID。" />
+<GuideShot id="connectors-new" alt="New connector 抽屉，包含 ID、Name、Description 以及设置为 MQTT 的 Type，随后是 MQTT 字段：Broker URLs、Topic、设置为 Default (1) 的 QoS 和 Client ID。" />
 
 | 类型 | 设置 |
 | --- | --- |

@@ -20,7 +20,7 @@ Device types are covered in the [next chapter](/user-guide/device-types-and-prof
 
 Open **Devices** in the sidebar, then **Devices** under it.
 
-<GuideShot id="devices-list" alt="The Devices page. Buttons along the top right read Export CSV, Import, Bulk create and New device. Below is a table with the columns Status, ID, Name, Type, Description and Created. Twelve rows show Online, and the first row, Boiler room thermostat, shows a dash for its status. Every row's type is Building Pulse Thermostat. The footer reads 'Showing 1–13 of 13 results' with Prev and Next buttons." />
+<GuideShot id="devices-list" alt="The Devices page. Buttons along the top right read Export CSV, Import, Bulk create and New device. Below is a table with the columns Status, Name, Type, Description and Created. Twelve rows show Online, and the first row, Boiler room thermostat, shows a dash for its status. Every row's type is Building Pulse Thermostat. The footer reads 'Showing 1–13 of 13 results' with Prev and Next buttons." />
 
 The list shows 20 devices per page. Select a row to open that device's page. The columns are:
 
@@ -28,9 +28,9 @@ The list shows 20 devices per page. Select a row to open that device's page. The
   has reported recently. **Disconnected** means its connection reported that it went away.
   **Offline** means it has simply not been heard from for a while. A dash means nothing is
   known yet: the device has never reported, or you are not allowed to see its state.
-- **ID**: the device's unique ID in this tenant. It cannot change. The API, `dcctl` and
-  parts of this guide call it the **token**; it is the same value.
-- **Name**: a readable name. A disabled device has a **Disabled** badge next to its name.
+- **Name**: a readable name, with the device's **ID** under it. The ID is unique in this tenant
+  and cannot change. The API and `dcctl` call it the `token`; it is the same value. A disabled
+  device has a **Disabled** badge next to its name.
 - **Type**: the device type, in the colors and icon the type was given.
 - **Description** and **Created**.
 
@@ -82,7 +82,7 @@ about by its alias. See [Inbound integrations](/guides/inbound-integrations#alia
 
 **Bulk create** makes a batch of devices of the same type, numbered in sequence.
 
-<GuideShot id="devices-bulk" alt="The Bulk create devices panel. It has a Device type picker, Count set to 10 (1–1000) and Start index set to 1, a Token template of device-{n:04d}, a Name template of 'Device {n}', and an empty External ID template with the placeholder VIN-{random}. A Preview box lists device-0001 Device 1 to device-0003 Device 3, an ellipsis, and device-0010 Device 10. The Create 10 devices button is disabled, with the note 'Choose a device type.'" />
+<GuideShot id="devices-bulk" alt="The Bulk create devices panel. It has a Device type picker, Count set to 10 (1–1000) and Start index set to 1, an ID template of device-{n:04d}, a Name template of 'Device {n}', and an empty External ID template with the placeholder VIN-{random}. A Preview box lists device-0001 Device 1 to device-0003 Device 3, an ellipsis, and device-0010 Device 10. The Create 10 devices button is disabled, with the note 'Choose a device type.'" />
 
 - **Device type**: every device in the batch gets this type.
 - **Count**: how many devices to create, from 1 to 1000.
@@ -178,8 +178,8 @@ The full list of what disabling does, including configuration and alarms, is in
 ## What deleting a device does {#deleting-a-device}
 
 Deleting a device cannot be undone. The device, its credentials, aliases, attributes, group
-memberships and relationships are removed at once, and its token becomes free: you can create a
-new device with the same token. The new device starts with none of the old device's records:
+memberships and relationships are removed at once, and its ID becomes free: you can create a
+new device with the same ID. The new device starts with none of the old device's records:
 
 - **Live state, latest readings and position** are removed. Members of the new device's owner do
   not see the old device's last position or readings.
@@ -201,12 +201,12 @@ device's records can still be visible.
 
 Records left behind by deletes made before this version are handled too. A periodic check removes
 the live state of devices that no longer exist, and an update assignment made for an earlier
-device at the same token is not offered to the device that holds it now. Commands are cancelled
+device at the same ID is not offered to the device that holds it now. Commands are cancelled
 for deletes the message broker still retains when the upgraded service first starts, which covers
 the last few days. A command waiting from an older delete is cancelled instead of sent when it is
-older than the device that now holds its token.
+older than the device that now holds its ID.
 
-### When the device token can be used again {#reusing-a-deleted-device-token}
+### When the device ID can be used again {#reusing-a-deleted-device-token}
 
 After a device is deleted, ordinary reuse in the same tenant opens when a cleanup pass removes
 the deletion record. Creates, imports, bulk creates, and automatic registrations return
@@ -216,7 +216,7 @@ about 21 days by default. With strict MQTT delivery, the window starts after the
 that the MQTT queue has drained. Any retry time shown is an estimate based on cached retention.
 The refusal may omit that estimate.
 
-Use a different token for an immediate create. If you intend to reuse this exact token early,
+Use a different ID for an immediate create. If you intend to reuse this exact ID early,
 an operator with `device:write` can read `deletionGeneration` from `deviceTokenQuarantine`
 and pass it with `overrideQuarantine: true` to `createDevice`. With dcctl, run
 `dcctl device recover-token <token> --device-type <type-token> --deletion-generation <id>` with the instance and tenant sign-in
@@ -229,8 +229,8 @@ For a deleted certificate device, see [certificate recovery](../concepts/device-
   before deletion can still update the new device's OTA inventory. Recover the token only after
   the old device has stopped reporting.
 - A reading the platform accepted before the delete, but processed after it, can briefly bring
-  back the old device's live state. If no device holds the token, the periodic check removes it.
-  If a new device was created at the token, its first reading replaces it, and a reading of the
+  back the old device's live state. If no device holds the ID, the periodic check removes it.
+  If a new device was created at the ID, its first reading replaces it, and a reading of the
   old device is never applied to the new one.
 - Before re-sending a notification for an alarm, the platform checks that the alarm still exists.
   If that check fails, the notification is sent anyway, so an outage cannot silence a real alarm.
@@ -241,7 +241,7 @@ For a deleted certificate device, see [certificate recovery](../concepts/device-
 
 ## The device page
 
-Select a device in the list to open its page. The header shows the device's name, its token
+Select a device in the list to open its page. The header shows the device's name, its ID
 (with a copy button), its type and, when it is disabled, a **Disabled** badge. On the right are
 **Disable** (or **Enable**) and **Delete**. Deleting a device cannot be undone.
 
@@ -258,11 +258,11 @@ The summary starts with four readings and shows up to six recent activity items.
 
 ### Basic
 
-**Basic** holds the device's type, token, name and description.
+**Basic** holds the device's type, ID, name and description.
 
-<GuideShot id="device-detail-basic" alt="The device page for Lobby thermostat, token bp-therm-001, of type Building Pulse Thermostat. Disable and Delete buttons are at the top right. The tabs are Basic, Assignment, Facets, Connectivity, Events, Commands, Configuration, Updates, Credentials and Replacement. The Basic tab is open, with the Device type, a greyed-out Token field noting 'The device id; it cannot change.', Name and Description, and a Save changes button." />
+<GuideShot id="device-detail-basic" alt="The device page for Lobby thermostat, ID bp-therm-001, of type Building Pulse Thermostat. Disable and Delete buttons are at the top right. The tabs are Basic, Assignment, Facets, Connectivity, Events, Commands, Configuration, Updates, Credentials and Replacement. The Basic tab is open, with the Device type, a greyed-out ID field noting 'The device id; it cannot change.', Name and Description, and a Save changes button." />
 
-You can change the type, name and description, then choose **Save changes**. The token cannot
+You can change the type, name and description, then choose **Save changes**. The ID cannot
 change.
 
 ### Assignment
@@ -334,7 +334,7 @@ can narrow it:
   zone.
 - **Event types**: select one or more types, such as **Alert** or **Location**. **All types**
   clears the selection.
-- **Recorded against**: choose **Asset**, **Area**, **Customer** or **Group** and enter its token to
+- **Recorded against**: choose **Asset**, **Area**, **Customer** or **Group** and enter its ID to
   see only the events recorded while the device was assigned to that entity.
 
 Pages are read up to the moment you chose the range, so new events do not shift the rows while you

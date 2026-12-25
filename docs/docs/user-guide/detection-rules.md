@@ -43,10 +43,10 @@ built on the canvas opens on the canvas when you edit it.
 ## Authoring in the form
 
 The form is the quickest way to write a single rule. You fill in a name, an optional description, a
-token (the rule's permanent id), the **Rule type** and a **Severity**, then the fields that rule type
+ID (the rule's permanent id), the **Rule type** and a **Severity**, then the fields that rule type
 needs.
 
-<GuideShot id="rule-form-new" alt="The New detection rule drawer in Form mode. At the top, a Start from a preset box offers Device silent, Above threshold for a duration and Low battery. Below are the Name, Description and Token fields, Rule type set to Threshold, Severity set to none, an Enabled checkbox, a Scope to an entity group checkbox, and the Condition section." />
+<GuideShot id="rule-form-new" alt="The New detection rule drawer in Form mode. At the top, a Start from a preset box offers Device silent, Above threshold for a duration and Low battery. Below are the Name, Description and ID fields, Rule type set to Threshold, Severity set to none, an Enabled checkbox, a Scope to an entity group checkbox, and the Condition section." />
 
 The parts of the form, from top to bottom:
 

@@ -23,7 +23,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 列表 {#lists}
 
-每个列表分页显示该类别的实例，表格下方有 **Prev**（上一页）和 **Next**（下一页）。资产、客户和区域的列分别是 Token、Name、Type 和 Created。点击某一行即可打开。
+每个列表分页显示该类别的实例，表格下方有 **Prev**（上一页）和 **Next**（下一页）。资产、客户和区域的列分别是 Name（下方是 ID）、Type 和 Created。点击某一行即可打开。
 
 <GuideShot id="assets-list" alt="Assets 列表：五个资产，包括三台暖通空调机组及其两个部件，每个都有 ID、名称、HVAC Unit 类型和创建日期。右上角有“New asset”按钮。" />
 
@@ -47,13 +47,13 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 详情页 {#the-detail-page}
 
-打开某个实例即可看到它的详情页。页眉显示名称、令牌（带复制按钮）和类型。右上角是 **Delete**（删除）；它会要求确认，且删除无法撤销。如果仍有其他对象依赖该实例，控制台会显示服务器的拒绝原因。
+打开某个实例即可看到它的详情页。页眉显示名称、ID（带复制按钮）和类型。右上角是 **Delete**（删除）；它会要求确认，且删除无法撤销。如果仍有其他对象依赖该实例，控制台会显示服务器的拒绝原因。
 
-删除客户还会停用它的令牌：在此租户中不能再用同一令牌创建另一个客户。告警、命令、更新分配、共享仪表板和事件历史都通过令牌指向客户，并在客户删除后保留，因此使用该令牌的新客户会继承它们。请为新客户选择其他令牌。
+删除客户还会停用它的 ID：在此租户中不能再用同一 ID 创建另一个客户。告警、命令、更新分配、共享仪表板和事件历史都通过 ID 指向客户，并在客户删除后保留，因此使用该 ID 的新客户会继承它们。请为新客户选择其他 ID。
 
-**Basic**（基本信息）选项卡的表单与创建实例时相同。你可以修改类型、名称和描述，然后点击 **Save changes**（保存更改）。令牌可见但不可编辑。
+**Basic**（基本信息）选项卡的表单与创建实例时相同。你可以修改类型、名称和描述，然后点击 **Save changes**（保存更改）。ID 可见但不可编辑。
 
-<GuideShot id="asset-detail-basic" alt="HVAC Unit 1 的详情页，位于 Basic 选项卡：Asset type 为 HVAC Unit，只读的 Token 并附说明资产 ID 不可更改，以及 Name、Description 和“Save changes”按钮。Basic 旁边是 Facets、Hierarchy、Properties 和 Devices 选项卡。" />
+<GuideShot id="asset-detail-basic" alt="HVAC Unit 1 的详情页，位于 Basic 选项卡：Asset type 为 HVAC Unit，只读的 ID 并附说明资产 ID 不可更改，以及 Name、Description 和“Save changes”按钮。Basic 旁边是 Facets、Hierarchy、Properties 和 Devices 选项卡。" />
 
 每个资产、客户和区域还有一个 **Facets**（分面）选项卡，见[下文](#facets)。资产另有三个选项卡：Hierarchy、Properties 和 Devices。客户另有两个：Devices 和 Users。
 
@@ -74,7 +74,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ### 设备（资产）{#devices-assets}
 
-**Devices**（设备）选项卡列出分配给该资产的设备，这是设备分配关系的反向视图。点击令牌即可打开设备。要将设备分配给资产，请参阅[管理分配](/guides/managing-assignments)。
+**Devices**（设备）选项卡列出分配给该资产的设备，这是设备分配关系的反向视图。点击 ID 即可打开设备。要将设备分配给资产，请参阅[管理分配](/guides/managing-assignments)。
 
 <GuideShot id="asset-detail-devices" alt="HVAC Unit 1 的 Devices 选项卡，只有一台设备 bp-therm-001。" />
 
@@ -100,9 +100,9 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 类型 {#types}
 
-类型是对实例分类的模板。每个类型列表都有一个 Appearance 列（该类型使用的徽章）、令牌、描述和创建日期。
+类型是对实例分类的模板。每个类型列表都显示名称（以该类型的徽章呈现，下方是 ID）、描述和创建日期。
 
-<GuideShot id="area-types-list" alt="Area Types 列表，只有一个类型 Building，令牌为 bp-building。右上角有“New area type”按钮。" />
+<GuideShot id="area-types-list" alt="Area Types 列表，只有一个类型 Building，ID 为 bp-building。右上角有“New area type”按钮。" />
 
 类型的详情页有用于名称和描述的 **Basic** 选项卡，以及用于设置徽章图标和颜色的 **Appearance**（外观）选项卡。该类型的实例在任何位置显示时都会带上这枚徽章。
 
@@ -134,7 +134,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 分组也可以是**动态**的：它不是你手工维护的列表，而是一个已保存的筛选条件，每次读取时重新计算成员。你在 Browse 界面创建这类分组，参见[分组、分面与浏览](/user-guide/groups-facets-browse)。
 
-与删除客户一样，删除分组会停用其令牌：在此租户中不能再用同一令牌创建另一个分组。成员的访问权限可以仅限于某个分组，设备位于分组期间写入的记录也通过令牌指向该分组，因此使用该令牌的新分组会继承这些记录。请为新分组换一个令牌。
+与删除客户一样，删除分组会停用其 ID：在此租户中不能再用同一 ID 创建另一个分组。成员的访问权限可以仅限于某个分组，设备位于分组期间写入的记录也通过 ID 指向该分组，因此使用该 ID 的新分组会继承这些记录。请为新分组换一个 ID。
 
 ## 相关内容 {#related}
 

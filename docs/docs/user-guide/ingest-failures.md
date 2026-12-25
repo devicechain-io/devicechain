@@ -37,7 +37,7 @@ The chips above the table are the reasons. Each shows how many records of that r
 
 | Reason | What happened |
 | --- | --- |
-| **Unknown device** | No device has the token the sender named. Register the device, or correct the token it sends. |
+| **Unknown device** | No device has the ID the sender named. Register the device, or correct the ID it sends. |
 | **Credential rejected** | The credential the device presented was missing or wrong. Check the device's credential. |
 | **Not this gateway's device** | A gateway published for a device that is not assigned to it, or that does not exist. |
 | **Device disabled** | An existing failure record can show this reason if the device was disabled when the event arrived. |

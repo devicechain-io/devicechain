@@ -36,7 +36,7 @@ línea con la misma clave y el mismo secreto, y se presenta la primera vez que s
 antes cada dispositivo. Este capítulo es el lado de la consola. Cómo hace la petición el firmware y
 qué respuestas puede recibir está en [Autorregistro de dispositivos](/guides/device-self-registration).
 
-Abre **Conectar → Perfiles de aprovisionamiento**. La lista muestra el nombre, el token, el tipo de
+Abre **Conectar → Perfiles de aprovisionamiento**. La lista muestra el nombre, el ID, el tipo de
 dispositivo y la estrategia de cada perfil, cuántos dispositivos ha registrado (frente a su límite, si
 lo tiene) y su estado, con insignias para un perfil **Deshabilitado**, **Caducado** o marcado como
 **Rotación necesaria**.
@@ -106,11 +106,11 @@ dispositivo solo se acepta si su cadena llega a un ancla de confianza que hayas 
 credenciales y perfiles la usan, con insignias para un ancla **Deshabilitada**, **Caducada** o que
 **Caduca en N d**.
 
-<GuideShot id="trust-anchors-list" alt="La página Anclas de confianza. Su descripción dice que son las autoridades de certificación en las que este inquilino confía para avalar los certificados de cliente de sus dispositivos. Arriba a la derecha hay un botón Nueva ancla de confianza. La tabla tiene una fila: Acme device CA, token acme-device-ca, sujeto CN=Acme Device CA,O=Acme Properties, una fecha de caducidad, En uso 'Credenciales 0 · Perfiles 0' y una insignia verde Habilitada." />
+<GuideShot id="trust-anchors-list" alt="La página Anclas de confianza. Su descripción dice que son las autoridades de certificación en las que este inquilino confía para avalar los certificados de cliente de sus dispositivos. Arriba a la derecha hay un botón Nueva ancla de confianza. La tabla tiene una fila: Acme device CA, ID acme-device-ca, sujeto CN=Acme Device CA,O=Acme Properties, una fecha de caducidad, En uso 'Credenciales 0 · Perfiles 0' y una insignia verde Habilitada." />
 
 ### Añadir un ancla {#adding-an-anchor}
 
-Elige **Nueva ancla de confianza**, ponle un token y un nombre, y aporta el **Certificado de la CA
+Elige **Nueva ancla de confianza**, ponle un ID y un nombre, y aporta el **Certificado de la CA
 (PEM)**: pégalo o elige el archivo.
 
 - Aporta exactamente un certificado. Puede ser una raíz o una intermedia, si quieres confiar solo en
@@ -161,12 +161,11 @@ credencial de certificado sin ancla de confianza no puede autenticar; quítala y
 ## Perfiles de aprovisionamiento por certificado {#certificate-profiles}
 
 Un perfil cuyo **Se autentica mediante** es **Certificado** nombra un ancla de confianza en lugar de
-tener un secreto. No hay nada que emitir, mostrar ni rotar. El token del dispositivo se deriva de su
+tener un secreto. No hay nada que emitir, mostrar ni rotar. El ID del dispositivo se deriva de su
 certificado: `pv-` seguido del nombre común del certificado, que es el id externo del dispositivo.
 
 Esa regla se ve donde esperas un dispositivo para un perfil así. En el formulario del dispositivo,
-indica como **Id externo** el nombre común del certificado y deja el token vacío, o indica como token
-el valor derivado. Un dispositivo esperado para un perfil por certificado no puede cambiar después su
+indica como **Id externo** el nombre común del certificado, y como ID el valor derivado. Un dispositivo esperado para un perfil por certificado no puede cambiar después su
 id externo. Un inquilino puede tener hasta ocho perfiles por certificado.
 
 Abre un perfil por certificado y busca **Renovación de certificados**. Los miembros
@@ -191,7 +190,7 @@ Consulta los requisitos del certificado de reemplazo y la restricción para ancl
   dispositivo rechaza la siguiente conexión.
 - **El registro en la primera conexión funciona.** Un certificado que ninguna credencial fija, y que
   encadena con el ancla de confianza de un perfil de certificado habilitado con la estrategia **Permitir
-  dispositivos nuevos**, crea el dispositivo y le fija el certificado. El token del dispositivo se deriva
+  dispositivos nuevos**, crea el dispositivo y le fija el certificado. El ID del dispositivo se deriva
   de su nombre común, así que su client id se calcula a partir del certificado. Si un certificado
   encadena con las anclas de más de un perfil, gana el perfil cuyo ancla está más cerca del certificado,
   y un empate se rechaza. Los pasos y la regla del client id están en

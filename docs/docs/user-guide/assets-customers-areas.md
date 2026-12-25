@@ -31,7 +31,7 @@ For how these entities relate to devices and to each other, see the
 ## Lists
 
 Each list shows the family's instances in pages, with **Prev** and **Next** below the table. For
-assets, customers and areas, the columns are ID, Name, Type and Created. Click a row to open it.
+assets, customers and areas, the columns are Name (with the ID under it), Type and Created. Click a row to open it.
 
 <GuideShot id="assets-list" alt="The Assets list: five assets, three HVAC units and two of their components, each with an ID, a name, the HVAC Unit type and a creation date. A New asset button is at the top right." />
 
@@ -62,20 +62,20 @@ ID.
 
 ## The detail page
 
-Open an instance to see its detail page. The header shows the name, the token (with a copy
+Open an instance to see its detail page. The header shows the name, the ID (with a copy
 button) and the type. **Delete** is at the top right; it asks for confirmation, and a deletion
 cannot be undone. If something still depends on the instance, the console shows the server's
 refusal instead.
 
-Deleting a customer also retires its token: you cannot create another customer with the same token
+Deleting a customer also retires its ID: you cannot create another customer with the same ID
 in this tenant. Alarms, commands, update assignments, shared dashboards and event history name the
-customer by its token and stay after it is deleted, so a new customer at that token would inherit
-them. Choose a different token for the new customer.
+customer by its ID and stay after it is deleted, so a new customer at that ID would inherit
+them. Choose a different ID for the new customer.
 
 The **Basic** tab holds the same form you used to create the instance. You can change the type,
-name and description, then click **Save changes**. The token is shown but cannot be edited.
+name and description, then click **Save changes**. The ID is shown but cannot be edited.
 
-<GuideShot id="asset-detail-basic" alt="The detail page of HVAC Unit 1, on the Basic tab: Asset type HVAC Unit, a read-only Token with the note that the asset id cannot change, Name, Description and a Save changes button. Tabs for Facets, Hierarchy, Properties and Devices sit beside Basic." />
+<GuideShot id="asset-detail-basic" alt="The detail page of HVAC Unit 1, on the Basic tab: Asset type HVAC Unit, a read-only ID with the note that the asset id cannot change, Name, Description and a Save changes button. Tabs for Facets, Hierarchy, Properties and Devices sit beside Basic." />
 
 Every asset, customer and area also has a **Facets** tab, described [below](#facets). Assets have
 three more tabs: Hierarchy, Properties and Devices. Customers have two: Devices and Users.
@@ -104,7 +104,7 @@ asset carries no properties. You set up the contract on the asset type, as descr
 ### Devices (assets)
 
 The **Devices** tab lists the devices assigned to this asset, which is the reverse view of a device's
-assignment. Click a token to open the device. To assign a device to an asset, see
+assignment. Click an ID to open the device. To assign a device to an asset, see
 [managing assignments](/guides/managing-assignments).
 
 <GuideShot id="asset-detail-devices" alt="The Devices tab of HVAC Unit 1, with a single device, bp-therm-001." />
@@ -142,10 +142,10 @@ Browse and dynamic groups are covered in [Groups, facets and Browse](/user-guide
 
 ## Types
 
-Types are templates that classify instances. Each type list shows an Appearance column (the badge
-the type is drawn with), the token, a description and the creation date.
+Types are templates that classify instances. Each type list shows the name (in the badge
+the type is drawn with) and the ID under it, a description and the creation date.
 
-<GuideShot id="area-types-list" alt="The Area Types list with one type, Building, token bp-building. A New area type button is at the top right." />
+<GuideShot id="area-types-list" alt="The Area Types list with one type, Building, ID bp-building. A New area type button is at the top right." />
 
 A type's detail page has a **Basic** tab for its name and description and an **Appearance** tab for
 the icon and colors of its badge. The badge appears wherever an instance of that type is shown.
@@ -192,10 +192,10 @@ Groups can also be **dynamic**: instead of a list you maintain by hand, the grou
 whose members are worked out each time it is read. You create those on the Browse screen. See
 [Groups, facets and Browse](/user-guide/groups-facets-browse).
 
-Deleting a group retires its token, as deleting a customer does: you cannot create another group
-with the same token in this tenant. A member's access can be limited to a group, and the records
-written while a device was in it name the group by its token, so a new group at that token would
-inherit them. Choose a different token for the new group.
+Deleting a group retires its ID, as deleting a customer does: you cannot create another group
+with the same ID in this tenant. A member's access can be limited to a group, and the records
+written while a device was in it name the group by its ID, so a new group at that ID would
+inherit them. Choose a different ID for the new group.
 
 ## Related
 

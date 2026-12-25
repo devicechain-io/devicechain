@@ -75,7 +75,7 @@ Things to expect:
 
 **Export CSV** saves every alarm that matches the current filters, not just the page you are
 looking at, up to 10,000 rows. If more alarms match, the console says the export stopped at the
-limit, and you narrow the filters to get the rest. The file holds each alarm's token, severity,
+limit, and you narrow the filters to get the rest. The file holds each alarm's ID, severity,
 status, whether it is acknowledged, originator, alarm key, metric, value, and the raised and
 cleared times.
 

@@ -17,7 +17,7 @@ Geofences are under **Organization → Areas → Geofences** in the sidebar.
 
 ## The geofence list
 
-The list shows each fence's token, name, number of corners and creation date. Click a row to open
+The list shows each fence's name and ID, number of corners and creation date. Click a row to open
 the fence.
 
 <GuideShot id="geofences-list" alt="The Geofences list with one fence, acme-campus, named Acme campus perimeter, with 4 corners. A New geofence button is at the top right." />
@@ -32,7 +32,7 @@ Click **New geofence**. The drawer asks for:
 - **Name** and **Description**: free text you can change at any time.
 - **Boundary**: the shape, drawn on the map.
 
-<GuideShot id="geofences-new" alt="The New geofence drawer: Token, Name and Description fields above a Boundary map of Europe and Africa. Under the map, a counter reads 0 of 511 corners, with Undo last point and Clear all points buttons, and a collapsed Basemap section." />
+<GuideShot id="geofences-new" alt="The New geofence drawer: ID, Name and Description fields above a Boundary map of Europe and Africa. Under the map, a counter reads 0 of 511 corners, with Undo last point and Clear all points buttons, and a collapsed Basemap section." />
 
 To draw the boundary:
 
@@ -65,10 +65,10 @@ continents and borders only. Drawing still works, and the coordinates you place 
 
 ## Editing a fence
 
-Open a fence to see its detail page. The **Basic** tab shows the token (read-only), the name, the
+Open a fence to see its detail page. The **Basic** tab shows the ID (read-only), the name, the
 description and the boundary on the map.
 
-<GuideShot id="geofence-detail" alt="The detail page of the Acme campus perimeter fence, on the Basic tab. The read-only Token, the Name and the Description are above a street map of downtown Chicago, with the fence's outline, its top corners and the handles on its edges drawn on it." />
+<GuideShot id="geofence-detail" alt="The detail page of the Acme campus perimeter fence, on the Basic tab. The read-only ID, the Name and the Description are above a street map of downtown Chicago, with the fence's outline, its top corners and the handles on its edges drawn on it." />
 
 On the map, you can:
 
@@ -77,7 +77,7 @@ On the map, you can:
 - click the small handle in the middle of an edge to add a corner there.
 
 Click **Save changes** to apply your edits. **Delete** at the top right removes the fence after you
-confirm. A deletion cannot be undone. A rule that still names the deleted fence's token can no
+confirm. A deletion cannot be undone. A rule that still names the deleted fence's ID can no
 longer evaluate it and reports evaluation errors; see
 [unknown or missing fences](/concepts/geofencing#unknown-fence).
 
@@ -103,7 +103,7 @@ and the fence's current shape is drawn dashed behind it, so you can compare them
 The History map uses the same basemap as the Basic tab (your browser override, then the tenant basemap, and the built-in world map without tiles when neither supplies one), so the past is not shown on a different map.
 
 If the fence did not exist at the version you pick, the tab says so: it was created later, or a
-fence with this token was deleted and the token reused.
+fence with this ID was deleted and the ID reused.
 
 ## Permissions
 

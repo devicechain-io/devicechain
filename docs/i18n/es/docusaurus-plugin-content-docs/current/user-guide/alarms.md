@@ -80,7 +80,7 @@ Qué esperar:
 **Exportar CSV** guarda todas las alarmas que coinciden con los filtros actuales, no solo la página
 que estás viendo, hasta 10.000 filas. Si coinciden más alarmas, la consola indica que la exportación
 se detuvo en el límite, y acotas los filtros para obtener el resto. El archivo contiene, para cada
-alarma, su token, severidad, estado, si está reconocida, originador, clave de alarma, métrica, valor
+alarma, su ID, severidad, estado, si está reconocida, originador, clave de alarma, métrica, valor
 y las horas en que se generó y se despejó.
 
 ## Relacionado

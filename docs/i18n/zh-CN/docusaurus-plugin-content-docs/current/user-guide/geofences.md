@@ -13,7 +13,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 围栏列表 {#the-geofence-list}
 
-列表显示每个围栏的令牌、名称、角点数量和创建日期。点击某一行即可打开该围栏。
+列表显示每个围栏的名称和 ID、角点数量和创建日期。点击某一行即可打开该围栏。
 
 <GuideShot id="geofences-list" alt="Geofences 列表，只有一个围栏 acme-campus，名称为 Acme campus perimeter，有 4 个角点。右上角有“New geofence”按钮。" />
 
@@ -25,7 +25,7 @@ import GuideShot from '@site/src/components/GuideShot';
 - **Name**（名称）和 **Description**（描述）：自由文本，可随时修改。
 - **Boundary**（边界）：在地图上绘制的形状。
 
-<GuideShot id="geofences-new" alt="New geofence 抽屉：Token、Name 和 Description 字段位于覆盖欧洲和非洲的 Boundary 地图上方。地图下方的计数器显示 0 of 511 corners，旁边有 Undo last point 和 Clear all points 按钮，以及一个折叠的 Basemap 区域。" />
+<GuideShot id="geofences-new" alt="New geofence 抽屉：ID、Name 和 Description 字段位于覆盖欧洲和非洲的 Boundary 地图上方。地图下方的计数器显示 0 of 511 corners，旁边有 Undo last point 和 Clear all points 按钮，以及一个折叠的 Basemap 区域。" />
 
 绘制边界的步骤：
 
@@ -46,9 +46,9 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 编辑围栏 {#editing-a-fence}
 
-打开围栏即可看到它的详情页。**Basic**（基本信息）选项卡显示令牌（只读）、名称、描述以及地图上的边界。
+打开围栏即可看到它的详情页。**Basic**（基本信息）选项卡显示 ID（只读）、名称、描述以及地图上的边界。
 
-<GuideShot id="geofence-detail" alt="Acme campus perimeter 围栏的详情页，位于 Basic 选项卡。只读的 Token、Name 和 Description 位于芝加哥市中心街道地图上方，地图上绘有围栏轮廓、其上方两个角点以及边上的控制柄。" />
+<GuideShot id="geofence-detail" alt="Acme campus perimeter 围栏的详情页，位于 Basic 选项卡。只读的 ID、Name 和 Description 位于芝加哥市中心街道地图上方，地图上绘有围栏轮廓、其上方两个角点以及边上的控制柄。" />
 
 在地图上你可以：
 
@@ -56,7 +56,7 @@ import GuideShot from '@site/src/components/GuideShot';
 - 按住 Alt 点击角点以移除它，或
 - 点击边中间的小控制柄，在该处添加角点。
 
-点击 **Save changes**（保存更改）应用修改。右上角的 **Delete**（删除）在你确认后删除围栏，且删除无法撤销。仍引用已删除围栏令牌的规则将无法再对其求值，并会报告求值错误；参见[未知或缺失的围栏](/concepts/geofencing#unknown-fence)。
+点击 **Save changes**（保存更改）应用修改。右上角的 **Delete**（删除）在你确认后删除围栏，且删除无法撤销。仍引用已删除围栏 ID 的规则将无法再对其求值，并会报告求值错误；参见[未知或缺失的围栏](/concepts/geofencing#unknown-fence)。
 
 如果围栏使用了此编辑器无法绘制的形状，控制台会提示。该围栏会完整保存并继续生效，只是无法在这里编辑。请保持原样，不要重新创建。
 
@@ -72,7 +72,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 History 地图使用与 Basic 标签页相同的底图（先用浏览器覆盖设置，再用租户底图，二者都没有时使用不带瓦片的内置世界地图），因此过去的形状不会显示在另一张地图上。
 
-如果围栏在你选择的版本上不存在，选项卡会说明：它是后来才创建的，或者带有该令牌的围栏曾被删除，令牌随后被重用。
+如果围栏在你选择的版本上不存在，选项卡会说明：它是后来才创建的，或者带有该 ID 的围栏曾被删除，ID 随后被重用。
 
 ## 权限 {#permissions}
 

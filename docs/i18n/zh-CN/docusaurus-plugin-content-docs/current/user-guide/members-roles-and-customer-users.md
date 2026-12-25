@@ -103,7 +103,7 @@ sidebar_position: 19
 
 {/* TODO(screenshot): roles-list, the Roles page with platform and tenant roles. */}
 
-选择 **New role**（新建角色）来定义一个角色。为它设置令牌（之后不可更改）、名称和描述，然后从清单中选择其 **Authorities**（权限项）。清单按权限项作用的领域分组，因此 `device:read` 和 `device:write` 一起位于 `device` 之下。`*` 授予全部租户权限项，包括后续版本中新增的权限项。
+选择 **New role**（新建角色）来定义一个角色。为它设置 ID（之后不可更改）、名称和描述，然后从清单中选择其 **Authorities**（权限项）。清单按权限项作用的领域分组，因此 `device:read` 和 `device:write` 一起位于 `device` 之下。`*` 授予全部租户权限项，包括后续版本中新增的权限项。
 
 {/* TODO(screenshot): role-detail, a tenant role with the grouped authority checklist. */}
 
@@ -142,7 +142,7 @@ sidebar_position: 19
 
 其他一切，从设备配置文件和规则到连接器、审计和设置，都不在他们的侧边栏中；通过地址直接打开此类页面会把他们带回主页。无论其角色如何，服务器都会拒绝他们执行这些操作，因此即使角色对员工而言允许修改配置，客户用户也无法修改你的配置。他们也看不到设备的分配、分面或存储的配置。
 
-右上角的租户标识显示他们所限定的范围及其角色，例如 **Acme · viewer** 或 **Acme, North wing · viewer**（先是其客户和组的名称，然后是角色的令牌）。
+右上角的租户标识显示他们所限定的范围及其角色，例如 **Acme · viewer** 或 **Acme, North wing · viewer**（先是其客户和组的名称，然后是角色的 ID）。
 
 要允许客户用户发送命令，请授予其包含 `command:write` 的角色。之后他们可以向自己能看到的设备发送命令，向其他任何设备发送都会被拒绝。
 

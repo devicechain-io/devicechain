@@ -164,7 +164,7 @@ que hay que hacer cuando un secreto se ha filtrado.
 ## Deshabilitar y eliminar {#disabling-and-deleting}
 
 **Deshabilitar** impide que la cuenta obtenga tokens nuevos, tras confirmarlo; **Habilitar** se
-lo vuelve a permitir. **Eliminar** borra la cuenta y todos sus secretos. Su token se puede reutilizar para una
+lo vuelve a permitir. **Eliminar** borra la cuenta y todos sus secretos. Su ID se puede reutilizar para una
 cuenta nueva, que recibe un ID de cliente nuevo, así que un secreto antiguo nunca funciona con
 ella.
 

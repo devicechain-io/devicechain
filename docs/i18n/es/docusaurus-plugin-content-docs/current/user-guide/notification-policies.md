@@ -18,7 +18,7 @@ permiso para escribir notificaciones; sin él, la política se abre en solo lect
 
 ## La lista de políticas
 
-La lista muestra el token de cada política, su nombre, si está habilitada, cuántas reglas de
+La lista muestra el nombre y el ID de cada política, si está habilitada, cuántas reglas de
 enrutamiento tiene y sus horas de silencio. La columna **Horas de silencio** muestra la zona horaria
 en la que se leen las horas de silencio de la política, o un guion si no tiene. Haz clic en una fila
 para abrir la política.

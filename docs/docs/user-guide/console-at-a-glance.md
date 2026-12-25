@@ -38,7 +38,7 @@ The demo runs in the browser tab for up to 20 minutes. After a reload, choose **
 
 ## Search and narrow screens {#search-and-narrow-screens}
 
-Open the search button in the header or press Ctrl+K or ⌘K. Search for a page or a resource by name or token. Use the arrow keys and Enter to open a result. Search follows your access and returns up to four results per resource kind. The palette also offers theme switching and creation shortcuts when you have the relevant write permission.
+Open the search button in the header or press Ctrl+K or ⌘K. Search for a page or a resource by name or ID. Use the arrow keys and Enter to open a result. Search follows your access and returns up to four results per resource kind. The palette also offers theme switching and creation shortcuts when you have the relevant write permission.
 
 On a phone, use the list filters button to see the active filters and the dashboard actions menu to reach board actions. Wide tables can scroll within the page.
 
@@ -85,7 +85,7 @@ page, such as one device, a link on the right takes you back to the list.
 
 At the far right, the tenant chip shows the name of the current tenant. Select the ID underneath to copy it. If the tenant has no name, the chip shows its copyable ID.
 
-<GuideShot id="console-tenant-chip" alt="The tenant chip: a small card with a building icon, the tenant name 'acme (sim)' and, below it, the token 'sim-acme' in a monospace font." />
+<GuideShot id="console-tenant-chip" alt="The tenant chip: a small card with a building icon, the tenant name 'acme (sim)' and, below it, the ID 'sim-acme' in a monospace font." />
 
 If your tenant has uploaded a logo, the chip shows the logo in place of the building icon.
 If your access is limited to some of the tenant's customers, the chip also shows those customers and your role, for example **Acme · viewer**.

@@ -27,13 +27,13 @@ import GuideShot from '@site/src/components/GuideShot';
 - **Available**（可用）：内容已存储并通过校验，因此制品可以分配。
 - **Retired**（已停用）：制品已不再用于新的分配。其元数据和内容保留。
 
-**Any trust**（任意信任状态）和 **Any state**（任意状态）选择器会筛选整个目录。**Filter this page…**（筛选本页）框则不同：它只缩小已加载页面的范围，按名称、版本、部件、令牌或摘要匹配。要查看更多，请使用 **Next**（下一页）。
+**Any trust**（任意信任状态）和 **Any state**（任意状态）选择器会筛选整个目录。**Filter this page…**（筛选本页）框则不同：它只缩小已加载页面的范围，按名称、版本、部件、ID 或摘要匹配。要查看更多，请使用 **Next**（下一页）。
 
 ### 添加制品 {#adding-an-artifact}
 
 点击 **New artifact**（新建制品）。你从文件开始，其余由控制台一步完成：在浏览器中计算文件的大小和 SHA-256，声明制品，并上传内容。
 
-<GuideShot id="updates-artifact-new" alt="New artifact 抽屉。有“Choose file”按钮并附说明 Largest accepted: 512 MiB，然后是 Kind、Name、Version、Component、Token、Compatible device profiles 和 Media type 字段。" />
+<GuideShot id="updates-artifact-new" alt="New artifact 抽屉。有“Choose file”按钮并附说明 Largest accepted: 512 MiB，然后是 Kind、Name、Version、Component、ID、Compatible device profiles 和 Media type 字段。" />
 
 1. 点击 **Choose file**（选择文件）。按钮下方显示你的实例接受的最大文件；更大的文件在发送任何内容之前就会被拒绝。
 2. 选择 **Kind**（类型）：Firmware、Software 或 Configuration。
@@ -49,7 +49,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ### 制品页面 {#the-artifact-page}
 
-打开制品即可看到它的页面。页眉显示名称和版本、令牌，以及其信任状态、状态和类型的徽章。**Retire**（停用）在你确认后将制品从新的分配中撤下。停用无法撤销。
+打开制品即可看到它的页面。页眉显示名称和版本、ID，以及其信任状态、状态和类型的徽章。**Retire**（停用）在你确认后将制品从新的分配中撤下。停用无法撤销。
 
 <GuideShot id="updates-artifact-signed" alt="Thermostat firmware 2.4.0 的页面，带有 Signed、Available 和 FIRMWARE 徽章以及 Retire 按钮。Details 面板列出部件、版本、大小、媒体类型、摘要、声明时间和最后更改时间、兼容的配置文件 bp-thermostat-profile，以及记录的 notes、source 和 uploadedBy 条目。其下的 Signatures and trust 面板显示 Signed 徽章和一个来自 Acme release signing key 的签名。" />
 

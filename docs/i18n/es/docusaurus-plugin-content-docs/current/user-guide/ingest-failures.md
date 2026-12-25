@@ -37,7 +37,7 @@ Las etiquetas sobre la tabla son los motivos. Cada una muestra cuántos registro
 
 | Motivo | Qué ocurrió |
 | --- | --- |
-| **Dispositivo desconocido** | Ningún dispositivo tiene el token que nombró el emisor. Registra el dispositivo o corrige el token que envía. |
+| **Dispositivo desconocido** | Ningún dispositivo tiene el ID que nombró el emisor. Registra el dispositivo o corrige el ID que envía. |
 | **Credencial rechazada** | La credencial que presentó el dispositivo faltaba o era incorrecta. Revisa la credencial del dispositivo. |
 | **No es dispositivo de esta pasarela** | Una pasarela publicó para un dispositivo que no tiene asignado o que no existe. |
 | **Dispositivo deshabilitado** | Un registro de fallo existente puede mostrar este motivo si el dispositivo estaba deshabilitado cuando llegó el evento. |

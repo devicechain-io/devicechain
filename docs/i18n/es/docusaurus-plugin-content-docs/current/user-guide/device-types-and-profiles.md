@@ -26,9 +26,9 @@ Para las ideas detrás de estas pantallas, consulta [Modelo de dominio](../conce
 
 ## Tipos de dispositivo
 
-Abre **Dispositivos** en la barra lateral y luego **Tipos de dispositivo**. La lista muestra la
-apariencia, el token, la descripción y la fecha de creación de cada tipo.
-**Nuevo tipo de dispositivo** crea uno: dale un token, un nombre y, si quieres, una descripción y
+Abre **Dispositivos** en la barra lateral y luego **Tipos de dispositivo**. La lista muestra el
+nombre en su insignia, el ID, la descripción y la fecha de creación de cada tipo.
+**Nuevo tipo de dispositivo** crea uno: dale un ID, un nombre y, si quieres, una descripción y
 una ventana de mantenimiento.
 
 Selecciona un tipo para abrirlo. Su página tiene cuatro pestañas: **Básico**, **Identidad**,
@@ -45,7 +45,7 @@ ventana. Déjala vacía para enviarlos de inmediato. Las ventanas de mantenimien
 
 **Identidad** registra el **Fabricante** y el **Modelo** del dispositivo físico.
 
-<GuideShot id="device-type-identity" alt="La página del tipo de dispositivo Building Pulse Thermostat, token bp-thermostat, con las pestañas Básico, Identidad, Apariencia y Perfil. La pestaña Identidad está abierta. Su explicación dice que el fabricante y el modelo son facetas de descubrimiento para filtrar y agrupar. Debajo están los campos Fabricante y Modelo vacíos, con los ejemplos Acme Corp y TS-100, y un botón Guardar identidad desactivado." />
+<GuideShot id="device-type-identity" alt="La página del tipo de dispositivo Building Pulse Thermostat, ID bp-thermostat, con las pestañas Básico, Identidad, Apariencia y Perfil. La pestaña Identidad está abierta. Su explicación dice que el fabricante y el modelo son facetas de descubrimiento para filtrar y agrupar. Debajo están los campos Fabricante y Modelo vacíos, con los ejemplos Acme Corp y TS-100, y un botón Guardar identidad desactivado." />
 
 Los dos sirven para filtrar y agrupar dispositivos, así que los campos sugieren valores que ya se
 usan. Elige un valor existente siempre que puedas, para mantenerlos coherentes, o escribe uno
@@ -82,8 +82,8 @@ Para corregirlo, vincula un perfil existente o elige **Crear un perfil para este
 ## Perfiles de dispositivo
 
 Abre **Dispositivos** en la barra lateral y luego **Perfiles de dispositivo**. La lista muestra el
-token, la categoría, cuántos tipos de dispositivo lo usan, la descripción y la fecha de creación de cada perfil.
-**Nuevo perfil de dispositivo** crea uno, con un token, un nombre, una **Categoría** (una clase
+nombre y el ID, la categoría, cuántos tipos de dispositivo lo usan, la descripción y la fecha de creación de cada perfil.
+**Nuevo perfil de dispositivo** crea uno, con un ID, un nombre, una **Categoría** (una clase
 funcional como termostato o contador) y una descripción.
 
 Selecciona un perfil para abrirlo. Sus pestañas son **Básico**, **Métricas**, **Comandos**,
@@ -102,13 +102,13 @@ llega a los dispositivos cuando publicas el perfil. Consulta
 
 **Métricas** enumera las mediciones tipadas que envía un dispositivo de este perfil.
 
-<GuideShot id="profile-metrics" alt="La página del perfil Building Pulse Thermostat Profile, token bp-thermostat-profile, con las pestañas Básico, Métricas, Comandos, Configuración, Reglas de detección, Estado de reglas y Versiones. La pestaña Métricas está abierta con un botón Nueva métrica. Una tabla enumera co2 (DOUBLE, ppm), setpoint (DOUBLE, C), humidity (DOUBLE, %) y temperature (DOUBLE, C), cada una con botones para editar y eliminar." />
+<GuideShot id="profile-metrics" alt="La página del perfil Building Pulse Thermostat Profile, ID bp-thermostat-profile, con las pestañas Básico, Métricas, Comandos, Configuración, Reglas de detección, Estado de reglas y Versiones. La pestaña Métricas está abierta con un botón Nueva métrica. Una tabla enumera co2 (DOUBLE, ppm), setpoint (DOUBLE, C), humidity (DOUBLE, %) y temperature (DOUBLE, C), cada una con botones para editar y eliminar." />
 
 Elige **Nueva métrica** para añadir una, o edita una fila para cambiarla. Una métrica tiene:
 
 - una **Clave de la métrica**: el nombre que llevan las mediciones del dispositivo, como
   `temperature`;
-- un token y un **Tipo de datos**: Double, Integer, Boolean o String. Una métrica String conserva la lectura de texto de un dispositivo (como `"heating"`) en su historial y en sus últimas lecturas; nunca se grafica ni se agrega, y las reglas de detección no la leen. El token es un identificador de la métrica, distinto de su clave, y solo admite letras, dígitos, `-` y `_`. Para una clave como `battery.voltage`, usa un token como `battery-voltage`; la clave conserva su punto;
+- un ID y un **Tipo de datos**: Double, Integer, Boolean o String. Una métrica String conserva la lectura de texto de un dispositivo (como `"heating"`) en su historial y en sus últimas lecturas; nunca se grafica ni se agrega, y las reglas de detección no la leen. El ID es un identificador de la métrica, distinto de su clave, y solo admite letras, dígitos, `-` y `_`. Para una clave como `battery.voltage`, usa un ID como `battery-voltage`; la clave conserva su punto;
 - una **Unidad**, escrita en UCUM, como `Cel`;
 - un **Mín.** y un **Máx.** opcionales, que se muestran como rango;
 - un nombre y una descripción.
@@ -212,7 +212,7 @@ entrada ausente como desconocida, no como inactiva.
 Cada fila de versión tiene un botón **Thing Model de WoT**. Descarga esa versión como un Thing
 Model de W3C Web of Things: un archivo JSON-LD estándar que describe las métricas del perfil como
 propiedades y sus comandos como acciones. Puedes entregarlo a herramientas que entiendan Web of
-Things. El archivo se nombra con el token del perfil y la versión, por ejemplo
+Things. El archivo se nombra con el ID del perfil y la versión, por ejemplo
 `bp-thermostat-profile.v2.tm.jsonld`.
 
 Si una versión usa algo que un Thing Model no puede expresar, la descarga falla con un mensaje que

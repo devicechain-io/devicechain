@@ -18,7 +18,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 设备类型 {#device-types}
 
-在侧边栏中打开 **Devices**（设备），再打开 **Device Types**（设备类型）。列表显示每个类型的外观、令牌、描述和创建日期。**New device type**（新建设备类型）用于创建类型：填写令牌和名称，也可以再填写描述和维护窗口。
+在侧边栏中打开 **Devices**（设备），再打开 **Device Types**（设备类型）。列表显示每个类型的名称（以徽章呈现）、ID、描述和创建日期。**New device type**（新建设备类型）用于创建类型：填写 ID 和名称，也可以再填写描述和维护窗口。
 
 选择某个类型即可打开它。它的页面有四个选项卡：**Basic**、**Identity**、**Appearance** 和 **Profile**。
 
@@ -30,7 +30,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **Identity**（标识）记录实体设备的 **Manufacturer**（制造商）和 **Model**（型号）。
 
-<GuideShot id="device-type-identity" alt="设备类型 Building Pulse Thermostat 的页面，令牌 bp-thermostat，选项卡为 Basic、Identity、Appearance 和 Profile。Identity 选项卡已打开。说明文字指出制造商和型号是用于筛选和分组的发现分面。下方是空的 Manufacturer 和 Model 输入框，示例值分别为 Acme Corp 和 TS-100，以及不可用的 Save identity 按钮。" />
+<GuideShot id="device-type-identity" alt="设备类型 Building Pulse Thermostat 的页面，ID bp-thermostat，选项卡为 Basic、Identity、Appearance 和 Profile。Identity 选项卡已打开。说明文字指出制造商和型号是用于筛选和分组的发现分面。下方是空的 Manufacturer 和 Model 输入框，示例值分别为 Acme Corp 和 TS-100，以及不可用的 Save identity 按钮。" />
 
 两者都用于筛选和分组设备，因此输入框会建议已经在用的值。请尽量选择已有的值以保持一致，也可以输入新值。然后选择 **Save identity**（保存标识）。
 
@@ -46,7 +46,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **Profile**（配置文件）显示该类型使用的设备配置文件。
 
-<GuideShot id="device-type-profile" alt="Profile 选项卡。说明文字为“A profile is the reusable capability contract — metrics, commands, and alarm rules — that this device type adopts. Authoring lives on the profile; here you choose which one this type uses.”。一张卡片显示已关联的配置文件 Building Pulse Thermostat Profile，令牌 bp-thermostat-profile，Category: sensor，带 Change 和 Detach 按钮以及“Author this profile”链接。" />
+<GuideShot id="device-type-profile" alt="Profile 选项卡。说明文字为“A profile is the reusable capability contract — metrics, commands, and alarm rules — that this device type adopts. Authoring lives on the profile; here you choose which one this type uses.”。一张卡片显示已关联的配置文件 Building Pulse Thermostat Profile，ID bp-thermostat-profile，Category: sensor，带 Change 和 Detach 按钮以及“Author this profile”链接。" />
 
 - **Author this profile**（编写此配置文件）会打开配置文件，在其中进行编辑。
 - **Change**（更换）用于关联另一个配置文件。
@@ -58,7 +58,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 设备配置文件 {#device-profiles}
 
-在侧边栏中打开 **Devices**，再打开 **Device Profiles**（设备配置文件）。列表显示每个配置文件的令牌、类别、使用它的设备类型数量、描述和创建日期。**New device profile**（新建设备配置文件）用于创建配置文件，需要填写令牌、名称、**Category**（类别，即功能分类，如恒温器或电表）和描述。
+在侧边栏中打开 **Devices**，再打开 **Device Profiles**（设备配置文件）。列表显示每个配置文件的名称和 ID、类别、使用它的设备类型数量、描述和创建日期。**New device profile**（新建设备配置文件）用于创建配置文件，需要填写 ID、名称、**Category**（类别，即功能分类，如恒温器或电表）和描述。
 
 选择某个配置文件即可打开它。它的选项卡为 **Basic**、**Metrics**、**Commands**、**Configuration**、**Decoder**（解码器）、**Detection Rules**（检测规则）、**Rule Health**（规则健康状况）和 **Versions**。检测规则和规则健康状况见其单独的章节。
 
@@ -70,12 +70,12 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **Metrics**（指标）列出该配置文件的设备上报的带类型的测量值。
 
-<GuideShot id="profile-metrics" alt="设备配置文件 Building Pulse Thermostat Profile 的页面，令牌 bp-thermostat-profile，选项卡为 Basic、Metrics、Commands、Configuration、Detection Rules、Rule Health 和 Versions。Metrics 选项卡已打开，带有 New metric 按钮。表格的列为 Key、Type、Unit、Range 和 Actions，列出 co2（DOUBLE，ppm）、setpoint（DOUBLE，C）、humidity（DOUBLE，%）和 temperature（DOUBLE，C），每行都有 Edit 和删除按钮。" />
+<GuideShot id="profile-metrics" alt="设备配置文件 Building Pulse Thermostat Profile 的页面，ID bp-thermostat-profile，选项卡为 Basic、Metrics、Commands、Configuration、Detection Rules、Rule Health 和 Versions。Metrics 选项卡已打开，带有 New metric 按钮。表格的列为 Key、Type、Unit、Range 和 Actions，列出 co2（DOUBLE，ppm）、setpoint（DOUBLE，C）、humidity（DOUBLE，%）和 temperature（DOUBLE，C），每行都有 Edit 和删除按钮。" />
 
 选择 **New metric**（新建指标）添加指标，或选择某一行的 **Edit**（编辑）进行修改。一个指标包含：
 
 - **Metric key**（指标键）：设备的测量值携带的名称，例如 `temperature`；
-- 令牌和 **Data type**（数据类型）：Double、Integer、Boolean 或 String。String 指标会把设备的文本读数（例如 `"heating"`）保存在其历史和最新读数中；它绝不会被绘图或聚合，检测规则也不会读取它。令牌是指标的标识，与指标键相互独立，只能使用字母、数字、`-` 和 `_`。对于 `battery.voltage` 这样的键，令牌可以用 `battery-voltage`；键本身保留点号；
+- ID 和 **Data type**（数据类型）：Double、Integer、Boolean 或 String。String 指标会把设备的文本读数（例如 `"heating"`）保存在其历史和最新读数中；它绝不会被绘图或聚合，检测规则也不会读取它。ID 是指标的标识，与指标键相互独立，只能使用字母、数字、`-` 和 `_`。对于 `battery.voltage` 这样的键，ID 可以用 `battery-voltage`；键本身保留点号；
 - **Unit**（单位），使用 UCUM 书写，例如 `Cel`；
 - 可选的 **Min**（最小值）和 **Max**（最大值），显示在 **Range**（范围）列中；
 - 名称和描述。
@@ -90,7 +90,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 选择 **New command**（新建命令）添加命令。
 
-<GuideShot id="profile-command-new" alt="New command 面板。包含示例为 set_point 的 Command key 输入框、带重新生成按钮的 Token 输入框、Name 和 Description 输入框、设为 Normal 的 Impact 选择器（提示“Disruptive and destructive commands wait for the device type's maintenance window; normal commands are never held.”）、带示例 JSON 数组的 Parameter schema 框，以及 Create command 按钮。" />
+<GuideShot id="profile-command-new" alt="New command 面板。包含示例为 set_point 的 Command key 输入框、带重新生成按钮的 ID 输入框、Name 和 Description 输入框、设为 Normal 的 Impact 选择器（提示“Disruptive and destructive commands wait for the device type's maintenance window; normal commands are never held.”）、带示例 JSON 数组的 Parameter schema 框，以及 Create command 按钮。" />
 
 - **Command key**（命令键）：设备接受的命令，例如 `set_point`。
 - **ID**、**Name** 和 **Description**。
@@ -141,7 +141,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ### 下载 Thing Model {#downloading-a-thing-model}
 
-每个版本行都有一个 **WoT Thing Model** 按钮。它会把该版本下载为 W3C Web of Things 的 Thing Model：这是一个标准的 JSON-LD 文件，把配置文件的指标描述为属性，把命令描述为动作。你可以把它交给理解 Web of Things 的工具。文件以配置文件令牌和版本命名，例如 `bp-thermostat-profile.v2.tm.jsonld`。
+每个版本行都有一个 **WoT Thing Model** 按钮。它会把该版本下载为 W3C Web of Things 的 Thing Model：这是一个标准的 JSON-LD 文件，把配置文件的指标描述为属性，把命令描述为动作。你可以把它交给理解 Web of Things 的工具。文件以配置文件 ID 和版本命名，例如 `bp-thermostat-profile.v2.tm.jsonld`。
 
 如果某个版本使用了 Thing Model 无法表达的内容，下载会失败，并给出指明该版本的消息。导出包含哪些内容，以及何时会被拒绝，参见[将配置文件导出为 W3C Thing Model](/concepts/domain-model#wot-thing-model)。
 

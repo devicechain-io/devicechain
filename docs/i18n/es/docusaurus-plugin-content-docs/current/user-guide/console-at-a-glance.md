@@ -40,7 +40,7 @@ La demostración se ejecuta en la pestaña del navegador durante un máximo de 2
 
 ## Búsqueda y pantallas estrechas {#search-and-narrow-screens}
 
-Abre el botón de búsqueda de la cabecera o pulsa Ctrl+K o ⌘K. Busca una página o un recurso por nombre o token. Usa las flechas y pulsa Intro para abrir un resultado. La búsqueda respeta tu acceso y devuelve hasta cuatro resultados por tipo de recurso. También permite cambiar de tema y ofrece atajos de creación si tienes el permiso de escritura correspondiente.
+Abre el botón de búsqueda de la cabecera o pulsa Ctrl+K o ⌘K. Busca una página o un recurso por nombre o ID. Usa las flechas y pulsa Intro para abrir un resultado. La búsqueda respeta tu acceso y devuelve hasta cuatro resultados por tipo de recurso. También permite cambiar de tema y ofrece atajos de creación si tienes el permiso de escritura correspondiente.
 
 En un teléfono, usa el botón de filtros de la lista para ver los filtros activos y el menú de acciones del panel para acceder a sus acciones. Las tablas anchas pueden desplazarse dentro de la página.
 
@@ -90,7 +90,7 @@ de vuelta a la lista.
 
 En el extremo derecho, el distintivo muestra el nombre del inquilino actual. Selecciona el ID que aparece debajo para copiarlo. Si el inquilino no tiene nombre, el distintivo muestra su ID, que puedes copiar.
 
-<GuideShot id="console-tenant-chip" alt="El distintivo de inquilino: una pequeña tarjeta con un icono de edificio, el nombre del inquilino 'acme (sim)' y, debajo, el token 'sim-acme' en letra monoespaciada." />
+<GuideShot id="console-tenant-chip" alt="El distintivo de inquilino: una pequeña tarjeta con un icono de edificio, el nombre del inquilino 'acme (sim)' y, debajo, el ID 'sim-acme' en letra monoespaciada." />
 
 Si tu inquilino ha subido un logotipo, el distintivo muestra el logotipo en lugar del icono de
 edificio.

@@ -17,7 +17,7 @@ without it, a policy opens read-only.
 
 ## The policy list
 
-The list shows each policy's token, name, whether it is enabled, how many routing rules it has, and
+The list shows each policy's name and ID, whether it is enabled, how many routing rules it has, and
 its quiet hours. The **Quiet hours** column shows the time zone the policy's quiet hours are read
 in, or a dash when it has none. Click a row to open the policy.
 

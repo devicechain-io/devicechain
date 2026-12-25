@@ -35,7 +35,7 @@ Choose **Monitor → Dashboards** in the sidebar.
 <GuideShot id="dashboards-list" alt="The Dashboards page with Import dashboard and New dashboard buttons. Two dashboards are listed, Widget Lab — Stress and Widget Lab, each with a description, an updated time, and Clone and Delete actions." />
 
 Each row shows the dashboard's name, description and when it was last updated. Select a row to open
-it. **Clone** makes a copy under a new token, and **Delete** removes the dashboard after you
+it. **Clone** makes a copy under a new ID, and **Delete** removes the dashboard after you
 confirm. Deleting cannot be undone.
 
 ## Creating a dashboard
@@ -46,7 +46,7 @@ confirm. Deleting cannot be undone.
 
 Creating a draft needs tenant-wide `dashboard:write`.
 
-- **From scratch.** Choose **Start with a blank dashboard**. Enter a unique token, the dashboard's
+- **From scratch.** Choose **Start with a blank dashboard**. Enter a unique ID, the dashboard's
   permanent ID. A name and description are optional. Choose **Create dashboard** to open it.
 - **From a template.** Pick a starter to open the import review. You can bind your own devices there
   or create the draft first and bind them later. Previews show sample data.
@@ -72,7 +72,7 @@ button needs the dashboard write permission and is not offered to a member limit
 tenant.
 
 1. Choose **Create dashboard**. The drawer reads the profile and shows a **Layout preview**.
-2. Give the board a name and a token. Beneath the preview, the notes say how many cards, charts and
+2. Give the board a name and an ID. Beneath the preview, the notes say how many cards, charts and
    buttons it will have and anything that was left out.
 3. Choose **Create draft and open editor**. The board is created as a draft, never published, and
    opens in the editor.
@@ -104,7 +104,7 @@ none; add them in the editor.
 **Import dashboard** creates a new dashboard from JSON exported from another dashboard or another
 tenant.
 
-<GuideShot id="dashboards-import" alt="The Import dashboard drawer. It explains that the new dashboard is saved as a draft under a new token, and that nothing is overwritten or published. It has a Dashboard JSON text box, a hint that the dashboard can be up to 1 MiB not counting indentation, and Choose file and Review buttons." />
+<GuideShot id="dashboards-import" alt="The Import dashboard drawer. It explains that the new dashboard is saved as a draft under a new ID, and that nothing is overwritten or published. It has a Dashboard JSON text box, a hint that the dashboard can be up to 1 MiB not counting indentation, and Choose file and Review buttons." />
 
 1. Paste the JSON into **Dashboard JSON**, or use **Choose file** to load a `.json` file.
 2. Choose **Review**. The console checks the definition and lists anything you should look at
@@ -116,7 +116,7 @@ tenant.
      they are installed or removed;
    - widget options to fix;
    - external sites the dashboard loads images or map tiles from.
-3. Give the new dashboard a token and choose **Create draft**.
+3. Give the new dashboard an ID and choose **Create draft**.
 
 An import never overwrites an existing dashboard, and it is never published for you. **Clone** and
 the templates use the same review.
@@ -162,7 +162,7 @@ The address in your browser always reproduces what you are looking at. Choosing 
 ```
 
 Copy the address and send it, and whoever opens it sees the board with that device chosen. The
-`<slot>` is the slot's name as it appears in the editor, and the value is the device's token. Several
+`<slot>` is the slot's name as it appears in the editor, and the value is the device's ID. Several
 slots can be set in one link by repeating the parameter.
 
 A link is checked with the permissions of the person who opens it, never those of the person who
@@ -170,7 +170,7 @@ sent it. If the device does not exist, or exists but is outside what you are all
 page says so instead of showing the board, and offers **Open the board without it**, which opens
 the board on its own default device. Both cases read the same on purpose: the platform does not
 confirm that a device you may not see exists. A link that names a slot the board does not have, or
-something that is not a device token, is refused the same way. So is a link that names the same
+something that is not a device ID, is refused the same way. So is a link that names the same
 slot twice, and one that names a slot whose device follows another slot, since the board would show the device it derives rather than the one in the link. If the check
 itself could not be completed, for example because the connection dropped, you can **Try again**.
 
@@ -226,7 +226,7 @@ widget and rows in a tall one.
 
 Time-series legends sit above the axis labels, wrap when needed, and use different line patterns as well as color for longer series lists. A comparison chart shows the bucket size and period ranges on one line. Hover for the full dates and times.
 
-Widget subtitles, alarm tables and comparison legends use display names when the source supplies them. Their tooltips include the original token or key. Alarm values show a unit when the source supplies one. A fleet count with no devices in an attention band shows a neutral count such as *0 of 8*.
+Widget subtitles, alarm tables and comparison legends use display names when the source supplies them. Their tooltips include the original ID or key. Alarm values show a unit when the source supplies one. A fleet count with no devices in an attention band shows a neutral count such as *0 of 8*.
 
 <GuideShot id="dashboard-fleet-table" alt="The Sensors in the zone fleet table for wl-zone-01: one row per device (wl-sensor-01 and wl-sensor-03) with Temperature (C), sorted by that column, Humidity (%) and Battery (%), each value with its age. Below it, a smaller fleet table and a Temperature by sensor bar chart." />
 
@@ -454,7 +454,7 @@ The settings depend on the widget. Common ones:
   **Enter** or **Space** to choose one. The counts are exact, however many alarms the scope holds.
   A viewer limited to some customers gets tabs only for the devices they can see, and an alarm on a
   device they can no longer see appears under **All** only. **Device type tabs** (alarm table, with *Device type* grouping) lists device type
-  tokens to show as tabs, in that order, instead of every type that has an alarm; a type not listed
+  IDs to show as tabs, in that order, instead of every type that has an alarm; a type not listed
   appears under **All** only.
 - **Alarm severity**: how bad it is, at a glance. A stacked bar shows the widget's active alarms
   split by severity, and under it every severity is listed, most severe first, with its count:
@@ -467,7 +467,7 @@ The settings depend on the widget. Common ones:
   With no data source the widget counts every alarm you can see, whatever raised it (a device, an
   asset, an area, a customer or a group), so its total matches an alarm count's; bound to a device,
   anchor or group it counts the alarms on the devices it covers. **Device type** counts only the
-  alarms on devices of that type, by its token, and the caption says so (*5 alarms on pump
+  alarms on devices of that type, by its ID, and the caption says so (*5 alarms on pump
   devices*). The counts are exact, however many alarms there are, and a viewer limited to some
   customers counts only the alarms they can see. A data source that cannot count alarms by
   severity says so instead of showing zeros. In a board replay the widget counts the recorded
@@ -646,7 +646,7 @@ Editing and publishing the board requires tenant-wide `dashboard:write`. Finish 
 ## Interactive floor plans {#interactive-floor-plans}
 
 Add an **Image** widget with a floor plan, then add rows under **Hotspots**. Positions use image
-fractions from 0 at the upper left to 1 at the lower right. Enter the equipment name, device token
+fractions from 0 at the upper left to 1 at the lower right. Enter the equipment name, device ID
 and measurement key for a live reading. **Label beside marker** can show the name, the reading,
 or both. Add a **Unit** for numeric readings. The default keeps the reading in the tooltip.
 
@@ -657,9 +657,9 @@ Measurements without bands still use **Warn at or above**, and text readings can
 **Warning state text**.
 
 - To change which equipment or room linked widgets show, choose a **Target slot** on this board.
-  Choose **Device** with a device token for a device slot, or **Select anchor** with the relationship,
-  anchor type and anchor token for an anchor slot.
-- To open a published room board, choose **Board** and enter its token. To pass a hotspot's device
+  Choose **Device** with a device ID for a device slot, or **Select anchor** with the relationship,
+  anchor type and anchor ID for an anchor slot.
+- To open a published room board, choose **Board** and enter its ID. To pass a hotspot's device
   to the destination, fill in **Device slot on destination board** on the image widget as well.
 
 Select a hotspot with a click or focus it and press Enter or Space. Actions are available in live
@@ -688,7 +688,7 @@ Generated data stays in your browser and is never saved.
 - **Copy as template (unbound)** copies it without its device and entity bindings, so whoever
   imports it picks their own.
 - **Clone as new dashboard…** opens the import review with this dashboard, to create a copy under a
-  new token.
+  new ID.
 
 ## Versions {#versions}
 
@@ -739,7 +739,7 @@ read, so it shows them **Not available for customer users** instead of its data.
 shared with a group, bind its widgets to the group's devices, or to an area or asset they are in.
 
 For the pickers of a dashboard you share, set **Picker area type** (or **Picker asset type**) on a
-root area or asset slot to the token of a type, such as a floor type, so the picker lists only areas
+root area or asset slot to the ID of a type, such as a floor type, so the picker lists only areas
 of that type. Left blank, it lists every one the viewer can see, which for a customer user is the
 areas their devices are in. If a customer user opens the dashboard on an area that is not one they
 can see, it falls back to the first one they can.
@@ -814,7 +814,7 @@ publish the updated dashboard, and try again.
 
 ### Through the API {#public-links-api}
 
-Call `createDashboardShareLink` with the dashboard token, customer token, current published
+Call `createDashboardShareLink` with the dashboard ID, customer ID, current published
 version, and optional expiry in seconds (300–604800, default 86400). Copy the credential from the
 response into the fragment of `/dash/share.html#<credential>` on your instance. Use
 `dashboardShareLinks` to list link metadata and `revokeDashboardShareLink` to revoke a link by ID.

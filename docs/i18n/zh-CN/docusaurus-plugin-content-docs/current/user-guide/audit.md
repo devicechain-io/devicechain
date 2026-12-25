@@ -21,7 +21,7 @@ import GuideShot from '@site/src/components/GuideShot';
 | Actor | 执行者：已登录的身份，通常是电子邮件地址。 |
 | Operation | **Create**（创建）、**Update**（更新）或 **Delete**（删除）。 |
 | Table | 发生变更的记录类型，例如 `devices`、`assets`、`device_credentials` 或 `alarms`。 |
-| Target | 发生变更的记录的标签，通常是其令牌或 ID。 |
+| Target | 发生变更的记录的标签，通常是其 ID。 |
 | Rows | 该变更影响的记录数。 |
 
 <GuideShot id="audit-journal" alt="按 Create 操作和某个执行者过滤后的 Audit 界面。每行显示时间、执行者的电子邮件地址、绿色的 Create 徽章、表名（如 device_replacements、device_credentials、devices、entity_relationships 或 assets）、目标，以及 1 row。" />

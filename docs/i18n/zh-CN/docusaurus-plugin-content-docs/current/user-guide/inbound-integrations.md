@@ -15,7 +15,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 集成列表 {#the-list}
 
-列表显示每个集成的名称、令牌和发送方类型、它可以访问的设备类型、最近一次请求认证失败的时间，以及状态。有三种徽标需要留意：
+列表显示每个集成的名称、ID 和发送方类型、它可以访问的设备类型、最近一次请求认证失败的时间，以及状态。有三种徽标需要留意：
 
 - **Disabled**（已禁用）：集成不接受数据。
 - **Rejected token**（令牌被拒）：针对该集成的请求认证失败。请检查发送方出示的令牌。
@@ -48,7 +48,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 选择一个集成即可打开其页面。**Connect the sender**（连接发送方）按该发送方类型列出需要在发送方中填写的内容，每个值旁都有复制按钮：端点 URL、请求头名称和请求头值。承载令牌本身不会在这里再次显示。
 
-<GuideShot id="integration-detail" alt="集成 ChirpStack EU868（令牌 chirpstack-eu868）的页面，右上角有 Rotate token 和 Delete 按钮。Traffic 面板显示 0 条无可读内容的上行消息以及令牌的生成日期。其下的 Connect the sender 面板列出 Payload encoding（JSON）、Event endpoint URL、请求头名称 Authorization 和请求头值“Bearer <bearer-token>”，每项都有复制按钮。" />
+<GuideShot id="integration-detail" alt="集成 ChirpStack EU868（ID chirpstack-eu868）的页面，右上角有 Rotate token 和 Delete 按钮。Traffic 面板显示 0 条无可读内容的上行消息以及 ID 的生成日期。其下的 Connect the sender 面板列出 Payload encoding（JSON）、Event endpoint URL、请求头名称 Authorization 和请求头值“Bearer <bearer-token>”，每项都有复制按钮。" />
 
 ### ChirpStack v4 {#chirpstack}
 

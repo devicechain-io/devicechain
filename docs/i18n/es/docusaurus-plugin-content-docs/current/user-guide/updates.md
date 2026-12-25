@@ -50,14 +50,14 @@ Cada fila muestra el nombre, la versión, el componente, la **Confianza** (Firma
 
 Los selectores **Cualquier confianza** y **Cualquier estado** filtran todo el catálogo. El cuadro
 **Filtrar esta página…** es distinto: solo acota la página ya cargada, por nombre, versión,
-componente, token o huella. Para buscar más allá, usa **Siguiente**.
+componente, ID o huella. Para buscar más allá, usa **Siguiente**.
 
 ### Añadir un artefacto
 
 Haz clic en **Nuevo artefacto**. Empiezas por el archivo y la consola hace el resto de una vez:
 calcula el tamaño y el SHA-256 del archivo en tu navegador, declara el artefacto y sube el contenido.
 
-<GuideShot id="updates-artifact-new" alt="El panel Nuevo artefacto. Un botón Elegir archivo con la nota Máximo aceptado: 512 MiB, y después los campos Tipo, Nombre, Versión, Componente, Token, Perfiles de dispositivo compatibles y Tipo de medio." />
+<GuideShot id="updates-artifact-new" alt="El panel Nuevo artefacto. Un botón Elegir archivo con la nota Máximo aceptado: 512 MiB, y después los campos Tipo, Nombre, Versión, Componente, ID, Perfiles de dispositivo compatibles y Tipo de medio." />
 
 1. Haz clic en **Elegir archivo**. Bajo el botón se muestra el archivo más grande que acepta tu
    instancia; uno mayor se rechaza antes de enviar nada.
@@ -81,7 +81,7 @@ Haz clic en **Reintentar la subida**, o en **Abrir artefacto** y sube el archivo
 
 ### La página del artefacto
 
-Abre un artefacto para ver su página. La cabecera muestra su nombre y versión, su token e insignias
+Abre un artefacto para ver su página. La cabecera muestra su nombre y versión, su ID e insignias
 con su confianza, su estado y su tipo. **Retirar** deja el artefacto fuera de uso para nuevas
 asignaciones, tras confirmarlo. Retirarlo no se puede deshacer.
 

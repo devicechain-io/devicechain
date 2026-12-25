@@ -23,7 +23,7 @@ guías.
 Elige **Dispositivos → Lotes de comandos** en la barra lateral. La lista muestra todos los lotes, del
 más reciente al más antiguo.
 
-<GuideShot id="batches-list" alt="La página Lotes de comandos con filtros de comando y de token de grupo, un filtro de destino y un botón Nuevo lote. Hay tres lotes de lista de dispositivos: night-setback, 0 de 2 aceptados, 2 rechazados, Cancelado; set-setpoint, 2 de 2, 0 rechazados, Cancelado; identify, 2 de 2, 0 rechazados." />
+<GuideShot id="batches-list" alt="La página Lotes de comandos con filtros de comando y de ID de grupo, un filtro de destino y un botón Nuevo lote. Hay tres lotes de lista de dispositivos: night-setback, 0 de 2 aceptados, 2 rechazados, Cancelado; set-setpoint, 2 de 2, 0 rechazados, Cancelado; identify, 2 de 2, 0 rechazados." />
 
 Las columnas:
 
@@ -36,18 +36,18 @@ Las columnas:
 - **Rechazados**: cuántos dispositivos se rechazaron.
 - **Cancelado**: una insignia cuando el lote se ha cancelado.
 
-Filtra por clave de comando, por token de grupo o por tipo de destino. Selecciona una fila para abrir
+Filtra por clave de comando, por ID de grupo o por tipo de destino. Selecciona una fila para abrir
 el lote.
 
 ## Crear un lote
 
 **Nuevo lote** abre un panel.
 
-<GuideShot id="batches-new" alt="El panel Nuevo lote. El destino está en Lista de dispositivos. Debajo hay un selector de dispositivos, un cuadro para pegar tokens de dispositivo, un recuento que indica 0 dispositivos, un selector Tipar el comando contra vacío, que indica Ningún dispositivo: escribe la clave y el payload a mano, un campo Clave de comando y un campo Carga útil." />
+<GuideShot id="batches-new" alt="El panel Nuevo lote. El destino está en Lista de dispositivos. Debajo hay un selector de dispositivos, un cuadro para pegar ID de dispositivo, un recuento que indica 0 dispositivos, un selector Tipar el comando contra vacío, que indica Ningún dispositivo: escribe la clave y el payload a mano, un campo Clave de comando y un campo Carga útil." />
 
 1. **Destino.** Elige **Lista de dispositivos** para nombrar dispositivos, o **Grupo** para enviar a
    un grupo de dispositivos.
-   - Con una lista, elige los dispositivos por nombre en **Dispositivos**, o pega sus tokens en
+   - Con una lista, elige los dispositivos por nombre en **Dispositivos**, o pega sus ID en
      **Pega ID de dispositivo**, uno por línea o separados por comas. Pegar es la forma de nombrar
      una flota grande, hasta los 10.000 dispositivos que admite un lote. El orden importa: si solo se
      puede admitir una parte del lote, los dispositivos se admiten en el orden indicado. Un

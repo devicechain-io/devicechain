@@ -17,7 +17,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 分组 {#groups}
 
-每个类别都有自己的分组界面：**Devices → Device Groups**（设备分组）、**Organization → Assets → Asset Groups**（资产分组）、**Organization → Customers → Customer Groups**（客户分组）和 **Organization → Areas → Area Groups**（区域分组）。一个分组只包含同一类别的成员。列表显示每个分组的令牌、名称、描述和创建日期。
+每个类别都有自己的分组界面：**Devices → Device Groups**（设备分组）、**Organization → Assets → Asset Groups**（资产分组）、**Organization → Customers → Customer Groups**（客户分组）和 **Organization → Areas → Area Groups**（区域分组）。一个分组只包含同一类别的成员。列表显示每个分组的 ID、名称、描述和创建日期。
 
 <GuideShot id="device-groups-list" alt="Devices 菜单下的 Device Groups 列表，只有一个分组 rooftop-units，名称为 Rooftop units，描述为屋顶上的所有温控器。右上角有“New device group”按钮。" />
 
@@ -58,7 +58,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 要为实体设置分面值，请打开该实体并进入其 **Facets** 选项卡。为该类别声明的每个分面都会列出，显示其当前值，或显示 **Not set**（未设置）。输入值并点击 **Save**（保存），或点击 **Clear**（清除）将其移除。如果有动态分组依赖该分面，选项卡会告知这次修改会使该实体进入或离开哪些分组。该选项卡在[资产、客户与区域](/user-guide/assets-customers-areas#facets)中有说明；设备也有相同的选项卡。
 
-如需通过脚本设置分面值，请使用 `dcctl attr`。它按类别（`device`、`asset`、`area` 或 `customer`）和令牌定位实体，以你提供的身份登录，并写入与 Facets 选项卡相同的值：
+如需通过脚本设置分面值，请使用 `dcctl attr`。它按类别（`device`、`asset`、`area` 或 `customer`）和 ID 定位实体，以你提供的身份登录，并写入与 Facets 选项卡相同的值：
 
 ```bash
 dcctl attr set device meter-0042 floor 3 --tenant acme --email you@example.com --password <password>
@@ -89,7 +89,7 @@ dcctl attr unset device meter-0042 floor --tenant acme --email you@example.com -
 
 <GuideShot id="browse-save-group" alt="Save as dynamic group 抽屉，显示选择器 attr zone equals offices、带生成按钮的 ID 字段、可选的 Name 字段以及“Save group”按钮。" />
 
-保存时平台会再次检查选择器，并拒绝它无法高效运行的选择器。保存后，该分组会出现在该类别的 **Saved dynamic groups** 下，显示其令牌、名称和选择器。点击 **Members** 可查看当前属于它的成员；每次打开时都会根据选择器重新计算该列表。
+保存时平台会再次检查选择器，并拒绝它无法高效运行的选择器。保存后，该分组会出现在该类别的 **Saved dynamic groups** 下，显示其 ID、名称和选择器。点击 **Members** 可查看当前属于它的成员；每次打开时都会根据选择器重新计算该列表。
 
 否定选择器（例如 `!("retired" in attr)`）从实体创建之时起就包含没有属性的实体；当组被检测规则或访问范围启用时，这些实体也会立即加入。
 

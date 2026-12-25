@@ -18,7 +18,7 @@ Las geocercas están en **Organización → Áreas → Geocercas**, en la barra 
 
 ## La lista de geocercas
 
-La lista muestra el token, el nombre, el número de vértices y la fecha de creación de cada geocerca.
+La lista muestra el nombre con el ID, el número de vértices y la fecha de creación de cada geocerca.
 Haz clic en una fila para abrirla.
 
 <GuideShot id="geofences-list" alt="La lista Geocercas con una geocerca, acme-campus, llamada Acme campus perimeter, con 4 vértices. Arriba a la derecha está el botón Nueva geocerca." />
@@ -33,7 +33,7 @@ Haz clic en **Nueva geocerca**. El panel pide:
 - **Nombre** y **Descripción**: texto libre que puedes cambiar cuando quieras.
 - **Límite**: la forma, dibujada sobre el mapa.
 
-<GuideShot id="geofences-new" alt="El panel Nueva geocerca: los campos Token, Nombre y Descripción sobre un mapa de Límite de Europa y África. Bajo el mapa, un contador indica 0 de 511 vértices, con los botones Deshacer el último punto y Borrar todos los puntos, y una sección Mapa base plegada." />
+<GuideShot id="geofences-new" alt="El panel Nueva geocerca: los campos ID, Nombre y Descripción sobre un mapa de Límite de Europa y África. Bajo el mapa, un contador indica 0 de 511 vértices, con los botones Deshacer el último punto y Borrar todos los puntos, y una sección Mapa base plegada." />
 
 Para dibujar el límite:
 
@@ -69,10 +69,10 @@ exactas. Consulta [Mapas base](../concepts/basemaps.md).
 
 ## Editar una geocerca
 
-Abre una geocerca para ver su página de detalle. La pestaña **Básico** muestra el token (de solo
+Abre una geocerca para ver su página de detalle. La pestaña **Básico** muestra el ID (de solo
 lectura), el nombre, la descripción y el límite sobre el mapa.
 
-<GuideShot id="geofence-detail" alt="La página de detalle de la geocerca Acme campus perimeter, en la pestaña Básico. El token de solo lectura, el nombre y la descripción están sobre un callejero del centro de Chicago, con el contorno de la geocerca, sus vértices superiores y los tiradores de sus aristas dibujados encima." />
+<GuideShot id="geofence-detail" alt="La página de detalle de la geocerca Acme campus perimeter, en la pestaña Básico. El ID de solo lectura, el nombre y la descripción están sobre un callejero del centro de Chicago, con el contorno de la geocerca, sus vértices superiores y los tiradores de sus aristas dibujados encima." />
 
 En el mapa puedes:
 
@@ -82,7 +82,7 @@ En el mapa puedes:
 
 Haz clic en **Guardar cambios** para aplicar lo que has editado. **Eliminar**, arriba a la derecha,
 borra la geocerca tras confirmarlo. La eliminación no se puede deshacer. Una regla que siga
-nombrando el token de una geocerca eliminada ya no puede evaluarla e informa de errores de
+nombrando el ID de una geocerca eliminada ya no puede evaluarla e informa de errores de
 evaluación; consulta [geocercas desconocidas o ausentes](../concepts/geofencing.md#unknown-fence).
 
 Si una geocerca usa una figura que este editor no puede dibujar, la consola lo indica. La geocerca
@@ -109,7 +109,7 @@ trazo discontinuo detrás, para que puedas compararlas.
 El mapa del Historial usa el mismo mapa base que la pestaña Básica (tu preferencia del navegador, luego el mapa base del inquilino, y el mapa del mundo incorporado, sin teselas, cuando ninguno aporta uno), así que el pasado no se muestra sobre un mapa distinto.
 
 Si la geocerca no existía en la versión que eliges, la pestaña lo indica: se creó después, o se
-eliminó una geocerca con este token y el token se reutilizó.
+eliminó una geocerca con este ID y el ID se reutilizó.
 
 ## Permisos
 

@@ -20,7 +20,7 @@ see [Commanding a fleet](/guides/commanding-a-fleet) in the guides.
 
 Choose **Devices → Command Batches** in the sidebar. The list shows every batch, newest first.
 
-<GuideShot id="batches-list" alt="The Command Batches page with Command and Group token filters, an Any target filter and a New batch button. Three device-list batches are listed: night-setback, 0 of 2 accepted, 2 refused, Cancelled; set-setpoint, 2 of 2, 0 refused, Cancelled; identify, 2 of 2, 0 refused." />
+<GuideShot id="batches-list" alt="The Command Batches page with Command and Group ID filters, an Any target filter and a New batch button. Three device-list batches are listed: night-setback, 0 of 2 accepted, 2 refused, Cancelled; set-setpoint, 2 of 2, 0 refused, Cancelled; identify, 2 of 2, 0 refused." />
 
 The columns:
 
@@ -32,7 +32,7 @@ The columns:
 - **Refused**: how many devices were refused.
 - **Cancelled**: a badge when the batch has been called off.
 
-Filter by command key, by group token or by target kind. Select a row to open the batch.
+Filter by command key, by group ID or by target kind. Select a row to open the batch.
 
 ## Creating a batch
 

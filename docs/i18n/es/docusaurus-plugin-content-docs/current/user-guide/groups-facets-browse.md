@@ -25,7 +25,7 @@ hay detrás, consulta [facetas y grupos dinámicos](../concepts/domain-model.md#
 
 Cada familia tiene su propia pantalla de grupos: **Dispositivos → Grupos de dispositivos**,
 **Organización → Activos → Grupos de activos**, **Organización → Clientes → Grupos de clientes** y **Organización → Áreas → Grupos de áreas**. Un
-grupo solo contiene miembros de una familia. La lista muestra el token, el nombre, la descripción y la
+grupo solo contiene miembros de una familia. La lista muestra el nombre con el ID, la descripción y la
 fecha de creación de cada grupo.
 
 <GuideShot id="device-groups-list" alt="La lista Grupos de dispositivos, bajo el menú Dispositivos, con un grupo, rooftop-units, llamado Rooftop units y descrito como todos los termostatos de la azotea. Arriba a la derecha está el botón Nuevo grupo de dispositivos." />
@@ -96,7 +96,7 @@ pestaña se describe en [Activos, clientes y áreas](./assets-customers-areas.md
 dispositivos tienen la misma pestaña.
 
 Para asignar valores desde un script, usa `dcctl attr`. Direcciona una entidad por tipo (`device`,
-`asset`, `area` o `customer`) y token, inicia sesión con la identidad que le indiques y escribe el
+`asset`, `area` o `customer`) y ID, inicia sesión con la identidad que le indiques y escribe el
 mismo valor que la pestaña Facetas:
 
 ```bash
@@ -149,7 +149,7 @@ clic en **Guardar grupo**.
 
 La plataforma vuelve a comprobar el selector al guardar y rechaza uno que no puede ejecutar de forma
 eficiente. Una vez guardado, el grupo aparece en **Grupos dinámicos guardados** de esa familia, con su
-token, su nombre y su selector. Haz clic en **Miembros** para ver quién pertenece a él ahora mismo; la
+ID, su nombre y su selector. Haz clic en **Miembros** para ver quién pertenece a él ahora mismo; la
 lista se calcula a partir del selector cada vez que la abres.
 
 Un selector negado como `!("retired" in attr)` incluye las entidades sin atributos desde el momento en que se crean, incluida su incorporación cuando el grupo se usa en una regla de detección o como ámbito de acceso.

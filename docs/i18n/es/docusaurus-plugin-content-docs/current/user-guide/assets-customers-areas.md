@@ -31,7 +31,7 @@ Para ver cómo se relacionan estas entidades con los dispositivos y entre sí, c
 ## Listas
 
 Cada lista muestra las instancias de la familia por páginas, con **Anterior** y **Siguiente** bajo la
-tabla. Para activos, clientes y áreas, las columnas son ID, Nombre, Tipo y Creado. Haz clic en una
+tabla. Para activos, clientes y áreas, las columnas son Nombre (con el ID debajo), Tipo y Creado. Haz clic en una
 fila para abrirla.
 
 <GuideShot id="assets-list" alt="La lista Activos: cinco activos, tres unidades HVAC y dos de sus componentes, cada uno con su ID, su nombre, el tipo HVAC Unit y una fecha de creación. Arriba a la derecha está el botón Nuevo activo." />
@@ -63,21 +63,21 @@ escribes un ID.
 
 ## La página de detalle
 
-Abre una instancia para ver su página de detalle. La cabecera muestra el nombre, el token (con un
+Abre una instancia para ver su página de detalle. La cabecera muestra el nombre, el ID (con un
 botón para copiarlo) y el tipo. **Eliminar** está arriba a la derecha; pide confirmación, y la
 eliminación no se puede deshacer. Si algo depende todavía de la instancia, la consola muestra el
 rechazo del servidor.
 
-Eliminar un cliente también retira su token: no puedes crear otro cliente con el mismo token en este
+Eliminar un cliente también retira su ID: no puedes crear otro cliente con el mismo ID en este
 tenant. Las alarmas, los comandos, las asignaciones de actualización, los paneles compartidos y el
-historial de eventos nombran al cliente por su token y permanecen después de eliminarlo, así que un
-cliente nuevo con ese token los heredaría. Elige otro token para el cliente nuevo.
+historial de eventos nombran al cliente por su ID y permanecen después de eliminarlo, así que un
+cliente nuevo con ese ID los heredaría. Elige otro ID para el cliente nuevo.
 
 La pestaña **Básico** contiene el mismo formulario que usaste para crear la instancia. Puedes cambiar
-el tipo, el nombre y la descripción y hacer clic en **Guardar cambios**. El token se muestra, pero no
+el tipo, el nombre y la descripción y hacer clic en **Guardar cambios**. El ID se muestra, pero no
 se puede editar.
 
-<GuideShot id="asset-detail-basic" alt="La página de detalle de HVAC Unit 1, en la pestaña Básico: tipo de activo HVAC Unit, el token de solo lectura con la nota de que el id del activo no puede cambiar, Nombre, Descripción y el botón Guardar cambios. Junto a Básico están las pestañas Facetas, Jerarquía, Propiedades y Dispositivos." />
+<GuideShot id="asset-detail-basic" alt="La página de detalle de HVAC Unit 1, en la pestaña Básico: tipo de activo HVAC Unit, el ID de solo lectura con la nota de que el id del activo no puede cambiar, Nombre, Descripción y el botón Guardar cambios. Junto a Básico están las pestañas Facetas, Jerarquía, Propiedades y Dispositivos." />
 
 Todos los activos, clientes y áreas tienen además una pestaña **Facetas**, que se describe
 [más abajo](#facets). Los activos tienen tres pestañas más: Jerarquía, Propiedades y Dispositivos.
@@ -108,7 +108,7 @@ como se explica en [Tipos de activo](#asset-types).
 ### Dispositivos (activos)
 
 La pestaña **Dispositivos** lista los dispositivos asignados a este activo: es la vista inversa de la
-asignación de un dispositivo. Haz clic en un token para abrir el dispositivo. Para asignar un
+asignación de un dispositivo. Haz clic en un ID para abrir el dispositivo. Para asignar un
 dispositivo a un activo, consulta [gestión de asignaciones](../guides/managing-assignments.md).
 
 <GuideShot id="asset-detail-devices" alt="La pestaña Dispositivos de HVAC Unit 1, con un único dispositivo, bp-therm-001." />
@@ -150,9 +150,9 @@ facetas, Explorar y los grupos dinámicos se tratan en
 ## Tipos
 
 Los tipos son plantillas que clasifican instancias. Cada lista de tipos muestra la columna Apariencia
-(la insignia con la que se dibuja el tipo), el token, una descripción y la fecha de creación.
+(la insignia con la que se dibuja el tipo), el ID, una descripción y la fecha de creación.
 
-<GuideShot id="area-types-list" alt="La lista Tipos de área con un tipo, Building, de token bp-building. Arriba a la derecha está el botón Nuevo tipo de área." />
+<GuideShot id="area-types-list" alt="La lista Tipos de área con un tipo, Building, de ID bp-building. Arriba a la derecha está el botón Nuevo tipo de área." />
 
 La página de detalle de un tipo tiene una pestaña **Básico** para su nombre y descripción, y una
 pestaña **Apariencia** para el icono y los colores de su insignia. La insignia aparece allí donde se
@@ -202,10 +202,10 @@ Los grupos también pueden ser **dinámicos**: en lugar de una lista que mantien
 un filtro guardado cuyos miembros se calculan cada vez que se lee. Se crean en la pantalla Explorar.
 Consulta [Grupos, facetas y Explorar](./groups-facets-browse.md).
 
-Eliminar un grupo retira su token, igual que eliminar un cliente: no puedes crear otro grupo con el
-mismo token en este tenant. El acceso de un miembro puede limitarse a un grupo, y los registros
-escritos mientras un dispositivo estaba en él nombran al grupo por su token, así que un grupo nuevo
-con ese token los heredaría. Elige otro token para el grupo nuevo.
+Eliminar un grupo retira su ID, igual que eliminar un cliente: no puedes crear otro grupo con el
+mismo ID en este tenant. El acceso de un miembro puede limitarse a un grupo, y los registros
+escritos mientras un dispositivo estaba en él nombran al grupo por su ID, así que un grupo nuevo
+con ese ID los heredaría. Elige otro ID para el grupo nuevo.
 
 ## Relacionado
 

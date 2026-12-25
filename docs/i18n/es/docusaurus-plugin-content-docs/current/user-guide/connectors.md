@@ -41,7 +41,7 @@ Haz clic en **Nuevo conector**. El panel empieza con los campos que tienen todos
 
 El resto del formulario depende del tipo. Los campos marcados con `*` son obligatorios.
 
-<GuideShot id="connectors-new" alt="El panel Nuevo conector con Token, Nombre, Descripción y Tipo en MQTT, seguidos de los campos de MQTT: URLs de los brokers, Tema, QoS en Predeterminado (1) e ID de cliente." />
+<GuideShot id="connectors-new" alt="El panel Nuevo conector con ID, Nombre, Descripción y Tipo en MQTT, seguidos de los campos de MQTT: URLs de los brokers, Tema, QoS en Predeterminado (1) e ID de cliente." />
 
 | Tipo | Ajustes |
 | --- | --- |

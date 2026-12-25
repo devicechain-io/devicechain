@@ -35,7 +35,7 @@ Elige **Supervisión → Paneles** en la barra lateral.
 <GuideShot id="dashboards-list" alt="La página Paneles con los botones Importar panel y Nuevo panel. Hay dos paneles, Widget Lab — Stress y Widget Lab, cada uno con una descripción, la hora de actualización y las acciones Clonar y Eliminar." />
 
 Cada fila muestra el nombre del panel, su descripción y cuándo se actualizó por última vez.
-Selecciona una fila para abrirlo. **Clonar** hace una copia con un token nuevo, y **Eliminar** borra
+Selecciona una fila para abrirlo. **Clonar** hace una copia con un ID nuevo, y **Eliminar** borra
 el panel tras pedirte confirmación. La eliminación no se puede deshacer.
 
 ## Crear un panel
@@ -46,7 +46,7 @@ el panel tras pedirte confirmación. La eliminación no se puede deshacer.
 
 Crear un borrador requiere `dashboard:write` en todo el inquilino.
 
-- **Desde cero.** Elige **Empezar con un panel en blanco**. Introduce un token único, el
+- **Desde cero.** Elige **Empezar con un panel en blanco**. Introduce un ID único, el
   identificador permanente del panel. El nombre y la descripción son opcionales. Elige **Crear panel**.
 - **Desde una plantilla.** Elige una plantilla para abrir la revisión de importación. Puedes vincular
   tus dispositivos en ese paso o crear primero el borrador y vincularlos después. Las vistas previas
@@ -73,7 +73,7 @@ uno. El botón requiere el permiso de escritura de paneles y no se ofrece a un m
 parte del inquilino.
 
 1. Elige **Crear panel**. El panel lateral lee el perfil y muestra una **Vista previa del diseño**.
-2. Dale al panel un nombre y un token. Bajo la vista previa, las notas indican cuántas tarjetas,
+2. Dale al panel un nombre y un ID. Bajo la vista previa, las notas indican cuántas tarjetas,
    gráficos y botones tendrá y qué se dejó fuera.
 3. Elige **Crear borrador y abrir el editor**. El panel se crea como borrador, nunca publicado, y se
    abre en el editor.
@@ -104,7 +104,7 @@ severidad, así que las tarjetas no las llevan; añádelas en el editor.
 
 **Importar panel** crea un panel nuevo a partir del JSON exportado de otro panel o de otro inquilino.
 
-<GuideShot id="dashboards-import" alt="El panel lateral Importar panel. Explica que el panel nuevo se guarda como borrador con un token nuevo y que no se sobrescribe ni se publica nada. Tiene un cuadro de texto JSON del panel, una indicación de que el panel puede ocupar hasta 1 MiB sin contar la sangría y los botones Elegir archivo y Revisar." />
+<GuideShot id="dashboards-import" alt="El panel lateral Importar panel. Explica que el panel nuevo se guarda como borrador con un ID nuevo y que no se sobrescribe ni se publica nada. Tiene un cuadro de texto JSON del panel, una indicación de que el panel puede ocupar hasta 1 MiB sin contar la sangría y los botones Elegir archivo y Revisar." />
 
 1. Pega el JSON en **JSON del panel**, o usa **Elegir archivo** para cargar un archivo `.json`.
 2. Elige **Revisar**. La consola comprueba la definición y enumera lo que conviene que mires antes de
@@ -116,7 +116,7 @@ severidad, así que las tarjetas no las llevan; añádelas en el editor.
      publicación hasta que se instalen o se quiten;
    - opciones de widget que hay que corregir;
    - sitios externos de los que el panel carga imágenes o mosaicos de mapa.
-3. Da un token al panel nuevo y elige **Crear borrador**.
+3. Da un ID al panel nuevo y elige **Crear borrador**.
 
 Una importación nunca sobrescribe un panel existente, y nunca se publica por ti. **Clonar** y las
 plantillas usan la misma revisión.
@@ -164,7 +164,7 @@ añade `bind.<slot>=<token del dispositivo>`, por ejemplo:
 ```
 
 Copia la dirección y envíala, y quien la abra verá el panel con ese dispositivo elegido. El `<slot>`
-es el nombre del slot tal como aparece en el editor, y el valor es el token del dispositivo. Un
+es el nombre del slot tal como aparece en el editor, y el valor es el ID del dispositivo. Un
 enlace puede fijar varios slots repitiendo el parámetro.
 
 Un enlace se comprueba con los permisos de quien lo abre, nunca con los de quien lo envió. Si el
@@ -172,7 +172,7 @@ dispositivo no existe, o existe pero queda fuera de lo que puedes ver, la págin
 de mostrar el panel y ofrece **Abrir el panel sin él**, que abre el panel con su dispositivo
 predeterminado. Ambos casos se leen igual a propósito: la plataforma no confirma que exista un
 dispositivo que no puedes ver. Un enlace que nombra un slot que el panel no tiene, o algo que no es
-un token de dispositivo, se rechaza del mismo modo. También se rechaza un enlace que nombra el mismo slot dos veces, y uno que nombra un slot cuyo
+un ID de dispositivo, se rechaza del mismo modo. También se rechaza un enlace que nombra el mismo slot dos veces, y uno que nombra un slot cuyo
 dispositivo sigue a otro slot, porque el panel mostraría el dispositivo que deduce y no el del enlace. Si no se pudo completar la
 comprobación, por ejemplo porque se cortó la conexión, puedes **Reintentar**.
 
@@ -213,7 +213,7 @@ barra por** más abajo). Dibuja columnas en un widget ancho y filas en uno alto.
 
 Las leyendas de series temporales quedan encima de los ejes y ocupan varias líneas cuando hace falta. Las listas largas también usan distintos trazos. Los gráficos comparativos muestran el tamaño de los intervalos y los períodos en una sola línea. Pasa el puntero por encima para ver las fechas y horas completas.
 
-Los subtítulos, las tablas de alarmas y las leyendas de comparación muestran los nombres que proporciona la fuente. La información emergente incluye el token o la clave original. Los valores de las alarmas incluyen la unidad si la fuente la proporciona. Si ningún dispositivo requiere atención, el conteo se muestra en un color neutro, por ejemplo *0 de 8*.
+Los subtítulos, las tablas de alarmas y las leyendas de comparación muestran los nombres que proporciona la fuente. La información emergente incluye el ID o la clave original. Los valores de las alarmas incluyen la unidad si la fuente la proporciona. Si ningún dispositivo requiere atención, el conteo se muestra en un color neutro, por ejemplo *0 de 8*.
 
 <GuideShot id="dashboard-fleet-table" alt="La tabla de flota Sensors in the zone de wl-zone-01: una fila por dispositivo (wl-sensor-01 y wl-sensor-03) con Temperature (C), ordenada por esa columna, Humidity (%) y Battery (%), cada valor con su antigüedad. Debajo, una tabla de flota más pequeña y un gráfico de barras Temperature by sensor." />
 
@@ -489,7 +489,7 @@ Editar y publicar el panel requiere `dashboard:write` en todo el inquilino. Comp
 
 Añade un widget **Imagen** con un plano y agrega filas en **Marcadores**. Las posiciones son
 fracciones de la imagen, desde 0 arriba a la izquierda hasta 1 abajo a la derecha. Introduce el
-nombre del equipo, el token del dispositivo y la clave de medición para ver una lectura en directo.
+nombre del equipo, el ID del dispositivo y la clave de medición para ver una lectura en directo.
 **Etiqueta junto al marcador** puede mostrar el nombre, el valor o ambos. Añade una **Unidad** para
 las lecturas numéricas. De forma predeterminada, la lectura aparece en la información emergente.
 
@@ -500,9 +500,9 @@ marcador para las mediciones numéricas que las tengan. Las demás conservan el 
 único, y las lecturas de texto siguen admitiendo el **Texto del estado de advertencia**.
 
 - Para cambiar el equipo o la sala que muestran los widgets vinculados, elige una ranura de
-  destino en este panel. Elige **Dispositivo** e indica su token para una ranura de dispositivo, o
-  **Seleccionar ancla** e indica la relación, el tipo y el token para una ranura de ancla.
-- Para abrir el panel publicado de una sala, elige **Panel** e introduce su token. Para pasar el
+  destino en este panel. Elige **Dispositivo** e indica su ID para una ranura de dispositivo, o
+  **Seleccionar ancla** e indica la relación, el tipo y el ID para una ranura de ancla.
+- Para abrir el panel publicado de una sala, elige **Panel** e introduce su ID. Para pasar el
   dispositivo del marcador, indica también la ranura de dispositivo del panel de destino en el
   widget de imagen.
 
@@ -534,7 +534,7 @@ Los datos generados se quedan en tu navegador y nunca se guardan.
 - **Copiar como plantilla (sin vincular)** lo copia sin sus vínculos a dispositivos y entidades, para
   que quien lo importe elija los suyos.
 - **Clonar como panel nuevo…** abre la revisión de importación con este panel, para crear una copia
-  con un token nuevo.
+  con un ID nuevo.
 
 ## Versiones {#versions}
 
@@ -588,7 +588,7 @@ customer users** (no disponible para usuarios de cliente). En un panel compartid
 vincula los widgets a los dispositivos del grupo, o a un área o un activo en los que estén.
 
 Para los selectores de un panel que compartes, establece **Picker area type** (o **Picker asset
-type**) en un slot raíz de área o de activo con el token de un tipo, por ejemplo un tipo de planta,
+type**) en un slot raíz de área o de activo con el ID de un tipo, por ejemplo un tipo de planta,
 para que el selector liste solo las áreas de ese tipo. Si lo dejas en blanco, lista todas las que el
 espectador puede ver, que para un usuario de cliente son las áreas en las que están sus dispositivos.
 Si un usuario de cliente abre el panel sobre un área que no puede ver, pasa a la primera que sí puede.
@@ -625,7 +625,7 @@ Los enlaces públicos de paneles están desactivados de forma
 predeterminada (`tenants: []`). Antes de habilitarlos para tenants concretos:
 
 - **Lista de tenants permitidos.** Define `functionalAreas.dashboard-management.shareLinks.tenants`
-  como una lista YAML de tokens de tenant. Aplícala con `dcctl upgrade --values` e incluye todos
+  como una lista YAML de ID de tenant. Aplícala con `dcctl upgrade --values` e incluye todos
   los ajustes que quieras conservar, incluidas las entradas existentes en la lista.
   Una entrada `DC_DASHBOARD_SHARE_LINK_TENANTS` con valores separados
   por comas en `functionalAreas.dashboard-management.extraEnv` tiene prioridad sobre la lista YAML.
@@ -666,7 +666,7 @@ Modifica el widget indicado, publica el panel actualizado y vuelve a intentarlo.
 
 ### Mediante la API {#public-links-api}
 
-Llama a `createDashboardShareLink` con los tokens del panel y del cliente, la versión publicada
+Llama a `createDashboardShareLink` con los ID del panel y del cliente, la versión publicada
 actual y, opcionalmente, la caducidad en segundos (300–604800, 86400 de forma predeterminada).
 Copia la credencial de la respuesta en el fragmento de `/dash/share.html#<credential>` de tu
 instancia. Usa `dashboardShareLinks` para listar los metadatos y `revokeDashboardShareLink` para

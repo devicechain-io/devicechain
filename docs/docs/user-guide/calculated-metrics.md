@@ -331,7 +331,7 @@ Things to know when reading the counts:
 
 ### Asking why {#asking-why}
 
-**Why?** opens the same "Try it on recent history" view used while authoring, for the metric's formula in the active version, with the inputs that version reads (the draft may differ). Enter the token of a device that reports the formula's inputs and run it: it evaluates the formula over that device's stored readings and tallies, by reason, the readings that produced no value (see [When a formula produces no value](#when-a-formula-produces-no-value)). Nothing is stored.
+**Why?** opens the same "Try it on recent history" view used while authoring, for the metric's formula in the active version, with the inputs that version reads (the draft may differ). Enter the ID of a device that reports the formula's inputs and run it: it evaluates the formula over that device's stored readings and tallies, by reason, the readings that produced no value (see [When a formula produces no value](#when-a-formula-produces-no-value)). Nothing is stored.
 
 ## Backfilling history {#backfilling-history}
 
@@ -359,12 +359,12 @@ metric, the console asks once whether to fill the history for it.
 3. **From and To.** The range to fill. It opens on the 30 days before the version became active,
    which is where the live computation takes over. A range is at most **90 days**; fill a longer
    history in several backfills.
-4. **Devices.** Optional. Name up to 1,000 devices by token, or leave it empty to fill every device
+4. **Devices.** Optional. Name up to 1,000 devices by ID, or leave it empty to fill every device
    of the profile.
 
 #### Try one device first
 
-Before filling a whole fleet, use **Try one device first**: enter one device's token and start. It
+Before filling a whole fleet, use **Try one device first**: enter one device's ID and start. It
 runs the same backfill on that one device. It is safe to run and to repeat, because a backfill
 never changes a value that is stored. Open that device's chart, check the values, then start the
 rest. Devices already filled are counted as already holding a value and are not written again.
@@ -384,7 +384,7 @@ rest. Devices already filled are counted as already holding a value and are not 
   (long ranges) show the filled values once the job has refreshed that data, which it does as its
   last step.
 - **It does not reach before the device existed.** Readings dated before the device was created
-  are not filled, so a reused token never gets the values of an earlier device.
+  are not filled, so a reused ID never gets the values of an earlier device.
 
 ### Limits
 

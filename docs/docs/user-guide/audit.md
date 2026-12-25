@@ -28,7 +28,7 @@ The newest entries come first, 25 to a page. Each row shows:
 | Actor | Who made it: the signed-in identity, usually an email address. |
 | Operation | **Create**, **Update** or **Delete**. |
 | Table | The kind of record that changed, such as `devices`, `assets`, `device_credentials` or `alarms`. |
-| Target | A label for the record that changed, usually its token or an ID. |
+| Target | A label for the record that changed, usually its ID. |
 | Rows | How many records the change affected. |
 
 <GuideShot id="audit-journal" alt="The Audit screen filtered to the Create operation and one actor. Each row shows the time, the actor's email address, a green Create badge, a table such as device_replacements, device_credentials, devices, entity_relationships or assets, the target, and 1 row." />

@@ -40,7 +40,7 @@ SHA-256 **Digest**. The states are:
 - **Retired**: the artifact is withdrawn from new use. Its metadata and content remain.
 
 The **Any trust** and **Any state** pickers filter the whole catalogue. The **Filter this page…** box
-is different: it only narrows the page already loaded, by name, version, component, token or digest.
+is different: it only narrows the page already loaded, by name, version, component, ID or digest.
 To look further, use **Next**.
 
 ### Adding an artifact
@@ -48,7 +48,7 @@ To look further, use **Next**.
 Click **New artifact**. You start from the file, and the console does the rest in one step: it
 computes the file's size and SHA-256 in your browser, declares the artifact, and uploads the content.
 
-<GuideShot id="updates-artifact-new" alt="The New artifact drawer. A Choose file button with the note Largest accepted: 512 MiB, then Kind, Name, Version, Component, Token, Compatible device profiles and Media type fields." />
+<GuideShot id="updates-artifact-new" alt="The New artifact drawer. A Choose file button with the note Largest accepted: 512 MiB, then Kind, Name, Version, Component, ID, Compatible device profiles and Media type fields." />
 
 1. Click **Choose file**. The largest file your instance accepts is shown below the button; a larger
    file is refused before anything is sent.
@@ -72,7 +72,7 @@ Click **Retry upload**, or **Open artifact** and upload the file from its page.
 
 ### The artifact page
 
-Open an artifact to see its page. The header shows its name and version, its token, and badges for
+Open an artifact to see its page. The header shows its name and version, its ID, and badges for
 its trust, state and kind. **Retire** withdraws the artifact from new use, after you confirm.
 Retiring cannot be undone.
 

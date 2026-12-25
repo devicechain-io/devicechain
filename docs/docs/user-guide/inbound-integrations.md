@@ -24,7 +24,7 @@ past the ceiling is refused.
 
 ## The integration list {#the-list}
 
-The list shows each integration's name, token and sender type, the device types it may reach, when a
+The list shows each integration's name, ID and sender type, the device types it may reach, when a
 request for it last failed authentication, and its status. Three badges call for attention:
 
 - **Disabled**: the integration is not accepting data.

@@ -26,7 +26,7 @@ import GuideShot from '@site/src/components/GuideShot';
 - **Refused**（已拒绝）：有多少台设备被拒绝。
 - **Cancelled**（已取消）：批次被终止时显示的徽章。
 
-可以按命令键、分组令牌或目标类型筛选。选择某一行即可打开该批次。
+可以按命令键、分组 ID 或目标类型筛选。选择某一行即可打开该批次。
 
 ## 创建批次 {#creating-a-batch}
 

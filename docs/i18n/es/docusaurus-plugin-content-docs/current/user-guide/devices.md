@@ -21,7 +21,7 @@ un dispositivo. Los tipos de dispositivo se tratan en el
 
 Abre **Dispositivos** en la barra lateral y luego **Dispositivos** dentro de él.
 
-<GuideShot id="devices-list" alt="La página Dispositivos. Arriba a la derecha están los botones Exportar CSV, Importar, Creación masiva y Nuevo dispositivo. Debajo hay una tabla con las columnas Estado, Token, Nombre, Tipo, Descripción y Creado. Doce filas muestran En línea y la primera, Boiler room thermostat, muestra un guion como estado. El tipo de todas las filas es Building Pulse Thermostat. El pie dice 'Mostrando 1–13 de 13 resultados' con los botones Anterior y Siguiente." />
+<GuideShot id="devices-list" alt="La página Dispositivos. Arriba a la derecha están los botones Exportar CSV, Importar, Creación masiva y Nuevo dispositivo. Debajo hay una tabla con las columnas Estado, ID, Nombre, Tipo, Descripción y Creado. Doce filas muestran En línea y la primera, Boiler room thermostat, muestra un guion como estado. El tipo de todas las filas es Building Pulse Thermostat. El pie dice 'Mostrando 1–13 de 13 resultados' con los botones Anterior y Siguiente." />
 
 La lista muestra 20 dispositivos por página. Selecciona una fila para abrir la página de ese
 dispositivo. Las columnas son:
@@ -31,9 +31,9 @@ dispositivo. Las columnas son:
   de que se fue. **Fuera de línea** significa simplemente que hace un tiempo que no se sabe nada de
   él. Un guion significa que aún no se sabe nada: el dispositivo nunca ha enviado datos, o no
   tienes permiso para ver su estado.
-- **ID**: el identificador único del dispositivo en este inquilino. No se puede cambiar. La API,
-  `dcctl` y partes de esta guía lo llaman **token**; es el mismo valor.
-- **Nombre**: un nombre legible. Un dispositivo deshabilitado lleva el distintivo
+- **Nombre**: un nombre legible, con el **ID** del dispositivo debajo. El ID es único en este
+  inquilino y no se puede cambiar. La API y `dcctl` lo llaman `token`; es el mismo valor. Un
+  dispositivo deshabilitado lleva el distintivo
   **Deshabilitado** junto a su nombre.
 - **Tipo**: el tipo de dispositivo, con los colores y el icono que se le dieron.
 - **Descripción** y **Creado**.
@@ -88,7 +88,7 @@ dispositivo al que se refiere un mensaje por su alias. Consulta
 
 **Creación masiva** crea un lote de dispositivos del mismo tipo, numerados en secuencia.
 
-<GuideShot id="devices-bulk" alt="El panel Crear dispositivos en masa. Tiene un selector Tipo de dispositivo, Cantidad con el valor 10 (1–1000) e Índice inicial con el valor 1, una Plantilla de token device-{n:04d}, una Plantilla de nombre 'Device {n}' y una Plantilla de ID externo vacía con el ejemplo VIN-{random}. Un recuadro de Vista previa enumera de device-0001 Device 1 a device-0003 Device 3, unos puntos suspensivos y device-0010 Device 10. El botón Crear 10 dispositivos está desactivado, con la nota de que hay que elegir un tipo de dispositivo." />
+<GuideShot id="devices-bulk" alt="El panel Crear dispositivos en masa. Tiene un selector Tipo de dispositivo, Cantidad con el valor 10 (1–1000) e Índice inicial con el valor 1, una Plantilla de ID device-{n:04d}, una Plantilla de nombre 'Device {n}' y una Plantilla de ID externo vacía con el ejemplo VIN-{random}. Un recuadro de Vista previa enumera de device-0001 Device 1 a device-0003 Device 3, unos puntos suspensivos y device-0010 Device 10. El botón Crear 10 dispositivos está desactivado, con la nota de que hay que elegir un tipo de dispositivo." />
 
 - **Tipo de dispositivo**: todos los dispositivos del lote reciben este tipo.
 - **Cantidad**: cuántos dispositivos crear, de 1 a 1000.
@@ -101,7 +101,7 @@ dispositivo al que se refiere un mensaje por su alias. Consulta
   Cuando creas más de un dispositivo, debe incluir `{n}`, `{n:0Wd}` o `{random}` para que cada uno
   reciba un identificador distinto.
 
-El recuadro **Vista previa** muestra los primeros y el último de los tokens y nombres que recibirá
+El recuadro **Vista previa** muestra los primeros y el último de los ID y nombres que recibirá
 el lote. Revísalo y elige **Crear N dispositivos**.
 
 ## Importar dispositivos desde un archivo CSV
@@ -118,7 +118,7 @@ tienes en una hoja de cálculo, o un archivo que te entregó el fabricante.
    **Usar las filas pegadas**. El archivo necesita una fila de cabecera y puede tener hasta
    10.000 filas y 5 MiB.
 3. En **Asigna las columnas**, comprueba qué columna de tu archivo alimenta cada campo. La columna
-   del token debe estar asignada, y cada fila necesita un tipo de dispositivo: asigna una columna
+   del ID debe estar asignada, y cada fila necesita un tipo de dispositivo: asigna una columna
    de tipo o elige un **Tipo de dispositivo para todo el archivo**. Con
    **Credenciales de fábrica**, también deben estar asignadas las columnas del tipo y del id de la
    credencial. Una vista previa muestra las primeras filas tal
@@ -147,7 +147,7 @@ Las columnas, los modos de credenciales y todos los resultados se describen en d
 ## Exportar la lista
 
 **Exportar CSV** descarga todos los dispositivos de la lista en un archivo CSV. El archivo
-contiene el token, el nombre, el tipo, el token del tipo, la descripción y la fecha de creación de
+contiene el ID, el nombre, el tipo, el ID del tipo, la descripción y la fecha de creación de
 cada dispositivo, con las horas en formato ISO-8601. No incluye el estado en vivo. Las cabeceras
 coinciden con lo que espera **Importar**, así que un archivo exportado se puede volver a importar
 tal cual.
@@ -189,8 +189,8 @@ está en [Deshabilitar un dispositivo](../guides/device-credentials.md#disabling
 ## Qué hace la eliminación de un dispositivo {#deleting-a-device}
 
 La eliminación de un dispositivo no se puede deshacer. El dispositivo, sus credenciales, alias,
-atributos, pertenencias a grupos y relaciones se eliminan de inmediato, y su token queda libre:
-puedes crear un dispositivo nuevo con el mismo token. El dispositivo nuevo no hereda ninguno de los
+atributos, pertenencias a grupos y relaciones se eliminan de inmediato, y su ID queda libre:
+puedes crear un dispositivo nuevo con el mismo ID. El dispositivo nuevo no hereda ninguno de los
 registros del anterior:
 
 - **El estado en vivo, las últimas lecturas y la posición** se eliminan. Los miembros del
@@ -217,15 +217,15 @@ vuelve. Hasta entonces, los registros del dispositivo anterior pueden seguir vis
 
 También se tratan los registros que dejaron eliminaciones anteriores a esta versión. Una
 comprobación periódica elimina el estado en vivo de los dispositivos que ya no existen, y una
-asignación de actualización hecha para un dispositivo anterior con el mismo token no se ofrece al
+asignación de actualización hecha para un dispositivo anterior con el mismo ID no se ofrece al
 dispositivo que lo tiene ahora. Los comandos se cancelan para las eliminaciones que el broker de
 mensajes aún conserva cuando el servicio actualizado arranca por primera vez, lo que cubre los
 últimos días. Un comando en espera de una eliminación más antigua se cancela en lugar de enviarse
-si es anterior al dispositivo que ahora tiene su token.
+si es anterior al dispositivo que ahora tiene su ID.
 
-### Cuándo se puede reutilizar el token {#reusing-a-deleted-device-token}
+### Cuándo se puede reutilizar el ID {#reusing-a-deleted-device-token}
 
-Después de eliminar un dispositivo, su token puede volver a usarse de forma habitual en el mismo
+Después de eliminar un dispositivo, su ID puede volver a usarse de forma habitual en el mismo
 tenant cuando una pasada de limpieza elimina el registro de eliminación. La creación, la importación,
 la creación masiva y el registro automático devuelven `TOKEN_QUARANTINED` mientras exista ese registro.
 La limpieza espera a que terminen las sesiones y verifica el plazo con la configuración de retención
@@ -234,7 +234,7 @@ Con la entrega MQTT estricta, empieza cuando el broker confirma que se ha vaciad
 La hora de reintento que se muestre es una estimación a partir de la retención en caché. El rechazo
 puede omitir esa estimación.
 
-Usa un token distinto para crear de inmediato. Si quieres reutilizar ese mismo token antes de
+Usa un ID distinto para crear de inmediato. Si quieres reutilizar ese mismo ID antes de
 tiempo, un operador con `device:write` puede consultar `deletionGeneration` en
 `deviceTokenQuarantine` y pasarlo a `createDevice` con `overrideQuarantine: true`. Con dcctl,
 ejecuta `dcctl device recover-token <token> --device-type <type-token> --deletion-generation <id>`
@@ -246,11 +246,11 @@ eliminado, consulta [la recuperación de certificados](../concepts/device-certif
 
 - **Limitación conocida.** Tras una recuperación explícita del token, un informe de inventario
   que el dispositivo eliminado envió antes de su eliminación aún puede actualizar el inventario
-  OTA del dispositivo nuevo. Recupera el token solo cuando el dispositivo anterior haya dejado
+  OTA del dispositivo nuevo. Recupera el ID solo cuando el dispositivo anterior haya dejado
   de enviar informes.
 - Una lectura que la plataforma aceptó antes de la eliminación pero procesó después puede
   recuperar brevemente el estado en vivo del dispositivo anterior. Si ningún dispositivo tiene el
-  token, la comprobación periódica lo elimina. Si se creó un dispositivo nuevo con ese token, su
+  ID, la comprobación periódica lo elimina. Si se creó un dispositivo nuevo con ese ID, su
   primera lectura lo sustituye, y una lectura del dispositivo anterior nunca se aplica al nuevo.
 - Antes de volver a enviar una notificación de una alarma, la plataforma comprueba que la alarma
   sigue existiendo. Si esa comprobación falla, la notificación se envía igualmente, para que una
@@ -264,7 +264,7 @@ eliminado, consulta [la recuperación de certificados](../concepts/device-certif
 ## La página del dispositivo
 
 Selecciona un dispositivo en la lista para abrir su página. La cabecera muestra el nombre del
-dispositivo, su token (con un botón para copiarlo), su tipo y, si está deshabilitado, el
+dispositivo, su ID (con un botón para copiarlo), su tipo y, si está deshabilitado, el
 distintivo **Deshabilitado**. A la derecha están **Deshabilitar** (o **Habilitar**) y
 **Eliminar**. Eliminar un dispositivo no se puede deshacer.
 
@@ -282,11 +282,11 @@ Al principio se muestran cuatro lecturas y hasta seis elementos de actividad rec
 
 ### Básico
 
-**Básico** contiene el tipo, el token, el nombre y la descripción del dispositivo.
+**Básico** contiene el tipo, el ID, el nombre y la descripción del dispositivo.
 
-<GuideShot id="device-detail-basic" alt="La página del dispositivo Lobby thermostat, token bp-therm-001, de tipo Building Pulse Thermostat. Arriba a la derecha están los botones Deshabilitar y Eliminar. Las pestañas son Básico, Asignación, Facetas, Conectividad, Eventos, Comandos, Configuración, Actualizaciones, Credenciales y Sustitución. La pestaña Básico está abierta, con el Tipo de dispositivo, un campo ID atenuado con la nota 'El id del dispositivo; no se puede cambiar.', Nombre y Descripción, y un botón Guardar cambios." />
+<GuideShot id="device-detail-basic" alt="La página del dispositivo Lobby thermostat, ID bp-therm-001, de tipo Building Pulse Thermostat. Arriba a la derecha están los botones Deshabilitar y Eliminar. Las pestañas son Básico, Asignación, Facetas, Conectividad, Eventos, Comandos, Configuración, Actualizaciones, Credenciales y Sustitución. La pestaña Básico está abierta, con el Tipo de dispositivo, un campo ID atenuado con la nota 'El id del dispositivo; no se puede cambiar.', Nombre y Descripción, y un botón Guardar cambios." />
 
-Puedes cambiar el tipo, el nombre y la descripción y elegir **Guardar cambios**. El token no se
+Puedes cambiar el tipo, el nombre y la descripción y elegir **Guardar cambios**. El ID no se
 puede cambiar.
 
 ### Asignación
@@ -362,7 +362,7 @@ antiguo, 25 por página. Encima de la tabla puedes acotarlo:
   todo el minuto que indica. Las horas están en tu zona horaria.
 - **Tipos de evento**: selecciona uno o más tipos, como **Alerta** o **Ubicación**. **Todos los
   tipos** borra la selección.
-- **Registrados en**: elige **Activo**, **Área**, **Cliente** o **Grupo** e introduce su token para
+- **Registrados en**: elige **Activo**, **Área**, **Cliente** o **Grupo** e introduce su ID para
   ver solo los eventos registrados mientras el dispositivo estaba asignado a esa entidad.
 
 Las páginas se leen hasta el momento en que elegiste el intervalo, de modo que los eventos nuevos no

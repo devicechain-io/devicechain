@@ -34,7 +34,7 @@ key and secret, and introduces itself the first time it powers on; you do not cr
 first. This chapter is the console side. How the firmware makes the request, and what it can be
 answered, is in [Device self-registration](/guides/device-self-registration).
 
-Open **Connect → Provisioning Profiles**. The list shows each profile's name, token, device type and
+Open **Connect → Provisioning Profiles**. The list shows each profile's name, ID, device type and
 strategy, how many devices it has registered (against its limit, if it has one), and its status, with
 badges for a profile that is **Disabled**, **Expired**, or marked **Rotate required**.
 
@@ -98,11 +98,11 @@ if its chain leads to a trust anchor you have registered. Open **Connect → Tru
 shows each anchor's subject, expiry and how many credentials and profiles use it, with badges for an
 anchor that is **Disabled**, **Expired** or **Expires in N d**.
 
-<GuideShot id="trust-anchors-list" alt="The Trust anchors page. The description reads 'The certificate authorities this tenant trusts to vouch for its devices' client certificates'. A New trust anchor button is at the top right. The table has one row: Acme device CA, token acme-device-ca, subject CN=Acme Device CA,O=Acme Properties, an expiry date, In use 'Credentials 0 · Profiles 0' and a green Enabled badge." />
+<GuideShot id="trust-anchors-list" alt="The Trust anchors page. The description reads 'The certificate authorities this tenant trusts to vouch for its devices' client certificates'. A New trust anchor button is at the top right. The table has one row: Acme device CA, ID acme-device-ca, subject CN=Acme Device CA,O=Acme Properties, an expiry date, In use 'Credentials 0 · Profiles 0' and a green Enabled badge." />
 
 ### Adding an anchor {#adding-an-anchor}
 
-Choose **New trust anchor**, give it a token and a name, and supply the **CA certificate (PEM)**: paste
+Choose **New trust anchor**, give it an ID and a name, and supply the **CA certificate (PEM)**: paste
 it, or choose the file.
 
 - Supply exactly one certificate. It can be a root, or an intermediate if you want to trust one sub-CA
@@ -150,12 +150,11 @@ trust anchor cannot authenticate; remove it and add it again.
 ## Certificate provisioning profiles {#certificate-profiles}
 
 A profile whose **Authenticates by** is **Certificate** names a trust anchor instead of holding a
-secret. There is nothing to issue, show or rotate. The device's token is derived from its certificate:
+secret. There is nothing to issue, show or rotate. The device's ID is derived from its certificate:
 `pv-` followed by the certificate's common name, which is the device's external id.
 
 That rule shows where you expect a device for such a profile. In the device form, set the **External
-id** to the certificate's common name and leave the token empty, or set the token to the derived
-value. A device expected for a certificate profile cannot change its external id afterwards. A tenant
+id** to the certificate's common name and the ID to the derived value. A device expected for a certificate profile cannot change its external id afterwards. A tenant
 may hold up to eight certificate profiles.
 
 Open a certificate profile and find **Certificate renewal**. Members with `device:write`
@@ -180,7 +179,7 @@ For replacement requirements and the restriction on OCSP-enabled anchors, see
   connect.
 - **Registration on first connect works.** A certificate that no credential pins, and that chains to
   the trust anchor of an enabled certificate profile under the **Allow new devices** strategy,
-  creates the device and pins the certificate to it. The device's token is derived from its common
+  creates the device and pins the certificate to it. The device's ID is derived from its common
   name, so its client id is computed from the certificate. If a certificate chains to the anchors of
   more than one profile, the profile whose anchor is closest to the certificate wins, and a tie is
   refused. The steps and the client id rule are in

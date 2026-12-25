@@ -76,7 +76,7 @@ Usa `--tenant "Acme Manufacturing"` para cambios masivos, intenciones, consultas
 
 ### La página de un inquilino
 
-Abre un inquilino para editarlo. Su página muestra el nombre con el token al lado, las insignias de
+Abre un inquilino para editarlo. Su página muestra el nombre con el ID al lado, las insignias de
 nivel y de estado, y dos acciones: **Deshabilitar** (o **Habilitar**) y **Eliminar**. Un inquilino
 deshabilitado no admite a ninguno de sus miembros hasta que lo vuelvas a habilitar (un superusuario de la instancia aún puede entrar, como acceso de emergencia, y cada entrada queda auditada).
 
@@ -87,10 +87,10 @@ conexión de proveedor de identidad habilitada atiende al inquilino. Los superus
 sujetos a ello, así que una caída del proveedor de identidad no puede dejarte fuera. Consulta
 [Exigir el inicio de sesión único en un inquilino](../concepts/single-sign-on.md#require-sso).
 
-La pestaña **Básico** edita el nombre, el nivel y la configuración. El token se muestra, pero no se
+La pestaña **Básico** edita el nombre, el nivel y la configuración. El ID se muestra, pero no se
 puede cambiar. Un cambio de nivel se aplica en menos de un minuto.
 
-<GuideShot id="admin-tenant-basic" alt="La página del inquilino acme (sim), con token sim-acme, insignias de nivel silver y Habilitado, y botones Deshabilitar y Eliminar. El panel Inicio de sesión único explica el ajuste, indica que no se exige y ofrece el botón Exigir SSO. Debajo están las pestañas Básico, Ajustes, Ajustes efectivos y Modelos de IA, con Básico abierta: el token sim-acme en gris, el nombre acme (sim), el nivel Silver y un campo de configuración JSON vacío." />
+<GuideShot id="admin-tenant-basic" alt="La página del inquilino acme (sim), con ID sim-acme, insignias de nivel silver y Habilitado, y botones Deshabilitar y Eliminar. El panel Inicio de sesión único explica el ajuste, indica que no se exige y ofrece el botón Exigir SSO. Debajo están las pestañas Básico, Ajustes, Ajustes efectivos y Modelos de IA, con Básico abierta: el ID sim-acme en gris, el nombre acme (sim), el nivel Silver y un campo de configuración JSON vacío." />
 
 La página del inquilino también tiene un panel **Autenticación en dos pasos** con **Exigir dos pasos** (o **Dejar de exigir**). Exige un segundo factor a los inicios de sesión con contraseña del inquilino, y el botón no está disponible cuando el nivel del inquilino ya lo exige. Los superusuarios están exentos, y el inicio de sesión único sigue los requisitos de su propia conexión. Consulta [Autenticación en dos pasos](/guides/two-factor-authentication#require).
 
@@ -160,7 +160,7 @@ después de eliminar, es que la primera comprobación aún no se ha hecho; empie
 
 **Inquilinos → Eliminaciones** lista todas las eliminaciones de inquilinos de la instancia, de la más
 reciente a la más antigua. Usa los botones **Todas**, **En curso** y **Completadas** para filtrarla.
-Cada fila muestra el token, cuándo se solicitó la eliminación, su estado con el mismo resumen de una
+Cada fila muestra el ID, cuándo se solicitó la eliminación, su estado con el mismo resumen de una
 línea que la pestaña Eliminación del inquilino, el número de registros borrados y cuántos sistemas de
 almacenamiento están limpios o aún retienen datos.
 
@@ -185,11 +185,11 @@ presentación: no es una clasificación, y nada se calcula a partir de él. **Nu
 Definir un nivel no cambia nada por sí solo; surte efecto cuando se crean inquilinos en él o se pasan
 a él.
 
-La página de un nivel tiene tres pestañas. **Básico** contiene el token, que no se puede cambiar, el
+La página de un nivel tiene tres pestañas. **Básico** contiene el ID, que no se puede cambiar, el
 nombre, una descripción para los operadores y el **Color** de su etiqueta. El color es solo de
 presentación.
 
-<GuideShot id="admin-tier-basic" alt="La página del nivel Pilot, con token pilot, una etiqueta pilot, 0 inquilinos y un botón Eliminar. La pestaña Básico muestra el token pilot en gris, el nombre Pilot, la descripción del nivel, una fila de muestras de color con una verde azulada seleccionada junto a una etiqueta de vista previa, y un botón para guardar los cambios." />
+<GuideShot id="admin-tier-basic" alt="La página del nivel Pilot, con ID pilot, una etiqueta pilot, 0 inquilinos y un botón Eliminar. La pestaña Básico muestra el ID pilot en gris, el nombre Pilot, la descripción del nivel, una fila de muestras de color con una verde azulada seleccionada junto a una etiqueta de vista previa, y un botón para guardar los cambios." />
 
 **Ajustes** contiene los **Límites máximos** del nivel: las tasas y ráfagas de ingesta, de salida y de
 redacción de IA. Deja un campo en blanco para usar el valor predeterminado de la plataforma. Un
@@ -257,7 +257,7 @@ rol.
 <GuideShot id="admin-roles" alt="La lista de roles. superuser es un rol de sistema con el permiso *. facilities-viewer, Facilities viewer, es un rol de inquilino con device:read, state:read, event:read, alarm:read, alarm:write, dashboard:read y location:read. tenant-admin, Tenant Administrator, es un rol de inquilino con *. viewer, Viewer, es un rol de inquilino con device:read, event:read, state:read, command:read, alarm:read y dashboard:read. Arriba a la derecha hay un botón Nuevo rol." />
 
 Abre un rol para cambiar su nombre, su descripción y sus **Permisos**, y después guarda los cambios.
-El ámbito y el token quedan fijados una vez que el rol existe. **Nuevo rol** crea uno; **Eliminar**
+El ámbito y el ID quedan fijados una vez que el rol existe. **Nuevo rol** crea uno; **Eliminar**
 quita un rol a todas las personas que lo tienen.
 
 Los administradores de cada inquilino asignan estos roles de inquilino a sus miembros, y también
@@ -265,7 +265,7 @@ pueden definir roles propios, que solo existen en ese inquilino y solo llevan pe
 Gestionan sus miembros, invitaciones y roles por sí mismos, sin la consola de administración;
 consulta [Miembros, roles y usuarios de cliente](/user-guide/members-roles-and-customer-users).
 
-<GuideShot id="admin-role-detail" alt="El rol de inquilino facilities-viewer. El ámbito muestra inquilino seleccionado y sistema no disponible. El token facilities-viewer en gris, el nombre Facilities viewer y una descripción que dice que lee dispositivos, estado en vivo, telemetría y alarmas, y reconoce alarmas. Los permisos son device:read, state:read, event:read, alarm:read, alarm:write, dashboard:read y location:read. Un botón para guardar los cambios y otro Eliminar." />
+<GuideShot id="admin-role-detail" alt="El rol de inquilino facilities-viewer. El ámbito muestra inquilino seleccionado y sistema no disponible. El ID facilities-viewer en gris, el nombre Facilities viewer y una descripción que dice que lee dispositivos, estado en vivo, telemetría y alarmas, y reconoce alarmas. Los permisos son device:read, state:read, event:read, alarm:read, alarm:write, dashboard:read y location:read. Un botón para guardar los cambios y otro Eliminar." />
 
 Los nombres y descripciones de los roles son datos que escribió quien los creó, así que aparecen tal
 como se escribieron.
@@ -293,9 +293,9 @@ concede nada hasta que la **apruebas**; **Rechazar** la borra.
   proveedor que impone el inicio de sesión multifactor. No atiende a ningún inquilino, y solo entra
   en un inquilino como superusuario.
 
-El formulario también pide un token, un nombre, el **Emisor** del proveedor, el **ID de cliente** y el
+El formulario también pide un ID, un nombre, el **Emisor** del proveedor, el **ID de cliente** y el
 **Secreto de cliente** que te dio, y, de forma opcional, los ámbitos, el claim de correo y los métodos
-de autenticación y claims que debe llevar todo inicio de sesión. El token y el emisor no se pueden
+de autenticación y claims que debe llevar todo inicio de sesión. El ID y el emisor no se pueden
 cambiar después. El secreto de cliente es de solo escritura: no se vuelve a mostrar. Si el proveedor
 está dentro de tu red y su certificado TLS lo firmó tu propia autoridad de certificación, pega ese
 certificado de CA (PEM) en **Certificados de CA privada**, o elige el archivo.
@@ -398,7 +398,7 @@ Consulta [Marca blanca e identidad de marca](../concepts/white-labeling.md).
 **Máscaras de token** fija cómo genera la consola los tokens de los registros nuevos. Una máscara es
 texto literal más marcadores: `{slug}` (a partir del nombre del registro), `{uuid}`,
 `{alphanumeric-N}` y `{numeric-N}`. La entrada `default` se aplica a cualquier tipo sin máscara
-propia, y cada fila muestra un token de ejemplo. **Añadir una máscara** añade una fila para un tipo de
+propia, y cada fila muestra un ID de ejemplo. **Añadir una máscara** añade una fila para un tipo de
 entidad. Consulta [Máscaras de token](../concepts/system-settings.md#token-masks).
 
 <GuideShot id="admin-settings-token-masks" alt="La pestaña Máscaras de token. El ajuste entity.token_masks lleva la insignia Predeterminado. Una explicación de los marcadores y una fila: el tipo de entidad default, la máscara {slug} y el ejemplo sample-name, con un icono para borrarla. Botones Añadir una máscara, Guardar anulación y Restablecer al valor predeterminado." />

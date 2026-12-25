@@ -40,7 +40,7 @@ Click **New connector**. The drawer starts with fields every connector has:
 
 The rest of the form depends on the type. Fields marked `*` are required.
 
-<GuideShot id="connectors-new" alt="The New connector drawer with Token, Name, Description and Type set to MQTT, followed by the MQTT fields: Broker URLs, Topic, QoS set to Default (1) and Client ID." />
+<GuideShot id="connectors-new" alt="The New connector drawer with ID, Name, Description and Type set to MQTT, followed by the MQTT fields: Broker URLs, Topic, QoS set to Default (1) and Client ID." />
 
 | Type | Settings |
 | --- | --- |

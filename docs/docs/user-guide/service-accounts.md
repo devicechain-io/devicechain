@@ -154,7 +154,7 @@ secret immediately, which is what to do when a secret has leaked.
 ## Disabling and deleting {#disabling-and-deleting}
 
 **Disable** stops the account obtaining new tokens, after you confirm; **Enable** lets it again. **Delete** removes
-the account and all its secrets. Its token can be reused for a new account, which gets a new client
+the account and all its secrets. Its ID can be reused for a new account, which gets a new client
 ID, so an old secret never works for it.
 
 Neither recalls a token already issued: it stays valid until it expires, within 5 minutes. The

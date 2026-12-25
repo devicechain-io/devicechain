@@ -154,7 +154,7 @@ cada uno:
 
 {/* TODO(screenshot): roles-list, the Roles page with platform and tenant roles. */}
 
-Elige **Nuevo rol** para definir uno. Dale un token (no se puede cambiar después), un nombre y una
+Elige **Nuevo rol** para definir uno. Dale un ID (no se puede cambiar después), un nombre y una
 descripción, y elige sus **Autoridades** en la lista de casillas. La lista agrupa las autoridades
 por el área sobre la que actúan, así que `device:read` y `device:write` aparecen juntas bajo
 `device`. `*` concede todas las autoridades del inquilino, incluidas las que se añadan en versiones
@@ -222,7 +222,7 @@ almacenada de un dispositivo.
 
 El distintivo de inquilino, arriba a la derecha, muestra a qué está limitado y su rol, por ejemplo
 **Acme · viewer** o **Acme, Ala norte · viewer** (los nombres de sus clientes y grupos y después el
-token del rol).
+ID del rol).
 
 Para que un usuario de cliente pueda enviar comandos, dale un rol que incluya `command:write`.
 Entonces puede enviar un comando a los dispositivos que puede ver, y se le rechaza para cualquier

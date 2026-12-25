@@ -26,7 +26,7 @@ una por encima del límite se rechaza.
 
 ## La lista de integraciones {#the-list}
 
-La lista muestra el nombre, el token y el tipo de remitente de cada integración, los tipos de
+La lista muestra el nombre, el ID y el tipo de remitente de cada integración, los tipos de
 dispositivo a los que puede llegar, cuándo falló por última vez la autenticación de una petición suya y
 su estado. Tres insignias piden atención:
 

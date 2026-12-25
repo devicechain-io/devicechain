@@ -25,8 +25,8 @@ For the ideas behind these screens, see [Domain model](/concepts/domain-model).
 
 ## Device types
 
-Open **Devices** in the sidebar, then **Device Types**. The list shows each type's appearance,
-token, description and creation date. **New device type** creates one: give it a token, a name
+Open **Devices** in the sidebar, then **Device Types**. The list shows each type's name in its
+badge, its ID, description and creation date. **New device type** creates one: give it an ID, a name
 and, optionally, a description and a maintenance window.
 
 Select a type to open it. Its page has four tabs: **Basic**, **Identity**, **Appearance** and
@@ -43,7 +43,7 @@ send them straight away. Maintenance windows are explained in
 
 **Identity** records the **Manufacturer** and **Model** of the physical device.
 
-<GuideShot id="device-type-identity" alt="The device type page for Building Pulse Thermostat, token bp-thermostat, with the tabs Basic, Identity, Appearance and Profile. The Identity tab is open. Its explanation says manufacturer and model are discovery facets used to filter and group. Below are empty Manufacturer and Model fields showing the example values Acme Corp and TS-100, and a disabled Save identity button." />
+<GuideShot id="device-type-identity" alt="The device type page for Building Pulse Thermostat, ID bp-thermostat, with the tabs Basic, Identity, Appearance and Profile. The Identity tab is open. Its explanation says manufacturer and model are discovery facets used to filter and group. Below are empty Manufacturer and Model fields showing the example values Acme Corp and TS-100, and a disabled Save identity button." />
 
 Both are used to filter and group devices, so the fields suggest values already in use. Pick an
 existing value where you can, to keep them consistent, or type a new one. Then choose
@@ -64,7 +64,7 @@ done.
 
 **Profile** shows which device profile the type uses.
 
-<GuideShot id="device-type-profile" alt="The Profile tab. Its explanation reads 'A profile is the reusable capability contract — metrics, commands, and alarm rules — that this device type adopts. Authoring lives on the profile; here you choose which one this type uses.' A card shows the attached profile, Building Pulse Thermostat Profile, token bp-thermostat-profile, Category: sensor, with Change and Detach buttons and an 'Author this profile' link." />
+<GuideShot id="device-type-profile" alt="The Profile tab. Its explanation reads 'A profile is the reusable capability contract — metrics, commands, and alarm rules — that this device type adopts. Authoring lives on the profile; here you choose which one this type uses.' A card shows the attached profile, Building Pulse Thermostat Profile, ID bp-thermostat-profile, Category: sensor, with Change and Detach buttons and an 'Author this profile' link." />
 
 - **Author this profile** opens the profile, where you edit it.
 - **Change** lets you attach a different profile.
@@ -79,9 +79,9 @@ that, attach an existing profile or choose **Create a profile for this type**.
 
 ## Device profiles
 
-Open **Devices** in the sidebar, then **Device Profiles**. The list shows each profile's token,
+Open **Devices** in the sidebar, then **Device Profiles**. The list shows each profile's name and ID,
 category, how many device types use it, its description and its creation date. **New device profile** creates one,
-with a token, a name, a **Category** (a functional class such as thermostat or meter) and a
+with an ID, a name, a **Category** (a functional class such as thermostat or meter) and a
 description.
 
 Select a profile to open it. Its tabs are **Basic**, **Metrics**, **Commands**,
@@ -99,12 +99,12 @@ publish the profile. See [Publishing a version](#publishing-a-version).
 
 **Metrics** lists the typed measurements a device of this profile reports.
 
-<GuideShot id="profile-metrics" alt="The device profile page for Building Pulse Thermostat Profile, token bp-thermostat-profile, with the tabs Basic, Metrics, Commands, Configuration, Detection Rules, Rule Health and Versions. The Metrics tab is open with a New metric button. A table with the columns Key, Type, Unit, Range and Actions lists co2 (DOUBLE, ppm), setpoint (DOUBLE, C), humidity (DOUBLE, %) and temperature (DOUBLE, C), each with Edit and delete buttons." />
+<GuideShot id="profile-metrics" alt="The device profile page for Building Pulse Thermostat Profile, ID bp-thermostat-profile, with the tabs Basic, Metrics, Commands, Configuration, Detection Rules, Rule Health and Versions. The Metrics tab is open with a New metric button. A table with the columns Key, Type, Unit, Range and Actions lists co2 (DOUBLE, ppm), setpoint (DOUBLE, C), humidity (DOUBLE, %) and temperature (DOUBLE, C), each with Edit and delete buttons." />
 
 Choose **New metric** to add one, or **Edit** on a row to change it. A metric has:
 
 - a **Metric key**: the name the device's measurements carry, such as `temperature`;
-- a token and a **Data type**: Double, Integer, Boolean or String. A String metric keeps a device's text reading (such as `"heating"`) in its history and latest readings; it is never charted or aggregated, and detection rules do not read it. The token is a handle for the metric, separate from its key, and takes only letters, digits, `-` and `_`. For a key such as `battery.voltage`, use a token such as `battery-voltage`; the key keeps its dot;
+- an ID and a **Data type**: Double, Integer, Boolean or String. A String metric keeps a device's text reading (such as `"heating"`) in its history and latest readings; it is never charted or aggregated, and detection rules do not read it. The ID is a handle for the metric, separate from its key, and takes only letters, digits, `-` and `_`. For a key such as `battery.voltage`, use an ID such as `battery-voltage`; the key keeps its dot;
 - a **Unit**, written in UCUM, such as `Cel`;
 - an optional **Min** and **Max**, shown in the **Range** column;
 - a name and a description.
@@ -204,7 +204,7 @@ for that change. Treat a missing entry as unknown, not as inactive.
 Each version row has a **WoT Thing Model** button. It downloads that version as a W3C Web of
 Things Thing Model: a standard JSON-LD file describing the profile's metrics as properties and
 its commands as actions. You can hand it to tools that understand the Web of Things. The file is
-named after the profile token and version, such as `bp-thermostat-profile.v2.tm.jsonld`.
+named after the profile ID and version, such as `bp-thermostat-profile.v2.tm.jsonld`.
 
 If a version uses something a Thing Model cannot express, the download fails with a message
 naming the version. What the export contains, and when it is refused, is described in

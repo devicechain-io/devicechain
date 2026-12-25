@@ -15,13 +15,12 @@ import GuideShot from '@site/src/components/GuideShot';
 
 在侧边栏中打开 **Devices**（设备），再打开其下的 **Devices**。
 
-<GuideShot id="devices-list" alt="Devices 页面。右上角的按钮依次为 Export CSV、Import、Bulk create 和 New device。下方的表格包含 Status、Token、Name、Type、Description 和 Created 列。十二行显示 Online，第一行 Boiler room thermostat 的状态显示为短横线。每一行的类型都是 Building Pulse Thermostat。页脚显示“Showing 1–13 of 13 results”，并带有 Prev 和 Next 按钮。" />
+<GuideShot id="devices-list" alt="Devices 页面。右上角的按钮依次为 Export CSV、Import、Bulk create 和 New device。下方的表格包含 Status、ID、Name、Type、Description 和 Created 列。十二行显示 Online，第一行 Boiler room thermostat 的状态显示为短横线。每一行的类型都是 Building Pulse Thermostat。页脚显示“Showing 1–13 of 13 results”，并带有 Prev 和 Next 按钮。" />
 
 列表每页显示 20 台设备。选择某一行即可打开该设备的页面。各列含义如下：
 
 - **Status**（状态）：设备当前是否已连接。**Online**（在线）表示它已连接或最近有上报。**Disconnected**（已断开）表示它的连接报告自己已断开。**Offline**（离线）表示已经有一段时间没有收到它的消息。短横线表示目前还不知道其状态：设备从未上报，或者你无权查看其状态。
-- **ID**：设备在此租户中的唯一标识，不可更改。API、`dcctl` 和本指南的部分内容称之为**令牌**（token），是同一个值。
-- **Name**（名称）：便于阅读的名称。被禁用的设备在名称旁带有 **Disabled**（已禁用）徽章。
+- **Name**（名称）：便于阅读的名称，下方是设备的 **ID**。ID 在此租户中唯一，不可更改。API 和 `dcctl` 称之为 `token`，是同一个值。被禁用的设备在名称旁带有 **Disabled**（已禁用）徽章。
 - **Type**（类型）：设备类型，以该类型设置的颜色和图标显示。
 - **Description**（描述）和 **Created**（创建时间）。
 
@@ -65,7 +64,7 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 **Bulk create**（批量创建）会创建一批类型相同、按序编号的设备。
 
-<GuideShot id="devices-bulk" alt="Bulk create devices 面板。包含 Device type 选择器、设为 10 的 Count（1–1000）和设为 1 的 Start index、值为 device-{n:04d} 的 Token template、值为“Device {n}”的 Name template，以及占位符为 VIN-{random} 的空 External ID template。Preview 框列出 device-0001 Device 1 至 device-0003 Device 3、省略号，以及 device-0010 Device 10。Create 10 devices 按钮不可用，并提示“Choose a device type.”。" />
+<GuideShot id="devices-bulk" alt="Bulk create devices 面板。包含 Device type 选择器、设为 10 的 Count（1–1000）和设为 1 的 Start index、值为 device-{n:04d} 的 ID template、值为“Device {n}”的 Name template，以及占位符为 VIN-{random} 的空 External ID template。Preview 框列出 device-0001 Device 1 至 device-0003 Device 3、省略号，以及 device-0010 Device 10。Create 10 devices 按钮不可用，并提示“Choose a device type.”。" />
 
 - **Device type**：这批设备都使用此类型。
 - **Count**（数量）：要创建的设备数，范围为 1 到 1000。
@@ -121,7 +120,7 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 ## 删除设备的影响 {#deleting-a-device}
 
-删除设备无法撤销。设备及其凭据、别名、属性、分组成员关系和关系会立即删除，其令牌随即释放：您可以用相同的令牌创建新设备。新设备不会继承旧设备的任何记录：
+删除设备无法撤销。设备及其凭据、别名、属性、分组成员关系和关系会立即删除，其 ID 随即释放：您可以用相同的 ID 创建新设备。新设备不会继承旧设备的任何记录：
 
 - **实时状态、最新读数和位置**会被删除。新设备所有者的成员看不到旧设备的最后位置或读数。
 - 平台仍为旧设备保留的**命令**（排队、保持或暂存状态）会被取消。为旧设备创建的命令绝不会发送给新设备，即使已交给传输通道但尚未确认。您发送给新设备的命令照常发送。
@@ -131,11 +130,11 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 各服务通过消息代理获知删除操作。如果消息代理不可用，删除仍会成功，其他服务会在代理恢复后同步。在此之前，旧设备的记录可能仍然可见。
 
-此版本之前的删除操作遗留的记录也会得到处理。定期检查会清除已不存在设备的实时状态；为使用相同令牌的旧设备创建的更新分配，不会提供给当前持有该令牌的设备。对于升级后的服务首次启动时消息代理仍保留的删除操作（涵盖最近几天），相关命令会被取消。更早的删除操作遗留的待发送命令，如果早于当前持有该令牌的设备，会被取消而不会发送。
+此版本之前的删除操作遗留的记录也会得到处理。定期检查会清除已不存在设备的实时状态；为使用相同 ID 的旧设备创建的更新分配，不会提供给当前持有该 ID 的设备。对于升级后的服务首次启动时消息代理仍保留的删除操作（涵盖最近几天），相关命令会被取消。更早的删除操作遗留的待发送命令，如果早于当前持有该 ID 的设备，会被取消而不会发送。
 
-### 何时可以重用设备令牌 {#reusing-a-deleted-device-token}
+### 何时可以重用设备 ID {#reusing-a-deleted-device-token}
 
-删除设备后，清理任务移除删除记录时，同一租户内才能按常规流程重用该令牌。删除记录仍存在时，
+删除设备后，清理任务移除删除记录时，同一租户内才能按常规流程重用该 ID。删除记录仍存在时，
 创建、导入、批量创建和自动注册都会返回 `TOKEN_QUARANTINED`。清理任务会等待会话关闭，并根据
 摄取流当前的保留设置核实到期时间。默认保留期最长约 21 天。启用严格 MQTT 交付时，保留期从消息
 代理确认 MQTT 队列已清空后开始计算。响应中显示的重试时间是根据缓存的保留设置估算的，
@@ -150,13 +149,13 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 - **已知限制。** 显式恢复令牌后，已删除设备在删除前发送的库存报告仍可能更新新设备的 OTA 库存。
   请等旧设备停止上报后再恢复令牌。
-- 平台在删除前接受但在删除后才处理的读数，可能会短暂恢复旧设备的实时状态。如果没有设备持有该令牌，定期检查会将其清除。如果已用该令牌创建了新设备，新设备的第一条读数会将其替换，旧设备的读数绝不会应用到新设备上。
+- 平台在删除前接受但在删除后才处理的读数，可能会短暂恢复旧设备的实时状态。如果没有设备持有该 ID，定期检查会将其清除。如果已用该 ID 创建了新设备，新设备的第一条读数会将其替换，旧设备的读数绝不会应用到新设备上。
 - 在再次发送告警通知之前，平台会检查该告警是否仍然存在。如果检查失败，仍会发送通知，以免故障导致真实告警被静默。请参阅[已删除设备的告警](../guides/notification-channels.md#deleted-originator)。
 - 在升级期间，新旧版本的服务并存时，由旧版本处理的删除操作仍按旧行为执行，直到该版本被替换。请参阅[发布与升级](../deployment/releases-and-upgrades.md#v170-upgrade)。
 
 ## 设备页面 {#the-device-page}
 
-在列表中选择一台设备即可打开其页面。页眉显示设备名称、令牌（带复制按钮）、类型，以及被禁用时的 **Disabled** 徽章。右侧是 **Disable**（或 **Enable**）和 **Delete**（删除）。删除设备无法撤销。
+在列表中选择一台设备即可打开其页面。页眉显示设备名称、ID（带复制按钮）、类型，以及被禁用时的 **Disabled** 徽章。右侧是 **Disable**（或 **Enable**）和 **Delete**（删除）。删除设备无法撤销。
 
 页面按选项卡组织。你可能看不到全部选项卡：**Credentials**、**Send data** 和 **Replacement** 需要修改设备的权限，**Updates** 只在你的安装环境运行了更新服务且你有权查看更新时才会出现。**Alarms**（告警）需要 `alarm:read` 权限。访问权限仅限于租户部分范围的成员看不到 **Assignment**、**Gateway**、**Facets** 或 **Configuration**。
 
@@ -168,11 +167,11 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 ### Basic {#basic}
 
-**Basic**（基本信息）包含设备的类型、令牌、名称和描述。
+**Basic**（基本信息）包含设备的类型、ID、名称和描述。
 
-<GuideShot id="device-detail-basic" alt="设备 Lobby thermostat 的页面，令牌 bp-therm-001，类型为 Building Pulse Thermostat。右上角是 Disable 和 Delete 按钮。选项卡依次为 Basic、Assignment、Facets、Connectivity、Events、Commands、Configuration、Updates、Credentials 和 Replacement。Basic 选项卡已打开，显示 Device type、灰色的 Token 输入框（提示“The device id; it cannot change.”）、Name 和 Description，以及 Save changes 按钮。" />
+<GuideShot id="device-detail-basic" alt="设备 Lobby thermostat 的页面，ID bp-therm-001，类型为 Building Pulse Thermostat。右上角是 Disable 和 Delete 按钮。选项卡依次为 Basic、Assignment、Facets、Connectivity、Events、Commands、Configuration、Updates、Credentials 和 Replacement。Basic 选项卡已打开，显示 Device type、灰色的 ID 输入框（提示“The device id; it cannot change.”）、Name 和 Description，以及 Save changes 按钮。" />
 
-你可以修改类型、名称和描述，然后选择 **Save changes**（保存更改）。令牌不可更改。
+你可以修改类型、名称和描述，然后选择 **Save changes**（保存更改）。ID 不可更改。
 
 ### Assignment {#assignment}
 
@@ -220,7 +219,7 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 - **Time range**（时间范围）：最近 1 小时、24 小时、7 天或 30 天、全部时间，或自定义范围。自定义范围包含两端，其 **To**（至）涵盖所指的整分钟。时间以你的时区显示。
 - **Event types**（事件类型）：选择一个或多个类型，如 **Alert** 或 **Location**。**All types**（全部类型）清除选择。
-- **Recorded against**（记录对象）：选择 **Asset**、**Area**、**Customer** 或 **Group** 并输入其令牌，只查看设备分配给该实体期间记录的事件。
+- **Recorded against**（记录对象）：选择 **Asset**、**Area**、**Customer** 或 **Group** 并输入其 ID，只查看设备分配给该实体期间记录的事件。
 
 各页读取至你选定时间范围的那一刻，因此翻页时新事件不会使行发生移动。选择 **Refresh**（刷新）可包含之后到达的事件。更改任何筛选条件都会回到第一页。
 
