@@ -39,7 +39,6 @@ type operations struct {
 	db      *gorm.DB
 	journal *opjournal.Store
 	commit  *commitpoint.Committer
-	issuer  string
 	maxAge  time.Duration
 	now     func() time.Time
 }
@@ -51,7 +50,18 @@ func newOperations(store Store, db *gorm.DB, issuer string, standing BrowserStan
 		scope = s.bindAdoptionProject
 	}
 	return &operations{store: store, scope: scope, db: db, journal: opjournal.New(db).WithScope(scope),
-		commit: commitpoint.New(db, issuer, standing).WithScope(scope), issuer: issuer, maxAge: maxAge, now: time.Now}
+		commit: commitpoint.New(db, issuer, standing).WithScope(scope), maxAge: maxAge, now: time.Now}
+}
+
+// journalFor is the journal for a change actor makes under permission. Each of its transactions
+// holds the grant until it ends: one revoked since the request was admitted changes nothing.
+func (o *operations) journalFor(actor Actor, permission string) *opjournal.Store {
+	return o.journal.WithScope(func(tx *gorm.DB, project string) error {
+		if err := requireGrant(tx, project, actor, permission); err != nil {
+			return err
+		}
+		return o.scope(tx, project)
+	})
 }
 
 // changeRequest is one change as a person asks for it. The binding comes from the inventory.
@@ -330,11 +340,9 @@ func (a Actor) session() opjournal.Actor {
 }
 
 func (o *operations) request(ctx context.Context, project, id, requestID string, actor Actor, change changeRequest) (Operation, error) {
-	if actor.Issuer != o.issuer {
-		return Operation{}, refusal{status: 403, code: "BuiltinSignInRequired"}
-	}
+	journal := o.journalFor(actor, PermissionRequest)
 	// A retry finds what it already asked for, whatever has changed since.
-	ops, err := o.journal.List(ctx, project, id, maxOperations)
+	ops, err := journal.List(ctx, project, id, maxOperations)
 	if err != nil {
 		return Operation{}, err
 	}
@@ -348,7 +356,7 @@ func (o *operations) request(ctx context.Context, project, id, requestID string,
 			return o.view(ctx, op, false)
 		}
 		if o.overdue(op) {
-			_, err := o.journal.Transition(ctx, opjournal.Change{Project: project, Operation: op.ID,
+			_, err := journal.Transition(ctx, opjournal.Change{Project: project, Operation: op.ID,
 				From: opjournal.StateRequested, To: opjournal.StateExpired, Reason: string(approval.CodeEnvelopeExpired)})
 			if err != nil && !errors.Is(err, opjournal.ErrStale) {
 				return Operation{}, err
@@ -363,7 +371,7 @@ func (o *operations) request(ctx context.Context, project, id, requestID string,
 		return Operation{}, refusal{status: 409, code: "PreflightFailed", problems: checked.Problems}
 	}
 	expires := o.now().Add(o.effective().Get(settings.ApprovalWaitMax))
-	op, err := o.journal.Request(ctx, opjournal.NewOperation{Project: project, Instance: id, Action: change.Action,
+	op, err := journal.Request(ctx, opjournal.NewOperation{Project: project, Instance: id, Action: change.Action,
 		Request: body, Requester: actor.session(), RequestID: requestID, ExpiresAt: &expires})
 	if err != nil {
 		return Operation{}, err
@@ -394,9 +402,6 @@ func (o *operations) approve(ctx context.Context, project, instance, id string, 
 	op, err := o.find(ctx, project, instance, id)
 	if err != nil {
 		return Operation{}, none, err
-	}
-	if actor.Issuer != o.issuer {
-		return Operation{}, none, refusal{status: 403, code: "BuiltinSignInRequired"}
 	}
 	eff := o.effective()
 	if age := o.now().Sub(time.Unix(actor.stepUp, 0)); actor.stepUp == 0 || age > eff.Get(settings.StepUpMaxAge) {
@@ -443,6 +448,7 @@ func (o *operations) end(ctx context.Context, project, instance, id string, acto
 	if err != nil {
 		return Operation{}, err
 	}
+	permission := PermissionRequest
 	change := opjournal.Change{Project: project, Operation: id, From: opjournal.StateRequested, To: opjournal.StateCancelled,
 		Reason: "Cancelled", Actor: actor.session()}
 	if closing {
@@ -453,9 +459,10 @@ func (o *operations) end(ctx context.Context, project, instance, id string, acto
 		if d[id].Quarantine == "" {
 			return Operation{}, refusal{status: 409, code: "NotStuck"}
 		}
+		permission = PermissionApprove
 		change.From, change.To, change.Reason = opjournal.StateDispatched, opjournal.StateFailed, "ClosedUnknownOutcome"
 	}
-	if op, err = o.journal.Transition(ctx, change); err != nil {
+	if op, err = o.journalFor(actor, permission).Transition(ctx, change); err != nil {
 		return Operation{}, err
 	}
 	return o.view(ctx, op, true)

@@ -137,6 +137,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Preflight'}
+        '400': {description: More areas than one change may name.}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
         '501': {$ref: '#/components/responses/Disabled'}
@@ -273,6 +274,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Operation'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/SignIn'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/NotNow'}
         '501': {$ref: '#/components/responses/Disabled'}
@@ -292,6 +294,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Operation'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/SignIn'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/NotNow'}
         '501': {$ref: '#/components/responses/Disabled'}
@@ -330,8 +333,10 @@ paths:
         '204': {description: The Instance may now be changed through operations.}
         '400': {description: Invalid plan digest.}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/SignIn'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {description: 'The owner has not approved this plan, the approval was used or withdrawn, or the binding is stale.'}
+        '501': {$ref: '#/components/responses/Disabled'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /releases/{release}/profiles:
     get:

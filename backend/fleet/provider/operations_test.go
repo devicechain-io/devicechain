@@ -157,7 +157,11 @@ func TestOperationErrors(t *testing.T) {
 
 // Bodies are refused before anything is read: these operations have no journal to reach.
 func TestOperationBodies(t *testing.T) {
-	h := &handler{store: &contractStore{}, ops: &operations{}, verify: previewActor}
+	h := &handler{store: &contractStore{}, ops: &operations{}, verify: func(ctx context.Context, token string) (Actor, error) {
+		actor, err := previewActor(ctx, token)
+		actor.console = true
+		return actor, err
+	}}
 	mux := http.NewServeMux()
 	h.registerRoutes(mux.HandleFunc)
 	for path, bodies := range map[string][]string{
@@ -173,6 +177,14 @@ func TestOperationBodies(t *testing.T) {
 			require.Equal(t, http.StatusBadRequest, w.Code, body)
 		}
 	}
+}
+
+func TestPreflightBoundsTheAreas(t *testing.T) {
+	h := &handler{store: &contractStore{}, ops: &operations{}, verify: previewActor}
+	mux := http.NewServeMux()
+	h.registerRoutes(mux.HandleFunc)
+	previewRequest(t, mux, http.MethodGet, "/instances/instance-1/preflight?action=AreaChange"+strings.Repeat("&enable=mcp", maxEnableAreas+1),
+		nil, http.StatusBadRequest)
 }
 
 // A request id names one change: a retry matches it whole, except for the release that an area

@@ -7,15 +7,20 @@ package provider
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/devicechain-io/dc-fleet/internal/pgtest"
+	"github.com/devicechain-io/dc-fleet/opjournal"
 	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
 type operationFixture struct {
@@ -29,7 +34,12 @@ type operationFixture struct {
 // newOperationFixture is a managed instance with a connected runner, on both sides.
 func newOperationFixture(t *testing.T) operationFixture {
 	t.Helper()
-	f := newAdoptionFixture(t)
+	return seedOperationFixture(t, pgtest.OpenArea(t, "fleet").Gorm)
+}
+
+func seedOperationFixture(t *testing.T, db *gorm.DB) operationFixture {
+	t.Helper()
+	f := seedAdoptionFixture(t, db)
 	ctx := t.Context()
 	digest := f.plan(t)
 	require.NoError(t, f.AcceptPlan(ctx, "project-a", f.actor, digest, BuildCatalog("v1.14.0"), time.Minute))
@@ -52,15 +62,21 @@ func newOperationFixture(t *testing.T) operationFixture {
 	require.NoError(t, f.AuthorizeManagement(ctx, "project-a", f.record.ID, digest, f.actor))
 
 	actor := f.actor
-	h := &handler{store: f.PostgresStore, areas: BuildCatalog("v1.14.0"), maxAge: time.Minute, now: time.Now,
-		verify: func(context.Context, string) (Actor, error) { return actor, nil },
-		ops:    newOperations(f.PostgresStore, f.db, "issuer", requesterStanding{}, time.Minute)}
-	mux := http.NewServeMux()
-	h.registerRoutes(mux.HandleFunc)
-	f.h = mux
+	actor.console = true
+	f.h = operationHandler(f.PostgresStore, &actor)
 	kube := &scriptedAPI{enrollment: e, instance: instance}
 	return operationFixture{adoptionFixture: f, kube: kube, actor: &actor, base: "/instances/" + f.record.ID,
 		delivery: &Delivery{store: f.PostgresStore, project: "project-a", cluster: "cluster-1", api: kube, maxAge: time.Minute}}
+}
+
+// operationHandler serves store with *actor at the console.
+func operationHandler(store *PostgresStore, actor *Actor) http.Handler {
+	h := &handler{store: store, areas: BuildCatalog("v1.14.0"), maxAge: time.Minute, now: time.Now,
+		verify: func(context.Context, string) (Actor, error) { return *actor, nil },
+		ops:    newOperations(store, store.db, "issuer", requesterStanding{}, time.Minute)}
+	mux := http.NewServeMux()
+	h.registerRoutes(mux.HandleFunc)
+	return mux
 }
 
 func (f operationFixture) do(t *testing.T, method, path string, body any, status int) Operation {
@@ -78,7 +94,7 @@ func (f operationFixture) code(t *testing.T, path string, body any, status int) 
 }
 
 func (f operationFixture) bob() {
-	*f.actor = Actor{Issuer: "issuer", Subject: "bob", Incarnation: "inc2", Sid: "sid-bob", stepUp: time.Now().Unix()}
+	*f.actor = Actor{Issuer: "issuer", Subject: "bob", Incarnation: "inc2", Sid: "sid-bob", stepUp: time.Now().Unix(), console: true}
 }
 
 func (f operationFixture) approved(t *testing.T) Operation {
@@ -102,7 +118,9 @@ func TestFleetPGUpgradeFromTheConsole(t *testing.T) {
 	op := f.do(t, http.MethodPost, "/operations", request, http.StatusOK)
 	require.Equal(t, "REQUESTED", op.State)
 	require.Equal(t, op.ID, f.do(t, http.MethodPost, "/operations", request, http.StatusOK).ID, "a retry finds its request")
-	request["requestId"] = "request-two"
+	request["release"] = "v1.18.0"
+	require.Equal(t, "RequestReused", f.code(t, "/operations", request, http.StatusConflict), "the same id for another change")
+	request["requestId"], request["release"] = "request-two", "v1.17.0"
 	require.Equal(t, "PreflightFailed", f.code(t, "/operations", request, http.StatusConflict), "one change at a time")
 	approvals := "/operations/" + op.ID + "/approvals"
 	digest := map[string]string{"digest": op.Approval.Digest}
@@ -173,4 +191,103 @@ func TestFleetPGRequesterMayWithdrawAndMustWaitToApprove(t *testing.T) {
 	require.Equal(t, "CANCELLED", f.do(t, http.MethodPost, "/operations/"+op.ID+"/cancel", nil, http.StatusOK).State)
 	require.NoError(t, f.delivery.Run(t.Context()))
 	require.Zero(t, f.kube.creates)
+}
+
+// The tables behind management and changes hold every project's rows, and the provider's login may
+// write them all. Only the key a transaction binds says whose rows it sees and writes.
+func TestFleetPGChangesStayInTheirProject(t *testing.T) {
+	const keyA = "9ce95c84fda34937d8b6fd56439b3fb9c10345d5143e9a460c726cb0f3c79185"
+	const keyB = "f2b6cb1f539774a8c6cdfa417f19829ccd5575deead2527b5d9657d7f4983550"
+	env := pgtest.OpenArea(t, "fleet")
+	f := seedOperationFixture(t, env.Gorm)
+	ctx := t.Context()
+	role, db, _ := chartLogin(t, env)
+	hashA, hashB := sha256.Sum256([]byte(keyA)), sha256.Sum256([]byte(keyB))
+	require.NoError(t, env.Gorm.Exec("INSERT INTO provider_adoption_keys (project_id, key_hash) VALUES ('project-a', ?), ('project-b', ?)",
+		hashA[:], hashB[:]).Error)
+	require.NoError(t, env.Gorm.Exec("ALTER TABLE provider_adoptions ENABLE ROW LEVEL SECURITY").Error)
+	require.NoError(t, f.delivery.Run(ctx))
+
+	// With its own key the login journals, approves and reads a change.
+	own := NewPostgresStore(db).WithAdoptionKeys(map[string]string{"project-a": keyA})
+	f.h = operationHandler(own, f.actor)
+	op := f.approved(t)
+	require.Equal(t, "DISPATCHED", op.State)
+	require.Len(t, op.Events, 3)
+
+	// Delivery under a login the policies apply to needs the key as well.
+	require.NoError(t, env.Gorm.Exec("GRANT INSERT, UPDATE ON provider_instance_operation_deliveries, provider_clusters TO "+role).Error)
+	blind := *f.delivery
+	blind.store = NewPostgresStore(db)
+	require.NoError(t, blind.Run(ctx))
+	require.Zero(t, f.kube.creates, "a delivery without the project's key finds nothing to send")
+	blind.store = own
+	require.NoError(t, blind.Run(ctx))
+	require.Equal(t, 1, f.kube.creates)
+	require.Equal(t, "Pending", f.do(t, http.MethodGet, "/operations/"+op.ID, nil, http.StatusOK).Progress.Phase)
+
+	tables := []string{"provider_management_approvals", "provider_management_authorizations", "provider_instance_operations",
+		"provider_instance_operation_events", "provider_instance_operation_approvals", "provider_instance_operation_dispatches",
+		"provider_instance_operation_deliveries"}
+	for name, store := range map[string]*PostgresStore{
+		"no key":            NewPostgresStore(db),
+		"another project's": NewPostgresStore(db).WithAdoptionKeys(map[string]string{"project-a": keyB}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			denied := func(statement string, args ...any) {
+				t.Helper()
+				err := store.inProject(ctx, "project-a", func(tx *gorm.DB) error { return tx.Exec(statement, args...).Error })
+				require.Equal(t, "42501", rdb.SQLState(err), statement)
+			}
+			require.NoError(t, store.inProject(ctx, "project-a", func(tx *gorm.DB) error {
+				for _, table := range tables {
+					var seen int64
+					require.NoError(t, tx.Raw("SELECT count(*) FROM "+table).Scan(&seen).Error)
+					require.Zero(t, seen, table)
+				}
+				for _, statement := range []string{
+					"UPDATE provider_management_approvals SET consumed_at = now()",
+					"UPDATE provider_instance_operations SET state = 'FAILED'",
+					"UPDATE provider_instance_operation_approvals SET consumed_at = now()",
+				} {
+					changed := tx.Exec(statement)
+					require.NoError(t, changed.Error, statement)
+					require.Zero(t, changed.RowsAffected, statement)
+				}
+				return nil
+			}))
+			denied(`INSERT INTO provider_management_authorizations (plan_digest, approval_id, actor_issuer, actor_subject,
+				actor_incarnation, actor_sid, authorized_at) SELECT 'forged', 'forged', 'i', 's', 'n', 'd', now()`)
+			journal := opjournal.New(db).WithScope(store.bindAdoptionProject)
+			_, err := journal.Get(ctx, "project-a", op.ID)
+			require.ErrorIs(t, err, opjournal.ErrNotFound)
+			_, err = journal.Request(ctx, opjournal.NewOperation{Project: "project-a", Instance: f.record.ID, Action: "Upgrade",
+				Request: json.RawMessage("{}"), RequestID: "forged-request",
+				Requester: opjournal.Actor{Issuer: "issuer", Subject: "actor", Incarnation: "inc1.test", Sid: "sid"}})
+			require.Equal(t, "42501", rdb.SQLState(err), "%v", err)
+			m, err := store.Management(ctx, "project-a", f.record.ID)
+			require.NoError(t, err)
+			require.NotEqual(t, ManagementActive, m.State)
+		})
+	}
+	var forced int64
+	require.NoError(t, env.Gorm.Raw("SELECT count(*) FROM pg_class WHERE relrowsecurity AND NOT relforcerowsecurity AND relname IN ? AND relnamespace = current_schema()::regnamespace",
+		tables).Scan(&forced).Error)
+	require.EqualValues(t, len(tables), forced)
+}
+
+// A grant revoked after the request was admitted allows nothing: the journal's own transaction
+// holds it.
+func TestFleetPGChangesHoldTheirGrant(t *testing.T) {
+	f := newOperationFixture(t)
+	ctx := t.Context()
+	require.NoError(t, f.delivery.Run(ctx))
+	op := f.do(t, http.MethodPost, "/operations", map[string]string{"requestId": "request-one", "action": "Upgrade", "release": "v1.17.0"}, http.StatusOK)
+	require.NoError(t, f.db.Exec("DELETE FROM provider_project_grants WHERE subject = 'actor' AND permission = 'operations:request'").Error)
+	ops := newOperations(f.PostgresStore, f.db, "issuer", requesterStanding{}, time.Minute)
+	_, err := ops.end(ctx, "project-a", f.record.ID, op.ID, *f.actor, false)
+	require.ErrorIs(t, err, ErrNotFound)
+	_, err = ops.request(ctx, "project-a", f.record.ID, "request-two", *f.actor, changeRequest{Action: "Upgrade", Release: "v1.17.0"})
+	require.ErrorIs(t, err, ErrNotFound)
+	require.Equal(t, "REQUESTED", f.do(t, http.MethodGet, "/operations/"+op.ID, nil, http.StatusOK).State)
 }

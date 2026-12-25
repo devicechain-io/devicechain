@@ -6,7 +6,6 @@
 package provider
 
 import (
-	"net/http"
 	"testing"
 	"time"
 
@@ -24,7 +23,6 @@ func TestFleetPGManagementFollowsTheOwner(t *testing.T) {
 	digest := f.plan(t)
 	require.NoError(t, f.AcceptPlan(ctx, "project-a", f.actor, digest, BuildCatalog("v1.14.0"), time.Minute))
 	require.NoError(t, f.db.Exec("INSERT INTO provider_project_grants VALUES ('project-a','issuer','actor','inc1.test','management:authorize')").Error)
-	path := "/instances/" + f.record.ID + "/management"
 	state := func() string {
 		m, err := f.Management(ctx, "project-a", f.record.ID)
 		require.NoError(t, err)
@@ -36,15 +34,15 @@ func TestFleetPGManagementFollowsTheOwner(t *testing.T) {
 		e.Spec.ManagedInstances = entries
 		require.NoError(t, f.Observe(ctx, "project-a", "cluster-1", time.Now(), e, f.list))
 	}
-	confirm := func(status int) {
-		previewRequest(t, f.h, http.MethodPost, path, map[string]string{"digest": digest}, status)
+	confirm := func(want error) {
+		require.ErrorIs(t, f.AuthorizeManagement(ctx, "project-a", f.record.ID, digest, f.actor), want)
 	}
 	entry := api.ManagedInstance{Name: "test", InstanceUID: "uid-1", PlanDigest: "sha256:" + digest,
 		ApprovalID: "first", ApprovedAt: metav1.Now()}
 
 	observe()
 	require.Equal(t, ManagementNotApproved, state())
-	confirm(http.StatusConflict)
+	confirm(ErrStaleBinding)
 	other := entry
 	other.InstanceUID = "uid-2"
 	observe(other)
@@ -52,9 +50,9 @@ func TestFleetPGManagementFollowsTheOwner(t *testing.T) {
 	observe(entry)
 	observe(entry)
 	require.Equal(t, ManagementApproved, state())
-	confirm(http.StatusNoContent)
+	confirm(nil)
 	require.Equal(t, ManagementActive, state())
-	confirm(http.StatusConflict)
+	confirm(ErrStaleBinding)
 
 	observe()
 	require.Equal(t, ManagementNotApproved, state())
@@ -65,7 +63,7 @@ func TestFleetPGManagementFollowsTheOwner(t *testing.T) {
 	entry.ApprovalID = "second"
 	observe(entry)
 	require.Equal(t, ManagementApproved, state())
-	confirm(http.StatusNoContent)
+	confirm(nil)
 	require.Equal(t, ManagementActive, state())
 
 	_, err = f.Management(ctx, "project-b", f.record.ID)

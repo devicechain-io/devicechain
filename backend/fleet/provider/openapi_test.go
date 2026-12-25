@@ -36,15 +36,10 @@ type contractStore struct {
 	deny        bool
 	authErr     error
 	adoptionErr error
-	manageErr   error
 }
 
 func (s *contractStore) Management(context.Context, string, string) (Management, error) {
 	return Management{State: ManagementNotApproved}, nil
-}
-
-func (s *contractStore) AuthorizeManagement(context.Context, string, string, string, Actor) error {
-	return s.manageErr
 }
 
 func (s *contractStore) Authorized(_ context.Context, _ string, _ Actor, permission string) (bool, error) {
@@ -65,8 +60,12 @@ func operationAnswers(route string) []string {
 	case strings.HasPrefix(route, "POST ") && strings.HasSuffix(route, "/operations"):
 		return []string{"200", "400", "403", "409"}
 	case strings.HasSuffix(route, "/cancel"), strings.HasSuffix(route, "/close"):
-		return []string{"200", "409"}
-	case strings.HasSuffix(route, "/preflight"), strings.Contains(route, "/operations"):
+		return []string{"200", "403", "409"}
+	case strings.HasPrefix(route, "POST ") && strings.HasSuffix(route, "/management"):
+		return []string{"204", "400", "403", "409"}
+	case strings.HasSuffix(route, "/preflight"):
+		return []string{"200", "400"}
+	case strings.Contains(route, "/operations"):
 		return []string{"200"}
 	}
 	return nil
@@ -226,12 +225,6 @@ func TestOpenAPIMatchesProviderRoutes(t *testing.T) {
 				store.adoptionErr = ErrStaleBinding
 				request("good", path, digest)
 				store.adoptionErr = nil
-			case strings.HasPrefix(route, "POST ") && strings.HasSuffix(route, "/management"):
-				request("good", path, digest)
-				request("good", path, "")
-				store.manageErr = ErrStaleBinding
-				request("good", path, digest)
-				store.manageErr = nil
 			case strings.HasSuffix(route, "/profiles"):
 				request("good", path, "")
 				request("good", strings.Replace(path, record.Spec.ImageVersion, "unknown", 1), "")

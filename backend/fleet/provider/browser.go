@@ -430,7 +430,8 @@ func (b *BrowserLogin) actor(w http.ResponseWriter, r *http.Request) (Actor, err
 	if r.Header.Get("X-Fleet-Session") != s.Binding {
 		return Actor{}, errSession
 	}
-	return Actor{Issuer: b.issuers[s.Mode].issuer, Subject: s.Subject, Incarnation: s.Incarnation, Sid: s.Sid, stepUp: s.StepUp}, nil
+	return Actor{Issuer: b.issuers[s.Mode].issuer, Subject: s.Subject, Incarnation: s.Incarnation, Sid: s.Sid, stepUp: s.StepUp,
+		console: s.Mode == IdentityIssuerBuiltin}, nil
 }
 
 func (b *BrowserLogin) console(api http.Handler) http.Handler {
