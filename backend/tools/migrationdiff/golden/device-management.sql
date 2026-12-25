@@ -57,6 +57,8 @@ ALTER SEQUENCE "device-management".geo_fences_id_seq OWNED BY "device-management
 ALTER SEQUENCE "device-management".integration_device_types_id_seq OWNED BY "device-management".integration_device_types.id;
 ALTER SEQUENCE "device-management".integration_unregistered_devices_id_seq OWNED BY "device-management".integration_unregistered_devices.id;
 ALTER SEQUENCE "device-management".integrations_id_seq OWNED BY "device-management".integrations.id;
+ALTER SEQUENCE "device-management".local_frame_revisions_id_seq OWNED BY "device-management".local_frame_revisions.id;
+ALTER SEQUENCE "device-management".local_frames_id_seq OWNED BY "device-management".local_frames.id;
 ALTER SEQUENCE "device-management".maintenance_windows_id_seq OWNED BY "device-management".maintenance_windows.id;
 ALTER SEQUENCE "device-management".metric_definitions_id_seq OWNED BY "device-management".metric_definitions.id;
 ALTER SEQUENCE "device-management".pending_alarm_events_id_seq OWNED BY "device-management".pending_alarm_events.id;
@@ -424,6 +426,12 @@ ALTER TABLE ONLY "device-management".issued_customer_tokens
  ADD CONSTRAINT issued_customer_tokens_pkey PRIMARY KEY (tenant_id, token);
 ALTER TABLE ONLY "device-management".issued_group_tokens
  ADD CONSTRAINT issued_group_tokens_pkey PRIMARY KEY (tenant_id, token);
+ALTER TABLE ONLY "device-management".local_frame_revisions
+ ADD CONSTRAINT local_frame_revisions_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "device-management".local_frame_revisions ALTER COLUMN id SET DEFAULT nextval('"device-management".local_frame_revisions_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".local_frames
+ ADD CONSTRAINT local_frames_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "device-management".local_frames ALTER COLUMN id SET DEFAULT nextval('"device-management".local_frames_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".maintenance_windows
  ADD CONSTRAINT maintenance_windows_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".maintenance_windows ALTER COLUMN id SET DEFAULT nextval('"device-management".maintenance_windows_id_seq'::regclass);
@@ -1543,6 +1551,10 @@ CREATE INDEX "idx_device-management_integration_unregistered_devices_5bb945cd" O
 CREATE INDEX "idx_device-management_integrations_deleted_at" ON "device-management".integrations USING btree (deleted_at);
 CREATE INDEX "idx_device-management_integrations_tenant_id" ON "device-management".integrations USING btree (tenant_id);
 CREATE INDEX "idx_device-management_integrations_token" ON "device-management".integrations USING btree (token);
+CREATE INDEX "idx_device-management_local_frame_revisions_tenant_id" ON "device-management".local_frame_revisions USING btree (tenant_id);
+CREATE INDEX "idx_device-management_local_frames_deleted_at" ON "device-management".local_frames USING btree (deleted_at);
+CREATE INDEX "idx_device-management_local_frames_tenant_id" ON "device-management".local_frames USING btree (tenant_id);
+CREATE INDEX "idx_device-management_local_frames_token" ON "device-management".local_frames USING btree (token);
 CREATE INDEX "idx_device-management_maintenance_windows_deleted_at" ON "device-management".maintenance_windows USING btree (deleted_at);
 CREATE INDEX "idx_device-management_maintenance_windows_tenant_id" ON "device-management".maintenance_windows USING btree (tenant_id);
 CREATE INDEX "idx_device-management_maintenance_windows_token" ON "device-management".maintenance_windows USING btree (token);
@@ -2014,6 +2026,18 @@ CREATE SEQUENCE "device-management".integration_unregistered_devices_id_seq
  NO MAXVALUE
  CACHE 1;
 CREATE SEQUENCE "device-management".integrations_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "device-management".local_frame_revisions_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "device-management".local_frames_id_seq
  START WITH 1
  INCREMENT BY 1
  NO MINVALUE
@@ -3660,6 +3684,32 @@ CREATE TABLE "device-management".issued_group_tokens (
  token character varying(128) NOT NULL,
  created_at timestamp with time zone
 );
+CREATE TABLE "device-management".local_frame_revisions (
+ id bigint NOT NULL,
+ created_at timestamp with time zone,
+ tenant_id character varying(128) NOT NULL,
+ local_frame_id bigint NOT NULL,
+ revision integer NOT NULL,
+ latitude numeric NOT NULL,
+ longitude numeric NOT NULL,
+ elevation_meters numeric NOT NULL,
+ yaw_degrees numeric NOT NULL
+);
+CREATE TABLE "device-management".local_frames (
+ id bigint NOT NULL,
+ created_at timestamp with time zone,
+ updated_at timestamp with time zone,
+ deleted_at timestamp with time zone,
+ tenant_id character varying(128) NOT NULL,
+ token character varying(128) NOT NULL,
+ name character varying(128),
+ description character varying(1024),
+ revision integer NOT NULL,
+ latitude numeric NOT NULL,
+ longitude numeric NOT NULL,
+ elevation_meters numeric NOT NULL,
+ yaw_degrees numeric NOT NULL
+);
 CREATE TABLE "device-management".maintenance_windows (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -4018,6 +4068,8 @@ CREATE UNIQUE INDEX uix_geo_fences_tenant_token ON "device-management".geo_fence
 CREATE UNIQUE INDEX uix_integration_device_types_pair ON "device-management".integration_device_types USING btree (integration_id, device_type_id);
 CREATE UNIQUE INDEX uix_integration_unregistered_devices_key ON "device-management".integration_unregistered_devices USING btree (integration_id, scheme, value);
 CREATE UNIQUE INDEX uix_integrations_tenant_token ON "device-management".integrations USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
+CREATE UNIQUE INDEX uix_local_frame_revisions_frame_revision ON "device-management".local_frame_revisions USING btree (tenant_id, local_frame_id, revision);
+CREATE UNIQUE INDEX uix_local_frames_tenant_token ON "device-management".local_frames USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_maintenance_windows_tenant_token ON "device-management".maintenance_windows USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_metric_definitions_tenant_token ON "device-management".metric_definitions USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_pending_attribute_repairs_key ON "device-management".pending_attribute_repairs USING btree (tenant_id, entity_type, entity_id, scope, attr_key);

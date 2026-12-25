@@ -16,6 +16,8 @@ ALTER TABLE ONLY "event-processing".device_rosters
  ADD CONSTRAINT device_rosters_pkey PRIMARY KEY (tenant, device_token);
 ALTER TABLE ONLY "event-processing".event_processing_migrations
  ADD CONSTRAINT event_processing_migrations_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "event-processing".gate_crossings
+ ADD CONSTRAINT gate_crossings_pkey PRIMARY KEY (tenant, gate_token, crossed_at, device_token, direction);
 ALTER TABLE ONLY "event-processing".profile_actives
  ADD CONSTRAINT profile_actives_pkey PRIMARY KEY (tenant, profile_token);
 ALTER TABLE ONLY "event-processing".purged_tenants
@@ -28,6 +30,7 @@ CREATE INDEX "idx_event-processing_detect_rules_tenant" ON "event-processing".de
 CREATE INDEX "idx_event-processing_device_rosters_profile_token" ON "event-processing".device_rosters USING btree (profile_token);
 CREATE INDEX "idx_event-processing_rule_stats_tenant" ON "event-processing".rule_stats USING btree (tenant);
 CREATE INDEX idx_audit_tenant_time ON "event-processing".audit_events USING btree (tenant_id, occurred_time DESC);
+CREATE INDEX idx_gate_crossings_crossed_at ON "event-processing".gate_crossings USING btree (crossed_at);
 CREATE SCHEMA "event-processing";
 CREATE SEQUENCE "event-processing".audit_events_id_seq
  START WITH 1
@@ -104,6 +107,17 @@ CREATE TABLE "event-processing".device_rosters (
 );
 CREATE TABLE "event-processing".event_processing_migrations (
  id character varying(255) NOT NULL
+);
+CREATE TABLE "event-processing".gate_crossings (
+ tenant character varying(256) NOT NULL,
+ gate_token character varying(256) NOT NULL,
+ crossed_at timestamp with time zone NOT NULL,
+ device_token character varying(256) NOT NULL,
+ direction character varying(16) NOT NULL,
+ side numeric NOT NULL,
+ up numeric NOT NULL,
+ speed numeric NOT NULL,
+ gap_millis numeric NOT NULL
 );
 CREATE TABLE "event-processing".profile_actives (
  tenant character varying(256) NOT NULL,
