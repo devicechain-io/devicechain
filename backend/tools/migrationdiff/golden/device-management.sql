@@ -2865,7 +2865,8 @@ CREATE TABLE "device-management".device_certificate_renewals (
  retire_on_first_use boolean NOT NULL,
  first_used_at timestamp with time zone,
  retired_at timestamp with time zone,
- superseded_at timestamp with time zone
+ superseded_at timestamp with time zone,
+ key_changed boolean DEFAULT false NOT NULL
 );
 CREATE TABLE "device-management".device_certificate_resets (
  tenant_id character varying(128) NOT NULL,
@@ -3822,7 +3823,8 @@ CREATE TABLE "device-management".provisioning_profiles (
  trust_anchor_id bigint,
  x509_renewal_enabled boolean DEFAULT false NOT NULL,
  x509_renewal_grace_seconds integer DEFAULT 0 NOT NULL,
- x509_retire_on_first_use boolean DEFAULT false NOT NULL
+ x509_retire_on_first_use boolean DEFAULT false NOT NULL,
+ x509_renewal_key_change boolean DEFAULT false NOT NULL
 );
 CREATE TABLE "device-management".purged_tenants (
  token character varying(128) NOT NULL,

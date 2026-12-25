@@ -53,6 +53,8 @@
   "renewalGraceHelp": "Permite renovar hasta siete días después de que caduque el certificado anterior.",
   "renewalGraceUnit": "Unidad del periodo de gracia",
   "renewalGraceInvalid": "Introduce un número de horas o días entre 0 y 7 días.",
+  "renewalKeyChange": "Permitir que una renovación cambie la clave del dispositivo (vista previa)",
+  "renewalKeyChangeHelp": "El dispositivo debe demostrar que aún tiene su clave actual. El certificado anterior deja de funcionar cuando el nuevo se conecta por primera vez.",
   "renewalRetire": "Retirar el certificado anterior cuando el de reemplazo se conecte correctamente por primera vez.",
   "renewalSave": "Guardar configuración de renovación",
   "renewalSaved": "Se guardó la configuración de renovación de certificados",

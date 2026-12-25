@@ -11,15 +11,18 @@ import { Input } from '@/components/ui/input';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { SelectContent, SelectItem, SelectRoot, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useToast } from '@/components/ui/toast';
+import { useQuery } from '@/lib/hooks/use-query';
 import {
+  getRenewalKeyChange,
   setProvisioningProfileRenewal,
   type ProvisioningProfileDetail,
   type X509RenewalPolicyInput,
 } from '@/lib/api/provisioning';
-import { errMessage } from '@/routes/common';
+import { errMessage, useReload } from '@/routes/common';
 
 const MAX_GRACE_SECONDS = 604_800;
 const GRACE_HELP_ID = 'pp-renewal-grace-help';
+const KEY_CHANGE_HELP_ID = 'pp-renewal-key-change-help';
 const UNIT_SECONDS = { hours: 3_600, days: 86_400 } as const;
 type Unit = keyof typeof UNIT_SECONDS;
 
@@ -40,7 +43,11 @@ export function CertificateRenewalForm({ profile, canWrite }: { profile: Provisi
   const { t } = useTranslation('provisioning');
   const { toast } = useToast();
   const [saved, setSaved] = useState<Awaited<ReturnType<typeof setProvisioningProfileRenewal>>>(profile);
-  const [draft, setDraft] = useState<{ enabled?: boolean; grace?: string; unit?: Unit; retireOnFirstUse?: boolean }>({});
+  const [draft, setDraft] = useState<{ enabled?: boolean; grace?: string; unit?: Unit; retireOnFirstUse?: boolean; allowKeyChange?: boolean }>({});
+  const [version, reload] = useReload();
+  // Read apart from the profile, so the page still opens on a server that does not have the
+  // setting yet (null), and then does not offer it.
+  const keyChange = useQuery(() => getRenewalKeyChange(profile.token), [version], [profile.token]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -48,6 +55,7 @@ export function CertificateRenewalForm({ profile, canWrite }: { profile: Provisi
   const unit = draft.unit ?? unitFor(saved.x509RenewalGraceSeconds);
   const grace = draft.grace ?? show(saved.x509RenewalGraceSeconds, unit);
   const retireOnFirstUse = draft.retireOnFirstUse ?? saved.x509RetireOnFirstUse;
+  const allowKeyChange = draft.allowKeyChange ?? keyChange.data ?? false;
   const parsed = toSeconds(grace, unit);
   const validGrace = parsed !== null;
   const graceSeconds = parsed ?? saved.x509RenewalGraceSeconds;
@@ -56,6 +64,7 @@ export function CertificateRenewalForm({ profile, canWrite }: { profile: Provisi
   if (enabled !== saved.x509RenewalEnabled) input.enabled = enabled;
   if (graceSeconds !== saved.x509RenewalGraceSeconds) input.graceSeconds = graceSeconds;
   if (retireOnFirstUse !== saved.x509RetireOnFirstUse) input.retireOnFirstUse = retireOnFirstUse;
+  if (draft.allowKeyChange !== undefined && allowKeyChange !== keyChange.data) input.allowKeyChange = allowKeyChange;
 
   const disabled = !canWrite || busy;
   const canSave = !disabled && validGrace && Object.keys(input).length > 0;
@@ -67,6 +76,7 @@ export function CertificateRenewalForm({ profile, canWrite }: { profile: Provisi
     try {
       setSaved(await setProvisioningProfileRenewal(profile.token, input));
       setDraft({});
+      if (input.allowKeyChange !== undefined) reload();
       toast(t('renewalSaved'));
     } catch (err) {
       setError(errMessage(err));
@@ -146,6 +156,22 @@ export function CertificateRenewalForm({ profile, canWrite }: { profile: Provisi
           />
           <label htmlFor="pp-renewal-retire" className="text-sm font-medium">{t('renewalRetire')}</label>
         </div>
+        {typeof keyChange.data === 'boolean' && (
+          <div className="flex items-start gap-2">
+            <Checkbox
+              id="pp-renewal-key-change"
+              className="mt-0.5"
+              checked={allowKeyChange}
+              disabled={disabled}
+              aria-describedby={KEY_CHANGE_HELP_ID}
+              onCheckedChange={(value) => setDraft((current) => ({ ...current, allowKeyChange: value === true }))}
+            />
+            <div>
+              <label htmlFor="pp-renewal-key-change" className="text-sm font-medium">{t('renewalKeyChange')}</label>
+              <p id={KEY_CHANGE_HELP_ID} className="mt-1 text-sm text-muted-foreground">{t('renewalKeyChangeHelp')}</p>
+            </div>
+          </div>
+        )}
         {canWrite && <Button disabled={!canSave} onClick={save}>{t('renewalSave')}</Button>}
       </div>
     </SectionPanel>
