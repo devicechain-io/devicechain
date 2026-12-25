@@ -70,9 +70,9 @@ type crossingPageKey struct {
 	Direction   string    `json:"direction"`
 }
 
-// Find returns one page of passages, newest first, whether another page follows, and the cursor of the
+// Passages returns one page of passages, newest first, whether another page follows, and the cursor of the
 // last one.
-func (s *GateCrossingStore) Find(ctx context.Context, q GateCrossingQuery) ([]GateCrossing, bool, *string, error) {
+func (s *GateCrossingStore) Passages(ctx context.Context, q GateCrossingQuery) ([]GateCrossing, bool, *string, error) {
 	if q.GateToken == "" {
 		return nil, false, nil, errors.New("crossings need a gate")
 	}

@@ -56,7 +56,7 @@ func checkGateCrossings(t *testing.T, s *GateCrossingStore, tenant string) {
 			q.Start = now.Add(-time.Hour)
 		}
 		q.End = now
-		rows, more, next, err := s.Find(scoped, q)
+		rows, more, next, err := s.Passages(scoped, q)
 		if err != nil {
 			t.Fatal(err)
 		}

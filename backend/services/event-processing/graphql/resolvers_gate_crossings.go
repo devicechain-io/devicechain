@@ -43,7 +43,7 @@ func (r *SchemaResolver) GateCrossings(ctx context.Context, args struct {
 	if args.After != nil {
 		query.After = *args.After
 	}
-	rows, more, next, err := r.Crossings.Find(ctx, query)
+	rows, more, next, err := r.Crossings.Passages(ctx, query)
 	if err != nil {
 		return nil, err
 	}

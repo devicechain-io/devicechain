@@ -415,6 +415,7 @@ READERS = [
     ("backend/sims/dc-simulator", "loadtest", [SDL, "backend/testdata/authored-rules/**"], [], "loadtest/*_test.go"),
     ("backend/sims/dc-simulator", "sim", [
         SDL,
+        "backend/services/event-processing/internal/runtime/testdata/drone-race.json.gz",
         "frontend/packages/widgets/src/builtin-descriptors.ts",
         "frontend/packages/dashboards/src/types.ts",
         "frontend/testdata/**",
