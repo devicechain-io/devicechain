@@ -110,8 +110,9 @@ func TestSeamEqualityUsesValueDigest(t *testing.T) {
 func TestSeamSQLNamesItsTenantOnEveryTable(t *testing.T) {
 	const tenant = "tenant-a"
 	statements := map[string]func(string) (string, []any, error){
-		"digest": func(s string) (string, []any, error) { return intentseam.DigestSQL(tenant, "dim", s) },
-		"page":   func(s string) (string, []any, error) { return intentseam.PageSQL(tenant, "dim", s, 0, 1000) },
+		"digest":          func(s string) (string, []any, error) { return intentseam.DigestSQL(tenant, "dim", s) },
+		"oversize digest": func(s string) (string, []any, error) { return intentseam.OversizeSQL(tenant, "dim", s) },
+		"page":            func(s string) (string, []any, error) { return intentseam.PageSQL(tenant, "dim", s, 0, 1000) },
 		"intersect": func(s string) (string, []any, error) {
 			return intentseam.IntersectSQL(tenant, s, `attr["zone"] == "east"`)
 		},

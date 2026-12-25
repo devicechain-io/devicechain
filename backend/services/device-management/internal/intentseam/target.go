@@ -388,9 +388,8 @@ func (s *Seam) digest(ctx context.Context, db *gorm.DB, t Target, key string, bo
 func oversizeSQL(tenant, key string, t *frozenTarget) (string, []any) {
 	from, args := memberPredicate(tenant, t)
 	return `WITH m AS MATERIALIZED (SELECT devices.id ` + from + `)
-SELECT 'sha256:' || encode(sha256(convert_to(string_agg(ea.entity_id::text || E'\t' || ea.value_type || E'\t' || encode(sha256(convert_to(ea.value, 'UTF8')), 'hex') || E'\n', '' ORDER BY ea.entity_id), 'UTF8')), 'hex') AS digest
-FROM m JOIN entity_attributes ea ON ea.tenant_id = ? AND ea.deleted_at IS NULL AND ea.entity_type = ? AND ea.entity_id = m.id AND ea.scope = ? AND ea.attr_key = ?
-WHERE octet_length(ea.value) > ` + fmt.Sprint(intent.MaxIntentValueBytes), append(args, tenant, deviceMemberType, sharedScope, key)
+SELECT 'sha256:' || encode(sha256(convert_to(string_agg(ea.entity_id::text || E'\t' || ea.value_type || E'\t' || encode(sha256(convert_to(ea.value, 'UTF8')), 'hex') || E'\n', '' ORDER BY ea.entity_id) FILTER (WHERE octet_length(ea.value) > ` + fmt.Sprint(intent.MaxIntentValueBytes) + `), 'UTF8')), 'hex') AS digest
+FROM m LEFT JOIN entity_attributes ea ON ea.tenant_id = ? AND ea.deleted_at IS NULL AND ea.entity_type = ? AND ea.entity_id = m.id AND ea.scope = ? AND ea.attr_key = ?`, append(args, tenant, deviceMemberType, sharedScope, key)
 }
 
 // OversizeDigest answers the digest of a target's oversize values, "" when it has none or cannot
