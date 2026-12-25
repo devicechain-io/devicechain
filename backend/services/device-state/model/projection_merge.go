@@ -518,22 +518,42 @@ func mergeTenantBatch(tdb *gorm.DB, devices map[string][]int, updates []Projecti
 	return mergeHeartbeats(tdb, tokens, devices, updates)
 }
 
-// writeLatest writes one tenant's latest-value rows after its device rows (table order).
-func writeLatest(tdb *gorm.DB, tokens []string, devices map[string][]int, updates []ProjectionUpdate) error {
-	var measurements []LatestMeasurement
+// latestRows folds one tenant's updates to its latest-value rows, in token order and, within a
+// device, name order. A device with one update in the batch, nearly every device, is folded
+// from that update's own inputs, which folding only reads.
+func latestRows(tokens []string, devices map[string][]int, updates []ProjectionUpdate) ([]LatestMeasurement, []LatestLocation) {
+	readingCount := 0
+	for _, tok := range tokens {
+		for _, i := range devices[tok] {
+			readingCount += len(updates[i].Measurements)
+		}
+	}
+	measurements := make([]LatestMeasurement, 0, readingCount)
 	var locations []LatestLocation
 	for _, tok := range tokens {
 		var readings []LatestMeasurementInput
 		var fixes []LatestLocationInput
-		for _, i := range devices[tok] {
-			readings = append(readings, updates[i].Measurements...)
-			fixes = append(fixes, updates[i].Locations...)
+		if idx := devices[tok]; len(idx) == 1 {
+			readings, fixes = updates[idx[0]].Measurements, updates[idx[0]].Locations
+		} else {
+			for _, i := range idx {
+				readings = append(readings, updates[i].Measurements...)
+				fixes = append(fixes, updates[i].Locations...)
+			}
 		}
-		measurements = append(measurements, coalesceMeasurements(tok, readings)...)
+		if len(readings) > 0 {
+			measurements = append(measurements, coalesceMeasurements(tok, readings)...)
+		}
 		if fix := coalesceLocations(tok, fixes); fix != nil {
 			locations = append(locations, *fix)
 		}
 	}
+	return measurements, locations
+}
+
+// writeLatest writes one tenant's latest-value rows after its device rows (table order).
+func writeLatest(tdb *gorm.DB, tokens []string, devices map[string][]int, updates []ProjectionUpdate) error {
+	measurements, locations := latestRows(tokens, devices, updates)
 	if err := upsertLatestMeasurements(tdb, measurements); err != nil {
 		return err
 	}

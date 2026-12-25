@@ -847,14 +847,21 @@ func measurementInputs(event *resolvedevent.ResolvedEvent) []model.LatestMeasure
 	if !ok {
 		return nil
 	}
-	inputs := make([]model.LatestMeasurementInput, 0)
+	readings := 0
+	for _, entry := range payload.Entries {
+		readings += len(entry.Entries)
+	}
+	inputs := make([]model.LatestMeasurementInput, 0, readings)
+	// The event's classifiers share one allocation, sized once so no pointer into it is left
+	// behind by a growth. They live as long as the event's inputs do.
+	classifiers := make([]uint, 0, readings)
 	for _, entry := range payload.Entries {
 		occurredAt := entry.OccurredTime
 		for _, mx := range entry.Entries {
 			var classifier *uint
 			if mx.Classifier != nil {
-				c := uint(*mx.Classifier)
-				classifier = &c
+				classifiers = append(classifiers, uint(*mx.Classifier))
+				classifier = &classifiers[len(classifiers)-1]
 			}
 			in := model.LatestMeasurementInput{
 				Name:         mx.Name,
