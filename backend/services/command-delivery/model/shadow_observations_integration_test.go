@@ -440,7 +440,9 @@ func TestShadowPublishSurvivesTakeoverPG(t *testing.T) {
 					return control.ActionDefer
 				}
 				old := loadOrFail(t, peer, ctx, cmd.ID)
-				pull, err := peer.claimForPull(ctx, old, cmd.DeviceToken)
+				// A pull claims under the selection its listing pinned (PullCommands).
+				pinned := context.WithValue(ctx, pullSelectionKey{}, pullSelection{})
+				pull, err := peer.claimForPull(pinned, old, cmd.DeviceToken)
 				require.NoError(t, err)
 				require.Nil(t, pull, "HTTP pull reused an uncertain broker send")
 			}

@@ -37,5 +37,6 @@ func newTestClient(source config.SparkplugSource, broker Broker, ingester Sample
 	if ingester != nil {
 		c.SetPublisher(okPublisher{})
 	}
+	grantRepairs(c)
 	return c
 }

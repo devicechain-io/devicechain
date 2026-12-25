@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	"encoding/json"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"reflect"
 	"sort"
 	"strings"
@@ -47,6 +48,7 @@ func newScopeFixture(t *testing.T) scopeFixture {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
+	controltest.Tables(t, db)
 	// ONE connection: every connection to ":memory:" is a database of its own, and a query
 	// whose field resolvers run concurrently (a relationship's source and target) would
 	// otherwise open a second, empty one.

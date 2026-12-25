@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"testing"
 
 	"github.com/devicechain-io/dc-device-management/model"
@@ -62,6 +63,7 @@ func TestDeleteTypesOverTheWire(t *testing.T) {
 		t.Run(tc.mutation, func(t *testing.T) {
 			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Discard})
 			require.NoError(t, err)
+			controltest.Tables(t, db)
 			sqlDB, err := db.DB()
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })

@@ -6,6 +6,7 @@ package identity
 import (
 	"context"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-user-management/internal/iamtest"
 	"github.com/devicechain-io/dc-user-management/schema"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ func newGrantTestManager(t *testing.T) (*Manager, *iam.Store) {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	iamtest.Tables(t, db)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
 	require.NoError(t, db.AutoMigrate(&iam.TenantTier{}, &iam.Tenant{}))

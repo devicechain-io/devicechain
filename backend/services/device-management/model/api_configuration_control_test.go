@@ -10,6 +10,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -18,7 +19,7 @@ import (
 func TestDesiredConfigurationExclusion(t *testing.T) {
 	api, ctx := configTestApi(t)
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{}, &controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &ControlClaimHead{}, &rdb.PurgedTenant{}, &holdIntent{}))
+	require.NoError(t, db.WithContext(core.WithSystemContext(ctx)).AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{}, &controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &ControlClaimHead{}, &rdb.PurgedTenant{}, &holdIntent{}))
 	dev := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "base", ValueType: "STRING"}})
 	setConfigAttr(t, api, ctx, AttributeScopeShared, "base", AttributeValueString, "value")
 	rev := readConfig(t, api, ctx).Desired
@@ -47,7 +48,7 @@ func TestConfigurationMintControlAdmission(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			api, ctx := configTestApi(t)
 			db := api.RDB.DB(ctx)
-			require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{},
+			require.NoError(t, db.WithContext(core.WithSystemContext(ctx)).AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{},
 				&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &controljournal.ActivationStage{},
 				&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &PendingAttributeRepair{}, &holdIntent{}))
 			exerciseConfigurationMintControl(t, api, ctx, path, "acme", func() {
@@ -238,7 +239,7 @@ func exerciseRefusedRepair(t *testing.T, hold func(int32) *ControlHoldPlaceReque
 	advance := repairTime(t)
 	api, ctx := configTestApi(t)
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{},
+	require.NoError(t, db.WithContext(core.WithSystemContext(ctx)).AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{},
 		&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &controljournal.ActivationStage{},
 		&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &PendingAttributeRepair{}, &holdIntent{}))
 	dev := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "climate", ValueType: "STRING"}})
@@ -286,7 +287,7 @@ func TestConfigurationMintWaitsForPendingHold(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			api, ctx := configTestApi(t)
 			db := api.RDB.DB(ctx)
-			require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{},
+			require.NoError(t, db.WithContext(core.WithSystemContext(ctx)).AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{},
 				&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &controljournal.ActivationStage{},
 				&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &PendingAttributeRepair{}, &holdIntent{}))
 			dev := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "base", ValueType: "STRING"}})
@@ -330,7 +331,7 @@ func TestRestoreAndCopyAdmission(t *testing.T) {
 	for _, tc := range restoreCopyCases {
 		t.Run(tc.name, func(t *testing.T) {
 			api, ctx := configTestApi(t)
-			require.NoError(t, api.RDB.DB(ctx).AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{},
+			require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{},
 				&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &controljournal.ActivationStage{},
 				&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &holdIntent{}))
 			exerciseRestoreCopy(t, api, ctx, "acme", tc)

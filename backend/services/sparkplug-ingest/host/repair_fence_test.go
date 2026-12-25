@@ -103,6 +103,9 @@ func TestSparkplugAutomaticRepairRequiresGrant(t *testing.T) {
 			c.recoveryInitial = 0
 			c.recoveryTick = time.Hour
 			c.requireRepairGrant = enforced
+			if enforced {
+				c.repairBegin = nil // the subtest is the client no issuer was wired into
+			}
 
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
