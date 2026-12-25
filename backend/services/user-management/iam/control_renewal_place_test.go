@@ -23,7 +23,7 @@ func TestATenantKeepsItsPlaceInARenewalPass(t *testing.T) {
 	}
 	starts := map[string]bool{}
 	for range 5 {
-		c := &Coordinator{}
+		c := &Coordinator{renewal: &renewalWatch{}}
 		first := c.inPlace(all)
 		starts[first[0].TenantId] = true
 		require.ElementsMatch(t, all, first)

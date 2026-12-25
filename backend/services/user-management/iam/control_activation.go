@@ -89,14 +89,18 @@ type Coordinator struct {
 	worker     string
 	canEnforce bool
 
-	// Each is touched by one task only.
-	renewalSlow bool   // RenewReleased's last pass was too slow, and said so
-	renewalFrom string // the tenant that RenewReleased starts with
-	losses      *lossWatch
+	// Each is touched by one task only, and is a pointer because liveStatus copies the Coordinator.
+	renewal *renewalWatch
+	losses  *lossWatch
+}
+
+type renewalWatch struct {
+	slow bool   // RenewReleased's last pass was too slow, and said so
+	from string // the tenant that RenewReleased starts with
 }
 
 func (s *Store) Coordinator(scan claimreadiness.Scanner, owners *claimreadiness.Owners, keys claimreadiness.Keys, worker string) *Coordinator {
-	c := &Coordinator{store: s, scan: scan, keys: keys, worker: worker, canEnforce: control.Enforced, losses: &lossWatch{clock: time.Now}}
+	c := &Coordinator{store: s, scan: scan, keys: keys, worker: worker, canEnforce: control.Enforced, renewal: &renewalWatch{}, losses: &lossWatch{clock: time.Now}}
 	if owners != nil {
 		c.discovery, c.capable = owners.Abort, owners.Capabilities
 		c.owners, c.registered, c.abort, c.claims, c.routes = owners.Collect, owners.Registered, owners.Abort, owners.Claims, owners.Routes
