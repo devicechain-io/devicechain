@@ -509,6 +509,20 @@ topic write spBv1.0/plant-a/DCMD/+/+
 
 **控制声明。** 经由代理的命令不受控制声明保护，因为代理会在之后才交付。强制执行声明的租户不能以这种方式发送命令：命令会一直未交付，直到过期。曾通过代理发送过命令的租户不能开启强制执行。
 
+### 控制台中的代理 {#agent-status}
+
+:::note 预览
+**边缘代理**页面和 `edgeAgents` 查询在此版本中为[预览](./versioning-policy.md)功能。
+:::
+
+**连接 → 边缘代理**列出每个网关：代理版本、最近一次报告的时间、其后的设备数量、仍保存的事件、因存储已满而丢失的事件，以及在主机上等待的命令。连续错过三次报告的代理显示为**失去联系**。代理从未报告过的网关显示为**无报告**。
+
+代理在每次连接时报告，之后每隔 `status.intervalSeconds` 报告一次，使用其网关设备自己的报告主题。无需开启任何设置。上行断开期间不会保存报告，下一次报告携带当前状态。
+
+:::warning 先升级平台
+早于 v2.1 的平台不认识此报告，会把每一条记录为失败消息。请先升级平台再升级代理，或在此之前设置 `status.disabled`。
+:::
+
 ### 缓冲存储 {#the-spool}
 
 **缓冲采用丢弃最旧内容的环形存储。** 本地存储是持久磁盘缓冲，默认 `1 GiB`。满时丢弃**最旧**的尚未转发事件，以接收新事件，不丢弃最新事件。
@@ -587,6 +601,8 @@ topic write spBv1.0/plant-a/DCMD/+/+
 | `commands.maxAgeSeconds` | `3600` | 命令在主机上等待其设备的最长时间。更早过期的命令以其自身的过期时间为准。最大 604800（7 天）。 |
 | `commands.inboxMaxBytes` / `commands.responsesMaxBytes` | 各 `64 MiB` | 等待中的命令和应答的磁盘预算。收件箱满时拒绝新命令，绝不丢弃已持有的命令。下限为 1 MiB。 |
 | `commands.retryDelaySeconds` | `5` | 本地交付失败后再次尝试前的等待时间。 |
+| `status.disabled` | `false` | 关闭代理[关于自身的报告](#agent-status)。 |
+| `status.intervalSeconds` | `60` | 代理的报告间隔，10 到 3600。 |
 | `local.priority.rules` | 无 | 按设备令牌 glob 划分的优先级类别：`safety`、`standard`、`bulk`。参见[按优先级类别丢弃](#priority-classes)。 |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | 开始丢弃时的 spool 填充比例，以及停止丢弃时的填充比例。 |
 

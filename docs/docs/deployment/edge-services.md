@@ -792,6 +792,20 @@ A new box, or one whose store was lost, does not know what the old one delivered
 
 **Control claims.** A command that goes through an agent is not covered by control claims, because the agent delivers it later. A tenant that enforces claims cannot send commands this way: they stay undelivered until they expire. A tenant that has sent commands through an agent cannot turn enforcement on.
 
+### The agents in the Console {#agent-status}
+
+:::note Preview
+The **Edge agents** page and the `edgeAgents` query are a [Preview](./versioning-policy.md) in this release.
+:::
+
+**Connect → Edge agents** lists every gateway: the agent's version, when it last reported, how many devices are behind it, the events it still holds, the events it lost because its store was full, and the commands that wait on the box. An agent that misses three reports in a row shows **No contact**. A gateway whose agent never reported shows **No report**.
+
+The agent reports on every connect and then every `status.intervalSeconds`, on its gateway device's own reports topic. Nothing has to be turned on. Reports are not stored while the uplink is down; the next one carries the current state.
+
+:::warning Upgrade the platform first
+A platform older than v2.1 does not know this report and records each one as a failed message. Upgrade the platform before the agents, or set `status.disabled` until you have.
+:::
+
 ### The spool {#the-spool}
 
 **The spool is a drop-oldest ring.** The local store is a durable on-disk buffer, `1 GiB` by default.
@@ -918,6 +932,8 @@ impossible. Size the spool for the safety traffic of your longest outage.
 | `commands.maxAgeSeconds` | `3600` | The longest a command waits on the box for its device. A command that expires earlier is held to its own expiry. At most 604800 (7 days). |
 | `commands.inboxMaxBytes` / `commands.responsesMaxBytes` | `64 MiB` each | Disk budgets for waiting commands and for answers. A full inbox refuses new commands; it never drops one it holds. The floor is 1 MiB. |
 | `commands.retryDelaySeconds` | `5` | The wait before a failed local delivery is tried again. |
+| `status.disabled` | `false` | Turns off the agent's [report about itself](#agent-status). |
+| `status.intervalSeconds` | `60` | How often the agent reports, from 10 to 3600. |
 | `local.priority.rules` | none | Priority classes by device token glob: `safety`, `standard`, `bulk`. See [shedding by priority class](#priority-classes). |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | The spool fill at which shedding starts, and the fill it stops at. |
 

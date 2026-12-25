@@ -1,0 +1,40 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package ota
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+const edgeStatus = `{"v":1,"kind":"edge.status","agent":{"version":"2.1.0","os":"linux","arch":"arm64",` +
+	`"startedAt":"2026-12-25T10:00:00Z","everySeconds":60,"backlogEvents":12,"backlogBytes":4096,` +
+	`"droppedEvents":0,"commandsEnabled":true,"waitingCommands":2}}`
+
+func TestEdgeStatusDecodes(t *testing.T) {
+	r, err := DecodeDeviceReport([]byte(edgeStatus))
+	require.NoError(t, err)
+	require.Equal(t, "2.1.0", r.EdgeStatus.Agent.Version)
+	require.EqualValues(t, 2, r.EdgeStatus.Agent.WaitingCommands)
+
+	for name, edit := range map[string][2]string{
+		"no agent":         {`"agent":{`, `"config":{`},
+		"unknown field":    {`"os":`, `"operatingSystem":`},
+		"no version":       {`"2.1.0"`, `""`},
+		"odd platform":     {`"arm64"`, `"arm 64"`},
+		"no start":         {`"startedAt":"2026-12-25T10:00:00Z",`, ``},
+		"reports too fast": {`"everySeconds":60`, `"everySeconds":1`},
+		"negative":         {`"backlogEvents":12`, `"backlogEvents":-1`},
+		"update keys":      {`"v":1,`, `"v":1,"component":"agent",`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := strings.Replace(edgeStatus, edit[0], edit[1], 1)
+			require.NotEqual(t, edgeStatus, body)
+			_, err := DecodeDeviceReport([]byte(body))
+			require.Error(t, err)
+		})
+	}
+}

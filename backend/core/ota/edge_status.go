@@ -1,0 +1,73 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package ota
+
+import (
+	"fmt"
+	"regexp"
+	"time"
+)
+
+// KindEdgeStatus is an edge agent's report about itself, on its gateway device's own topic:
+//
+//	up  {"v":1,"kind":"edge.status","agent":{"version":"2.1.0","os":"linux","arch":"arm64",
+//	     "startedAt":"…","everySeconds":60,"backlogEvents":12,"backlogBytes":4096,
+//	     "droppedEvents":0,"commandsEnabled":true,"waitingCommands":0}}
+const KindEdgeStatus = "edge.status"
+
+// The bounds of EverySeconds, how often an agent reports.
+const (
+	MinEdgeStatusSeconds = 10
+	MaxEdgeStatusSeconds = 3600
+)
+
+// EdgeStatusReport is one edge.status message.
+type EdgeStatusReport struct {
+	V     int              `json:"v"`
+	Kind  string           `json:"kind"`
+	Agent *EdgeAgentStatus `json:"agent"`
+}
+
+// EdgeAgentStatus is what an agent says about itself. A gateway without the command downlink
+// reports CommandsEnabled false.
+type EdgeAgentStatus struct {
+	Version   string    `json:"version"`
+	OS        string    `json:"os"`
+	Arch      string    `json:"arch"`
+	StartedAt time.Time `json:"startedAt"`
+	// EverySeconds is when to expect the next report.
+	EverySeconds int `json:"everySeconds"`
+	// The events stored on the box and not yet taken by the platform, and the ones lost because
+	// the store was full.
+	BacklogEvents int64 `json:"backlogEvents"`
+	BacklogBytes  int64 `json:"backlogBytes"`
+	DroppedEvents int64 `json:"droppedEvents"`
+	// WaitingCommands are the commands the agent holds for devices that have not taken them.
+	CommandsEnabled bool  `json:"commandsEnabled"`
+	WaitingCommands int64 `json:"waitingCommands"`
+}
+
+var edgePlatformGrammar = regexp.MustCompile(`^[a-z0-9]{1,32}$`)
+
+// Validate checks every field against the wire grammar.
+func (r EdgeStatusReport) Validate() error {
+	a := r.Agent
+	switch {
+	case r.V != ReportVersion:
+		return fmt.Errorf("ota: unsupported report version %d (want %d)", r.V, ReportVersion)
+	case r.Kind != KindEdgeStatus:
+		return fmt.Errorf("ota: unknown report kind %q", r.Kind)
+	case a == nil:
+		return fmt.Errorf("ota: edge.status requires agent")
+	case !edgePlatformGrammar.MatchString(a.OS), !edgePlatformGrammar.MatchString(a.Arch):
+		return fmt.Errorf("ota: agent os and arch must match %s", edgePlatformGrammar)
+	case a.StartedAt.IsZero():
+		return fmt.Errorf("ota: agent startedAt is required")
+	case a.EverySeconds < MinEdgeStatusSeconds || a.EverySeconds > MaxEdgeStatusSeconds:
+		return fmt.Errorf("ota: agent everySeconds must be from %d to %d", MinEdgeStatusSeconds, MaxEdgeStatusSeconds)
+	case min(a.BacklogEvents, a.BacklogBytes, a.DroppedEvents, a.WaitingCommands) < 0:
+		return fmt.Errorf("ota: agent counts must not be negative")
+	}
+	return checkLen("agent version", a.Version, maxVersionLen)
+}

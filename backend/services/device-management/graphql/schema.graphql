@@ -1259,6 +1259,58 @@ type CommandPullUnit {
     """Replacement journal ID in decimal, or zero for the original unit.""" generation: String!
 }
 
+"""Paging for the edge agents list."""
+input EdgeAgentSearchCriteria {
+    """1-based page number."""
+    pageNumber: Int!
+    """Rows per page."""
+    pageSize: Int!
+}
+
+"""A page of edge agents."""
+type EdgeAgentSearchResults {
+    """The edge agents on this page."""
+    results: [EdgeAgent!]!
+    """Where this page sits in the full result set."""
+    pagination: SearchResultsPagination!
+}
+
+"""Preview. A gateway device, and the edge agent that signs in as it."""
+type EdgeAgent {
+    """The gateway device the agent signs in as."""
+    gateway: Device!
+    """How many devices are behind the gateway."""
+    deviceCount: Int!
+    """What the agent last reported. Null when it has never reported: an agent older than v2.1, one with reports turned off, or another kind of gateway."""
+    status: EdgeAgentStatus
+}
+
+"""Preview. What an edge agent last reported about itself."""
+type EdgeAgentStatus {
+    """The agent's version."""
+    version: String!
+    """The operating system the agent runs on, such as linux."""
+    os: String!
+    """The processor architecture the agent runs on, such as arm64."""
+    arch: String!
+    """When the agent started (RFC 3339)."""
+    startedAt: String!
+    """When this report reached the platform (RFC 3339): the last contact."""
+    reportedAt: String!
+    """True when the agent has missed three reports in a row."""
+    overdue: Boolean!
+    """Events stored on the box that the platform has not taken yet."""
+    backlogEvents: Float!
+    """Size in bytes of the store that holds those events."""
+    backlogBytes: Float!
+    """Events lost because the store was full, since the store was created."""
+    droppedEvents: Float!
+    """Whether the agent takes commands for the devices behind it."""
+    commandsEnabled: Boolean!
+    """Commands the agent holds for devices that have not taken them yet."""
+    waitingCommands: Float!
+}
+
 """Preview. The gateway that carries a device's commands."""
 type CommandGateway {
     """Token of the device behind the gateway."""
@@ -9053,6 +9105,15 @@ type Query {
         """Tokens of the devices to ask about, at most 2000."""
         deviceTokens: [String!]!
     ): [String!]!
+    """
+    Preview. The gateway devices, each with what the edge agent signed in as it last reported.
+    A device is listed when an agent has reported as it or when another device is behind it.
+    Requires device:read.
+    """
+    edgeAgents(
+        """Paging."""
+        criteria: EdgeAgentSearchCriteria!
+    ): EdgeAgentSearchResults!
     """
     Preview. Which of the named devices are behind a gateway, and which gateway carries their
     commands. A device that does not exist or is behind no gateway is absent from the answer.

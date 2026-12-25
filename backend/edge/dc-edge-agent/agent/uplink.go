@@ -73,6 +73,9 @@ type Uplink struct {
 	onAccept       func([]string)
 	retireOnAccept bool
 
+	// connected has a value after a connect that the status report has not answered yet.
+	connected chan struct{}
+
 	mu     sync.RWMutex
 	client mqtt.Client
 }
@@ -135,6 +138,7 @@ func NewUplink(cfg config.UplinkConfiguration, instanceId string, log *slog.Logg
 		backoffMin:     time.Duration(cfg.BackoffMinSeconds) * time.Second,
 		backoffMax:     time.Duration(cfg.BackoffMaxSeconds) * time.Second,
 		log:            log,
+		connected:      make(chan struct{}, 1),
 		noticesTopic:   messaging.SubjectToMqttTopic(messaging.GatewayNoticesSubject(instanceId, cfg.Tenant, cfg.GatewayToken)),
 		acceptsTopic:   messaging.SubjectToMqttTopic(messaging.GatewayAcceptsSubject(instanceId, cfg.Tenant, cfg.GatewayToken)),
 		retireOnAccept: cfg.RetireOn == config.RetireOnAccept,
@@ -297,6 +301,10 @@ func (up *Uplink) connectOnce(ctx context.Context) error {
 	up.mu.Lock()
 	up.client = client
 	up.mu.Unlock()
+	select {
+	case up.connected <- struct{}{}:
+	default:
+	}
 	return nil
 }
 

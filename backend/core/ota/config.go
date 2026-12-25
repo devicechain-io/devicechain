@@ -103,6 +103,7 @@ type DeviceReport struct {
 	ESIM         *ESIMInventoryReport
 	Sync         *SyncReport
 	ConfigStatus *ConfigStatusReport
+	EdgeStatus   *EdgeStatusReport
 	// DownloadRequest is set for a download.request (assignment.go).
 	DownloadRequest *DownloadRequest
 }
@@ -171,6 +172,15 @@ func DecodeDeviceReport(b []byte) (DeviceReport, error) {
 			return DeviceReport{}, err
 		}
 		return DeviceReport{Kind: kind, Sync: &s}, nil
+	case KindEdgeStatus:
+		var s EdgeStatusReport
+		if err := strictDecode(b, &s); err != nil {
+			return DeviceReport{}, err
+		}
+		if err := s.Validate(); err != nil {
+			return DeviceReport{}, err
+		}
+		return DeviceReport{Kind: kind, EdgeStatus: &s}, nil
 	case KindConfigStatus:
 		var c ConfigStatusReport
 		if err := strictDecode(b, &c); err != nil {

@@ -835,6 +835,20 @@ Un equipo nuevo, o uno que perdió su almacén, no sabe qué entregó el anterio
 
 **Reclamaciones de control.** Un comando que pasa por un agente no queda cubierto por las reclamaciones de control, porque el agente lo entrega más tarde. Un inquilino que las hace cumplir no puede enviar comandos por esta vía: quedan sin entregar hasta que caducan. Un inquilino que ha enviado comandos a través de un agente no puede activar ese cumplimiento.
 
+### Los agentes en la Consola {#agent-status}
+
+:::note Vista previa
+La página **Agentes de borde** y la consulta `edgeAgents` son una [vista previa](./versioning-policy.md) en esta versión.
+:::
+
+**Conectar → Agentes de borde** muestra cada pasarela: la versión del agente, cuándo informó por última vez, cuántos dispositivos tiene detrás, los eventos que aún guarda, los que perdió porque su almacén estaba lleno y los comandos que esperan en el equipo. Un agente que falta a tres informes seguidos aparece como **Sin contacto**. Una pasarela cuyo agente nunca informó aparece como **Sin informe**.
+
+El agente informa en cada conexión y después cada `status.intervalSeconds`, en el topic de informes de su propio dispositivo pasarela. No hay que activar nada. Los informes no se guardan mientras el enlace ascendente está caído; el siguiente lleva el estado actual.
+
+:::warning Actualiza primero la plataforma
+Una plataforma anterior a v2.1 no conoce este informe y registra cada uno como mensaje fallido. Actualiza la plataforma antes que los agentes, o define `status.disabled` hasta que lo hayas hecho.
+:::
+
 ### El almacén local {#the-spool}
 
 **El almacén local es un anillo que descarta lo más antiguo.** Es un búfer durable en disco, de
@@ -969,6 +983,8 @@ caída más larga.
 | `commands.maxAgeSeconds` | `3600` | Lo máximo que un comando espera a su dispositivo en el equipo. Un comando que caduca antes se atiene a su propia caducidad. Como máximo 604800 (7 días). |
 | `commands.inboxMaxBytes` / `commands.responsesMaxBytes` | `64 MiB` cada uno | Presupuestos de disco para los comandos en espera y para las respuestas. Una bandeja llena rechaza comandos nuevos; nunca descarta uno que ya guarda. El mínimo es 1 MiB. |
 | `commands.retryDelaySeconds` | `5` | La espera antes de reintentar una entrega local fallida. |
+| `status.disabled` | `false` | Desactiva el [informe del agente sobre sí mismo](#agent-status). |
+| `status.intervalSeconds` | `60` | Cada cuánto informa el agente, de 10 a 3600. |
 | `local.priority.rules` | ninguna | Clases de prioridad por glob de token de dispositivo: `safety`, `standard`, `bulk`. Consulta [descarte por clase de prioridad](#priority-classes). |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | El llenado del spool en el que empieza el descarte y el llenado en el que se detiene. |
 

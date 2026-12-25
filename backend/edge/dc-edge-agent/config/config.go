@@ -15,6 +15,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/devicechain-io/dc-microservice/ota"
 )
 
 // instanceIdPattern mirrors the platform's instance-id grammar (values.schema.json):
@@ -42,6 +44,18 @@ type Configuration struct {
 	// agent). Absent or disabled, the agent subscribes to nothing, creates no command stream
 	// and behaves exactly as it did before the downlink existed.
 	Commands CommandsConfiguration `json:"commands"`
+
+	// Status configures the agent's report about itself: its version, its backlog and that it is
+	// there. The platform must be on v2.1 or later to read it.
+	Status StatusConfiguration `json:"status"`
+}
+
+// StatusConfiguration is the agent's status report.
+type StatusConfiguration struct {
+	// Disabled turns the report off. An older platform records each one as a failed message.
+	Disabled bool `json:"disabled"`
+	// IntervalSeconds is how often the agent reports. Defaults to 60.
+	IntervalSeconds int `json:"intervalSeconds"`
 }
 
 // CommandsConfiguration is the opt-in command downlink.
@@ -260,6 +274,9 @@ func (c *Configuration) ApplyDefaults() {
 		def := DefaultMetricsPort
 		c.Local.MetricsPort = &def
 	}
+	if c.Status.IntervalSeconds == 0 {
+		c.Status.IntervalSeconds = 60
+	}
 	if c.Commands.MaxAgeSeconds == 0 {
 		c.Commands.MaxAgeSeconds = DefaultCommandMaxAgeSeconds
 	}
@@ -343,6 +360,9 @@ func (c *Configuration) Validate() error {
 	}
 	if err := c.Uplink.validateIdentity(); err != nil {
 		return err
+	}
+	if s := c.Status.IntervalSeconds; s < ota.MinEdgeStatusSeconds || s > ota.MaxEdgeStatusSeconds {
+		return fmt.Errorf("status.intervalSeconds %d out of range %d..%d", s, ota.MinEdgeStatusSeconds, ota.MaxEdgeStatusSeconds)
 	}
 	if err := c.Commands.validate(); err != nil {
 		return err

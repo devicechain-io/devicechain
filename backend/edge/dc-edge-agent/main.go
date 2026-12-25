@@ -88,6 +88,8 @@ func run(ctx context.Context, configPath string) error {
 		return err
 	}
 
+	a.Version = version
+
 	if ctx == nil {
 		ctx = context.Background()
 	}
