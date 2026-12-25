@@ -49,7 +49,7 @@ func TestStartsUnderItsDeclaredCatalog(t *testing.T) {
 
 	prevMs, prevCfg, prevNats, prevRdb, prevSvc := Microservice, Configuration, NatsManager, RdbManager, Svc
 	prevDetect, prevReact, prevPurge, prevReader := ResolvedEventsProcessor, ReactDispatcher, TenantPurgeResponder, ResolvedEventsReader
-	prevSweep := RuleStatSweep
+	prevSweep, prevCrossings, prevCrossingSweep := RuleStatSweep, GateCrossingStore, GateCrossingSweep
 	prevSnap, prevRules, prevStats, prevRoster, prevActive, prevAttr, prevReg :=
 		SnapshotStore, DetectRuleStore, RuleStatStore, DeviceRosterStore, ProfileActiveStore, DeviceAttributeStore, RuleRegistry
 	prevDM, prevFS, prevCFS, prevFM := DeviceManagementFacts, FenceSets, CurrentFenceSets, FenceManifests
@@ -57,7 +57,7 @@ func TestStartsUnderItsDeclaredCatalog(t *testing.T) {
 	t.Cleanup(func() {
 		Microservice, Configuration, NatsManager, RdbManager, Svc = prevMs, prevCfg, prevNats, prevRdb, prevSvc
 		ResolvedEventsProcessor, ReactDispatcher, TenantPurgeResponder, ResolvedEventsReader = prevDetect, prevReact, prevPurge, prevReader
-		RuleStatSweep = prevSweep
+		RuleStatSweep, GateCrossingStore, GateCrossingSweep = prevSweep, prevCrossings, prevCrossingSweep
 		SnapshotStore, DetectRuleStore, RuleStatStore, DeviceRosterStore, ProfileActiveStore, DeviceAttributeStore, RuleRegistry =
 			prevSnap, prevRules, prevStats, prevRoster, prevActive, prevAttr, prevReg
 		DeviceManagementFacts, FenceSets, CurrentFenceSets, FenceManifests = prevDM, prevFS, prevCFS, prevFM
@@ -86,13 +86,16 @@ func TestStartsUnderItsDeclaredCatalog(t *testing.T) {
 	}
 	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}, &rdb.AuditEvent{}, &model.DetectSnapshot{},
 		&model.DetectRule{}, &model.DeviceRoster{}, &model.ProfileActive{}, &model.DeviceAttribute{},
-		&model.DeviceAttributeDeletion{}, &model.RuleStat{}))
+		&model.DeviceAttributeDeletion{}, &model.RuleStat{}, &model.GateCrossing{}))
 	RdbManager = &rdb.RdbManager{Database: db}
 	SnapshotStore = model.NewSnapshotStore(RdbManager)
 	DetectRuleStore = model.NewDetectRuleStore(RdbManager)
 	RuleStatStore = model.NewRuleStatStore(RdbManager)
 	RuleStatSweep = processor.NewRuleStatSweep(Microservice, RuleStatStore)
 	require.NoError(t, RuleStatSweep.Initialize(context.Background()))
+	GateCrossingStore = model.NewGateCrossingStore(RdbManager)
+	GateCrossingSweep = processor.NewGateCrossingSweep(Microservice, GateCrossingStore)
+	require.NoError(t, GateCrossingSweep.Initialize(context.Background()))
 	DeviceRosterStore = model.NewDeviceRosterStore(RdbManager)
 	ProfileActiveStore = model.NewProfileActiveStore(RdbManager)
 	DeviceAttributeStore = model.NewDeviceAttributeStore(RdbManager)
