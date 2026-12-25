@@ -96,6 +96,8 @@ li { padding: 4px 0; overflow-wrap: anywhere; }
 dl { display: grid; grid-template-columns: minmax(96px, max-content) 1fr; gap: 6px 16px; margin: 12px 0; }
 dt { color: var(--muted); font-size: 13px; }
 dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.whole { white-space: pre-wrap; }
+.edge { background: var(--border); }
 pre { margin: 0; max-height: 180px; overflow: auto; white-space: pre-wrap; font: 12px/1.45 ui-monospace, Consolas, monospace; }
 code { font: 12px/1.45 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
 @media (max-width: 480px) { dl { grid-template-columns: 1fr; gap: 0; } dd { margin-bottom: 8px; } }

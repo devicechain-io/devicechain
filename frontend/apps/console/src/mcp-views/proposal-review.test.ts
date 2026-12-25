@@ -120,6 +120,26 @@ describe('proposal review view', () => {
     for (const part of ['alarm-99', 'odd one', 'THE END']) expect(stored.text()).toContain(part);
   });
 
+  it('offers no submission that is not bound to the check on screen', async () => {
+    for (const expectedDigest of [undefined, '', null, 'd2']) {
+      const view = await open(dryRun({ submit: submit({ ...checked, expectedDigest }) }));
+      expect(view.buttons()).toEqual([]);
+      expect(view.text()).toContain('this changed since it was checked; run the check again');
+    }
+    const unsaid = await open(dryRun({ digest: '', submit: submit({ ...checked, expectedDigest: '' }) }));
+    expect(unsaid.buttons()).toEqual([]);
+  });
+
+  it('keeps the spaces of a short value, and shows those at its ends', async () => {
+    const view = await open(dryRun({ submit: submit({ ...checked, rationale: ' A  B ' }) }));
+    const value = [...view.document.querySelectorAll('dd bdi')].find((n) => n.textContent!.includes('A  B'))!;
+    expect(value.textContent).toBe(' A  B ');
+    expect([...value.querySelectorAll('.edge')].map((n) => n.textContent)).toEqual([' ', ' ']);
+    expect(view.document.defaultView!.getComputedStyle(value).whiteSpace).toBe('pre-wrap');
+    await view.click('Submit for approval');
+    expect(view.calls()[0]!.arguments).toMatchObject({ rationale: ' A  B ' });
+  });
+
   it('shows what was refused from the server\'s preview, not from the request', async () => {
     const preview = [{ alarmToken: 'a1', hidesLiveCondition: false }];
     const view = await open(dryRun({ verdict: 'REFUSE', targetCount: 1, preview, submit: undefined }));

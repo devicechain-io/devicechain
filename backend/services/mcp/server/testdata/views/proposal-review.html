@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-juWJVXuPy9E2aZXa9b6kAKEl5uYWWjDFw1FwpvDpaZw='; style-src 'sha256-/bFe07peF62ESmXYTYmupE2dj0hdCfnn27g1G6XDJkU='; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-goJ+1V++O63SI+puP8c3piko2yDoM8drfXzMv+oL2sI='; style-src 'sha256-x2NyOR7/oGQ//0ET//F/Lpy2ZmmmWRhIWiLMitvov68='; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
 <title>DeviceChain: Proposal review</title>
 <style>/* Copyright The DeviceChain Authors */
 /* SPDX-License-Identifier: Apache-2.0 */
@@ -103,6 +103,8 @@ li { padding: 4px 0; overflow-wrap: anywhere; }
 dl { display: grid; grid-template-columns: minmax(96px, max-content) 1fr; gap: 6px 16px; margin: 12px 0; }
 dt { color: var(--muted); font-size: 13px; }
 dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.whole { white-space: pre-wrap; }
+.edge { background: var(--border); }
 pre { margin: 0; max-height: 180px; overflow: auto; white-space: pre-wrap; font: 12px/1.45 ui-monospace, Consolas, monospace; }
 code { font: 12px/1.45 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
 @media (max-width: 480px) { dl { grid-template-columns: 1fr; gap: 0; } dd { margin-bottom: 8px; } }
@@ -286,13 +288,20 @@ const LAST = ['rationale', 'expectedDigest', 'requestId'];
 const PLAIN = ['deviceToken', 'expectedDigest', 'requestId'];
 
 const row = (name, ...value) => (value.flat(Infinity).some((v) => v || v === 0) ? [el('dt', null, name), el('dd', null, ...value)] : null);
+// Spaces at the ends of a text are part of it, and are given a ground so that they can be seen.
+const spaced = (text) => {
+  const from = text.length - text.trimStart().length;
+  const to = Math.max(from, text.trimEnd().length);
+  const edge = (part) => part && el('span', { class: 'edge' }, part);
+  return [edge(text.slice(0, from)), text.slice(from, to), edge(text.slice(to))];
+};
 // whole shows all of a text. A long one scrolls, and says so with its length.
 const whole = (value, label, look = 'said') => {
   if (value === undefined || value === null) return '';
   const text = clean(typeof value === 'string' ? value : JSON.stringify(value, null, 2), Infinity) || '(empty)';
   const long = text.length > 200 || text.split('\n').length > 8;
-  if (!long && !text.includes('\n')) return el('bdi', { class: look }, text);
-  return [el('pre', { tabindex: '0', role: 'group', 'aria-label': label }, el('bdi', { class: look }, text)),
+  if (!long && !text.includes('\n')) return el('bdi', { class: `whole ${look}` }, spaced(text));
+  return [el('pre', { tabindex: '0', role: 'group', 'aria-label': label }, el('bdi', { class: look }, spaced(text))),
     long && el('p', { class: 'muted' }, `${text.length} characters. Scroll to read all of it.`)];
 };
 const wholeRow = (label, value, look) => row(label, whole(value, label, look));
@@ -323,6 +332,9 @@ const offered = (answer) => {
     return SUBMITS.includes(answer.submit.tool) && args && typeof args === 'object' ? args : null;
   } catch { return null; }
 };
+// The offer must be bound to the check on screen. One that is not could store something else.
+const CHANGED = 'this changed since it was checked; run the check again';
+const bound = (answer, args) => !!args && typeof args.expectedDigest === 'string' && args.expectedDigest !== '' && args.expectedDigest === answer.digest;
 // Without an offer, the server's preview still says what was checked.
 const previewed = ({ preview }) => {
   if (Array.isArray(preview)) return preview.length ? { alarmTokens: preview.map((a) => a.alarmToken) } : {};
@@ -377,7 +389,8 @@ start((first) => {
     const p = answer.proposal;
     const text = (p && p.untrusted) || {};
     const passed = !p && answer.status === 'DRY_RUN' && answer.verdict === 'APPROVE';
-    const canSubmit = passed && offer && host.capabilities.serverTools;
+    const changed = passed && offer && !bound(answer, offer);
+    const canSubmit = passed && offer && !changed && host.capabilities.serverTools;
     const args = offer || previewed(answer);
     const kind = p ? p.kind : offer ? KIND_OF[answer.submit.tool](offer) : args.name ? 'COMMAND_SEND' : '';
     const [look, word, why] = p ? STATES[p.state] || ['unknown', clean(p.state), '']
@@ -416,7 +429,8 @@ start((first) => {
         !offer && wholeRow(LABELS.expectedDigest, (p && p.digest) || answer.digest, 'plain')),
       saidNote(),
       failed && el('p', { class: 'error', role: 'alert' }, clean(failed, 500)),
-      passed && !canSubmit && el('p', null, 'Ask the assistant to submit it for approval.'),
+      changed && el('p', { class: 'error', role: 'alert' }, CHANGED),
+      passed && !canSubmit && !changed && el('p', null, 'Ask the assistant to submit it for approval.'),
       p && !link && el('p', null, 'Open Approvals in the console to see it there.'),
       linkText && el('p', null, 'In the console: ', el('code', null, link)),
       el('p', { class: 'muted', role: 'status' }, busy),

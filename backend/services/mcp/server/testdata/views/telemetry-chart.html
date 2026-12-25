@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-U/WOvelU67Fp4n/nHwRamPcWlkYxMCmv8rCDUqZxCx8='; style-src 'sha256-/bFe07peF62ESmXYTYmupE2dj0hdCfnn27g1G6XDJkU='; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-U/WOvelU67Fp4n/nHwRamPcWlkYxMCmv8rCDUqZxCx8='; style-src 'sha256-x2NyOR7/oGQ//0ET//F/Lpy2ZmmmWRhIWiLMitvov68='; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
 <title>DeviceChain: Telemetry chart</title>
 <style>/* Copyright The DeviceChain Authors */
 /* SPDX-License-Identifier: Apache-2.0 */
@@ -103,6 +103,8 @@ li { padding: 4px 0; overflow-wrap: anywhere; }
 dl { display: grid; grid-template-columns: minmax(96px, max-content) 1fr; gap: 6px 16px; margin: 12px 0; }
 dt { color: var(--muted); font-size: 13px; }
 dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.whole { white-space: pre-wrap; }
+.edge { background: var(--border); }
 pre { margin: 0; max-height: 180px; overflow: auto; white-space: pre-wrap; font: 12px/1.45 ui-monospace, Consolas, monospace; }
 code { font: 12px/1.45 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
 @media (max-width: 480px) { dl { grid-template-columns: 1fr; gap: 0; } dd { margin-bottom: 8px; } }

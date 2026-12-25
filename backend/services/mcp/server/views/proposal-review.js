@@ -33,13 +33,20 @@ const LAST = ['rationale', 'expectedDigest', 'requestId'];
 const PLAIN = ['deviceToken', 'expectedDigest', 'requestId'];
 
 const row = (name, ...value) => (value.flat(Infinity).some((v) => v || v === 0) ? [el('dt', null, name), el('dd', null, ...value)] : null);
+// Spaces at the ends of a text are part of it, and are given a ground so that they can be seen.
+const spaced = (text) => {
+  const from = text.length - text.trimStart().length;
+  const to = Math.max(from, text.trimEnd().length);
+  const edge = (part) => part && el('span', { class: 'edge' }, part);
+  return [edge(text.slice(0, from)), text.slice(from, to), edge(text.slice(to))];
+};
 // whole shows all of a text. A long one scrolls, and says so with its length.
 const whole = (value, label, look = 'said') => {
   if (value === undefined || value === null) return '';
   const text = clean(typeof value === 'string' ? value : JSON.stringify(value, null, 2), Infinity) || '(empty)';
   const long = text.length > 200 || text.split('\n').length > 8;
-  if (!long && !text.includes('\n')) return el('bdi', { class: look }, text);
-  return [el('pre', { tabindex: '0', role: 'group', 'aria-label': label }, el('bdi', { class: look }, text)),
+  if (!long && !text.includes('\n')) return el('bdi', { class: `whole ${look}` }, spaced(text));
+  return [el('pre', { tabindex: '0', role: 'group', 'aria-label': label }, el('bdi', { class: look }, spaced(text))),
     long && el('p', { class: 'muted' }, `${text.length} characters. Scroll to read all of it.`)];
 };
 const wholeRow = (label, value, look) => row(label, whole(value, label, look));
@@ -70,6 +77,9 @@ const offered = (answer) => {
     return SUBMITS.includes(answer.submit.tool) && args && typeof args === 'object' ? args : null;
   } catch { return null; }
 };
+// The offer must be bound to the check on screen. One that is not could store something else.
+const CHANGED = 'this changed since it was checked; run the check again';
+const bound = (answer, args) => !!args && typeof args.expectedDigest === 'string' && args.expectedDigest !== '' && args.expectedDigest === answer.digest;
 // Without an offer, the server's preview still says what was checked.
 const previewed = ({ preview }) => {
   if (Array.isArray(preview)) return preview.length ? { alarmTokens: preview.map((a) => a.alarmToken) } : {};
@@ -124,7 +134,8 @@ start((first) => {
     const p = answer.proposal;
     const text = (p && p.untrusted) || {};
     const passed = !p && answer.status === 'DRY_RUN' && answer.verdict === 'APPROVE';
-    const canSubmit = passed && offer && host.capabilities.serverTools;
+    const changed = passed && offer && !bound(answer, offer);
+    const canSubmit = passed && offer && !changed && host.capabilities.serverTools;
     const args = offer || previewed(answer);
     const kind = p ? p.kind : offer ? KIND_OF[answer.submit.tool](offer) : args.name ? 'COMMAND_SEND' : '';
     const [look, word, why] = p ? STATES[p.state] || ['unknown', clean(p.state), '']
@@ -163,7 +174,8 @@ start((first) => {
         !offer && wholeRow(LABELS.expectedDigest, (p && p.digest) || answer.digest, 'plain')),
       saidNote(),
       failed && el('p', { class: 'error', role: 'alert' }, clean(failed, 500)),
-      passed && !canSubmit && el('p', null, 'Ask the assistant to submit it for approval.'),
+      changed && el('p', { class: 'error', role: 'alert' }, CHANGED),
+      passed && !canSubmit && !changed && el('p', null, 'Ask the assistant to submit it for approval.'),
       p && !link && el('p', null, 'Open Approvals in the console to see it there.'),
       linkText && el('p', null, 'In the console: ', el('code', null, link)),
       el('p', { class: 'muted', role: 'status' }, busy),
