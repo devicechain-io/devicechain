@@ -98,6 +98,16 @@ func TestDesiredUpdateFixturesAreWhatTheEncodersProduce(t *testing.T) {
 	got, err = EncodeUpdateCancel(m.Cancel.AttemptID, m.Cancel.AssignmentID)
 	require.NoError(t, err)
 	assert.Equal(t, string(want), string(got))
+
+	want = read("update-window.json")
+	m, err = DecodeDesiredUpdate(want)
+	require.NoError(t, err)
+	require.NotNil(t, m.Window)
+	opens, closes, err := m.Window.Bounds()
+	require.NoError(t, err)
+	got, err = EncodeUpdateWindow(m.Window.AttemptID, m.Window.AssignmentID, opens, closes)
+	require.NoError(t, err)
+	assert.Equal(t, string(want), string(got))
 }
 
 func TestEncodersRefuseWhatADeviceCouldNotTrust(t *testing.T) {
@@ -132,6 +142,10 @@ func TestEncodersRefuseWhatADeviceCouldNotTrust(t *testing.T) {
 	_, err = EncodeUpdateCancel("", "asg-1")
 	assert.NoError(t, err, "a cancel for an assignment the platform does not hold names no attempt")
 	_, err = EncodeUpdateCancel("", "")
+	assert.Error(t, err)
+	_, err = EncodeUpdateWindow("att-1", "asg-1", exp, exp)
+	assert.ErrorContains(t, err, "closesAt", "a window with no length never opens")
+	_, err = EncodeUpdateWindow("", "asg-1", exp, exp.Add(time.Hour))
 	assert.Error(t, err)
 }
 
