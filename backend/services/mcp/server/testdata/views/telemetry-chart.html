@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-hytp8X1SpJZZB3Zrxh17gvK3rjw4zQzc+08KkbP2/T8='; style-src 'sha256-/bFe07peF62ESmXYTYmupE2dj0hdCfnn27g1G6XDJkU='; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-jET1TTKR3HvFFLeyA6hTCV+2abnLcwhsocWFvnbqxkc='; style-src 'sha256-/bFe07peF62ESmXYTYmupE2dj0hdCfnn27g1G6XDJkU='; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
 <title>DeviceChain: Telemetry chart</title>
 <style>/* Copyright The DeviceChain Authors */
 /* SPDX-License-Identifier: Apache-2.0 */
@@ -246,6 +246,9 @@ const duration = (seconds) => {
   }
   return `${seconds} seconds`;
 };
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
 
 // The chart of one aggregate_measurements result: one metric at a time, because metrics have
 // their own units and a chart has one axis.

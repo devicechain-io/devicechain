@@ -1,3 +1,6 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
 
 // The chart of one aggregate_measurements result: one metric at a time, because metrics have
 // their own units and a chart has one axis.
