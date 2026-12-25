@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { useAuth } from '@/auth/AuthProvider';
 import { AREA, useAreaStatus } from '@/lib/capabilities';
+import { hasExpired } from '@/lib/hooks/use-expired';
 import { eligibleSources } from './eligibility';
 import { byUrgency, itemKey, type WaitingItem, type WaitingSource } from './model';
 import { buildSources } from './sources';
@@ -19,6 +20,7 @@ const FRESH_MS = 30 * 1000;
 let owner = '';
 let answers: Answers = {};
 let readAt = 0;
+let round = 0;
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 const publish = (next: Answers) => { answers = next; listeners.forEach(listener => listener()); };
@@ -57,6 +59,7 @@ export function useWaiting() {
   const refresh = useCallback((only?: WaitingSource['id']) => {
     if (owner !== session) { owner = session; answers = {}; }
     if (!only) readAt = Date.now();
+    round++;
     sources.filter(source => !only || source.id === only).forEach(source => void read(session, source));
   }, [session, sources]);
   useEffect(() => {
@@ -69,7 +72,7 @@ export function useWaiting() {
     const own = owner === session ? current : {};
     const all = ids.map(id => ({ id, answer: own[id] }));
     // Whatever the area, nothing can be decided past its deadline.
-    const open = (item: WaitingItem) => !item.deadline || Date.parse(item.deadline) > Date.now();
+    const open = (item: WaitingItem) => !hasExpired(item.deadline);
     const unique = new Map(all.flatMap(({ answer }) => answer?.items ?? []).filter(open).map(item => [itemKey(item), item]));
     return {
       ids, refresh,
@@ -77,6 +80,8 @@ export function useWaiting() {
       failed: all.filter(({ answer }) => answer?.failed).map(({ id }) => id),
       limited: all.filter(({ answer }) => answer?.limited).map(({ id }) => id),
       grants, sources,
+      /** Counts the reads, so an open review can ask again whenever the list does. */
+      round,
       loading: all.some(({ answer }) => !answer || answer.loading),
       settled: all.every(({ answer }) => answer && (!answer.loading || answer.items.length > 0 || answer.failed)),
     };

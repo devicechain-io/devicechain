@@ -16,6 +16,7 @@
   "close": "Close",
   "mayNotDecide": "You can read this proposal, but you have no permission to decide it.",
   "mayNotApprove": "You are not an approver for commands under the agent policy. You can still reject this proposal.",
+  "approvalUnknown": "It is not known yet whether you may approve this. Refresh to check again.",
   "rejectEffect": "Rejecting ends this proposal for everyone. Nothing is carried out.",
   "ownPage": "Open its own page",
   "reason": "Reason given by the proposer (not checked by the platform)",

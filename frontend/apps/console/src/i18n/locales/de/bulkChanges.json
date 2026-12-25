@@ -149,6 +149,7 @@
   "reviewed": "Ich habe diesen Vertrag und seine Ziele geprüft.",
   "startEffect_one": "Der Start sendet diese Änderung innerhalb der obigen Grenzen an {{count}} Ziel. Sie können sie später stoppen, aber bereits Gesendetes wird nicht rückgängig gemacht.",
   "startEffect_other": "Der Start sendet diese Änderung innerhalb der obigen Grenzen an {{count}} Ziele. Sie können sie später stoppen, aber bereits Gesendetes wird nicht rückgängig gemacht.",
+  "startExpired": "Diese Änderung ist abgelaufen, bevor sie gestartet wurde. Planen Sie sie neu.",
   "start": "Änderung starten",
   "pause": "Pausieren",
   "abort": "Abbrechen",

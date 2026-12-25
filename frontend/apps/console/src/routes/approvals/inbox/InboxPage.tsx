@@ -33,7 +33,7 @@ export default function InboxPage() {
   const { t } = useTranslation('approvalsInbox');
   const { claims } = useAuth();
   const [params, setParams] = useSearchParams();
-  const { ids, items, failed, limited, loading, settled, grants, sources, refresh } = useWaiting();
+  const { ids, items, failed, limited, loading, settled, grants, sources, round, refresh } = useWaiting();
   const kind = params.get('kind');
   const id = params.get('id');
   const opened = isKind(kind) && id ? { kind, id } : null;
@@ -50,7 +50,7 @@ export default function InboxPage() {
     setParams(item ? { kind: item.kind, id: item.id } : {}, { replace: true });
   const row = (item: WaitingItem | null, target: Pick<WaitingItem, 'kind' | 'id'>) => {
     const open = !!opened && itemKey(opened) === itemKey(target);
-    return <Row key={itemKey(target)} item={item} target={target} open={open} gone={gone}
+    return <Row key={itemKey(target)} item={item} target={target} open={open} gone={gone} round={round}
       onToggle={() => toggle(open ? null : item)} onChanged={() => refresh()} />;
   };
 
@@ -80,12 +80,13 @@ export default function InboxPage() {
   </PageShell>;
 }
 
-function Row({ item, target, open, gone, onToggle, onChanged }: {
+function Row({ item, target, open, gone, round, onToggle, onChanged }: {
   item: WaitingItem | null;
   target: Pick<WaitingItem, 'kind' | 'id'>;
   open: boolean;
   /** Its area answered, so an item missing from the list really is not waiting. */
   gone: boolean;
+  round: number;
   onToggle: () => void;
   onChanged: () => void;
 }) {
@@ -111,7 +112,7 @@ function Row({ item, target, open, gone, onToggle, onChanged }: {
       <p className="text-muted-foreground">{t('reason')}</p><UntrustedText value={item.reason} />
     </div>}
     {open && <div className="mt-4 border-t pt-4">
-      <EmbeddedReview.Provider value={{ returnTo: openPath(target), onChanged }}>
+      <EmbeddedReview.Provider value={{ returnTo: openPath(target), round, onChanged }}>
         <ErrorBoundary><Suspense fallback={<LoadingState description={t('loading')} />}><Component id={target.id} /></Suspense></ErrorBoundary>
       </EmbeddedReview.Provider>
     </div>}

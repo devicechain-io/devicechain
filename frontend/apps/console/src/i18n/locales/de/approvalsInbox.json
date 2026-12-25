@@ -16,6 +16,7 @@
   "close": "Schließen",
   "mayNotDecide": "Sie können diesen Vorschlag lesen, dürfen aber nicht darüber entscheiden.",
   "mayNotApprove": "Laut Agentenrichtlinie dürfen Sie Befehle nicht genehmigen. Ablehnen können Sie diesen Vorschlag trotzdem.",
+  "approvalUnknown": "Ob Sie dies genehmigen dürfen, ist noch nicht bekannt. Aktualisieren Sie, um es erneut zu prüfen.",
   "rejectEffect": "Eine Ablehnung beendet diesen Vorschlag für alle. Es wird nichts ausgeführt.",
   "ownPage": "Eigene Seite öffnen",
   "reason": "Begründung des Vorschlagenden (nicht von der Plattform geprüft)",

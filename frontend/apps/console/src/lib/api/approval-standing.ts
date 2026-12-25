@@ -26,7 +26,7 @@ export async function getApprovalStanding() {
   } catch (err) {
     if (!refusedAsUnserved(err, REFUSALS)) throw err;
   }
-  // During an upgrade the previous release may answer. It cannot say, so the vote itself decides.
-  return { ...(await gql('user-management', STANDING_ALARMS_ONLY)).agentApprovalAccess, canApproveCommands: true, mayConfirmOwn: true };
+  // During an upgrade the previous release may answer. It cannot say, and unknown is never a yes.
+  return { ...(await gql('user-management', STANDING_ALARMS_ONLY)).agentApprovalAccess, canApproveCommands: null, mayConfirmOwn: null };
 }
 export type ApprovalStanding = Awaited<ReturnType<typeof getApprovalStanding>>;

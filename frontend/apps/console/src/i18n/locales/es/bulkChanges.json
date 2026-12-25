@@ -149,6 +149,7 @@
   "reviewed": "He revisado este contrato y sus destinos.",
   "startEffect_one": "Al iniciar, este cambio se envía a {{count}} destino dentro de los límites anteriores. Puede detenerlo después, pero lo ya enviado no se deshace.",
   "startEffect_other": "Al iniciar, este cambio se envía a {{count}} destinos dentro de los límites anteriores. Puede detenerlo después, pero lo ya enviado no se deshace.",
+  "startExpired": "Este cambio caducó antes de iniciarse. Vuelve a planificarlo.",
   "start": "Iniciar cambio",
   "pause": "Pausar",
   "abort": "Abortar",

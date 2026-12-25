@@ -148,6 +148,17 @@ it('preserves empty strings, omits unset values and replans edits under a new to
   expect(server.createBulkChange.mock.calls[0][0].request).toEqual(second);
 });
 
+it('does not start a change that expired, also when it expires while it is open', async () => {
+  server.bulkChange.mockReturnValue({ ...sealed, expiresAt: new Date(Date.now() + 1500).toISOString() });
+  visit();
+  fireEvent.click(await screen.findByRole('checkbox'));
+  const start = screen.getByText('Start change').closest('button')!;
+  expect(start.disabled).toBe(false);
+  await screen.findByText(/expired before it was started/, undefined, { timeout: 5000 });
+  expect(start.disabled).toBe(true);
+  expect(server.startBulkChange).not.toHaveBeenCalled();
+});
+
 it('keeps start unavailable when the contract no longer matches the header', async () => {
   server.bulkChange.mockReturnValueOnce(sealed).mockReturnValue({ ...sealed, contractDigest: 'new-digest' });
   visit();

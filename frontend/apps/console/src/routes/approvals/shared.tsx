@@ -11,7 +11,7 @@ import { getAgentPolicy } from '@/lib/api/agent-policy';
 import { getApprovalStanding, type ApprovalStanding } from '@/lib/api/approval-standing';
 import { useQuery } from '@/lib/hooks/use-query';
 import { setStepUpReturn } from '@/lib/stepUpReturn';
-import { ReviewFrame, useReturnPath } from './ReviewFrame';
+import { ReviewFrame, useInboxRound, useReturnPath } from './ReviewFrame';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { LoadingState } from '@/components/ui/loading-state';
@@ -69,6 +69,7 @@ export function StepUpPrompt({ path }: { path: string }) {
 /** What the signed-in person may approve, as the published policy says and the gate read it; empty until then. */
 const ApprovalAccess = createContext<Partial<ApprovalStanding>>({ canApprove: false, canApproveCommands: false });
 export const useApprovalAccess = () => useContext(ApprovalAccess);
+const useStanding = () => useQuery(getApprovalStanding, [useInboxRound()]);
 
 export function ApprovalsGate({ children }: { children: ReactNode }) {
   const { claims, identityToken } = useAuth();
@@ -87,7 +88,7 @@ function InstanceGate({ children }: { children: ReactNode }) {
   const { data, current, loading, error } = useQuery(getAgentPolicy);
   // Administering the policy is not approving: an administrator decides alarm proposals only
   // with real approver standing, read the same way as for everyone else.
-  const { current: access } = useQuery(getApprovalStanding);
+  const { current: access } = useStanding();
   if (!data) return <ReviewFrame title={t('title')}>{loading
     ? <LoadingState description={t('loading')} /> : <ErrorState description={error!} />}</ReviewFrame>;
   if (!current?.instanceEnabled) return <ReviewFrame title={t('title')}>
@@ -100,10 +101,11 @@ function InstanceGate({ children }: { children: ReactNode }) {
 function ApproverGate({ children }: { children: ReactNode }) {
   const { t } = useTranslation('approvals');
   const { claims } = useAuth();
-  const { current, loading } = useQuery(getApprovalStanding);
-  if (loading) return <ReviewFrame title={t('title')}><LoadingState description={t('loading')} /></ReviewFrame>;
-  if (!current?.instanceEnabled || !current.canApprove && !hasAuthority(claims, 'command:read')) return <ReviewFrame title={t('title')}><EmptyState description={t('notAuthorized')} /></ReviewFrame>;
+  // `data` keeps the review, and a note being typed in it, on the page while the standing is read again.
+  const { data, current, loading } = useStanding();
+  if (loading && !data) return <ReviewFrame title={t('title')}><LoadingState description={t('loading')} /></ReviewFrame>;
+  if (!data?.instanceEnabled || !data.canApprove && !hasAuthority(claims, 'command:read')) return <ReviewFrame title={t('title')}><EmptyState description={t('notAuthorized')} /></ReviewFrame>;
   // A command reader who is not an approver is let in to READ; whether they may decide is
   // passed down, so an alarm proposal never offers them Approve/Reject the server would refuse.
-  return <ApprovalAccess.Provider value={current}>{children}</ApprovalAccess.Provider>;
+  return <ApprovalAccess.Provider value={current ?? {}}>{children}</ApprovalAccess.Provider>;
 }

@@ -44,6 +44,7 @@ graphql(`
     dispatch
     evidence
     createdAt
+    expiresAt
     initiator
     targetKind
     targetCount

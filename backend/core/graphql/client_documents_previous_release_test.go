@@ -87,7 +87,7 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 	"frontend/apps/console/src/gql/approval-standing/graphql.ts#ApprovalStanding": {
 		Probe:  "frontend/apps/console/src/lib/api/approval-standing.ts",
 		Symbol: "getApprovalStanding",
-		Why:    "An older pod refuses the document because it does not serve canApproveCommands and mayConfirmOwn. getApprovalStanding recognises that refusal and asks for the two fields it does serve.",
+		Why:    "An older pod refuses the document because it does not serve canApproveCommands and mayConfirmOwn. getApprovalStanding recognises that refusal and asks for the two fields it does serve; the other two stay unknown, and unknown offers no approval.",
 	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceReplacementOperation": {
 		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",

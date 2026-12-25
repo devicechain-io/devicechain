@@ -13,6 +13,8 @@ export interface EmbeddedReviewValue {
   returnTo: string;
   /** Called after the review changed something, so the list is read again. */
   onChanged: () => void;
+  /** Changes whenever the inbox is read again: what the review says this person may do is then read again too. */
+  round: number;
 }
 /** The facts of a review: a quiet name beside its value, or above it on a phone. */
 export const FACTS = 'grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-[12rem_1fr] [&>dt]:text-muted-foreground';
@@ -23,6 +25,7 @@ const noop = () => {};
 export const EmbeddedReview = createContext<EmbeddedReviewValue | null>(null);
 export const useEmbedded = () => useContext(EmbeddedReview) !== null;
 export const useReturnPath = (ownPage: string) => useContext(EmbeddedReview)?.returnTo ?? ownPage;
+export const useInboxRound = () => useContext(EmbeddedReview)?.round ?? 0;
 export const useReviewChanged = () => useContext(EmbeddedReview)?.onChanged ?? noop;
 
 /**

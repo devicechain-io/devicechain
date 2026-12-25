@@ -15,6 +15,7 @@ import {
   OTA_KIND, resumeBulkChange, reverseBulkChange, startBulkChange, type BulkChange,
 } from '@/lib/api/bulk-changes';
 import { formatNumber } from '@/lib/format';
+import { useExpired } from '@/lib/hooks/use-expired';
 import { useChangeAction, useReviewCreatedChange } from './ChangeAction';
 import { SafetyLimits, safetyFrom } from './SafetyLimits';
 
@@ -28,6 +29,7 @@ export function StartReady({ change, refresh, action }: Props) {
   const { t } = useTranslation('bulkChanges');
   const { state } = useLocation();
   const [reviewed, setReviewed] = useState(false);
+  const expired = useExpired(change.expiresAt);
   return <div className="space-y-3 text-sm">
     {(state?.planChanged || state?.contractChanged) && <p role="alert" className="font-medium text-destructive">
       {t(state.planChanged ? 'planChanged' : 'contractChanged')}
@@ -37,7 +39,8 @@ export function StartReady({ change, refresh, action }: Props) {
       {t('reviewed')}
     </label>
     <p className="text-muted-foreground">{t('startEffect', { count: change.targetCount })}</p>
-    <Button disabled={!reviewed || action.busy}
+    {expired && <p role="note">{t('startExpired')}</p>}
+    <Button disabled={!reviewed || expired || action.busy}
       onClick={() => action.runControl(() => startBulkChange(change.token, change.contractDigest), refresh)}>{t('start')}</Button>
   </div>;
 }

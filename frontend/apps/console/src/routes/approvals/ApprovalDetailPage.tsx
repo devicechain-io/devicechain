@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import '@/i18n/lazy/approvalsInbox';
-import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { hasAuthority } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
 import { getAgentProposal, proposalPath, type ProposalArea } from '@/lib/api/agent-proposals';
+import { useExpired } from '@/lib/hooks/use-expired';
 import { useQuery } from '@/lib/hooks/use-query';
 import { formatTime } from '@/lib/utils';
 import { useReload } from '@/routes/common';
@@ -24,14 +24,6 @@ import { ApprovalsGate, ProposalResult, StepUpPrompt, useApprovalAccess } from '
 
 import { useProposalDecision } from './useProposalDecision';
 import { CommandProposalReview, commandSnapshot } from './CommandProposalReview';
-
-// useExpired turns true once expiresAt has passed, re-checked every second, so Approve and Reject
-// are disabled the moment the countdown reaches zero rather than on the next reload.
-function useExpired(expiresAt: string | undefined): boolean {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
-  return !!expiresAt && Date.parse(expiresAt) <= now;
-}
 
 export default function ApprovalDetailPage({ area: selectedArea }: { area?: ProposalArea }) {
   const { token = '', area: routeArea } = useParams();
@@ -57,17 +49,19 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
   const decision = command ? (snapshot && hasAuthority(claims, 'command:write') ? current : undefined) : (canApprove ? current : undefined);
   const mayDecide = command ? hasAuthority(claims, 'command:write') : canApprove;
   // Rejecting a command needs only command:write; approving it needs an approver role of the policy too.
-  const mayApprove = command ? canApproveCommands : canApprove;
+  const standing = command ? canApproveCommands : canApprove;
   // What the person's own agent proposed may be another's to approve; the server refuses it
   // (SELF_APPROVAL), so the button is disabled here with the reason shown.
-  const selfApproval = !!proposal && leftToAnother(proposal, claims?.username, mayConfirmOwn);
+  const left = !!proposal && leftToAnother(proposal, claims?.username, mayConfirmOwn);
+  const mayApprove = !standing || !left ? standing : mayConfirmOwn === null ? null : false;
+  const selfApproval = left && !!standing && mayApprove === false;
   const expired = useExpired(proposal?.expiresAt);
   const { act, busy, canAct: ready, stepUp, rejecting, setRejecting, note, setNote, noteTooLong, info, mutationError } = useProposalDecision(area, token, decision, reload);
   const canAct = ready && (!command || snapshot !== null) && !expired;
   if (!proposal) return <ReviewFrame title={t('detailTitle')}>{loading ? <LoadingState description={t('loading')} /> : <ErrorState description={error!} />}</ReviewFrame>;
   return <ReviewFrame title={t('detailTitle')} titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>}
     description={token} action={<>
-      <Button disabled={!canAct || !mayApprove || selfApproval} disabledReason={selfApproval ? t('selfApprovalNotAllowed') : null} onClick={() => void act(true)}>{t('approve')}</Button>
+      <Button disabled={!canAct || !mayApprove} disabledReason={selfApproval ? t('selfApprovalNotAllowed') : mayApprove == null ? t('approvalsInbox:approvalUnknown') : null} onClick={() => void act(true)}>{t('approve')}</Button>
       <Button variant="destructive" disabled={!canAct} onClick={() => setRejecting(true)}>{t('reject')}</Button>
     </>} notices={<>
       {error && <ErrorState description={error} />}
@@ -76,7 +70,7 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
       {info && <p role="status">{info}</p>}
       {selfApproval && proposal.state === 'PROPOSED' && <p role="note">{t('selfApprovalNotAllowed')}</p>}
       {mayDecide === false && proposal.state === 'PROPOSED' && <p role="note">{t('approvalsInbox:mayNotDecide')}</p>}
-      {mayDecide && mayApprove === false && proposal.state === 'PROPOSED' && <p role="note">{t('approvalsInbox:mayNotApprove')}</p>}
+      {mayDecide && standing === false && proposal.state === 'PROPOSED' && <p role="note">{t('approvalsInbox:mayNotApprove')}</p>}
       {expired && proposal.state === 'PROPOSED' && <p role="note">{t('approvalExpired', { seconds: 0 })}</p>}
       {rejecting && <SectionPanel title={t('reject')}><form className="space-y-3" onSubmit={e => { e.preventDefault(); void act(false); }}>
         <p className="text-sm text-muted-foreground">{t('approvalsInbox:rejectEffect')}</p>

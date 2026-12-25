@@ -9,6 +9,7 @@ import { OTA_KIND } from '@/lib/api/bulk-changes';
 import { getIntentApprovalsWaiting } from '@/lib/api/intent-approvals';
 import { getRollout, listRollouts, type UpdateRollout } from '@/lib/api/update-management';
 import { bulkAccess } from '@/routes/bulk-changes/access';
+import { hasExpired } from '@/lib/hooks/use-expired';
 import type { ProposalArea } from '@/lib/proposal-areas';
 import { awaitsApproval, proposalDeadline } from './awaits';
 import { changeId, intentId, type WaitingItem, type WaitingSource } from './model';
@@ -75,9 +76,9 @@ async function changeReviews() {
 function bulkChanges(claims: DecodedClaims): Omit<WaitingSource, 'id'> {
   const { otaOperate } = bulkAccess(claims);
   type Row = Awaited<ReturnType<typeof getBulkChangesWaiting>>['results'][number];
-  // Only what the review can start: a device list, of a kind this person may operate.
+  // Only what the review can start: a device list, in time and of a kind this person may operate.
   const waiting = (rows: Row[]) => rows
-    .filter(c => c.dispatch === 'READY' && c.targetKind === 'DEVICE_LIST' && (c.kind === 'config.set' || (c.kind === OTA_KIND && otaOperate)))
+    .filter(c => c.dispatch === 'READY' && !hasExpired(c.expiresAt) && c.targetKind === 'DEVICE_LIST' && (c.kind === 'config.set' || (c.kind === OTA_KIND && otaOperate)))
     .map((c): WaitingItem => ({
       kind: 'bulk-change', id: c.token, subject: c.name, note: c.kind, scope: c.targetCount,
       proposer: { name: c.initiator }, createdAt: c.createdAt ?? undefined, deadline: c.expiresAt ?? undefined,

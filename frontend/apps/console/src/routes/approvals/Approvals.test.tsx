@@ -219,7 +219,15 @@ describe('command proposals in the same approvals inbox', () => {
     h.get.mockResolvedValue({ ...commandProposal, proposerPrincipal: 'ann' }); show('/approvals/command-delivery/proposal-17');
     await screen.findByText(/END-OF-FULL-PAYLOAD/, { selector: 'pre' });
     expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getAllByText(/another person must approve it/).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/another person must approve it/)).length).toBeGreaterThan(0);
+  });
+  it('offers no approval while an older service cannot say who may approve commands', async () => {
+    h.access.mockResolvedValue({ instanceEnabled: true, canApprove: true, canApproveCommands: null, mayConfirmOwn: null });
+    h.get.mockResolvedValue(commandProposal); show('/approvals/command-delivery/proposal-17');
+    await screen.findByText(/END-OF-FULL-PAYLOAD/, { selector: 'pre' });
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(false));
+    expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByText(/You are not an approver/)).toBeNull();
   });
   it('lets a command writer who is no approver reject a command, but not approve it', async () => {
     h.authorities = ['command:read', 'command:write'];

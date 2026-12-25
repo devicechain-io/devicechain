@@ -48,6 +48,9 @@ const page = (results: unknown[], totalRecords: number = results.length) => ({ a
 type Handler = (variables: Record<string, unknown>) => unknown;
 let answers: Record<string, Handler>;
 const refuse = (code: string, more: object = {}) => () => { throw new GraphQLRequestError('refused', 200, [{ message: 'refused', extensions: { code, ...more } }]); };
+const unserved = (field: string, type: string) => () => {
+  throw new GraphQLRequestError('refused', 200, [{ message: `Cannot query field "${field}" on type "${type}".` }]);
+};
 const sent = (operation: string) => h.gql.mock.calls.filter(([, document]) => String(document).includes(operation));
 beforeEach(() => {
   vi.resetAllMocks(); sessionStorage.clear();
@@ -91,7 +94,8 @@ describe('the approvals inbox', () => {
   });
 
   it('leaves out what this person cannot decide', async () => {
-    const own = { ...alarm, token: 'own', targets: ['own'], proposerPrincipal: 'ann', impact: 'DISRUPTIVE' };
+    const own = { ...alarm, token: 'own', targets: ['own'], proposerPrincipal: 'ann' };
+    answers['query ApprovalStanding '] = () => standing({ mayConfirmOwn: false });
     const voted = { ...alarm, token: 'voted', targets: ['voted'], approvals: [{ principal: 'ann', approvedAt: '2026-12-20T10:00:00Z' }] };
     const expired = { ...alarm, token: 'expired', targets: ['expired'], expiresAt: '2020-01-01T00:00:00Z' };
     answers['query AgentProposals('] = () => page([own, voted, expired]);
@@ -258,6 +262,15 @@ describe('the approvals inbox', () => {
       show();
       await screen.findByRole('heading', { level: 2, name: /Pump firmware/ });
       expect(screen.queryByText(/New interval/)).toBeNull();
+      cleanup(); h.session++;
+      // Asked for by itself, because the list was cut short, it does not wait either.
+      const expired = { ...bulk, expiresAt: '2020-01-01T00:00:00Z' };
+      answers['query BulkChangesWaiting('] = () => ({ bulkChanges: { results: [], pagination: { totalRecords: 500 } } });
+      answers['query BulkChangeWaiting('] = () => ({ bulkChange: expired });
+      answers['query BulkChange('] = () => ({ bulkChange: null });
+      show('/approvals?kind=bulk-change&id=bulk-1');
+      await screen.findByText(/no longer waits for you/);
+      expect(screen.queryByText(/New interval/)).toBeNull();
     });
 
     it('starts a bulk change in place once its contract was read', async () => {
@@ -368,6 +381,31 @@ describe('the approvals inbox', () => {
     answers['query AgentProposals('] = () => page([{ ...own, requiredApprovals: 2 }]);
     show();
     await screen.findByText('Nothing waits for your approval.');
+  });
+
+  it('counts no command while an older service cannot say who may approve them', async () => {
+    h.authorities = ['command:read', 'command:write', 'alarm:read', 'alarm:write'];
+    answers['query ApprovalStanding '] = unserved('canApproveCommands', 'AgentApprovalAccess');
+    answers['query ApprovalStandingAlarmsOnly '] = () => ({ agentApprovalAccess: { instanceEnabled: true, canApprove: true } });
+    answers['query AgentProposals('] = () => page([alarm, { ...alarm, token: 'own', targets: ['own'], proposerPrincipal: 'ann' }]);
+    show();
+    await screen.findByRole('heading', { level: 2, name: /alarm-9/ });
+    expect(headings()).toHaveLength(1);
+  });
+
+  it('asks again what the person may approve when the inbox is read again, keeping the open review', async () => {
+    h.authorities = ['command:read', 'command:write'];
+    const payload = JSON.stringify({ intent: { deviceToken: 'pump-1', command: 'reset', payload: null }, effective: { cutoff: command.commandCutoff } });
+    answers['query CommandAgentProposalDetail('] = () => ({ agentProposal: { ...command, payload } });
+    show('/approvals?kind=command-proposal&id=cmd-1');
+    const open = await screen.findByRole('region', { name: 'Proposal detail' });
+    const asked = sent('query ApprovalStanding ').length;
+    answers['query ApprovalStanding '] = () => standing({ canApprove: false, canApproveCommands: false });
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await within(open).findByText(/You are not an approver for commands/);
+    expect((within(open).getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole('region', { name: 'Proposal detail' })).toBe(open);
+    expect(sent('query ApprovalStanding ').length).toBe(asked + 2); // the list and the open review
   });
 
   it('does not decide a protection change that replaced the listed one', async () => {
