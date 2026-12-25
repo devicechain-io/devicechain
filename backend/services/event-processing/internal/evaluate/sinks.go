@@ -102,7 +102,7 @@ func (d defResolver) Resolve(_ context.Context, ruleID string) (rules.Rule, bool
 // nopRuntimeMetrics and nopReactMetrics discard the counters a run has no use for.
 type nopRuntimeMetrics struct{}
 
-func (nopRuntimeMetrics) RecordFanout(int, int)                      {}
+func (nopRuntimeMetrics) RecordFanout(int, int, int)                 {}
 func (nopRuntimeMetrics) RecordDerivedPublished()                    {}
 func (nopRuntimeMetrics) RecordDerivedRejected(runtime.RejectReason) {}
 func (nopRuntimeMetrics) RecordDerivedPublishAck(time.Duration)      {}

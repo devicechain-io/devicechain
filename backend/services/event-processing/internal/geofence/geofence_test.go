@@ -227,7 +227,7 @@ func (halfPlane) contains(p Position) (bool, error) { return p.Lon < 0, nil }
 // registerFakeKind installs the fake kind for the duration of a test.
 func registerFakeKind(t *testing.T) {
 	t.Helper()
-	containment[fakeKind] = func(json.RawMessage) (geometry, error) { return halfPlane{}, nil }
+	containment[fakeKind] = func(geometryEnvelope) (geometry, error) { return halfPlane{}, nil }
 	t.Cleanup(func() { delete(containment, fakeKind) })
 }
 
@@ -236,7 +236,7 @@ func registerFakeKind(t *testing.T) {
 // had containment forked into inFence/inVoxelRegion, upgrading a fence from 2D to 2.5D would be a
 // RULE migration rather than a fence edit.
 //
-// Only 2D ships (device-management refuses to store the reserved kinds), so the second kind here is
+// The second kind here is
 // registered by the test. That is the point: a switch statement can only ever be tested with the
 // kinds already in it, which would make "kind-agnostic" an assertion about today rather than about
 // the shape.
@@ -269,12 +269,12 @@ func TestDispatchIsKindAgnostic(t *testing.T) {
 	}
 }
 
-// TestReservedKindErrorsRatherThanAnsweringFalse: a kind with no evaluator (the reserved 2.5D and
-// voxel kinds, or a kind from a newer device-management) is an error, never a false. Answering
+// TestReservedKindErrorsRatherThanAnsweringFalse: a kind with no evaluator (the reserved
+// voxel kind, or a kind from a newer device-management) is an error, never a false. Answering
 // "not inside" for a shape nothing can evaluate is the one outcome indistinguishable from a
 // correct negative.
 func TestReservedKindErrorsRatherThanAnsweringFalse(t *testing.T) {
-	for _, kind := range []string{KindPolygon25D, KindVoxel3D, "SOMETHING_FROM_THE_FUTURE"} {
+	for _, kind := range []string{KindVoxel3D, "SOMETHING_FROM_THE_FUTURE"} {
 		env, err := json.Marshal(map[string]any{"kind": kind, "geometry": json.RawMessage(`{}`)})
 		if err != nil {
 			t.Fatal(err)

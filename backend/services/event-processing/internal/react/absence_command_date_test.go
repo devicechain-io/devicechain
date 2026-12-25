@@ -30,7 +30,7 @@ func (w *captureWriter) WriteMessages(_ context.Context, msgs ...messaging.Messa
 
 type silentPublishMetrics struct{}
 
-func (silentPublishMetrics) RecordFanout(int, int)                      {}
+func (silentPublishMetrics) RecordFanout(int, int, int)                 {}
 func (silentPublishMetrics) RecordDerivedPublished()                    {}
 func (silentPublishMetrics) RecordDerivedRejected(runtime.RejectReason) {}
 func (silentPublishMetrics) RecordDerivedPublishAck(time.Duration)      {}

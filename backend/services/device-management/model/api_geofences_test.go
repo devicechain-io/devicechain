@@ -594,7 +594,7 @@ func TestValidateGeoFenceGeometry(t *testing.T) {
 		{"literal null", `null`, false},
 		{"no kind", `{"geometry":{"type":"Polygon","coordinates":[` + closed + `]}}`, false},
 		{"unknown kind", `{"kind":"HEXAGON","geometry":{"type":"Polygon","coordinates":[` + closed + `]}}`, false},
-		{"reserved 2.5D", `{"kind":"POLYGON_2_5D","geometry":{"type":"Polygon","coordinates":[` + closed + `]}}`, false},
+		{"2.5D without a height range", `{"kind":"POLYGON_2_5D","geometry":{"type":"Polygon","coordinates":[` + closed + `]}}`, false},
 		{"reserved 3D", `{"kind":"VOXEL_3D","geometry":{"type":"Polygon","coordinates":[` + closed + `]}}`, false},
 		{"no geometry", `{"kind":"POLYGON_2D"}`, false},
 		{"wrong geojson type", `{"kind":"POLYGON_2D","geometry":{"type":"Point","coordinates":[-84.0,33.0]}}`, false},
@@ -676,7 +676,7 @@ func TestReservedGeometryKindsAreRefusedAsReserved(t *testing.T) {
 	doc := func(kind string) string {
 		return `{"kind":"` + kind + `","geometry":{"type":"Polygon","coordinates":[` + closed + `]}}`
 	}
-	for _, kind := range []string{GeoFenceKindPolygon25D, GeoFenceKindVoxel3D} {
+	for _, kind := range []string{GeoFenceKindVoxel3D} {
 		_, _, err := validateGeoFenceGeometry(doc(kind))
 		if err == nil {
 			t.Errorf("%s: a reserved kind was accepted; a rule could then name a fence whose "+

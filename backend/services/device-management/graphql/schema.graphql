@@ -1813,18 +1813,21 @@ type GeoFence implements Model & TokenReference & NamedEntity & MetadataEntity {
     The geometry as a self-describing JSON document: a kind discriminator plus a GeoJSON geometry
     object, for example
     {"kind":"POLYGON_2D","geometry":{"type":"Polygon","coordinates":[[[lon,lat],...]]}}. Coordinates
-    are WGS84 (EPSG:4326) decimal degrees in longitude, latitude order. Returned in a canonical form
-    that can differ in whitespace and number formatting from what was written.
+    are WGS84 (EPSG:4326) decimal degrees in longitude, latitude order. A POLYGON_2_5D document adds
+    "altitude":{"minMeters":0,"maxMeters":120}, both in metres above the WGS84 ellipsoid (not above
+    ground or sea level) and both inside the fence. Returned in a canonical form that can differ in
+    whitespace and number formatting from what was written.
     """
     geometry: String!
     # The geometry kind, derived from the document above rather than stored separately.
-    # POLYGON_2D today; POLYGON_2_5D (polygon + altitude band) and VOXEL_3D are reserved
-    # names that are rejected on write until the engine can evaluate them. The kind belongs
+    # POLYGON_2D and POLYGON_2_5D (polygon + height range); VOXEL_3D is a reserved
+    # name that is rejected on write until the engine can evaluate it. The kind belongs
     # to the FENCE, not to the rule language — a rule asks whether a device is inside a
     # fence, and that question does not change when the fence gains a third dimension.
     """
-    The geometry kind, read from the geometry document. POLYGON_2D is the only kind that can be
-    stored; POLYGON_2_5D and VOXEL_3D are reserved names that are refused on write.
+    The geometry kind, read from the geometry document: POLYGON_2D, or POLYGON_2_5D (Preview), a
+    polygon with a height range. geoFenceKinds lists the kinds this instance accepts on write.
+    VOXEL_3D is a reserved name that is refused.
     """
     kind: String!
     """Caller-defined metadata as a JSON document, or null when none is set."""
@@ -1851,8 +1854,8 @@ input GeoFenceCreateRequest {
     """Free-text description, up to 1024 characters."""
     description: String
     """
-    The geometry document, as described on GeoFence.geometry. Must declare kind POLYGON_2D; reserved
-    kinds are refused.
+    The geometry document, as described on GeoFence.geometry. Must declare a kind geoFenceKinds
+    lists.
     """
     geometry: String!
     """Caller-defined metadata. Must be valid JSON; an empty string means none."""
@@ -8205,6 +8208,11 @@ type Query {
         """Tokens of the geofences to read."""
         tokens: [String!]!
     ): [GeoFence!]!
+    """
+    The geofence geometry kinds this instance accepts on write. Preview: POLYGON_2_5D is listed only
+    where an operator has turned three-dimensional areas on. Requires device:read.
+    """
+    geoFenceKinds: [String!]!
     """Lists the tenant's geofences, one page at a time. Requires device:read."""
     geoFences(
         """The facets the listed geofences must match, and the page to return."""

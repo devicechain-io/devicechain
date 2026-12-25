@@ -14,8 +14,7 @@
 // RULE migration (every rule naming that fence must be re-authored and re-published) rather than
 // a fence edit, and every new kind would widen the DETECT environment separately.
 //
-// Only POLYGON_2D is implemented — device-management rejects the other kinds on write — but the
-// dispatch is kind-agnostic today, which is the only moment it is free.
+// POLYGON_2D and POLYGON_2_5D are implemented; device-management refuses every other kind on write.
 //
 // It is deliberately free of any device-management dependency (it takes the snapshot's fences as
 // neutral token+GeoJSON pairs), matching the leaf-layer discipline the predicate package keeps,
@@ -36,9 +35,9 @@ import (
 // would make every fence of that kind fail to compile. A test pins the equality.
 const (
 	// KindPolygon2D is a 2D polygon on the WGS84 ellipsoid: a GeoJSON Polygon, exterior ring
-	// first, optional interior rings (holes). The only kind implemented.
+	// first, optional interior rings (holes).
 	KindPolygon2D = "POLYGON_2D"
-	// KindPolygon25D is RESERVED (polygon + altitude band) and has no evaluator yet.
+	// KindPolygon25D is the same polygon with a lowest and a highest height (altitude.go).
 	KindPolygon25D = "POLYGON_2_5D"
 	// KindVoxel3D is RESERVED (a set of cuboids) and has no evaluator yet.
 	KindVoxel3D = "VOXEL_3D"
@@ -87,11 +86,14 @@ var ErrNoPosition = errors.New("the event carries no position")
 // on-edge point measures ~1e-16 rad from its edge, not 0).
 const BoundaryToleranceRadians = geo.BoundaryToleranceRadians
 
+// ErrNoHeight is returned when a fence with a height range is asked about a position that is
+// inside its footprint and reports no height. The answer is unknown: false would say the device is
+// outside the range and true that it is inside, and either would be invented.
+var ErrNoHeight = errors.New("the position has no height, so a fence with a height range cannot be checked")
+
 // Position is one reported position, in the platform-wide coordinate contract device-management's
 // ResolvedLocationEntry fixes: WGS84 / EPSG:4326 decimal degrees, elevation in metres above the
-// ELLIPSOID. Elevation is carried even though no implemented kind reads it — it is what the
-// reserved 2.5D/3D branches consume, and dropping it here would make adding them a change to the
-// event projection rather than to this package.
+// ELLIPSOID. A kind with a height range reads the elevation; a 2D fence ignores it.
 type Position struct {
 	Lat          float64
 	Lon          float64
@@ -108,10 +110,12 @@ type SnapshotFence struct {
 }
 
 // geometryEnvelope is the stored self-describing document: a kind discriminator and one GeoJSON
-// geometry object. It matches device-management's GeoFenceGeometry.
+// geometry object, plus the height range a POLYGON_2_5D carries. It matches device-management's
+// GeoFenceGeometry.
 type geometryEnvelope struct {
 	Kind     string          `json:"kind"`
 	Geometry json.RawMessage `json:"geometry"`
+	Altitude *altitudeBand   `json:"altitude"`
 }
 
 // geometry is one compiled, evaluable fence shape. Every kind implements it; the compiler that
@@ -120,14 +124,15 @@ type geometry interface {
 	contains(p Position) (bool, error)
 }
 
-// containment maps a geometry kind to the compiler that turns its stored GeoJSON envelope into an
+// containment maps a geometry kind to the compiler that turns its stored envelope into an
 // evaluable geometry. IT IS THE EXTENSION POINT: adding 2.5D or voxel fencing is one entry here
 // plus its evaluator, with no change to the CEL environment, to any authored rule, or to any
 // fence already stored. It is a package-level var rather than a switch so a test can prove the
 // dispatch really is kind-agnostic by registering a kind of its own — a switch can only ever be
 // tested with the kinds that are already in it.
-var containment = map[string]func(raw json.RawMessage) (geometry, error){
-	KindPolygon2D: compilePolygon2D,
+var containment = map[string]func(env geometryEnvelope) (geometry, error){
+	KindPolygon2D:  compileFlat,
+	KindPolygon25D: compilePrism,
 }
 
 // Fence is one compiled fence of a frozen fence set.

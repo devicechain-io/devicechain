@@ -373,6 +373,10 @@ spec:
             - name: DC_FLEET_SNAPSHOT_SCALE_PREVIEW
               value: "true"
             {{- end }}
+            {{- if and (has $area (list "device-management" "event-processing")) (($root.Values.areas3dPreview | default dict).enabled) }}
+            - name: DC_AREAS_3D_PREVIEW
+              value: "true"
+            {{- end }}
             {{- if $claimReadinessCensus }}
             - name: DC_CLAIM_READINESS_CONFIG_SECRET
               value: {{ include "devicechain.instanceConfigSecret" $root | quote }}
