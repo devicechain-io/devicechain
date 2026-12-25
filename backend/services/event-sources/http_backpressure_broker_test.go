@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -123,29 +122,13 @@ func TestHttpIngestAnswers503InsteadOfEvictingUnreadEvents(t *testing.T) {
 	t.Cleanup(func() { _ = NatsManager.Stop(context.Background()) })
 
 	source := EventSources[0].(*processor.HttpEventSource)
-	var spent atomic.Int64
-	var refuseCredit atomic.Bool
-	check := quotaHTTPVerifier(func(_ context.Context, tenant string, presented credcheck.Presented) credcheck.Verdict {
+	check := httpVerifier(func(_ context.Context, tenant string, presented credcheck.Presented) credcheck.Verdict {
 		if tenant == "acme" && presented.Id == "device-credential" {
 			return credcheck.Accepted
 		}
 		return credcheck.Rejected
 	})
-	source.UseIngestChecks(&processor.IngestChecks{Credential: quotaHTTPVerifier(func(ctx context.Context, tenant string, p credcheck.Presented) credcheck.Verdict {
-		if tenant == "unverified" {
-			// The ordinary policy can admit an event even when it has no
-			// credential evidence usable by the replay quota authority.
-			return credcheck.Accepted
-		}
-		return check.Verify(ctx, tenant, p)
-	})})
-	source.UseLiveReadingCredits(func(tenant, scope string, n int) error {
-		if tenant != "acme" || scope != "http1" || refuseCredit.Load() {
-			return messaging.ErrLiveReadingCredit
-		}
-		spent.Add(int64(n))
-		return nil
-	}, check)
+	source.UseIngestChecks(&processor.IngestChecks{Credential: check})
 	source.Port = 0
 	require.NoError(t, source.Initialize(ctx))
 	require.NoError(t, source.Start(ctx))
@@ -162,15 +145,6 @@ func TestHttpIngestAnswers503InsteadOfEvictingUnreadEvents(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, post("acme", "{").StatusCode)
 	require.Equal(t, http.StatusUnauthorized, post("other", valid).StatusCode)
 	require.Equal(t, http.StatusUnauthorized, post("acme", strings.Replace(valid, "device-credential", "wrong", 1)).StatusCode)
-	require.Zero(t, spent.Load())
-
-	refuseCredit.Store(true)
-	refused := post("acme", valid)
-	require.Equal(t, http.StatusTooManyRequests, refused.StatusCode)
-	require.NotEmpty(t, refused.Header.Get("Retry-After"))
-	require.Zero(t, spent.Load())
-	refuseCredit.Store(false)
-
 	const posts = 30
 	statuses := make([]int, 0, posts)
 	retryAfter := ""
@@ -207,7 +181,6 @@ func TestHttpIngestAnswers503InsteadOfEvictingUnreadEvents(t *testing.T) {
 		}
 	}
 	require.Equal(t, 18, accepted, "statuses %v: every event past 90%% of the ceiling must be refused", statuses)
-	require.EqualValues(t, accepted, spent.Load(), "only admitted publishes spend a shared credit")
 	require.Equal(t, uint64(18), info.State.LastSeq, "the stream must hold exactly the events that were answered 202")
 	require.Equal(t, http.StatusServiceUnavailable, statuses[posts-1], "statuses %v", statuses)
 	require.Equal(t, "10", retryAfter, "a backpressure 503 must say when to retry")
@@ -225,21 +198,14 @@ func TestHttpIngestAnswers503InsteadOfEvictingUnreadEvents(t *testing.T) {
 	resp := post("acme", valid)
 	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
 	require.Empty(t, resp.Header.Get("Retry-After"))
-	require.EqualValues(t, accepted+1, spent.Load(), "an ambiguous publish spends a shared credit")
 	info, err = js.StreamInfo(inbound)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, info.State.Msgs)
-
-	require.Equal(t, http.StatusUnauthorized, post("unverified", valid).StatusCode)
-	require.EqualValues(t, accepted+1, spent.Load(), "an unauthenticated policy acceptance cannot debit the budget")
-	info, err = js.StreamInfo(inbound)
-	require.NoError(t, err)
-	require.EqualValues(t, 1, info.State.Msgs, "a request rejected by the quota verifier cannot reach the broker")
 }
 
-type quotaHTTPVerifier func(context.Context, string, credcheck.Presented) credcheck.Verdict
+type httpVerifier func(context.Context, string, credcheck.Presented) credcheck.Verdict
 
-func (f quotaHTTPVerifier) Verify(ctx context.Context, tenant string, presented credcheck.Presented) credcheck.Verdict {
+func (f httpVerifier) Verify(ctx context.Context, tenant string, presented credcheck.Presented) credcheck.Verdict {
 	return f(ctx, tenant, presented)
 }
 

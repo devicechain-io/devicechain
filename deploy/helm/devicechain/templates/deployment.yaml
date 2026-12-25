@@ -656,7 +656,7 @@ spec:
             {{- fail "extraEnv cannot replace an owner enrolment identity" }}
             {{- end }}
             {{- if eq (toString (get $e "name")) "DC_POD_UID" }}
-            {{- fail (printf "functionalAreas.%s.extraEnv sets DC_POD_UID. The chart sets it from the pod's own UID, which names the replica to the replay coverage ledger, and an extraEnv entry of the same name would replace it. Remove the entry." $area) }}
+            {{- fail (printf "functionalAreas.%s.extraEnv sets DC_POD_UID. The chart sets it from the pod's own UID, which is how the service knows its own replica, and an extraEnv entry of the same name would replace it. Remove the entry." $area) }}
             {{- end }}
             {{- if and (eq $area "event-management") (eq (toString (get $e "name")) "DC_REPLAY_WRITER_ROLLOUT") }}
             {{- fail "functionalAreas.event-management.extraEnv sets DC_REPLAY_WRITER_ROLLOUT. The chart sets it from the Deployment's own update strategy, which event-management reads to know how its writers are rolled, and an extraEnv entry of the same name would replace it. Remove the entry." }}

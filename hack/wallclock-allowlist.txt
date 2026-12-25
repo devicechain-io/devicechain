@@ -245,7 +245,6 @@ backend/services/event-sources/processor/http_command_pull_test.go:TestPollWithN
 backend/services/event-sources/processor/http_command_pull_test.go:TestPollWithWaitZeroReturnsAtOnce # grandfathered: bounded-wait/deadline behaviour
 backend/services/event-sources/processor/http_listener_test.go:TestHttpEventSource_HeaderTimeoutIsConfigured # grandfathered: bounded-wait/deadline behaviour
 backend/services/event-sources/processor/http_listener_test.go:TestHttpEventSource_RequestTimeoutBoundsASlowBody # grandfathered: bounded-wait/deadline behaviour
-backend/services/event-sources/replay_coverage_wiring_test.go:TestAStalledDepartureLeavesTheShutdownItsBudget # grandfathered: bounded-wait/deadline behaviour
 backend/services/mcp/server/http_bounds_test.go:TestBlockedToolCallReturnsAtTheDeadline # grandfathered: bounded-wait/deadline behaviour
 backend/services/mcp/server/http_bounds_test.go:TestStalledBodyIsAnsweredAtTheDeadline # grandfathered: bounded-wait/deadline behaviour
 backend/services/notification-management/processor/attempt_ledger_test.go:TestAFailingLedgerNeverBlocksDelivery # grandfathered: bounded-wait/deadline behaviour
