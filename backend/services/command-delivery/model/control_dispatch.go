@@ -405,7 +405,9 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 	// first, in its own read committed transaction (control_route_exclusion.go). Only a
 	// build that can close a route takes the fence: otherwise the claim is today's.
 	route := legacyRouteOf(q.Statement.Context)
-	external := routeExclusionEnabled && (route != "" || capture.directPull)
+	// Adapter history is about commands handed to an adapter. A direct pull hands
+	// the command to the device itself, and HTTP_PULL's own closure accounts for it.
+	external := routeExclusionEnabled && route != ""
 	if capture.directPull || capture.reservedPull {
 		route = RouteHTTPPull
 	}
@@ -418,11 +420,14 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 	if !api.checksControl() && !external && !fenced && capture.provenance == "" && capture.pullUnit == nil && capture.shadow == nil {
 		return api.claimRow(q, updates, capture)
 	}
+	participant, _ := q.Statement.Context.Value(dispatchClaimKey{}).(dispatchClaim)
+	if participant == nil && api.checksControl() {
+		q = q.Where("NOT " + unitClosedToCommand)
+	}
 	opts := api.activationTx(q)
 	if fenced && opts == nil && q.Dialector.Name() == "postgres" {
 		opts = append(opts, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	}
-	participant, _ := q.Statement.Context.Value(dispatchClaimKey{}).(dispatchClaim)
 	var won bool
 	err := q.Transaction(func(claim *gorm.DB) error {
 		tx := claim.Session(&gorm.Session{NewDB: true})

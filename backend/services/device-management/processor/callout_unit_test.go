@@ -264,8 +264,8 @@ type unavailableReplacementDrain struct {
 	requester *messaging.SessionKickRequester
 }
 
-func (f *unavailableReplacementDrain) Drain(ctx context.Context, binding unitswap.Binding, _ control.PolicyStamp) error {
-	return f.requester.KickDeviceSessions(ctx, binding.Tenant, messaging.SessionKickDeviceReplaced, []string{"dev"})
+func (f *unavailableReplacementDrain) Drain(ctx context.Context, binding unitswap.Binding, _ string, _ control.PolicyStamp) ([]unitswap.OpenUpdate, error) {
+	return nil, f.requester.KickDeviceSessions(ctx, binding.Tenant, messaging.SessionKickDeviceReplaced, []string{"dev"})
 }
 
 func TestPreparedReplacementRefusesMQTTConnectsAcrossRestart(t *testing.T) {

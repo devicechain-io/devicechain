@@ -80,23 +80,23 @@ func (c *Client) Exchange(ctx context.Context, owner string, b unitswap.Binding,
 	return receipt, nil
 }
 
-// Settle asks command-delivery which sends to the closed unit have not ended. The answer counts only
-// for this operation under this activation.
-func (c *Client) Settle(ctx context.Context, b unitswap.Binding, active control.PolicyStamp) (unitswap.Settled, error) {
+// Settle asks an owner which sends to the closed unit have not ended. The answer counts only for
+// this operation under this activation, which is zero for a tenant that does not enforce claims.
+func (c *Client) Settle(ctx context.Context, owner string, b unitswap.Binding, device string, active control.PolicyStamp) (unitswap.Settled, error) {
 	var none, got unitswap.Settled
-	if c == nil || c.Resolve == nil || c.Call == nil {
-		return none, fmt.Errorf("%w: no exchange with %s", unitswap.ErrUnavailable, unitswap.Commands)
+	if c == nil || c.Resolve == nil || c.Call == nil || owner != unitswap.Commands {
+		return none, fmt.Errorf("%w: no exchange with %s", unitswap.ErrUnavailable, owner)
 	}
 	if err := b.Validate(ctx); err != nil {
 		return none, err
 	}
-	if err := c.ask(ctx, "settle", unitswap.Request{Binding: b, Epoch: active.Epoch, Revision: active.Revision}, &got); err != nil {
+	if err := c.ask(ctx, "settle", unitswap.Request{Binding: b, Epoch: active.Epoch, Revision: active.Revision, DeviceToken: device}, &got); err != nil {
 		return none, err
 	}
 	epoch := got.Incarnation.Epoch
 	got.Incarnation.Epoch = b.Incarnation.Epoch
-	if !epoch.Equal(b.Incarnation.Epoch) || got.Binding != b || active.Tenant != b.Tenant ||
-		got.Epoch != active.Epoch || got.Revision != active.Revision || got.Open < 0 {
+	if !epoch.Equal(b.Incarnation.Epoch) || got.Binding != b || active != (control.PolicyStamp{}) && active.Tenant != b.Tenant ||
+		got.Epoch != active.Epoch || got.Revision != active.Revision || got.Open < 0 || len(got.Updates) != 0 {
 		return none, fmt.Errorf("%w: an answer for another operation or activation", unitswap.ErrBlocked)
 	}
 	return got, nil

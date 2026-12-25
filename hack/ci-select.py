@@ -502,6 +502,7 @@ IN_MODULE = {
     ("examples/ota-device", "internal/testutil"): "runtime.Caller root is its own module",
     ("backend/core", "test/frontend"): "build-tagged `frontend`, so the go job never compiles it; the frontend job runs the same vitest suites",
     ("backend/core", "replication"): "\"..\" appears only in a comment",
+    ("backend/core", "test/ownerqual"): "tls.go is build-tagged `claimsfixture && integration`, so the go job never compiles it; migration-diff.sh runs the model fixtures that call it, and MIGRATION_INPUTS names the user-management package it runs",
     ("backend/fleet", "tofurun"): "\"..\" is the refused root-path segment and the \"../x\" fixtures of its tests; its fixture trees are its own testdata/",
     ("backend/fleet", "internal/tofutest"): "runtime.Caller locates tofurun/testdata inside backend/fleet",
     ("backend/core", "webhooksig"): "\"..\" is a refused path segment",
@@ -995,7 +996,10 @@ MIGRATION_ROOTS = [
 # docker-pull.sh, go-mod-download.sh), .github/**, go.work and every go.mod/go.sum already
 # run everything, so they need no row here.
 MIGRATION_INPUTS = ["deploy/images/timescaledb/**", "backend/fleet/**", "backend/core/approval/**",
-                    "deploy/helm/devicechain-fleet/README.md"]
+                    "deploy/helm/devicechain-fleet/README.md",
+    # The claimsfixture owner tests run this package's testdata/ownerwire client as a child
+    # process (core/test/ownerqual/tls.go), so no import edge shows the roots read it.
+    "backend/services/user-management/internal/claimreadiness/**"]
 
 # ---------------------------------------------------------------------------------------------
 # The `image-smoke` legs: one ko build per image module, so what can change one.

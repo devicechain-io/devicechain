@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -33,7 +34,7 @@ func commandActivationFixture(t *testing.T) (*Api, context.Context) {
 	db := api.RDB.DB(ctx)
 	require.NoError(t, db.WithContext(core.WithSystemContext(ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.ActivationStage{}, &rdb.PurgedTenant{},
 		&commandControlFloor{}, &commandControlVerdict{}, &controljournal.Row{}, &controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{},
-		&commandIdentity{}, &commandRelease{}, &dispatchGate{}, &dispatchReservation{}, &handoffReceipt{}, &shadowBoot{}))
+		&commandIdentity{}, &commandRelease{}, &dispatchGate{}, &dispatchReservation{}, &handoffReceipt{}, &shadowBoot{}, &CommandUnit{}, &unitswap.Gate{}))
 	// ActivationBinding also supplies the composite release key. The
 	// identity has a stronger, tenant-only conflict key in PostgreSQL.
 	require.NoError(t, db.Exec("CREATE UNIQUE INDEX identity_tenant ON control_activation_identities (tenant_id)").Error)

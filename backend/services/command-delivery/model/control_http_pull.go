@@ -4,6 +4,7 @@
 package model
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"gorm.io/gorm"
 )
 
@@ -62,7 +64,67 @@ func (api *Api) checkPullSelection(tx *gorm.DB, generation int64, pin *pullSelec
 	return nil
 }
 
-// PullDrainingError counts every attempt on still-SENT pull commands.
+// pullAckLimits bounds each wait of an acknowledgement, and how long a replica that
+// stops inside one can keep the route lock from a closure. The device retries.
+const pullAckLimits = `SELECT set_config('lock_timeout', '500ms', true), set_config('statement_timeout', '2s', true),
+ set_config('idle_in_transaction_session_timeout', '5s', true)`
+
+// withPullAck also tells work whether the route is CLOSED, under the route's shared lock:
+// an acknowledgement commits before the closure settles or sees it. The lock comes before
+// the unit's gate, as in applyDispatch. A build that closes no route takes neither.
+func (api *Api) withPullAck(ctx context.Context, work func(*gorm.DB, *unitswap.ResolvedUnit, bool) error) error {
+	if !routeExclusionEnabled {
+		return api.withPullUnit(ctx, func(db *gorm.DB, unit *unitswap.ResolvedUnit) error { return work(db, unit, false) })
+	}
+	unit := api.pullUnit(ctx)
+	if api.Replacement != nil && unit == nil {
+		return unitswap.ErrBlocked
+	}
+	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "postgres" {
+			if err := tx.Exec(pullAckLimits).Error; err != nil {
+				return err
+			}
+		}
+		var row CommandRouteExclusion
+		if err := underRouteLock(tx, RouteHTTPPull, func(tenant string) error {
+			return routeRecords(tx, RouteHTTPPull).Where("tenant_id = ?", tenant).Limit(1).Find(&row).Error
+		}); err != nil {
+			return err
+		}
+		if unit != nil {
+			if err := unitswap.AdmitResolved(tx, *unit); err != nil {
+				return err
+			}
+		}
+		return work(tx, unit, row.State == RouteClosed)
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+}
+
+// PullAckRefusedReason is the fixed sentence written to a ONEWAY command whose device
+// acknowledged it again after the route closed, and so was told not to act.
+const PullAckRefusedReason = "OUTCOME_UNKNOWN: the device acknowledged the command, then asked again after the " +
+	"HTTP pull route had closed and was refused. It is not known whether it carried the command out."
+
+// refuseClosedAck answers an acknowledgement on a CLOSED route: always no. A device acts
+// only on an accepted acknowledgement, so this is what stops a copy of a command that was
+// still in some response when the route closed, however late it arrives. No pulled
+// command was live at the closure, so none loses a delivery that still counts. A ONEWAY one was
+// recorded as done by its first acknowledgement alone. A device asking again either never saw
+// that answer or repeats itself, so the record says UNKNOWN, once, which no retry repeats
+// unasked. Batch and campaign totals are counted from the commands, so they follow.
+func refuseClosedAck(tx *gorm.DB, found *Command) error {
+	if found.DeliveryMode.String != DeliveryModeOneway {
+		return nil
+	}
+	return tx.Model(&Command{Model: gorm.Model{ID: found.ID}}).
+		Where("id = ? AND status = ? AND dispatch_nonce = ?", found.ID, CommandSuccessful.String(), found.DispatchNonce).
+		Updates(terminalUpdate(CommandFailed, OutcomeUnknown, map[string]any{
+			"error": sql.NullString{String: PullAckRefusedReason, Valid: true},
+		})).Error
+}
+
+// PullDrainingError counts every attempt on pull commands the device may still answer.
 // A reclaim does not establish that the earlier response was discarded.
 type PullDrainingError struct{ Attempts int64 }
 
@@ -75,7 +137,7 @@ func outstandingPullAttempts(tx *gorm.DB, tenant string) (int64, error) {
 		Attempts int64
 		Invalid  int64
 	}
-	err := tx.Unscoped().Model(&Command{}).Where("tenant_id = ? AND status = ? AND delivery_attempts IS NOT NULL", tenant, CommandSent.String()).
+	err := tx.Unscoped().Model(&Command{}).Where("tenant_id = ? AND status IN ? AND delivery_attempts IS NOT NULL", tenant, answerableStatusStrings()).
 		Select("COALESCE(SUM(delivery_attempts),0) AS attempts, COUNT(CASE WHEN delivery_attempts <= 0 THEN 1 END) AS invalid").Scan(&count).Error
 	if err != nil {
 		return 0, err
@@ -86,10 +148,11 @@ func outstandingPullAttempts(tx *gorm.DB, tenant string) (int64, error) {
 	return count.Attempts, nil
 }
 
-// This is a local claim fence only. In particular a terminal command
-// can still be in an HTTP response. Without response receipts no state,
-// even a verified CLOSED, can set Excluded. The closure is returned once it is
-// settled with nothing outstanding: it proves the claims part alone.
+// The closure is returned once it is settled with nothing outstanding. It proves both
+// parts: no claim can start, and a command still in an HTTP response is one the device
+// may not act on, because AcknowledgeDelivery refuses it from CLOSED on. Whether
+// the device types left the channel is device-management's to say, so no state here,
+// even a verified CLOSED, sets Excluded.
 func httpPullEvidence(tx *gorm.DB, key dispatchTenantEpoch) (controljournal.RouteEvidence, *CommandRouteExclusion, error) {
 	out := controljournal.RouteEvidence{Route: RouteHTTPPull, Subject: "UNKNOWN"}
 	if !key.historyKnown() {

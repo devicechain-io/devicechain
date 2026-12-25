@@ -38,7 +38,7 @@ func TestReplacementSlotPostgres(t *testing.T) {
 	c := seedReplacementDevice(t, api, ctx, "pending")
 	bearer := "outgoing-credential-" + f.tenant
 	seedCredential(t, api, ctx, b.Token, "old", bearer, true, nil)
-	op, err := api.prepareUnit(ctx, c, "tech", nil)
+	op, err := api.prepareUnit(ctx, c, "tech", nil, nil)
 	require.NoError(t, err)
 	var prepared UnitReplacement
 	require.NoError(t, operationRow(f.mgr.DB(ctx), op.binding()).Take(&prepared).Error)
@@ -141,7 +141,7 @@ func TestReplaceDeviceConcurrentOnPostgres(t *testing.T) {
 	defer cancel()
 	d := seedReplacementDevice(t, f.api, ctx, "replacement-race")
 	seedCredential(t, f.api, ctx, d.Token, "original", "original-bearer-0123456789abcdefghij", true, nil)
-	op, err := f.api.prepareUnit(ctx, d, "operator", nil)
+	op, err := f.api.prepareUnit(ctx, d, "operator", nil, nil)
 	require.NoError(t, err)
 	require.NoError(t, f.api.exchangeUnit(ctx, op))
 	peer := NewApi(newPostgresRdbManager(t))
@@ -207,7 +207,7 @@ func TestReplacementOldWriterVetoPostgres(t *testing.T) {
 	d := seedReplacementDevice(t, api, ctx, "old")
 	seedCredential(t, api, ctx, d.Token, "original", "original-bearer-0123456789abcdefghij", true, nil)
 	db := mgr.DB(ctx)
-	op, err := api.prepareUnit(ctx, d, "operator", nil)
+	op, err := api.prepareUnit(ctx, d, "operator", nil, nil)
 	require.NoError(t, err)
 	sys := mgr.Database.WithContext(core.WithSystemContext(ctx))
 	for range 2 {
@@ -336,7 +336,7 @@ func TestReplacementClaimAcrossClosurePostgres(t *testing.T) {
 					done <- err
 				}()
 				deleteRacePID(t, f.ctx, reached)
-				op, err := f.api.prepareUnit(f.ctx, d, "operator", nil)
+				op, err := f.api.prepareUnit(f.ctx, d, "operator", nil, nil)
 				require.NoError(t, err)
 				if release {
 					_, err = f.api.ResumeReplacement(f.ctx, &DeviceReplaceRequest{DeviceToken: d.Token}, "operator", time.Now(), op.binding())
@@ -468,7 +468,7 @@ func TestReplacementResetAcrossPreparePostgres(t *testing.T) {
 		done <- err
 	}()
 	deleteRacePID(t, f.ctx, reached)
-	_, err := f.api.prepareUnit(f.ctx, d, "operator", nil)
+	_, err := f.api.prepareUnit(f.ctx, d, "operator", nil, nil)
 	require.NoError(t, err)
 	resume()
 	err = <-done
@@ -498,7 +498,7 @@ func TestReplacementCertificateSettlementPostgres(t *testing.T) {
 	claim, err := f.api.InitiateDeviceClaim(f.ctx, &DeviceClaimInitiateRequest{DeviceToken: result.DeviceToken, ClaimSecret: "original"})
 	require.NoError(t, err)
 	require.NoError(t, db.Model(claim).UpdateColumn("claim_secret", "old-pod").Error)
-	op, err := f.api.prepareUnit(f.ctx, d, "operator", nil)
+	op, err := f.api.prepareUnit(f.ctx, d, "operator", nil, nil)
 	require.NoError(t, err)
 	check := func(committed bool) {
 		t.Helper()
@@ -762,7 +762,7 @@ func TestReplacementCancelObservedVersionPostgres(t *testing.T) {
 	stale := <-done
 	require.NoError(t, stale.err)
 	require.False(t, stale.changed, "cancel spent a later proof")
-	_, err := f.api.prepareUnit(f.ctx, d, "operator", nil)
+	_, err := f.api.prepareUnit(f.ctx, d, "operator", nil, nil)
 	require.NoError(t, err)
 	changed, err := f.api.CancelDeviceClaim(f.ctx, d.Token)
 	require.NoError(t, err)

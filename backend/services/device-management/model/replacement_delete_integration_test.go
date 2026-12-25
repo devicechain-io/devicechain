@@ -43,7 +43,7 @@ func TestClaimsV20DMReplacementDeleteDormantPostgres(t *testing.T) {
 	d := seedReplacementDevice(t, f.api, f.ctx, "off")
 	writer := NewApi(f.mgr)
 	writer.Replacement = testBoundary{}
-	op, err := writer.prepareUnit(f.ctx, d, "tech", nil)
+	op, err := writer.prepareUnit(f.ctx, d, "tech", nil, nil)
 	require.NoError(t, err)
 
 	_, trace := capturing(f.mgr.Database)
@@ -77,7 +77,7 @@ func TestClaimsV20DMReplacementDeleteWaitsPostgres(t *testing.T) {
 	var op UnitReplacement
 	go func() {
 		var err error
-		op, err = f.api.prepareUnit(context.WithValue(f.ctx, deleteRaceRole{}, "prepare"), d, "tech", nil)
+		op, err = f.api.prepareUnit(context.WithValue(f.ctx, deleteRaceRole{}, "prepare"), d, "tech", nil, nil)
 		prepared <- err
 	}()
 	pid := deleteRacePID(t, f.ctx, held)
@@ -129,9 +129,9 @@ func TestClaimsV20DMReplacementDeleteRecoveryPostgres(t *testing.T) {
 	f := newPgFixture(t)
 	replacementFixture(t, f)
 	d, live := esimPostgresDevices(t, f.api, f.ctx)
-	op, err := f.api.prepareUnit(f.ctx, d, "tech", nil)
+	op, err := f.api.prepareUnit(f.ctx, d, "tech", nil, nil)
 	require.NoError(t, err)
-	other, err := f.api.prepareUnit(f.ctx, live, "tech", nil)
+	other, err := f.api.prepareUnit(f.ctx, live, "tech", nil, nil)
 	require.NoError(t, err)
 	_, err = f.api.ResumeReplacement(f.ctx, &DeviceReplaceRequest{DeviceToken: live.Token}, "tech", time.Now(), op.binding())
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound, "a binding must still match the requested token")
@@ -191,9 +191,9 @@ type deletingBoundary struct {
 	qualified bool
 }
 
-func (b *deletingBoundary) Drain(context.Context, unitswap.Binding, control.PolicyStamp) error {
+func (b *deletingBoundary) Drain(context.Context, unitswap.Binding, string, control.PolicyStamp) ([]unitswap.OpenUpdate, error) {
 	b.onDrain()
-	return nil
+	return nil, nil
 }
 
 func (b *deletingBoundary) Qualify(*gorm.DB, unitswap.Binding, control.PolicyStamp) error {

@@ -34,6 +34,12 @@ const DEVICE_REPLACEMENTS = graphql(`
         retiredCredentialTokens
         newCredentialToken
         newCredentialType
+        guarantee
+        confirmationReason
+        openUpdates {
+          ticket
+          podUid
+        }
         device {
           id
           token
@@ -47,6 +53,36 @@ const DEVICE_REPLACEMENTS = graphql(`
     }
   }
 `);
+
+// The same page from a device-management pod of the previous release, which does not record a guarantee.
+const DEVICE_REPLACEMENTS_PREVIOUS = graphql(`
+  query DeviceReplacementsPrevious($criteria: DeviceReplacementSearchCriteria!) {
+    deviceReplacements(criteria: $criteria) {
+      results {
+        id
+        occurredTime
+        actor
+        reason
+        unitIdentifier
+        retiredCredentialTokens
+        newCredentialToken
+        newCredentialType
+        device {
+          id
+          token
+        }
+      }
+      pagination {
+        pageStart
+        pageEnd
+        totalRecords
+      }
+    }
+  }
+`);
+const GUARANTEE_REFUSALS = ['guarantee', 'confirmationReason', 'openUpdates'].map((field) =>
+  unservedField('DeviceReplacement', field),
+);
 
 const REPLACE_DEVICE = graphql(`
   mutation ReplaceDevice($request: DeviceReplaceRequest!) {
@@ -108,10 +144,15 @@ export async function listDeviceReplacements(
   deviceToken: string,
   opts: { pageNumber: number; pageSize: number },
 ): Promise<DeviceReplacementSearchResults> {
-  const data = await gql('device-management', DEVICE_REPLACEMENTS, {
-    criteria: { device: deviceToken, ...opts },
-  });
-  return data.deviceReplacements;
+  const variables = { criteria: { device: deviceToken, ...opts } };
+  try {
+    return (await gql('device-management', DEVICE_REPLACEMENTS, variables)).deviceReplacements;
+  } catch (err) {
+    if (!refusedAsUnserved(err, GUARANTEE_REFUSALS)) throw err;
+    const page = (await gql('device-management', DEVICE_REPLACEMENTS_PREVIOUS, variables)).deviceReplacements;
+    const unrecorded = { guarantee: null, confirmationReason: null, openUpdates: null };
+    return { ...page, results: page.results.map((r) => ({ ...r, ...unrecorded })) };
+  }
 }
 
 // What the console can say about a swap. Deliberately narrower than the mutation

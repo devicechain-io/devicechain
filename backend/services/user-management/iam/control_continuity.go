@@ -114,7 +114,7 @@ func (c *Coordinator) ReleasedContinuity(ctx context.Context, tenant string) ([]
 	if qualified == nil || !qualified.Active {
 		return nil, errActivationFenced
 	}
-	return c.releasedStatement(ctx, releasedTenant{tenant, qualified.Incarnation, qualified.Epoch})
+	return c.releasedStatement(ctx, releasedTenant{tenant, qualified.Incarnation, qualified.governing})
 }
 
 // renewTenants statements are signed at once. Each holds one tenant's locks and one connection.
@@ -129,10 +129,12 @@ const RenewalPause = 4 * time.Second
 var renewalSlow = 10 * time.Second
 
 // ReleasePass delivers one pass of signed releases to all writers. Send does not wait for a
-// writer, and Close reports the writers that gave no answer.
+// writer, and Close reports the writers that missed a renewal. After it, Answered lists the
+// writers that proved their process and renewed a release.
 type ReleasePass interface {
 	Send(statement []byte)
 	Close() error
+	Answered() map[string][]cr.Writer
 }
 
 type releasedTenant struct {
@@ -203,6 +205,7 @@ func (c *Coordinator) RenewReleased(ctx context.Context, open func(ctx context.C
 		return err
 	})
 	err = errors.Join(err, pass.Close())
+	c.losses.answered(pass.Answered())
 	took := time.Since(started)
 	if slow := took > renewalSlow; slow != c.renewalSlow {
 		c.renewalSlow = slow
@@ -222,14 +225,14 @@ func (c *Coordinator) ReviewReleased(ctx context.Context) error {
 	if !c.recoveryArmed() || InSnapshot(ctx) {
 		return errOwnersNeeded
 	}
-	next, err := c.releasedTenants(ctx, c.reviewed, 1)
-	if err == nil && len(next) == 0 && c.reviewed != "" {
+	next, err := c.releasedTenants(ctx, c.losses.reviewed, 1)
+	if err == nil && len(next) == 0 && c.losses.reviewed != "" {
 		next, err = c.releasedTenants(ctx, "", 1)
 	}
 	if err != nil || len(next) == 0 {
 		return err
 	}
-	c.reviewed = next[0].TenantId
+	c.losses.reviewed = next[0].TenantId
 	ctx, cancel := context.WithTimeout(ctx, resumeTimeout)
 	defer cancel()
 	var census cr.Census
@@ -253,7 +256,7 @@ func (c *Coordinator) releasedStatement(ctx context.Context, t releasedTenant) (
 			if err != nil {
 				return err
 			}
-			if status == nil || !status.Active || status.Epoch != t.Epoch {
+			if status == nil || !status.Active || status.governing != t.Epoch {
 				return errActivationFenced
 			}
 			set, hash, err := c.proofs(tx, row)

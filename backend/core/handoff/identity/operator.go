@@ -17,11 +17,12 @@ import (
 	h "github.com/devicechain-io/dc-microservice/handoff"
 )
 
-// OperatorAuthority is UM's local check of dedicated instance-operator
-// standing for this exact action. UM must recheck the authenticated person's
-// live session, tenant lifecycle and quiescence evidence. No wildcard or
-// workload credential substitutes for that standing. Never take this check
-// from a caller. A missing check refuses issuance.
+// OperatorAuthority is UM's local check that the authenticated person holds
+// tenant:write on the platform and a sign-in that still stands, and that the
+// tenant and the quiescence evidence fit this exact attempt. Never take this
+// check from a caller. A missing check refuses issuance. No route calls this
+// yet: the sends of a stopped command-delivery process are decided per process
+// (controljournal.PublisherDecision), so this remains for other holders.
 type OperatorAuthority func(context.Context, h.OperatorDecision) error
 
 // SignOperatorDecision runs only in UM after live standing, lifecycle and

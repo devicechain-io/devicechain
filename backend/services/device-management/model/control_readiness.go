@@ -51,7 +51,15 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 					out.Paths = append(out.Paths, path.name)
 				}
 			}
-			return deviceRouteEvidence(tx, out, bindingOf(tenant, placement, incarnation))
+			b := bindingOf(tenant, placement, incarnation)
+			if attributeClaimsEnabled {
+				route, err := controljournal.FloorRoute(ctx, controljournal.DeviceManagement, tenant, b.epoch, placement, now)
+				if err != nil {
+					return err
+				}
+				b.placement = controljournal.StoredPlacement(placement, route.Pin)
+			}
+			return deviceRouteEvidence(tx, out, b)
 		})
 	if err != nil {
 		return out, readinessFailure("journal", err)
@@ -71,9 +79,11 @@ func (api *Api) CheckRelease(ctx context.Context) error {
 				return err
 			}
 			b := bindingOf(out.Tenant, placement, incarnation)
-			if _, err := controljournal.FloorRoute(ctx, controljournal.DeviceManagement, out.Tenant, b.epoch, placement, now); err != nil {
+			route, err := controljournal.FloorRoute(ctx, controljournal.DeviceManagement, out.Tenant, b.epoch, placement, now)
+			if err != nil {
 				return err
 			}
+			b.placement = controljournal.StoredPlacement(placement, route.Pin)
 			return deviceRouteEvidence(tx, out, b)
 		})
 }

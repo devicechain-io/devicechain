@@ -12,7 +12,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const shadowBrokerWorkload = "shadow-command-publisher"
@@ -27,9 +26,10 @@ type shadowDispatch struct {
 // Take the registry lock before the command lock. Clearance must see
 // every committed begin, and a boot whose row is gone cannot begin again.
 func (s shadowDispatch) lock(tx *gorm.DB) error {
-	var boot shadowBoot
-	return tx.Select("boot_id").Clauses(clause.Locking{Strength: "SHARE"}).
-		Where("boot_id = ?", s.boot.BootID).Take(&boot).Error
+	if err := checkUndecided(tx, s.boot.BootID); err != nil {
+		return err
+	}
+	return tx.Select("boot_id").Where("boot_id = ?", s.boot.BootID).Take(&shadowBoot{}).Error
 }
 
 // Use the same unresolved state and database guards as a reserved dispatch.
@@ -97,7 +97,7 @@ func checkShadowDispatches(db *gorm.DB, boot string) error {
 	err := db.Model(&shadowBoot{}).Where("boot_id = ?", boot).
 		Where("EXISTS (SELECT 1 FROM command_dispatch_reservations a WHERE a.state IN ? "+
 			"AND a.attempt::jsonb #>> '{Holder,BootID}' = command_shadow_boots.boot_id)",
-			[]h.AttemptState{h.InFlight, h.Unknown}).Count(&n).Error
+			[]h.AttemptState{h.Reserved, h.InFlight, h.Unknown}).Count(&n).Error
 	if err != nil {
 		return errors.Join(errControlDeferred, err)
 	}

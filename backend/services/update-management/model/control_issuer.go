@@ -280,6 +280,12 @@ func (s issuerStore) admitLocked(tx *gorm.DB, boot issuerBoot, tenant string) er
 	if n != 0 {
 		return errUpdateDeferred
 	}
+	if err := tx.Model(&FirmwareClosure{}).Where("tenant_id = ? AND state = ?", tenant, FirmwareClosed).Count(&n).Error; err != nil {
+		return err
+	}
+	if n != 0 {
+		return errUpdateDeferred
+	}
 	return nil
 }
 

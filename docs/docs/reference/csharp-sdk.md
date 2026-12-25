@@ -143,7 +143,8 @@ a host-owned `HttpClient`. The device type must enable `HTTP_PULL`.
 1. `PullAsync(waitSeconds, cancellationToken)` returns `IReadOnlyList<PulledCommand>`;
    wait defaults to `DefaultWaitSeconds` (25), with a range of 0 to `MaxWaitSeconds` (30).
    An empty list means no commands arrived.
-2. Call `AcknowledgeAsync(command.Token, cancellationToken)` before acting. `Attempt`
+2. Call `AcknowledgeAsync(command.Token, cancellationToken)` before acting, and act
+   only when it returns. It throws on any answer but `204`; on `409`, discard the command. `Attempt`
    identifies possible redelivery, so make the device operation idempotent.
 3. If `DeliveryMode` is `"ONEWAY"`, acknowledgment completes delivery; do not respond.
    Otherwise call `RespondAsync(command.Token, success, payload, error, cancellationToken)`

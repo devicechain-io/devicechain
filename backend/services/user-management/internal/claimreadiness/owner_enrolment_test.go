@@ -14,8 +14,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -623,6 +625,71 @@ func TestOwnerEnrolmentBoundsWorkPerSource(t *testing.T) {
 	require.Empty(t, e.working.Held())
 }
 
+// Credentials for many tenants use a share of their own. With all of it taken, in every way it can
+// be, the same pod still renews its identity at once, and another pod still gets credentials.
+func TestIdentityRenewalNeverWaitsBehindTenants(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	hello := cj.OwnerHello{Area: cj.CommandDelivery, PodName: "cd", PodUID: "cd", PublicKey: pub}
+	setup := func() (*enrolment, func(string, string) int) {
+		e := newEnrolment(testOwnerIssuer{}, anyOwner, func(ctx context.Context, _ string, q cj.OwnerHello) (cj.OwnerBoot, time.Time, error) {
+			if q.PodUID == "hangs" {
+				<-ctx.Done()
+				return cj.OwnerBoot{}, time.Time{}, errReview
+			}
+			return cj.OwnerBoot{}, time.Now().Add(time.Minute), nil
+		})
+		e.dispatch = testDispatch{}
+		return e, func(source, path string) int {
+			q := hello
+			var body any = q
+			if path == "hang" {
+				q.PodUID, path = "hangs", cj.DispatchPath
+			}
+			if path == cj.DispatchPath {
+				body = cj.DispatchRequest{OwnerHello: q}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Second)
+			defer cancel()
+			r := enrolmentRequest(t, path, body).WithContext(ctx)
+			r.RemoteAddr = source + ":1"
+			w := httptest.NewRecorder()
+			e.ServeHTTP(w, r)
+			return w.Code
+		}
+	}
+	t.Run("a window of tenants", func(t *testing.T) {
+		_, send := setup()
+		for i := range 500 {
+			want := 200
+			if i >= tenantRequestsPerSource {
+				want = 429
+			}
+			require.Equal(t, want, send("10.0.0.1", cj.DispatchPath))
+		}
+		for range ownerRequestsPerSource {
+			require.Equal(t, 200, send("10.0.0.1", "/challenge"))
+		}
+		require.Equal(t, 429, send("10.0.0.1", "/challenge"))
+		require.Equal(t, 200, send("10.0.0.2", cj.DispatchPath), "another pod")
+	})
+	t.Run("work that hangs", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e, send := setup()
+			var wg sync.WaitGroup
+			defer wg.Wait()
+			for i := range ownerConcurrent {
+				wg.Go(func() { send(fmt.Sprint("10.0.0.", i/ownerConcurrentPerSource), "hang") })
+			}
+			synctest.Wait()
+			require.Len(t, e.tenants.slots, ownerConcurrent)
+			start := time.Now()
+			require.Equal(t, 200, send("10.0.0.0", "/challenge"))
+			require.Zero(t, time.Since(start), "it waited behind the tenants")
+		})
+	})
+}
+
 func TestOwnerEnrolmentKeepsOneChallengePerPod(t *testing.T) {
 	e := untouched(t)
 	first, err := e.issue(cj.OwnerHello{PodUID: "a"}, "token", cj.OwnerBoot{})
@@ -847,6 +914,6 @@ func TestLegacyPublisherPinRejectsEarlierTermination(t *testing.T) {
 
 type testDispatch struct{}
 
-func (testDispatch) IssueReviewedDispatch(context.Context, cj.DispatchRequest, cj.OwnerBoot, time.Time) (handoff.Certification, error) {
-	return handoff.Certification{Issuer: "um"}, nil
+func (testDispatch) IssueReviewedDispatch(context.Context, cj.DispatchRequest, cj.OwnerBoot, time.Time) ([]handoff.Certification, error) {
+	return []handoff.Certification{{Issuer: "um"}}, nil
 }

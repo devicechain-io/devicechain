@@ -83,6 +83,18 @@ var sanctionedSystemContexts = map[string][]string{
 	// the tenant column of the row matching the credential's keyed digest (unique instance-wide),
 	// and every read after it runs under that tenant's own core.WithTenant.
 	"backend/services/dashboard-management/model/share_links.go": {"Api.OpenShareLink"},
+	// A platform operator must see what one stopped sending process still holds in every tenant.
+	// The statement is one read limited to that boot ID, and returns tenant, incarnation, workload
+	// and a count, never command content. Its answer names tenants, so who can ask matters:
+	// ReviewPublisher is called only by the owner listener, for a request signed with
+	// user-management's instance key, and user-management asks for an instance operator, never for a
+	// tenant user.
+	"backend/services/command-delivery/model/publisher_decision.go": {"publisherScopes"},
+	// A process sends for many tenants, so ending its sends must find the next tenant with an open
+	// one: a read of one row, limited to that boot ID. Every write goes through endDispatches under
+	// that row's own core.WithTenant. endDispatches refuses a system context and nothing below it
+	// widens the context again. It has the same signed entry point as publisherScopes.
+	"backend/services/command-delivery/model/shadow_observations.go": {"Api.endStoppedSends"},
 	// The retirement pass lists gate tenants across the instance, then scopes each bounded cancel.
 	"backend/services/command-delivery/processor/HoldReconciler.go":     {"CommandDeliveryProcessor.readHeldPage", "CommandDeliveryProcessor.retireCoveredCommands"},
 	"backend/services/command-delivery/processor/StrandedReconciler.go": {"CommandDeliveryProcessor.reconcileStrandedPage"},

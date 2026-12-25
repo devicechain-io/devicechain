@@ -200,6 +200,7 @@ export function DeviceReplacementPanel({
             <DataTableHeaderCell>{t('replacementReasonColumn')}</DataTableHeaderCell>
             <DataTableHeaderCell>{t('newUnitColumn')}</DataTableHeaderCell>
             <DataTableHeaderCell>{t('retiredCredentialsColumn')}</DataTableHeaderCell>
+            <DataTableHeaderCell>{t('replacementGuaranteeColumn')}</DataTableHeaderCell>
           </DataTableHead>
           <DataTableBody>
             {replacements.map((r) => (
@@ -212,6 +213,17 @@ export function DeviceReplacementPanel({
                     and a list of opaque uuids in a table cell is noise. */}
                 <DataTableCell className="text-muted-foreground">
                   {r.retiredCredentialTokens.length}
+                </DataTableCell>
+                {/* Anything but the two known answers reads as not recorded, never as closed off. */}
+                <DataTableCell className="text-muted-foreground">
+                  {r.guarantee === 'FULL'
+                    ? t('replacementGuaranteeFull')
+                    : r.guarantee === 'OPERATOR_CONFIRMED'
+                      ? t('replacementGuaranteeConfirmed', { reason: r.confirmationReason ?? '—' })
+                      : t('replacementGuaranteeUnrecorded')}
+                  {!!r.openUpdates?.length && (
+                    <div>{t('replacementOpenUpdates', { tickets: r.openUpdates.map((u) => u.ticket).join(', ') })}</div>
+                  )}
                 </DataTableCell>
               </DataTableRow>
             ))}

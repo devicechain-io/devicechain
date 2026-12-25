@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -12,8 +13,11 @@ import (
 	"time"
 
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
+	h "github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -114,6 +118,8 @@ func (s shadowReview) locked(ctx context.Context, id string, apply func(*gorm.DB
 			return errReviewBrokers
 		case record.State == "OBSERVED":
 			return errReviewChanged
+		case record.decided():
+			return errBootDecided
 		case record.Registration != string(raw):
 			// Another release can describe the same row differently, so this must
 			// not be final. Start again: begin opens a new pair, finish refuses.
@@ -157,9 +163,10 @@ func (s shadowReview) begin(ctx context.Context, id string) (cj.ShadowLook, erro
 			r.FirstAt, r.FirstLook = nil, ""
 		}
 		r.State, r.LookID, r.BeganAt = "CHECKING", uuid.NewString(), now
-		// Only clearance leaves an audit. A reviewed process that removed its own
-		// registration needs none, and nothing else would drop its record.
-		gone := tx.Where("state <> ?", "OBSERVED").
+		// Only clearance and an operator's decision leave an audit. A reviewed
+		// process that removed its own registration needs none, and nothing else
+		// would drop its record.
+		gone := tx.Where("state NOT IN ?", []string{"OBSERVED", shadowDecided, shadowAssumed}).
 			Where("boot_id NOT IN (?)", tx.Model(&shadowBoot{}).Select("boot_id")).Delete(&shadowObservation{})
 		if gone.Error != nil {
 			return gone.Error
@@ -220,6 +227,92 @@ func checkShadowLook(look cj.ShadowLook, e cj.ShadowCensusObservation) error {
 		}
 	}
 	return nil
+}
+
+// sendsRemain means that both looks are clean and that only the boot's own
+// unresolved sends keep its registration. The digest covers both looks.
+type sendsRemain struct {
+	error
+	looks h.Digest
+}
+
+func (e sendsRemain) Unwrap() error { return e.error }
+
+// endStoppedSends ends every send this boot left open, batch by batch, in every
+// tenant and incarnation. The caller holds evidence or a recorded decision that
+// nothing more can leave the boot. The boot stays fenced and registered until
+// all of them have ended, so after a crash or an error the same call continues.
+// An error, errControlDeferred included, means try again, never done.
+func (api *Api) endStoppedSends(ctx context.Context, boot cj.ShadowBoot, stopped stoppedBoot) error {
+	store := api.Dispatch
+	if store == nil {
+		store = &DispatchStore{API: api}
+	}
+	var failed error
+	last := ""
+	for after := ""; ; {
+		var r dispatchReservation
+		found := unresolvedStates(api.RDB.Database.WithContext(core.WithSystemContext(ctx))).
+			Where("tenant_id > ? AND attempt::jsonb #>> '{Holder,BootID}' = ?", after, boot.BootID).
+			Order("tenant_id, incarnation, command_id").Limit(1).Find(&r)
+		if found.Error != nil || found.RowsAffected == 0 {
+			return errors.Join(failed, found.Error)
+		}
+		holder, b := r.Attempt.Holder, r.Attempt.Request.Binding
+		b.Activation.Tenant, b.Incarnation = r.TenantId, r.Incarnation // a SHADOW send has no binding
+		err := errReviewChanged
+		// The first send of a batch comes back only if that batch did not end it.
+		if holder.PodUID == boot.PodUID && r.ReservationID != last {
+			stopped.holder = holder
+			_, err = store.endDispatches(core.WithTenant(ctx, r.TenantId), b, stopped)
+		}
+		last = r.ReservationID
+		if err != nil {
+			// One tenant must not keep the others waiting.
+			failed, after = errors.Join(failed, fmt.Errorf("tenant %s: %w", r.TenantId, err)), r.TenantId
+		}
+	}
+}
+
+const publisherReviewPage = 100
+
+// ReviewPublisher runs one step for user-management, over the owner listener.
+// Nothing here reads the cluster or the broker, and no step sends a command.
+func (api *Api) ReviewPublisher(ctx context.Context, q cj.PublisherReview) (cj.PublisherReviewed, error) {
+	var out cj.PublisherReviewed
+	// Unresolved sends are read in the store that holds the registry. With a
+	// second store some could be missed, so it is refused.
+	if !api.checksControl() || api.RDB.ShardingEnabled() {
+		return out, errControlDeferred
+	}
+	s := shadowReview{db: api.RDB.Database}
+	var err error
+	switch {
+	case q.Inspect != "":
+		out.Blocked, err = api.inspectPublisher(ctx, q.Instance, q.Inspect)
+	case q.Decide != nil:
+		out.Decided, err = api.decidePublisher(ctx, q.Decided, q.Decide)
+	case q.Finish != nil:
+		err = s.finish(ctx, q.Finish.ShadowLook, *q.Finish)
+		if remain := (sendsRemain{}); errors.As(err, &remain) {
+			if err = api.endStoppedSends(ctx, q.Finish.ShadowBoot, stoppedBoot{digest: remain.looks}); err == nil {
+				err = s.finish(ctx, q.Finish.ShadowLook, *q.Finish)
+			}
+		}
+	case q.Begin != "":
+		var look cj.ShadowLook
+		if look, err = s.begin(ctx, q.Begin); err == nil && look.LookID != "" {
+			out.Look = &look
+		}
+	default:
+		// A row without a pod can never be reviewed, and must not hide the rest.
+		err = s.db.WithContext(ctx).Model(&shadowBoot{}).Where("boot_id > ? AND pod_name <> '' AND pod_uid <> ''", q.After).
+			Order("boot_id").Limit(publisherReviewPage).Find(&out.Boots).Error
+	}
+	if err != nil {
+		log.Info().Err(err).Msg("Publisher review step refused")
+	}
+	return out, err
 }
 
 // Supply an empty observation on read failure. A timeout or crash before
@@ -294,7 +387,10 @@ func (s shadowReview) finish(ctx context.Context, look cj.ShadowLook, e cj.Shado
 			return nil
 		}
 		if tx.Dialector.Name() == "postgres" {
-			if blocked = checkShadowDispatches(tx, b.BootID); blocked != nil {
+			if open := checkShadowDispatches(tx, b.BootID); open != nil {
+				// Both looks stand. Keep this one open for its budget, so that
+				// the same evidence can finish once those sends have ended.
+				r.State, blocked = "CHECKING", sendsRemain{open, sha256.Sum256(append([]byte(r.FirstLook), raw...))}
 				return nil
 			}
 		}

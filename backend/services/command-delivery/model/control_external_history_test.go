@@ -155,19 +155,27 @@ func TestExternalConfirmationOnlyRecordsWinners(t *testing.T) {
 	checkExposure(t, db, 2)
 }
 
-func TestExternalPullReclaimRecordsAgain(t *testing.T) {
-	api, ctx, db, _ := historyFixture(t, true)
+// A pull and its reclaim are HTTP_PULL's to account for. Handing the same
+// command to an adapter afterwards still exposes the tenant.
+func TestDirectPullLeavesAdapterHistoryClean(t *testing.T) {
+	api, ctx, db, key := historyFixture(t, true)
+	require.NoError(t, initializeCleanHistory(db, key))
 	enqueueFor(t, api, ctx, "retry", "pump")
-	first, err := api.PullCommands(ctx, "pump", 1)
+	var nonce string
+	for attempt := 1; attempt <= 2; attempt++ {
+		got, err := api.PullCommands(ctx, "pump", 1)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.Equal(t, attempt, got[0].Attempt)
+		nonce = got[0].Command.DispatchNonce.String
+		row, err := externalHistory(db, key)
+		require.NoError(t, err)
+		require.Equal(t, key.historyRow(externalClean), row)
+		ageSent(t, api, ctx, "retry", 2*PullAckWait)
+	}
+	_, won, err := api.ConfirmDispatch(ctx, "retry", nonce)
 	require.NoError(t, err)
-	require.Len(t, first, 1)
-	checkExposure(t, db, 1)
-	ageSent(t, api, ctx, "retry", 2*PullAckWait)
-	second, err := api.PullCommands(ctx, "pump", 1)
-	require.NoError(t, err)
-	require.Len(t, second, 1)
-	require.Equal(t, 2, second[0].Attempt)
-	require.NotEqual(t, first[0].Command.DispatchNonce, second[0].Command.DispatchNonce)
+	require.True(t, won)
 	checkExposure(t, db, 2)
 }
 
@@ -238,14 +246,12 @@ func enableRouteExclusion(t *testing.T, on bool) {
 	t.Cleanup(func() { routeExclusionEnabled = old })
 }
 
-func TestExternalPullSecondHistoryFailureKeepsFirstGrant(t *testing.T) {
+func TestPullSecondClaimFailureKeepsFirstGrant(t *testing.T) {
 	api, ctx, db, _ := historyFixture(t, true)
 	enqueueFor(t, api, ctx, "first", "pump")
 	enqueueFor(t, api, ctx, "second", "pump")
-	// The first grant creates the history row. The second would update it, and
-	// that write is refused, so its claim must roll back with it.
-	require.NoError(t, db.Exec(`CREATE TRIGGER refuse_second BEFORE UPDATE ON control_external_route_history
-BEGIN SELECT RAISE(ABORT, 'planted history failure'); END`).Error)
+	require.NoError(t, db.Exec(`CREATE TRIGGER refuse_second BEFORE UPDATE ON commands WHEN NEW.token = 'second'
+BEGIN SELECT RAISE(ABORT, 'planted claim failure'); END`).Error)
 	pulled, err := api.PullCommands(ctx, "pump", 2)
 	second := commandRow(t, api, ctx, "second")
 	require.Equal(t, CommandQueued.String(), second.Status)
@@ -254,7 +260,6 @@ BEGIN SELECT RAISE(ABORT, 'planted history failure'); END`).Error)
 	first := commandRow(t, api, ctx, "first")
 	require.Equal(t, CommandSent.String(), first.Status)
 	require.True(t, first.DispatchNonce.Valid)
-	checkExposure(t, db, 1)
 	require.NoError(t, err)
 	require.Len(t, pulled, 1)
 	require.Equal(t, first.DispatchNonce, pulled[0].Command.DispatchNonce)

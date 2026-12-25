@@ -5,10 +5,12 @@ package graphql
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/devicechain-io/dc-device-management/model"
 	util "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	gql "github.com/graph-gophers/graphql-go"
 )
 
@@ -113,6 +115,46 @@ func (r *DeviceReplacementResolver) NewCredentialToken() string {
 func (r *DeviceReplacementResolver) NewCredentialType() string {
 	return r.M.NewCredentialType
 }
+
+// Guarantee is null when the record does not say.
+func (r *DeviceReplacementResolver) Guarantee() *string {
+	return util.NullStr(r.M.Guarantee)
+}
+
+func (r *DeviceReplacementResolver) ConfirmationReason() *string {
+	return util.NullStr(r.M.ConfirmationReason)
+}
+
+// OpenUpdates fails on a value it cannot read: an empty list would say that nothing was open.
+func (r *DeviceReplacementResolver) OpenUpdates() (*[]DeviceReplacementOpenUpdateResolver, error) {
+	if len(r.M.OpenUpdates) == 0 {
+		return nil, nil
+	}
+	var open []unitswap.OpenUpdate
+	if err := json.Unmarshal(r.M.OpenUpdates, &open); err != nil {
+		return nil, err
+	}
+	out := make([]DeviceReplacementOpenUpdateResolver, 0, len(open))
+	for _, u := range open {
+		out = append(out, DeviceReplacementOpenUpdateResolver{u})
+	}
+	return &out, nil
+}
+
+// CoveredRoutes fails on a value it cannot read, like OpenUpdates.
+func (r *DeviceReplacementResolver) CoveredRoutes() (*[]string, error) {
+	if len(r.M.CoveredRoutes) == 0 {
+		return nil, nil
+	}
+	var routes []string
+	err := json.Unmarshal(r.M.CoveredRoutes, &routes)
+	return &routes, err
+}
+
+type DeviceReplacementOpenUpdateResolver struct{ m unitswap.OpenUpdate }
+
+func (r DeviceReplacementOpenUpdateResolver) Ticket() string { return r.m.Ticket }
+func (r DeviceReplacementOpenUpdateResolver) PodUid() string { return r.m.PodUID }
 
 type DeviceReplacementSearchResultsResolver struct {
 	M model.DeviceReplacementSearchResults
