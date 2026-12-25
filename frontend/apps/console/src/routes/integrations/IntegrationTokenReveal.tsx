@@ -13,12 +13,9 @@
 // dismiss it, because a token that cannot be read again should not be lost to a stray click.
 
 import { useTranslation } from 'react-i18next';
+import { CopyField } from '@/components/CopyField';
 import { RevealOnceDialog } from '@/components/RevealOnceDialog';
-import { AlertTriangle } from 'lucide-react';
-import { Input } from '@/components/ui/input';
-import { FormField } from '@/components/ui/form-field';
 import { useAuth } from '@/auth/AuthProvider';
-import { CopyField } from '@/routes/provisioning/SecretReveal';
 import type { Integration } from '@/lib/api/integrations';
 import { ConnectSnippet } from './ConnectSnippet';
 import '@/i18n/lazy/integrations';
@@ -53,30 +50,10 @@ export function IntegrationTokenReveal({
       description={revealed.rotated ? t('revealRotatedBody', { token: recordName(revealed.integration) }) : t('revealCreatedBody', { token: recordName(revealed.integration) })}
       onDone={onClose}
       doneLabel={t('revealClose')}
+      warning={t('revealShownOnce')}
       className="max-w-2xl"
     >
-      <FormField label={t('revealTokenLabel')} htmlFor={TOKEN_INPUT_ID}>
-        <div className="flex items-center gap-2">
-          <Input
-            id={TOKEN_INPUT_ID}
-            readOnly
-            value={revealed.token}
-            className="font-mono text-xs"
-            onFocus={(e) => e.currentTarget.select()}
-            data-shot-mask
-          />
-          <CopyField
-            value={revealed.token}
-            inputId={TOKEN_INPUT_ID}
-            label={t('revealCopyToken')}
-            manualHint={t('copyManually')}
-          />
-        </div>
-      </FormField>
-      <p role="alert" className="flex items-start gap-2 text-sm text-foreground">
-        <AlertTriangle size={16} className="mt-0.5 shrink-0 text-warning" />
-        <span>{t('revealShownOnce')}</span>
-      </p>
+      <CopyField id={TOKEN_INPUT_ID} label={t('revealTokenLabel')} value={revealed.token} copyLabel={t('revealCopyToken')} secret />
       <ConnectSnippet
         idPrefix={ID_PREFIX}
         integration={revealed.integration}

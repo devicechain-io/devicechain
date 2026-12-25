@@ -14,7 +14,7 @@ import { useQuery } from '@/lib/hooks/use-query';
 import { listRoles, deleteRole } from '@/lib/api/admin';
 import { errMessage, useReload } from '@/routes/common';
 import { RoleForm } from '@/routes/admin/roles/RoleForm';
-import { recordName, recordLabel } from '@/lib/record-name';
+import { recordName, quotedRecord } from '@/lib/record-name';
 
 // SCOPE_LABEL_KEY maps the role scope enum to its localized human-readable label.
 // The raw value is also the wire token used in the route and API calls, so only
@@ -57,7 +57,7 @@ function RoleDetail() {
     if (
       !(await confirm({
         title: t('deleteRoleTitle'),
-        description: t('deleteRoleConfirm', { scope: t(SCOPE_LABEL_KEY[role.scope as 'system' | 'tenant']), token: recordLabel(role) }),
+        description: t('deleteRoleConfirm', { scope: t(SCOPE_LABEL_KEY[role.scope as 'system' | 'tenant']), token: quotedRecord(role) }),
         confirmLabel: t('common:delete'),
       }))
     )

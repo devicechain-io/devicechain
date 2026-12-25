@@ -23,10 +23,11 @@ import {
 } from '@/lib/api/identity-providers';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { useToast } from '@/components/ui/toast';
+import { Notice } from '@/components/ui/notice';
 import { formatTime } from '@/lib/utils';
 import { errMessage } from '@/routes/common';
 import { needsReapproval } from './idpForm';
@@ -92,13 +93,7 @@ export function DiscoveryPanel({
         {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
 
         {reapproval && (
-          <div
-            role="alert"
-            className="rounded-md border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
-          >
-            <p className="font-medium">{t('reapprovalTitle')}</p>
-            <p>{t('reapprovalBody')}</p>
-          </div>
+          <Notice tone="error" role="alert" title={t('reapprovalTitle')}>{t('reapprovalBody')}</Notice>
         )}
 
         <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-[12rem_1fr]">
@@ -183,14 +178,7 @@ function ApproveBlock({
   const [reviewed, setReviewed] = useState(false);
   return (
     <div className="space-y-3 rounded-md border border-border p-4">
-      <label className="flex items-start gap-2 text-sm">
-        <Checkbox
-          checked={reviewed}
-          onCheckedChange={(v) => setReviewed(v === true)}
-          aria-label={t('reviewedLabel', { fingerprint })}
-        />
-        <span>{t('reviewedLabel', { fingerprint })}</span>
-      </label>
+      <CheckboxField label={t('reviewedLabel', { fingerprint })} checked={reviewed} onChange={setReviewed} />
       <Button disabled={disabled || !reviewed} onClick={() => void onApprove()}>
         <ShieldCheck size={16} /> {reapproval ? t('reapproveButton') : t('approveDiscoveryButton')}
       </Button>

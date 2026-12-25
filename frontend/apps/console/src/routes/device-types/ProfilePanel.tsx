@@ -33,7 +33,7 @@ import {
   type DeviceType,
 } from '@/lib/api/device-management';
 import '@/i18n/lazy/dashboards';
-import { recordLabel, recordName } from '@/lib/record-name';
+import { quotedRecord, recordName } from '@/lib/record-name';
 
 // The attached-profile shape carried on DeviceType.profile ({token,name,category}).
 type AttachedProfile = NonNullable<DeviceType['profile']>;
@@ -131,7 +131,7 @@ export function ProfilePanel({
     if (
       !(await confirm({
         title: t('devices:typeProfileDetachTitle'),
-        description: t('devices:typeProfileDetachConfirm', { token: recordLabel(attached) }),
+        description: t('devices:typeProfileDetachConfirm', { token: quotedRecord(attached) }),
         confirmLabel: t('devices:typeProfileDetachAction'),
       }))
     )
@@ -205,7 +205,7 @@ export function ProfilePanel({
             )}
           </div>
           {attachedCount != null && attachedCount > 1 && (
-            <p className="text-xs text-amber-600 dark:text-amber-500">
+            <p className="text-xs text-warning">
               {t('devices:typeProfileShared', { count: attachedCount })}
             </p>
           )}
@@ -239,7 +239,7 @@ export function ProfilePanel({
         >
           {!attached && (
             <div className="space-y-1">
-              <p className="flex items-center gap-2 text-sm font-medium text-amber-600 dark:text-amber-500">
+              <p className="flex items-center gap-2 text-sm font-medium text-warning">
                 <AlertTriangle size={16} /> {t('devices:typeProfileCapabilityLimited')}
               </p>
               <p className="text-sm text-muted-foreground">

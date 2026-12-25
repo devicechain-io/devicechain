@@ -23,6 +23,7 @@ import {
 } from '@/components/ui/data-table';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
+import { Notice } from '@/components/ui/notice';
 import { formatTime } from '@/lib/utils';
 import { signerStateLabel, updateStateLabel } from '@/lib/enumLabel';
 import { useAuth } from '@/auth/AuthProvider';
@@ -158,14 +159,7 @@ export function DeviceUpdatesPanel({
   return (
     <div className="space-y-6">
       {!deviceEnabled && (
-        <div
-          role="status"
-          data-testid="updates-device-disabled"
-          className="space-y-0.5 rounded-md border border-warning/40 bg-warning/10 px-4 py-3 text-sm"
-        >
-          <div className="font-medium text-foreground">{t('updDeviceDisabled')}</div>
-          <div className="text-muted-foreground">{t('updDeviceDisabledHint')}</div>
-        </div>
+        <Notice role="status" data-testid="updates-device-disabled" title={t('updDeviceDisabled')}>{t('updDeviceDisabledHint')}</Notice>
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -361,9 +355,9 @@ function CurrentAssignment({
       {attempt.failure && <FailureNotice failure={attempt.failure} />}
 
       {attempt.state === 'UNKNOWN' && (
-        <div role="status" className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+        <Notice role="status">
           {t('updUnknownExplain')}
-        </div>
+        </Notice>
       )}
       {beyondRecall && <p className="text-xs text-muted-foreground">{t('updBeyondRecall')}</p>}
 
@@ -384,7 +378,6 @@ function CurrentAssignment({
               <FormField label={t('updReasonLabel')} htmlFor={`abandon-reason-${a.token}`} description={t('updReasonHint')}>
                 <Textarea
                   id={`abandon-reason-${a.token}`}
-                  className="font-sans"
                   rows={2}
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
@@ -462,7 +455,7 @@ function FailureNotice({
   const { t } = useTranslation('devices');
   const explained = (EXPLAINED_FAILURE_CODES as readonly string[]).includes(failure.code);
   return (
-    <div role="alert" className="space-y-1 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm">
+    <Notice tone="error" role="alert">
       <div className="font-medium text-foreground">
         {t('updFailureTitle')}: <span className="font-mono text-xs">{failure.code}</span>
         {failure.stage ? (
@@ -474,7 +467,7 @@ function FailureNotice({
       <div className="text-xs text-muted-foreground">
         {failure.platform ? t('updFailureByPlatform') : t('updFailureByDevice')}
       </div>
-    </div>
+    </Notice>
   );
 }
 
@@ -582,13 +575,9 @@ function AssignForm({
           )}
           {hasLiveUpdate && <p className="text-xs text-muted-foreground">{t('updLiveBlocksAssign')}</p>}
           {refusal && (
-            <div
-              role="alert"
-              data-testid="assign-refusal"
-              className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-foreground"
-            >
+            <Notice tone="error" role="alert" data-testid="assign-refusal">
               {refusal}
-            </div>
+            </Notice>
           )}
           <Button onClick={assign} loading={busy} disabled={busy || !chosen || chosenBlocked || !deviceEnabled}>
             {t('updAssignAction')}

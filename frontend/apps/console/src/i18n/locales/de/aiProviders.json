@@ -15,7 +15,7 @@
   "connectionTab": "Verbindung",
   "createProviderButton": "Anbieter erstellen",
   "defaultTestPrompt": "Antworte mit dem einzelnen Wort: ok",
-  "deleteProviderDescription": "„{{token}}“ und seinen API-Schlüssel löschen? Dies wird abgelehnt, solange der Anbieter noch einer Stufe oder einem Mandanten freigegeben ist – entfernen Sie zuerst diese Freigaben.",
+  "deleteProviderDescription": "{{token}} und seinen API-Schlüssel löschen? Dies wird abgelehnt, solange der Anbieter noch einer Stufe oder einem Mandanten freigegeben ist – entfernen Sie zuerst diese Freigaben.",
   "deleteProviderTitle": "Anbieter löschen",
   "description": "Auf dieser Instanz registrierte KI-Modelle. Das Registrieren bietet ein Modell niemandem an – geben Sie es unter KI-Paketierung einer Stufe frei, um es in das Menü der Mandanten dieser Stufe aufzunehmen.",
   "dirtyTestWarning": "Sie haben ungespeicherte Änderungen. Getestet wird die zuletzt gespeicherte Konfiguration – speichern Sie zuerst, um Ihre Änderungen zu testen.",

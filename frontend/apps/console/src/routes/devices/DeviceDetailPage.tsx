@@ -6,7 +6,7 @@ import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import '@/i18n/lazy/deviceEsim';
-import { AlertTriangle, HelpCircle, Trash2, Wifi, WifiOff } from 'lucide-react';
+import { HelpCircle, Trash2, Wifi, WifiOff } from 'lucide-react';
 import { StartMaintenanceAction, MaintenanceBanner } from '@/routes/alarm-maintenance/EntityMaintenance';
 import { PageShell } from '@/components/ui/page-shell';
 import { PendingPage } from '@/components/ui/pending-page';
@@ -27,6 +27,7 @@ import {
   DataTableRow,
 } from '@/components/ui/data-table';
 import { useToast } from '@/components/ui/toast';
+import { Notice } from '@/components/ui/notice';
 import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useAuth } from '@/auth/AuthProvider';
@@ -58,7 +59,7 @@ import { useUpdateAccess } from '@/lib/updateAuthority';
 import { EntityAttributesPanel } from '@/components/EntityAttributesPanel';
 import { DeviceOverviewHeader, getOverviewAssignments } from './DeviceOverviewHeader';
 import { OVERVIEW_REFRESH_MS, useOverviewQuery } from './device-overview-data';
-import { recordName, recordLabel } from '@/lib/record-name';
+import { recordName, quotedRecord } from '@/lib/record-name';
 
 const DeviceOverview = lazy(() => import('./DeviceOverview'));
 
@@ -152,7 +153,7 @@ export default function DeviceDetailPage() {
     confirmed(
       {
         title: t('deleteDeviceTitle'),
-        description: t('deleteDeviceConfirm', { token: recordLabel(device) }),
+        description: t('deleteDeviceConfirm', { token: quotedRecord(device) }),
         confirmLabel: t('delete'),
       },
       () => deleteDevice(device.token),
@@ -172,7 +173,7 @@ export default function DeviceDetailPage() {
         areas={assignments.data?.value.areas ?? []}
         customers={assignments.data?.value.customers ?? []}
         actions={<>
-          <StartMaintenanceAction target={{ type: 'DEVICE', token: recordLabel(device) }} />
+          <StartMaintenanceAction target={{ type: 'DEVICE', token: device.token }} />
           {canWriteDevice && (
             <>
               <DeviceEnabledAction device={device} onChanged={reload} />
@@ -184,7 +185,7 @@ export default function DeviceDetailPage() {
         </>}
       />}
     >
-      <MaintenanceBanner target={{ type: 'DEVICE', token: recordLabel(device) }} />
+      <MaintenanceBanner target={{ type: 'DEVICE', token: device.token }} />
       <DroppedMeasurementsNotice rows={dropped} onShowDetails={() => setTab(CONNECTIVITY_TAB)} />
       {/* Connectivity + events sit in their own tabs, so they load only when
           opened and the page stays digestible. */}
@@ -427,12 +428,7 @@ function DeviceStatePanel({ presence }: {
         per-device override the product does not offer.
       */}
       {kind === 'quiet' && (
-        <div className="space-y-1 rounded-md border border-warning/40 bg-warning/5 p-3">
-          <p className="flex items-center gap-2 text-sm font-medium text-warning">
-            <AlertTriangle size={16} /> {t('quietPresenceTitle')}
-          </p>
-          <p className="text-sm text-muted-foreground">{t('quietPresenceBody')}</p>
-        </div>
+        <Notice title={t('quietPresenceTitle')}>{t('quietPresenceBody')}</Notice>
       )}
       <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
         <dt className="text-muted-foreground">{t('presenceSourceLabel')}</dt>

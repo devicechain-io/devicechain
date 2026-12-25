@@ -23,6 +23,7 @@ import { Button } from '@/components/ui/button';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
+import { Notice } from '@/components/ui/notice';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useAuth } from '@/auth/AuthProvider';
 import { mayWrite } from '@/lib/scope';
@@ -37,7 +38,7 @@ import {
 import { AnchorBadges } from './AnchorBadges';
 import { deleteBlockers } from './anchorRules';
 import { x509ErrorText } from './anchorErrors';
-import { recordName, recordLabel } from '@/lib/record-name';
+import { recordName, quotedRecord } from '@/lib/record-name';
 
 export default function TrustAnchorDetailPage() {
   // The router hands the param over already decoded. Decoding it again turned a token
@@ -105,7 +106,7 @@ function AnchorDetail({ anchor, reload }: { anchor: TrustAnchor; reload: () => v
     if (
       !(await confirm({
         title: t('deleteTitle'),
-        description: t('deleteConfirm', { token: recordLabel(anchor) }),
+        description: t('deleteConfirm', { token: quotedRecord(anchor) }),
         confirmLabel: t('delete'),
       }))
     ) {
@@ -145,9 +146,9 @@ function AnchorDetail({ anchor, reload }: { anchor: TrustAnchor; reload: () => v
       <div className="max-w-3xl space-y-4">
         {actionError && <ErrorBanner message={actionError} onDismiss={() => setActionError(null)} />}
         {!anchor.enabled && (
-          <p className="rounded-md border border-warning/40 bg-warning/5 p-3 text-sm text-foreground">
+          <Notice>
             {t('disabledNotice')}
-          </p>
+          </Notice>
         )}
         <SectionPanel title={t('certificateTitle')}>
           <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">

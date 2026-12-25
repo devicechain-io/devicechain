@@ -21,7 +21,7 @@ import {
 } from '@/lib/api/notifications';
 import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FormField } from '@/components/ui/form-field';
@@ -58,7 +58,7 @@ import {
   isNative,
   type ChannelDraft,
 } from './channelRequest';
-import { recordName, recordLabel, type NamedRecord } from '@/lib/record-name';
+import { recordName, quotedRecord, type NamedRecord } from '@/lib/record-name';
 import { RecordCell } from '@/components/ui/record-cell';
 
 const pageSize = 20;
@@ -89,7 +89,7 @@ export default function NotificationChannelsPage() {
     if (
       !(await confirm({
         title: t('entities:notificationChannelDeleteTitle'),
-        description: t('entities:notificationChannelRemoveConfirm', { token: recordLabel(record) }),
+        description: t('entities:notificationChannelRemoveConfirm', { token: quotedRecord(record) }),
         confirmLabel: t('common:delete'),
       }))
     )
@@ -276,7 +276,7 @@ function ChannelForm({
     <div className="space-y-4">
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
       {!canWrite && <HintText size="md">{t('entities:notificationChannelReadOnly')}</HintText>}
-      <fieldset disabled={!canWrite} className="contents">
+      <fieldset disabled={!canWrite} className="min-w-0 space-y-4">
         <FormField label={t('common:colType')} htmlFor="nc-type">
           <Select
             id="nc-type"
@@ -311,11 +311,12 @@ function ChannelForm({
             onChange={(e) => set({ description: e.target.value })}
           />
         </FormField>
-        <label className="flex items-center gap-2 text-sm">
-          <Checkbox checked={draft.enabled} onCheckedChange={(c) => set({ enabled: c === true })} />
-          <span>{t('common:enabled')}</span>
-          <span className="text-muted-foreground">{t('entities:notificationChannelEnabledHint')}</span>
-        </label>
+        <CheckboxField
+          label={t('common:enabled')}
+          hint={t('entities:notificationChannelEnabledHint')}
+          checked={draft.enabled}
+          onChange={(c) => set({ enabled: c })}
+        />
 
         <FormField
           label={secretLabel}
@@ -364,13 +365,11 @@ function ChannelForm({
           </>
         )}
         {!native && entity?.hasSecret && (
-          <label className="flex items-center gap-2 text-sm">
-            <Checkbox
-              checked={draft.clearSecret}
-              onCheckedChange={(c) => set({ clearSecret: c === true })}
-            />
-            <span>{t('entities:notificationChannelClearSecret')}</span>
-          </label>
+          <CheckboxField
+            label={t('entities:notificationChannelClearSecret')}
+            checked={draft.clearSecret}
+            onChange={(c) => set({ clearSecret: c })}
+          />
         )}
         {(native || draft.channelType === 'webhook') && (
           <FormField
@@ -396,9 +395,8 @@ function ChannelForm({
             htmlFor="nc-config"
             description={t('entities:notificationChannelConfigHelp')}
           >
-            <Textarea
+            <Textarea code
               id="nc-config"
-              className="font-mono text-xs"
               value={draft.rawConfig}
               onChange={(e) => set({ rawConfig: e.target.value })}
             />

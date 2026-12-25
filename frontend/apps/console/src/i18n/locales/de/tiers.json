@@ -9,7 +9,7 @@
   "colTier": "Stufe",
   "createTierButton": "Stufe erstellen",
   "delete": "Löschen",
-  "deleteTierConfirm": "„{{token}}“ löschen? Dies kann nicht rückgängig gemacht werden.",
+  "deleteTierConfirm": "{{token}} löschen? Dies kann nicht rückgängig gemacht werden.",
   "deleteTierTitle": "Stufe löschen",
   "description": "Das Paket, in dem ein Mandant verkauft wird. Ziehen Sie, um die Reihenfolge der Stufen anzuordnen – die Reihenfolge dient nur der Darstellung.",
   "descriptionFieldHint": "Als was diese Stufe verkauft wird. Nur für Betreiber sichtbar.",

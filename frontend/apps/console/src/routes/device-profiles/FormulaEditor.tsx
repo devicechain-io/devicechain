@@ -137,9 +137,8 @@ export function FormulaEditor({
         htmlFor="m-expression"
         description={t('formulaHint', { max: FORMULA_MAX_BYTES })}
       >
-        <Textarea
+        <Textarea code
           id="m-expression"
-          className="font-mono"
           value={expression}
           onChange={(e) => onChange(e.target.value)}
           placeholder={t('formulaPlaceholder')}

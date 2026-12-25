@@ -102,6 +102,10 @@ const errorStateRetry = {
   selector: "JSXOpeningElement[name.name='ErrorState']:has(JSXAttribute[name.name='description'] > JSXExpressionContainer > Identifier[name=/[eE]rror$/]):not(:has(JSXAttribute[name.name='onRetry']))",
   message: 'Pass onRetry={refetch}: every failed load can be tried again (CONVENTIONS.md).',
 };
+const labelledCheckbox = {
+  selector: "JSXElement[openingElement.name.name='label'] JSXOpeningElement[name.name='Checkbox']",
+  message: 'Use CheckboxField: the label beside the box, its help under the label (CONVENTIONS.md).',
+};
 const visibleNativeControls = [
   ...nativeTitles,
   nativeDateTime,
@@ -178,13 +182,14 @@ export default [
         ...visibleNativeControls,
         ...nativeElements(['select', 'input', 'textarea', 'button']),
         errorStateRetry,
+        labelledCheckbox,
       ],
     },
   },
 
   {
-    // Being rebuilt on another branch; drop this block when they pass onRetry.
-    files: ['src/routes/approvals/**/*.tsx', 'src/routes/automation-reviews/**/*.tsx'],
+    // Being rebuilt on another branch; drop this block when they pass onRetry and use CheckboxField.
+    files: ['src/routes/approvals/**/*.tsx', 'src/routes/automation-reviews/**/*.tsx', 'src/routes/bulk-changes/**/*.tsx'],
     rules: {
       'no-restricted-syntax': [
         'error', ...visibleNativeControls, ...nativeElements(['select', 'input', 'textarea', 'button']),

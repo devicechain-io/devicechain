@@ -20,7 +20,7 @@ import { errMessage } from '@/routes/common';
 import type { RegistryResource } from '@/components/registry/types';
 import { useAuth } from '@/auth/AuthProvider';
 import { hasAuthority } from '@devicechain/client';
-import { recordName, recordLabel } from '@/lib/record-name';
+import { recordName, quotedRecord } from '@/lib/record-name';
 
 // Generic detail page: loads the entity by token, frames it with a header toolbar
 // (Back + Delete), renders the resource's form, and appends any extra panels
@@ -64,7 +64,7 @@ function ResourceDetail<T>({ resource }: { resource: RegistryResource<T> }) {
     if (
       !(await confirm({
         title: e('DeleteTitle'),
-        description: e('RemoveConfirm', { token: recordLabel(record) }),
+        description: e('RemoveConfirm', { token: quotedRecord(record) }),
         confirmLabel: t('common:delete'),
       }))
     )

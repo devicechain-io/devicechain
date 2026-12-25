@@ -48,7 +48,8 @@ import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { EntityPicker, type EntityKind } from './EntityPicker';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
+import { Notice } from '@/components/ui/notice';
 import { MetricChoices } from './MetricChoices';
 import { commandChoicesService } from './editorServices';
 import { resolveText, useMessageLookup } from './optionWording';
@@ -365,15 +366,13 @@ function WidgetConfigPanelBody({
           // replace the whole workspace and discard every unsaved edit on the board.
           <ErrorBoundary
             fallback={(_error, reset) => (
-              <div
-                className="space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-3"
-                data-testid="widget-editor-failed"
-              >
-                <p className="text-xs">{t('widgetEditorFailed')}</p>
+              <Notice tone="error" data-testid="widget-editor-failed" action={
                 <Button variant="outline" size="sm" onClick={reset}>
                   {t('common:tryAgain')}
                 </Button>
-              </div>
+              }>
+                {t('widgetEditorFailed')}
+              </Notice>
             )}
           >
             <CustomEditor {...editorProps} />
@@ -382,13 +381,9 @@ function WidgetConfigPanelBody({
           <WidgetOptionFields ctx={fieldContext} leading />
         )}
         {editorError && (
-          <p
-            className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive"
-            role="alert"
-            data-testid="widget-editor-write-error"
-          >
+          <Notice tone="error" role="alert" data-testid="widget-editor-write-error">
             {t(editorError.key, { error: editorError.error })}
-          </p>
+          </Notice>
         )}
 
         {policy.mode !== 'none' && (
@@ -770,15 +765,9 @@ function SlotCandidatesFields({
     const kind: EntityKind = 'deviceType';
     return (
       <>
-        <label className="flex items-center gap-2 text-sm">
-          <Checkbox checked={!!slot.boardPicker} onCheckedChange={(checked) => onBoardPicker(checked === true)} />
-          {t('widgetBoardPicker')}
-        </label>
+        <CheckboxField label={t('widgetBoardPicker')} checked={!!slot.boardPicker} onChange={onBoardPicker} />
         {onInventorySlot && <div>
-          <label className="flex items-center gap-2 text-sm">
-            <Checkbox checked={inventory} onCheckedChange={(checked) => onInventorySlot(checked === true)} />
-            {t('widgetFleetInventory')}
-          </label>
+          <CheckboxField label={t('widgetFleetInventory')} checked={inventory} onChange={onInventorySlot} />
           <p className="text-xs text-muted-foreground">{t('widgetFleetInventoryHint')}</p>
         </div>}
         {(slot.boardPicker || inventory) && (

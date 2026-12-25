@@ -86,10 +86,22 @@ The tenant, tier, and AI-provider detail pages share one shape. Copy it for the 
   [`RecordCell`](src/components/ui/record-cell.tsx) is the first column (after a status dot at
   most): the name, the ID under it, badges beside it. No separate "ID" column. In a toast use
   `recordName(record)`; in a question before something that cannot be undone,
-  `recordLabel(record)`, which adds the ID ([`record-name.ts`](src/lib/record-name.ts)). Both go
-  into the text's `{{token}}`.
+  `quotedRecord(record)`, which quotes the name and adds the ID, so the question's own text has
+  no quotes ([`record-name.ts`](src/lib/record-name.ts)). Both go into the text's `{{token}}`,
+  and never anywhere but a text: an API takes `record.token`.
 - **Ask, act, say so** is [`useConfirmedAction`](src/lib/hooks/use-confirmed-action.ts): the
   question, the call, the toast, and what happens next. Don't write another try/catch for it.
+- **A checkbox with a label is [`CheckboxField`](src/components/ui/checkbox-field.tsx)**: the label
+  beside the box, its explanation (`hint`) under the label. A lint rule refuses a `Checkbox`
+  inside a `<label>`; a bare `Checkbox` is for a table cell.
+- **`Textarea` is for prose. Pass `code`** when a machine reads the value: JSON, an expression, a
+  key, a list of IDs.
+- **Something to know before going on is a [`Notice`](src/components/ui/notice.tsx)** (`warning` or
+  `error`), with its one remedy in `action`. Don't colour a box by hand, and use `text-warning`,
+  never a raw amber.
+- **A value to take away is a [`CopyField`](src/components/CopyField.tsx)**; one that is shown only
+  once goes in a `RevealOnceDialog` with its `warning`.
+- **A create page offers Cancel**, a ghost button after the create button that goes to the list.
 - **A `Combobox` in the filter row above a list passes `filter`** and no width: it is as wide as
   its longest choice in the language shown.
 - **Closed enums use [`Combobox`](src/components/ui/combobox.tsx), never a native

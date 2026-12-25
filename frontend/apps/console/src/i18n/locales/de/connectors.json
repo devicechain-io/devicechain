@@ -10,7 +10,7 @@
   "credentialLabel": "Zugangsdaten",
   "credentialWillClear": "Die Zugangsdaten werden beim Speichern gelöscht",
   "delete": "Löschen",
-  "deleteConfirm": "„{{token}}“ löschen? Jede Regel, die darüber veröffentlicht, kann nichts mehr zustellen, bis sie auf einen anderen Konnektor verweist. Dies kann nicht rückgängig gemacht werden.",
+  "deleteConfirm": "{{token}} löschen? Jede Regel, die darüber veröffentlicht, kann nichts mehr zustellen, bis sie auf einen anderen Konnektor verweist. Dies kann nicht rückgängig gemacht werden.",
   "deleteTitle": "Konnektor löschen",
   "deleted": "Konnektor „{{token}}“ gelöscht",
   "descAwsStaticCreds": "Statische Zugangsdaten sind erforderlich; Umgebungs- bzw. Instanzrollen-Zugangsdaten werden nicht verwendet.",

@@ -4,9 +4,9 @@
 import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { NumberField } from '@/components/ui/number-field';
 import { listAll } from '@/lib/api/list-all';
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, Check, Copy, MoreHorizontal, Plus } from 'lucide-react';
+import { MoreHorizontal, Plus } from 'lucide-react';
 import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -40,6 +40,7 @@ import {
   DataTableHeaderCell,
   DataTableRow,
 } from '@/components/ui/data-table';
+import { CopyField } from '@/components/CopyField';
 import { RevealOnceDialog } from '@/components/RevealOnceDialog';
 import { FormDrawer } from '@/components/registry';
 import { useAuth } from '@/auth/AuthProvider';
@@ -64,7 +65,7 @@ import {
 import { ScopeBadges, scopeRefs, useScopeNames } from '@/routes/members/ScopeBadges';
 import { MAX_SCOPE_ENTRIES } from '@/routes/members/MemberAccessSheet';
 import { memberErrorMessage } from '@/routes/members/memberErrors';
-import { recordName, recordLabel } from '@/lib/record-name';
+import { recordName, quotedRecord } from '@/lib/record-name';
 
 const PAGE_SIZE = 50;
 /** The server's bounds on a rotation's overlap (hours) and a secret's lifetime (days). */
@@ -297,7 +298,7 @@ function AccountActions({
       account.enabled &&
       !(await confirm({
         title: t('saDisableTitle'),
-        description: t('saDisableConfirm', { token: recordLabel(account) }),
+        description: t('saDisableConfirm', { token: quotedRecord(account) }),
         confirmLabel: t('disableMember'),
         destructive: true,
       }))
@@ -312,7 +313,7 @@ function AccountActions({
     if (
       !(await confirm({
         title: t('saDeleteTitle'),
-        description: t('saDeleteConfirm', { token: recordLabel(account) }),
+        description: t('saDeleteConfirm', { token: quotedRecord(account) }),
         confirmLabel: t('saDeleteButton'),
         destructive: true,
       }))
@@ -543,80 +544,15 @@ function RotateForm({ account, onIssued }: { account: ServiceAccount; onIssued: 
 export function SecretIssued({ credentials, onDone }: { credentials: ServiceAccountCredentials; onDone: () => void }) {
   const { t } = useTranslation('members');
   return (
-    <RevealOnceDialog title={t('saIssuedTitle')} shot="service-account-secret" onDone={onDone} doneLabel={t('done')}>
-      <FormField label={t('saClientIdLabel')} htmlFor={CLIENT_ID_INPUT_ID}>
-        <div className="flex items-center gap-2">
-          <Input id={CLIENT_ID_INPUT_ID} readOnly value={credentials.clientId} className="font-mono text-xs" />
-          <CopyField value={credentials.clientId} inputId={CLIENT_ID_INPUT_ID} label={t('saCopyClientId')} />
-        </div>
-      </FormField>
-      <FormField label={t('saClientSecretLabel')} htmlFor={SECRET_INPUT_ID}>
-        <div className="flex items-center gap-2">
-          <Input
-            id={SECRET_INPUT_ID}
-            readOnly
-            value={credentials.clientSecret}
-            className="font-mono text-xs"
-            onFocus={(e) => e.currentTarget.select()}
-          />
-          <CopyField value={credentials.clientSecret} inputId={SECRET_INPUT_ID} label={t('saCopySecret')} />
-        </div>
-      </FormField>
+    <RevealOnceDialog title={t('saIssuedTitle')} shot="service-account-secret" warning={t('saSecretShownOnce')} onDone={onDone} doneLabel={t('done')}>
+      <CopyField id={CLIENT_ID_INPUT_ID} label={t('saClientIdLabel')} value={credentials.clientId} copyLabel={t('saCopyClientId')} />
+      <CopyField id={SECRET_INPUT_ID} label={t('saClientSecretLabel')} value={credentials.clientSecret} copyLabel={t('saCopySecret')} secret />
       {credentials.tokenEndpoint && (
         <FormField label={t('saTokenEndpointLabel')} htmlFor="sa-endpoint">
           <Input id="sa-endpoint" readOnly value={credentials.tokenEndpoint} className="font-mono text-xs" />
         </FormField>
       )}
-      <p className="flex items-start gap-2 text-sm text-muted-foreground">
-        <AlertTriangle size={16} className="mt-0.5 shrink-0 text-warning" />
-        <span>{t('saSecretShownOnce')}</span>
-      </p>
     </RevealOnceDialog>
-  );
-}
-
-/**
- * Copies a credential field. Unlike CopyToken it never puts the value in a title or aria-label, and
- * where the async clipboard is missing (an http:// origin) it falls back to copying the
- * selected field; failing that it leaves the field selected and says to copy it by hand.
- */
-function CopyField({ value, inputId, label }: { value: string; inputId: string; label: string }) {
-  const { t } = useTranslation('members');
-  const { toast } = useToast();
-  const [copied, setCopied] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const copy = async () => {
-    let ok = false;
-    try {
-      if (navigator.clipboard) {
-        await navigator.clipboard.writeText(value);
-        ok = true;
-      }
-    } catch {
-      ok = false;
-    }
-    if (!ok) {
-      const input = document.getElementById(inputId) as HTMLInputElement | null;
-      input?.focus();
-      input?.select();
-      try {
-        ok = typeof document.execCommand === 'function' && document.execCommand('copy');
-      } catch {
-        ok = false;
-      }
-    }
-    if (ok) {
-      setCopied(true);
-      clearTimeout(timer.current);
-      timer.current = setTimeout(() => setCopied(false), 1500);
-    } else {
-      toast(t('saCopyManually'), 'error');
-    }
-  };
-  return (
-    <IconButton label={label} size="sm" onClick={() => void copy()}>
-      {copied ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
-    </IconButton>
   );
 }
 

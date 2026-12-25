@@ -47,6 +47,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { FormField } from '@/components/ui/form-field';
 import { HintText } from '@/components/ui/hint-text';
 import { ErrorBanner } from '@/components/ui/error-banner';
+import { Notice } from '@/components/ui/notice';
 import { useQuery } from '@/lib/hooks/use-query';
 import { errMessage } from '@/routes/common';
 import {
@@ -398,7 +399,7 @@ export function CreateBatchForm({ onFired }: { onFired: (batch: CreatedCommandBa
             label={t('pasteLabel')}
             description={t('pasteHint', { max: MAX_BATCH_DEVICES })}
           >
-            <Textarea
+            <Textarea code
               rows={4}
               value={pasted}
               onChange={(e) => setPasted(e.target.value)}
@@ -509,7 +510,7 @@ export function CreateBatchForm({ onFired }: { onFired: (batch: CreatedCommandBa
           label={t('payloadLabel')}
           description={needsRawPayload ? t('payloadStructuredHint') : t('payloadFreeformHint')}
         >
-          <Textarea
+          <Textarea code
             rows={3}
             value={rawPayload}
             onChange={(e) => setRawPayload(e.target.value)}
@@ -584,7 +585,7 @@ function RejectionPanel({ rejection }: { rejection: CommandBatchRejection }) {
   const claim = resolvedClaim(rejection.resolved);
   const groups = groupRefusals(rejection.refusalCounts, rejection.refusals);
   return (
-    <div className="space-y-3 rounded-md border border-destructive/40 bg-destructive/5 p-4">
+    <Notice tone="error">
       <div className="flex flex-wrap items-center gap-2">
         {/* The code is the backend's stable classification, English by policy. Verbatim. */}
         <Badge variant="destructive">{rejection.code}</Badge>
@@ -606,6 +607,6 @@ function RejectionPanel({ rejection }: { rejection: CommandBatchRejection }) {
       </HintText>
       {groups.length > 0 && <RefusalGroupList groups={groups} />}
       <HintText size="md">{t('rejectionNothingCreated')}</HintText>
-    </div>
+    </Notice>
   );
 }

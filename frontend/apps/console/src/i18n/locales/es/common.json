@@ -28,7 +28,7 @@
   "colorBorder": "Borde",
   "colorText": "Texto",
   "copyAria": "Copiar {{value}} al portapapeles",
-  "copyFailed": "No se pudo copiar al portapapeles",
+  "copyFailed": "No se pudo copiar. Cópialo a mano.",
   "dateTimeApply": "Aplicar",
   "dateTimeCalendarKeys": "Usa las flechas para moverte por días o semanas. Usa Re Pág o Av Pág para cambiar de mes. Mantén pulsada Mayús para cambiar de año.",
   "dateTimeChangeValue": "{{choose}}. Valor actual: {{value}}",
@@ -181,5 +181,6 @@
   "noFilterMatches": "Nada coincide con estos filtros.",
   "clearFilters": "Quitar filtros",
   "idFixed": "Se fijó al crear este elemento. No se puede cambiar.",
-  "idHint": "Se rellena a partir del nombre. Puedes cambiarlo ahora, pero no después."
+  "idHint": "Se rellena a partir del nombre. Puedes cambiarlo ahora, pero no después.",
+  "quoted": "“{{name}}”"
 }

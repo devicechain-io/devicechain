@@ -9,7 +9,7 @@
   "colTier": "Nivel",
   "createTierButton": "Crear nivel",
   "delete": "Eliminar",
-  "deleteTierConfirm": "¿Eliminar “{{token}}”? Esta acción no se puede deshacer.",
+  "deleteTierConfirm": "¿Eliminar {{token}}? Esta acción no se puede deshacer.",
   "deleteTierTitle": "Eliminar nivel",
   "description": "El empaquetado que se le vende a un inquilino. Arrastra para organizar cómo se listan los niveles — el orden es solo de presentación.",
   "descriptionFieldHint": "Cómo se vende este nivel. Solo visible para el operador.",

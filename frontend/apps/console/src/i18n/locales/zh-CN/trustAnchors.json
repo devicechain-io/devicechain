@@ -31,7 +31,7 @@
   "credentialsLabel": "设备凭据",
   "delete": "删除",
   "deleteBlocked": "此信任锚正在使用中，无法删除：仍有 {{credentials}} 个凭据和 {{profiles}} 个预配配置文件指向它。请先移除或改指其他锚，或禁用该锚以停止信任它。",
-  "deleteConfirm": "要删除信任锚“{{token}}”吗？此操作无法撤销。",
+  "deleteConfirm": "要删除信任锚{{token}}吗？此操作无法撤销。",
   "deleteTitle": "删除信任锚",
   "deletedToast": "信任锚“{{token}}”已删除",
   "disableAction": "禁用",

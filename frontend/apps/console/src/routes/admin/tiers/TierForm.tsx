@@ -4,10 +4,11 @@
 import { NumberField } from '@/components/ui/number-field';
 import { useState, type ReactNode } from 'react';
 import { Check } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { IdField } from '@/components/ui/id-field';
@@ -272,18 +273,14 @@ export function TierForm({
             </FormField>
           ))}
           {TIER_FLAGS.map((f) => (
-            <label key={f.key} className="col-span-2 flex items-start gap-2 text-sm text-foreground">
-              <Checkbox
-                checked={settings[f.key] === 'true'}
-                onCheckedChange={(v) => setFlag(f.key, v === true)}
-                aria-label={t(f.labelKey)}
-                className="mt-0.5"
-              />
-              <span className="space-y-0.5">
-                <span className="block font-medium">{t(f.labelKey)}</span>
-                <span className="block text-muted-foreground">{t(f.descriptionKey)}</span>
-              </span>
-            </label>
+            <CheckboxField
+              key={f.key}
+              className="col-span-2"
+              label={t(f.labelKey)}
+              hint={t(f.descriptionKey)}
+              checked={settings[f.key] === 'true'}
+              onChange={(v) => setFlag(f.key, v)}
+            />
           ))}
         </div>
       )}
@@ -298,6 +295,11 @@ export function TierForm({
         disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
         {editing ? t('common:saveChanges') : t('createTierButton')}
       </Button>
+      {!editing && (
+        <Button asChild variant="ghost">
+          <Link to="/admin/tiers">{t('common:cancel')}</Link>
+        </Button>
+      )}
     </div>
   );
 

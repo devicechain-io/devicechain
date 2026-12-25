@@ -322,7 +322,7 @@ export function DeviceImportForm({ onDone }: { onDone: (message: string) => void
             <FileUp size={16} /> {t('importChooseFile')}
           </FilePicker>
           <FormField label={t('importPasteLabel')} htmlFor="imp-paste">
-            <Textarea
+            <Textarea code
               id="imp-paste"
               rows={6}
               value={paste}

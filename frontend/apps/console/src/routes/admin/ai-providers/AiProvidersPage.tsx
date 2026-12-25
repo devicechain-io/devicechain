@@ -59,7 +59,7 @@ import {
 } from './AiProviderForm';
 import { aiProviderPath } from './paths';
 import '@/routes/admin/ai-providers/catalog';
-import { recordName, recordLabel, type NamedRecord } from '@/lib/record-name';
+import { recordName, quotedRecord, type NamedRecord } from '@/lib/record-name';
 import { RecordCell } from '@/components/ui/record-cell';
 
 const pageSize = 20;
@@ -85,7 +85,7 @@ export default function AiProvidersPage() {
     confirmed(
       {
         title: t('deleteProviderTitle'),
-        description: t('deleteProviderDescription', { token: recordLabel(record) }),
+        description: t('deleteProviderDescription', { token: quotedRecord(record) }),
         confirmLabel: t('common:delete'),
       },
       () => deleteAiProvider(record.token),

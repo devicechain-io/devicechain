@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { hasAuthority, isScoped } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { ErrorState } from '@/components/ui/error-state';
@@ -89,21 +89,14 @@ export default function TenantSecurityPage() {
       <div className="max-w-2xl space-y-4">
         {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
         <SectionPanel title={t('tenantPanelTitle')}>
-          <label className="flex items-start gap-3 text-sm text-foreground" data-shot="tenant-mfa-toggle">
-            <Checkbox
-              checked={checked}
-              disabled={busy || byTier}
-              onCheckedChange={(v) => void change(v === true)}
-              aria-label={t('tenantRequireLabel')}
-              className="mt-0.5"
-            />
-            <span className="space-y-1">
-              <span className="block font-medium">{t('tenantRequireLabel')}</span>
-              <span className="block text-muted-foreground">
-                {byTier ? t('tenantLockedByTier') : t('tenantRequireHelp')}
-              </span>
-            </span>
-          </label>
+          <CheckboxField
+            data-shot="tenant-mfa-toggle"
+            label={t('tenantRequireLabel')}
+            hint={byTier ? t('tenantLockedByTier') : t('tenantRequireHelp')}
+            checked={checked}
+            disabled={busy || byTier}
+            onChange={(v) => void change(v)}
+          />
           <p className="mt-4 text-sm text-muted-foreground">{t('tenantSsoNote')}</p>
         </SectionPanel>
       </div>

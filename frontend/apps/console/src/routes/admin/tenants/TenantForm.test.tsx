@@ -361,7 +361,7 @@ describe('creating a tenant', () => {
     new GraphQLRequestError('refused', 200, [{ message: code, extensions: { code } }]);
 
   it('sends every field of the create request, with a generated id nobody typed', async () => {
-    render(<TenantForm onDone={vi.fn()} />);
+    render(<MemoryRouter><TenantForm onDone={vi.fn()} /></MemoryRouter>);
     await fillAndPick();
     expect(screen.queryByLabelText('ID')).toBeNull();
     const id = shownId();
@@ -374,34 +374,34 @@ describe('creating a tenant', () => {
 
   it('reports a created tenant by its name, not its generated ID', async () => {
     const onDone = vi.fn();
-    render(<TenantForm onDone={onDone} />);
+    render(<MemoryRouter><TenantForm onDone={onDone} /></MemoryRouter>);
     await fillAndPick();
     await clickCreate();
     await waitFor(() => expect(onDone).toHaveBeenCalledWith(i18n.t('tenants:tenantCreatedToast', { name: 'NewCo' })));
   });
 
   it('keeps the same id across a reload', async () => {
-    const first = render(<TenantForm onDone={vi.fn()} />);
+    const first = render(<MemoryRouter><TenantForm onDone={vi.fn()} /></MemoryRouter>);
     await screen.findByLabelText('Name');
     const id = shownId();
     first.unmount();
-    render(<TenantForm onDone={vi.fn()} />);
+    render(<MemoryRouter><TenantForm onDone={vi.fn()} /></MemoryRouter>);
     await screen.findByLabelText('Name');
     expect(shownId()).toBe(id);
   });
 
   it('uses different IDs in two tabs', () => {
-    const first = render(<TenantForm onDone={vi.fn()} />);
+    const first = render(<MemoryRouter><TenantForm onDone={vi.fn()} /></MemoryRouter>);
     const firstId = shownId();
     first.unmount();
     // Model a new tab with empty session storage and the same shared local storage.
     window.sessionStorage.clear();
-    render(<TenantForm onDone={vi.fn()} />);
+    render(<MemoryRouter><TenantForm onDone={vi.fn()} /></MemoryRouter>);
     expect(shownId()).not.toBe(firstId);
   });
 
   it('restores the sent limit and AI consent on reload', async () => {
-    const first = render(<TenantForm onDone={vi.fn()} />);
+    const first = render(<MemoryRouter><TenantForm onDone={vi.fn()} /></MemoryRouter>);
     await fillAndPick();
     fireEvent.change(screen.getByLabelText('Held command ceiling'), { target: { value: '42' } });
     fireEvent.click(screen.getByRole('checkbox'));
@@ -415,14 +415,14 @@ describe('creating a tenant', () => {
     await screen.findByText('still offline');
     first.unmount();
 
-    render(<TenantForm onDone={vi.fn()} />);
+    render(<MemoryRouter><TenantForm onDone={vi.fn()} /></MemoryRouter>);
     expect(screen.getByLabelText('Held command ceiling')).toHaveProperty('value', '42');
     expect(screen.getByRole('checkbox').getAttribute('aria-checked')).toBe('true');
     expect(await clickCreate()).toEqual(sent);
   });
 
   it('resends the same request when the answer was lost, so one tenant exists', async () => {
-    render(<TenantForm onDone={vi.fn()} />);
+    render(<MemoryRouter><TenantForm onDone={vi.fn()} /></MemoryRouter>);
     await fillAndPick();
     const id = shownId();
     gqlMock.mockRejectedValueOnce(new Error('network down'));
@@ -436,7 +436,7 @@ describe('creating a tenant', () => {
 
   it('shows success when a conflict on the id is our own earlier request', async () => {
     const onDone = vi.fn();
-    render(<TenantForm onDone={onDone} />);
+    render(<MemoryRouter><TenantForm onDone={onDone} /></MemoryRouter>);
     await fillAndPick();
     const id = shownId();
     registryHas([tenant({ ...CLEARED, token: id, name: 'NewCo' })]);
@@ -494,7 +494,7 @@ describe('creating a tenant', () => {
     ['a tenant being deleted', { purgeState: 'purging' }],
   ])('does not claim success for %s', async (_case, difference) => {
     const onDone = vi.fn();
-    render(<TenantForm onDone={onDone} />);
+    render(<MemoryRouter><TenantForm onDone={onDone} /></MemoryRouter>);
     await fillAndPick();
     const id = shownId();
     registryHas([tenant({ ...CLEARED, token: id, name: 'NewCo', ...difference })]);
@@ -506,7 +506,7 @@ describe('creating a tenant', () => {
 
   it('reports a conflict that is not ours with the id, and replaces nothing', async () => {
     const onDone = vi.fn();
-    render(<TenantForm onDone={onDone} />);
+    render(<MemoryRouter><TenantForm onDone={onDone} /></MemoryRouter>);
     await fillAndPick();
     const id = shownId();
     registryHas([tenant({ token: id, name: 'Somebody Else', tier: TIER })]);
@@ -523,7 +523,7 @@ describe('creating a tenant', () => {
   });
 
   it('keeps resending the same id when the lookup after a conflict failed', async () => {
-    render(<TenantForm onDone={vi.fn()} />);
+    render(<MemoryRouter><TenantForm onDone={vi.fn()} /></MemoryRouter>);
     await fillAndPick();
     const id = shownId();
     const base = gqlMock.getMockImplementation()!;
@@ -539,7 +539,7 @@ describe('creating a tenant', () => {
   });
 
   it('offers a new attempt, with a new id, when the id belonged to a deleted tenant', async () => {
-    render(<TenantForm onDone={vi.fn()} />);
+    render(<MemoryRouter><TenantForm onDone={vi.fn()} /></MemoryRouter>);
     await fillAndPick();
     const id = shownId();
     gqlMock.mockRejectedValueOnce(refusal('TENANT_DELETED'));
@@ -553,7 +553,7 @@ describe('creating a tenant', () => {
 
   it('warns about an active namesake and ignores a namesake being deleted', async () => {
     registryHas([tenant({ name: 'NewCo' }), tenant({ name: 'DeletingCo', purgeState: 'purging' })]);
-    render(<TenantForm onDone={vi.fn()} />);
+    render(<MemoryRouter><TenantForm onDone={vi.fn()} /></MemoryRouter>);
     await fillAndPick('  NewCo ');
     await screen.findByText(/A tenant with this name already exists/);
     const save = await screen.findByRole('button', { name: 'Create tenant' });

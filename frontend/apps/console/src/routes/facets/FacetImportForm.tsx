@@ -355,7 +355,7 @@ export function FacetImportForm({ onDone }: { onDone: (message: string) => void 
             <FileUp size={16} /> {t('importChooseFile')}
           </FilePicker>
           <FormField label={t('importPasteLabel')} htmlFor="fimp-paste">
-            <Textarea
+            <Textarea code
               id="fimp-paste"
               rows={6}
               value={paste}
@@ -442,7 +442,7 @@ export function FacetImportForm({ onDone }: { onDone: (message: string) => void 
                 </div>
               )}
               {duplicates.size > 0 && (
-                <p role="status" className="text-sm text-amber-600">
+                <p role="status" className="text-sm text-warning">
                   {t('importDuplicatesWarning', { count: duplicates.size })}
                 </p>
               )}
@@ -505,7 +505,7 @@ export function FacetImportForm({ onDone }: { onDone: (message: string) => void 
                 {t('importSummary', { set: counts.SET, exists: counts.EXISTS, failed: failedCount })}
               </p>
               {counts.UNKNOWN > 0 && (
-                <p role="status" className="text-sm text-amber-600">
+                <p role="status" className="text-sm text-warning">
                   {t('importUnknownNote', { count: counts.UNKNOWN })}
                 </p>
               )}

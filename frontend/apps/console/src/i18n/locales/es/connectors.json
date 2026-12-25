@@ -10,7 +10,7 @@
   "credentialLabel": "Credencial",
   "credentialWillClear": "La credencial se borrará al guardar",
   "delete": "Eliminar",
-  "deleteConfirm": "¿Eliminar “{{token}}”? Cualquier regla que publique a través de él no podrá entregar hasta que se reasigne. Esto no se puede deshacer.",
+  "deleteConfirm": "¿Eliminar {{token}}? Cualquier regla que publique a través de él no podrá entregar hasta que se reasigne. Esto no se puede deshacer.",
   "deleteTitle": "Eliminar conector",
   "deleted": "Conector “{{token}}” eliminado",
   "descAwsStaticCreds": "Se requieren credenciales estáticas; no se usan credenciales de entorno ni de rol de instancia.",

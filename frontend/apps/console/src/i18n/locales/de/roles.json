@@ -4,7 +4,7 @@
   "colAuthorities": "Befugnisse",
   "colScope": "Geltungsbereich",
   "createRoleButton": "Rolle erstellen",
-  "deleteRoleConfirm": "Die Rolle „{{token}}“ ({{scope}}) löschen? Sie wird allen Zugewiesenen entzogen.",
+  "deleteRoleConfirm": "Die Rolle {{token}} ({{scope}}) löschen? Sie wird allen Zugewiesenen entzogen.",
   "deleteRoleTitle": "Rolle löschen",
   "description": "Der globale Rollenkatalog. Systemrollen steuern die Admin-API; Mandantenrollen steuern die Datenebene.",
   "empty": "Noch keine Rollen definiert.",

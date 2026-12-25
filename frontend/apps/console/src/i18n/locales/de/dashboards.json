@@ -124,7 +124,7 @@
   "empty": "Noch keine Dashboards.",
   "delete": "Löschen",
   "deleteTitle": "Dashboard löschen",
-  "deleteConfirm": "„{{token}}“ löschen? Dies kann nicht rückgängig gemacht werden.",
+  "deleteConfirm": "{{token}} löschen? Dies kann nicht rückgängig gemacht werden.",
   "deleted": "Dashboard „{{token}}“ gelöscht",
   "created": "Dashboard „{{token}}“ angelegt",
   "createDashboard": "Dashboard anlegen",

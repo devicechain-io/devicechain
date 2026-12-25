@@ -28,6 +28,7 @@ import { ErrorBanner } from '@/components/ui/error-banner';
 import { HintText } from '@/components/ui/hint-text';
 import { FilePicker } from '@/components/ui/file-picker';
 import { useConfirm } from '@/components/ui/confirm-dialog';
+import { Notice } from '@/components/ui/notice';
 import {
   DataTable,
   DataTableBody,
@@ -177,17 +178,12 @@ function UnverifiedNotice() {
     body = t('unverifiedPolicyUnknown');
   }
   return (
-    <div
-      role="status"
-      data-testid="unverified-notice"
-      className="rounded-md border border-warning/40 bg-warning/10 p-4 text-sm text-foreground"
-    >
-      <p className="font-medium">{t('unverifiedTitle')}</p>
-      <p className="mt-1">{body}</p>
-      <p className="mt-1">
+    <Notice role="status" data-testid="unverified-notice" title={t('unverifiedTitle')}>
+      <p>{body}</p>
+      <p>
         {t('unverifiedHowTo')} {guide}
       </p>
-    </div>
+    </Notice>
   );
 }
 

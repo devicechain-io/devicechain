@@ -6,7 +6,7 @@ import { Ban, CircleCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { setDeviceEnabled } from '@/lib/api/device-management';
-import { recordName, recordLabel } from '@/lib/record-name';
+import { recordName, quotedRecord } from '@/lib/record-name';
 
 // DeviceEnabledAction disables an enabled device, or enables a disabled one, after the
 // operator confirms. Disabling is reversible but immediate: the device's events stop
@@ -26,7 +26,7 @@ export function DeviceEnabledAction({
     confirmed(
       {
         title: t(enable ? 'enableDeviceTitle' : 'disableDeviceTitle'),
-        description: t(enable ? 'enableDeviceConfirm' : 'disableDeviceConfirm', { token: recordLabel(device) }),
+        description: t(enable ? 'enableDeviceConfirm' : 'disableDeviceConfirm', { token: quotedRecord(device) }),
         confirmLabel: t(enable ? 'enableDevice' : 'disableDevice'),
         destructive: !enable,
       },

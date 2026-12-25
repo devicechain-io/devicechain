@@ -36,7 +36,8 @@ import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-v
 import { IdField } from '@/components/ui/id-field';
 import { ENTITY_TYPE } from '@/lib/entity-types';
 import { ErrorBanner } from '@/components/ui/error-banner';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
+import { Notice } from '@/components/ui/notice';
 import { errMessage } from '@/routes/common';
 import {
   createDetectionRule,
@@ -426,10 +427,7 @@ function CanvasEditorInner({
           seed={conditionMeta(nodes).name ?? ''}
           locked={editing}
         />
-        <label className="flex items-center gap-2 pb-2 text-sm">
-          <Checkbox checked={enabled} onCheckedChange={(c) => setEnabled(c === true)} />
-          {t('common:enabled')}
-        </label>
+        <CheckboxField className="pb-2" label={t('common:enabled')} checked={enabled} onChange={setEnabled} />
         <div className="flex items-center gap-3 pb-1">
           <CompileStatus status={compile.status} result={result} />
           <Button onClick={save} loading={busy} disabled={!canSave}
@@ -509,17 +507,14 @@ function CanvasEditorInner({
                 )}
               </div>
               {(selected.data as CanvasNodeData).diagnostic && (
-                <p className="rounded-md border border-destructive/50 bg-destructive/10 px-2 py-1.5 text-xs text-destructive">
+                <Notice tone="error">
                   {(selected.data as CanvasNodeData).diagnostic}
-                </p>
+                </Notice>
               )}
               {!(selected.data as CanvasNodeData).diagnostic && (selected.data as CanvasNodeData).warning && (
-                <p
-                  data-testid="node-warning"
-                  className="rounded-md border border-amber-500/50 bg-amber-500/10 px-2 py-1.5 text-xs text-amber-700 dark:text-amber-500"
-                >
+                <Notice data-testid="node-warning">
                   {(selected.data as CanvasNodeData).warning}
-                </p>
+                </Notice>
               )}
               <NodeInspector
                 // Key by node id so per-field local state (e.g. the headers editor's
@@ -549,18 +544,14 @@ function CanvasEditorInner({
               {graphErrors.length > 0 && (
                 <ul className="space-y-1">
                   {graphErrors.map((d, i) => (
-                    <li key={i} className="rounded-md border border-destructive/50 bg-destructive/10 px-2 py-1.5 text-xs text-destructive">
-                      {d.message}
-                    </li>
+                    <li key={i}><Notice tone="error">{d.message}</Notice></li>
                   ))}
                 </ul>
               )}
               {graphWarnings.length > 0 && (
                 <ul className="space-y-1" data-testid="graph-warnings">
                   {graphWarnings.map((d, i) => (
-                    <li key={i} className="rounded-md border border-amber-500/50 bg-amber-500/10 px-2 py-1.5 text-xs text-amber-700 dark:text-amber-500">
-                      {ruleWarningText(t, d)}
-                    </li>
+                    <li key={i}><Notice>{ruleWarningText(t, d)}</Notice></li>
                   ))}
                 </ul>
               )}
@@ -632,23 +623,20 @@ function FidelityNotice({ fidelity, onRetry }: { fidelity: Fidelity; onRetry: ()
       break;
   }
   if (text == null) return null;
-  const blocking = !allowsSave(fidelity);
+  if (allowsSave(fidelity)) {
+    return <p role="status" className="rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">{text}</p>;
+  }
   return (
-    <div
-      role={blocking ? 'alert' : 'status'}
-      className={
-        blocking
-          ? 'flex items-start justify-between gap-3 rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400'
-          : 'flex items-start justify-between gap-3 rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground'
-      }
-    >
-      <span>{text}</span>
-      {fidelity.kind === 'unverified' && (
+    <Notice
+      role="alert"
+      action={fidelity.kind === 'unverified' && (
         <Button variant="outline" size="sm" onClick={onRetry}>
           {t('canvasFidelityRetry')}
         </Button>
       )}
-    </div>
+    >
+      {text}
+    </Notice>
   );
 }
 

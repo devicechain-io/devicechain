@@ -69,7 +69,7 @@ export function FilePicker({
         disabled={disabled}
         onClick={() => ref.current?.click()}
       >
-        <span id={id ? `${id}-value` : undefined}>{children}</span>
+        <span className="inline-flex items-center gap-2" id={id ? `${id}-value` : undefined}>{children}</span>
       </Button>
     </>
   );

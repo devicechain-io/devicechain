@@ -145,7 +145,7 @@ export function BackfillJobs({
                   {formatDateTime(j.from)} – {formatDateTime(j.to)}
                 </div>
                 {j.warnings.map((w) => (
-                  <div key={w} className="text-xs text-amber-600 dark:text-amber-500">
+                  <div key={w} className="text-xs text-warning">
                     {w}
                   </div>
                 ))}

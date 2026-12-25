@@ -93,7 +93,7 @@ export function BackfillSection({
         <div className="max-w-prose space-y-1">
           <HintText size="md">{t('backfillStartsAtActivation')}</HintText>
           {reason && (
-            <p className="text-sm text-amber-600 dark:text-amber-500" data-testid="backfill-disabled-reason">
+            <p className="text-sm text-warning" data-testid="backfill-disabled-reason">
               {reason}
             </p>
           )}

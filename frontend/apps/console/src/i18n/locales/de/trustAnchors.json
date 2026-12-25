@@ -31,7 +31,7 @@
   "credentialsLabel": "Gerätezugangsdaten",
   "delete": "Löschen",
   "deleteBlocked": "Dieser Vertrauensanker kann nicht gelöscht werden, solange er verwendet wird: {{credentials}} Zugangsdaten und {{profiles}} Bereitstellungsprofile nennen ihn noch. Entfernen Sie sie oder weisen Sie sie neu zu, oder deaktivieren Sie den Anker, um ihm nicht mehr zu vertrauen.",
-  "deleteConfirm": "Vertrauensanker „{{token}}“ löschen? Dies kann nicht rückgängig gemacht werden.",
+  "deleteConfirm": "Vertrauensanker {{token}} löschen? Dies kann nicht rückgängig gemacht werden.",
   "deleteTitle": "Vertrauensanker löschen",
   "deletedToast": "Vertrauensanker „{{token}}“ gelöscht",
   "disableAction": "Deaktivieren",

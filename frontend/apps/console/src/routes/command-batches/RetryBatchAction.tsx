@@ -23,7 +23,7 @@ import { RotateCw } from 'lucide-react';
 import { hasAuthority } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { HintText } from '@/components/ui/hint-text';
@@ -245,40 +245,28 @@ function RetryForm({
                 </legend>
                 <HintText size="md">{t(`retryClassHint_${cls}`)}</HintText>
                 {unknown && (
-                  <label className="flex items-start gap-2 text-sm text-destructive">
-                    <Checkbox
-                      checked={acknowledged}
-                      onCheckedChange={(v) => setAcknowledged(v === true)}
-                      aria-label={t('retryAcknowledge')}
-                      className="mt-0.5"
-                    />
-                    <span>{t('retryAcknowledge')}</span>
-                  </label>
-                )}
-                <label className="flex items-center gap-2 text-sm">
-                  <Checkbox
-                    checked={allOn && !locked}
-                    disabled={locked}
-                    onCheckedChange={(v) => toggleClass(cls, v === true)}
-                    aria-label={t('retrySelectAll', { count: rows.length })}
+                  <CheckboxField
+                    label={t('retryAcknowledge')}
+                    checked={acknowledged}
+                    onChange={setAcknowledged}
                   />
-                  <span>{t('retrySelectAll', { count: rows.length })}</span>
-                </label>
+                )}
+                <CheckboxField
+                  label={t('retrySelectAll', { count: rows.length })}
+                  checked={allOn && !locked}
+                  disabled={locked}
+                  onChange={(v) => toggleClass(cls, v)}
+                />
                 <ul className="max-h-56 space-y-1 overflow-auto pl-6">
                   {rows.slice(0, ROWS_SHOWN).map((c) => (
                     <li key={c.deviceToken}>
-                      <label className="flex items-center gap-2 text-sm">
-                        <Checkbox
-                          checked={selected.has(c.deviceToken) && !locked}
-                          disabled={locked}
-                          onCheckedChange={(v) => toggleDevice(c.deviceToken, v === true)}
-                          aria-label={c.deviceToken}
-                        />
-                        <span className="font-mono text-foreground">{c.deviceToken}</span>
-                        {c.detail && (
-                          <span className="truncate text-muted-foreground">{c.detail}</span>
-                        )}
-                      </label>
+                      <CheckboxField
+                        label={<span className="font-mono">{c.deviceToken}</span>}
+                        hint={c.detail}
+                        checked={selected.has(c.deviceToken) && !locked}
+                        disabled={locked}
+                        onChange={(v) => toggleDevice(c.deviceToken, v)}
+                      />
                     </li>
                   ))}
                   {rows.length > ROWS_SHOWN && (

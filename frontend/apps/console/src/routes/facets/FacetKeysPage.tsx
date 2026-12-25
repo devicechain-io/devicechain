@@ -322,10 +322,10 @@ function FacetKeyForm({ onDone }: { onDone: () => void }) {
         />
       </FormField>
       {currentCheck?.failed && (
-        <p role="status" className="text-sm text-amber-600">{t('typeCheckFailed')}</p>
+        <p role="status" className="text-sm text-warning">{t('typeCheckFailed')}</p>
       )}
       {currentCheck?.facet && currentCheck.facet.valueType !== valueType && (
-        <p role="status" className="text-sm text-amber-600">
+        <p role="status" className="text-sm text-warning">
           {t('typeChangeWarning', { existing: currentCheck.facet.valueType, requested: valueType })}
         </p>
       )}

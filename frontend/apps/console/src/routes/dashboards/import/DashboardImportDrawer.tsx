@@ -193,11 +193,10 @@ function ImportFlow({ source, onCreated }: { source: ImportSource; onCreated: (t
       {!review && !source.text && (
         <>
           <FormField label={t('importJsonLabel')} htmlFor="import-json" description={t('importJsonHint')}>
-            <Textarea
+            <Textarea code
               id="import-json"
               value={text}
               rows={10}
-              className="font-mono text-xs"
               onChange={(e) => setText(e.target.value)}
             />
           </FormField>

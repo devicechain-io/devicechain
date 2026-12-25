@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { isTerminalCommandStatus } from '@devicechain/dashboards';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { useToast } from '@/components/ui/toast';
@@ -101,11 +101,13 @@ function ReissueDialog({ command, deviceName, path, onOpenNew }: Omit<Props, 'ca
         </DialogDescription>
         {error && <ErrorBanner message={error} />}
         {unknown && !createdToken && (
-          <label htmlFor={acknowledgeId} className="flex items-start gap-2 text-sm">
-            <Checkbox id={acknowledgeId} className="mt-0.5" checked={acknowledged}
-              disabled={busy} onCheckedChange={(checked) => setAcknowledged(checked === true)} />
-            {t('reissueAcknowledge')}
-          </label>
+          <CheckboxField
+            id={acknowledgeId}
+            label={t('reissueAcknowledge')}
+            checked={acknowledged}
+            disabled={busy}
+            onChange={setAcknowledged}
+          />
         )}
         <div className="flex flex-wrap justify-end gap-2">
           {createdToken ? (

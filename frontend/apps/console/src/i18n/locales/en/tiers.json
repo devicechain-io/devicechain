@@ -9,7 +9,7 @@
   "colTier": "Tier",
   "createTierButton": "Create tier",
   "delete": "Delete",
-  "deleteTierConfirm": "Delete “{{token}}”? This cannot be undone.",
+  "deleteTierConfirm": "Delete {{token}}? This cannot be undone.",
   "deleteTierTitle": "Delete tier",
   "description": "The packaging a tenant is sold. Drag to arrange how tiers are listed — order is presentation only.",
   "descriptionFieldHint": "What this tier is sold as. Operator-facing only.",

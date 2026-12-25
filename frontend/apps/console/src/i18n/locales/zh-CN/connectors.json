@@ -10,7 +10,7 @@
   "credentialLabel": "凭据",
   "credentialWillClear": "保存时将清除凭据",
   "delete": "删除",
-  "deleteConfirm": "删除“{{token}}”？通过它发布的任何规则在重新指向其他连接器之前都将无法投递。此操作无法撤销。",
+  "deleteConfirm": "删除{{token}}？通过它发布的任何规则在重新指向其他连接器之前都将无法投递。此操作无法撤销。",
   "deleteTitle": "删除连接器",
   "deleted": "已删除连接器“{{token}}”",
   "descAwsStaticCreds": "必须提供静态凭据；不会使用环境凭据或实例角色凭据。",

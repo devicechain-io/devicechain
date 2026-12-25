@@ -355,7 +355,7 @@ export function CommandDefinitionForm({
         htmlFor="c-schema"
         description={t('deviceProfiles:defParamSchemaHint')}
       >
-        <Textarea
+        <Textarea code
           id="c-schema"
           value={parameterSchema}
           onChange={(e) => setParameterSchema(e.target.value)}

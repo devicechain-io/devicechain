@@ -15,7 +15,7 @@
   "connectionTab": "连接",
   "createProviderButton": "创建提供商",
   "defaultTestPrompt": "只回复一个词：ok",
-  "deleteProviderDescription": "删除“{{token}}”及其 API 密钥？只要仍有层级或租户被授予该提供商，此操作就会被拒绝——请先移除这些授予。",
+  "deleteProviderDescription": "删除{{token}}及其 API 密钥？只要仍有层级或租户被授予该提供商，此操作就会被拒绝——请先移除这些授予。",
   "deleteProviderTitle": "删除提供商",
   "description": "此实例上注册的 AI 模型。注册模型并不会向任何人提供它——请在“AI 打包”中将其授予某个层级，才会出现在这些租户的菜单中。",
   "dirtyTestWarning": "您有未保存的更改。此测试针对的是上次保存的配置——请先保存，再测试您的修改。",

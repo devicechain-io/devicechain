@@ -28,7 +28,7 @@
   "colorBorder": "Rahmen",
   "colorText": "Text",
   "copyAria": "{{value}} in die Zwischenablage kopieren",
-  "copyFailed": "Kopieren in die Zwischenablage fehlgeschlagen",
+  "copyFailed": "Kopieren nicht möglich. Bitte von Hand kopieren.",
   "dateTimeApply": "Übernehmen",
   "dateTimeCalendarKeys": "Wechseln Sie mit den Pfeiltasten den Tag oder die Woche. Wechseln Sie mit Bild auf und Bild ab den Monat. Halten Sie die Umschalttaste gedrückt, um das Jahr zu wechseln.",
   "dateTimeChangeValue": "{{choose}}. Aktueller Wert: {{value}}",
@@ -181,5 +181,6 @@
   "noFilterMatches": "Nichts entspricht diesen Filtern.",
   "clearFilters": "Filter zurücksetzen",
   "idFixed": "Beim Anlegen festgelegt. Sie kann nicht geändert werden.",
-  "idHint": "Wird aus dem Namen übernommen. Sie können sie jetzt ändern, später nicht mehr."
+  "idHint": "Wird aus dem Namen übernommen. Sie können sie jetzt ändern, später nicht mehr.",
+  "quoted": "„{{name}}“"
 }

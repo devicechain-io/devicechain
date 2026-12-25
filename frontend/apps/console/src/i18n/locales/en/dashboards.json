@@ -124,7 +124,7 @@
   "empty": "No dashboards yet.",
   "delete": "Delete",
   "deleteTitle": "Delete dashboard",
-  "deleteConfirm": "Delete “{{token}}”? This cannot be undone.",
+  "deleteConfirm": "Delete {{token}}? This cannot be undone.",
   "deleted": "Dashboard “{{token}}” deleted",
   "created": "Dashboard “{{token}}” created",
   "createDashboard": "Create dashboard",

@@ -32,6 +32,7 @@ import { ErrorState } from '@/components/ui/error-state';
 import { IconButton } from '@/components/ui/icon-button';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
+import { Notice } from '@/components/ui/notice';
 import { useAuth } from '@/auth/AuthProvider';
 import { useQuery } from '@/lib/hooks/use-query';
 import { errMessage } from '@/routes/common';
@@ -299,9 +300,9 @@ function DecoderEditor(props: {
     return (
       <div className="space-y-4">
         {header}
-        <div role="alert" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
+        <Notice role="alert">
           {parsed.reason === 'unsupportedKind' ? t('decUnsupportedKind', { kind: parsed.kind }) : t('decMalformed')}
-        </div>
+        </Notice>
         <pre className="max-h-96 overflow-auto rounded-md border p-3 font-mono text-xs">{draft?.document}</pre>
       </div>
     );
@@ -329,15 +330,12 @@ function DecoderEditor(props: {
 
         <div ref={alertRef} tabIndex={-1} aria-live="assertive" className="outline-none">
           {refusal && (
-            <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-              <p className="font-medium">
-                {refusal.kind === 'unsupported' ? t('decRefusedUnsupported') : refusal.kind === 'invalid' ? t('decRefusedInvalid') : t('decRefusedOther')}
-              </p>
-              <p className="mt-1 break-words">{refusal.message}</p>
+            <Notice tone="error" role="alert" title={refusal.kind === 'unsupported' ? t('decRefusedUnsupported') : refusal.kind === 'invalid' ? t('decRefusedInvalid') : t('decRefusedOther')}>
+              <p>{refusal.message}</p>
               {refusal.kind === 'invalid' && refusal.paths.length > 0 && (
                 <p className="mt-1 text-xs">{t('decRefusedWhere', { paths: refusal.paths.join(', ') })}</p>
               )}
-            </div>
+            </Notice>
           )}
         </div>
 

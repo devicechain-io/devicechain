@@ -93,7 +93,7 @@ export const dataTableLinkedRow = {
 };
 
 export function DataTableLink({ className, ...props }: React.ComponentProps<typeof Link>) {
-  return <Link {...props} data-row-link className={cn('hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring', className)} />;
+  return <Link {...props} data-row-link className={cn('hover:underline in-[tr.cursor-pointer:hover]:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring', className)} />;
 }
 
 export function DataTableCell({

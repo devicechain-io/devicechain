@@ -20,7 +20,6 @@ import { DisabledTooltip } from '@/components/ui/tooltip';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
@@ -35,6 +34,7 @@ import {
 } from '@/components/ui/data-table';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
+import { Notice } from '@/components/ui/notice';
 import {
   listAiProviderTierGrants,
   grantAiProviderToTier,
@@ -235,10 +235,7 @@ export function TierPanel({
         {!tier.known && <p className="text-sm text-muted-foreground">{t('unknownTierExplanation')}</p>}
 
         {warning && (
-          <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
-            <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-500" aria-hidden />
-            <span>{warningText(warning, tier, t)}</span>
-          </div>
+          <Notice>{warningText(warning, tier, t)}</Notice>
         )}
 
         {/* One RadioGroup per tier: Radix gives it "exactly one selected", arrow-key

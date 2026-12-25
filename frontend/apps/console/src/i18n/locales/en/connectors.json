@@ -10,7 +10,7 @@
   "credentialLabel": "Credential",
   "credentialWillClear": "Credential will be cleared on save",
   "delete": "Delete",
-  "deleteConfirm": "Delete “{{token}}”? Any rule that publishes through it will fail to deliver until repointed. This cannot be undone.",
+  "deleteConfirm": "Delete {{token}}? Any rule that publishes through it will fail to deliver until repointed. This cannot be undone.",
   "deleteTitle": "Delete connector",
   "deleted": "Connector “{{token}}” deleted",
   "descAwsStaticCreds": "Static credentials are required; ambient/instance-role credentials are not used.",

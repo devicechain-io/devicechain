@@ -32,7 +32,7 @@ interface RawForm {
 function RawJsonEditor({ value, onChange }: SettingEditorProps<RawForm>) {
   const { t } = useTranslation('adminSettings');
   return (
-    <Textarea
+    <Textarea code
       value={value.text}
       spellCheck={false}
       aria-label={t('rawJsonLabel')}

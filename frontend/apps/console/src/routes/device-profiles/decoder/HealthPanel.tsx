@@ -12,6 +12,7 @@ import { RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
+import { Notice } from '@/components/ui/notice';
 import { useQuery } from '@/lib/hooks/use-query';
 import { formatTime } from '@/lib/utils';
 import { getPayloadDecoderHealth, listPayloadDecoderSamples } from '@/lib/api/payload-decoder';
@@ -70,9 +71,9 @@ export function HealthPanel({ profileToken, refreshKey = 0, onLoadSample }: Prop
         ))}
       </dl>
       {h.suppressed > 0 && (
-        <p role="status" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
+        <Notice role="status">
           {t('decHealthSuppressedNote')}
-        </p>
+        </Notice>
       )}
 
       <div className="space-y-2">

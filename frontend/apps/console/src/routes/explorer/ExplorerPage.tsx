@@ -239,7 +239,7 @@ export default function ExplorerPage() {
               <div className="space-y-2">
                 <FormField label={t('documentLabel')}>
                   <div className="relative" ref={editorRef}>
-                    <Textarea
+                    <Textarea code
                       data-testid="explorer-editor"
                       className="min-h-72"
                       spellCheck={false}
@@ -292,7 +292,7 @@ export default function ExplorerPage() {
               </div>
               <div className="space-y-2">
                 <FormField label={t('variablesLabel')}>
-                  <Textarea
+                  <Textarea code
                     data-testid="explorer-variables"
                     className="min-h-24"
                     spellCheck={false}

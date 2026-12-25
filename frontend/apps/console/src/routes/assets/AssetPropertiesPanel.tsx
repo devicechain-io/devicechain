@@ -188,7 +188,7 @@ export function AssetPropertiesPanel({
   if (structured) {
     return (
       <div className="max-w-3xl space-y-3">
-        <p className="max-w-prose text-sm font-medium text-amber-600 dark:text-amber-500">
+        <p className="max-w-prose text-sm font-medium text-warning">
           {t('entities:assetPropertiesStructured')}
         </p>
         <pre className="overflow-x-auto rounded-md border bg-muted/40 p-3 font-mono text-xs">

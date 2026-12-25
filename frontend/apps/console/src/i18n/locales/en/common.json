@@ -28,7 +28,7 @@
   "colorBorder": "Border",
   "colorText": "Text",
   "copyAria": "Copy {{value}} to clipboard",
-  "copyFailed": "Could not copy to clipboard",
+  "copyFailed": "Could not copy. Copy it by hand.",
   "dateTimeApply": "Apply",
   "dateTimeCalendarKeys": "Use the arrow keys to move by day or week. Use Page Up or Page Down to change month. Hold Shift to change year.",
   "dateTimeChangeValue": "{{choose}}. Current value: {{value}}",
@@ -181,5 +181,6 @@
   "noFilterMatches": "Nothing matches these filters.",
   "clearFilters": "Clear filters",
   "idFixed": "Set when this was created. It cannot be changed.",
-  "idHint": "Filled in from the name. You can change it now, but not later."
+  "idHint": "Filled in from the name. You can change it now, but not later.",
+  "quoted": "“{{name}}”"
 }

@@ -16,7 +16,7 @@ import { Combobox } from '@/components/ui/combobox';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { useQuery } from '@/lib/hooks/use-query';
 import { isEditConflict, useEditFields } from '../useEditFields';
 import { optNum } from '@/lib/utils';
@@ -228,7 +228,7 @@ export function TenantForm({
       </FormField>
       <FormField label={t('common:colName')} htmlFor="t-name">
         <Input id="t-name" value={name} placeholder={t('namePlaceholder')} onChange={(e) => edit({ name: e.target.value })} />
-        {sameName && <p className="mt-1 text-sm text-amber-600 dark:text-amber-500">{t('sameNameWarning')}</p>}
+        {sameName && <p className="mt-1 text-sm text-warning">{t('sameNameWarning')}</p>}
       </FormField>
       {/* The tenant's packaging tier (ADR-065) — one fact that several subsystems
           read: how the tenant is treated under contention, which AI models it may
@@ -261,7 +261,7 @@ export function TenantForm({
         )}
       </FormField>
       <FormField label={t('configLabel')} htmlFor="t-config" description={t('configDescription')}>
-        <Textarea
+        <Textarea code
           id="t-config"
           value={config}
           placeholder={t('configPlaceholder')}
@@ -349,10 +349,11 @@ export function TenantForm({
       </div>
       {/* The per-tenant external-model consent gate (ADR-056 §6). */}
       <FormField label={t('aiRoutingLabel')} htmlFor="t-ai-external" description={t('aiRoutingDescription')}>
-        <label className="flex items-center gap-2 text-sm">
-          <Checkbox checked={aiExternalEnabled} onCheckedChange={(c) => edit({ aiExternalEnabled: c === true })} />
-          <span>{t('aiRoutingCheckboxLabel')}</span>
-        </label>
+        <CheckboxField
+          label={t('aiRoutingCheckboxLabel')}
+          checked={aiExternalEnabled}
+          onChange={(c) => edit({ aiExternalEnabled: c })}
+        />
       </FormField>
       <div className="grid grid-cols-2 gap-2">
         <FormField label={t('aiRateLabel')} htmlFor="t-ai-rate" description={t('aiRateDescription')}>
@@ -464,6 +465,11 @@ export function TenantForm({
         disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
         {editing ? t('common:saveChanges') : t('createTenantButton')}
       </Button>
+      {!editing && (
+        <Button asChild variant="ghost">
+          <Link to="/admin/tenants">{t('common:cancel')}</Link>
+        </Button>
+      )}
       {retired && (
         <Button variant="outline" onClick={startAgain}>
           {t('newAttemptButton')}

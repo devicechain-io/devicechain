@@ -4,7 +4,7 @@
   "colAuthorities": "Permisos",
   "colScope": "Ámbito",
   "createRoleButton": "Crear rol",
-  "deleteRoleConfirm": "¿Eliminar el rol de {{scope}} “{{token}}”? Se quitará de todos los usuarios que lo tienen asignado.",
+  "deleteRoleConfirm": "¿Eliminar el rol de {{scope}} {{token}}? Se quitará de todos los usuarios que lo tienen asignado.",
   "deleteRoleTitle": "Eliminar rol",
   "description": "El catálogo global de roles. Los roles de sistema controlan el acceso a la API de administración; los roles de inquilino controlan el acceso al plano de datos.",
   "empty": "Aún no hay roles definidos.",

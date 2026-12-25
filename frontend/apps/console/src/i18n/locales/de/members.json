@@ -186,12 +186,12 @@
   "saDisableConfirm": "{{token}} deaktivieren? Die Integration, die es verwendet, kann keine neuen Token erhalten; bereits ausgestellte Token laufen innerhalb von 5 Minuten ab.",
   "saCopyClientId": "Client-ID kopieren",
   "saCopySecret": "Client-Secret kopieren",
-  "saCopyManually": "Automatisches Kopieren war nicht möglich. Das Secret ist markiert: Kopieren Sie es mit der Tastatur.",
   "saUsingTitle": "Ein Token beziehen",
   "saUsingDescription": "Eine Integration tauscht ihre Client-ID und ihr Secret per OAuth-client_credentials-Grant gegen ein Zugriffstoken und sendet es dann als Bearer-Token. Token gelten 5 Minuten; fordern Sie nach dem Ablauf ein neues an.",
   "saNoTokenEndpoint": "Auf dieser Instanz ist kein OAuth-Aussteller konfiguriert, daher können Dienstkonten noch keine Token beziehen. Bitten Sie Ihren Betreiber, einen festzulegen.",
   "colTwoFactor": "Zwei-Faktor",
   "twoFactorOn": "Ein",
   "twoFactorOff": "Aus",
-  "twoFactorNone": "—"
+  "twoFactorNone": "—",
+  "invitationCopyLink": "Link kopieren"
 }

@@ -48,7 +48,7 @@ beforeEach(() => {
         {
           id: 'id-1',
           token: 'dev-1',
-          name: 'dev-1',
+          name: 'Pump 4',
           description: '',
           externalId: null,
           metadata: null,
@@ -159,6 +159,9 @@ it('keeps the device and its alarms usable when the suppression API is not deplo
   fireEvent.mouseDown(tab);
   fireEvent.click(tab);
   expect(await screen.findByText('pump-overheat')).toBeTruthy();
+  const windows = gqlMock.mock.calls.filter((c) => /query AlarmMaintenance/.test(String(c[1])));
+  expect(windows.length).toBeGreaterThan(0);
+  expect(JSON.stringify(windows.map((c) => c[2]))).not.toContain('Pump 4');
   expect(screen.queryByRole('button', { name: 'Start maintenance' })).toBeNull();
   expect(screen.queryByText(/Maintenance.*until/)).toBeNull();
 });

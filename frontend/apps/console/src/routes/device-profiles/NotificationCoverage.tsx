@@ -81,7 +81,7 @@ export function NotificationCoverage({ severity }: { severity: string }) {
       )}
       {check.status === 'uncovered' && (
         <>
-          <p className="text-sm text-amber-600 dark:text-amber-500" data-testid="coverage-uncovered">
+          <p className="text-sm text-warning" data-testid="coverage-uncovered">
             {t('coverageUncovered', { severity: sev })}
           </p>
           {!canWrite ? null : creating ? (
@@ -181,7 +181,7 @@ function CreatePolicy({
       <p className="text-xs text-muted-foreground">{t('coverageCreateHelp', { severity: severityLabel })}</p>
       {loadError && <p className="text-xs text-destructive">{loadError}</p>}
       {channels != null && channels.length === 0 && (
-        <p className="text-xs text-amber-600 dark:text-amber-500" data-testid="coverage-no-channels">
+        <p className="text-xs text-warning" data-testid="coverage-no-channels">
           {t('coverageNoChannels')}
         </p>
       )}

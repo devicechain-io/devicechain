@@ -14,7 +14,7 @@ import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { Select, SelectItem } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Textarea } from '@/components/ui/textarea';
 import {
   CONNECTOR_TYPE_SPECS,
@@ -189,11 +189,13 @@ export function ConnectorConfigForm({
             const v = state.form.fields[f.key];
             if (f.kind === 'bool') {
               return (
-                <label key={f.key} className="flex items-center gap-2 text-sm">
-                  <Checkbox checked={v === true} onCheckedChange={(c) => setField(f.key, (c === true))} />
-                  <span>{t(f.label)}</span>
-                  {f.description && <span className="text-muted-foreground">— {t(f.description)}</span>}
-                </label>
+                <CheckboxField
+                  key={f.key}
+                  label={t(f.label)}
+                  hint={f.description && t(f.description)}
+                  checked={v === true}
+                  onChange={(c) => setField(f.key, c)}
+                />
               );
             }
             if (f.kind === 'qos') {
@@ -216,7 +218,7 @@ export function ConnectorConfigForm({
                   htmlFor={`cx-${f.key}`}
                   description={f.description ? t(f.description) : undefined}
                 >
-                  <Textarea
+                  <Textarea code
                     id={`cx-${f.key}`}
                     value={typeof v === 'string' ? v : ''}
                     onChange={(e) => setField(f.key, e.target.value)}
@@ -245,10 +247,11 @@ export function ConnectorConfigForm({
 
           {spec.sasl && (
             <div className="space-y-3 rounded-md border border-dashed p-3">
-              <label className="flex items-center gap-2 text-sm font-medium">
-                <Checkbox checked={state.form.saslEnabled} onCheckedChange={(c) => onChange({ ...state, form: { ...state.form, saslEnabled: (c === true) } })} />
-                <span>{t('useSasl')}</span>
-              </label>
+              <CheckboxField
+                label={t('useSasl')}
+                checked={state.form.saslEnabled}
+                onChange={(c) => onChange({ ...state, form: { ...state.form, saslEnabled: c } })}
+              />
               {state.form.saslEnabled && (
                 <>
                   <FormField label={t('mechanismLabel')} htmlFor="cx-sasl-mech">
@@ -284,12 +287,11 @@ export function ConnectorConfigForm({
           htmlFor="cx-raw"
           description={t('rawConfigDescription', { type: state.type })}
         >
-          <Textarea
+          <Textarea code
             id="cx-raw"
             value={state.raw}
             onChange={(e) => onChange({ ...state, raw: e.target.value })}
             rows={6}
-            className="font-mono text-xs"
           />
         </FormField>
       )}

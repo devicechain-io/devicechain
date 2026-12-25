@@ -4,7 +4,7 @@
   "colAuthorities": "权限",
   "colScope": "范围",
   "createRoleButton": "创建角色",
-  "deleteRoleConfirm": "删除{{scope}}角色“{{token}}”？该角色将从所有被分配者处移除。",
+  "deleteRoleConfirm": "删除{{scope}}角色{{token}}？该角色将从所有被分配者处移除。",
   "deleteRoleTitle": "删除角色",
   "description": "全局角色目录。系统角色控制管理 API，租户角色控制数据平面。",
   "empty": "还没有定义角色。",

@@ -362,7 +362,7 @@ function PreviewPanel({
       {built.issues.length > 0 && (
         <div className="space-y-1">
           {built.issues.map((issue, i) => (
-            <p key={i} className="text-xs text-amber-600 dark:text-amber-500">
+            <p key={i} className="text-xs text-warning">
               {issue}
             </p>
           ))}

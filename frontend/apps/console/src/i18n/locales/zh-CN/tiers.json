@@ -9,7 +9,7 @@
   "colTier": "层级",
   "createTierButton": "创建层级",
   "delete": "删除",
-  "deleteTierConfirm": "删除“{{token}}”？此操作无法撤销。",
+  "deleteTierConfirm": "删除{{token}}？此操作无法撤销。",
   "deleteTierTitle": "删除层级",
   "description": "租户所购买的服务组合。拖动可调整层级的排列方式，顺序仅用于展示。",
   "descriptionFieldHint": "此层级的售卖定位。仅对运营方可见。",

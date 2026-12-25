@@ -4,7 +4,7 @@
 import { listAll } from '@/lib/api/list-all';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle } from 'lucide-react';
+import { CopyField } from '@/components/CopyField';
 import { RevealOnceDialog } from '@/components/RevealOnceDialog';
 import { FormDrawer } from '@/components/registry';
 import { Button } from '@/components/ui/button';
@@ -13,7 +13,6 @@ import { FormField } from '@/components/ui/form-field';
 import { MultiSelect } from '@/components/ui/multi-select';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { ErrorBanner } from '@/components/ui/error-banner';
-import { CopyToken } from '@/components/ui/copy-token';
 import type { ComboboxOption } from '@/components/ui/combobox';
 import { useQuery } from '@/lib/hooks/use-query';
 import { listCustomers } from '@/lib/api/customers';
@@ -296,17 +295,8 @@ export function InvitationIssued({ email, code, onDone }: { email: string; code:
   const { t } = useTranslation('members');
   const link = invitationLink(code);
   return (
-    <RevealOnceDialog title={t('invitationIssued', { email })} shot="invitation-link" onDone={onDone} doneLabel={t('done')}>
-      <FormField label={t('invitationLinkLabel')} htmlFor="m-link">
-        <div className="flex items-center gap-2">
-          <Input id="m-link" readOnly value={link} className="font-mono text-xs" onFocus={(e) => e.currentTarget.select()} />
-          <CopyToken value={link} display="" />
-        </div>
-      </FormField>
-      <p className="flex items-start gap-2 text-sm text-muted-foreground">
-        <AlertTriangle size={16} className="mt-0.5 shrink-0 text-warning" />
-        <span>{t('invitationShownOnce')}</span>
-      </p>
+    <RevealOnceDialog title={t('invitationIssued', { email })} shot="invitation-link" warning={t('invitationShownOnce')} onDone={onDone} doneLabel={t('done')}>
+      <CopyField id="m-link" label={t('invitationLinkLabel')} value={link} copyLabel={t('invitationCopyLink')} />
     </RevealOnceDialog>
   );
 }

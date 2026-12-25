@@ -14,6 +14,7 @@ import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { LoadingState } from '@/components/ui/loading-state';
 import { useToast } from '@/components/ui/toast';
+import { Notice } from '@/components/ui/notice';
 import { Logo } from '@/components/brand/Logo';
 import { LocaleSwitcher } from '@/components/LocaleSwitcher';
 import { QrCode } from '@/components/mfa/QrCode';
@@ -472,9 +473,9 @@ function PasswordCodeForm({
       <h2 className="text-base font-semibold text-foreground">{title}</h2>
       <p className="text-sm text-muted-foreground">{description}</p>
       {warning && (
-        <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+        <Notice tone="error">
           {warning}
-        </p>
+        </Notice>
       )}
       {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
       <FormField label={t('passwordLabel')} htmlFor="mfa-password">

@@ -124,7 +124,7 @@
   "empty": "暂无仪表板。",
   "delete": "删除",
   "deleteTitle": "删除仪表板",
-  "deleteConfirm": "删除“{{token}}”？此操作无法撤销。",
+  "deleteConfirm": "删除{{token}}？此操作无法撤销。",
   "deleted": "已删除仪表板“{{token}}”",
   "created": "已创建仪表板“{{token}}”",
   "createDashboard": "创建仪表板",

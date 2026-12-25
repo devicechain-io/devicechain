@@ -7,7 +7,7 @@ import { errorCode, isStaleWrite } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { ErrorState } from '@/components/ui/error-state';
 import { LoadingState } from '@/components/ui/loading-state';
@@ -23,7 +23,7 @@ import {
   publishEntityGroup,
   setGroupAccessScope,
 } from '@/lib/api/device-management';
-import { recordName, recordLabel } from '@/lib/record-name';
+import { recordName, quotedRecord } from '@/lib/record-name';
 
 // AccessScopePanel is a device group's "Use as access scope" switch. Only a published dynamic
 // group of devices can be one — its members are fixed by a published filter, and follow that
@@ -54,7 +54,7 @@ export function AccessScopePanel({ token }: { token: string }) {
       !enabled &&
       !(await confirm({
         title: t('groupAccessDisableTitle'),
-        description: t('groupAccessDisableConfirm', { token: recordLabel(group) }),
+        description: t('groupAccessDisableConfirm', { token: quotedRecord(group) }),
         confirmLabel: t('groupAccessDisableTitle'),
       }))
     )
@@ -101,15 +101,13 @@ export function AccessScopePanel({ token }: { token: string }) {
         {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
         {eligibility === 'eligible' ? (
           <>
-            <label className="flex items-center gap-2 text-sm font-medium text-foreground">
-              <Checkbox
-                id="group-access-scope"
-                checked={group.accessScope}
-                disabled={!canWrite || busy}
-                onCheckedChange={(checked) => void toggle(checked === true)}
-              />
-              {t('groupAccessToggle')}
-            </label>
+            <CheckboxField
+              id="group-access-scope"
+              label={t('groupAccessToggle')}
+              checked={group.accessScope}
+              disabled={!canWrite || busy}
+              onChange={(checked) => void toggle(checked)}
+            />
             <p className="text-sm text-muted-foreground">
               {group.accessScope ? t('groupAccessEnabled') : t('groupAccessDisabled')}{' '}
               {group.activeVersion != null && t('groupAccessVersion', { version: group.activeVersion })}

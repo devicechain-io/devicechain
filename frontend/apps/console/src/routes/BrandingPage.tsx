@@ -287,7 +287,7 @@ function BrandingEditor({ override }: { override: TenantBranding }) {
                   <UploadButton disabled={logoBusy} onPick={onUpload} />
                   {hasOwnLogo && (
                     <Button type="button" variant="ghost" size="sm" disabled={logoBusy} onClick={removeLogo}>
-                      <X className="mr-1 size-3.5" /> {t('removeLogo')}
+                      <X size={14} /> {t('removeLogo')}
                     </Button>
                   )}
                 </div>
@@ -308,7 +308,7 @@ function UploadButton({ onPick, disabled }: { onPick: (file: File) => void; disa
   return (
     <>
       <FilePicker accept="image/png,image/jpeg,image/webp" disabled={disabled} onPick={onPick}>
-        <Upload className="mr-1 size-3.5" /> {t('upload')}
+        <Upload size={14} /> {t('upload')}
       </FilePicker>
     </>
   );

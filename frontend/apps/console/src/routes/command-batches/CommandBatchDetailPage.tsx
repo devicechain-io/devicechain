@@ -225,7 +225,7 @@ function SummaryPanel({ batch, refused }: { batch: CommandBatch; refused: number
           {t('payloadLabel')}
         </p>
         {batch.payload ? (
-          <Textarea
+          <Textarea code
             readOnly
             rows={5}
             value={batch.payload}

@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { Combobox } from '@/components/ui/combobox';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Textarea } from '@/components/ui/textarea';
 import type { AiProvider } from '@/lib/api/ai-inference-admin';
 import '@/routes/admin/ai-providers/catalog';
@@ -178,11 +178,12 @@ export function ProviderBasicFields({
         />
       </FormField>
 
-      <label className="flex items-center gap-2 text-sm">
-        <Checkbox checked={state.enabled} onCheckedChange={(c) => set({ enabled: (c === true) })} />
-        <span>{t('common:enabled')}</span>
-        <span className="text-muted-foreground">{t('enabledHint')}</span>
-      </label>
+      <CheckboxField
+        label={t('common:enabled')}
+        hint={t('enabledHint')}
+        checked={state.enabled}
+        onChange={(c) => set({ enabled: c })}
+      />
     </div>
   );
 }
@@ -222,14 +223,13 @@ export function ProviderConnectionFields({
       </FormField>
 
       <FormField label={t('paramsLabel')} htmlFor="ai-params" description={t('paramsDescription')}>
-        <Textarea
+        <Textarea code
           id="ai-params"
           value={state.params}
           placeholder={t('paramsPlaceholder')}
           onChange={(e) => set({ params: e.target.value })}
           disabled
           rows={3}
-          className="font-mono text-xs"
         />
       </FormField>
     </div>

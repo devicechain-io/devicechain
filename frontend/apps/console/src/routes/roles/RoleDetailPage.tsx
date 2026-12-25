@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Trash2 } from 'lucide-react';
 import { PageShell } from '@/components/ui/page-shell';
@@ -28,7 +28,7 @@ import {
   type TenantRole,
 } from '@/lib/api/members';
 import { memberErrorMessage } from '@/routes/members/memberErrors';
-import { recordName, recordLabel } from '@/lib/record-name';
+import { recordName, quotedRecord } from '@/lib/record-name';
 
 // RoleDetailPage defines a new tenant role (/roles/new) or shows one (/roles/:token). A
 // role this tenant defined is edited here; an operator's role is shown read-only, because
@@ -105,7 +105,7 @@ function RoleForm({ role, vocabulary }: { role: TenantRole | null; vocabulary: s
     if (
       !(await confirm({
         title: t('deleteRoleTitle'),
-        description: t('deleteRoleConfirm', { token: recordLabel(role) }),
+        description: t('deleteRoleConfirm', { token: quotedRecord(role) }),
         confirmLabel: t('deleteRole'),
         destructive: true,
       }))
@@ -154,6 +154,11 @@ function RoleForm({ role, vocabulary }: { role: TenantRole | null; vocabulary: s
           <Button onClick={submit} loading={busy} disabled={busy || (!role && !token.trim())}>
             {role ? t('common:saveChanges') : t('createRole')}
           </Button>
+          {!role && (
+            <Button asChild variant="ghost">
+              <Link to="/roles">{t('common:cancel')}</Link>
+            </Button>
+          )}
           {role && (
             <Button variant="destructive" onClick={remove}>
               <Trash2 size={14} /> {t('deleteRole')}

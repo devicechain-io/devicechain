@@ -3,7 +3,7 @@
 
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 
 /** The `*` super-authority covers ordinary permissions at the role's tier. */
 export const ALL_AUTHORITIES = '*';
@@ -81,24 +81,15 @@ export function AuthorityChecklist({
     const disabled = readOnly || (!grantable && !selected.has(authority)) || implied;
     const id = `auth-${authority.replace(/[^a-z0-9]/gi, '-')}`;
     return (
-      <label
+      <CheckboxField
         key={authority}
-        htmlFor={id}
-        className={`flex items-start gap-2 text-sm ${disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}
-      >
-        <Checkbox
-          id={id}
-          checked={selected.has(authority) || implied}
-          disabled={disabled}
-          onCheckedChange={(v) => toggle(authority, v === true)}
-          className="mt-0.5"
-        />
-        <span className="flex flex-col">
-          <span className="font-mono text-xs">{label}</span>
-          {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
-          {disabled && !grantable && <span className="text-xs text-muted-foreground">{t('authorityNotHeld')}</span>}
-        </span>
-      </label>
+        id={id}
+        label={<span className="font-mono text-xs">{label}</span>}
+        hint={<>{hint}{disabled && !grantable && <span className="block">{t('authorityNotHeld')}</span>}</>}
+        checked={selected.has(authority) || implied}
+        disabled={disabled}
+        onChange={(v) => toggle(authority, v)}
+      />
     );
   };
 

@@ -19,7 +19,7 @@ import { TierForm } from '@/routes/admin/tiers/TierForm';
 import { TierAiModelsPanel } from '@/routes/admin/tiers/TierAiModelsPanel';
 import { TierPill } from '@/components/tiers/TierPill';
 import { CopyToken } from '@/components/ui/copy-token';
-import { recordName, recordLabel } from '@/lib/record-name';
+import { recordName, quotedRecord } from '@/lib/record-name';
 
 // Keyed by the route: the entity is found in a list that does not reload when only the
 // token changes, and the form below seeds its fields from the tier it is first handed.
@@ -58,7 +58,7 @@ function TierDetail() {
     if (
       !(await confirm({
         title: t('deleteTierTitle'),
-        description: t('deleteTierConfirm', { token: recordLabel(tier) }),
+        description: t('deleteTierConfirm', { token: quotedRecord(tier) }),
         confirmLabel: t('delete'),
       }))
     )

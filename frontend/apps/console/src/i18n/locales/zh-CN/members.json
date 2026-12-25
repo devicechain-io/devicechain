@@ -186,12 +186,12 @@
   "saDisableConfirm": "禁用 {{token}}？使用它的集成将无法获取新令牌；其已持有的令牌将在 5 分钟内过期。",
   "saCopyClientId": "复制客户端 ID",
   "saCopySecret": "复制客户端密钥",
-  "saCopyManually": "无法自动复制。密钥已被选中：请使用键盘复制。",
   "saUsingTitle": "获取令牌",
   "saUsingDescription": "集成通过 OAuth client_credentials 授权，用其客户端 ID 和密钥换取访问令牌，然后将其作为 Bearer 令牌发送。令牌有效期为 5 分钟；过期后请重新申请。",
   "saNoTokenEndpoint": "此实例未配置 OAuth 颁发方，因此服务账号暂时无法获取令牌。请联系您的运营方进行设置。",
   "colTwoFactor": "双因素",
   "twoFactorOn": "开启",
   "twoFactorOff": "关闭",
-  "twoFactorNone": "—"
+  "twoFactorNone": "—",
+  "invitationCopyLink": "复制链接"
 }

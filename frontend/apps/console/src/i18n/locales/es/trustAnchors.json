@@ -31,7 +31,7 @@
   "credentialsLabel": "Credenciales de dispositivo",
   "delete": "Eliminar",
   "deleteBlocked": "Esta ancla de confianza no se puede eliminar mientras esté en uso: {{credentials}} credencial(es) y {{profiles}} perfil(es) de aprovisionamiento aún la nombran. Quítalos o redirígelos primero, o deshabilita el ancla para dejar de confiar en ella.",
-  "deleteConfirm": "¿Eliminar el ancla de confianza «{{token}}»? Esta acción no se puede deshacer.",
+  "deleteConfirm": "¿Eliminar el ancla de confianza {{token}}? Esta acción no se puede deshacer.",
   "deleteTitle": "Eliminar ancla de confianza",
   "deletedToast": "Ancla de confianza «{{token}}» eliminada",
   "disableAction": "Deshabilitar",

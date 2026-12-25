@@ -133,7 +133,7 @@ export function StartChange({ cancel }: { cancel: () => void }) {
               placeholder={t('addDevice')} disabled={busy}
               onChange={token => setTokens([...deviceTokens, token].join('\n'))} />
             <FormField label={t('tokens')} description={t('tokenHelp')}>
-              <Textarea rows={6} required value={tokens} onChange={e => setTokens(e.target.value)} />
+              <Textarea code rows={6} required value={tokens} onChange={e => setTokens(e.target.value)} />
             </FormField>
             {tooMany && <p role="alert" className="text-destructive">{t('tooMany')}</p>}
           </div>
@@ -163,7 +163,7 @@ export function StartChange({ cancel }: { cancel: () => void }) {
                 </FormField>
               </div>
               {valueType !== 'unset' && <FormField label={t('value')}>
-                <Textarea name="value" rows={2} required={valueType !== 'STRING'} />
+                <Textarea code name="value" rows={2} required={valueType !== 'STRING'} />
               </FormField>}
             </div>}
           </div>

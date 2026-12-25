@@ -129,7 +129,7 @@ function RunForm({ profileToken }: { profileToken: string }) {
       </FormField>)}
     </fieldset>)}</div><p className="text-sm text-muted-foreground">{t('localTime')}</p>
     <FormField label={t('devices')} htmlFor="review-devices" description={t('devicesHint')}>
-      <Textarea id="review-devices" value={devices} onChange={e => setDevices(e.target.value)} />
+      <Textarea code id="review-devices" value={devices} onChange={e => setDevices(e.target.value)} />
     </FormField>{tooMany && <p role="alert">{t('tooManyDevices')}</p>}
     <fieldset className="space-y-3"><legend>{t('expectations')}</legend>{rows.map((row, i) => {
       const prefix = `expect-${row.id}`;

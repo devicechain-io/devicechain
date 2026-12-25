@@ -25,7 +25,7 @@ import {
 } from '@/lib/api/identity-providers';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { CopyToken } from '@/components/ui/copy-token';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { FormField } from '@/components/ui/form-field';
@@ -167,15 +167,12 @@ function SignOutPanel({ connection: c, reading, onChanged }: PanelProps) {
     <SectionPanel title={t('signOutTitle')} description={t('signOutDescription')}>
       <div className="space-y-4">
         {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
-        <label className="flex items-start gap-2 text-sm">
-          <Checkbox
-            checked={c.providerSignOut}
-            disabled={busy || reading}
-            onCheckedChange={(v) => void toggle(v === true)}
-            aria-label={t('signOutToggleLabel')}
-          />
-          <span>{t('signOutToggleLabel')}</span>
-        </label>
+        <CheckboxField
+          label={t('signOutToggleLabel')}
+          checked={c.providerSignOut}
+          disabled={busy || reading}
+          onChange={(v) => void toggle(v)}
+        />
         {c.providerSignOut && noEndpoint && (
           <p className="text-sm text-muted-foreground">{t('signOutNoEndpoint')}</p>
         )}

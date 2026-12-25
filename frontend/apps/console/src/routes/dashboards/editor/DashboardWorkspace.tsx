@@ -10,7 +10,7 @@
 
 import { NumberField } from '@/components/ui/number-field';
 import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -139,7 +139,7 @@ import { useEditHistory, type EditAction, type EditHistoryControls, type EditLab
 import { editorShortcut, isEditorSurfaceTarget } from './editorShortcuts';
 import { readWidgetClipboard, writeWidgetClipboard } from './widgetClipboard';
 import '@/i18n/lazy/dashboards';
-import { recordLabel } from '@/lib/record-name';
+import { quotedRecord } from '@/lib/record-name';
 
 const BroadcastEditor = lazy(() => import('./BroadcastEditor'));
 const StateEditor = lazy(() => import('./StateEditor'));
@@ -322,13 +322,11 @@ function CanvasSettings({
           className="h-9 w-40"
         />
       </div>
-      <label className="flex items-center gap-2 text-sm text-muted-foreground">
-        <Checkbox
-          checked={definition.wallboardEvidence === true}
-          onCheckedChange={(on) => commit({ ...definition, wallboardEvidence: on === true }, 'wallboard-evidence')}
-        />
-        {t('workspaceWallboardEvidence')}
-      </label>
+      <CheckboxField
+        label={t('workspaceWallboardEvidence')}
+        checked={definition.wallboardEvidence === true}
+        onChange={(on) => commit({ ...definition, wallboardEvidence: on }, 'wallboard-evidence')}
+      />
       <div className="flex items-center gap-2">
         <label htmlFor="board-page-layout" className="text-sm text-muted-foreground">{t('statePageLayout')}</label>
         <Select id="board-page-layout" value={definition.canvas.fullPage ? 'full' : 'standard'}
@@ -1028,7 +1026,7 @@ export function DashboardWorkspace({
     confirmed(
       {
         title: t('deleteTitle'),
-        description: t('deleteConfirm', { token: recordLabel({ token, name: heading }) }),
+        description: t('deleteConfirm', { token: quotedRecord({ token, name: heading }) }),
         confirmLabel: t('delete'),
         returnFocusTo: actionsTrigger.current,
       },

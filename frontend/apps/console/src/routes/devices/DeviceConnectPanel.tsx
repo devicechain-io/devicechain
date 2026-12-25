@@ -19,7 +19,7 @@
 // shown once when they were set, so the command holds a visible placeholder for either.
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, Copy } from 'lucide-react';
+import { Copy } from 'lucide-react';
 import { useAuth } from '@/auth/AuthProvider';
 import { Combobox } from '@/components/ui/combobox';
 import { FormField } from '@/components/ui/form-field';
@@ -28,6 +28,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { useToast } from '@/components/ui/toast';
+import { Notice } from '@/components/ui/notice';
 import { useQuery } from '@/lib/hooks/use-query';
 import { listDeviceCredentials } from '@/lib/api/credentials';
 import { getDeviceMetricVocabulary } from '@/lib/api/device-management';
@@ -77,7 +78,7 @@ export function DeviceConnectPanel({ deviceToken, deviceEnabled }: { deviceToken
 
   if (!deviceEnabled) {
     return (
-      <Precondition title={t('connectDisabledTitle')} body={t('connectDisabledBody')} />
+      <Notice role="status" title={t('connectDisabledTitle')}>{t('connectDisabledBody')}</Notice>
     );
   }
   if ((creds.loading && !creds.data) || (vocab.loading && vocab.data === undefined)) {
@@ -86,7 +87,7 @@ export function DeviceConnectPanel({ deviceToken, deviceEnabled }: { deviceToken
   if (creds.error && !creds.data) return <ErrorState description={creds.error} onRetry={creds.refetch} />;
   if (vocab.error && vocab.data === undefined) return <ErrorState description={vocab.error} onRetry={vocab.refetch} />;
   if (usable.length === 0) {
-    return <Precondition title={t('connectNoCredentialTitle')} body={t('connectNoCredentialBody')} />;
+    return <Notice role="status" title={t('connectNoCredentialTitle')}>{t('connectNoCredentialBody')}</Notice>;
   }
 
   const chosen = usable.find((c) => c.token === picked) ?? usable[0];
@@ -218,13 +219,3 @@ export function DeviceConnectPanel({ deviceToken, deviceEnabled }: { deviceToken
   );
 }
 
-function Precondition({ title, body }: { title: string; body: string }) {
-  return (
-    <div role="status" className="space-y-1 rounded-md border border-warning/40 bg-warning/5 p-3">
-      <p className="flex items-center gap-2 text-sm font-medium text-warning">
-        <AlertTriangle size={16} /> {title}
-      </p>
-      <p className="text-sm text-muted-foreground">{body}</p>
-    </div>
-  );
-}

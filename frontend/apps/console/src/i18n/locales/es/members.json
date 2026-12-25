@@ -186,12 +186,12 @@
   "saDisableConfirm": "¿Deshabilitar {{token}}? La integración que la usa no podrá obtener tokens nuevos; los que ya tiene caducan en 5 minutos como máximo.",
   "saCopyClientId": "Copiar ID de cliente",
   "saCopySecret": "Copiar secreto de cliente",
-  "saCopyManually": "No se pudo copiar automáticamente. El secreto está seleccionado: cópialo con el teclado.",
   "saUsingTitle": "Obtener un token",
   "saUsingDescription": "Una integración intercambia su ID de cliente y su secreto por un token de acceso con la concesión OAuth client_credentials y lo envía como token Bearer. Los tokens duran 5 minutos; solicita uno nuevo cuando caduque.",
   "saNoTokenEndpoint": "Esta instancia no tiene configurado un emisor OAuth, así que las cuentas de servicio aún no pueden obtener tokens. Pide a tu operador que configure uno.",
   "colTwoFactor": "Dos pasos",
   "twoFactorOn": "Activa",
   "twoFactorOff": "Desactivada",
-  "twoFactorNone": "—"
+  "twoFactorNone": "—",
+  "invitationCopyLink": "Copiar el enlace"
 }

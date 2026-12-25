@@ -11,7 +11,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { FormField } from '@/components/ui/form-field';
 import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
@@ -186,26 +186,20 @@ export function IntegrationForm({
       {generic && (
         <GenericSettings draft={draft} set={set} problems={problems} disabled={disabled} />
       )}
-      <label className="flex items-center gap-2 text-sm">
-        <Checkbox
-          checked={draft.linkMetrics}
-          disabled={disabled}
-          onCheckedChange={(c) => set({ linkMetrics: c === true })}
-          aria-label={t('integrations:linkMetricsLabel')}
-        />
-        <span>{t('integrations:linkMetricsLabel')}</span>
-        <span className="text-muted-foreground">{t('integrations:linkMetricsHelp')}</span>
-      </label>
-      <label className="flex items-center gap-2 text-sm">
-        <Checkbox
-          checked={draft.enabled}
-          disabled={disabled}
-          onCheckedChange={(c) => set({ enabled: c === true })}
-          aria-label={t('integrations:enabledLabel')}
-        />
-        <span>{t('integrations:enabledLabel')}</span>
-        <span className="text-muted-foreground">{t('integrations:enabledHelp')}</span>
-      </label>
+      <CheckboxField
+        label={t('integrations:linkMetricsLabel')}
+        hint={t('integrations:linkMetricsHelp')}
+        checked={draft.linkMetrics}
+        disabled={disabled}
+        onChange={(c) => set({ linkMetrics: c })}
+      />
+      <CheckboxField
+        label={t('integrations:enabledLabel')}
+        hint={t('integrations:enabledHelp')}
+        checked={draft.enabled}
+        disabled={disabled}
+        onChange={(c) => set({ enabled: c })}
+      />
       {!readOnly && (
         <div className="flex gap-2">
           <Button

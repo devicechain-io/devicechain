@@ -16,7 +16,7 @@ import { NumberField } from '@/components/ui/number-field';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FormField } from '@/components/ui/form-field';
@@ -181,7 +181,7 @@ export function NotificationPolicyForm({
       <div className="space-y-4">
         {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
         {!canWrite && <HintText size="md">{t('entities:notificationPolicyReadOnly')}</HintText>}
-        <fieldset disabled={!canWrite} className="contents">
+        <fieldset disabled={!canWrite} className="min-w-0 space-y-4">
         <FormField label={t('common:colName')} htmlFor="np-name">
           <Input id="np-name" value={name} onChange={(ev) => setName(ev.target.value)} />
         </FormField>
@@ -200,17 +200,19 @@ export function NotificationPolicyForm({
             onChange={(ev) => setDescription(ev.target.value)}
           />
         </FormField>
-        <label className="flex items-center gap-2 text-sm">
-          <Checkbox checked={enabled} onCheckedChange={(c) => setEnabled(c === true)} />
-          <span>{t('common:enabled')}</span>
-          <span className="text-muted-foreground">{t('entities:notificationPolicyEnabledHint')}</span>
-        </label>
-        <label className="flex items-center gap-2 text-sm">
-          <Checkbox checked={notifyOnClear} onCheckedChange={(c) => setNotifyOnClear(c === true)} />
-          <span>{t('entities:notificationPolicyNotifyOnClear')}</span>
-          <span className="text-muted-foreground">{t('entities:notificationPolicyNotifyOnClearHint')}</span>
-        </label>
-        <div className="grid gap-4 sm:grid-cols-3">
+        <CheckboxField
+          label={t('common:enabled')}
+          hint={t('entities:notificationPolicyEnabledHint')}
+          checked={enabled}
+          onChange={setEnabled}
+        />
+        <CheckboxField
+          label={t('entities:notificationPolicyNotifyOnClear')}
+          hint={t('entities:notificationPolicyNotifyOnClearHint')}
+          checked={notifyOnClear}
+          onChange={setNotifyOnClear}
+        />
+        <div className="space-y-4">
           <FormField
             label={t('entities:notificationPolicyThrottle')}
             htmlFor="np-throttle"
@@ -258,15 +260,12 @@ export function NotificationPolicyForm({
             <ErrorBanner message={t('entities:notificationPolicyUnreadableQuietHours')} />
           ) : (
             <>
-              <label className="flex items-center gap-2 text-sm">
-                <Checkbox
-                  checked={quietOn}
-                  onCheckedChange={(c) => toggleQuiet(c === true)}
-                  disabled={busy}
-                  aria-label={t('entities:notificationPolicyQuietHoursOn')}
-                />
-                <span>{t('entities:notificationPolicyQuietHoursOn')}</span>
-              </label>
+              <CheckboxField
+                label={t('entities:notificationPolicyQuietHoursOn')}
+                checked={quietOn}
+                disabled={busy}
+                onChange={toggleQuiet}
+              />
               <HintText size="md">{t('entities:notificationPolicyQuietHoursHelp')}</HintText>
               {quietOn && (
                 <div className="space-y-4">

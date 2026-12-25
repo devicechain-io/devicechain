@@ -3,10 +3,10 @@
 
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { FileWarning } from 'lucide-react';
 import { useQuery } from '@/lib/hooks/use-query';
 import { getFailedEventCount } from '@/lib/api/ingest-failures';
 import '@/i18n/lazy/ingestFailures';
+import { Notice } from '@/components/ui/notice';
 
 /**
  * "N events from this device were rejected in the last 24 hours", with a way to the reasons.
@@ -21,18 +21,12 @@ export function DeviceRejectedNotice({ deviceToken }: { deviceToken: string }) {
   );
   if (!data || data <= 0) return null;
   return (
-    <div
+    <Notice
       role="status"
-      className="mb-4 flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-foreground"
+      className="mb-4"
+      action={<Link className="underline underline-offset-2" to={`/ingest-failures?device=${encodeURIComponent(deviceToken)}`}>{t('deviceCalloutLink')}</Link>}
     >
-      <FileWarning size={16} className="shrink-0" aria-hidden />
-      <span>{t('deviceCallout', { count: data })}</span>
-      <Link
-        className="ml-auto underline underline-offset-2"
-        to={`/ingest-failures?device=${encodeURIComponent(deviceToken)}`}
-      >
-        {t('deviceCalloutLink')}
-      </Link>
-    </div>
+      {t('deviceCallout', { count: data })}
+    </Notice>
   );
 }

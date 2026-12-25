@@ -15,7 +15,7 @@ import { Trans, useTranslation } from 'react-i18next';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { Select, SelectItem } from '@/components/ui/select';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Textarea } from '@/components/ui/textarea';
 import { CelPresetFields } from './CelPresetFields';
 import type { CelContext } from './cel-presets';
@@ -145,7 +145,7 @@ function LeafEditor({ leaf, allowNone, onChange }: { leaf: unknown; allowNone: b
       {mode === 'cel' && <CelPresetFields context={EVENT_CONTEXT} onApply={(cel) => onChange({ cel })} />}
       {mode === 'cel' && (
         <FormField label={t('inspectorCelExpressionLabel')} htmlFor="leaf-cel" description={t('inspectorCelExpressionDescription')}>
-          <Textarea id="leaf-cel" value={strVal(l.cel)} onChange={(e) => onChange({ cel: e.target.value })} placeholder={t('inspectorCelPlaceholderThreshold')} />
+          <Textarea code id="leaf-cel" value={strVal(l.cel)} onChange={(e) => onChange({ cel: e.target.value })} placeholder={t('inspectorCelPlaceholderThreshold')} />
         </FormField>
       )}
     </div>
@@ -304,10 +304,11 @@ export function NodeInspector({ type, config, onChange }: { type: NodeType; conf
           <FormField label={t('inspectorValueMetricLabel')} htmlFor="cfg-metric">
             <Input id="cfg-metric" value={strVal(config.metric)} onChange={(e) => set({ metric: e.target.value })} placeholder={t('inspectorMetricPlaceholder')} />
           </FormField>
-          <label className="flex items-center gap-2 text-sm">
-            <Checkbox checked={!!config.rate} onCheckedChange={(c) => set({ rate: c === true || undefined })} />
-            {t('inspectorPerSecondRateLabel')}
-          </label>
+          <CheckboxField
+            label={t('inspectorPerSecondRateLabel')}
+            checked={!!config.rate}
+            onChange={(c) => set({ rate: c || undefined })}
+          />
           <div className="grid grid-cols-2 gap-2">
             <FormField label={t('inspectorOpLabel')} htmlFor="cfg-op">
               <Select id="cfg-op" value={strVal(config.op) || 'gt'} onChange={(v) => set({ op: v })}>
@@ -360,7 +361,7 @@ export function NodeInspector({ type, config, onChange }: { type: NodeType; conf
             htmlFor="cfg-branch-when"
             description={t('inspectorOnlyWhenCelDescription')}
           >
-            <Textarea id="cfg-branch-when" value={strVal(config.when)} onChange={(e) => set({ when: e.target.value })} placeholder={t('inspectorBranchWhenPlaceholder')} />
+            <Textarea code id="cfg-branch-when" value={strVal(config.when)} onChange={(e) => set({ when: e.target.value })} placeholder={t('inspectorBranchWhenPlaceholder')} />
           </FormField>
           <p className="rounded-md border border-dashed px-2 py-1.5 text-xs text-muted-foreground">
             <Trans
@@ -391,7 +392,7 @@ export function NodeInspector({ type, config, onChange }: { type: NodeType; conf
           </FormField>
           <CelPresetFields context={EVENT_CONTEXT} math onApply={(expr) => set({ expr })} />
           <FormField label={t('inspectorComputeValueCelLabel')} htmlFor="cfg-compute-expr" description={t('inspectorComputeValueCelDescription')}>
-            <Textarea id="cfg-compute-expr" value={strVal(config.expr)} onChange={(e) => set({ expr: e.target.value })} placeholder={t('inspectorComputeCelPlaceholder')} />
+            <Textarea code id="cfg-compute-expr" value={strVal(config.expr)} onChange={(e) => set({ expr: e.target.value })} placeholder={t('inspectorComputeCelPlaceholder')} />
           </FormField>
           <p className="rounded-md border border-dashed px-2 py-1.5 text-xs text-muted-foreground">
             <Trans
@@ -461,7 +462,7 @@ function ActionFields({
             <Input id="cfg-command" value={strVal(config.command)} onChange={(e) => set({ command: e.target.value })} placeholder={t('inspectorCommandPlaceholder')} />
           </FormField>
           <FormField label={t('inspectorPayloadJsonLabel')} htmlFor="cfg-payload" description={t('inspectorPayloadJsonDescription')}>
-            <Textarea id="cfg-payload" value={strVal(config.payload)} onChange={(e) => set({ payload: e.target.value || undefined })} placeholder={t('inspectorPayloadJsonPlaceholder')} />
+            <Textarea code id="cfg-payload" value={strVal(config.payload)} onChange={(e) => set({ payload: e.target.value || undefined })} placeholder={t('inspectorPayloadJsonPlaceholder')} />
           </FormField>
           <FormField label={t('inspectorExpiresAfterLabel')} htmlFor="cfg-expiresafter" description={t('inspectorExpiresAfterDescription')}>
             <Input id="cfg-expiresafter" value={strVal(config.expiresAfter)} onChange={(e) => set({ expiresAfter: e.target.value || undefined })} placeholder={t('inspectorExpiresAfterPlaceholder')} />
@@ -475,7 +476,7 @@ function ActionFields({
             <Input id="cfg-url" value={strVal(config.url)} onChange={(e) => set({ url: e.target.value })} placeholder={t('inspectorUrlPlaceholder')} />
           </FormField>
           <FormField label={t('inspectorBodyCelLabel')} htmlFor="cfg-body" description={t('inspectorBodyCelDescription')}>
-            <Textarea id="cfg-body" value={strVal(config.bodyTemplate)} onChange={(e) => set({ bodyTemplate: e.target.value || undefined })} placeholder={t('inspectorBodyCelPlaceholder')} />
+            <Textarea code id="cfg-body" value={strVal(config.bodyTemplate)} onChange={(e) => set({ bodyTemplate: e.target.value || undefined })} placeholder={t('inspectorBodyCelPlaceholder')} />
           </FormField>
           <FormField label={t('inspectorHeadersLabel')} htmlFor="cfg-headers" description={t('inspectorHeadersDescription')}>
             <HeadersField value={config.headers} onChange={(h) => set({ headers: h })} />
@@ -502,7 +503,7 @@ function ActionFields({
             <ConnectorPicker id="cfg-connectorref" value={strVal(config.connectorRef)} onChange={(v) => set({ connectorRef: v || undefined })} />
           </FormField>
           <FormField label={t('inspectorPayloadCelLabel')} htmlFor="cfg-payloadtemplate" description={t('inspectorPayloadCelDescription')}>
-            <Textarea id="cfg-payloadtemplate" value={strVal(config.payloadTemplate)} onChange={(e) => set({ payloadTemplate: e.target.value || undefined })} placeholder={t('inspectorPayloadCelPlaceholder')} />
+            <Textarea code id="cfg-payloadtemplate" value={strVal(config.payloadTemplate)} onChange={(e) => set({ payloadTemplate: e.target.value || undefined })} placeholder={t('inspectorPayloadCelPlaceholder')} />
           </FormField>
         </>
       )}
@@ -519,7 +520,7 @@ function HeadersField({ value, onChange }: { value: unknown; onChange: (h: Recor
   const { t } = useTranslation('deviceProfiles');
   const [text, setText] = useState(() => formatHeaders(value));
   return (
-    <Textarea
+    <Textarea code
       id="cfg-headers"
       value={text}
       onChange={(e) => {

@@ -31,7 +31,7 @@
   "credentialsLabel": "Device credentials",
   "delete": "Delete",
   "deleteBlocked": "This trust anchor cannot be deleted while it is in use: {{credentials}} credential(s) and {{profiles}} provisioning profile(s) still name it. Remove or re-point them first, or disable the anchor to stop trusting it.",
-  "deleteConfirm": "Delete trust anchor “{{token}}”? This cannot be undone.",
+  "deleteConfirm": "Delete trust anchor {{token}}? This cannot be undone.",
   "deleteTitle": "Delete trust anchor",
   "deletedToast": "Trust anchor “{{token}}” deleted",
   "disableAction": "Disable",

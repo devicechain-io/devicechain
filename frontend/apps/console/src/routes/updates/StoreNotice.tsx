@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery } from '@/lib/hooks/use-query';
 import { getUpdateManagementInfo } from '@/lib/api/update-management';
 import '@/i18n/lazy/updates';
+import { Notice } from '@/components/ui/notice';
 
 export function StoreNotice() {
   const info = useQuery(getUpdateManagementInfo, []);
@@ -24,13 +25,6 @@ export function StoreNoticeView({ objectStoreConfigured }: { objectStoreConfigur
   const { t } = useTranslation('updates');
   if (objectStoreConfigured !== false) return null;
   return (
-    <div
-      role="alert"
-      data-testid="store-notice"
-      className="rounded-md border border-warning/40 bg-warning/10 p-4 text-sm text-foreground"
-    >
-      <p className="font-medium">{t('storeNotConfiguredTitle')}</p>
-      <p className="mt-1">{t('storeNotConfiguredBody')}</p>
-    </div>
+    <Notice role="alert" data-testid="store-notice" title={t('storeNotConfiguredTitle')}>{t('storeNotConfiguredBody')}</Notice>
   );
 }

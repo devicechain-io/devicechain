@@ -126,7 +126,7 @@ export function ConnectorVersionsPanel({
       <div className="flex items-start justify-between gap-4">
         <div className="max-w-prose space-y-1 text-sm">
           {latest == null ? (
-            <p className="font-medium text-amber-600 dark:text-amber-500">{t('notPublished')}</p>
+            <p className="font-medium text-warning">{t('notPublished')}</p>
           ) : (
             <p>{t('dispatchVersion', { version: latest })}</p>
           )}

@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy, Download } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { useToast } from '@/components/ui/toast';
 
 // The recovery codes, shown ONCE. The server keeps only a digest of each, so a set that is
@@ -67,15 +67,7 @@ export function RecoveryCodesPanel({ codes, onDone }: { codes: string[]; onDone:
           <Download size={14} /> {t('codesDownload')}
         </Button>
       </div>
-      <label className="flex items-start gap-2 text-sm text-foreground">
-        <Checkbox
-          checked={kept}
-          onCheckedChange={(v) => setKept(v === true)}
-          aria-label={t('codesAcknowledge')}
-          className="mt-0.5"
-        />
-        <span>{t('codesAcknowledge')}</span>
-      </label>
+      <CheckboxField label={t('codesAcknowledge')} checked={kept} onChange={setKept} />
       <Button type="button" disabled={!kept} onClick={onDone}>
         {t('codesContinue')}
       </Button>

@@ -8,6 +8,7 @@ import { useAuth } from '@/auth/AuthProvider';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useToast } from '@/components/ui/toast';
+import { Notice } from '@/components/ui/notice';
 import { useQuery } from '@/lib/hooks/use-query';
 import { errMessage } from '@/routes/common';
 import { cancelDeviceCommands, getDeviceCommandHold } from '@/lib/api/command-delivery';
@@ -70,20 +71,17 @@ export function HeldWhileDisabledNotice({
   };
 
   return (
-    <div
+    <Notice
       role="status"
       data-testid="held-while-disabled"
-      className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-warning/40 bg-warning/10 px-4 py-3 text-sm"
-    >
-      <div className="space-y-0.5">
-        <div className="font-medium text-foreground">{t('heldWhileDisabled', { count })}</div>
-        <div className="text-muted-foreground">{t('heldWhileDisabledHint')}</div>
-      </div>
-      {canWrite && (
+      title={t('heldWhileDisabled', { count })}
+      action={canWrite && (
         <Button variant="outline" size="sm" loading={busy} disabled={busy} onClick={cancelAll}>
           {t('cancelAllHeld')}
         </Button>
       )}
-    </div>
+    >
+      {t('heldWhileDisabledHint')}
+    </Notice>
   );
 }

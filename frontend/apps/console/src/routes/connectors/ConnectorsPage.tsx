@@ -52,7 +52,7 @@ import {
   editorSecretArg,
   type ConnectorEditorState,
 } from './ConnectorConfigForm';
-import { recordName, recordLabel, type NamedRecord } from '@/lib/record-name';
+import { recordName, quotedRecord, type NamedRecord } from '@/lib/record-name';
 import { RecordCell } from '@/components/ui/record-cell';
 
 const pageSize = 20;
@@ -82,7 +82,7 @@ export default function ConnectorsPage() {
     confirmed(
       {
         title: t('deleteTitle'),
-        description: t('deleteConfirm', { token: recordLabel(record) }),
+        description: t('deleteConfirm', { token: quotedRecord(record) }),
         confirmLabel: t('delete'),
       },
       () => deleteConnector(record.token),

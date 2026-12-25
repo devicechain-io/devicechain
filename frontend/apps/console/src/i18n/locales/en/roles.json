@@ -4,7 +4,7 @@
   "colAuthorities": "Authorities",
   "colScope": "Scope",
   "createRoleButton": "Create role",
-  "deleteRoleConfirm": "Delete the {{scope}} role “{{token}}”? It will be removed from all assignees.",
+  "deleteRoleConfirm": "Delete the {{scope}} role {{token}}? It will be removed from all assignees.",
   "deleteRoleTitle": "Delete role",
   "description": "The global role catalog. System roles gate the admin API; tenant roles gate the data plane.",
   "empty": "No roles defined yet.",

@@ -26,7 +26,7 @@ import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { useQuery } from '@/lib/hooks/use-query';
 import { errMessage, useReload } from '@/routes/common';
 import { assignDeviceGateway, clearDeviceGateway, getDeviceGateway } from '@/lib/api/device-management';
-import { recordLabel } from '@/lib/record-name';
+import { quotedRecord } from '@/lib/record-name';
 import { RecordCell } from '@/components/ui/record-cell';
 
 // DeviceGatewayPanel manages which gateway a device is behind, and lists the devices behind it
@@ -74,7 +74,7 @@ export function DeviceGatewayPanel({ deviceToken, canWrite }: { deviceToken: str
     confirmed(
       {
         title: t('gatewayClearTitle'),
-        description: t('gatewayClearConfirm', { token: data?.gateway ? recordLabel(data.gateway) : '' }),
+        description: t('gatewayClearConfirm', { token: data?.gateway ? quotedRecord(data.gateway) : '' }),
         confirmLabel: t('gatewayClear'),
         destructive: true,
       },

@@ -1,8 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { cleanup, render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 
 const getDeviceNames = vi.hoisted(() => vi.fn());
@@ -25,6 +25,20 @@ it('shows the devices by name, with the ID under a name', async () => {
   expect((await screen.findByRole('link', { name: 'Pump' })).getAttribute('href')).toBe('/devices/d-1');
   expect(screen.getByText('d-1')).toBeTruthy();
   expect(screen.getByRole('link', { name: 'd-2' })).toBeTruthy();
+});
+
+it('opens the device from anywhere in its row', async () => {
+  getDeviceNames.mockResolvedValue([{ token: 'd-1', name: 'Pump' }]);
+  render(
+    <MemoryRouter>
+      <Routes>
+        <Route path="/" element={<AssignedDevices type="asset" token="a" />} />
+        <Route path="/devices/:token" element={<p>device page</p>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByText('d-1'));
+  expect(screen.getByText('device page')).toBeTruthy();
 });
 
 it('falls back to the IDs when the names cannot be read', async () => {

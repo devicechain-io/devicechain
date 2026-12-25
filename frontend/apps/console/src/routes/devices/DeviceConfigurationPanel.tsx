@@ -11,6 +11,7 @@ import { errMessage, useReload } from '@/routes/common';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { EmptyState } from '@/components/ui/empty-state';
+import { Notice } from '@/components/ui/notice';
 import {
   DataTable,
   DataTableBody,
@@ -327,14 +328,13 @@ function ConfigurationStatus({ cfg, loading }: { cfg: DeviceConfiguration; loadi
       </dl>
 
       {reported && reported.errors.length > 0 && (
-        <div className="space-y-1 rounded-md border border-destructive/40 bg-destructive/5 p-3">
-          <p className="text-sm font-medium text-destructive">{t('configReportErrors')}</p>
+        <Notice tone="error" title={t('configReportErrors')}>
           <ul className="list-disc pl-5 text-sm text-foreground">
             {reported.errors.map((e, i) => (
               <li key={i}>{e}</li>
             ))}
           </ul>
-        </div>
+        </Notice>
       )}
     </div>
   );
