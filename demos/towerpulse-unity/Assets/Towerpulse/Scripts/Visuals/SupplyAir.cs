@@ -15,7 +15,7 @@ namespace DeviceChain.Towerpulse.Visuals
         public const int Diffusers = 4;
         /// <summary>The most an ordinary day opens the damper to; more than this is a boost.</summary>
         public const float EverydayPct = 55f;
-        const float EverydayRate = 3f, FullRate = 46f;
+        const float EverydayRate = 3f, FullRate = 26f;
 
         ParticleSystem[] streams = new ParticleSystem[0];
 
@@ -44,12 +44,12 @@ namespace DeviceChain.Towerpulse.Visuals
                 var main = ps.main;
                 main.startLifetime = new ParticleSystem.MinMaxCurve(1.5f, 2.3f);
                 main.startSpeed = new ParticleSystem.MinMaxCurve(0.9f, 1.5f);
-                main.startSize = new ParticleSystem.MinMaxCurve(0.03f, 0.07f);
-                main.startColor = new Color(0.72f, 0.90f, 1f, 0.5f);
+                main.startSize = new ParticleSystem.MinMaxCurve(0.07f, 0.16f);
+                main.startColor = new Color(0.72f, 0.90f, 1f, 0.2f);
                 main.maxParticles = 160;
                 var shape = ps.shape;
                 shape.shapeType = ParticleSystemShapeType.Cone;
-                shape.angle = 24f;
+                shape.angle = 38f;
                 shape.radius = 0.2f;
                 var fade = ps.colorOverLifetime;
                 fade.enabled = true;
@@ -62,7 +62,7 @@ namespace DeviceChain.Towerpulse.Visuals
                 var r = go.GetComponent<ParticleSystemRenderer>();
                 r.sharedMaterial = material;
                 r.renderMode = ParticleSystemRenderMode.Stretch;
-                r.velocityScale = 0.32f;
+                r.velocityScale = 0.2f;
                 r.lengthScale = 1f;
                 r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                 ps.Play();

@@ -75,8 +75,11 @@ namespace DeviceChain.Towerpulse.Visuals
             catch (Exception e) { failure = e.Message; }
             if (failure != null) { Debug.LogError("[towerpulse] look: " + failure); Application.Quit(2); yield break; }
 
+            story.Ui.Hidden = true;
             foreach (var canvas in FindObjectsByType<Canvas>(FindObjectsInactive.Exclude)) canvas.enabled = false;
             story.Director.UseShots(plan);
+            // a story plan is drawn with the shared HUD, which says OFFLINE PREVIEW on every frame: for judging the words and the graph, never as a record
+            var look = plan.Story && mode != "bench" ? new StoryLook(story.Director.Camera, story, plan, true) : null;
             if (mode == "bench")
             {
                 QualitySettings.vSyncCount = 0;
@@ -112,6 +115,11 @@ namespace DeviceChain.Towerpulse.Visuals
                     double behind = plan.ModelAt(showS) - story.App.Plane.Model.TimeS;
                     if (behind > 0) story.App.AdvanceOffline(behind / story.App.Plane.Clock.Speed);
                     story.Director.Seek(showS);
+                    if (look != null)
+                    {
+                        story.StepPreview();
+                        look.Draw(showS, story.App.Plane.Model.TimeS);
+                    }
                     yield return new WaitForEndOfFrame();
                     var tex = ScreenCapture.CaptureScreenshotAsTexture();
                     var bytes = mode == "stills" ? tex.EncodeToPNG() : tex.EncodeToJPG(95);
@@ -121,6 +129,7 @@ namespace DeviceChain.Towerpulse.Visuals
                 }
                 Debug.Log("[towerpulse] look: " + shot.Id + ": " + count + " frame(s)");
             }
+            if (look != null) { Debug.Log("[towerpulse] look: text drawn: " + string.Join(" | ", look.AllDrawn())); look.Dispose(); }
             Debug.Log("[towerpulse] look: done, " + plan.Shots.Count + " shots in " + outDir);
             Application.Quit(0);
         }
