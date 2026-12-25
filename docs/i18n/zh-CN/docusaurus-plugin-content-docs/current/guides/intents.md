@@ -4,17 +4,17 @@ title: 读取和更改意图
 
 # 读取和更改意图
 
-使用 `dcctl intent list`、`get TOKEN` 和 `versions TOKEN` 读取意图，使用 `create`、`edit`、`publish`、`rollback`、`suspend`、`resume` 和 `retire` 更改意图。意图通过 GraphQL 和 `dcctl` 管理，仅限命令行（command line only）。这些命令需要启用自动化区域。此版本中的意图只观察并报告将会进行的更改，不会写入设备。已发布的意图会被评估，其将会进行的更改以[状态、计划和影子报告](#shadow-evaluation)的形式提供。要运行它们所在的区域，参见[运行自动化区域](../deployment/automation-area.md)。
+使用 `dcctl intent list`、`get TOKEN` 和 `versions TOKEN` 读取意图，使用 `create`、`edit`、`publish`、`rollback`、`suspend`、`resume` 和 `retire` 更改意图。意图通过 GraphQL 和 `dcctl` 管理，仅限命令行（command line only）。这些命令需要启用自动化区域。意图会观察并报告将会进行的更改。一项默认关闭的预览功能允许租户管理员让[一个已批准的意图执行](#acting-intents)。已发布的意图会被评估，其将会进行的更改以[状态、计划和影子报告](#shadow-evaluation)的形式提供。要运行它们所在的区域，参见[运行自动化区域](../deployment/automation-area.md)。
 
 ## 意图是什么，不是什么 {#what-an-intent-is}
 
 意图声明一个已发布动态设备组的设备应当保持的配置值，例如组 `quay-lamps` 的版本 3 中 `mode` = `eco`。它与规格、已发布版本以及谁更改过它的记录一起存储。
 
-在此版本中，意图：
+意图：
 
 - 在发布时接受检查，对象是目标设备组，以及同一键和类别上的所有其他有效意图；
 - 发布后在 `SHADOW` 状态下接受评估：自动化区域读取其目标，并记录该意图将会进行的更改，但不会执行这些更改；
-- 不会写入设备，不会创建批量变更，也不会到达 `ACTIVE`；`automationInfo` 报告 `activationServed: false`；
+- 不会写入设备，除非租户管理员在[可执行意图](#acting-intents)预览功能下启动它；`automationInfo` 报告 `activationServed: true`，表示此版本具备该能力，并不表示有意图已获准执行；
 - 由人读取和更改，绝不由代理或服务令牌读取或更改。
 
 其目标是**期望记录**中的设备数量：即 DeviceChain 保存的配置，而不是设备上报的状态。
@@ -25,7 +25,7 @@ title: 读取和更改意图
 | `SHADOW` | 已发布；被观察并据此报告，不执行。 | `publish`、`rollback`，或从 `SUSPENDED` 执行 `resume`。 |
 | `SUSPENDED` | 由人停止，可附带说明。 | 从 `SHADOW` 执行 `suspend`。 |
 | `RETIRED` | 永久结束；其令牌在租户内绝不会被重用。 | `retire`。 |
-| `ACTIVE` | 将会对设备执行操作。 | 此版本中没有任何意图能到达该状态。 |
+| `ACTIVE` | 保留。 | 未使用。执行中的意图仍处于 `SHADOW`；请读取 `intentExecution` 了解它是否在执行。 |
 
 `edit` 在 `DRAFT`、`SHADOW` 和 `SUSPENDED` 中均可使用。`publish` 可从 `DRAFT` 和 `SHADOW` 执行，`rollback` 只能从 `SHADOW` 执行，两者在 `SUSPENDED` 状态下都会被拒绝并返回 `NOT_IN_STATE`：请先恢复。`retire` 可从任何尚未处于 `RETIRED` 的状态执行。
 
@@ -232,7 +232,7 @@ mutation Publish($token: String!, $digest: String!) {
 | `INVALID_WINDOW` | 影子报告的 `from` 或 `to` 不是 RFC 3339 时间戳，或者窗口的结束时间不晚于开始时间。 |
 | `WINDOW_TOO_LARGE` | 报告窗口包含该意图超过 20,000 条已记录的状态和生命周期变化。请缩短窗口。 |
 
-到达 `SHADOW` 的意图在此版本中不会对设备执行操作，`lifecycle` 也不会变为 `ACTIVE`。
+执行中的意图的 `lifecycle` 仍为 `SHADOW`。device-management 上的 `intentExecution` 会说明它是否在执行。
 
 
 关于启用该区域、它的数据库登录和消息代理检查、批量变更告警以及 `dcctl disable-area`，参阅[运行自动化区域](../deployment/automation-area.md)。参阅[命令参考](../reference/dcctl.md#dcctl-intent)和 [兼容性策略](../deployment/versioning-policy.md#compatibility-surfaces)。
@@ -249,7 +249,7 @@ mutation Publish($token: String!, $digest: String!) {
 
 ## 审核已发布的意图 {#intent-promotion-review}
 
-意图晋级审核是自动化 GraphQL 端点上的预览功能，每个租户默认关闭。使用拥有租户范围 `intent:actuation-policy` 权限的个人会话调用 `setIntentActuationPolicy(enabled: true)`。使用 `intent:read` 调用 `intentActuationPolicy` 读取策略。重新安装自动化功能区或轮换其令牌签发凭据后，需要重新开启审核。此策略仅开放审核。`activationServed` 为 false，经过审核的意图仍处于 `SHADOW`。
+意图晋级审核是自动化 GraphQL 端点上的预览功能，每个租户默认关闭。使用拥有租户范围 `intent:actuation-policy` 权限的个人会话调用 `setIntentActuationPolicy(enabled: true)`。使用 `intent:read` 调用 `intentActuationPolicy` 读取策略。重新安装自动化功能区或轮换其令牌签发凭据后，需要重新开启审核。此策略仅开放审核：已批准的意图在另行[启动](#acting-intents)之前不会更改任何内容。
 
 1. 使用租户范围的 `intent:read` 和 `device:read` 权限，对当前发布版本调用 `previewIntentActivation(token, version)`。需要近期已完成的观测，且日志涵盖同一版本和纪元下连续 24 小时的 `SHADOW` 状态。
 2. 使用具有租户范围 `intent:write` 和 `device:read` 权限的个人会话，以相同的令牌和版本调用 `requestIntentActivation`，把预览返回的 `digest` 作为 `evidenceDigest`。审核人可通过带 `approvalDigest` 的 `previewIntentActivation` 读取固定的证据。
@@ -258,3 +258,45 @@ mutation Publish($token: String!, $digest: String!) {
 每轮审核的投票窗口为 24 小时。批准有效期为七天。最后一天内，如果获批计划仍是当前计划，可使用相同摘要和 `renew: true` 调用 `requestIntentActivation`。续期需要重新投票，总有效期不得超过首次申请起 90 天。使用具有租户范围 `intent:write` 的个人会话调用 `revokeIntentApproval(token, approvalDigest)`，可撤销所有轮次。
 
 等自动化和 user-management 完成升级后，再授予策略权限或使用审核。先发布未处理的 v1.18 草稿。如果发布版本的草稿作者未知，请重新编辑并发布后再申请审核。
+
+## 允许一个已批准的意图执行 {#acting-intents}
+
+可执行意图是预览功能，默认关闭。执行中的意图通过普通的[批量变更](./bulk-changes.md)，每次在少量设备上更改与其不一致的配置键。
+
+**限制：仅适用于未[强制执行控制保持和声明](./enforcing-control-holds.md)的租户。** 租户强制执行期间，其期望配置对意图关闭。启动意图会被拒绝并返回 `DESIRED_CONFIGURATION_CLOSED`，已启动的意图不再创建批量变更，未完成的批量变更中剩余的行会以同一代码跳过。
+
+### 开启 {#acting-intents-on}
+
+1. 运维人员在 `functionalAreas.device-management.extraEnv` 中将 `DC_INTENT_EXECUTION_PREVIEW_ENABLED` 设为 `"true"`，并用 `dcctl upgrade --values` 应用。请在所有 device-management 和 automation Pod 都运行 v2.1 之后再执行此操作。
+2. 拥有租户范围 `intent:actuation-policy` 权限的人员在 device-management 端点调用 `setIntentExecutionPolicy(enabled: true)`。使用 `intentExecutionPolicy` 读取该设置。
+3. 让已发布版本完成[审核并获得批准](#intent-promotion-review)。
+4. 在 automation 端点调用 `prepareIntentExecution(token, version, approvalDigest)`。它会再次检查批准和审核人，并把条款交给 device-management。此时尚不会执行任何操作。
+5. 在 device-management 端点读取 `intentExecution(intentToken)`：确切的规格、已审核的设备数量以及批准的到期时间。
+6. 使用读取到的 `termsDigest` 调用 `startIntentExecution(intentToken, termsDigest)`。它需要 `intent:actuation-policy`、`device:write` 和 `fleet:operate` 权限、你本人的登录会话，以及五分钟内验证过的第二因素。批量变更以你的名义运行，因此如果你失去这些权限，它们会停下。
+
+### 执行限制 {#acting-intents-limits}
+
+- 每个意图同一时间只有一个批量变更，彼此至少间隔 15 分钟，最多 50 台设备，每秒一台。
+- 每台设备的更改次数不超过意图自身的每日限制。一个租户的所有意图合计最多使用其每日批量变更数的一半。
+- 当一个批量变更中十分之一的设备失败，或一半设备在一小时内没有上报时，意图会自动停止。少于 20 台设备的批量变更中，一次失败即会停止。
+- 只更改已审核的设备。设备组中出现新设备、发布新版本、批准被撤销或过期，或所有者失去访问权限时，需要重新审核。
+- 处于控制保持或声明之下的设备会被跳过；近期由人员配置过、已离开设备组或已具有该值的设备也会被跳过。每台设备在即将更改时都会再次检查。
+
+### 停止 {#acting-intents-stop}
+
+`stopIntentExecution(intentToken)` 需要 `device:write` 权限。它返回后，意图不会再更改任何设备，未完成的批量变更会被中止。`setIntentExecutionPolicy(enabled: false)` 对租户中的所有意图执行同样的操作。暂停或退役意图也会在其下一次评估时将其停止。重新打开开关不会重启任何意图：已停止的意图需要重新审核。
+
+停止后，已发送的值会保留。如需恢复，请先停止意图，然后[撤销批量变更](./bulk-changes.md#reverse)，其令牌见 `lastBulkChange`。
+
+### 为什么没有动作 {#acting-intents-waiting}
+
+| `waitingCode` 或 `stopCode` | 含义 |
+| --- | --- |
+| `WAVE_OPEN`、`WAVE_INTERVAL` | 上一个批量变更仍在等待结果，或距今不足 15 分钟。 |
+| `NOTHING_ELIGIBLE` | 目前没有既需要更改又允许更改的设备。 |
+| `TENANT_WAVE_LIMIT` | 该租户的意图已用完其一半的每日批量变更数。 |
+| `DESIRED_CONFIGURATION_CLOSED` | 该租户强制执行控制保持和声明。 |
+| `NEW_REVIEW_REQUIRED` | 设备组中有未经审核的设备。 |
+| `FAILURE_THRESHOLD`、`AMBIGUITY_THRESHOLD` | 已停止：失败或未响应的设备过多。 |
+| `APPROVAL_WITHDRAWN`、`APPROVAL_EXPIRED`、`TERMS_CHANGED` | 已停止：批准不再涵盖该意图。 |
+| `INTENT_EXECUTION_OFF`、`TENANT_EXECUTION_OFF` | 该实例或租户不允许意图执行。 |

@@ -147,7 +147,7 @@ Bulk change controls keep waiting for posts
 
 An intent initiated a bulk change
 
-**含义与处理方式.** A stored bulk change has an intent: initiator. Intents only observe the desired record and must never create bulk changes. Treat the automation pod and whoever created the bulk change as suspect. Inspect the bulk change's initiator to identify the intent, preserve the bulk change and pod logs, and investigate the creator's access. Pause any running bulk change involved and disable the automation area until the cause is understood.
+**含义与处理方式.** A stored bulk change has an intent: initiator but was not made for an intent a tenant administrator let act. Treat the automation pod and whoever created the bulk change as suspect. Inspect the bulk change's initiator to identify the intent, preserve the bulk change and pod logs, and investigate the creator's access. Pause any running bulk change involved and disable the automation area until the cause is understood.
 
 ### BulkChangesNotActivated {#bulkchangesnotactivated}
 

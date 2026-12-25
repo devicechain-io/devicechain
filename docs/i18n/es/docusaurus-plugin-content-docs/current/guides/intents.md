@@ -4,17 +4,17 @@ title: Consultar y cambiar intenciones
 
 # Consultar y cambiar intenciones
 
-Consulta intenciones con `dcctl intent list`, `get TOKEN` y `versions TOKEN`, y cámbialas con `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`. Las intenciones se gestionan mediante GraphQL y `dcctl`, solo por línea de comandos (command line only). Estos comandos requieren que el área de automatización esté habilitada. Las intenciones observan e informan de lo que cambiarían; en esta entrega no escriben en los dispositivos. Una intención publicada se evalúa, y lo que cambiaría se ofrece como su [estado, planes e informe de sombra](#shadow-evaluation). Para operar el área en la que viven, consulta [Operar el área de automatización](../deployment/automation-area.md).
+Consulta intenciones con `dcctl intent list`, `get TOKEN` y `versions TOKEN`, y cámbialas con `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`. Las intenciones se gestionan mediante GraphQL y `dcctl`, solo por línea de comandos (command line only). Estos comandos requieren que el área de automatización esté habilitada. Las intenciones observan e informan de lo que cambiarían. Una versión preliminar, desactivada de forma predeterminada, permite que un administrador del tenant autorice que [una intención aprobada actúe](#acting-intents). Una intención publicada se evalúa, y lo que cambiaría se ofrece como su [estado, planes e informe de sombra](#shadow-evaluation). Para operar el área en la que viven, consulta [Operar el área de automatización](../deployment/automation-area.md).
 
 ## Qué es una intención y qué no es {#what-an-intent-is}
 
 Una intención declara un valor de configuración que deben mantener los dispositivos de un grupo dinámico publicado, por ejemplo `mode` = `eco` para el grupo `quay-lamps` en la versión 3. Se almacena con su especificación, sus versiones publicadas y un registro de quién la cambió.
 
-En esta entrega, una intención:
+Una intención:
 
 - se comprueba al publicarla, frente al grupo de destino y frente a cualquier otra intención activa sobre la misma clave y clase;
 - se evalúa en `SHADOW` tras publicarse: el área de automatización lee su destino y registra lo que la intención cambiaría, sin cambiarlo;
-- no escribe en los dispositivos, no crea cambios masivos y no llega a `ACTIVE`; `automationInfo` informa `activationServed: false`;
+- no escribe en los dispositivos salvo que un administrador del tenant la inicie con la versión preliminar de [intenciones que actúan](#acting-intents); `automationInfo` informa `activationServed: true`, que indica que esta entrega puede hacerlo, no que alguna intención esté autorizada;
 - la lee y la cambia una persona, nunca un agente ni un token de servicio.
 
 Su destino es un recuento de dispositivos en el **registro deseado**: la configuración que DeviceChain conserva, no el estado que informa el dispositivo.
@@ -25,7 +25,7 @@ Su destino es un recuento de dispositivos en el **registro deseado**: la configu
 | `SHADOW` | Publicada; se observa y se informa, sin actuar. | `publish`, `rollback` o `resume` desde `SUSPENDED`. |
 | `SUSPENDED` | Detenida por una persona, con una nota opcional. | `suspend` desde `SHADOW`. |
 | `RETIRED` | Terminada para siempre; su token nunca se reutiliza en el tenant. | `retire`. |
-| `ACTIVE` | Actuaría sobre los dispositivos. | Ninguna intención puede llegar a ella en esta entrega. |
+| `ACTIVE` | Reservado. | No se usa. Una intención que actúa sigue en `SHADOW`; consulta `intentExecution` para saber si actúa. |
 
 `edit` se permite en `DRAFT`, `SHADOW` y `SUSPENDED`. `publish` funciona desde `DRAFT` y `SHADOW`, `rollback` solo desde `SHADOW`, y ambos se rechazan con `NOT_IN_STATE` desde `SUSPENDED`: reanuda primero. `retire` funciona desde cualquier estado que no sea ya `RETIRED`.
 
@@ -243,7 +243,7 @@ Dos intenciones activas no pueden mantener la misma clave de configuración con 
 | `INVALID_WINDOW` | El `from` o el `to` de un informe de sombra no es una marca de tiempo RFC 3339, o la ventana no termina después de empezar. |
 | `WINDOW_TOO_LARGE` | La ventana del informe contiene más de 20 000 cambios de estado y de ciclo de vida registrados de la intención. Pide una ventana más corta. |
 
-Una intención que llega a `SHADOW` no actúa sobre los dispositivos en esta entrega, y `lifecycle` nunca pasa a `ACTIVE`.
+`lifecycle` sigue en `SHADOW` para una intención que actúa. `intentExecution`, en device-management, indica si lo hace.
 
 
 Consulta [Operar el área de automatización](../deployment/automation-area.md) para habilitar el área, su inicio de sesión de base de datos y su comprobación del broker, la alerta de cambios masivos y `dcctl disable-area`. Consulta la [referencia de comandos](../reference/dcctl.md#dcctl-intent) y la [política de compatibilidad](../deployment/versioning-policy.md#compatibility-surfaces).
@@ -260,7 +260,7 @@ El feed muestra cambios en el ciclo de vida, el estado de evaluación y la habil
 
 ## Revisar una intención publicada {#intent-promotion-review}
 
-La revisión de promoción está en vista previa en el endpoint GraphQL de automatización. Está desactivada de forma predeterminada para cada inquilino. Usa una sesión personal con `intent:actuation-policy` en todo el inquilino para llamar a `setIntentActuationPolicy(enabled: true)`. Consulta la política con `intentActuationPolicy` y `intent:read`. Vuelve a habilitar la revisión después de reinstalar el área de automatización o rotar su credencial de emisión. La política solo habilita la revisión. `activationServed` es falso y las intenciones revisadas siguen en `SHADOW`.
+La revisión de promoción está en vista previa en el endpoint GraphQL de automatización. Está desactivada de forma predeterminada para cada inquilino. Usa una sesión personal con `intent:actuation-policy` en todo el inquilino para llamar a `setIntentActuationPolicy(enabled: true)`. Consulta la política con `intentActuationPolicy` y `intent:read`. Vuelve a habilitar la revisión después de reinstalar el área de automatización o rotar su credencial de emisión. La política solo habilita la revisión: una intención aprobada no cambia nada hasta que además se [inicia](#acting-intents).
 
 1. Con `intent:read` y `device:read` en todo el inquilino, llama a `previewIntentActivation(token, version)` para la publicación vigente. Se necesita una observación reciente y completada y un diario que cubra 24 horas continuas en `SHADOW` con la misma versión y época.
 2. Desde una sesión personal con `intent:write` y `device:read` en todo el inquilino, pasa el `digest` de la vista previa como `evidenceDigest` a `requestIntentActivation` con el mismo token y versión. Los revisores pueden leer la evidencia fijada con `previewIntentActivation` y `approvalDigest`.
@@ -269,3 +269,45 @@ La revisión de promoción está en vista previa en el endpoint GraphQL de autom
 Cada ronda de revisión da 24 horas para votar. La aprobación dura siete días. Durante su último día, usa `requestIntentActivation` con `renew: true` y el mismo digest mientras el plan aprobado siga vigente. La renovación requiere votos nuevos y no puede prolongar la aprobación más allá de 90 días desde la solicitud original. Con una sesión personal con `intent:write` en todo el inquilino, usa `revokeIntentApproval(token, approvalDigest)` para revocar todas las rondas.
 
 Espera a que automatización y user-management terminen de actualizarse antes de conceder el permiso de política o usar la revisión. Publica primero los borradores pendientes de v1.18. Si se desconocen los autores del borrador de una publicación, haz una nueva edición y vuelve a publicar antes de solicitar la revisión.
+
+## Permitir que una intención aprobada actúe {#acting-intents}
+
+Las intenciones que actúan son una versión preliminar y están desactivadas de forma predeterminada. Una intención que actúa cambia su clave de configuración en los dispositivos que difieren de ella, mediante [cambios masivos](./bulk-changes.md) ordinarios, unos pocos dispositivos cada vez.
+
+**Límite: solo funciona en un tenant que no [aplica las retenciones de control y las reclamaciones](./enforcing-control-holds.md).** Mientras un tenant las aplica, su configuración deseada está cerrada a las intenciones. Iniciar una se rechaza con `DESIRED_CONFIGURATION_CLOSED`, una ya iniciada no crea más cambios masivos y las líneas pendientes de uno abierto se omiten con el mismo código.
+
+### Activarlo {#acting-intents-on}
+
+1. El operador establece `DC_INTENT_EXECUTION_PREVIEW_ENABLED` en `"true"` en `functionalAreas.device-management.extraEnv` y lo aplica con `dcctl upgrade --values`. Hazlo solo cuando todos los pods de device-management y automation ejecuten v2.1.
+2. Una persona con `intent:actuation-policy` en todo el tenant llama a `setIntentExecutionPolicy(enabled: true)` en el endpoint de device-management. `intentExecutionPolicy` lo consulta.
+3. Haz que la versión publicada se [revise y apruebe](#intent-promotion-review).
+4. Llama a `prepareIntentExecution(token, version, approvalDigest)` en el endpoint de automation. Vuelve a comprobar la aprobación y a los revisores y entrega los términos a device-management. Todavía no actúa nada.
+5. Lee `intentExecution(intentToken)` en el endpoint de device-management: la especificación exacta, el número de dispositivos revisados y cuándo termina la aprobación.
+6. Llama a `startIntentExecution(intentToken, termsDigest)` con el `termsDigest` que leíste. Requiere `intent:actuation-policy`, `device:write` y `fleet:operate`, tu propia sesión y un segundo factor verificado en los últimos cinco minutos. Los cambios masivos se ejecutan en tu nombre, así que se detienen si pierdes esos permisos.
+
+### Qué la limita {#acting-intents-limits}
+
+- Un cambio masivo a la vez por intención, con al menos 15 minutos entre ellos, para 50 dispositivos como máximo y a un dispositivo por segundo.
+- Ningún dispositivo se cambia más veces que el límite diario de la propia intención. Todas las intenciones de un tenant usan juntas como máximo la mitad de sus cambios masivos diarios.
+- Se detiene sola cuando falla uno de cada diez dispositivos de un cambio masivo, o cuando la mitad no informa en una hora. Un solo fallo basta en un cambio masivo de menos de 20 dispositivos.
+- Solo se cambian los dispositivos revisados. Un dispositivo nuevo en el grupo, una nueva versión publicada, una aprobación revocada o caducada, o un propietario que perdió el acceso requieren una nueva revisión.
+- Se omite un dispositivo con una retención o una reclamación, y también el que una persona configuró hace poco, el que salió del grupo o el que ya tiene el valor. Cada dispositivo se comprueba de nuevo justo antes de cambiarlo.
+
+### Detenerla {#acting-intents-stop}
+
+`stopIntentExecution(intentToken)` requiere `device:write`. Cuando responde, la intención no cambia ningún dispositivo más y su cambio masivo abierto se cancela. `setIntentExecutionPolicy(enabled: false)` hace lo mismo con todas las intenciones del tenant. Suspender o retirar la intención también la detiene, en su siguiente evaluación. Volver a activar un interruptor no reinicia nada: una intención detenida necesita una nueva revisión.
+
+Detenerla conserva los valores ya enviados. Para restaurarlos, detén primero la intención y después [revierte el cambio masivo](./bulk-changes.md#reverse) que indica `lastBulkChange`.
+
+### Por qué no ocurre nada {#acting-intents-waiting}
+
+| `waitingCode` o `stopCode` | Significado |
+| --- | --- |
+| `WAVE_OPEN`, `WAVE_INTERVAL` | El último cambio masivo aún recoge respuestas, o se hizo hace menos de 15 minutos. |
+| `NOTHING_ELIGIBLE` | Ningún dispositivo necesita el cambio y puede recibirlo ahora. |
+| `TENANT_WAVE_LIMIT` | Las intenciones del tenant usaron su mitad de los cambios masivos diarios. |
+| `DESIRED_CONFIGURATION_CLOSED` | El tenant aplica las retenciones de control y las reclamaciones. |
+| `NEW_REVIEW_REQUIRED` | El grupo contiene un dispositivo que nadie revisó. |
+| `FAILURE_THRESHOLD`, `AMBIGUITY_THRESHOLD` | Detenida: fallaron demasiados dispositivos, o no respondieron. |
+| `APPROVAL_WITHDRAWN`, `APPROVAL_EXPIRED`, `TERMS_CHANGED` | Detenida: la aprobación ya no cubre la intención. |
+| `INTENT_EXECUTION_OFF`, `TENANT_EXECUTION_OFF` | La instancia o el tenant no permite intenciones que actúen. |

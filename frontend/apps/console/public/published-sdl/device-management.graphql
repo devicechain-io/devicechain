@@ -8109,6 +8109,20 @@ type Query {
         """The second published group version."""
         b: IntentSeamTargetInput!
     ): GroupTargetsIntersection!
+    """
+    Preview: may change in a minor release. One intent's permission to change devices: the reviewed terms,
+    who let it act, its latest bulk change and why it is waiting or stopped. Null when no reviewed terms
+    were ever offered. Requires device:read.
+    """
+    intentExecution(
+        """The intent's token."""
+        intentToken: String!
+    ): IntentExecution
+    """
+    Preview: may change in a minor release. Whether intents may change devices in this tenant. Off until a
+    tenant administrator turns it on. Requires device:read.
+    """
+    intentExecutionPolicy: IntentExecutionPolicy!
     """Preview. Automation service only. Recompute a hypothetical wave without reserving or writing anything."""
     previewIntentExecution(
         """Published terms and complete reviewed membership."""
@@ -9293,6 +9307,55 @@ The writes of the tenant data plane. A field's description names the authority i
 applies to the caller's tenant only.
 """
 type Mutation {
+    """
+    Preview: may change in a minor release. Allows or forbids intents to change devices in this tenant.
+    Forbidding it stops every acting intent, and allowing it again restarts none. Refused with
+    INTENT_EXECUTION_OFF while the operator has not enabled acting intents on this instance. Requires
+    intent:actuation-policy.
+    """
+    setIntentExecutionPolicy(
+        """True to allow, false to forbid and stop."""
+        enabled: Boolean!
+    ): IntentExecutionPolicy!
+    """
+    Preview: may change in a minor release. Lets one intent change devices under exactly the terms the
+    caller reviewed. Its bulk changes run on behalf of the caller, who must keep device:write and
+    fleet:operate. Refusals carry extensions.code: INTENT_EXECUTION_OFF, TENANT_EXECUTION_OFF,
+    TERMS_CHANGED (read the terms again), APPROVAL_EXPIRED, ILLEGAL_STATE, and
+    DESIRED_CONFIGURATION_CLOSED while this tenant enforces claims. Requires intent:actuation-policy,
+    device:write, fleet:operate, a person's own sign-in and a second factor verified within five minutes.
+    """
+    startIntentExecution(
+        """The intent's token."""
+        intentToken: String!
+        """The termsDigest read from intentExecution."""
+        termsDigest: String!
+    ): IntentExecution!
+    """
+    Preview: may change in a minor release. Stops one intent. When this returns, the intent changes no
+    further device: its open bulk change is aborted. Values already sent stay; reverse the bulk change
+    to undo them. The same approval cannot start the intent again. Requires device:write.
+    """
+    stopIntentExecution(
+        """The intent's token."""
+        intentToken: String!
+    ): IntentExecution!
+    """
+    Preview. Automation service only. Offers the terms of a finished review, which a person may then
+    start. It changes no device and lets nothing act.
+    """
+    offerIntentExecution(
+        """The reviewed terms."""
+        input: IntentExecutionOfferInput!
+    ): IntentExecution!
+    """
+    Preview. Automation service only. Asks for the next bulk change of an acting intent. The caller
+    confers no authority: the stored terms, the person who started them and every safety limit decide.
+    """
+    runIntentWave(
+        """The approval the caller has just confirmed."""
+        input: IntentWaveInput!
+    ): IntentWaveResult!
     """
     (Preview: may change in a minor release.) Submit for review without changing alarms. Requires
     alarm:read and alarm:propose-delegated-ack. An identical retry returns the same receipt.
@@ -11240,6 +11303,110 @@ input IntentExecutionIdentityInput {
   deviceId: String!
   """Device token paired with this ID."""
   token: String!
+}
+
+"""Preview. Whether intents may change devices in this tenant."""
+type IntentExecutionPolicy {
+    """Whether the operator enabled acting intents on this instance."""
+    available: Boolean!
+    """Whether this tenant allows them."""
+    enabled: Boolean!
+    """When a tenant administrator last changed it."""
+    changedAt: String
+    """Who last changed it."""
+    changedBy: String
+}
+
+"""Preview. One intent's permission to change devices, and what it has done with it."""
+type IntentExecution {
+    """The intent's token."""
+    intentToken: String!
+    """The published version the terms cover."""
+    version: Int!
+    """OFFERED (waiting for a person to start it), ACTIVE or STOPPED. Open vocabulary."""
+    state: String!
+    """Why it stopped. Open vocabulary."""
+    stopCode: String
+    """The digest of the exact terms. Pass it to startIntentExecution."""
+    termsDigest: String!
+    """The digest of the review these terms come from."""
+    approvalDigest: String!
+    """The review round."""
+    approvalRound: Int!
+    """The published intent as reviewed: target group and version, setting, value and limits, as JSON."""
+    spec: String!
+    """How many reviewed devices it may change. Zero once it has stopped."""
+    reviewedDevices: Int!
+    """When the approval ends."""
+    expiresAt: String!
+    """When the terms were offered."""
+    offeredAt: String!
+    """Who let the intent act. Its bulk changes run on behalf of this person."""
+    startedBy: String
+    """When it was started."""
+    startedAt: String
+    """Who stopped it. Null when it stopped by itself."""
+    stoppedBy: String
+    """When it stopped."""
+    stoppedAt: String
+    """The token of its latest bulk change."""
+    lastBulkChange: String
+    """When its latest bulk change was made."""
+    lastBulkChangeAt: String
+    """Why the latest evaluation made no bulk change. Null when it made one. Open vocabulary."""
+    waitingCode: String
+}
+
+"""Preview. The terms of a finished review. Automation service only."""
+input IntentExecutionOfferInput {
+    """The intent's id, in decimal."""
+    intentId: String!
+    """The intent's token."""
+    intentToken: String!
+    """The published version."""
+    version: Int!
+    """The intent's epoch, in decimal."""
+    epoch: String!
+    """The compiler build the version was published with."""
+    compilerBuild: String!
+    """The canonical spec."""
+    spec: String!
+    """The spec's digest."""
+    specDigest: String!
+    """The review's digest."""
+    approvalDigest: String!
+    """The review round."""
+    approvalRound: Int!
+    """When the approval ends."""
+    expiresAt: String!
+    """The reviewed device ids as an encoded member set, in base64."""
+    members: String!
+}
+
+"""Preview. The approval the automation service has just confirmed. Automation service only."""
+input IntentWaveInput {
+    """The intent's id, in decimal."""
+    intentId: String!
+    """The intent's token."""
+    intentToken: String!
+    """The published version."""
+    version: Int!
+    """The intent's epoch, in decimal."""
+    epoch: String!
+    """The spec's digest."""
+    specDigest: String!
+    """The review's digest."""
+    approvalDigest: String!
+    """The review round."""
+    approvalRound: Int!
+    """Whether the approval still stands. False stops the intent."""
+    standing: Boolean!
+}
+
+"""Preview. The answer to a request for the next bulk change."""
+type IntentWaveResult {
+    """Why none was made. Null when one was."""
+    code: String
 }
 
 """Preview. A hypothetical single-key SHARED config.set. This conveys no execution authority."""

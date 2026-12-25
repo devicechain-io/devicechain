@@ -4,7 +4,7 @@ title: Operar el área de automatización
 
 # Operar el área de automatización
 
-El área de automatización contiene las [intenciones declaradas](../guides/intents.md): cada una nombra un valor de configuración que debe mantener un grupo publicado de dispositivos. En esta entrega una intención se observa y se informa sobre ella, y el área no escribe en los dispositivos. Esta página es para quien opera la instancia: cómo activar el área, qué necesita, cómo comprobar sus controles de seguridad, qué significa la alerta de cambios masivos y cómo apagar y volver a encender el área.
+El área de automatización contiene las [intenciones declaradas](../guides/intents.md): cada una nombra un valor de configuración que debe mantener un grupo publicado de dispositivos. Una intención se observa y se informa sobre ella, y el área en sí no escribe en los dispositivos. Esta página es para quien opera la instancia: cómo activar el área, qué necesita, cómo comprobar sus controles de seguridad, qué significa la alerta de cambios masivos y cómo apagar y volver a encender el área.
 
 Los recuentos de deriva en sombra comparan la intención con los registros deseados de DeviceChain. Usa `dcctl intent counts TOKEN` o `intentConfigurationCounts` para ver recuentos basados tanto en los registros deseados como en los últimos informes aceptados de los dispositivos. Usa `dcctl intent status TOKEN --watch` o `intentEvents` para seguir los cambios del ciclo de vida y de la evaluación.
 
@@ -14,8 +14,8 @@ El campo `automationInfo.limits.maxDevicesPerIntent` indica el límite de admisi
 
 - Almacena intenciones, sus borradores y sus versiones publicadas, y comprueba una intención con device-management cuando se publica.
 - Evalúa cada intención publicada en `SHADOW`: cada 15 segundos, cada pod lee de device-management los destinos de las intenciones que toca evaluar, como máximo dos a la vez, y registra lo que cambiaría cada intención en la propia base de datos del área. La [guía de intenciones](../guides/intents.md#shadow-evaluation) describe el estado, los planes y el informe de sombra que ofrece. Un pod que no puede demostrar que el broker rechaza a un cliente anónimo no evalúa nada hasta que puede. El chart incluye cinco alertas de automatización cuando están habilitadas las alertas. La [guía de alertas](./alert-runbook.md) describe `AutomationBrokerAcceptedAnonymousClient`, `IntentReconcilerBoundaryNotHeld`, `IntentEvaluationClaimsLost`, `IntentEvaluationsStalled` e [`IntentReconcilerBacklogged`](./alert-runbook.md#intentreconcilerbacklogged).
-- No escribe en los dispositivos. Una intención publicada queda en `SHADOW` y ninguna llega a `ACTIVE`. `automationInfo` informa `activationServed: false`.
-- No crea cambios masivos. La [alerta de más abajo](#canary) existe para avisar de inmediato si alguno lleva el nombre de una intención.
+- No escribe en los dispositivos ni crea cambios masivos. Una intención publicada queda en `SHADOW`. Cuando un administrador del tenant permite que [una intención aprobada actúe](../guides/intents.md#acting-intents), una versión preliminar desactivada de forma predeterminada, esta área solicita cada siguiente cambio masivo a device-management, que es quien decide. Solo funciona en un tenant que no aplica las retenciones de control y las reclamaciones.
+- La [alerta de más abajo](#canary) avisa de inmediato si un cambio masivo lleva el nombre de una intención sin ese permiso.
 - Se gestiona mediante GraphQL y `dcctl intent`, y no desde la consola.
 
 ## Activar el área {#enable}
@@ -72,7 +72,7 @@ Cada comprobación se cuenta en `devicechain_automation_broker_probe_total`, eti
 
 ## La alerta de cambios masivos {#canary}
 
-Las intenciones solo observan el registro deseado, así que ningún cambio masivo debería llevar nunca su nombre. device-management cuenta los cambios masivos almacenados cuyo iniciador empieza por `intent:`, en cualquier estado de ejecución y en todos los tenants, en `devicechain_devicemanagement_bulk_change_intent_initiated`. La alerta crítica `BulkChangesIntentInitiated` se activa de inmediato cuando el recuento es mayor que cero. Requiere las reglas de alerta del chart (`metrics.enabled` y `metrics.alerts`).
+Un cambio masivo solo puede llevar el nombre de una intención si device-management lo creó para una [intención que actúa](../guides/intents.md#acting-intents). device-management cuenta los demás cambios masivos almacenados cuyo iniciador empieza por `intent:`, en cualquier estado de ejecución y en todos los tenants, en `devicechain_devicemanagement_bulk_change_intent_initiated`. La alerta crítica `BulkChangesIntentInitiated` se activa de inmediato cuando el recuento es mayor que cero. Requiere las reglas de alerta del chart (`metrics.enabled` y `metrics.alerts`).
 
 Trata una alerta activa como un evento de seguridad, no como ruido:
 
@@ -105,4 +105,4 @@ Consulta [Quitar un área de nuevo](./bootstrap.md#disable-area) para el comport
 
 ## Qué no hay en esta entrega {#not-in-this-release}
 
-Nada en esta entrega actúa sobre un dispositivo: una intención se almacena, se comprueba al publicarse y se evalúa en `SHADOW`. Informa recuentos de deriva a partir del registro deseado, pero no escribe en los dispositivos y no llega a `ACTIVE`.
+Una intención no puede enviar comandos, no puede actuar en un tenant que aplica las retenciones de control y las reclamaciones y no puede actuar sin que una persona la inicie tras una revisión. `ACTIVE` no se usa.

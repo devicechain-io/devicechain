@@ -4,7 +4,7 @@ title: 运行自动化区域
 
 # 运行自动化区域
 
-自动化区域保存[声明式意图](../guides/intents.md)：每个意图指明一个已发布设备组应当保持的配置值。在此版本中，意图只会被观察并据此报告，该区域不会写入设备。本页面向运维实例的人员：如何启用该区域、它需要什么、如何检查它的安全控制、批量变更告警意味着什么，以及如何关闭并重新开启该区域。
+自动化区域保存[声明式意图](../guides/intents.md)：每个意图指明一个已发布设备组应当保持的配置值。意图会被观察并据此报告，该区域本身不会写入设备。本页面向运维实例的人员：如何启用该区域、它需要什么、如何检查它的安全控制、批量变更告警意味着什么，以及如何关闭并重新开启该区域。
 
 影子偏差计数将意图与 DeviceChain 的期望记录进行比较。使用 `dcctl intent counts TOKEN` 或 `intentConfigurationCounts` 可以查看同时基于期望记录和设备最近一次被接受的上报的计数。使用 `dcctl intent status TOKEN --watch` 或 `intentEvents` 可以跟踪生命周期和评估的变化。
 
@@ -14,8 +14,8 @@ title: 运行自动化区域
 
 - 它存储意图、意图的草稿规格和已发布版本，并在发布时向 device-management 检查意图。
 - 它在 `SHADOW` 状态下评估每个已发布的意图：每个 Pod 每 15 秒从 device-management 读取到期意图的目标，同时最多两个，并把每个意图将会进行的更改记录在该区域自己的数据库中。[意图指南](../guides/intents.md#shadow-evaluation)介绍了它提供的状态、计划和影子报告。无法证明代理会拒绝匿名客户端的 Pod 在能够证明之前不会评估任何意图。启用告警后，Chart 会提供五条自动化告警。[告警手册](./alert-runbook.md)涵盖 `AutomationBrokerAcceptedAnonymousClient`、`IntentReconcilerBoundaryNotHeld`、`IntentEvaluationClaimsLost`、`IntentEvaluationsStalled` 和 [`IntentReconcilerBacklogged`](./alert-runbook.md#intentreconcilerbacklogged)。
-- 它不会写入设备。已发布的意图处于 `SHADOW`，没有任何意图会到达 `ACTIVE`。`automationInfo` 报告 `activationServed: false`。
-- 它不会创建批量变更。[下文的告警](#canary)的作用，是在有批量变更带有意图名称时立即通知你。
+- 它不会写入设备，也不会创建批量变更。已发布的意图处于 `SHADOW`。当租户管理员允许[一个已批准的意图执行](../guides/intents.md#acting-intents)（预览功能，默认关闭）时，该区域会向 device-management 请求每个后续批量变更，由 device-management 决定。这仅适用于未强制执行控制保持和声明的租户。
+- [下文的告警](#canary)会在批量变更未经该许可却带有意图名称时立即通知你。
 - 它通过 GraphQL 和 `dcctl intent` 管理，而不是通过控制台。
 
 ## 启用该区域 {#enable}
@@ -72,7 +72,7 @@ kubectl -n dci-my-instance logs job/my-instance-automation-migrate
 
 ## 批量变更告警 {#canary}
 
-意图只观察期望记录，因此不应有任何批量变更带有意图的名称。device-management 在 `devicechain_devicemanagement_bulk_change_intent_initiated` 中统计所有租户、任何调度状态下发起者以 `intent:` 开头的已存储批量变更。当计数大于零时，严重告警 `BulkChangesIntentInitiated` 会立即触发。它依赖 chart 的告警规则（`metrics.enabled` 和 `metrics.alerts`）。
+只有 device-management 为[执行中的意图](../guides/intents.md#acting-intents)创建的批量变更才可以带有意图的名称。device-management 在 `devicechain_devicemanagement_bulk_change_intent_initiated` 中统计所有租户、任何调度状态下发起者以 `intent:` 开头的其他已存储批量变更。当计数大于零时，严重告警 `BulkChangesIntentInitiated` 会立即触发。它依赖 chart 的告警规则（`metrics.enabled` 和 `metrics.alerts`）。
 
 请把触发的告警当作安全事件，而不是噪音：
 
@@ -105,4 +105,4 @@ dcctl disable-area local my-instance automation
 
 ## 此版本中没有的内容 {#not-in-this-release}
 
-此版本中没有任何内容会对设备执行操作：意图被存储，在发布时接受检查，并在 `SHADOW` 状态下接受评估。它会按期望记录报告漂移计数，但不会写入设备，也不会到达 `ACTIVE`。
+意图不能发送命令，不能在强制执行控制保持和声明的租户中执行，也不能在未经审核并由人员启动的情况下执行。`ACTIVE` 未使用。

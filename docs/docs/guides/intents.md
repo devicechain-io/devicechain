@@ -4,17 +4,17 @@ title: Read and change intents
 
 # Read and change intents
 
-Read intents with `dcctl intent list`, `get TOKEN` and `versions TOKEN`, and change them with `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`. Intents are managed through GraphQL and `dcctl`, command line only. These commands require the automation area to be enabled. Intents observe and report what they would change; in this release they do not write to devices. A published intent is evaluated, and what it would change is served as its [status, plans and shadow report](#shadow-evaluation). To run the area they live in, see [Running the automation area](../deployment/automation-area.md).
+Read intents with `dcctl intent list`, `get TOKEN` and `versions TOKEN`, and change them with `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`. Intents are managed through GraphQL and `dcctl`, command line only. These commands require the automation area to be enabled. Intents observe and report what they would change. A Preview, off by default, lets a tenant administrator allow [one approved intent to act](#acting-intents). A published intent is evaluated, and what it would change is served as its [status, plans and shadow report](#shadow-evaluation). To run the area they live in, see [Running the automation area](../deployment/automation-area.md).
 
 ## What an intent is, and is not {#what-an-intent-is}
 
 An intent declares one configuration value that the devices of a published dynamic group should hold, for example `mode` = `eco` for the group `quay-lamps` at version 3. It is stored with the spec, its published versions and a record of who changed it.
 
-In this release an intent:
+An intent:
 
 - is checked when you publish it, against the target group and against every other live intent on the same key and class;
 - is evaluated in `SHADOW` after publishing: the automation area reads its target and records what the intent would change, without changing it;
-- does not write to devices, does not create bulk changes, and does not reach `ACTIVE`; `automationInfo` reports `activationServed: false`;
+- does not write to devices unless a tenant administrator starts it under the [acting intents](#acting-intents) Preview; `automationInfo` reports `activationServed: true`, which says that this release can do it, not that any intent may;
 - is read and changed by a person, never by an agent or a service token.
 
 Its target is a count of devices in the **desired record**: the configuration DeviceChain holds, not the device's reported state.
@@ -25,7 +25,7 @@ Its target is a count of devices in the **desired record**: the configuration De
 | `SHADOW` | Published; observed and reported on, not acted on. | `publish`, `rollback`, or `resume` from `SUSPENDED`. |
 | `SUSPENDED` | Stopped by a person, with an optional note. | `suspend` from `SHADOW`. |
 | `RETIRED` | Ended for good; its token is never reused in the tenant. | `retire`. |
-| `ACTIVE` | Would act on devices. | No intent can reach it in this release. |
+| `ACTIVE` | Reserved. | Not used. An acting intent stays in `SHADOW`; read `intentExecution` to see whether it acts. |
 
 `edit` is allowed in `DRAFT`, `SHADOW` and `SUSPENDED`. `publish` works from `DRAFT` and `SHADOW`, `rollback` from `SHADOW` only, and both are refused `NOT_IN_STATE` from `SUSPENDED`: resume first. `retire` works from any state that is not already `RETIRED`.
 
@@ -239,7 +239,7 @@ Two live intents may not hold the same configuration key on the same class for a
 | `INVALID_WINDOW` | A shadow report's `from` or `to` is not an RFC 3339 timestamp, or the window does not end after it begins. |
 | `WINDOW_TOO_LARGE` | The report's window holds more than 20,000 of the intent's recorded status and lifecycle changes. Ask for a shorter window. |
 
-An intent that reaches `SHADOW` is not acting on devices in this release, and `lifecycle` never becomes `ACTIVE`.
+`lifecycle` stays `SHADOW` for an intent that acts. `intentExecution` on device-management says whether it does.
 
 
 See [Running the automation area](../deployment/automation-area.md) for enabling the area, its database login and broker check, the bulk-change alert, and `dcctl disable-area`. See the [command reference](../reference/dcctl.md#dcctl-intent) and [compatibility policy](../deployment/versioning-policy.md#compatibility-surfaces).
@@ -256,7 +256,7 @@ The feed reports lifecycle, evaluation status, and owner-standing changes. It re
 
 ## Review a published intent {#intent-promotion-review}
 
-Promotion review is a Preview on the automation GraphQL endpoint. It is off for each tenant by default. Use a personal, tenant-wide session with `intent:actuation-policy` to call `setIntentActuationPolicy(enabled: true)`. Read the policy with `intentActuationPolicy` and `intent:read`. Re-enable review after reinstalling the automation area or rotating its mint credential. The policy allows review only. `activationServed` is false and reviewed intents stay in `SHADOW`.
+Promotion review is a Preview on the automation GraphQL endpoint. It is off for each tenant by default. Use a personal, tenant-wide session with `intent:actuation-policy` to call `setIntentActuationPolicy(enabled: true)`. Read the policy with `intentActuationPolicy` and `intent:read`. Re-enable review after reinstalling the automation area or rotating its mint credential. The policy allows review only: an approved intent changes nothing until it is also [started](#acting-intents).
 
 1. With tenant-wide `intent:read` and `device:read`, call `previewIntentActivation(token, version)` for the current publication. It needs a fresh completed observation and a journal covering 24 continuous hours in `SHADOW` on the same version and epoch.
 2. With a personal, tenant-wide session with `intent:write` and `device:read`, pass the preview's `digest` as `evidenceDigest` to `requestIntentActivation` with the same token and version. Reviewers can read the pinned evidence using `previewIntentActivation` with `approvalDigest`.
@@ -265,3 +265,45 @@ Promotion review is a Preview on the automation GraphQL endpoint. It is off for 
 The review round allows 24 hours for votes. Approval lasts seven days. During its final day, use `requestIntentActivation` with `renew: true` and the same digest while the approved plan is still current. Renewal needs new votes and cannot extend approval beyond 90 days from the original request. With personal, tenant-wide `intent:write`, use `revokeIntentApproval(token, approvalDigest)` to revoke all rounds.
 
 Wait for automation and user-management to finish upgrading before granting the policy permission or using the review. Publish outstanding v1.18 drafts first. If a publication has unknown draft authors, make a fresh edit and publish again before requesting review.
+
+## Let one approved intent act {#acting-intents}
+
+Acting intents are a Preview and off by default. An acting intent changes its configuration key on the devices that differ from it, through ordinary [bulk changes](./bulk-changes.md), a few devices at a time.
+
+**Limit: this works only in a tenant that does not [enforce control holds and claims](./enforcing-control-holds.md).** While a tenant enforces them, its desired configuration is closed to intents. Starting one is refused with `DESIRED_CONFIGURATION_CLOSED`, a started one makes no further bulk change, and the remaining lines of an open one are skipped with the same code.
+
+### Turn it on {#acting-intents-on}
+
+1. The operator sets `DC_INTENT_EXECUTION_PREVIEW_ENABLED` to `"true"` in `functionalAreas.device-management.extraEnv`, applied with `dcctl upgrade --values`. Do this only after every device-management and automation pod runs v2.1.
+2. A person with tenant-wide `intent:actuation-policy` calls `setIntentExecutionPolicy(enabled: true)` on the device-management endpoint. `intentExecutionPolicy` reads it.
+3. Have the published version [reviewed and approved](#intent-promotion-review).
+4. Call `prepareIntentExecution(token, version, approvalDigest)` on the automation endpoint. It checks the approval and the reviewers again and hands the terms to device-management. Nothing acts yet.
+5. Read `intentExecution(intentToken)` on the device-management endpoint: the exact spec, the number of reviewed devices and when the approval ends.
+6. Call `startIntentExecution(intentToken, termsDigest)` with the `termsDigest` you read. It needs `intent:actuation-policy`, `device:write` and `fleet:operate`, your own sign-in, and a second factor verified within five minutes. The bulk changes run on your behalf, so they hold if you lose those permissions.
+
+### What limits it {#acting-intents-limits}
+
+- One bulk change at a time per intent, at least 15 minutes apart, for at most 50 devices, at one device per second.
+- No device is changed more often than the intent's own daily limit. All intents of a tenant together use at most half of its daily bulk changes.
+- It stops by itself when one device in ten fails in a bulk change, or half of them do not report within an hour. One failure is enough in a bulk change of fewer than 20 devices.
+- Only reviewed devices are changed. A new device in the group, a new published version, a revoked or expired approval, or an owner who lost access needs a new review.
+- A device under a hold or a claim is skipped, and so is one that a person configured recently, that left the group, or that already has the value. Each device is checked again at the moment it would change.
+
+### Stop it {#acting-intents-stop}
+
+`stopIntentExecution(intentToken)` needs `device:write`. When it returns, the intent changes no further device, and its open bulk change is aborted. `setIntentExecutionPolicy(enabled: false)` does the same for every intent in the tenant. Suspending or retiring the intent also stops it, at its next evaluation. Turning a switch on again restarts nothing: a stopped intent needs a new review.
+
+Stopping keeps the values already sent. To put them back, stop the intent first, then [reverse the bulk change](./bulk-changes.md#reverse) named in `lastBulkChange`.
+
+### Why nothing happens {#acting-intents-waiting}
+
+| `waitingCode` or `stopCode` | Meaning |
+| --- | --- |
+| `WAVE_OPEN`, `WAVE_INTERVAL` | The last bulk change is still collecting answers, or was less than 15 minutes ago. |
+| `NOTHING_ELIGIBLE` | No device needs the change and may have it now. |
+| `TENANT_WAVE_LIMIT` | The tenant's intents used their half of the daily bulk changes. |
+| `DESIRED_CONFIGURATION_CLOSED` | The tenant enforces control holds and claims. |
+| `NEW_REVIEW_REQUIRED` | The group holds a device nobody reviewed. |
+| `FAILURE_THRESHOLD`, `AMBIGUITY_THRESHOLD` | Stopped: too many devices failed, or did not answer. |
+| `APPROVAL_WITHDRAWN`, `APPROVAL_EXPIRED`, `TERMS_CHANGED` | Stopped: the approval no longer covers the intent. |
+| `INTENT_EXECUTION_OFF`, `TENANT_EXECUTION_OFF` | The instance or the tenant does not allow acting intents. |

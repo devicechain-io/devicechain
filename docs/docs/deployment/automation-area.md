@@ -4,7 +4,7 @@ title: Running the automation area
 
 # Running the automation area
 
-The automation area holds [declared intents](../guides/intents.md): each one names a configuration value a published group of devices should hold. In this release an intent is observed and reported on, and the area does not write to devices. This page is for the person who runs the instance: how to turn the area on, what it needs, how to check its safety controls, what the bulk-change alert means, and how to turn the area off and on again.
+The automation area holds [declared intents](../guides/intents.md): each one names a configuration value a published group of devices should hold. An intent is observed and reported on, and the area itself does not write to devices. This page is for the person who runs the instance: how to turn the area on, what it needs, how to check its safety controls, what the bulk-change alert means, and how to turn the area off and on again.
 
 Shadow drift counts compare the intent with DeviceChain's desired records. Use `dcctl intent counts TOKEN` or `intentConfigurationCounts` to see counts based on both desired records and the last accepted device reports. Use `dcctl intent status TOKEN --watch` or `intentEvents` to follow lifecycle and evaluation changes.
 
@@ -14,8 +14,8 @@ The `automationInfo.limits.maxDevicesPerIntent` field reports the admission ceil
 
 - It stores intents, their draft specs and their published versions, and checks an intent against device-management when it is published.
 - It evaluates every published intent in `SHADOW`: every 15 seconds each pod reads the targets of the intents that are due from device-management, at most two at a time, and records what each intent would change in the area's own database. The [intents guide](../guides/intents.md#shadow-evaluation) describes the status, plans and shadow report it serves. A pod that cannot show the broker refuses an anonymous client evaluates nothing until it can. The chart ships five automation alerts when alerts are enabled. The [alert runbook](./alert-runbook.md) covers `AutomationBrokerAcceptedAnonymousClient`, `IntentReconcilerBoundaryNotHeld`, `IntentEvaluationClaimsLost`, `IntentEvaluationsStalled` and [`IntentReconcilerBacklogged`](./alert-runbook.md#intentreconcilerbacklogged).
-- It does not write to devices. An intent that is published sits in `SHADOW`, and no intent reaches `ACTIVE`. `automationInfo` reports `activationServed: false`.
-- It does not create bulk changes. The [alert below](#canary) exists to tell you at once if one ever carries an intent's name.
+- It does not write to devices or create bulk changes. A published intent sits in `SHADOW`. When a tenant administrator lets [one approved intent act](../guides/intents.md#acting-intents), a Preview that is off by default, this area asks device-management for each next bulk change and device-management decides. This works only in a tenant that does not enforce control holds and claims.
+- The [alert below](#canary) tells you at once if a bulk change carries an intent's name without that permission.
 - It is managed through GraphQL and `dcctl intent`, and not through the console.
 
 ## Turning the area on {#enable}
@@ -72,7 +72,7 @@ Each check is counted in `devicechain_automation_broker_probe_total`, labelled b
 
 ## The bulk-change alert {#canary}
 
-Intents only observe the desired record, so no bulk change should ever name one. device-management counts the stored bulk changes whose initiator starts with `intent:`, in any dispatch state and across all tenants, in `devicechain_devicemanagement_bulk_change_intent_initiated`. The critical `BulkChangesIntentInitiated` alert fires immediately when the count is above zero. It needs the chart's alert rules (`metrics.enabled` and `metrics.alerts`).
+A bulk change may name an intent only when device-management made it for an [acting intent](../guides/intents.md#acting-intents). device-management counts the other stored bulk changes whose initiator starts with `intent:`, in any dispatch state and across all tenants, in `devicechain_devicemanagement_bulk_change_intent_initiated`. The critical `BulkChangesIntentInitiated` alert fires immediately when the count is above zero. It needs the chart's alert rules (`metrics.enabled` and `metrics.alerts`).
 
 Treat a firing alert as a safety event, not as noise:
 
@@ -105,4 +105,4 @@ See [Taking an area out again](./bootstrap.md#disable-area) for the full behavio
 
 ## Not in this release {#not-in-this-release}
 
-Nothing in this release acts on a device: an intent is stored, checked when published, and evaluated in `SHADOW`. It reports drift counts from the desired record, but it does not write to devices and it does not reach `ACTIVE`.
+An intent cannot send commands, cannot act in a tenant that enforces control holds and claims, and cannot act without a person starting it after a review. `ACTIVE` is not used.
