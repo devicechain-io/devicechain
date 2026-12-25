@@ -19,6 +19,7 @@ func scopeAnchorsApi(t *testing.T) *Api {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	controlTables(t, db)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, db.AutoMigrate(&Device{}, &DeviceESIM{}, &EntityRelationship{}, &PendingOwnershipFact{}, &PendingEntityDeletion{}, &PendingAlarmEvent{}, &EntityRelationshipType{}, &EntityGroup{}, &EntityGroupMembership{}))
 	return NewApi(&rdb.RdbManager{Database: db})

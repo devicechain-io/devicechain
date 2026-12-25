@@ -5,6 +5,7 @@ package graphql
 
 import (
 	"context"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"strings"
 	"testing"
 
@@ -21,6 +22,7 @@ import (
 func TestAuditActorBoundOnTenantWire(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	controltest.Tables(t, db)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sqlDB.Close() })

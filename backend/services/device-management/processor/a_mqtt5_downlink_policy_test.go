@@ -11,7 +11,6 @@ import (
 
 	frontend "github.com/devicechain-io/dc-event-sources/mqtt5frontend"
 	"github.com/devicechain-io/dc-microservice/control"
-	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -20,19 +19,12 @@ import (
 	"gorm.io/gorm"
 )
 
-// migrateControlPolicy creates what the door reads to learn a tenant's control mode. The owner
-// tables hold no row here, so they need no more than the columns the read names.
+// migrateControlPolicy creates what the door reads to learn a tenant's control mode, beside the
+// control tables every fixture here is opened with. The owner tables hold no row.
 func migrateControlPolicy(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	db = db.WithContext(core.WithSystemContext(t.Context()))
-	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}, &controljournal.Policy{}, &controljournal.ActivationStage{}))
-	for _, ddl := range []string{
-		"ALTER TABLE control_admission_policies ADD COLUMN activation_epoch bigint",
-		"CREATE TABLE control_activation_identities (tenant_id text PRIMARY KEY)",
-		"CREATE TABLE control_activation_releases (tenant_id text, incarnation bigint, epoch bigint)",
-	} {
-		require.NoError(t, db.Exec(ddl).Error)
-	}
+	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}))
 }
 
 // 🔴 A listener that can enforce must still serve a tenant that stays in SHADOW. Nothing is

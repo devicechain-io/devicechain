@@ -5,6 +5,7 @@ package processor
 
 import (
 	"fmt"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -41,6 +42,7 @@ func benchResolveDB(b *testing.B) *gorm.DB {
 	if err != nil {
 		b.Fatalf("open sqlite: %v", err)
 	}
+	controltest.Tables(b, db)
 	sqldb, err := db.DB()
 	if err != nil {
 		b.Fatalf("sql db: %v", err)
