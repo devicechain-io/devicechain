@@ -86,6 +86,7 @@ backend/services/command-delivery model TestDispatchSendRightKeepsItsOriginalSta
 backend/services/command-delivery model TestDispatchSettleAfterRevocation enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestEnforcingBuildStillRefreshesShadowVerdicts enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestEnforcingFloorBatchBeyondOnePage enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestEnforcingFloorBatchClockAfterTheUpsert enforce  # its mocked floors carry no released owner; TestPostgresFloorEvidenceLapsesInTheUpsertWait covers the clock read after the upsert on the enforcing build
 backend/services/command-delivery model TestEnforcingFloorBatchFullPage enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestEnforcingFloorBatchNeedsTheTenantsOwnEvidence enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestEnforcingFloorBatchTenantContinuity enforce  # its setup writes an ENFORCE policy or stage
@@ -137,6 +138,7 @@ backend/services/command-delivery model TestSettleControlFloorFollowsTheSignedRo
 backend/services/command-delivery model TestShadowBacklogCannotSpendEnforcingVerdictTick enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestShadowSchedulerMatchesV118Overlap enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestSignedDispatchRecoverySurvivesTakeoverAndLostReplies enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestSparkplugTenantClaims enforce  # needs a released owner; TestSparkplugTenantClaimsWithAReleasedOwner runs it on the enforcing build
 backend/services/command-delivery model TestStalledQuestionCannotStarveItsTenant enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestStalledTenantsCannotStarveAVerdict enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestStampedDispatchClaims enforce  # its setup writes an ENFORCE policy or stage

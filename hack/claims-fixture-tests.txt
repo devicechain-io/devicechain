@@ -30,6 +30,7 @@ backend/services/command-delivery unit TestApplyControlOperationRequiresAuthenti
 backend/services/command-delivery unit TestApplyControlOperationRefusesAnOpenedOperationPastItsDeadline
 backend/services/command-delivery unit TestClaimsV20CDOwnerReadsBack
 backend/services/command-delivery unit TestClaimsV20CDAbortRecovery
+backend/services/command-delivery unit TestSparkplugTenantClaimsWithAReleasedOwner
 backend/services/command-delivery unit TestClaimsV20CDAbortFailsClosed
 backend/services/command-delivery unit TestClaimsV20CDDeliveryHold
 backend/services/command-delivery unit TestClaimsV20CDHoldAllowsSettlement
