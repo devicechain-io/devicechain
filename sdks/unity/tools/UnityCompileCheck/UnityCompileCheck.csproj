@@ -65,6 +65,7 @@
          root that owns them use the ugui package's Text and Image, which the reference assemblies above do not carry, so the Editor compiles those. -->
     <Compile Include="../../../../demos/towerpulse-unity/Assets/Towerpulse/Scripts/Story/**/*.cs" />
     <Compile Include="../../../../demos/towerpulse-unity/Assets/Towerpulse/Scripts/Recording/**/*.cs" />
+    <Compile Include="../../../../demos/towerpulse-unity/Assets/Towerpulse/Scripts/Visuals/RoomAir.cs" />
     <Compile Include="../../../../demos/towerpulse-unity/Assets/Towerpulse/Scripts/Visuals/CampusView.cs" />
     <Compile Include="../../../../demos/towerpulse-unity/Assets/Towerpulse/Scripts/Visuals/ShotDirector.cs" />
     <!-- The shared demo HUD's engine-free model (the caption box, chain card and alarm pin rules) is compiled here because Harborpulse's
