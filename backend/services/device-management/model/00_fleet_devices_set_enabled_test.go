@@ -113,6 +113,8 @@ func TestEnabledFleetPostAndReplay(t *testing.T) {
 	require.Equal(t, []string{off.Token}, evictions.deviceTokenEvicts)
 	require.Len(t, roster.events, 1)
 	require.True(t, roster.events[0].Disabled)
+	require.EqualValues(t, off.ID, roster.events[0].DeviceIncarnation)
+	require.Equal(t, &off.StateGeneration.Int64, roster.events[0].StateGeneration)
 	require.Empty(t, desired.snapshot())
 
 	line := e.reload(t)
@@ -156,6 +158,8 @@ func TestEnabledFleetPostAndReplay(t *testing.T) {
 	require.Zero(t, pending)
 	require.Len(t, roster.events, 2)
 	require.True(t, roster.events[1].Enabled)
+	require.EqualValues(t, enabled.ID, roster.events[1].DeviceIncarnation)
+	require.Equal(t, &enabled.StateGeneration.Int64, roster.events[1].StateGeneration)
 	require.Len(t, desired.snapshot(), 1)
 	require.Len(t, evictions.credentialEvicts, 2)
 	require.Equal(t, []string{off.Token, off.Token}, evictions.deviceTokenEvicts)

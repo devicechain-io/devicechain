@@ -9,7 +9,10 @@ import (
 	"math"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/contract"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/deviceidentity"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -122,6 +125,7 @@ func (api *Api) MarkTenantGateSynced(ctx context.Context) error {
 // SetDeviceDisabled records, for the context's tenant, whether a device is disabled, and reports
 // whether it was disabled until now. The write is an upsert on (tenant, device): the device-roster
 // fact is the only caller that knows a state, and it names the whole state on every fact.
+// Clear the pair with the unversioned write so an ordered redelivery can restore its state.
 func (api *Api) SetDeviceDisabled(ctx context.Context, deviceToken string, disabled bool) (bool, error) {
 	var prior []DeviceGate
 	if err := api.RDB.DB(ctx).Where("device_token = ?", deviceToken).Limit(1).Find(&prior).Error; err != nil {
@@ -135,12 +139,52 @@ func (api *Api) SetDeviceDisabled(ctx context.Context, deviceToken string, disab
 	row := &DeviceGate{DeviceToken: deviceToken, Disabled: disabled, UpdatedAt: now}
 	err = api.RDB.DB(ctx).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "device_token"}},
-		DoUpdates: clause.AssignmentColumns([]string{"disabled", "updated_at"}),
+		DoUpdates: clause.AssignmentColumns([]string{"disabled", "updated_at", "roster_incarnation", "roster_generation"}),
 	}).Create(row).Error
 	if err != nil {
 		return false, err
 	}
 	return wasDisabled, nil
+}
+
+// ApplyRosterFact records the device state and reports whether to resume after commit.
+func (api *Api) ApplyRosterFact(ctx context.Context, fact *contract.DeviceRosterEvent) (bool, error) {
+	if fact.DeviceIncarnation == 0 || fact.StateGeneration == nil {
+		wasDisabled, err := api.SetDeviceDisabled(ctx, fact.DeviceToken, fact.Disabled)
+		return err == nil && !fact.Disabled && (fact.Enabled || wasDisabled), err
+	}
+	if err := deviceidentity.ValidateID(fact.DeviceIncarnation); err != nil {
+		return false, err
+	}
+	incarnation, generation := int64(fact.DeviceIncarnation), *fact.StateGeneration
+	var resume bool
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		row := DeviceGate{DeviceToken: fact.DeviceToken}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+			return err
+		}
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Take(&row, "device_token = ?", fact.DeviceToken).Error; err != nil {
+			return err
+		}
+		if row.DeletedIncarnation.Valid && incarnation <= row.DeletedIncarnation.Int64 {
+			return nil
+		}
+		if row.RosterIncarnation.Valid && row.RosterGeneration.Valid {
+			prevID, prevGen := row.RosterIncarnation.Int64, row.RosterGeneration.Int64
+			if incarnation < prevID || (incarnation == prevID && generation <= prevGen) {
+				// An explicit enable can retry while this incarnation's gate is still open.
+				resume = incarnation == prevID && fact.Enabled && !fact.Disabled && !row.Disabled
+				return nil
+			}
+		}
+		resume = !fact.Disabled && (fact.Enabled || row.Disabled)
+		return tx.Model(&row).Updates(map[string]any{
+			"disabled": fact.Disabled, "roster_incarnation": incarnation, "roster_generation": generation,
+			"updated_at": rdb.WallNowExpr(tx, time.Now),
+		}).Error
+	})
+	return err == nil && resume, err
 }
 
 // DisabledAmong reports which of the named devices of the context's tenant are disabled. Devices
@@ -198,7 +242,8 @@ func (api *Api) DisabledDeviceTokens(ctx context.Context) ([]string, error) {
 // 🔴 A ROW IS ONLY CHANGED IF IT IS OLDER THAN readStarted. A device-roster fact that landed
 // while the walk was reading carries a newer truth than the list the walk is holding, and the
 // walk must not overwrite it with the older one. That is also why a row is never deleted: the
-// enabled row is the evidence that a fact already spoke.
+// enabled row is the evidence that a fact already spoke. A correction clears the pair only
+// when it changes the disabled bit, so the pair continues to describe the stored state.
 func (api *Api) ReconcileDisabled(ctx context.Context, disabled []string, readStarted time.Time) ([]string, error) {
 	now, err := api.DatabaseNow(ctx)
 	if err != nil {
@@ -220,7 +265,9 @@ func (api *Api) ReconcileDisabled(ctx context.Context, disabled []string, readSt
 		}
 		if err := api.RDB.DB(ctx).Model(&DeviceGate{}).
 			Where("device_token IN ? AND disabled = false AND updated_at < ?", chunk, readStarted).
-			Updates(map[string]any{"disabled": true, "updated_at": now}).Error; err != nil {
+			Updates(map[string]any{
+				"disabled": true, "updated_at": now, "roster_incarnation": nil, "roster_generation": nil,
+			}).Error; err != nil {
 			return nil, err
 		}
 	}
@@ -245,7 +292,9 @@ func (api *Api) ReconcileDisabled(ctx context.Context, disabled []string, readSt
 		if err := api.RDB.DB(ctx).Model(&moved).
 			Clauses(clause.Returning{Columns: []clause.Column{{Name: "device_token"}}}).
 			Where("device_token IN ? AND disabled = true AND updated_at < ?", chunk, readStarted).
-			Updates(map[string]any{"disabled": false, "updated_at": now}).Error; err != nil {
+			Updates(map[string]any{
+				"disabled": false, "updated_at": now, "roster_incarnation": nil, "roster_generation": nil,
+			}).Error; err != nil {
 			return nil, err
 		}
 		for _, row := range moved {

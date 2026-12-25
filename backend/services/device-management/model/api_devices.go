@@ -914,11 +914,13 @@ func (api *Api) emitRosterEntries(ctx context.Context, enabledTransition bool, w
 	}
 	for i, e := range entries {
 		if err := api.emitDeviceRoster(ctx, &DeviceRosterEvent{
-			DeviceToken:   e.DeviceToken,
-			ProfileToken:  e.ProfileToken,
-			ExpectedSince: e.ExpectedSince,
-			Disabled:      e.Disabled,
-			Enabled:       enabledTransition && !e.Disabled,
+			DeviceToken:       e.DeviceToken,
+			ProfileToken:      e.ProfileToken,
+			ExpectedSince:     e.ExpectedSince,
+			Disabled:          e.Disabled,
+			Enabled:           enabledTransition && !e.Disabled,
+			DeviceIncarnation: uint64(e.DeviceId),
+			StateGeneration:   &e.StateGeneration,
 		}); errors.Is(err, ErrRosterBrokerUnreachable) {
 			if skipped := len(entries) - i - 1; skipped > 0 {
 				log.Warn().Err(err).Str(key, what).Int("skipped", skipped).

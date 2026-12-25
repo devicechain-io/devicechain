@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-command-delivery/model"
+	dmcontract "github.com/devicechain-io/dc-device-management/contract"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/storehold"
@@ -212,14 +213,14 @@ func TestAWritebackIsHeldThroughAStoreOutageNotStranded(t *testing.T) {
 	}
 }
 
-// outageRosterApi refuses SetDeviceDisabled with err for the first `failures` calls.
+// outageRosterApi refuses ApplyRosterFact with err for the first `failures` calls.
 type outageRosterApi struct {
 	failures int32
 	err      error
 	calls    atomic.Int32
 }
 
-func (a *outageRosterApi) SetDeviceDisabled(context.Context, string, bool) (bool, error) {
+func (a *outageRosterApi) ApplyRosterFact(context.Context, *dmcontract.DeviceRosterEvent) (bool, error) {
 	if a.calls.Add(1) <= a.failures {
 		return false, a.err
 	}
