@@ -75,14 +75,15 @@ describe('locale parity', () => {
   });
 
   // Text saved through a shell in the wrong encoding comes back as question marks, one per
-  // character, and the screen then shows "??" where a word was.
+  // character, and the screen then shows "??" or "Acci?n" where a word was.
+  const garbled = /\?\?|(^|\p{L})\?\p{L}/u;
   it.each(NAMESPACES)('namespace %s has no translation turned into question marks', (ns) => {
     const english = bundle('en', ns) as Record<string, string>;
     for (const { code } of SUPPORTED_LOCALES) {
-      const garbled = Object.entries((bundle(code, ns) ?? {}) as Record<string, string>)
-        .filter(([key, text]) => text.includes('??') && !english[key]?.includes('??'))
+      const broken = Object.entries((bundle(code, ns) ?? {}) as Record<string, string>)
+        .filter(([key, text]) => garbled.test(text) && !garbled.test(english[key] ?? ''))
         .map(([key]) => key);
-      expect(garbled, `${code}/${ns}`).toEqual([]);
+      expect(broken, `${code}/${ns}`).toEqual([]);
     }
   });
 

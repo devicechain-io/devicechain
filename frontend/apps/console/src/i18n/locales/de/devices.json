@@ -444,7 +444,7 @@
   "configChangeApplied": "Konfiguration als Revision #{{revision}} angewendet",
   "importDevices": "Importieren",
   "importTitle": "Geräte aus CSV importieren",
-  "importESIMUnsupported": "Der Ger?teimport akzeptiert keinen eSIM-Bestand.",
+  "importESIMUnsupported": "Der Geräteimport akzeptiert keinen eSIM-Bestand.",
   "importModeLabel": "Zugangsdaten",
   "importMode_NONE": "Keine",
   "importMode_FACTORY_CREDENTIALS": "Werkszugangsdaten",
