@@ -2214,7 +2214,7 @@ Manage the in-cluster executor (Preview)
 
 ### Synopsis
 
-Preview。此版本会安装并验证执行器，暂不支持执行操作。
+Preview。仅当运行器已连接（`dcctl executor run`）时，执行器才接受请求，且仅限您已批准的实例和发行版本。
 
 ### Options
 
@@ -2229,6 +2229,7 @@ Preview。此版本会安装并验证执行器，暂不支持执行操作。
 * [dcctl executor enroll](#dcctl-executor-enroll)	 - Install and verify the executor (Preview)
 * [dcctl executor manage](#dcctl-executor-manage)	 - 允许已登记的提供商请求更改一个实例（Preview）
 * [dcctl executor releases](#dcctl-executor-releases)	 - Manage the releases the executor may deploy (Preview)
+* [dcctl executor run](#dcctl-executor-run)	 - 在本机执行执行器接受的请求（Preview）
 * [dcctl executor status](#dcctl-executor-status)	 - Show enrollment, capability and pending operations
 * [dcctl executor unenroll](#dcctl-executor-unenroll)	 - Remove the executor, leaving instances and resource definitions
 * [dcctl executor unmanage](#dcctl-executor-unmanage)	 - 撤回通过 `executor manage` 授予的批准（Preview）
@@ -2239,7 +2240,7 @@ Install and verify the executor (Preview)
 
 ### Synopsis
 
-Preview。此版本会安装并验证执行器，暂不支持执行操作。
+Preview。仅当运行器已连接（`dcctl executor run`）时，执行器才接受请求，且仅限您已批准的实例和发行版本。
 
 Enrollment requires an escrow artifact whose fingerprint matches the deployed root key for every instance (OwnerOffline).
 
@@ -2273,7 +2274,7 @@ dcctl executor enroll [flags]
 
 ### Synopsis
 
-Preview。此版本会安装并验证执行器，暂不支持执行操作。
+Preview。仅当运行器已连接（`dcctl executor run`）时，执行器才接受请求，且仅限您已批准的实例和发行版本。
 
 Records your approval, as the owner of this cluster, that the enrolled provider may
 request upgrades and area changes of this one instance. The provider console shows the
@@ -2313,7 +2314,7 @@ Manage the releases the executor may deploy (Preview)
 
 ### Synopsis
 
-Preview。此版本会安装并验证执行器，暂不支持执行操作。
+Preview。仅当运行器已连接（`dcctl executor run`）时，执行器才接受请求，且仅限您已批准的实例和发行版本。
 
 ### Options
 
@@ -2338,7 +2339,7 @@ Preview。此版本会安装并验证执行器，暂不支持执行操作。
 
 ### Synopsis
 
-Preview。此版本会安装并验证执行器，暂不支持执行操作。
+Preview。仅当运行器已连接（`dcctl executor run`）时，执行器才接受请求，且仅限您已批准的实例和发行版本。
 
 批准用于构建此 `dcctl` 的发行版本，并使用该版本发布的摘要标识 chart 和每个镜像。执行器会拒绝使用未获批准版本的 `Bootstrap` 或 `Upgrade` 请求。要批准其他发行版本，请运行该版本的 `dcctl`。批准在本次登记期间不可编辑或删除。如需重新开始，请取消登记后再次登记。
 
@@ -2363,13 +2364,65 @@ dcctl executor releases allow [flags]
 
 * [dcctl executor releases](#dcctl-executor-releases)	 - Manage the releases the executor may deploy (Preview)
 
+## dcctl executor run {#dcctl-executor-run}
+
+在本机执行执行器接受的请求（Preview）
+
+### Synopsis
+
+Preview。仅当运行器已连接（`dcctl executor run`）时，执行器才接受请求，且仅限您已批准的实例和发行版本。
+
+Runs until you stop it. While it runs, the executor accepts requests for the instances
+you approved (dcctl executor manage), and this command performs them one at a time,
+exactly as 'dcctl upgrade' would: the same checks, the same cluster lock, the same
+output here. It rehearses each request first, so one that would be refused changes
+nothing. The provider sees each step and the result.
+
+Run it on the machine that upgrades these instances today, because it needs their
+infrastructure state and their root-key escrow. Neither leaves this machine. It
+deploys only the release of this dcctl, so before an upgrade to a new release run
+'dcctl install', 'dcctl executor enroll' and 'dcctl executor releases allow' from that
+release's dcctl, and then start the runner from it.
+
+A cluster has one runner. Stopping it with Ctrl+C stops the run in progress the way
+stopping 'dcctl upgrade' does, and reports that. If it is killed, the next runner
+reports how the run ended from what the instance records.
+
+```
+dcctl executor run <provider> [flags]
+```
+
+### Examples
+
+```
+  dcctl executor run local --kube-context prod
+```
+
+### Options
+
+```
+      --escrow-dir string   directory containing the instances' root-key escrow artifacts (default: the dcctl escrow directory)
+  -h, --help[=true|false]   help for run
+      --once[=true|false]   perform what is waiting and exit, instead of waiting for more
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context to target (default: current context)
+```
+
+### SEE ALSO
+
+* [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
+
 ## dcctl executor status {#dcctl-executor-status}
 
 Show enrollment, capability and pending operations
 
 ### Synopsis
 
-Preview。此版本会安装并验证执行器，暂不支持执行操作。
+Preview。仅当运行器已连接（`dcctl executor run`）时，执行器才接受请求，且仅限您已批准的实例和发行版本。
 
 ```
 dcctl executor status [flags]
@@ -2397,7 +2450,7 @@ Remove the executor, leaving instances and resource definitions
 
 ### Synopsis
 
-Preview。此版本会安装并验证执行器，暂不支持执行操作。
+Preview。仅当运行器已连接（`dcctl executor run`）时，执行器才接受请求，且仅限您已批准的实例和发行版本。
 
 Stop dispatch and revoke requester access first. --force can refuse only unstarted
 protocol 1 or 2 requests. Wait for active work to finish. For newer protocols use
@@ -2446,7 +2499,7 @@ dcctl executor unenroll [flags]
 
 ### Synopsis
 
-Preview。此版本会安装并验证执行器，暂不支持执行操作。
+Preview。仅当运行器已连接（`dcctl executor run`）时，执行器才接受请求，且仅限您已批准的实例和发行版本。
 
 Withdraws the approval for this instance. Later requests are refused, and so is an
 accepted one that no runner has taken yet. A run already in progress finishes. To let
