@@ -28,7 +28,7 @@ func newBulkRig(t *testing.T) *bulkRig {
 	armed(t)
 	api, ctx := fleetFixture(t, 3)
 	db := api.RDB.Database
-	require.NoError(t, db.AutoMigrate(&AgentProposal{}, &AgentActuationFence{}, &rdb.AuditEvent{}))
+	require.NoError(t, db.AutoMigrate(&AgentActuationFence{}, &rdb.AuditEvent{}))
 	require.NoError(t, rdb.RegisterAuditJournal(db))
 	d := &fakeDecider{act: approveOne(), exec: execApprove(1, boss)}
 	api.AgentDecider, api.KillFeed = d, NewKillFeed(0, nil)
@@ -183,9 +183,12 @@ func TestBulkProposalStopsAtTheLastDecision(t *testing.T) {
 			if tc.state == actiongate.StateRefused {
 				require.NotEqual(t, FleetDispatchReady, ops[0].Dispatch, "the unstarted change is not left startable")
 			} else {
-				require.Equal(t, FleetDispatchReady, ops[0].Dispatch)
+				// 🔴 It waits for the approval: a person who may start bulk changes cannot start this one.
+				_, err = r.api.StartFleetOperation(r.ctx, ops[0].Token, ops[0].ContractDigest, FleetApprover{Name: "operator"})
+				requireFleetCode(t, err, FleetCodeIllegalTransition)
+				require.Equal(t, FleetDispatchReady, r.changes(t)[0].Dispatch)
 			}
-			require.False(t, ops[0].StartedAt.Valid)
+			require.False(t, r.changes(t)[0].StartedAt.Valid)
 		})
 	}
 }

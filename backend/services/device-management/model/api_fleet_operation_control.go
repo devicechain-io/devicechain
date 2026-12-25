@@ -373,6 +373,9 @@ func (api *Api) fleetBrokerFailClosed() bool {
 // becomes the grantee the engine runs on behalf of. Broker fail-closed is snapshotted as informational
 // evidence only; it does not affect admission, dispatch or settlement.
 func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest string, by FleetApprover) (*FleetOperation, error) {
+	if err := api.refuseProposedChange(ctx, token); err != nil {
+		return nil, err
+	}
 	return api.startFleetOperation(ctx, token, contractDigest, by, nil)
 }
 

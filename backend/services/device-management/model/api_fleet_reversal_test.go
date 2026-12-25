@@ -42,7 +42,7 @@ func newReversalEnv(t *testing.T, prior *string, n int) *reversalEnv {
 	t.Helper()
 	armed(t)
 	api, ctx := configTestApi(t)
-	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&FleetOperation{}, &FleetOperationRuntime{}, &FleetOperationContract{},
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&AgentProposal{}, &FleetOperation{}, &FleetOperationRuntime{}, &FleetOperationContract{},
 		&FleetOperationLine{}, &FleetOperationEvent{}))
 	if sqlDB, err := api.RDB.Database.DB(); err == nil {
 		pin, perr := sqlDB.Conn(context.Background())

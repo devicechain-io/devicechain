@@ -292,6 +292,20 @@ func (api *Api) startProposedChange(ctx context.Context, approver actiongate.App
 	return dec.ActuationGeneration, err
 }
 
+// refuseProposedChange keeps a change an agent proposed off the ordinary start: only its proposal's
+// final approval starts it. The proposal's effect token is the mark, and it is stored before the
+// change exists, so reading it ahead of the start's transaction misses nothing.
+func (api *Api) refuseProposedChange(ctx context.Context, token string) error {
+	var n int64
+	if err := api.RDB.DB(ctx).Model(&AgentProposal{}).Where("effect_token = ?", token).Count(&n).Error; err != nil {
+		return err
+	}
+	if n > 0 {
+		return fleetErr(FleetCodeIllegalTransition, "an agent proposed this bulk change: only the final approval of its proposal starts it")
+	}
+	return nil
+}
+
 // abandonProposedChange ends the READY bulk change an earlier, interrupted approval may have
 // created for p. Best effort: one left behind has started nothing and expires by itself.
 func (api *Api) abandonProposedChange(ctx context.Context, p *AgentProposal, actor string) {
