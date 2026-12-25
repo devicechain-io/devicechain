@@ -385,7 +385,7 @@ describe('Bulk change detail', () => {
 
     expect((await screen.findByRole('alert')).textContent).toContain('This bulk change could not be loaded.');
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByText('This bulk change was not found.')).toBeTruthy();
+    expect(await screen.findByText(/^Nothing with the ID/)).toBeTruthy();
     expect(lines).not.toHaveBeenCalled();
   });
 

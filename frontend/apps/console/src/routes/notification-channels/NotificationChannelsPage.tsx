@@ -74,7 +74,7 @@ export default function NotificationChannelsPage() {
   const [pageNumber, setPageNumber] = useState(1);
   const [editing, setEditing] = useState<NotificationChannelRecord | typeof NEW | null>(null);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listNotificationChannelRecords({ pageNumber, pageSize }),
     [pageNumber, version],
   );
@@ -147,9 +147,9 @@ export default function NotificationChannelsPage() {
       {loading && !data ? (
         <LoadingState description={t('common:loading')} />
       ) : error && !data ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('entities:notificationChannelListEmpty')} />
+        <EmptyState description={t('entities:notificationChannelListEmpty')} create={canWrite ? { label: t('entities:notificationChannelNew'), onClick: () => setEditing(NEW) } : undefined} />
       ) : (
         <>
           <DataTable>

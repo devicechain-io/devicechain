@@ -84,7 +84,7 @@ export function DeviceLocationPanel({ deviceToken }: { deviceToken: string }) {
   // the claim can say yes where the server says no.
   const mayReadLocation = hasAuthority(claims, LOCATION_READ);
 
-  const { data, loading, error } = useQuery<LatestLocationResult>(
+  const { data, loading, error, refetch } = useQuery<LatestLocationResult>(
     () =>
       mayReadLocation
         ? getLatestLocation(deviceToken)
@@ -116,7 +116,7 @@ export function DeviceLocationPanel({ deviceToken }: { deviceToken: string }) {
 
   return (
     <SectionPanel title={t('latestPositionTitle')}>
-      <LocationBody data={data} loading={loading} error={error} />
+      <LocationBody data={data} loading={loading} error={error} onRetry={refetch} />
     </SectionPanel>
   );
 }
@@ -126,15 +126,17 @@ function LocationBody({
   data,
   loading,
   error,
+  onRetry,
 }: {
   data: LatestLocationResult | null;
   loading: boolean;
   error: string | null;
+  onRetry: () => void;
 }) {
   const { t } = useTranslation('devices');
 
   if (loading) return <LoadingState description={t('loadingLocation')} />;
-  if (error) return <ErrorState description={error} />;
+  if (error) return <ErrorState description={error} onRetry={onRetry} />;
   if (!data) return <EmptyState description={t('noLocationRecorded')} />;
   if (data.kind === 'forbidden') {
     return (

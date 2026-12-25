@@ -8,7 +8,7 @@
   "colTarget": "Objetivo",
   "colTime": "Hora",
   "description": "Cada cambio en el registro de este inquilino, registrado por construcción.",
-  "empty": "Ningún registro de auditoría coincide.",
+  "empty": "No hay registros de auditoría.",
   "loading": "Cargando registro de auditoría…",
   "opCreate": "Crear",
   "opDelete": "Eliminar",

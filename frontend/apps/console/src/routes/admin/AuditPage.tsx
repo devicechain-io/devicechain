@@ -121,7 +121,7 @@ export default function AdminAuditPage() {
   // Reset to the first page whenever a filter changes.
   useEffect(() => setPageNumber(1), [category, tenant, actor]);
 
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () =>
       listAdminAuditEvents({
         pageNumber,
@@ -153,8 +153,8 @@ export default function AdminAuditPage() {
     <PageShell
       title={t('title')}
       description={t('description')}
-      action={
-        <div className="flex items-center gap-2">
+      filters={
+        <>
           <ListFilters values={[tenant, category]}>
             <Combobox
               className="h-9 w-56"
@@ -180,6 +180,9 @@ export default function AdminAuditPage() {
             value={actorInput}
             onChange={(e) => setActorInput(e.target.value)}
           />
+        </>
+      }
+      action={
           <ExportCsvButton
             fileStem={EXPORT_STEM}
             columns={exportColumns}
@@ -194,16 +197,15 @@ export default function AdminAuditPage() {
               })
             }
           />
-        </div>
       }
     >
       <div className="space-y-6">
         {loading ? (
           <LoadingState description={t('loadingAuditLog')} />
         ) : error ? (
-          <ErrorState description={error} />
+          <ErrorState description={error} onRetry={refetch} />
         ) : results.length === 0 ? (
-          <EmptyState description={t('noAuditRecordsMatch')} />
+          <EmptyState description={t('noAuditRecordsMatch')} onClearFilters={category || tenant || actor ? () => { setCategory(''); setTenant(''); setActorInput(''); } : undefined} />
         ) : (
           <>
             <DataTable>

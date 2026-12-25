@@ -26,12 +26,12 @@ const PAGE = { pageNumber: 1, pageSize: 100 };
 // unassigning stay on the device's own Assignment tab, the one place that edge is authored.
 export function CustomerDevicesPanel({ customerToken }: { customerToken: string }) {
   const { t } = useTranslation('members');
-  const { data, loading, error } = useQuery(() => listCustomerDevices(customerToken, PAGE), [customerToken]);
+  const { data, loading, error, refetch } = useQuery(() => listCustomerDevices(customerToken, PAGE), [customerToken]);
   const edges = data?.results ?? [];
   const total = data?.pagination.totalRecords ?? 0;
 
   if (loading) return <LoadingState description={t('customerDevicesLoading')} />;
-  if (error) return <ErrorState description={error} />;
+  if (error) return <ErrorState description={error} onRetry={refetch} />;
   if (edges.length === 0) return <EmptyState description={t('customerDevicesEmpty')} />;
 
   return (

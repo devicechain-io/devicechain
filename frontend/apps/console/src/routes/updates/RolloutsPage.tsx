@@ -53,7 +53,7 @@ export default function RolloutsPage() {
 
   useEffect(() => setPageNumber(1), [state]);
 
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listRollouts({ pageNumber, pageSize, state: (state || undefined) as UpdateRolloutState | undefined }),
     [pageNumber, state],
   );
@@ -64,8 +64,7 @@ export default function RolloutsPage() {
       title={t('rolloutsTitle')}
       description={t('rolloutsDescription')}
       banner="devices"
-      action={
-        <>
+      filters={
           <ListFilters values={[state]}>
             <Combobox
               className="h-9 w-40"
@@ -76,13 +75,12 @@ export default function RolloutsPage() {
               ariaLabel={t('filterStateLabel')}
             />
           </ListFilters>
-          {canWrite && (
-            <Button onClick={() => setCreating(true)} data-shot="new-button">
-              <Plus size={16} /> {t('newRollout')}
-            </Button>
-          )}
-        </>
       }
+      action={canWrite && (
+        <Button onClick={() => setCreating(true)} data-shot="new-button">
+          <Plus size={16} /> {t('newRollout')}
+        </Button>
+      )}
     >
       <DownloadsNotice />
       <StoreNotice />
@@ -105,9 +103,9 @@ export default function RolloutsPage() {
       {loading && !data ? (
         <LoadingState description={t('loadingRollouts')} />
       ) : error && !data ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : (data?.results.length ?? 0) === 0 ? (
-        <EmptyState description={t('emptyRollouts')} />
+        <EmptyState description={t('emptyRollouts')} create={canWrite ? { label: t('newRollout'), onClick: () => setCreating(true) } : undefined} onClearFilters={state ? () => setState('') : undefined} />
       ) : (
         <>
           <DataTable>

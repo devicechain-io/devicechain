@@ -108,7 +108,7 @@ export function AssetHierarchyPanel({ assetToken }: { assetToken: string }) {
         {ancestorsQuery.loading ? (
           <LoadingState description={t('assetPathLoading')} />
         ) : ancestorsQuery.error ? (
-          <ErrorState description={ancestorsQuery.error} />
+          <ErrorState description={ancestorsQuery.error} onRetry={ancestorsQuery.refetch} />
         ) : breadcrumb.length === 0 ? (
           <p className="text-xs text-muted-foreground">{t('assetIsRoot')}</p>
         ) : (
@@ -129,7 +129,7 @@ export function AssetHierarchyPanel({ assetToken }: { assetToken: string }) {
       {/* Move it. Placing under a parent REPLACES whatever parent it had, so there
           is one control for "place" and one for "detach", not three. */}
       <div className="space-y-4 rounded-lg border border-border bg-muted/40 p-4">
-        {candidatesQuery.error && <ErrorState description={candidatesQuery.error} />}
+        {candidatesQuery.error && <ErrorState description={candidatesQuery.error} onRetry={candidatesQuery.refetch} />}
         <FormField label={t('assetParentLabel')} description={t('assetParentHint')}>
           <Combobox
             options={candidates.map((a) => ({ value: a.token, label: a.name || a.token }))}
@@ -155,7 +155,7 @@ export function AssetHierarchyPanel({ assetToken }: { assetToken: string }) {
         {childrenQuery.loading ? (
           <LoadingState description={t('assetChildrenLoading')} />
         ) : childrenQuery.error ? (
-          <ErrorState description={childrenQuery.error} />
+          <ErrorState description={childrenQuery.error} onRetry={childrenQuery.refetch} />
         ) : children.length === 0 ? (
           <EmptyState description={t('assetNoChildren')} />
         ) : (

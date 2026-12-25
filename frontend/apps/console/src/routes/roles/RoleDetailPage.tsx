@@ -6,14 +6,13 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Trash2 } from 'lucide-react';
 import { PageShell } from '@/components/ui/page-shell';
+import { PendingPage } from '@/components/ui/pending-page';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { TokenField } from '@/components/ui/token-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
-import { LoadingState } from '@/components/ui/loading-state';
-import { ErrorState } from '@/components/ui/error-state';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { AuthorityChecklist } from '@/components/AuthorityChecklist';
@@ -37,22 +36,15 @@ export default function RoleDetailPage() {
   const { t } = useTranslation('members');
   const { token } = useParams<{ token: string }>();
   const creating = token === undefined;
-  const { data: roles, loading, error } = useQuery(listTenantRoles, []);
+  const query = useQuery(listTenantRoles, []);
+  const { data: roles } = query;
   const { data: vocabulary } = useQuery(listTenantAuthorities, []);
   const role = creating ? null : ((roles ?? []).find((r) => r.token === token) ?? null);
 
-  const title = creating ? t('newRole') : role ? role.name || role.token : (token ?? '');
+  if (!creating && !role) return <PendingPage id={token} query={query} />;
   return (
-    <PageShell title={title}>
-      {!creating && loading && !roles ? (
-        <LoadingState description={t('rolesLoading')} />
-      ) : !creating && error ? (
-        <ErrorState description={error} />
-      ) : !creating && !role ? (
-        <ErrorState description={t('roleNotFound', { token })} />
-      ) : (
-        <RoleForm key={role?.token ?? 'new'} role={role} vocabulary={vocabulary ?? []} />
-      )}
+    <PageShell title={role ? role.name || role.token : t('newRole')}>
+      <RoleForm key={role?.token ?? 'new'} role={role} vocabulary={vocabulary ?? []} />
     </PageShell>
   );
 }

@@ -129,7 +129,7 @@ export function AssetPropertiesPanel({
   const [reloadKey] = useReload();
   const typeToken = asset.assetType?.token ?? '';
 
-  const { current: data, loading, error } = useQuery(
+  const { current: data, loading, error, refetch } = useQuery(
     () => (typeToken ? getActiveAssetTypeVersion(typeToken) : Promise.resolve(null)),
     [typeToken, reloadKey],
   );
@@ -175,7 +175,7 @@ export function AssetPropertiesPanel({
 
   if (!typeToken) return <ErrorState description={t('entities:assetPropertiesNoType')} />;
   if (loading && !data) return <LoadingState description={t('common:loading')} />;
-  if (error) return <ErrorState description={error} />;
+  if (error) return <ErrorState description={error} onRetry={refetch} />;
 
   if (!data) {
     return (

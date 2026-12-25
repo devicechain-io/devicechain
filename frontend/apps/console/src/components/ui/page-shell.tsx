@@ -4,7 +4,7 @@
 import type { ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 
-interface PageShellProps {
+export interface PageShellProps {
   /** Page title displayed in the sticky header */
   title?: string;
   /**
@@ -30,6 +30,8 @@ interface PageShellProps {
   /** Fully custom header content (overrides title/description/action) */
   header?: ReactNode;
   /** Sticky strip shown below the main header — e.g. tabs + context-specific controls */
+  /** Search and filters, one row above the list. The header `action` slot is for actions only. */
+  filters?: ReactNode;
   subHeader?: ReactNode;
   /** Removes body padding and default overflow-auto; children manage their own layout */
   fullBleed?: boolean;
@@ -46,6 +48,7 @@ export function PageShell({
   header,
   banner,
   subHeader,
+  filters,
   fullBleed = false,
   bodyClassName,
   children,
@@ -103,7 +106,7 @@ export function PageShell({
                   {description && (
                     typeof description === 'string'
                       ? <p className="mt-1 max-w-prose wrap-anywhere text-sm text-muted-foreground lg:max-w-none">{description}</p>
-                      : <div className="mt-1 min-w-0 max-sm:[&>div.flex]:flex-wrap">{description}</div>
+                      : <div className="mt-1 min-w-0 text-sm text-muted-foreground max-sm:[&>div.flex]:flex-wrap">{description}</div>
                   )}
                 </div>
                 {action && (
@@ -130,7 +133,10 @@ export function PageShell({
         {fullBleed ? (
           children
         ) : (
-          <div className={cn('mx-auto p-4 max-sm:w-full sm:p-6', bodyClassName)}>{children}</div>
+          <div className={cn('mx-auto p-4 max-sm:w-full sm:p-6', bodyClassName)}>
+            {filters && <div className="mb-4 flex flex-wrap items-center gap-2">{filters}</div>}
+            {children}
+          </div>
         )}
       </div>
     </div>

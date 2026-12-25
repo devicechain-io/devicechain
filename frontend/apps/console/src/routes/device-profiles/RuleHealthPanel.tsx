@@ -56,7 +56,7 @@ function EdgeBadge({ edge }: { edge: string }) {
 export function RuleHealthPanel({ profileToken }: { profileToken: string }) {
   const { t } = useTranslation(['deviceProfiles', 'common']);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(() => listRuleHealth(profileToken), [profileToken, version]);
+  const { data, loading, error, refetch } = useQuery(() => listRuleHealth(profileToken), [profileToken, version]);
 
   // Live feed: a capped, newest-first tail of firings. A monotonic counter gives each row a
   // stable React key (two firings can share every wire field — same rule/edge/series/time).
@@ -101,7 +101,7 @@ export function RuleHealthPanel({ profileToken }: { profileToken: string }) {
         {loading && !data ? (
           <LoadingState description={t('healthLoading')} />
         ) : error ? (
-          <ErrorState description={error} />
+          <ErrorState description={error} onRetry={refetch} />
         ) : rules.length === 0 ? (
           <p className="rounded-md border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
             {t('healthEmpty')}

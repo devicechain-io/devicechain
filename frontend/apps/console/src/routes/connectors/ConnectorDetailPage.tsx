@@ -9,9 +9,8 @@ import { useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { PageShell } from '@/components/ui/page-shell';
+import { PendingPage } from '@/components/ui/pending-page';
 import { CopyToken } from '@/components/ui/copy-token';
-import { LoadingState } from '@/components/ui/loading-state';
-import { ErrorState } from '@/components/ui/error-state';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -35,32 +34,12 @@ import {
 import { ConnectorVersionsPanel } from './ConnectorVersionsPanel';
 
 export default function ConnectorDetailPage() {
-  const { t } = useTranslation('connectors');
   const { token: rawToken } = useParams<{ token: string }>();
   const token = rawToken ?? '';
-  const { data, loading, error } = useQuery(() => getConnector(token), [token]);
+  const query = useQuery(() => getConnector(token), [], [token]);
+  const { data } = query;
 
-  if (loading) {
-    return (
-      <PageShell title={token} banner="dashboard">
-        <LoadingState description={t('loadingConnector')} />
-      </PageShell>
-    );
-  }
-  if (error) {
-    return (
-      <PageShell title={token} banner="dashboard">
-        <ErrorState description={error} />
-      </PageShell>
-    );
-  }
-  if (!data) {
-    return (
-      <PageShell title={token} banner="dashboard">
-        <ErrorState description={t('notFound', { token })} />
-      </PageShell>
-    );
-  }
+  if (!data) return <PendingPage id={token} query={query} banner="dashboard" />;
   // Remount the editor on token change so its state re-seeds from the loaded draft.
   return <ConnectorEditor key={token} loaded={data} />;
 }

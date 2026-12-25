@@ -82,7 +82,7 @@ export function DefinitionsPanel<TDef extends { id: string; token: string }>({
   // Resolve one of this definition-kind's noun-bearing strings by its fixed suffix.
   const e = (suffix: string, opts: Record<string, unknown> = {}) => t(`deviceProfiles:${i18nKey}${suffix}`, opts);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(() => load(profileToken), [profileToken, version]);
+  const { data, loading, error, refetch } = useQuery(() => load(profileToken), [profileToken, version]);
   const [drawer, setDrawer] = useState<{ open: boolean; entity?: TDef }>({ open: false });
   const [removing, setRemoving] = useState<ReadonlySet<string>>(() => new Set());
 
@@ -138,7 +138,7 @@ export function DefinitionsPanel<TDef extends { id: string; token: string }>({
       {loading && !data ? (
         <LoadingState description={e('Loading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : items.length === 0 ? (
         <p className="rounded-md border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
           {e('Empty')}

@@ -73,7 +73,7 @@ export default function ArtifactsPage() {
   // A changed server-side filter re-narrows the set; page 3 of the old one means nothing.
   useEffect(() => setPageNumber(1), [trust, state]);
 
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () =>
       listArtifacts({
         pageNumber,
@@ -98,7 +98,7 @@ export default function ArtifactsPage() {
       title={t('artifactsTitle')}
       description={t('artifactsDescription')}
       banner="devices"
-      action={
+      filters={
         <>
           <Input
             className="h-9 w-48"
@@ -125,13 +125,13 @@ export default function ArtifactsPage() {
               ariaLabel={t('filterStateLabel')}
             />
           </ListFilters>
-          {canWrite && (
-            <Button onClick={() => setCreating(true)} data-shot="new-button">
-              <Plus size={16} /> {t('newArtifact')}
-            </Button>
-          )}
         </>
       }
+      action={canWrite && (
+        <Button onClick={() => setCreating(true)} data-shot="new-button">
+          <Plus size={16} /> {t('newArtifact')}
+        </Button>
+      )}
     >
       <DownloadsNotice />
       <StoreNotice />
@@ -159,9 +159,9 @@ export default function ArtifactsPage() {
       {loading && !data ? (
         <LoadingState description={t('loadingArtifacts')} />
       ) : error && !data ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : (data?.results.length ?? 0) === 0 ? (
-        <EmptyState description={t('emptyArtifacts')} />
+        <EmptyState description={t('emptyArtifacts')} create={canWrite ? { label: t('newArtifact'), onClick: () => setCreating(true) } : undefined} onClearFilters={trust || state ? () => { setTrust(''); setState(''); } : undefined} />
       ) : (
         <>
           {results.length === 0 ? (

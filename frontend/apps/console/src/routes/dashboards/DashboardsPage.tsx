@@ -83,7 +83,7 @@ export default function DashboardsPage() {
   // The import drawer's input: pasted/uploaded JSON (no text), a template, or a clone.
   const [importing, setImporting] = useState<ImportSource | null>(null);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listDashboards({ pageNumber, pageSize }),
     [pageNumber, version],
   );
@@ -192,7 +192,7 @@ export default function DashboardsPage() {
       {loading ? (
         <LoadingState description={t('loading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
         <EmptyState description={scoped ? t('emptyShared') : t('empty')} />
       ) : (

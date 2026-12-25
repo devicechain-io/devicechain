@@ -42,5 +42,5 @@
   "alarmAcknowledged": "Alarm acknowledged",
   "alarmCleared": "Alarm cleared",
   "loading": "Loading alarms…",
-  "empty": "No alarms match."
+  "empty": "No alarms. An alarm appears here when a detection rule raises one."
 }

@@ -130,6 +130,11 @@ export default function AlarmsPage() {
       },
       { replace: true },
     );
+  const clearFilters = () => setParams((prev) => {
+    const next = new URLSearchParams(prev);
+    for (const key of [STATE_PARAM, SEVERITY_PARAM, ACK_PARAM, HISTORY_PARAM]) next.delete(key);
+    return next;
+  }, { replace: true });
   const capability = useQuery(() => listWindows({ pageNumber: 1, pageSize: 1 }));
   const history = fromAddress(HISTORY_PARAM, ['true', 'false']);
   const [version, bumpVersion] = useReload();
@@ -162,7 +167,7 @@ export default function AlarmsPage() {
   useEffect(() => setPageNumber(1), [state, severity, ack, history]);
   useEffect(() => setSelected(new Set()), [state, severity, ack, history, pageNumber]);
 
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     async () => {
       reading.current = true;
       const options = {
@@ -352,8 +357,7 @@ export default function AlarmsPage() {
           )}
         </div>
       }
-      action={
-        <div className="flex items-center gap-2">
+      filters={
           <ListFilters values={[state, severity, ack, history]}>
             <Combobox
               className="h-9 w-36"
@@ -385,6 +389,8 @@ export default function AlarmsPage() {
               options={historyOptions}
             />}
           </ListFilters>
+      }
+      action={
           <ExportCsvButton
             fileStem={EXPORT_STEM}
             columns={exportColumns}
@@ -403,15 +409,14 @@ export default function AlarmsPage() {
               return page;
             }}
           />
-        </div>
       }
     >
       {!showTable && loading ? (
         <LoadingState description={t('loading')} />
       ) : !showTable && error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('empty')} />
+        <EmptyState description={t('empty')} onClearFilters={state || severity || ack || history ? clearFilters : undefined} />
       ) : (
         <>
           {canWrite && chosen.length > 0 && (

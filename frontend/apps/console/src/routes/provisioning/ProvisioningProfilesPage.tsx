@@ -49,7 +49,7 @@ export default function ProvisioningProfilesPage() {
   // page drops it too; nothing else reads it and nothing persists it.
   const [revealed, setRevealed] = useState<RevealedSecret | null>(null);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listProvisioningProfiles({ pageNumber, pageSize }),
     [pageNumber, version],
   );
@@ -90,9 +90,9 @@ export default function ProvisioningProfilesPage() {
       {loading ? (
         <LoadingState description={t('loading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('listEmpty')} />
+        <EmptyState description={t('listEmpty')} create={canWrite ? { label: t('newProfile'), onClick: () => setCreating(true) } : undefined} />
       ) : (
         <>
           <DataTable>

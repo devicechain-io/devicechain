@@ -73,7 +73,7 @@ export default function AiProvidersPage() {
   const [creating, setCreating] = useState(false);
   const [version, reload] = useReload();
 
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listAiProviders({ pageNumber, pageSize }),
     [pageNumber, version],
   );
@@ -133,9 +133,9 @@ export default function AiProvidersPage() {
       {loading ? (
         <LoadingState description={t('loadingProviders')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('emptyProviders')} />
+        <EmptyState description={t('emptyProviders')} create={{ label: t('newProviderButton'), onClick: () => setCreating(true) }} />
       ) : (
         <>
           <DataTable>

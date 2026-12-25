@@ -69,11 +69,11 @@ export function TierAiModelsPanel({
     providerResults != null && (providerResults.pagination.totalRecords ?? 0) > providers.length;
 
   if (loading) return <LoadingState description={t('loadingModels')} />;
-  if (error) return <ErrorState description={error} />;
+  if (error) return <ErrorState description={error} onRetry={reload} />;
   if (providers.length === 0) {
     return <EmptyState description={t('noProvidersRegistered')} />;
   }
-  if (!tier) return <ErrorState description={t('aiModelsLoadError')} />;
+  if (!tier) return <ErrorState description={t('aiModelsLoadError')} onRetry={reload} />;
 
   return (
     <div className="space-y-6">

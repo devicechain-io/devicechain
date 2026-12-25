@@ -6,13 +6,13 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Trash2 } from 'lucide-react';
 import { PageShell } from '@/components/ui/page-shell';
+import { PendingPage } from '@/components/ui/pending-page';
 import { CopyToken } from '@/components/ui/copy-token';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { TypeCapsule } from '@/components/TypeCapsule';
 import { Button } from '@/components/ui/button';
 import { QueryBoundary } from '@/components/ui/query-boundary';
-import { ErrorState } from '@/components/ui/error-state';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useQuery } from '@/lib/hooks/use-query';
@@ -55,15 +55,7 @@ function ResourceDetail<T>({ resource }: { resource: RegistryResource<T> }) {
   // prior data and flips loading during a background refetch (e.g. a tab calling
   // reload after publish); blanking the page then would unmount the tab bar and
   // bounce the user back to "Basic". While data is present, refetches update in place.
-  if (!item) {
-    return (
-      <PageShell title={token} banner={resource.banner}>
-        <QueryBoundary query={query}>
-          <ErrorState description={e('NotFound', { token })} onRetry={reload} />
-        </QueryBoundary>
-      </PageShell>
-    );
-  }
+  if (!item) return <PendingPage id={token} query={query} banner={resource.banner} />;
 
   const remove = async () => {
     if (

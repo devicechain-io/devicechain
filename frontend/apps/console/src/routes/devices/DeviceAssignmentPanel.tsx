@@ -73,7 +73,7 @@ export function DeviceAssignmentPanel({ deviceToken, onChanged }: { deviceToken:
   const [submitting, setSubmitting] = useState(false);
   const [version, reload] = useReload();
 
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listDeviceAssignments(deviceToken),
     [deviceToken, version],
   );
@@ -166,7 +166,7 @@ export function DeviceAssignmentPanel({ deviceToken, onChanged }: { deviceToken:
       {loading ? (
         <LoadingState description={t('loadingAssignments')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : assignments.length === 0 ? (
         <EmptyState description={t('noAssignments')} />
       ) : (

@@ -176,5 +176,9 @@
   "rolloutPauseReason_ARTIFACT_NOT_ASSIGNABLE": "Artefakt kann nicht mehr zugewiesen werden",
   "rolloutPauseReason_FAILURE_RATE": "Schwelle der Fehlerrate erreicht",
   "rolloutPauseReason_COHORT_READY": "Kohorte abgeschlossen, bereit zur Freigabe",
-  "rolloutPauseReason_COHORT_FAILED": "Kohorte mit Fehlern beendet"
+  "rolloutPauseReason_COHORT_FAILED": "Kohorte mit Fehlern beendet",
+  "recordNotFound": "Es wurde nichts mit der ID „{{id}}“ gefunden. Es wurde möglicherweise gelöscht, oder Sie dürfen es nicht sehen.",
+  "backToList": "Zurück zur Liste",
+  "noFilterMatches": "Nichts entspricht diesen Filtern.",
+  "clearFilters": "Filter zurücksetzen"
 }

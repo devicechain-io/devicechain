@@ -120,7 +120,6 @@
   "emptyList": "There are no bulk changes yet.",
   "noMatches": "No bulk changes match these filters.",
   "emptyLines": "There are no change lines on this page.",
-  "notFound": "This bulk change was not found.",
   "newChange": "Start a change",
   "addDevice": "Find a device to add",
   "tokens": "Device tokens",

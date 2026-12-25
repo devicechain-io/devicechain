@@ -15,7 +15,7 @@
   "description": "Eventos de autenticación y administración de identidades, roles e inquilinos en toda la instancia.",
   "filterByActorPlaceholder": "Filtrar por actor…",
   "loadingAuditLog": "Cargando registro de auditoría…",
-  "noAuditRecordsMatch": "Ningún registro de auditoría coincide.",
+  "noAuditRecordsMatch": "No hay registros de auditoría.",
   "opCreate": "Crear",
   "opDelete": "Eliminar",
   "opLogin": "Inicio de sesión",

@@ -35,7 +35,7 @@ const POLL_MS = 30000;
 export function TenantDeletionPanel({ token }: { token: string }) {
   const { t } = useTranslation('tenants');
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(() => getTenantDeletion(token), [token, version]);
+  const { data, loading, error, refetch } = useQuery(() => getTenantDeletion(token), [token, version]);
 
   // Poll only while something can still change. A completed record never changes again, so
   // polling one is pure waste — and the coordinator writes a record only on its first pass,
@@ -52,7 +52,7 @@ export function TenantDeletionPanel({ token }: { token: string }) {
   const summary = useMemo(() => (data ? summarize(data, Date.now()) : null), [data]);
 
   if (loading && !data) return <LoadingState description={t('deletionLoading')} />;
-  if (error && !data) return <ErrorState description={error} />;
+  if (error && !data) return <ErrorState description={error} onRetry={refetch} />;
 
   // No record yet. This is NOT an error and must not look like one: the purge coordinator
   // writes the record on its first pass, up to a minute after the delete, which is exactly

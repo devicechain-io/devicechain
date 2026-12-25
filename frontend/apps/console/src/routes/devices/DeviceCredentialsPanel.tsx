@@ -95,7 +95,7 @@ export function DeviceCredentialsPanel({ deviceToken }: { deviceToken: string })
     setNewSecret('');
   }, [deviceToken]);
 
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listDeviceCredentials(deviceToken),
     [deviceToken, version],
   );
@@ -354,7 +354,7 @@ export function DeviceCredentialsPanel({ deviceToken }: { deviceToken: string })
       {loading ? (
         <LoadingState description={t('loadingCredentials')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : credentials.length === 0 ? (
         <EmptyState description={t('noCredentials')} />
       ) : (

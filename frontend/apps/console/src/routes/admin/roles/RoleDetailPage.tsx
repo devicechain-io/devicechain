@@ -5,10 +5,9 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { PageShell } from '@/components/ui/page-shell';
+import { PendingPage } from '@/components/ui/pending-page';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Button } from '@/components/ui/button';
-import { LoadingState } from '@/components/ui/loading-state';
-import { ErrorState } from '@/components/ui/error-state';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useQuery } from '@/lib/hooks/use-query';
@@ -45,32 +44,13 @@ function RoleDetail() {
   const confirm = useConfirm();
 
   const [version, reload] = useReload();
-  const { data: roles, loading, error } = useQuery(() => listRoles(scope), [version]);
+  const query = useQuery(() => listRoles(scope), [version]);
+  const { data: roles } = query;
 
   const role = roles?.find((r) => r.scope === scope && r.token === token) ?? null;
 
 
-  if (loading) {
-    return (
-      <PageShell title={token}>
-        <LoadingState description={t('loadingRole')} />
-      </PageShell>
-    );
-  }
-  if (error) {
-    return (
-      <PageShell title={token}>
-        <ErrorState description={error} />
-      </PageShell>
-    );
-  }
-  if (!role) {
-    return (
-      <PageShell title={token}>
-        <ErrorState description={t('notFound', { token })} />
-      </PageShell>
-    );
-  }
+  if (!role) return <PendingPage id={token} query={query} back="/admin/roles" />;
 
   const remove = async () => {
     if (

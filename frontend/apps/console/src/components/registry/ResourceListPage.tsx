@@ -65,7 +65,7 @@ export function ResourceListPage<T>({ resource }: { resource: RegistryResource<T
       </FormDrawer>
       <QueryBoundary query={query}>
       {results.length === 0 ? (
-        <EmptyState description={e('ListEmpty')} />
+        <EmptyState description={e('ListEmpty')} create={{ label: e('New'), onClick: () => setCreating(true) }} />
       ) : data && (
         <>
           <DataTable>

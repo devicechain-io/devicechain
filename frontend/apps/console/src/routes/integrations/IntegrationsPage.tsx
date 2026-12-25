@@ -50,7 +50,7 @@ export default function IntegrationsPage() {
   // drops it too; nothing else reads it and nothing persists it.
   const [revealed, setRevealed] = useState<RevealedToken | null>(null);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listIntegrations({ pageNumber, pageSize }),
     [pageNumber, version],
   );
@@ -83,9 +83,9 @@ export default function IntegrationsPage() {
       {loading ? (
         <LoadingState description={t('loading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('listEmpty')} />
+        <EmptyState description={t('listEmpty')} create={canWrite ? { label: t('newIntegration'), onClick: () => setCreating(true) } : undefined} />
       ) : (
         <>
           <DataTable>

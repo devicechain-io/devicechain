@@ -192,7 +192,7 @@ function VersionHistoryBody({
   // the list asks for a growing prefix and offers "load more" while the last page came back
   // full. At the server's maximum it says so rather than implying that is everything.
   const [limit, setLimit] = useState(VERSION_PAGE);
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listDashboardVersions(token, limit),
     [token, refreshKey, limit],
   );
@@ -472,7 +472,7 @@ function VersionHistoryBody({
         {loading ? (
           <LoadingState description={t('versionLoading')} />
         ) : error ? (
-          <ErrorState description={error} />
+          <ErrorState description={error} onRetry={refetch} />
         ) : !data || data.length === 0 ? (
           <EmptyState description={t('versionEmpty')} />
         ) : (

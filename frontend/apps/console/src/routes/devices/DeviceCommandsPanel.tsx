@@ -150,7 +150,7 @@ export function DeviceCommandsPanel({
   // keys the held-while-disabled notice, which must not re-read every few seconds.
   const [pollTick, setPollTick] = useState(0);
 
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => canRead ? listCommands({ deviceToken, pageNumber: 1, pageSize }) : Promise.resolve(null),
     [deviceToken, canRead, version, pollTick],
   );
@@ -592,7 +592,7 @@ export function DeviceCommandsPanel({
       {canRead && (loading && !history ? (
         <LoadingState description={t('loadingCommands')} />
       ) : error && !history ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : commands.length === 0 && shownLinked?.state !== 'found' ? (
         <EmptyState description={t('noCommandsIssued')} />
       ) : (

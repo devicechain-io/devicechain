@@ -43,7 +43,7 @@ export function HealthPanel({ profileToken, refreshKey = 0, onLoadSample }: Prop
   const h = health.current;
   const s = samples.current;
   const error = health.error ?? samples.error;
-  if (error && (h === undefined || s === undefined)) return <ErrorState description={error} />;
+  if (error && (h === undefined || s === undefined)) return <ErrorState description={error} onRetry={() => { health.refetch(); samples.refetch(); }} />;
   if (h === undefined || s === undefined) return <LoadingState description={t('decHealthLoading')} />;
 
   const number = new Intl.NumberFormat(i18n.language);

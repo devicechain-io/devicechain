@@ -189,7 +189,7 @@ export function DeviceUpdatesPanel({
         {current.loading && !current.data ? (
           <LoadingState description={t('updLoading')} />
         ) : current.error && !current.data ? (
-          <ErrorState description={current.error} />
+          <ErrorState description={current.error} onRetry={current.refetch} />
         ) : (current.data?.results.length ?? 0) === 0 ? (
           <EmptyState description={t('updNoCurrent')} />
         ) : (
@@ -213,7 +213,7 @@ export function DeviceUpdatesPanel({
         {history.loading && !history.data ? (
           <LoadingState description={t('updLoading')} />
         ) : history.error && !history.data ? (
-          <ErrorState description={history.error} />
+          <ErrorState description={history.error} onRetry={history.refetch} />
         ) : (history.data?.results.length ?? 0) === 0 ? (
           <EmptyState description={t('updNoHistory')} />
         ) : (
@@ -547,7 +547,7 @@ function AssignForm({
       <DownloadsNoticeView downloadsConfigured={info.data?.downloadsConfigured} />
       <StoreNoticeView objectStoreConfigured={info.data?.objectStoreConfigured} />
       {artifacts.error && !artifacts.data ? (
-        <ErrorState description={artifacts.error} />
+        <ErrorState description={artifacts.error} onRetry={artifacts.refetch} />
       ) : (
         <div className="max-w-xl space-y-3">
           <FormField label={t('updArtifactLabel')} htmlFor="update-artifact" description={t('updArtifactHint')}>

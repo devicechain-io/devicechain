@@ -56,7 +56,7 @@ export default function MembersPage() {
   const canWrite = mayWrite(claims, 'member:write');
   const [pageNumber, setPageNumber] = useState(1);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listMembers({ pageNumber, pageSize: PAGE_SIZE }),
     [pageNumber, version],
   );
@@ -93,9 +93,9 @@ export default function MembersPage() {
         {loading && !data ? (
           <LoadingState description={t('loading')} />
         ) : error ? (
-          <ErrorState description={error} />
+          <ErrorState description={error} onRetry={refetch} />
         ) : members.length === 0 ? (
-          <EmptyState description={t('empty')} />
+          <EmptyState description={t('empty')} create={canWrite ? { label: t('inviteButton'), onClick: () => setSheet(inviteMode()) } : undefined} />
         ) : (
           <>
             <MemberTable
@@ -327,7 +327,7 @@ function MemberActions({ member, onEdit, onChanged }: { member: Member; onEdit: 
 function InvitationsPanel({ version }: { version: number }) {
   const { t } = useTranslation('members');
   const [pageNumber, setPageNumber] = useState(1);
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listInvitations({ pageNumber, pageSize: PAGE_SIZE }),
     [pageNumber, version],
   );
@@ -343,7 +343,7 @@ function InvitationsPanel({ version }: { version: number }) {
       {loading && !data ? (
         <LoadingState description={t('invitationsLoading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : rows.length === 0 ? (
         <EmptyState description={t('invitationsEmpty')} />
       ) : (

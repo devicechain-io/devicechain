@@ -61,7 +61,7 @@ export function ConnectorVersionsPanel({
   const { toast } = useToast();
   const confirm = useConfirm();
   const [reloadKey, reload] = useReload();
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listConnectorVersions(token),
     [token, reloadKey],
   );
@@ -180,7 +180,7 @@ export function ConnectorVersionsPanel({
       {loading && !data ? (
         <LoadingState description={t('loadingVersions')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : versions.length === 0 ? (
         <p className="rounded-md border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
           {t('noVersionsYet')}

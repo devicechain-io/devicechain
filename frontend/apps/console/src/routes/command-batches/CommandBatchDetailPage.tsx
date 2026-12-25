@@ -15,6 +15,7 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { PageShell } from '@/components/ui/page-shell';
+import { PendingPage } from '@/components/ui/pending-page';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { CopyToken } from '@/components/ui/copy-token';
 import { Badge } from '@/components/ui/badge';
@@ -61,40 +62,18 @@ const commandsPageSize = 25;
 type BatchCommand = CommandSearchResults['results'][number];
 
 export default function CommandBatchDetailPage() {
-  const { t } = useTranslation('commandBatches');
   const { token: rawToken } = useParams<{ token: string }>();
   const token = rawToken ?? '';
   // Bumped after a cancellation. Everything on this page goes stale at once — the batch's
   // cancellation stamp and count, the live still-held count behind the confirm dialog, and
   // every command row's status — so one counter drives all three re-reads.
   const [reloadKey, reload] = useReload();
-  const { data: loaded, loading, error } = useQuery(() => getCommandBatch(token), [token, reloadKey]);
+  const query = useQuery(() => getCommandBatch(token), [token, reloadKey]);
+  const { data: loaded } = query;
   // Sticky results belong to this detail only when their token matches the route.
   const data = loaded?.token === token ? loaded : null;
 
-  // First-load gating only: useQuery re-enters `loading` on a refetch while keeping the
-  // prior data, so a bare `loading` check would unmount the whole page on every refresh.
-  if (loading && !data) {
-    return (
-      <PageShell title={token} banner="devices">
-        <LoadingState description={t('loadingBatch')} />
-      </PageShell>
-    );
-  }
-  if (error && !data) {
-    return (
-      <PageShell title={token} banner="devices">
-        <ErrorState description={error} />
-      </PageShell>
-    );
-  }
-  if (!data) {
-    return (
-      <PageShell title={token} banner="devices">
-        <ErrorState description={t('notFound', { token })} />
-      </PageShell>
-    );
-  }
+  if (!data) return <PendingPage id={token} query={query} banner="devices" />;
   return <CommandBatchDetail key={token} batch={data} reloadKey={reloadKey} onCancelled={reload} />;
 }
 
@@ -289,7 +268,7 @@ function BatchCommandsPanel({ batchToken, reloadKey }: { batchToken: string; rel
 
   // reloadKey is in the deps because a cancellation changes the STATUS of these rows —
   // this panel is the present tense, and after a cancel the present has moved.
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () =>
       listBatchCommands({
         batchToken,
@@ -343,7 +322,7 @@ function BatchCommandsPanel({ batchToken, reloadKey }: { batchToken: string; rel
       {loading && !data ? (
         <LoadingState description={t('loadingCommands')} />
       ) : error && !data ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : commands.length === 0 ? (
         <EmptyState description={t('noCommands')} />
       ) : (

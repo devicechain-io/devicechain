@@ -61,7 +61,7 @@ function MembershipContent({
   const [pageNumber, setPageNumber] = useState(1);
   const pageSize = 50;
 
-  const { current: members, loading, error } = useQuery(
+  const { current: members, loading, error, refetch } = useQuery(
     () => listGroupMembers(groupType, groupToken, { pageNumber, pageSize }),
     [groupType, groupToken, pageNumber, version],
   );
@@ -129,7 +129,7 @@ function MembershipContent({
     // Untitled: this renders inside the detail page's "Members" tab, which labels it.
     <SectionPanel>
       <div className="space-y-4">
-        {candidatesError && <ErrorState description={candidatesError} />}
+        {candidatesError && <ErrorState description={candidatesError} onRetry={reload} />}
         <div className="flex items-end gap-2">
           <div className="min-w-0 flex-1">
             <MultiSelect
@@ -148,7 +148,7 @@ function MembershipContent({
         {loading ? (
           <LoadingState description={t('common:loading')} />
         ) : error ? (
-          <ErrorState description={error} />
+          <ErrorState description={error} onRetry={refetch} />
         ) : memberEdges.length === 0 ? (
           <EmptyState description={e('EmptyInGroup')} />
         ) : (

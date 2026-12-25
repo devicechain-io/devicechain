@@ -177,7 +177,7 @@ export default function BrowsePage() {
             {facetsQ.loading ? (
               <LoadingState description={t('loadingFacets')} />
             ) : facetsQ.error ? (
-              <ErrorState description={facetsQ.error} />
+              <ErrorState description={facetsQ.error} onRetry={facetsQ.refetch} />
             ) : facets.length === 0 ? (
               <EmptyState description={t('noFacetsForFamily')} />
             ) : (
@@ -374,7 +374,7 @@ function PreviewPanel({
           ) : preview.error ? (
             // A genuine fault (auth, network) — distinct from a publish-gate rejection,
             // which comes back as result.valid === false below.
-            <ErrorState description={preview.error} />
+            <ErrorState description={preview.error} onRetry={preview.refetch} />
           ) : result && !result.valid ? (
             <ErrorBanner message={result.error ?? t('filterNotExpressible')} />
           ) : result ? (
@@ -444,7 +444,7 @@ function MembersTable({
 // members view that resolves eval-on-read off the stored selector.
 function SavedGroups({ family, version }: { family: string; version: number }) {
   const { t } = useTranslation('browse');
-  const { current: data, loading, error } = useQuery(() => listDynamicGroups(family), [family, version]);
+  const { current: data, loading, error, refetch } = useQuery(() => listDynamicGroups(family), [family, version]);
   const [viewing, setViewing] = useState<DynamicGroup | null>(null);
   const groups = data ?? [];
 
@@ -454,7 +454,7 @@ function SavedGroups({ family, version }: { family: string; version: number }) {
       {loading ? (
         <LoadingState description={t('loadingGroups')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : groups.length === 0 ? (
         <EmptyState description={t('noGroups')} />
       ) : (
@@ -503,13 +503,13 @@ function SavedGroups({ family, version }: { family: string; version: number }) {
 
 function GroupMembersView({ token }: { token: string }) {
   const { t } = useTranslation('browse');
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => resolveGroupMembers(token, { pageNumber: 1, pageSize: 100 }),
     [token],
   );
 
   if (loading) return <LoadingState description={t('resolvingMembers')} />;
-  if (error) return <ErrorState description={error} />;
+  if (error) return <ErrorState description={error} onRetry={refetch} />;
   const page = data ?? { results: [], totalRecords: 0 };
   if (page.results.length === 0) return <EmptyState description={t('noMembersInGroup')} />;
 

@@ -19,14 +19,13 @@ import { useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Archive, Upload } from 'lucide-react';
 import { PageShell } from '@/components/ui/page-shell';
+import { PendingPage } from '@/components/ui/pending-page';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { CopyToken } from '@/components/ui/copy-token';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { HintText } from '@/components/ui/hint-text';
-import { LoadingState } from '@/components/ui/loading-state';
-import { ErrorState } from '@/components/ui/error-state';
 import { FilePicker } from '@/components/ui/file-picker';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import {
@@ -61,44 +60,21 @@ import '@/i18n/lazy/updates';
 export const SIGNING_GUIDE_URL = 'https://docs.devicechain.io/guides/signing-updates';
 
 export default function ArtifactDetailPage() {
-  const { t } = useTranslation('updates');
   const { token: rawToken } = useParams<{ token: string }>();
   const token = rawToken ?? '';
   const [reloadKey, reload] = useReload();
   const query = useQuery(() => getArtifact(token), [token, reloadKey]);
-  const { loading, error } = query;
   // useQuery keeps the PREVIOUS data while a changed key is in flight (and after it fails).
   // A reload of the same artifact may show it; another artifact's data must not, or the page
   // would show artifact A, with A's Retire and signature controls, under artifact B's URL.
   const data = query.data && query.data.token === token ? query.data : null;
 
-  // First-load gating only: useQuery keeps the prior data across a refetch.
-  if (loading && !data) {
-    return (
-      <PageShell title={token} banner="devices">
-        <LoadingState description={t('loadingArtifact')} />
-      </PageShell>
-    );
-  }
-  if (error && !data) {
-    return (
-      <PageShell title={token} banner="devices">
-        <ErrorState description={error} />
-      </PageShell>
-    );
-  }
-  if (!data) {
-    return (
-      <PageShell title={token} banner="devices">
-        <ErrorState description={t('artifactNotFound', { token })} />
-      </PageShell>
-    );
-  }
+  if (!data) return <PendingPage id={token} query={query} banner="devices" />;
   // Keyed by token: per-artifact UI state (an upload in progress, a refusal) belongs to one artifact.
   return <ArtifactDetail
       key={data.token}
       artifact={data}
-      refreshError={error}
+      refreshError={query.error}
       reloadKey={reloadKey}
       onChanged={reload}
     />;

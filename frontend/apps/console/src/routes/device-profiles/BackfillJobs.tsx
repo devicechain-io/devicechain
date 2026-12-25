@@ -72,7 +72,7 @@ export function BackfillJobs({
   const confirm = useConfirm();
   const [tick, setTick] = useState(0);
   const [cancelling, setCancelling] = useState<ReadonlySet<string>>(() => new Set());
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listCalculatedMetricBackfills(profileToken),
     [profileToken, reloadKey, tick],
   );
@@ -111,7 +111,7 @@ export function BackfillJobs({
   };
 
   if (loading && !data) return <LoadingState description={t('backfillJobsLoading')} />;
-  if (error && !data) return <ErrorState description={error} />;
+  if (error && !data) return <ErrorState description={error} onRetry={refetch} />;
   const jobs = data ?? [];
   if (jobs.length === 0) {
     return (

@@ -70,7 +70,7 @@ export default function ConnectorsPage() {
   const [pageNumber, setPageNumber] = useState(1);
   const [creating, setCreating] = useState(false);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listConnectors({ pageNumber, pageSize }),
     [pageNumber, version],
   );
@@ -122,9 +122,9 @@ export default function ConnectorsPage() {
       {loading ? (
         <LoadingState description={t('loading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('empty')} />
+        <EmptyState description={t('empty')} create={canWrite ? { label: t('newConnector'), onClick: () => setCreating(true) } : undefined} />
       ) : (
         <>
           <DataTable>

@@ -271,7 +271,7 @@ describe('CommandBatchDetailPage summary', () => {
 
     renderPage('nope');
 
-    expect(await screen.findByText('No command batch with token “nope”.')).toBeTruthy();
+    expect(await screen.findByText(/Nothing with the ID “nope” was found/)).toBeTruthy();
   });
 });
 

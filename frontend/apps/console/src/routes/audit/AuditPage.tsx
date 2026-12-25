@@ -82,7 +82,7 @@ export default function AuditPage() {
   // an out-of-range page.
   useEffect(() => setPageNumber(1), [operation, actor]);
 
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () =>
       listAuditEvents({
         pageNumber,
@@ -109,8 +109,8 @@ export default function AuditPage() {
     <PageShell
       title={t('title')}
       description={t('description')}
-      action={
-        <div className="flex items-center gap-2">
+      filters={
+        <>
           <ListFilters values={[operation]}>
             <Combobox
               className="h-9 w-44"
@@ -129,6 +129,9 @@ export default function AuditPage() {
             value={actorInput}
             onChange={(e) => setActorInput(e.target.value)}
           />
+        </>
+      }
+      action={
           <ExportCsvButton
             fileStem={EXPORT_STEM}
             columns={exportColumns}
@@ -142,15 +145,14 @@ export default function AuditPage() {
               })
             }
           />
-        </div>
       }
     >
       {loading ? (
         <LoadingState description={t('loading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('empty')} />
+        <EmptyState description={t('empty')} onClearFilters={operation || actor ? () => { setOperation(''); setActorInput(''); } : undefined} />
       ) : (
         <>
           <DataTable>

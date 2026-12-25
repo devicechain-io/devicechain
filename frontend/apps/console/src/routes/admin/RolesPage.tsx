@@ -35,7 +35,7 @@ const SCOPE_LABEL_KEY: Record<'system' | 'tenant', string> = {
 export default function RolesPage() {
   const { t } = useTranslation('roles');
   const navigate = useNavigate();
-  const { data: roles, loading, error } = useQuery(listRoles, []);
+  const { data: roles, loading, error, refetch } = useQuery(listRoles, []);
 
   return (
     <PageShell
@@ -51,9 +51,9 @@ export default function RolesPage() {
         {loading ? (
           <LoadingState description={t('loading')} />
         ) : error ? (
-          <ErrorState description={error} />
+          <ErrorState description={error} onRetry={refetch} />
         ) : !roles || roles.length === 0 ? (
-          <EmptyState description={t('empty')} />
+          <EmptyState description={t('empty')} create={{ label: t('newRole'), onClick: () => navigate('/admin/roles/new') }} />
         ) : (
           <DataTable>
             <DataTableHead>

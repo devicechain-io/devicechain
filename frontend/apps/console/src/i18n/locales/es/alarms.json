@@ -42,5 +42,5 @@
   "alarmAcknowledged": "Alarma reconocida",
   "alarmCleared": "Alarma despejada",
   "loading": "Cargando alarmas…",
-  "empty": "Ninguna alarma coincide."
+  "empty": "No hay alarmas. Una alarma aparece aquí cuando una regla de detección la genera."
 }

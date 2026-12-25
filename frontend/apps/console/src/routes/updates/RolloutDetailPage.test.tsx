@@ -331,6 +331,6 @@ describe('RolloutDetailPage', () => {
   it('says so when the tenant has no such rollout', async () => {
     world.rollout = null as unknown as ReturnType<typeof rollout>;
     renderPage();
-    expect(await screen.findByText('No rollout with token spring.')).toBeTruthy();
+    expect(await screen.findByText(/Nothing with the ID “spring” was found/)).toBeTruthy();
   });
 });

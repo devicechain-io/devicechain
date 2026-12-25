@@ -7,12 +7,11 @@ import { useTranslation } from 'react-i18next';
 import { hasAuthority } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
 import { PageShell } from '@/components/ui/page-shell';
+import { PendingPage } from '@/components/ui/pending-page';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { CopyToken } from '@/components/ui/copy-token';
 import { Button } from '@/components/ui/button';
 import { ErrorBanner } from '@/components/ui/error-banner';
-import { ErrorState } from '@/components/ui/error-state';
-import { LoadingState } from '@/components/ui/loading-state';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useQuery } from '@/lib/hooks/use-query';
 import { getWindow, listWindows, endWindow, deleteWindow } from '@/lib/api/alarm-maintenance';
@@ -51,6 +50,7 @@ function WindowDetail({ token }: { token?: string }) {
     } catch (err) { setError(errMessage(err)); }
     finally { setBusy(false); }
   };
+  if (!query.data) return <PendingPage id={token ?? t('create')} query={query} />;
   return <PageShell title={entity?.name || token || t('create')} titleAdornment={entity?.name ? <CopyToken value={entity.token} /> : undefined}
     description={entity ? t(`status${entity.status}`) : undefined}
     action={entity ? <>
@@ -58,7 +58,6 @@ function WindowDetail({ token }: { token?: string }) {
       <Button variant="destructive" disabled={!canDelete || !query.current || busy} onClick={() => act(true)}>{t('delete')}</Button>
     </> : undefined}>
     {error && <ErrorBanner message={error} />}
-    {query.loading && !query.data ? <LoadingState /> : query.error && !query.data ? <ErrorState description={query.error} /> : query.data ?
-      <SectionPanel><WindowForm entity={entity} onDone={saved => { if (!token) navigate(`/alarm-maintenance/${encodeURIComponent(saved)}`); else query.refetch(); }} /></SectionPanel> : null}
+    <SectionPanel><WindowForm entity={entity} onDone={saved => { if (!token) navigate(`/alarm-maintenance/${encodeURIComponent(saved)}`); else query.refetch(); }} /></SectionPanel>
   </PageShell>;
 }

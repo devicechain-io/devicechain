@@ -16,11 +16,10 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Power, Trash2 } from 'lucide-react';
 import { PageShell } from '@/components/ui/page-shell';
+import { PendingPage } from '@/components/ui/pending-page';
 import { CopyToken } from '@/components/ui/copy-token';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Button } from '@/components/ui/button';
-import { LoadingState } from '@/components/ui/loading-state';
-import { ErrorState } from '@/components/ui/error-state';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
@@ -40,35 +39,14 @@ import { deleteBlockers } from './anchorRules';
 import { x509ErrorText } from './anchorErrors';
 
 export default function TrustAnchorDetailPage() {
-  const { t } = useTranslation('trustAnchors');
   // The router hands the param over already decoded. Decoding it again turned a token
   // holding a '%' into a different token, or threw on one such as "a%zz".
   const token = useParams<{ token: string }>().token ?? '';
   const [version, reload] = useReload();
-  const { data: anchor, loading, error } = useQuery(() => getTrustAnchor(token), [token, version]);
+  const query = useQuery(() => getTrustAnchor(token), [token, version]);
+  const { data: anchor } = query;
 
-  // Only the first load takes the page over; a reload after an action keeps the page in place.
-  if (loading && !anchor) {
-    return (
-      <PageShell title={token} banner="devices">
-        <LoadingState description={t('loadingAnchor')} />
-      </PageShell>
-    );
-  }
-  if (error && !anchor) {
-    return (
-      <PageShell title={token} banner="devices">
-        <ErrorState description={error} />
-      </PageShell>
-    );
-  }
-  if (!anchor) {
-    return (
-      <PageShell title={token} banner="devices">
-        <ErrorState description={t('notFound', { token })} />
-      </PageShell>
-    );
-  }
+  if (!anchor) return <PendingPage id={token} query={query} banner="devices" />;
   return <AnchorDetail key={token} anchor={anchor} reload={reload} />;
 }
 

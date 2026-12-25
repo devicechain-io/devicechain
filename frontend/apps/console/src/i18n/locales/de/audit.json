@@ -8,7 +8,7 @@
   "colTarget": "Ziel",
   "colTime": "Zeit",
   "description": "Jede Änderung am Register dieses Mandanten, konstruktionsbedingt aufgezeichnet.",
-  "empty": "Keine passenden Audit-Einträge.",
+  "empty": "Keine Audit-Einträge.",
   "loading": "Audit-Protokoll wird geladen…",
   "opCreate": "Erstellen",
   "opDelete": "Löschen",

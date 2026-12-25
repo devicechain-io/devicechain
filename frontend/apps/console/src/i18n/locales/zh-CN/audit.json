@@ -8,7 +8,7 @@
   "colTarget": "目标",
   "colTime": "时间",
   "description": "对此租户注册表的每一次更改，均由系统自动记录。",
-  "empty": "没有符合条件的审计记录。",
+  "empty": "没有审计记录。",
   "loading": "正在加载审计日志…",
   "opCreate": "创建",
   "opDelete": "删除",

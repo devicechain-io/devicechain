@@ -119,7 +119,7 @@ function RetryBatchPanelBody({ batch, reloadKey }: { batch: CommandBatch; reload
   if (unsuccessful.error) {
     return (
       <SectionPanel title={t('retryTitle')}>
-        <ErrorState description={unsuccessful.error} />
+        <ErrorState description={unsuccessful.error} onRetry={unsuccessful.refetch} />
       </SectionPanel>
     );
   }

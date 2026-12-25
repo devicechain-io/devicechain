@@ -223,7 +223,7 @@ export function EntityAttributesPanel({
     return <LoadingState description={t('valuesLoading')} />;
   }
   if (error && nothingLoaded) {
-    return <ErrorState description={error} />;
+    return <ErrorState description={error} onRetry={() => { facetsQ.refetch(); attrsQ.refetch(); }} />;
   }
 
   return (
@@ -233,7 +233,7 @@ export function EntityAttributesPanel({
         <p className="mt-1 text-sm text-muted-foreground">{t('valuesIntro')}</p>
       </div>
 
-      {groupsQ.error && <ErrorState description={groupsQ.error} />}
+      {groupsQ.error && <ErrorState description={groupsQ.error} onRetry={groupsQ.refetch} />}
       {facets.length === 0 ? (
         <EmptyState description={t('noFacetsDeclared')} />
       ) : (

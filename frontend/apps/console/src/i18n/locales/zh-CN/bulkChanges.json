@@ -120,7 +120,6 @@
   "emptyList": "暂无批量变更。",
   "noMatches": "没有符合筛选条件的批量变更。",
   "emptyLines": "此页没有变更条目。",
-  "notFound": "未找到此批量变更。",
   "newChange": "发起变更",
   "addDevice": "搜索并添加设备",
   "tokens": "设备令牌",

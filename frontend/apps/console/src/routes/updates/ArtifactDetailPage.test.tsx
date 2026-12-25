@@ -205,7 +205,7 @@ describe('ArtifactDetailPage states', () => {
   it('shows a loading state first', () => {
     gqlMock.mockImplementation(() => new Promise(() => {}));
     renderPage();
-    expect(screen.getByText('Loading artifact…')).toBeTruthy();
+    expect(screen.getByText('Loading…')).toBeTruthy();
   });
 
   it('shows the error when the read fails', async () => {
@@ -217,7 +217,7 @@ describe('ArtifactDetailPage states', () => {
   it('says so when there is no such artifact', async () => {
     world.artifact = null;
     renderPage();
-    expect(await screen.findByText('No artifact with token fw-1-2-0.')).toBeTruthy();
+    expect(await screen.findByText(/Nothing with the ID “fw-1-2-0” was found/)).toBeTruthy();
   });
 
   it('shows the artifact fields and provenance', async () => {
@@ -509,7 +509,7 @@ describe('ArtifactDetailPage moving between artifacts', () => {
       String(document).includes('query Artifact(') ? new Promise(() => {}) : base(svc, document, variables),
     );
     fireEvent.click(screen.getByRole('button', { name: 'go-fw-9' }));
-    await screen.findByText('Loading artifact…');
+    await screen.findByText('Loading…');
     expect(screen.queryByText('sensor-fw 1.2.0')).toBeNull();
     expect(screen.queryByRole('button', { name: /Retire/ })).toBeNull();
   });

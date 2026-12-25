@@ -31,7 +31,7 @@ export function CustomerUsersPanel({ customerToken }: { customerToken: string })
   const { toast } = useToast();
   const [version, reload] = useReload();
   const [sheet, setSheet] = useState<MemberAccessMode | null>(null);
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listAllMembers({ scopeAnchor: customerAnchor(customerToken) }),
     [version, customerToken],
   );
@@ -63,7 +63,7 @@ export function CustomerUsersPanel({ customerToken }: { customerToken: string })
       {loading && !data ? (
         <LoadingState description={t('loading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : members.length === 0 ? (
         <EmptyState description={t('customerUsersEmpty')} />
       ) : (

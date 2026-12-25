@@ -15,7 +15,7 @@
   "description": "Authentifizierungsereignisse sowie Identitäts-, Rollen- und Mandantenverwaltung in der gesamten Instanz.",
   "filterByActorPlaceholder": "Nach Akteur filtern…",
   "loadingAuditLog": "Audit-Protokoll wird geladen…",
-  "noAuditRecordsMatch": "Keine passenden Audit-Einträge.",
+  "noAuditRecordsMatch": "Keine Audit-Einträge.",
   "opCreate": "Erstellen",
   "opDelete": "Löschen",
   "opLogin": "Anmeldung",

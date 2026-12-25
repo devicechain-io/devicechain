@@ -22,8 +22,7 @@ import { useParams } from 'react-router-dom';
 import { Trans, useTranslation } from 'react-i18next';
 import { isStaleWrite } from '@devicechain/client';
 import { PageShell } from '@/components/ui/page-shell';
-import { LoadingState } from '@/components/ui/loading-state';
-import { ErrorState } from '@/components/ui/error-state';
+import { PendingPage } from '@/components/ui/pending-page';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
@@ -80,33 +79,13 @@ import '@/routes/admin/ai-providers/catalog';
 // data-loss risk — which is the whole point of writing it down rather than leaving the
 // next reader to infer a hazard that no longer exists.
 export default function AiProviderDetailPage() {
-  const { t } = useTranslation('aiProviders');
   // The router hands the param over already decoded. Decoding it again turned a token
   // holding a '%' into a different token, or threw on one such as "a%zz".
   const token = useParams<{ token: string }>().token ?? '';
-  const { data, loading, error } = useQuery(() => getAiProvider(token), [token]);
+  const query = useQuery(() => getAiProvider(token), [], [token]);
+  const { data } = query;
   const { data: kinds } = useQuery(listAiProviderKinds, []);
-  if (loading) {
-    return (
-      <PageShell title={token} banner="dashboard">
-        <LoadingState description={t('loadingProvider')} />
-      </PageShell>
-    );
-  }
-  if (error) {
-    return (
-      <PageShell title={token} banner="dashboard">
-        <ErrorState description={error} />
-      </PageShell>
-    );
-  }
-  if (!data) {
-    return (
-      <PageShell title={token} banner="dashboard">
-        <ErrorState description={t('providerNotFound', { token })} />
-      </PageShell>
-    );
-  }
+  if (!data) return <PendingPage id={token} query={query} banner="dashboard" />;
   // Remount the editor on token change so its state re-seeds from the loaded provider.
   return <AiProviderEditor key={token} loaded={data} kinds={kinds ?? []} />;
 }

@@ -123,7 +123,7 @@ function SecurityContent({ identityToken }: { identityToken: string }) {
 
   // `current` rather than `data`: the buttons below act on whether the account is enrolled, so
   // they must answer to THIS token's read and not a previous one.
-  const { current: status, loading, error: loadError } = useQuery(
+  const { current: status, loading, error: loadError, refetch } = useQuery(
     () => getMfaStatus(identityToken),
     [identityToken, version],
   );
@@ -202,7 +202,7 @@ function SecurityContent({ identityToken }: { identityToken: string }) {
   } else if (loading && !status) {
     body = <LoadingState description={t('loading')} />;
   } else if (loadError || !status) {
-    body = <ErrorState description={loadError ?? t('loadFailed')} />;
+    body = <ErrorState description={loadError ?? t('loadFailed')} onRetry={refetch} />;
   } else {
     body = (
       <div className="space-y-4">

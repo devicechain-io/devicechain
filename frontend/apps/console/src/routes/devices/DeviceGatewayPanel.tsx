@@ -46,7 +46,7 @@ export function DeviceGatewayPanel({ deviceToken, canWrite }: { deviceToken: str
   const [submitting, setSubmitting] = useState(false);
   const [version, reload] = useReload();
 
-  const { data, loading, error } = useQuery(() => getDeviceGateway(deviceToken), [deviceToken, version]);
+  const { data, loading, error, refetch } = useQuery(() => getDeviceGateway(deviceToken), [deviceToken, version]);
 
   const assign = async () => {
     const token = gatewayToken.trim();
@@ -88,7 +88,7 @@ export function DeviceGatewayPanel({ deviceToken, canWrite }: { deviceToken: str
   };
 
   if (loading) return <LoadingState description={t('gatewayLoading')} />;
-  if (error) return <ErrorState description={error} />;
+  if (error) return <ErrorState description={error} onRetry={refetch} />;
   if (!data) return <EmptyState description={t('deviceNotFound', { token: deviceToken })} />;
 
   const gateway = data.gateway;

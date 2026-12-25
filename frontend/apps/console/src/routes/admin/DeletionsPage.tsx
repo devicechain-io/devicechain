@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 
 import { Badge } from '@/components/ui/badge';
 import { CopyToken } from '@/components/ui/copy-token';
-import { Button } from '@/components/ui/button';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import {
   DataTable,
   DataTableBody,
@@ -79,7 +79,7 @@ export default function DeletionsPage() {
     setPageNumber(1);
   };
 
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listTenantDeletions({ pageNumber, pageSize: PAGE_SIZE, completed: FILTER_ARG[filter] }),
     [filter, pageNumber],
   );
@@ -89,30 +89,23 @@ export default function DeletionsPage() {
     <PageShell
       title={t('deletionsTitle')}
       description={t('deletionsDescription')}
-      action={
+      filters={
         <ListFilters values={[filter !== 'all']}>
-          <div className="flex flex-wrap gap-1">
-            {FILTERS.map((f) => (
-              <Button
-                key={f}
-                variant={filter === f ? 'default' : 'outline'}
-                size="sm"
-                aria-pressed={filter === f}
-                onClick={() => changeFilter(f)}
-              >
-                {t(`deletionsFilter_${f}`)}
-              </Button>
-            ))}
-          </div>
+          <SegmentedControl
+            value={filter}
+            onValueChange={changeFilter}
+            ariaLabel={t('deletionsTitle')}
+            options={FILTERS.map((value) => ({ value, label: t(`deletionsFilter_${value}`) }))}
+          />
         </ListFilters>
       }
     >
       {loading && !deletions ? (
         <LoadingState description={t('deletionsLoading')} />
       ) : error && !deletions ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : !deletions || deletions.length === 0 ? (
-        <EmptyState description={t('deletionsEmpty')} />
+        <EmptyState description={t('deletionsEmpty')} onClearFilters={filter !== FILTERS[0] ? () => changeFilter(FILTERS[0]) : undefined} />
       ) : (
         <>
           <DataTable>

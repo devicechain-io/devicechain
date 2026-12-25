@@ -220,7 +220,7 @@ export default function DevicesPage() {
       throw err;
     }
   };
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => fetchPage(pageNumber, pageSize),
     [pageNumber, version, nameContains, deviceType, provisioningProfile, expectedProvisioningProfile, esimRevision, presence],
     [canReadESIM, canReadIdentifiers],
@@ -447,9 +447,9 @@ export default function DevicesPage() {
       {loading ? (
         <LoadingState description={t('loading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={filtered ? t('emptyFiltered') : t('empty')} />
+        <EmptyState description={t('empty')} onClearFilters={filtered ? () => setParams({}, { replace: true }) : undefined} create={{ label: t('newDevice'), onClick: () => setCreating(true) }} />
       ) : (
         <>
           <DataTable>

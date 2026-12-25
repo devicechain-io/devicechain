@@ -50,7 +50,8 @@ const EXTRA_ATTRS = [
   'triggerClassName', 'contentClassName',
   'mode', 'kind', 'axis', 'orientation', 'position', 'collapsible', 'banner',
   'color', 'fill', 'stroke', 'deviceColor', 'defaultTheme',
-  'to', 'href', 'target', 'rel', 'role', 'name', 'htmlFor',
+  // `back` (PendingPage/NotFoundState) is a route, and Link's `relative` an enum.
+  'to', 'href', 'back', 'relative', 'target', 'rel', 'role', 'name', 'htmlFor',
   'autoComplete', 'inputMode', 'dir', 'slot', 'data-testid', 'aria-live', 'aria-current',
   // User-guide capture anchors (CONVENTIONS.md, hack/guide-capture): stable kebab-case ids, never text.
   'data-shot', 'data-shot-tab', 'data-shot-drawer', 'shot',
@@ -96,6 +97,11 @@ const nativeDateTime = nativeInputTypes(
   ['date', 'datetime-local', 'time'],
   'Use DatePicker, DateTimePicker or TimeField from the component library.',
 );
+// An error a query reported can be tried again; only an error with its own fixed text may go without.
+const errorStateRetry = {
+  selector: "JSXOpeningElement[name.name='ErrorState']:has(JSXAttribute[name.name='description'] > JSXExpressionContainer > Identifier[name=/[eE]rror$/]):not(:has(JSXAttribute[name.name='onRetry']))",
+  message: 'Pass onRetry={refetch}: every failed load can be tried again (CONVENTIONS.md).',
+};
 const visibleNativeControls = [
   ...nativeTitles,
   nativeDateTime,
@@ -171,6 +177,17 @@ export default [
         'error',
         ...visibleNativeControls,
         ...nativeElements(['select', 'input', 'textarea', 'button']),
+        errorStateRetry,
+      ],
+    },
+  },
+
+  {
+    // Being rebuilt on another branch; drop this block when they pass onRetry.
+    files: ['src/routes/approvals/**/*.tsx', 'src/routes/automation-reviews/**/*.tsx'],
+    rules: {
+      'no-restricted-syntax': [
+        'error', ...visibleNativeControls, ...nativeElements(['select', 'input', 'textarea', 'button']),
       ],
     },
   },

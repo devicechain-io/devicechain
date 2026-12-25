@@ -176,5 +176,9 @@
   "rolloutPauseReason_ARTIFACT_NOT_ASSIGNABLE": "制品已无法再分配",
   "rolloutPauseReason_FAILURE_RATE": "已达到失败率阈值",
   "rolloutPauseReason_COHORT_READY": "批次已完成，可以推进",
-  "rolloutPauseReason_COHORT_FAILED": "批次已结束，但存在失败"
+  "rolloutPauseReason_COHORT_FAILED": "批次已结束，但存在失败",
+  "recordNotFound": "未找到 ID 为“{{id}}”的内容。它可能已被删除，或者您无权查看。",
+  "backToList": "返回列表",
+  "noFilterMatches": "没有符合这些筛选条件的内容。",
+  "clearFilters": "清除筛选条件"
 }

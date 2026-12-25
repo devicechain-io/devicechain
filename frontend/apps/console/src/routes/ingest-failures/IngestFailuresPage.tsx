@@ -81,7 +81,7 @@ function IngestFailuresView() {
   const hours = RANGES.find((r) => r.value === range)?.hours ?? 24;
 
   const summary = useQuery(() => getFailedEventSummary(sinceFor(hours)), [hours]);
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () =>
       listFailedEvents({
         pageNumber,
@@ -136,8 +136,8 @@ function IngestFailuresView() {
     <PageShell
       title={t('title')}
       description={t('description')}
-      action={
-        <div className="flex items-center gap-2">
+      filters={
+        <>
           <ListFilters values={[range !== '24', reason]} mobileExtra={reasonControls}>
             <Combobox
               className="h-9 w-44"
@@ -155,7 +155,7 @@ function IngestFailuresView() {
             value={deviceInput}
             onChange={(e) => setDeviceInput(e.target.value)}
           />
-        </div>
+        </>
       }
     >
       <div className="hidden sm:contents">{reasonControls}</div>
@@ -169,9 +169,9 @@ function IngestFailuresView() {
       {loading && !data ? (
         <LoadingState description={t('loading')} />
       ) : error && !data ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('empty')} />
+        <EmptyState description={t('empty')} onClearFilters={reason || device ? () => { setReason(''); setDeviceInput(''); } : undefined} />
       ) : (
         <>
           <DataTable>

@@ -67,7 +67,7 @@ export function DeviceConfigurationPanel({
   const { t } = useTranslation('devices');
   const [version, reload] = useReload();
   const [proposal, setProposal] = useState<Proposal | null>(null);
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => getDeviceConfigurationView(deviceToken),
     [deviceToken, version],
   );
@@ -77,7 +77,7 @@ export function DeviceConfigurationPanel({
   const view: DeviceConfigurationView | null =
     data && data.deviceToken === deviceToken ? data : null;
 
-  if (error) return <ErrorState description={error} />;
+  if (error) return <ErrorState description={error} onRetry={refetch} />;
   if (!view) return <LoadingState description={t('loadingConfiguration')} />;
 
   const cfg = view.configuration;

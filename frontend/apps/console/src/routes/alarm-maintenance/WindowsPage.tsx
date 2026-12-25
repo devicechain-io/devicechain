@@ -27,7 +27,7 @@ export default function WindowsPage() {
   const [page, setPage] = useState(1);
   const query = useQuery(() => read ? listWindows({ pageNumber: page, pageSize: 25, status }) : Promise.resolve(null), [read, status, page], [read, status, page]);
   return <PageShell title={t('title')} action={read && query.data && write ? <Button asChild><Link to="/alarm-maintenance/new">{t('create')}</Link></Button> : undefined}>
-    {query.loading && !query.data ? <LoadingState /> : query.error && !query.data ? <ErrorState description={query.error} /> : query.data ? <div className="space-y-4">
+    {query.loading && !query.data ? <LoadingState /> : query.error && !query.data ? <ErrorState description={query.error} onRetry={query.refetch} /> : query.data ? <div className="space-y-4">
       <ListFilters values={[status !== 'ACTIVE']}>
         <SegmentedControl value={status} onValueChange={v => { setStatus(v); setPage(1); }} ariaLabel={t('status')}
           options={['SCHEDULED', 'ACTIVE', 'ENDED'].map(value => ({ value, label: t(`status${value}`) }))} />

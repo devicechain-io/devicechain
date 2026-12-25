@@ -33,7 +33,7 @@ export default function RolesPage() {
   const navigate = useNavigate();
   const { claims } = useAuth();
   const canWrite = mayWrite(claims, 'role:write');
-  const { data, loading, error } = useQuery(listTenantRoles, []);
+  const { data, loading, error, refetch } = useQuery(listTenantRoles, []);
   const roles = [...(data ?? [])].sort(
     (a, b) => a.owner.localeCompare(b.owner) || (a.name || a.token).localeCompare(b.name || b.token),
   );
@@ -53,9 +53,9 @@ export default function RolesPage() {
       {loading ? (
         <LoadingState description={t('rolesLoading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : roles.length === 0 ? (
-        <EmptyState description={t('rolesEmpty')} />
+        <EmptyState description={t('rolesEmpty')} create={canWrite ? { label: t('newRole'), onClick: () => navigate('/roles/new') } : undefined} />
       ) : (
         <DataTable>
           <DataTableHead>

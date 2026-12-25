@@ -94,7 +94,7 @@ export default function ServiceAccountsPage() {
   const canWrite = mayWrite(claims, 'member:write');
   const [pageNumber, setPageNumber] = useState(1);
   const [version, reload] = useReload();
-  const { data, current, loading, error } = useQuery(
+  const { data, current, loading, error, refetch } = useQuery(
     () => listServiceAccounts({ pageNumber, pageSize: PAGE_SIZE }),
     [pageNumber, version],
   );
@@ -164,9 +164,9 @@ export default function ServiceAccountsPage() {
         ) : error ? (
           // A member limited to part of the tenant is refused by the server; the sidebar already
           // hides the page from them, so this is a typed URL, and it gets words, not the raw refusal.
-          <ErrorState description={isScoped(claims) ? t('saScopedRefused') : error} />
+          <ErrorState description={isScoped(claims) ? t('saScopedRefused') : error} onRetry={isScoped(claims) ? undefined : refetch} />
         ) : accounts.length === 0 ? (
-          <EmptyState description={t('saEmpty')} />
+          <EmptyState description={t('saEmpty')} create={canWrite ? { label: t('saNewButton'), onClick: () => setSheet(createSheet()) } : undefined} />
         ) : (
           <>
             <DataTable>

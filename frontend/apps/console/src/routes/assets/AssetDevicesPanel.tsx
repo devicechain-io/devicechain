@@ -37,7 +37,7 @@ const PAGE = { pageNumber: 1, pageSize: 100 };
 // about one fact.
 export function AssetDevicesPanel({ assetToken }: { assetToken: string }) {
   const { t } = useTranslation('entities');
-  const { data, loading, error } = useQuery(() => listAssetDevices(assetToken, PAGE), [assetToken]);
+  const { data, loading, error, refetch } = useQuery(() => listAssetDevices(assetToken, PAGE), [assetToken]);
 
   const edges = data?.results ?? [];
   const total = data?.pagination.totalRecords ?? 0;
@@ -46,7 +46,7 @@ export function AssetDevicesPanel({ assetToken }: { assetToken: string }) {
     return <LoadingState description={t('assetDevicesLoading')} />;
   }
   if (error) {
-    return <ErrorState description={error} />;
+    return <ErrorState description={error} onRetry={refetch} />;
   }
   if (edges.length === 0) {
     return <EmptyState description={t('assetNoDevices')} />;

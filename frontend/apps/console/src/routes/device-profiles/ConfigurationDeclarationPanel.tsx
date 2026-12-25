@@ -155,7 +155,7 @@ export function ConfigurationDeclarationPanel({ profileToken }: { profileToken: 
   const confirm = useConfirm();
   const { t } = useTranslation(['deviceProfiles', 'common']);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => getProfileConfigurationDeclaration(profileToken),
     [profileToken, version],
   );
@@ -228,7 +228,7 @@ export function ConfigurationDeclarationPanel({ profileToken }: { profileToken: 
       {loading && !data ? (
         <LoadingState description={t('deviceProfiles:cfgLoading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : keys.length === 0 ? (
         <EmptyState description={emptyText} />
       ) : (

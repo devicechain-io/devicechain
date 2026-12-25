@@ -16,7 +16,7 @@ import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { CopyToken } from '@/components/ui/copy-token';
-import { EmptyState } from '@/components/ui/empty-state';
+import { NotFoundState } from '@/components/ui/pending-page';
 import { ErrorState } from '@/components/ui/error-state';
 import { LoadingState } from '@/components/ui/loading-state';
 import { PageShell } from '@/components/ui/page-shell';
@@ -159,7 +159,7 @@ function BulkChangeDetail({ token }: { token: string }) {
       ) : loading ? (
         <LoadingState description={t('loadingDetail')} />
       ) : (
-        <EmptyState description={t('notFound')} />
+        <NotFoundState id={token} />
       )}
     </PageShell>
   );

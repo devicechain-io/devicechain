@@ -51,6 +51,12 @@ The tenant, tier, and AI-provider detail pages share one shape. Copy it for the 
   save and dumps the operator from whatever tab they were on back to the default. With
   `&& !data` the form stays mounted and the refetch repaints in place.
 
+- **One early return for every other state.** `if (!entity) return <PendingPage id={token} query={query} />`
+  ([`pending-page.tsx`](src/components/ui/pending-page.tsx)) shows loading, then the error with
+  Retry, then "not found" with a way back to the list. Don't write the three branches by hand,
+  and pass the token as `useQuery`'s third argument so the previous record is never shown under
+  the next one's address.
+
 - **Width.** Detail forms span the page. Don't clamp the tabs container with `max-w-*`;
   individual inputs size themselves.
 
@@ -156,6 +162,16 @@ The tenant, tier, and AI-provider detail pages share one shape. Copy it for the 
 - **Pass bare buttons to `action`; the shell lays them out.** It right-aligns them, puts a
   gap between them, and wraps them below the description when the header runs out of room.
   One button or several, just pass them (a fragment is fine).
+- **Filters go in the `filters` slot, actions in `action`.** The `filters` row sits between the
+  header and the list on every page, so a control that narrows the list is never mistaken for a
+  button that does something. `action` is for things that create or change.
+- **Every failed load can be tried again.** `ErrorState` for a query always takes
+  `onRetry={refetch}`; ESLint refuses one without it. For an error a retry cannot fix, use a
+  plain message instead.
+- **An empty list says which kind of empty it is.** With a filter set, pass `onClearFilters` to
+  [`EmptyState`](src/components/ui/empty-state.tsx): it says nothing matches and offers to clear
+  the filters. With none, say what the page would hold and pass `create` when the reader may
+  create the first one.
 - Use [`ListFilters`](src/components/ui/list-filters.tsx) for list criteria. Search stays in
   the toolbar. Pass each criterion's current value, or whether it differs from its default.
 - [`SectionPanel`](src/components/ui/section-panel.tsx) — the titled card. One per tab; it

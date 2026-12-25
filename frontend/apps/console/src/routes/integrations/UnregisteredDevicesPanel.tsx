@@ -48,7 +48,7 @@ export function UnregisteredDevicesPanel({
   const confirm = useConfirm();
   const [pageNumber, setPageNumber] = useState(1);
   const [version, setVersion] = useState(0);
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listUnregisteredDevices({ integration: integration.token, pageNumber, pageSize }),
     [integration.token, pageNumber, version],
   );
@@ -72,7 +72,7 @@ export function UnregisteredDevicesPanel({
     loading && !data ? (
       <LoadingState description={t('unregisteredLoading')} />
     ) : error && !data ? (
-      <ErrorState description={error} />
+      <ErrorState description={error} onRetry={refetch} />
     ) : (data?.results.length ?? 0) === 0 ? (
       <p className="text-sm text-muted-foreground">{t('unregisteredEmpty')}</p>
     ) : (

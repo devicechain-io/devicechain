@@ -67,9 +67,9 @@ export function ShareDashboardDrawer({
 
 function ShareForm({ token, onShared }: { token: string; onShared: (count: number) => void }) {
   const { t } = useTranslation('dashboards');
-  const { data: current, loading, error } = useQuery(() => getDashboardSharing(token), [token]);
+  const { data: current, loading, error, refetch } = useQuery(() => getDashboardSharing(token), [token]);
   if (loading) return <LoadingState description={t('shareLoading')} />;
-  if (error) return <ErrorState description={error} />;
+  if (error) return <ErrorState description={error} onRetry={refetch} />;
   if (current === null) return <ErrorState description={t('detailNotFound', { token })} />;
   return (
     <ShareEditor

@@ -83,7 +83,7 @@ export default function AiPackagingPage() {
         {loading ? (
           <LoadingState description={t('loadingPackaging')} />
         ) : error ? (
-          <ErrorState description={error} />
+          <ErrorState description={error} onRetry={reload} />
         ) : providers.length === 0 ? (
           <EmptyState description={t('noProvidersRegistered')} />
         ) : tiers.length === 0 ? (

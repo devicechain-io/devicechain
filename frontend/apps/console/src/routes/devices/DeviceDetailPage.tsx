@@ -9,6 +9,7 @@ import '@/i18n/lazy/deviceEsim';
 import { AlertTriangle, HelpCircle, Trash2, Wifi, WifiOff } from 'lucide-react';
 import { StartMaintenanceAction, MaintenanceBanner } from '@/routes/alarm-maintenance/EntityMaintenance';
 import { PageShell } from '@/components/ui/page-shell';
+import { PendingPage } from '@/components/ui/pending-page';
 import { DeviceRejectedNotice } from './DeviceRejectedNotice';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
@@ -102,7 +103,8 @@ export default function DeviceDetailPage() {
   const updates = useUpdateAccess();
 
   const [version, reload] = useReload();
-  const { data: device, loading, error } = useQuery(() => getDevice(token), [token, version], [token]);
+  const query = useQuery(() => getDevice(token), [token, version], [token]);
+  const { data: device } = query;
   const canReadESIM = hasAuthority(claims, 'device:read');
   const canReadESIMIdentifiers = hasAuthority(claims, 'device:esim:identifiers:read');
   const esim = useQuery(
@@ -143,27 +145,7 @@ export default function DeviceDetailPage() {
     setTab(value, nextHash);
   };
 
-  if (loading && !device) {
-    return (
-      <PageShell title={token} banner="devices">
-        <LoadingState description={t('loadingDevice')} />
-      </PageShell>
-    );
-  }
-  if (error && !device) {
-    return (
-      <PageShell title={token} banner="devices">
-        <ErrorState description={error} />
-      </PageShell>
-    );
-  }
-  if (!device) {
-    return (
-      <PageShell title={token} banner="devices">
-        <ErrorState description={t('deviceNotFound', { token })} />
-      </PageShell>
-    );
-  }
+  if (!device) return <PendingPage id={token} query={query} banner="devices" />;
 
   const remove = async () => {
     if (
@@ -403,11 +385,11 @@ function DeviceStatePanel({ presence }: {
   presence: ReturnType<typeof useOverviewQuery<Awaited<ReturnType<typeof getDeviceState>>>>;
 }) {
   const { t } = useTranslation('devices');
-  const { data, loading, error } = presence;
+  const { data, loading, error, refetch } = presence;
   const state = data?.value;
 
   if (!data && loading) return <LoadingState description={t('loadingState')} />;
-  if (!data && error) return <ErrorState description={error} />;
+  if (!data && error) return <ErrorState description={error} onRetry={refetch} />;
   if (!data) return null;
   if (!state) return <EmptyState description={t('noStateRecorded')} />;
 
@@ -505,13 +487,13 @@ const PRESENCE_TIMELINE_PAGE = 10;
 
 function PresenceTimelinePanel({ deviceToken }: { deviceToken: string }) {
   const { t } = useTranslation('devices');
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listPresenceTransitions({ deviceToken, pageNumber: 1, pageSize: PRESENCE_TIMELINE_PAGE }),
     [deviceToken],
   );
 
   if (loading) return <LoadingState description={t('loadingPresenceTimeline')} />;
-  if (error) return <ErrorState description={error} />;
+  if (error) return <ErrorState description={error} onRetry={refetch} />;
 
   const results = data?.results ?? [];
   if (results.length === 0) {
@@ -558,13 +540,13 @@ function PresenceTimelinePanel({ deviceToken }: { deviceToken: string }) {
 // degrades to an ErrorState rather than breaking the page.
 function DeviceReadingsPanel({ deviceToken }: { deviceToken: string }) {
   const { t } = useTranslation('devices');
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => getLatestMeasurements(deviceToken),
     [deviceToken],
   );
 
   if (loading) return <LoadingState description={t('loadingReadings')} />;
-  if (error) return <ErrorState description={error} />;
+  if (error) return <ErrorState description={error} onRetry={refetch} />;
 
   const readings = data?.readings ?? [];
   // An older device-state (mid-upgrade) cannot serve a text reading: say so in its cell rather

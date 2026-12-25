@@ -42,5 +42,5 @@
   "alarmAcknowledged": "告警已确认",
   "alarmCleared": "告警已清除",
   "loading": "正在加载告警…",
-  "empty": "没有符合条件的告警。"
+  "empty": "没有告警。检测规则触发告警后，告警会显示在这里。"
 }

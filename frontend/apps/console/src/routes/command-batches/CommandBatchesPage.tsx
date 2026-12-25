@@ -81,7 +81,7 @@ export default function CommandBatchesPage() {
   // against the new one — go back to the head.
   useEffect(() => setPageNumber(1), [debouncedName, debouncedGroup, targetKind]);
 
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () =>
       listCommandBatches({
         pageNumber,
@@ -100,7 +100,7 @@ export default function CommandBatchesPage() {
       title={t('title')}
       description={t('description')}
       banner="devices"
-      action={
+      filters={
         <>
           <Input
             className="h-9 w-44"
@@ -126,10 +126,12 @@ export default function CommandBatchesPage() {
               ariaLabel={t('filterTargetLabel')}
             />
           </ListFilters>
-          <Button onClick={() => setCreating(true)} data-shot="new-button">
-            <Plus size={16} /> {t('newBatch')}
-          </Button>
         </>
+      }
+      action={
+        <Button onClick={() => setCreating(true)} data-shot="new-button">
+          <Plus size={16} /> {t('newBatch')}
+        </Button>
       }
     >
       <FormDrawer
@@ -153,9 +155,9 @@ export default function CommandBatchesPage() {
       {loading && !data ? (
         <LoadingState description={t('loadingBatches')} />
       ) : error && !data ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('empty')} />
+        <EmptyState description={t('empty')} create={{ label: t('newBatch'), onClick: () => setCreating(true) }} onClearFilters={debouncedName || debouncedGroup || targetKind ? () => { setName(''); setGroupToken(''); setTargetKind(''); } : undefined} />
       ) : (
         <>
           <DataTable>

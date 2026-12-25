@@ -40,10 +40,10 @@ export function AccessScopePanel({ token }: { token: string }) {
   const [version, reload] = useReload();
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const { data: group, loading, error } = useQuery(() => getGroupAccess(token), [token, version]);
+  const { data: group, loading, error, refetch } = useQuery(() => getGroupAccess(token), [token, version]);
 
   if (loading && !group) return <LoadingState description={t('groupAccessLoading')} />;
-  if (error) return <ErrorState description={error} />;
+  if (error) return <ErrorState description={error} onRetry={refetch} />;
   if (!group) return null;
 
   const eligibility = accessScopeEligibility(group);

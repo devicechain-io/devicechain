@@ -52,7 +52,7 @@ const DISPOSITIONS: Disposition[] = ['convert', 'keep_manual'];
 export function LinkRequestsPanel() {
   const { t } = useTranslation('identityProviders');
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(listSsoLinkRequests, [version]);
+  const { data, loading, error, refetch } = useQuery(listSsoLinkRequests, [version]);
   const { data: tenants } = useQuery(listTenants, [version]);
   const labels = new Map(tenants?.map((tenant) => [tenant.token, tenantOption(tenant).label]));
   const [actionError, setActionError] = useState<string | null>(null);
@@ -69,7 +69,7 @@ export function LinkRequestsPanel() {
       {loading && !data ? (
         <LoadingState description={t('loadingLinkRequests')} />
       ) : error && !data ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : !data || data.length === 0 ? (
         <EmptyState description={t('emptyLinkRequests')} />
       ) : (

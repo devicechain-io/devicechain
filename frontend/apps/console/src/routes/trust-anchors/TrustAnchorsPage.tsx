@@ -46,7 +46,7 @@ export default function TrustAnchorsPage() {
   const [pageNumber, setPageNumber] = useState(1);
   const [creating, setCreating] = useState(false);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(() => listTrustAnchors({ pageNumber, pageSize }), [pageNumber, version]);
+  const { data, loading, error, refetch } = useQuery(() => listTrustAnchors({ pageNumber, pageSize }), [pageNumber, version]);
   const results = data?.results ?? [];
 
   return (
@@ -74,9 +74,9 @@ export default function TrustAnchorsPage() {
       {loading ? (
         <LoadingState description={t('loading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('listEmpty')} />
+        <EmptyState description={t('listEmpty')} create={canWrite ? { label: t('newAnchor'), onClick: () => setCreating(true) } : undefined} />
       ) : (
         <>
           <DataTable>

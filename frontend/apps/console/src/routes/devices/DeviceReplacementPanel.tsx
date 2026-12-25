@@ -70,7 +70,7 @@ export function DeviceReplacementPanel({
   // suppress password-manager autofill on the annotation fields alongside it.
   const { noAutofill, rearm } = useNoAutofill();
 
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listDeviceReplacements(deviceToken, { pageNumber: 1, pageSize: 50 }),
     [deviceToken, version],
   );
@@ -189,7 +189,7 @@ export function DeviceReplacementPanel({
       {loading ? (
         <LoadingState description={t('loadingReplacements')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : replacements.length === 0 ? (
         <EmptyState description={t('noReplacements')} />
       ) : (

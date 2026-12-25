@@ -93,7 +93,7 @@ describe('RolloutsPage', () => {
   it('offers New rollout only to a caller with artifact:write', async () => {
     gqlMock.mockResolvedValue({ updateRollouts: { results: [], pagination: { pageStart: 0, pageEnd: 0, totalRecords: 0 } } });
     render(<MemoryRouter><RolloutsPage /></MemoryRouter>);
-    expect(await screen.findByText(/No rollouts match/)).toBeTruthy();
+    expect(await screen.findByText(/No rollouts yet/)).toBeTruthy();
     expect(screen.queryByText('New rollout')).toBeNull();
     cleanup();
     authorities.value = ['artifact:read', 'artifact:write'];

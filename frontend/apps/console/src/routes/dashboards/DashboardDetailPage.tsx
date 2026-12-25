@@ -13,6 +13,7 @@ import {
   type DashboardDefinition,
 } from '@devicechain/dashboards';
 import { PageShell } from '@/components/ui/page-shell';
+import { PendingPage } from '@/components/ui/pending-page';
 import { Button } from '@/components/ui/button';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
@@ -94,7 +95,7 @@ export default function DashboardDetailPage() {
   // The one widget registry this deployment composed (shared with /dash and the replay
   // player): parse, edit, validate, preview and render all go through it.
   const registry = defaultWidgetRegistry();
-  const { data, loading, error } = useQuery(
+  const query = useQuery(
     async () => {
       const loaded = await (canEdit ? getDashboard(token) : loadPublished(token));
       // The page stays on its loading state until the code of the board's lazily loaded widgets
@@ -109,6 +110,7 @@ export default function DashboardDetailPage() {
     [token, canEdit],
     [token, canEdit],
   );
+  const { data } = query;
 
   // The resolver (anchor → device tokens) that backs the hub's stream resolution.
   // The hub itself is created by the workspace, once per (resolver, authorities).
@@ -142,20 +144,6 @@ export default function DashboardDetailPage() {
     }
   }, [data, t, registry]);
 
-  if (loading) {
-    return (
-      <PageShell title={token} banner="dashboard" description={back}>
-        <LoadingState description={t('detailLoading')} />
-      </PageShell>
-    );
-  }
-  if (error) {
-    return (
-      <PageShell title={token} banner="dashboard" description={back}>
-        <ErrorState description={error} />
-      </PageShell>
-    );
-  }
   if (data === NOT_PUBLISHED) {
     return (
       <PageShell title={token} banner="dashboard" description={back}>
@@ -163,13 +151,7 @@ export default function DashboardDetailPage() {
       </PageShell>
     );
   }
-  if (!data) {
-    return (
-      <PageShell title={token} banner="dashboard" description={back}>
-        <ErrorState description={t('detailNotFound', { token })} />
-      </PageShell>
-    );
-  }
+  if (!data) return <PendingPage id={token} query={query} banner="dashboard" description={back} />;
   if (parsed && 'error' in parsed) {
     return (
       <PageShell title={data.name || token} banner="dashboard" description={back}>

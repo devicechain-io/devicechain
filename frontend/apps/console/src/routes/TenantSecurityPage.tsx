@@ -38,7 +38,7 @@ export default function TenantSecurityPage() {
 
   const allowed = hasAuthority(claims, 'member:write') && !isScoped(claims);
   // `current`: the checkbox acts on this value, so it must be the answer to THIS read.
-  const { current: tenant, loading, error: loadError } = useQuery(getTenantMfa, [version]);
+  const { current: tenant, loading, error: loadError, refetch } = useQuery(getTenantMfa, [version]);
 
   if (!allowed) {
     return (
@@ -50,7 +50,7 @@ export default function TenantSecurityPage() {
   if (!tenant) {
     return (
       <PageShell title={t('tenantTitle')} description={t('tenantDescription')}>
-        {loading ? <LoadingState description={t('loading')} /> : <ErrorState description={loadError ?? t('loadFailed')} />}
+        {loading ? <LoadingState description={t('loading')} /> : <ErrorState description={loadError ?? t('loadFailed')} onRetry={refetch} />}
       </PageShell>
     );
   }

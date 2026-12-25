@@ -46,7 +46,7 @@ export default function IdentityProvidersPage() {
   const { toast } = useToast();
   const [creating, setCreating] = useState(false);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(listIdpConnections, [version]);
+  const { data, loading, error, refetch } = useQuery(listIdpConnections, [version]);
 
   return (
     <PageShell
@@ -74,9 +74,9 @@ export default function IdentityProvidersPage() {
         {loading && !data ? (
           <LoadingState description={t('loadingConnections')} />
         ) : error && !data ? (
-          <ErrorState description={error} />
+          <ErrorState description={error} onRetry={refetch} />
         ) : !data || data.length === 0 ? (
-          <EmptyState description={t('emptyConnections')} />
+          <EmptyState description={t('emptyConnections')} create={{ label: t('newButton'), onClick: () => setCreating(true) }} />
         ) : (
           <DataTable>
             <DataTableHead>

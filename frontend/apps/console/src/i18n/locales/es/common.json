@@ -176,5 +176,9 @@
   "rolloutPauseReason_ARTIFACT_NOT_ASSIGNABLE": "El artefacto ya no se puede asignar",
   "rolloutPauseReason_FAILURE_RATE": "Se alcanzó el umbral de tasa de fallos",
   "rolloutPauseReason_COHORT_READY": "Cohorte completada, lista para promover",
-  "rolloutPauseReason_COHORT_FAILED": "La cohorte terminó con fallos"
+  "rolloutPauseReason_COHORT_FAILED": "La cohorte terminó con fallos",
+  "recordNotFound": "No se encontró nada con el ID «{{id}}». Puede que se haya eliminado o que no tenga permiso para verlo.",
+  "backToList": "Volver a la lista",
+  "noFilterMatches": "Nada coincide con estos filtros.",
+  "clearFilters": "Quitar filtros"
 }

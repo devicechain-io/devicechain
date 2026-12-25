@@ -83,8 +83,8 @@ export function DeviceConnectPanel({ deviceToken, deviceEnabled }: { deviceToken
   if ((creds.loading && !creds.data) || (vocab.loading && vocab.data === undefined)) {
     return <LoadingState description={t('connectLoading')} />;
   }
-  if (creds.error && !creds.data) return <ErrorState description={creds.error} />;
-  if (vocab.error && vocab.data === undefined) return <ErrorState description={vocab.error} />;
+  if (creds.error && !creds.data) return <ErrorState description={creds.error} onRetry={creds.refetch} />;
+  if (vocab.error && vocab.data === undefined) return <ErrorState description={vocab.error} onRetry={vocab.refetch} />;
   if (usable.length === 0) {
     return <Precondition title={t('connectNoCredentialTitle')} body={t('connectNoCredentialBody')} />;
   }

@@ -79,7 +79,7 @@ export default function FacetKeysPage() {
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(() => listFacetKeys(filter), [filter, version]);
+  const { data, loading, error, refetch } = useQuery(() => listFacetKeys(filter), [filter, version]);
 
   const facets = data ?? [];
 
@@ -173,9 +173,9 @@ export default function FacetKeysPage() {
       {loading ? (
         <LoadingState description={t('loading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : facets.length === 0 ? (
-        <EmptyState description={t('empty')} />
+        <EmptyState description={t('empty')} create={{ label: t('newFacet'), onClick: () => setCreating(true) }} />
       ) : (
         <DataTable>
           <DataTableHead>

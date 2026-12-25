@@ -126,7 +126,7 @@ export function DecoderPanelView({ profileToken, activeVersion, initialSampleId,
   const m = defs.current;
   if (d === undefined || m === undefined) {
     const error = decoders.error ?? defs.error;
-    return error ? <ErrorState description={error} /> : <LoadingState description={t('decLoading')} />;
+    return error ? <ErrorState description={error} onRetry={() => { decoders.refetch(); defs.refetch(); }} /> : <LoadingState description={t('decLoading')} />;
   }
   if (d === null || d.token !== profileToken) return <ErrorState description={t('decNotFound')} />;
 
