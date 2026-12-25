@@ -257,7 +257,9 @@ func (f *fakeSource) put(ctx context.Context, kind string, target host.CommandTa
 	if moved {
 		return wire, host.ErrTableMoved
 	}
-	if len(begin) == 0 && perr != nil {
+	// The Host refuses these while it builds the command, before it asks for a permit.
+	refused := errors.Is(perr, host.ErrMetricUnknown) || errors.Is(perr, host.ErrDatatypeChanged) || errors.Is(perr, host.ErrValueRefused)
+	if perr != nil && (len(begin) == 0 || refused) {
 		return wire, perr
 	}
 	publish := func(time.Time) error {
