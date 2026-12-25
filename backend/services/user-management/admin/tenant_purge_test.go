@@ -749,6 +749,8 @@ func TestTheEpochRoundTripsThroughTheApi(t *testing.T) {
 
 func TestRestrictedCreateTenantRetriesSameBirth(t *testing.T) {
 	ctx := t.Context()
+	t.Setenv("DC_OWNER_DM_ACCOUNT", "dm")
+	t.Setenv("DC_OWNER_CD_ACCOUNT", "cd")
 	s, db := newPurgeTestServiceDB(t)
 	require.NoError(t, schema.NewTenantCreationMigration().Migrate(db.WithContext(ctx)))
 	input := TenantInput{Name: "Acme", TierToken: iam.TierSilverToken, Config: map[string]any{"limit": float64(2)}}

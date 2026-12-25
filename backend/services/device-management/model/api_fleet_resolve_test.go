@@ -205,7 +205,7 @@ func TestResolveSelectionProtocolAndTenant(t *testing.T) {
 	other := core.WithTenant(ctx, "other-tenant")
 	_, err := api.ResolveAmbiguousFleetLines(other, req)
 	require.Error(t, err)
-	require.NoError(t, db.Model(op).Update("driver_protocol", 2).Error)
+	require.NoError(t, db.Model(op).Update("driver_protocol", newerConfigProtocol()).Error)
 	_, err = api.ResolveAmbiguousFleetLines(ctx, req)
 	requireFleetCode(t, err, FleetCodeNewerThanServer)
 	var n int64

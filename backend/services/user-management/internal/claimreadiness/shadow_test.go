@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/stretchr/testify/require"
 )
@@ -669,7 +670,8 @@ func TestPublisherBrokerBinding(t *testing.T) {
 				}
 				return result
 			}
-			if fault == "restart during scan" || fault == "missing observer" {
+			// A build that enforces never binds a publisher without brokers.
+			if fault == "restart during scan" || fault == "missing observer" || fault == "legacy" && control.Enforced {
 				post("/publisher/challenge", h, http.StatusForbidden)
 				return
 			}

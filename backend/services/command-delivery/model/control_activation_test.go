@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -18,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/callbacks"
 )
 
 // Exercise the predecessor CAS, pagination, and lock-failure fixtures in
@@ -27,6 +29,8 @@ type predecessorClaim struct{}
 func (predecessorClaim) observe(*gorm.DB, Command) error                              { return nil }
 func (predecessorClaim) lock(*gorm.DB) error                                          { return nil }
 func (predecessorClaim) persist(*gorm.DB, Command, string, *controljournal.Row) error { return nil }
+
+var bootHolder = regexp.MustCompile(`(a\.)?attempt::jsonb #>> '\{Holder,(\w+)\}'`)
 
 func commandActivationFixture(t *testing.T) (*Api, context.Context) {
 	t.Helper()
@@ -54,7 +58,18 @@ func commandActivationFixture(t *testing.T) (*Api, context.Context) {
 				WriteString(&tx.Statement.SQL, sql)
 		}
 	}))
+	// Nor jsonb operators: an enforcing STAGE reads which boot holds an attempt with one.
+	holder := func(tx *gorm.DB) {
+		callbacks.BuildQuerySQL(tx)
+		if sql := tx.Statement.SQL.String(); strings.Contains(sql, "::jsonb #>>") {
+			tx.Statement.SQL.Reset()
+			tx.Statement.SQL.WriteString(bootHolder.ReplaceAllString(sql, "json_extract(CAST(${1}attempt AS TEXT), '$$.Holder.$2')"))
+		}
+	}
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:boot_holder", holder))
+	require.NoError(t, api.RDB.Database.Callback().Row().Before("gorm:row").Register("test:boot_holder", holder))
 	installReleasedCommandOwner(t, db, 17, 3)
+	releaseForTest(t, api, 17, 3)
 	now := time.Now().UTC()
 	require.NoError(t, db.Create(&commandControlFloor{TenantId: "acme", Generation: 7, CoverageEpoch: 4,
 		Presence: control.FloorPresent, ObservedAt: now, SyncedAt: &now}).Error)

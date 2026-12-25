@@ -21,8 +21,8 @@ namespace DeviceChain.Harborpulse.Visuals
 
         /// <summary>
         /// The trees' layer (code only, like the water's 30): the planar reflection leaves it out, so the water reflects the town and the
-        /// hills' ground but not the hundreds of thousands of crown vertices. Trees cast no shadow either; under the high cloud their
-        /// shadows would be faint, and they would cost a pass over every crown.
+        /// hills' ground but not the hundreds of thousands of crown vertices. Only the trees beside the quays cast a
+        /// shadow; the forest's would cost a pass over every crown.
         /// </summary>
         public const int FoliageLayer = 29;
         const float Tile = 300;

@@ -25,12 +25,12 @@ func TestPullReclaimFromSameSentSnapshot(t *testing.T) {
 
 	// Both reads precede either write. The attempt ceiling still permits a third send.
 	stale := *seen
-	winner, err := api.claimForPull(ctx, seen, "d")
+	winner, err := api.claimForPull(pagePinned(t, api, ctx), seen, "d")
 	require.NoError(t, err)
 	require.NotNil(t, winner)
 	require.True(t, winner.DispatchNonce.Valid)
 	require.NotEqual(t, stale.DispatchNonce, winner.DispatchNonce)
-	loser, err := api.claimForPull(ctx, &stale, "d")
+	loser, err := api.claimForPull(pagePinned(t, api, ctx), &stale, "d")
 	require.NoError(t, err)
 	require.Nil(t, loser, "the old nonce was already spent")
 	saved, err := api.loadCommand(ctx, seen.ID)
@@ -58,7 +58,7 @@ func TestPullRechecksGatesAfterSelection(t *testing.T) {
 					"dispatch_after": now.Add(-2 * time.Hour), "dispatch_until": now.Add(-time.Hour),
 				}).Error)
 			}
-			got, err := api.claimForPull(ctx, &seen, "d")
+			got, err := api.claimForPull(pagePinned(t, api, ctx), &seen, "d")
 			require.NoError(t, err)
 			saved, err := api.loadCommand(ctx, seen.ID)
 			require.NoError(t, err)

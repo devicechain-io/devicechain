@@ -1,6 +1,9 @@
 # Copyright The DeviceChain Authors
 # SPDX-License-Identifier: Apache-2.0
 
+TestClaimsV20AbortWaitsForTheLease
+TestClaimsV20ActivationBesideTheReviewOfOthers
+TestClaimsV20ActivationWithWaitingCommands
 TestClaimsV20ContinuityDormant
 TestClaimsV20ContinuityFence
 TestClaimsV20ContinuityOneConnection

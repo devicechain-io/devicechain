@@ -15,7 +15,7 @@ namespace DeviceChain.Harborpulse.Visuals
             var r = new AssetRig(p, parent);
             r.Box("Kiosk", new Vector3(-2, 2.2f, -1), new Vector3(8, 4.4f, 7), m.Brick);
             r.Part("Roof", new MeshKit().Gable(Vector3.zero, 9, 8, 1.5f), m.Slate, new Vector3(-2, 4.4f, -1));
-            r.Box("Door", new Vector3(-3, 1.3f, 2.56f), new Vector3(1.7f, 2.6f, 0.12f), m.DarkSteel);
+            House(r, m, p.Device.Quay.IndexOf("east", System.StringComparison.OrdinalIgnoreCase) >= 0);
             r.Part("ControlCabinet", new MeshKit().Box(new Vector3(3.1f, 1.1f, 2), new Vector3(1.4f, 2.2f, .6f))
                 .Box(new Vector3(3.1f,2.25f,2),new Vector3(1.55f,.12f,.75f)), m.Steel, Vector3.zero);
             r.Part("Ammeter", new MeshKit().Pipe(Vector3.zero, Vector3.forward, 0.38f, 0.04f, 16), m.GaugeBoard, new Vector3(3.1f, 1.55f, 2.33f));
@@ -46,7 +46,7 @@ namespace DeviceChain.Harborpulse.Visuals
             for (var i = 0; i < 5; i++)
                 fittings.Box(new Vector3(3.1f,.4f+i*.13f,2.315f),new Vector3(.95f,.045f,.045f));
             fittings.Box(new Vector3(3.63f,1.25f,2.34f),new Vector3(.08f,.3f,.06f))
-                .Box(new Vector3(-2.1f,1.4f,2.65f),new Vector3(.08f,.35f,.1f));
+                .Box(new Vector3(-2.85f,1.3f,2.7f),new Vector3(.05f,.4f,.07f)).Box(new Vector3(-3.15f,1.3f,2.7f),new Vector3(.05f,.4f,.07f));
             // The open front and the level markers remain unobstructed. Rails and guide pipes occupy the rear half only.
             for (var s = -1; s <= 1; s += 2)
             {
@@ -73,12 +73,78 @@ namespace DeviceChain.Harborpulse.Visuals
             new MeshKit().Pipe(new Vector3(0, -0.55f, 0), Vector3.forward, 0.52f, 0.06f, 20).Spawn("HingedFlap", flap, m.DarkSteel);
             r.Part("OutfallJet", new MeshKit().Pipe(Vector3.zero, new Vector3(0, -0.18f, 1), 0.28f, 1, 10), m.Jet, new Vector3(0, -1, outZ + 1.4f), false);
             // the alarm pin stands over the pump house's ridge
-            r["Beacon"].localPosition = new Vector3(-2, 6.5f, -1);
+            r["Beacon"].localPosition = new Vector3(-2, 7.0f, -1);
             r["CardAnchor"].localPosition = new Vector3(8, 2.2f, 6);
             r.MergeFixed("ConcreteWell", "WellFloor");
             r.MergeFixed("ControlCabinet", "Motor", "WellPipework", "Outfall");
-            r.MergeFixed("Door", "DischargePipe", "CabinetLouvresAndValve");
+            r.MergeFixed("HouseIronwork", "DischargePipe", "CabinetLouvresAndValve");
             return r;
+        }
+        /// <summary>
+        /// What makes the brick box a pump house: a stone plinth, quoins, sills and heads, a pair of panelled doors under a lit lamp, tall
+        /// windows, louvres at the back, gutters, and a vented ridge. The box's own frame: x -6..2, z -4.5..2.5, eaves at 4.4.
+        /// </summary>
+        static void House(AssetRig r, HarborMaterials m, bool east)
+        {
+            const float x0 = -6, x1 = 2, z0 = -4.5f, z1 = 2.5f, door = -3;
+            var stone = new MeshKit().Box(new Vector3(-2, .2f, -1), new Vector3(8.2f, .4f, 7.2f)).Box(new Vector3(-2, 4.22f, -1), new Vector3(8.16f, .2f, 7.16f));
+            for (var i = 0; i < 9; i++)
+                foreach (var x in new[] { x0, x1 }) foreach (var z in new[] { z0, z1 })
+                {
+                    float w = i % 2 == 0 ? .62f : .36f, d = i % 2 == 0 ? .36f : .62f; float sx = x < 0 ? -1 : 1, sz = z < 0 ? -1 : 1;
+                    stone.Box(new Vector3(x + sx * .04f - sx * w / 2, .6f + i * .41f, z + sz * .04f - sz * d / 2), new Vector3(w, .37f, d));
+                }
+            stone.Box(new Vector3(door, 2.86f, z1 + .05f), new Vector3(2.5f, .32f, .18f)).Box(new Vector3(door, .06f, z1 + .4f), new Vector3(2.3f, .12f, .7f));
+            var trim = new MeshKit(); var leaf = new MeshKit(); var glass = new MeshKit(); var iron = new MeshKit();
+            for (var s = -1; s <= 1; s += 2)
+            {
+                trim.Box(new Vector3(door + s * 1.06f, 1.4f, z1 + .05f), new Vector3(.14f, 2.6f, .16f));
+                var cx = door + s * .5f;
+                leaf.Box(new Vector3(cx, 1.4f, z1 + .06f), new Vector3(.96f, 2.56f, .08f));
+                foreach (var pane in new[] { new Vector2(.72f, .85f), new Vector2(1.95f, 1.2f) })
+                {
+                    // each panel's raised frame, and planks inside it
+                    leaf.Box(new Vector3(cx, pane.x + pane.y / 2, z1 + .115f), new Vector3(.9f, .09f, .05f)).Box(new Vector3(cx, pane.x - pane.y / 2, z1 + .115f), new Vector3(.9f, .09f, .05f));
+                    for (var k = -1; k <= 1; k += 2) leaf.Box(new Vector3(cx + k * .4f, pane.x, z1 + .115f), new Vector3(.09f, pane.y, .05f));
+                }
+                for (var k = 0; k < 3; k++) iron.Box(new Vector3(door + s * .78f, .5f + k * .95f, z1 + .15f), new Vector3(.42f, .06f, .03f));
+            }
+            // a window: head and sill in stone, a painted frame, two mullions and a transom over dark glass
+            void Window(Vector3 at, Vector3 along, Vector3 face)
+            {
+                Vector3 S(float w, float h, float d) => new Vector3(Mathf.Abs(along.x) * w + Mathf.Abs(face.x) * d, h, Mathf.Abs(along.z) * w + Mathf.Abs(face.z) * d);
+                stone.Box(at + Vector3.up * 1.0f + face * .04f, S(1.5f, .26f, .14f)).Box(at - Vector3.up * .95f + face * .08f, S(1.5f, .14f, .24f));
+                glass.Box(at + face * .015f, S(1.16f, 1.72f, .05f));
+                for (var s = -1; s <= 1; s += 2) trim.Box(at + along * (s * .56f) + face * .04f, S(.09f, 1.74f, .09f)).Box(at + along * (s * .19f) + face * .04f, S(.045f, 1.7f, .06f)).Box(at + Vector3.up * (s * .83f) + face * .04f, S(1.2f, .08f, .09f));
+                trim.Box(at + Vector3.up * .3f + face * .04f, S(1.1f, .06f, .07f));
+            }
+            Window(new Vector3(-.2f, 2.05f, z1), Vector3.right, Vector3.forward);
+            foreach (var z in new[] { -2.6f, .6f }) { Window(new Vector3(x0, 2.05f, z), Vector3.forward, Vector3.left); Window(new Vector3(x1, 2.05f, z), Vector3.forward, Vector3.right); }
+            // two louvred vents at the back
+            foreach (var x in new[] { -4f, 0f })
+            {
+                iron.Box(new Vector3(x, 2.3f, z0 - .02f), new Vector3(1.5f, 1.5f, .06f));
+                for (var k = 0; k < 9; k++) trim.Beam(new Vector3(x - .7f, 1.68f + k * .155f, z0 - .08f), new Vector3(x + .7f, 1.68f + k * .155f, z0 - .08f), .02f, .11f);
+            }
+            // gutters and downpipes, barge boards, and a vented ridge
+            foreach (var z in new[] { -5.03f, 3.03f })
+            {
+                iron.Beam(new Vector3(-6.5f, 4.36f, z), new Vector3(2.5f, 4.36f, z), .13f);
+                var wall = z < 0 ? z0 - .1f : z1 + .1f;
+                foreach (var x in new[] { -5.75f, 1.75f }) iron.Beam(new Vector3(x, 4.36f, z), new Vector3(x, 4.02f, wall), .09f).Beam(new Vector3(x, 4.02f, wall), new Vector3(x, .1f, wall), .09f);
+            }
+            foreach (var x in new[] { -6.52f, 2.52f }) for (var s = -1; s <= 1; s += 2) trim.Beam(new Vector3(x, 4.36f, -1 + s * 4.02f), new Vector3(x, 5.9f, -1), .07f, .2f);
+            trim.Box(new Vector3(-2, 6.02f, -1), new Vector3(1.5f, .5f, .9f));
+            for (var k = 0; k < 3; k++) iron.Box(new Vector3(-2, 5.92f + k * .12f, -1), new Vector3(1.3f, .05f, .96f));
+            r.Part("VentRoof", new MeshKit().Gable(new Vector3(-2, 6.27f, -1), 1.8f, 1.2f, .35f).Beam(new Vector3(-6.5f, 5.93f, -1), new Vector3(2.5f, 5.93f, -1), .16f), m.RoofBrown, Vector3.zero);
+            // the lamp over the door: a hooded lantern on a bracket
+            iron.Beam(new Vector3(door, 3.55f, z1), new Vector3(door, 3.55f, z1 + .5f), .05f).Cylinder(new Vector3(door, 3.42f, z1 + .5f), .24f, .16f, 10, .06f);
+            r.Part("DoorLamp", new MeshKit().Ball(new Vector3(door, 3.38f, z1 + .5f), .1f), east ? m.EastTownLamp : m.TownLamp, Vector3.zero, false);
+            r.Part("HouseStone", stone, m.Coping, Vector3.zero);
+            r.Part("HouseTrim", trim, m.Trim, Vector3.zero);
+            r.Part("Door", leaf, m.AwningGreen, Vector3.zero);
+            r.Part("HouseGlass", glass, m.WindowsDark, Vector3.zero, false);
+            r.Part("HouseIronwork", iron, m.DarkSteel, Vector3.zero);
         }
         /// <summary>
         /// The attribute rule's tag hangs this far under its own ring. The rule's level is the tenant's (it moves in the day) and stands at

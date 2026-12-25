@@ -11,6 +11,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
+
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
@@ -190,7 +192,7 @@ func TestDispatchScanRotatesIdenticalPagesIndependently(t *testing.T) {
 			}
 		}
 		// The last ID ends the sweep even on an exactly full page.
-		require.Zero(t, cursor)
+		requireSweepEnded(t, cursor)
 	}
 }
 
@@ -204,7 +206,7 @@ func TestDispatchScanRotatesThroughChangingQuestions(t *testing.T) {
 	for _, name := range []string{"setX", "setY", "setX", "setY"} {
 		require.NoError(t, db.Model(commands[2]).Update("name", name).Error)
 		asked := scan(&cursor)
-		require.Zero(t, cursor)
+		requireSweepEnded(t, cursor)
 		require.NotEmpty(t, asked)
 		starts = append(starts, asked[0])
 	}
@@ -222,7 +224,7 @@ func TestDispatchScanRotatesInCanonicalOrder(t *testing.T) {
 			require.NoError(t, db.Model(commands[i]).Update("name", name).Error)
 		}
 		asked := scan(&cursor)
-		require.Zero(t, cursor)
+		requireSweepEnded(t, cursor)
 		require.Len(t, asked, 3)
 		require.Equal(t, first, asked[0])
 		slices.Reverse(names)
@@ -239,7 +241,7 @@ func TestDispatchScanForgetsAbsentTenant(t *testing.T) {
 	require.Equal(t, 1, api.dispatchScanRotation.len())
 	require.NoError(t, db.Where("tenant_id = ?", "A").Delete(&Command{}).Error)
 	require.Empty(t, scan(&cursor))
-	require.Zero(t, cursor)
+	requireSweepEnded(t, cursor)
 	require.Zero(t, api.dispatchScanRotation.len())
 }
 
@@ -492,4 +494,15 @@ func TestExpiryPassesUnproductiveTenant(t *testing.T) {
 	var left int64
 	require.NoError(t, db.Model(&commandControlVerdict{}).Where("tenant_id = 'tail'").Count(&left).Error)
 	require.Zero(t, left)
+}
+
+// requireSweepEnded is that nothing of the sweep's position remains. An enforcing
+// build also keeps its own empty bookkeeping in the cursor.
+func requireSweepEnded(t *testing.T, cursor dispatchScan) {
+	t.Helper()
+	if control.Enforced {
+		require.Empty(t, cursor.questions.at)
+		cursor.questions, cursor.verdicts = failedTurns{}, controljournal.DispatchVerdictCursor{}
+	}
+	require.Zero(t, cursor)
 }

@@ -21,10 +21,10 @@ var rawAllowCore = rawAreaAllowList{
 		},
 
 		{
-			Path: "backend/core/controljournal/deletion_drain.go", Func: "CloseDeliveryForDeletion", Count: 2,
+			Path: "backend/core/controljournal/deletion_drain.go", Func: "CloseDeliveryForDeletion", Count: 3,
 			Why: "the tenant purge runs in the system context and names the two command-delivery tables by " +
 				"schema. The hold upsert writes tenant_id from the bound tenant and conflicts on it alone, and " +
-				"the open-send count filters tenant_id = ? with that same tenant",
+				"the end of stale ordinary sends and the open-send count filter tenant_id = ? with that same tenant",
 		},
 
 		// --- isolated PostgreSQL writer admission fixtures (integration only) ---

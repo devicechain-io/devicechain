@@ -173,14 +173,14 @@ blocker multiset, removes the copy and requires the original multiset.
 The observed response never defines the expected baseline.
 
 Every reply must also carry the nine `_EXCLUSION_UNPROVEN` command route
-blockers, once each. Nothing clears them in this build. Their subjects are
+blockers, once each. The rig installs no release catalogue, so nothing clears them. Their subjects are
 a setting and a count, so one that names a seeded object fails. The rig
 removes them before it compares the rest. So the cases below leave them out,
 and `prepared` below means prepared except for the routes.
 
 | Writer or defect | Expected evidence |
 | --- | --- |
-| Candidate DM or CD | `WRITER_ENFORCEMENT_UNAVAILABLE` for each named writer. This build advertises protocol 3 and cannot enforce. |
+| Candidate DM or CD | No blocker. This build advertises protocol 3 and can enforce. |
 | Another service with the shared instance document and no release attestation | `WRITER_UNVERIFIED` for each owner it cannot prove. |
 | Published v1.18.0, also with the area label removed | The matching pod UID and protocol 1 yield `LIVE_OLD_WRITER` before the capability check. The container name still identifies the owner. |
 | v1.15.0 (no probe), v1.16.0 (no capability fields) | Keep these independent checks of the older GraphQL errors that also yield `LIVE_OLD_WRITER`. |
@@ -253,9 +253,12 @@ activated tenant and leaves nothing stored, and it is accepted in the other.
 The same request succeeds after the hold is released, and the tenant returns to
 SHADOW. Every fact is read back from both owners' stores.
 
-`rehearse` takes the same steps on an instance that is already installed, up to
-the activation request. It passes only when the build refuses that request as
-compiled off, and it never writes a receipt.
+The request closes the command routes that nothing else can prove idle, so
+readiness must name exactly those before it and nothing else. The return waits
+until the operator confirms the tenant's claims. None is live by then.
+
+`rehearse` takes the same steps on an instance that is already installed, and
+it never writes a receipt.
 
 Keep intent activation unserved until writer coverage, transport coverage
 and the guards qualify. Check that a live hold becomes tenant-owned when

@@ -61,6 +61,41 @@ namespace DeviceChain.Towerpulse.Tests
         }
 
         [Test]
+        public void EveryPieceOfSceneryHasASizeAndStandsOutsideTheBuildings()
+        {
+            var plan = Plan();
+            Assert.That(plan.Scenery, Is.Not.Empty);
+            foreach (var s in plan.Scenery)
+            {
+                Assert.That(s.ScaleX > 0 && s.ScaleY > 0 && s.ScaleZ > 0, Is.True, s.Model + " has no size");
+                Assert.That(Inside(s.X, s.Z, 17, 2, 9.5, 9.5) || Inside(s.X, s.Z, -17, 0, 9, 5), Is.False, s.Model + " stands inside a building at " + s.X + "," + s.Z);
+            }
+        }
+
+        static bool Inside(double x, double z, double cx, double cz, double hx, double hz) { return Math.Abs(x - cx) < hx && Math.Abs(z - cz) < hz; }
+
+        [Test]
+        public void NoTreeStandsBetweenACameraAndWhatItLooksAt()
+        {
+            var shots = ShotFile.Parse(File.ReadAllText(StoryTests.FindData("shots.json")));
+            Assert.That(shots.Ok, Is.True);
+            var trees = Plan().Scenery.Where(s => s.Model.StartsWith("tree_")).ToList();
+            Assert.That(trees, Is.Not.Empty);
+            double end = shots.List.TotalS;
+            for (double t = 0; t < end; t += 0.5)
+            {
+                if (!shots.List.TryPose(t, out var p, out _)) continue;
+                foreach (var tree in trees)
+                    for (double k = 0; k < 0.9; k += 0.01)
+                    {
+                        double x = p.Px + (p.Lx - p.Px) * k, y = p.Py + (p.Ly - p.Py) * k, z = p.Pz + (p.Lz - p.Pz) * k;
+                        bool hit = y < 8 * tree.ScaleY && Math.Sqrt((x - tree.X) * (x - tree.X) + (z - tree.Z) * (z - tree.Z)) < 3 * tree.ScaleX;
+                        Assert.That(hit, Is.False, "at " + t + " s a " + tree.Model + " at " + tree.X + "," + tree.Z + " is in the way");
+                    }
+            }
+        }
+
+        [Test]
         public void ABrokenLayoutIsRefused()
         {
             Assert.Throws<FormatException>(() => CampusPlan.Parse("{}"));

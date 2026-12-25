@@ -32,7 +32,7 @@ func TestFleetResolveI9I12OnPostgres(t *testing.T) {
 	missingNote.Note = ""
 	_, err = p.api.ResolveAmbiguousFleetLines(p.ctx, missingNote)
 	requireFleetCode(t, err, FleetCodeNoteRequired)
-	require.NoError(t, db.Model(p.op).Update("driver_protocol", 2).Error)
+	require.NoError(t, db.Model(p.op).Update("driver_protocol", newerConfigProtocol()).Error)
 	_, err = p.api.ResolveAmbiguousFleetLines(p.ctx, resolveRequest(p.op.Token))
 	requireFleetCode(t, err, FleetCodeNewerThanServer)
 	require.NoError(t, db.Model(p.op).Update("driver_protocol", 1).Error)

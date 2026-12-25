@@ -288,7 +288,11 @@ func TestSparkplugOpenWakeUsesWinningNonce(t *testing.T) {
 	require.Eventually(t, func() bool { return p.result(ResultPublished) == 1 }, 5*time.Second, 5*time.Millisecond)
 	stop()
 	check(b.awaiting("parked").Wire.SHA256)
-	assert.Equal(t, []string{"acme:markCommandSent:parked:closed=false"}, b.cd.log.all())
+	want := []string{"acme:markCommandSent:parked:closed=false"}
+	if control.Enforced { // The claim is confirmed again before it is sent.
+		want = append(want, "acme:confirmCommandDispatch:parked:closed=false")
+	}
+	assert.Equal(t, want, b.cd.log.all())
 }
 
 func TestSparkplugBirthWakeRequiresFreshClaim(t *testing.T) {

@@ -766,6 +766,9 @@ func TestPublisherStartScope(t *testing.T) {
 			}
 			e := newEnrolment(untouchedIssuer{t}, anyOwner, r.review)
 			e.publisher = r.publisher
+			// A build that enforces binds a publisher only with the brokers read for it.
+			pin := brokerPin(t, "c-1")
+			e.brokers = func(context.Context, cj.OwnerBoot) (cj.BrokerPin, error) { return pin, nil }
 			post := func(path, token string, v any) *httptest.ResponseRecorder {
 				req := enrolmentRequest(t, path, v)
 				req.Header.Set("Authorization", "Bearer "+token)
@@ -864,6 +867,8 @@ func TestPublisherRejectsTwoIdenticalStaleReviews(t *testing.T) {
 	boot := cj.OwnerBoot{ContainerID: "previous", StartedAt: previous, PodUID: "cd-uid", KeyID: cj.ActivationKeyID(pub)}
 	reviews, shown := 0, "before the previous one"
 	e := newEnrolment(untouchedIssuer{t}, anyOwner, nil)
+	pin := brokerPin(t, "c-1")
+	e.brokers = func(context.Context, cj.OwnerBoot) (cj.BrokerPin, error) { return pin, nil }
 	e.publisher = func(context.Context, string, cj.OwnerHello) (cj.PublisherChallenge, time.Time, error) {
 		reviews++
 		return cj.PublisherChallenge{Boot: boot, PreviousKeyID: shown, NodeName: "node", NodeUID: "node-uid"}, time.Now().Add(time.Hour), nil

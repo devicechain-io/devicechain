@@ -43,6 +43,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -50,6 +52,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/purge"
 )
 
@@ -626,6 +629,35 @@ type drillDatabase struct{ db *gorm.DB }
 
 func (d drillDatabase) DB(ctx context.Context) *gorm.DB { return d.db.WithContext(ctx) }
 
+// drillTenant gives a token the row user-management holds while it erases a tenant, and
+// returns the check main.go wires for it. An enforcing build needs both before it ends the
+// tenant's open command sends. The check reads the row through user-management's
+// search_path, which the drill's connection does not have.
+func drillTenant(t *testing.T, db *gorm.DB, token string) func(string) tenantpurge.Precondition {
+	t.Helper()
+	// A tenant row is never deleted: the database retains its token. So it is created once,
+	// is purging only while the test runs, and is left active, where no later test's purge
+	// coordinator takes it up.
+	mustExec(t, db, `INSERT INTO "user-management".iam_tenants (token, name, enabled, tier_id)
+		SELECT ?, 'drill', false, (SELECT min(id) FROM "user-management".iam_tenant_tiers)
+		WHERE NOT EXISTS (SELECT 1 FROM "user-management".iam_tenants WHERE token = ?)`, token, token)
+	// Each cut takes a later epoch, which the database requires.
+	mustExec(t, db, `UPDATE "user-management".iam_tenants SET purge_state = ?, purge_epoch = now() WHERE token = ?`,
+		iam.PurgePurging, token)
+	t.Cleanup(func() {
+		mustExec(t, db, `UPDATE "user-management".iam_tenants SET purge_state = ? WHERE token = ?`, iam.PurgeActive, token)
+	})
+	return func(tenant string) tenantpurge.Precondition {
+		check := purge.StillPurging(tenant)
+		return func(tx *gorm.DB) error {
+			if err := tx.Exec(`SET LOCAL search_path TO "user-management", public`).Error; err != nil {
+				return err
+			}
+			return check(tx)
+		}
+	}
+}
+
 // TestTheRelationalStorePlantsItsFenceWhenItSweeps closes the one hole the fence's own
 // tests leave open.
 //
@@ -651,9 +683,9 @@ func TestTheRelationalStorePlantsItsFenceWhenItSweeps(t *testing.T) {
 	clear()
 	t.Cleanup(clear)
 
-	// No precondition: the interlock is user-management's, and iam_tenants holds no row
-	// for this token. What is under test is the plant, not the guard on it.
-	store := purge.NewRelational("rdb", drillDatabase{db}, nil)
+	// The check passes: what is under test is the plant, not the guard on it.
+	passes := drillTenant(t, db, fenced)
+	store := purge.NewRelational("rdb", drillDatabase{db}, passes)
 	if _, err := store.Erase(ctx, fenced, time.Now().UTC().Add(-time.Hour)); err != nil {
 		require.NoError(t, err)
 	}
@@ -672,8 +704,18 @@ func TestTheRelationalStorePlantsItsFenceWhenItSweeps(t *testing.T) {
 	// it is a parameter, and a parameter passed as nil looks exactly like one passed correctly
 	// at every call site.
 	refused := errors.New("that token names a live tenant")
+	// An enforcing build asks once more, first, before it ends open sends. That one passes,
+	// so the refusal under test is still the plant's.
+	asked := 0
 	guarded := purge.NewRelational("rdb", drillDatabase{db},
-		func(string) tenantpurge.Precondition { return func(*gorm.DB) error { return refused } })
+		func(tenant string) tenantpurge.Precondition {
+			return func(tx *gorm.DB) error {
+				if asked++; control.Enforced && asked == 1 {
+					return passes(tenant)(tx)
+				}
+				return refused
+			}
+		})
 	if _, err := guarded.Erase(ctx, fenced, time.Now().UTC()); !errors.Is(err, refused) {
 		t.Fatalf("the store planted over a refusing precondition: %v", err)
 	}
@@ -709,7 +751,7 @@ func TestTheSweepRetainsAndRedactsTheJournalThroughTheStore(t *testing.T) {
 		     VALUES (now(), ?, 'mutation', ?, 'create', ?, 1)`, tok, tok+"@example.test", tok+"-jane")
 	}
 
-	store := purge.NewRelational("rdb", drillDatabase{db}, nil)
+	store := purge.NewRelational("rdb", drillDatabase{db}, drillTenant(t, db, tenant))
 	epoch := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 	if _, err := store.Erase(ctx, tenant, epoch); err != nil {
 		require.NoError(t, err)
@@ -766,7 +808,7 @@ func TestTheStoreRefusesToAckWhenTheRedactionDidNotTake(t *testing.T) {
 	mustExec(t, db, `CREATE TRIGGER dc_drill_block_redaction BEFORE UPDATE
 	    ON "user-management".audit_events FOR EACH ROW EXECUTE FUNCTION dc_drill_keep_actor()`)
 
-	store := purge.NewRelational("rdb", drillDatabase{db}, nil)
+	store := purge.NewRelational("rdb", drillDatabase{db}, drillTenant(t, db, tenant))
 	epoch := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 	_, err := store.Erase(ctx, tenant, epoch)
 	require.Error(t, err, "the store acked while a retained row still named the erased tenant's people")

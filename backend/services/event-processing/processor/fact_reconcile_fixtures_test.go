@@ -19,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-event-processing/internal/runtime"
 	"github.com/devicechain-io/dc-event-processing/model"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	dccore "github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -163,10 +164,12 @@ func newDmWorld(t *testing.T) *dmWorld {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
+	singleConnection(t, db)
+	// The control tables device-management's attribute writes read, before tenant scoping.
+	controltest.Tables(t, db)
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
-	singleConnection(t, db)
 	if err := db.AutoMigrate(&dmmodel.Device{}, &dmmodel.DeviceESIM{}, &dmmodel.DeviceType{}, &dmmodel.DeviceProfile{},
 		&dmmodel.DeviceProfileVersion{}, &dmmodel.AutomationReviewPolicy{}, &dmmodel.AutomationReviewPolicyChange{}, &dmmodel.AutomationReviewBreakGlass{}, &dmmodel.DeviceProfileActivation{}, &dmmodel.MetricDefinition{}, &dmmodel.CommandDefinition{},
 		&dmmodel.DetectionRule{}, &dmmodel.DetectionRuleScopeRef{}, &dmmodel.EntityAttribute{}, &dmmodel.AttributeGeneration{},

@@ -169,7 +169,7 @@
 919|7|node-label|Power is back|3:run6:window27:window::feeder-outage:ENDED0:13:feeder-outage19:cycle-feeder-outage0:0:5:ENDED8:SCENARIO
 920|7|caption-end|power-back|
 920|7|shot|7b|
-921|7|caption|Buffered readings arrive / with their original timestamps.|3:run7:measure6:back-117:hp-charger-east-18:backfill31:cycle-hp-charger-east-1backfill0:0:0:8:PLATFORM
+921|7|caption|Saved readings fill in, / each at its own time.|3:run7:measure6:back-117:hp-charger-east-18:backfill31:cycle-hp-charger-east-1backfill0:0:0:8:PLATFORM
 922|7|node|back|3:run7:measure6:back-117:hp-charger-east-18:backfill31:cycle-hp-charger-east-1backfill0:0:0:8:PLATFORM
 922|7|node-label|Stored at their original times|3:run7:measure6:back-117:hp-charger-east-18:backfill31:cycle-hp-charger-east-1backfill0:0:0:8:PLATFORM
 922|7|link|power->back|

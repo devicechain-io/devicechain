@@ -12,6 +12,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -145,7 +146,7 @@ func TestPullDispatchResyncsOnlyForControlHold(t *testing.T) {
 			pool, err := db.DB()
 			require.NoError(t, err)
 			pool.SetMaxOpenConns(1)
-			require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
+			require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}, &rdb.PurgedTenant{}))
 			cmd := enqueueFor(t, api, ctx, "before-hold", "hp-light-pull-1")
 			api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
 			t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
@@ -156,9 +157,8 @@ func TestPullDispatchResyncsOnlyForControlHold(t *testing.T) {
 			now := time.Now()
 			until := now.Add(time.Minute)
 			placement := api.RDB.EvidencePlacementOf(ctx)
-			incarnation, err := controljournal.EvidenceIncarnation(api.ControlJournal.EvidenceDB(ctx, placement), tenant, now)
-			require.NoError(t, err)
-			epoch := dispatchEpoch(tenant, placement, incarnation)
+			// What a claim on this fixture observes: SQLite stamps no incarnation.
+			epoch := dispatchEpoch(tenant, placement, rdb.TenantIncarnation{})
 			key := dispatchFloorKey{tenant: epoch, id: cmd.ID}
 			synced := now
 			if tt.stale {
@@ -206,7 +206,6 @@ func TestPullDispatchResyncsOnlyForControlHold(t *testing.T) {
 				}))
 			}
 			type pullReadKey struct{}
-			pullCtx := context.WithValue(ctx, pullReadKey{}, true)
 			var queries int
 			require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:dispatch-floor-query-count", func(tx *gorm.DB) {
 				if tx.Statement.Context.Value(pullReadKey{}) != nil {
@@ -217,11 +216,15 @@ func TestPullDispatchResyncsOnlyForControlHold(t *testing.T) {
 			var nonce string
 			baselineReason := tt.route
 			if tt.route == "" {
-				pulled, err := api.claimForPull(pullCtx, cmd, cmd.DeviceToken)
+				pulled, err := api.claimForPull(context.WithValue(pagePinned(t, api, ctx), pullReadKey{}, true), cmd, cmd.DeviceToken)
 				require.NoError(t, err)
 				require.NotNil(t, pulled)
 				require.Equal(t, CommandSent.String(), pulled.Status)
-				require.Equal(t, 4, queries, "the pull uses only its existing database queries")
+				want := 4
+				if control.Enforced {
+					want = 13 // and the route fence's, with the command's history and activation
+				}
+				require.Equal(t, want, queries, "the pull uses only its existing database queries")
 				nonce = pulled.DispatchNonce.String
 				baselineReason = "PULL_CLAIM"
 			} else {

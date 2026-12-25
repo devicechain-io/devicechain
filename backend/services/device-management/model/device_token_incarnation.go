@@ -68,7 +68,13 @@ func (api *Api) CurrentDeviceTokens(ctx context.Context, tenant string, ids []ui
 	}
 	if len(ids) > 0 {
 		db := api.RDB.DB(ctx).Model(&Device{})
-		versions := clause.Table{Name: db.NamingStrategy.TableName("EventScopeVersion")}
+		// The schema gorm caches per handle has the qualified name; NamingStrategy.TableName works it
+		// out again, through some sixty regular expressions, on every call.
+		scope := &gorm.Statement{DB: db}
+		if err := scope.Parse(&EventScopeVersion{}); err != nil {
+			return nil, err
+		}
+		versions := clause.Table{Name: scope.Schema.Table}
 		if err := db.Select(`id, token, COALESCE((SELECT version FROM ? WHERE tenant_id = ?), 'initial') AS scope_version`, versions, tenant).
 			Where("tenant_id = ? AND id IN ?", tenant, ids).
 			Find(&rows).Error; err != nil {

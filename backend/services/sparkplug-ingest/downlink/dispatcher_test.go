@@ -218,7 +218,7 @@ func TestGateOrder(t *testing.T) {
 		assert.Equal(t, 1, r.result(ResultRefusedExpired))
 		res := r.responses.of("c")
 		require.Len(t, res, 1)
-		assert.Equal(t, "drain-nonce", res[0].env.DispatchNonce, "a drained refusal quotes the claim's nonce")
+		assert.Equal(t, byBuild("drain-nonce", "claim-nonce"), res[0].env.DispatchNonce, "a drained refusal quotes the claim's nonce")
 		assert.Empty(t, r.src.published())
 	})
 
@@ -678,7 +678,7 @@ func TestTheDrainClaimsThenPublishesBacklogInOrderAndSettlesNoneOfThem(t *testin
 	assert.Less(t, r.log.index("publish:"), r.log.index("drainclaim:d2"), "rows must be handled one at a time, in order")
 	a, ok := r.store.get(AwaitingKey("acme", "d1"))
 	require.True(t, ok)
-	assert.Equal(t, "drain-nonce", a.Nonce)
+	assert.Equal(t, byBuild("drain-nonce", "claim-nonce"), a.Nonce)
 	assert.Equal(t, 2, r.result(ResultDrained))
 	assert.Empty(t, r.responses.all())
 }
@@ -713,7 +713,7 @@ func TestTheDrainHandsBackARowWhoseTableIsNotThereYetAndWakesOnTheNextBirth(t *t
 	r.src.notBorn = true
 	r.fetcher.rows = []cmddownlink.DrainCommand{{Token: "d1", Name: CommandWrite, Payload: []byte(writeCmd("Setpoint", 1))}}
 	r.d.drain(context.Background(), deviceKey{"acme", "pump-1"})
-	assert.True(t, r.log.has("park:d1:drain-nonce"), "the row was not handed back under the claim's nonce: %v", r.log.all())
+	assert.True(t, r.log.has("park:d1:"+byBuild("drain-nonce", "claim-nonce")), "the row was not handed back under the claim's nonce: %v", r.log.all())
 	assert.Empty(t, r.src.published())
 	assert.Empty(t, r.responses.all(), "a row that can still be delivered was answered")
 

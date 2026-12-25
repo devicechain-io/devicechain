@@ -173,6 +173,35 @@ func TestRouteClosureWaitsForTheOperator(t *testing.T) {
 	require.Equal(t, closes, f.closes)
 }
 
+// An owner answers one evidence read a second. One request reads twice, and a
+// status read just before it takes a turn too; neither may refuse the request.
+func TestRequestOutlastsTheReadSpacing(t *testing.T) {
+	c, in := placedCoordinatorFixture(t)
+	installRoutes(c)
+	old := censusRetry
+	t.Cleanup(func() { censusRetry = old })
+	const spacing = 200 * time.Millisecond
+	censusRetry = spacing + 20*time.Millisecond
+	reads, whole := 0, c.scan
+	var next time.Time
+	c.scan = func(ctx context.Context, tenant, revision string) cr.Census {
+		reads++
+		v := whole(ctx, tenant, revision)
+		if time.Now().Before(next) {
+			v.Blockers = append(v.Blockers, cj.ReadinessBlocker{Area: cj.CommandDelivery, Code: "STORE_EVIDENCE_UNAVAILABLE"})
+			return v
+		}
+		next = time.Now().Add(spacing)
+		return v
+	}
+	_ = c.census(t.Context(), in.Tenant, in.ExpectedEffectiveRevision)
+	in.ConfirmRouteClosures = true
+	got, err := c.Request(t.Context(), in)
+	require.NoError(t, err)
+	require.Equal(t, prepareActivation, got.Phase, "%+v", got.Blockers)
+	require.Equal(t, 5, reads, "the status read, then two reads that each waited once")
+}
+
 // However far a request got, withdrawing it opens every route it closed, and no
 // route that was closed for another reason. Until then a status read names them.
 func TestWithdrawnRequestReopensItsRoutes(t *testing.T) {

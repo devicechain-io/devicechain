@@ -23,6 +23,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
+
 	"github.com/devicechain-io/dc-microservice/blob"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -44,6 +47,34 @@ type pgRollouts struct {
 	groups  *fakeGroups
 	desired *recorder
 	tenant  string
+
+	t        *testing.T
+	replicas int
+}
+
+// ordinaryPolicy stands in for user-management's policy read, which main.go wires where claims
+// enforcement is compiled in, answering for an ordinary tenant.
+func ordinaryPolicy(_ context.Context, tenant string) (cj.Policy, error) {
+	return cj.Policy{TenantId: tenant, Requested: control.ModeInherit, Effective: control.ModeShadow}, nil
+}
+
+// wireAsServing gives an Api what main.go gives it before it serves where claims enforcement is
+// compiled in: the policy read, and this process's own registration as an issuer. It is retired when
+// the test ends, so no later test finds a live issuer it did not register.
+func wireAsServing(t *testing.T, a *Api, podUID string) {
+	t.Helper()
+	if !control.Enforced {
+		return
+	}
+	a.SetControlPolicySource(ordinaryPolicy)
+	require.NoError(t, a.StartControlIssuer(context.Background(), podUID))
+	t.Cleanup(func() {
+		// A test that empties or takes over the registry leaves no row of this process to retire,
+		// which the retirement reports as a refusal.
+		if err := a.RetireControlIssuer(context.Background()); err != nil {
+			require.ErrorIs(t, err, errUpdateDeferred)
+		}
+	})
 }
 
 func newPGRollouts(t *testing.T, n int) *pgRollouts {
@@ -70,7 +101,7 @@ func newPGRollouts(t *testing.T, n int) *pgRollouts {
 	})
 	store, err := blob.New(ctx, blob.Config{Backend: blob.BackendFilesystem, Directory: t.TempDir()}, instance)
 	require.NoError(t, err)
-	e := &pgRollouts{mgr: mgr, store: store, groups: &fakeGroups{}, desired: &recorder{},
+	e := &pgRollouts{t: t, mgr: mgr, store: store, groups: &fakeGroups{}, desired: &recorder{},
 		devices: &syncDevices{profiles: map[string]string{}, disabled: map[string]bool{}},
 		tenant:  fmt.Sprintf("ro%d", time.Now().UnixNano())}
 	var fleet []string
@@ -188,8 +219,16 @@ func TestRolloutPendingDeletionCannotTargetReplacementOnPostgres(t *testing.T) {
 	require.Contains(t, []string{CodeDeviceNotFound, "DEVICE_REPLACED"}, target.SkipCode)
 }
 
-// replica is one service replica: its own Api over the shared database.
+// replica is one serving replica: its own Api over the shared database, wired as main.go wires it.
 func (e *pgRollouts) replica() *Api {
+	a := e.bareReplica()
+	e.replicas++
+	wireAsServing(e.t, a, fmt.Sprintf("%s-replica-%d", e.tenant, e.replicas))
+	return a
+}
+
+// bareReplica leaves the policy read and the issuer registration to the test.
+func (e *pgRollouts) bareReplica() *Api {
 	a := NewApi(e.mgr, e.store, Limits{MaxArtifactBytes: 1 << 20, MaxTenantArtifactBytes: 1 << 30})
 	a.Devices, a.Groups, a.Desired = e.devices, e.groups, e.desired
 	a.Incarnations = e.devices

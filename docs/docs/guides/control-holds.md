@@ -4,15 +4,15 @@ title: Control holds
 
 # Control holds
 
-A control hold is a person's recorded claim on a device, or on a published version of a dynamic device group: *this person holds these points, for this reason, until this time*. The original recorded-hold operations have been covered by the [versioning policy](../deployment/versioning-policy.md#preview-interfaces) since v1.13. The GraphQL schema exposes Preview fields for pending holds. This release records holds immediately and creates no pending holds.
+A control hold is a person's recorded claim on a device, or on a published version of a dynamic device group: *this person holds these points, for this reason, until this time*. The original recorded-hold operations have been covered by the [versioning policy](../deployment/versioning-policy.md#preview-interfaces) since v1.13. The GraphQL schema exposes Preview fields for pending holds. Only a tenant that enforces holds can have pending ones.
 
-:::warning A hold records. It refuses nothing in this release.
+:::warning A hold refuses only where it is enforced
 
-No attribute write, command, bulk change or schedule is stopped, delayed, cancelled or re-routed because a hold exists. Every claim answers `enforced: false`, and no setting, tier or flag turns enforcement on. Do not rely on a hold to protect equipment or people: it is a supervisory record, not an interlock, and it never replaces a physical lockout.
+Every tenant is in `SHADOW` unless a platform operator has [switched enforcement on](./enforcing-control-holds.md) for it. In `SHADOW` a hold records and refuses nothing: no attribute write, command, bulk change or schedule is stopped, delayed, cancelled or re-routed because of it. The `enforced` field of every claim says which of the two applies now. Do not rely on a hold to protect equipment or people: it is not an interlock, and it never replaces a physical lockout.
 
 :::
 
-Use holds in this release to record who has taken supervisory control of what and why, and to get the holds, roles and procedures in place before a later release starts acting on them.
+In `SHADOW`, use holds to record who has taken supervisory control of what and why, and to get the holds, roles and procedures in place before you enforce them.
 
 ## Access {#access}
 
@@ -89,7 +89,7 @@ The `scopeState` of a claim says whether its scope can be resolved to devices ri
 
 ## Ask what admission would say {#admission}
 
-`controlAdmission` answers what control admission **would** say about one effect on one point of each of up to 500 devices. It is evidence only: nothing is refused in this release. No answer stops, delays or re-routes a write, a command or a bulk change, `enforced` is always `false`, and `WOULD_REFUSE` describes what a later release may do, not what this one did. The query is read-only: it takes no lock, changes nothing and repairs nothing.
+`controlAdmission` answers what control admission **would** say about one effect on one point of each of up to 500 devices. It is evidence only: no answer stops, delays or re-routes a write, a command or a bulk change. The effect itself is judged again when it is made, and is refused only while the tenant enforces holds, which `enforced` tells you. The query is read-only: it takes no lock, changes nothing and repairs nothing.
 
 ```graphql
 # schema: device-management
@@ -122,7 +122,7 @@ It requires `device:read`. `pointKey` is the attribute key or command key the ef
 
 - `ADMITTED`: no live claim would refuse the effect. This is also the answer for a device nothing covers.
 - `MANUAL_OVER_HOLD`: a person acting directly over another person's hold. It is not a refusal; `claimToken` names the hold.
-- `WOULD_REFUSE`: a live claim would refuse the effect once claims are enforced. `wouldRefuseCode` is `CONTROL_HOLD` or `CONTROL_CLAIM`, and `claimToken` names the claim. In this release the effect still goes ahead.
+- `WOULD_REFUSE`: a live claim covers the effect and refuses it while the tenant enforces holds. `wouldRefuseCode` is `CONTROL_HOLD` or `CONTROL_CLAIM`, and `claimToken` names the claim. In `SHADOW` the effect still goes ahead.
 
 Only `EVALUATED` is evidence. Treat the other three states, and any state or outcome you do not recognize, as no evidence either way, never as an admission.
 
@@ -134,17 +134,19 @@ Only `EVALUATED` is evidence. Treat the other three states, and any state or out
 
 ## What a command records {#command-evidence}
 
+This section describes a tenant in `SHADOW`. While a tenant enforces holds, a command that a hold refuses is not created, and a command whose answer cannot be read is refused and can be retried.
+
 From v1.11, command delivery records control-admission evidence after its existing checks pass. This evidence is recorded for single commands, batches and their retries, campaign cycles, and commands from approved agent proposals. The recorded `originClass` on commands and batches is [covered from v2.0](../deployment/versioning-policy.md#covered-interfaces). Control-admission enforcement remains in Preview.
 
 - **What it asks about** is the command's own effect: the command key, the origin class the command records, `DIRECT` for a single command and `BULK` for a batch, a retry or a campaign. A campaign's commands are asked about as `SCHEDULE`. An approved agent proposal is asked about as `OPTIMIZATION` and as the agent that proposed it, never as the person who approved it.
-- **What it keeps** is `ADMITTED`, `MANUAL_OVER_HOLD`, or the refusal code a later release would give (`CONTROL_HOLD` or `CONTROL_CLAIM`), together with the claim generation the answer was judged at.
-- **Nothing acts on it.** A command whose recorded answer is `CONTROL_HOLD` is enqueued, dispatched and delivered exactly as one whose answer is `ADMITTED`. A hold does not stop, delay or cancel a command in this release.
+- **What it keeps** is `ADMITTED`, `MANUAL_OVER_HOLD`, or the refusal code enforcement would give (`CONTROL_HOLD` or `CONTROL_CLAIM`), together with the claim generation the answer was judged at.
+- **Nothing acts on it.** A command whose recorded answer is `CONTROL_HOLD` is enqueued, dispatched and delivered exactly as one whose answer is `ADMITTED`. A hold does not stop, delay or cancel a command in `SHADOW`.
 - **No answer is recorded as no answer.** When the question cannot be answered, the command is created as usual and keeps nothing: device management is still on the earlier release during a rolling upgrade, is unreachable or slow, or answers something this release cannot read in full. An unanswered question is never recorded as `ADMITTED`. The read is bounded at one second per question and five seconds for a whole batch. Commands created before the upgrade, or by a command-delivery server of the earlier release while the upgrade rolls out, keep nothing either.
 - **A command-delivery server can reuse evidence that a tenant has never held a claim for up to two seconds.** The two seconds start when the evidence request is sent. A command on an already validated device can still record cached `ADMITTED` at generation `0` in the two seconds after the tenant places its first claim. A cache lookup at or after expiry prompts a fresh request to device-management when the enqueue has time to spare, even if a background refresh is still finishing. The evidence fields are left empty if no answer is available within that budget or if the cached evidence expires before it can be recorded. An approved agent proposal always needs a fresh answer.
 
 A tenant with a live hold normally incurs one evidence request to device-management per single command and one per chunk of up to 500 distinct devices in a batch. Each request added a few milliseconds in the enqueue benchmark. For tenants that have never held a claim, the benchmark allows up to 1 ms of added latency at p99 for single commands and up to 5% at p50 for batches. It reports batch p99 and separately reports latency for tenants with live holds. Those figures are informational.
 
-The record is kept for a later release to act on and is not yet a field of the GraphQL API. To see how much evidence is being gathered, read `control_evidence_devices_total{path, outcome}` in the [metrics reference](../deployment/metrics-reference.md#command-delivery): a standing `unavailable` share after the upgrade has finished means command delivery cannot read device management's answers, and `shortcircuit` counts the devices recorded without asking.
+The record is not yet a field of the GraphQL API. To see how much evidence is being gathered, read `control_evidence_devices_total{path, outcome}` in the [metrics reference](../deployment/metrics-reference.md#command-delivery): a standing `unavailable` share after the upgrade has finished means command delivery cannot read device management's answers, and `shortcircuit` counts the devices recorded without asking.
 
 ## Shadow journal in v1.13 {#shadow-journal}
 
@@ -156,6 +158,6 @@ The journal records the claim decision and the actual enqueue or committed attri
 
 ## Check tenant readiness {#control-readiness}
 
-With an instance administrator identity token carrying `tenant:read`, query `tenantControlAdmissionReadiness(tenant: ...)` on the admin GraphQL endpoint. Use `effectiveMode` and `blockers` to inspect the current state. A readiness result never turns enforcement on. Enforcement is off in this release. Wait for user-management to finish rolling out before interpreting a transient `DATABASE_GUARD_MISSING` result.
+With an instance administrator identity token carrying `tenant:read`, query `tenantControlAdmissionReadiness(tenant: ...)` on the admin GraphQL endpoint. Use `effectiveMode` and `blockers` to inspect the current state. A readiness result never turns enforcement on: an operator [requests it](./enforcing-control-holds.md). Wait for user-management to finish rolling out before interpreting a transient `DATABASE_GUARD_MISSING` result.
 
-The writer inventory stays off in supported installations. `dcctl` rejects both `true` and `false` for `claimReadinessCensus.enabled` in `--values` files. Omit the key. Without an inventory, readiness cannot rule out older writers. A hold in SHADOW does not block operations.
+The writer inventory is off by default. Turn it on with `claimReadinessCensus.enabled: true` in a `--values` file; see [the writer census](./enforcing-control-holds.md#census). Without an inventory, readiness cannot rule out older writers. A hold in SHADOW does not block operations.

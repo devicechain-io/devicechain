@@ -163,10 +163,10 @@ func (c *Coordinator) releasedTenants(ctx context.Context, after string, limit i
 // passes would double the time to a tenant's next renewal. The first start is random, so that
 // a process that is restarted in the middle of its passes does not always miss the same ones.
 func (c *Coordinator) inPlace(tenants []releasedTenant) []releasedTenant {
-	first := slices.IndexFunc(tenants, func(t releasedTenant) bool { return t.TenantId == c.renewalFrom })
+	first := slices.IndexFunc(tenants, func(t releasedTenant) bool { return t.TenantId == c.renewal.from })
 	if first < 0 {
 		first = rand.IntN(len(tenants))
-		c.renewalFrom = tenants[first].TenantId
+		c.renewal.from = tenants[first].TenantId
 	}
 	return append(slices.Clone(tenants[first:]), tenants[:first]...)
 }
@@ -187,7 +187,7 @@ func (c *Coordinator) RenewReleased(ctx context.Context, open func(ctx context.C
 	// Only the newest incarnation of a tenant can hold a release.
 	tenants = slices.CompactFunc(tenants, func(a, b releasedTenant) bool { return a.TenantId == b.TenantId })
 	tenants = c.inPlace(tenants)
-	writers := c.capable(ctx, tenants[0].TenantId, cj.DeviceManagement, cj.CommandDelivery)
+	writers := c.capable(ctx, tenants[0].TenantId, cj.DeviceManagement, cj.CommandDelivery).Serving()
 	if !writers.Renewable() {
 		return errActivationFenced
 	}
@@ -207,8 +207,8 @@ func (c *Coordinator) RenewReleased(ctx context.Context, open func(ctx context.C
 	err = errors.Join(err, pass.Close())
 	c.losses.answered(pass.Answered())
 	took := time.Since(started)
-	if slow := took > renewalSlow; slow != c.renewalSlow {
-		c.renewalSlow = slow
+	if slow := took > renewalSlow; slow != c.renewal.slow {
+		c.renewal.slow = slow
 		if slow {
 			log.Warn().Dur("took", took).Int("tenants", len(tenants)).Msg("Claim release renewal is too slow for its lifetime")
 		} else {

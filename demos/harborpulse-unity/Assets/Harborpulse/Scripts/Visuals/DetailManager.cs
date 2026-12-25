@@ -106,7 +106,7 @@ namespace DeviceChain.Harborpulse.Visuals
 
         static void Build(Entry e)
         {
-            e.Root = NearMeshes.Spawn(e.Plan, e.Parent, e.LocalPosition, e.LocalRotation, e.Palette, e.Scenery, e.Windows);
+            e.Root = NearMeshes.Spawn(e.Plan, e.Parent, e.LocalPosition, e.LocalRotation, e.Palette, e.Scenery, e.Windows, e.Hide != null);
         }
 
         /// <summary>

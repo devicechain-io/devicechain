@@ -4,15 +4,15 @@ title: Retenciones de control
 
 # Retenciones de control
 
-Una retención de control es la reclamación registrada de una persona sobre un dispositivo, o sobre una versión publicada de un grupo dinámico de dispositivos: *esta persona retiene estos puntos, por este motivo, hasta este momento*. Las operaciones originales de registro de retenciones están cubiertas por la [política de versiones](../deployment/versioning-policy.md#preview-interfaces) desde v1.13. El esquema GraphQL incluye campos en vista previa para las retenciones pendientes. Esta versión registra las retenciones de inmediato y no crea retenciones pendientes.
+Una retención de control es la reclamación registrada de una persona sobre un dispositivo, o sobre una versión publicada de un grupo dinámico de dispositivos: *esta persona retiene estos puntos, por este motivo, hasta este momento*. Las operaciones originales de registro de retenciones están cubiertas por la [política de versiones](../deployment/versioning-policy.md#preview-interfaces) desde v1.13. El esquema GraphQL incluye campos en vista previa para las retenciones pendientes. Solo puede haber retenciones pendientes en un inquilino que las aplica.
 
-:::warning Una retención registra. En esta versión no rechaza nada.
+:::warning Una retención solo rechaza donde se aplica
 
-Ninguna escritura de atributos, comando, cambio masivo ni programación se detiene, se retrasa, se cancela ni se desvía porque exista una retención. Cada reclamación responde `enforced: false`, y ningún ajuste, nivel ni indicador activa la aplicación. No confíes en una retención para proteger equipos o personas: es un registro de supervisión, no un enclavamiento, y nunca sustituye a un bloqueo físico.
+Todos los inquilinos están en `SHADOW` salvo que un operador de la plataforma haya [activado la aplicación](./enforcing-control-holds.md) para uno. En `SHADOW`, una retención registra y no rechaza nada: ninguna escritura de atributos, comando, cambio masivo ni programación se detiene, se retrasa, se cancela ni se desvía por ella. El campo `enforced` de cada reclamación indica cuál de los dos casos se da ahora. No confíes en una retención para proteger equipos o personas: no es un enclavamiento y nunca sustituye a un bloqueo físico.
 
 :::
 
-Usa las retenciones en esta versión para dejar constancia de quién ha tomado el control de supervisión de qué y por qué, y para tener listas las retenciones, los roles y los procedimientos antes de que una versión posterior empiece a actuar sobre ellas.
+En `SHADOW`, usa las retenciones para dejar constancia de quién ha tomado el control de supervisión de qué y por qué, y para tener listas las retenciones, los roles y los procedimientos antes de aplicarlas.
 
 ## Acceso {#access}
 
@@ -89,7 +89,7 @@ El `scopeState` de una reclamación indica si su ámbito se puede resolver a dis
 
 ## Preguntar qué diría la admisión {#admission}
 
-`controlAdmission` responde qué **diría** la admisión de control sobre un efecto en un punto de cada uno de hasta 500 dispositivos. Es solo evidencia: en esta versión no se rechaza nada. Ninguna respuesta detiene, retrasa ni redirige una escritura, un comando o un cambio masivo, `enforced` es siempre `false`, y `WOULD_REFUSE` describe lo que una versión posterior puede hacer, no lo que hizo esta. La consulta es de solo lectura: no toma ningún bloqueo, no cambia nada y no repara nada.
+`controlAdmission` responde qué **diría** la admisión de control sobre un efecto en un punto de cada uno de hasta 500 dispositivos. Es solo evidencia: ninguna respuesta detiene, retrasa ni redirige una escritura, un comando o un cambio masivo. El efecto se evalúa de nuevo cuando se realiza y se rechaza solo mientras el inquilino aplica las retenciones, lo que indica `enforced`. La consulta es de solo lectura: no toma ningún bloqueo, no cambia nada y no repara nada.
 
 ```graphql
 # schema: device-management
@@ -122,7 +122,7 @@ Requiere `device:read`. `pointKey` es la clave de atributo o la clave de comando
 
 - `ADMITTED`: ninguna reclamación activa rechazaría el efecto. También es la respuesta para un dispositivo que nada cubre.
 - `MANUAL_OVER_HOLD`: una persona que actúa directamente sobre la retención de otra persona. No es un rechazo; `claimToken` nombra la retención.
-- `WOULD_REFUSE`: una reclamación activa rechazaría el efecto cuando las reclamaciones se apliquen. `wouldRefuseCode` es `CONTROL_HOLD` o `CONTROL_CLAIM`, y `claimToken` nombra la reclamación. En esta versión el efecto sigue adelante.
+- `WOULD_REFUSE`: una reclamación activa cubre el efecto y lo rechaza mientras el inquilino aplica las retenciones. `wouldRefuseCode` es `CONTROL_HOLD` o `CONTROL_CLAIM`, y `claimToken` nombra la reclamación. En `SHADOW` el efecto sigue adelante.
 
 Solo `EVALUATED` es evidencia. Trata los otros tres estados, y cualquier estado o resultado que no reconozcas, como ausencia de evidencia en cualquier sentido, nunca como una admisión.
 
@@ -134,17 +134,19 @@ Solo `EVALUATED` es evidencia. Trata los otros tres estados, y cualquier estado 
 
 ## Qué registra un comando {#command-evidence}
 
+Esta sección describe un inquilino en `SHADOW`. Mientras un inquilino aplica las retenciones, un comando que una retención rechaza no se crea, y un comando cuya respuesta no se puede leer se rechaza y se puede reintentar.
+
 Desde la v1.11, la entrega de comandos registra evidencia de admisión de control una vez superadas las comprobaciones existentes. Se registra esta evidencia para los comandos individuales, los lotes y sus reintentos, los ciclos de campaña y los comandos de propuestas de agente aprobadas. El campo registrado `originClass` de los comandos y lotes está [cubierto desde v2.0](../deployment/versioning-policy.md#covered-interfaces). La aplicación efectiva de la admisión de control sigue en vista previa.
 
 - **Sobre qué pregunta**: el efecto propio del comando, es decir, la clave del comando, la clase de origen que el comando registra, `DIRECT` para un comando individual y `BULK` para un lote, un reintento o una campaña. Sobre los comandos de una campaña se pregunta como `SCHEDULE`. Sobre una propuesta de agente aprobada se pregunta como `OPTIMIZATION` y como el agente que la propuso, nunca como la persona que la aprobó.
-- **Qué guarda**: `ADMITTED`, `MANUAL_OVER_HOLD` o el código de rechazo que daría una versión posterior (`CONTROL_HOLD` o `CONTROL_CLAIM`), junto con la generación de reclamaciones con la que se evaluó la respuesta.
-- **Nada actúa en función de ello.** Un comando cuya respuesta registrada es `CONTROL_HOLD` se encola, se despacha y se entrega exactamente igual que uno cuya respuesta es `ADMITTED`. En esta versión una retención no detiene, retrasa ni cancela ningún comando.
+- **Qué guarda**: `ADMITTED`, `MANUAL_OVER_HOLD` o el código de rechazo que daría la aplicación (`CONTROL_HOLD` o `CONTROL_CLAIM`), junto con la generación de reclamaciones con la que se evaluó la respuesta.
+- **Nada actúa en función de ello.** Un comando cuya respuesta registrada es `CONTROL_HOLD` se encola, se despacha y se entrega exactamente igual que uno cuya respuesta es `ADMITTED`. En `SHADOW` una retención no detiene, retrasa ni cancela ningún comando.
 - **La falta de respuesta se registra como falta de respuesta.** Cuando la pregunta no se puede responder, el comando se crea como siempre y no guarda nada: la gestión de dispositivos sigue en la versión anterior durante una actualización gradual, no está accesible o va lenta, o responde algo que esta versión no puede leer por completo. Una pregunta sin respuesta nunca se registra como `ADMITTED`. La lectura está acotada a un segundo por pregunta y a cinco segundos para un lote entero. Los comandos creados antes de la actualización, o por un servidor de entrega de comandos de la versión anterior mientras se despliega la actualización, tampoco guardan nada.
 - **Un servidor de entrega de comandos puede reutilizar durante un máximo de dos segundos la evidencia de que un inquilino nunca ha tenido una reclamación.** Los dos segundos se cuentan desde el envío de la solicitud de evidencia. Un comando para un dispositivo ya validado aún puede registrar `ADMITTED` con generación `0` a partir de la caché durante los dos segundos posteriores a la creación de la primera reclamación del inquilino. Si la evidencia ya ha vencido al consultar la caché y queda tiempo al encolar el comando, el servidor solicita evidencia actual a la gestión de dispositivos incluso si hay una actualización en segundo plano en curso. Los campos de evidencia quedan vacíos si no hay respuesta dentro de ese plazo o si la evidencia en caché vence antes de registrarse. Una propuesta de agente aprobada siempre requiere una respuesta nueva.
 
 Para un inquilino con una retención activa, se suele enviar a device-management una solicitud de evidencia por cada comando individual y una por cada bloque de hasta 500 dispositivos distintos en un lote. Cada solicitud añadió unos milisegundos en la prueba de rendimiento de encolado. Para los inquilinos que nunca han tenido una reclamación, la prueba admite hasta 1 ms de latencia adicional en el p99 de los comandos individuales y hasta un 5 % en el p50 de los lotes. También informa del p99 de los lotes y presenta por separado la latencia de los inquilinos con retenciones activas. Esas cifras son informativas.
 
-El registro se conserva para que una versión posterior actúe sobre él y todavía no es un campo de la API de GraphQL. Para ver cuánta evidencia se está recogiendo, lee `control_evidence_devices_total{path, outcome}` en la [referencia de métricas](../deployment/metrics-reference.md#command-delivery): una proporción sostenida de `unavailable` una vez terminada la actualización significa que la entrega de comandos no puede leer las respuestas de la gestión de dispositivos, y `shortcircuit` cuenta los dispositivos registrados sin preguntar.
+El registro todavía no es un campo de la API de GraphQL. Para ver cuánta evidencia se está recogiendo, lee `control_evidence_devices_total{path, outcome}` en la [referencia de métricas](../deployment/metrics-reference.md#command-delivery): una proporción sostenida de `unavailable` una vez terminada la actualización significa que la entrega de comandos no puede leer las respuestas de la gestión de dispositivos, y `shortcircuit` cuenta los dispositivos registrados sin preguntar.
 
 ## Registro en modo sombra en v1.13 {#shadow-journal}
 
@@ -156,6 +158,6 @@ El registro guarda por separado la decisión de control y el resultado real de l
 
 ## Comprobar la preparación del inquilino {#control-readiness}
 
-Con un token de identidad de administrador de instancia que tenga `tenant:read`, consulta `tenantControlAdmissionReadiness(tenant: ...)` en el endpoint GraphQL de administración. Usa `effectiveMode` y `blockers` para inspeccionar el estado actual. El resultado de preparación nunca activa la aplicación de las retenciones. En esta versión, la aplicación sigue desactivada. Espera a que termine la actualización de user-management antes de interpretar un resultado transitorio `DATABASE_GUARD_MISSING`.
+Con un token de identidad de administrador de instancia que tenga `tenant:read`, consulta `tenantControlAdmissionReadiness(tenant: ...)` en el endpoint GraphQL de administración. Usa `effectiveMode` y `blockers` para inspeccionar el estado actual. El resultado de preparación nunca activa la aplicación de las retenciones: [la solicita un operador](./enforcing-control-holds.md). Espera a que termine la actualización de user-management antes de interpretar un resultado transitorio `DATABASE_GUARD_MISSING`.
 
-El inventario de escritores permanece desactivado en las instalaciones compatibles. `dcctl` rechaza tanto `true` como `false` para `claimReadinessCensus.enabled` en los archivos de `--values`. Omite la clave. Sin el inventario, la comprobación de preparación no puede descartar la presencia de escritores antiguos. Una retención en SHADOW no bloquea operaciones.
+El inventario de escritores está desactivado por defecto. Actívalo con `claimReadinessCensus.enabled: true` en un archivo de `--values`; consulta [el censo de escritores](./enforcing-control-holds.md#census). Sin el inventario, la comprobación de preparación no puede descartar la presencia de escritores antiguos. Una retención en SHADOW no bloquea operaciones.

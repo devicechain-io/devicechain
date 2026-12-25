@@ -4,8 +4,8 @@
 package verify
 
 import (
-	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
+	"github.com/devicechain-io/dc-command-delivery/internal/cdtest"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 )
 
-func init() { sqlitetest.Prepare = controltest.Tables }
+func init() { sqlitetest.Prepare = cdtest.Tables }

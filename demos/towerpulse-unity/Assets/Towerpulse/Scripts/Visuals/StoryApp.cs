@@ -33,6 +33,10 @@ namespace DeviceChain.Towerpulse.Visuals
 
         public CommandBoard Commands { get; private set; } = new CommandBoard();
         public AlarmBoard Alarms { get; private set; } = new AlarmBoard();
+        /// <summary>The hot room's temperatures: the platform's (live or recorded), or offline the stand-in's, tagged as such.</summary>
+        public RoomReadings Readings { get; private set; } = new RoomReadings();
+        /// <summary>Whose word the boards carry: the platform's, or the stand-in's when there is none.</summary>
+        public FactSource Witness => preview != null ? FactSource.Preview : FactSource.Platform;
         public TowerpulseLiveApp App => app;
         public CampusView View => view;
         public StoryUi Ui => ui;
@@ -67,8 +71,11 @@ namespace DeviceChain.Towerpulse.Visuals
             if (ui == null) ui = gameObject.AddComponent<StoryUi>();
             ui.Bind(this);
 
+            gameObject.AddComponent<RoomGraphPanel>().Bind(this);
+
             // the take's render and the frame measurement are player modes, asked for on the command line; the scene itself is the same
             if (TakeRenderer.Requested) gameObject.AddComponent<TakeRenderer>();
+            else if (LookRenderer.Requested) gameObject.AddComponent<LookRenderer>();
             else if (FrameBench.Requested) gameObject.AddComponent<FrameBench>();
         }
 
@@ -90,6 +97,14 @@ namespace DeviceChain.Towerpulse.Visuals
             Commands.Sync(app.Ledger, app.Plane.Model.TimeS);
         }
 
+        /// <summary>Lets the stand-in see where the model is now (offline only): the look renderer calls it between a frame's step and its picture.</summary>
+        public void StepPreview()
+        {
+            if (preview == null) return;
+            preview.Step();
+            Commands.Sync(app.Ledger, app.Plane.Model.TimeS);
+        }
+
         void Rebuild()
         {
             generation = app.Generation;
@@ -99,7 +114,9 @@ namespace DeviceChain.Towerpulse.Visuals
             // the preview exists only without a platform, and says so on every fact it makes
             // a replay feeds the boards from a recording; a plain offline plane has the scripted preview; a live one has neither
             replay = app.ReplaySource != null ? new RecordingReplay(app.Plane, app.ReplaySource.Facts, Commands, Alarms, app.Ledger) : null;
-            preview = app.Offline && replay == null ? new OfflinePreview(app.Plane, Commands, Alarms, app.Ledger) : null;
+            var hot = OfflinePreview.ByLayout(app.Plane, BuildingLayout.HotZone).ExternalId;
+            Readings = app.ReplaySource != null ? app.ReplaySource.PlatformReadings(hot, Wire.Temp) : new RoomReadings();
+            preview = app.Offline && replay == null ? new OfflinePreview(app.Plane, Commands, Alarms, app.Ledger, Readings) : null;
         }
 
         // What the platform's observer reported since the last frame, folded into the boards as platform facts.
@@ -107,8 +124,16 @@ namespace DeviceChain.Towerpulse.Visuals
         {
             if (app.Offline) return;
             double now = app.Plane.Model.TimeS;
+            var utcNow = DateTimeOffset.UtcNow;
             app.DrainObserved(item =>
             {
+                if (item is MeasurementItem m)
+                {
+                    // a reading stands where it was measured, however late the platform's answer came
+                    if (m.Name == Wire.Temp && app.TryExternalId(m.DeviceToken, out var room))
+                        Readings.Add(new RoomReading(room, now - (utcNow - m.OccurredAt).TotalSeconds * app.Plane.Clock.Speed, now, m.Value, FactSource.Platform), RoomReadings.KeyOf(m.OccurredAt));
+                    return;
+                }
                 if (item is CommandItem ci && ci.Command != null && !string.IsNullOrEmpty(ci.Command.Token))
                 {
                     app.TryExternalId(ci.DeviceToken, out var ext);

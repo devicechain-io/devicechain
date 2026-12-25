@@ -157,7 +157,7 @@ func (s *fakeStore) ClaimDispatch(_ context.Context, _, token, quoted string) (s
 	if r.status != "SENT" || r.nonce != quoted {
 		return "", false, nil
 	}
-	r.nonce = s.mint()
+	r.nonce = confirmation(s.mint())
 	return r.nonce, true, nil
 }
 
@@ -253,7 +253,7 @@ func (l *switchLookup) Lookup(tenant, token string) (mux.Conn, Reach) {
 	defer l.mu.Unlock()
 	switch l.reaches[tenant+"/"+token] {
 	case ReachLive:
-		return &fakeConn{}, ReachLive
+		return deviceSession, ReachLive
 	case ReachOffline:
 		return nil, ReachOffline
 	}

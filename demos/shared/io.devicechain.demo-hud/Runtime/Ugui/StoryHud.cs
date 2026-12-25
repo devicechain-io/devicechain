@@ -109,7 +109,7 @@ namespace DeviceChain.Demos.Hud
     }
 
     /// <summary>
-    /// A demo's story HUD: one canvas holding the five shared pieces, in the order they are drawn (pins under everything, the end
+    /// A demo's story HUD: one canvas holding the shared pieces, in the order they are drawn (pins under everything, the end
     /// card over everything). A demo makes one, feeds each piece from its own model every frame, and disposes it with its scene.
     /// The HUD is drawn LAST: in play its canvas is a screen-space overlay, composited after the scene and all of its
     /// post-processing, so no lamp's bloom, glow or halo and nothing in the world is ever drawn over a panel. (In the Editor's
@@ -124,6 +124,7 @@ namespace DeviceChain.Demos.Hud
         public AlarmPinLayer Pins { get; }
         public TopStripView Strip { get; }
         public ChainCardView Card { get; }
+        public LineChartView Chart { get; }
         public CaptionBoxView Caption { get; }
         public EndCardView End { get; }
         /// <summary>A layer of the demo's own (a banner, a problem line), drawn over the pins and under the story pieces.</summary>
@@ -143,6 +144,7 @@ namespace DeviceChain.Demos.Hud
             Extras = HudUi.Rect("Extras", Root.transform); HudUi.Stretch(Extras);
             Strip = new TopStripView(this);
             Card = new ChainCardView(this);
+            Chart = new LineChartView(this);
             Caption = new CaptionBoxView(this);
             End = new EndCardView(this);
         }
@@ -166,7 +168,7 @@ namespace DeviceChain.Demos.Hud
         {
             var list = new List<Panel>();
             void Add(string name, RectTransform rect, float alpha) { if (rect != null && rect.gameObject.activeInHierarchy && alpha > 0.001f) list.Add(new Panel { Name = name, Pixels = Pixels(rect), Alpha = alpha }); }
-            Add("strip", Strip.Box, 1); Add("caption", Caption.Box, Caption.State.Alpha); Add("card", Card.Box, Card.State.CardAlpha(Card.LastS)); Add("end card", End.Box, 1);
+            Add("strip", Strip.Box, 1); Add("caption", Caption.Box, Caption.State.Alpha); Add("card", Card.Box, Card.State.CardAlpha(Card.LastS)); Add("chart", Chart.Box, Chart.State.Alpha(Chart.LastS)); Add("end card", End.Box, 1);
             if (extra != null) foreach (var rect in extra) Add(rect.name, rect, 1);
             return list;
         }
@@ -181,7 +183,7 @@ namespace DeviceChain.Demos.Hud
         }
 
         /// <summary>
-        /// Every text the HUD draws on a background now (the top strip, the caption box, the chain card, the end card and the device
+        /// Every text the HUD draws on a background now (the top strip, the caption box, the chain card, the line chart, the end card and the device
         /// tags under the pins), each with its panel, in that panel's local reference pixels. A render records these for every frame
         /// and a test checks them: no text may be wider than the box it sits in.
         /// </summary>
@@ -197,7 +199,7 @@ namespace DeviceChain.Demos.Hud
                     list.Add(new TextFit { Panel = name, Text = text.text, PanelRect = box.rect, Glyphs = HudUi.Drawn(text, box), PadX = pad });
                 }
             }
-            Add("strip", Strip.Box, TopStripView.PadX); Add("caption", Caption.Box, CaptionBoxView.PadX); Add("card", Card.Box, ChainCardView.PadX);
+            Add("strip", Strip.Box, TopStripView.PadX); Add("caption", Caption.Box, CaptionBoxView.PadX); Add("card", Card.Box, ChainCardView.PadX); Add("chart", Chart.Box, LineChartView.PadX);
             Add("end card", End.Box, EndCardView.PadX);
             foreach (var tag in Pins.Tags) Add("tag", tag, AlarmPinLayer.TagPadX);
             return list;

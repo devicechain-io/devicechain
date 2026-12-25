@@ -79,38 +79,6 @@ namespace DeviceChain.Harborpulse.Model
                     WindowFrame(p, f, origin + start + i * spacing, sill + fl * floorHeight + sh / 2, sw, sh, s);
         }
 
-        /// <summary>Thin shade lines along a wall: clapboard edges, board-and-batten seams, brick courses. Flat strips a hand's breadth off the wall.</summary>
-        public static void Courses(NearPlan p, NearFacade f, NearTone tone, float span, float y0, float y1, float spacing, float thickness = .05f)
-        {
-            for (var y = y0; y < y1; y += spacing) p.Fq(f, tone, -span / 2 + .15f, y, span / 2 - .15f, y + thickness, .012f);
-        }
-
-        /// <summary>Vertical seams (battens, corrugation ribs) across a facade.</summary>
-        public static void Ribs(NearPlan p, NearFacade f, NearTone tone, float span, float y0, float y1, float spacing, float width = .06f)
-        {
-            for (var u = -span / 2 + spacing; u < span / 2 - .05f; u += spacing) p.Fq(f, tone, u - width / 2, y0, u + width / 2, y1, .012f);
-        }
-
-        /// <summary>Shingle courses on a gabled roof whose ridge runs along the roof frame's X (turn the frame first for a gable-front house).</summary>
-        public static void RoofCourses(NearPlan p, float roofW, float roofD, float eave, float rise, NearTone tone)
-        {
-            float hw = roofW / 2, hd = roofD / 2;
-            var nl = (float)Math.Sqrt(hd * hd + rise * rise);
-            for (var k = 1; k <= 5; k++)
-            {
-                float t = k * .16f, t2 = t + .03f;
-                for (var side = -1; side <= 1; side += 2)
-                {
-                    float ny = hd / nl * .02f, nz = side * rise / nl * .02f;
-                    var a = new NearVec(-hw + .1f, eave + rise * t + ny, side * hd * (1 - t) + nz);
-                    var b = new NearVec(hw - .1f, eave + rise * t + ny, side * hd * (1 - t) + nz);
-                    var c = new NearVec(hw - .1f, eave + rise * t2 + ny, side * hd * (1 - t2) + nz);
-                    var d = new NearVec(-hw + .1f, eave + rise * t2 + ny, side * hd * (1 - t2) + nz);
-                    p.Quad(tone, a, b, c, d, new NearVec(0, hd, side * rise));
-                }
-            }
-        }
-
         /// <summary>Gutters under a gabled roof's two long eaves and one downpipe to the ground at the front corner.</summary>
         static void Gutters(NearPlan p, float w, float d, float eaveY, bool gableFront)
         {
@@ -162,8 +130,6 @@ namespace DeviceChain.Harborpulse.Model
             var tone = NearTone.Trim;
 
             // clapboard: a shade line at every board course on all four walls
-            Courses(p, front, NearTone.PaintDark, w, .55f, H - .25f, .3f); Courses(p, rear, NearTone.PaintDark, w, .55f, H - .25f, .3f);
-            Courses(p, left, NearTone.PaintDark, d, .55f, H - .25f, .3f); Courses(p, right, NearTone.PaintDark, d, .55f, H - .25f, .3f);
             // frieze under the eaves, and foundation vents on the stone course
             p.Fb(front, tone, 0, H - .22f, .05f, w + .1f, .28f, .1f).Fb(rear, tone, 0, H - .22f, .05f, w + .1f, .28f, .1f)
                 .Fb(left, tone, 0, H - .22f, .05f, d + .1f, .28f, .1f).Fb(right, tone, 0, H - .22f, .05f, d + .1f, .28f, .1f);
@@ -178,12 +144,6 @@ namespace DeviceChain.Harborpulse.Model
             }
             Gutters(p, w, d, H, s.GableFront);
 
-            // roof: shingle courses on the gabled styles (the far roof is a plain slab of colour)
-            if (s.Style == 0 || s.Style == 4)
-            {
-                if (s.GableFront) { p.Frame(90); RoofCourses(p, d + .8f, w + .7f, H, s.Rise, NearTone.RoofDark); p.Frame(0); }
-                else RoofCourses(p, w + .8f, d + .7f, H, s.Rise, NearTone.RoofDark);
-            }
             if (s.GableFront && s.Style == 0 && s.Floors >= 2 && NearHash.Unit(s.X, s.Z, 14) < .7f)
             {
                 // an attic window in the front gable, drawn with the shared window materials so it follows the night like the rest
@@ -408,9 +368,6 @@ namespace DeviceChain.Harborpulse.Model
             var h = floors * 3.5f + .5f;
             var front = NearFacade.Front(w, d); var rear = NearFacade.Rear(w, d); var left = NearFacade.Left(w, d); var right = NearFacade.Right(w, d);
             var st = new WindowStyle(NearTone.Stone, false, false, 2);
-            var courseTone = brick ? NearTone.Mortar : NearTone.PaintDark;
-            Courses(p, front, courseTone, w, .5f, h - .3f, brick ? .22f : .3f, .03f); Courses(p, rear, courseTone, w, .5f, h - .3f, brick ? .22f : .3f, .03f);
-            Courses(p, left, courseTone, d, .5f, h - .3f, brick ? .22f : .3f, .03f); Courses(p, right, courseTone, d, .5f, h - .3f, brick ? .22f : .3f, .03f);
             // pilasters either side of every window column, and a string course over each floor
             var columns = WindowRow.Count(w, 2.7f); var start = WindowRow.Start(columns, 2.7f);
             for (var i = 0; i <= columns; i++)
@@ -477,10 +434,8 @@ namespace DeviceChain.Harborpulse.Model
         public static NearPlan Inn(float x, float z, float w, float d, bool rich)
         {
             var p = new NearPlan("inn");
-            var h = 3 * 3.1f + .6f; const float rise = 6.2f;
+            var h = 3 * 3.1f + .6f;
             var front = NearFacade.Front(w, d); var rear = NearFacade.Rear(w, d); var left = NearFacade.Left(w, d); var right = NearFacade.Right(w, d);
-            Courses(p, front, NearTone.PaintDark, w, .55f, h - .25f, .3f); Courses(p, rear, NearTone.PaintDark, w, .55f, h - .25f, .3f);
-            Courses(p, left, NearTone.PaintDark, d, .55f, h - .25f, .3f); Courses(p, right, NearTone.PaintDark, d, .55f, h - .25f, .3f);
             p.Fb(front, NearTone.Trim, 0, h - .22f, .05f, w + .1f, .28f, .1f).Fb(rear, NearTone.Trim, 0, h - .22f, .05f, w + .1f, .28f, .1f)
                 .Fb(left, NearTone.Trim, 0, h - .22f, .05f, d + .1f, .28f, .1f).Fb(right, NearTone.Trim, 0, h - .22f, .05f, d + .1f, .28f, .1f);
             // string courses between the floors
@@ -497,7 +452,6 @@ namespace DeviceChain.Harborpulse.Model
             // roof: gutters and slates on the long slopes
             var zg = (d + 1) / 2 + .1f;
             p.Box(NearTone.Metal, 0, h - .14f, -zg, w + 1f, .1f, .08f).Box(NearTone.Metal, 0, h - .14f, zg, w + 1f, .1f, .08f);
-            RoofCourses(p, w + 1f, d + 1f, h, rise, NearTone.RoofDark);
             // the three dormers: frames round windows the far level drew
             for (var dx = -w / 2 + 4; dx <= w / 2 - 4 + .01f; dx += (w - 8) / 2)
             {
@@ -564,13 +518,10 @@ namespace DeviceChain.Harborpulse.Model
             var p = new NearPlan("shed");
             const float h = 5.2f; var doorX = -w * .2f;
             var front = NearFacade.Front(w, d); var rear = NearFacade.Rear(w, d); var left = NearFacade.Left(w, d); var right = NearFacade.Right(w, d);
-            Ribs(p, front, NearTone.PaintDark, w, .3f, h - .2f, .75f); Ribs(p, rear, NearTone.PaintDark, w, .3f, h - .2f, .75f);
-            Ribs(p, left, NearTone.PaintDark, d, .3f, h - .2f, .75f); Ribs(p, right, NearTone.PaintDark, d, .3f, h - .2f, .75f);
             // eaves board and verge boards
             p.Fb(front, NearTone.Trim, 0, h - .2f, .05f, w + .1f, .26f, .1f).Fb(rear, NearTone.Trim, 0, h - .2f, .05f, w + .1f, .26f, .1f);
             var zg = (d + .8f) / 2 + .1f;
             p.Box(NearTone.Metal, 0, h - .14f, -zg, w + .8f, .1f, .08f).Box(NearTone.Metal, 0, h - .14f, zg, w + .8f, .1f, .08f);
-            RoofCourses(p, w + .8f, d + .8f, h, 2.6f, NearTone.RoofDark);
             // the big door: a frame, three rails, a diagonal brace, handle and the track it hangs from
             p.Fb(front, NearTone.Trim, doorX - 2.1f, 1.85f, .1f, .2f, 3.7f, .16f).Fb(front, NearTone.Trim, doorX + 2.1f, 1.85f, .1f, .2f, 3.7f, .16f);
             foreach (var v in new[] { .35f, 1.8f, 3.25f }) p.Fb(front, NearTone.Trim, doorX, v, .11f, 3.9f, .16f, .05f);
@@ -620,7 +571,6 @@ namespace DeviceChain.Harborpulse.Model
             var p = new NearPlan("church");
             const float w = 12, d = 24, h = 9;
             var left = NearFacade.Left(w, d); var right = NearFacade.Right(w, d); var rear = NearFacade.Rear(w, d);
-            Courses(p, left, NearTone.PaintDark, d, .5f, h - .3f, .3f); Courses(p, right, NearTone.PaintDark, d, .5f, h - .3f, .3f); Courses(p, rear, NearTone.PaintDark, w, .5f, h - .3f, .3f);
             // the nave's side windows (3.6 x 1.3, every 4.5 m from the tower end): stone frames and a pointed head
             foreach (var f in new[] { left, right })
                 for (var zz = -d / 2 + 4; zz < d / 2 - 2; zz += 4.5f)
@@ -669,7 +619,6 @@ namespace DeviceChain.Harborpulse.Model
                 .Box(NearTone.MetalDark, 0, 34.9f, tz, .05f, .5f, .7f);
             // gutters along the long eaves
             p.Box(NearTone.Metal, -((w + .8f) / 2 + .16f), h - .14f, 0, .12f, .1f, d + .8f).Box(NearTone.Metal, (w + .8f) / 2 + .16f, h - .14f, 0, .12f, .1f, d + .8f);
-            p.Frame(90); RoofCourses(p, d + .8f, w + .8f, h, 5.5f, NearTone.RoofDark); p.Frame(0);
             return p;
         }
     }

@@ -194,7 +194,9 @@ func TestDispatchClient(t *testing.T) {
 	f := setup(t)
 	g, _ := f.grant(t, cd, cd, h.OpReserve)
 	lookup := func(string) *rsa.PublicKey { return &f.issuer.Key.PublicKey }
-	require.Nil(t, NewDispatchClient(&controljournal.OwnerProcess{}, func() string { return "um" }, lookup))
+	// Only a build that enforces has a client.
+	require.Equal(t, control.Enforced,
+		NewDispatchClient(&controljournal.OwnerProcess{}, func() string { return "um" }, lookup) != nil)
 	synctest.Test(t, func(t *testing.T) {
 		b := controljournal.OwnerBoot{Area: cd, PodUID: g.Producer.PodUID, Release: g.Producer.Release, KeyID: g.Producer.BootID}
 		s := controljournal.DispatchTenant{Tenant: g.Tenant, Incarnation: g.Incarnation, Audience: g.Audience}

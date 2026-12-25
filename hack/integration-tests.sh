@@ -141,8 +141,9 @@ TAG_RE='^(//go:build (.* )?integration( .*)?|// \+build .*integration.*)$'
 # .github/workflows/perf.yml; it does not compile under `-tags integration`, so it is not one of
 # this script's tests. The same holds for `claimsfixture` (`integration && claimsfixture`): the
 # claims owner qualification fixture, which hack/migration-diff.sh verify runs under
-# `-tags integration,claimsfixture` and requires by name.
-FOREIGN_TAG_RE='^//go:build .*\b(perf|claimsfixture)\b'
+# `-tags integration,claimsfixture` and requires by name. `integration && claims_dormant` is the
+# switched-off build's, run and required the same way.
+FOREIGN_TAG_RE='^//go:build .*\b(perf|claimsfixture|claims_dormant)\b'
 tagged_files() {
   local f matches status
   matches=$(grep -rlE "$TAG_RE" . --include='*_test.go') || { [ "$?" -eq 1 ] && return 0; return 1; }
@@ -688,7 +689,7 @@ if [ "$MODE" = "self-test" ]; then
     if grep -qE "$TAG_RE" <<<"$no"; then echo "self-test FAILED: tag matcher accepted [$no]"; exit 1; fi
   done
   # A file another job runs is not this script's: perf and the claims fixture, and nothing else.
-  for ok in '//go:build integration && perf' '//go:build integration && claimsfixture' '//go:build claimsfixture && integration'; do
+  for ok in '//go:build integration && perf' '//go:build integration && claimsfixture' '//go:build claimsfixture && integration' '//go:build integration && claims_dormant'; do
     grep -qE "$FOREIGN_TAG_RE" <<<"$ok" || { echo "self-test FAILED: foreign-tag matcher missed [$ok]"; exit 1; }
   done
   for no in '//go:build integration' '//go:build integration && claimsfixturex' '//go:build integration && unix'; do

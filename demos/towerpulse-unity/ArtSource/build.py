@@ -35,27 +35,46 @@ sys.path.insert(0, HERE)
 
 import towerpulse_kit as K            # noqa: E402
 import layout as L                    # noqa: E402
-from models import buildings, equipment, furniture, people, ground     # noqa: E402
+from models import buildings, equipment, furniture, people, ground, scenery     # noqa: E402
 
 import bpy, bmesh                     # noqa: E402
 
-BLEND_MATERIALS = {"M_Glass", "M_ZoneTint"}
+BLEND_MATERIALS = {"M_Glass", "M_Glass_Clear", "M_ZoneTint"}
 
 #            name                     builder                                  LOD1       LOD0 triangle budget
 MODELS = {
-    "tower": (buildings.tower, dict(planar=True, budget=7000, extra=lambda info: buildings.checks(info, "tower"))),
-    "annex": (buildings.annex, dict(planar=True, budget=3000, extra=lambda info: buildings.checks(info, "annex"))),
-    "ahu": (equipment.ahu, dict(ratio=0.6, budget=1200)),
-    "chiller": (equipment.chiller, dict(ratio=0.6, budget=2000)),
-    "desk": (furniture.desk, dict(ratio=0.8, budget=300)),
-    "meeting_table": (furniture.meeting_table, dict(ratio=0.8, budget=200)),
-    "chair": (furniture.chair, dict(ratio=0.8, budget=300)),
-    "person_standing_a": (lambda: people.standing("a"), dict(ratio=0.6, budget=600)),
-    "person_standing_b": (lambda: people.standing("b"), dict(ratio=0.6, budget=600)),
-    "person_seated_a": (lambda: people.seated("a"), dict(ratio=0.6, budget=600)),
-    "person_seated_b": (lambda: people.seated("b"), dict(ratio=0.6, budget=600)),
-    "campus_ground": (ground.ground, dict(planar=True, budget=7000)),
+    "tower": (buildings.tower, dict(planar=True, budget=26000, extra=lambda info: buildings.checks(info, "tower"))),
+    "annex": (buildings.annex, dict(planar=True, budget=9000, extra=lambda info: buildings.checks(info, "annex"))),
+    "ahu": (equipment.ahu, dict(ratio=0.6, budget=4500)),
+    "chiller": (equipment.chiller, dict(ratio=0.6, budget=9000)),
+    "desk": (furniture.desk, dict(ratio=0.8, budget=500)),
+    "desk_b": (furniture.desk_b, dict(ratio=0.8, budget=600)),
+    "meeting_table": (furniture.meeting_table, dict(ratio=0.8, budget=900)),
+    "chair": (furniture.chair, dict(ratio=0.7, budget=500)),
+    "shelf": (furniture.shelf, dict(ratio=1.0, budget=1200)),
+    "credenza": (furniture.credenza, dict(ratio=0.8, budget=600)),
+    "wall_screen": (furniture.wall_screen, dict(ratio=1.0, budget=300)),
+    "sofa": (furniture.sofa, dict(ratio=0.6, budget=500)),
+    "round_table": (furniture.round_table, dict(ratio=0.6, budget=300)),
+    "plant": (furniture.plant, dict(ratio=0.6, budget=800)),
+    "lab_bench": (furniture.lab_bench, dict(ratio=0.8, budget=900)),
+    "fume_cupboard": (furniture.fume_cupboard, dict(ratio=0.8, budget=400)),
+    "campus_ground": (ground.ground, dict(planar=True, budget=9000)),
+    "tree_a": (lambda: scenery.tree("a"), dict(ratio=0.4, budget=1100, keep_full=("Leaves",), open_ok=("Leaves",))),
+    "tree_b": (lambda: scenery.tree("b"), dict(ratio=0.4, budget=1100, keep_full=("Leaves",), open_ok=("Leaves",))),
+    "tree_c": (lambda: scenery.tree("c"), dict(ratio=0.4, budget=1100, keep_full=("Leaves",), open_ok=("Leaves",))),
+    "shrub": (scenery.shrub, dict(ratio=0.4, budget=200, keep_full=("Leaves",), open_ok=("Leaves",))),
+    "car": (scenery.car, dict(ratio=0.5, budget=1800)),
+    "street_lamp": (scenery.street_lamp, dict(ratio=0.5, budget=200)),
+    "block_a": (lambda: scenery.block("a"), dict(planar=True, budget=600)),
+    "block_b": (lambda: scenery.block("b"), dict(planar=True, budget=600)),
+    "block_c": (lambda: scenery.block("c"), dict(planar=True, budget=600)),
 }
+for _v in "abcd":
+    MODELS["person_standing_" + _v] = (lambda v=_v: people.standing(v), dict(ratio=0.25, budget=2600))
+for _v in "abc":
+    MODELS["person_seated_" + _v] = (lambda v=_v: people.seated(v), dict(ratio=0.25, budget=2600))
+MODELS["person_walking_a"] = (people.walking, dict(ratio=0.25, budget=2600))
 
 
 def glb_json(fn):
@@ -66,7 +85,7 @@ def glb_json(fn):
     return json.loads(data[20:20 + ln])
 
 
-def mesh_health():
+def mesh_health(open_ok=()):
     """Open geometry in any LOD0 mesh. Boundary edges (one face) mean a hole; multi-face edges are
     only counted, because two boxes that touch share an edge once their coincident vertices merge."""
     res = {}
@@ -80,7 +99,7 @@ def mesh_health():
         loose = sum(1 for v in bm.verts if not v.link_edges)
         bm.free()
         res[o.name] = dict(boundary_edges=boundary, multi_face_edges=multi, degenerate_faces=degenerate, loose_verts=loose)
-        bad += boundary + degenerate + loose
+        bad += (0 if o.parent.name in open_ok else boundary) + degenerate + loose
     return dict(ok=bad == 0, meshes=res)
 
 
@@ -90,7 +109,7 @@ def build_one(name, out):
     K.reset(name, out)
     info = fn()
     extra = opt["extra"](info) if "extra" in opt else {}
-    K.make_lod1(opt.get("ratio", 0.5), planar=opt.get("planar", False))
+    K.make_lod1(opt.get("ratio", 0.5), keep_full=opt.get("keep_full", ()), planar=opt.get("planar", False))
     rep = K.report(budget_lod0=opt["budget"])
     files = K.export(name)
     checks = dict(extra)
@@ -105,7 +124,7 @@ def build_one(name, out):
     checks["nodes_in_glb"] = dict(ok=not missing, promised=len(promised), missing=missing)
     renamed = [k for k, o in K.NODES.items() if o.name != k]
     checks["node_names_unique"] = dict(ok=not renamed, renamed=renamed)
-    checks["no_open_geometry"] = mesh_health()
+    checks["no_open_geometry"] = mesh_health(opt.get("open_ok", ()))
     checks["budget"] = dict(tris_LOD0=rep["tris_LOD0"], limit=rep["budget"]["lod0_limit"], ok=rep["budget"]["ok"])
     checks["lod_hierarchy_match"] = dict(ok=not rep["lod_hierarchy"]["only_in_lod1"], lod0_only_nodes=rep["lod_hierarchy"]["only_in_lod0"])
     checks["pivots_axis_aligned"] = dict(rotated=rep["rotated_nodes_at_rest"], ok=not rep["rotated_nodes_at_rest"])

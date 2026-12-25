@@ -198,7 +198,7 @@ func retryAttributeTx(ctx context.Context, path string, run func() error) error 
 		case err == nil:
 			return nil
 		case attributeClaimsEnabled && rdb.IsLockNotAvailable(err):
-			return fmt.Errorf("%w: %v", ErrControlClaimsBusy, err)
+			return fmt.Errorf("%w: %w", ErrControlClaimsBusy, err)
 		case errors.Is(err, errAttributeRowBusy):
 			if attempt == attributeWriteAttempts-1 {
 				deviceAttributeWriteYields.WithLabelValues(path, "busy").Inc()

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/plgd-dev/go-coap/v3/udp"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
@@ -85,7 +86,7 @@ func TestLiveResponseQuotesTheClaimedNonce(t *testing.T) {
 
 	resp := pub.responses()
 	require.Len(t, resp, 1, "a response is published")
-	assert.Equal(t, "confirmed-nonce-1", resp[0].DispatchNonce,
+	assert.Equal(t, confirmation("confirmed-nonce-1"), resp[0].DispatchNonce,
 		"the outcome must quote the nonce the confirmation returned, not the envelope's")
 	assert.True(t, ack.acked(), "a confirmed, actuated command is acked (seal-fate)")
 }
@@ -191,7 +192,7 @@ func (c *rowClaimer) ClaimDispatch(_ context.Context, _, token, quoted string) (
 	if c.status[token] != "SENT" || c.nonce[token] != quoted {
 		return "", false, nil
 	}
-	c.nonce[token] = c.mint()
+	c.nonce[token] = confirmation(c.mint())
 	return c.nonce[token], true, nil
 }
 
@@ -281,16 +282,22 @@ func TestLiveClaimAbortedByEvictionIsNeitherAckedNorCounted(t *testing.T) {
 // nothing. So it parks quoting the CONFIRMED nonce, and leaves the message unacked.
 func TestEvictionBetweenClaimAndOpParksTheNewDispatch(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
+	// The enforcing build needs a real session before it asks for the confirmation.
+	conn, err := udp.Dial("127.0.0.1:9")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	look := liveLook()
+	look.conn = conn
 	ack := newAck()
 	exec := &fakeExecutor{}
 	claimer := &fakeClaimer{won: true}
 	claimer.onLive = cancel // evicted while the (successful) confirmation is in flight
 	parker := &fakeParker{parked: true}
-	d := NewDispatcher(nil, &fakePublisher{}, liveLook(), exec, nil, claimer, liveMetrics(), Options{Parker: parker})
+	d := NewDispatcher(nil, &fakePublisher{}, look, exec, nil, claimer, liveMetrics(), Options{Parker: parker})
 
 	d.dispatch(ctx, liveWorkNonce("acme", "pump-1", "c1", CommandRead, `{"path":"/3/0/9"}`, "n-env", ack))
 
-	assert.Equal(t, []parkCall{{tenant: "acme", commandToken: "c1", nonce: "confirmed-nonce-1"}}, parker.parks(),
+	assert.Equal(t, []parkCall{{tenant: "acme", commandToken: "c1", nonce: confirmation("confirmed-nonce-1")}}, parker.parks(),
 		"the hand-back must quote the dispatch the confirmation created")
 	assert.Equal(t, 0, exec.callCount(), "an evicted term does not actuate")
 	assert.Equal(t, 0, ack.count(), "the message is left for redelivery, where it will be discarded as stale")

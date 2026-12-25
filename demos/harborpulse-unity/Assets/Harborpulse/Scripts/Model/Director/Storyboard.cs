@@ -44,6 +44,8 @@ namespace DeviceChain.Harborpulse.Model.Director
         public double HoldMinS { get; internal set; }
         public double HoldMaxS { get; internal set; }
         public double CueSim { get; internal set; }
+        /// <summary>The page's chart is shown while this shot plays.</summary>
+        public bool Chart { get; internal set; }
         public Needs Until { get; internal set; }
         public IReadOnlyList<string> Captions { get; internal set; }
         /// <summary>The devices this shot is about (at most four): the only ones whose names are written in the world while it plays.</summary>
@@ -78,6 +80,8 @@ namespace DeviceChain.Harborpulse.Model.Director
         /// say what the platform did. Empty for a page that needs none.
         /// </summary>
         public string ContextLine { get; internal set; } = "";
+        /// <summary>The page's line chart, or null.</summary>
+        public StoryChart Chart { get; internal set; }
         public Needs Watch { get; internal set; }
         public Needs Trigger { get; internal set; }
         public Needs Terminal { get; internal set; }
@@ -137,6 +141,8 @@ namespace DeviceChain.Harborpulse.Model.Director
         public double Push { get; internal set; }
         /// <summary>Where the chain card docks in this shot: "br" (the default), "tr" or "bl".</summary>
         public string CardDock { get; internal set; } = "br";
+        /// <summary>The page's chart is shown in this shot.</summary>
+        public bool Chart { get; internal set; }
         public CutVo Vo { get; internal set; }
         /// <summary>The shot is the film's end card: its overlays are drawn as the card's three levels, by their captions' slots.</summary>
         public bool EndCard { get; internal set; }
@@ -212,7 +218,7 @@ namespace DeviceChain.Harborpulse.Model.Director
         static Needs Predicate(JsonElement e, string key) => e.TryGetProperty(key, out var v) && v.ValueKind != JsonValueKind.Null ? Needs.Parse(v) : null;
         static StoryPage ReadPage(JsonElement e, PresentationMap map)
         {
-            StrictJson.Keys(e, "fallbackPolicy", "id", "priority", "windowSim", "plannedSim", "preRollS", "triggerTimeoutS", "queueTtlS", "once", "cutsOnly", "watch", "trigger", "terminal", "shots", "captions", "chain", "context");
+            StrictJson.Keys(e, "fallbackPolicy", "id", "priority", "windowSim", "plannedSim", "preRollS", "triggerTimeoutS", "queueTtlS", "once", "cutsOnly", "watch", "trigger", "terminal", "shots", "captions", "chain", "context", "chart");
             var window = StrictJson.Array(e, "windowSim").ToArray();
             if (window.Length != 2 || !window[0].TryGetDouble(out var from) || !window[1].TryGetDouble(out var to) || !double.IsFinite(from) || !double.IsFinite(to) || to <= from) throw new FormatException("windowSim requires increasing finite pair");
             var priority = StrictJson.Num(e, "priority");
@@ -224,6 +230,7 @@ namespace DeviceChain.Harborpulse.Model.Director
                 PreRollS = StrictJson.Num(e, "preRollS"), TriggerTimeoutS = StrictJson.Num(e, "triggerTimeoutS"), QueueTtlS = StrictJson.Num(e, "queueTtlS"),
                 Once = Bool(e, "once"), CutsOnly = Bool(e, "cutsOnly"), Watch = Predicate(e, "watch"), Trigger = Predicate(e, "trigger"), Terminal = Predicate(e, "terminal") };
             page.ContextLine = StrictJson.Str(e, "context", "");
+            if (e.TryGetProperty("chart", out var chart)) page.Chart = StoryChart.Read(chart, map.Layout);
             if (page.ContextLine.Length > 64 || page.ContextLine.Contains("\n") || PlatformVerb.IsMatch(page.ContextLine) || page.ContextLine.Any(char.IsDigit))
                 throw new FormatException("context line: at most 64 characters on one line, no platform verb, no digit: " + page.Id);
             if (page.PreRollS < 0 || page.TriggerTimeoutS < 3 || page.QueueTtlS < 0) throw new FormatException("page duration invalid " + page.Id);
@@ -287,9 +294,15 @@ namespace DeviceChain.Harborpulse.Model.Director
             }
             return c;
         }
+        static bool ShowsChart(JsonElement e, StoryPage page, string shot)
+        {
+            var shows = e.TryGetProperty("chart", out _) && Bool(e, "chart");
+            if (shows && page.Chart == null) throw new FormatException("shot shows a chart its page does not have " + shot);
+            return shows;
+        }
         static StoryShot ReadShot(JsonElement e, StoryPage page, PresentationMap map)
         {
-            StrictJson.Keys(e, "id", "from", "to", "moveS", "holdMinS", "holdMaxS", "cueRef", "cueSim", "until", "captions", "followDeviceFromTrigger", "tags");
+            StrictJson.Keys(e, "id", "from", "to", "moveS", "holdMinS", "holdMaxS", "cueRef", "cueSim", "until", "captions", "followDeviceFromTrigger", "tags", "chart");
             var s = new StoryShot { Id = StrictJson.Str(e, "id"), From = StrictJson.Str(e, "from"), To = StrictJson.Str(e, "to"), MoveS = StrictJson.Num(e, "moveS"), HoldMinS = StrictJson.Num(e, "holdMinS"), HoldMaxS = StrictJson.Num(e, "holdMaxS"), CueSim = StrictJson.Num(e, "cueSim"), Until = Predicate(e, "until"), FollowDeviceFromTrigger = StrictJson.Str(e, "followDeviceFromTrigger", "none"), Captions = StrictJson.Array(e, "captions").Select(v => v.GetString()).ToArray() };
             if (e.TryGetProperty("cueRef", out _)) s.CueSim = Needs.Cue(StrictJson.Str(e, "cueRef"), map.Layout);
             if (e.TryGetProperty("tags", out _))
@@ -297,6 +310,7 @@ namespace DeviceChain.Harborpulse.Model.Director
                 s.Tags = StrictJson.Array(e, "tags").Select(v => v.GetString()).ToArray();
                 if (s.Tags.Count > 4 || s.Tags.Distinct().Count() != s.Tags.Count || s.Tags.Any(t => !map.Layout.Devices.Any(d => d.Token == t))) throw new FormatException("shot tags: at most four distinct devices of the layout " + s.Id);
             }
+            s.Chart = ShowsChart(e, page, s.Id);
             map.Pose(s.From); map.Pose(s.To);
             if (s.FollowDeviceFromTrigger != "none" && s.FollowDeviceFromTrigger != "device") throw new FormatException("unknown followDeviceFromTrigger " + s.FollowDeviceFromTrigger);
             if (s.Captions.Any(id => !page.Captions.Any(c => c.Id == id))) throw new FormatException("shot unknown caption " + s.Id);
@@ -351,7 +365,7 @@ namespace DeviceChain.Harborpulse.Model.Director
             var minShot = StoryCut.MinShotS(id); var voIds = new HashSet<string>(StringComparer.Ordinal); string previousChapter = null; var chapterOrder = 0;
             var segments = StrictJson.Array(e, "segments").Select(s =>
             {
-                StrictJson.Keys(s, "seamPose", "dissolveS", "overlays", "page", "shot", "durS", "moveS", "recordedWallFromS", "recordedWallToS", "borrowed", "captions", "nodes", "chapter", "from", "to", "push", "cardDock", "vo", "endCard");
+                StrictJson.Keys(s, "seamPose", "dissolveS", "overlays", "page", "shot", "durS", "moveS", "recordedWallFromS", "recordedWallToS", "borrowed", "captions", "nodes", "chapter", "from", "to", "push", "cardDock", "vo", "endCard", "chart");
                 var segment = new CutSegment { Page = StrictJson.Str(s, "page"), Shot = StrictJson.Str(s, "shot"), DurS = StrictJson.Num(s, "durS"), MoveS = StrictJson.Num(s, "moveS"), RecordedWallFromS = StrictJson.Num(s, "recordedWallFromS"), RecordedWallToS = StrictJson.Num(s, "recordedWallToS"), Borrowed = StrictJson.Str(s, "borrowed", "none") };
                 segment.SeamPose = StrictJson.Str(s, "seamPose"); segment.DissolveS = StrictJson.Num(s, "dissolveS");
                 if (segment.SeamPose != "pose:home" || segment.DissolveS < 0 || segment.DissolveS > segment.DurS) throw new FormatException("invalid seam");
@@ -369,6 +383,7 @@ namespace DeviceChain.Harborpulse.Model.Director
                 if (s.TryGetProperty("to", out _)) { segment.To = StrictJson.Str(s, "to"); map.Pose(segment.To); }
                 segment.Push = StrictJson.Num(s, "push", 0); if (segment.Push < 0 || segment.Push > 0.4) throw new FormatException("cut push " + segment.Shot);
                 segment.CardDock = StrictJson.Str(s, "cardDock", "br"); if (!new[] { "br", "tr", "bl" }.Contains(segment.CardDock)) throw new FormatException("unknown card dock " + segment.CardDock);
+                segment.Chart = ShowsChart(s, page, segment.Shot);
                 segment.EndCard = s.TryGetProperty("endCard", out _) && Bool(s, "endCard");
                 if (s.TryGetProperty("vo", out var voElement) && voElement.ValueKind != JsonValueKind.Null)
                 {

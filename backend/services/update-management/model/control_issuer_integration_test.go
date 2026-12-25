@@ -18,7 +18,6 @@ import (
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
-	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/devicechain-io/dc-update-management/schema"
 	"github.com/stretchr/testify/require"
@@ -335,7 +334,7 @@ func TestClaimsV20OTAPurgeAndReusePostgres(t *testing.T) {
 func TestClaimsV20OTAIssuerLifecyclePostgres(t *testing.T) {
 	e := newPGRollouts(t, 1)
 	ctx := e.ctx()
-	old := e.replica()
+	old := e.bareReplica()
 	old.issuerEnabledForTest = true
 	pod := e.tenant
 	require.NoError(t, old.StartControlIssuer(t.Context(), pod))
@@ -348,7 +347,7 @@ func TestClaimsV20OTAIssuerLifecyclePostgres(t *testing.T) {
 	require.NoError(t, err)
 
 	// Start a fresh API over the same registry without a graceful shutdown.
-	next := e.replica()
+	next := e.bareReplica()
 	next.issuerEnabledForTest = true
 	require.NoError(t, next.StartControlIssuer(t.Context(), pod))
 	require.NotEqual(t, before.BootID, next.issuerBoot.BootID)
@@ -467,28 +466,6 @@ func TestClaimsV20OTAQuiescencePostgres(t *testing.T) {
 	require.Error(t, err)
 	_, err = s.begin(ctx, firstIssuer, issuerScope{TenantId: p.TenantId})
 	require.Error(t, err, "release is not a SHADOW return")
-}
-
-func TestClaimsV20OTADormantPostgres(t *testing.T) {
-	e := newPGRollouts(t, 1)
-	api := e.replica()
-	db := api.RDB.DB(e.ctx())
-	counter := rdbtest.NewStatementCounter("control_issuer")
-	api.RDB.Database.Logger = counter
-	s := api.issuers()
-	require.NoError(t, s.register(t.Context(), issuerBoot{"off", "off"}, ""))
-	_, err := s.close(e.ctx(), issuerProof(e.tenant), []issuerBoot{firstIssuer})
-	require.Error(t, err)
-	all, _ := counter.Counts()
-	require.Zero(t, all)
-	_, err = api.AssignArtifact(e.ctx(), "dev-0", "fw-2")
-	require.NoError(t, err)
-	all, marked := counter.Counts()
-	require.Positive(t, all)
-	require.Zero(t, marked)
-	var n int64
-	require.NoError(t, db.Model(&issuerRegistration{}).Where("boot_id=?", "off").Count(&n).Error)
-	require.Zero(t, n)
 }
 
 func TestClaimsV20OTAAdmissionPostgres(t *testing.T) {

@@ -44,6 +44,9 @@ func TestCommandTTLAfterDatabaseInitialization(t *testing.T) {
 	port, err := strconv.Atoi(value("DC_IT_PGPORT", "5432"))
 	require.NoError(t, err)
 	user, pass := value("DC_IT_PGUSER", "postgres"), value("DC_IT_PGPASSWORD", "postgres")
+	// The chart gives every pod its UID. An enforcing build ends a boot's sends by it, so
+	// without one a failed start keeps its registration.
+	t.Setenv("DC_POD_UID", "command-ttl-pod")
 	const instance = "dccommandttl"
 	require.NoError(t, rdbtest.EnsureDatabase(t.Context(), host, port, user, pass, instance, ""))
 	for _, tc := range []struct {

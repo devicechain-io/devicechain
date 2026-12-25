@@ -50,7 +50,7 @@ title: 指标参考
 | `command_response_lost_not_answerable_total` | 指令状态未变。指令不处于 SENT 或 PARKED 状态，设备或下发标识不匹配，或旧版死信缺少下发标识。响应仍可在死信中查看。 |
 | `command_response_lost_settled_total` | 因设备对其的应答被死信化而被驱动到终态的指令，使平台丢失了响应的指令不再看起来仍在进行中。 |
 | `command_response_lost_unsettled_total` | 写入尝试次数已用尽，或旧版死信中的响应被截断，无法核实下发标识。将超时归因于设备未响应之前，请先检查死信。 |
-| `control_evidence_devices_total{path, outcome}` | 命令入队时向控制准入询问过的设备数，按入队路径（`single`、`batch`、`retry`、`campaign`、`proposal`）和得到的结果统计：`recorded`（回答已随命令保存）、`unavailable`（无法读取任何回答，命令在没有回答的情况下入队）、`not_found`，或 `shortcircuit`（未询问：最近两秒内的回答表明租户没有任何声明，因此命令保存 `ADMITTED` 和代数 `0`）。仅为证据：任何回答都不会拒绝或延迟命令。在滚动升级期间设备管理仍是旧版本时，出现 `unavailable` 属于正常情况；此后如果占比持续存在，说明命令投递无法读取其回答。参见[控制保持](../guides/control-holds.md#command-evidence)。 |
+| `control_evidence_devices_total{path, outcome}` | 命令入队时向控制准入询问过的设备数，按入队路径（`single`、`batch`、`retry`、`campaign`、`proposal`）和得到的结果统计：`recorded`（回答已随命令保存）、`unavailable`（无法读取任何回答，命令在没有回答的情况下入队）、`not_found`，或 `shortcircuit`（未询问：最近两秒内的回答表明租户没有任何声明，因此命令保存 `ADMITTED` 和代数 `0`）。对于处于 `SHADOW` 的租户，这仅为证据：任何回答都不会拒绝或延迟命令。在滚动升级期间设备管理仍是旧版本时，出现 `unavailable` 属于正常情况；此后如果占比持续存在，说明命令投递无法读取其回答。参见[控制保持](../guides/control-holds.md#command-evidence)。 |
 
 ## 设备管理 {#device-management}
 

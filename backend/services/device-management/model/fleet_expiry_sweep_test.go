@@ -100,7 +100,7 @@ func TestExpiryLeavesNewerProtocolsAlone(t *testing.T) {
 	api, ctx := fleetFixture(t, 0)
 	now := time.Now()
 	op := seedExpiryOperation(t, api, ctx, "future", FleetDispatchReady, now)
-	require.NoError(t, api.RDB.DB(ctx).Model(op).Update("driver_protocol", 2).Error)
+	require.NoError(t, api.RDB.DB(ctx).Model(op).Update("driver_protocol", newerConfigProtocol()).Error)
 	n, err := api.ExpireFleetOperations(ctx)
 	require.NoError(t, err)
 	require.Zero(t, n)
@@ -113,7 +113,7 @@ func TestFleetExpirySweepNewerProtocolsDoNotConsumeTenantBudget(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		ctx := core.WithTenant(context.Background(), fmt.Sprintf("future%02d", i))
 		op := seedExpiryOperation(t, api, ctx, "future", FleetDispatchReady, now)
-		require.NoError(t, api.RDB.DB(ctx).Model(op).Update("driver_protocol", 2).Error)
+		require.NoError(t, api.RDB.DB(ctx).Model(op).Update("driver_protocol", newerConfigProtocol()).Error)
 	}
 	ctx := core.WithTenant(context.Background(), "supported")
 	op := seedExpiryOperation(t, api, ctx, "due", FleetDispatchReady, now)

@@ -119,3 +119,62 @@ func TestClaimsV20CDRequestedRoutesPostgres(t *testing.T) {
 	require.NotEmpty(t, refused[RouteMarkCommandSent].Refusal)
 	require.Equal(t, RouteOpen, refused[RouteMarkCommandSent].State)
 }
+
+// Readiness asks for a real SHADOW send of every tenant, so its broker record must
+// not keep the routes open. A send an adapter confirmed still does, and so does an
+// attempt that is not exactly that record.
+func TestClaimsV20CDShadowSendKeepsRoutesClosablePostgres(t *testing.T) {
+	api, ctx, sys := historyPostgres(t, "dcclaimsshadowsend")
+	db, key := api.RDB.DB(ctx), historyKey(t, api, ctx)
+	require.NoError(t, initializeCleanHistory(db, key))
+	require.NoError(t, sys.Exec("TRUNCATE command_dispatch_reservations, control_handoff_receipts, command_shadow_boots CASCADE").Error)
+	boot := cj.ShadowBoot{BootID: uuid.NewString(), PodName: "cd", PodUID: "pod"}
+	require.NoError(t, sys.Create(&shadowBoot{ShadowBoot: boot, NodeName: "node", ProcessKeyID: boot.BootID, StartedAt: time.Now()}).Error)
+	api.shadow = &shadowSender{boot: boot}
+	ask := func(verb string) cj.RouteState {
+		got, err := api.controlRoutes(ctx, cj.RouteControl{Verb: verb, Tenant: "acme", RequestID: "one",
+			Actor: "operator", Reason: cj.RouteRequestReason + "one: test"})
+		require.NoError(t, err)
+		require.Equal(t, RouteMarkCommandSent, got[0].Route)
+		return got[0]
+	}
+	send := func(token string) string {
+		cmd := routeCommand(t, api, ctx, token)
+		claim, leave, err := api.enterShadowSend(ctx, true)
+		require.NoError(t, err)
+		defer leave()
+		nonce, won, err := api.MarkSent(claim, cmd.ID)
+		require.NoError(t, err)
+		require.True(t, won)
+		open, err := SettleShadowPublish(claim, cmd.ID, nonce, nil, true)
+		require.NoError(t, err)
+		require.False(t, open)
+		return nonce
+	}
+	nonce := send("ordinary")
+	_, err := api.MarkResponse(ctx, "ordinary", "pump-ordinary", nonce, true, ReachAnswered, nil, nil)
+	require.NoError(t, err)
+	require.Empty(t, ask(cj.RouteCheck).Refusal)
+	require.Equal(t, RouteClosed, ask(cj.RouteClose).State)
+	checkAdapters(t, db, key, true, true)
+	require.Equal(t, RouteOpen, ask(cj.RouteOpen).State)
+
+	for path, value := range map[string]string{"{Request,Transport}": "other", "{Request,Site}": "LPWAN", "{Holder,Workload}": "other"} {
+		tx := sys.Begin()
+		require.NoError(t, tx.Exec(`UPDATE command_dispatch_reservations SET attempt = jsonb_set(attempt::jsonb, ?::text[], to_jsonb(?::text))`, path, value).Error)
+		consistent, err := lorawanHistoryConsistent(tx, "acme")
+		require.NoError(t, tx.Rollback().Error)
+		require.NoError(t, err)
+		require.False(t, consistent, path)
+	}
+
+	// What a LoRaWAN adapter does with the published command before it sends.
+	nonce, won, err := api.ConfirmDispatch(ctx, "downlink", send("downlink"))
+	require.NoError(t, err)
+	require.True(t, won)
+	_, err = api.MarkResponse(ctx, "downlink", "pump-downlink", nonce, true, ReachUnanswered, nil, nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, ask(cj.RouteCheck).Refusal)
+	require.NotEmpty(t, ask(cj.RouteClose).Refusal)
+	require.Equal(t, RouteOpen, ask(cj.RouteCheck).State)
+}

@@ -2,7 +2,7 @@
 
 Send these operations to user management at `/admin/graphql` with an operator identity token. Reads require `tenant:read` and changes require `tenant:write`. Agent, tenant access and service credentials cannot perform these operations. Wait for every user-management pod to finish upgrading before using the new fields. If a pod rejects an unknown field, verify rollout completion.
 
-**This build always blocks enforcement.** The scope is shared configuration writes and commands. OTA stays in SHADOW. Upgrading alone never activates a tenant. The only change it can make is local to user management: an inherited SHADOW policy becomes an explicit one. It never calls device management or command delivery to change or release anything.
+The scope is shared configuration writes and commands sent over MQTT. Firmware work is closed while a tenant enforces. Upgrading alone never activates a tenant. The public page `docs/docs/guides/enforcing-control-holds.md` has the preconditions.
 
 ## Read the tenant and the two revision counters
 
@@ -40,7 +40,7 @@ Example variables for a tenant with both revisions at 1
 {"request":{"tenant":"acme","expectedRevision":"1","expectedEffectiveRevision":"1","requestId":"ops-642-enable","reason":"Reviewed writer rollout for change 642"}}
 ```
 
-`BLOCKED` allocates no epoch. `ENFORCEMENT_UNAVAILABLE` requires a qualified build. Check the named pod, guard, policy revision, floor or verdict for other blockers. `USER_MANAGEMENT_RELEASE_UNPROVEN` names a user-management pod that the release catalogue does not attest: finish the rollout, or install the catalogue. `ACTIVATION_KEY_MISSING` means the sealed signing key is gone, so restore the database's secrets. `ACTIVATION_KEY_UNREADABLE` means it does not open, so check the instance root key. For a missing path observation, perform approved ordinary SHADOW traffic on the indicated path, including bulk configuration or campaign firing where applicable. Never waive the check. A clean readiness report alone cannot enable enforcement.
+`BLOCKED` allocates no epoch. `ENFORCEMENT_UNAVAILABLE` means a build that cannot enforce. Check the named pod, guard, policy revision, floor or verdict for other blockers. `USER_MANAGEMENT_RELEASE_UNPROVEN` names a user-management pod that the release catalogue does not attest: finish the rollout, or install the catalogue. `ACTIVATION_KEY_MISSING` means the sealed signing key is gone, so restore the database's secrets. `ACTIVATION_KEY_UNREADABLE` means it does not open, so check the instance root key. For a missing path observation, perform approved ordinary SHADOW traffic on the indicated path, including bulk configuration or campaign firing where applicable. Never waive the check. A clean readiness report alone cannot enable enforcement.
 
 ## Closing the command routes
 
@@ -115,8 +115,7 @@ a newly observed incarnation. A recreated tenant may have reused the request ID
 and epoch. A QUEUED return has no epoch yet. Its revision is an estimate while
 `revisionProvisional` is true. Inspect the predecessor by retrying its exact
 request. Wait for completion before changing this tenant's placement.
-This build refuses the operation because the owners cannot yet undo a stage.
-Once both support it, ABORTING means the decision is durable and ABORTED means
+ABORTING means the decision is durable and ABORTED means
 both stores confirmed it. A committed epoch can only return through SHADOW.
 Aborting that return can restore ENFORCE. Check effective mode, active and fenced.
 
@@ -130,11 +129,9 @@ Never mark the store erased by hand or manufacture a receipt.
 
 ## RECOVERY_REQUIRED
 
-`RECOVERY_REQUIRED` means the database already holds enforcement state that another build wrote: an ENFORCE policy, an operation to or from enforcement that did not finish, or a completed enforcement. This build cannot finish or undo it, because that needs device management and command delivery. `tenantControlActivation` shows the recorded operation, and when the policy is ENFORCE readiness lists `RECOVERY_REQUIRED` instead of examining the tenant.
+As a blocker on an enforcing tenant, `RECOVERY_REQUIRED` means that one of its services stopped confirming that it enforces. Recovery is not automatic: return the tenant to SHADOW, then request enforcement again.
 
-A request answered with `RECOVERY_REQUIRED` recorded nothing and called nobody. Repeating it does not help. Policy changes for that tenant, and for the instance default, can be refused while the state stands.
-
-Do not edit the journal or the policy rows, and do not delete grants. Keep the tenant's writers as they are, record the output of `Inspect`, and wait for a build that includes recovery. Before any binary fallback, verify SHADOW on every affected tenant.
+As a phase it comes only from a build that cannot enforce. Such a build cannot finish or undo the recorded operation, and a request it answers recorded nothing. Do not edit the journal or the policy rows, and do not delete grants. Finish the rollout to a release that enforces. Before any binary fallback, verify SHADOW on every affected tenant.
 
 ## Sends that nobody can settle
 

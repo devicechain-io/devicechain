@@ -8,9 +8,11 @@ import (
 	"database/sql/driver"
 	"errors"
 	"hash/fnv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	gosqlite "github.com/glebarez/go-sqlite"
 	"github.com/stretchr/testify/require"
@@ -26,6 +28,9 @@ func (admissionDialect) Name() string { return "postgres" }
 // A claim under this dialect reads PostgreSQL's clock, so SQLite needs one too, in the text
 // form the driver stores times in.
 func init() {
+	// An enforcing build also bounds its wait for the route fence with these.
+	gosqlite.MustRegisterScalarFunction("current_setting", 1,
+		func(*gosqlite.FunctionContext, []driver.Value) (driver.Value, error) { return "0", nil })
 	gosqlite.MustRegisterScalarFunction("clock_timestamp", 0,
 		func(*gosqlite.FunctionContext, []driver.Value) (driver.Value, error) {
 			return time.Now().Format("2006-01-02 15:04:05.999999999-07:00"), nil
@@ -38,10 +43,22 @@ func TestBatchAdmissionLocksBeforeCountingAndFailsClosed(t *testing.T) {
 			api := newBatchTestApi(t)
 			db := api.RDB.Database
 			db.Dialector = admissionDialect{db.Dialector}
+			// SQLite has no row locks or isolation levels, and an enforcing admission reads its
+			// activation asking for both.
+			require.NoError(t, db.Callback().Row().Before("gorm:row").Register("test:no-row-locks", func(tx *gorm.DB) {
+				if sql := tx.Statement.SQL.String(); strings.HasPrefix(sql, "WITH policy AS MATERIALIZED") {
+					tx.Statement.SQL.Reset()
+					_, _ = strings.NewReplacer(" FOR SHARE", "", "current_setting('transaction_isolation')", "'read committed'").
+						WriteString(&tx.Statement.SQL, sql)
+				}
+			}))
 			ctx := machineryCtx(core.WithTenant(context.Background(), "acme"))
 			sentinel := errors.New("admission lock unavailable")
 			locked, counted := false, false
 			require.NoError(t, db.Callback().Raw().Replace("gorm:raw", func(tx *gorm.DB) {
+				if control.Enforced && tx.Statement.SQL.String() != "SELECT pg_advisory_xact_lock(?)" {
+					return // the route fence's own statements
+				}
 				require.Equal(t, "SELECT pg_advisory_xact_lock(?)", tx.Statement.SQL.String())
 				hash := fnv.New64a()
 				_, _ = hash.Write([]byte("command-batch:acme"))

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/stretchr/testify/require"
 )
@@ -137,7 +138,7 @@ func TestExecutionWaveBindsEveryMember(t *testing.T) {
 		return p
 	}
 	first := run("")
-	require.False(t, first.ClaimsEnforced)
+	require.Equal(t, control.Enforced, first.ClaimsEnforced)
 	require.Equal(t, "UNAVAILABLE", first.Interlock)
 	require.Equal(t, int32(1), first.DigestVersion)
 	require.Len(t, first.Members, 60)

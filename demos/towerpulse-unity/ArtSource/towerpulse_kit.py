@@ -89,6 +89,43 @@ PALETTE = {
     "hair_a":     ("M_Hair_Dark",        (0.012, 0.009, 0.007),  0.80, 0.0, None),
     "hair_b":     ("M_Hair_Auburn",      (0.130, 0.040, 0.016),  0.80, 0.0, None),
     "shoe":       ("M_Shoe",             (0.020, 0.020, 0.022),  0.70, 0.0, None),
+    # building finishes added for the close cameras; Unity gives these names their patterns (CampusMaterials.cs)
+    "glass_clear": ("M_Glass_Clear",     (0.55, 0.66, 0.68),     0.04, 0.0, None, 0.10),
+    "brick":      ("M_Brick",            (0.30, 0.13, 0.075),    0.90, 0.0, None),
+    "bronze":     ("M_Bronze_Fin",       (0.155, 0.090, 0.050),  0.45, 0.7, None),
+    "fascia":     ("M_Fascia",           (0.58, 0.58, 0.56),     0.45, 0.3, None),
+    "carpet":     ("M_Carpet",           (0.13, 0.145, 0.16),    0.95, 0.0, None),
+    "floor_wood": ("M_Floor_Oak",        (0.36, 0.215, 0.11),    0.55, 0.0, None),
+    "vinyl":      ("M_Floor_Vinyl",      (0.42, 0.45, 0.45),     0.45, 0.0, None),
+    "ceiling":    ("M_Ceiling_Tile",     (0.72, 0.72, 0.70),     0.95, 0.0, None),
+    "panel":      ("M_Light_Panel",      (1.00, 0.93, 0.80),     0.50, 0.0, 1.6),
+    "duct":       ("M_Duct_Galvanised",  (0.56, 0.58, 0.60),     0.42, 0.7, None),
+    "coil":       ("M_Coil",             (0.085, 0.088, 0.092),  0.55, 0.5, None),
+    "pipe":       ("M_Pipe_Insulated",   (0.60, 0.61, 0.60),     0.55, 0.2, None),
+    "warn":       ("M_Warning_Yellow",   (0.75, 0.46, 0.02),     0.55, 0.0, None),
+    "handle":     ("M_Handle_Red",       (0.42, 0.035, 0.025),   0.50, 0.0, None),
+    "solar":      ("M_Solar",            (0.012, 0.022, 0.060),  0.12, 0.3, None),
+    "plaster_a":  ("M_Accent_Ochre",     (0.52, 0.27, 0.07),     0.85, 0.0, None),
+    "paper":      ("M_Paper",            (0.80, 0.79, 0.75),     0.90, 0.0, None),
+    "book_a":     ("M_Book_Red",         (0.36, 0.07, 0.05),     0.85, 0.0, None),
+    "book_b":     ("M_Book_Blue",        (0.06, 0.14, 0.27),     0.85, 0.0, None),
+    "sofa":       ("M_Sofa_Rust",        (0.33, 0.12, 0.055),    0.95, 0.0, None),
+    "screen_on":  ("M_Screen_On",        (0.22, 0.34, 0.42),     0.30, 0.0, 0.7),
+    "plant":      ("M_Plant",            (0.055, 0.135, 0.040),  0.60, 0.0, None),
+    # campus ground, street and scenery
+    "gravel":     ("M_Gravel",           (0.33, 0.31, 0.28),     0.95, 0.0, None),
+    "kerb":       ("M_Kerb",             (0.36, 0.355, 0.34),    0.92, 0.0, None),
+    "marking":    ("M_Road_Marking",     (0.66, 0.66, 0.62),     0.80, 0.0, None),
+    "hedge":      ("M_Hedge",            (0.045, 0.095, 0.030),  0.95, 0.0, None),
+    "leaves":     ("M_Leaves",           (0.16, 0.24, 0.07),     0.85, 0.0, None),
+    "elevation":  ("M_Elevation",        (0.42, 0.39, 0.35),     0.80, 0.0, None),
+    "elevation_b": ("M_Elevation_Brick", (0.26, 0.15, 0.11),     0.80, 0.0, None),
+    "elevation_c": ("M_Elevation_Glass", (0.24, 0.29, 0.33),     0.50, 0.0, None),
+    "paint":      ("M_Car_Paint",        (0.30, 0.31, 0.33),     0.25, 0.4, None),
+    "car_glass":  ("M_Car_Glass",        (0.012, 0.016, 0.020),  0.06, 0.2, None),
+    "tyre":       ("M_Tyre",             (0.018, 0.018, 0.019),  0.90, 0.0, None),
+    "tail":       ("M_Tail_Lamp",        (0.36, 0.015, 0.012),   0.25, 0.0, None),
+    "shirt_c":    ("M_Shirt_White",      (0.66, 0.66, 0.64),     0.85, 0.0, None),
     # campus ground
     "lawn":       ("M_Lawn",             (0.060, 0.115, 0.050),  0.95, 0.0, None),
     "paving":     ("M_Paving_Light",     (0.50, 0.49, 0.46),     0.90, 0.0, None),
@@ -153,6 +190,7 @@ class Piece:
         self.bevel = bevel
         self.seg = seg
         self.vcol = None          # optional fn(vertex (Unity frame), face centre) -> (r, g, b)
+        self.normal_from = None   # optional (x, y, z): point every normal away from here (leaf cards light as one crown)
         self.one_material = None  # optional palette key: bake each face's colour into its vertex
                                   # colours and draw the whole piece with this one material
 
@@ -259,6 +297,51 @@ class Piece:
             v.co = Vector((c[0] + v.co.x * radii[0], c[1] + v.co.y * radii[1], c[2] + v.co.z * radii[2]))
         faces = list(dict.fromkeys(f for v in verts for f in v.link_faces))
         self._finish(verts, faces, key, 0)
+        self._tag(b0)
+
+    def loft(self, rings, key, seg=10):
+        """A capped skin over horizontal ellipses: rings are (x, y, z, rx, rz), bottom to top. Torsos, cups, seats."""
+        b0 = self._op()
+        rows = [[self.bm.verts.new((x + rx * math.cos(2 * math.pi * i / seg), y, z + rz * math.sin(2 * math.pi * i / seg)))
+                 for i in range(seg)] for x, y, z, rx, rz in rings]
+        self._skin(rows, key, seg, b0)
+
+    def limb(self, pts, radii, key, seg=8):
+        """A capped tube through pts with a radius at each: arms, legs, branches, hoses, pipes."""
+        b0 = self._op()
+        P = [Vector(p) for p in pts]
+        rows, side = [], None
+        for k, p in enumerate(P):
+            d = (P[min(k + 1, len(P) - 1)] - P[max(k - 1, 0)]).normalized()
+            if side is None:
+                side = d.cross(Vector((0, 0, 1)) if abs(d.z) < 0.9 else Vector((1, 0, 0)))
+            side = (side - d * side.dot(d)).normalized()             # carried along, so the tube does not twist
+            up = d.cross(side)
+            rows.append([self.bm.verts.new(p + radii[k] * (side * math.cos(2 * math.pi * i / seg) + up * math.sin(2 * math.pi * i / seg)))
+                         for i in range(seg)])
+        self._skin(rows, key, seg, b0)
+
+    def _skin(self, rows, key, seg, b0):
+        faces = [self.bm.faces.new(rows[0]), self.bm.faces.new(list(reversed(rows[-1])))]
+        for a, b in zip(rows, rows[1:]):
+            for i in range(seg):
+                j = (i + 1) % seg
+                faces.append(self.bm.faces.new((a[i], a[j], b[j], b[i])))
+        self._finish([v for r in rows for v in r], faces, key, 0)
+        self._tag(b0)
+
+    def card(self, c, normal, spin, size, key):
+        """A square leaf card (texture 0..1 over it), two triangles, open on purpose."""
+        b0 = self._op()
+        n = Vector(normal).normalized()
+        a = n.cross(Vector((0, 1, 0)) if abs(n.y) < 0.95 else Vector((1, 0, 0))).normalized()
+        b = n.cross(a)
+        u, v = a * math.cos(spin) + b * math.sin(spin), b * math.cos(spin) - a * math.sin(spin)
+        vs = [self.bm.verts.new(Vector(c) + (u * i + v * j) * (size / 2)) for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        f = self.bm.faces.new(vs)
+        for lp, uv in zip(f.loops, ((0, 0), (1, 0), (1, 1), (0, 1))):
+            lp[self.uv].uv = uv
+        self._finish(vs, [f], key, 0)
         self._tag(b0)
 
     def ring(self, c, r_out, r_in, h, key, seg=None):
@@ -411,6 +494,9 @@ def attach(name, piece, local_blender=False, smooth_angle=35):
     for p in me.polygons:
         p.use_smooth = True
     me.set_sharp_from_angle(angle=math.radians(smooth_angle))
+    if piece.normal_from is not None:
+        c = n.matrix_world.inverted() @ U(*piece.normal_from)
+        me.normals_split_custom_set_from_vertices([(v.co - c).normalized() for v in me.vertices])
     o = bpy.data.objects.new(name + "_LOD0", me)
     S["coll"].objects.link(o)
     o.parent = n
@@ -481,6 +567,7 @@ def make_lod1(ratio=0.45, keep_full=(), planar=False):
                 mod.use_collapse_triangulate = True
             dg = bpy.context.evaluated_depsgraph_get()
             nm = bpy.data.meshes.new_from_object(o1.evaluated_get(dg))
+            nm.validate()                                       # a hard collapse of small parts can leave a doubled face
             o1.modifiers.clear(); o1.data = nm; nm.name = o1.name + "_Mesh"
         _activate_colors(o1.data)
     for o in lod_objects("LOD0"):                       # strip the tag from what gets exported
