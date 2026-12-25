@@ -45,6 +45,8 @@ type storeSeam struct {
 	overlaps map[[2]string]bool
 	fail     error
 	calls    int
+	// state changes the digest every target answers.
+	state int
 }
 
 func newStoreSeam() *storeSeam {
@@ -68,7 +70,7 @@ func (s *storeSeam) Digest(_ context.Context, t Target, _ string) (DigestAnswer,
 	if !ok {
 		n = 5
 	}
-	a := DigestAnswer{ResolvedVersion: t.Version, MemberCount: n, PresentCount: 0, Digest: ptr("sha256:" + fmt.Sprintf("%064d", 0))}
+	a := DigestAnswer{ResolvedVersion: t.Version, MemberCount: n, PresentCount: 0, Digest: ptr("sha256:" + fmt.Sprintf("%064d", s.state))}
 	if n > 0 {
 		a.Declarations = []Declaration{{DeclaredValueType: ptr(intent.ValueTypeLong), Count: n}}
 	}
@@ -104,6 +106,7 @@ func sqliteStorage(t *testing.T) storage {
 	require.NoError(t, schema.NewIntentStatusEpochSchema().Migrate(db))
 	require.NoError(t, schema.NewShadowStorageSchema().Migrate(db))
 	require.NoError(t, schema.NewIntentPromotionSchema().Migrate(db))
+	require.NoError(t, schema.NewAgentProposalsSchema().Migrate(db))
 	mgr := &rdb.RdbManager{Database: db}
 	return storage{
 		api: func(seam Seam) *Api { return NewApi(mgr, seam) },
@@ -180,6 +183,7 @@ func runStorageSuite(t *testing.T, open storageOpener) {
 	runPruneSuite(t, open)
 	runHistorySuite(t, open)
 	t.Run("reviewed promotion stays in SHADOW", func(t *testing.T) { promotionWorkflow(t, open(t)) })
+	t.Run("an agent proposes an intent and people approve it", func(t *testing.T) { agentIntents(t, open(t)) })
 }
 
 func lifecycleWalk(t *testing.T, st storage) {

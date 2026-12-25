@@ -81,6 +81,13 @@ var numericLabelExemptions = map[string]string{
 	"Mutation.approveIntentActivation(version:)":    "Expected published version identifier.",
 	"Mutation.requestIntentActivation(version:)":    "Expected published version identifier.",
 	"Query.previewIntentActivation(version:)":       "Expected published version identifier.",
+	"AgentIntentProposalOutcome.requiredApprovals":  "Human approval quorum.",
+	"AgentIntentProposalOutcome.targetCount":        "Size of the proposed group, not a count of configuration state.",
+	"AgentProposal.policyVersion":                   "Agent policy version identifier.",
+	"AgentProposal.requiredApprovals":               "Human approval quorum.",
+	"AgentProposal.targetCount":                     "Size of the proposed group, not a count of configuration state.",
+	"AgentProposalSearchCriteria.pageNumber":        "Requested page position.",
+	"AgentProposalSearchCriteria.pageSize":          "Requested page size ceiling.",
 }
 
 // scanNumericLabels uses the production parser and its served descriptions, not a regex or a

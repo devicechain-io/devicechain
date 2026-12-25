@@ -27,8 +27,6 @@ var authorityExemptions = []authorityExemption{
 		Reason: "derived under act:rules; the rule-changeset proposal mutation is not in this release"},
 	{Authority: string(auth.RolloutPropose), Kind: "future",
 		Reason: "derived under act:updates; the rollout proposal mutation is not in this release"},
-	{Authority: string(auth.IntentPropose), Kind: "future",
-		Reason: "derived under act:intents; the mutation arrives in a later slice"},
 	// The share-link pair is reserved to dashboard-management's service token and read by
 	// sharelink.Peer, which compares the token's authorities itself.
 	{Authority: string(auth.MemberVerify), Kind: "issued-only",

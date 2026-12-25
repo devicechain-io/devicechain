@@ -121,71 +121,79 @@ func (api *Api) publish(ctx context.Context, op Op, token string, rollbackTo int
 			out = cur
 			return nil
 		}
-		group, err := candidateGroup(tx, tenant, prep.Spec.Point.ConfigKey, string(prep.Spec.Class))
-		if err != nil {
-			return err
-		}
-		if !SnapshotOf(group, int64(cur.ID)).Equal(prep.Candidates) {
-			return refuse(CodeConflict, "another intent on the same key and class changed while this publish was being decided; publish again")
-		}
-		quota, err := quotaEntries(tx, tenant)
-		if err != nil {
-			return err
-		}
-		if err := api.parseStored.checkObservedDevices(quota, int64(cur.ID), prep.Spec); err != nil {
-			return err
-		}
-		outcome, err := Transition(intent.Lifecycle(cur.Lifecycle), op)
-		if err != nil {
-			return err
-		}
-		authors, err := cur.authors(tx, 0)
-		if err != nil {
-			return err
-		}
-		// A publish freezes the draft's authors with the version, so the next draft starts with
-		// none. A rollback leaves the draft and its unpublished work as they were.
-		draftAuthors := []string{}
-		if op == OpRollback {
-			draftAuthors = authors
-			sourceAuthors, err := cur.authors(tx, rollbackTo)
-			if err != nil {
-				return err
-			}
-			if authors == nil || sourceAuthors == nil {
-				authors = nil
-			} else {
-				// Two known-empty sets merge to empty, never to unknown.
-				merged := append(slices.Clone(authors), sourceAuthors...)
-				slices.Sort(merged)
-				authors = append([]string{}, slices.Compact(merged)...)
-			}
-		}
-		v, err := insertVersion(tx, cur, prep, encodeAuthors(authors), actor, now)
-		if err != nil {
-			return err
-		}
-		set := map[string]any{
-			"lifecycle": string(outcome.To), "epoch": cur.Epoch + 1, "published_version": v,
-			"shadow_since": now, "state_changed_by": actor, "state_changed_at": now, "updated_at": now,
-		}
-		if err := casUpdate(tx, cur, set); err != nil {
-			return err
-		}
-		// After the update: moving the published version clears the stored authors.
-		if err := cur.saveDraftAuthors(tx, draftAuthors); err != nil {
-			return err
-		}
-		if err := tx.Where("tenant_id = ? AND id = ?", tenant, cur.ID).Take(cur).Error; err != nil {
-			return err
-		}
 		out = cur
-		return recordEvent(tx, cur, outcome.Event, actor, now, sql.NullInt32{Int32: v, Valid: true}, nil)
+		return api.commitPublish(tx, now, cur, op, rollbackTo, prep, actor)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// commitPublish is Phase B's write: with the tenant lock held and cur re-read, it checks that the
+// candidates Phase A decided over are still what they were and that the observed-devices budget
+// holds, then writes the version, the intent's new state and the event. cur ends as stored.
+func (api *Api) commitPublish(tx *gorm.DB, now time.Time, cur *Intent, op Op, rollbackTo int32, prep Prepared, actor string) error {
+	tenant := cur.TenantId
+	group, err := candidateGroup(tx, tenant, prep.Spec.Point.ConfigKey, string(prep.Spec.Class))
+	if err != nil {
+		return err
+	}
+	if !SnapshotOf(group, int64(cur.ID)).Equal(prep.Candidates) {
+		return refuse(CodeConflict, "another intent on the same key and class changed while this publish was being decided; publish again")
+	}
+	quota, err := quotaEntries(tx, tenant)
+	if err != nil {
+		return err
+	}
+	if err := api.parseStored.checkObservedDevices(quota, int64(cur.ID), prep.Spec); err != nil {
+		return err
+	}
+	outcome, err := Transition(intent.Lifecycle(cur.Lifecycle), op)
+	if err != nil {
+		return err
+	}
+	authors, err := cur.authors(tx, 0)
+	if err != nil {
+		return err
+	}
+	// A publish freezes the draft's authors with the version, so the next draft starts with
+	// none. A rollback leaves the draft and its unpublished work as they were.
+	draftAuthors := []string{}
+	if op == OpRollback {
+		draftAuthors = authors
+		sourceAuthors, err := cur.authors(tx, rollbackTo)
+		if err != nil {
+			return err
+		}
+		if authors == nil || sourceAuthors == nil {
+			authors = nil
+		} else {
+			// Two known-empty sets merge to empty, never to unknown.
+			merged := append(slices.Clone(authors), sourceAuthors...)
+			slices.Sort(merged)
+			authors = append([]string{}, slices.Compact(merged)...)
+		}
+	}
+	v, err := insertVersion(tx, cur, prep, encodeAuthors(authors), actor, now)
+	if err != nil {
+		return err
+	}
+	set := map[string]any{
+		"lifecycle": string(outcome.To), "epoch": cur.Epoch + 1, "published_version": v,
+		"shadow_since": now, "state_changed_by": actor, "state_changed_at": now, "updated_at": now,
+	}
+	if err := casUpdate(tx, cur, set); err != nil {
+		return err
+	}
+	// After the update: moving the published version clears the stored authors.
+	if err := cur.saveDraftAuthors(tx, draftAuthors); err != nil {
+		return err
+	}
+	if err := tx.Where("tenant_id = ? AND id = ?", tenant, cur.ID).Take(cur).Error; err != nil {
+		return err
+	}
+	return recordEvent(tx, cur, outcome.Event, actor, now, sql.NullInt32{Int32: v, Valid: true}, nil)
 }
 
 // versionOf loads one published version of an intent, or NOT_FOUND.
