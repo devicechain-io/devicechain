@@ -9238,6 +9238,8 @@ type ControlAdmissionReadinessEvidence {
     floorCurrent: Boolean!
     """Whether live dispatch effects have current verdicts. Applies to command-delivery."""
     verdictsCurrent: Boolean!
+    """Whether the database refuses writers below the control protocol floor. False on a capability probe."""
+    writerFloorRaised: Boolean!
 }
 
 """One facet value on an existing device, asset, area or customer, addressed by token.

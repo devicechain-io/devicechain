@@ -417,7 +417,7 @@ func TestCensusProbesOnlyOwnersWhenTheCatalogueAttestsTheRest(t *testing.T) {
 		p, ok := byIP[url]
 		require.True(t, ok, "probed an unknown address %s", url)
 		e := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: p.Metadata.UID, WriterProtocol: controljournal.WriterProtocol,
-			CanEnforce: false, Transports: []string{}, Paths: []string{}}
+			CanEnforce: false, WriterFloorRaised: true, Transports: []string{}, Paths: []string{}}
 		data, err := json.Marshal(map[string]any{"controlAdmissionReadinessEvidence": e})
 		require.NoError(t, err)
 		return json.Unmarshal(data, out)

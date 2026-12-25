@@ -4521,8 +4521,14 @@ attrguard_enforcement() {
 attrguard_sql() {
   local pod="$1" sql="$2" out rc=0
   out="$(kubectl --context "$kube_context" -n dc-system exec -i "$pod" -- \
-    psql -U postgres -d "$rdb_db" -v ON_ERROR_STOP=1 -Atq <<<"$sql" 2>&1)" || rc=$?
+    psql -U postgres -d "$rdb_db" -v ON_ERROR_STOP=1 -Atq <<<"${sql/BEGIN;/BEGIN; $(control_writer_sql device-management);}" 2>&1)" || rc=$?
   printf '%s\nrc=%s\n' "$out" "$rc"
+}
+
+# control_writer_sql <area> continues the transaction as the area's own login and schema owner. Above the
+# writer floor the database admits no superuser. Before the area had its own login, both are the instance's.
+control_writer_sql() {
+  printf '%s' "DO \$\$ BEGIN PERFORM set_config('session_authorization', regexp_replace(o, 'migrate\$', 'serve'), true), set_config('role', o, true) FROM (SELECT pg_get_userbyid(nspowner)::text o FROM pg_namespace WHERE nspname = '$1') n; END \$\$"
 }
 
 # attrguard_insert_sql <tenant> <device id> <key> is one unmarked write to a device's SHARED attribute.
@@ -8138,7 +8144,7 @@ about the release: an operator who upgraded without the area and then asked for 
 
   # D6b: the sentinel changed. Planted and read in one transaction, rolled back.
   planted="$(au_sql "$(au_planted_sql \
-    "UPDATE \"device-management\".entity_attributes SET value = value || '-changed' WHERE tenant_id = '$tenant_a'" \
+    "$(control_writer_sql device-management); UPDATE \"device-management\".entity_attributes SET value = value || '-changed' WHERE tenant_id = '$tenant_a'" \
     "$(au_sentinel_digest_sql "$tenant_a")")")"
   [[ "$planted" =~ ^[0-9a-f]{32}$ ]] || fail "the D6b control could not plant its change ('$planted'); nothing is shown either way"
   au_red D6b au_j_sentinel "$tenant_a's attribute rows, one changed" "$s_rows" "$s_digest" "$planted"

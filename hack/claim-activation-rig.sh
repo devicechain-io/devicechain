@@ -1801,6 +1801,15 @@ shadow_phases() {
   esac
 }
 
+# The controls plant their defects as the database superuser, which the raised writer floor refuses.
+# Admit it here only. A raise would refuse the registration, so a floor that is still at 0 stops the rig.
+admit_controls() {
+  [[ "$(sql "$1" "INSERT INTO \"$2\".control_writer_generations (role_name, principal, protocol)
+    SELECT r.rolname, r.oid, f.minimum_protocol FROM pg_roles r, \"$2\".control_writer_admission f
+    WHERE r.rolname = session_user AND f.minimum_protocol > 0
+    ON CONFLICT (role_name) DO UPDATE SET protocol = excluded.protocol RETURNING 1")" == 1 ]] || die "the $2 writer floor is not raised"
+}
+
 shadow() {
   start_shadow
   context="$1"; ns="$2"; pg="$3"; dm_db="$4"; cd_db="$5"; um_db="$6"; seed="$7"; registry="$9"
@@ -1816,6 +1825,8 @@ shadow() {
   cleanup_ready=true
   device="$(sql "$dm_db" "SELECT id FROM \"$dm\".devices WHERE tenant_id='$tenant' AND token='apiprobe-device' AND deleted_at IS NULL")"
   [[ "$device" =~ ^[0-9]+$ ]] || die "no seeded device"
+  admit_controls "$dm_db" "$dm"
+  admit_controls "$cd_db" "$cd_area"
   census
   login
   forward "$(candidate "$dm")"; dm_url="$url"

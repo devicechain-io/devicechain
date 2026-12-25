@@ -6,6 +6,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -59,6 +60,18 @@ func TestClaimsV20CDWriterCatalog(t *testing.T) {
 func TestClaimsV20CDWriterFloorRaise(t *testing.T) {
 	db := newPostgresApiOn(t, fmt.Sprintf("dccdfloor%d", time.Now().UnixNano())).RDB.DB(core.WithSystemContext(t.Context()))
 	writeradmission.FloorRaise(t, db, ControlWriterFloor)
+}
+
+func TestClaimsV20CDWriterFloorRaisedAtStartup(t *testing.T) {
+	id := fmt.Sprintf("dccdstart%d", time.Now().UnixNano())
+	conf := unstartedPostgresManager(t, id, len(Migrations)).InstanceConfig.Configuration
+	logins := writeradmission.NewStartupLogins(t, conf, id, "command-delivery")
+	writeradmission.Startup(t, logins, ControlWriterFloor, func(login string) error {
+		pod := unstartedPostgresManager(t, id, len(Migrations))
+		pod.InstanceConfig.Configuration["username"], pod.InstanceConfig.Configuration["password"] = login, writeradmission.StartupPassword
+		pod.AfterMigrations = ControlWriterFloor.AfterMigrations(id)
+		return pod.ExecuteInitialize(context.Background())
+	})
 }
 
 func TestClaimsV20CDWriterRaceAndReplay(t *testing.T) {

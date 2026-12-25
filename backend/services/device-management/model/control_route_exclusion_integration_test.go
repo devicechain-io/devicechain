@@ -1754,6 +1754,8 @@ func TestClaimsV20DMRouteComponentsPostgres(t *testing.T) {
 	// The raise and everything read under it are rolled back.
 	tx := sys.Begin()
 	defer tx.Rollback()
+	require.NoError(t, tx.Exec(`INSERT INTO "device-management".control_writer_generations (role_name, principal, protocol)
+ SELECT rolname, oid, ? FROM pg_roles WHERE rolname = session_user`, controljournal.WriterProtocol).Error)
 	require.NoError(t, tx.Exec(`LOCK TABLE "device-management".control_writer_admission IN ACCESS EXCLUSIVE MODE`).Error)
 	require.NoError(t, tx.Exec(`UPDATE "device-management".control_writer_admission SET minimum_protocol = 2 WHERE singleton`).Error)
 	require.Empty(t, parts(tx, tenant), "a floor below this protocol")
@@ -1772,7 +1774,6 @@ func TestClaimsV20DMRouteComponentsPostgres(t *testing.T) {
 	require.ElementsMatch(t, want, parts(tx, tenant))
 	require.Empty(t, parts(tx, tenant+"-peer"), "another tenant's closures are not this one's")
 
-	require.NoError(t, tx.Exec(`ALTER TABLE `+desiredObligationTable+` DISABLE TRIGGER ALL`).Error)
 	require.NoError(t, tx.Exec(`INSERT INTO `+desiredObligationTable+`
  (tenant_id, route, attempt_id, boot_id, placement_group, placement_epoch, erasure_epoch, device_token, revision, digest)
  VALUES (?, ?, 'late', 'old-pod', 0, 0, 0, 'unit', 1, ?)`, tenant, RouteDesiredConfiguration,

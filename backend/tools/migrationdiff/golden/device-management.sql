@@ -71,6 +71,7 @@ ALTER SEQUENCE "device-management".static_membership_generations_id_seq OWNED BY
 ALTER TABLE "device-management".control_activation_aborts ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "device-management".control_activation_identities ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "device-management".control_activation_releases ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_activation_rounds ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "device-management".control_activation_stages ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "device-management".control_activation_undo ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "device-management".control_admission_journal ENABLE ALWAYS TRIGGER dc_admit_control_writer;
@@ -86,6 +87,7 @@ ALTER TABLE "device-management".control_writer_admission ENABLE ALWAYS TRIGGER d
 ALTER TABLE "device-management".control_writer_admission ENABLE ALWAYS TRIGGER dc_preserve_writer_floor;
 ALTER TABLE "device-management".control_writer_generations ENABLE ALWAYS TRIGGER dc_change_writer_registration;
 ALTER TABLE "device-management".control_writer_generations ENABLE ALWAYS TRIGGER dc_truncate_writer_registrations;
+ALTER TABLE "device-management".desired_publish_obligations ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "device-management".device_configuration_revisions ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "device-management".device_configuration_revisions ENABLE ALWAYS TRIGGER dc_enforce_configuration_control;
 ALTER TABLE "device-management".device_replacements ENABLE ALWAYS TRIGGER block_unprepared_replacement;
@@ -948,7 +950,7 @@ BEGIN
  SELECT count(*), string_agg(tgrelid::pg_catalog.regclass::text, ', ' ORDER BY tgrelid) INTO guards, guarded
  FROM pg_catalog.pg_trigger
  WHERE tgfoid = '"device-management".dc_admit_control_writer'::pg_catalog.regproc AND tgenabled = 'A';
- IF guards <> 16 THEN
+ IF guards <> 18 THEN
  RAISE EXCEPTION 'the control writer interlock does not guard every table' USING ERRCODE = 'DCA02';
  END IF;
  NEW.raised_at := clock_timestamp();
@@ -3897,6 +3899,7 @@ CREATE TRIGGER clear_esim_after_replacement AFTER INSERT ON "device-management".
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_activation_aborts FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_activation_identities FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_activation_releases FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_activation_rounds FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_activation_stages FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_activation_undo FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_admission_journal FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
@@ -3908,6 +3911,7 @@ CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUN
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_delivery_holds FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_hold_intents FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_route_exclusions FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".desired_publish_obligations FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".device_configuration_revisions FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".entity_attributes FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
 CREATE TRIGGER dc_change_writer_registration AFTER INSERT OR DELETE OR UPDATE ON "device-management".control_writer_generations FOR EACH ROW EXECUTE FUNCTION "device-management".dc_change_writer_registration();

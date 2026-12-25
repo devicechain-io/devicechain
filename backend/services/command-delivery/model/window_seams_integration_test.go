@@ -69,6 +69,13 @@ func postgresApiThrough(t testing.TB, database string, end int) *Api {
 // as a pod that restarts on it does.
 func reopenPostgresApi(t testing.TB, database string, end int) *Api {
 	t.Helper()
+	mgr := unstartedPostgresManager(t, database, end)
+	require.NoError(t, mgr.ExecuteInitialize(context.Background()), "run the command-delivery migrations")
+	return NewApi(mgr)
+}
+
+func unstartedPostgresManager(t testing.TB, database string, end int) *rdb.RdbManager {
+	t.Helper()
 	port, err := strconv.Atoi(itEnv("DC_IT_PGPORT", "5432"))
 	require.NoError(t, err, "DC_IT_PGPORT must be numeric")
 	host, user, pass := itEnv("DC_IT_PGHOST", "localhost"), itEnv("DC_IT_PGUSER", "postgres"),
@@ -85,13 +92,15 @@ func reopenPostgresApi(t testing.TB, database string, end int) *Api {
 		},
 		MicroserviceConfig: config.MicroserviceDatastoreConfiguration{},
 	}
-	require.NoError(t, mgr.ExecuteInitialize(context.Background()), "run the command-delivery migrations")
 	t.Cleanup(func() {
+		if mgr.Database == nil {
+			return
+		}
 		if sqldb, err := mgr.Database.DB(); err == nil {
 			_ = sqldb.Close()
 		}
 	})
-	return NewApi(mgr)
+	return mgr
 }
 
 // pgCommand creates one command row and returns it.
