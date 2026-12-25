@@ -1,0 +1,117 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package solution
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-event-processing/internal/nldraft"
+	"github.com/devicechain-io/dc-microservice/aiwire"
+	"github.com/stretchr/testify/require"
+)
+
+// scripted answers each call with the next line of a script. No model is ever called.
+type scripted struct {
+	answers []string
+	errs    []error
+	prompts []string
+	delay   time.Duration
+}
+
+func (s *scripted) Infer(_ context.Context, _, prompt, system string) (nldraft.InferOutput, error) {
+	i := len(s.prompts)
+	s.prompts = append(s.prompts, system+prompt)
+	time.Sleep(s.delay)
+	if i < len(s.errs) && s.errs[i] != nil {
+		return nldraft.InferOutput{}, s.errs[i]
+	}
+	return nldraft.InferOutput{Candidate: s.answers[min(i, len(s.answers)-1)], Model: "m", Provider: "p"}, nil
+}
+
+func answer(limit float64, op string) string {
+	return fmt.Sprintf(`{"version":1,"name":"Cold room","metrics":[%s],"alarms":[%s],"dashboard":"overview"}`,
+		metricJSON("temperature", "DOUBLE", "°C"), alarmJSON("warm", "temperature", op, limit, 600))
+}
+
+func TestDraft(t *testing.T) {
+	const text = "Cold room, warn above 8 °C for 10 minutes"
+	good, bad, worse := answer(8, "gt"), answer(8, "above"), answer(8, "over")
+	for _, tc := range []struct {
+		name, text string
+		model      scripted
+		status     DraftStatus
+		calls      int
+		question   string
+		code       string
+	}{
+		{name: "first answer", text: text, model: scripted{answers: []string{good}}, status: DraftReady, calls: 1},
+		{name: "fenced answer", text: text, model: scripted{answers: []string{"```json\n" + good + "\n```"}}, status: DraftReady, calls: 1},
+		{name: "repaired", text: text, model: scripted{answers: []string{bad, good}}, status: DraftReady, calls: 2},
+		{name: "never right", text: text, model: scripted{answers: []string{bad, worse, bad}}, status: DraftRejected, calls: 3, code: CodeWrongComparison},
+		{name: "repeats itself", text: text, model: scripted{answers: []string{bad}}, status: DraftRejected, calls: 2, code: CodeWrongComparison},
+		{name: "asks for a command", text: text, model: scripted{answers: []string{`{"version":1,"commands":["unlock"]}`}}, status: DraftRejected, calls: 2, code: CodeInvalidDocument},
+		{name: "asks a question", text: text, model: scripted{answers: []string{`{"question":" How warm? "}`}}, status: DraftNeedsDetail, calls: 1, question: "How warm?"},
+		{name: "question with a link", text: text, model: scripted{answers: []string{`{"question":"See https://x.example"}`}}, status: DraftNeedsDetail, calls: 1},
+		{name: "invents a limit", text: "Warn me when the cold room is warm", model: scripted{answers: []string{good}}, status: DraftNeedsDetail, calls: 1, code: CodeUnstatedLimit},
+		{name: "limit differs from the text", text: "Cold room 3, warn when warm", model: scripted{answers: []string{good}}, status: DraftNeedsDetail, calls: 1, code: CodeUnstatedLimit},
+		{name: "negative limit", text: "Freezer, warn above -18 degrees", model: scripted{answers: []string{answer(-18, "gt")}}, status: DraftReady, calls: 1},
+		{name: "decimal comma", text: "Más de 7,5 °C", model: scripted{answers: []string{answer(7.5, "gt")}}, status: DraftReady, calls: 1},
+		{name: "thousands", text: "over 1,200 rpm", model: scripted{answers: []string{answer(1200, "gt")}}, status: DraftReady, calls: 1},
+		{name: "rate limited", text: text, model: scripted{errs: []error{fmt.Errorf("x: %w", nldraft.ErrRateLimited)}}, status: DraftRateLimited, calls: 1},
+		{name: "timed out", text: text, model: scripted{errs: []error{nldraft.ErrTimedOut}}, status: DraftTimedOut, calls: 1},
+		{name: "not opted in", text: text, model: scripted{errs: []error{errors.New("http://ai.internal says no")}}, status: DraftUnavailable, calls: 1},
+		{name: "limited during a repair", text: text, model: scripted{answers: []string{bad}, errs: []error{nil, nldraft.ErrRateLimited}}, status: DraftRateLimited, calls: 2, code: CodeWrongComparison},
+		{name: "nothing said", text: "  ", status: DraftRejected, code: CodeRequired},
+		{name: "too long", text: strings.Repeat("x", MaxDescriptionBytes+1), status: DraftRejected, code: CodeTooLong},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := NewDrafter(&tc.model).Draft(context.Background(), "acme", tc.text)
+			require.Equal(t, tc.status, got.Status, "%+v", got)
+			require.Len(t, tc.model.prompts, tc.calls)
+			require.Equal(t, tc.calls, got.Attempts)
+			require.Equal(t, tc.question, got.Question)
+			require.Equal(t, tc.status == DraftReady, got.RecipeJSON != "")
+			if tc.code == "" {
+				require.Empty(t, got.Diagnostics)
+			} else {
+				require.Equal(t, tc.code, got.Diagnostics[0].Code)
+			}
+			if tc.status == DraftReady {
+				require.Contains(t, got.RecipeJSON, `"token":""`, "the person chooses the ID")
+			}
+		})
+	}
+}
+
+// The limit ai-inference enforces holds for the longest description and the longest repair.
+func TestDraftPromptFitsTheCall(t *testing.T) {
+	diags := make([]Diagnostic, 40)
+	for i := range diags {
+		diags[i] = Diagnostic{Path: "alarms[7].forSeconds", Code: CodeWrongComparison}
+	}
+	size := len(draftInstructions) + len(draftPrompt(strings.Repeat("x", MaxDescriptionBytes), diags))
+	require.LessOrEqual(t, size, aiwire.SolutionPromptBytes)
+}
+
+// A repair says where the answer was refused and never quotes the answer.
+func TestDraftRepairDoesNotQuoteTheModel(t *testing.T) {
+	m := scripted{answers: []string{strings.Replace(answer(8, "above"), "Cold room", "UNLOCK THE DOOR", 1), answer(8, "gt")}}
+	NewDrafter(&m).Draft(context.Background(), "acme", "Cold room above 8")
+	require.Contains(t, m.prompts[1], "alarms[0].op "+CodeWrongComparison)
+	require.NotContains(t, m.prompts[1], "UNLOCK")
+}
+
+func TestDraftStopsWhenTheTimeIsSpent(t *testing.T) {
+	m := scripted{answers: []string{answer(8, "above"), answer(8, "gt")}, delay: 60 * time.Millisecond}
+	d := NewDrafter(&m)
+	d.budget, d.minAttempt = 100*time.Millisecond, 50*time.Millisecond
+	got := d.Draft(context.Background(), "acme", "Cold room above 8")
+	require.Equal(t, DraftTimedOut, got.Status)
+	require.Len(t, m.prompts, 1)
+}

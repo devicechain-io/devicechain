@@ -113,6 +113,10 @@ func Compile(text string) (*Compiled, []Diagnostic) {
 	if !ok {
 		return nil, []Diagnostic{{Code: CodeInvalidDocument}}
 	}
+	return r.compile()
+}
+
+func (r Recipe) compile() (*Compiled, []Diagnostic) {
 	if diags := r.validate(); len(diags) > 0 {
 		return nil, diags
 	}
