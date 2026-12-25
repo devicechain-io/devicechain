@@ -156,7 +156,7 @@ func TestTheAgentIsUpgradedAndComesBackFromABrokenVersion(t *testing.T) {
 	dir := t.TempDir()
 	build := func(version string) string {
 		out := filepath.Join(dir, "dc-edge-agent-"+version)
-		cmd := exec.Command("go", "build", "-ldflags", "-X main.version="+version, "-o", out, "..")
+		cmd := exec.Command("go", "build", "-ldflags", "-X main.version="+version, "-o", out, "github.com/devicechain-io/dc-edge-agent")
 		if b, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("build %s: %v\n%s", version, err, b)
 		}
