@@ -8,6 +8,8 @@ package model
 import (
 	"crypto/sha256"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -190,11 +192,20 @@ func TestPublisherDecisionEndsSendsPG(t *testing.T) {
 	absent := cleanShadowLook(look)
 	absent.PodState = "UID_ABSENT"
 	require.ErrorContains(t, census.finish(t.Context(), look, absent), "pod absence")
-	for _, q := range []cj.PublisherReview{{}, {After: "a"}, {Begin: gone.BootID}, {Finish: &absent}} {
+	for _, q := range []cj.PublisherReview{{Begin: gone.BootID}, {Finish: &absent}} {
 		out, err := review(q)
 		require.ErrorIs(t, err, errReviewUnsupported)
 		require.Equal(t, cj.PublisherReviewed{}, out)
 	}
+	boots := []cj.ShadowBoot{gone.ShadowBoot, peer.ShadowBoot}
+	slices.SortFunc(boots, func(a, b cj.ShadowBoot) int { return strings.Compare(a.BootID, b.BootID) })
+	require.NoError(t, sys.Create(&shadowBoot{ShadowBoot: cj.ShadowBoot{BootID: "aaa"}, ProcessKeyID: "aaa", StartedAt: time.Now()}).Error)
+	page, err := review(cj.PublisherReview{})
+	require.NoError(t, err)
+	require.Equal(t, boots, page.Boots, "a row without a pod hides no other")
+	page, err = review(cj.PublisherReview{After: boots[0].BootID})
+	require.NoError(t, err)
+	require.Equal(t, boots[1:], page.Boots)
 	require.Equal(t, "UNKNOWN", state(first.CommandID))
 
 	// A right lasts under two seconds, so this one is taken just before the decision.

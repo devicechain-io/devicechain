@@ -264,6 +264,8 @@ func (api *Api) endStoppedSends(ctx context.Context, boot cj.ShadowBoot, stopped
 	}
 }
 
+const publisherReviewPage = 100
+
 // ReviewPublisher runs one step for user-management, over the owner listener.
 // Nothing here reads the cluster or the broker, and no step sends a command.
 func (api *Api) ReviewPublisher(ctx context.Context, q cj.PublisherReview) (cj.PublisherReviewed, error) {
@@ -279,9 +281,13 @@ func (api *Api) ReviewPublisher(ctx context.Context, q cj.PublisherReview) (cj.P
 		out.Blocked, err = api.inspectPublisher(ctx, q.Instance, q.Inspect)
 	case q.Decide != nil:
 		out.Decided, err = api.decidePublisher(ctx, q.Decided, q.Decide)
-	default:
+	case q.Begin != "" || q.Finish != nil:
 		// The review itself needs signed evidence, which this build cannot check.
 		err = errReviewUnsupported
+	default:
+		// A row without a pod can never be reviewed, and must not hide the rest.
+		err = api.RDB.Database.WithContext(ctx).Model(&shadowBoot{}).Where("boot_id > ? AND pod_name <> '' AND pod_uid <> ''", q.After).
+			Order("boot_id").Limit(publisherReviewPage).Find(&out.Boots).Error
 	}
 	if err != nil {
 		log.Info().Err(err).Msg("Publisher review step refused")
