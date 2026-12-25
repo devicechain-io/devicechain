@@ -59,6 +59,66 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/update-management/graphql.ts#UpdateRollouts": {
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#UpdateRollout": {
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#UpdateRolloutTargets": {
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#CreateUpdateRollout": {
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#StartUpdateRollout": {
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#PauseUpdateRollout": {
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#ResumeUpdateRollout": {
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#PromoteUpdateRollout": {
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#ResumeHaltedUpdateRollout": {
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#AbortUpdateRollout": {
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#DeviceUpdateAssignments": {
+		Probe:  "frontend/apps/console/src/lib/api/device-updates.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#DeviceUpdateAssignmentsScoped": {
+		Probe:  "frontend/apps/console/src/lib/api/device-updates.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceReplacementOperation": {
 		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
 		Symbol: "getDeviceReplacementOperation",
@@ -144,7 +204,7 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 	"frontend/apps/console/src/gql/device-management/graphql.ts#ReplaceDevicePrevious": {
 		Probe:          "frontend/apps/console/src/lib/api/replacements.ts",
 		Symbol:         "ReplaceDeviceRequest",
-		Why:            "DeviceReplaceRequest gained the optional confirmation, which only an API caller sends; the console's own ReplaceDeviceRequest has no such field, so an older pod is never sent it and this document is refused by the check only because the input type grew a field.",
+		Why:            "DeviceReplaceRequest gained the optional confirmation, which the console sends only after it showed the refusal of a server that asks for one. An older pod asks for none, and refuses the whole request if it is sent one, so nothing is replaced without the confirmation.",
 		OnlyInputField: "DeviceReplaceRequest.confirmation",
 	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#ReplaceDevice": {
@@ -236,6 +296,8 @@ func undefinedInputFields(fields string) []string {
 }
 
 const otaAssignSkew = "The console's only caller (routes/bulk-changes/StartChange.tsx) builds config.set requests and never sends otaAssign, so its request also works on older device-management pods. The document shares the request input type the new field was added to, which is all the gate sees."
+
+const rolloutScheduleSkew = "gqlWithSchedule (lib/api/rollout-schedule-support.ts) recognises an older pod's refusal of the start time and maintenance window fields, which executed nothing, and sends the same operation without them: the pages then show no schedule. A new rollout that has a schedule is still refused by that pod, because its request carries input fields the pod does not define, so none is created without its window."
 
 const esimFilterSkew = "The shipped caller builds criteria without the new eSIM filters, so its request also works on older device-management pods."
 

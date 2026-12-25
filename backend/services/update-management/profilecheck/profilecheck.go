@@ -78,6 +78,28 @@ const deviceFacts = `query($tokens: [String!]!) {
 var physicalDeviceFacts = strings.Replace(deviceFacts, "deviceTokens: $tokens) { deviceToken anchors }",
 	"deviceTokens: $tokens, physicalUnit: true) { deviceToken anchors unit { tenant deviceId generation } }", 1)
 
+// scopeAnchors is one deviceScopeAnchors row, with its unit when the query asked for it.
+type scopeAnchors struct {
+	DeviceToken string   `json:"deviceToken"`
+	Anchors     []string `json:"anchors"`
+	Unit        *struct {
+		Tenant, DeviceID string
+		Generation       *string
+	}
+}
+
+func (a scopeAnchors) unit(tenant string) (unitswap.ResolvedUnit, error) {
+	if a.Unit == nil || a.Unit.Generation == nil || a.Anchors == nil || a.Unit.Tenant != tenant {
+		return unitswap.ResolvedUnit{}, unitswap.ErrUnavailable
+	}
+	id, idErr := deviceIncarnation(a.Unit.DeviceID)
+	generation, genErr := strconv.ParseUint(*a.Unit.Generation, 10, min(63, strconv.IntSize))
+	if idErr != nil || genErr != nil || uint64(uint(id)) != id {
+		return unitswap.ResolvedUnit{}, unitswap.ErrUnavailable
+	}
+	return unitswap.ResolvedUnit{Tenant: tenant, DeviceID: uint(id), Generation: uint(generation), Anchors: a.Anchors}, nil
+}
+
 // DeviceOf implements model.DeviceLookup: the token of the device-profile a device resolves
 // through (empty for a device whose type has none), whether an operator has disabled it, and
 // found=false for a device the tenant does not have, and its scope anchors. An error means the
@@ -105,14 +127,7 @@ func (c *Checker) deviceOf(ctx context.Context, tenant, deviceToken string, phys
 				} `json:"profile"`
 			} `json:"deviceType"`
 		} `json:"devicesByToken"`
-		DeviceScopeAnchors *[]struct {
-			DeviceToken string   `json:"deviceToken"`
-			Anchors     []string `json:"anchors"`
-			Unit        *struct {
-				Tenant, DeviceID string
-				Generation       *string
-			}
-		} `json:"deviceScopeAnchors"`
+		DeviceScopeAnchors *[]scopeAnchors `json:"deviceScopeAnchors"`
 	}
 	query := deviceFacts
 	if physical {
@@ -150,15 +165,11 @@ func (c *Checker) deviceOf(ctx context.Context, tenant, deviceToken string, phys
 			if a.DeviceToken == deviceToken {
 				facts.Anchors = append(facts.Anchors, a.Anchors...)
 				if physical {
-					if facts.Unit != nil || a.Unit == nil || a.Unit.Generation == nil || a.Anchors == nil {
+					unit, err := a.unit(tenant)
+					if err != nil || facts.Unit != nil || uint64(unit.DeviceID) != facts.Incarnation {
 						return model.DeviceFacts{}, false, unitswap.ErrUnavailable
 					}
-					id, idErr := deviceIncarnation(a.Unit.DeviceID)
-					generation, genErr := strconv.ParseUint(*a.Unit.Generation, 10, min(63, strconv.IntSize))
-					if idErr != nil || genErr != nil || id != facts.Incarnation || uint64(uint(id)) != id || a.Unit.Tenant != tenant {
-						return model.DeviceFacts{}, false, unitswap.ErrUnavailable
-					}
-					facts.Unit = &unitswap.ResolvedUnit{Tenant: tenant, DeviceID: uint(id), Generation: uint(generation), Anchors: facts.Anchors}
+					facts.Unit = &unit
 				}
 			}
 		}
@@ -285,6 +296,36 @@ func (c *Checker) DeviceIncarnations(ctx context.Context, tenant string, tokens 
 		}
 	}
 	return found, nil
+}
+
+const deviceUnits = `query($tokens: [String!]!) {
+  deviceScopeAnchors(deviceTokens: $tokens, physicalUnit: true) { deviceToken anchors unit { tenant deviceId generation } }
+}`
+
+var _ model.DeviceUnitsLookup = (*Checker)(nil)
+
+// DeviceUnitsOf resolves physical units with one query per chunk, as DeviceIncarnations does.
+func (c *Checker) DeviceUnitsOf(ctx context.Context, tenant string, tokens []string) (map[string]unitswap.ResolvedUnit, error) {
+	units := make(map[string]unitswap.ResolvedUnit, len(tokens))
+	for chunk := range slices.Chunk(tokens, incarnationChunk) {
+		var out struct {
+			DeviceScopeAnchors *[]scopeAnchors `json:"deviceScopeAnchors"`
+		}
+		if err := c.client.Query(ctx, c.url, tenant, deviceUnits, map[string]any{"tokens": chunk}, &out); err != nil {
+			return nil, fmt.Errorf("device-management unit lookup: %w", err)
+		}
+		if out.DeviceScopeAnchors == nil {
+			return nil, errors.New("device-management unit lookup: the answer carries no units")
+		}
+		for _, a := range *out.DeviceScopeAnchors {
+			unit, err := a.unit(tenant)
+			if _, twice := units[a.DeviceToken]; err != nil || twice || !slices.Contains(chunk, a.DeviceToken) {
+				return nil, unitswap.ErrUnavailable
+			}
+			units[a.DeviceToken] = unit
+		}
+	}
+	return units, nil
 }
 
 const tokenIncarnation = `query($tokens: [String!]!) { devicesByToken(tokens: $tokens) { id token tokenIncarnationOpenedAt } }`

@@ -86,7 +86,23 @@ func TestReleaseAcceptanceBoundaries(t *testing.T) {
 		}
 	}
 	if jobs["candidate-rigs"].Permissions["attestations"] != "" || jobs["candidate-refusal"].Permissions["attestations"] != "read" {
-		t.Error("only the refusal rig needs attestations")
+		t.Error("only the refusal and claims rigs need attestations")
+	}
+	claims := jobs["candidate-claims"]
+	if len(claims.Permissions) != 2 || claims.Permissions["contents"] != "read" || claims.Permissions["attestations"] != "read" {
+		t.Errorf("the claims rig may only read contents and attestations: %v", claims.Permissions)
+	}
+	tokens := 0
+	for _, s := range claims.Steps {
+		if s.Waiver != "" {
+			t.Errorf("a claims step may fail unnoticed: %s %s", s.Uses, s.Run)
+		}
+		if strings.Contains(s.Env["GH_TOKEN"], "env.PHASE == 'claims-qualification' && github.token || ''") {
+			tokens++
+		}
+	}
+	if tokens != 1 {
+		t.Errorf("the claims token is on %d steps, want 1", tokens)
 	}
 	for _, s := range jobs["verify-signatures"].Steps {
 		if s.ID == "session" && strings.Contains(s.Run, "ref-device-management/ref.txt") && strings.Contains(s.If, "steps.verify.outcome == 'success'") {
@@ -114,7 +130,7 @@ func TestHarborPulseCandidateBudget(t *testing.T) {
 	rig := releaseSource(t, "hack/stamped-candidate-rig.sh")
 	timeout := releaseJobs(t, "release")["candidate-rigs"].Timeout
 	const allControls = "DC_HPRIG_CONTROLS=all"
-	const fullBudget = "${{ (matrix.phase == 'harborpulse' || matrix.phase == 'claims-qualification') && 360 || 150 }}"
+	const fullBudget = "${{ matrix.phase == 'harborpulse' && 360 || 150 }}"
 	for _, tc := range []struct {
 		name, timeout, rig string
 		want               bool

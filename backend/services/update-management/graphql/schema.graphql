@@ -816,6 +816,21 @@ type OtaFleetUnitReceipt {
     generation: String!
     """The physical routes the step covers."""
     routes: [String!]!
+    """
+    After a close, the firmware messages to the outgoing unit whose end is not proven. The receipt
+    states only that no further one can start.
+    """
+    openPublications: [OtaFleetOpenPublication!]!
+}
+
+"""Internal, and not for tenant use: a firmware message to a device whose end is not proven."""
+type OtaFleetOpenPublication {
+    """The message's ticket. One that starts with unit:0: names no device."""
+    ticket: String!
+    """UID of the update-management pod that sent it."""
+    podUid: String!
+    """Whether the process that sent it has stopped."""
+    ended: Boolean!
 }
 
 """The update-management read operations."""

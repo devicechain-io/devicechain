@@ -52,35 +52,35 @@ func TestUncertainPublicationIsSettledOnlyByItsOwnSocketPostgres(t *testing.T) {
 			require.NoError(t, err)
 
 			b := unitswap.Binding{Tenant: e.tenant, Incarnation: rdb.TenantIncarnation{Known: true}, DeviceID: id, Next: 7, Operation: uuid.NewString()}
-			closed := func() error { _, err := a.CloseReplacedUnit(ctx, b); return err }
+			open := func() []OpenPublication { return openAtClose(t, a, ctx, b) }
 			if tc == "never sent" {
-				require.NoError(t, closed(), "nothing left the process, so nothing is owed")
+				require.Empty(t, open(), "nothing left the process, so nothing is owed")
 				return
 			}
-			// Published, and frozen before any round trip: the close waits.
-			require.ErrorContains(t, closed(), "not settled")
+			// Published, and frozen before any round trip: the close lists it.
+			require.NotEmpty(t, open())
 			a.SettlePublications(ctx)
-			require.ErrorContains(t, closed(), "not settled")
+			require.NotEmpty(t, open())
 			switch tc {
 			case "round trip":
 				channel.barrier.clear.Store(true)
 				a.SettlePublications(context.Background())
-				require.NoError(t, closed(), "a late round trip after the device was closed")
+				require.Empty(t, open(), "a late round trip after the device was closed")
 			case "shutdown":
 				channel.barrier.clear.Store(true)
 				require.NoError(t, a.RetireControlIssuer(ctx))
-				require.NoError(t, closed())
+				require.Empty(t, open())
 			case "shutdown without a round trip":
 				// The broker does not answer before the shutdown ends: the ticket outlives the process.
 				require.NoError(t, a.RetireControlIssuer(ctx))
-				require.ErrorContains(t, closed(), "not settled")
+				require.NotEmpty(t, open())
 			case "reconnected":
 				channel.barrier.gone.Store(true)
 				a.SettlePublications(ctx)
 				channel.barrier.gone.Store(false)
 				channel.barrier.clear.Store(true)
 				a.SettlePublications(ctx)
-				require.ErrorContains(t, closed(), "not settled", "a lost socket is never asked again")
+				require.NotEmpty(t, open(), "a lost socket is never asked again")
 			}
 		})
 	}
@@ -90,11 +90,19 @@ func TestUncertainPublicationIsSettledOnlyByItsOwnSocketPostgres(t *testing.T) {
 func TestSuccessorStillCountsItsPredecessorsTicketPostgres(t *testing.T) {
 	e, a, s := assignmentIssuerPG(t)
 	ctx := e.ctx()
-	_, err := s.beginWork(ctx, firstIssuer, issuerScope{TenantId: e.tenant}, unitWorkPrefix(11))
+	work, err := s.beginWork(ctx, firstIssuer, issuerScope{TenantId: e.tenant}, unitWorkPrefix(11))
 	require.NoError(t, err)
-	require.NoError(t, s.register(ctx, issuerBoot{firstIssuer.PodUID, "boot2"}, firstIssuer.BootID))
 	a.PhysicalUnits = true
 	b := unitswap.Binding{Tenant: e.tenant, Incarnation: rdb.TenantIncarnation{Known: true}, DeviceID: 11, Next: 7, Operation: uuid.NewString()}
-	_, err = a.CloseReplacedUnit(ctx, b)
-	require.ErrorContains(t, err, "not settled")
+	require.Equal(t, []OpenPublication{{work.WorkID, firstIssuer.PodUID, false}}, openAtClose(t, a, ctx, b))
+	require.NoError(t, s.register(ctx, issuerBoot{firstIssuer.PodUID, "boot2"}, firstIssuer.BootID))
+	require.Equal(t, []OpenPublication{{work.WorkID, firstIssuer.PodUID, true}}, openAtClose(t, a, ctx, b), "only its process has ended")
+}
+
+func openAtClose(t *testing.T, a *Api, ctx context.Context, b unitswap.Binding) []OpenPublication {
+	t.Helper()
+	receipt, open, err := a.CloseReplacedUnit(ctx, b)
+	require.NoError(t, err)
+	require.Equal(t, unitswap.NewReceipt(b, unitswap.Updates, 0), receipt, "the receipt says only that the gate is closed")
+	return open
 }

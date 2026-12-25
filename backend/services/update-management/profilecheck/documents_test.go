@@ -16,7 +16,7 @@ import (
 	graphql "github.com/graph-gophers/graphql-go"
 )
 
-const documentResponse = `{"resolveDeviceGroupTargets":{"rejected":false,"deviceTokens":[]},"deviceScopeAnchors":[{"deviceToken":"device","anchors":["area:a"]}]}`
+const documentResponse = `{"resolveDeviceGroupTargets":{"rejected":false,"deviceTokens":[]},"deviceScopeAnchors":[{"deviceToken":"device","anchors":["area:a"],"unit":{"tenant":"tenant","deviceId":"1","generation":"0"}}]}`
 
 // The time zone document has one alias per entity.
 const timezoneResponse = `{"e0":{"results":[]}}`
@@ -105,6 +105,9 @@ func TestEveryCrossServiceDocumentValidates(t *testing.T) {
 	if _, _, err := c.DeviceOf(ctx, "tenant", "device"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := c.DeviceUnitsOf(ctx, "tenant", []string{"device"}); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, _, err := c.TokenIncarnationOpened(ctx, "tenant", "device"); err != nil {
 		t.Fatal(err)
 	}
@@ -117,5 +120,5 @@ func TestEveryCrossServiceDocumentValidates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	validateDocuments(t, r.calls, map[string]int{"device-management": 6})
+	validateDocuments(t, r.calls, map[string]int{"device-management": 7})
 }

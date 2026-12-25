@@ -8,12 +8,6 @@ set -euo pipefail
 phase="${1:?candidate phase required}"
 export DC_RIG_STAMPED_TAG="${GITHUB_REF_NAME:?}" DC_RIG_STAMPED_CLI="${DC_TARGET_CLI:?}"
 [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 && -x "$DC_RIG_STAMPED_CLI" && -x "${DC_BASELINE_CLI:?}" ]]
-case "$phase" in
-  claims-qualification)
-    # The manual VM owns its cluster. Only collect this attempt's judged pair.
-    exec bash hack/claims-release-qualification-rig.sh intake
-    ;;
-esac
 clusters="$(kind get clusters)"
 [[ -z "$clusters" ]] || { echo "Candidate rig requires a clean kind runner" >&2; exit 1; }
 
@@ -21,6 +15,22 @@ case "$phase" in
   v117-refusal)
     DC_UPGRADE_IMAGES=pull DC_UPGRADE_TAG="$DC_RIG_STAMPED_TAG" \
       DC_UPGRADE_WORK="$RUNNER_TEMP/refusal" bash hack/upgrade-rig.sh v117-refusal
+    ;;
+  claims-qualification)
+    work="$RUNNER_TEMP/claims" bundles=("$RUNNER_TEMP"/bundle/*)
+    [[ ${#bundles[@]} == 1 && -s "${bundles[0]}" ]] || { echo "Expected one candidate provenance bundle" >&2; exit 1; }
+    mkdir "$work"
+    cat "$RUNNER_TEMP"/pushed-refs/ref-*/ref.txt >"$work/refs"
+    (cd backend/tools/apiprobe && go build -o "$work/apiprobe" .)
+    bash hack/claims-release-qualification-rig.sh run --archive-digest "sha256:${PROVIDER_ARCHIVE_SHA:?}" \
+      --archive "$RUNNER_TEMP/pair/dcctl_${DC_RIG_STAMPED_TAG#v}_linux_amd64.tar.gz" \
+      --bundle "${bundles[0]}" --refs "$work/refs" --apiprobe "$work/apiprobe" --out "$work/out"
+    pair="$work/out/${GITHUB_RUN_ID:?}.${GITHUB_RUN_ATTEMPT:?}/claims-qualification"
+    jq -e --arg manifest "${PROVIDER_MANIFEST:?}" '.artifacts.manifest == $manifest' "$pair.json" >/dev/null ||
+      { echo "The claims evidence names another CLI manifest" >&2; exit 1; }
+    mkdir -p "$RUNNER_TEMP/rc-receipts"
+    cp "$pair.json" "$pair.receipt" "$RUNNER_TEMP/rc-receipts/"
+    exit 0 # The run wrote its own receipt, which names the evidence.
     ;;
   snapshot-roll)
     bash hack/stamped-snapshot-roll.sh

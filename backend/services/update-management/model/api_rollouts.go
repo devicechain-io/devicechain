@@ -92,6 +92,12 @@ type DeviceIncarnationLookup interface {
 	DeviceIncarnations(ctx context.Context, tenant string, tokens []string) (map[string]uint64, error)
 }
 
+// DeviceUnitsLookup resolves bounded token sets to their physical units in batches. Omitted
+// tokens are absent devices.
+type DeviceUnitsLookup interface {
+	DeviceUnitsOf(ctx context.Context, tenant string, tokens []string) (map[string]unitswap.ResolvedUnit, error)
+}
+
 // RolloutStepResult is what one step of one rollout did.
 type RolloutStepResult struct {
 	Dispatched int
@@ -390,15 +396,23 @@ func (api *Api) StartRollout(ctx context.Context, token string) (*UpdateRolloutV
 	generations := make(map[string]sql.NullInt64)
 	units := make(map[uint]unitswap.ResolvedUnit)
 	if api.PhysicalUnits {
+		lookup, ok := api.Devices.(DeviceUnitsLookup)
+		if !ok {
+			return nil, unitswap.ErrUnavailable
+		}
+		resolved, err := lookup.DeviceUnitsOf(ctx, tenant, devices)
+		if err != nil {
+			return nil, refuse(CodeRolloutGroupUnavailable, "could not freeze the physical units of group %q", r.GroupToken)
+		}
 		for _, device := range devices {
 			id, known := identities[device]
-			facts, found, err := api.deviceOf(ctx, tenant, device)
-			if err != nil || known != found || found && facts.Incarnation != id {
+			unit, found := resolved[device]
+			if known != found || found && uint64(unit.DeviceID) != id {
 				return nil, refuse(CodeRolloutGroupUnavailable, "could not freeze the physical unit of %q", device)
 			}
 			if found {
-				generations[device] = facts.unitGeneration()
-				units[facts.Unit.DeviceID] = *facts.Unit
+				generations[device] = sql.NullInt64{Int64: int64(unit.Generation), Valid: true}
+				units[unit.DeviceID] = unit
 			}
 		}
 	}
@@ -901,12 +915,15 @@ var errTargetHeld = errors.New("the rollout target identity is not yet known")
 
 // Acquire all admission gates before any rollout row, in the same order on every replica.
 func admitRolloutUnits(tx *gorm.DB, units map[uint]unitswap.ResolvedUnit) (map[uint]bool, error) {
+	set := slices.Collect(maps.Values(units))
+	admitted, err := unitswap.AdmitResolvedSet(tx, set)
+	if err != nil {
+		return nil, err
+	}
 	blocked := make(map[uint]bool)
-	for _, id := range slices.Sorted(maps.Keys(units)) {
-		if err := unitswap.AdmitResolved(tx, units[id]); errors.Is(err, unitswap.ErrBlocked) {
-			blocked[id] = true
-		} else if err != nil {
-			return nil, err
+	for i, ok := range admitted {
+		if !ok {
+			blocked[set[i].DeviceID] = true
 		}
 	}
 	return blocked, nil

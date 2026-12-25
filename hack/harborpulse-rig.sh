@@ -37,7 +37,7 @@
 #   burst-caught-up             refused entries are retried and stored exactly with original values
 #   replacement-identity       one physical replacement preserves logical identity and readings
 #   replacement-credential     retired credentials disabled and refused by ingress; new one enabled
-#                              (while replaceDevice is withheld, sim.HarborpulseReplacementWithheld,
+#                              (while the replacement is refused, sim.HarborpulseReplacementWithheld,
 #                              both instead hold that the refusal changed nothing: same gauge, no
 #                              record, original credential enabled and accepted, readings throughout)
 #   charger-mqtt-stored         token MQTT chargers store readings and have asserted ONLINE presence
@@ -110,7 +110,7 @@
 #   replacement-new-device --scenario-defect replacement-new-device replacement-identity
 #   replacement-old-credential-left-live --scenario-defect replacement-old-credential-left-live replacement-credential
 #   replacement-requested-credential-created --scenario-defect replacement-requested-credential-created replacement-credential
-#     (withheld build: new-device declares a replacement the build refused; left-live retires the
+#     (replacement refused: new-device declares one although it was refused; left-live retires the
 #     original credential after the refusal; requested-credential-created writes the incoming
 #     credential the refused request named; each turns its invariant red)
 #   attribute-not-updated --scenario-defect attribute-not-updated attribute-threshold-moves

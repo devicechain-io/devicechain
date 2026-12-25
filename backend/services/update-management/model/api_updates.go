@@ -1115,6 +1115,10 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, 
 	return err
 }
 
+// errNotForDevice is the permanent refusal of an assignment whose device is gone, was created again
+// or was replaced. A replacement in progress is refused with ErrBlocked itself, and can be retried.
+var errNotForDevice = fmt.Errorf("%w: the assignment is no longer the device's", unitswap.ErrBlocked)
+
 func (api *Api) checkPublicationUnit(ctx context.Context, asg UpdateAssignment) error {
 	if !api.PhysicalUnits && !asg.UnitGeneration.Valid {
 		return nil
@@ -1124,7 +1128,7 @@ func (api *Api) checkPublicationUnit(ctx context.Context, asg UpdateAssignment) 
 		return err
 	}
 	if !found || !assignmentIsForDevice(asg, facts) {
-		return unitswap.ErrBlocked
+		return errNotForDevice
 	}
 	if !api.PhysicalUnits {
 		return nil
@@ -1132,7 +1136,7 @@ func (api *Api) checkPublicationUnit(ctx context.Context, asg UpdateAssignment) 
 	// device-management names the old unit until the swap commits, so the local gate is asked too,
 	// after the ticket is committed. It waits for a close in progress.
 	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		return admitResolvedUnit(tx, *facts.Unit)
+		return unitswap.AdmitResolved(tx, *facts.Unit)
 	})
 }
 
@@ -1167,7 +1171,8 @@ func (api *Api) publish(ctx context.Context, deviceToken string, body []byte, ki
 }
 
 // PublishCancelFor tells a device to drop an assignment the platform no longer holds for it. The
-// attempt may be unknown (empty).
+// attempt may be unknown (empty). An assignment of an earlier device or unit gets no cancel, and that
+// is not an error: no retry could change it.
 func (api *Api) PublishCancelFor(ctx context.Context, deviceToken, attemptToken, assignmentToken string) error {
 	scope, err := api.issuers().capture(ctx)
 	if err != nil {
@@ -1181,7 +1186,13 @@ func (api *Api) PublishCancelFor(ctx context.Context, deviceToken, attemptToken,
 		}
 		asg = *current
 	}
-	return api.publishCancel(ctx, asg, attemptToken, scope)
+	err = api.publishCancel(ctx, asg, attemptToken, scope)
+	if errors.Is(err, errNotForDevice) {
+		log.Debug().Str("assignment", assignmentToken).Str("device", deviceToken).
+			Msg("Update cancel not sent: the assignment is no longer the device's.")
+		return nil
+	}
+	return err
 }
 
 // ApplyReport folds one update.progress or update.inventory report from a device into its attempt
