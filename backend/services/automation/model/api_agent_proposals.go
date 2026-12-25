@@ -56,9 +56,12 @@ type IntentProposalRequest struct {
 	RequestId string
 	Rationale *string
 	DryRun    bool
+	// ReadsIntents says the caller may read the tenant's intents. Without it the answer names no
+	// other intent.
+	ReadsIntents bool
 }
 
-// IntentProposalOutcome is the answer, with what the platform observed.
+// IntentProposalOutcome is the answer, with what the platform observed once the policy allowed it.
 type IntentProposalOutcome struct {
 	actiongate.Outcome[AgentProposal]
 	Preview *Preview
@@ -116,37 +119,45 @@ func (api *Api) ProposeIntent(ctx context.Context, proposer actiongate.Proposer,
 	if err != nil {
 		return nil, refuse(CodeInvalidSpec, "%v", err)
 	}
-	preview, err := api.Preview(ctx, d.canonical, nil)
-	if err != nil {
-		return nil, err
-	}
-	used, err := api.intentTokenUsed(ctx, tenant, d.Token)
-	if err != nil {
-		return nil, err
-	}
 	ask := actiongate.Ask[AgentProposal]{Kind: actiongate.KindIntentPublish, RequestId: in.RequestId, Rationale: in.Rationale,
 		DryRun: in.DryRun, Impact: "NORMAL"}
-	if preview.Eligibility != Eligible {
-		ask.Refusals = append(ask.Refusals, preview.Eligibility)
-	}
-	if used {
-		ask.Refusals = append(ask.Refusals, ReasonTokenInUse)
-	}
 	stored := ProposedIntent{Token: d.Token, Name: d.Name, Description: d.Description, Spec: json.RawMessage(d.canonical), SpecDigest: d.digest}
-	if o := preview.Observed; o != nil {
-		ask.TargetCount = int(o.MemberCount)
-		if o.Digest != nil {
-			stored.StateDigest = *o.Digest
-		}
-	}
-	if ask.Payload, err = actiongate.Canonical(stored); err != nil {
-		return nil, err
-	}
 	if ask.Targets, err = actiongate.Canonical([]string{fmt.Sprintf("%s:%d", spec.Target.GroupToken, spec.Target.GroupVersion)}); err != nil {
 		return nil, err
 	}
 	ask.Dependencies = []byte("{}") // the state digest in the payload is the dependency
-	ask.Digest = actiongate.Digest(ask.Kind, ask.Payload, ask.Targets)
+	seal := func(ask *actiongate.Ask[AgentProposal]) (err error) {
+		if ask.Payload, err = actiongate.Canonical(stored); err == nil {
+			ask.Digest = actiongate.Digest(ask.Kind, ask.Payload, ask.Targets)
+		}
+		return err
+	}
+	if err := seal(&ask); err != nil {
+		return nil, err
+	}
+	var preview *Preview
+	ask.Prepare = func(ask *actiongate.Ask[AgentProposal]) (err error) {
+		if preview, err = api.Preview(ctx, d.canonical, nil); err != nil {
+			return withoutOtherIntents(err, in.ReadsIntents)
+		}
+		used, err := api.intentTokenUsed(ctx, tenant, d.Token)
+		if err != nil {
+			return err
+		}
+		if preview.Eligibility != Eligible {
+			ask.Refusals = append(ask.Refusals, preview.Eligibility)
+		}
+		if used {
+			ask.Refusals = append(ask.Refusals, ReasonTokenInUse)
+		}
+		if o := preview.Observed; o != nil {
+			ask.TargetCount = int(o.MemberCount)
+			if o.Digest != nil {
+				stored.StateDigest = *o.Digest
+			}
+		}
+		return seal(ask)
+	}
 	ask.Same = func(prior *AgentProposal) bool {
 		was, err := ProposedIntentOf(prior)
 		return err == nil && was.Token == stored.Token && was.Name == stored.Name && was.SpecDigest == stored.SpecDigest &&
@@ -157,10 +168,38 @@ func (api *Api) ProposeIntent(ctx context.Context, proposer actiongate.Proposer,
 		return nil, err
 	}
 	result := &IntentProposalOutcome{Outcome: *out}
-	if out.Status != actiongate.StatusExisting {
+	switch {
+	case preview == nil: // refused by the policy, or a repeated request
+	case out.Verdict == actiongate.VerdictApprove:
 		result.Preview = preview
+	case preview.Eligibility != Eligible:
+		// The refusal and nothing beside it.
+		why := *preview
+		why.Observed = nil
+		if !in.ReadsIntents && aboutAnotherIntent(why.Eligibility) {
+			why.Reason, why.TargetCode, why.OtherIntentToken = "", "", ""
+		}
+		result.Preview = &why
 	}
 	return result, nil
+}
+
+// aboutAnotherIntent reports whether an eligibility code comes from one of the tenant's other
+// intents.
+func aboutAnotherIntent(code string) bool {
+	return code == CodeOverlappingIntent || code == CodeCandidateTargetRejected || code == CodeStoredSpecInvalid
+}
+
+// withoutOtherIntents drops the words of a preview's failure, which can name another intent, for a
+// caller who may not read intents.
+func withoutOtherIntents(err error, readsIntents bool) error {
+	var e *Error
+	if readsIntents || !errors.As(err, &e) || e.Code != CodeDependencyUnavailable {
+		return err
+	}
+	plain := refuse(e.Code, "the intent could not be checked now; try again")
+	plain.SeamCode = e.SeamCode
+	return plain
 }
 
 // AgentProposalByToken reads one proposal. viewer, when non-nil, restricts it to that agent's own.

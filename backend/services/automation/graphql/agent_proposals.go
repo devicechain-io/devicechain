@@ -54,7 +54,8 @@ func (r *SchemaResolver) ProposeIntent(ctx context.Context, args struct {
 	in := args.Input
 	out, err := api.ProposeIntent(ctx, proposer, model.IntentProposalRequest{
 		Intent:    model.CreateRequest{Token: in.Token, Name: in.Name, Description: in.Description, Spec: in.Spec},
-		RequestId: in.RequestId, Rationale: in.Rationale, DryRun: in.DryRun != nil && *in.DryRun})
+		RequestId: in.RequestId, Rationale: in.Rationale, DryRun: in.DryRun != nil && *in.DryRun,
+		ReadsIntents: auth.Authorize(ctx, auth.IntentRead) == nil})
 	if err != nil {
 		return nil, err
 	}

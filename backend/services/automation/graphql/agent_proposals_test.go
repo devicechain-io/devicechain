@@ -5,10 +5,20 @@ package graphql
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/devicechain-io/dc-automation/model"
+	"github.com/devicechain-io/dc-automation/schema"
+	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -60,4 +70,68 @@ func TestAProposingAgentMeetsTheLifecycleGate(t *testing.T) {
 		require.Len(t, errs, 1)
 		require.NotContains(t, errs[0].Error(), "intent store")
 	}
+}
+
+type policyStub struct{ verdict actiongate.Verdict }
+
+func (d policyStub) Actuation(context.Context, actiongate.ActuationRequest) (actiongate.ActuationDecision, error) {
+	return actiongate.ActuationDecision{Verdict: d.verdict, RequiredApprovals: 1, Reasons: []string{}, Expiry: time.Hour}, nil
+}
+
+func (policyStub) Execution(context.Context, actiongate.ExecutionRequest) (actiongate.ExecutionDecision, error) {
+	return actiongate.ExecutionDecision{}, errors.New("not asked here")
+}
+
+// overlappingSeam says every two targets share a device, or refuses to say.
+type overlappingSeam struct {
+	countingSeam
+	fail error
+}
+
+func (s *overlappingSeam) Intersect(context.Context, model.Target, model.Target) (model.IntersectAnswer, error) {
+	yes := true
+	return model.IntersectAnswer{Intersects: &yes}, s.fail
+}
+
+// 🔴 A client granted read-only and act:intents learns of no intent but its own: a refusal by policy
+// is asked before the platform looks at anything, and one by overlap does not say which intent.
+func TestAProposingAgentLearnsNoOtherIntent(t *testing.T) {
+	seam := &overlappingSeam{}
+	db := partialupdatetest.NewSQLiteDB(t)
+	require.NoError(t, schema.NewIntentsSchema().Migrate(db))
+	require.NoError(t, schema.NewIntentPromotionSchema().Migrate(db))
+	require.NoError(t, schema.NewAgentProposalsSchema().Migrate(db))
+	api := model.NewApi(&rdb.RdbManager{Database: db}, seam)
+	r := &SchemaResolver{Lifecycle: activeLifecycle(), BoundaryHeld: held, IntentStore: api}
+	jane := person("acme", everything...)
+	secret, err := api.Create(jane, model.CreateRequest{Token: "secret-plan", Name: "n", Spec: specDoc("quay")}, "jane")
+	require.NoError(t, err)
+	_, err = api.Publish(jane, secret.Token, secret.DraftDigest.String, "jane")
+	require.NoError(t, err)
+
+	spec, _ := json.Marshal(strings.Replace(specDoc("pier"), `"40"`, `"60"`, 1))
+	ask := func(verdict actiongate.Verdict, grants ...auth.Authority) string {
+		api.AgentDecider = policyStub{verdict}
+		resp := gqlcore.MustParseSchema(SchemaContent, r).Exec(agentCtx(append(grants, auth.IntentPropose, auth.DeviceRead)...),
+			`mutation { proposeIntent(input: {token: "mine", name: "n", spec: `+string(spec)+`, requestId: "r", dryRun: true}) {
+			verdict reasons targetCount preview { eligibility reason targetCode otherIntentToken memberCount } } }`, "", nil)
+		out, err := json.Marshal(resp)
+		require.NoError(t, err)
+		return string(out)
+	}
+	before := seam.calls.Load()
+	refused := ask(actiongate.VerdictRefuse)
+	require.JSONEq(t, `{"data":{"proposeIntent":{"verdict":"REFUSE","reasons":[],"targetCount":0,"preview":null}}}`, refused)
+	require.Equal(t, before, seam.calls.Load(), "a refusal by policy looks at nothing")
+
+	blocked := ask(actiongate.VerdictApprove)
+	require.Contains(t, blocked, model.CodeOverlappingIntent)
+	require.NotContains(t, blocked, "secret-plan")
+	require.NotContains(t, blocked, `"memberCount":9`)
+	require.Contains(t, ask(actiongate.VerdictApprove, auth.IntentRead), "secret-plan", "control: intent:read names it")
+
+	seam.fail = errors.New("down")
+	broken := ask(actiongate.VerdictApprove)
+	require.Contains(t, broken, "DEPENDENCY_UNAVAILABLE")
+	require.NotContains(t, broken, "secret-plan")
 }

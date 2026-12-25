@@ -48,7 +48,7 @@ type BulkChangeProposalRequest struct {
 	DryRun    bool
 }
 
-// BulkChangeProposalOutcome is the answer, with the plan the platform computed.
+// BulkChangeProposalOutcome is the answer, with the plan the platform computed once the policy allowed it.
 type BulkChangeProposalOutcome struct {
 	actiongate.Outcome[AgentProposal]
 	Plan *FleetPlan
@@ -138,34 +138,50 @@ func (api *Api) ProposeBulkChange(ctx context.Context, proposer actiongate.Propo
 	if n := len(req.DeviceTokens); n > MaxProposalDevices {
 		return nil, fleetErr(FleetCodeOperationTooLarge, "a proposal names at most %d devices, got %d", MaxProposalDevices, n)
 	}
-	plan, err := api.PlanFleetOperation(ctx, &req)
+	asked, err := normalizeFleetRequest(&req)
 	if err != nil {
 		return nil, err
 	}
+	stored := ProposedBulkChange{Name: req.Name, Kind: req.Kind, Intent: json.RawMessage(asked.intentJSON),
+		Safety: asked.safety, RequestDigest: asked.requestDigest}
 	ask := actiongate.Ask[AgentProposal]{Kind: actiongate.KindBulkChange, RequestId: in.RequestId, Rationale: in.Rationale, DryRun: in.DryRun,
-		Impact: ProposalImpactNormal, TargetCount: len(req.DeviceTokens), Refusals: slices.Sorted(maps.Keys(plan.RefusalCounts))}
+		Impact: ProposalImpactNormal, TargetCount: len(req.DeviceTokens)}
 	if req.DevicesSetEnabled != nil && !req.DevicesSetEnabled.Enabled {
 		ask.Impact = ProposalImpactDisruptive
-	}
-	if ask.Payload, err = actiongate.Canonical(ProposedBulkChange{Name: req.Name, Kind: req.Kind, Intent: json.RawMessage(plan.Intent),
-		Safety: plan.Safety, RequestDigest: plan.RequestDigest, ContractDigest: plan.ContractDigest}); err != nil {
-		return nil, err
 	}
 	if ask.Targets, err = actiongate.Canonical(req.DeviceTokens); err != nil {
 		return nil, err
 	}
 	ask.Dependencies = []byte("{}") // the contract digest in the payload is the dependency
-	ask.Digest = actiongate.Digest(ask.Kind, ask.Payload, ask.Targets)
+	seal := func(ask *actiongate.Ask[AgentProposal]) (err error) {
+		if ask.Payload, err = actiongate.Canonical(stored); err == nil {
+			ask.Digest = actiongate.Digest(ask.Kind, ask.Payload, ask.Targets)
+		}
+		return err
+	}
+	if err := seal(&ask); err != nil {
+		return nil, err
+	}
+	var plan *FleetPlan
+	ask.Prepare = func(ask *actiongate.Ask[AgentProposal]) (err error) {
+		if plan, err = api.PlanFleetOperation(ctx, &req); err != nil {
+			return err
+		}
+		ask.Refusals = slices.Sorted(maps.Keys(plan.RefusalCounts))
+		stored.ContractDigest = plan.ContractDigest
+		return seal(ask)
+	}
 	ask.Same = func(prior *AgentProposal) bool {
 		was, err := ProposedBulkChangeOf(prior)
-		return err == nil && was != nil && was.Name == req.Name && was.RequestDigest == plan.RequestDigest
+		return err == nil && was != nil && was.Name == req.Name && was.RequestDigest == stored.RequestDigest
 	}
 	out, err := api.agentBook().Propose(ctx, proposer, ask)
 	if err != nil {
 		return nil, err
 	}
 	result = &BulkChangeProposalOutcome{Outcome: *out}
-	if out.Status != ProposalStatusExisting {
+	// A refusal comes with a plan only when the plan is the refusal: the tokens it names are the caller's.
+	if out.Verdict == actiongate.VerdictApprove || (plan != nil && plan.Refused > 0) {
 		result.Plan = plan
 	}
 	return result, nil

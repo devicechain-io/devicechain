@@ -4,6 +4,7 @@
 package graphql
 
 import (
+	"context"
 	"testing"
 
 	"github.com/devicechain-io/dc-device-management/model"
@@ -75,5 +76,51 @@ func TestBulkProposalDoors(t *testing.T) {
 		found, err := r.AgentProposals(auth.WithClaims(ctx, person), list)
 		require.NoError(t, err)
 		require.Len(t, found.Results(), want, "%s sees only its own kinds", authority)
+	}
+}
+
+type refusingDecider struct{ approvingDecider }
+
+func (refusingDecider) Actuation(context.Context, actiongate.ActuationRequest) (actiongate.ActuationDecision, error) {
+	return actiongate.ActuationDecision{Verdict: actiongate.VerdictRefuse, Reasons: []string{"TOOL_NOT_ENABLED"}}, nil
+}
+
+// 🔴 A client granted act:bulk-changes alone reads nothing through its proposal: not what a device
+// holds, and nothing about the devices at all when the tenant's policy refuses it.
+func TestAProposalOnlyAgentReadsNothingThroughItsProposal(t *testing.T) {
+	ctx, api := proposalCtx(t)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.Device{}, &model.DeviceESIM{}, &model.FleetOperation{},
+		&model.FleetOperationContract{}, &model.EntityAttribute{}, &model.AttributeGeneration{}, &model.FacetKey{}))
+	device := &model.Device{}
+	device.Token = "d1"
+	require.NoError(t, api.RDB.DB(ctx).Create(device).Error)
+	r := &SchemaResolver{}
+	value, kind := "north", "STRING"
+	input := struct{ Input AgentBulkChangeProposalInput }{AgentBulkChangeProposalInput{Name: "Move site", Kind: model.FleetKindConfigSet,
+		ConfigSet: &FleetConfigSetInput{Key: "site", Value: &value, ValueType: &kind}, DeviceTokens: []string{"d1"}, RequestId: "b1"}}
+	claims := agentToken()
+	claims.Authorities = []string{string(auth.BulkChangePropose)}
+	agent := auth.WithClaims(ctx, claims)
+
+	out, err := r.ProposeBulkChange(agent, input)
+	require.NoError(t, err)
+	require.Equal(t, model.ProposalStatusPending, out.Status())
+	change, err := out.Proposal().BulkChange()
+	require.NoError(t, err)
+	_, err = change.CurrentValues(agent)
+	require.ErrorIs(t, err, auth.ErrForbidden)
+	claims.Authorities = append(claims.Authorities, string(auth.DeviceRead))
+	held, err := change.CurrentValues(agent)
+	require.NoError(t, err, "control: device:read is what reading them takes")
+	require.Len(t, held, 1)
+
+	api.AgentDecider = refusingDecider{}
+	for _, devices := range [][]string{{"d1"}, {"nope"}} {
+		input.Input.DeviceTokens, input.Input.RequestId = devices, "b2"+devices[0]
+		out, err = r.ProposeBulkChange(agent, input)
+		require.NoError(t, err)
+		require.Equal(t, []string{"TOOL_NOT_ENABLED"}, out.Reasons(), "the refusal says nothing about %v", devices)
+		require.Nil(t, out.Plan())
+		require.Equal(t, string(actiongate.StateRefused), out.Proposal().State())
 	}
 }

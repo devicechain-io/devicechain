@@ -82,6 +82,9 @@ type Ask[T any] struct {
 	TargetCount                    int
 	// Refusals are the area's own reasons to refuse what the policy would allow.
 	Refusals []string
+	// Prepare works out what the ask would do (its plan, its preview) and completes the fields above.
+	// It runs only once the policy allows the ask, so a refused caller learns nothing it could find.
+	Prepare func(ask *Ask[T]) error
 	// Same reports whether an earlier proposal under this RequestId asked for the same thing. Nil
 	// compares the digests; an area whose digest also binds what the platform computed supplies it.
 	Same func(prior *T) bool
@@ -141,6 +144,11 @@ func (b Book[T, P]) Propose(ctx context.Context, proposer Proposer, ask Ask[T]) 
 	dec, err := b.Decider.Actuation(ctx, ActuationRequest{Kind: ask.Kind, Impact: ask.Impact, TargetCount: ask.TargetCount})
 	if err != nil {
 		return nil, DecisionError(err)
+	}
+	if ask.Prepare != nil && dec.Verdict == VerdictApprove {
+		if err := ask.Prepare(&ask); err != nil {
+			return nil, err
+		}
 	}
 	out := &Outcome[T]{Verdict: dec.Verdict, RequiredApprovals: dec.RequiredApprovals,
 		Reasons: PersistedReasons(dec.Reasons), Digest: ask.Digest, TargetCount: ask.TargetCount}

@@ -92,8 +92,12 @@ func narrowInt(v *int64) *int32 {
 	return &n
 }
 
-// CurrentValues is read on demand: only a review page asks for it.
+// CurrentValues is read on demand: only a review page asks for it. What devices hold is read with
+// device:read, whoever may read the proposal: an agent may see its own without it.
 func (r *AgentBulkChangeResolver) CurrentValues(ctx context.Context) ([]*AgentBulkChangeCurrentValueResolver, error) {
+	if err := auth.Authorize(ctx, auth.DeviceRead); err != nil {
+		return nil, err
+	}
 	values, err := r.P.S.GetApi(ctx).ProposalCurrentValues(ctx, &r.P.M)
 	if err != nil {
 		return nil, err
