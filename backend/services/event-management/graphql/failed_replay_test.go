@@ -124,3 +124,68 @@ func TestFailedReplayMutationReportsReleaseLock(t *testing.T) {
 		require.Equal(t, "Failed-event replay is not available in this release; it is planned for a later release.", result.Errors[0].Message)
 	}
 }
+
+func TestFailedEventReplayAvailable(t *testing.T) {
+	api := failedEventsApi(t)
+	ctx := scopedCtx(api, "acme", nil, string(auth.DeviceWrite))
+	claims, _ := auth.ClaimsFromContext(ctx)
+	claims.Subject = "actor"
+	for _, tc := range []struct {
+		name   string
+		replay *processor.FailedReplay
+		on     bool
+		want   string
+	}{
+		{"off", &processor.FailedReplay{}, false, "false"},
+		{"not started", nil, true, "false"},
+		{"unavailable", &processor.FailedReplay{Unavailable: errors.New("short lease")}, true, "false"},
+		{"on", &processor.FailedReplay{}, true, "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			schema := gqlcore.MustParseSchema(SchemaContent, NewSchemaResolver(tc.replay, tc.on))
+			result := schema.Exec(ctx, `{ failedEventReplayAvailable }`, "", nil)
+			require.Empty(t, result.Errors)
+			require.JSONEq(t, `{"failedEventReplayAvailable":`+tc.want+`}`, string(result.Data))
+		})
+	}
+}
+
+func TestFailedEventReplaysListsTheTenantsNewestJobs(t *testing.T) {
+	api := failedEventsApi(t)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}))
+	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	submit := func(tenant, request string, minute int, statuses ...string) string {
+		items := make([]model.ReplayItem, len(statuses))
+		for i, status := range statuses {
+			items[i] = model.ReplayItem{FailureID: "f", Status: status}
+		}
+		id, err := api.SubmitReplay(core.WithTenant(context.Background(), tenant), model.ReplayJob{
+			RequestID: request, Actor: "actor", Selectors: "s", CreatedAt: at.Add(time.Duration(minute) * time.Minute),
+		}, items)
+		require.NoError(t, err)
+		return id
+	}
+	submit("acme", "oldest", 0, model.ReplayReplayed)
+	done := submit("acme", "done", 1, model.ReplayDuplicate, model.ReplayReplayed, model.ReplayReplayed)
+	open := submit("acme", "open", 2, model.ReplayReplayed, model.ReplayPending)
+	submit("foreign", "newest", 3, model.ReplayPending)
+
+	// Replay is off: earlier jobs stay readable.
+	schema := gqlcore.MustParseSchema(SchemaContent, NewSchemaResolver(nil, false))
+	query := `query($limit: Int!) { failedEventReplays(limit: $limit) { id createdAt requestedBy complete counts { status count } } }`
+	ctx := scopedCtx(api, "acme", nil, string(auth.DeviceWrite))
+	claims, _ := auth.ClaimsFromContext(ctx)
+	claims.Subject = "actor"
+	result := schema.Exec(ctx, query, "", map[string]any{"limit": 2})
+	require.Empty(t, result.Errors)
+	require.JSONEq(t, `{"failedEventReplays":[
+		{"id":"`+open+`","createdAt":"2026-12-25T12:02:00Z","requestedBy":"actor","complete":false,
+			"counts":[{"status":"REPLAYED","count":1},{"status":"PENDING","count":1}]},
+		{"id":"`+done+`","createdAt":"2026-12-25T12:01:00Z","requestedBy":"actor","complete":true,
+			"counts":[{"status":"REPLAYED","count":2},{"status":"DUPLICATE","count":1}]}]}`, string(result.Data))
+
+	require.NotEmpty(t, schema.Exec(ctx, query, "", map[string]any{"limit": 51}).Errors)
+	reader := scopedCtx(api, "acme", nil, string(auth.DeviceRead))
+	require.NotEmpty(t, schema.Exec(reader, query, "", map[string]any{"limit": 2}).Errors)
+	require.NotEmpty(t, schema.Exec(reader, `{ failedEventReplayAvailable }`, "", nil).Errors)
+}
