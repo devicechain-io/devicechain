@@ -280,7 +280,8 @@ func classifyWriters(instance, configSecret, self string, catalogue *releasecata
 	shared := func(name string) bool {
 		return name != "" && (name == configSecret || name == configName || strings.HasPrefix(name, configName+"-mount-"))
 	}
-	for _, area := range []string{controljournal.DeviceManagement, controljournal.CommandDelivery, controljournal.UserManagement} {
+	for _, area := range []string{controljournal.DeviceManagement, controljournal.CommandDelivery, controljournal.UserManagement,
+		controljournal.UpdateManagement} {
 		owner := func(i int) bool {
 			p := pods[i]
 			if p.Metadata.Labels["devicechain.io/instance"] == instance && p.Metadata.Labels["devicechain.io/functional-area"] == area {

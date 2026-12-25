@@ -146,7 +146,8 @@ func TestReadinessObservesOldWriterAlongsideCompatiblePod(t *testing.T) {
 				controljournal.CommandDelivery:  {{Name: "cd-new", IP: "127.0.0.3", UID: "http://127.0.0.3:8080/graphql", ExpectedArea: true, Trusted: true}},
 			}, nil
 		}, endpoint, endpoint)
-		want := (Census{}).RouteBlockers("acme")
+		// An owner answered, so update-management's silence shows only as its missing manifest part.
+		want := (Census{Evidence: map[string]controljournal.ReadinessEvidence{controljournal.DeviceManagement: {}}}).ReadinessBlockers("acme")
 		if plant == "old" {
 			want = append([]controljournal.ReadinessBlocker{{Area: controljournal.DeviceManagement, Code: "LIVE_OLD_WRITER", Subject: "dm-old"}}, want...)
 		}

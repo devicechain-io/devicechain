@@ -24,6 +24,7 @@ var routeCosts = map[string]string{
 	"HTTP_PULL":                "devices can no longer pull commands over HTTP, and their acknowledgements are refused",
 	"DESIRED_CONFIGURATION":    "desired configuration is no longer pushed to devices",
 	"MQTT5":                    "MQTT 5 device connections stop",
+	"OTA":                      "firmware updates and downloads are refused",
 }
 
 const (
@@ -34,7 +35,7 @@ const (
 )
 
 // Device-management first: it holds the one hard refusal.
-var routeOwners = []string{cj.DeviceManagement, cj.CommandDelivery}
+var routeOwners = []string{cj.DeviceManagement, cj.CommandDelivery, cj.UpdateManagement}
 
 type ownedRoute struct {
 	owner string

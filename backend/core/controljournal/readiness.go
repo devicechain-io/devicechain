@@ -148,7 +148,7 @@ func (e ReadinessEvidence) WriterBlocker(area string) string {
 		return "WRITER_ENFORCEMENT_UNAVAILABLE"
 	}
 	switch area {
-	case DeviceManagement:
+	case DeviceManagement, UpdateManagement:
 	case CommandDelivery:
 		// Only MQTT sends under a hold. The route manifest requires every other
 		// transport excluded for the tenant, so none of them has to be capable.

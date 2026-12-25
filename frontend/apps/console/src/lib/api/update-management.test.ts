@@ -37,7 +37,7 @@ describe('update-management documents', () => {
 
   // Served only to device-management's service token, never to a person: the console has no
   // reason to select it. Listed by name so a new root field cannot slip past unselected.
-  const SERVICE_ONLY = new Set(['otaAssignmentEligibility', 'otaFleetReceipt', 'otaFleetAttemptStatus', 'otaFleetHandoff', 'otaFleetUnitClose', 'otaFleetUnitRelease']);
+  const SERVICE_ONLY = new Set(['controlAdmissionReadinessEvidence', 'controlFirmwareRoute', 'otaAssignmentEligibility', 'otaFleetReceipt', 'otaFleetAttemptStatus', 'otaFleetHandoff', 'otaFleetUnitClose', 'otaFleetUnitRelease']);
 
   it('excludes only service-only fields the schema still serves', () => {
     for (const field of SERVICE_ONLY) expect([...rootFields('Query'), ...rootFields('Mutation')]).toContain(field);
