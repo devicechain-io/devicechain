@@ -269,6 +269,16 @@ class Drill:
             row[name] = [*row.get(name, []), got.count(token), *self.status(tenant, token)]
         print("delivered", step, json.dumps(row), flush=True)
 
+    def evidence_slots(self):
+        """Print how often device-management had no slot for a read. Each time may delay a send until the next sweep.
+
+        A send does not wait for a slot, and dc_command_evidence_slot_total counts only reads that do.
+        """
+        for pod in self.cluster.obj("get", "pod", "-l", "devicechain.io/functional-area=" + DM)["items"]:
+            name = pod["metadata"]["name"]
+            print(name, "evidence reads without a slot:",
+                  self.cluster.k("logs", name).count(b"command evidence reader is at capacity"), flush=True)
+
     def owners(self, tenant):
         row = {}
         for area in (DM, CD):
@@ -393,6 +403,7 @@ class Drill:
             self.request("returnTenantControlToShadow")
             self.doc["returned"] = self.settled("SHADOW")
             self.deliver("returned", EAST)
+            self.evidence_slots()
             self.judged("returned", "isolation", "delivery")
             self.tick("return")
 
