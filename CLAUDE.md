@@ -156,6 +156,12 @@ hack/                         license headers, dev scripts, and the VALIDATION R
                               run's function, and `selftest` with no cluster. Run it on every release
                               candidate and whenever share links, the viewer, nginx.conf or the ingress
                               change).
+                              `replay-rig.sh` (failed-event replay on its own kind cluster: dcctl switches
+                              it on, a device's own MQTT reading fails, is replayed once and then as a
+                              duplicate, replay goes off and on again and refuses the older failure, and
+                              deleting the tenant leaves no row; each check is shown red on a planted
+                              defect, and `selftest` needs no cluster. Run it on every release candidate
+                              and whenever replay, its switch or the failure archive change).
                               `unit-swap-rig.sh` (device replacement on its own kind cluster, from a
                               patched copy of the tree with the feature switched on: a queued and an
                               unanswered command, a campaign element, an open firmware assignment and an

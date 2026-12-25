@@ -731,6 +731,10 @@ jobs:
       - name: sharelink-rig self-test
         run: hack/sharelink-rig.sh selftest
 
+      # The failed-event replay rig's judges against recorded evidence. Needs no cluster.
+      - name: replay-rig self-test
+        run: hack/replay-rig.sh selftest
+
       # The device replacement rig's judges against recorded evidence, plus a check that its switch-on
       # and each planted source defect still apply exactly once to this tree. Needs no cluster.
       - name: unit-swap-rig self-test
