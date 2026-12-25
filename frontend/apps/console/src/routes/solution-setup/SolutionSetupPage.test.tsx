@@ -126,6 +126,24 @@ describe('setting up a solution', () => {
     expect(seen).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['while it was compiled', 'while the ID was checked'])('drops a plan whose recipe was edited %s', async (when) => {
+    let answer = () => {};
+    const late = (value: unknown) => new Promise((resolve) => { answer = () => resolve(value); });
+    if (when === 'while it was compiled') h.compile.mockReturnValueOnce(late({ deviceBundleJson: bundle, checks, diagnostics: [] }));
+    else h.type.mockReturnValueOnce(late(null));
+    page();
+    press('Cold room');
+    press('Test and review');
+    await waitFor(() => expect(when === 'while it was compiled' ? h.compile : h.type).toHaveBeenCalled());
+    press('Remove alarm 1');
+    await act(async () => answer());
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Test and review' }).disabled).toBe(false));
+    expect(screen.queryByRole('button', { name: 'Approve and create' })).toBeNull();
+    press('Test and review');
+    await screen.findByRole('button', { name: 'Approve and create' });
+    expect(JSON.parse(h.compile.mock.calls[1][0]).alarms).toHaveLength(1);
+  });
+
   it('refuses to create when an alarm failed its test', async () => {
     h.compile.mockResolvedValue({ deviceBundleJson: bundle, checks: [{ ...checks[0], passed: false }], diagnostics: [] });
     await toReview();

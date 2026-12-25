@@ -30,10 +30,17 @@ import { PlanReview } from './PlanReview';
 import { dashboardText, recipeDashboard, templateRecipe, TEMPLATES, type Recipe } from './recipe';
 import { RecipeForm } from './RecipeForm';
 
-/** A plan that was tested and is on screen, not approved yet. */
-interface Proposal {
-  plan: ApprovedPlan;
+/**
+ * What testing one exact recipe answered. It counts only while that recipe object is still the one in
+ * the form: every edit makes a new one, so an answer that arrives late belongs to nothing.
+ */
+interface Tested {
+  recipe: Recipe;
+  diagnostics: readonly SolutionDiagnostic[];
   checks: readonly SolutionCheck[];
+  /** Set when it can be approved. */
+  plan?: ApprovedPlan;
+  idTaken?: boolean;
 }
 
 export default function SolutionSetupPage() {
@@ -54,19 +61,23 @@ export default function SolutionSetupPage() {
 function Setup({ storageKey }: { storageKey: string }) {
   const { t } = useTranslation(['solutionSetup', 'common']);
   const [setup, setSetup] = useState<SavedSetup | null>(() => loadSetup(storageKey));
-  const [proposal, setProposal] = useState<Proposal | null>(null);
-  const [diagnostics, setDiagnostics] = useState<readonly SolutionDiagnostic[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [answered, setAnswered] = useState<Tested | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [drafted, setDrafted] = useState(false);
   const offersAi = useFunctionalAreaStatus('ai-inference') !== 'absent';
   const numbers = useNumberValidity();
 
+  const tested = answered && answered.recipe === setup?.recipe ? answered : null;
+  const plan = tested?.plan;
+  const diagnostics = tested?.diagnostics ?? [];
+  const error = failure ?? (tested?.idTaken ? t('idInUse', { id: tested.recipe.token }) : null);
+
   // The buttons are below a long form, so what replaces it, and what must be fixed, is brought into view.
   const top = useRef<HTMLDivElement>(null);
-  const view = !setup ? 'choose' : setup.approved ? 'create' : proposal ? 'review' : 'form';
+  const view = !setup ? 'choose' : setup.approved ? 'create' : plan ? 'review' : 'form';
   const shownView = useRef(view);
-  const attention = error ?? (diagnostics.length > 0 ? diagnostics : null);
+  const attention = error ?? (diagnostics.length > 0 ? tested : null);
   useEffect(() => {
     if (shownView.current === view && !attention) return;
     shownView.current = view;
@@ -80,17 +91,15 @@ function Setup({ storageKey }: { storageKey: string }) {
   };
   const edit = (recipe: Recipe) => {
     keep({ recipe });
-    setProposal(null); // What was tested is no longer what would be created.
-    setDiagnostics([]);
-    setError(null);
+    setFailure(null);
   };
   const run = async (work: () => Promise<void>) => {
     setBusy(true);
-    setError(null);
+    setFailure(null);
     try {
       await work();
     } catch (err) {
-      setError(
+      setFailure(
         setupNotServedYet(err) ? t('stillUpgrading')
           : err instanceof IdTakenError ? t('idInUse', { id: err.message })
           : err instanceof DashboardDiffersError ? t('dashboardDiffers', { id: err.message })
@@ -102,25 +111,20 @@ function Setup({ storageKey }: { storageKey: string }) {
   };
 
   const review = (recipe: Recipe) => run(async () => {
-    const result = await compileSolution(JSON.stringify(recipe));
-    setDiagnostics(result.diagnostics);
-    if (!result.deviceBundleJson) return;
-    if (await idInUse(recipe.token)) {
-      setError(t('idInUse', { id: recipe.token }));
-      return;
+    const { diagnostics, checks, deviceBundleJson } = await compileSolution(JSON.stringify(recipe));
+    if (!deviceBundleJson) setAnswered({ recipe, diagnostics, checks });
+    else if (await idInUse(recipe.token)) setAnswered({ recipe, diagnostics, checks, idTaken: true });
+    else {
+      const definition = dashboardText(recipeDashboard(recipe, t));
+      setAnswered({ recipe, diagnostics, checks, plan: approve(recipe.token, recipe.name, recipe.description ?? '', deviceBundleJson, definition) });
     }
-    const definition = dashboardText(recipeDashboard(recipe, t));
-    setProposal({
-      plan: approve(recipe.token, recipe.name, recipe.description ?? '', result.deviceBundleJson, definition),
-      checks: result.checks,
-    });
   });
 
-  const create = (recipe: Recipe, plan: ApprovedPlan) => run(async () => {
-    keep({ recipe, approved: plan });
-    setProposal(null);
+  const create = (recipe: Recipe, approved: ApprovedPlan) => run(async () => {
+    keep({ recipe, approved });
+    setAnswered(null);
     try {
-      await createSolution(plan, (approved) => keep({ recipe, approved }));
+      await createSolution(approved, (progress) => keep({ recipe, approved: progress }));
     } catch (err) {
       if (err instanceof IdTakenError) keep({ recipe }); // Back to the form: finishing could never succeed.
       throw err;
@@ -161,17 +165,17 @@ function Setup({ storageKey }: { storageKey: string }) {
       </div>
     );
   }
-  if (proposal) {
-    const failed = proposal.checks.some((c) => !c.passed);
+  if (tested && plan) {
+    const failed = tested.checks.some((c) => !c.passed);
     return (
       <div ref={top} tabIndex={-1} className={body}>
         {banner}
-        <PlanReview recipe={recipe} plan={proposal.plan} checks={proposal.checks} />
+        <PlanReview recipe={recipe} plan={plan} checks={tested.checks} />
         <div className="flex flex-wrap items-center gap-2">
-          <Button loading={busy} disabled={failed} disabledReason={failed ? t('checkFailed') : null} onClick={() => void create(recipe, proposal.plan)}>
+          <Button loading={busy} disabled={failed} disabledReason={failed ? t('checkFailed') : null} onClick={() => void create(recipe, plan)}>
             {t('approveAndCreate')}
           </Button>
-          <Button variant="outline" disabled={busy} onClick={() => setProposal(null)}>{t('back')}</Button>
+          <Button variant="outline" disabled={busy} onClick={() => setAnswered(null)}>{t('back')}</Button>
           <p className="text-sm text-muted-foreground">{t('draftNote')}</p>
         </div>
       </div>
