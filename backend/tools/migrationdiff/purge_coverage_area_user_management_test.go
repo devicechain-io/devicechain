@@ -7,6 +7,7 @@ var purgeCoverageUserManagement = purgeCoverageArea{
 	seeds: []seededLocation{
 		{"user-management.iam_agent_policies", `"user-management".iam_agent_policies`, "tenant_id = ?", 1},
 		{"user-management.iam_control_shadow_receipts", `"user-management".iam_control_shadow_receipts`, "tenant_id = ?", 1},
+		{"user-management.iam_control_return_confirmations", `"user-management".iam_control_return_confirmations`, "tenant_id = ?", 1},
 		{"user-management.iam_control_activation_returns", `"user-management".iam_control_activation_returns`, "tenant_id = ?", 1},
 		{"user-management.iam_control_delivery_recovery", `"user-management".iam_control_delivery_recovery`, "tenant_id = ?", 1},
 		{"user-management.iam_control_placement_intervals", `"user-management".iam_control_placement_intervals`, "tenant_id = ?", 1},

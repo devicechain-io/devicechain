@@ -128,7 +128,10 @@ func (api *Api) readCommandActivation(db *gorm.DB, delivery bool) (control.Activ
 		}
 		db = db.WithContext(tenantWideReadContext(bound))
 	}
-	if err := api.checkRelease(db, tenant, policy, false, control.Enforced && !delivery); err != nil {
+	// A tenant whose return to SHADOW is released has no signed placement any more.
+	// Like one that never enforced, it sends from wherever its rows are.
+	unplaced := policy.Effective == control.ModeShadow
+	if err := api.checkRelease(db, tenant, policy, false, unplaced || control.Enforced && !delivery); err != nil {
 		return active, err
 	}
 	if result.RowsAffected == 0 {

@@ -158,12 +158,14 @@ type AbortTransport interface {
 }
 
 // Owners is the coordinator's owner transport. Registered reads CD's
-// registry under a WRITERS_IDLE read-back of the supplied proof.
+// registry under a WRITERS_IDLE read-back of the supplied proof. Claims reads
+// the claims that a return to SHADOW stops applying.
 type Owners struct {
 	Capabilities Capabilities
 	Abort        AbortTransport
 	Collect      Collect
 	Registered   func(context.Context, Census, cj.ActivationProof) ([]cj.ShadowBoot, error)
+	Claims       func(context.Context, Census, cj.ClaimsLook) (cj.ClaimsSeen, error)
 	Routes       RouteControls
 }
 
