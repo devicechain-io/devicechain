@@ -330,53 +330,104 @@ func (c *Checker) TokenIncarnationOpened(ctx context.Context, tenant, deviceToke
 // timezoneAttribute is the attribute that names a device's or an area's IANA time zone.
 const timezoneAttribute = "timezone"
 
-const entityTimezone = `query($entityType: String!, $entity: String!, $keys: [String!]!) {
-  entityAttributes(criteria: {pageNumber: 1, pageSize: 10, entityType: $entityType, entity: $entity, attrKeys: $keys}) { results { scope value } }
-}`
+// timezoneBatch is how many entities one request names (the caller asks for at most that many devices).
+const timezoneBatch = 100
 
 var _ model.TimezoneLookup = (*Checker)(nil)
 
-// DeviceTimezone implements model.TimezoneLookup: the timezone attribute of the device, else of the
-// first area (by token) that has one, else "". Only values the platform sets count, SERVER before
+// DeviceTimezones implements model.TimezoneLookup: the timezone attribute of each device, else of the
+// first of its areas (by token) that has one. Only values the platform sets count, SERVER before
 // SHARED; one the device reports about itself does not decide when it is updated.
-func (c *Checker) DeviceTimezone(ctx context.Context, tenant, deviceToken string, anchors []string) (string, error) {
-	zone, err := c.timezoneOf(ctx, tenant, "device", deviceToken)
-	if err != nil || zone != "" {
-		return zone, err
+func (c *Checker) DeviceTimezones(ctx context.Context, tenant string, deviceTokens []string) (map[string]string, error) {
+	zones, err := c.timezonesOf(ctx, tenant, "device", deviceTokens)
+	if err != nil {
+		return nil, err
 	}
-	for _, anchor := range slices.Sorted(slices.Values(anchors)) {
-		area, ok := strings.CutPrefix(anchor, "area:")
-		if !ok {
-			continue
-		}
-		if zone, err = c.timezoneOf(ctx, tenant, "area", area); err != nil || zone != "" {
-			return zone, err
+	rest := slices.DeleteFunc(slices.Clone(deviceTokens), func(d string) bool { return zones[d] != "" })
+	if len(rest) == 0 {
+		return zones, nil
+	}
+	var out struct {
+		DeviceScopeAnchors *[]struct {
+			DeviceToken string   `json:"deviceToken"`
+			Anchors     []string `json:"anchors"`
+		} `json:"deviceScopeAnchors"`
+	}
+	if err := c.client.Query(ctx, c.url, tenant, deviceAnchors, map[string]any{"tokens": rest}, &out); err != nil {
+		return nil, fmt.Errorf("device-management area lookup: %w", err)
+	}
+	if out.DeviceScopeAnchors == nil {
+		return nil, errors.New("device-management area lookup: the answer carries no anchors")
+	}
+	areas := map[string][]string{}
+	var all []string
+	for _, a := range *out.DeviceScopeAnchors {
+		for _, anchor := range slices.Sorted(slices.Values(a.Anchors)) {
+			if area, ok := strings.CutPrefix(anchor, "area:"); ok {
+				areas[a.DeviceToken] = append(areas[a.DeviceToken], area)
+				all = append(all, area)
+			}
 		}
 	}
-	return "", nil
+	slices.Sort(all)
+	areaZones, err := c.timezonesOf(ctx, tenant, "area", slices.Compact(all))
+	if err != nil {
+		return nil, err
+	}
+	for device, own := range areas {
+		for _, area := range own {
+			if zones[device] == "" && areaZones[area] != "" {
+				zones[device] = areaZones[area]
+			}
+		}
+	}
+	return zones, nil
 }
 
-func (c *Checker) timezoneOf(ctx context.Context, tenant, entityType, entity string) (string, error) {
-	var out struct {
-		EntityAttributes *struct {
+const deviceAnchors = `query($tokens: [String!]!) { deviceScopeAnchors(deviceTokens: $tokens) { deviceToken anchors } }`
+
+// timezoneQuery reads one entity per alias: e0 for the variable $e0, and so on. entityAttributes takes
+// a single entity, and without one it answers with every entity of the tenant.
+func timezoneQuery(n int) string {
+	var vars, fields strings.Builder
+	for i := range n {
+		fmt.Fprintf(&vars, ", $e%d: String!", i)
+		fmt.Fprintf(&fields, "\n  e%d: entityAttributes(criteria: {pageNumber: 1, pageSize: 10, entityType: $type, entity: $e%d, attrKeys: $keys}) { results { scope value } }", i, i)
+	}
+	return "query($type: String!, $keys: [String!]!" + vars.String() + ") {" + fields.String() + "\n}"
+}
+
+func (c *Checker) timezonesOf(ctx context.Context, tenant, entityType string, entities []string) (map[string]string, error) {
+	zones := map[string]string{}
+	for chunk := range slices.Chunk(entities, timezoneBatch) {
+		vars := map[string]any{"type": entityType, "keys": []string{timezoneAttribute}}
+		for i, entity := range chunk {
+			vars[fmt.Sprintf("e%d", i)] = entity
+		}
+		out := map[string]*struct {
 			Results []struct {
 				Scope string  `json:"scope"`
 				Value *string `json:"value"`
 			} `json:"results"`
-		} `json:"entityAttributes"`
-	}
-	if err := c.client.Query(ctx, c.url, tenant, entityTimezone, map[string]any{
-		"entityType": entityType, "entity": entity, "keys": []string{timezoneAttribute}}, &out); err != nil {
-		return "", fmt.Errorf("device-management time zone lookup: %w", err)
-	}
-	if out.EntityAttributes == nil {
-		return "", errors.New("device-management time zone lookup: the answer carries no attributes")
-	}
-	byScope := map[string]string{}
-	for _, a := range out.EntityAttributes.Results {
-		if a.Value != nil {
-			byScope[a.Scope] = strings.TrimSpace(*a.Value)
+		}{}
+		if err := c.client.Query(ctx, c.url, tenant, timezoneQuery(len(chunk)), vars, &out); err != nil {
+			return nil, fmt.Errorf("device-management time zone lookup: %w", err)
+		}
+		for i, entity := range chunk {
+			answer := out[fmt.Sprintf("e%d", i)]
+			if answer == nil {
+				return nil, errors.New("device-management time zone lookup: the answer carries no attributes")
+			}
+			byScope := map[string]string{}
+			for _, a := range answer.Results {
+				if a.Value != nil {
+					byScope[a.Scope] = strings.TrimSpace(*a.Value)
+				}
+			}
+			if zone := cmp.Or(byScope["SERVER"], byScope["SHARED"]); zone != "" {
+				zones[entity] = zone
+			}
 		}
 	}
-	return cmp.Or(byScope["SERVER"], byScope["SHARED"]), nil
+	return zones, nil
 }

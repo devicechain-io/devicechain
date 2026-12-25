@@ -780,12 +780,8 @@ func (api *Api) assignInTx(ctx context.Context, tx *gorm.DB, deviceToken string,
 		asg.SignatureId = sql.NullInt64{Int64: int64(pin.Signature.ID), Valid: true}
 	}
 	if window != nil {
-		s, err := window.schedule(window.Timezone)
-		if err != nil {
-			return nil, err
-		}
 		asg.InstallWindow = safetyJSON(window)
-		asg.WindowDueAt = sql.NullTime{Time: s.Next(now).End.UTC(), Valid: true}
+		asg.WindowDueAt = sql.NullTime{Time: dueAfterLease(now), Valid: true}
 	}
 	asg.UnitGeneration = facts.unitGeneration()
 	insert := tx
@@ -1061,21 +1057,22 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, 
 			KeyID:     v.Pin.Signer.KeyId, Algorithm: alg,
 		}
 	}
-	body, err := ota.EncodeUpdateAssignment(v.Attempt.Token, v.Assignment.Token, v.Assignment.Component, trust, sig, ota.AssignmentArtifact{
-		Version: v.Artifact.Version, Digest: v.Artifact.Digest, Size: v.Artifact.SizeBytes, RequiresReboot: v.Attempt.RequiresReboot,
-	})
+	frame := func(opening *InstallOpening) ([]byte, error) {
+		var w *ota.InstallWindow
+		if opening != nil {
+			w = &ota.InstallWindow{Opens: opening.Start, Closes: opening.End}
+		}
+		return ota.EncodeUpdateAssignment(v.Attempt.Token, v.Assignment.Token, v.Assignment.Component, trust, sig, ota.AssignmentArtifact{
+			Version: v.Artifact.Version, Digest: v.Artifact.Digest, Size: v.Artifact.SizeBytes, RequiresReboot: v.Attempt.RequiresReboot,
+		}, w)
+	}
+	opening, err := api.sendableOpening(ctx, v)
 	if err != nil {
+		return err
+	}
+	if _, err := frame(opening); err != nil {
 		log.Error().Err(err).Str("assignment", v.Assignment.Token).Msg("An update assignment could not be framed; it is not delivered.")
 		return nil
-	}
-	window, offer, err := api.windowMessage(v)
-	if err != nil {
-		api.Undelivered.Add(1)
-		log.Error().Err(err).Str("assignment", v.Assignment.Token).Msg("An update assignment's maintenance window cannot be read; it is not delivered.")
-		return nil
-	}
-	if !offer {
-		return nil // AdvanceWindows offers it when the window opens
 	}
 	// Shared by the post-commit path and every sync answer.
 	if err := api.admitUpdate(ctx, v.Assignment.DeviceToken, v.Artifact.Token); err != nil {
@@ -1087,11 +1084,19 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, 
 		if err := api.checkPublicationUnit(ctx, v.Assignment); err != nil {
 			return notIssued(err)
 		}
-		// The window goes first: an assignment without it would be installed at once.
-		if window != nil {
-			if err := api.publishWindow(ctx, v, window); err != nil {
-				return err
-			}
+		// Asked again after every wait: the window may have closed or the rollout stopped meanwhile.
+		opening, err := api.sendableOpening(ctx, v)
+		if err != nil {
+			return notIssued(err)
+		}
+		body, err := frame(opening)
+		if err != nil {
+			return notIssued(err)
+		}
+		if opening != nil && v.Attempt.State == string(ota.StateQueued) {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, opening.End.Sub(api.now())) // the writer waits too
+			defer cancel()
 		}
 		return api.publish(ctx, v.Assignment.DeviceToken, body, "update.assignment")
 	})
@@ -1099,15 +1104,6 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, 
 		api.Undelivered.Add(1)
 	}
 	return err
-}
-
-// publishWindow sends the opening an update may begin to install in. That lets a device which holds a
-// verified image install it, so it is admitted on its own, as the assignment is.
-func (api *Api) publishWindow(ctx context.Context, v *UpdateAssignmentView, body []byte) error {
-	if err := api.admitUpdate(ctx, v.Assignment.DeviceToken, v.Artifact.Token); err != nil {
-		return notIssued(err)
-	}
-	return api.publish(ctx, v.Assignment.DeviceToken, body, "update.window")
 }
 
 func (api *Api) checkPublicationUnit(ctx context.Context, asg UpdateAssignment) error {
@@ -1405,7 +1401,7 @@ func (api *Api) publishSyncAnswer(ctx context.Context, deviceToken string, views
 		} else {
 			err = api.publishAssignment(ctx, v, v.issuerScope)
 		}
-		if err != nil && retryPublish {
+		if err != nil && retryPublish && !errors.Is(err, errOfferHeld) {
 			failed = err
 		}
 	}

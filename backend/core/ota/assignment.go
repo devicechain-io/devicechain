@@ -25,7 +25,6 @@ import (
 //	up    {"v":1,"kind":"download.request","assignmentId":"…"}
 //	down  {"v":1,"kind":"download.grant","assignmentId":"…","url":"https://…?cap=…","expiresAt":"…"}
 //	down  {"v":1,"kind":"update.cancel","attemptId":"…","assignmentId":"…"}
-//	down  {"v":1,"kind":"update.window","attemptId":"…","assignmentId":"…","opensAt":"…","closesAt":"…"}
 //
 // 🔴 A DOWNLOAD GRANT IS A CAPABILITY, NOT A CREDENTIAL. The url names one artifact for one
 // device under one assignment and stops working at expiresAt; a device that wants more time asks
@@ -35,18 +34,17 @@ import (
 // operator cancelled it, or a device that asked for a download grant named an assignment that is
 // no longer current. A device that has not begun to install answers with ABANDONED.
 //
-// update.window says when the device may BEGIN to install an assignment: from opensAt until
-// closesAt, exclusive. It limits only that step. A device downloads and verifies outside the window,
-// then waits; an install begun inside it runs to its end. The platform sends it before the
-// assignment it belongs to and again for each later window, and the newest replaces the one before.
-// It is a kind of its own, not fields of update.assignment, because a device drops a kind it does not
-// know but refuses an assignment with a field it does not know.
+// An assignment with a maintenance window also carries "opensAt" and "closesAt": the device may BEGIN
+// to install from opensAt until closesAt, exclusive. They limit only that step: a device downloads and
+// verifies outside the window, then waits, and an install begun inside it runs to its end. A device
+// begins only on bounds the platform sent during that same opening, so at opensAt it sends a sync and
+// waits for the answer. Without that a device that lost its link would install an update that was
+// cancelled meanwhile. An assignment without bounds does not remove bounds the device already has.
 const (
 	KindDownloadRequest  = "download.request"
 	KindUpdateAssignment = "update.assignment"
 	KindDownloadGrant    = "download.grant"
 	KindUpdateCancel     = "update.cancel"
-	KindUpdateWindow     = "update.window"
 
 	// TrustUnverified: the platform checked that the bytes are the bytes that were declared, and
 	// did not authenticate who produced them. It carries no signature fields.
@@ -117,6 +115,31 @@ type UpdateAssignment struct {
 	Signature string `json:"signature,omitempty"`
 	KeyID     string `json:"keyId,omitempty"`
 	Algorithm string `json:"algorithm,omitempty"`
+	// OpensAt and ClosesAt (RFC 3339) are both present or both absent: see Window.
+	OpensAt  string `json:"opensAt,omitempty"`
+	ClosesAt string `json:"closesAt,omitempty"`
+}
+
+// InstallWindow is the opening a device may begin to install in: from Opens until Closes, exclusive.
+type InstallWindow struct{ Opens, Closes time.Time }
+
+// Window parses opensAt and closesAt, nil when the assignment has none.
+func (u UpdateAssignment) Window() (*InstallWindow, error) {
+	if u.OpensAt == "" && u.ClosesAt == "" {
+		return nil, nil
+	}
+	opens, err := time.Parse(time.RFC3339, u.OpensAt)
+	if err != nil {
+		return nil, fmt.Errorf("ota: opensAt must be an RFC 3339 timestamp: %w", err)
+	}
+	closes, err := time.Parse(time.RFC3339, u.ClosesAt)
+	if err != nil {
+		return nil, fmt.Errorf("ota: closesAt must be an RFC 3339 timestamp: %w", err)
+	}
+	if !closes.After(opens) {
+		return nil, fmt.Errorf("ota: closesAt must be after opensAt")
+	}
+	return &InstallWindow{Opens: opens.UTC(), Closes: closes.UTC()}, nil
 }
 
 // AssignmentSignature is the signature block of a SIGNED assignment.
@@ -203,7 +226,8 @@ func (u UpdateAssignment) Validate() error {
 	if a.Size < 1 {
 		return fmt.Errorf("ota: artifact.size must be at least 1")
 	}
-	return nil
+	_, err := u.Window()
+	return err
 }
 
 // DownloadGrant is the platform's answer to a download.request.
@@ -275,48 +299,6 @@ func (c UpdateCancel) Validate() error {
 	return checkID("assignmentId", c.AssignmentID)
 }
 
-// UpdateWindow tells the device when it may begin to install an assignment.
-type UpdateWindow struct {
-	V            int    `json:"v"`
-	Kind         string `json:"kind"`
-	AttemptID    string `json:"attemptId"`
-	AssignmentID string `json:"assignmentId"`
-	OpensAt      string `json:"opensAt"`
-	ClosesAt     string `json:"closesAt"`
-}
-
-// Validate checks an update.window against the wire grammar.
-func (w UpdateWindow) Validate() error {
-	if w.V != ReportVersion {
-		return fmt.Errorf("ota: unsupported message version %d (want %d)", w.V, ReportVersion)
-	}
-	if w.Kind != KindUpdateWindow {
-		return fmt.Errorf("ota: unknown message kind %q", w.Kind)
-	}
-	if err := checkID("attemptId", w.AttemptID); err != nil {
-		return err
-	}
-	if err := checkID("assignmentId", w.AssignmentID); err != nil {
-		return err
-	}
-	_, _, err := w.Bounds()
-	return err
-}
-
-// Bounds parses opensAt and closesAt, RFC 3339 timestamps of which the second is the later.
-func (w UpdateWindow) Bounds() (opens, closes time.Time, err error) {
-	if opens, err = time.Parse(time.RFC3339, w.OpensAt); err != nil {
-		return time.Time{}, time.Time{}, fmt.Errorf("ota: opensAt must be an RFC 3339 timestamp: %w", err)
-	}
-	if closes, err = time.Parse(time.RFC3339, w.ClosesAt); err != nil {
-		return time.Time{}, time.Time{}, fmt.Errorf("ota: closesAt must be an RFC 3339 timestamp: %w", err)
-	}
-	if !closes.After(opens) {
-		return time.Time{}, time.Time{}, fmt.Errorf("ota: closesAt must be after opensAt")
-	}
-	return opens.UTC(), closes.UTC(), nil
-}
-
 func checkID(name, v string) error {
 	if err := checkLen(name, v, maxIDLen); err != nil {
 		return err
@@ -328,12 +310,16 @@ func checkID(name, v string) error {
 }
 
 // EncodeUpdateAssignment builds the down message that hands a device an update.
-// trust is TrustUnverified (sig must be nil) or TrustSigned (sig is required).
-func EncodeUpdateAssignment(attemptID, assignmentID, component, trust string, sig *AssignmentSignature, a AssignmentArtifact) ([]byte, error) {
+// trust is TrustUnverified (sig must be nil) or TrustSigned (sig is required). w is nil for an update
+// that may be installed at any time.
+func EncodeUpdateAssignment(attemptID, assignmentID, component, trust string, sig *AssignmentSignature, a AssignmentArtifact, w *InstallWindow) ([]byte, error) {
 	m := UpdateAssignment{V: ReportVersion, Kind: KindUpdateAssignment, AttemptID: attemptID,
 		AssignmentID: assignmentID, Component: component, Trust: trust, Artifact: a}
 	if sig != nil {
 		m.Signature, m.KeyID, m.Algorithm = sig.Signature, sig.KeyID, sig.Algorithm
+	}
+	if w != nil {
+		m.OpensAt, m.ClosesAt = w.Opens.UTC().Format(time.RFC3339), w.Closes.UTC().Format(time.RFC3339)
 	}
 	if err := m.Validate(); err != nil {
 		return nil, err
@@ -361,16 +347,6 @@ func EncodeUpdateCancel(attemptID, assignmentID string) ([]byte, error) {
 	return encodeBounded(m)
 }
 
-// EncodeUpdateWindow builds the down message that says when an assignment may be installed.
-func EncodeUpdateWindow(attemptID, assignmentID string, opens, closes time.Time) ([]byte, error) {
-	m := UpdateWindow{V: ReportVersion, Kind: KindUpdateWindow, AttemptID: attemptID, AssignmentID: assignmentID,
-		OpensAt: opens.UTC().Format(time.RFC3339), ClosesAt: closes.UTC().Format(time.RFC3339)}
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return encodeBounded(m)
-}
-
 func encodeBounded(v any) ([]byte, error) {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -389,7 +365,6 @@ type DesiredMessage struct {
 	Assignment *UpdateAssignment
 	Grant      *DownloadGrant
 	Cancel     *UpdateCancel
-	Window     *UpdateWindow
 }
 
 // DecodeDesiredUpdate parses and validates a down message of the update family. A kind outside
@@ -431,15 +406,6 @@ func DecodeDesiredUpdate(b []byte) (DesiredMessage, error) {
 			return DesiredMessage{}, err
 		}
 		return DesiredMessage{Kind: kind, Cancel: &m}, nil
-	case KindUpdateWindow:
-		var m UpdateWindow
-		if err := strictDecode(b, &m); err != nil {
-			return DesiredMessage{}, err
-		}
-		if err := m.Validate(); err != nil {
-			return DesiredMessage{}, err
-		}
-		return DesiredMessage{Kind: kind, Window: &m}, nil
 	default:
 		return DesiredMessage{}, fmt.Errorf("ota: unknown message kind %q", kind)
 	}

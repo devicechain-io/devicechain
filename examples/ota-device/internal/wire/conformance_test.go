@@ -81,16 +81,18 @@ func TestDesiredFixturesDecode(t *testing.T) {
 			assert.Equal(t, want.Assignment.Artifact.Version, got.Assignment.Artifact.Version)
 			assert.Equal(t, want.Assignment.Signature, got.Assignment.Signature)
 			assert.Equal(t, want.Assignment.KeyID, got.Assignment.KeyID)
+			window, err := got.Assignment.Window()
+			require.NoError(t, err)
+			wantWindow, err := want.Assignment.Window()
+			require.NoError(t, err)
+			require.Equal(t, wantWindow == nil, window == nil)
+			if window != nil {
+				assert.Equal(t, *wantWindow, ota.InstallWindow(*window))
+			}
 		case wire.KindGrant:
 			assert.Equal(t, want.Grant.URL, got.Grant.URL)
 		case wire.KindCancel:
 			assert.Equal(t, want.Cancel.AssignmentID, got.Cancel.AssignmentID)
-		case wire.KindWindow:
-			opens, closes, err := got.Window.Bounds()
-			require.NoError(t, err)
-			wantOpens, wantCloses, err := want.Window.Bounds()
-			require.NoError(t, err)
-			assert.True(t, opens.Equal(wantOpens) && closes.Equal(wantCloses))
 		}
 	}
 	got, err := wire.DecodeDesired(read(t, files(t, "config/desired/config-revision.json")[0]))
@@ -101,6 +103,7 @@ func TestDesiredFixturesDecode(t *testing.T) {
 func TestDesiredRefusals(t *testing.T) {
 	good := string(read(t, filepath.Join(fixtures, "update", "desired", "update-assignment.json")))
 	for name, b := range map[string]string{
+		"half a window":     strings.Replace(good, `"trust"`, `"opensAt":"2026-11-07T22:00:00Z","trust"`, 1),
 		"unknown field":     strings.Replace(good, `"trust"`, `"extra":1,"trust"`, 1),
 		"case variant":      strings.Replace(good, `"trust"`, `"Trust"`, 1),
 		"duplicate key":     strings.Replace(good, `"component":"firmware"`, `"component":"firmware","component":"x"`, 1),

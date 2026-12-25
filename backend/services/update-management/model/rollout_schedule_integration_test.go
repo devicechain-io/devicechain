@@ -51,7 +51,7 @@ func TestAScheduledRolloutOnPostgres(t *testing.T) {
 
 	set(opens)
 	pass()
-	told := []string{ota.KindUpdateWindow, ota.KindUpdateAssignment}
+	told := []string{ota.KindUpdateAssignment}
 	require.Equal(t, told, e.desired.kinds(t, "dev-0"))
 	require.Equal(t, told, e.desired.kinds(t, "dev-1"))
 
@@ -62,9 +62,24 @@ func TestAScheduledRolloutOnPostgres(t *testing.T) {
 	require.NoError(t, err)
 	set(closes)
 	pass()
-	require.Len(t, e.desired.kinds(t, "dev-0"), 4, "the downloading device is told once about the next opening")
-	require.Len(t, e.desired.kinds(t, "dev-1"), 2, "a silent one is offered the update again only when it opens")
+	require.Len(t, e.desired.kinds(t, "dev-0"), 1, "a device that answered asks for the next opening itself")
+	require.Len(t, e.desired.kinds(t, "dev-1"), 1, "a silent one is offered the update again only when it opens")
 	set(again)
 	pass()
-	require.Len(t, e.desired.kinds(t, "dev-1"), 4)
+	require.Len(t, e.desired.kinds(t, "dev-1"), 2)
+
+	// Paused: due again, and no replica offers. Aborted: the silent device's update ends, the other's goes on.
+	_, err = replicas[0].PauseRollout(e.ctx(), "r1")
+	require.NoError(t, err)
+	set(again.AddDate(0, 0, 7))
+	pass()
+	require.Len(t, e.desired.kinds(t, "dev-1"), 2)
+	_, err = replicas[1].AbortRollout(e.ctx(), "r1")
+	require.NoError(t, err)
+	left, err := replicas[0].CurrentUpdates(e.ctx(), "dev-1")
+	require.NoError(t, err)
+	require.Empty(t, left)
+	left, err = replicas[0].CurrentUpdates(e.ctx(), "dev-0")
+	require.NoError(t, err)
+	require.Len(t, left, 1)
 }

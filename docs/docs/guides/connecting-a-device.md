@@ -578,8 +578,6 @@ Report each stage on `device-reports` with `update.progress`:
 - `RUNNING` must carry `running`: `{"version":"1.4.2"}`, optionally with the `digest` of what runs. Send it once the new version is running. A `RUNNING` report that names any other version is not applied: if the device is not on the target, report `FAILED`.
 - `bootId` is required on every report: an identifier of the current boot, up to 128 printable characters, that changes every time the device boots. When `requiresReboot` is true, the platform accepts `RUNNING` as proof of the update only from a boot other than the one the device installed in.
 
-`update.window` (`{"v":1,"kind":"update.window","attemptId":"att-7f3k","assignmentId":"asg-91xq","opensAt":"2026-11-07T22:00:00Z","closesAt":"2026-11-08T02:00:00Z"}`) gives the [maintenance window](../concepts/over-the-air-updates.md#rollout-windows) of an update that has one. It arrives before the assignment it names, and again, with later times, when that window has passed. Keep it with the update. Download and verify at any time, report `VERIFIED`, and begin to install only from `opensAt` until `closesAt`; once `closesAt` has passed, wait for the next `update.window`. An update without this message has no window. An installation that has begun is finished, whatever the time.
-
 `update.cancel` (`{"v":1,"kind":"update.cancel","attemptId":"att-7f3k","assignmentId":"asg-91xq"}`) asks the device to stop working on that assignment. If it has not begun installing, it reports `stage` `ABANDONED`; once installation has started an update cannot be recalled.
 
 After it boots, a device reports what each component runs with `update.inventory`, which names no attempt:
@@ -591,6 +589,17 @@ After it boots, a device reports what each component runs with `update.inventory
 That is how an update the platform marked `UNKNOWN`, because the device went quiet while installing or rebooting, is resolved.
 
 The `sync` a device sends on every connect (see [Configuration delivery topics](#reserved-device-topics)) also makes the platform resend each update the device should still be working on, and a cancel for any whose cancellation the device has not confirmed. Assignments are not retained, so subscribe to `device-desired` before you sync.
+
+#### An assignment with a maintenance window {#update-window}
+
+An update that has a [maintenance window](../concepts/over-the-air-updates.md#rollout-windows) carries two more fields in its `update.assignment`, always both: `{"v":1,"kind":"update.assignment",…,"opensAt":"2026-11-07T22:00:00Z","closesAt":"2026-11-08T02:00:00Z"}`. They limit when you **begin to install**, and nothing else:
+
+1. Keep both times with the update. Download and verify at any time, then report `VERIFIED`.
+2. Begin to install only from `opensAt` until `closesAt`, and only when an assignment with these times arrived **after** `opensAt`. If it arrived earlier, send `sync` once the window is open and wait for the answer: the assignment again, or an `update.cancel` if the update was cancelled meanwhile. Repeat the `sync` every few minutes until you are answered. While you are offline, keep waiting.
+3. Check the clock again directly before the first step you cannot undo.
+4. When `closesAt` has passed, the answer to a `sync` carries the times of the next window.
+
+An assignment without the two fields has no window, but it does not remove one you already hold for the same update. An installation that has begun is finished, whatever the time.
 
 ## What happens next
 

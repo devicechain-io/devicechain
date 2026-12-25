@@ -131,16 +131,6 @@ export async function resolveGroupMembers(
   };
 }
 
-// listGroupMemberTokens reads every member of a group, or rejects: a partial list would silently
-// leave devices out of whatever is planned from it.
-export async function listGroupMemberTokens(token: string): Promise<string[]> {
-  const all = await listAll(async (page) => {
-    const { results, totalRecords } = await resolveGroupMembers(token, page);
-    return { results, pagination: { totalRecords } };
-  });
-  return all.results.map((m) => m.token);
-}
-
 // createDynamicGroup saves a composed selector as a dynamic EntityGroup. The backend
 // re-compiles + cost-gates the selector at create, so an invalid selector rejects here
 // exactly as it would have in the preview. Presentation fields are optional.

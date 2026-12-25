@@ -38,6 +38,9 @@ type attemptScheduleColumns struct {
 
 func (attemptScheduleColumns) TableName() string { return "update_attempts" }
 
+// Finds the rollouts of an assignment that is due, so a stopped rollout makes no offer.
+const targetAssignmentIndex = `CREATE INDEX IF NOT EXISTS ix_update_rollout_targets_assignment ON `
+
 const assignmentWindowDueIndex = `CREATE INDEX IF NOT EXISTS ix_update_assignments_window_due ON `
 
 // Start time and maintenance window of a rollout. Every column is nullable, so pods of the previous
@@ -49,7 +52,8 @@ var _ = MigrationChain.Register(&gormigrate.Migration{
 		if db.Dialector.Name() == "postgres" {
 			for _, t := range []struct{ table, columns, index string }{
 				{"update_rollouts", "ADD COLUMN IF NOT EXISTS start_at timestamptz, ADD COLUMN IF NOT EXISTS window_plan text", ""},
-				{"update_rollout_targets", "ADD COLUMN IF NOT EXISTS not_before timestamptz", ""},
+				{"update_rollout_targets", "ADD COLUMN IF NOT EXISTS not_before timestamptz",
+					targetAssignmentIndex + `"update-management".update_rollout_targets (assignment_id) WHERE assignment_id IS NOT NULL`},
 				{"update_assignments", "ADD COLUMN IF NOT EXISTS install_window text, ADD COLUMN IF NOT EXISTS window_due_at timestamptz",
 					assignmentWindowDueIndex + `"update-management".update_assignments (window_due_at) WHERE window_due_at IS NOT NULL`},
 				{"update_attempts", "ADD COLUMN IF NOT EXISTS window_hold_until timestamptz", ""},
@@ -83,6 +87,9 @@ var _ = MigrationChain.Register(&gormigrate.Migration{
 					}
 				}
 			}
+		}
+		if err := db.Exec(targetAssignmentIndex + "update_rollout_targets (assignment_id) WHERE assignment_id IS NOT NULL").Error; err != nil {
+			return err
 		}
 		return db.Exec(assignmentWindowDueIndex + "update_assignments (window_due_at) WHERE window_due_at IS NOT NULL").Error
 	},

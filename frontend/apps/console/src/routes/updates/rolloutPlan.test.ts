@@ -36,14 +36,11 @@ describe('cohort plan', () => {
     expect(cohortProblems([percent(1, 10, '批'.repeat(43))], 'rest')).toEqual(['cohortNameNeeded']);
   });
 
-  it('refuses a canary that is empty, outside the fleet or named twice', async () => {
-    const members: Record<string, string[]> = { fleet: ['a', 'b'], lab: ['a'], more: ['b', 'a'], none: [], away: ['z'] };
-    const build = (...plan: CohortDraft[]) => buildCohorts(plan, 'rest', 'fleet', async (g) => members[g]);
-    await expect(build(canary(1, 'none'))).rejects.toMatchObject({ key: 'canaryEmpty', values: { group: 'none' } });
-    await expect(build(canary(1, 'away'))).rejects.toMatchObject({ key: 'canaryOutside', values: { device: 'z' } });
-    await expect(build(canary(1, 'lab'), canary(2, 'more'))).rejects.toMatchObject({ key: 'canaryRepeated', values: { device: 'a' } });
-    await expect(build(canary(1, 'lab'))).resolves.toEqual([
-      { name: 'c1', manualPromotion: true, deviceTokens: ['a'] },
+  // Sent as a group: only the service reads its published version, not a draft of it.
+  it('sends a canary group by name', () => {
+    expect(buildCohorts([canary(1, 'lab'), percent(2, 10)], 'rest')).toEqual([
+      { name: 'c1', manualPromotion: true, groupToken: 'lab' },
+      { name: 'c2', manualPromotion: false, percentage: 10 },
       { name: 'rest', percentage: 100 },
     ]);
   });

@@ -56,7 +56,7 @@ type UpdateAssignment struct {
 
 	// InstallWindow is the RolloutWindow the device may begin to install in, NULL for any time.
 	InstallWindow sql.NullString `gorm:"type:text"`
-	// WindowDueAt is when the device is next told about its window (AdvanceWindows).
+	// WindowDueAt is when the update is offered next, while its device has not answered (AdvanceWindows).
 	WindowDueAt sql.NullTime
 }
 

@@ -16,7 +16,10 @@ import (
 	graphql "github.com/graph-gophers/graphql-go"
 )
 
-const documentResponse = `{"resolveDeviceGroupTargets":{"rejected":false,"deviceTokens":[]},"entityAttributes":{"results":[]}}`
+const documentResponse = `{"resolveDeviceGroupTargets":{"rejected":false,"deviceTokens":[]},"deviceScopeAnchors":[{"deviceToken":"device","anchors":["area:a"]}]}`
+
+// The time zone document has one alias per entity.
+const timezoneResponse = `{"e0":{"results":[]}}`
 
 // The target SDL is outside this module; Go's test cache does not track it.
 // Run these contract tests with -count=1.
@@ -38,6 +41,9 @@ func (r *documentRecorder) Query(_ context.Context, target, _ string, query stri
 		return err
 	}
 	r.calls = append(r.calls, documentCall{target, query, wire})
+	if strings.Contains(query, "entityAttributes") {
+		return json.Unmarshal([]byte(timezoneResponse), out)
+	}
 	return json.Unmarshal([]byte(documentResponse), out)
 }
 func validateDocuments(t *testing.T, calls []documentCall, floors map[string]int) {
@@ -102,7 +108,7 @@ func TestEveryCrossServiceDocumentValidates(t *testing.T) {
 	if _, _, _, err := c.TokenIncarnationOpened(ctx, "tenant", "device"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.DeviceTimezone(ctx, "tenant", "device", []string{"customer:c", "area:a"}); err != nil {
+	if _, err := c.DeviceTimezones(ctx, "tenant", []string{"device"}); err != nil {
 		t.Fatal(err)
 	}
 	version := int32(2)
@@ -111,5 +117,5 @@ func TestEveryCrossServiceDocumentValidates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	validateDocuments(t, r.calls, map[string]int{"device-management": 4})
+	validateDocuments(t, r.calls, map[string]int{"device-management": 6})
 }

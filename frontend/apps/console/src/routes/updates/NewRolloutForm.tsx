@@ -24,7 +24,6 @@ import { ErrorBanner } from '@/components/ui/error-banner';
 import { useQuery } from '@/lib/hooks/use-query';
 import { errMessage } from '@/routes/common';
 import { listDeviceGroupTargets } from '@/lib/api/device-management';
-import { listGroupMemberTokens } from '@/lib/api/browse';
 import { createRollout, listArtifacts } from '@/lib/api/update-management';
 import { CohortEditor } from './CohortEditor';
 import { ScheduleEditor } from './ScheduleEditor';
@@ -32,7 +31,6 @@ import {
   addCohort,
   buildCohorts,
   buildSchedule,
-  CanaryError,
   cohortProblems,
   MAX_RATE_MINUTES,
   MAX_RATE_SAMPLES,
@@ -121,7 +119,7 @@ export function NewRolloutForm({ onCreated }: { onCreated: (token: string) => vo
         groupToken,
         maxInFlight: cap!,
         failureThreshold: thresholdValue ?? undefined,
-        cohorts: staged ? await buildCohorts(cohorts, closingName, groupToken, listGroupMemberTokens) : undefined,
+        cohorts: staged ? buildCohorts(cohorts, closingName) : undefined,
         failureRate: rateOn
           ? { percentage: rate.percentage, windowSeconds: rate.minutes * 60, minimumSamples: rate.minimumSamples }
           : undefined,
@@ -129,7 +127,7 @@ export function NewRolloutForm({ onCreated }: { onCreated: (token: string) => vo
       });
       onCreated(created.token);
     } catch (err) {
-      setError(err instanceof CanaryError ? t(err.key, err.values) : errMessage(err));
+      setError(errMessage(err));
     } finally {
       inFlight.current = false;
       setBusy(false);

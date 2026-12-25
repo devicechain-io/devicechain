@@ -135,16 +135,10 @@ describe('NewRolloutForm', () => {
   });
 
   it('creates a staged rollout with a canary group, an approval, a failure-rate limit and a schedule', async () => {
-    const members: Record<string, string[]> = { fleet: ['d1', 'd2', 'd3'], lab: ['d2'] };
     gqlMock.mockImplementation((...args: unknown[]) => {
       if (opName(args) === 'DeviceGroupTargets') {
-        const results = Object.keys(members).map((token) => ({ token, name: null, membershipMode: 'static' }));
+        const results = ['fleet', 'lab'].map((token) => ({ token, name: null, membershipMode: 'static' }));
         return Promise.resolve({ entityGroups: { results, pagination: { totalRecords: results.length } } });
-      }
-      if (opName(args) === 'GroupMembers') {
-        const token = (args[2] as { tokens: string[] }).tokens[0];
-        const results = members[token].map((d) => ({ id: d, token: d }));
-        return Promise.resolve({ entityGroupsByToken: [{ token, members: { results, pagination: { totalRecords: results.length } } }] });
       }
       return Promise.resolve(answer(args));
     });
@@ -175,7 +169,7 @@ describe('NewRolloutForm', () => {
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith('r1'));
     const sent = gqlMock.mock.calls.find((c) => opName(c) === 'CreateUpdateRollout')![2] as { request: Record<string, unknown> };
     expect(sent.request.cohorts).toEqual([
-      { name: 'Canary group 1', manualPromotion: true, deviceTokens: ['d2'] },
+      { name: 'Canary group 1', manualPromotion: true, groupToken: 'lab' },
       { name: 'Cohort 1', manualPromotion: true, percentage: 10 },
       { name: 'All remaining devices', percentage: 100 },
     ]);

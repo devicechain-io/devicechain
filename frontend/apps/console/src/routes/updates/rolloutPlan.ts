@@ -93,45 +93,14 @@ export function cohortProblems(cohorts: CohortDraft[], closingName: string): (Co
   });
 }
 
-/** A canary group that cannot be used: a stable key and the names its message carries. */
-export class CanaryError extends Error {
-  constructor(
-    readonly key: 'canaryEmpty' | 'canaryOutside' | 'canaryRepeated',
-    readonly values: { group: string; device?: string },
-  ) {
-    super(key);
-  }
-}
-
-/**
- * Build the request's cohorts. A canary group is read once, here: the plan stores its current
- * members, so the canaries an operator reviewed are the ones that go first. A canary outside the
- * rollout's own group would only be refused at the start, when the draft can no longer be
- * corrected, so it is refused now.
- */
-export async function buildCohorts(
-  cohorts: CohortDraft[],
-  closingName: string,
-  fleetGroup: string,
-  membersOf: (group: string) => Promise<string[]>,
-): Promise<UpdateRolloutCohortInput[]> {
-  const fleet = cohorts.some((c) => c.kind === 'group') ? new Set(await membersOf(fleetGroup)) : new Set<string>();
-  const used = new Set<string>();
-  const out: UpdateRolloutCohortInput[] = [];
-  for (const c of cohorts) {
-    const base = { name: c.name.trim(), manualPromotion: c.approval };
-    if (c.kind === 'percentage') {
-      out.push({ ...base, percentage: c.percentage });
-      continue;
-    }
-    const deviceTokens = await membersOf(c.groupToken);
-    if (deviceTokens.length === 0) throw new CanaryError('canaryEmpty', { group: c.groupToken });
-    for (const device of deviceTokens) {
-      if (!fleet.has(device)) throw new CanaryError('canaryOutside', { group: c.groupToken, device });
-      if (used.has(device)) throw new CanaryError('canaryRepeated', { group: c.groupToken, device });
-      used.add(device);
-    }
-    out.push({ ...base, deviceTokens });
-  }
-  return [...out, { name: closingName, percentage: 100 }];
+/** The request's cohorts. The service reads a canary group's devices when it creates the rollout. */
+export function buildCohorts(cohorts: CohortDraft[], closingName: string): UpdateRolloutCohortInput[] {
+  return [
+    ...cohorts.map((c) => ({
+      name: c.name.trim(),
+      manualPromotion: c.approval,
+      ...(c.kind === 'group' ? { groupToken: c.groupToken } : { percentage: c.percentage }),
+    })),
+    { name: closingName, percentage: 100 },
+  ];
 }

@@ -651,10 +651,16 @@ input UpdateRolloutCohortInput {
     name: String!
     """Explicit members of the frozen fleet, without duplicates across cohorts."""
     deviceTokens: [String!]! = []
-    """Cumulative fleet percentage from 1 to 100; zero selects explicit devices."""
+    """Cumulative fleet percentage from 1 to 100; zero selects explicit devices or a group."""
     percentage: Int! = 0
     """Require explicit promotion after targets succeed or are skipped/cancelled."""
     manualPromotion: Boolean! = false
+    """
+    Select the devices of this group instead of naming them. The group's published version is read once, when the
+    rollout is created, and the answer's deviceTokens show which devices that was. Refused when the group is empty or
+    has a device outside the rollout's own group.
+    """
+    groupToken: String
 }
 
 """A trailing-window safety gate using server receipt times. FAILED, TIMED_OUT and UNKNOWN are bad; UPDATED is good. Other outcomes do not enter the denominator."""
@@ -1143,7 +1149,8 @@ type Mutation {
         failureThreshold: Int
     ): UpdateRollout!
     """
-    Abort a rollout for good. Requires artifact:write. Devices not yet dispatched are cancelled. Devices already
+    Abort a rollout for good. Requires artifact:write. Devices not yet dispatched are cancelled, and so is an update
+    that waits for a maintenance window and that its device has not answered. Devices already
     working on the update are left to finish and keep being reported in the progress; cancel any of them with
     cancelUpdate. Aborting an aborted rollout changes nothing; a completed one cannot be aborted.
     """

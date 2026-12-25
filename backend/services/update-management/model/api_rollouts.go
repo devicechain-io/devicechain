@@ -159,17 +159,20 @@ func (api *Api) artifactAssignable(a *Artifact) error {
 
 // CreateRollout declares a rollout in DRAFT. Nothing is resolved or dispatched until it starts.
 func (api *Api) CreateRollout(ctx context.Context, req RolloutCreateRequest) (*UpdateRolloutView, error) {
-	if err := validateSafety(req); err != nil {
-		return nil, err
-	}
-	if err := api.validateSchedule(req); err != nil {
-		return nil, err
-	}
 	if err := api.RefuseDeletedTenant(ctx); err != nil {
 		return nil, err
 	}
 	if _, ok := core.TenantFromContext(ctx); !ok {
 		return nil, errors.New("creating a rollout requires a tenant")
+	}
+	if err := api.resolveCanaries(ctx, &req); err != nil {
+		return nil, err
+	}
+	if err := validateSafety(req); err != nil {
+		return nil, err
+	}
+	if err := api.validateSchedule(req); err != nil {
+		return nil, err
 	}
 	if err := core.ValidateToken(req.Token); err != nil {
 		return nil, refuse(CodeInvalidRollout, "token: %v", err)
@@ -635,7 +638,8 @@ func (api *Api) resumeRollout(ctx context.Context, token string, failureThreshol
 	return api.RolloutByToken(ctx, token)
 }
 
-// AbortRollout ends a rollout for good. Devices not yet dispatched are CANCELLED; devices already
+// AbortRollout ends a rollout for good. Devices not yet dispatched are CANCELLED, and so is an update
+// that waits for a maintenance window and that its device has not answered; devices already
 // working on the update are LEFT TO FINISH, and the progress keeps reporting them, because the
 // platform cannot claim to have stopped an installer it did not stop. Cancel any one of them with
 // cancelUpdate. Aborting an ABORTED rollout is a no-op; a COMPLETED one cannot be aborted.
@@ -650,6 +654,9 @@ func (api *Api) AbortRollout(ctx context.Context, token string) (*UpdateRolloutV
 		}
 		if err := tx.Model(&UpdateRolloutTarget{}).Where("rollout_id = ? AND status = ?", r.ID, TargetPending).
 			Updates(map[string]any{"status": TargetCancelled, "updated_at": api.now()}).Error; err != nil {
+			return nil, err
+		}
+		if err := api.cancelUnanswered(tx, r.ID); err != nil {
 			return nil, err
 		}
 		api.rolloutTargetAfter.Delete(r.ID)
@@ -959,18 +966,19 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 	if free := pre[0].MaxInFlight - p.Occupied(); free > 0 {
 		want = min(free+rolloutLookupSpare, rolloutDispatchPerStep)
 	}
+	look := want
 	switch {
 	case want == 0 || window == nil:
 	case window.UseDeviceTimezone:
 		// Devices whose own window is closed take no slot, so look past them quickly.
-		want = rolloutDispatchPerStep
+		look = rolloutDispatchPerStep
 	default:
 		s, err := window.schedule(window.Timezone)
 		if err != nil {
 			return res, err
 		}
 		if !s.OpenAt(api.now()) {
-			want = 0 // the step still pauses and completes the rollout below
+			want, look = 0, 0 // the step still pauses and completes the rollout below
 		}
 	}
 	var cands []candidate
@@ -986,7 +994,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 		if v, ok := api.rolloutTargetAfter.Load(id); ok {
 			after = v.(rolloutCursor).after
 		}
-		// Rotate even when the window holds or fails lookup. At most want <= 50 lookups per
+		// Rotate even when the window holds or fails lookup. At most look <= 50 targets per
 		// step, and at most MaxRolloutTargets rows per circuit; a held prefix cannot starve
 		// later targets. A replica restart merely starts a new circuit from the oldest row.
 		for {
@@ -995,7 +1003,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 			if pre[0].CohortPlan.Valid {
 				q = q.Where("cohort = ?", pre[0].CurrentCohort)
 			}
-			if err := q.Order("id ASC").Limit(want).Find(&pending).Error; err != nil {
+			if err := q.Order("id ASC").Limit(look).Find(&pending).Error; err != nil {
 				return res, err
 			}
 			if len(pending) != 0 || after == 0 {
@@ -1003,11 +1011,34 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 			}
 			after = 0
 		}
+		open := make([]candidate, 0, len(pending))
+		var lastErr error
+		if window != nil && window.UseDeviceTimezone && len(pending) > 0 {
+			var held map[time.Time][]uint
+			open, held, lastErr = api.openTargets(ctx, tenant, window, pending)
+			for at, ids := range held {
+				if err := holdTargets(api.RDB.DB(ctx), ids, at); err != nil {
+					return res, err
+				}
+			}
+		} else {
+			for _, t := range pending {
+				c := candidate{target: t}
+				if window != nil {
+					c.settleWindow(window, "")
+				}
+				open = append(open, c)
+			}
+		}
+		// The rest of the open ones are looked at again when these have been dealt with.
+		if len(open) > want {
+			open, pending = open[:want], slices.DeleteFunc(pending, func(t UpdateRolloutTarget) bool { return t.ID > open[want-1].target.ID })
+		}
 		if len(pending) > 0 {
 			api.rolloutTargetAfter.Store(id, rolloutCursor{tenant: tenant, after: pending[len(pending)-1].ID})
 		}
-		var lastErr error
-		for _, t := range pending {
+		for _, c := range open {
+			t := c.target
 			facts, found, err := api.deviceOf(ctx, tenant, t.DeviceToken)
 			if err != nil {
 				lastErr = err
@@ -1019,13 +1050,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 				t.DeviceIncarnation.Valid && uint64(t.DeviceIncarnation.Int64) == facts.Incarnation {
 				units[facts.Unit.DeviceID] = *facts.Unit
 			}
-			c := candidate{target: t, facts: facts, found: found}
-			if err := api.settleWindow(ctx, tenant, window, &c); err != nil {
-				lastErr = err
-				log.Warn().Err(err).Str("device", t.DeviceToken).Uint("rollout", id).
-					Msg("A rollout target's time zone could not be read; it is tried again at the next step.")
-				continue
-			}
+			c.facts, c.found = facts, found
 			cands = append(cands, c)
 		}
 		if len(pending) > 0 && len(cands) == 0 && lastErr != nil {
@@ -1138,7 +1163,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 			if c.schedule != nil {
 				if now := api.now(); !c.schedule.OpenAt(now) {
 					if window.UseDeviceTimezone {
-						if err := holdTarget(tx, c.target.ID, c.schedule.Next(now).Start); err != nil {
+						if err := holdTargets(tx, []uint{c.target.ID}, c.schedule.Next(now).Start); err != nil {
 							return err
 						}
 					}
@@ -1186,7 +1211,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 		api.rolloutTargetAfter.Delete(id)
 	}
 	for _, v := range toPublish {
-		api.publishCurrentAssignment(ctx, v, scope)
+		api.offerFirst(ctx, v, scope)
 	}
 	if lookupErr != nil {
 		return res, lookupErr

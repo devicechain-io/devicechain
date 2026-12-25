@@ -217,7 +217,7 @@ instalado la actualización y no haber vuelto.
 | --- | --- | --- |
 | `pauseUpdateRollout` | Ningún dispositivo más recibe la orden de actualizar. | Los dispositivos que ya se están actualizando continúan. |
 | `resumeUpdateRollout` | El envío continúa. | No pone a cero el recuento de fallos: tras una pausa por umbral se rechaza (`ROLLOUT_FAILURE_THRESHOLD_REACHED`) salvo que pases un `failureThreshold` más alto. |
-| `abortUpdateRollout` | Los dispositivos que aún no recibieron la orden quedan `CANCELLED` y el despliegue termina para siempre. | Los dispositivos que ya se están actualizando terminan, y se siguen mostrando. Cancela cualquiera de ellos con `cancelUpdate`. |
+| `abortUpdateRollout` | Los dispositivos que aún no recibieron la orden quedan `CANCELLED` y el despliegue termina para siempre. También se cancela una actualización que espera una [ventana](#rollout-windows) y a la que su dispositivo no ha respondido. | Los dispositivos que ya se están actualizando terminan, y se siguen mostrando. Cancela cualquiera de ellos con `cancelUpdate`. |
 
 Cuando el número de dispositivos fallidos y desconocidos alcanza `failureThreshold`, el despliegue se
 pausa solo con el motivo `FAILURE_THRESHOLD`. También se pausa con `ARTIFACT_NOT_ASSIGNABLE` si el
@@ -227,10 +227,11 @@ artefacto se retira, o pierde la firma que exige esta instancia, mientras está 
 
 Un despliegue puede avanzar por **cohortes** en lugar de tratar el grupo como uno solo: primero unos pocos
 dispositivos canario, después una parte cada vez mayor y al final todos. Se definen al crear el despliegue, en la
-consola o como `cohorts` en `createUpdateRollout`. Una cohorte es una de estas dos cosas:
+consola o como `cohorts` en `createUpdateRollout`. Una cohorte es una de estas tres cosas:
 
-- `deviceTokens`, una lista de dispositivos canario, cada uno miembro del grupo del despliegue. La consola la
-  rellena con los miembros que otro grupo tiene en ese momento.
+- `deviceTokens`, una lista de dispositivos canario, cada uno miembro del grupo del despliegue.
+- `groupToken`, otro grupo cuyos dispositivos son los canarios. Su versión publicada se lee una vez, al crear el
+  despliegue, y todos sus dispositivos deben ser miembros del grupo del despliegue.
 - `percentage`, una parte de todo el grupo que cuenta también las cohortes anteriores. `10` y después `50`
   actualiza la primera décima parte y luego las cuatro siguientes.
 
@@ -281,13 +282,23 @@ La ventana cubre dos momentos: cuándo se ordena a un dispositivo actualizar y c
 | ha empezado a instalar o se está reiniciando | Termina. Una instalación nunca se interrumpe. |
 
 Un dispositivo que espera conserva su plaza dentro del límite de dispositivos que se actualizan a la vez. El tiempo con la ventana cerrada no
-cuenta para los [plazos](#deadlines) anteriores a la instalación. Pausar o abortar el despliegue no cambia la ventana de un
-dispositivo que ya se está actualizando.
+cuenta para los [plazos](#deadlines) anteriores a la instalación.
 
-**El dispositivo es quien respeta la ventana, así que tiene que saber hacerlo.** La plataforma envía la hora de apertura y la de cierre en un mensaje
-[`update.window`](../guides/connecting-a-device.md#over-the-air-updates) antes de la asignación, y otra vez para la
-ventana siguiente. Un dispositivo que no lee ese mensaje instala en cuanto ha verificado la imagen. Para esos dispositivos, deja tiempo suficiente entre
-el último dispositivo que recibe la orden y el final de tu periodo real de mantenimiento. El dispositivo necesita además un reloj correcto.
+Mientras el despliegue está en pausa, a un dispositivo que no ha respondido no se le ofrece la actualización. Abortar el despliegue cancela
+la actualización de ese dispositivo. Uno que ya trabaja en ella continúa en su propia ventana, igual que sin ventana.
+
+**El dispositivo es quien respeta la ventana, así que tiene que saber hacerlo.** La asignación lleva la hora de apertura y la de cierre, y el dispositivo
+empieza a instalar solo entre ellas. En la apertura pregunta otra vez a la plataforma e instala después de la respuesta, de modo que una
+actualización cancelada mientras el dispositivo estaba sin conexión no se instala; un dispositivo que sigue sin conexión sigue esperando. Consulta
+[qué hace el dispositivo](../guides/connecting-a-device.md#update-window). El dispositivo necesita un reloj correcto.
+
+- Un dispositivo que ignora los campos que no conoce instala en cuanto ha verificado la imagen. Para esos dispositivos, deja tiempo suficiente
+  entre el último dispositivo que recibe la orden y el final de tu periodo real de mantenimiento.
+- Un dispositivo que rechaza los campos que no conoce, como el dispositivo de referencia de v2.0, rechaza una asignación con ventana. No se
+  instala nada y la actualización termina por tiempo agotado. Actualiza esos dispositivos una vez sin ventana.
+
+La plataforma y el dispositivo comprueban de nuevo la hora justo antes de actuar. Un mensaje que ya está en camino cuando la ventana
+se cierra todavía puede llegar un instante después.
 
 ## Cómo avanza un intento {#states}
 

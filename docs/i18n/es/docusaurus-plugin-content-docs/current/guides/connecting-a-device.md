@@ -574,8 +574,6 @@ Informa de cada etapa en `device-reports` con `update.progress`:
 - `RUNNING` debe llevar `running`: `{"version":"1.4.2"}`, opcionalmente con el `digest` de lo que se ejecuta. Envíalo en cuanto la nueva versión esté en ejecución. Un informe `RUNNING` que nombra cualquier otra versión no se aplica: si el dispositivo no está en la objetivo, informa `FAILED`.
 - `bootId` es obligatorio en cada informe: un identificador del arranque actual, de hasta 128 caracteres imprimibles, que cambia cada vez que el dispositivo arranca. Cuando `requiresReboot` es true, la plataforma acepta `RUNNING` como prueba de la actualización solo desde un arranque distinto de aquel en el que el dispositivo la instaló.
 
-`update.window` (`{"v":1,"kind":"update.window","attemptId":"att-7f3k","assignmentId":"asg-91xq","opensAt":"2026-11-07T22:00:00Z","closesAt":"2026-11-08T02:00:00Z"}`) da la [ventana de mantenimiento](../concepts/over-the-air-updates.md#rollout-windows) de una actualización que la tiene. Llega antes de la asignación que nombra, y otra vez, con horas posteriores, cuando esa ventana ha pasado. Guárdala con la actualización. Descarga y verifica en cualquier momento, informa `VERIFIED` y empieza a instalar solo desde `opensAt` hasta `closesAt`; pasado `closesAt`, espera el siguiente `update.window`. Una actualización sin este mensaje no tiene ventana. Una instalación ya empezada se termina, sea la hora que sea.
-
 `update.cancel` (`{"v":1,"kind":"update.cancel","attemptId":"att-7f3k","assignmentId":"asg-91xq"}`) pide al dispositivo que deje de trabajar en esa asignación. Si no ha empezado a instalar, informa de la `stage` `ABANDONED`; una vez iniciada la instalación, la actualización no se puede revocar.
 
 Después de arrancar, un dispositivo informa de lo que ejecuta cada componente con `update.inventory`, que no nombra ningún intento:
@@ -587,6 +585,17 @@ Después de arrancar, un dispositivo informa de lo que ejecuta cada componente c
 Así es como se resuelve una actualización que la plataforma marcó como `UNKNOWN` porque el dispositivo calló mientras instalaba o reiniciaba.
 
 El `sync` que un dispositivo envía en cada conexión (consulta [Topics de entrega de configuración](#reserved-device-topics)) también hace que la plataforma reenvíe cada actualización en la que el dispositivo todavía debería estar trabajando, y una cancelación para cualquiera cuya cancelación el dispositivo no haya confirmado. Las asignaciones no se retienen, así que suscríbete a `device-desired` antes de enviar el sync.
+
+#### Una asignación con ventana de mantenimiento {#update-window}
+
+Una actualización con [ventana de mantenimiento](../concepts/over-the-air-updates.md#rollout-windows) lleva dos campos más en su `update.assignment`, siempre los dos: `{"v":1,"kind":"update.assignment",…,"opensAt":"2026-11-07T22:00:00Z","closesAt":"2026-11-08T02:00:00Z"}`. Limitan cuándo **empiezas a instalar**, y nada más:
+
+1. Guarda las dos horas con la actualización. Descarga y verifica en cualquier momento, y después informa `VERIFIED`.
+2. Empieza a instalar solo desde `opensAt` hasta `closesAt`, y solo si una asignación con estas horas llegó **después** de `opensAt`. Si llegó antes, envía `sync` cuando la ventana esté abierta y espera la respuesta: la asignación otra vez, o un `update.cancel` si la actualización se canceló entretanto. Repite el `sync` cada pocos minutos hasta que haya respuesta. Mientras no tengas conexión, sigue esperando.
+3. Comprueba de nuevo el reloj justo antes del primer paso que no puedas deshacer.
+4. Pasado `closesAt`, la respuesta a un `sync` lleva las horas de la ventana siguiente.
+
+Una asignación sin los dos campos no tiene ventana, pero no elimina la que ya guardas para la misma actualización. Una instalación ya empezada se termina, sea la hora que sea.
 
 ## Qué sucede a continuación
 

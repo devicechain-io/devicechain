@@ -84,6 +84,7 @@ CREATE INDEX idx_update_assignments_scope_anchors ON "update-management".update_
 CREATE INDEX ix_device_deletion_works_attempt ON "update-management".device_deletion_works USING btree (tenant_id, attempted_at, deleted_at, device_token, device_incarnation);
 CREATE INDEX ix_update_assignments_window_due ON "update-management".update_assignments USING btree (window_due_at) WHERE (window_due_at IS NOT NULL);
 CREATE INDEX ix_update_attempts_state_report ON "update-management".update_attempts USING btree (state, last_report_at);
+CREATE INDEX ix_update_rollout_targets_assignment ON "update-management".update_rollout_targets USING btree (assignment_id) WHERE (assignment_id IS NOT NULL);
 CREATE INDEX ix_update_rollout_targets_rollout_status ON "update-management".update_rollout_targets USING btree (rollout_id, status, id);
 CREATE INDEX ix_update_rollouts_state ON "update-management".update_rollouts USING btree (state);
 CREATE SCHEMA "update-management";

@@ -249,7 +249,6 @@ var claimsPaths = []claimsPath{
 	{claimsOC + "lpwan/webhook.go", "Webhook.Enqueue", "request.send", "", nil},
 	{claimsOC + "lpwan/reservation.go", "Adapter.enqueueReserved", "request.send", "", nil},
 	{claimsOTA + "model/api_updates.go", "Api.publishAssignment", "api.publish", "admitUpdate", nil},
-	{claimsOTA + "model/api_updates.go", "Api.publishWindow", "api.publish", "admitUpdate", nil},
 	{claimsOTA + "model/api_updates.go", "Api.publishCancel", "api.publish", "", &claimsException{1, "Cancellation must remain available during a fence."}},
 	{claimsOTA + "model/api_updates.go", "Api.publish", "PublishDesired", "", nil},
 	{claimsOTA + "model/api_updates.go", "Api.PublishGrant", "PublishDesired", "admitUpdate", nil},

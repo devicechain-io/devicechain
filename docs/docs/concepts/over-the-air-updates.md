@@ -209,7 +209,7 @@ under `maxInFlight` and counts as a failure, because it may have installed the u
 | --- | --- | --- |
 | `pauseUpdateRollout` | No further device is told to update. | Devices already updating carry on. |
 | `resumeUpdateRollout` | Dispatching continues. | It does not reset the failure count: after a threshold pause it is refused (`ROLLOUT_FAILURE_THRESHOLD_REACHED`) unless you pass a higher `failureThreshold`. |
-| `abortUpdateRollout` | Devices not yet told are `CANCELLED`, and the rollout ends for good. | Devices already updating are left to finish, and keep being reported. Cancel any of them with `cancelUpdate`. |
+| `abortUpdateRollout` | Devices not yet told are `CANCELLED`, and the rollout ends for good. An update that waits for a [window](#rollout-windows) and that its device has not answered is cancelled too. | Devices already updating are left to finish, and keep being reported. Cancel any of them with `cancelUpdate`. |
 
 When the number of failed and unknown devices reaches `failureThreshold`, the rollout pauses itself
 with the reason `FAILURE_THRESHOLD`. It also pauses with `ARTIFACT_NOT_ASSIGNABLE` if the artifact is
@@ -219,10 +219,11 @@ retired, or loses the signature this instance requires, while it runs.
 
 A rollout can move through **cohorts** instead of treating the group as one: a few canary devices first,
 then a growing share, then everything. Define them when you create the rollout, in the console or as
-`cohorts` in `createUpdateRollout`. A cohort is one of two things:
+`cohorts` in `createUpdateRollout`. A cohort is one of three things:
 
-- `deviceTokens`, a list of canary devices, each a member of the rollout's group. The console fills it with
-  the members a second group has at that moment.
+- `deviceTokens`, a list of canary devices, each a member of the rollout's group.
+- `groupToken`, a second group whose devices are the canaries. Its published version is read once, when you create the
+  rollout, and every device in it must be a member of the rollout's group.
 - `percentage`, a share of the whole group that counts the cohorts before it. `10` then `50` updates the
   first tenth, then the next four tenths.
 
@@ -271,13 +272,23 @@ The window covers two moments: when a device is told to update, and when it begi
 | has begun to install or is rebooting | It finishes. An installation is never interrupted. |
 
 A waiting device keeps its place under the cap on devices updating at once. Time while the window is closed does not count
-towards the [deadlines](#deadlines) that come before the installation. Pausing or aborting the rollout does not change the
-window of a device that is already updating.
+towards the [deadlines](#deadlines) that come before the installation.
 
-**The device keeps the window, so it must know how.** The platform sends the opening and closing time in an
-[`update.window`](../guides/connecting-a-device.md#over-the-air-updates) message ahead of the assignment, and
-again for the next window. A device that does not read that message installs as soon as it has verified the image. For such devices, leave
-enough time between the last device you tell and the end of your real maintenance period. A device also needs a correct clock.
+While the rollout is paused, a device that has not answered is not offered the update. Aborting the rollout cancels the update of
+such a device. A device that is already working on it carries on in its own window, as without one.
+
+**The device keeps the window, so it must know how.** The assignment carries the opening and closing time, and a device begins to install
+only between them. At the opening it asks the platform once more and installs after the answer, so an update that was
+cancelled while the device was offline is not installed; a device that stays offline keeps waiting. See
+[what the device does](../guides/connecting-a-device.md#update-window). A device needs a correct clock.
+
+- A device that ignores fields it does not know installs as soon as it has verified the image. For such devices, leave enough
+  time between the last device you tell and the end of your real maintenance period.
+- A device that refuses fields it does not know, as the reference device of v2.0 does, refuses an assignment that has a window. Nothing is
+  installed and the update times out. Update such devices once without a window.
+
+The platform and the device both check the time again just before they act. A message already on its way when the window
+closes can still arrive a moment later.
 
 ## How an attempt progresses {#states}
 

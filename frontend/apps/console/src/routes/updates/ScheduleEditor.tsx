@@ -28,8 +28,7 @@ export function ScheduleEditor({
   onChange: (next: ScheduleDraft) => void;
   onStartInvalid: (invalid: boolean) => void;
 }) {
-  const { t, i18n } = useTranslation('updates');
-  const { t: te } = useTranslation('entities');
+  const { t, i18n } = useTranslation(['updates', 'entities']);
   const [holiday, setHoliday] = useState('');
   const patch = (change: Partial<ScheduleDraft>) => onChange({ ...schedule, ...change });
   const addHoliday = () => {
@@ -72,7 +71,7 @@ export function ScheduleEditor({
             {t('scheduleDeviceTimezone')}
           </label>
           {schedule.useDeviceTimezone && <HintText size="md">{t('scheduleDeviceTimezoneHelp')}</HintText>}
-          <FormField label={te('maintenanceWindowSlots')}>
+          <FormField label={t('entities:maintenanceWindowSlots')}>
             <SlotEditor slots={schedule.slots} onChange={(slots) => patch({ slots })} help={t('scheduleSlotsHelp')} />
           </FormField>
           <FormField label={t('scheduleHolidays')} htmlFor="rollout-holiday" description={t('scheduleHolidaysHelp')}>

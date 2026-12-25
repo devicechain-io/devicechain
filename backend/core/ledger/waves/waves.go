@@ -23,9 +23,12 @@ type Cohort struct {
 // allowed. Otherwise canaries must precede increasing percentages ending at 100.
 // Limits match the update rollout contract: 20 cohorts, 128-byte names and at
 // most 10,000 canaries per cohort, with the shared entity-token grammar.
+// MaxCohorts bounds a plan.
+const MaxCohorts = 20
+
 func Validate(plan []Cohort) error {
-	if len(plan) > 20 {
-		return fmt.Errorf("at most 20 cohorts are allowed")
+	if len(plan) > MaxCohorts {
+		return fmt.Errorf("at most %d cohorts are allowed", MaxCohorts)
 	}
 	names, devices := map[string]bool{}, map[string]bool{}
 	lastPercentage := int32(0)

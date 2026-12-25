@@ -12,6 +12,7 @@
 // leaves signedBy out; the signer is read on its own, per assignment, so its failure is
 // shown in place, beside the assignment it concerns.
 import { gql } from '@devicechain/client';
+import { gqlWithSchedule } from './rollout-schedule-support';
 import { graphql } from '@/gql/update-management';
 import type {
   DeviceUpdateAssignmentsQuery,
@@ -168,10 +169,10 @@ export async function listDeviceUpdateAssignments(
   opts: { scoped?: boolean } = {},
 ): Promise<DeviceUpdateAssignmentPage> {
   if (opts.scoped) {
-    const scoped = await gql('update-management', DEVICE_UPDATE_ASSIGNMENTS_SCOPED, { criteria });
+    const scoped = await gqlWithSchedule(DEVICE_UPDATE_ASSIGNMENTS_SCOPED, { criteria });
     return scoped.updateAssignments;
   }
-  const data = await gql('update-management', DEVICE_UPDATE_ASSIGNMENTS, { criteria });
+  const data = await gqlWithSchedule(DEVICE_UPDATE_ASSIGNMENTS, { criteria });
   return data.updateAssignments;
 }
 
