@@ -145,14 +145,14 @@ func TestPromotionKeepsWarmReadsOnPostgres(t *testing.T) {
 	}))
 }
 
-// A table lock held by live traffic must end this migration's DDL in a bounded lock timeout
-// and a retry, never a queue behind which every reader and writer of the table waits. After
-// the lock is released a replay finishes, and a second replay changes nothing.
 // beforePromotion is the chain up to the promotion migration, and not it.
 func beforePromotion() []*gormigrate.Migration {
 	return Migrations[:slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == IntentPromotionSchemaID })]
 }
 
+// A table lock held by live traffic must end this migration's DDL in a bounded lock timeout
+// and a retry, never a queue behind which every reader and writer of the table waits. After
+// the lock is released a replay finishes, and a second replay changes nothing.
 func TestPromotionMigrationBoundsItsLockWaitsAndReplaysOnPostgres(t *testing.T) {
 	db, holder := promotionPG(t)
 	require.NoError(t, gormigrate.New(db, &gormigrate.Options{UseTransaction: false}, beforePromotion()).Migrate())
