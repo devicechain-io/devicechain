@@ -155,6 +155,16 @@ func (c *Coordinator) storedStatus(ctx context.Context, key journalKey, release 
 				stopped = append(stopped, placementChangedBlocker)
 			}
 		}
+		if recovery == nil && !aborting && row.releasesClaims(policy) {
+			// Only device-management knows whether the claims changed since.
+			var confirmed int64
+			if err := row.confirmations(db).Count(&confirmed).Error; err != nil {
+				return err
+			}
+			if confirmed == 0 {
+				stopped = append(stopped, claimsUnconfirmedBlocker)
+			}
+		}
 		source := row
 		if row.Phase == abortedActivation && row.Target == control.ModeShadow && policy.Requested == control.ModeEnforce {
 			source = journalRequest{}
