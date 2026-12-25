@@ -19,7 +19,6 @@ import (
 	"github.com/fatih/color"
 
 	assets "github.com/devicechain-io/dc-deploy"
-	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"helm.sh/helm/v3/pkg/action"
@@ -1675,9 +1674,11 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 		}
 		changed := changedAreaMintStamps(mintBaseline, mintStamps)
 		// Helm records the stamp before the strict wait below finishes. A retry
-		// must still confirm the OTA credential's rollout with an unchanged stamp.
-		if mintStamps[auth.FleetOTACaller] != "" && !slices.Contains(changed, auth.FleetOTACaller) {
-			changed = append(changed, auth.FleetOTACaller)
+		// must still confirm a bulk change peer's rollout with an unchanged stamp.
+		for _, peer := range fleetMintPeers {
+			if mintStamps[peer.caller] != "" && !slices.Contains(changed, peer.caller) {
+				changed = append(changed, peer.caller)
+			}
 		}
 		releaseErr = awaitAreaMintRollouts(ctx, typed, st, changed, started.Add(helmTimeout))
 	}
