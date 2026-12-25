@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -31,6 +32,10 @@ var requiredPhases = strings.Fields(`
 	interrupted-upgrade held-replay signed-carry automation-carry instance-storage-rewrite
 	provider-console claims-qualification
 `)
+
+// oldWriterPhases run a baseline device-management pod beside the upgraded ones. The crossing from v1.18
+// stops that area and moves its schema to its own login, so the rig skips them by name.
+var oldWriterPhases = []string{"upgrade-attrlock", "upgrade-attrguard", "upgrade-bulkchange"}
 
 var sessionPattern = regexp.MustCompile(`^[1-9][0-9]*\.[1-9][0-9]* v2\.0\.0-rc\.(0|[1-9][0-9]*) [a-f0-9]{40}$`)
 
@@ -83,6 +88,7 @@ func verify(dir, session string) error {
 			if err := verifyCompanion(phase, data, session, companions[phase]); err != nil {
 				failures = append(failures, err)
 			}
+		case data == session+" "+phase+" skipped\n" && slices.Contains(oldWriterPhases, phase):
 		case data != session+" "+phase+" passed\n":
 			failures = append(failures, fmt.Errorf("stale or unsuccessful receipt for %s", phase))
 		}

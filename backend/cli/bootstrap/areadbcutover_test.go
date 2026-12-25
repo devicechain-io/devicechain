@@ -195,6 +195,43 @@ func TestInstanceDatabaseSchemaOwnerCutover(t *testing.T) {
 	}
 }
 
+// Between a bootstrap's two database steps the serving logins are still disabled. Their need counts
+// against the store all the same, or a second bootstrap at that moment is granted it too.
+func TestInstanceDatabaseBootstrapHoldsTheServingLoginsShare(t *testing.T) {
+	ctx := t.Context()
+	first, _ := heldState(t, automationChartState(t, string(functionalarea.ProfileFull)))
+	second, _ := heldState(t, automationChartState(t, string(functionalarea.ProfileFull)))
+	first.Instance, second.Instance = "sb-a", "sb-b"
+	need, err := relationalProvisioningNeed(first)
+	require.NoError(t, err)
+	var keys []string
+	for _, a := range need.Areas {
+		keys = append(keys, a.Area)
+	}
+	p, _ := withProvisionerAndAreaLogins(t, map[string][]string{"sb-a": keys, "sb-b": keys})
+	useTestFenceProvisioner(t, p)
+	readLogins, session := areaDatabaseLogins, provisionLoginSession
+	defer func() { areaDatabaseLogins, provisionLoginSession = readLogins, session }()
+	areaDatabaseLogins = func(_ context.Context, _ *State, want []areaLimit) (logins []areaLogin, _ error) {
+		for _, a := range want {
+			logins = append(logins, areaLogin{Area: a.Area, Password: "pw-" + a.Area, Limit: a.Limit})
+		}
+		return logins, nil
+	}
+	provisionLoginSession = func(_ context.Context, _ *State, _ ClusterRdb, fn func(instanceDBQuerier) error) error {
+		return fn(pgxSession{p})
+	}
+	full := ClusterRdb{MaxConnections: 2*need.total() + rdbReservedConnections}
+	short := ClusterRdb{MaxConnections: full.MaxConnections - 1}
+	require.NoError(t, provisionInstanceDatabase(ctx, first, short))
+	require.ErrorIs(t, provisionInstanceDatabase(ctx, second, short), errNoConnectionBudget)
+	require.False(t, roleExists(t, pgxSession{p}, "sb-b"))
+	require.NoError(t, realSettleSchemaOwners(ctx, first, short, func(context.Context) error { return nil }))
+	require.Equal(t, need.Instance, loginLimit(t, pgxSession{p}, "sb-a"))
+	require.ErrorIs(t, provisionInstanceDatabase(ctx, second, short), errNoConnectionBudget)
+	require.NoError(t, provisionInstanceDatabase(ctx, second, full))
+}
+
 // An ordinary upgrade moves nothing while a pod that uses the instance's login may run.
 func TestOwnLoginPodsOnlyRefusesAnEarlierReleasesPods(t *testing.T) {
 	const inst = "acme"

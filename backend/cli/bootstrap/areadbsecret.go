@@ -76,7 +76,7 @@ func ensureAreaDatabaseSecrets(ctx context.Context, typed kubernetes.Interface, 
 	for _, a := range want {
 		login, err := ensureAreaDatabaseSecret(ctx, typed, st, a)
 		if err != nil {
-			if stagedWriter(a.Area) {
+			if writerLogin(a.Area) {
 				// API errors (including admission errors) may quote the submitted Secret.
 				if errors.Is(err, ErrClaimLost) {
 					return nil, ErrClaimLost
@@ -85,7 +85,7 @@ func ensureAreaDatabaseSecrets(ctx context.Context, typed kubernetes.Interface, 
 			}
 			return nil, err
 		}
-		if stagedWriter(a.Area) && (seen[login.Password] || (st.Credentials != nil && login.Password == st.Credentials.RDBInstancePassword)) {
+		if writerLogin(a.Area) && (seen[login.Password] || (st.Credentials != nil && login.Password == st.Credentials.RDBInstancePassword)) {
 			return nil, fmt.Errorf("the %s database credential reuses another password, delete its Secret and re-run dcctl", a.Area)
 		}
 		seen[login.Password] = true

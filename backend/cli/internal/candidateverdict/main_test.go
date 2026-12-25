@@ -129,7 +129,13 @@ func TestCandidateReceiptControls(t *testing.T) {
 		})
 	}
 	writeReceipt(t, dir, "intent", session+" intent passed\n")
-	for _, phase := range strings.Fields("upgrade-attrlock upgrade-attrguard upgrade-reviewroll-seed upgrade-reviewroll") {
+	for _, phase := range oldWriterPhases {
+		writeReceipt(t, dir, phase, session+" "+phase+" skipped\n")
+	}
+	if err := verify(dir, session); err != nil {
+		t.Fatalf("phases that need a v1.18 writer beside v2.0 may be skipped: %v", err)
+	}
+	for _, phase := range strings.Fields("upgrade-oldpods upgrade-claims upgrade-reviewroll-seed upgrade-reviewroll") {
 		t.Run("skipped "+phase, func(t *testing.T) {
 			writeReceipt(t, dir, phase, session+" "+phase+" skipped\n")
 			t.Cleanup(func() { writeReceipt(t, dir, phase, session+" "+phase+" passed\n") })

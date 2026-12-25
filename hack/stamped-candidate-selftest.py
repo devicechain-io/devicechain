@@ -277,6 +277,7 @@ k() {
     # fail if reached. The wrapper receives a status marker only from the rig.
     phase_functions = "\n".join(function(source, name) for name in (
         "bc_protocol_of", "attr_phase_gate", "mark_upgrade_phase_skipped", "attr_phase_skips",
+        "shared_login_baseline", "old_writer_phase_skips",
         "cmd_attrlock", "cmd_attrguard", "rr_expected", "cmd_reviewroll_seed", "cmd_reviewroll"))
     with tempfile.TemporaryDirectory(dir=".") as directory:
         tmp = Path(directory).relative_to(ROOT)

@@ -47,7 +47,7 @@ func TestWriterCredentialsStayOutsidePods(t *testing.T) {
 	var echoed string
 	c.PrependReactor("create", "secrets", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		s := a.(k8stesting.CreateAction).GetObject().(*corev1.Secret)
-		if echoed == "" && s.Name == areaDatabaseSecretName(st.Instance, "cd-migrate") {
+		if echoed == "" && s.Name == areaDatabaseSecretName(st.Instance, "cd-serve") {
 			echoed = s.StringData[secretKeyPassword]
 			return true, nil, errors.New(echoed)
 		}
@@ -62,9 +62,9 @@ func TestWriterCredentialsStayOutsidePods(t *testing.T) {
 	if echoed == "" || err == nil || strings.Contains(err.Error(), echoed) {
 		t.Fatal("expected a sanitized Secret creation error")
 	}
-	first := secretPassword(t, c, st, "dm-migrate")
+	first := secretPassword(t, c, st, "dm-serve")
 	require.NoError(t, run())
-	require.True(t, first == secretPassword(t, c, st, "dm-migrate"))
+	require.True(t, first == secretPassword(t, c, st, "dm-serve"))
 	after, err := json.Marshal(helmValues(st))
 	require.NoError(t, err)
 	require.True(t, string(before) == string(after), "staged credentials changed Helm values")
@@ -116,7 +116,7 @@ func TestWriterFailurePreservesActivePassword(t *testing.T) {
 		}
 		return nil
 	}
-	areas := []areaLogin{{"automation", "replacement", 5}, {"dm-migrate", "first", 0}, {"cd-purge", "last", 0}}
+	areas := []areaLogin{{"automation", "replacement", 5}, {"dm-serve", "first", 0}, {"cd-purge", "last", 0}}
 	_, err := growInstanceAndAreaLogins(t.Context(), q, "guide", connectionAdmission{Limit: 5, Budget: 600},
 		areas, func(context.Context) error { return nil })
 	require.ErrorContains(t, err, "cd-purge")
@@ -128,19 +128,33 @@ func TestWriterFailurePreservesActivePassword(t *testing.T) {
 }
 
 func TestWriterPermissionErrorIsActionableAndSanitized(t *testing.T) {
-	q := newDropScript(t).main
-	q.execErr = func(sql string) error {
-		return fmt.Errorf("private context: %w", &pgconn.PgError{Code: "42501", Message: sql})
-	}
-	err := ensureAreaLogin(t.Context(), q, "guide", areaLogin{Area: "dm-migrate", Password: "private-password"})
-	require.Error(t, err)
-	for _, private := range []string{"private", "ALTER ROLE", "PASSWORD", "SCRAM-SHA-256"} {
-		if strings.Contains(err.Error(), private) {
-			t.Fatal("writer error disclosed driver context or credentials")
+	for _, key := range []string{"dm-migrate", "dm-serve", "cd-serve"} {
+		for _, enabled := range []bool{false, true} {
+			q := newDropScript(t).main
+			reads := q.reads
+			q.reads = func(sql string) (scriptedRow, bool) {
+				if sql == instanceLoginSQL {
+					return scriptedRow{vals: []any{false, false, false, false, false, int32(5), enabled, true}}, true
+				}
+				return reads(sql)
+			}
+			q.execErr = func(sql string) error {
+				if !strings.Contains(sql, "PASSWORD") {
+					return nil
+				}
+				return fmt.Errorf("private context: %w", &pgconn.PgError{Code: "42501", Message: sql})
+			}
+			err := ensureAreaLogin(t.Context(), q, "guide", areaLogin{Area: key, Password: "private-password", Limit: 5})
+			require.Error(t, err)
+			for _, private := range []string{"private", "ALTER ROLE", "PASSWORD", "SCRAM-SHA-256"} {
+				if strings.Contains(err.Error(), private) {
+					t.Fatalf("%s (enabled %t): the error disclosed driver context or credentials", key, enabled)
+				}
+			}
+			for _, hint := range []string{"42501", key, rdbProvisionerUsername, "CREATEROLE", "retry"} {
+				require.ErrorContains(t, err, hint)
+			}
 		}
-	}
-	for _, hint := range []string{"42501", "dm-migrate", rdbProvisionerUsername, "CREATEROLE", "retry"} {
-		require.ErrorContains(t, err, hint)
 	}
 }
 
@@ -173,7 +187,7 @@ type interruptedWriterSession struct {
 
 func (s *interruptedWriterSession) Exec(ctx context.Context, sql string, args ...any) (pgconnCommandTag, error) {
 	tag, err := s.instanceDBQuerier.Exec(ctx, sql, args...)
-	if err == nil && !s.lost && strings.HasPrefix(sql, `CREATE ROLE "writer-test_dm-migrate"`) {
+	if err == nil && !s.lost && strings.HasPrefix(sql, `CREATE ROLE "writer-test_dm-serve"`) {
 		s.lost = true
 		return nil, errors.New(sql)
 	}
@@ -185,13 +199,13 @@ func TestWriterCredentialLostReply(t *testing.T) {
 	session := &interruptedWriterSession{instanceDBQuerier: db}
 	pw, err := mintPassword()
 	require.NoError(t, err)
-	login := areaLogin{Area: "dm-migrate", Password: pw}
+	login := areaLogin{Area: "dm-serve", Password: pw}
 	err = ensureAreaLogin(t.Context(), session, "writer-test", login)
 	if !session.lost || err == nil || strings.Contains(err.Error(), "SCRAM-SHA-256") || strings.Contains(err.Error(), pw) {
 		t.Fatal("missing or unsanitized error after the role was created")
 	}
 	require.NoError(t, ensureAreaLogin(t.Context(), session, "writer-test", login))
-	if len(db.exec) != 2 || !strings.HasPrefix(db.exec[1], "ALTER ROLE ") {
+	if strings.Count(strings.Join(db.exec, "\n"), "CREATE ROLE ") != 1 || !strings.Contains(strings.Join(db.exec[1:], "\n"), "ALTER ROLE ") {
 		t.Fatal("retry did not repair the role in place")
 	}
 }
@@ -221,11 +235,11 @@ func TestInstanceDatabaseWriterCredentialUpgrade(t *testing.T) {
 	// A role without CREATEROLE is denied by the server, and the statement stays out of the error.
 	plain, err := connectAs(t, base, inst, pw, inst)
 	require.NoError(t, err)
-	denied := ensureAreaLogin(ctx, pgxSession{plain}, inst, areaLogin{Area: "dm-migrate", Password: pw})
+	denied := ensureAreaLogin(ctx, pgxSession{plain}, inst, areaLogin{Area: "dm-serve", Password: pw})
 	require.NoError(t, plain.Close(ctx))
 	require.ErrorContains(t, denied, "42501")
 	require.False(t, strings.Contains(denied.Error(), "SCRAM-SHA-256"))
-	require.False(t, roleExists(t, q, areaRoleName(inst, "dm-migrate")))
+	require.False(t, roleExists(t, q, areaRoleName(inst, "dm-serve")))
 	session := &interruptedWriterSession{instanceDBQuerier: q}
 	open, read := upgradeLoginSession, areaDatabaseLogins
 	t.Cleanup(func() { upgradeLoginSession, areaDatabaseLogins = open, read })
@@ -251,13 +265,13 @@ func TestInstanceDatabaseWriterCredentialUpgrade(t *testing.T) {
 	if !session.lost || err == nil || strings.Contains(out+err.Error(), "SCRAM-SHA-256") {
 		t.Fatal("expected a sanitized interruption after CREATE")
 	}
-	first := secretPassword(t, c, st, "dm-migrate")
+	first := secretPassword(t, c, st, "dm-serve")
 	require.NoError(t, run())
 	require.NoError(t, run())
-	require.True(t, first == secretPassword(t, c, st, "dm-migrate"))
-	require.NoError(t, c.CoreV1().Secrets(InstanceNamespace(inst)).Delete(ctx, areaDatabaseSecretName(inst, "dm-migrate"), metav1.DeleteOptions{}))
+	require.True(t, first == secretPassword(t, c, st, "dm-serve"))
+	require.NoError(t, c.CoreV1().Secrets(InstanceNamespace(inst)).Delete(ctx, areaDatabaseSecretName(inst, "dm-serve"), metav1.DeleteOptions{}))
 	require.NoError(t, run())
-	require.False(t, passwordIs(t, su, areaRoleName(inst, "dm-migrate"), first))
+	require.False(t, passwordIs(t, su, areaRoleName(inst, "dm-serve"), first))
 	require.True(t, owner == storedVerifier(t, su, inst))
 	mustConnect(t, base, inst, pw, inst, "legacy owner after rotation")
 	require.NoError(t, dropInstanceDatabase(ctx, q, inst))

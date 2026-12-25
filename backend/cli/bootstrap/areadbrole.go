@@ -71,9 +71,12 @@ const (
 
 func stagedWriter(area string) bool { return slices.Contains(stagedWriterKeys, area) }
 
+// writerLogin is a staged or serving login. Errors about its password never carry the server's text.
+func writerLogin(area string) bool { return stagedWriter(area) || servingLoginArea(area) != "" }
+
 // areaRoleName is the name of an area's runtime or provisioning login.
 func areaRoleName(instance, area string) string {
-	if area == rolloutfence.OwnerRoleKey || area == tenantPurgeLogin || isFenceLogin(area) || stagedWriter(area) || servingLoginArea(area) != "" {
+	if area == rolloutfence.OwnerRoleKey || area == tenantPurgeLogin || isFenceLogin(area) || writerLogin(area) {
 		return rolloutfence.LoginRoleName(instance, area)
 	}
 	return instance + "_" + area
@@ -241,7 +244,7 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 	if err := validateAreaRoleName(instance, l.Area); err != nil {
 		return err
 	}
-	if !stagedWriter(l.Area) && servingLoginArea(l.Area) == "" && l.Limit <= 0 {
+	if !writerLogin(l.Area) && l.Limit <= 0 {
 		return fmt.Errorf("no connection limit was settled for the database login of area %s of instance "+
 			"%q; an unlimited login could starve every other instance on the store", l.Area, instance)
 	}
@@ -270,6 +273,19 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 			return err
 		}
 	}
+	scrubbed := func(err error) error {
+		// A server error can quote the statement, including the verifier.
+		if errors.Is(err, ErrClaimLost) {
+			return ErrClaimLost
+		}
+		if rdb.IsInsufficientPrivilege(err) {
+			return fmt.Errorf("staging the %s database credential for instance %q failed (SQLSTATE 42501): "+
+				"PostgreSQL denied permission to manage the role. Ask the database administrator to check "+
+				"that %s has CREATEROLE and has ADMIN on %q if it already exists, then retry dcctl",
+				l.Area, instance, rdbProvisionerUsername, role)
+		}
+		return fmt.Errorf("staging the %s database credential for instance %q failed", l.Area, instance)
+	}
 	// A serving login stays staged until settleSchemaOwners enables it.
 	if stagedWriter(l.Area) || (servingLoginArea(l.Area) != "" && !login.canLogin) {
 		action := "CREATE"
@@ -278,17 +294,7 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 		}
 		_, err := q.Exec(ctx, fmt.Sprintf("%s ROLE %s NOLOGIN NOINHERIT CONNECTION LIMIT 0 PASSWORD '%s'", action, ident, verifier))
 		if err != nil {
-			// A server error can quote the statement, including the verifier.
-			if errors.Is(err, ErrClaimLost) {
-				return ErrClaimLost
-			}
-			if rdb.IsInsufficientPrivilege(err) {
-				return fmt.Errorf("staging the %s database credential for instance %q failed (SQLSTATE 42501): "+
-					"PostgreSQL denied permission to manage the role. Ask the database administrator to check "+
-					"that %s has CREATEROLE and has ADMIN on %q if it already exists, then retry dcctl",
-					l.Area, instance, rdbProvisionerUsername, role)
-			}
-			return fmt.Errorf("staging the %s database credential for instance %q failed", l.Area, instance)
+			return scrubbed(err)
 		}
 		return nil
 	}
@@ -313,6 +319,9 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 		// reaches here (areaLoginsGrow).
 		if _, err := q.Exec(ctx, fmt.Sprintf("ALTER ROLE %s LOGIN NOINHERIT CONNECTION LIMIT %d PASSWORD '%s'",
 			ident, l.Limit, verifier)); err != nil {
+			if writerLogin(l.Area) {
+				return scrubbed(err)
+			}
 			return fmt.Errorf("setting the password of the database login of area %s of instance %q: %w",
 				l.Area, instance, err)
 		}

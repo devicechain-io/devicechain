@@ -1978,6 +1978,11 @@ means it never became ready. Nothing was upgraded, so nothing below has run."
     fi
     bulkroll_retire
   fi
+  if [[ "$release_target_cli" == 0 ]] && shared_login_baseline "$baseline_tag"; then
+    stop_shared_login_areas upgrade local "$instance" ${accept_pause[@]+"${accept_pause[@]}"} \
+      ${instance_target[@]+"${instance_target[@]}"} ${skip_minor[@]+"${skip_minor[@]}"} \
+      --registry "$target_registry" --version "$target_tag"
+  fi
   say "dcctl upgrade → instance configuration and services to $target_tag"
   if [[ "$v20_mode" == interrupt ]]; then
     v20_interrupt "$target_dcctl" upgrade local "$instance" ${accept_pause[@]+"${accept_pause[@]}"} \
@@ -3899,6 +3904,10 @@ cmd_oldpods() {
   fi
 
   for area in $oldpod_areas; do
+    if [[ "$area" == command-delivery ]] && shared_login_baseline "$baseline_tag"; then
+      control_not_run "OLD POD OF $area" "a $baseline_tag pod of it cannot run beside v2.0, which moved its schema to a login of its own"
+      continue
+    fi
     if [[ ! -d "$baseline_src/backend/services/$area" ]]; then
       note "skipping $area: $baseline_tag does not ship it, so no $baseline_tag pod of it exists"
       continue
@@ -4197,9 +4206,60 @@ mark_upgrade_phase_skipped() {
   fi
 }
 
+# shared_login_baseline <tag>: true for a v1 baseline. Its device-management and command-delivery sign in to
+# the relational store as the instance, which the v2.0 upgrade takes away from their schemas while both are
+# stopped. So no install has such a pod beside v2.0 ones. Keyed on the version alone, never on a failure.
+shared_login_baseline() {
+  [[ "$1" == v1.* ]]
+}
+
+# old_writer_phase_skips <phase> succeeds (after saying so) when <phase> needs a baseline pod of those two
+# areas beside the upgraded ones and the baseline is a v1 release. It runs again on a v2 baseline.
+old_writer_phase_skips() {
+  shared_login_baseline "$baseline_tag" || return 1
+  control_not_run "$1" "a $baseline_tag device-management or command-delivery pod cannot run beside v2.0"
+  say "$1 — SKIPPED BY NAME: it needs a $baseline_tag device-management or command-delivery pod beside the
+upgraded ones. The upgrade to v2.0 stops both areas and moves their schemas to logins of their own, so no
+install can be in that state. The PostgreSQL 16 tests of both areas cover the locks and guards."
+  mark_upgrade_phase_skipped
+  return 0
+}
+
+# shared_login_refusal <context> <namespace> reads a refused upgrade's output and prints the arguments of the
+# kubectl command it names, when the refusal is exactly the one about both areas' shared login. Pure.
+shared_login_refusal() {
+  local text command="--context $1 -n $2 scale --replicas=0 deployment/command-delivery deployment/device-management"
+  text="$(cat)"
+  [[ "$text" == *"command-delivery and device-management still signs in to the relational store as the instance"* &&
+     "$text" == *"Stop it with \`kubectl $command\`"* ]] || return 1
+  printf '%s\n' "$command"
+}
+
+# stop_shared_login_areas: only a stamped v2 release dcctl stops the instance for the crossing (its pause needs
+# the published manifests). The dcctl a pull request builds has no stamp and refuses instead, so do what its
+# refusal says, with its own command, and let the ordinary upgrade below run.
+stop_shared_login_areas() {
+  local ns out command area
+  ns="$(instance_namespace)"
+  say "dcctl upgrade must refuse while device-management and command-delivery run on the instance's login"
+  out="$("$target_dcctl" "$@" 2>&1)" && fail "THE UPGRADE DID NOT REFUSE to move the schemas under running $baseline_tag pods:
+$out"
+  command="$(shared_login_refusal "$kube_context" "$ns" <<<"$out")" ||
+    fail "the upgrade failed for another reason than the shared database login:
+$out"
+  note "refused, naming both areas and the command to run ✓"
+  # shellcheck disable=SC2086 # the command as printed, word by word
+  kubectl $command || fail "the command the refusal names failed: kubectl $command"
+  for area in device-management command-delivery; do
+    kubectl --context "$kube_context" -n "$ns" wait --for=delete pod -l "devicechain.io/functional-area=$area" --timeout=300s ||
+      fail "the $area pods did not stop"
+  done
+}
+
 # attr_phase_skips <phase> succeeds (after saying so) when <phase> does not apply to this run's baseline.
 attr_phase_skips() {
   local proto gate
+  old_writer_phase_skips "$1" && return 0
   proto="$(bc_protocol_of "$baseline_src")" || fail "cannot tell whether $baseline_tag follows the writer protocol"
   gate="$(attr_phase_gate "$proto")" || fail "unknown writer protocol '$proto' for $baseline_tag"
   [[ "$gate" == skip ]] || return 1
@@ -4790,7 +4850,7 @@ $APIPROBE_EXIT_MISMATCH (MISMATCH) was required; a failure for another reason do
 
 # Run after the coverage seed. Only the disposable second tenant is written.
 cmd_claims() {
-  local pod dm_db cd_db um_db admin_pw binding reg tag
+  local pod dm_db cd_db um_db admin_pw binding reg tag old_writers=1
   resolve_baseline_tag
   [[ -s "$target_file" ]] || fail "claims needs a completed upgrade"
   reg="$(sed -n '1p' "$target_file")"
@@ -4804,9 +4864,13 @@ cmd_claims() {
   cd_db="$(rdb_database "$pod" command_control_verdicts)"
   um_db="$(rdb_database "$pod" iam_control_activation_events)"
   admin_pw="$(superuser_password)" || fail "could not read the bootstrap password"
+  if shared_login_baseline "$baseline_tag"; then
+    old_writers=0
+    control_not_run "CLAIMS OLD WRITERS" "a $baseline_tag device-management or command-delivery pod cannot run beside v2.0"
+  fi
   DC_CLAIMS_MARKER="$work/claims-ran" DC_CLAIMS_BINDING="$binding" \
     DC_CLAIMS_EVIDENCE="${DC_CLAIMS_EVIDENCE:-$work/claims.jsonl}" \
-    DC_CLAIMS_TARGET_REGISTRY="$reg" DC_CLAIMS_TARGET_TAG="$tag" \
+    DC_CLAIMS_TARGET_REGISTRY="$reg" DC_CLAIMS_TARGET_TAG="$tag" DC_CLAIMS_OLD_WRITERS="$old_writers" \
     bash "$repo_root/hack/claim-activation-rig.sh" shadow "$kube_context" "$(instance_namespace)" \
     "$pod" "$dm_db" "$cd_db" "$um_db" "$sweep_receipt" "$receipt" "$published_registry" <<<"$admin_pw"
 }
@@ -5218,6 +5282,7 @@ cmd_bulkchange() {
   need jq
   resolve_baseline_tag
   [[ -s "$receipt" ]] || fail "$receipt is missing; run 'up' and 'upgrade' first"
+  old_writer_phase_skips "BULK CHANGE" && return 0
   [[ -x "$apiprobe" ]] || build_apiprobe
   [[ -x "$target_dcctl" ]] || build_target_dcctl
   local expected=0 rc gate out email pw tls=() count protocol captures token ords del_posted del_planned
@@ -8633,6 +8698,15 @@ selftest_bulkchange() {
     [[ "$rc" == 2 ]] || fail "SELF-TEST FAILED: attr_phase_gate accepted '$bad' (rc=$rc)"
   done
   note "attrlock and attrguard run on a protocol baseline and skip a pre-protocol one by name ✓"
+  for bad in v1.18.0 v1.18.7 v1.17.0; do shared_login_baseline "$bad" || fail "SELF-TEST FAILED: $bad pods would run beside v2.0"; done
+  for bad in v2.0.0 v2.1.0 v10.0.0 ""; do ! shared_login_baseline "$bad" || fail "SELF-TEST FAILED: the old-pod phases skip a '$bad' baseline"; done
+  local refused='command-delivery and device-management still signs in to the relational store as the instance, so its schema cannot move. Stop it with `kubectl --context kind-a -n dci-a scale --replicas=0 deployment/command-delivery deployment/device-management`, wait'
+  [[ "$(shared_login_refusal kind-a dci-a <<<"$refused")" == "--context kind-a -n dci-a scale --replicas=0 deployment/command-delivery deployment/device-management" ]] ||
+    fail "SELF-TEST FAILED: the shared login refusal was not read"
+  for bad in "" "the rollout timed out" "${refused//command-delivery and /}" "${refused/dci-a/dci-b}"; do
+    shared_login_refusal kind-a dci-a <<<"$bad" >/dev/null && fail "SELF-TEST FAILED: another failure read as the shared login refusal: $bad"
+  done
+  note "a v1 baseline skips the old-pod phases by version, and only the exact login refusal stops the two areas ✓"
 
   # The selections.
   local bc_prefix_saved="$bc_prefix"
