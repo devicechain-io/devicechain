@@ -115,7 +115,11 @@ type Event struct {
 	// kinds (DeltaRate, aggregates) fold Value regardless and stamp their own computed value.
 	HasValue bool
 	Match    bool
-	Member   string // Correlation: the distinct contributor (device token) under the anchor key; ignored otherwise
+	// idx is the event's position in its message, set by the sharded engine so a detection can be
+	// ordered among the message's others (ord.go). Unset, and unused, for the single engine. It
+	// sits beside the booleans to share their word: a message makes one Event per rule.
+	idx    int32
+	Member string // Correlation: the distinct contributor (device token) under the anchor key; ignored otherwise
 	// Presence is the authoritative connect/disconnect edge for a Connectivity rule (ADR-067
 	// S3b), nil for every other kind. It is a TYPED carrier — SessionId is a UnixNano-scale
 	// epoch that would lose precision through Event.Value (a float64), and the codebase already
@@ -123,9 +127,6 @@ type Event struct {
 	// never routes it through Value/Match.
 	Presence *PresenceEdge
 	Derive   *DeriveSample `json:",omitempty"` // Derive: the readings of this instant; nil for every other kind
-	// idx is the event's position in its message, set by the sharded engine so a detection can be
-	// ordered among the message's others (ord.go). Unset, and unused, for the single engine.
-	idx int32
 }
 
 // SourceUnit is the physical source, with zero generation naming the original hardware.
