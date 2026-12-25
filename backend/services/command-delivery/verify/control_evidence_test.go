@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -420,6 +421,7 @@ func newEvidenceApi(t *testing.T, dmURL string) *model.Api {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	controltest.Tables(t, db)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
 	require.NoError(t, db.AutoMigrate(&model.CommandDispatchAttempt{}, &model.Command{}, &model.CommandBatch{}, &model.DeviceGate{}, &model.DeviceGateSync{}))

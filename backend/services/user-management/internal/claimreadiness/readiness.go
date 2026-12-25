@@ -63,6 +63,8 @@ type Census struct {
 	// Only its evidence of a closed route supplies it, and nil never reads as zero.
 	IssuerFloor *int64
 	mqtt5       mqtt5Observation
+	// mqtt5Refused says why a closed MQTT 5 route still has no listener evidence.
+	mqtt5Refused string
 	// Continuity is the plain placement statement: the registry read-back and
 	// delivery operations carry it. RouteContinuity is the route-bound one that
 	// Collect needs. Neither reader accepts the other's document.

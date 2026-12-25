@@ -712,6 +712,9 @@ func registerAdminHandler() {
 		dm, cd := infra.DeviceManagement.Endpoint(), infra.CommandDelivery.Endpoint()
 		inventory := claimreadiness.InClusterInventory(Microservice.InstanceId)
 		scan := claimreadiness.NewScanner(client, IdentityManager.IssueReadinessEvidenceToken, inventory, dm, cd)
+		if control.Enforced {
+			scan = claimreadiness.WithMQTT5Absence(scan, Microservice.InstanceId, newIAMStore().TenantIncarnation, claimreadiness.InClusterMQTT5Absence())
+		}
 		adminProviders[graphql.ContextClaimsReadinessKey] = claimreadiness.Check(func(ctx context.Context, tenant, revision string) []controljournal.ReadinessBlocker {
 			return scan(ctx, tenant, revision).ReadinessBlockers(tenant)
 		})

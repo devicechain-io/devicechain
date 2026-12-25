@@ -55,6 +55,7 @@ func TestCredentialTypeString(t *testing.T) {
 func TestDeviceCredentialsOrderLeadsWithMostRunway(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err, "open sqlite")
+	controlTables(t, db)
 	require.NoError(t, rdb.RegisterTenantScoping(db), "register tenant scoping")
 	require.NoError(t, db.AutoMigrate(&EntityGroupFacetRef{}, &Device{}, &DeviceESIM{}, &DeviceType{}, &DeviceProfile{}, &AutomationReviewPolicy{}, &AutomationReviewPolicyChange{}, &AutomationReviewBreakGlass{}, &DeviceCredential{}, &DeviceReplacement{}, &UnitReplacement{}), "migrate")
 	api := NewApi(&rdb.RdbManager{Database: db})

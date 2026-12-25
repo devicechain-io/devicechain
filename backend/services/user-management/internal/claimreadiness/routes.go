@@ -155,8 +155,11 @@ func (c Census) routeComponents(tenant string) (parts []cj.RouteComponent, missi
 	for _, need := range cj.RouteRequirements() {
 		part, ok := c.routeComponent(tenant, need)
 		if !ok {
-			missing = append(missing, cj.ReadinessBlocker{Area: need.Owner, Code: need.Route + "_EXCLUSION_UNPROVEN",
-				Subject: need.Part + " evidence from " + need.Owner})
+			subject := need.Part + " evidence from " + need.Owner
+			if need.Owner == mqtt5Owner && c.mqtt5Refused != "" {
+				subject += ": " + c.mqtt5Refused
+			}
+			missing = append(missing, cj.ReadinessBlocker{Area: need.Owner, Code: need.Route + "_EXCLUSION_UNPROVEN", Subject: subject})
 		}
 		parts = append(parts, part)
 	}
@@ -169,25 +172,27 @@ func (c Census) routeComponents(tenant string) (parts []cj.RouteComponent, missi
 	return parts, missing
 }
 
-func (c Census) routeComponent(tenant string, need cj.RouteRequirement) (cj.RouteComponent, bool) {
-	out := cj.RouteComponent{RouteRequirement: need}
-	reported := func(owner, part string) (cj.RouteComponentEvidence, bool) {
-		var found []cj.RouteComponentEvidence
-		if e := c.Evidence[owner]; tenant != "" && e.Tenant == tenant {
-			for _, v := range e.RouteComponents {
-				if v.Route == need.Route && v.Part == part {
-					found = append(found, v)
-				}
+// reportedPart is the one report of a part by its owner for this tenant. Two reports are none.
+func (c Census) reportedPart(tenant, owner, route, part string) (cj.RouteComponentEvidence, bool) {
+	var found []cj.RouteComponentEvidence
+	if e := c.Evidence[owner]; tenant != "" && e.Tenant == tenant {
+		for _, v := range e.RouteComponents {
+			if v.Route == route && v.Part == part {
+				found = append(found, v)
 			}
 		}
-		if len(found) != 1 {
-			return cj.RouteComponentEvidence{}, false
-		}
-		return found[0], true
 	}
+	if len(found) != 1 {
+		return cj.RouteComponentEvidence{}, false
+	}
+	return found[0], true
+}
+
+func (c Census) routeComponent(tenant string, need cj.RouteRequirement) (cj.RouteComponent, bool) {
+	out := cj.RouteComponent{RouteRequirement: need}
 	if need.Owner == mqtt5Owner {
 		// The listeners answered for one closure. It must be the one that still stands.
-		lease, ok := reported(cj.DeviceManagement, "LEASE_CLOSED")
+		lease, ok := c.reportedPart(tenant, cj.DeviceManagement, need.Route, "LEASE_CLOSED")
 		closure := c.mqtt5.closure
 		if !ok || !c.mqtt5Drained(tenant) || lease.Generation != closure.Generation || !bytes.Equal(lease.Digest, closure.Digest[:]) {
 			return out, false
@@ -195,7 +200,7 @@ func (c Census) routeComponent(tenant string, need cj.RouteRequirement) (cj.Rout
 		out.Generation, out.Digest = closure.Generation, lease.Digest
 		out.AdmissionGeneration, out.QualifiedRosterDigest = c.mqtt5.admission, c.mqtt5.roster
 	} else {
-		v, ok := reported(need.Owner, need.Part)
+		v, ok := c.reportedPart(tenant, need.Owner, need.Route, need.Part)
 		if !ok || need.Owner == cj.UpdateManagement && c.IssuerFloor == nil {
 			return out, false
 		}

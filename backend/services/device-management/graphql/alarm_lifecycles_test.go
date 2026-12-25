@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -21,6 +22,7 @@ import (
 func TestAlarmLifecyclesServicePlane(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	controltest.Tables(t, db)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, model.RegisterPositionWithholding(db))
 	require.NoError(t, db.AutoMigrate(&model.Alarm{}))

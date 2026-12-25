@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ func countsTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
+	controltest.Tables(t, db)
 	pool, err := db.DB()
 	if err != nil {
 		t.Fatal(err)

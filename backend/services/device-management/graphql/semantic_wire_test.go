@@ -6,6 +6,7 @@ package graphql
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"regexp"
 	"sort"
 	"strings"
@@ -28,6 +29,7 @@ func semanticFixture(t *testing.T) scopeFixture {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
+	controltest.Tables(t, db)
 	sqlDB, err := db.DB()
 	if err != nil {
 		t.Fatalf("sql db: %v", err)

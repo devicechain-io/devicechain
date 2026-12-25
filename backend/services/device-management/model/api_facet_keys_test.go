@@ -23,6 +23,7 @@ func newFacetKeyTestApi(t *testing.T) *Api {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
+	controlTables(t, db)
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}

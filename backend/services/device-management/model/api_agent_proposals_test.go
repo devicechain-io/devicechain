@@ -99,6 +99,7 @@ func newProposalRig(t *testing.T) *proposalRig {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	controlTables(t, db)
 	return newProposalRigOn(t, db)
 }
 

@@ -77,7 +77,7 @@ func TestAnAnswerThatBeatsThePublishCallBackStillConfirmsTheRebirth(t *testing.T
 	require.False(t, r.pending())
 	r.answerInPublish(t)
 
-	_, err := r.c.PublishRebirth(context.Background(), wireNodeT, nil)
+	_, err := publishRebirth(r.c, context.Background(), wireNodeT, nil)
 	require.NoError(t, err)
 	b := r.births()
 	require.Len(t, b, 1, "the node's answer to a commanded rebirth was dropped as a redelivery")
@@ -97,7 +97,7 @@ func TestAnIndeterminateRebirthIsStillConfirmedByTheAnswer(t *testing.T) {
 	r.answerInPublish(t)
 	r.fc.pubErr = errors.New("PUBACK not received")
 
-	_, err := r.c.PublishRebirth(context.Background(), wireNodeT, nil)
+	_, err := publishRebirth(r.c, context.Background(), wireNodeT, nil)
 	var ind *PublishIndeterminateError
 	require.ErrorAs(t, err, &ind, "the publish should have an unknown outcome")
 	assert.Len(t, r.births(), 1, "the answer to a rebirth whose publish call failed was dropped")
@@ -112,7 +112,7 @@ func TestARebirthThatWasNotSentGivesTheMarkBack(t *testing.T) {
 	r.c.mc = nil // the broker session is gone: nothing can be published
 	r.c.mu.Unlock()
 
-	_, err := r.c.PublishRebirth(context.Background(), wireNodeT, nil)
+	_, err := publishRebirth(r.c, context.Background(), wireNodeT, nil)
 	require.ErrorIs(t, err, ErrSessionDown)
 	assert.False(t, r.pending(), "a rebirth that never went out left the node marked as asked")
 
@@ -120,7 +120,7 @@ func TestARebirthThatWasNotSentGivesTheMarkBack(t *testing.T) {
 	r.c.sessions.mu.Lock()
 	r.c.sessions.sessions[nodeKey{"plant-a", wireNode}].rebirthPending = true
 	r.c.sessions.mu.Unlock()
-	_, err = r.c.PublishRebirth(context.Background(), wireNodeT, nil)
+	_, err = publishRebirth(r.c, context.Background(), wireNodeT, nil)
 	require.ErrorIs(t, err, ErrSessionDown)
 	assert.True(t, r.pending(), "the session machine's own pending rebirth was cleared")
 
