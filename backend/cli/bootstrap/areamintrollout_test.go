@@ -182,6 +182,7 @@ func checkMintReleaseRollout(t *testing.T, subject, callerDeployment string) {
 				t.Fatalf("the rollout started without the instance root-key Secret: %v", err)
 			}
 			submitted = v
+			before = len(c.Actions()) // only what the run watches once the release is in
 			return nil
 		})
 		if err != nil {

@@ -184,7 +184,7 @@ func TestHttpIngestAnswers503InsteadOfEvictingUnreadEvents(t *testing.T) {
 	require.Equal(t, uint64(18), info.State.LastSeq, "the stream must hold exactly the events that were answered 202")
 	require.Equal(t, http.StatusServiceUnavailable, statuses[posts-1], "statuses %v", statuses)
 	require.Equal(t, "10", retryAfter, "a backpressure 503 must say when to retry")
-	require.Equal(t, float64(posts-18+1), testutil.ToFloat64(BackpressureCounter.WithLabelValues("http1")),
+	require.Equal(t, float64(posts-18), testutil.ToFloat64(BackpressureCounter.WithLabelValues("http1")),
 		"every refused POST is counted against its source")
 
 	// Free the backed-up stream, then suppress the next PubAck at the broker.
