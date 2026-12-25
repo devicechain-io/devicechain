@@ -6,7 +6,6 @@ package geofence
 import (
 	"errors"
 	"fmt"
-	"math"
 )
 
 // altitudeBand is a fence's lowest and highest height, in metres above the WGS84 ellipsoid. Both
@@ -53,7 +52,7 @@ func (p *prism) contains(pos Position) (bool, error) {
 	if err != nil || !in {
 		return false, err
 	}
-	if !pos.HasElevation || math.IsNaN(pos.Elevation) {
+	if !pos.hasHeight() {
 		return false, ErrNoHeight
 	}
 	return pos.Elevation >= p.lowest && pos.Elevation <= p.highest, nil

@@ -115,6 +115,8 @@ type GeoFenceGeometry struct {
 	Geometry json.RawMessage `json:"geometry"`
 	// Altitude is the height range of a POLYGON_2_5D fence, and absent on every other kind.
 	Altitude *GeoFenceAltitude `json:"altitude,omitempty"`
+	// Box is the box of a BOX_3D fence, whose Geometry is then the box's outline on the map.
+	Box *geo.BoxDocument `json:"box,omitempty"`
 }
 
 // Bounds enforced at AUTHORING time — the ones that are PLATFORM properties, the same for
@@ -571,7 +573,7 @@ func jsonbRenderedLen(doc []byte) int {
 // with exactly two readers (this validator and the DETECT compiler); accepting keys
 // neither of them reads never bought anything.
 var (
-	geoFenceEnvelopeKeys = map[string]bool{"kind": true, "geometry": true, "altitude": true}
+	geoFenceEnvelopeKeys = map[string]bool{"kind": true, "geometry": true, "altitude": true, "box": true}
 	geoFenceAltitudeKeys = map[string]bool{"minMeters": true, "maxMeters": true}
 	geoJSONGeometryKeys  = map[string]bool{"type": true, "coordinates": true}
 )
@@ -606,6 +608,7 @@ type canonicalGeoFenceGeometry struct {
 	Kind     string          `json:"kind"`
 	Geometry json.RawMessage `json:"geometry"`
 	Altitude json.RawMessage `json:"altitude,omitempty"`
+	Box      json.RawMessage `json:"box,omitempty"`
 }
 
 type canonicalGeoJSONPolygon struct {
@@ -666,13 +669,28 @@ func validateGeoFenceGeometry(raw string) (string, int, error) {
 	if err := json.Unmarshal([]byte(raw), geom); err != nil {
 		return "", 0, fmt.Errorf("unable to parse geofence geometry: %w", err)
 	}
-	var canonicalGeometry, canonicalAltitude json.RawMessage
+	var canonicalGeometry, canonicalAltitude, canonicalBox json.RawMessage
 	positions := 0
 	if geom.Kind == GeoFenceKindPolygon2D && probe["altitude"] != nil {
 		return "", 0, fmt.Errorf("a %s geofence has no height range; use kind %s to give it one",
 			GeoFenceKindPolygon2D, GeoFenceKindPolygon25D)
 	}
+	if geom.Kind != GeoFenceKindBox3D && probe["box"] != nil {
+		return "", 0, fmt.Errorf("a %s geofence has no box; use kind %s to give it one", geom.Kind, GeoFenceKindBox3D)
+	}
 	switch geom.Kind {
+	case GeoFenceKindBox3D:
+		if probe["altitude"] != nil {
+			return "", 0, fmt.Errorf("a %s geofence has no height range; its box has a height", GeoFenceKindBox3D)
+		}
+		box, outline, err := canonicalizeBox(probe["box"])
+		if err != nil {
+			return "", 0, err
+		}
+		canonicalBox = box
+		if canonicalGeometry, positions, err = canonicalizePolygon2D(outline); err != nil {
+			return "", 0, err
+		}
 	case GeoFenceKindPolygon2D, GeoFenceKindPolygon25D:
 		c, n, err := canonicalizePolygon2D(geom.Geometry)
 		if err != nil {
@@ -693,11 +711,11 @@ func validateGeoFenceGeometry(raw string) (string, int, error) {
 		return "", 0, fmt.Errorf("geofence geometry kind %q is reserved but not yet supported; use %q",
 			geom.Kind, GeoFenceKindPolygon2D)
 	default:
-		return "", 0, fmt.Errorf("unsupported geofence geometry kind %q (supported: %q, %q)",
-			geom.Kind, GeoFenceKindPolygon2D, GeoFenceKindPolygon25D)
+		return "", 0, fmt.Errorf("unsupported geofence geometry kind %q (supported: %q, %q, %q)",
+			geom.Kind, GeoFenceKindPolygon2D, GeoFenceKindPolygon25D, GeoFenceKindBox3D)
 	}
 
-	canonical, err := json.Marshal(&canonicalGeoFenceGeometry{Kind: geom.Kind, Geometry: canonicalGeometry, Altitude: canonicalAltitude})
+	canonical, err := json.Marshal(&canonicalGeoFenceGeometry{Kind: geom.Kind, Geometry: canonicalGeometry, Altitude: canonicalAltitude, Box: canonicalBox})
 	if err != nil {
 		return "", 0, fmt.Errorf("unable to canonicalize geofence geometry: %w", err)
 	}
@@ -756,7 +774,7 @@ func geoFencePositionsIn(document []byte) (int, error) {
 	// does not know is an error rather than a zero, because a zero would read as "this
 	// fence costs nothing" and silently exempt a whole geometry family from the budget the
 	// day one is accepted.
-	if geom.Kind != GeoFenceKindPolygon2D && geom.Kind != GeoFenceKindPolygon25D {
+	if geom.Kind != GeoFenceKindPolygon2D && geom.Kind != GeoFenceKindPolygon25D && geom.Kind != GeoFenceKindBox3D {
 		return 0, fmt.Errorf("stored geofence geometry has kind %q, which has no position count", geom.Kind)
 	}
 	var g geoJSONGeometry
