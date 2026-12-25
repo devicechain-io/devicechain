@@ -103,7 +103,11 @@ func TestNoDispatchNoDispatchQueries(t *testing.T) {
 	on, onHolds := count(true)
 	require.Zero(t, offHolds)
 	require.Equal(t, 1, onHolds)
-	require.Equal(t, off+3, on)
+	added := 3
+	if control.Enforced {
+		added++ // the floor's route, read from the tenant's policy
+	}
+	require.Equal(t, off+added, on)
 }
 
 func countStatements(t *testing.T, r dispatchRig, req *ControlAdmissionRequest) (int, *ControlAdmissionEvidence, error) {

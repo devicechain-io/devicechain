@@ -11,10 +11,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+// newerConfigProtocol is the lowest driver protocol at which this build does not
+// drive an explicit-list config.set: 2, or 3 once claims are enforced.
+func newerConfigProtocol() int32 {
+	if control.Enforced {
+		return 3
+	}
+	return 2
+}
 
 // insertProtocol2OperationForTest copies a fixture header into a newer operation.
 // Callers can seed its lines with vocabulary this build understands (or future vocabulary).
@@ -22,7 +32,7 @@ func insertProtocol2OperationForTest(t *testing.T, db *gorm.DB, template FleetOp
 	t.Helper()
 	template.ID = 0
 	template.Token += "-protocol2"
-	template.DriverProtocol = 2
+	template.DriverProtocol = newerConfigProtocol()
 	require.NoError(t, db.Create(&template).Error)
 	t.Cleanup(func() {
 		// The control API deliberately cannot abort a newer protocol. This is a
@@ -80,7 +90,7 @@ func TestProtocol2PostAndRefusalAreFenced(t *testing.T) {
 		t.Run(map[bool]string{false: "post", true: "refusal"}[refusal], func(t *testing.T) {
 			e := postFixture(t, "v1", false)
 			db := e.api.RDB.DB(e.ctx)
-			require.NoError(t, db.Model(e.op).Update("driver_protocol", 2).Error)
+			require.NoError(t, db.Model(e.op).Update("driver_protocol", newerConfigProtocol()).Error)
 			before := protocolLinesForTest(t, db, e.op)
 			var r FleetPostResult
 			var err error
@@ -116,7 +126,7 @@ func TestProtocol2ControlsOnlyAllowPause(t *testing.T) {
 				require.NoError(t, err)
 			}
 			db := api.RDB.DB(ctx)
-			require.NoError(t, db.Model(op).Update("driver_protocol", 2).Error)
+			require.NoError(t, db.Model(op).Update("driver_protocol", newerConfigProtocol()).Error)
 			if action != "start" {
 				require.NoError(t, db.Model(&FleetOperationLine{}).Where("operation_id = ? AND ordinal = ?", op.ID, 2).
 					Updates(map[string]any{"posting": FleetPostingPosted, "settlement": "CONFIRMED"}).Error)
@@ -228,7 +238,7 @@ func TestFleetDriverRequiresImplementedCombination(t *testing.T) {
 		{FleetKindGroupsMembership, 3, fleetTargetKindDeviceList},
 		{FleetKindGroupsMembership, 2, fleetTargetKindSnapshot},
 		// Also cover each field independently from the other two.
-		{"config.set", 2, fleetTargetKindDeviceList},
+		{"config.set", newerConfigProtocol(), fleetTargetKindDeviceList},
 		{FleetKindFacetsSet, 1, fleetTargetKindDeviceList},
 		{"config.set", 1, fleetTargetKindSnapshot},
 		// A newer kind must be skipped even with protocol and target values this build drives.
@@ -460,7 +470,8 @@ func TestFleetCanDriveMatchesKindToProtocol(t *testing.T) {
 		want     bool
 	}{
 		{FleetKindConfigSet, 1, true},
-		{FleetKindConfigSet, 2, false},
+		{FleetKindConfigSet, 2, control.Enforced},
+		{FleetKindConfigSet, 3, false},
 		{FleetKindFacetsSet, 2, true},
 		{FleetKindFacetsSet, 1, false},
 		{FleetKindFacetsSet, 0, false},

@@ -31,7 +31,7 @@ func (readinessDialect) Name() string { return "postgres" }
 func readinessAPI(t *testing.T, ctx context.Context, purged bool) *model.Api {
 	t.Helper()
 	primary := sqlitetest.OpenMemory(t, nil)
-	require.NoError(t, primary.AutoMigrate(&rdb.PurgedTenant{}, &model.ControlClaimHead{}))
+	require.NoError(t, primary.AutoMigrate(&rdb.PurgedTenant{}, &model.ControlClaimHead{}, &model.DeviceRouteExclusion{}))
 	if purged {
 		completed := time.Now().UTC().Add(-time.Minute)
 		require.NoError(t, primary.Create(&rdb.PurgedTenant{
