@@ -11,12 +11,7 @@ import { useNavigate } from 'react-router-dom';
 import { Plus, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@/lib/hooks/use-query';
-import {
-  listConnectors,
-  createConnector,
-  deleteConnector,
-  getConnector,
-} from '@/lib/api/connectors';
+import { listConnectors, createConnector, getConnector } from '@/lib/api/connectors';
 import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -28,7 +23,6 @@ import { ErrorState } from '@/components/ui/error-state';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { useToast } from '@/components/ui/toast';
-import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { useAuth } from '@/auth/AuthProvider';
 import { hasAuthority } from '@devicechain/client';
 import { errMessage, useReload } from '@/routes/common';
@@ -52,7 +46,8 @@ import {
   editorSecretArg,
   type ConnectorEditorState,
 } from './ConnectorConfigForm';
-import { recordName, quotedRecord, type NamedRecord } from '@/lib/record-name';
+import { type NamedRecord } from '@/lib/record-name';
+import { useRemoveConnector } from './useRemoveConnector';
 import { RecordCell } from '@/components/ui/record-cell';
 
 const pageSize = 20;
@@ -65,7 +60,6 @@ export default function ConnectorsPage() {
   const { t } = useTranslation('connectors');
   const navigate = useNavigate();
   const { toast } = useToast();
-  const confirmed = useConfirmedAction();
   const { claims } = useAuth();
   const canWrite = hasAuthority(claims, 'connector:write');
   const [pageNumber, setPageNumber] = useState(1);
@@ -78,20 +72,12 @@ export default function ConnectorsPage() {
 
   const results = data?.results ?? [];
 
+  const removeRecord = useRemoveConnector();
   const remove = (record: NamedRecord) =>
-    confirmed(
-      {
-        title: t('deleteTitle'),
-        description: t('deleteConfirm', { token: quotedRecord(record) }),
-        confirmLabel: t('delete'),
-      },
-      () => deleteConnector(record.token),
-      t('deleted', { token: recordName(record) }),
-      () => {
-        if (results.length === 1 && pageNumber > 1) setPageNumber(pageNumber - 1);
-        else reload();
-      },
-    );
+    removeRecord(record, () => {
+      if (results.length === 1 && pageNumber > 1) setPageNumber(pageNumber - 1);
+      else reload();
+    });
 
   return (
     <PageShell

@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The AI Providers list (ADR-056 §4). Providers are INSTANCE-scoped, operator-managed
+// The AI providers list (ADR-056 §4). Providers are INSTANCE-scoped, operator-managed
 // {kind, endpoint, model, write-only API key} configs. Registering a model here does
 // not offer it to anyone: which tenants may use it is decided by granting it to a
 // tenant TIER (ADR-065 decision 10), which is its own screen — /admin/ai-packaging.
@@ -21,13 +21,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Package, Plus, Trash2 } from 'lucide-react';
 import { useQuery } from '@/lib/hooks/use-query';
-import {
-  listAiProviders,
-  listAiProviderKinds,
-  createAiProvider,
-  deleteAiProvider,
-  getAiProvider,
-} from '@/lib/api/ai-inference-admin';
+import { listAiProviders, listAiProviderKinds, createAiProvider, getAiProvider } from '@/lib/api/ai-inference-admin';
 import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -38,7 +32,6 @@ import { ErrorState } from '@/components/ui/error-state';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { useToast } from '@/components/ui/toast';
-import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { errMessage, StatusBadge, useReload } from '@/routes/common';
 import { FormDrawer } from '@/components/registry';
 import {
@@ -59,7 +52,8 @@ import {
 } from './AiProviderForm';
 import { aiProviderPath } from './paths';
 import '@/routes/admin/ai-providers/catalog';
-import { recordName, quotedRecord, type NamedRecord } from '@/lib/record-name';
+import { type NamedRecord } from '@/lib/record-name';
+import { useRemoveAiProvider } from './useRemoveAiProvider';
 import { RecordCell } from '@/components/ui/record-cell';
 
 const pageSize = 20;
@@ -68,7 +62,6 @@ export default function AiProvidersPage() {
   const { t } = useTranslation('aiProviders');
   const navigate = useNavigate();
   const { toast } = useToast();
-  const confirmed = useConfirmedAction();
   const [pageNumber, setPageNumber] = useState(1);
   const [creating, setCreating] = useState(false);
   const [version, reload] = useReload();
@@ -81,22 +74,14 @@ export default function AiProvidersPage() {
 
   const results = data?.results ?? [];
 
+  const removeRecord = useRemoveAiProvider();
   const remove = (record: NamedRecord) =>
-    confirmed(
-      {
-        title: t('deleteProviderTitle'),
-        description: t('deleteProviderDescription', { token: quotedRecord(record) }),
-        confirmLabel: t('common:delete'),
-      },
-      () => deleteAiProvider(record.token),
-      t('providerDeletedToast', { token: recordName(record) }),
-      () => {
-        // On the last-row-of-a-later-page case, step back a page; the list keys on both
-        // page and version, so it refetches once.
-        if (results.length === 1 && pageNumber > 1) setPageNumber(pageNumber - 1);
-        reload();
-      },
-    );
+    removeRecord(record, () => {
+      // On the last-row-of-a-later-page case, step back a page; the list keys on both
+      // page and version, so it refetches once.
+      if (results.length === 1 && pageNumber > 1) setPageNumber(pageNumber - 1);
+      reload();
+    });
 
   return (
     <PageShell

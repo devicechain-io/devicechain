@@ -26,7 +26,7 @@ describe('quick maintenance declaration', () => {
     render(<StartMaintenanceDialog target={{ type: 'DEVICE', token: 'pump-1' }} onClose={vi.fn()} onDone={done} />);
     expect(screen.getByRole('radio', { name: '1 h' }).getAttribute('aria-checked')).toBe('true');
     expect(screen.getByText('Critical')).toBeTruthy();
-    expect(screen.queryByText(/AND notification:write/)).toBeNull();
+    expect(screen.queryByText(/and notification:write/)).toBeNull();
     fireEvent.change(screen.getByLabelText('Reason (required)'), { target: { value: 'Replace pump seal' } });
     fireEvent.click(submit());
     await waitFor(() => expect(done).toHaveBeenCalled());
@@ -38,7 +38,7 @@ describe('quick maintenance declaration', () => {
   it.each(['AREA', 'ENTITY_GROUP', 'ASSET'])('explains broad permissions for %s and refuses submission', type => {
     render(<StartMaintenanceDialog target={{ type, token: 'population' }} onClose={vi.fn()} onDone={vi.fn()} />);
     fireEvent.change(screen.getByLabelText('Reason (required)'), { target: { value: 'Service' } });
-    expect(screen.getByText(/AND notification:write/)).toBeTruthy();
+    expect(screen.getByText(/and notification:write/)).toBeTruthy();
     expect(submit().disabled).toBe(true);
     expect(screen.getByRole('status').textContent).toMatch(/permissions/);
   });
@@ -50,7 +50,7 @@ describe('quick maintenance declaration', () => {
     const date = new Date(Date.now() + 26 * 3600000);
     const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
     fireEvent.change(screen.getByLabelText('End time'), { target: { value: local } });
-    expect(screen.getByText(/AND notification:write/)).toBeTruthy();
+    expect(screen.getByText(/and notification:write/)).toBeTruthy();
     expect(submit().disabled).toBe(true);
   });
   it('shows a server refusal in the open dialog', async () => {

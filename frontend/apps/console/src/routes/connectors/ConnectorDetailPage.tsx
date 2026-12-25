@@ -6,7 +6,8 @@
 // credential is write-only: the editor is told only whether one exists.
 
 import { useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
+import { Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { PageShell } from '@/components/ui/page-shell';
 import { PendingPage } from '@/components/ui/pending-page';
@@ -20,6 +21,7 @@ import { errMessage } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/components/ui/toast';
 import { useQuery } from '@/lib/hooks/use-query';
+import { useRemoveConnector } from './useRemoveConnector';
 import { useAuth } from '@/auth/AuthProvider';
 import { isStaleWrite, hasAuthority } from '@devicechain/client';
 import { getConnector, updateConnector, type Connector } from '@/lib/api/connectors';
@@ -47,6 +49,8 @@ export default function ConnectorDetailPage() {
 function ConnectorEditor({ loaded }: { loaded: Connector }) {
   const { t } = useTranslation('connectors');
   const { toast } = useToast();
+  const navigate = useNavigate();
+  const remove = useRemoveConnector();
   const { claims } = useAuth();
   const canWrite = hasAuthority(claims, 'connector:write');
 
@@ -161,6 +165,11 @@ function ConnectorEditor({ loaded }: { loaded: Connector }) {
       title={loaded.name || loaded.token}
       titleAdornment={loaded.name ? <CopyToken value={loaded.token} /> : undefined}
       banner="dashboard"
+      action={canWrite && (
+        <Button variant="destructive" size="sm" onClick={() => remove(loaded, () => navigate('/connectors'))}>
+          <Trash2 size={14} /> {t('common:delete')}
+        </Button>
+      )}
     >
       <Tabs defaultValue="config">
         <TabsList>

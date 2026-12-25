@@ -18,7 +18,8 @@
 // here.
 
 import { useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
+import { Trash2 } from 'lucide-react';
 import { Trans, useTranslation } from 'react-i18next';
 import { isStaleWrite } from '@devicechain/client';
 import { PageShell } from '@/components/ui/page-shell';
@@ -33,6 +34,7 @@ import { errMessage } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/components/ui/toast';
 import { useQuery } from '@/lib/hooks/use-query';
+import { useRemoveAiProvider } from './useRemoveAiProvider';
 import {
   getAiProvider,
   listAiProviderKinds,
@@ -119,6 +121,8 @@ function baselineFrom(p: AiProvider): Baseline {
 function AiProviderEditor({ loaded, kinds }: { loaded: AiProvider; kinds: string[] }) {
   const { t } = useTranslation('aiProviders');
   const { toast } = useToast();
+  const navigate = useNavigate();
+  const remove = useRemoveAiProvider();
 
   const [editor, setEditor] = useState<ProviderEditorState>(() => providerStateFrom(loaded));
   const [baseline, setBaseline] = useState<Baseline>(() => baselineFrom(loaded));
@@ -226,6 +230,11 @@ function AiProviderEditor({ loaded, kinds }: { loaded: AiProvider; kinds: string
       title={loaded.name || loaded.token}
       titleAdornment={loaded.name ? <CopyToken value={loaded.token} /> : undefined}
       banner="dashboard"
+      action={
+        <Button variant="destructive" size="sm" onClick={() => remove(loaded, () => navigate('/admin/ai-providers'))}>
+          <Trash2 size={14} /> {t('common:delete')}
+        </Button>
+      }
     >
       <div className="space-y-4">
         {/* Above the tabs so a validation error (which may belong to a field on the other

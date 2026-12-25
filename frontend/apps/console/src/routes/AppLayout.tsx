@@ -14,67 +14,20 @@ import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { RouteSuspense } from '@/components/RouteSuspense';
 import { BackLink } from '@/routes/common';
 
-// Title-case a route segment: "device-types" -> "Device Types". Fallback for a
-// route not in NAV_SECTION_KEY below (a new page whose nav catalog entry hasn't
-// been added yet) — it keeps such a page's top bar readable in English rather than
-// blank while (b)'s sweep catches up.
-function humanize(segment: string): string {
-  return segment
-    .split('-')
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-    .join(' ');
-}
-
-// First-path-segment -> `nav` catalog key, so the top-bar title and back-link
-// localize (ADR-066). A section's list AND its detail pages both read as the
-// localized section name; the entity's own name is the big title in the page body.
-// Fully localizing the English "<Singular> Detail" affordance needs number-aware
-// rules and is deferred to the sweep (b) — until then a detail page's top bar shows
-// the section name, not "<Thing> Detail".
-export const NAV_SECTION_KEY: Record<string, string> = {
+// Where a first path segment is not the name of its own `nav` text.
+const SECTION: Record<string, string> = {
   '': 'home',
-  devices: 'devices',
-  'device-types': 'deviceTypes',
-  'device-profiles': 'deviceProfiles',
-  'provisioning-profiles': 'provisioningProfiles',
-  integrations: 'integrations',
-  'trust-anchors': 'trustAnchors',
-  'device-groups': 'deviceGroups',
-  'bulk-changes': 'bulkChanges',
-  'maintenance-windows': 'maintenanceWindows',
-  dashboards: 'dashboards',
-  alarms: 'alarms',
-  'alarm-maintenance': 'alarmMaintenance',
-  approvals: 'approvals',
-  'notification-policies': 'notificationPolicies',
-  'notification-channels': 'notificationChannels',
-  connectors: 'connectors',
-  assets: 'assets',
-  'asset-types': 'assetTypes',
-  'asset-groups': 'assetGroups',
-  customers: 'customers',
-  'customer-types': 'customerTypes',
-  'customer-groups': 'customerGroups',
-  areas: 'areas',
-  'area-types': 'areaTypes',
-  'area-groups': 'areaGroups',
-  geofences: 'geofences',
-  facets: 'facets',
-  browse: 'browse',
-  audit: 'audit',
-  branding: 'branding',
   basemap: 'map',
   locale: 'language',
   'tenant-security': 'security',
-  members: 'members',
-  'service-accounts': 'serviceAccounts',
-  roles: 'roles',
-  'command-batches': 'commandBatches',
-  'ingest-failures': 'ingestFailures',
   events: 'eventHistory',
   explorer: 'apiExplorer',
-  updates: 'updates',
+  'automation-reviews': 'approvals',
 };
+
+/** The `nav` text for a first path segment, "device-types" -> `deviceTypes`: the sidebar's own words. */
+export const sectionKey = (segment: string) =>
+  SECTION[segment] ?? segment.replace(/-(.)/g, (_, letter: string) => letter.toUpperCase());
 
 export default function AppLayout() {
   const { claims } = useAuth();
@@ -82,13 +35,14 @@ export default function AppLayout() {
   const { t } = useTranslation('nav');
   const segments = pathname.split('/').filter(Boolean);
   const seg0 = segments[0] ?? '';
-  const navKey = NAV_SECTION_KEY[seg0];
-  const sectionLabel = navKey ? t(navKey) : humanize(seg0);
-  const title = seg0 === '' ? t('home') : sectionLabel;
-  // On a detail page (>= 2 segments) the header carries a back-link to its list,
-  // labeled with the localized section name (navigation kept separate from the
-  // page content's own actions).
-  const back = segments.length >= 2 ? { to: `/${seg0}`, label: sectionLabel } : null;
+  const title = t(sectionKey(seg0), { defaultValue: '' });
+  // On a detail page the header carries a back-link to its list, labeled with the list's name.
+  // Updates holds three lists of its own, and a dashboard has its own way back, which asks about
+  // unsaved edits first.
+  const depth = seg0 === 'updates' ? 2 : 1;
+  const back = segments.length > depth && seg0 !== 'dashboards'
+    ? { to: `/${segments.slice(0, depth).join('/')}`, label: depth === 2 ? t(segments[1]) : title }
+    : null;
 
   // Identity changes must drop tenant configuration, current-user data, and page form state.
   return (

@@ -5,6 +5,7 @@ import '@/i18n/config';
 import i18n from 'i18next';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { ConfirmProvider } from '@/components/ui/confirm-dialog';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GraphQLRequestError } from '@devicechain/client';
 import en from '@/i18n/locales/en/connectors.json';
@@ -40,9 +41,9 @@ afterEach(async () => {
 
 async function editAndSave(saveLabel: string) {
   render(
-    <MemoryRouter initialEntries={['/connectors/pager']}>
+    <MemoryRouter initialEntries={['/connectors/pager']}><ConfirmProvider>
       <Routes><Route path="/connectors/:token" element={<ConnectorDetailPage />} /></Routes>
-    </MemoryRouter>,
+    </ConfirmProvider></MemoryRouter>,
   );
   const name = await screen.findByLabelText(i18n.t('common:colName'));
   fireEvent.change(name, { target: { value: 'My unsaved name' } });
