@@ -95,8 +95,8 @@ describe('bulk-change proposals', () => {
   it("shows the platform's plan and approves the digest it is bound to", async () => {
     h.approve.mockResolvedValue({ token: bulk.token, state: 'EXECUTED', reasons: [] });
     show();
-    expect(await screen.findByText('north')).toBeTruthy();
-    for (const text of ['Set configuration', 'south', 'pump-2', 'sha256:plan', '600 s', 'Move site\\u202E']) expect(screen.getByText(text)).toBeTruthy();
+    expect(await screen.findByText('"north"')).toBeTruthy();
+    for (const text of ['Set configuration', '"south"', 'pump-2', 'sha256:plan', '600 s', 'Move site\\u202E']) expect(screen.getByText(text)).toBeTruthy();
     expect(screen.getAllByText('No limit')).toHaveLength(2);
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
     const dialog = await screen.findByRole('dialog');
@@ -105,10 +105,18 @@ describe('bulk-change proposals', () => {
     await waitFor(() => expect(h.approve).toHaveBeenCalledWith(bulk.token, bulk.digest));
     await waitFor(() => expect(h.toast).toHaveBeenCalledWith('The bulk change was started.'));
   });
+  it('shows two values that differ only in whitespace as two values', async () => {
+    h.plan.mockResolvedValue({ ...plan, bulkChange: { ...plan.bulkChange, change: '{"key":"mode","value":"safe  mode","valueType":"STRING"}',
+      currentValues: [{ value: 'safe mode', valueType: 'STRING', deviceCount: 1 }] } });
+    show();
+    const proposed = await screen.findByText((_, el) => el?.textContent === '"safe  mode"');
+    const held = screen.getByText((_, el) => el?.textContent === '"safe mode"');
+    for (const el of [proposed, held]) expect(el.className).toContain('whitespace-pre-wrap');
+  });
   it.each([
     ['the plan cannot be read', () => h.plan.mockRejectedValue(new GraphQLRequestError('plan down', 503)), 'plan down'],
     ['the plan is missing', () => h.plan.mockResolvedValue({ resultRef: null, bulkChange: null }), "The platform's plan for this proposal is unavailable. Decisions are disabled."],
-    ['the person may not approve this kind', () => h.kinds.mockResolvedValue(['ALARM_ACK']), 'north'],
+    ['the person may not approve this kind', () => h.kinds.mockResolvedValue(['ALARM_ACK']), '"north"'],
   ])('offers no decision when %s', async (_name, arrange, seen) => {
     arrange(); show();
     expect(await screen.findByText(seen)).toBeTruthy();

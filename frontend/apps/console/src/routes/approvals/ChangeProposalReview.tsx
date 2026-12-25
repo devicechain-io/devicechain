@@ -42,10 +42,13 @@ export function useChangeReview(proposal: AgentProposal | null): ChangeReview | 
   };
 }
 
+/** A string between quotes, so a space at either end shows. */
+const quoted = (value: string) => `"${value}"`;
+
 /** The change's own fields, in the platform's words: a string as it is, anything else as JSON. */
 function changeFields(change: string): [string, string][] {
   return Object.entries(JSON.parse(change) as Record<string, unknown>)
-    .map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)]);
+    .map(([key, value]) => [key, typeof value === 'string' ? quoted(value) : JSON.stringify(value)]);
 }
 
 function BulkChangeReview({ proposal, change }: { proposal: AgentProposal; change: BulkChangeProposal }) {
@@ -59,7 +62,7 @@ function BulkChangeReview({ proposal, change }: { proposal: AgentProposal; chang
         <li key={key} className="break-all"><span className="text-muted-foreground">{key}:</span> <Revealed className="font-mono" value={value} /></li>)}</ul></dd>
       {change.currentValues.length > 0 && <><dt>{t('currentValues')}</dt><dd><ul>{change.currentValues.map(({ value, valueType, deviceCount }) =>
         <li key={JSON.stringify([valueType, value])} className="break-all">
-          {value == null ? t('valueNotSet') : <Revealed className="font-mono" value={value} />} · {t('deviceCount', { number: deviceCount })}</li>)}</ul></dd></>}
+          {value == null ? t('valueNotSet') : <Revealed className="font-mono" value={quoted(value)} />} · {t('deviceCount', { number: deviceCount })}</li>)}</ul></dd></>}
       <dt>{t('impact')}</dt><dd><Badge variant={proposal.impact === 'NORMAL' ? 'outline' : 'warning'}>{proposal.impact}</Badge></dd>
       <dt>{t('changeDevices')}</dt><dd>{proposal.targetCount}
         <ul className="max-h-64 overflow-y-auto">{proposal.targets.map(target => <li className="font-mono break-all" key={target}>{target}</li>)}</ul></dd>
