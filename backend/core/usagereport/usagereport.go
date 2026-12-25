@@ -29,15 +29,27 @@ const (
 	Key = "report.json.gz"
 	// MaxEncoded leaves room for the rest of the object under the 1 MiB ConfigMap limit.
 	MaxEncoded = 1000 << 10
-	// maxDecoded bounds what one compressed document may expand to in the reader.
-	maxDecoded = 64 << 20
-	// maxCount is far above any real day, and keeps sums over many rows exact in 64 bits.
-	maxCount = int64(1_000_000_000_000)
-	version  = 1
+	// MaxTenants is the most tenants one day may hold: the largest tenant count DeviceChain's
+	// own partitioning is tested with. An hourly pass that reads each tenant in turn still ends
+	// within its hour, and with maxDecoded it bounds what a reader needs for one report.
+	MaxTenants = 10_000
+	// maxDecoded bounds what one compressed document may expand to in the reader. MaxTenants of
+	// the longest rows take 3 MiB; the rest is room for later fields.
+	maxDecoded = 8 << 20
+	// maxCount is over a million a second for a whole day. MaxTenants of them for 31 days sum to
+	// 3.1e16, so an instance's month, and a day of 9,000 instances, stay exact in 64 bits.
+	maxCount = int64(100_000_000_000)
+	// MaxClockSkew is how far PublishedAt may be ahead of the reader's clock.
+	MaxClockSkew = 5 * time.Minute
+	version      = 1
 )
 
-// ErrTooLarge means the day has too many tenants for one ConfigMap.
-var ErrTooLarge = errors.New("usage report exceeds the ConfigMap limit")
+var (
+	// ErrTooLarge means the day has too many tenants for one report.
+	ErrTooLarge = errors.New("usage report exceeds the tenant or ConfigMap limit")
+	// ErrTooEarly means the report's day is still open for its reader, or its date lies ahead.
+	ErrTooEarly = errors.New("usage report is dated in the future")
+)
 
 // Report is every tenant's sealed figures for one closed UTC day.
 type Report struct {
@@ -61,6 +73,39 @@ type Tenant struct {
 	CommandsAccepted  *int64 `json:"commandsAccepted"`
 }
 
+// CheckTime refuses a day that has not ended by now, and a publication from the future: either
+// would stand against every later correction.
+func (r Report) CheckTime(now time.Time) error {
+	day, err := time.Parse(usagefeed.DayLayout, r.Day)
+	if err != nil || day.AddDate(0, 0, 1).After(now) || r.PublishedAt.After(now.Add(MaxClockSkew)) {
+		return ErrTooEarly
+	}
+	return nil
+}
+
+// tenantRows decodes row by row, so a document of very many tiny rows ends at the limit and
+// not in memory.
+type tenantRows []Tenant
+
+func (rows *tenantRows) UnmarshalJSON(raw []byte) error {
+	in := json.NewDecoder(bytes.NewReader(raw))
+	if open, err := in.Token(); err != nil || open != json.Delim('[') {
+		return err // null leaves the rows nil, which Decode refuses
+	}
+	*rows = tenantRows{}
+	for in.More() {
+		if len(*rows) == MaxTenants {
+			return ErrTooLarge
+		}
+		var row Tenant
+		if err := in.Decode(&row); err != nil {
+			return err
+		}
+		*rows = append(*rows, row)
+	}
+	return nil
+}
+
 // Slot is the ConfigMap index of a UTC day.
 func Slot(day time.Time) int {
 	return int(day.UTC().Unix() / int64(24*time.Hour/time.Second) % Slots)
@@ -73,6 +118,9 @@ func ConfigMapName(instance string, slot int) string {
 
 // Encode compresses a report for its ConfigMap.
 func Encode(r Report) ([]byte, error) {
+	if len(r.Tenants) > MaxTenants {
+		return nil, ErrTooLarge
+	}
 	r.Version = version
 	if r.Tenants == nil {
 		r.Tenants = []Tenant{}
@@ -99,10 +147,15 @@ func Decode(raw []byte, instance string, slot int) (Report, error) {
 	if err != nil || len(body) > maxDecoded {
 		return Report{}, errors.New("usage report is damaged or too large")
 	}
-	var r Report
-	if err := json.Unmarshal(body, &r); err != nil {
-		return Report{}, errors.New("usage report is not valid JSON")
+	var in struct {
+		Report
+		Tenants tenantRows `json:"tenants"`
 	}
+	if err := json.Unmarshal(body, &in); err != nil {
+		return Report{}, errors.New("usage report is not valid JSON or holds too many tenants")
+	}
+	r := in.Report
+	r.Tenants = in.Tenants
 	day, err := time.Parse(usagefeed.DayLayout, r.Day)
 	if r.Version != version || r.Instance != instance || err != nil || day.Unix() < 0 || Slot(day) != slot ||
 		r.PublishedAt.Before(day.AddDate(0, 0, 1)) || r.Tenants == nil {

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -36,6 +37,9 @@ const (
 	// recentDays is how far back a pass asks the other areas for figures it does not have.
 	// The first pass of a process asks for the whole window.
 	recentDays = 7
+	// wrongDate is how far ahead of the clock a published report is taken for an error and
+	// replaced. No provider accepts one, and it would block its slot until that date.
+	wrongDate = 24 * time.Hour
 )
 
 // Enabled reads the opt-in. A typo refuses to start instead of deciding either way.
@@ -56,16 +60,23 @@ type Publisher struct {
 	*core.PeriodicTask
 
 	instance string
-	tenants  func(context.Context) ([]string, error)
+	tenants  func(context.Context) ([]admission, error)
 	usage    usageSource
 	epoch    func(context.Context, string) (time.Time, error)
 	now      func(context.Context) (time.Time, error)
 	open     func() (slotStore, func(), error)
+	// caughtUp is set once every peer has answered for the whole window.
 	caughtUp bool
 }
 
+// admission is a tenant and when it was created.
+type admission struct {
+	Token     string
+	CreatedAt time.Time
+}
+
 type usageSource interface {
-	RefreshUsageDimensions(ctx context.Context, tenant string, from, to time.Time, inventory, commands bool)
+	RefreshUsageDimensions(ctx context.Context, tenant string, from, to time.Time, inventory, commands bool) bool
 	TenantEventUsage(ctx context.Context, tenant string, from, to time.Time) ([]model.TenantEventUsageDay, error)
 }
 
@@ -74,10 +85,10 @@ func New(ms *core.Microservice, db *rdb.RdbManager, api *model.Api, um svcclient
 	p := &Publisher{
 		instance: ms.InstanceId,
 		usage:    api,
-		tenants: func(ctx context.Context) ([]string, error) {
-			var out struct{ TenantTokens []string }
-			err := um.Client.Query(ctx, um.URL, ms.InstanceId, "query { tenantTokens }", nil, &out)
-			return out.TenantTokens, err
+		tenants: func(ctx context.Context) ([]admission, error) {
+			var out struct{ TenantAdmissions []admission }
+			err := um.Client.Query(ctx, um.URL, ms.InstanceId, "query { tenantAdmissions { token createdAt } }", nil, &out)
+			return out.TenantAdmissions, err
 		},
 		epoch: func(ctx context.Context, tenant string) (time.Time, error) {
 			current, err := usagefeed.Incarnation(db.DB(core.WithTenant(ctx, tenant)), tenant)
@@ -125,9 +136,6 @@ func (p *Publisher) publish(ctx context.Context) error {
 			log.Error().Err(err).Str("day", reports[i].Day).Msg("A day of usage could not be published.")
 		}
 	}
-	if failed == 0 {
-		p.caughtUp = true
-	}
 	return core.PassResult(len(reports), failed, lastErr)
 }
 
@@ -138,7 +146,7 @@ func (p *Publisher) collect(ctx context.Context, first, last time.Time) ([]usage
 	if err != nil {
 		return nil, fmt.Errorf("listing tenants for usage reports: %w", err)
 	}
-	slices.Sort(tenants)
+	slices.SortFunc(tenants, func(a, b admission) int { return strings.Compare(a.Token, b.Token) })
 	reports := make([]usagereport.Report, 0, usagereport.Slots)
 	for day := first; !day.After(last); day = day.AddDate(0, 0, 1) {
 		reports = append(reports, usagereport.Report{Instance: p.instance, Day: day.Format(usagefeed.DayLayout), Tenants: []usagereport.Tenant{}})
@@ -147,7 +155,9 @@ func (p *Publisher) collect(ctx context.Context, first, last time.Time) ([]usage
 	if p.caughtUp {
 		ask = last.AddDate(0, 0, 1-recentDays)
 	}
-	for _, tenant := range tenants {
+	answered := true
+	for _, admitted := range tenants {
+		tenant := admitted.Token
 		epoch, err := p.epoch(ctx, tenant)
 		if errors.Is(err, rdb.ErrTenantPurged) {
 			continue
@@ -155,7 +165,7 @@ func (p *Publisher) collect(ctx context.Context, first, last time.Time) ([]usage
 		if err != nil {
 			return nil, fmt.Errorf("reading tenant %q for usage reports: %w", tenant, err)
 		}
-		p.usage.RefreshUsageDimensions(ctx, tenant, ask, last, true, true)
+		answered = p.usage.RefreshUsageDimensions(ctx, tenant, ask, last, true, true) && answered
 		days, err := p.usage.TenantEventUsage(ctx, tenant, first, last)
 		if err != nil {
 			return nil, err
@@ -167,7 +177,11 @@ func (p *Publisher) collect(ctx context.Context, first, last time.Time) ([]usage
 		if err != nil || !after.Equal(epoch) || len(days) != len(reports) {
 			return nil, errors.Join(err, fmt.Errorf("tenant %q changed while its usage was read", tenant))
 		}
+		created := usagefeed.Floor(admitted.CreatedAt)
 		for i, day := range days {
+			if day.Day.Before(created) {
+				continue // the store fills these days with zero
+			}
 			if !epoch.IsZero() && day.Day.Before(usagefeed.Floor(epoch)) {
 				continue // the previous holder of the name had this day
 			}
@@ -179,11 +193,13 @@ func (p *Publisher) collect(ctx context.Context, first, last time.Time) ([]usage
 			reports[i].Tenants = append(reports[i].Tenants, row)
 		}
 	}
+	p.caughtUp = p.caughtUp || answered
 	return reports, nil
 }
 
-// publishDay replaces the slot only when a figure changed, and moves PublishedAt forward each
-// time it does, also when the clock went back.
+// publishDay replaces the slot only when a figure changed. now is from before the figures were
+// read, so a document at or after it can hold newer ones: a replica that lost the lock drops its
+// report, and so does a pass after the clock went back until the clock has caught up.
 func (p *Publisher) publishDay(ctx context.Context, store slotStore, report usagereport.Report, now time.Time) error {
 	day, err := time.Parse(usagefeed.DayLayout, report.Day)
 	if err != nil {
@@ -196,12 +212,14 @@ func (p *Publisher) publishDay(ctx context.Context, store slotStore, report usag
 	}
 	report.PublishedAt = now.UTC().Truncate(time.Microsecond)
 	// An unreadable document is replaced like an empty one.
-	if previous, err := usagereport.Decode(raw, p.instance, slot); err == nil && previous.Day == report.Day {
-		if slices.EqualFunc(previous.Tenants, report.Tenants, sameFigures) {
+	if previous, err := usagereport.Decode(raw, p.instance, slot); err == nil {
+		if previous.Day == report.Day && slices.EqualFunc(previous.Tenants, report.Tenants, sameFigures) {
 			return nil
 		}
 		if !report.PublishedAt.After(previous.PublishedAt) {
-			report.PublishedAt = previous.PublishedAt.Add(time.Microsecond)
+			if current, err := p.now(ctx); err != nil || !previous.PublishedAt.After(current.Add(wrongDate)) {
+				return err
+			}
 		}
 	}
 	next, err := usagereport.Encode(report)

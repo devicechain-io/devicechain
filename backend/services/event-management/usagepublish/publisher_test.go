@@ -50,16 +50,22 @@ func (m *memorySlots) day(t *testing.T, day time.Time) usagereport.Report {
 }
 
 type fakeUsage struct {
-	asked  []time.Time
-	events int64
-	open   time.Time // this day is not complete
+	asked   []time.Time
+	events  int64
+	open    time.Time // this day is not complete
+	silent  bool      // a peer does not answer
+	reading func()
 }
 
-func (f *fakeUsage) RefreshUsageDimensions(_ context.Context, _ string, from, _ time.Time, _, _ bool) {
+func (f *fakeUsage) RefreshUsageDimensions(_ context.Context, _ string, from, _ time.Time, _, _ bool) bool {
 	f.asked = append(f.asked, from)
+	return !f.silent
 }
 
 func (f *fakeUsage) TenantEventUsage(_ context.Context, tenant string, from, to time.Time) ([]model.TenantEventUsageDay, error) {
+	if f.reading != nil {
+		defer f.reading()
+	}
 	var out []model.TenantEventUsageDay
 	for d := from; !d.After(to); d = d.AddDate(0, 0, 1) {
 		out = append(out, model.TenantEventUsageDay{TenantId: tenant, Day: d, EventsIngested: f.events, Complete: !d.Equal(f.open)})
@@ -72,10 +78,12 @@ func fixture() (*Publisher, *memorySlots, *fakeUsage, *time.Time) {
 	slots, usage := &memorySlots{docs: map[int][]byte{}}, &fakeUsage{events: 5}
 	return &Publisher{
 		instance: "acme", usage: usage,
-		tenants: func(context.Context) ([]string, error) { return []string{"south", "north"}, nil },
-		epoch:   func(context.Context, string) (time.Time, error) { return time.Time{}, nil },
-		now:     func(context.Context) (time.Time, error) { return now, nil },
-		open:    func() (slotStore, func(), error) { return slots, func() {}, nil },
+		tenants: func(context.Context) ([]admission, error) {
+			return []admission{{Token: "south"}, {Token: "north"}}, nil
+		},
+		epoch: func(context.Context, string) (time.Time, error) { return time.Time{}, nil },
+		now:   func(context.Context) (time.Time, error) { return now, nil },
+		open:  func() (slotStore, func(), error) { return slots, func() {}, nil },
 	}, slots, usage, &now
 }
 
@@ -95,17 +103,70 @@ func TestPublishWritesEveryClosedDayOnceAndRewritesOnlyChanges(t *testing.T) {
 	require.Equal(t, yesterday.AddDate(0, 0, -61), usage.asked[0])
 	require.Equal(t, yesterday.AddDate(0, 0, -6), usage.asked[2], "later passes ask for recent days only")
 
-	// The clock goes back. The change must still be newer than what a reader has.
+	// The clock goes back. The change waits until it is newer than what a reader has.
 	usage.open = time.Time{}
 	*now = now.Add(-30 * time.Minute)
+	require.NoError(t, p.publish(t.Context()))
+	require.Equal(t, usagereport.Slots, slots.writes)
+	*now = now.Add(time.Hour)
 	require.NoError(t, p.publish(t.Context()))
 	require.Equal(t, usagereport.Slots+1, slots.writes)
 	require.True(t, slots.day(t, yesterday).PublishedAt.After(got.PublishedAt))
 }
 
-func TestPublishDropsPurgedTenantsAndKeepsReusedNamesApart(t *testing.T) {
+func TestATenantStartsOnTheDayItWasCreated(t *testing.T) {
 	p, slots, _, _ := fixture()
+	created := time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC)
+	p.tenants = func(context.Context) ([]admission, error) {
+		return []admission{{Token: "old"}, {Token: "young", CreatedAt: created}}, nil
+	}
 	require.NoError(t, p.publish(t.Context()))
+	require.Len(t, slots.day(t, created.AddDate(0, 0, -1).Truncate(24*time.Hour)).Tenants, 1)
+	require.Len(t, slots.day(t, created.Truncate(24*time.Hour)).Tenants, 2)
+}
+
+func TestTheWholeWindowIsAskedForUntilEveryPeerAnswered(t *testing.T) {
+	p, _, usage, _ := fixture()
+	first := time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)
+	usage.silent = true
+	require.NoError(t, p.publish(t.Context()))
+	usage.silent = false
+	require.NoError(t, p.publish(t.Context()))
+	require.Equal(t, first, usage.asked[2], "the first pass was not answered")
+	require.NoError(t, p.publish(t.Context()))
+	require.Equal(t, first.AddDate(0, 0, 55), usage.asked[4])
+}
+
+func TestAReplicaThatLostTheLockDropsItsOlderSnapshot(t *testing.T) {
+	stale, slots, usage, now := fixture()
+	yesterday := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	peer, _, corrected, _ := fixture()
+	corrected.events = 7
+	peer.open = stale.open
+	peer.now = func(context.Context) (time.Time, error) { return now.Add(time.Minute), nil }
+	usage.reading = func() {
+		usage.reading = nil
+		require.NoError(t, peer.publish(t.Context()))
+	}
+	require.NoError(t, stale.publish(t.Context()))
+	require.EqualValues(t, 7, *slots.day(t, yesterday).Tenants[0].EventsIngested)
+}
+
+func TestADocumentDatedFarAheadIsReplaced(t *testing.T) {
+	p, slots, usage, now := fixture()
+	yesterday := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	*now = now.AddDate(70, 0, 0)
+	require.NoError(t, p.publishDay(t.Context(), slots, usagereport.Report{Instance: "acme", Day: "2026-12-24", Tenants: []usagereport.Tenant{}}, *now))
+	*now = now.AddDate(-70, 0, 0)
+	usage.events = 6
+	require.NoError(t, p.publish(t.Context()))
+	require.EqualValues(t, 6, *slots.day(t, yesterday).Tenants[0].EventsIngested)
+}
+
+func TestPublishDropsPurgedTenantsAndKeepsReusedNamesApart(t *testing.T) {
+	p, slots, _, now := fixture()
+	require.NoError(t, p.publish(t.Context()))
+	*now = now.Add(time.Hour)
 	cut := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
 	p.epoch = func(_ context.Context, tenant string) (time.Time, error) {
 		if tenant == "south" {

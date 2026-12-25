@@ -602,9 +602,9 @@ components:
         registeredDeviceDays: {$ref: '#/components/schemas/UsageTotal'}
         commandsAccepted: {$ref: '#/components/schemas/UsageTotal'}
     UsageProblem:
-      description: Why the last collection brought nothing new. Empty after a complete one.
+      description: Why the figures may be out of date. Empty while the cluster is verified and the last collection was complete.
       type: string
-      enum: ['', 'off', denied, unreachable, damaged]
+      enum: ['', 'off', denied, unreachable, unverified, damaged]
     InstanceUsage:
       type: object
       required: [clusterId, instanceName, problem, collectedAt, ageSeconds, totals, unreportedDays]

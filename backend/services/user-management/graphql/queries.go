@@ -389,6 +389,31 @@ func (r *SchemaResolver) TenantTokens(ctx context.Context) ([]string, error) {
 	return r.getIdentityManager(ctx).ListTenantTokens(ctx)
 }
 
+// TenantAdmissionResolver resolves the TenantAdmission GraphQL type.
+type TenantAdmissionResolver struct{ tenant iam.Tenant }
+
+func (r *TenantAdmissionResolver) Token() string { return r.tenant.Token }
+func (r *TenantAdmissionResolver) CreatedAt() string {
+	return r.tenant.CreatedAt.UTC().Format(time.RFC3339Nano)
+}
+
+// TenantAdmissions lists every tenant with its creation time. Services only: like TenantTokens it
+// names tenants other than the caller's.
+func (r *SchemaResolver) TenantAdmissions(ctx context.Context) ([]*TenantAdmissionResolver, error) {
+	if err := auth.AuthorizeService(ctx, auth.TenantRead); err != nil {
+		return nil, err
+	}
+	tenants, err := r.getIdentityManager(ctx).TenantAdmissions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*TenantAdmissionResolver, 0, len(tenants))
+	for _, tenant := range tenants {
+		out = append(out, &TenantAdmissionResolver{tenant: tenant})
+	}
+	return out, nil
+}
+
 // CurrentIdentityResolver resolves the CurrentIdentity GraphQL type: the global
 // identity the caller is signed in as, for display in the console (name, falling
 // back to email).

@@ -276,14 +276,19 @@ the read-only access it already has for the inventory.
 Once an hour, event-management writes each finished UTC day to one of 62 ConfigMaps named
 `dc-<instance ID>-usage-00` to `-61`, so the last 62 days stay readable. A report holds each tenant's
 ID with its ingested events, registered devices and accepted commands. A figure that is not final is
-left empty, never written as zero. AI calls and connector dispatches are lower bounds, so they are
+left empty, never written as zero. A tenant appears from the day it was created. AI calls and connector dispatches are lower bounds, so they are
 not in the report.
 
 Anyone who can read ConfigMaps in the instance's namespace can read the reports. A deleted tenant is
 removed from them within about an hour of the start of its deletion. To stop publishing, set
 `enabled: false` and upgrade again; this deletes the ConfigMaps.
 
-A day with too many tenants for one ConfigMap (tens of thousands) is not published. The
+If one of the ConfigMaps is deleted, the other days are still published and read, and the provider
+marks the instance as `damaged`. Event-management has no right to create ConfigMaps. Run
+`dcctl upgrade` with the same values file to restore the missing one. The day returns to it with the
+next hourly run.
+
+A day with more than 10,000 tenants, or one that does not fit in a ConfigMap, is not published. The
 event-management log names the day.
 
 ## Looking across instances (Preview)

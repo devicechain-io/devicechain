@@ -232,6 +232,9 @@ func newReader(target clusterReader, scheme *runtime.Scheme) (client.Reader, err
 	if err != nil {
 		return nil, errors.New("loading a provider cluster kubeconfig failed")
 	}
+	// Reading usage takes three small requests per day held. The default of 5 a second would
+	// make the inventory, which shares this client, wait behind them.
+	cfg.QPS, cfg.Burst = 50, 100
 	reader, err := client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		return nil, errors.New("creating a provider cluster reader failed")
@@ -271,7 +274,7 @@ func collectUsage(ctx context.Context, store *usage.Store, target clusterReader,
 		case <-time.After(wait):
 		}
 		wait = usage.CollectInterval
-		if err := store.CollectCluster(ctx, target.Project, target.ClusterID, reader); err != nil {
+		if err := store.CollectCluster(ctx, target.Project, target.ClusterID, reader, provider.VerifiedRead); err != nil {
 			log.Print("recording provider usage failed")
 		}
 	}

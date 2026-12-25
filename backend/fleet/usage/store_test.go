@@ -28,9 +28,9 @@ func openDB(t *testing.T) *gorm.DB {
 	t.Cleanup(func() { _ = pool.Close() })
 	require.NoError(t, db.AutoMigrate(&Source{}, &reportRow{}, &dayRow{}, &correctionRow{}))
 	for _, statement := range []string{
-		`CREATE TABLE provider_clusters (id text, project_id text, enrollment_verified bool, registered_enrollment_uid text, current_enrollment_uid text)`,
+		`CREATE TABLE provider_clusters (id text, project_id text, enrollment_verified bool, registered_enrollment_uid text, current_enrollment_uid text, connected bool)`,
 		`CREATE TABLE provider_instances (project_id text, cluster_id text, enrollment_uid text, instance_name text, instance_uid text, deleting bool)`,
-		`INSERT INTO provider_clusters VALUES ('east', 'p', true, 'e1', 'e1')`,
+		`INSERT INTO provider_clusters VALUES ('east', 'p', true, 'e1', 'e1', true)`,
 		`INSERT INTO provider_instances VALUES ('p', 'east', 'e1', 'acme', 'u1', false)`,
 	} {
 		require.NoError(t, db.Exec(statement).Error)
@@ -80,6 +80,15 @@ func checkApply(t *testing.T, db *gorm.DB, s *Store) {
 	require.EqualValues(t, 1, corrections(), "a first value is not a correction")
 	apply(at, usagereport.Tenant{Token: "a", EventsIngested: count(10)})
 	require.EqualValues(t, 12, *held("a").EventsIngested, "an older publication changes nothing")
+
+	for name, report := range map[string]usagereport.Report{
+		"published far ahead": {Day: "2026-12-01", PublishedAt: time.Now().Add(2 * usagereport.MaxClockSkew)},
+		"a day still open":    {Day: time.Now().UTC().Format(time.DateOnly), PublishedAt: time.Now()},
+	} {
+		report.Tenants = []usagereport.Tenant{{Token: "a", EventsIngested: count(1)}}
+		require.ErrorIs(t, s.Apply(ctx, source, report), errRefused, name)
+	}
+	apply(at.Add(2*time.Hour), usagereport.Tenant{Token: "a", EventsIngested: count(12)})
 
 	require.NoError(t, s.Checked(ctx, source, ProblemNone))
 	require.NoError(t, s.Checked(ctx, source, ProblemUnreachable))

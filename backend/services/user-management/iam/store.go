@@ -150,6 +150,14 @@ func (s *Store) ListTenants(ctx context.Context) ([]Tenant, error) {
 	return tenants, err
 }
 
+// TenantAdmissions lists every tenant's token and creation time, ordered by token. Like
+// LiveTenantChoices it reads no more of the row than that.
+func (s *Store) TenantAdmissions(ctx context.Context) ([]Tenant, error) {
+	var tenants []Tenant
+	err := s.sys(ctx).Select("token", "created_at").Order("token").Find(&tenants).Error
+	return tenants, err
+}
+
 // LiveTenantChoices returns at most limit enabled, active tenants ordered by token, with
 // only the token, name and live state read: a tenant chooser needs nothing else, and a full row carries
 // the tier, config and an inline branding logo that thousands of tenants would turn into

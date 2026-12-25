@@ -30,7 +30,10 @@ const (
 	ProblemDenied Problem = "denied"
 	// ProblemUnreachable: the cluster did not answer.
 	ProblemUnreachable Problem = "unreachable"
-	// ProblemDamaged: at least one report could not be read. The others were stored.
+	// ProblemUnverified: the cluster answers, but its enrollment is not the registered one or
+	// is not verified, so nothing is read from it.
+	ProblemUnverified Problem = "unverified"
+	// ProblemDamaged: at least one report is missing or was refused. The others were stored.
 	ProblemDamaged Problem = "damaged"
 )
 
@@ -99,7 +102,13 @@ type instanceRow struct{}
 func (instanceRow) TableName() string { return "provider_instances" }
 
 // clusterRow is the enrolled cluster, owned by package provider like instanceRow.
-type clusterRow struct{}
+type clusterRow struct {
+	ID                      string `gorm:"primaryKey"`
+	Connected               bool
+	EnrollmentVerified      bool
+	RegisteredEnrollmentUID string
+	CurrentEnrollmentUID    string
+}
 
 func (clusterRow) TableName() string { return "provider_clusters" }
 
@@ -127,6 +136,12 @@ func (s *Store) Sources(ctx context.Context, project, cluster string) ([]Source,
 // errEnrollmentChanged means the cluster's enrollment is no longer the one the source was read
 // under. What was read may come from another cluster and is not stored.
 var errEnrollmentChanged = errors.New("the enrollment changed while usage was collected")
+
+var (
+	errNotVerified = errors.New("the cluster's live enrollment could not be verified")
+	// errRefused means the report can never be stored as it is.
+	errRefused = errors.New("the usage report is refused")
+)
 
 // enrolled runs fn in a transaction that holds the source's enrollment in place. Reading a
 // cluster takes up to instanceTimeout, so every write checks the enrollment again. An observation
@@ -174,12 +189,17 @@ func (s *Store) Checked(ctx context.Context, source Source, problem Problem) err
 
 // Apply stores one day's report unless the store already holds this publication or a later one.
 // A sealed figure is only ever replaced by another sealed figure, and the change is recorded.
-// The source must be registered.
+// The source must be registered. A report from the future is refused, and so is one that would
+// take the day past usagereport.MaxTenants together with the tenants it no longer names: that
+// bound is what keeps the sums inside 64 bits.
 func (s *Store) Apply(ctx context.Context, source Source, report usagereport.Report) error {
 	return s.enrolled(ctx, source, func(tx *gorm.DB) error {
 		now, err := rdb.WallNow(tx, s.now)
 		if err != nil {
 			return err
+		}
+		if err := report.CheckTime(now); err != nil {
+			return errors.Join(errRefused, err)
 		}
 		// Taking the report's row also makes a second collector of the same day wait here.
 		claimed := tx.Clauses(clause.OnConflict{
@@ -200,6 +220,18 @@ func (s *Store) Apply(ctx context.Context, source Source, report usagereport.Rep
 		held := make(map[key]dayRow, len(stored))
 		for _, row := range stored {
 			held[key{row.Tenant, row.Epoch}] = row
+		}
+		if len(report.Tenants) > usagereport.MaxTenants {
+			return errRefused
+		}
+		added := 0
+		for _, t := range report.Tenants {
+			if _, known := held[key{t.Token, t.Epoch}]; !known {
+				added++
+			}
+		}
+		if len(held)+added > usagereport.MaxTenants {
+			return errRefused
 		}
 		var rows []dayRow
 		var corrections []correctionRow

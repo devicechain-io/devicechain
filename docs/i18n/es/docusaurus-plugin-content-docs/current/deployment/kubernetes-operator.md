@@ -503,7 +503,8 @@ Cómo leer las cifras:
 - Los dispositivos registrados se cuentan al final de cada día. Su suma mensual es `registeredDeviceDays`: un dispositivo registrado durante todo junio suma 30.
 - El día de un inquilino es `absent` cuando la instancia informó de ese día y el inquilino no estaba en ella. No es un día pendiente ni un cero.
 - Si la instancia cambia más tarde una cifra cerrada, la nueva sustituye a la anterior. Las `corrections` del inquilino conservan ambas.
-- Cuando no se puede leer una instancia, se conservan sus últimas cifras. `ageSeconds` es el tiempo desde la última recopilación completa y `problem` indica qué ocurre: `off` (la instancia no publica nada), `denied`, `unreachable` o `damaged`.
+- Cuando no se puede leer una instancia, se conservan sus últimas cifras. `ageSeconds` es el tiempo desde la última recopilación completa y `problem` indica qué ocurre: `off` (la instancia no publica nada), `denied`, `unreachable`, `unverified` (el clúster responde, pero su registro no es el que consta en el proveedor o no está verificado) o `damaged`.
+- `damaged` significa que faltan algunos informes o que se rechazaron. Los demás se guardaron. Un informe se rechaza si su día aún no ha terminado, si según el reloj del proveedor tiene una fecha futura o si el día llegaría a tener más de 10.000 inquilinos, incluidos los eliminados que el proveedor aún conserva.
 - Las llamadas de IA, los envíos de conectores y los bytes almacenados aparecen en `notAvailable`, porque las instancias no los cierran.
 
 Una instancia conserva 62 días. Si el proveedor estuvo ausente más tiempo, los días intermedios quedan pendientes. Una instancia se identifica por el ID de su clúster y su nombre, así que una que restaures en un clúster registrado con otro ID cuenta como una segunda instancia.

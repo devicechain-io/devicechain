@@ -479,7 +479,8 @@ How to read the figures:
 - Registered devices are counted at the end of each day. Their monthly sum is `registeredDeviceDays`: one device registered for the whole of June makes 30.
 - A tenant's day is `absent` when the instance reported the day and the tenant was not on it. That is neither missing nor zero.
 - If the instance changes a sealed figure later, the new figure replaces the old one. The tenant's `corrections` keep both.
-- When an instance cannot be read, its last figures stay. `ageSeconds` is the time since the last complete collection and `problem` says what is wrong: `off` (the instance publishes nothing), `denied`, `unreachable` or `damaged`.
+- When an instance cannot be read, its last figures stay. `ageSeconds` is the time since the last complete collection and `problem` says what is wrong: `off` (the instance publishes nothing), `denied`, `unreachable`, `unverified` (the cluster answers, but its enrollment is not the registered one or is not verified) or `damaged`.
+- `damaged` means that some reports are missing or were refused. The others were stored. A report is refused if its day is still open, if it is dated in the future by the provider's clock, or if the day would hold more than 10,000 tenants, including deleted ones that the provider still keeps.
 - AI calls, connector dispatches and stored bytes are listed under `notAvailable`, because instances do not seal them.
 
 An instance keeps 62 days. If the provider was away for longer, the days in between stay missing. An instance is identified by its cluster ID and its name, so one that you restore in a cluster registered under another ID counts as a second instance.

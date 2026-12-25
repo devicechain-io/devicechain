@@ -6,8 +6,12 @@ package usagereport
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
+	"math"
 	"math/rand/v2"
+	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,11 +86,57 @@ func TestDecodeStopsAtTheExpansionLimit(t *testing.T) {
 	require.ErrorContains(t, err, "too large")
 }
 
+func TestDecodeStopsAtTheTenantLimit(t *testing.T) {
+	pack := func(rows int) []byte {
+		var out bytes.Buffer
+		zip := gzip.NewWriter(&out)
+		_, err := zip.Write([]byte(`{"tenants":[{}` + strings.Repeat(",{}", rows-1) + `]}`))
+		require.NoError(t, err)
+		require.NoError(t, zip.Close())
+		return out.Bytes()
+	}
+	raw := pack(maxDecoded/3 - 10)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := Decode(raw, "acme", 0)
+	runtime.ReadMemStats(&after)
+	require.ErrorContains(t, err, "too many tenants")
+	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(64<<20), "the rows past the limit are never built")
+
+	r := sample()
+	r.Tenants = make([]Tenant, MaxTenants+1)
+	_, err = Encode(r)
+	require.ErrorIs(t, err, ErrTooLarge)
+}
+
+func TestAFullReportOfTheLongestRowsFitsTheExpansionLimit(t *testing.T) {
+	row, err := json.Marshal(Tenant{Token: strings.Repeat("a", 128), Epoch: "2026-12-24T01:02:03.123456789Z",
+		EventsIngested: count(maxCount), RegisteredDevices: count(maxCount), CommandsAccepted: count(maxCount)})
+	require.NoError(t, err)
+	require.Less(t, len(row)*MaxTenants, maxDecoded/2)
+	require.Positive(t, 31*maxCount*MaxTenants)
+	require.Less(t, maxCount*MaxTenants, math.MaxInt64/int64(9000))
+}
+
+func TestCheckTimeRefusesTheFuture(t *testing.T) {
+	r := sample() // 24 December, published on the 25th at 01:00
+	for now, ok := range map[string]bool{"2026-12-24T23:59:59Z": false, "2026-12-25T00:00:00Z": false, "2026-12-25T00:54:59Z": false,
+		"2026-12-25T00:55:00Z": true, "2027-01-01T00:00:00Z": true} {
+		at, err := time.Parse(time.RFC3339, now)
+		require.NoError(t, err)
+		require.Equal(t, ok, r.CheckTime(at) == nil, now)
+	}
+}
+
 func TestEncodeRefusesADayThatDoesNotFit(t *testing.T) {
 	r := sample()
 	random := rand.New(rand.NewPCG(1, 2))
-	for range 60_000 {
-		r.Tenants = append(r.Tenants, Tenant{Token: strconv.FormatUint(random.Uint64(), 36) + strconv.FormatUint(random.Uint64(), 36)})
+	for range MaxTenants {
+		var token strings.Builder
+		for token.Len() < 180 {
+			token.WriteString(strconv.FormatUint(random.Uint64(), 36))
+		}
+		r.Tenants = append(r.Tenants, Tenant{Token: token.String()})
 	}
 	_, err := Encode(r)
 	require.ErrorIs(t, err, ErrTooLarge)

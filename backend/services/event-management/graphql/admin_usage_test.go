@@ -68,10 +68,11 @@ func TestUsageDimensionsAreAdditiveAndHaveIndependentFinality(t *testing.T) {
 		{TenantId: "acme", Day: time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC), RegisteredDevices: &zero, CommandsAccepted: &commands},
 	}}
 	pulls := 0
-	schema := gql.MustParseSchema(AdminSchemaContent, &AdminResolver{RefreshUsage: func(_ context.Context, tenant string, _, _ time.Time, devices, commands bool) {
+	schema := gql.MustParseSchema(AdminSchemaContent, &AdminResolver{RefreshUsage: func(_ context.Context, tenant string, _, _ time.Time, devices, commands bool) bool {
 		pulls++
 		assert.Equal(t, "acme", tenant)
 		assert.True(t, devices && commands)
+		return true
 	}})
 	ctx := usageCtx(&auth.Claims{TokenType: auth.TokenTypeIdentity, Authorities: []string{"usage:read"}}, api)
 	require.Empty(t, schema.Exec(ctx, usageQuery, "", nil).Errors)

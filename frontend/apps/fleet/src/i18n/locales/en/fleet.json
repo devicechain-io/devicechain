@@ -97,7 +97,8 @@
       "off": "The instance does not publish usage",
       "denied": "Access to the usage reports was denied",
       "unreachable": "The cluster does not answer",
-      "damaged": "Some reports could not be read"
+      "unverified": "The cluster's enrollment is not verified",
+      "damaged": "Some reports are missing or could not be read"
     },
     "state": {
       "complete": "Sealed",

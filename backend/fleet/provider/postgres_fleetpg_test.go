@@ -13,11 +13,9 @@ import (
 	"github.com/devicechain-io/dc-fleet/internal/pgtest"
 	"github.com/devicechain-io/dc-fleet/schema"
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
-	"github.com/devicechain-io/dc-k8s/executor"
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 )
 
 func TestFleetPGProviderScopesInventoryAndRejectsStaleEnrollment(t *testing.T) {
@@ -106,21 +104,4 @@ func TestFleetPGProviderScopesInventoryAndRejectsStaleEnrollment(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "enrollment-a", target.Binding.EnrollmentUID)
 	previewRequest(t, h, http.MethodPost, "/instance-plans", plan, http.StatusConflict)
-}
-
-func verifiedEnrollment(uid types.UID) *dcv1beta1.ExecutorEnrollment {
-	return &dcv1beta1.ExecutorEnrollment{
-		ObjectMeta: metav1.ObjectMeta{Name: "cluster", UID: uid, Generation: 1},
-		Spec: dcv1beta1.ExecutorEnrollmentSpec{
-			ExecutorImage: "executor", ProtocolVersion: executor.CompiledProtocolVersion,
-		},
-		Status: dcv1beta1.ExecutorEnrollmentStatus{
-			ObservedImage: "executor", ObservedImageID: "image-id", ObservedGeneration: 1,
-			Capability: &dcv1beta1.ExecutorCapability{ProtocolVersion: executor.CompiledProtocolVersion},
-			Conditions: []metav1.Condition{{
-				Type: dcv1beta1.ExecutorConditionReady, Status: metav1.ConditionTrue,
-				Reason: dcv1beta1.ExecutorReasonEnrolled, ObservedGeneration: 1,
-			}},
-		},
-	}
 }

@@ -294,7 +294,7 @@ Una vez por hora, event-management escribe cada día UTC terminado en uno de los
 llamados `dc-<ID de instancia>-usage-00` a `-61`, de modo que los últimos 62 días siguen siendo
 legibles. Un informe contiene el ID de cada inquilino con sus eventos ingeridos, dispositivos
 registrados y comandos aceptados. Una cifra que no es definitiva se deja vacía, nunca se escribe como
-cero. Las llamadas de IA y los envíos de conectores son cotas inferiores, por lo que no figuran en el
+cero. Un inquilino figura desde el día en que se creó. Las llamadas de IA y los envíos de conectores son cotas inferiores, por lo que no figuran en el
 informe.
 
 Cualquiera que pueda leer ConfigMaps en el espacio de nombres de la instancia puede leer los informes.
@@ -302,7 +302,12 @@ Un inquilino eliminado desaparece de ellos aproximadamente una hora después de 
 eliminación. Para dejar de publicar, pon `enabled: false` y actualiza de nuevo; esto borra los
 ConfigMaps.
 
-Un día con demasiados inquilinos para un ConfigMap (decenas de miles) no se publica. El registro de
+Si se borra uno de los ConfigMaps, los demás días se siguen publicando y leyendo, y el proveedor marca
+la instancia como `damaged`. Event-management no tiene permiso para crear ConfigMaps. Ejecuta
+`dcctl upgrade` con el mismo archivo de valores para restaurar el que falta. El día vuelve a él en la
+siguiente ejecución horaria.
+
+Un día con más de 10.000 inquilinos, o que no cabe en un ConfigMap, no se publica. El registro de
 event-management indica el día.
 
 ## Ver varias instancias (vista previa) {#looking-across-instances-preview}

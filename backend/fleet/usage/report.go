@@ -4,6 +4,7 @@
 package usage
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -183,6 +184,25 @@ func reported(tx *gorm.DB, project, month string) (map[instanceKey]map[string]bo
 	return out, nil
 }
 
+// clusterProblems names what keeps a cluster from being read at all. Its instances are not
+// collected meanwhile, so their own last outcome would look current.
+func clusterProblems(tx *gorm.DB, project string) (map[string]Problem, error) {
+	var clusters []clusterRow
+	if err := tx.Where("project_id = ?", project).Find(&clusters).Error; err != nil {
+		return nil, err
+	}
+	out := map[string]Problem{}
+	for _, c := range clusters {
+		switch {
+		case !c.Connected:
+			out[c.ID] = ProblemUnreachable
+		case !c.EnrollmentVerified || c.RegisteredEnrollmentUID != c.CurrentEnrollmentUID:
+			out[c.ID] = ProblemUnverified
+		}
+	}
+	return out, nil
+}
+
 const figureSums = `COUNT(*) AS n,
 	COUNT(events_ingested) AS events_n, CAST(SUM(events_ingested) AS BIGINT) AS events,
 	COUNT(registered_devices) AS devices_n, CAST(SUM(registered_devices) AS BIGINT) AS devices,
@@ -201,6 +221,10 @@ func (s *Store) Month(ctx context.Context, project, month string) (Month, error)
 		out.ClosedDays = len(days)
 		var sources []Source
 		if err := tx.Where("project_id = ?", project).Order("instance_name, cluster_id").Find(&sources).Error; err != nil {
+			return err
+		}
+		problems, err := clusterProblems(tx, project)
+		if err != nil {
 			return err
 		}
 		reports, err := reported(tx, project, month)
@@ -224,7 +248,7 @@ func (s *Store) Month(ctx context.Context, project, month string) (Month, error)
 		for _, source := range sources {
 			key := instanceKey{source.ClusterID, source.InstanceName}
 			view := InstanceMonth{ClusterID: source.ClusterID, InstanceName: source.InstanceName,
-				Problem: source.Problem, CollectedAt: source.CollectedAt, UnreportedDays: []string{}}
+				Problem: cmp.Or(problems[source.ClusterID], source.Problem), CollectedAt: source.CollectedAt, UnreportedDays: []string{}}
 			if source.CollectedAt != nil {
 				age := int64(max(0, now.Sub(*source.CollectedAt)) / time.Second)
 				view.AgeSeconds = &age

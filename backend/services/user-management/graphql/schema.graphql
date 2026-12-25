@@ -378,6 +378,14 @@ input TenantBrandingInput {
     accent: String
 }
 
+"""(Preview: may change in a minor release.) When a tenant was created."""
+type TenantAdmission {
+    """(Preview: may change in a minor release.) The tenant's token."""
+    token: String!
+    """(Preview: may change in a minor release.) When the tenant was created, in RFC 3339 UTC."""
+    createdAt: String!
+}
+
 """Effective tenant-wide agent actuation from the policy owner."""
 type TenantAgentActuationState {
     """The tenant token requested by the caller."""
@@ -1365,6 +1373,12 @@ type Query {
     # each tenant's projection believes, and a tenant whose whole fleet dropped is
     # nameable only from a list. Tokens only: an iteration key, not tenant records.
     tenantTokens: [String!]!
+    """
+    (Preview: may change in a minor release.) Service-only: the token and creation time of every
+    tenant on the instance, so that a service reporting on all tenants starts each one on the day
+    it was created. Requires a service token with tenant:read.
+    """
+    tenantAdmissions: [TenantAdmission!]!
     """
     The user the access token belongs to. Fails with an authentication error if the request
     carries no valid access token.

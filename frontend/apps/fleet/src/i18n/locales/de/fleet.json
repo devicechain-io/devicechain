@@ -97,7 +97,8 @@
       "off": "Die Instanz veröffentlicht keine Nutzung",
       "denied": "Der Zugriff auf die Nutzungsberichte wurde verweigert",
       "unreachable": "Der Cluster antwortet nicht",
-      "damaged": "Einige Berichte konnten nicht gelesen werden"
+      "unverified": "Die Registrierung des Clusters ist nicht bestätigt",
+      "damaged": "Einige Berichte fehlen oder konnten nicht gelesen werden"
     },
     "state": {
       "complete": "Abgeschlossen",

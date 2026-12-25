@@ -97,7 +97,8 @@
       "off": "该实例未发布用量",
       "denied": "无权访问用量报告",
       "unreachable": "集群无响应",
-      "damaged": "部分报告无法读取"
+      "unverified": "集群注册未通过验证",
+      "damaged": "部分报告缺失或无法读取"
     },
     "state": {
       "complete": "已封存",

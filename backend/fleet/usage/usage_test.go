@@ -6,6 +6,7 @@ package usage
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -26,6 +27,10 @@ type cluster struct {
 	err  error
 	// reading runs before each read.
 	reading func()
+	// live is the UID of the enrollment the endpoint serves.
+	live string
+	// gone names the slots without a ConfigMap.
+	gone map[int]bool
 }
 
 func (c *cluster) Get(_ context.Context, key client.ObjectKey, object client.Object, _ ...client.GetOption) error {
@@ -38,8 +43,22 @@ func (c *cluster) Get(_ context.Context, key client.ObjectKey, object client.Obj
 	if key.Namespace != "dci-acme" {
 		return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
 	}
+	for slot := range c.gone {
+		if key.Name == usagereport.ConfigMapName("acme", slot) {
+			return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
+		}
+	}
 	object.(*corev1.ConfigMap).BinaryData = map[string][]byte{usagereport.Key: c.docs[key.Name]}
 	return nil
+}
+
+// verified stands in for provider.VerifiedRead, which has its own tests.
+func (c *cluster) verified(_ context.Context, _ client.Reader, read func() error) string {
+	before := c.live
+	if err := read(); err != nil || c.live != before {
+		return ""
+	}
+	return c.live
 }
 
 func (c *cluster) publish(t *testing.T, day string, at time.Time, tenants ...usagereport.Tenant) {
@@ -61,7 +80,7 @@ type usageFixture struct {
 
 func newFixture(t *testing.T) *usageFixture {
 	db := openDB(t)
-	f := &usageFixture{Store: NewStore(db), cluster: &cluster{docs: map[string][]byte{}}, t: t, row: db,
+	f := &usageFixture{Store: NewStore(db), cluster: &cluster{docs: map[string][]byte{}, live: "e1"}, t: t, row: db,
 		at: time.Date(2026, 12, 5, 6, 0, 0, 0, time.UTC)}
 	f.now = func() time.Time { return f.at }
 	return f
@@ -69,7 +88,7 @@ func newFixture(t *testing.T) *usageFixture {
 
 func (f *usageFixture) collect() {
 	f.t.Helper()
-	require.NoError(f.t, f.CollectCluster(f.t.Context(), "p", "east", f.cluster))
+	require.NoError(f.t, f.CollectCluster(f.t.Context(), "p", "east", f.cluster, f.verified))
 }
 
 func (f *usageFixture) month() Month {
@@ -131,10 +150,12 @@ func TestCollectingAgainCountsOnceAndCorrectionsLeaveATrace(t *testing.T) {
 	// The instance is enrolled again and its Instance object re-created. It stays one source.
 	require.NoError(t, f.row.Exec("UPDATE provider_clusters SET registered_enrollment_uid='e2', current_enrollment_uid='e2'").Error)
 	require.NoError(t, f.row.Exec("INSERT INTO provider_instances VALUES ('p', 'east', 'e2', 'acme', 'u2', false)").Error)
+	f.live = "e2"
 	f.collect()
 	require.Len(t, f.month().Instances, 1)
 	require.EqualValues(t, 10, *f.month().Instances[0].Totals.EventsIngested.Total)
 
+	f.at = first.Add(2 * time.Hour)
 	f.publish(t, "2026-12-01", first.Add(time.Hour), usagereport.Tenant{Token: "a", EventsIngested: count(12), CommandsAccepted: count(1)})
 	f.collect()
 	// An older publication and a missing figure change nothing.
@@ -159,7 +180,94 @@ func TestAReplacedEnrollmentDuringTheReadStoresNothing(t *testing.T) {
 		require.NoError(t, f.row.Exec("UPDATE provider_clusters SET registered_enrollment_uid='e2', current_enrollment_uid='e2'").Error)
 	}
 	f.collect()
-	require.Empty(t, f.month().Instances)
+	require.Zero(t, f.rows())
+}
+
+func (f *usageFixture) rows() (n int64) {
+	f.t.Helper()
+	require.NoError(f.t, f.row.Model(&dayRow{}).Count(&n).Error)
+	return n
+}
+
+func TestAnotherClusterBehindTheSameEndpointStoresNothing(t *testing.T) {
+	f := newFixture(t)
+	f.publish(t, "2026-12-01", f.at, usagereport.Tenant{Token: "a", EventsIngested: count(10)})
+	// The inventory has not noticed: the database still names e1.
+	f.live = "other"
+	f.collect()
+	require.Zero(t, f.rows())
+	f.live = "e1"
+	f.reading = func() { f.live = "other" }
+	f.collect()
+	require.Zero(t, f.rows(), "switched during the read")
+	f.live, f.reading = "e1", nil
+	f.collect()
+	require.EqualValues(t, 1, f.rows())
+}
+
+func TestAMissingSlotDoesNotHideTheOthers(t *testing.T) {
+	f := newFixture(t)
+	f.publish(t, "2026-12-01", f.at, usagereport.Tenant{Token: "a", EventsIngested: count(10)})
+	day, _ := time.Parse(time.DateOnly, "2026-12-01")
+	f.gone = map[int]bool{(usagereport.Slot(day) + usagereport.Slots - 1) % usagereport.Slots: true, 0: true}
+	f.collect()
+	got := f.month().Instances[0]
+	require.Equal(t, ProblemDamaged, got.Problem)
+	require.NotNil(t, got.Totals.EventsIngested.Total)
+	require.EqualValues(t, 10, *got.Totals.EventsIngested.Total)
+}
+
+func TestAnUnverifiedOrUnreachableClusterShowsAsSuch(t *testing.T) {
+	f := newFixture(t)
+	f.collect()
+	require.Equal(t, ProblemNone, f.month().Instances[0].Problem)
+	for change, want := range map[string]Problem{
+		"connected = false, enrollment_verified = false, current_enrollment_uid = ''":  ProblemUnreachable,
+		"connected = true, enrollment_verified = false, current_enrollment_uid = 'e1'": ProblemUnverified,
+		"connected = true, enrollment_verified = true, current_enrollment_uid = 'e2'":  ProblemUnverified,
+	} {
+		require.NoError(t, f.row.Exec("UPDATE provider_clusters SET "+change).Error)
+		collected := f.at
+		f.at = f.at.Add(time.Hour)
+		f.collect()
+		got := f.month().Instances[0]
+		require.Equal(t, want, got.Problem, change)
+		require.EqualValues(t, 3600, *got.AgeSeconds, "the time of the last good read stays")
+		f.at = collected
+	}
+}
+
+func TestAReportFromTheFutureDoesNotFreezeTheDay(t *testing.T) {
+	f := newFixture(t)
+	f.publish(t, "2026-12-01", f.at.AddDate(70, 0, 0), usagereport.Tenant{Token: "a", EventsIngested: count(99)})
+	f.publish(t, "2026-12-05", f.at.AddDate(0, 0, 1), usagereport.Tenant{Token: "a", EventsIngested: count(99)})
+	f.collect()
+	require.Zero(t, f.rows())
+	require.Equal(t, ProblemDamaged, f.month().Instances[0].Problem)
+	f.publish(t, "2026-12-01", f.at, usagereport.Tenant{Token: "a", EventsIngested: count(10)})
+	f.collect()
+	require.EqualValues(t, 10, *f.month().Instances[0].Totals.EventsIngested.Total)
+}
+
+// Each publication names other tenants, and the store keeps those it no longer names.
+func TestOneDayNeverHoldsMoreThanTheTenantLimit(t *testing.T) {
+	f := newFixture(t)
+	var full []dayRow
+	for i := range usagereport.MaxTenants {
+		full = append(full, dayRow{ProjectID: "p", ClusterID: "east", InstanceName: "acme", Day: "2026-12-01",
+			Tenant: "a" + strconv.Itoa(i), EventsIngested: count(100_000_000_000)})
+	}
+	require.NoError(t, f.row.CreateInBatches(&full, 1000).Error)
+	f.publish(t, "2026-12-01", f.at, usagereport.Tenant{Token: "b", EventsIngested: count(1)})
+	f.collect()
+	require.EqualValues(t, usagereport.MaxTenants, f.rows())
+	got := f.month().Instances[0]
+	require.Equal(t, ProblemDamaged, got.Problem)
+	require.EqualValues(t, 1_000_000_000_000_000, *got.Totals.EventsIngested.Total)
+	// A tenant that is already held is still corrected.
+	f.publish(t, "2026-12-01", f.at, usagereport.Tenant{Token: "a0", EventsIngested: count(0)})
+	f.collect()
+	require.EqualValues(t, 999_900_000_000_000, *f.month().Instances[0].Totals.EventsIngested.Total)
 }
 
 func TestReusedTenantNameIsAnotherTenant(t *testing.T) {

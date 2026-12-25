@@ -97,7 +97,8 @@
       "off": "La instancia no publica su uso",
       "denied": "Se denegó el acceso a los informes de uso",
       "unreachable": "El clúster no responde",
-      "damaged": "No se pudieron leer algunos informes"
+      "unverified": "El registro del clúster no está verificado",
+      "damaged": "Faltan algunos informes o no se pudieron leer"
     },
     "state": {
       "complete": "Cerrado",

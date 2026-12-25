@@ -197,11 +197,13 @@ dcctl tenant-deletion status acme \
      --role dc-acme-usage-reader --user provider@example.com
    ```
 
-event-management 每小时将每个已结束的 UTC 日写入 62 个 ConfigMap 之一，名称为 `dc-<实例 ID>-usage-00` 至 `-61`，因此最近 62 天始终可读。报告包含每个租户的 ID，以及其接收的事件数、已注册设备数和已接受的命令数。尚未最终确定的数据留空，绝不会写成零。AI 调用和连接器分发只是下限值，因此不包含在报告中。
+event-management 每小时将每个已结束的 UTC 日写入 62 个 ConfigMap 之一，名称为 `dc-<实例 ID>-usage-00` 至 `-61`，因此最近 62 天始终可读。报告包含每个租户的 ID，以及其接收的事件数、已注册设备数和已接受的命令数。尚未最终确定的数据留空，绝不会写成零。租户从其创建当日起出现在报告中。AI 调用和连接器分发只是下限值，因此不包含在报告中。
 
 任何能够读取实例命名空间中 ConfigMap 的人都可以读取这些报告。租户开始删除后，大约一小时内会从报告中移除。要停止发布，请设置 `enabled: false` 并再次升级；这会删除这些 ConfigMap。
 
-如果某一天的租户过多（数万个），一个 ConfigMap 放不下，则该日不会发布。event-management 日志会指明该日期。
+如果其中一个 ConfigMap 被删除，其他日期仍会照常发布和读取，提供方会将该实例标记为 `damaged`。event-management 无权创建 ConfigMap。请使用同一个 values 文件运行 `dcctl upgrade` 来恢复缺失的 ConfigMap，该日的数据会在下一次每小时运行时写回。
+
+如果某一天的租户超过 10,000 个，或一个 ConfigMap 放不下，则该日不会发布。event-management 日志会指明该日期。
 
 ## 跨实例查看（预览） {#looking-across-instances-preview}
 
