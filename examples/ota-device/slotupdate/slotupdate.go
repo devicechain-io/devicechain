@@ -73,6 +73,18 @@ func SeedSlots(root, base string) (seeded bool, err error) {
 	return true, fsutil.WriteFileAtomic(marker, []byte(digest), 0o600)
 }
 
+// Seeded reports whether root holds slots that a launcher has used before.
+func Seeded(root string) bool { return slotsUsable(root) }
+
+// DropPending forgets an installed version that has not confirmed itself.
+func DropPending(root string) error {
+	st, _, err := boot.Load(root)
+	if err != nil || st.Pending == "" {
+		return err
+	}
+	return boot.Save(root, boot.State{Confirmed: st.Confirmed})
+}
+
 func slotsUsable(root string) bool {
 	st, _, err := boot.Load(root)
 	if err != nil {

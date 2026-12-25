@@ -51,21 +51,29 @@ func Identity(version string) slotupdate.Identity {
 // UpdateComponent names the program an update must be for: this one, for this kind of machine.
 func UpdateComponent() string { return "edge-agent/" + runtime.GOOS + "-" + runtime.GOARCH }
 
-// MustSupervise reports whether this process is to be the launcher rather than the agent.
+// MustSupervise reports whether this process is to be the launcher rather than the agent. It stays
+// the launcher when upgrades are turned off after they were on: off means no new version, and the
+// confirmed one keeps running.
 func MustSupervise(cfg config.Configuration) bool {
-	return cfg.Update.Enabled && os.Getenv(slotupdate.SlotEnv) == ""
+	return os.Getenv(slotupdate.SlotEnv) == "" && (cfg.Update.Enabled || slotupdate.Seeded(updateRoot(cfg)))
+}
+
+func updateRoot(cfg config.Configuration) string {
+	return filepath.Join(cfg.Local.StoreDir, "agent-update")
 }
 
 // Supervise runs the agent as a child from its confirmed slot until ctx ends.
 func Supervise(ctx context.Context, cfg config.Configuration, args []string, log *slog.Logger) error {
-	if _, _, _, err := updateSettings(cfg.Update); err != nil {
-		return err
+	if cfg.Update.Enabled {
+		if _, _, _, err := updateSettings(cfg.Update); err != nil {
+			return err
+		}
 	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	root := filepath.Join(cfg.Local.StoreDir, "agent-update")
+	root := updateRoot(cfg)
 	// A container often has no writable directory but the store.
 	tmp := filepath.Join(root, "tmp")
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
@@ -74,6 +82,11 @@ func Supervise(ctx context.Context, cfg config.Configuration, args []string, log
 	seeded, err := slotupdate.SeedSlots(root, exe)
 	if err != nil {
 		return fmt.Errorf("prepare the agent's slots: %w", err)
+	}
+	if !cfg.Update.Enabled {
+		if err := slotupdate.DropPending(root); err != nil {
+			return fmt.Errorf("drop an untried version: %w", err)
+		}
 	}
 	if seeded {
 		log.Info("the installed agent is the version to run", "program", exe)
