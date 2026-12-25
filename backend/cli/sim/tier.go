@@ -211,7 +211,7 @@ func (a *Admin) ensureTier(ctx context.Context, spec TierSpec) error {
 //
 // 🔴 WE CANNOT SEE WHAT THE TIER INHERITS, SO WE NEITHER WRITE NOR ASSUME. Writing the floor could
 // LOWER an inherited limit for every tenant on the tier; leaving the key alone could leave it BELOW
-// the floor the scenario needs (a missing calculatedMetricsPerProfile inherits 0). Neither is a
+// the floor the scenario needs (a missing key inherits a default dcctl does not know). Neither is a
 // value to guess: the operator states it on the tier, and then the raise-only rule applies.
 // (The platform defaults live in the services' governance package, which dcctl does not link; a
 // copy here would drift from them.)
