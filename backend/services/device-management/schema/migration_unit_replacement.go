@@ -116,7 +116,8 @@ func CheckUnitVeto(db *gorm.DB) error {
 // event, a condition, or another function body). The catalog lookups use to_regclass and
 // to_regprocedure, so a missing function reaches this message instead of a cast error.
 const unitVetoRepair = "replacement journal veto is missing, not ENABLE ALWAYS, or altered. " +
-	"If the trigger and function are otherwise intact and only switched off, re-arm it, signed in as the instance's database owner: " +
+	"Sign in to the instance's database with the login in Secret dci-<instance>-rdb-dm-serve, which acts as the owner of this schema. " +
+	"If the trigger and function are otherwise intact and only switched off, re-arm it: " +
 	`ALTER TABLE "device-management".device_replacements ENABLE ALWAYS TRIGGER block_unprepared_replacement. ` +
 	"If the trigger or its function is missing, or either was changed (another event, a condition or another function body), " +
 	"ENABLE ALWAYS does not help: have the upgrade reinstall both by deleting exactly one row, " +

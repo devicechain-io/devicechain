@@ -98,7 +98,7 @@
   "newAttemptButton": "Iniciar un nuevo intento",
   "tabDeletion": "Eliminación",
   "deletionLoading": "Cargando el progreso de la eliminación…",
-  "deletionNotStartedYet": "La recuperación de datos aún no ha comenzado. Empieza en menos de un minuto tras la eliminación, y este panel se completará solo.",
+  "deletionNotStartedYet": "El borrado de los datos aún no ha comenzado. Empieza en menos de un minuto tras la eliminación, y este panel se completará solo.",
   "deletionDetails": "Explicación completa",
   "deletionColSystem": "Sistema de almacenamiento",
   "deletionColState": "Estado",

@@ -419,6 +419,7 @@ READERS = [
         "frontend/packages/dashboards/src/types.ts",
         "frontend/testdata/**",
         "backend/cli/sim/*.go",
+        "backend/services/device-management/model/replacement_claims.go",
         "backend/services/event-processing/internal/review/testdata/**",
         "demos/**",
     ], [], "sim/*_test.go"),
