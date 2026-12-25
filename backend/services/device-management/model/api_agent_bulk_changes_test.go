@@ -32,6 +32,7 @@ func newBulkRig(t *testing.T) *bulkRig {
 	db := api.RDB.Database
 	require.NoError(t, db.AutoMigrate(&AgentActuationFence{}, &rdb.AuditEvent{}))
 	require.NoError(t, rdb.RegisterAuditJournal(db))
+	api.DeviceSecretKey = testSecretKey
 	d := &fakeDecider{act: approveOne(), exec: execApprove(1, boss)}
 	api.AgentDecider, api.KillFeed = d, NewKillFeed(0, nil)
 	api.KillFeed.Beat(api.KillFeed.Now())
@@ -143,6 +144,38 @@ func TestBulkProposalIsVoidWhenACurrentValueChanges(t *testing.T) {
 			require.Empty(t, r.changes(t))
 		})
 	}
+}
+
+// A dry run and the proposal it precedes carry the same digest, at any later time, and the digest
+// follows what the devices hold.
+func TestBulkProposalDigestIsTheDryRunDigest(t *testing.T) {
+	r := newBulkRig(t)
+	hold := func(value string) {
+		t.Helper()
+		var d Device
+		require.NoError(t, r.api.RDB.DB(r.ctx).Where("token = ?", "d1").First(&d).Error)
+		require.NoError(t, r.api.RDB.DB(r.ctx).Where("entity_id = ?", d.ID).Delete(&EntityAttribute{}).Error)
+		require.NoError(t, r.api.RDB.DB(r.ctx).Create(&EntityAttribute{EntityType: "device", EntityId: d.ID, Scope: string(AttributeScopeShared),
+			AttrKey: "site", ValueType: "STRING", Value: sql.NullString{String: value, Valid: true}, LastUpdated: time.Now()}).Error)
+	}
+	dry := func() string {
+		q := bulkReq("r1", "d2", "d1")
+		q.DryRun = true
+		return r.ask(t, q).Digest
+	}
+	hold("east")
+	first := dry()
+	require.NotEmpty(t, first)
+	require.Equal(t, first, dry())
+	hold("west")
+	require.NotEqual(t, first, dry())
+	hold("east")
+	p := r.ask(t, bulkReq("r1", "d1", "d2")).Proposal
+	require.Equal(t, first, p.Digest)
+	// The agent sees the payload. Without the instance's key it cannot test a guess at a value.
+	r.api.DeviceSecretKey = nil
+	_, err := r.api.ProposeBulkChange(r.ctx, rigAgent, bulkReq("r2", "d1"))
+	require.ErrorIs(t, err, errNoDeviceSecretKey)
 }
 
 // 🔴 The person whose approval starts the change was told so. Somebody who confirmed the ordinary

@@ -18,6 +18,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -70,17 +71,17 @@ type ProposedBulkChange struct {
 	ValuesDigest string `json:"valuesDigest,omitempty"`
 }
 
-// proposedDependencies is stored beside a proposal and never shown. ValuesSalt keeps the values
-// digest, which the agent sees, from being compared with guesses at a value it may not read.
-type proposedDependencies struct {
-	ValuesSalt string `json:"valuesSalt,omitempty"`
-}
-
-// proposedValuesDigest is the salted digest of what plan's devices hold for the key a config.set
-// writes: every value whole, in ascending device order. Other kinds answer "".
-func (api *Api) proposedValuesDigest(ctx context.Context, change *FleetConfigSetIntent, plan *FleetPlan, salt string) (string, error) {
+// proposedValuesDigest is the digest of what plan's devices hold for the key a config.set writes:
+// every value whole, in ascending device order. Other kinds answer "". It is the same whenever the
+// values are, so a dry run carries the digest its proposal will. It is made under the instance's
+// key because the agent sees it: a plain hash could be compared with guesses at a value it may
+// not read.
+func (api *Api) proposedValuesDigest(ctx context.Context, change *FleetConfigSetIntent, plan *FleetPlan) (string, error) {
 	if change == nil {
 		return "", nil
+	}
+	if api.DeviceSecretKey == nil {
+		return "", errNoDeviceSecretKey
 	}
 	ids := make([]uint, 0, len(plan.Lines))
 	for _, line := range plan.Lines {
@@ -90,7 +91,6 @@ func (api *Api) proposedValuesDigest(ctx context.Context, change *FleetConfigSet
 	}
 	slices.Sort(ids)
 	h := sha256.New()
-	fmt.Fprintf(h, "%d:%s", len(salt), salt)
 	for some := range slices.Chunk(ids, valuesPerRead) {
 		var held []EntityAttribute
 		if err := rdb.FindByKeys(api.RDB.DB(ctx).Select("entity_id", "value_type", "value").
@@ -102,7 +102,8 @@ func (api *Api) proposedValuesDigest(ctx context.Context, change *FleetConfigSet
 			fmt.Fprintf(h, "%d:%s:%d:%s", a.EntityId, a.ValueType, len(a.Value.String), a.Value.String)
 		}
 	}
-	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
+	tenant, _ := core.TenantFromContext(ctx)
+	return api.DeviceSecretKey.AccessTokenDigest(tenant, "proposed-values:"+hex.EncodeToString(h.Sum(nil)))
 }
 
 // valuesPerRead bounds one read of proposedValuesDigest: values may be large (MaxAttributeValueBytes).
@@ -212,14 +213,7 @@ func (api *Api) ProposeBulkChange(ctx context.Context, proposer actiongate.Propo
 		}
 		ask.Refusals = slices.Sorted(maps.Keys(plan.RefusalCounts))
 		stored.ContractDigest = plan.ContractDigest
-		var hidden proposedDependencies
-		if hidden.ValuesSalt, err = actiongate.NewToken(); err != nil {
-			return err
-		}
-		if stored.ValuesDigest, err = api.proposedValuesDigest(ctx, req.ConfigSet, plan, hidden.ValuesSalt); err != nil {
-			return err
-		}
-		if ask.Dependencies, err = actiongate.Canonical(hidden); err != nil {
+		if stored.ValuesDigest, err = api.proposedValuesDigest(ctx, req.ConfigSet, plan); err != nil {
 			return err
 		}
 		return seal(ask)
@@ -281,11 +275,7 @@ func (api *Api) executeBulkProposal(ctx context.Context, approver actiongate.App
 	case plan.ContractDigest != stored.ContractDigest:
 		return refuse(actiongate.ReasonDependencyChanged)
 	}
-	var hidden proposedDependencies
-	if err := json.Unmarshal(p.Dependencies, &hidden); err != nil {
-		return nil, err
-	}
-	if values, err := api.proposedValuesDigest(ctx, req.ConfigSet, plan, hidden.ValuesSalt); err != nil {
+	if values, err := api.proposedValuesDigest(ctx, req.ConfigSet, plan); err != nil {
 		return nil, err
 	} else if values != stored.ValuesDigest {
 		// A device holds another value than the one the change was reviewed against.

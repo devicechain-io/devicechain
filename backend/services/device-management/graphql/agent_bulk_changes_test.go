@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-device-management/model"
+	dmtest "github.com/devicechain-io/dc-device-management/test"
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/stretchr/testify/require"
@@ -17,6 +18,7 @@ import (
 // authorities the change itself needs.
 func TestBulkProposalDoors(t *testing.T) {
 	ctx, api := proposalCtx(t)
+	api.DeviceSecretKey = dmtest.DeviceSecretKey()
 	r := &SchemaResolver{}
 	value, kind := "north", "STRING"
 	input := struct{ Input AgentBulkChangeProposalInput }{AgentBulkChangeProposalInput{Name: "Move site", Kind: model.FleetKindConfigSet,
@@ -92,6 +94,7 @@ func (refusingDecider) Actuation(context.Context, actiongate.ActuationRequest) (
 // holds, and nothing about the devices at all when the tenant's policy refuses it.
 func TestAProposalOnlyAgentReadsNothingThroughItsProposal(t *testing.T) {
 	ctx, api := proposalCtx(t)
+	api.DeviceSecretKey = dmtest.DeviceSecretKey()
 	require.NoError(t, api.RDB.Database.AutoMigrate(&model.Device{}, &model.DeviceESIM{}, &model.FleetOperation{},
 		&model.FleetOperationContract{}, &model.EntityAttribute{}, &model.AttributeGeneration{}, &model.FacetKey{}))
 	device := &model.Device{}
