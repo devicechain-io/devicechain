@@ -8,7 +8,7 @@ namespace DeviceChain.Harborpulse.Visuals
 {
     public static class BuildingBuilder
     {
-        public static void House(Transform parent, Vector3 at, float width, float depth, float height, int floors, HarborMaterials m, Material wall, Material windows, bool pitched)
+        public static void House(Transform parent, Vector3 at, float width, float depth, float height, int floors, HarborMaterials m, Material wall, Material windows, bool pitched, System.Func<int, float, bool> pane = null)
         {
             new MeshKit().Box(at + Vector3.up * height / 2, new Vector3(width, height, depth)).Spawn("Building", parent, wall);
             var roof = new MeshKit();
@@ -18,6 +18,7 @@ namespace DeviceChain.Harborpulse.Visuals
             var lit = new MeshKit(); var dark = new MeshKit();
             for (var f = 0; f < floors; f++) for (var x = -width / 2 + 2.2f; x < width / 2 - 1.5f; x += 3.4f)
             {
+                if (pane != null && !pane(f, x + .7f)) continue;
                 var h = Mathf.Sin((at.x + x) * 12.9898f + f * 78.233f + at.z * 37.719f) * 43758.5453f;
                 (h - Mathf.Floor(h) < 0.66f ? lit : dark).Box(at + new Vector3(x + 0.7f, 1.7f + f * 3.2f, depth / 2 + 0.04f), new Vector3(1.4f, 1.5f, 0.08f));
             }
@@ -28,7 +29,7 @@ namespace DeviceChain.Harborpulse.Visuals
             var t = AssetRig.Node(lofts ? "Quayside Lofts" : "Ferry Terminal", parent, at);
             // the lofts are a converted brick warehouse with a painted cornice; the terminal a grey clapboard hall under a pitched roof
             var hall = lofts ? Vector3.zero : new Vector3(NearLandmarks.TerminalOffsetX, 0, 0);
-            House(t, hall, lofts ? NearLandmarks.LoftsW : NearLandmarks.TerminalW, lofts ? NearLandmarks.LoftsD : NearLandmarks.TerminalD, lofts ? NearLandmarks.LoftsH : NearLandmarks.TerminalH, lofts ? 5 : 2, m, lofts ? m.Brick : m.ClapGrey, lofts ? m.EastWindows : m.Windows, !lofts);
+            House(t, hall, lofts ? NearLandmarks.LoftsW : NearLandmarks.TerminalW, lofts ? NearLandmarks.LoftsD : NearLandmarks.TerminalD, lofts ? NearLandmarks.LoftsH : NearLandmarks.TerminalH, lofts ? 5 : 2, m, lofts ? m.Brick : m.ClapGrey, lofts ? m.EastWindows : m.Windows, !lofts, lofts ? (System.Func<int, float, bool>)null : NearLandmarks.TerminalPane);
             if (lofts)
             {
                 new MeshKit().Box(new Vector3(0, 17.3f, 0), new Vector3(39.2f, 0.6f, 19.2f)).Box(new Vector3(0, 3.6f, 9.08f), new Vector3(38.2f, 0.4f, 0.2f)).Spawn("Cornice", t, m.Trim);
@@ -52,9 +53,9 @@ namespace DeviceChain.Harborpulse.Visuals
         {
             var t = AssetRig.Node("Works depot", parent, at);
             new MeshKit().Box(Vector3.up * 0.06f, new Vector3(70, 0.06f, 50)).Spawn("Yard", t, m.Asphalt);
-            House(t, new Vector3(-18, 0, -14), 28, 16, 7, 1, m, m.Steel, m.Windows, true);
+            House(t, new Vector3(-18, 0, -14), 28, 16, 7, 1, m, m.RibbedSteel, m.Windows, true);
             detail?.Register(NearLandmarks.Depot(), t, new Vector3(-18, 0, -14), Quaternion.identity,
-                NearPalette.Building(m.Steel.GetColor("_BaseColor"), m.Slate.GetColor("_BaseColor"), m.Safety.GetColor("_BaseColor")), m.Surfaces);
+                NearPalette.Building(m.RibbedSteel.GetColor("_BaseColor"), m.Slate.GetColor("_BaseColor"), m.Safety.GetColor("_BaseColor")), m.Surfaces);
         }
     }
 }
