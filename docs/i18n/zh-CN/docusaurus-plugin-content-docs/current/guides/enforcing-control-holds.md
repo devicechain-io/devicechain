@@ -91,7 +91,7 @@ mutation Shadow($tenant: String!, $revision: String!) {
 3. 向一台设备发送命令。
 4. 运行一个至少向一台设备发送命令的活动。
 
-使用没有连接任何实体的测试设备即可，但命令必须真正发出。就绪检查会列出 `PATH_OBSERVATION_MISSING` 以及仍然缺少的途径。
+请使用会应答的测试设备，或为命令设置较短的 `expiresAt`。无人应答的命令会一直处于 `SENT` 状态直到过期（未另行设置时为七天），而第 4 步会等待它。命令必须真正发出。就绪检查会列出 `PATH_OBSERVATION_MISSING` 以及仍然缺少的途径。
 
 ## 4. 请求强制执行 {#enforce}
 
@@ -122,7 +122,7 @@ mutation Enforce($request: ControlActivationRequest!) {
 | --- | --- |
 | `BLOCKED` | 没有任何更改。请处理 `blockers` 指出的问题，然后发送新的请求。 |
 | `CONFIRM_ROUTE_CLOSURES` | 没有任何更改。请查看将要关闭的路径及其代价，然后带上 `confirmRouteClosures: true` 重复该请求。 |
-| `CLOSING_ROUTES` | 某条路径仍在完成之前的工作。关闭会一直等到该租户没有任何命令处于 `SENT` 状态：请暂停自动发送，并让已发送的命令完成、过期或被取消。请重复同一请求。 |
+| `CLOSING_ROUTES` | 某条路径仍在完成之前的工作。关闭会一直等到该租户没有任何命令处于 `SENT` 状态：请暂停自动发送，并让已发送的命令完成或过期。处于 `SENT` 状态的命令无法取消。请重复同一请求。 |
 | `COMPLETE` | 当 `active` 为 true 且 `fenced` 为 false 时，租户已强制执行。 |
 
 如果没有收到回答，请使用相同的值重复同一请求。不要同时为一个租户请求强制执行和返回 `SHADOW`：该请求可能以受阻告终，并且其路径保持关闭。返回 `SHADOW` 可以修复这种情况。
@@ -141,7 +141,25 @@ mutation Return($request: ControlActivationRequest!) {
 }
 ```
 
-使用同样的变量，填入当前修订号、新的 `requestId` 和原因。该操作不要求通过就绪检查。返回会重新打开该请求关闭的所有路径。如果 `tenantControlActivation` 仍然列出已关闭的路径，请重复同一个返回请求。
+使用同样的变量，填入当前修订号、新的 `requestId` 和原因。该操作不要求通过就绪检查。返回会停在 `blockers` 中的 `CLAIMS_UNCONFIRMED`，直到你确认该租户的控制保持不再生效，即使没有任何保持也需要确认：
+
+```graphql
+query Claims($tenant: String!, $after: String) {
+  tenantControlClaims(tenant: $tenant, after: $after) {
+    generation live incarnation requestId epoch confirmed nextAfter
+  }
+}
+
+mutation Confirm($request: ControlClaimsConfirmationRequest!) {
+  confirmTenantControlClaims(request: $request) {
+    requestId phase active blockers { area code subject }
+  }
+}
+```
+
+请读完 `tenantControlClaims` 的每一页。然后发送 `tenant`、`requestId`、`reason` 和 `incident`，并将 `incarnation` 填入 `expectedIncarnation`、`epoch` 填入 `expectedEpoch`、`generation` 填入 `claimGeneration`。如果期间有保持发生变化，请重新读取并确认。
+
+返回会重新打开该请求关闭的所有路径。如果 `tenantControlActivation` 仍然列出已关闭的路径，请重复同一个返回请求。
 
 关闭普查之前，请先把所有正在强制执行的租户返回 `SHADOW`。
 

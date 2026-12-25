@@ -91,7 +91,7 @@ Within the seven days before the switch, while the tenant is in `SHADOW`, do eac
 3. Send a command to one device.
 4. Run a campaign that sends a command to at least one device.
 
-A test device with nothing connected to it is enough, but the commands must really be sent. Readiness lists `PATH_OBSERVATION_MISSING` with the path that is still missing.
+Use a test device that answers, or give the commands a short `expiresAt`. A command that nothing answers stays `SENT` until it expires, after seven days unless you set less, and step 4 waits for it. The commands must really be sent. Readiness lists `PATH_OBSERVATION_MISSING` with the path that is still missing.
 
 ## 4. Request enforcement {#enforce}
 
@@ -122,7 +122,7 @@ mutation Enforce($request: ControlActivationRequest!) {
 | --- | --- |
 | `BLOCKED` | Nothing changed. Correct what `blockers` names, then send a new request. |
 | `CONFIRM_ROUTE_CLOSURES` | Nothing changed. Read the routes that would close and what each costs, then repeat the request with `confirmRouteClosures: true`. |
-| `CLOSING_ROUTES` | A route is still finishing earlier work. Closing waits until no command of the tenant is `SENT`: pause automated sends, and let sent commands finish, expire or be cancelled. Repeat the same request. |
+| `CLOSING_ROUTES` | A route is still finishing earlier work. Closing waits until no command of the tenant is `SENT`: pause automated sends, and let sent commands finish or expire. A command that is `SENT` cannot be cancelled. Repeat the same request. |
 | `COMPLETE` | The tenant enforces when `active` is true and `fenced` is false. |
 
 Repeat the same request with the same values if an answer is lost. Do not request enforcement and a return to `SHADOW` for one tenant at the same time: the request can end blocked with its routes closed. A return to `SHADOW` repairs that.
@@ -141,7 +141,25 @@ mutation Return($request: ControlActivationRequest!) {
 }
 ```
 
-Use the same variables with the current revisions, a new `requestId` and your reason. No readiness check has to pass. The return reopens every route that the request closed. If `tenantControlActivation` still names a closed route, repeat the same return.
+Use the same variables with the current revisions, a new `requestId` and your reason. No readiness check has to pass. The return waits with the blocker `CLAIMS_UNCONFIRMED` until you confirm that the tenant's holds stop having effect, even when it has none:
+
+```graphql
+query Claims($tenant: String!, $after: String) {
+  tenantControlClaims(tenant: $tenant, after: $after) {
+    generation live incarnation requestId epoch confirmed nextAfter
+  }
+}
+
+mutation Confirm($request: ControlClaimsConfirmationRequest!) {
+  confirmTenantControlClaims(request: $request) {
+    requestId phase active blockers { area code subject }
+  }
+}
+```
+
+Read every page of `tenantControlClaims`. Then send `tenant`, `requestId`, a `reason` and an `incident`, with `incarnation` as `expectedIncarnation`, `epoch` as `expectedEpoch` and `generation` as `claimGeneration`. If a hold changes in between, read and confirm again.
+
+The return reopens every route that the request closed. If `tenantControlActivation` still names a closed route, repeat the same return.
 
 Return every enforcing tenant to `SHADOW` before you turn the census off.
 

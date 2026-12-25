@@ -91,7 +91,7 @@ En los siete días anteriores al cambio, con el inquilino en `SHADOW`, haz una v
 3. Envía un comando a un dispositivo.
 4. Ejecuta una campaña que envíe un comando al menos a un dispositivo.
 
-Basta con un dispositivo de prueba sin nada conectado, pero los comandos deben enviarse de verdad. La comprobación de preparación muestra `PATH_OBSERVATION_MISSING` con la vía que aún falta.
+Usa un dispositivo de prueba que responda o da a los comandos un `expiresAt` corto. Un comando que nadie responde sigue en `SENT` hasta que caduca, a los siete días si no indicas menos, y el paso 4 lo espera. Los comandos deben enviarse de verdad. La comprobación de preparación muestra `PATH_OBSERVATION_MISSING` con la vía que aún falta.
 
 ## 4. Solicitar la aplicación {#enforce}
 
@@ -122,7 +122,7 @@ mutation Enforce($request: ControlActivationRequest!) {
 | --- | --- |
 | `BLOCKED` | No ha cambiado nada. Corrige lo que indica `blockers` y envía una solicitud nueva. |
 | `CONFIRM_ROUTE_CLOSURES` | No ha cambiado nada. Lee qué rutas se cerrarían y qué cuesta cada una, y repite la solicitud con `confirmRouteClosures: true`. |
-| `CLOSING_ROUTES` | Una ruta aún está terminando trabajo anterior. El cierre espera hasta que ningún comando del inquilino esté en `SENT`: pausa los envíos automatizados y deja que los comandos enviados terminen, caduquen o se cancelen. Repite la misma solicitud. |
+| `CLOSING_ROUTES` | Una ruta aún está terminando trabajo anterior. El cierre espera hasta que ningún comando del inquilino esté en `SENT`: pausa los envíos automatizados y deja que los comandos enviados terminen o caduquen. Un comando en `SENT` no se puede cancelar. Repite la misma solicitud. |
 | `COMPLETE` | El inquilino aplica las retenciones cuando `active` es true y `fenced` es false. |
 
 Si se pierde una respuesta, repite la misma solicitud con los mismos valores. No solicites a la vez la aplicación y el regreso a `SHADOW` para un mismo inquilino: la solicitud puede quedar bloqueada con sus rutas cerradas. Un regreso a `SHADOW` lo repara.
@@ -141,7 +141,25 @@ mutation Return($request: ControlActivationRequest!) {
 }
 ```
 
-Usa las mismas variables con las revisiones actuales, un `requestId` nuevo y tu motivo. No hace falta superar ninguna comprobación de preparación. El regreso vuelve a abrir todas las rutas que cerró la solicitud. Si `tenantControlActivation` sigue mostrando una ruta cerrada, repite el mismo regreso.
+Usa las mismas variables con las revisiones actuales, un `requestId` nuevo y tu motivo. No hace falta superar ninguna comprobación de preparación. El regreso espera con el bloqueo `CLAIMS_UNCONFIRMED` hasta que confirmes que las retenciones del inquilino dejan de tener efecto, aunque no tenga ninguna:
+
+```graphql
+query Claims($tenant: String!, $after: String) {
+  tenantControlClaims(tenant: $tenant, after: $after) {
+    generation live incarnation requestId epoch confirmed nextAfter
+  }
+}
+
+mutation Confirm($request: ControlClaimsConfirmationRequest!) {
+  confirmTenantControlClaims(request: $request) {
+    requestId phase active blockers { area code subject }
+  }
+}
+```
+
+Lee todas las páginas de `tenantControlClaims`. Después envía `tenant`, `requestId`, un `reason` y un `incident`, con `incarnation` como `expectedIncarnation`, `epoch` como `expectedEpoch` y `generation` como `claimGeneration`. Si una retención cambia entretanto, vuelve a leer y a confirmar.
+
+El regreso vuelve a abrir todas las rutas que cerró la solicitud. Si `tenantControlActivation` sigue mostrando una ruta cerrada, repite el mismo regreso.
 
 Devuelve a `SHADOW` todos los inquilinos que apliquen las retenciones antes de desactivar el censo.
 
