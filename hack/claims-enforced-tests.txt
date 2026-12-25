@@ -145,6 +145,9 @@ backend/services/command-delivery model TestUnenforcedSettleReadsTheToken enforc
 backend/services/command-delivery model TestUnresolvedHandoffIsNeverCalledUndelivered enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestV112CommandJournalKeepsBaselineWithEnforceAndTimeout enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestVerdictTailAfter512Stalls enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery processor TestRosterConsumerOrdersFactsWithoutResumingStaleEnables needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestShadowDispatchNeedsAdmission needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestStrandedNeverRearmsAcknowledgedPull needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
 backend/services/command-delivery processor TestAClaimRefusedForADisabledDeviceIsNotCountedAsLost needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
 backend/services/command-delivery processor TestACommandThatCanNeverBePublishedStopsAtTheBoundAndBlamesThePlatform needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
 backend/services/command-delivery processor TestACommandThatSucceedsOnItsSecondAttemptIsNotTreatedAsPoison needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
