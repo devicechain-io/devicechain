@@ -415,7 +415,8 @@ func TestClaimsV20CDSwitchWithWaitingCommandsPostgres(t *testing.T) {
 	ctx := core.WithTenant(t.Context(), "acme")
 	db := api.RDB.DB(core.WithSystemContext(t.Context()))
 	require.NoError(t, db.Exec(`TRUNCATE commands, command_control_verdicts, command_control_floors, command_dispatch_gates, command_dispatch_reservations,
-		control_handoff_receipts, control_activation_identities, control_activation_releases, control_activation_stages, control_admission_policies, purged_tenants CASCADE`).Error)
+		control_handoff_receipts, control_activation_identities, control_activation_releases, control_activation_stages, control_activation_undo,
+		control_activation_aborts, control_delivery_holds, control_admission_policies, purged_tenants CASCADE`).Error)
 	var waiting []*Command
 	for _, status := range []CommandStatus{CommandHeld, CommandQueued, CommandParked} {
 		waiting = append(waiting, pgCommand(t, api, ctx, "waiting-"+status.String(), "pump", status, time.Time{}, time.Time{}, ""))
@@ -500,7 +501,7 @@ func TestClaimsV20CDEnforcedSendPostgres(t *testing.T) {
 			sys := api.RDB.DB(core.WithSystemContext(t.Context()))
 			require.NoError(t, sys.Exec(`TRUNCATE commands, command_batches, command_dispatch_gates, command_dispatch_reservations, control_handoff_receipts,
 				command_control_verdicts, command_control_floors, control_activation_identities, control_activation_releases,
-				control_activation_stages, control_admission_policies, purged_tenants CASCADE`).Error)
+				control_activation_stages, control_activation_undo, control_activation_aborts, control_delivery_holds, control_admission_policies, purged_tenants CASCADE`).Error)
 			f := &dispatchFixture{ctx: ctx, db: api.RDB.DB(ctx), gate: dispatchGate{TenantId: "acme", Incarnation: 1, Epoch: 17, Revision: 3, Sequence: 1, State: handoff.GateOpen}}
 			f.DispatchStore = &DispatchStore{API: api, Authority: f, Primary: f}
 			pgCommand(t, api, ctx, "mqtt", "pump", CommandQueued, time.Time{}, time.Time{}, "")
