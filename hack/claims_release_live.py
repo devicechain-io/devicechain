@@ -101,6 +101,10 @@ class Device:
             q.check(more, "the broker closed the device's connection")
             self.data += more
 
+    def subscribe(self):
+        self.packet(0x82, b"\0\1" + self.text(self.prefix + "device-commands/" + DEVICE) + b"\1")
+        q.check((self.read(20) or [0])[0] == 0x90, "the broker refused the subscription")
+
     def answer(self, command):
         self.sent += 1
         self.packet(0x32, self.text(self.prefix + "command-responses/" + DEVICE) + struct.pack(">H", self.sent)
@@ -108,7 +112,6 @@ class Device:
 
     def commands(self, seconds):
         """Yield each command that arrives in this time, after answering it."""
-        self.packet(0x82, b"\0\1" + self.text(self.prefix + "device-commands/" + DEVICE) + b"\1")
         end = time.monotonic() + seconds
         while (left := end - time.monotonic()) > 0:
             kind, body = self.read(left) or (0, b"")
@@ -216,8 +219,8 @@ class Drill:
             print("paths", json.dumps(self.doc["paths"]), flush=True)
 
     @contextmanager
-    def device(self):
-        with self.cluster.forward("svc/dc-nats", 1883) as port, Device(port, self.cluster.instance, EAST) as device:
+    def device(self, tenant):
+        with self.cluster.forward("svc/dc-nats", 1883) as port, Device(port, self.cluster.instance, tenant) as device:
             yield device
 
     def finish_work(self):
@@ -232,7 +235,7 @@ class Drill:
                 FROM commands WHERE tenant_id='{EAST}' AND status='SENT'""")
             if not sent:
                 return True
-            with self.device() as device:
+            with self.device(EAST) as device:
                 for command in sent:
                     device.answer(command)
                     q.check((device.read(20) or [0])[0] == 0x40, "the broker did not take a response")
@@ -241,21 +244,30 @@ class Drill:
         # The device has left, so what the campaign still had for it is held. Call that off too.
         self.call(CD, EAST, "mutation($d:String!){cancelDeviceCommands(deviceToken:$d){cancelled}}", d=DEVICE)
         # One more waits for the device through the whole activation.
-        self.call(CD, EAST, "mutation($r:CommandCreateRequest!){createCommand(request:$r){command{token}}}", r=dict(
-            token="waiting-" + self.nonce, name="reboot", payload='{"delaySeconds":5}', deviceToken=DEVICE))
-        until("the command to be held", lambda: self.waiting() == ["HELD"], 120)
+        waiting = self.command(EAST, "waiting")
+        until("the command to be held", lambda: self.status(EAST, waiting) == ["HELD"], 120)
+        self.owed = dict(waiting=waiting)
+        self.doc["delivered"] = {}
 
-    def waiting(self):
-        return self.sql(CD, f"""SELECT to_jsonb(status) FROM commands
-            WHERE tenant_id='{EAST}' AND token='waiting-{self.nonce}'""")
+    def command(self, tenant, name):
+        token = f"{name}-{self.nonce}"
+        self.call(CD, tenant, "mutation($r:CommandCreateRequest!){createCommand(request:$r){command{token}}}", r=dict(
+            token=token, name="reboot", payload='{"delaySeconds":5}', deviceToken=DEVICE))
+        return token
 
-    def delivery(self):
-        """The device returns to the enforcing tenant, which owes it the command that waited."""
-        row = self.doc["delivered"] = dict(before=self.waiting())
-        with self.device() as device:
-            row["copies"] = list(device.commands(60)).count("waiting-" + self.nonce)
-        row["after"] = self.waiting()
-        self.judged("delivery")
+    def status(self, tenant, token):
+        return self.sql(CD, f"SELECT to_jsonb(status) FROM commands WHERE tenant_id='{tenant}' AND token='{token}'")
+
+    def deliver(self, step, tenant, **owed):
+        """Connect the tenant's device, send it one more command, and count what it receives of each."""
+        row = self.doc["delivered"][step] = {name: self.status(tenant, token) for name, token in owed.items()}
+        with self.device(tenant) as device:
+            device.subscribe()
+            owed["live"] = self.command(tenant, "live-" + step)
+            got = list(device.commands(45))
+        for name, token in owed.items():
+            row[name] = [*row.get(name, []), got.count(token), *self.status(tenant, token)]
+        print("delivered", step, json.dumps(row), flush=True)
 
     def owners(self, tenant):
         row = {}
@@ -374,11 +386,14 @@ class Drill:
             self.judged("activation")
             self.tick("activation")
             self.held()
-            self.delivery()
+            (retried,) = self.doc["retried"]["commands"]
+            self.deliver("enforcing", EAST, retried=retried["token"], **self.owed)
+            self.deliver("peer", WEST)
             self.tick("hold")
             self.request("returnTenantControlToShadow")
             self.doc["returned"] = self.settled("SHADOW")
-            self.judged("returned", "isolation")
+            self.deliver("returned", EAST)
+            self.judged("returned", "isolation", "delivery")
             self.tick("return")
 
 

@@ -119,8 +119,9 @@ def retry(doc):
 
 
 def delivery(doc):
-    """A command that waited through the activation reaches its device under enforcement, once."""
-    return doc["delivered"] == dict(before=["HELD"], copies=1, after=["SUCCESSFUL"])
+    """Each device got each command once: what waited through the activation or a hold, and what was sent live."""
+    held, live = ["HELD", 1, "SUCCESSFUL"], dict(live=[1, "SUCCESSFUL"])
+    return doc["delivered"] == dict(enforcing=dict(live, waiting=held, retried=held), peer=live, returned=live)
 
 
 def returned(doc):
