@@ -40,7 +40,7 @@ WIRING = {
 STANDIN = "hack/testdata/unit-swap/standin.go.txt"
 SWAP = ["resume", "command exchange", "firmware exchange"]
 
-SWITCH = [("backend/core/control/admit.go", "const Enforced = false", "const Enforced = true")]
+SWITCH = [("backend/core/control/enforced.go", "const Enforced = false", "const Enforced = true")]
 SUPPLY = {
     "drain, broker roster and qualification": (DM + "main.go", "\townerTransport.Start(ctx, NatsManager)\n",
         "\townerTransport.Start(ctx, NatsManager)\n\tinstallSwapRigBoundary()\n"),

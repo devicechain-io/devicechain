@@ -156,7 +156,8 @@ def main():
         (root / "hack").mkdir()
         (root / "bin").mkdir()
         (root / "temp").mkdir()
-        for name in ("go-ci-batch.sh", "go-ci-test.sh", "go-ci-race.sh", "go-ci-time.sh", "check-no-silent-skips.sh"):
+        for name in ("go-ci-batch.sh", "go-ci-test.sh", "go-ci-race.sh", "go-ci-time.sh", "check-no-silent-skips.sh",
+                     "claims-enforced-tests.py"):
             shutil.copyfile(HACK / name, root / "hack" / name)
         (root / "hack/silent-skip-allowlist.txt").write_text("# no fixture skips allowed\n")
         first, second = "backend/tools/first", "backend/tools/second"

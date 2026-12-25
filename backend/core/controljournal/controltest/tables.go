@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"gorm.io/gorm"
 )
 
@@ -47,13 +48,14 @@ type release struct {
 func (release) TableName() string { return "control_activation_releases" }
 
 // Tables creates what an admission decision reads for a tenant that was never
-// activated: the delivery hold, the policy projection, the pending stage and the
-// owner's records, all empty. Call it on a fresh database, before tenant scoping
+// activated: the delivery hold, the policy projection, the pending stage, the
+// owner's records and the replaced-unit gates, all empty. Call it on a fresh database, before tenant scoping
 // is registered. It has the shape of sqlitetest.Prepare.
 func Tables(t testing.TB, db *gorm.DB) {
 	t.Helper()
 	if err := db.AutoMigrate(&controljournal.DeliveryHold{}, &policy{}, &controljournal.ActivationStage{},
-		&activationIdentity{}, &release{}); err != nil {
+		&activationIdentity{}, &release{},
+		&unitswap.Gate{}); err != nil {
 		t.Fatalf("control tables: %v", err)
 	}
 }

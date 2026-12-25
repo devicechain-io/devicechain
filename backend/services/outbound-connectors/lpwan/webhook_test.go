@@ -68,7 +68,11 @@ func TestWebhookForbiddenHeaderDeadLettersCommand(t *testing.T) {
 				// Bypass parsing to exercise the final check on a previously built target.
 				r.links.target = webhookTarget(t, srv.URL, false)
 				r.links.target.Webhook.AuthHeader = tc.header
-				wantNonce = "claimed-nonce"
+				// A build that fences commands refuses this before it claims, so it answers with
+				// the nonce command-delivery has on record: the envelope's.
+				if !r.a.fenceCommands {
+					wantNonce = "claimed-nonce"
+				}
 			}
 
 			ack := &fakeAck{}
