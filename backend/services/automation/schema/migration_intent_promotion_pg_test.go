@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -64,7 +65,7 @@ func promotionDDLPresent(t *testing.T, db *gorm.DB) (columns, triggers int64) {
 // and the old edit under its runtime grants while the other pool changes DDL and grants.
 func TestPromotionKeepsWarmReadsOnPostgres(t *testing.T) {
 	db, old := promotionPG(t)
-	require.NoError(t, gormigrate.New(db, &gormigrate.Options{UseTransaction: false}, Migrations[:len(Migrations)-1]).Migrate())
+	require.NoError(t, gormigrate.New(db, &gormigrate.Options{UseTransaction: false}, beforePromotion()).Migrate())
 	require.NoError(t, db.Exec(`INSERT INTO intents (tenant_id, token, name, owner, lifecycle)
 		VALUES ('acme', 'old', 'old', 'author', 'SHADOW')`).Error)
 	require.NoError(t, db.Exec(`INSERT INTO intent_versions
@@ -147,11 +148,14 @@ func TestPromotionKeepsWarmReadsOnPostgres(t *testing.T) {
 // A table lock held by live traffic must end this migration's DDL in a bounded lock timeout
 // and a retry, never a queue behind which every reader and writer of the table waits. After
 // the lock is released a replay finishes, and a second replay changes nothing.
+// beforePromotion is the chain up to the promotion migration, and not it.
+func beforePromotion() []*gormigrate.Migration {
+	return Migrations[:slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == IntentPromotionSchemaID })]
+}
+
 func TestPromotionMigrationBoundsItsLockWaitsAndReplaysOnPostgres(t *testing.T) {
 	db, holder := promotionPG(t)
-	last := Migrations[len(Migrations)-1]
-	require.Equal(t, NewIntentPromotionSchema().ID, last.ID)
-	require.NoError(t, gormigrate.New(db, &gormigrate.Options{UseTransaction: false}, Migrations[:len(Migrations)-1]).Migrate())
+	require.NoError(t, gormigrate.New(db, &gormigrate.Options{UseTransaction: false}, beforePromotion()).Migrate())
 
 	// A caller with less time left than the hook can stop the retry loop.
 	tx := holder.Begin()
