@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-event-processing/internal/evaluate"
+	"github.com/devicechain-io/dc-microservice/calcfield"
 )
 
 // What a check expects of an alarm.
@@ -105,15 +106,21 @@ func sides(a Alarm, dataType string) (quiet, alarm float64) {
 	case size > 0 && size < 1:
 		step = size / 10
 	}
+	beside := func(v float64) float64 {
+		if v = tidy(v); dataType != "INT" && math.Abs(v) >= calcfield.StoredMagnitude {
+			v = (limit + math.Copysign(calcfield.StoredMagnitude, v)) / 2 // Still a value a device can send.
+		}
+		return v
+	}
 	switch a.Op {
 	case "gt":
-		return limit, tidy(limit + step)
+		return limit, beside(limit + step)
 	case "ge":
-		return tidy(limit - step), limit
+		return beside(limit - step), limit
 	case "lt":
-		return limit, tidy(limit - step)
+		return limit, beside(limit - step)
 	default: // le
-		return tidy(limit + step), limit
+		return beside(limit + step), limit
 	}
 }
 

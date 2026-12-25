@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -136,6 +137,8 @@ func TestCompileRefusesALimitNoReadingPasses(t *testing.T) {
 		{"INT", "gt", 999999999999, false}, {"INT", "ge", 999999999999, true}, {"INT", "gt", 999999999998, true},
 		{"INT", "lt", -999999999999, false}, {"INT", "le", -999999999999, true},
 		{"DOUBLE", "gt", 1e12, false}, {"DOUBLE", "ge", 1e12, false}, {"DOUBLE", "gt", 1e11, true},
+		{"DOUBLE", "gt", 999999999999, true}, {"DOUBLE", "lt", -999999999999, true}, {"DOUBLE", "le", 999999999999, true},
+		{"DOUBLE", "gt", math.Nextafter(1e12, 0), false},
 	} {
 		_, diags := Compile(recipe(metricJSON("t", tc.dataType, ""), alarmJSON("a", "t", tc.op, tc.limit, 0)))
 		if tc.ok {
