@@ -45,6 +45,7 @@ type windowedOutput struct {
 	items    []*outputItem
 	byTenant map[string]int
 	bySeries map[outputSeries]int
+	written  atomic.Bool // something was stored since the last sweep
 
 	term   context.Context    // of the last committed call
 	ctx    context.Context    // of the writes, under term
@@ -82,8 +83,13 @@ func (o *windowedOutput) add(out runtime.WindowedOutput) {
 	o.bySeries[series]++
 }
 
-// sweep forgets what has been stored.
-func (o *windowedOutput) sweep() { o.remove(func(it *outputItem) bool { return it.stored.Load() }) }
+// sweep forgets what has been stored. With nothing stored since the last one it costs nothing, so
+// a full output does not make each further value walk the whole list.
+func (o *windowedOutput) sweep() {
+	if o.written.Swap(false) {
+		o.remove(func(it *outputItem) bool { return it.stored.Load() })
+	}
+}
 
 func (o *windowedOutput) remove(match func(*outputItem) bool) int {
 	kept := o.items[:0]
@@ -217,6 +223,7 @@ func (o *windowedOutput) write(ctx context.Context) {
 		for i, err := range errs {
 			if err == nil {
 				batch[i].stored.Store(true)
+				o.written.Store(true) // after the item's own mark, which the sweep it causes reads
 				continue
 			}
 			failed, lastErr = append(failed, batch[i]), err
