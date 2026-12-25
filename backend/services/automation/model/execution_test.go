@@ -100,6 +100,12 @@ func TestOnlyACurrentApprovalIsHandedOver(t *testing.T) {
 	require.Empty(t, r.exec.offers)
 
 	r.qualified = nil
+	require.NoError(t, r.st.raw("UPDATE intent_runtime SET last_plan_id = last_plan_id + 1 WHERE intent_id = ?", r.id))
+	_, err = r.api.PrepareIntentExecution(ctx, r.in.Token, 1, r.digest)
+	wantCode(t, err, CodeApprovalNotCurrent)
+	require.Empty(t, r.exec.offers, "the plan people reviewed is no longer the intent's plan")
+	require.NoError(t, r.st.raw("UPDATE intent_runtime SET last_plan_id = last_plan_id - 1 WHERE intent_id = ?", r.id))
+
 	state, err := r.api.PrepareIntentExecution(ctx, r.in.Token, 1, r.digest)
 	require.NoError(t, err)
 	require.Equal(t, "OFFERED", state.State)
@@ -155,6 +161,9 @@ func TestAnApprovalThatNoLongerStandsIsReported(t *testing.T) {
 		"opted out": func(t *testing.T, r *executionRig) {
 			_, err := r.api.SetIntentActuationPolicy(tenantCtx(tenantA), false, person)
 			require.NoError(t, err)
+		},
+		"another installation": func(_ *testing.T, r *executionRig) {
+			r.api.PromotionInstallation = func() (string, error) { return "another", nil }
 		},
 		"another version": set("UPDATE intents SET published_version = 2 WHERE id = ?"),
 		"another epoch":   set("UPDATE intents SET epoch = epoch + 1 WHERE id = ?"),

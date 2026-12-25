@@ -13,7 +13,10 @@ import (
 	"github.com/devicechain-io/dc-microservice/approval"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/intent"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -197,6 +200,33 @@ func TestAnIntentActsOnlyWhenEverySwitchIsOn(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, e.run(t, IntentExecutionNotActive).LastWaveToken)
 	})
+}
+
+func TestAnOfferedIntentStartsOnlyWhileBothSwitchesAreOn(t *testing.T) {
+	e := actingFixture(t, 1)
+	_, err := e.api.SetIntentExecutionPolicy(e.ctx, true, alice.Name)
+	require.NoError(t, err)
+	row, err := e.api.OfferIntentExecution(e.ctx, e.offer)
+	require.NoError(t, err)
+	start := func() error {
+		_, err := e.api.StartIntentExecution(e.person(e.now), row.IntentToken, row.TermsDigest, alice)
+		return err
+	}
+	e.api.IntentActing = false
+	requireFleetCode(t, start(), IntentExecutionUnavailable)
+	e.api.IntentActing = true
+	// Only the switch: turning the tenant off properly would also stop the offer.
+	turn := func(on bool) {
+		require.NoError(t, e.api.RDB.DB(e.ctx).Model(&IntentExecutionPolicy{}).Where("tenant_id = ?", "acme").Update("enabled", on).Error)
+	}
+	turn(false)
+	requireFleetCode(t, start(), IntentExecutionTenantOff)
+	turn(true)
+	now := e.now
+	e.now = e.offer.ExpiresAt
+	requireFleetCode(t, start(), IntentExecutionExpired)
+	e.now = now
+	require.NoError(t, start())
 }
 
 func TestTurningTheTenantOffStopsEveryIntentAndRestartsNone(t *testing.T) {
@@ -456,6 +486,13 @@ func TestStopAbortsTheOpenWave(t *testing.T) {
 	_, err := e.api.StopIntentExecution(e.ctx, "dim-lamps", "bob")
 	require.NoError(t, err)
 	require.Equal(t, FleetDispatchAborted, e.operation(t).Dispatch)
+
+	// The same approval does not start it again.
+	row := e.row(t)
+	_, err = e.api.StartIntentExecution(e.person(e.now), row.IntentToken, row.TermsDigest, alice)
+	requireFleetCode(t, err, intentExecutionConflict)
+	_, err = e.api.OfferIntentExecution(e.ctx, e.offer)
+	requireFleetCode(t, err, IntentExecutionNeedsReview)
 }
 
 func TestEveryLineAsksAgain(t *testing.T) {
@@ -485,9 +522,42 @@ func TestEveryLineAsksAgain(t *testing.T) {
 		require.NoError(t, e.api.RDB.DB(e.ctx).Model(&IntentExecutionPolicy{}).Where("tenant_id = ?", "acme").Update("enabled", false).Error)
 		require.Equal(t, FleetPostResult{Outcome: FleetPostSkipped, Code: IntentExecutionTenantOff}, e.post(t))
 	})
+	t.Run("the tenant began to enforce claims", func(t *testing.T) {
+		e := actingFixture(t, 1)
+		e.start(t)
+		e.run(t, "")
+		enforceClaims(t, e)
+		if control.Enforced && ownFixture == nil {
+			// This build has no owner to finish the activation with, so the line only waits.
+			require.NotEqual(t, FleetPosted, e.post(t).Outcome)
+			return
+		}
+		require.Equal(t, FleetPostResult{Outcome: FleetPostSkipped, Code: IntentExecutionClosed}, e.post(t))
+	})
+}
+
+// enforceClaims activates ENFORCE for the fixture's tenant, as its operator would.
+func enforceClaims(t *testing.T, e *actingEnv) {
+	t.Helper()
+	require.NoError(t, e.api.RDB.DB(core.WithSystemContext(e.ctx)).AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{},
+		&controljournal.ActivationStage{}, &controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{},
+		&ControlClaimHead{}, &rdb.PurgedTenant{}, &holdIntent{}))
+	forceClaimsWriter(t, "acme")
+	activateFixture(t, e.api, e.ctx, 17, 3, control.ModeEnforce)
 }
 
 func TestAnEnforcingTenantIsRefused(t *testing.T) {
+	t.Run("start", func(t *testing.T) {
+		e := actingFixture(t, 1)
+		_, err := e.api.SetIntentExecutionPolicy(e.ctx, true, alice.Name)
+		require.NoError(t, err)
+		row, err := e.api.OfferIntentExecution(e.ctx, e.offer)
+		require.NoError(t, err)
+		e.enforced = true
+		_, err = e.api.StartIntentExecution(e.person(e.now), row.IntentToken, row.TermsDigest, alice)
+		requireFleetCode(t, err, IntentExecutionClosed)
+		require.Equal(t, IntentExecutionOffered, e.row(t).State)
+	})
 	e := actingFixture(t, 1)
 	e.start(t)
 	e.enforced = true
