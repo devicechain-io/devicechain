@@ -111,7 +111,16 @@ func TestAStoredCommandWaitsForThePlatformAfterAKill(t *testing.T) {
 	r.storeDir, id = r.killedAgent("hold", platformEnvelope("cmd-1", "n1", "STORE", "5", ""))
 	fa := &fakeAdapter{}
 	r.boot(fa, nil)
-	time.Sleep(4 * time.Second)
+	// Two more tries of the stored command: the first of them was finished without handing it over.
+	tries := func() uint64 {
+		info, err := r.a.cmd.inbox.ConsumerInfo()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Delivered.Consumer
+	}
+	before := tries()
+	waitUntil(t, 20*time.Second, func() bool { return tries() >= before+2 || fa.count() > 0 })
 	if fa.count() != 0 {
 		t.Fatal("the stored command was handed over although the platform had not spoken since the restart")
 	}

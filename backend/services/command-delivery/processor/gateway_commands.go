@@ -77,11 +77,16 @@ func (cproc *CommandDeliveryProcessor) gatewayNow(ctx context.Context, cmd *mode
 
 // sendThroughGateway publishes a command to its gateway. Only ErrDevicePublishUnavailable says that
 // nothing was sent; after any other error the gateway may have the command.
-func (cproc *CommandDeliveryProcessor) sendThroughGateway(ctx context.Context, cmd *model.Command, gateway, sent string, envelope []byte) error {
+func (cproc *CommandDeliveryProcessor) sendThroughGateway(ctx context.Context, cmd *model.Command, gateway string, envelope []byte) error {
 	if cproc.GatewayCommands == nil {
 		return messaging.ErrDevicePublishUnavailable
 	}
 	err := cproc.GatewayCommands.PublishGatewayCommand(ctx, cmd.TenantId, gateway, cmd.DeviceToken, envelope)
+	cproc.countGatewaySend(err, "sent")
+	return err
+}
+
+func (cproc *CommandDeliveryProcessor) countGatewaySend(err error, sent string) {
 	switch {
 	case err == nil:
 		incrLabel(cproc.GatewayCommandsTotal, sent)
@@ -90,7 +95,6 @@ func (cproc *CommandDeliveryProcessor) sendThroughGateway(ctx context.Context, c
 	default:
 		incrLabel(cproc.GatewayCommandsTotal, "unconfirmed")
 	}
-	return err
 }
 
 // gatewayRepeatLimit is how many commands one sweep repeats for one tenant. The rest are the
@@ -173,13 +177,13 @@ func (cproc *CommandDeliveryProcessor) repeatGatewayCommand(ctx context.Context,
 	if err != nil {
 		return true, err
 	}
-	enforced, err := store.BrokerDispatchEnforced(ctx)
-	if err != nil {
-		return true, err
-	}
 	to, same, err := cproc.gatewayNow(ctx, repeat.Command, d.Gateway)
 	if err != nil {
 		return false, err
+	}
+	enforced, err := store.BrokerDispatchEnforced(ctx)
+	if err != nil {
+		return true, err
 	}
 	if enforced || !same || to.StoreID != d.StoreId || to.DeviceID != d.DeviceId {
 		return !enforced, store.RescheduleGatewayRepeats(ctx, []model.CommandGatewayDispatch{d}, &later)
@@ -188,7 +192,8 @@ func (cproc *CommandDeliveryProcessor) repeatGatewayCommand(ctx context.Context,
 	if claimed, err := store.ClaimGatewayRepeat(ctx, d, now); err != nil || !claimed {
 		return true, err
 	}
-	err = cproc.sendThroughGateway(ctx, repeat.Command, d.Gateway, "repeated", body)
+	err = cproc.GatewayCommands.PublishGatewayCommand(ctx, d.TenantId, d.Gateway, repeat.Command.DeviceToken, body)
+	cproc.countGatewaySend(err, "repeated")
 	if errors.Is(err, messaging.ErrDevicePublishUnavailable) {
 		return false, store.ReturnGatewayRepeat(ctx, d, later)
 	}

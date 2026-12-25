@@ -994,7 +994,7 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 		// This does not use the writer's socket, so nothing can prove later that a failed send
 		// ended: an unconfirmed one stays on record until the process stops.
 		barrier = messaging.PublishBarrier{}
-		err = cproc.sendThroughGateway(tenantCtx, cmd, route.gateway, "sent", msg.Value)
+		err = cproc.sendThroughGateway(tenantCtx, cmd, route.gateway, msg.Value)
 	} else {
 		barrier, notSent, err = messaging.WriteTracked(tenantCtx, writer, cmd.DeviceToken, msg)
 	}
