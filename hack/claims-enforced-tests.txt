@@ -209,10 +209,8 @@ backend/services/device-management model TestARestoredRevisionIsDeliveredOnlyAft
 backend/services/device-management model TestAttributeWriteRechecksFloorAtCommit enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestCapturedBulkLineDoesNotSendAnotherHeldKey enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsActivationRequiresReadCommitted enforce  # its setup writes an ENFORCE policy or stage
-backend/services/device-management model TestClaimsDeferredDependencyClock enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsDeviceDeleteRespectsPrepare enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsEvidenceRoundTrip enforce  # its setup writes an ENFORCE policy or stage
-backend/services/device-management model TestClaimsFacetProtocolRemainsClosed enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsMissingActivationRetries enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsOldWriterReservationSurvivesProjectionLoss enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsPatchPreflightAndHoldConversion enforce  # its setup writes an ENFORCE policy or stage
@@ -225,7 +223,6 @@ backend/services/device-management model TestClaimsReplacementWaitsForEarlierSen
 backend/services/device-management model TestClaimsReplacementChecksTheRoutesAgainAtTheSwap enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsReplacementNeedsRequiredDeviceAuthentication enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsReplacementRefusesATenantThatDoesNotEnforce off-build  # checks the switched-off build
-backend/services/device-management model TestClaimsRequirementByOperation enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsStageFenceBeforeFirstPolicy enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsUncertaintyRetriesLegacyLine enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsWriterPostgresBoundary enforce  # its setup writes an ENFORCE policy or stage
