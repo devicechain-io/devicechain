@@ -30,7 +30,8 @@ import {
 import { useTenantBasemap } from '@/auth/TenantProvider';
 import { FenceMap } from './FenceMap';
 import { resolveFenceBasemap } from './tileBasemap';
-import { fromGeometryDocument, lookupInSnapshot } from './geometry';
+import { fromGeometryDocument, heightRangeOf, lookupInSnapshot } from './geometry';
+import { HeightRangeText } from './HeightRangeField';
 
 export function FenceHistoryPanel({ entity }: { entity: GeoFence }) {
   const { t } = useTranslation(['entities', 'common']);
@@ -95,6 +96,8 @@ export function FenceHistoryPanel({ entity }: { entity: GeoFence }) {
   // makes stale data unusable rather than merely unlikely.
   const answered = snapshot.data?.version === chosen ? snapshot.data : null;
   const found = answered ? lookupInSnapshot(answered.fences, entity.token) : null;
+  const heightThen = found?.kind === 'present' ? found.height : null;
+  const heightNow = heightRangeOf(entity.geometry);
 
   return (
     <div className="space-y-4">
@@ -191,6 +194,13 @@ export function FenceHistoryPanel({ entity }: { entity: GeoFence }) {
             attribution={basemap?.attribution ?? undefined}
             disabled
           />
+          {(heightThen || heightNow) && (
+            <p className="text-xs" data-testid="fence-history-height">
+              {t('entities:geofenceHistoryHeight')}: <HeightRangeText range={heightThen} />
+              {' · '}
+              {t('entities:geofenceHistoryHeightNow')}: <HeightRangeText range={heightNow} />
+            </p>
+          )}
           <p className="text-muted-foreground text-xs">
             {t('entities:geofenceHistoryLegend', { version: chosen })}
           </p>

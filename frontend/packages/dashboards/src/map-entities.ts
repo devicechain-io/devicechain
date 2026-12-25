@@ -61,7 +61,7 @@ function boundaryPoint(raw: string): Coordinates | null {
   try {
     const fence = JSON.parse(raw);
     const vertex: unknown = fence?.geometry?.coordinates?.[0]?.[0];
-    if (fence?.kind !== 'POLYGON_2D' || fence.geometry?.type !== 'Polygon' ||
+    if (!['POLYGON_2D', 'POLYGON_2_5D'].includes(fence?.kind) || fence.geometry?.type !== 'Polygon' ||
         !Array.isArray(vertex) || vertex.length !== 2) return null;
     const [longitude, latitude] = vertex;
     if (!Number.isFinite(latitude) || Math.abs(latitude) > 90 ||

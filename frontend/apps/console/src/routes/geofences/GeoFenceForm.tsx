@@ -17,13 +17,16 @@ import { errMessage } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 import {
   createGeoFence,
+  getGeoFenceKinds,
   updateGeoFence,
   type GeoFence,
   type GeoFenceCreateRequest,
 } from '@/lib/api/geofences';
 import { fallbackView } from '@devicechain/client';
 import { useTenantBasemap } from '@/auth/TenantProvider';
+import { useQuery } from '@/lib/hooks/use-query';
 import { FenceMap } from './FenceMap';
+import { HeightRangeField, draftOf, rangeOf } from './HeightRangeField';
 import {
   TILE_ATTRIBUTION_KEY,
   TILE_URL_KEY,
@@ -34,7 +37,9 @@ import {
 import {
   MAX_FENCE_VERTICES,
   MIN_VERTICES,
+  POLYGON_2_5D,
   checkGeometry,
+  heightRangeOf,
   fromGeometryDocument,
   toGeometryDocument,
   type GeometryProblem,
@@ -78,6 +83,12 @@ export function GeoFenceForm({
     [entity?.geometry],
   );
   const [vertices, setVertices] = useState<Vertex[]>(initialVertices);
+  const kinds = useQuery(getGeoFenceKinds, []);
+  const [height, setHeight] = useState(() => draftOf(entity && heightRangeOf(entity.geometry)));
+  const heightRange = rangeOf(height);
+  // An existing range stays visible and removable where the instance no longer accepts new ones.
+  const [hadHeight] = useState(height != null);
+  const heightOffered = hadHeight || (kinds.data ?? []).includes(POLYGON_2_5D);
   // An existing ring opens CLOSED. Otherwise the first click anywhere on the map
   // would append a corner to a finished fence, which is never what someone who
   // opened it to change its name was reaching for.
@@ -147,10 +158,14 @@ export function GeoFenceForm({
       const edited = {
         name: name.trim() || null,
         description: description.trim() || null,
-        geometry: toGeometryDocument(vertices),
+        geometry: toGeometryDocument(vertices, heightRange),
       };
       if (editing) {
-        await updateGeoFence(entity.token, edited);
+        // An unchanged shape is not named, so a rename works even where the instance refuses new
+        // fences of this kind.
+        const { geometry, ...rest } = edited;
+        const unchanged = hadHeight && geometry === toGeometryDocument(initialVertices, heightRangeOf(entity.geometry));
+        await updateGeoFence(entity.token, unchanged ? rest : edited);
         onDone(t('entities:geofenceUpdatedToast', { token: entity.token }));
       } else {
         const created: Required<GeoFenceCreateRequest> = {
@@ -310,6 +325,8 @@ export function GeoFenceForm({
         </div>
       </FormField>
 
+      {heightOffered && <HeightRangeField draft={height} onChange={setHeight} disabled={busy} />}
+
       <Disclosure className="rounded-md border px-3 py-2" keepMounted summary={t('entities:geofenceBasemap')}>
         <div className="mt-3 space-y-3">
           <FormField
@@ -349,7 +366,7 @@ export function GeoFenceForm({
         <Button
           onClick={submit}
           loading={busy}
-          disabled={busy || !check.ok || (!editing && !token.trim())}
+          disabled={busy || !check.ok || heightRange === undefined || (!editing && !token.trim())}
         >
           {editing ? t('common:saveChanges') : t('entities:geofenceCreateAction')}
         </Button>

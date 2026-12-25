@@ -63,6 +63,17 @@ export async function listGeoFences(opts: {
   return data.geoFences;
 }
 
+const GEO_FENCE_KINDS = graphql(`
+  query GeoFenceKinds {
+    geoFenceKinds
+  }
+`);
+
+/** The geometry kinds this instance accepts on write. */
+export async function getGeoFenceKinds(): Promise<string[]> {
+  return (await gql('device-management', GEO_FENCE_KINDS, undefined)).geoFenceKinds;
+}
+
 // The getter and both mutations select the same shape as the list query so every
 // result stays assignable to the shared GeoFence type.
 const GEO_FENCE_BY_TOKEN = graphql(`

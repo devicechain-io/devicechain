@@ -163,6 +163,7 @@ type Documents = {
     "\n  mutation SetFacetKey($request: FacetKeySetRequest!) {\n    setFacetKey(request: $request) {\n      memberType\n      key\n    }\n  }\n": typeof types.SetFacetKeyDocument,
     "\n  mutation DeleteFacetKey($memberType: String!, $key: String!) {\n    deleteFacetKey(memberType: $memberType, key: $key)\n  }\n": typeof types.DeleteFacetKeyDocument,
     "\n  query GeoFences($criteria: GeoFenceSearchCriteria!) {\n    geoFences(criteria: $criteria) {\n      results {\n        id\n        token\n        name\n        description\n        geometry\n        kind\n        metadata\n        createdAt\n      }\n      pagination {\n        pageStart\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": typeof types.GeoFencesDocument,
+    "\n  query GeoFenceKinds {\n    geoFenceKinds\n  }\n": typeof types.GeoFenceKindsDocument,
     "\n  query GeoFenceByToken($tokens: [String!]!) {\n    geoFencesByToken(tokens: $tokens) {\n      id\n      token\n      name\n      description\n      geometry\n      kind\n      metadata\n      createdAt\n    }\n  }\n": typeof types.GeoFenceByTokenDocument,
     "\n  mutation CreateGeoFence($request: GeoFenceCreateRequest!) {\n    createGeoFence(request: $request) {\n      id\n      token\n      name\n      description\n      geometry\n      kind\n      metadata\n      createdAt\n    }\n  }\n": typeof types.CreateGeoFenceDocument,
     "\n  mutation UpdateGeoFence($token: String!, $request: GeoFenceUpdateRequest!) {\n    updateGeoFence(token: $token, request: $request) {\n      id\n      token\n      name\n      description\n      geometry\n      kind\n      metadata\n      createdAt\n    }\n  }\n": typeof types.UpdateGeoFenceDocument,
@@ -366,6 +367,7 @@ const documents: Documents = {
     "\n  mutation SetFacetKey($request: FacetKeySetRequest!) {\n    setFacetKey(request: $request) {\n      memberType\n      key\n    }\n  }\n": types.SetFacetKeyDocument,
     "\n  mutation DeleteFacetKey($memberType: String!, $key: String!) {\n    deleteFacetKey(memberType: $memberType, key: $key)\n  }\n": types.DeleteFacetKeyDocument,
     "\n  query GeoFences($criteria: GeoFenceSearchCriteria!) {\n    geoFences(criteria: $criteria) {\n      results {\n        id\n        token\n        name\n        description\n        geometry\n        kind\n        metadata\n        createdAt\n      }\n      pagination {\n        pageStart\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": types.GeoFencesDocument,
+    "\n  query GeoFenceKinds {\n    geoFenceKinds\n  }\n": types.GeoFenceKindsDocument,
     "\n  query GeoFenceByToken($tokens: [String!]!) {\n    geoFencesByToken(tokens: $tokens) {\n      id\n      token\n      name\n      description\n      geometry\n      kind\n      metadata\n      createdAt\n    }\n  }\n": types.GeoFenceByTokenDocument,
     "\n  mutation CreateGeoFence($request: GeoFenceCreateRequest!) {\n    createGeoFence(request: $request) {\n      id\n      token\n      name\n      description\n      geometry\n      kind\n      metadata\n      createdAt\n    }\n  }\n": types.CreateGeoFenceDocument,
     "\n  mutation UpdateGeoFence($token: String!, $request: GeoFenceUpdateRequest!) {\n    updateGeoFence(token: $token, request: $request) {\n      id\n      token\n      name\n      description\n      geometry\n      kind\n      metadata\n      createdAt\n    }\n  }\n": types.UpdateGeoFenceDocument,
@@ -1013,6 +1015,10 @@ export function graphql(source: "\n  mutation DeleteFacetKey($memberType: String
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
 export function graphql(source: "\n  query GeoFences($criteria: GeoFenceSearchCriteria!) {\n    geoFences(criteria: $criteria) {\n      results {\n        id\n        token\n        name\n        description\n        geometry\n        kind\n        metadata\n        createdAt\n      }\n      pagination {\n        pageStart\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n"): typeof import('./graphql').GeoFencesDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query GeoFenceKinds {\n    geoFenceKinds\n  }\n"): typeof import('./graphql').GeoFenceKindsDocument;
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
