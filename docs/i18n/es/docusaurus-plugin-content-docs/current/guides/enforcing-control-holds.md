@@ -36,6 +36,7 @@ Un dispositivo que recoge comandos por HTTP debe ejecutar un comando solo despu�
 - **Ningún receptor MQTT 5.** En una instancia que ejecuta el receptor MQTT 5 en vista previa, los inquilinos permanecen en `SHADOW`. La comprobación de preparación muestra `MQTT5_EXCLUSION_UNPROVEN`.
 - **Un inquilino creado en la v2.0 con el censo de escritores activado.** Activa el censo antes de crear los inquilinos que deban aplicar las retenciones más adelante. Un inquilino creado sin él, o antes de la v2.0, nunca podrá aplicarlas, y la solicitud responde `TENANT_CREATION_HISTORY_UNAVAILABLE`. Las retenciones de ese inquilino siguen registrando.
 - **Un inquilino cuyos comandos van por MQTT.** Un tipo de dispositivo en el canal de comandos `HTTP_PULL`, o un comando que alguna vez se entregó a un transporte LoRaWAN, LwM2M o Sparkplug, mantiene al inquilino en `SHADOW`.
+- **Ninguna actualización de firmware sin terminar.** La ruta de firmware se cierra solo cuando el inquilino no tiene actualizaciones sin terminar ni descargas abiertas. Antes, deja que las actualizaciones terminen o cancélalas, y abandona toda actualización en estado `UNKNOWN`. Hasta entonces, `blockers` muestra `OTA_EXCLUSION_UNPROVEN`.
 - **Una pausa en el trabajo automatizado.** Los comandos que estaban en cola antes del cambio se evalúan de nuevo y se pueden rechazar.
 
 ## 1. Activar el censo de escritores {#census}
@@ -185,6 +186,7 @@ Aplicar valores modificados con `dcctl upgrade` en la misma versión no requiere
 | `USER_MANAGEMENT_RELEASE_UNPROVEN` | El pod de user-management indicado no está en la lista de imágenes verificadas. |
 | `ROUTE_CLOSURE_REFUSED` | Una ruta no se puede cerrar. El campo subject indica por qué, por ejemplo un tipo de dispositivo en el canal `HTTP_PULL`. |
 | `MQTT5_EXCLUSION_UNPROVEN` | La instancia ejecuta un receptor MQTT 5 o no se puede demostrar su ausencia. |
+| `OTA_EXCLUSION_UNPROVEN` | La ruta de firmware sigue abierta, normalmente porque el inquilino tiene una actualización sin terminar. Termínala, cancélala o abandónala y repite la solicitud. |
 | `RECOVERY_REQUIRED` | Un servicio de un inquilino que aplica las retenciones dejó de confirmar que las aplica. Devuelve el inquilino a `SHADOW` y solicita la aplicación de nuevo. |
 | `ACTIVATION_KEY_MISSING`, `ACTIVATION_KEY_UNREADABLE` | Falta la clave de firma o la clave raíz de la instancia no la abre. Restaura los secretos. |
 

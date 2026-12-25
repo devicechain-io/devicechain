@@ -36,6 +36,7 @@ A device that pulls commands over HTTP must act on a command only after its ackn
 - **No MQTT 5 listener.** On an instance that runs the Preview MQTT 5 listener, tenants stay in `SHADOW`. Readiness lists `MQTT5_EXCLUSION_UNPROVEN`.
 - **A tenant created on v2.0 with the writer census on.** Turn the census on before you create the tenants that should enforce later. A tenant created without it, or before v2.0, can never enforce, and a request answers `TENANT_CREATION_HISTORY_UNAVAILABLE`. Holds in such a tenant keep recording.
 - **A tenant whose commands go over MQTT.** A device type on the `HTTP_PULL` command channel, or a command that was once handed to a LoRaWAN, LwM2M or Sparkplug transport, keeps the tenant in `SHADOW`.
+- **No unfinished firmware update.** The firmware route closes only when the tenant has no unfinished update and no open download. Let updates finish or cancel them first, and abandon an update whose state is `UNKNOWN`. Until then, `blockers` lists `OTA_EXCLUSION_UNPROVEN`.
 - **A pause in automated work.** Commands that were queued before the switch are judged again and can be refused.
 
 ## 1. Turn the writer census on {#census}
@@ -185,6 +186,7 @@ Applying changed values with `dcctl upgrade` on the same release does not need t
 | `USER_MANAGEMENT_RELEASE_UNPROVEN` | The named user-management pod is not in the verified image list. |
 | `ROUTE_CLOSURE_REFUSED` | A route cannot be closed. The subject says why, for example a device type on the `HTTP_PULL` channel. |
 | `MQTT5_EXCLUSION_UNPROVEN` | The instance runs an MQTT 5 listener, or its absence cannot be shown. |
+| `OTA_EXCLUSION_UNPROVEN` | The firmware route is still open, usually because the tenant has an unfinished update. Finish, cancel or abandon it, then repeat the request. |
 | `RECOVERY_REQUIRED` | A service of an enforcing tenant stopped confirming that it enforces. Return the tenant to `SHADOW`, then request enforcement again. |
 | `ACTIVATION_KEY_MISSING`, `ACTIVATION_KEY_UNREADABLE` | The signing key is gone, or the instance root key does not open it. Restore the secrets. |
 

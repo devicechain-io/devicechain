@@ -36,6 +36,7 @@ title: 强制执行控制保持
 - **没有 MQTT 5 监听器。** 在运行预览版 MQTT 5 监听器的实例上，租户会一直处于 `SHADOW`。就绪检查会列出 `MQTT5_EXCLUSION_UNPROVEN`。
 - **在 v2.0 上、写入者普查已开启时创建的租户。** 请先开启普查，再创建以后需要强制执行的租户。未开启普查时创建的租户，或在 v2.0 之前创建的租户，永远不能强制执行，请求会返回 `TENANT_CREATION_HISTORY_UNAVAILABLE`。这类租户中的保持仍会继续记录。
 - **命令通过 MQTT 发送的租户。** 只要有设备类型使用 `HTTP_PULL` 命令通道，或曾有命令交给 LoRaWAN、LwM2M 或 Sparkplug 传输，租户就会一直处于 `SHADOW`。
+- **没有未完成的固件更新。** 只有当租户没有未完成的更新、也没有打开的下载时，固件路径才会关闭。请先让更新完成或取消更新，并放弃状态为 `UNKNOWN` 的更新。在此之前，`blockers` 会列出 `OTA_EXCLUSION_UNPROVEN`。
 - **暂停自动化工作。** 切换之前已入队的命令会重新评估，并可能被拒绝。
 
 ## 1. 开启写入者普查 {#census}
@@ -185,6 +186,7 @@ mutation Confirm($request: ControlClaimsConfirmationRequest!) {
 | `USER_MANAGEMENT_RELEASE_UNPROVEN` | 指出的 user-management Pod 不在已验证的镜像列表中。 |
 | `ROUTE_CLOSURE_REFUSED` | 某条路径无法关闭。subject 字段说明原因，例如有设备类型使用 `HTTP_PULL` 通道。 |
 | `MQTT5_EXCLUSION_UNPROVEN` | 实例运行了 MQTT 5 监听器，或无法证明没有该监听器。 |
+| `OTA_EXCLUSION_UNPROVEN` | 固件路径仍处于打开状态，通常是因为租户有未完成的更新。请完成、取消或放弃该更新，然后重复该请求。 |
 | `RECOVERY_REQUIRED` | 正在强制执行的租户有某个服务不再确认其强制执行状态。请把租户返回 `SHADOW`，然后重新请求强制执行。 |
 | `ACTIVATION_KEY_MISSING`、`ACTIVATION_KEY_UNREADABLE` | 签名密钥已丢失，或实例根密钥无法打开它。请恢复密钥数据。 |
 
