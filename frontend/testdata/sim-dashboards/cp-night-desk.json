@@ -32,6 +32,15 @@
           "pool-flow",
           "pool-now"
         ]
+      },
+      {
+        "caption": "The electricity it draws, beside its agreed limit.",
+        "durationSeconds": 12,
+        "title": "Library",
+        "transition": "push",
+        "widgetIds": [
+          "library-demand"
+        ]
       }
     ],
     "site": "Alderbank Campus · Night desk"
@@ -62,6 +71,14 @@
       },
       "label": "Alderbank Campus",
       "type": "anchor"
+    },
+    "library": {
+      "defaultBinding": {
+        "deviceToken": "cp-library",
+        "kind": "device"
+      },
+      "label": "Library",
+      "type": "device"
     },
     "pool": {
       "defaultBinding": {
@@ -283,6 +300,38 @@
         "unit": "L/h"
       },
       "type": "gauge"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "electric_demand"
+        ],
+        "slot": "library"
+      },
+      "id": "library-demand",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 18,
+          "mode": "grid",
+          "row": 12,
+          "rows": 4
+        }
+      },
+      "options": {
+        "min": 0,
+        "thresholds": [
+          {
+            "label": "Agreed limit",
+            "level": "major",
+            "value": 95
+          }
+        ],
+        "title": "Electricity into the library",
+        "unit": "kW"
+      },
+      "type": "timeseries-chart"
     }
   ]
 }

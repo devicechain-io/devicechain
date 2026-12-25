@@ -574,7 +574,7 @@ describe('the campus water boards', () => {
   it('play round the campus and turn to a major alarm', () => {
     const show = parsed(CAMPUS_NIGHT_DESK).broadcast;
     expect(show?.alarm).toEqual({ minimumSeverity: 'MAJOR', holdSeconds: 30 });
-    expect(show?.scenes.map((scene) => scene.widgetIds)).toEqual([['plan'], ['by-building'], ['pool-flow', 'pool-now']]);
+    expect(show?.scenes.map((scene) => scene.widgetIds)).toEqual([['plan'], ['by-building'], ['pool-flow', 'pool-now'], ['library-demand']]);
   });
 
   it('show each building with the water flowing into it', () => {
