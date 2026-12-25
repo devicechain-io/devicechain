@@ -1,0 +1,9 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Tests that cannot pass on the shipped build once control.Enforced is on; they still run with the
+# claims_dormant tag (hack/claims-enforced-tests.py). Only a test whose setup writes an ENFORCE
+# policy or stage, that checks the switched-off build, or that needs PostgreSQL (the update issuer,
+# or cause needs-pg:<Wrapper>) belongs here. The list can only shrink.
+#
+# <module> <package dir> <TestName> <cause>  # reason
