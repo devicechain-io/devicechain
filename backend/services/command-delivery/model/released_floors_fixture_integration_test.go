@@ -87,15 +87,39 @@ func releaseTenants(t *testing.T, replicas []*Api, tenants ...string) {
 		owner := newFloorOwner(t)
 		tr := controljournal.NewOwnerTransport(owner.owner.OwnerProcess, api)
 		tr.OwnerServerForTest(t, owner.owner.Table)
-		for _, tenant := range tenants {
-			request := "a"
-			if tenant == "acme" {
-				request = "17"
+		install := func() {
+			for _, tenant := range tenants {
+				request := "a"
+				if tenant == "acme" {
+					request = "17"
+				}
+				tr.InstallReleaseForTest(t, owner.bind(t, core.WithTenant(context.Background(), tenant), tenant, request))
 			}
-			tr.InstallReleaseForTest(t, owner.bind(t, core.WithTenant(context.Background(), tenant), tenant, request))
 		}
+		install()
+		keepReleased(t, install)
 		api.OwnerTransport, api.PlacementMirror = tr, tr.Mirror
 	}
+}
+
+// keepReleased renews, as a running owner does. A release lapses with its statement,
+// and a pass over hundreds of tenants can outlast one on a slow database.
+func keepReleased(t *testing.T, renew func()) {
+	stop := make(chan struct{})
+	var done sync.WaitGroup
+	done.Go(func() {
+		tick := time.NewTicker(controljournal.ContinuityLifetime / 3)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				renew()
+			}
+		}
+	})
+	t.Cleanup(func() { close(stop); done.Wait() })
 }
 
 // releaseReader makes the lapse fixture's signed statements those of the owner process,
