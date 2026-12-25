@@ -67,8 +67,8 @@ func register(f Function) Function {
 	return f
 }
 
-// FunctionRuleDrafting is the token of the one function the platform declares at GA:
-// turning an operator's natural-language description into a candidate DETECT rule
+// FunctionRuleDrafting is the token of the function that turns
+// an operator's natural-language description into a candidate DETECT rule
 // (ADR-056's NL authoring door). Exported as a constant so the resolver that decides it
 // server-side names it in code rather than as a string literal.
 const FunctionRuleDrafting = "rule-drafting"

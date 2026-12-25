@@ -4,18 +4,22 @@
 // The page end to end around the real form, dashboard builder and saved setup. Faked: the service
 // calls, and the board's drawing (its definition is checked in recipe.test.ts).
 import '@/i18n/config';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
-  authorities: ['*'], compile: vi.fn(), stage: vi.fn(), profile: vi.fn(), type: vi.fn(), get: vi.fn(), create: vi.fn(),
+  authorities: ['*'], absent: '', draft: vi.fn(), compile: vi.fn(), stage: vi.fn(), profile: vi.fn(), type: vi.fn(), get: vi.fn(), create: vi.fn(),
 }));
 vi.mock('@/auth/AuthProvider', () => ({
   useAuth: () => ({ claims: { tenant: 'acme', username: 'ann', authorities: h.authorities } }),
 }));
 vi.mock('@/lib/api/solution-setup', async (original) => ({
-  ...(await original<typeof import('@/lib/api/solution-setup')>()), compileSolution: h.compile,
+  ...(await original<typeof import('@/lib/api/solution-setup')>()), compileSolution: h.compile, draftSolutionFromText: h.draft,
+}));
+vi.mock('@/lib/capabilities', async (original) => ({
+  ...(await original<typeof import('@/lib/capabilities')>()),
+  useFunctionalAreaStatus: (area: string) => (area === h.absent ? 'absent' : 'present'),
 }));
 vi.mock('@/lib/api/device-management', () => ({ getDeviceProfile: h.profile, getDeviceType: h.type }));
 vi.mock('@/lib/api/solution-devices', () => ({ stageSolutionDevices: h.stage }));
@@ -41,6 +45,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   window.localStorage.clear();
   h.authorities = ['*'];
+  h.absent = '';
   h.compile.mockResolvedValue({ deviceBundleJson: bundle, checks, diagnostics: [] });
   for (const read of [h.profile, h.type, h.get]) read.mockResolvedValue(null);
 });
@@ -123,5 +128,78 @@ describe('setting up a solution', () => {
     page();
     expect(screen.getByText(/You need permission/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Cold room' })).toBeNull();
+  });
+});
+
+describe('describing a solution', () => {
+  const answer = (over: object) => ({ status: 'DRAFTED', recipeJson: null, question: null, diagnostics: [], ...over });
+  const recipeJson = JSON.stringify({
+    version: 1, token: '', name: 'Freezers', dashboard: 'overview',
+    metrics: [{ key: 'temperature', name: 'Temperature', dataType: 'DOUBLE', unit: '°C' }],
+    alarms: [{ key: 'warm', name: 'Warm', metric: 'temperature', op: 'gt', threshold: -15, forSeconds: 600, severity: 'critical' }],
+  });
+  const describeIt = (text: string) => {
+    page();
+    fireEvent.change(screen.getByLabelText(/What do the devices measure/), { target: { value: text } });
+    press('Draft with AI');
+  };
+
+  it('puts the draft in the form, and creates nothing without the same test and approval', async () => {
+    h.draft.mockResolvedValue(answer({ recipeJson }));
+    describeIt('  freezers, critical above -15 for 10 minutes ');
+    await screen.findByText(/AI drafted this/);
+    expect(h.draft).toHaveBeenCalledExactlyOnceWith('freezers, critical above -15 for 10 minutes');
+    expect(screen.getByDisplayValue('Freezers')).toBeTruthy();
+    expect(h.compile).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'freezers' } });
+    press('Test and review');
+    await screen.findByRole('button', { name: 'Approve and create' });
+    expect(JSON.parse(h.compile.mock.calls[0][0])).toEqual({ ...JSON.parse(recipeJson), token: 'freezers' });
+    expect(h.stage).not.toHaveBeenCalled();
+  });
+
+  it('asks for what is missing and keeps the text', async () => {
+    h.draft.mockResolvedValue(answer({
+      status: 'NEEDS_DETAIL', question: 'How warm?', diagnostics: [{ path: 'alarms[0].threshold', code: 'UNSTATED_LIMIT' }],
+    }));
+    describeIt('warn me when it is warm');
+    await screen.findByText('The model asks: How warm?');
+    expect(screen.getByRole('alert').textContent).toContain('Alarm 1 · Limit: The description does not state this limit.');
+    expect(screen.getByDisplayValue('warn me when it is warm')).toBeTruthy();
+  });
+
+  it.each([
+    ['REJECTED', /No usable draft/], ['RATE_LIMITED', /used its AI requests/],
+    ['TIMED_OUT', /did not answer in time/], ['UNAVAILABLE', /not available for this tenant/],
+  ])('explains %s and still offers the templates', async (status, message) => {
+    h.draft.mockResolvedValue(answer({ status }));
+    describeIt('freezers');
+    await screen.findByText(message);
+    expect(screen.getByRole('button', { name: 'Cold room' })).toBeTruthy();
+  });
+
+  it('does not replace a template chosen while the draft was on its way', async () => {
+    let arrive = (_: unknown) => {};
+    h.draft.mockReturnValue(new Promise((resolve) => { arrive = resolve; }));
+    describeIt('freezers');
+    press('Cold room');
+    await act(async () => arrive(answer({ recipeJson })));
+    expect(screen.getByDisplayValue('Cold room')).toBeTruthy();
+    expect(screen.queryByText(/AI drafted this/)).toBeNull();
+  });
+
+  it('refuses more text than the service takes, counted in bytes', () => {
+    page();
+    fireEvent.change(screen.getByLabelText(/What do the devices measure/), { target: { value: '温'.repeat(401) } });
+    expect(screen.getByText('This is too long. Shorten the description.')).toBeTruthy();
+    press('Draft with AI');
+    expect(h.draft).not.toHaveBeenCalled();
+  });
+
+  it('is not offered where AI is not installed', () => {
+    h.absent = 'ai-inference';
+    page();
+    expect(screen.getByRole('button', { name: 'Cold room' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Draft with AI' })).toBeNull();
   });
 });

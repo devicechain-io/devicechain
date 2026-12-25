@@ -23,6 +23,7 @@ type Documents = {
     "\n  query RuleHealth($profileToken: String!) {\n    ruleHealth(profileToken: $profileToken) {\n      ruleId\n      ruleToken\n      name\n      status\n      lastFiredAt\n      fireCount\n      lastSignal\n      message\n      historyRemovedAt\n    }\n  }\n": typeof types.RuleHealthDocument,
     "\n  subscription DetectionStream($profileToken: String!) {\n    detectionStream(profileToken: $profileToken) {\n      ruleId\n      ruleToken\n      kind\n      edge\n      series\n      occurredTime\n      severity\n      value\n    }\n  }\n": typeof types.DetectionStreamDocument,
     "\n  query CompileSolution($recipeJson: String!) {\n    compileSolution(recipeJson: $recipeJson) {\n      deviceBundleJson\n      checks {\n        alarmKey\n        expect\n        value\n        seconds\n        passed\n      }\n      diagnostics {\n        path\n        code\n      }\n    }\n  }\n": typeof types.CompileSolutionDocument,
+    "\n  mutation DraftSolutionFromText($text: String!) {\n    draftSolutionFromText(text: $text) {\n      status\n      recipeJson\n      question\n      diagnostics {\n        path\n        code\n      }\n    }\n  }\n": typeof types.DraftSolutionFromTextDocument,
 };
 const documents: Documents = {
     "\n  query ValidateDetectionRules($rules: [DetectionRuleInput!]!) {\n    validateDetectionRules(rules: $rules) {\n      valid\n      errors {\n        index\n        token\n        message\n      }\n      warnings {\n        code\n        params\n        message\n      }\n    }\n  }\n": types.ValidateDetectionRulesDocument,
@@ -33,6 +34,7 @@ const documents: Documents = {
     "\n  query RuleHealth($profileToken: String!) {\n    ruleHealth(profileToken: $profileToken) {\n      ruleId\n      ruleToken\n      name\n      status\n      lastFiredAt\n      fireCount\n      lastSignal\n      message\n      historyRemovedAt\n    }\n  }\n": types.RuleHealthDocument,
     "\n  subscription DetectionStream($profileToken: String!) {\n    detectionStream(profileToken: $profileToken) {\n      ruleId\n      ruleToken\n      kind\n      edge\n      series\n      occurredTime\n      severity\n      value\n    }\n  }\n": types.DetectionStreamDocument,
     "\n  query CompileSolution($recipeJson: String!) {\n    compileSolution(recipeJson: $recipeJson) {\n      deviceBundleJson\n      checks {\n        alarmKey\n        expect\n        value\n        seconds\n        passed\n      }\n      diagnostics {\n        path\n        code\n      }\n    }\n  }\n": types.CompileSolutionDocument,
+    "\n  mutation DraftSolutionFromText($text: String!) {\n    draftSolutionFromText(text: $text) {\n      status\n      recipeJson\n      question\n      diagnostics {\n        path\n        code\n      }\n    }\n  }\n": types.DraftSolutionFromTextDocument,
 };
 
 /**
@@ -67,6 +69,10 @@ export function graphql(source: "\n  subscription DetectionStream($profileToken:
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
 export function graphql(source: "\n  query CompileSolution($recipeJson: String!) {\n    compileSolution(recipeJson: $recipeJson) {\n      deviceBundleJson\n      checks {\n        alarmKey\n        expect\n        value\n        seconds\n        passed\n      }\n      diagnostics {\n        path\n        code\n      }\n    }\n  }\n"): typeof import('./graphql').CompileSolutionDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation DraftSolutionFromText($text: String!) {\n    draftSolutionFromText(text: $text) {\n      status\n      recipeJson\n      question\n      diagnostics {\n        path\n        code\n      }\n    }\n  }\n"): typeof import('./graphql').DraftSolutionFromTextDocument;
 
 
 export function graphql(source: string) {

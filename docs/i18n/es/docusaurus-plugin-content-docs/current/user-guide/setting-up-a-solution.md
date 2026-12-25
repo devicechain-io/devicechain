@@ -7,7 +7,7 @@ sidebar_position: 3.9
 
 **Configurar una solución** crea de una sola vez un perfil de dispositivo, un tipo de dispositivo,
 alarmas y un panel, de modo que una nueva clase de dispositivo queda lista para conectarse. Partes
-de una plantilla, cambias lo que no encaje, ves cada alarma probada y apruebas exactamente lo que
+de una plantilla o de una descripción con tus propias palabras, cambias lo que no encaje, ves cada alarma probada y apruebas exactamente lo que
 se creará. Esta página es una Preview: puede cambiar en una versión menor.
 
 Abre **Dispositivos** en la barra lateral y después **Configurar una solución**. Necesitas permiso
@@ -20,6 +20,24 @@ para modificar dispositivos y paneles (`device:write` y `dashboard:write`).
 | **Cámara frigorífica** | Temperatura y batería, una alarma si la cámara permanece demasiado caliente, una alarma de batería baja y un panel de vista general. |
 | **Detalle del dispositivo** | Temperatura y humedad, una alarma si permanece demasiado caliente y un panel que muestra un dispositivo de cerca. |
 | **Vigilancia de alarmas** | Temperatura y si la máquina está en marcha, alarmas de sobrecalentamiento y de parada, y un panel con todas las alarmas activas. |
+
+### O descríbela {#describe}
+
+Si el servicio de IA está instalado, puedes escribir qué miden los dispositivos y cuándo debe
+activarse una alarma, por ejemplo: *«Congeladores que informan de la temperatura en °C. Alarma
+crítica cuando uno permanece por encima de -15 °C durante 10 minutos.»* **Redactar con IA** rellena
+el mismo formulario que una plantilla. La IA no crea nada: sigues revisando el formulario,
+probándolo y aprobándolo.
+
+- **No adivina los límites.** Si el texto no dice con qué valor se activa una alarma, se te pide.
+- **Su trabajo está acotado.** Un borrador que no supera las comprobaciones vuelve al modelo con los
+  motivos. Tras tres intentos o 45 segundos se detiene y te lo indica. El texto puede tener hasta
+  1200 bytes.
+- **Solo se envía tu texto.** El modelo no ve tus dispositivos, lecturas ni otros recursos.
+- **Necesita a un administrador.** El inquilino debe tener permitida la IA externa y tener un modelo,
+  igual que para [redactar una regla de detección](../concepts/ai-authoring.md). El administrador
+  puede elegir un modelo distinto para redactar soluciones. Sin esto, la página indica que la
+  redacción con IA no está disponible, y las plantillas funcionan como siempre.
 
 ## 2. Rellénala {#configure}
 
@@ -70,3 +88,7 @@ event-processing, convierte una receta en un paquete de dispositivo y prueba sus
 `stageSolutionDevices`, en la API de device-management, crea ese paquete. Si se pierde la
 respuesta, envía `stageSolutionDevices` de nuevo con el mismo `requestId` y el mismo paquete:
 devuelve lo que creó la primera llamada.
+
+`draftSolutionFromText`, en la API de event-processing y también Preview, redacta una receta a partir
+de una descripción. Su `status` indica qué ocurrió, y la receta que devuelve tiene el `token` vacío
+para que lo rellenes antes de pasarla a `compileSolution`.

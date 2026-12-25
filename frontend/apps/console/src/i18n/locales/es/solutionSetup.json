@@ -136,5 +136,22 @@
   "widgetCleared": "Borradas recientemente",
   "widgetOverTime": "A lo largo del tiempo",
   "widgetLatestValues": "Últimos valores",
-  "widgetDevice": "Dispositivo"
+  "widgetDevice": "Dispositivo",
+  "describeTitle": "O descríbela",
+  "describeHelp": "La IA rellena el mismo formulario a partir de tus palabras. Lo revisas, lo pruebas y lo apruebas igual que con una plantilla.",
+  "describeLabel": "¿Qué miden los dispositivos y cuándo debe activarse una alarma?",
+  "describeExample": "Congeladores que informan de la temperatura en °C. Alarma crítica cuando uno permanece por encima de -15 °C durante 10 minutos.",
+  "describePrivacy": "Solo este texto se envía al modelo de IA configurado para este inquilino.",
+  "describeTooLong": "Es demasiado largo. Acorta la descripción.",
+  "describeDraft": "Redactar con IA",
+  "describeBusy": "Redactando. Tarda como máximo 45 segundos.",
+  "describeQuestion": "El modelo pregunta: {{question}}",
+  "draft_DRAFTED": "El borrador llegó vacío. Vuelve a intentarlo.",
+  "draft_NEEDS_DETAIL": "A la descripción le falta algo. Añádelo y vuelve a redactar.",
+  "draft_REJECTED": "No se obtuvo ningún borrador utilizable. Descríbelo de otra forma o parte de una plantilla.",
+  "draft_RATE_LIMITED": "Este inquilino ha agotado por ahora sus solicitudes de IA. Espera un minuto y vuelve a intentarlo.",
+  "draft_TIMED_OUT": "El modelo de IA no respondió a tiempo. Vuelve a intentarlo o parte de una plantilla.",
+  "draft_UNAVAILABLE": "La redacción con IA no está disponible para este inquilino. Un administrador debe permitirle la IA externa y asignarle un modelo. Las plantillas funcionan sin ella.",
+  "draftedNote": "La IA ha redactado esto a partir de tu descripción. Comprueba cada lectura, unidad y límite antes de probarlo.",
+  "problem_UNSTATED_LIMIT": "La descripción no indica este límite. Di con qué valor se activa la alarma."
 }

@@ -136,5 +136,22 @@
   "widgetCleared": "Kürzlich beendet",
   "widgetOverTime": "Zeitverlauf",
   "widgetLatestValues": "Neueste Werte",
-  "widgetDevice": "Gerät"
+  "widgetDevice": "Gerät",
+  "describeTitle": "Oder beschreiben",
+  "describeHelp": "Die KI füllt dasselbe Formular anhand Ihrer Worte aus. Sie prüfen, testen und genehmigen es wie bei einer Vorlage.",
+  "describeLabel": "Was messen die Geräte, und wann soll ein Alarm ausgelöst werden?",
+  "describeExample": "Gefrierschränke, die ihre Temperatur in °C melden. Kritischer Alarm, wenn einer 10 Minuten lang über -15 °C bleibt.",
+  "describePrivacy": "Nur dieser Text wird an das für diesen Mandanten eingerichtete KI-Modell gesendet.",
+  "describeTooLong": "Der Text ist zu lang. Kürzen Sie die Beschreibung.",
+  "describeDraft": "Mit KI entwerfen",
+  "describeBusy": "Der Entwurf wird erstellt. Das dauert höchstens 45 Sekunden.",
+  "describeQuestion": "Das Modell fragt: {{question}}",
+  "draft_DRAFTED": "Der Entwurf war leer. Versuchen Sie es erneut.",
+  "draft_NEEDS_DETAIL": "In der Beschreibung fehlt etwas. Ergänzen Sie es und entwerfen Sie erneut.",
+  "draft_REJECTED": "Es kam kein brauchbarer Entwurf zurück. Beschreiben Sie es anders oder beginnen Sie mit einer Vorlage.",
+  "draft_RATE_LIMITED": "Dieser Mandant hat seine KI-Anfragen vorerst aufgebraucht. Warten Sie eine Minute und versuchen Sie es erneut.",
+  "draft_TIMED_OUT": "Das KI-Modell hat nicht rechtzeitig geantwortet. Versuchen Sie es erneut oder beginnen Sie mit einer Vorlage.",
+  "draft_UNAVAILABLE": "KI-Entwürfe sind für diesen Mandanten nicht verfügbar. Ein Administrator muss externe KI erlauben und ein Modell zuweisen. Vorlagen funktionieren auch ohne KI.",
+  "draftedNote": "Die KI hat dies anhand Ihrer Beschreibung entworfen. Prüfen Sie jeden Messwert, jede Einheit und jeden Grenzwert, bevor Sie testen.",
+  "problem_UNSTATED_LIMIT": "Die Beschreibung nennt diesen Grenzwert nicht. Geben Sie an, bei welchem Wert der Alarm ausgelöst wird."
 }

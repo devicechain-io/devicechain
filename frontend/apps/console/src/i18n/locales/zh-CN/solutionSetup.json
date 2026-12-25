@@ -136,5 +136,22 @@
   "widgetCleared": "最近清除",
   "widgetOverTime": "随时间变化",
   "widgetLatestValues": "最新值",
-  "widgetDevice": "设备"
+  "widgetDevice": "设备",
+  "describeTitle": "或者用文字描述",
+  "describeHelp": "AI 根据你的描述填写同一份表单。你像使用模板一样检查、测试并批准它。",
+  "describeLabel": "设备测量什么？何时应发出告警？",
+  "describeExample": "冷冻柜上报温度（°C）。当某台冷冻柜高于 -15 °C 持续 10 分钟时，发出严重告警。",
+  "describePrivacy": "只有这段文字会发送给为此租户设置的 AI 模型。",
+  "describeTooLong": "内容过长。请缩短描述。",
+  "describeDraft": "用 AI 起草",
+  "describeBusy": "正在起草，最多需要 45 秒。",
+  "describeQuestion": "模型询问：{{question}}",
+  "draft_DRAFTED": "返回的草稿为空。请重试。",
+  "draft_NEEDS_DETAIL": "描述中缺少一些信息。请补充后重新起草。",
+  "draft_REJECTED": "没有得到可用的草稿。请换一种描述方式，或从模板开始。",
+  "draft_RATE_LIMITED": "此租户的 AI 请求暂时已用完。请等待一分钟后重试。",
+  "draft_TIMED_OUT": "AI 模型未及时响应。请重试，或从模板开始。",
+  "draft_UNAVAILABLE": "此租户无法使用 AI 起草。管理员需要为其允许外部 AI 并分配模型。模板无需 AI 即可使用。",
+  "draftedNote": "这是 AI 根据你的描述起草的。测试之前，请检查每个读数、单位和限值。",
+  "problem_UNSTATED_LIMIT": "描述中没有说明此限值。请说明达到什么值时发出告警。"
 }
