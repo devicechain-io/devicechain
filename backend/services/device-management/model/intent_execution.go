@@ -88,6 +88,12 @@ func (r IntentExecutionRequest) validate() error {
 // claims under one limited, read-only REPEATABLE READ snapshot. A caller may
 // compare an earlier digest, but cannot supply any of the current facts.
 func (api *Api) PreviewIntentExecution(ctx context.Context, r IntentExecutionRequest, expected string) (*IntentExecutionPreview, error) {
+	return api.previewIntentExecution(ctx, r, expected, nil)
+}
+
+// previewIntentExecution also plans an acting intent's wave. exhausted names the devices the intent
+// has already written as often as its spec allows in a day.
+func (api *Api) previewIntentExecution(ctx context.Context, r IntentExecutionRequest, expected string, exhausted map[int64]bool) (*IntentExecutionPreview, error) {
 	if err := r.validate(); err != nil {
 		return nil, err
 	}
@@ -143,6 +149,11 @@ func (api *Api) PreviewIntentExecution(ctx context.Context, r IntentExecutionReq
 			members, err := classifyExecutionBatch(tx.Statement.Context, r.Spec, batch, version.at, coverage.Devices)
 			if err != nil {
 				return nil, err
+			}
+			for i := range members {
+				if members[i].Code == "ELIGIBLE" && exhausted[members[i].DeviceID] {
+					members[i].Code = intentDailyLimit
+				}
 			}
 			return members, validateExecutionConfigurations(tx, r.Spec, members)
 		}

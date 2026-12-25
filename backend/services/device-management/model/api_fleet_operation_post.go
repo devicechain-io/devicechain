@@ -369,6 +369,12 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 			}
 			return err
 		}
+		if decided, err = api.intentLineGate(tx, &op, &line, devID); err != nil {
+			return err
+		}
+		if decided != nil {
+			return errPostDecided
+		}
 		var declared *configurationDeclaration
 		var reversing *fleetReversalPost
 		overridden := false
