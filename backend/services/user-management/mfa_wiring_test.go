@@ -32,8 +32,8 @@ import (
 	dctest "github.com/devicechain-io/dc-microservice/test"
 	"github.com/devicechain-io/dc-user-management/graphql"
 	"github.com/devicechain-io/dc-user-management/iam"
-	"github.com/devicechain-io/dc-user-management/internal/iamtest"
 	"github.com/devicechain-io/dc-user-management/identity"
+	"github.com/devicechain-io/dc-user-management/internal/iamtest"
 )
 
 // 🔴 THESE TEST THE CALLER, NOT THE FUNCTION. The second factor's pieces are tested where they
