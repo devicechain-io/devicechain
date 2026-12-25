@@ -2911,12 +2911,12 @@ all)
 stamped-lifecycle)
   [[ -n "${DC_RIG_STAMPED_TAG:-}" && -z "$only_stages" ]] || fail 'stamped-lifecycle requires a stamped candidate and the entire lifecycle walk'
   # The candidate job predates S8 and cannot stay up for a genuine 24-hour window. Keep
-  # its S1–S7 gate intact and explicitly limit its verdict to the activation-closed build.
+  # its S1–S7 gate intact and explicitly limit its verdict to a build in which nothing was allowed to act.
   stamped_stages
   cmd_up
   cmd_run
   enter "$tenant_a"
-  green 'activation is closed on the stamped candidate' j_same 'activation served' 'false' \
+  green 'activation is served by the stamped candidate' j_same 'activation served' 'true' \
     "$(aq '{intentActuationPolicy{activationServed}}' | jq -r '.intentActuationPolicy.activationServed')"
   cmd_control
   cmd_verdict

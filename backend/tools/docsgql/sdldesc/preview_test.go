@@ -117,6 +117,7 @@ func TestCoveredIntentHoldAndUsageDescriptions(t *testing.T) {
 			"IntentLifecycle.ACTIVE",
 			"Query.intentActuationPolicy", "Query.previewIntentActivation", "Mutation.setIntentActuationPolicy",
 			"Mutation.requestIntentActivation", "Mutation.approveIntentActivation", "Mutation.revokeIntentApproval",
+			"Mutation.prepareIntentExecution", "IntentExecutionTerms",
 		},
 		"device-management": {
 			"ControlHoldPlaceRequest.requestId", "PendingControlHold",

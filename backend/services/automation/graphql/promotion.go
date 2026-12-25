@@ -88,6 +88,29 @@ func (r *SchemaResolver) ApproveIntentActivation(ctx context.Context, args struc
 	return &IntentApprovalResolver{out}, err
 }
 
+// PrepareIntentExecution needs the authority that opts a tenant into review. The act itself is the
+// person's startIntentExecution on device-management.
+func (r *SchemaResolver) PrepareIntentExecution(ctx context.Context, args struct {
+	Token          string
+	Version        int32
+	ApprovalDigest string
+}) (*IntentExecutionTermsResolver, error) {
+	api, _, err := r.intentWriter(ctx, boundaryRequired, promotionPolicyAuthorities)
+	if err != nil {
+		return nil, err
+	}
+	state, err := api.PrepareIntentExecution(ctx, args.Token, args.Version, args.ApprovalDigest)
+	if err != nil {
+		return nil, err
+	}
+	return &IntentExecutionTermsResolver{*state}, nil
+}
+
+type IntentExecutionTermsResolver struct{ m model.ExecutionState }
+
+func (r *IntentExecutionTermsResolver) State() string       { return r.m.State }
+func (r *IntentExecutionTermsResolver) TermsDigest() string { return r.m.TermsDigest }
+
 func (r *SchemaResolver) RevokeIntentApproval(ctx context.Context, args struct {
 	Token          string
 	ApprovalDigest string

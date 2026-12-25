@@ -29,6 +29,7 @@ var mutationDocs = map[string]string{
 	"setIntentActuationPolicy": `mutation { setIntentActuationPolicy(enabled: true) { enabled } }`,
 	"requestIntentActivation":  `mutation { requestIntentActivation(token: "t", version: 1, evidenceDigest: "d") { digest } }`,
 	"approveIntentActivation":  `mutation { approveIntentActivation(token: "t", version: 1, approvalDigest: "d", round: 1) { digest } }`,
+	"prepareIntentExecution":   `mutation { prepareIntentExecution(token: "t", version: 1, approvalDigest: "d") { state } }`,
 	"revokeIntentApproval":     `mutation { revokeIntentApproval(token: "t", approvalDigest: "d") { digest } }`,
 }
 
@@ -69,7 +70,7 @@ func keys(m map[string]string) []string {
 
 func TestEveryMutationHasADocument(t *testing.T) {
 	require.Equal(t, served(t, "mutation"), keys(mutationDocs))
-	require.Len(t, mutationDocs, 11)
+	require.Len(t, mutationDocs, 12)
 	require.NotContains(t, served(t, "mutation"), "activateIntent")
 	require.Contains(t, served(t, "query"), "previewIntentActivation")
 	q := served(t, "query")
@@ -152,6 +153,7 @@ func TestEachMutationNeedsItsAuthorities(t *testing.T) {
 		"setIntentActuationPolicy": {{auth.IntentActuationPolicy}},
 		"requestIntentActivation":  {{auth.IntentWrite, auth.DeviceRead}},
 		"approveIntentActivation":  {{auth.IntentRead, auth.DeviceRead, auth.DeviceWrite, auth.FleetOperate}},
+		"prepareIntentExecution":   {{auth.IntentActuationPolicy}},
 		"revokeIntentApproval":     {{auth.IntentWrite}},
 	}
 	require.Equal(t, keys(mutationDocs), func() []string {

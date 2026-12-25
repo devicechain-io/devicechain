@@ -50,8 +50,8 @@ type AutomationLimits {
 """What the automation area serves in this release. Requires intent:read."""
 type AutomationInfo {
     """
-    Whether an intent may act on devices in this release. False: intents only observe and
-    report what they would change. Requires intent:read.
+    Whether this release can let an intent act on devices. It does not say that any may: that is off
+    for each instance and tenant until turned on in device-management. Requires intent:read.
     """
     activationServed: Boolean!
     """
@@ -540,7 +540,7 @@ type IntentPreview {
 type IntentActuationPolicy {
   """Whether this tenant allows requests and human reviews. Defaults to false."""
   enabled: Boolean!
-  """Whether this release serves activation. Always false in this slice."""
+  """Whether this release can let an approved intent act. Off for each instance and tenant until turned on."""
   activationServed: Boolean!
 }
 
@@ -572,6 +572,14 @@ type IntentActivationPreview {
   shadowReport: IntentShadowReport!
   """The saved review receipt, present when an approval digest was supplied."""
   approval: IntentApproval
+}
+
+"""Preview. What device-management holds after the terms were handed over."""
+type IntentExecutionTerms {
+  """OFFERED until a person starts it. Open vocabulary."""
+  state: String!
+  """The digest startIntentExecution on device-management asks for."""
+  termsDigest: String!
 }
 
 """Preview. A human review receipt for a pinned intent publication."""
@@ -926,6 +934,21 @@ type Mutation {
         """The review round the caller read."""
         round: Int!
     ): IntentApproval!
+    """
+    Preview. Hands the terms of an approved review to device-management. It lets nothing act: a tenant
+    administrator then reads intentExecution there and starts exactly those terms with startIntentExecution.
+    The approval must be current and every reviewer still qualified. Refused by device-management while
+    acting intents are off for this instance or tenant. Requires a person with tenant-wide
+    intent:actuation-policy.
+    """
+    prepareIntentExecution(
+        """The intent's token."""
+        token: String!
+        """The exact current published version."""
+        version: Int!
+        """The digest of the approved review."""
+        approvalDigest: String!
+    ): IntentExecutionTerms!
     """Preview. Revokes a review and all of its rounds regardless of current journal retention. Requires a person with tenant-wide intent:write."""
     revokeIntentApproval(
         """The intent's token."""

@@ -8375,7 +8375,7 @@ devicechain_other_broker_probe_total{result="refused"} 9'
 
   local unavailable healthy
   unavailable='{"errors":[{"message":"this tenant'"'"'s standing could not be confirmed with user-management in time; try again","path":["automationInfo"],"extensions":{"code":"DEPENDENCY_UNAVAILABLE"}}],"data":null}'
-  healthy='{"data":{"automationInfo":{"activationServed":false,"compilerBuild":"il-2026.11"}}}'
+  healthy='{"data":{"automationInfo":{"activationServed":true,"compilerBuild":"il-2026.11"}}}'
   au_st_pass "refused DEPENDENCY_UNAVAILABLE" au_j_info_unavailable "info" "$unavailable"
   au_st_fail "answered" au_j_info_unavailable "info" "$healthy"
   au_st_fail "refused with another code" au_j_info_unavailable "info" '{"errors":[{"message":"no","extensions":{"code":"FORBIDDEN"}}]}'
@@ -8386,7 +8386,7 @@ devicechain_other_broker_probe_total{result="refused"} 9'
   au_st_fail "no answer" au_j_info_unavailable "info" ""
   au_st_pass "answered" au_j_info_healthy "info" "$healthy"
   au_st_fail "refused" au_j_info_healthy "info" "$unavailable"
-  au_st_fail "no compiler build" au_j_info_healthy "info" '{"data":{"automationInfo":{"activationServed":false,"compilerBuild":""}}}'
+  au_st_fail "no compiler build" au_j_info_healthy "info" '{"data":{"automationInfo":{"activationServed":true,"compilerBuild":""}}}'
   au_st_fail "data beside an error" au_j_info_healthy "info" '{"errors":[{"message":"no"}],"data":{"automationInfo":{"compilerBuild":"x"}}}'
   au_st_fail "an ingress error page" au_j_info_healthy "info" '<html>503</html>'
   au_st_fail "no answer" au_j_info_healthy "info" ""

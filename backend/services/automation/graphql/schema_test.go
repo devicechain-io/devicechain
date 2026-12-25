@@ -73,11 +73,11 @@ func code(t *testing.T, errs []error) string {
 }
 
 // A person holding intent:read in an active tenant gets the answer, and it is the platform's own:
-// activation is not served, the build is core/intent's, and every limit is its constant.
+// activation is served, the build is core/intent's, and every limit is its constant.
 func TestAutomationInfoServesTheIntentLayersOwnValues(t *testing.T) {
 	got, errs := run(t, &SchemaResolver{Lifecycle: activeLifecycle()}, reader("acme", auth.IntentRead))
 	require.Empty(t, errs)
-	require.False(t, got.AutomationInfo.ActivationServed, "activation is not served in this release")
+	require.True(t, got.AutomationInfo.ActivationServed, "this release can let an intent act")
 	require.Equal(t, intent.CompilerBuild, got.AutomationInfo.CompilerBuild)
 	require.Equal(t, limitFields, got.AutomationInfo.Limits)
 	require.Equal(t, int64(intent.MaxChunkBytes), got.AutomationInfo.Limits["maxChunkBytes"])

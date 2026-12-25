@@ -80,6 +80,7 @@ var numericLabelExemptions = map[string]string{
 	"Mutation.approveIntentActivation(round:)":      "Expected review round identifier.",
 	"Mutation.approveIntentActivation(version:)":    "Expected published version identifier.",
 	"Mutation.requestIntentActivation(version:)":    "Expected published version identifier.",
+	"Mutation.prepareIntentExecution(version:)":     "Expected published version identifier.",
 	"Query.previewIntentActivation(version:)":       "Expected published version identifier.",
 }
 
