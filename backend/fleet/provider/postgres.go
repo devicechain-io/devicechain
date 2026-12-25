@@ -162,11 +162,16 @@ func (s *PostgresStore) Observe(ctx context.Context, project, cluster string, st
 		return errors.New("observation start time is required")
 	}
 	uid, verified := enrollmentIdentity(enrollment)
+	executor, err := executorFacts(enrollment)
+	if err != nil {
+		return err
+	}
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Exec(`UPDATE provider_clusters
-			SET current_enrollment_uid = ?, enrollment_verified = ?, connected = ?, checked_at = ?
+			SET current_enrollment_uid = ?, enrollment_verified = ?, connected = ?, checked_at = ?,
+				executor = ?::jsonb
 			WHERE project_id = ? AND id = ? AND (checked_at IS NULL OR checked_at < ?)`,
-			uid, verified, instances != nil, startedAt, project, cluster, startedAt)
+			uid, verified, instances != nil, startedAt, executor, project, cluster, startedAt)
 		if result.Error != nil {
 			return result.Error
 		}
@@ -193,6 +198,19 @@ func (s *PostgresStore) Observe(ctx context.Context, project, cluster string, st
 		}
 		return storeManagedInstances(tx, cluster, uid, enrollment.Spec.ManagedInstances)
 	})
+}
+
+// executorFacts is the enrollment as preflight reads it, in a process with no cluster credential.
+func executorFacts(e *dcv1beta1.ExecutorEnrollment) (*string, error) {
+	if e == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(dcv1beta1.ExecutorEnrollment{
+		ObjectMeta: metav1.ObjectMeta{Name: e.Name, UID: e.UID, Generation: e.Generation, DeletionTimestamp: e.DeletionTimestamp},
+		Spec:       e.Spec, Status: e.Status,
+	})
+	facts := string(raw)
+	return &facts, err
 }
 
 func enrollmentIdentity(e *dcv1beta1.ExecutorEnrollment) (string, bool) {

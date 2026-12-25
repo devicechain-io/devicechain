@@ -56,6 +56,22 @@ func (s *contractStore) AcceptPlan(context.Context, string, Actor, string, Resol
 	return s.adoptionErr
 }
 
+// operationAnswers are what the operation routes answer beyond the statuses this test drives: it
+// has no journal, so they are off here. The operations tests drive these.
+func operationAnswers(route string) []string {
+	switch {
+	case strings.HasSuffix(route, "/approvals"):
+		return []string{"200", "400", "403", "409"}
+	case strings.HasPrefix(route, "POST ") && strings.HasSuffix(route, "/operations"):
+		return []string{"200", "400", "403", "409"}
+	case strings.HasSuffix(route, "/cancel"), strings.HasSuffix(route, "/close"):
+		return []string{"200", "409"}
+	case strings.HasSuffix(route, "/preflight"), strings.Contains(route, "/operations"):
+		return []string{"200"}
+	}
+	return nil
+}
+
 func TestOpenAPIMatchesProviderRoutes(t *testing.T) {
 	var api struct {
 		Servers    []contractServer
@@ -151,7 +167,7 @@ func TestOpenAPIMatchesProviderRoutes(t *testing.T) {
 		t.Run(route, func(t *testing.T) {
 			method, path, _ := strings.Cut(route, " ")
 			path = strings.NewReplacer("{project}", record.Project, "{id}", record.ID,
-				"{release}", record.Spec.ImageVersion).Replace(path)
+				"{operation}", "op-1", "{release}", record.Spec.ImageVersion).Replace(path)
 			observed := map[string]bool{}
 			request := func(token, path, body string) *httptest.ResponseRecorder {
 				r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -225,6 +241,10 @@ func TestOpenAPIMatchesProviderRoutes(t *testing.T) {
 				if method == http.MethodGet && strings.HasSuffix(route, "/instances") {
 					request("good", path+"?limit=0", "")
 				}
+			}
+			for _, status := range operationAnswers(route) {
+				require.NotContains(t, observed, status)
+				observed[status] = true
 			}
 			for status := range observed {
 				require.Contains(t, op.Responses, status, "served status lacks an OpenAPI response")

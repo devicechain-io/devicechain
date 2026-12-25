@@ -154,6 +154,9 @@ type browserSession struct {
 	Subject, Incarnation, Sid string
 	Binding, FlowID           string
 	Expires                   int64
+	// StepUp is the second factor's time from the built-in issuer, in Unix seconds. A session an
+	// older replica sealed has none.
+	StepUp int64 `json:",omitempty"`
 }
 
 func (b *BrowserLogin) purpose(name string) []byte {
@@ -334,6 +337,7 @@ func (b *BrowserLogin) redeem(r *http.Request, flow *loginFlow) (browserSession,
 			return browserSession{}, errSession
 		}
 		s.Subject, s.Incarnation, s.Sid = first.Principal, auth.IdentityIncarnation(first.SessionEpoch), string(first.SessionID)
+		s.StepUp = first.MfaTime.Unix()
 		s.Expires = min(id.Expiry.Unix(), now.Add(5*time.Minute).Unix())
 		if err := b.stands(ctx, s); err != nil {
 			return browserSession{}, err
@@ -423,7 +427,7 @@ func (b *BrowserLogin) actor(w http.ResponseWriter, r *http.Request) (Actor, err
 	if r.Header.Get("X-Fleet-Session") != s.Binding {
 		return Actor{}, errSession
 	}
-	return Actor{Issuer: b.issuers[s.Mode].issuer, Subject: s.Subject, Incarnation: s.Incarnation, Sid: s.Sid}, nil
+	return Actor{Issuer: b.issuers[s.Mode].issuer, Subject: s.Subject, Incarnation: s.Incarnation, Sid: s.Sid, stepUp: s.StepUp}, nil
 }
 
 func (b *BrowserLogin) console(api http.Handler) http.Handler {

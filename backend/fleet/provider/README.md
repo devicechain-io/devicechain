@@ -11,7 +11,7 @@ Released v2.0 Preview images can be installed through the [fleet chart](../../..
 
 - Run the fleet [migration chain](../schema/migrations.go). Set `DC_PROVIDER_DB_DSN` to a connection with `search_path=fleet`. The process reads project grants and stores cluster observations.
 - Register projects in `provider_projects`, grant principals `inventory:read` or `adoption:plan` through `provider_project_grants`, and register clusters in `provider_clusters`. Each grant names the issuer, the subject and the identity incarnation of a verified token. The incarnation is `auth.IdentityIncarnation` of the token's session epoch (`sep`), so a deleted and re-created identity with the same sign-in name holds none of the grants of the one it replaced. A password or second-factor reset, a disable and a sign-out-everywhere start a new incarnation too, and a token without an epoch or a sign-in id (`sid`) is refused. The actor carries the sign-in id too, so an approval can name the sign-in it was given under. As on the admin plane, the provider verifies the signature only, so a token already issued keeps its incarnation until it expires (the access-token lifetime). Set `registered_enrollment_uid` to the UID verified during registration. A new enrollment requires a new verification.
-- Set `DC_PROVIDER_CLUSTER_READERS` to a JSON file containing an array of read-only client entries with exactly the fields `project`, `clusterId`, and `kubeconfig`. Use nonblank strings and supply each field once. All clients must load before any reader starts. Each client needs `get` on the cluster-scoped `ExecutorEnrollment` named `cluster` and `list` on `Instance`. The kubeconfigs stay on the provider host.
+- Set `DC_PROVIDER_CLUSTER_READERS` to a JSON file containing an array of read-only client entries with the fields `project`, `clusterId`, and `kubeconfig`, and optionally `"operate": true` ([Changes](#changes)). Use nonblank strings and supply each field once. All clients must load before any reader starts. Each client needs `get` on the cluster-scoped `ExecutorEnrollment` named `cluster` and `list` on `Instance`. The kubeconfigs stay on the provider host.
 - Set `DC_PROVIDER_ISSUER` and `DC_PROVIDER_AUTH_PUBLIC_KEY` to the provider's own user-management issuer and the path to its RS256 public key in PKIX PEM format. Clients send an identity token from that user-management: a person's console sign-in. A token carrying an audience, an OAuth client, a scope or a proposal authority is refused.
 - For a non-owner adoption login, set `DC_PROVIDER_ADOPTION_KEYS` to the JSON object mapping project IDs to their adoption keys. Follow the [fleet chart's key provisioning and policy activation steps](../../../deploy/helm/devicechain-fleet/README.md#install-the-provider-api). On upgrades, enable the policies once every serving provider pod has the new image and keys.
 - Set `DC_PROVIDER_RELEASE` to the tag that supplied the build. Adoption planning resolves the Instance's recorded `spec.imageVersion` against the build's catalog for that exact tag, including prerelease tags, or against a frozen catalog for supported earlier releases. The exact releases from `v1.14.0` through `v1.18.0` share the same frozen tables. When the catalog is unavailable for the recorded release, planning returns HTTP 422 with `code: ReleaseCatalogUnavailable` and the recorded `release`. That Instance remains visible in inventory. Hosts embedding the handler can supply additional catalogs through `ResolveAreas`.
@@ -49,7 +49,30 @@ the authorization in one transaction. The approval row stays, so its ID can neve
 the owner approves again, which is a new ID, and the provider confirms again. The instance's executor
 checks the owner's entry itself, so a withdrawal holds even while the provider is not observing.
 
-Fetch the contract at `/provider/v1/openapi.yaml`. Capabilities report an empty executable action list, and execution requests return `NotExecutableInThisBuild`.
+## Changes
+
+With the console's own sign-in, a person can upgrade a managed instance or change its areas.
+`/instances/{id}/preflight` says what stands in the way. `POST /instances/{id}/operations`
+(`operations:request`) journals the request. `POST .../approvals` (`operations:approve`) needs a
+sign-in from the last minutes. A requester may be the only approver, after a wait and by typing a
+phrase. Nobody receives these permissions automatically: grant them with
+`dcctl fleet-manager provider grant`.
+
+The API process has no cluster credential. An observer started with `"operate": true` for a cluster
+sends its approved changes as `InstanceOperation` objects. That entry's kubeconfig also needs the
+`dc-executor-requester` ClusterRole, and the process needs `DC_PROVIDER_ADOPTION_KEYS` and a
+database login that can write the operation tables. Removing the entry, or the field, stops new
+changes. A change is written once: the reservation is in the database before the write.
+
+- A change that could not be sent within 15 minutes fails as `NotSubmitted`. Nothing ran.
+- A change that was sent is followed until the instance's executor reports its end, however long
+  that takes. A crash of the console, the observer or the runner never makes it a success or a failure.
+- When the provider cannot learn the outcome, `progress.attention` says why. After looking at the
+  instance, a person ends the tracking with `POST .../close`. That stops nothing on the cluster.
+
+Fetch the contract at `/provider/v1/openapi.yaml`. Launch, and changes on a provider without the
+console, return `NotExecutableInThisBuild`. Capabilities keep reporting an empty action list: use the
+preflight.
 
 ## Browser sessions
 

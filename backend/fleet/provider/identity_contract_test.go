@@ -184,7 +184,8 @@ func TestProviderIdentityContractBearerRefusals(t *testing.T) {
 		{"different project", "GET", "/provider/v1/projects/project-b/instances", f.BuiltinBearer, "NotFound", 404, true, false},
 		{"adoption requires accept grant", "POST", "/provider/v1/projects/project-a/instance-adoptions", f.BuiltinBearer, "NotFound", 404, true, false},
 		{"grant lookup unavailable", "GET", instances, f.BuiltinBearer, "InventoryUnavailable", 503, true, true},
-		{"operations disabled", "POST", instances + "/instance-1/operations", f.BuiltinBearer, "NotExecutableInThisBuild", 501, true, false},
+		{"launch disabled", "POST", instances, f.BuiltinBearer, "NotExecutableInThisBuild", 501, true, false},
+		{"change requires request grant", "POST", instances + "/instance-1/operations", f.BuiltinBearer, "NotFound", 404, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store.asked, store.err = false, nil

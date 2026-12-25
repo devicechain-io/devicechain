@@ -54,14 +54,22 @@ func (p privateStanding) ask(ctx context.Context, s commitpoint.Session) (string
 }
 
 func (p privateStanding) SessionStanding(ctx context.Context, sessions []commitpoint.Session) ([]commitpoint.SessionStanding, error) {
-	if len(sessions) != 1 || sessions[0].Issuer != p.issuer {
+	// One question each: a commit asks about every approver of one change.
+	if len(sessions) == 0 || len(sessions) > 16 {
 		return nil, errors.New("invalid standing request")
 	}
-	reply, err := p.ask(ctx, sessions[0])
-	if err != nil || (reply != "active" && reply != "revoked") {
-		return nil, errors.New("provider standing unavailable")
+	answers := make([]commitpoint.SessionStanding, 0, len(sessions))
+	for _, session := range sessions {
+		if session.Issuer != p.issuer {
+			return nil, errors.New("invalid standing request")
+		}
+		reply, err := p.ask(ctx, session)
+		if err != nil || (reply != "active" && reply != "revoked") {
+			return nil, errors.New("provider standing unavailable")
+		}
+		answers = append(answers, commitpoint.SessionStanding{Session: session, Standing: reply == "active"})
 	}
-	return []commitpoint.SessionStanding{{Session: sessions[0], Standing: reply == "active"}}, nil
+	return answers, nil
 }
 
 // managed.json is the Managed list from the bootstrap inventory. Read the

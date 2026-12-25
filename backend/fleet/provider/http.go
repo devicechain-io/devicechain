@@ -50,6 +50,8 @@ type Actor struct {
 	// fleet-local session for an external browser actor. Only the built-in SID
 	// can be checked for UM standing. The served plan document omits it.
 	Sid string `json:"-"`
+	// stepUp is when a console session last proved a second factor, in Unix seconds, or 0.
+	stepUp int64
 }
 
 // ActorFromIdentity admits a verified identity token as a provider actor. The isolation
@@ -116,6 +118,7 @@ type handler struct {
 	store   Store
 	verify  VerifyToken
 	browser *BrowserLogin
+	ops     *operations // nil without the console's sign-in
 	areas   ResolveAreas
 	maxAge  time.Duration
 	now     func() time.Time
@@ -186,7 +189,11 @@ func newHandler(store Store, verify VerifyToken, areas ResolveAreas, maxAge time
 		return nil, errors.New("provider requires a store, token verifier, release catalog and observation lifetime")
 	}
 	mux := http.NewServeMux()
-	(&handler{store: store, verify: verify, browser: browser, areas: areas, maxAge: maxAge, now: time.Now}).registerRoutes(mux.HandleFunc)
+	h := &handler{store: store, verify: verify, browser: browser, areas: areas, maxAge: maxAge, now: time.Now}
+	if browser != nil {
+		h.ops = newOperations(store, browser.db, browser.issuers[IdentityIssuerBuiltin].issuer, browser.standing, maxAge)
+	}
+	h.registerRoutes(mux.HandleFunc)
 	if browser != nil {
 		return browser.console(mux), nil
 	}
@@ -208,7 +215,14 @@ func (h *handler) registerRoutes(handle func(string, func(http.ResponseWriter, *
 	handle("POST "+project+"/instance-plans", h.require(PermissionPlan, h.plan))
 	handle("POST "+project+"/instance-adoptions", h.require(PermissionAccept, h.accept))
 	handle("POST "+project+"/instances", h.require(PermissionPlan, unavailable))
-	handle("POST "+project+"/instances/{id}/operations", h.require(PermissionPlan, unavailable))
+	const operation = project + "/instances/{id}/operations"
+	handle("GET "+project+"/instances/{id}/preflight", h.require(PermissionRead, h.operating(h.preflightOperation)))
+	handle("GET "+operation, h.require(PermissionRead, h.operating(h.listOperations)))
+	handle("GET "+operation+"/{operation}", h.require(PermissionRead, h.operating(h.getOperation)))
+	handle("POST "+operation, h.require(PermissionRequest, h.operating(h.requestOperation)))
+	handle("POST "+operation+"/{operation}/approvals", h.require(PermissionApprove, h.operating(h.approveOperation)))
+	handle("POST "+operation+"/{operation}/cancel", h.require(PermissionRequest, h.operating(h.endOperation(false))))
+	handle("POST "+operation+"/{operation}/close", h.require(PermissionApprove, h.operating(h.endOperation(true))))
 }
 
 type projectHandler func(http.ResponseWriter, *http.Request, string, Actor)

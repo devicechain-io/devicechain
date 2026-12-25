@@ -28,5 +28,10 @@ func RuntimeGrants() []rdb.Grant {
 		// The instance's decisions are read and spent here, never made here.
 		{Table: "provider_management_approvals", Privs: []rdb.Priv{s}, Columns: map[rdb.Priv][]string{u: {"consumed_at"}}},
 		{Table: "provider_management_authorizations", Privs: []rdb.Priv{s, i}},
+		{Table: "provider_instance_operations", Privs: []rdb.Priv{s, i}, Columns: map[rdb.Priv][]string{u: {"state", "state_reason", "last_progress_at", "expires_at"}}},
+		{Table: "provider_instance_operation_events", Privs: []rdb.Priv{s, i}},
+		{Table: "provider_instance_operation_approvals", Privs: []rdb.Priv{s, i}, Columns: map[rdb.Priv][]string{u: {"consumed_at"}}},
+		{Table: "provider_instance_operation_dispatches", Privs: []rdb.Priv{s, i}},
+		{Table: "provider_instance_operation_deliveries", Privs: []rdb.Priv{s}},
 	}
 }

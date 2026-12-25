@@ -26,7 +26,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
-	"k8s.io/apimachinery/pkg/runtime"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/json"
@@ -38,6 +38,9 @@ type clusterReader struct {
 	Project    string `json:"project"`
 	ClusterID  string `json:"clusterId"`
 	Kubeconfig string `json:"kubeconfig"`
+	// Operate also sends this cluster's approved changes. Its kubeconfig then needs the
+	// executor's requester role, not only read access.
+	Operate bool `json:"operate,omitempty"`
 }
 
 func main() {
@@ -106,10 +109,24 @@ func serve(runtime serverRuntime) error {
 		return err
 	}
 
+	deliveries := map[clusterReader]*provider.Delivery{}
+	build := func(target clusterReader, scheme *k8sruntime.Scheme) (client.Reader, error) {
+		if target.Operate {
+			delivery, err := provider.NewDelivery(store, target.Project, target.ClusterID, target.Kubeconfig, scheme, 3*pollInterval)
+			if err != nil {
+				return nil, err
+			}
+			deliveries[target] = delivery
+		}
+		return newReader(target, scheme)
+	}
 	launch := func(target clusterReader, reader client.Reader) {
 		go observeCluster(ctx, store, target, reader)
+		if delivery := deliveries[target]; delivery != nil {
+			go deliverChanges(ctx, delivery)
+		}
 	}
-	if err := startReaders(os.Getenv("DC_PROVIDER_CLUSTER_READERS"), newReader, launch); err != nil {
+	if err := startReaders(os.Getenv("DC_PROVIDER_CLUSTER_READERS"), build, launch); err != nil {
 		return err
 	}
 	addr := os.Getenv("DC_PROVIDER_LISTEN")
@@ -191,7 +208,7 @@ func parseAdoptionKeys(raw string) (map[string]string, error) {
 	return keys, nil
 }
 
-func startReaders(path string, build func(clusterReader, *runtime.Scheme) (client.Reader, error), launch func(clusterReader, client.Reader)) error {
+func startReaders(path string, build func(clusterReader, *k8sruntime.Scheme) (client.Reader, error), launch func(clusterReader, client.Reader)) error {
 	if path == "" {
 		return nil
 	}
@@ -203,7 +220,7 @@ func startReaders(path string, build func(clusterReader, *runtime.Scheme) (clien
 	if issues, err := json.UnmarshalStrict(raw, &readers); err != nil || len(issues) != 0 || readers == nil {
 		return errors.New("invalid provider cluster reader configuration")
 	}
-	scheme := runtime.NewScheme()
+	scheme := k8sruntime.NewScheme()
 	if err := dcv1beta1.AddToScheme(scheme); err != nil {
 		return err
 	}
@@ -224,7 +241,7 @@ func startReaders(path string, build func(clusterReader, *runtime.Scheme) (clien
 	return nil
 }
 
-func newReader(target clusterReader, scheme *runtime.Scheme) (client.Reader, error) {
+func newReader(target clusterReader, scheme *k8sruntime.Scheme) (client.Reader, error) {
 	cfg, err := clientcmd.BuildConfigFromFlags("", target.Kubeconfig)
 	if err != nil {
 		return nil, errors.New("loading a provider cluster kubeconfig failed")
@@ -247,6 +264,24 @@ func observeCluster(ctx context.Context, store *provider.PostgresStore, target c
 		writeCtx, cancel := context.WithTimeout(ctx, pollInterval/2)
 		if err := store.Observe(writeCtx, target.Project, target.ClusterID, start, enrollment, instances); err != nil {
 			log.Print("recording a provider cluster observation failed")
+		}
+		cancel()
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// deliverChanges logs what kept a change from advancing; the change itself records why it ended.
+func deliverChanges(ctx context.Context, delivery *provider.Delivery) {
+	tick := time.NewTicker(pollInterval)
+	defer tick.Stop()
+	for {
+		passCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		if err := delivery.Run(passCtx); err != nil {
+			log.Printf("delivering approved provider changes: %v", err)
 		}
 		cancel()
 		select {

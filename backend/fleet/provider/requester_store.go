@@ -6,10 +6,13 @@ package provider
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+
+	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
 
 	"github.com/devicechain-io/dc-fleet/commitpoint"
 	"github.com/devicechain-io/dc-fleet/opjournal"
@@ -23,6 +26,31 @@ type delivery struct {
 	Failures       int64
 	RetryAt        *time.Time
 	Quarantine     string
+	// What the cluster last reported. Empty in a row an older build wrote.
+	Phase, Step, Message string
+	ReportedAt           *time.Time
+}
+
+const deliveryColumns = `dispatch_digest, revision, attempted, observed_uid, failures, retry_at, quarantine,
+	coalesce(phase, '') AS phase, coalesce(step, '') AS step, coalesce(message, '') AS message, reported_at`
+
+// maxMessage bounds what one report from a cluster may add to the journal.
+const maxMessage = 2000
+
+// observe copies the runner's last report. A NUL, which the store cannot keep, is dropped.
+func (d *delivery) observe(s api.InstanceOperationStatus) {
+	clean := func(text string) string {
+		text = strings.ToValidUTF8(strings.ReplaceAll(text, "\x00", ""), "")
+		if len(text) > maxMessage {
+			text = strings.ToValidUTF8(text[:maxMessage], "")
+		}
+		return text
+	}
+	d.Phase, d.Step, d.Message, d.ReportedAt = clean(string(s.Phase)), clean(s.Step), clean(s.Message), nil
+	if s.ReportedAt != nil {
+		at := s.ReportedAt.UTC()
+		d.ReportedAt = &at
+	}
 }
 
 type requesterStore interface {
@@ -34,9 +62,8 @@ type requesterStore interface {
 	reserve(context.Context, opjournal.Operation, *delivery, InventoryRecord) error
 }
 
-// Before enabling delivery under a non-owner login with adoption RLS, bind the
-// authorized project's key inside a top-level transaction for Get and reservation.
-// The store used in write needs to carry the configured adoption keys into that transaction.
+// deliveryStore reads and holds the adoption under the project's adoption key, so delivery also
+// works under a login that adoption row security applies to.
 type deliveryStore struct {
 	*PostgresStore
 }
@@ -52,8 +79,8 @@ func (s deliveryStore) load(ctx context.Context, project, id string) (opjournal.
 	if err != nil {
 		return op, dispatch, d, err
 	}
-	err = s.db.WithContext(ctx).Raw(`SELECT dispatch_digest, revision, attempted, observed_uid,
-		failures, retry_at, quarantine FROM provider_instance_operation_deliveries
+	err = s.db.WithContext(ctx).Raw(`SELECT `+deliveryColumns+`
+		FROM provider_instance_operation_deliveries
 		WHERE operation_id = ?`, id).Scan(&d).Error
 	return op, dispatch, d, err
 }
@@ -76,7 +103,16 @@ func (t InventoryRecord) stillManaged(before InventoryRecord) bool {
 }
 
 func (s deliveryStore) Get(ctx context.Context, project, id string) (InventoryRecord, error) {
-	return s.managedTarget(ctx, project, id, false)
+	var target InventoryRecord
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.bindAdoptionProject(tx, project); err != nil {
+			return err
+		}
+		var err error
+		target, err = (deliveryStore{NewPostgresStore(tx)}).managedTarget(ctx, project, id, false)
+		return err
+	})
+	return target, err
 }
 
 // Hold the adoption, authorization and instance approval against revocation
@@ -109,6 +145,9 @@ func (s deliveryStore) write(ctx context.Context, op opjournal.Operation, d *del
 	journal := opjournal.New(s.db)
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if reserving != nil {
+			if err := s.bindAdoptionProject(tx, op.Project); err != nil {
+				return err
+			}
 			if err := lockCluster(tx, op.Project, op.Cluster); err != nil {
 				return err
 			}
@@ -132,15 +171,19 @@ func (s deliveryStore) write(ctx context.Context, op opjournal.Operation, d *del
 		var result *gorm.DB
 		if d.Revision == 0 {
 			result = tx.Exec(`INSERT INTO provider_instance_operation_deliveries
-				(operation_id, dispatch_digest, revision, attempted, observed_uid, failures, retry_at, quarantine)
-				VALUES (?, ?, 1, ?, ?, ?, ?, ?) ON CONFLICT (operation_id) DO NOTHING`,
-				op.ID, d.DispatchDigest, d.Attempted, d.ObservedUID, d.Failures, d.RetryAt, d.Quarantine)
+				(operation_id, dispatch_digest, revision, attempted, observed_uid, failures, retry_at, quarantine,
+				phase, step, message, reported_at)
+				VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (operation_id) DO NOTHING`,
+				op.ID, d.DispatchDigest, d.Attempted, d.ObservedUID, d.Failures, d.RetryAt, d.Quarantine,
+				d.Phase, d.Step, d.Message, d.ReportedAt)
 		} else {
 			result = tx.Exec(`UPDATE provider_instance_operation_deliveries
-				SET revision = revision + 1, attempted = ?, observed_uid = ?, failures = ?, retry_at = ?, quarantine = ?
+				SET revision = revision + 1, attempted = ?, observed_uid = ?, failures = ?, retry_at = ?, quarantine = ?,
+				phase = ?, step = ?, message = ?, reported_at = ?
 				WHERE operation_id = ? AND dispatch_digest = ? AND revision = ? AND quarantine = ''
 				AND (observed_uid = '' OR observed_uid = ?)`,
 				d.Attempted, d.ObservedUID, d.Failures, d.RetryAt, d.Quarantine,
+				d.Phase, d.Step, d.Message, d.ReportedAt,
 				op.ID, d.DispatchDigest, d.Revision, d.ObservedUID)
 		}
 		if result.Error != nil {

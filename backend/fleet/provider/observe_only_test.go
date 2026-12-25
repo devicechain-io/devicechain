@@ -17,13 +17,13 @@ import (
 	"time"
 )
 
-// The Preview provider is observe-only: nothing it serves may act on an instance. These two
-// tests pin that from both sides. The route table is the whole served surface, so a new route
-// cannot appear without being listed here, and every route that could name an action answers
-// 501 to a principal holding every grant. The source scan proves the only code able to write
-// to a cluster (the requester) is constructed by nothing the provider builds.
+// The API process never writes to a cluster. These two tests pin that from both sides. The route
+// table is the whole served surface, so a new route cannot appear without being listed here, and
+// without the console's own sign-in every route that could name an action answers 501. The source
+// scan proves the only code able to write to a cluster (the requester) is built in one place,
+// Delivery, which the binary starts only for a cluster its operator set to operate.
 
-func TestServedRoutesAreObserveOnly(t *testing.T) {
+func TestServedRoutesWriteToNoCluster(t *testing.T) {
 	var routes []string
 	(&handler{}).registerRoutes(func(pattern string, _ func(http.ResponseWriter, *http.Request)) {
 		routes = append(routes, pattern)
@@ -42,21 +42,29 @@ func TestServedRoutesAreObserveOnly(t *testing.T) {
 		"GET " + project + "/instances/{id}/management",
 		// Spends the instance owner's own approval in the provider's database; nothing reaches the cluster.
 		"POST " + project + "/instances/{id}/management",
-		// The two execution routes exist only to refuse.
+		// Launching exists only to refuse.
 		"POST " + project + "/instances",
+		// Journal a change and its approvals in the provider's database. Delivery sends it.
+		"GET " + project + "/instances/{id}/preflight",
+		"GET " + project + "/instances/{id}/operations",
+		"GET " + project + "/instances/{id}/operations/{operation}",
 		"POST " + project + "/instances/{id}/operations",
+		"POST " + project + "/instances/{id}/operations/{operation}/approvals",
+		"POST " + project + "/instances/{id}/operations/{operation}/cancel",
+		"POST " + project + "/instances/{id}/operations/{operation}/close",
 	}
 	slices.Sort(routes)
 	slices.Sort(want)
 	if !slices.Equal(routes, want) {
-		t.Fatalf("served routes changed; an added route must be shown observe-only here first\n got: %q\nwant: %q", routes, want)
+		t.Fatalf("served routes changed; an added route must be shown to write to no cluster here first\n got: %q\nwant: %q", routes, want)
 	}
 
 	h, err := NewHandler(oneInstanceStore{observedInstance(time.Now())}, previewActor, BuildCatalog("v1.14.0"), time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/instances", "/instances/instance-1/operations"} {
+	for _, path := range []string{"/instances", "/instances/instance-1/operations", "/instances/instance-1/operations/op/approvals",
+		"/instances/instance-1/operations/op/cancel", "/instances/instance-1/operations/op/close"} {
 		for _, body := range []any{nil, map[string]string{"action": "Upgrade"}, map[string]string{"action": "adopt"}} {
 			previewRequest(t, h, http.MethodPost, path, body, http.StatusNotImplemented)
 		}
@@ -79,6 +87,7 @@ var writeCapablePackages = []string{
 }
 
 func TestServedProviderHasNoExecutionPath(t *testing.T) {
+	starts := 0
 	const crClient = "sigs.k8s.io/controller-runtime/pkg/client"
 	var scanned int
 	for _, dir := range []string{".", filepath.Join("cmd", "fleet-provider")} {
@@ -98,7 +107,7 @@ func TestServedProviderHasNoExecutionPath(t *testing.T) {
 			}
 			scanned++
 			// The requester is the one place allowed to hold a Create-capable client; it is
-			// checked below to be constructed by no served file.
+			// checked below to be constructed by Delivery alone.
 			requesterFile := dir == "." && strings.HasPrefix(name, "requester")
 			clientName := ""
 			for _, imp := range file.Imports {
@@ -121,10 +130,23 @@ func TestServedProviderHasNoExecutionPath(t *testing.T) {
 			ast.Inspect(file, func(n ast.Node) bool {
 				switch n := n.(type) {
 				case *ast.CompositeLit:
-					if id, ok := n.Type.(*ast.Ident); ok && id.Name == "requester" {
-						t.Errorf("%s constructs a requester; the Preview provider must construct none", path)
+					if id, ok := n.Type.(*ast.Ident); ok && id.Name == "requester" && path != "requester_loop.go" {
+						t.Errorf("%s constructs a requester; only Delivery may", path)
+					}
+				case *ast.IfStmt:
+					// The one start of Delivery, inside the operator's own switch.
+					if sel, ok := n.Cond.(*ast.SelectorExpr); ok && sel.Sel.Name == "Operate" {
+						ast.Inspect(n.Body, func(b ast.Node) bool {
+							if s, ok := b.(*ast.SelectorExpr); ok && s.Sel.Name == "NewDelivery" {
+								starts++
+							}
+							return true
+						})
 					}
 				case *ast.SelectorExpr:
+					if n.Sel.Name == "NewDelivery" {
+						starts--
+					}
 					if x, ok := n.X.(*ast.Ident); ok && clientName != "" && x.Name == clientName &&
 						writeCapable[n.Sel.Name] && !requesterFile {
 						t.Errorf("%s names %s.%s, which can write to a cluster", path, clientName, n.Sel.Name)
@@ -142,6 +164,10 @@ func TestServedProviderHasNoExecutionPath(t *testing.T) {
 				return true
 			})
 		}
+	}
+	// Each mention counts down and each guarded one counts up, so an unguarded start is negative.
+	if starts != 0 {
+		t.Errorf("%d starts of Delivery outside the operate switch", -starts)
 	}
 	if scanned < 10 {
 		t.Fatalf("scanned only %d served files; the scan is not looking where the provider is", scanned)

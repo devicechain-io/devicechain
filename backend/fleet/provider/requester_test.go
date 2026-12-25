@@ -77,7 +77,7 @@ func (m *memoryDelivery) reserve(ctx context.Context, op opjournal.Operation, d 
 	return m.save(ctx, op, d, nil)
 }
 
-var operations = schema.GroupResource{Group: "core.devicechain.io", Resource: "instanceoperations"}
+var operationResource = schema.GroupResource{Group: "core.devicechain.io", Resource: "instanceoperations"}
 
 // The API stores a private copy. Only the fake executor advances status.
 type scriptedAPI struct {
@@ -123,7 +123,7 @@ func (s *scriptedAPI) Get(_ context.Context, key client.ObjectKey, dst client.Ob
 			return s.getErr
 		}
 		if s.object == nil || key.Name != s.object.Name {
-			return apierrors.NewNotFound(operations, key.Name)
+			return apierrors.NewNotFound(operationResource, key.Name)
 		}
 		s.object.DeepCopyInto(out)
 	default:
@@ -144,7 +144,7 @@ func (s *scriptedAPI) Create(ctx context.Context, obj client.Object, _ ...client
 		return s.createErr
 	}
 	if s.object != nil {
-		return apierrors.NewAlreadyExists(operations, in.Name)
+		return apierrors.NewAlreadyExists(operationResource, in.Name)
 	}
 	s.object = in.DeepCopy()
 	s.object.UID, s.object.Generation = "operation-uid", 1
@@ -287,7 +287,6 @@ func TestDeliveryNotExecutable(t *testing.T) {
 		want   error
 	}{
 		{"Teardown", errTeardownDisabled},
-		{"AreaChange", errUnsupportedAction},
 		{"Restore", errUnsupportedAction},
 	} {
 		t.Run(tc.action, func(t *testing.T) {
@@ -340,7 +339,6 @@ func TestDeliveryPreflight(t *testing.T) {
 		{"moving", func(f *deliveryFixture) { f.kube.moving = true }},
 		{"replaced", func(f *deliveryFixture) { f.kube.enrollment.UID = "other" }},
 		{"not enrolled", func(f *deliveryFixture) { f.kube.enrollment.Generation++ }},
-		{"incarnation", func(f *deliveryFixture) { f.kube.instance.UID = "new" }},
 		{"terminating", func(f *deliveryFixture) { f.kube.instance.DeletionTimestamp = &metav1.Time{} }},
 		{"generation", func(f *deliveryFixture) { f.target.Generation++ }},
 		{"not ready", func(f *deliveryFixture) { f.kube.instance.Status.ObservedGeneration-- }},
@@ -360,10 +358,15 @@ func TestDeliveryPreflight(t *testing.T) {
 			require.Empty(t, f.events)
 		})
 	}
-	f := newDelivery(t, "Bootstrap")
-	f.kube.instance = newRequestFixture(t, "Upgrade").instance
-	require.Error(t, f.reconcile(t.Context()))
-	require.Zero(t, f.kube.creates)
+	// These the executor would refuse, so the change ends here instead of waiting.
+	replaced, exists := newDelivery(t, "Upgrade"), newDelivery(t, "Bootstrap")
+	replaced.kube.instance.UID = "new"
+	exists.kube.instance = newRequestFixture(t, "Upgrade").instance
+	for _, f := range []*deliveryFixture{replaced, exists} {
+		require.NoError(t, f.reconcile(t.Context()))
+		require.Zero(t, f.kube.creates)
+		require.Equal(t, opjournal.StateFailed, f.op.State)
+	}
 }
 
 func TestDeliveryRecoversAfterSuccessfulCreateCheckpointFailure(t *testing.T) {
@@ -481,7 +484,7 @@ func TestDeliveryAdoptsOnlyExactOperation(t *testing.T) {
 			other := f.kube.object.DeepCopy()
 			f.d = delivery{}
 			if tc.name == "conflict" {
-				f.kube.createErr = apierrors.NewConflict(operations, other.Name, errors.New("conflict"))
+				f.kube.createErr = apierrors.NewConflict(operationResource, other.Name, errors.New("conflict"))
 			}
 			if tc.edit != nil {
 				tc.edit(other)
@@ -516,7 +519,6 @@ func TestDeliveryQuarantine(t *testing.T) {
 		{"protocol", "StaleVerdict", func(f *deliveryFixture) { f.kube.object.Status.ExecutorProtocolVersion++ }},
 		{"digest", "BootstrapDigestMismatch", func(f *deliveryFixture) { f.kube.object.Status.InputDigest = "wrong" }},
 		{"unknown", "UnknownVerdict", func(f *deliveryFixture) { f.kube.object.Status.Phase = "Maybe" }},
-		{"deadline", "SettlementDeadline", func(f *deliveryFixture) { f.now = f.now.Add(2 * time.Hour) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newDelivery(t, "Bootstrap")
@@ -554,20 +556,6 @@ func TestDeliveryReservationOutlastsCreate(t *testing.T) {
 	require.False(t, f.d.Attempted)
 	require.Empty(t, f.d.Quarantine)
 	require.NotNil(t, f.d.RetryAt)
-}
-
-func TestDeliveryReservationCappedBySettlement(t *testing.T) {
-	f := newDelivery(t, "Bootstrap")
-	deadline := f.dispatch.DispatchedAt.Add(settleLimit)
-	f.now = deadline.Add(-10 * time.Second)
-	f.kube.beforeCreate = func(ctx context.Context) {
-		require.Equal(t, deadline, *f.d.RetryAt)
-		end, ok := ctx.Deadline()
-		require.True(t, ok)
-		require.LessOrEqual(t, time.Until(end), deadline.Sub(f.now)-reservationMargin)
-	}
-	require.NoError(t, f.reconcile(t.Context()))
-	require.Equal(t, 1, f.kube.creates)
 }
 
 func TestDeliveryRetryAndRestart(t *testing.T) {
@@ -614,35 +602,61 @@ func TestDeliveryNoBlindRetry(t *testing.T) {
 	require.ErrorIs(t, f.reconcile(t.Context()), f.saveErr)
 	require.Zero(t, f.kube.creates)
 	f.saveErr = nil
-	f.kube.readErr = apierrors.NewForbidden(operations, "dcop-op-1", errors.New("denied"))
+	f.kube.readErr = apierrors.NewForbidden(operationResource, "dcop-op-1", errors.New("denied"))
 	require.ErrorIs(t, f.reconcile(t.Context()), errQuarantined)
 	require.Zero(t, f.kube.creates)
 
-	for _, err := range []error{
-		apierrors.NewForbidden(operations, "dcop-op-1", errors.New("denied")),
-		apierrors.NewTimeoutError("unknown outcome", 0),
-	} {
-		f := newDelivery(t, "Upgrade")
-		f.kube.createErr = err
-		require.ErrorIs(t, f.reconcile(t.Context()), errQuarantined)
-		// The reason is the record of what happened: a refused create is denied, an
-		// unknown outcome is a missing operation. Falling through to the read after a
-		// denial would still quarantine, under the wrong name.
-		if apierrors.IsForbidden(err) {
-			require.Equal(t, "CreateDenied", f.d.Quarantine)
-		} else {
-			require.Equal(t, "OperationMissing", f.d.Quarantine)
-		}
-		f.kube.createErr = nil
-		require.ErrorIs(t, f.reconcile(t.Context()), errQuarantined)
-		require.Equal(t, 1, f.kube.creates)
-		require.Empty(t, f.events)
-	}
-	f = newDelivery(t, "Bootstrap")
-	f.now = f.now.Add(2 * time.Hour)
+	// The API server refused the create, so nothing exists and the change failed.
+	f = newDelivery(t, "Upgrade")
+	f.kube.createErr = apierrors.NewForbidden(operationResource, "dcop-op-1", errors.New("denied"))
+	require.NoError(t, f.reconcile(t.Context()))
+	require.Equal(t, opjournal.StateFailed, f.op.State)
+	require.Equal(t, "CreateDenied", f.events[0].Reason)
+
+	// An unknown outcome is never resent, and never called a failure.
+	f = newDelivery(t, "Upgrade")
+	f.kube.createErr = apierrors.NewTimeoutError("unknown outcome", 0)
 	require.ErrorIs(t, f.reconcile(t.Context()), errQuarantined)
-	require.Zero(t, f.kube.creates)
+	require.Equal(t, "OperationMissing", f.d.Quarantine)
+	f.kube.createErr = nil
+	require.ErrorIs(t, f.reconcile(t.Context()), errQuarantined)
+	require.Equal(t, 1, f.kube.creates)
+	require.Empty(t, f.events)
+}
+
+// What was never sent fails at the submission limit. What was sent has no limit: its runner may
+// still be working, or be restarted tomorrow and report how the run ended.
+func TestDeliveryLimitCoversSubmissionOnly(t *testing.T) {
+	f := newDelivery(t, "Upgrade")
+	f.kube.enrollment.Status.Capability.ExecutableActions = nil // no runner is connected
+	require.ErrorIs(t, f.reconcile(t.Context()), ErrStaleBinding)
 	require.Equal(t, opjournal.StateDispatched, f.op.State)
+	f.now = f.now.Add(submitLimit)
+	require.NoError(t, f.reconcile(t.Context()))
+	require.Zero(t, f.kube.creates)
+	require.Equal(t, opjournal.StateFailed, f.op.State)
+	require.Equal(t, "NotSubmitted", f.events[0].Reason)
+
+	f = newDelivery(t, "Upgrade")
+	require.NoError(t, f.reconcile(t.Context()))
+	reported := metav1.NewTime(f.now)
+	f.kube.object.Status = api.InstanceOperationStatus{Phase: api.OperationRunning, Step: "upgrading services", ReportedAt: &reported}
+	f.now = f.now.Add(48 * time.Hour)
+	require.NoError(t, f.reconcile(t.Context()))
+	require.Equal(t, opjournal.StateDispatched, f.op.State)
+	require.Equal(t, "Running", f.d.Phase)
+	require.Equal(t, "upgrading services", f.d.Step)
+	require.True(t, f.d.ReportedAt.Equal(reported.Time))
+}
+
+// The owner withdrew between the approval and the submission: the answer is known, so it is given.
+func TestDeliveryRefusedBeforeSubmission(t *testing.T) {
+	f := newDelivery(t, "Upgrade")
+	f.kube.enrollment.Spec.ManagedInstances = nil
+	require.NoError(t, f.reconcile(t.Context()))
+	require.Zero(t, f.kube.creates)
+	require.Equal(t, opjournal.StateFailed, f.op.State)
+	require.Equal(t, "NotManaged", f.events[0].Reason)
 }
 
 // Settlement reads the existing operation before anything about the target. Once the

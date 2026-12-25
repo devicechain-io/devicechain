@@ -325,6 +325,23 @@ func (s *Store) Get(ctx context.Context, project, id string) (Operation, error) 
 	return get(s.db.WithContext(ctx), project, id, false)
 }
 
+// List returns the instance's latest operations, newest first.
+func (s *Store) List(ctx context.Context, project, instance string, limit int) ([]Operation, error) {
+	if project == "" || instance == "" || limit < 1 || limit > 100 {
+		return nil, fmt.Errorf("%w: a list needs a project, an instance and a limit of 1 to 100", ErrInvalid)
+	}
+	var rows []operationRow
+	if err := s.db.WithContext(ctx).Raw(selectOperations+` WHERE project_id = ? AND instance_id = ?
+		ORDER BY created_at DESC, id LIMIT ?`, project, instance, limit).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]Operation, len(rows))
+	for i, r := range rows {
+		out[i] = r.operation()
+	}
+	return out, nil
+}
+
 // LockIn takes, inside tx, the operation's instance row and then the operation row, in the lock
 // order, and returns the operation as locked.
 func (s *Store) LockIn(tx *gorm.DB, project, id string) (Operation, error) {
@@ -342,18 +359,30 @@ func (s *Store) LockIn(tx *gorm.DB, project, id string) (Operation, error) {
 	return get(tx, project, id, true)
 }
 
+// OperationEvents returns every event of one operation, in order. It enters each state at most once.
+func (s *Store) OperationEvents(ctx context.Context, project, operation string) ([]Event, error) {
+	if project == "" || operation == "" {
+		return nil, fmt.Errorf("%w: events need a project and an operation", ErrInvalid)
+	}
+	return s.events(ctx, `o.project_id = ? AND e.operation_id = ? ORDER BY e.seq`, project, operation)
+}
+
 // Events returns up to limit of the instance's events after seq after, in order.
 func (s *Store) Events(ctx context.Context, project, instance string, after int64, limit int) ([]Event, error) {
 	if project == "" || instance == "" || after < 0 || limit < 1 || limit > 1000 {
 		return nil, fmt.Errorf("%w: events need a project, an instance, a cursor of at least 0 and a limit of 1 to 1000", ErrInvalid)
 	}
+	return s.events(ctx, `o.project_id = ? AND e.instance_id = ? AND e.seq > ? ORDER BY e.seq LIMIT ?`,
+		project, instance, after, limit)
+}
+
+func (s *Store) events(ctx context.Context, where string, args ...any) ([]Event, error) {
 	var rows []eventRow
 	err := s.db.WithContext(ctx).Raw(`SELECT e.instance_id, e.seq, e.operation_id, e.type, e.detail, e.actor_issuer,
 		e.actor_subject, e.actor_incarnation, e.actor_sid, e.request_id, e.at
 		FROM provider_instance_operation_events e
-		JOIN provider_instances i ON i.id = e.instance_id
-		WHERE i.project_id = ? AND e.instance_id = ? AND e.seq > ? ORDER BY e.seq LIMIT ?`,
-		project, instance, after, limit).Scan(&rows).Error
+		JOIN provider_instance_operations o ON o.id = e.operation_id
+		WHERE `+where, args...).Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
@@ -381,11 +410,12 @@ type operationRow struct {
 	ExpiresAt                                                                                *time.Time
 }
 
+const selectOperations = `SELECT id, project_id, cluster_id, instance_id, action, request, request_digest, state,
+	state_reason, requester_issuer, requester_subject, requester_incarnation, requester_sid, request_id, created_at,
+	last_progress_at, expires_at FROM provider_instance_operations`
+
 func get(tx *gorm.DB, project, id string, lock bool) (Operation, error) {
-	query := `SELECT id, project_id, cluster_id, instance_id, action, request, request_digest, state,
-		state_reason, requester_issuer, requester_subject, requester_incarnation, requester_sid, request_id, created_at,
-		last_progress_at, expires_at
-		FROM provider_instance_operations WHERE project_id = ? AND id = ?`
+	query := selectOperations + ` WHERE project_id = ? AND id = ?`
 	if lock {
 		query += ` FOR UPDATE`
 	}
@@ -396,11 +426,14 @@ func get(tx *gorm.DB, project, id string, lock bool) (Operation, error) {
 	if len(rows) != 1 {
 		return Operation{}, ErrNotFound
 	}
-	r := rows[0]
+	return rows[0].operation(), nil
+}
+
+func (r operationRow) operation() Operation {
 	return Operation{ID: r.ID, Project: r.ProjectID, Cluster: r.ClusterID, Instance: r.InstanceID, Action: r.Action,
 		Request: json.RawMessage(r.Request), RequestDigest: r.RequestDigest, State: State(r.State), StateReason: r.StateReason,
 		Requester: Actor{r.RequesterIssuer, r.RequesterSubject, r.RequesterIncarnation, r.RequesterSid},
-		RequestID: r.RequestID, CreatedAt: r.CreatedAt.UTC(), LastProgressAt: r.LastProgressAt.UTC(), ExpiresAt: utc(r.ExpiresAt)}, nil
+		RequestID: r.RequestID, CreatedAt: r.CreatedAt.UTC(), LastProgressAt: r.LastProgressAt.UTC(), ExpiresAt: utc(r.ExpiresAt)}
 }
 
 // lockInstance takes the instance row FOR UPDATE and returns its cluster. A new request also

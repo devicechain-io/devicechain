@@ -44,6 +44,9 @@ func newRequestFixture(t *testing.T, action string) *requestFixture {
 	target := observedInstance(time.Now().UTC())
 	instance := &api.Instance{ObjectMeta: metav1.ObjectMeta{Name: "test", UID: "uid-1"}}
 	raw := json.RawMessage(strings.Replace(upgradeRequest, "Upgrade", action, 1))
+	if action == "AreaChange" {
+		raw = json.RawMessage(strings.Replace(string(raw), `"version"`, `"areaChange":{"disable":"mcp"},"version"`, 1))
+	}
 	if action == "Bootstrap" {
 		instance = nil
 		target.PendingLaunch = true
@@ -106,7 +109,7 @@ func TestRequesterActions(t *testing.T) {
 	}{
 		{"Bootstrap", api.ActionBootstrap, nil},
 		{"Upgrade", api.ActionUpgrade, nil},
-		{"AreaChange", "", errUnsupportedAction},
+		{"AreaChange", api.ActionAreaChange, nil},
 		{"Restore", "", errUnsupportedAction},
 		{"Teardown", "", errTeardownDisabled},
 		{"Install", "", errClusterAction},
@@ -133,6 +136,9 @@ func TestRequesterActions(t *testing.T) {
 				want.BootstrapDigest = want.Bootstrap.Digest()
 			} else {
 				want.InstanceUID, want.ImageVersion = "uid-1", "v1.17.0"
+			}
+			if tc.want == api.ActionAreaChange {
+				want.AreaChange = &api.AreaChangeInput{Disable: "mcp"}
 			}
 			require.Equal(t, want, got.Spec)
 			canonical, err := ledger.Canonical(f.op.Request)

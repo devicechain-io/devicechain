@@ -519,7 +519,9 @@ CREATE TABLE fleet.provider_clusters (
  enrollment_verified boolean DEFAULT false NOT NULL,
  connected boolean DEFAULT false NOT NULL,
  checked_at timestamp with time zone,
- adoption_lock boolean GENERATED ALWAYS AS (true) STORED
+ adoption_lock boolean GENERATED ALWAYS AS (true) STORED,
+ executor jsonb,
+ delivery_at timestamp with time zone
 );
 CREATE TABLE fleet.provider_grant_actions (
  request text NOT NULL,
@@ -555,7 +557,11 @@ CREATE TABLE fleet.provider_instance_operation_deliveries (
  observed_uid text NOT NULL,
  failures bigint NOT NULL,
  retry_at timestamp with time zone,
- quarantine text NOT NULL
+ quarantine text NOT NULL,
+ phase text,
+ step text,
+ message text,
+ reported_at timestamp with time zone
 );
 CREATE TABLE fleet.provider_instance_operation_dispatches (
  operation_id text NOT NULL,

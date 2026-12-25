@@ -508,9 +508,8 @@ func TestProviderBrowser(t *testing.T) {
 	c.store.record.CurrentEnrollmentUID = "replacement"
 	require.Equal(t, 409, plan().Code)
 	require.Equal(t, 404, c.request("POST", projectPath+"instance-adoptions", session, binding).Code)
-	for _, path := range []string{list, list + "/instance-1/operations"} {
-		require.Equal(t, 501, c.request("POST", path, session, binding).Code)
-	}
+	require.Equal(t, 501, c.request("POST", list, session, binding).Code)
+	require.Equal(t, 404, c.request("POST", list+"/instance-1/operations", session, binding).Code, "planning does not allow a change")
 
 	r := httptest.NewRequest("GET", "/", nil)
 	r.AddCookie(session)
