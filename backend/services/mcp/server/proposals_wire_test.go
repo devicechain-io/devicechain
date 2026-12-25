@@ -75,6 +75,9 @@ func TestProposalScopeAndInstanceGatesOverHTTP(t *testing.T) {
 		if scope == coreauth.ScopeActBulkChanges {
 			extra = append(extra, "propose_bulk_change")
 		}
+		if scope == coreauth.ScopeActIntents {
+			extra = append(extra, "propose_intent")
+		}
 		cases = append(cases, struct {
 			name    string
 			enabled bool
@@ -407,7 +410,7 @@ func TestProposalActionMappingAndOptionalVariables(t *testing.T) {
 	}
 }
 func TestActionDeclarationsArePublishedAndClassified(t *testing.T) {
-	cs, _ := proposalSession(t, "http://unused.invalid", true, "read-only act:alarms act:bulk-changes")
+	cs, _ := proposalSession(t, "http://unused.invalid", true, "read-only act:alarms act:bulk-changes act:intents")
 	listed, err := cs.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)

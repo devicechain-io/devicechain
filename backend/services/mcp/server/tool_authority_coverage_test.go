@@ -68,6 +68,7 @@ var toolAuthorities = map[string][]coreauth.Authority{
 	// device-management/graphql: agent proposal resolvers.
 	"propose_alarm_action": {coreauth.AlarmPropose},
 	"propose_bulk_change":  {coreauth.BulkChangePropose, coreauth.DeviceRead},
+	"propose_intent":       {coreauth.IntentPropose, coreauth.DeviceRead},
 	// command-delivery/graphql/agent_proposals.go and caller-token device facts.
 	"propose_command":   {coreauth.CommandPropose, coreauth.DeviceRead},
 	"get_proposal":      {coreauth.AlarmPropose, coreauth.CommandPropose},
@@ -80,7 +81,7 @@ var toolAuthorities = map[string][]coreauth.Authority{
 // listing a server the test built for itself, which is what this used to do.
 func registeredToolNames(t *testing.T) []string {
 	t.Helper()
-	cs, _ := commandProposalSession(t, "http://unused.invalid", true, true, coreauth.ScopeReadOnly+" "+coreauth.ScopeActAlarms+" "+coreauth.ScopeActCommands+" "+coreauth.ScopeActBulkChanges)
+	cs, _ := commandProposalSession(t, "http://unused.invalid", true, true, coreauth.ScopeReadOnly+" "+coreauth.ScopeActAlarms+" "+coreauth.ScopeActCommands+" "+coreauth.ScopeActBulkChanges+" "+coreauth.ScopeActIntents)
 	res, err := cs.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -24,7 +25,7 @@ const proposalNotice = "Preview. A person must approve in the console Approvals 
 
 func registerProposals(s *mcp.Server, c *Catalog, t *Tools, enabled bool) {
 	registerAction(s, c, &mcp.Tool{Name: "propose_alarm_action", InputSchema: proposalInputSchema(), Description: proposalNotice + " Propose acknowledging or clearing 1 to 100 alarms. Supply your own requestId idempotency key unchanged on retries; dryRun checks without storing."}, []string{coreauth.ScopeActAlarms}, ActionRisk{Impact: ImpactNormal, Reversible: false, Discloses: "stores a request for people to review, including alarm targets and the agent's rationale"}, enabled, t.ProposeAlarmAction)
-	registerAction(s, c, &mcp.Tool{Name: "get_proposal", InputSchema: proposalGetSchema(), Description: proposalNotice + " Read one proposal by token. area defaults to device-management; command-delivery requires act:commands. Follow your own executed command proposal through get_proposal(area: \"command-delivery\").resultRef (the command token)."}, nil, ActionRisk{Impact: ImpactNormal, Reversible: true, ReadOnly: true, Discloses: "reveals a proposal's targets, author and approval state"}, enabled, t.GetProposal)
+	registerAction(s, c, &mcp.Tool{Name: "get_proposal", InputSchema: proposalGetSchema(), Description: proposalNotice + " Read one proposal by token. area defaults to device-management; command-delivery requires act:commands, automation (intents) act:intents. Follow your own executed command proposal through get_proposal(area: \"command-delivery\").resultRef (the command token)."}, nil, ActionRisk{Impact: ImpactNormal, Reversible: true, ReadOnly: true, Discloses: "reveals a proposal's targets, author and approval state"}, enabled, t.GetProposal)
 	registerAction(s, c, &mcp.Tool{Name: "list_my_proposals", InputSchema: proposalListSchema(), Description: proposalNotice + " List your own proposals, paged and optionally filtered by state and kind."}, nil, ActionRisk{Impact: ImpactNormal, Reversible: true, ReadOnly: true, Discloses: "reveals your own proposals and their approval states a page at a time"}, enabled, t.ListMyProposals)
 }
 
@@ -48,6 +49,8 @@ type ProposalUntrusted struct {
 	Rationale    *Marked   `json:"rationale,omitempty" prov:"agent"`
 	Note         *Marked   `json:"note,omitempty" prov:"operator"`
 	Name         *Marked   `json:"name,omitempty" prov:"agent"`
+	Description  *Marked   `json:"description,omitempty" prov:"agent"`
+	Spec         *Marked   `json:"spec,omitempty" prov:"agent"`
 	Change       *Marked   `json:"change,omitempty" prov:"agent"`
 	OtherTargets []*Marked `json:"otherTargets,omitempty" prov:"device-reported"`
 }
@@ -80,18 +83,20 @@ type Proposal struct {
 	DecidedAt         *string             `json:"decidedAt,omitempty" prov:"platform"`
 	DecidedBy         *string             `json:"decidedBy,omitempty" prov:"id"`
 	BulkChange        *ProposedBulkChange `json:"bulkChange,omitempty"`
+	Intent            *ProposedIntent     `json:"intent,omitempty"`
 	Untrusted         *ProposalUntrusted  `json:"untrusted,omitempty"`
 }
 type proposalResponse struct {
 	Proposal
-	DeviceToken   string              `json:"deviceToken"`
-	Command       string              `json:"command"`
-	Payload       string              `json:"payload"`
-	CommandCutoff *string             `json:"commandCutoff"`
-	ResultRef     *string             `json:"resultRef"`
-	Rationale     string              `json:"rationale"`
-	Note          string              `json:"note"`
-	Bulk          *bulkChangeResponse `json:"bulkChange"`
+	DeviceToken   string                  `json:"deviceToken"`
+	Command       string                  `json:"command"`
+	Payload       string                  `json:"payload"`
+	CommandCutoff *string                 `json:"commandCutoff"`
+	ResultRef     *string                 `json:"resultRef"`
+	Rationale     string                  `json:"rationale"`
+	Note          string                  `json:"note"`
+	Bulk          *bulkChangeResponse     `json:"bulkChange"`
+	Intent        *proposedIntentResponse `json:"intent"`
 }
 
 func (p proposalResponse) output() Proposal {
@@ -221,6 +226,48 @@ func (t *Tools) ProposeAlarmAction(ctx context.Context, req *mcp.CallToolRequest
 	return provenanceResult(out), out, nil
 }
 
+// proposalLedger is one area's ledger, as the two proposal reads use it.
+type proposalLedger struct {
+	area      string
+	get, list document
+	kinds     []string
+	output    func(proposalResponse) Proposal
+}
+
+// proposalLedgerFor chooses the ledger of area and returns the caller's token for it. Only
+// device-management's is readable with any act scope: the others need their own.
+func proposalLedgerFor(req *mcp.CallToolRequest, area string) (proposalLedger, string, error) {
+	var ledger proposalLedger
+	var scopes []string
+	switch area {
+	case "", "device-management":
+		ledger = proposalLedger{area: "device-management", get: getProposalQuery, list: listMyProposalsQuery,
+			kinds: []string{"ALARM_ACK", "ALARM_CLEAR", "BULK_CHANGE"}, output: proposalResponse.output}
+		if carriesActScope(req.Extra, []string{coreauth.ScopeActBulkChanges}) {
+			ledger.get, ledger.list = getBulkProposalQuery, listMyBulkProposalsQuery
+		}
+	case "command-delivery":
+		scopes = []string{coreauth.ScopeActCommands}
+		ledger = proposalLedger{area: area, get: getCommandProposalQuery, list: listMyCommandProposalsQuery,
+			kinds: []string{"COMMAND_SEND"}, output: proposalResponse.commandOutput}
+	case "automation":
+		scopes = []string{coreauth.ScopeActIntents}
+		ledger = proposalLedger{area: area, get: getIntentProposalQuery, list: listMyIntentProposalsQuery,
+			kinds: []string{"INTENT_PUBLISH"}, output: proposalResponse.intentOutput}
+	default:
+		return ledger, "", invalidProposalInput("area must be device-management, command-delivery or automation")
+	}
+	token, err := proposalCaller(req, scopes)
+	return ledger, token, err
+}
+
+func (t *Tools) queryProposals(ctx context.Context, ledger proposalLedger, doc document, token string, variables map[string]any, out any) error {
+	if ledger.area == "automation" { // an optional area: say so when it is not enabled
+		return t.queryAutomation(ctx, doc, token, variables, out)
+	}
+	return t.gql.Query(ctx, doc, token, variables, out)
+}
+
 type GetProposalInput struct {
 	Area  string `json:"area,omitempty"`
 	Token string `json:"token"`
@@ -228,33 +275,20 @@ type GetProposalInput struct {
 
 func (t *Tools) GetProposal(ctx context.Context, req *mcp.CallToolRequest, in GetProposalInput) (*mcp.CallToolResult, Proposal, error) {
 	var out Proposal
-	command, err := proposalArea(in.Area)
-	if err != nil {
-		return nil, out, err
-	}
-	token, err := proposalReadCaller(req, command)
+	ledger, token, err := proposalLedgerFor(req, in.Area)
 	if err != nil {
 		return nil, out, err
 	}
 	var resp struct {
 		Proposal proposalResponse `json:"agentProposal"`
 	}
-	doc := getProposalQuery
-	if command {
-		doc = getCommandProposalQuery
-	} else if carriesActScope(req.Extra, []string{coreauth.ScopeActBulkChanges}) {
-		doc = getBulkProposalQuery
-	}
-	if err = t.gql.Query(ctx, doc, token, map[string]any{"token": in.Token}, &resp); err != nil {
+	if err = t.queryProposals(ctx, ledger, ledger.get, token, map[string]any{"token": in.Token}, &resp); err != nil {
 		return nil, out, err
 	}
 	if resp.Proposal.Token == "" || resp.Proposal.Token != in.Token {
 		return nil, out, invalidProposalInput("proposal response is unavailable or incomplete")
 	}
-	out = resp.Proposal.output()
-	if command {
-		out = resp.Proposal.commandOutput()
-	}
+	out = ledger.output(resp.Proposal)
 	return provenanceResult(out), out, nil
 }
 
@@ -272,11 +306,7 @@ type ListMyProposalsOutput struct {
 
 func (t *Tools) ListMyProposals(ctx context.Context, req *mcp.CallToolRequest, in ListMyProposalsInput) (*mcp.CallToolResult, ListMyProposalsOutput, error) {
 	out := ListMyProposalsOutput{Proposals: []Proposal{}}
-	command, err := proposalArea(in.Area)
-	if err != nil {
-		return nil, out, err
-	}
-	token, err := proposalReadCaller(req, command)
+	ledger, token, err := proposalLedgerFor(req, in.Area)
 	if err != nil {
 		return nil, out, err
 	}
@@ -290,7 +320,7 @@ func (t *Tools) ListMyProposals(ctx context.Context, req *mcp.CallToolRequest, i
 		}
 	}
 	if in.Kind != "" {
-		if command && in.Kind != "COMMAND_SEND" || !command && in.Kind != "ALARM_ACK" && in.Kind != "ALARM_CLEAR" && in.Kind != "BULK_CHANGE" {
+		if !slices.Contains(ledger.kinds, in.Kind) {
 			return nil, out, invalidProposalInput("invalid proposal kind")
 		}
 		criteria["kind"] = in.Kind
@@ -303,13 +333,7 @@ func (t *Tools) ListMyProposals(ctx context.Context, req *mcp.CallToolRequest, i
 			} `json:"pagination"`
 		} `json:"agentProposals"`
 	}
-	doc := listMyProposalsQuery
-	if command {
-		doc = listMyCommandProposalsQuery
-	} else if carriesActScope(req.Extra, []string{coreauth.ScopeActBulkChanges}) {
-		doc = listMyBulkProposalsQuery
-	}
-	if err = t.gql.Query(ctx, doc, token, map[string]any{"criteria": criteria}, &resp); err != nil {
+	if err = t.queryProposals(ctx, ledger, ledger.list, token, map[string]any{"criteria": criteria}, &resp); err != nil {
 		return nil, out, err
 	}
 	// Only an explicit array and count distinguish an empty page from a missing answer.
@@ -318,11 +342,7 @@ func (t *Tools) ListMyProposals(ctx context.Context, req *mcp.CallToolRequest, i
 	}
 	out.TotalRecords = *resp.Proposals.Pagination.TotalRecords
 	for _, p := range resp.Proposals.Results {
-		if command {
-			out.Proposals = append(out.Proposals, p.commandOutput())
-		} else {
-			out.Proposals = append(out.Proposals, p.output())
-		}
+		out.Proposals = append(out.Proposals, ledger.output(p))
 	}
 	return provenanceResult(out), out, nil
 }
@@ -341,6 +361,6 @@ func proposalListSchema() map[string]any {
 		"area":       proposalAreaSchema(),
 		"pageNumber": map[string]any{"type": "integer"}, "pageSize": map[string]any{"type": "integer"},
 		"state": map[string]any{"type": "string", "enum": []string{"PROPOSED", "EXECUTED", "REJECTED", "EXPIRED", "REFUSED", "CANCELLED", "KILLED"}},
-		"kind":  map[string]any{"type": "string", "enum": []string{"ALARM_ACK", "ALARM_CLEAR", "BULK_CHANGE", "COMMAND_SEND"}},
+		"kind":  map[string]any{"type": "string", "enum": []string{"ALARM_ACK", "ALARM_CLEAR", "BULK_CHANGE", "COMMAND_SEND", "INTENT_PUBLISH"}},
 	}}
 }

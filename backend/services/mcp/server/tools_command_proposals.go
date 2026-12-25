@@ -165,22 +165,6 @@ func (t *Tools) ProposeCommand(ctx context.Context, req *mcp.CallToolRequest, in
 	return provenanceResult(out), out, nil
 }
 
-func proposalArea(area string) (bool, error) {
-	switch area {
-	case "", "device-management":
-		return false, nil
-	case "command-delivery":
-		return true, nil
-	default:
-		return false, invalidProposalInput("area must be device-management or command-delivery")
-	}
-}
-func proposalReadCaller(req *mcp.CallToolRequest, command bool) (string, error) {
-	if command {
-		return proposalCaller(req, []string{coreauth.ScopeActCommands})
-	}
-	return proposalCaller(req, nil)
-}
 func (p proposalResponse) commandOutput() Proposal {
 	out := p.output()
 	out.Owner = &ProposalOwner{Area: "command-delivery", Token: p.Token}
@@ -212,7 +196,7 @@ func proposalGetSchema() map[string]any {
 	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"token"}, "properties": map[string]any{"token": map[string]any{"type": "string"}, "area": proposalAreaSchema()}}
 }
 func proposalAreaSchema() map[string]any {
-	return map[string]any{"type": "string", "enum": []string{"device-management", "command-delivery"}, "description": "Defaults to device-management; command-delivery requires act:commands."}
+	return map[string]any{"type": "string", "enum": []string{"device-management", "command-delivery", "automation"}, "description": "Defaults to device-management; command-delivery requires act:commands, automation requires act:intents."}
 }
 func commandProposalInputSchema() map[string]any {
 	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"deviceToken", "name", "requestId"}, "properties": map[string]any{
