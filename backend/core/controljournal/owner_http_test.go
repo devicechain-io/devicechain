@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/partition"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -223,6 +224,8 @@ func (s *watchProbe) Conn() *nats.Conn {
 }
 
 func TestOwnerTransportCompiledOff(t *testing.T) {
+	// Stop here on an enforced build: the watcher started below would panic and end the whole binary.
+	require.False(t, control.Enforced)
 	f := newOperationFixture(t)
 	f.p.instance, f.p.hello.PodName = f.op.Boot.Instance, f.op.Boot.PodName
 	key := bytes.Clone(f.p.key)

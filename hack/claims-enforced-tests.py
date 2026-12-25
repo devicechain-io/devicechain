@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LIST = ROOT / "hack" / "claims-enforced-tests.txt"
 MODULES = ("backend/core", "backend/services/command-delivery", "backend/services/device-management",
+           "backend/services/event-processing", "backend/services/lwm2m-ingest",
            "backend/services/event-sources", "backend/services/outbound-connectors",
            "backend/services/sparkplug-ingest", "backend/services/update-management",
            "backend/services/user-management")
@@ -105,7 +106,8 @@ def judge(module, output, listed):
         return ["no package result: examined nothing"]
 
     def listed_as(package, test):
-        return next((k for k in want if k[1] == test and (package.endswith("/" + k[0]) or k[0] == ".")), None)
+        root_package = package.rsplit("/", 1)[-1].startswith("dc-")
+        return next((k for k in want if k[1] == test and (package.endswith("/" + k[0]) or k[0] == "." and root_package)), None)
 
     for (package, test), action in sorted(results.items()):
         entry = listed_as(package, test)
@@ -140,7 +142,7 @@ def main(argv):
         self_test()
         return 0
     if len(argv) == 2 and argv[0] == "--twice":
-        print("true" if enforced() and argv[1] in MODULES else "false")
+        print("true" if argv[1] in MODULES and enforced() else "false")
         return 0
     listed = entries(LIST.read_text(encoding="utf-8"))
     if argv == ["--check"]:

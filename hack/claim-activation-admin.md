@@ -70,8 +70,11 @@ A request blocked only by routes that can be closed answers `CONFIRM_ROUTE_CLOSU
 | `HTTP_PULL` | devices cannot pull commands over HTTP, and their acknowledgements are refused |
 | `DESIRED_CONFIGURATION` | desired configuration is not pushed to devices |
 | `MQTT5` | MQTT 5 device connections stop |
+| `OTA` | firmware updates and downloads are refused |
 
 `CLOSING_ROUTES` means a route is still draining: repeat the same request. A device type on the `HTTP_PULL` command channel, or a command history that does not show that no outside transport holds a command, refuses the closure (`ROUTE_CLOSURE_REFUSED`). To withdraw at any point, send `returnTenantControlToShadow`; it reopens every route a request closed. `tenantControlActivation` names routes still closed, also when no request is running. If a reopening fails, repeat the same return.
+
+`OTA` closes only when no update is unfinished and no download is open. It reopens only in SHADOW: a tenant whose requested mode is `INHERIT` must first be set to `SHADOW` before a reopen.
 
 ## Return explicitly to SHADOW
 

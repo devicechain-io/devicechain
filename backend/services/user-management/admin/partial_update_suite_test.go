@@ -44,8 +44,8 @@ import (
 func newPartialUpdateService(t *testing.T, tables ...any) *Service {
 	t.Helper()
 	// A tenant read asks whether a deletion is recorded, whichever fields the family is about.
-	db := putest.NewSQLiteDB(t, append(tables, &iam.TenantPurge{})...)
-	return NewService(iam.NewStore(&rdb.RdbManager{Database: db}), 300*time.Second, 12*time.Hour, nil)
+	db := putest.NewSQLiteDB(t, append(tables, &iam.TenantPurge{}, &iam.AgentPolicy{})...)
+	return withCleanHandoff(NewService(iam.NewStore(&rdb.RdbManager{Database: db}), 300*time.Second, 12*time.Hour, nil))
 }
 
 // partialUpdateTenant is the tenant context the families run under.

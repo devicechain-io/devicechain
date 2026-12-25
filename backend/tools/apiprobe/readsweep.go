@@ -723,6 +723,7 @@ var sweepExemptions = map[string]string{
 		"correct behaviour. It is read by the enforcing services over a service token",
 	"device-management.controlAdmissionReadinessEvidence": "requires user-management's readiness evidence credential",
 	"command-delivery.controlAdmissionReadinessEvidence":  "requires user-management's readiness evidence credential",
+	"update-management.controlAdmissionReadinessEvidence": "requires user-management's readiness evidence credential",
 	"user-management.tenantControlAdmissionPolicy": "answers only command-delivery's and device-management's " +
 		"service tokens (tenant:read on the service plane), the two areas that enforce the policy, and " +
 		"refuses a user token, a tenant administrator's included; the policy rows are read back by the " +

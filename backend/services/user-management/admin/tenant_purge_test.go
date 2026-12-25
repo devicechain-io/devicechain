@@ -51,11 +51,11 @@ func newPurgeTestServiceDB(t *testing.T) (*Service, *gorm.DB) {
 	db := sqlitetest.OpenMemory(t, &gorm.Config{})
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
-	require.NoError(t, db.AutoMigrate(
+	require.NoError(t, db.AutoMigrate(&iam.AgentPolicy{},
 		&iam.TenantTier{}, &iam.Tenant{}, &iam.Role{}, &iam.Identity{}, &iam.Membership{},
 		&iam.TenantPurge{}, &iam.TenantPurgeStore{},
 		&iam.PartitionConfig{}, &iam.VPartitionAssignment{}, &iam.TenantVPartitionOverride{}))
-	s := NewService(iam.NewStore(&rdb.RdbManager{Database: db}), testSettle, testTokenHold, nil)
+	s := withCleanHandoff(NewService(iam.NewStore(&rdb.RdbManager{Database: db}), testSettle, testTokenHold, nil))
 	seedTiers(t, s)
 	return s, db
 }
@@ -206,9 +206,8 @@ func TestCreateTenantStillCollidesOnAnActiveToken(t *testing.T) {
 }
 
 func TestSetTenantEnabledRefusesADeletedTenant(t *testing.T) {
-	s, db := newPurgeTestServiceDB(t)
+	s, _ := newPurgeTestServiceDB(t)
 	ctx := context.Background()
-	require.NoError(t, db.AutoMigrate(&iam.AgentPolicy{}))
 	createTenant(t, s, "acme")
 	removed, err := s.DeleteTenant(ctx, "acme")
 	require.NoError(t, err)
@@ -235,7 +234,6 @@ func TestSetTenantEnabledRefusesATenantPurgedAfterLoad(t *testing.T) {
 				t.Run(fmt.Sprintf("reuse=%t/head=%t/enabled=%t", reuse, existingHead, enabled), func(t *testing.T) {
 					s, db := newPurgeTestServiceDB(t)
 					ctx := context.Background()
-					require.NoError(t, db.AutoMigrate(&iam.AgentPolicy{}))
 					createTenant(t, s, "acme")
 
 					var successor *iam.Tenant
@@ -757,7 +755,6 @@ func TestRestrictedCreateTenantRetriesSameBirth(t *testing.T) {
 	t.Setenv("DC_OWNER_DM_ACCOUNT", "dm")
 	t.Setenv("DC_OWNER_CD_ACCOUNT", "cd")
 	s, db := newPurgeTestServiceDB(t)
-	require.NoError(t, db.AutoMigrate(&iam.AgentPolicy{}))
 	require.NoError(t, schema.NewTenantCreationMigration().Migrate(db.WithContext(ctx)))
 	input := TenantInput{Name: "Acme", TierToken: iam.TierSilverToken, Config: map[string]any{"limit": float64(2)}}
 	var allocated string
