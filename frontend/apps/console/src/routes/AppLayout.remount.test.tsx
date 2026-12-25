@@ -30,9 +30,8 @@ vi.mock('@/components/ui/sidebar', () => ({
   SidebarSkipLink: () => null,
   SidebarTrigger: () => null,
 }));
-vi.mock('@/routes/AppSidebar', () => ({ AppSidebar: () => null, useVisibleNav: () => [], navLeaves: () => [] }));
+vi.mock('@/routes/AppSidebar', () => ({ AppSidebar: () => null, useVisibleNav: () => [], navLeaves: () => [], NAV: [] }));
 vi.mock('@/routes/TenantChip', () => ({ TenantChip: () => null }));
-vi.mock('@/routes/common', () => ({ BackLink: Pass }));
 vi.mock('@/components/ui/error-boundary', () => ({ ErrorBoundary: Pass }));
 vi.mock('@/components/RouteSuspense', () => ({ RouteSuspense: Pass }));
 

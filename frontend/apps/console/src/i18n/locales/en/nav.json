@@ -54,5 +54,6 @@
   "notificationChannels": "Notification channels",
   "alarmMaintenance": "Alarm maintenance",
   "eventHistory": "Event history",
-  "apiExplorer": "API explorer"
+  "apiExplorer": "API explorer",
+  "path": "Path"
 }

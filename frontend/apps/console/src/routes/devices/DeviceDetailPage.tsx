@@ -164,6 +164,7 @@ export default function DeviceDetailPage() {
 
   return (
     <PageShell
+      title={recordName(device)}
       banner="devices"
       bodyClassName={BODY_PADDING}
       header={<DeviceOverviewHeader

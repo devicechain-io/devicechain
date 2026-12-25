@@ -9,8 +9,7 @@ import { AdminSidebar } from '@/routes/admin/AdminSidebar';
 import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { RouteSuspense } from '@/components/RouteSuspense';
 import { SearchButton } from '@/components/console-search/SearchButton';
-import { BackLink } from '@/routes/common';
-import { TextTooltip } from '@/components/ui/tooltip';
+import { PageTitleContext, TopBarPath } from '@/components/ui/top-bar';
 import '@/routes/admin/catalog';
 
 // Each admin section maps to a catalog key (ADR-066) so the top bar localizes. Namespace-qualified:
@@ -25,14 +24,14 @@ export const PAGE_TITLES: { pattern: string; key: string }[] = [
   { pattern: '/admin/ai-providers', key: 'adminNav:adminAiProviders' },
   // Reached from the AI providers screen (not a sidebar entry); listed so its top-bar
   // title reads "AI packaging" rather than the generic "Admin". Not a detail route, so it
-  // gets no back-link.
+  // links to no list.
   { pattern: '/admin/ai-packaging', key: 'adminNav:adminAiPackaging' },
   { pattern: '/admin/audit', key: 'nav:audit' },
   { pattern: '/admin/settings', key: 'adminNav:adminSettings' },
 ];
 
 // The section the current admin route belongs to, and whether we're on a detail
-// page under it (/admin/<section>/<id…>). Drives the top-bar title and back-link.
+// page under it (/admin/<section>/<id…>). Drives the top-bar path.
 function adminSection(pathname: string): { key: string; base: string; isDetail: boolean } | null {
   const entry = PAGE_TITLES.find(({ pattern }) => matchPath({ path: pattern, end: false }, pathname));
   if (!entry) return null;
@@ -44,8 +43,7 @@ export default function AdminLayout() {
   const { pathname } = useLocation();
   const { t } = useTranslation('nav');
   const section = adminSection(pathname);
-  const [breadcrumb, setBreadcrumb] = useState<string>();
-  const title = breadcrumb ?? (section ? t(section.key) : t('adminNav:adminBadge'));
+  const [title, setTitle] = useState<string>();
 
   return (
     <SidebarProvider>
@@ -54,20 +52,13 @@ export default function AdminLayout() {
       <SidebarInset className="min-w-0">
         <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-4">
           <SidebarTrigger className="-ml-1 h-9 w-9" />
-          <TextTooltip text={breadcrumb}>
-            <span className="min-w-0 truncate text-base font-semibold text-foreground">{title}</span>
-          </TextTooltip>
-          {/* Navigation + context indicator on the right, mirroring AppLayout's
-              [back-link][tenant chip]: a detail page's back-link to its list, then the
-              "Admin" badge (the admin console's context marker, playing the tenant chip's
-              role). Kept out of the page header so navigation stays separate from the
-              entity's own actions. */}
+          <TopBarPath
+            list={t(section?.key ?? 'adminNav:adminBadge')}
+            to={section?.isDetail ? section.base : undefined}
+            record={section?.isDetail ? title : undefined}
+          />
+          {/* The "Admin" badge is the admin console's context marker, playing the tenant chip's role. */}
           <div className="ml-auto flex items-center gap-3">
-            {section?.isDetail && (
-              <div className="shrink-0">
-                <BackLink to={section.base}><span className="sr-only lg:not-sr-only">{t(section.key)}</span></BackLink>
-              </div>
-            )}
             <SearchButton pages={PAGE_TITLES.map(({ pattern, key }) => ({ href: pattern, labelKey: key }))} />
             <span className="rounded bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
               {t('adminNav:adminBadge')}
@@ -77,7 +68,7 @@ export default function AdminLayout() {
         <SidebarPage>
           <ErrorBoundary key={pathname}>
             <RouteSuspense>
-              <Outlet context={setBreadcrumb} />
+              <PageTitleContext value={setTitle}><Outlet /></PageTitleContext>
             </RouteSuspense>
           </ErrorBoundary>
         </SidebarPage>

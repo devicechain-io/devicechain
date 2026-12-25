@@ -4,15 +4,10 @@
 // Small shared helpers for the admin console pages (ADR-033). Kept deliberately
 // light — the admin console is a slim CRUD surface over the admin API.
 
-import {
-  useCallback,
-  useState,
-  type ReactNode,
-} from 'react';
-import { Link } from 'react-router-dom';
+import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { ArrowLeft, CheckCircle2, CircleSlash, Trash2 } from 'lucide-react';
+import { CheckCircle2, CircleSlash, Trash2 } from 'lucide-react';
 import { GraphQLRequestError } from '@devicechain/client';
 import { Badge } from '@/components/ui/badge';
 import { formatDate } from '@/lib/format';
@@ -107,16 +102,5 @@ export function dimensionLabel(t: TFunction, name: string, fallback: string): st
 
 export function dimensionUnit(t: TFunction, name: string, fallback: string): string {
   return DIMENSION_UNIT_KEY[name] ? t(DIMENSION_UNIT_KEY[name]) : fallback;
-}
-
-// BackLink is the small "← Section" link shown atop detail/new pages, returning
-// the user to the resource's list.
-export function BackLink({ to, children }: { to: string; children: ReactNode }) {
-  return (
-    <Link to={to} className="inline-flex min-h-8 min-w-7 items-center justify-center gap-1 text-sm text-muted-foreground hover:text-foreground max-sm:min-h-10 max-sm:min-w-10">
-      <ArrowLeft size={14} aria-hidden />
-      <span className="max-sm:sr-only">{children}</span>
-    </Link>
-  );
 }
 

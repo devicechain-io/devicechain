@@ -25,18 +25,16 @@ The tenant, tier, and AI-provider detail pages share one shape. Copy it for the 
   simply is the token (e.g. a role) title by the token and add no chip. Other identifying
   metadata (tier, enabled state, counts) sits *below* as badges/pills in the `description`
   slot, one row. The **`action`** slot holds only the entity's OWN actions (Enable/Disable,
-  Delete) — never the back link (see Back navigation). See
+  Delete) — never a way back (see the top bar below). See
   [`TierDetailPage.tsx`](src/routes/admin/tiers/TierDetailPage.tsx) and
   [`TenantDetailPage.tsx`](src/routes/admin/tenants/TenantDetailPage.tsx).
 
-- **Back navigation lives in the layout top bar, not the page header.** Both
+- **The top bar says where the page is, and is the way back.** Both
   [`AppLayout`](src/routes/AppLayout.tsx) and [`AdminLayout`](src/routes/admin/AdminLayout.tsx)
-  render a route-derived back-link on the RIGHT of the top bar — beside the context
-  indicator (the tenant chip; in admin, the "Admin" badge) — and set the top-bar title to
-  `<Singular> Detail` on a detail page. A detail page therefore passes **only its own
-  actions** to `PageShell`, never a `BackLink`: navigation ("leave this entity") stays
-  visually separate from acting on the entity, and every detail page gets a back-link for
-  free without wiring one.
+  draw a [`TopBarPath`](src/components/ui/top-bar.tsx): section, list, record. Section and list
+  come from the sidebar entry the address belongs to, the record from the `title` of the page's
+  `PageShell`, so a new page gets all of it by having a sidebar entry. The list is a link on a
+  detail page. A detail page passes **only its own actions** to `PageShell`, never a way back.
 
 - **Tabs.** The detail page owns the tabs; each tab wraps its content in its own
   [`SectionPanel`](src/components/ui/section-panel.tsx). The editing tabs share **one form

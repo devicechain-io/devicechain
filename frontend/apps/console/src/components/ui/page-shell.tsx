@@ -3,9 +3,10 @@
 
 import type { ReactNode } from 'react';
 import { cn } from '@/lib/utils';
+import { useAnnounceTitle } from './top-bar';
 
 export interface PageShellProps {
-  /** Page title displayed in the sticky header */
+  /** Page title in the sticky header. On a detail page also the end of the top bar's path. */
   title?: string;
   /**
    * Inline node rendered on the SAME line as the title, after it — the standard slot for
@@ -27,7 +28,7 @@ export interface PageShellProps {
    * and laid at low opacity. Only set for top-level categories, not sub-items.
    */
   banner?: string;
-  /** Fully custom header content (overrides title/description/action) */
+  /** Fully custom header content (overrides title/description/action). Pass `title` too: the top bar shows it. */
   header?: ReactNode;
   /** Sticky strip shown below the main header — e.g. tabs + context-specific controls */
   /** Search and filters, one row above the list. The header `action` slot is for actions only. */
@@ -54,6 +55,7 @@ export function PageShell({
   children,
 }: PageShellProps) {
   const hasHeader = header || title;
+  useAnnounceTitle(title);
 
   return (
     <div className="flex h-full min-w-0 flex-col">

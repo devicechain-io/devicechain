@@ -3,8 +3,7 @@
 
 import { AreaGate } from '@/components/AreaUnavailable';
 import { AREA } from '@/lib/capabilities';
-import { useEffect } from 'react';
-import { useNavigate, useOutletContext, useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { Ban, Power, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { PageShell } from '@/components/ui/page-shell';
@@ -50,11 +49,6 @@ function TenantDetail() {
 
   const tenant = tenants?.find((t) => t.token === token) ?? null;
   const name = tenantName(tenant ?? { token });
-  const setBreadcrumb = useOutletContext<((name?: string) => void) | null>();
-  useEffect(() => {
-    setBreadcrumb?.(name);
-    return () => setBreadcrumb?.(undefined);
-  }, [name, setBreadcrumb]);
 
   if (!tenant) return <PendingPage id={token} query={query} />;
 
