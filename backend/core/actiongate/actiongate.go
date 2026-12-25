@@ -153,6 +153,16 @@ func Refusal(code, msg string, forbidden bool) *Error {
 	return &Error{Code: code, msg: msg, err: wrap}
 }
 
+// CheckExpectedDigest refuses a submission that would store something other than what its dry
+// run showed. expected is the digest that dry run answered; nil asks for no comparison. An area
+// calls it on the form it is about to write, so there is no later read for a change to land in.
+func CheckExpectedDigest(expected *string, digest string) error {
+	if expected == nil || DigestEqual(*expected, digest) {
+		return nil
+	}
+	return Refusal(ReasonDependencyChanged, "this changed since it was checked; run the check again", false)
+}
+
 // ErrExecutionNotAvailable is retained for error-code compatibility.
 // Deprecated: approved ACK/CLEAR proposals execute on final human approval.
 var ErrExecutionNotAvailable = gateErr(CodeExecutionNotAvailable, nil,
