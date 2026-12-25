@@ -100,6 +100,26 @@ func (es *HttpEventSource) stopCertificateListener(ctx context.Context) error {
 	return server.Shutdown(ctx)
 }
 
+// refusesCertificates answers a request on the HTTPS device listener that presents no certificate,
+// or a chain no device may present, before it is charged to the tenant and before its body is read.
+func (es *HttpEventSource) refusesCertificates(w http.ResponseWriter, r *http.Request, tenant string) bool {
+	if es.certificates == nil || r.TLS == nil {
+		return false
+	}
+	var chain [][]byte
+	for _, c := range r.TLS.PeerCertificates {
+		chain = append(chain, c.Raw)
+	}
+	if x509trust.PresentedInBounds(chain) {
+		return false
+	}
+	if es.checks != nil {
+		es.checks.count(es.Id, tenant, "", RefusedCredential)
+	}
+	writeUnauthorized(w)
+	return true
+}
+
 // acceptCertificateEvent is the rest of an /events request on the HTTPS device listener, once it
 // is decoded and within its tenant's ceiling. Unlike a credential in a body, which the resolver
 // checks again, this check is the only one, so it FAILS CLOSED: no answer is a 503.
@@ -113,14 +133,11 @@ func (es *HttpEventSource) acceptCertificateEvent(w http.ResponseWriter, r *http
 		http.Error(w, "the body must name its device", http.StatusBadRequest)
 		return
 	}
-	verdict := credcheck.Rejected
-	if certs := r.TLS.PeerCertificates; len(certs) > 0 && len(certs) <= x509trust.MaxPresentedCerts {
-		var chain strings.Builder
-		for _, c := range certs {
-			_ = pem.Encode(&chain, &pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})
-		}
-		verdict = es.certificates.Verifier.Verify(r.Context(), tenant, credcheck.Presented{Device: event.Device, Id: chain.String()})
+	var chain strings.Builder
+	for _, c := range r.TLS.PeerCertificates {
+		_ = pem.Encode(&chain, &pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})
 	}
+	verdict := es.certificates.Verifier.Verify(r.Context(), tenant, credcheck.Presented{Device: event.Device, Id: chain.String()})
 	switch verdict {
 	case credcheck.Accepted:
 	case credcheck.Rejected:

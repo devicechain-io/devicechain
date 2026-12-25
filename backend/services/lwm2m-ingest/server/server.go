@@ -34,6 +34,7 @@ import (
 
 	"github.com/devicechain-io/dc-lwm2m-ingest/session"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/x509trust"
 	piondtls "github.com/pion/dtls/v3"
 	coapdtls "github.com/plgd-dev/go-coap/v3/dtls"
 	dtlsserver "github.com/plgd-dev/go-coap/v3/dtls/server"
@@ -225,7 +226,7 @@ func buildServerDTLSConfig(cfg Config, onAuthFailure func()) *piondtls.Config {
 		// at registration (registry.Handlers).
 		dtlsCfg.ClientAuth = piondtls.RequireAnyClientCert
 		dtlsCfg.VerifyPeerCertificate = func(certs [][]byte, _ [][]*x509.Certificate) error {
-			if len(certs) > 0 {
+			if x509trust.PresentedInBounds(certs) {
 				if _, ok := cfg.Certificates[fmt.Sprintf("%x", sha256.Sum256(certs[0]))]; ok {
 					return nil
 				}

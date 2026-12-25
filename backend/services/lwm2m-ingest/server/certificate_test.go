@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/x509trust"
 	piondtls "github.com/pion/dtls/v3"
 	coapdtls "github.com/plgd-dev/go-coap/v3/dtls"
 	"github.com/plgd-dev/go-coap/v3/message/codes"
@@ -85,6 +86,11 @@ func TestTheHandshakeRefusesACertificateThatIsNotTheDevices(t *testing.T) {
 	assert.False(t, served(dialCertificate(t, addr)), "no certificate")
 	stolen := tls.Certificate{Certificate: device.Certificate, PrivateKey: stranger.PrivateKey}
 	assert.False(t, served(dialCertificate(t, addr, stolen)), "a listed certificate without its key")
+	long := device
+	for len(long.Certificate) <= x509trust.MaxPresentedCerts {
+		long.Certificate = append(long.Certificate, stranger.Certificate[0])
+	}
+	assert.False(t, served(dialCertificate(t, addr, long)), "a chain longer than any device may present")
 	assert.True(t, served(dialCertificate(t, addr, device)), "the device itself still connects")
 }
 

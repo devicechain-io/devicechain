@@ -234,6 +234,10 @@ func (es *HttpEventSource) handleTracedEvent(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	if es.refusesCertificates(w, r, tenant) {
+		return
+	}
+
 	// 🔴 THE TENANT'S OWN CEILING IS CHECKED BEFORE THE SHARED BACKPRESSURE GATE, both its
 	// stages. A tenant over its ceiling is answered 429 whether or not the pipeline is
 	// refusing, and only a request within its tenant's ceiling can be answered the

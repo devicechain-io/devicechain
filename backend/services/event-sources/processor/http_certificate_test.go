@@ -23,6 +23,7 @@ import (
 
 	"github.com/devicechain-io/dc-event-sources/config"
 	"github.com/devicechain-io/dc-event-sources/credcheck"
+	"github.com/devicechain-io/dc-microservice/x509trust"
 	"github.com/stretchr/testify/require"
 )
 
@@ -169,4 +170,27 @@ func TestPlainListenerAssertsNothing(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, resp.StatusCode)
 	require.False(t, r.dec.event.BrokerAsserted)
 	require.Zero(t, r.owner.asked)
+}
+
+// Attack: anyone who reaches the address posts for a tenant without a certificate, or with a chain
+// no device may present, to use up that tenant's ceiling or have bodies read and chains asked about.
+func TestCertificateRequestIsRefusedBeforeItCostsAnything(t *testing.T) {
+	r := newCertRig(t)
+	charged := 0
+	r.es.allow = func(string, string, time.Time, bool, Origin) bool { charged++; return true }
+	long := r.mine
+	for len(long.Certificate) <= x509trust.MaxPresentedCerts {
+		long.Certificate = append(long.Certificate, r.mine.Certificate[0])
+	}
+	for name, certs := range map[string][]tls.Certificate{"none": nil, "too many": {long}} {
+		code, err := r.post(t, "not an event", certs...)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusUnauthorized, code, name)
+	}
+	require.Zero(t, charged)
+	require.Zero(t, r.owner.asked)
+	code, err := r.post(t, "not an event", r.mine)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusBadRequest, code)
+	require.Equal(t, 1, charged)
 }
