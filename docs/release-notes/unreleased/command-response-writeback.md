@@ -1,15 +1,15 @@
 ---
-section: before-upgrade
+section: whats-new
 ---
 
 ## en
 
-- **Lost command responses.** Updated command delivery pods verify the responding device and dispatch nonce before marking a command as failed. Responses without a nonce, and v1.18 responses whose nonce was cut off by truncation, remain visible in dead letters and leave the command unchanged. Until all v1.18 consumers stop, an old pod can still mark a later dispatch as failed using the command token alone.
+- **Lost command responses.** Before it marks a command as failed, command delivery now checks that the response belongs to the same device and the same dispatch. A response that lacks that proof stays visible in the dead letters and leaves the command unchanged.
 
 ## es
 
-- **Respuestas de comandos perdidas.** Los pods actualizados del servicio de entrega de comandos comprueban el dispositivo y el identificador único del envío antes de marcar un comando como fallido. Las respuestas sin identificador, y las de v1.18 cuyo identificador se perdió al truncarlas, quedan en la cola de mensajes no entregados sin modificar el comando. Mientras haya consumidores de v1.18, un pod antiguo aún puede marcar un envío posterior como fallido basándose solo en el token del comando.
+- **Respuestas de comandos perdidas.** Antes de marcar un comando como fallido, el servicio de entrega de comandos comprueba ahora que la respuesta corresponda al mismo dispositivo y al mismo envío. Una respuesta sin esa prueba queda visible en los mensajes fallidos y no modifica el comando.
 
 ## zh-CN
 
-- **丢失的命令响应。** 更新后的命令投递服务会先核对响应设备和本次下发的随机标识，再将命令标记为失败。缺少标识的响应，以及 v1.18 中因截断而丢失标识的响应，仍可在死信中查看，命令状态保持不变。在所有 v1.18 消费者停止运行之前，旧版 Pod 仍可能仅凭命令令牌将后续下发的命令标记为失败。
+- **丢失的命令响应。** 将命令标记为失败之前，命令投递服务现在会核对响应是否属于同一设备和同一次下发。无法证明这一点的响应会保留在死信中供查看，命令状态保持不变。

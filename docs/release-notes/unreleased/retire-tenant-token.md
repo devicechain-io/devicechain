@@ -1,15 +1,22 @@
 ---
 section: before-upgrade
+order: 45
 ---
 
 ## en
 
-- **Deletion permanently retires a tenant token.** Before upgrading, stop reusing tokens and update provisioning scripts. Changing capitalization alone does not give a new tenant a fresh token, and a new token can no longer differ from a live tenant's only in capitalization. Existing tenants are not affected. The display name can stay the same. The database enforces this for old and new pods once the migration commits. Check existing tenants against deletion history for earlier reuse and compare active tokens without regard to capitalization before upgrading. A delayed deletion or message can still reach those tenants. After a restore, reconcile token history before creating tenants.
+- **Deleting a tenant retires its token for good.** Stop reusing tokens of deleted tenants, and update provisioning scripts that do. A new token can no longer equal a deleted or live tenant's token, and a difference in capitalization alone does not count. The display name can stay the same, and existing tenants are not affected.
+  - Before you upgrade, compare your tenants with your deletion history. A tenant that was created with a reused token can still be reached by a delayed deletion or message of the earlier one. Also look for live tokens that differ only in capitalization.
+  - After a restore, reconcile the token history before you create tenants.
 
 ## es
 
-- **La eliminación retira para siempre el token del inquilino.** Antes de actualizar, deja de reutilizar tokens y adapta los scripts de aprovisionamiento. Cambiar solo las mayúsculas no basta para que un inquilino nuevo tenga un token sin usar, y un token nuevo tampoco puede diferir del de un inquilino activo solo en las mayúsculas. Los inquilinos existentes no se ven afectados. El nombre visible puede seguir siendo el mismo. Al confirmarse la migración, la base de datos aplica la regla a los pods antiguos y nuevos. Antes de actualizar, compara los inquilinos actuales con el historial de eliminaciones y busca tokens activos que solo difieran en mayúsculas. Si ya se reutilizó un token, una eliminación o un mensaje tardío todavía puede afectar a ese inquilino. Tras una restauración, concilia el historial de tokens antes de crear inquilinos.
+- **Eliminar un inquilino retira su token para siempre.** Deja de reutilizar los tokens de inquilinos eliminados y adapta los scripts de aprovisionamiento que lo hacen. Un token nuevo ya no puede coincidir con el de un inquilino eliminado o activo, y cambiar solo las mayúsculas no cuenta como diferencia. El nombre visible puede seguir siendo el mismo, y los inquilinos existentes no se ven afectados.
+  - Antes de actualizar, compara tus inquilinos con el historial de eliminaciones. A un inquilino creado con un token reutilizado todavía puede llegarle una eliminación o un mensaje tardío del anterior. Busca también tokens activos que solo difieran en las mayúsculas.
+  - Tras una restauración, concilia el historial de tokens antes de crear inquilinos.
 
 ## zh-CN
 
-- **租户删除后，其标识令牌永久停用。** 升级前请停止重用令牌并更新自动配置脚本。新租户必须使用其他令牌，仅更改大小写也不行；新令牌也不能与现有租户的令牌仅大小写不同。现有租户不受影响。显示名称可以相同。迁移提交后，数据库会对新旧 Pod 同时执行此规则。升级前请对照删除历史检查现有租户，并检查是否有仅大小写不同的现用令牌。已重用令牌的租户仍可能受到延迟删除请求或消息的影响。恢复备份后，请先核对并补齐令牌历史，再创建租户。
+- **删除租户后，其令牌永久停用。** 请停止重用已删除租户的令牌，并更新这样做的自动配置脚本。新令牌不能再与已删除或现有租户的令牌相同，仅大小写不同也不行。显示名称可以相同，现有租户不受影响。
+  - 升级前，请将现有租户与删除历史进行对照。使用重用令牌创建的租户，仍可能受到前一个租户的延迟删除请求或消息的影响。另请检查是否有仅大小写不同的现用令牌。
+  - 恢复备份后，请先核对并补齐令牌历史，再创建租户。

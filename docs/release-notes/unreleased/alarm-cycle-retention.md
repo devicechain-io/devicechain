@@ -1,15 +1,15 @@
 ---
-section: before-upgrade
+section: whats-new
 ---
 
 ## en
 
-- **Alarm history.** Device Management records new alarm cycles during rolling upgrades. It can recover only the latest cycle still stored for each existing alarm. It skips cleared rows with identical raise and clear times because a resolution may have arrived first. Earlier overwritten cycles cannot be recovered. By default, background cleanup removes cycle history more than 30 days after clearance. It keeps open cycles and leaves the operational alarm unchanged. Set `functionalAreas.device-management.config.alarmCycleRetentionDays` only in a subsequent Helm upgrade once all Device Management pods support the key.
+- **Alarm history.** Device Management now records each cycle of an alarm. For alarms from before the upgrade it can recover only the latest stored cycle, and it skips cleared ones with identical raise and clear times. Cycles are removed 30 days after they clear. Change that with `functionalAreas.device-management.config.alarmCycleRetentionDays`. Open cycles and the alarm itself are kept.
 
 ## es
 
-- **Historial de alarmas.** Durante las actualizaciones graduales, Device Management registra los nuevos ciclos de alarma. Solo puede recuperar el último ciclo que aún se conserva de cada alarma. Omite las alarmas resueltas cuyas horas de inicio y resolución coinciden, porque la resolución pudo llegar primero. Los ciclos anteriores sobrescritos no se pueden recuperar. De forma predeterminada, la limpieza en segundo plano elimina el historial de cada ciclo una vez transcurridos más de 30 días desde su resolución. Conserva los ciclos abiertos y deja intacta la alarma operativa. Configure `functionalAreas.device-management.config.alarmCycleRetentionDays` solo en una actualización posterior de Helm, cuando todos los pods de Device Management admitan la clave.
+- **Historial de alarmas.** Device Management registra ahora cada ciclo de una alarma. De las alarmas anteriores a la actualización solo puede recuperar el último ciclo almacenado, y omite las resueltas cuyas horas de inicio y resolución coinciden. Los ciclos se eliminan 30 días después de resolverse. Puedes cambiarlo con `functionalAreas.device-management.config.alarmCycleRetentionDays`. Los ciclos abiertos y la propia alarma se conservan.
 
 ## zh-CN
 
-- **告警历史记录。** 滚动升级期间，设备管理服务会记录新的告警周期。对于已有的告警，只能恢复仍保存在记录中的最近一个周期。如果告警的触发时间和解除时间相同，系统会跳过该记录，因为解除消息可能先到达。已被覆盖的早期周期无法恢复。默认情况下，后台清理任务会删除解除时间已超过 30 天的周期历史记录，保留未解除的周期，并且不会更改当前告警记录。请等所有设备管理 Pod 都支持 `functionalAreas.device-management.config.alarmCycleRetentionDays` 后，再在后续 Helm 升级中设置此项。
+- **告警历史记录。** 设备管理服务现在会记录告警的每个周期。对于升级之前的告警，只能恢复仍保存的最近一个周期，并会跳过触发时间与解除时间相同的已解除告警。周期会在解除 30 天后删除，可通过 `functionalAreas.device-management.config.alarmCycleRetentionDays` 更改。未解除的周期和告警本身会保留。
