@@ -329,4 +329,11 @@ func TestCommandGatewaysNamesEachChildsGateway(t *testing.T) {
 	got, err = api.CommandGateways(core.WithTenant(context.Background(), "other"), ask)
 	require.NoError(t, err)
 	require.Empty(t, got)
+
+	// GUARD: kills routing on a store alone. This agent does not take commands.
+	require.NoError(t, api.ApplyEdgeAgentStatus(ctx, "gw", ota.EdgeAgentStatus{Version: "2.1.0", StoreID: store}, time.Now().Add(time.Minute)))
+	got, err = api.CommandGateways(ctx, []string{"c1"})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Empty(t, got[0].StoreID)
 }

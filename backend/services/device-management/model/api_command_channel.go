@@ -215,7 +215,8 @@ func (api *Api) CommandGateways(ctx context.Context, deviceTokens []string) ([]C
 				byID[gateways[i].ID] = &gateways[i]
 			}
 			var agents []EdgeAgent
-			if err := api.RDB.DB(ctx).Select("device_id", "store_id").Where("device_id IN ?", chunk).Find(&agents).Error; err != nil {
+			if err := api.RDB.DB(ctx).Select("device_id", "store_id").
+				Where("device_id IN ? AND commands_enabled", chunk).Find(&agents).Error; err != nil {
 				return nil, err
 			}
 			for _, a := range agents {

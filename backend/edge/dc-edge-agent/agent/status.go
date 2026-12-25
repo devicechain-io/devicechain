@@ -65,13 +65,17 @@ func (a *Agent) statusLoop(ctx context.Context) {
 	}
 }
 
-func (a *Agent) reportStatus(connected bool) error {
+func (a *Agent) statusBody(connected bool) ([]byte, error) {
 	report, err := a.status()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	report.Agent.Connected = connected
-	body, err := json.Marshal(report)
+	return json.Marshal(report)
+}
+
+func (a *Agent) reportStatus(connected bool) error {
+	body, err := a.statusBody(connected)
 	if err != nil {
 		return err
 	}

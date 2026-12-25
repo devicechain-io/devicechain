@@ -28,8 +28,10 @@ func TestEdgeStatusDecodes(t *testing.T) {
 		"no start":         {`"startedAt":"2026-12-25T10:00:00Z",`, ``},
 		"reports too fast": {`"everySeconds":60`, `"everySeconds":1`},
 		"no store":         {`"storeId":"5f0c2a52-9a53-4a0e-8d0c-3a4f4b1f2c11",`, ``},
-		"negative":         {`"backlogEvents":12`, `"backlogEvents":-1`},
-		"update keys":      {`"v":1,`, `"v":1,"component":"agent",`},
+		"off with a store": {`"commandsEnabled":true,"waitingCommands":2,"storeId":"5f0c2a52-9a53-4a0e-8d0c-3a4f4b1f2c11"`,
+			`"commandsEnabled":false,"waitingCommands":2,"storeId":"x"`},
+		"negative":    {`"backlogEvents":12`, `"backlogEvents":-1`},
+		"update keys": {`"v":1,`, `"v":1,"component":"agent",`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			body := strings.Replace(edgeStatus, edit[0], edit[1], 1)

@@ -971,7 +971,7 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 		if _, err := model.SettleShadowPublish(claimCtx, cmd.ID, nonce, handoffErr, true); err != nil {
 			return errors.Join(handoffErr, err)
 		}
-		if err := cproc.Api.DeferClaim(tenantCtx, cmd.ID, nonce); err != nil {
+		if err := cproc.deferClaim(tenantCtx, cmd, nonce, route); err != nil {
 			incr(cproc.ClaimsStranded, 1)
 			return errors.Join(handoffErr, err)
 		}
@@ -1010,7 +1010,7 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 		if refused {
 			// No request entered the socket or a reconnect buffer. Even a
 			// burst of nudges during a restart must not exhaust the command.
-			if deferErr := cproc.Api.DeferClaim(tenantCtx, cmd.ID, nonce); deferErr != nil {
+			if deferErr := cproc.deferClaim(tenantCtx, cmd, nonce, route); deferErr != nil {
 				incr(cproc.ClaimsStranded, 1)
 				return errors.Join(err, deferErr)
 			}

@@ -28,7 +28,7 @@ type CommandGatewayDispatch struct {
 	StoreId     string
 	DeviceId    uint64
 	FirstSentAt time.Time
-	// Repeats counts how often this dispatch was sent again, and RepeatAt is when it is due
+	// Repeats counts how often this dispatch was claimed to be sent again, and RepeatAt is when it is due
 	// next, null when it is not repeated any more.
 	Repeats  int
 	RepeatAt *time.Time
@@ -216,13 +216,18 @@ func (api *Api) ClaimGatewayRepeat(ctx context.Context, d CommandGatewayDispatch
 	res := api.gatewayDispatchRows(ctx, d).Where("repeat_at <= ?", now).
 		Where("EXISTS (?)", api.startable(ctx, api.repeatable(ctx, now)).Select("1").
 			Where("id = ? AND dispatch_nonce = ?", d.CommandID, d.DispatchNonce)).
-		Updates(map[string]any{"repeats": d.Repeats + 1, "repeat_at": now.Add(wait)})
+		Updates(map[string]any{"repeats": gorm.Expr("repeats + 1"), "repeat_at": now.Add(wait)})
 	return res.RowsAffected == 1, res.Error
 }
 
-// ReturnGatewayRepeat gives back a claimed repeat that no gateway took: it is not counted.
-func (api *Api) ReturnGatewayRepeat(ctx context.Context, d CommandGatewayDispatch, at time.Time) error {
-	return api.gatewayDispatchRows(ctx, d).Updates(map[string]any{"repeats": d.Repeats, "repeat_at": at}).Error
+// TakeBackGatewayDispatch ends the repeats of a dispatch whose first publish reached nobody, so that
+// its command can be queued again. It answers false when a repeat was claimed: the gateway may have
+// that one. The repeat's claim and this write take turns on the row, and repeats only grows, so
+// exactly one of them wins.
+func (api *Api) TakeBackGatewayDispatch(ctx context.Context, id uint, nonce string) (bool, error) {
+	res := api.gatewayDispatchRows(ctx, CommandGatewayDispatch{CommandID: id, DispatchNonce: nonce}).
+		Where("repeats = 0").Update("repeat_at", nil)
+	return res.RowsAffected == 1, res.Error
 }
 
 // RescheduleGatewayRepeats sets when dispatches of one tenant are repeated next, nil for never.

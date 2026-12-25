@@ -65,6 +65,12 @@ type Uplink struct {
 	// this box; only then is the MQTT message acknowledged to the broker. Set before Run; nil
 	// leaves the uplink exactly as it was before the downlink existed.
 	onCommand func(child string, payload []byte) bool
+	// onLost is told that a connection ended, and report makes the agent's status report. Both are
+	// set with onCommand. storeSettle is how long the platform gets to apply this process's first
+	// report before the agent listens for commands.
+	onLost      func()
+	report      func(connected bool) ([]byte, error)
+	storeSettle time.Duration
 
 	// acceptsTopic is the MQTT topic the platform tells this gateway which events it durably
 	// accepted on; onAccept receives each acceptance's keys. Subscribed only when the agent
@@ -84,6 +90,9 @@ type Uplink struct {
 	mu     sync.RWMutex
 	client mqtt.Client
 }
+
+// storeSettleTime is much longer than the platform normally needs to apply a report.
+const storeSettleTime = 3 * time.Second
 
 // uplinkSubscribeTimeout bounds the notices SUBSCRIBE at connect.
 const uplinkSubscribeTimeout = 10 * time.Second
@@ -131,6 +140,7 @@ func NewUplink(cfg config.UplinkConfiguration, instanceId string, log *slog.Logg
 	}
 
 	return &Uplink{
+		storeSettle:    storeSettleTime,
 		broker:         broker,
 		instanceID:     instanceId,
 		tenant:         cfg.Tenant,
@@ -230,6 +240,7 @@ func (up *Uplink) clientOptions() *mqtt.ClientOptions {
 		// A command is acknowledged to the broker only once it is durable here, so paho must
 		// not acknowledge it when the handler returns.
 		opts.SetAutoAckDisabled(true)
+		opts.SetConnectionLostHandler(func(mqtt.Client, error) { up.onLost() })
 	}
 	return opts
 }
@@ -287,6 +298,10 @@ func (up *Uplink) connectOnce(ctx context.Context) error {
 		return fmt.Errorf("subscribe to gateway notices: %w (does the platform grant this gateway device its notices subject? the broker and the platform must both be upgraded before an agent uses the gateway uplink)", err)
 	}
 	if up.onCommand != nil {
+		if err := up.reportStore(ctx, client); err != nil {
+			client.Disconnect(0)
+			return fmt.Errorf("report the command store: %w", err)
+		}
 		// QoS 1 and confirmed, for the same reason as the notices: a refused subscription is
 		// reported by paho as success, and a gateway that cannot hear its commands would look
 		// healthy while every command to its children timed out.
@@ -319,6 +334,30 @@ func (up *Uplink) connectOnce(ctx context.Context) error {
 	if listening {
 		signalOne(up.listening)
 	}
+	return nil
+}
+
+// reportStore tells the platform which command store is here before the agent listens for commands.
+// Until it listens a command goes back to the platform's queue; after that, one still addressed to
+// another store would be refused here and end with its outcome unknown.
+func (up *Uplink) reportStore(ctx context.Context, client mqtt.Client) error {
+	body, err := up.report(false)
+	if err != nil {
+		return err
+	}
+	tok := client.Publish(up.reportsTopic(), 1, false, body)
+	if !tok.WaitTimeout(uplinkSubscribeTimeout) {
+		return errors.New("the platform did not take the status report in time")
+	}
+	if err := tok.Error(); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(up.storeSettle):
+	}
+	up.storeSettle = 0 // the store does not change while the process runs
 	return nil
 }
 

@@ -35,7 +35,7 @@ type gatewayStore interface {
 	GatewayConnected(ctx context.Context, gateway string, now time.Time) error
 	ReadyGatewayRepeats(ctx context.Context, due []model.CommandGatewayDispatch, now time.Time) ([]model.GatewayRepeat, error)
 	ClaimGatewayRepeat(ctx context.Context, d model.CommandGatewayDispatch, now time.Time) (bool, error)
-	ReturnGatewayRepeat(ctx context.Context, d model.CommandGatewayDispatch, at time.Time) error
+	TakeBackGatewayDispatch(ctx context.Context, id uint, nonce string) (bool, error)
 	RescheduleGatewayRepeats(ctx context.Context, ds []model.CommandGatewayDispatch, at *time.Time) error
 	MarkGatewayResponse(ctx context.Context, gateway, commandToken, child, dispatchNonce string,
 		success bool, reach model.Reach, payload, errMsg *string) (*model.Command, error)
@@ -86,6 +86,21 @@ func (cproc *CommandDeliveryProcessor) sendThroughGateway(ctx context.Context, c
 	return err
 }
 
+// deferClaim puts a claimed command back in the queue when its publish reached nobody. A command
+// that was meanwhile repeated to its gateway stays sent.
+func (cproc *CommandDeliveryProcessor) deferClaim(ctx context.Context, cmd *model.Command, nonce string, route routing) error {
+	if route.gateway != "" {
+		store, ok := cproc.Api.(gatewayStore)
+		if !ok {
+			return errors.New("nobody can say whether the gateway command was repeated")
+		}
+		if free, err := store.TakeBackGatewayDispatch(ctx, cmd.ID, nonce); err != nil || !free {
+			return err
+		}
+	}
+	return cproc.Api.DeferClaim(ctx, cmd.ID, nonce)
+}
+
 func (cproc *CommandDeliveryProcessor) countGatewaySend(err error, sent string) {
 	switch {
 	case err == nil:
@@ -100,6 +115,10 @@ func (cproc *CommandDeliveryProcessor) countGatewaySend(err error, sent string) 
 // gatewayRepeatLimit is how many commands one sweep repeats for one tenant. The rest are the
 // longest overdue next time.
 const gatewayRepeatLimit = 100
+
+// gatewayTenantBudget is how long one tenant's repeats may take before the next tenant's turn. The
+// ones left over stay the longest overdue and go first in the next sweep.
+var gatewayTenantBudget = 3 * time.Second
 
 // repeatGatewayCommands sends commands to their gateways again when no answer has come.
 //
@@ -146,9 +165,13 @@ func (cproc *CommandDeliveryProcessor) repeatTenantGatewayCommands(ctx context.C
 	var waiting []model.CommandGatewayDispatch
 	var failed error
 	silent := map[string]bool{}
-	for _, repeat := range ready {
+	started := time.Now()
+	for i, repeat := range ready {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if i > 0 && time.Since(started) >= gatewayTenantBudget {
+			break
 		}
 		gateway := repeat.Dispatch.Gateway
 		if silent[gateway] {
@@ -179,7 +202,7 @@ func (cproc *CommandDeliveryProcessor) repeatGatewayCommand(ctx context.Context,
 	}
 	to, same, err := cproc.gatewayNow(ctx, repeat.Command, d.Gateway)
 	if err != nil {
-		return false, err
+		return false, errors.Join(err, store.RescheduleGatewayRepeats(ctx, []model.CommandGatewayDispatch{d}, &later))
 	}
 	enforced, err := store.BrokerDispatchEnforced(ctx)
 	if err != nil {
@@ -195,7 +218,7 @@ func (cproc *CommandDeliveryProcessor) repeatGatewayCommand(ctx context.Context,
 	err = cproc.GatewayCommands.PublishGatewayCommand(ctx, d.TenantId, d.Gateway, repeat.Command.DeviceToken, body)
 	cproc.countGatewaySend(err, "repeated")
 	if errors.Is(err, messaging.ErrDevicePublishUnavailable) {
-		return false, store.ReturnGatewayRepeat(ctx, d, later)
+		return false, store.RescheduleGatewayRepeats(ctx, []model.CommandGatewayDispatch{d}, &later)
 	}
 	return err == nil, err
 }

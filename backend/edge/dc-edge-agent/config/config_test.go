@@ -215,6 +215,7 @@ func TestCommandsRejectsOutOfRangeSettings(t *testing.T) {
 		"inbox above the ceiling":   func(c *Configuration) { c.Commands.InboxMaxBytes = MaxCommandStreamBytes + 1 },
 		"responses below the floor": func(c *Configuration) { c.Commands.ResponsesMaxBytes = 1 },
 		"negative retry delay":      func(c *Configuration) { c.Commands.RetryDelaySeconds = -1 },
+		"no status report":          func(c *Configuration) { c.Status.Disabled = true },
 	}
 	for name, mutate := range cases {
 		c := validConfig()

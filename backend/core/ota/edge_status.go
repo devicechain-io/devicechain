@@ -73,7 +73,7 @@ func (r EdgeStatusReport) Validate() error {
 		return fmt.Errorf("ota: agent startedAt is required")
 	case a.EverySeconds < MinEdgeStatusSeconds || a.EverySeconds > MaxEdgeStatusSeconds:
 		return fmt.Errorf("ota: agent everySeconds must be from %d to %d", MinEdgeStatusSeconds, MaxEdgeStatusSeconds)
-	case a.CommandsEnabled != edgeStoreGrammar.MatchString(a.StoreID):
+	case a.CommandsEnabled && !edgeStoreGrammar.MatchString(a.StoreID), !a.CommandsEnabled && a.StoreID != "":
 		return fmt.Errorf("ota: an agent that takes commands, and no other, names its store by a UUID")
 	case min(a.BacklogEvents, a.BacklogBytes, a.DroppedEvents, a.WaitingCommands) < 0:
 		return fmt.Errorf("ota: agent counts must not be negative")

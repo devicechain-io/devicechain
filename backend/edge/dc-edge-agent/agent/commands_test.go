@@ -127,6 +127,7 @@ func (r *cmdRig) boot(adapter ChildAdapter, tweak func(*config.Configuration)) {
 	}
 	r.a = newAgent(r.t, cfg, func(a *Agent) {
 		a.cmdAckWaitOverride = 3 * time.Second
+		a.uplink.storeSettle = 0
 		if r.agentTweak != nil {
 			r.agentTweak(a)
 		}

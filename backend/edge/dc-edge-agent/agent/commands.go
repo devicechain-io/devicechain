@@ -25,8 +25,8 @@ package agent
 //     the child twice; a repeat with a newer nonce only changes which dispatch the eventual
 //     answer is addressed to.
 //  5. THE PLATFORM SAYS WHOSE IT IS. A command names the one store it was sent to, so no other
-//     agent acts on it, and the identity of its device. A command found in the inbox at start is
-//     handed over only after the platform has repeated it to this process.
+//     agent acts on it, and the identity of its device. It is handed over only shortly after the
+//     platform sent or repeated it to this process, on the same link; later it waits for a repeat.
 
 import (
 	"context"
@@ -49,10 +49,13 @@ import (
 )
 
 const (
-	cmdInboxStream      = "edge-command-inbox"
-	cmdResponsesStream  = "edge-command-responses"
-	cmdLedgerBucket     = "edge-command-ledger"
-	ledgerStoreKey      = "dc-edge-store"
+	cmdInboxStream     = "edge-command-inbox"
+	cmdResponsesStream = "edge-command-responses"
+	cmdLedgerBucket    = "edge-command-ledger"
+	ledgerStoreKey     = "dc-edge-store"
+	// cmdPermit is how long one message of the platform lets a command be handed over.
+	cmdPermit = 30 * time.Second
+
 	cmdInboxDurable     = "edge-cmd-delivery"
 	cmdResponsesDurable = "edge-cmd-responses"
 
@@ -215,10 +218,11 @@ type commandPlane struct {
 	// not in here was claimed by an earlier run that died mid-publish.
 	claims sync.Map
 
-	// What the platform has told THIS process: the commands it sent or repeated, and the newest
-	// identity of each child.
+	// What the platform has told THIS process: until when it vouches for each command it sent or
+	// repeated, and the newest identity of each child.
 	toldMu   sync.Mutex
-	told     map[string]bool
+	permit   time.Duration
+	told     map[string]time.Time
 	children map[string]uint64
 }
 
@@ -235,10 +239,17 @@ func (cp *commandPlane) setTold(token string, told bool) {
 	cp.toldMu.Lock()
 	defer cp.toldMu.Unlock()
 	if told {
-		cp.told[token] = true
+		cp.told[token] = time.Now().Add(cp.permit)
 	} else {
 		delete(cp.told, token)
 	}
+}
+
+// linkLost ends every permission: the platform cannot take one back any more.
+func (cp *commandPlane) linkLost() {
+	cp.toldMu.Lock()
+	defer cp.toldMu.Unlock()
+	clear(cp.told)
 }
 
 // standing says whether the platform still vouches for a stored command, and whether its child has
@@ -246,13 +257,13 @@ func (cp *commandPlane) setTold(token string, told bool) {
 func (cp *commandPlane) standing(token, child string, incarnation uint64) (told, replaced bool) {
 	cp.toldMu.Lock()
 	defer cp.toldMu.Unlock()
-	return cp.told[token], cp.children[child] > incarnation
+	return time.Now().Before(cp.told[token]), cp.children[child] > incarnation
 }
 
 // newCommandPlane builds the plane's configuration and counters. Everything that needs the
 // running server (the ledger, the consumers, the adapter) is attached later by startCommandPlane.
 func newCommandPlane(cc config.CommandsConfiguration) *commandPlane {
-	return &commandPlane{told: map[string]bool{}, children: map[string]uint64{}, maxAge: time.Duration(cc.MaxAgeSeconds) * time.Second,
+	return &commandPlane{permit: cmdPermit, told: map[string]time.Time{}, children: map[string]uint64{}, maxAge: time.Duration(cc.MaxAgeSeconds) * time.Second,
 		retryDelay: time.Duration(cc.RetryDelaySeconds) * time.Second}
 }
 
@@ -926,8 +937,9 @@ func (a *Agent) deliverCommand(ctx context.Context, m *nats.Msg) {
 		return
 	}
 	if !told {
-		// Stored before this process started. The device may have been deleted or moved since, so
-		// it waits for the platform's repeat, which comes soon after the agent connects.
+		// The platform has not spoken of it for a while, or not to this process. The device may have
+		// been deleted or moved since, so it waits for the platform's repeat, which comes soon after
+		// the agent connects.
 		_ = m.NakWithDelay(cp.retryDelay)
 		return
 	}

@@ -411,6 +411,9 @@ func (c *Configuration) Validate() error {
 	if err := c.Commands.validate(); err != nil {
 		return err
 	}
+	if c.Commands.Enabled && c.Status.Disabled {
+		return fmt.Errorf("commands.enabled needs the status report: the platform sends commands only to an agent that reports it takes them; remove status.disabled")
+	}
 	if c.Uplink.BrokerURL == "" {
 		return fmt.Errorf("uplink.brokerUrl is required")
 	}
