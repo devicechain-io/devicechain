@@ -28,7 +28,8 @@ func TestRelationalPurgeWaitsForOpenSendsBeforeItsFence(t *testing.T) {
 				planted_at timestamptz, completed_at timestamptz, PRIMARY KEY (token, epoch))`,
 			`CREATE TABLE "command-delivery".control_delivery_holds (tenant_id varchar PRIMARY KEY,
 				incarnation bigint, epoch bigint, binding_hash bytea, returned_epoch bigint)`,
-			`CREATE TABLE "command-delivery".command_dispatch_reservations (tenant_id varchar, command_id bigint, state text)`,
+			`CREATE TABLE "command-delivery".command_dispatch_reservations (tenant_id varchar, command_id bigint, state text,
+				attempt text DEFAULT '{}', start_before timestamptz DEFAULT now())`,
 			`INSERT INTO "command-delivery".command_dispatch_reservations VALUES ('acme', 4, 'UNKNOWN')`,
 		} {
 			require.NoError(t, db.Exec(stmt).Error)

@@ -56,6 +56,10 @@ type Producer struct {
 	KeyID    string
 }
 
+// ShadowBrokerWorkload is the holder of an ordinary broker send, which no
+// activation governs.
+const ShadowBrokerWorkload = "shadow-command-publisher"
+
 // Operation scopes a certificate to one message type and direction. DM
 // sends Intent and Decision to CD. CD returns Drained to DM. Holders send
 // ReserveRequest, Send, Settlement and Binding to CD, which alone issues

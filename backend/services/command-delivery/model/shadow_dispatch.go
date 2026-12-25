@@ -16,7 +16,7 @@ import (
 
 // The holder and transport of a SHADOW broker publish, which names no site.
 const (
-	shadowBrokerWorkload              = "shadow-command-publisher"
+	shadowBrokerWorkload              = h.ShadowBrokerWorkload
 	shadowBrokerTransport h.Transport = "nats"
 )
 

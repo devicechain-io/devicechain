@@ -197,3 +197,44 @@ func TestDeletionDrainFencedAndEarlierHoldsPG(t *testing.T) {
 	require.Equal(t, other[:], deletionHold(t, sys, "held").BindingHash)
 	require.Nil(t, deletionHold(t, sys, "freed").ReturnedEpoch)
 }
+
+// The process that sent died before it settled, so nothing else ends its row. Only an
+// old ordinary send in flight is ended: anything else still blocks the deletion.
+func TestDeletionEndsTheOrdinarySendsOfADeadProcessPG(t *testing.T) {
+	api, sys := deletionApi(t, "dcdeletiondead")
+	login := restrictedConnection(t, "dcdeletiondead", sys)
+	const old, enforced = "start_before = now() - interval '6 minutes'",
+		`, attempt = jsonb_set(attempt::jsonb, '{Holder,Workload}', '"mqtt-command-publisher"')::text`
+	for tenant, tc := range map[string]struct {
+		set  string
+		ends bool
+	}{
+		"dead":     {old, true},
+		"young":    {"start_before = now() - interval '4 minutes'", false},
+		"enforced": {old + enforced, false},
+		"unknown":  {old + ", state = 'UNKNOWN'", false},
+		"reserved": {old + ", state = 'RESERVED'", false},
+	} {
+		t.Run(tenant, func(t *testing.T) {
+			_, send := shadowClaim(t, api, tenant)
+			won, err := send()
+			require.NoError(t, err)
+			require.True(t, won)
+			require.NoError(t, sys.Exec("UPDATE command_dispatch_reservations SET "+tc.set+" WHERE tenant_id = ?", tenant).Error)
+			purge := func() error {
+				return login.Exec(`DELETE FROM "command-delivery".command_dispatch_reservations WHERE tenant_id = ?`, tenant).Error
+			}
+			require.ErrorContains(t, purge(), "DISPATCH_ATTEMPT_UNRESOLVED")
+			if !tc.ends {
+				require.ErrorIs(t, drainAs(login, tenant), cj.ErrSendsOpen)
+				require.ErrorContains(t, purge(), "DISPATCH_ATTEMPT_UNRESOLVED")
+				return
+			}
+			require.NoError(t, drainAs(login, tenant))
+			require.NoError(t, purge())
+			var left int64
+			require.NoError(t, sys.Model(&dispatchReservation{}).Where("tenant_id = ?", tenant).Count(&left).Error)
+			require.Zero(t, left)
+		})
+	}
+}
