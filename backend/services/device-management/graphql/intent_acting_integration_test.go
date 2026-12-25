@@ -6,6 +6,7 @@
 package graphql
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,11 +19,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// oneReviewer is user-management answering that the review's one voter still qualifies.
+type oneReviewer struct{ model.PrincipalStandingChecker }
+
+func (oneReviewer) ApproverIncarnation(context.Context, model.PrincipalSession, []string) (string, error) {
+	return "", nil
+}
+
+func (oneReviewer) PrincipalIncarnationStanding(_ context.Context, pairs []model.PrincipalIncarnation, _ []string) (map[model.PrincipalIncarnation]bool, error) {
+	out := map[model.PrincipalIncarnation]bool{}
+	for _, p := range pairs {
+		out[p] = true
+	}
+	return out, nil
+}
+
 // One wave over the real store: planned by the real statement, and each line classified again in its
 // own transaction. A device that left the group after the wave was planned is not changed.
 func TestAnActingIntentChangesOnlyCurrentMembersOnPostgres(t *testing.T) {
 	s := newSeamExec(t)
-	s.api.IntentActing = true
+	s.api.IntentActing, s.api.PrincipalStanding = true, oneReviewer{}
 	version, _ := s.fleet()
 	rows, _ := s.walk(target("quay", version), 10)
 	value := "41"
@@ -34,7 +50,8 @@ func TestAnActingIntentChangesOnlyCurrentMembersOnPostgres(t *testing.T) {
 	digest, err := intent.SpecDigest(spec)
 	require.NoError(t, err)
 	offer := model.IntentExecutionOffer{IntentID: 12, Epoch: 2, IntentToken: "dim-quay", Version: 1, ApprovalRound: 1, CompilerBuild: intent.CompilerBuild,
-		Spec: string(doc), SpecDigest: digest, ApprovalDigest: "sha256:" + strings.Repeat("a", 64), ExpiresAt: time.Now().Add(time.Hour)}
+		Spec: string(doc), SpecDigest: digest, ApprovalDigest: "sha256:" + strings.Repeat("a", 64), ExpiresAt: time.Now().Add(time.Hour),
+		Reviewers: []model.PrincipalIncarnation{{Principal: "rae", Incarnation: "i1"}}}
 	for _, row := range rows {
 		id, err := strconv.ParseInt(row.DeviceId, 10, 64)
 		require.NoError(t, err)
@@ -46,10 +63,9 @@ func TestAnActingIntentChangesOnlyCurrentMembersOnPostgres(t *testing.T) {
 	require.NoError(t, err)
 	person := auth.WithClaims(s.ctx, &auth.Claims{Username: "tester", Tenant: s.tenant, TokenType: auth.TokenTypeAccess, SessionID: "s1",
 		Amr: auth.AmrPasswordOTP(), MfaTime: jwt.NewNumericDate(time.Now())})
-	_, err = s.api.StartIntentExecution(person, "dim-quay", terms.TermsDigest, model.FleetApprover{Name: "tester", Session: "s1"})
+	started, err := s.api.StartIntentExecution(person, "dim-quay", terms.TermsDigest, model.FleetApprover{Name: "tester", Session: "s1"})
 	require.NoError(t, err)
-	code, err := s.api.RunIntentWave(s.ctx, model.IntentWaveRequest{IntentID: 12, Epoch: 2, IntentToken: "dim-quay", Version: 1, ApprovalRound: 1,
-		SpecDigest: digest, ApprovalDigest: offer.ApprovalDigest, Standing: true})
+	code, err := s.api.RunIntentWave(s.ctx, started.Permit.ID, "")
 	require.NoError(t, err)
 	require.Empty(t, code)
 
@@ -62,7 +78,7 @@ func TestAnActingIntentChangesOnlyCurrentMembersOnPostgres(t *testing.T) {
 	require.NoError(t, err)
 	db := s.api.RDB.DB(s.ctx)
 	var op model.FleetOperation
-	require.NoError(t, db.Where("token = ?", row.LastWaveToken).Take(&op).Error)
+	require.NoError(t, db.Where("token = ?", row.Permit.LastWaveToken).Take(&op).Error)
 	var lines []model.FleetOperationLine
 	require.NoError(t, db.Where("operation_id = ?", op.ID).Order("ordinal").Find(&lines).Error)
 	got := map[string]model.FleetPostResult{}

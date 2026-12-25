@@ -100,7 +100,14 @@ func TestTheSeamAnswersOnlyTheAutomationService(t *testing.T) {
 				return err
 			},
 			"runIntentWave": func() error {
-				_, err := r.RunIntentWave(ctx, struct{ Input IntentWaveInput }{})
+				_, err := r.RunIntentWave(ctx, struct {
+					PermitId string
+					StopCode *string
+				}{PermitId: "1"})
+				return err
+			},
+			"intentPermits": func() error {
+				_, err := r.IntentPermits(ctx)
 				return err
 			},
 			"previewIntentBulkChange": func() error {

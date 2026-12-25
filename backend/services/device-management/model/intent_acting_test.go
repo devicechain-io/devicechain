@@ -42,6 +42,12 @@ func actingFixture(t *testing.T, n int) *actingEnv {
 	// driveFixture's own operation is not part of these tests.
 	_, err := d.api.AbortFleetOperation(d.ctx, "drv", alice.Name)
 	require.NoError(t, err)
+	return actingOn(t, d)
+}
+
+// actingOn lets an intent act on the devices of any fixture whose configuration key is k.
+func actingOn(t *testing.T, d *driveEnv) *actingEnv {
+	t.Helper()
 	d.api.IntentActing = true
 	d.api.PrincipalStanding = &reviewersFake{}
 	// The interval, dwell and expiry tests read one clock that they move.
@@ -120,7 +126,8 @@ func (e *actingEnv) another(letter string) {
 }
 
 func (e *actingEnv) person(mfa time.Time) context.Context {
-	return auth.WithClaims(e.ctx, &auth.Claims{Username: alice.Name, Tenant: "acme", TokenType: auth.TokenTypeAccess,
+	tenant, _ := core.TenantFromContext(e.ctx)
+	return auth.WithClaims(e.ctx, &auth.Claims{Username: alice.Name, Tenant: tenant, TokenType: auth.TokenTypeAccess,
 		SessionID: "s1", Amr: auth.AmrPasswordOTP(), MfaTime: jwt.NewNumericDate(mfa)})
 }
 
