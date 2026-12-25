@@ -158,13 +158,19 @@ type AbortTransport interface {
 }
 
 // Owners is the coordinator's owner transport. Registered reads CD's
-// registry under a WRITERS_IDLE read-back of the supplied proof.
+// registry under a WRITERS_IDLE read-back of the supplied proof. Claims reads
+// the claims that a return to SHADOW stops applying.
 type Owners struct {
 	Capabilities Capabilities
 	Abort        AbortTransport
 	Collect      Collect
 	Registered   func(context.Context, Census, cj.ActivationProof) ([]cj.ShadowBoot, error)
+	Claims       func(context.Context, Census, cj.ClaimsLook) (cj.ClaimsSeen, error)
+	Routes       RouteControls
 }
+
+// RouteControls asks one owner about its command routes.
+type RouteControls func(context.Context, Census, string, cj.RouteControl) ([]cj.RouteState, error)
 
 // BindBoots reconciles the staged registry with the independently live
 // census. A UID can have a dead predecessor as well as a live process.
@@ -215,6 +221,19 @@ func (c Census) ActivationBlockers(tenant string) []cj.ReadinessBlocker {
 	return c.RecoveryBlockers()
 }
 
+// RoundBlockers applies once the request is recorded. A stage stops command-delivery's verdict
+// refresh, so any waiting command's verdict lapses and cannot return before the round ends.
+// That command stays unsent until it has a verdict under the new policy.
+func (c Census) RoundBlockers(tenant string) []cj.ReadinessBlocker {
+	blockers := slices.DeleteFunc(c.ReadinessBlockers(tenant), func(b cj.ReadinessBlocker) bool {
+		return b.Area == cj.CommandDelivery && b.Code == "COMMAND_VERDICT_STALE"
+	})
+	if len(blockers) > 0 {
+		return blockers
+	}
+	return c.RecoveryBlockers()
+}
+
 // RecoveryBlockers also applies to returns and to finishing a committed round.
 // Store observations can lag the change being recovered. Never waive a failed
 // replica probe, including one from a pod that did not supply store evidence.
@@ -224,7 +243,7 @@ func (c Census) RecoveryBlockers() []cj.ReadinessBlocker {
 	}
 	for _, b := range c.Blockers {
 		switch b.Code {
-		case "POLICY_FLOOR_STALE", "PATH_OBSERVATION_MISSING", "CLAIM_FLOOR_STALE", "COMMAND_VERDICT_STALE":
+		case "POLICY_FLOOR_STALE", "PATH_OBSERVATION_MISSING", "CLAIM_FLOOR_STALE", "COMMAND_VERDICT_STALE", "WRITER_FLOOR_NOT_RAISED":
 			continue
 		default:
 			return []cj.ReadinessBlocker{b}
@@ -274,6 +293,18 @@ func (c Census) IssuerBlockers() []cj.ReadinessBlocker {
 	return blockers
 }
 
+// Serving leaves out the pods of this release that are only starting or leaving, so that one
+// restart does not stop the renewal for every tenant. Only a renewal pass uses it: everything
+// that signs new authority needs the whole inventory. A settling pod renews nothing itself.
+func (c Census) Serving() Census {
+	writers := make(map[string][]Writer, len(c.Writers))
+	for area, all := range c.Writers {
+		writers[area] = slices.DeleteFunc(slices.Clone(all), func(w Writer) bool { return w.Settling && !w.Self })
+	}
+	c.Writers = writers
+	return c
+}
+
 // Renewable reports whether a pass may renew releases on these writers. Each area
 // has a writer that proved its capabilities, and the only thing wrong with any other
 // is that it did not answer. The pass skips that one, and learns nothing from it.
@@ -294,7 +325,7 @@ func (c Census) Renewable() bool {
 // nobody qualified is knowledge too.
 func (c Census) Unanswered() bool {
 	for _, writers := range c.Writers {
-		if slices.ContainsFunc(writers, func(w Writer) bool { return !w.Trusted }) {
+		if slices.ContainsFunc(writers, func(w Writer) bool { return !w.Trusted && !w.Settling }) {
 			return false
 		}
 	}
@@ -313,7 +344,7 @@ type SilentWriter struct{ Area, Name, UID string }
 
 // Silence names the writers that gave no usable answer, and reports whether the census shows
 // anything else against participation: an answer that disqualifies a writer, or a pod that
-// nobody qualified. Silence alone can be a pod that is starting, so the caller waits for it to
+// nobody qualified. Silence alone can be a pod that is starting or leaving (Settling), so the caller waits for it to
 // last. A census without an inventory names nobody.
 func (c Census) Silence() (silent []SilentWriter, other bool) {
 	add := func(w SilentWriter) {
@@ -331,6 +362,10 @@ func (c Census) Silence() (silent []SilentWriter, other bool) {
 			}
 		}
 		for _, w := range c.Writers[area] {
+			if w.Settling && w.UID != "" {
+				add(SilentWriter{area, w.Name, w.UID})
+				continue
+			}
 			if !w.Trusted || !w.ExpectedArea || w.UID == "" || uids[w.UID] {
 				other = true
 			} else if net.ParseIP(w.IP) == nil {

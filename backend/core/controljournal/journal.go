@@ -186,10 +186,12 @@ type Journal struct {
 	policyNext   map[policyCapture]time.Time
 	policyWG     sync.WaitGroup
 
-	// readinessBusy and readinessNext admit one readiness evidence read at a
-	// time (admitReadiness).
-	readinessBusy atomic.Bool
-	readinessNext atomic.Int64
+	// These admit one readiness evidence read at a time (admitReadiness). The
+	// holder of the turn owns readinessNext.
+	readinessOnce   sync.Once
+	readinessTurn   chan struct{}
+	readinessQueued atomic.Int32
+	readinessNext   time.Time
 	// releaseCatalogUntil ends the use of the last clean guard inspection (CheckRelease).
 	releaseCatalogUntil atomic.Int64
 

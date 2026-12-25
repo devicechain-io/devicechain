@@ -27,6 +27,7 @@ import (
 	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type activationPostgres struct{ gorm.Dialector }
@@ -152,8 +153,9 @@ func cleanCensusFor(tenant string, incarnation uint) cr.Census {
 		Evidence: map[string]cj.ReadinessEvidence{
 			cj.DeviceManagement: {Tenant: tenant, Routes: []cj.RouteEvidence{
 				{Route: "HTTP_PULL", Excluded: true},
-				{Route: "MQTT5", Excluded: true}, {Route: "OTA", Excluded: true}, {Route: "DESIRED_CONFIGURATION", Excluded: true},
+				{Route: "MQTT5", Excluded: true}, {Route: "DESIRED_CONFIGURATION", Excluded: true},
 			}, Guard: cj.GuardArmed, CanEnforce: true, WriterProtocol: cj.WriterProtocol},
+			cj.UpdateManagement: {Tenant: tenant, Routes: []cj.RouteEvidence{{Route: "OTA", Excluded: true}}},
 			cj.CommandDelivery: {Tenant: tenant, Routes: []cj.RouteEvidence{
 				{Route: "LORAWAN", Excluded: true}, {Route: "LWM2M", Excluded: true}, {Route: "SPARKPLUG", Excluded: true},
 				{Route: "MARK_COMMAND_SENT", Excluded: true}, {Route: "CONFIRM_COMMAND_DISPATCH", Excluded: true},
@@ -256,7 +258,7 @@ func testCoordinator(s *Store) *Coordinator {
 	key := fixtureKeys(ed25519.NewKeyFromSeed(make([]byte, 32)))
 	c := s.Coordinator(func(ctx context.Context, tenant, _ string) cr.Census {
 		return currentCensus(ctx, s, tenant)
-	}, &cr.Owners{Collect: collectFixture(s, key), Registered: registeredFixture}, key, "worker")
+	}, &cr.Owners{Collect: collectFixture(s, key), Registered: registeredFixture, Claims: confirmedClaims(s)}, key, "worker")
 	c.canEnforce = true
 	// The coordinator now asks every tenant for its creation proof; the fixture tenants were
 	// born through the restricted path.
@@ -270,6 +272,21 @@ func testCoordinator(s *Store) *Coordinator {
 	c.capable = scannedCapabilities(c)
 	c.discovery = newDiscoveryFixture(c, s.db.Database)
 	return c
+}
+
+// confirmedClaims is a tenant without claims whose operator confirms every return at once.
+// The confirmation has tests of its own.
+func confirmedClaims(s *Store) func(context.Context, cr.Census, cj.ClaimsLook) (cj.ClaimsSeen, error) {
+	return func(ctx context.Context, _ cr.Census, q cj.ClaimsLook) (cj.ClaimsSeen, error) {
+		var row journalRequest
+		db := s.sys(ctx)
+		err := db.Where("tenant_id = ? AND finished_at IS NULL AND target = ?", q.Tenant, control.ModeShadow).Take(&row).Error
+		if err != nil {
+			return cj.ClaimsSeen{}, err
+		}
+		return cj.ClaimsSeen{}, db.Clauses(clause.OnConflict{DoNothing: true}).Create(&returnConfirmation{TenantId: row.TenantId, Incarnation: row.Incarnation,
+			RequestID: row.RequestID, Epoch: row.Epoch, Actor: "operator", Reason: "fixture", Incident: "fixture", CreatedAt: time.Now().UTC()}).Error
+	}
 }
 
 // scannedCapabilities answers from the scanner the test installs last, for
@@ -288,7 +305,7 @@ func requested(tenant string) ControlRequest {
 func coordinatorFixture(t *testing.T) (*Coordinator, ControlRequest) {
 	t.Helper()
 	s, _ := activationFixture(t)
-	require.NoError(t, s.sys(t.Context()).AutoMigrate(&journalRequest{}, &journalReceipt{}, &pendingReturn{}, &shadowReceipt{}, &deliveryRecovery{}))
+	require.NoError(t, s.sys(t.Context()).AutoMigrate(&journalRequest{}, &journalReceipt{}, &pendingReturn{}, &shadowReceipt{}, &deliveryRecovery{}, &returnConfirmation{}))
 	return testCoordinator(s), requested("acme")
 }
 

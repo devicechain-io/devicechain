@@ -37,20 +37,24 @@ func (c *Coordinator) liveStatus(ctx context.Context, key journalKey, census *cr
 	if err := c.pinCommitted(c.store.sys(ctx), release, &v); err != nil {
 		return nil, err
 	}
-	reason, err := deliveryLoss(v, release)
+	// Only the background review records a loss. A read makes the same judgement and
+	// remembers nothing. Where the review would ask again, the stored state stands.
+	judge := *c
+	if census == nil {
+		judge.losses = nil
+	} else {
+		*census = v
+	}
+	reason, err := judge.backgroundDeliveryLoss(ctx, v, release)
+	if census == nil && errors.Is(err, errActivationFenced) {
+		reason, err = "", nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	// Only the background renewal records a loss. A read reports it.
-	if census != nil {
-		*census = v
-		if reason, err = c.backgroundDeliveryLoss(ctx, v, release); err != nil {
+	if census != nil && reason != "" {
+		if err := c.fenceRelease(ctx, release, reason); err != nil {
 			return nil, err
-		}
-		if reason != "" {
-			if err := c.fenceRelease(ctx, release, reason); err != nil {
-				return nil, err
-			}
 		}
 	}
 	// A return, purge or concurrent fence may have won during discovery.
@@ -153,6 +157,16 @@ func (c *Coordinator) storedStatus(ctx context.Context, key journalKey, release 
 			}
 			if lost {
 				stopped = append(stopped, placementChangedBlocker)
+			}
+		}
+		if recovery == nil && !aborting && row.releasesClaims(policy) {
+			// Only device-management knows whether the claims changed since.
+			var confirmed int64
+			if err := row.confirmations(db).Count(&confirmed).Error; err != nil {
+				return err
+			}
+			if confirmed == 0 {
+				stopped = append(stopped, claimsUnconfirmedBlocker)
 			}
 		}
 		source := row

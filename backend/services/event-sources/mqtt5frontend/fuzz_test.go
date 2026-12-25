@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/nats-io/jwt/v2"
@@ -342,4 +343,8 @@ func FuzzListenerConnectionState(f *testing.F) {
 		require.Equal(t, published, s.Stats.Published0.Load())
 		require.Empty(t, socket.output.Bytes())
 	})
+}
+
+func (stateFuzzAuthorizer) DownlinkMode(context.Context, string) (control.Mode, error) {
+	return control.ModeShadow, nil
 }

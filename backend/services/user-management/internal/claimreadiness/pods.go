@@ -165,9 +165,14 @@ func classifyIssuerPods(instance, configSecret, self string, catalogue *releasec
 	return classifyWriters(instance, configSecret, self, catalogue, pods, false)
 }
 
+const censusSecretEnv = "DC_CLAIM_READINESS_CONFIG_SECRET"
+
+// CensusConfigured reports whether the chart turned the writer census on for this pod.
+func CensusConfigured() bool { return os.Getenv(censusSecretEnv) != "" }
+
 func clusterInventory(instance string, classify func(string, string, string, *releasecatalogue.Catalogue, []pod) map[string][]Writer) Inventory {
 	return func(ctx context.Context) (map[string][]Writer, error) {
-		configSecret := os.Getenv("DC_CLAIM_READINESS_CONFIG_SECRET")
+		configSecret := os.Getenv(censusSecretEnv)
 		if instance == "" || configSecret == "" {
 			return nil, errors.New("in-cluster claim writer inventory unavailable")
 		}
@@ -240,14 +245,16 @@ func listPods(ctx context.Context, client *http.Client, endpoint, token string) 
 // independently of the credential test, so an owner cannot leave the census by being relabelled
 // or by mounting its login under a name the census has not seen. Any other pod that holds the
 // shared credentials, or a Secret an owner pod reads its database user from, is a possible
-// writer, unless the catalogue attests it (attestPod): then it is a workload of the candidate
-// release that is not this area, and it is left out, so it is never probed and never issued
+// writer, unless the catalogue attests it (attestPod), or would but for its being settling
+// (accountPod): then it is a workload of the candidate release that is
+// not this area, and it is left out, so it is never probed and never issued
 // this area's evidence token.
 //
 // Only an owner the catalogue attests running the area's own image may supply the store
 // evidence (Trusted). Without a catalogue, the census cannot attest anything: owners are
 // trusted as they always were, and nothing is cleared. A catalogue that does not attest this
-// pod (self) as user-management is not this release's, and is treated as absent.
+// pod (self) as user-management is not this release's, and is treated as absent. A self that is
+// only settling keeps it, untrusted: its own restart says nothing about the other pods.
 //
 // user-management is listed too, for Census.IssuerBlockers. It is never probed. Its Trusted
 // means attested by the catalogue, so without one no user-management pod is trusted.
@@ -257,16 +264,18 @@ func classifyPods(instance, configSecret, self string, catalogue *releasecatalog
 
 func classifyWriters(instance, configSecret, self string, catalogue *releasecatalogue.Catalogue, pods []pod, requireReady bool) map[string][]Writer {
 	type assessed struct {
-		origins  map[string]bool
-		attested bool
+		origins            map[string]bool
+		attested, settling bool
 	}
 	assessments := make([]assessed, len(pods))
 	for i, p := range pods {
 		assessments[i].origins, assessments[i].attested = attestContainers(catalogue, p, requireReady)
+		_, accounted, _ := accountPod(catalogue, p)
+		assessments[i].settling = accounted && !assessments[i].attested
 	}
 	if catalogue != nil {
 		i := slices.IndexFunc(pods, func(p pod) bool { return self != "" && p.Metadata.UID == self })
-		if i < 0 || !assessments[i].attested || !assessments[i].origins[selfImage] {
+		if i < 0 || !assessments[i].attested && !assessments[i].settling || !assessments[i].origins[selfImage] {
 			catalogue = nil
 			for i := range assessments {
 				assessments[i] = assessed{origins: map[string]bool{}}
@@ -280,7 +289,8 @@ func classifyWriters(instance, configSecret, self string, catalogue *releasecata
 	shared := func(name string) bool {
 		return name != "" && (name == configSecret || name == configName || strings.HasPrefix(name, configName+"-mount-"))
 	}
-	for _, area := range []string{controljournal.DeviceManagement, controljournal.CommandDelivery, controljournal.UserManagement} {
+	for _, area := range []string{controljournal.DeviceManagement, controljournal.CommandDelivery, controljournal.UserManagement,
+		controljournal.UpdateManagement} {
 		owner := func(i int) bool {
 			p := pods[i]
 			if p.Metadata.Labels["devicechain.io/instance"] == instance && p.Metadata.Labels["devicechain.io/functional-area"] == area {
@@ -318,10 +328,10 @@ func classifyWriters(instance, configSecret, self string, catalogue *releasecata
 			if !isOwner && !sharesCredentials(p, func(name string) bool { return shared(name) || secrets[name] }) {
 				continue
 			}
-			if assessments[i].attested && !isOwner {
+			if (assessments[i].attested || assessments[i].settling) && !isOwner {
 				continue
 			}
-			writer := Writer{Name: p.Metadata.Name, UID: p.Metadata.UID, ExpectedArea: isOwner,
+			writer := Writer{Name: p.Metadata.Name, UID: p.Metadata.UID, ExpectedArea: isOwner, Settling: assessments[i].settling, Self: self != "" && p.Metadata.UID == self,
 				Trusted: isOwner && ((catalogue == nil && area != controljournal.UserManagement) ||
 					(assessments[i].attested && assessments[i].origins[area]))}
 			for _, status := range p.Status.ContainerStatuses {

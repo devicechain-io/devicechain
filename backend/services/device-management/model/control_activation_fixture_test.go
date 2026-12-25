@@ -120,6 +120,7 @@ func TestOwnerLostReleasedAnswer(t *testing.T) {
 	require.NoError(t, released(func(r *controljournal.OwnerOperation) {
 		r.Boot.ContainerID, r.Deadline = "restart", r.Deadline.Add(time.Minute)
 	}))
+	releaseForTest(t, e.api, e.ctx, op)
 	active, err := activationForTest(e)
 	require.NoError(t, err)
 	require.True(t, active.Verified)

@@ -1679,7 +1679,8 @@ func TestClaimsV20DMRouteSettleAgreesWithReadinessPostgres(t *testing.T) {
 	require.True(t, deviceRoutes(t, api, ctx)[RouteHTTPPull].Excluded)
 }
 
-// Device-management checks its own closures before each renewal. This build cannot close OTA.
+// Device-management checks its own closures before each renewal. Firmware updates are
+// update-management's route, so they are not among them.
 func TestReleaseCheckReadsTheDeviceClosuresPostgres(t *testing.T) {
 	api, ctx, tenant, sys, _ := routeExclusionPG(t)
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
@@ -1689,19 +1690,19 @@ func TestReleaseCheckReadsTheDeviceClosuresPostgres(t *testing.T) {
 		require.ErrorIs(t, err, controljournal.ErrOwnerProof)
 		require.True(t, strings.HasSuffix(err.Error(), "not excluded: "+want), "%v", err)
 	}
-	open("DESIRED_CONFIGURATION HTTP_PULL MQTT5 OTA")
+	open("DESIRED_CONFIGURATION HTTP_PULL MQTT5")
 	routes := []string{RouteHTTPPull, RouteMQTT5, RouteDesiredConfiguration}
 	for _, route := range routes {
 		_, err := api.CloseDeviceRoute(ctx, route, "ops", "retire")
 		require.NoError(t, err)
 	}
-	open("DESIRED_CONFIGURATION HTTP_PULL MQTT5 OTA")
+	open("DESIRED_CONFIGURATION HTTP_PULL MQTT5")
 	require.NoError(t, sys.Exec(`UPDATE "device-management".control_route_exclusions SET closing_at = closing_at - interval '1 hour' WHERE tenant_id = ?`, tenant).Error)
 	for _, route := range routes {
 		_, err := api.SettleDeviceRoute(ctx, route)
 		require.NoError(t, err)
 	}
-	open("OTA")
+	require.NoError(t, api.CheckRelease(ctx))
 	// Two user-management pods renew at once, each one tenant at a time.
 	const passes = 250
 	started := time.Now()
@@ -1720,10 +1721,10 @@ func TestReleaseCheckReadsTheDeviceClosuresPostgres(t *testing.T) {
 	// A pod that ignores the record puts a type back on the route.
 	require.NoError(t, sys.Exec(`INSERT INTO "device-management".device_types (tenant_id, token, command_channel, created_at, updated_at)
  VALUES (?, 'returned', ?, now(), now())`, tenant, CommandChannelHTTPPull).Error)
-	open("HTTP_PULL OTA")
+	open("HTTP_PULL")
 	other := core.WithTenant(t.Context(), tenant+"-other")
 	err := api.CheckRelease(other)
-	require.True(t, strings.HasSuffix(err.Error(), "not excluded: DESIRED_CONFIGURATION HTTP_PULL MQTT5 OTA"), "%v", err)
+	require.True(t, strings.HasSuffix(err.Error(), "not excluded: DESIRED_CONFIGURATION HTTP_PULL MQTT5"), "%v", err)
 }
 
 // A closure becomes a part of the route manifest only once older logins cannot write past it, and
@@ -1753,6 +1754,8 @@ func TestClaimsV20DMRouteComponentsPostgres(t *testing.T) {
 	// The raise and everything read under it are rolled back.
 	tx := sys.Begin()
 	defer tx.Rollback()
+	require.NoError(t, tx.Exec(`INSERT INTO "device-management".control_writer_generations (role_name, principal, protocol)
+ SELECT rolname, oid, ? FROM pg_roles WHERE rolname = session_user`, controljournal.WriterProtocol).Error)
 	require.NoError(t, tx.Exec(`LOCK TABLE "device-management".control_writer_admission IN ACCESS EXCLUSIVE MODE`).Error)
 	require.NoError(t, tx.Exec(`UPDATE "device-management".control_writer_admission SET minimum_protocol = 2 WHERE singleton`).Error)
 	require.Empty(t, parts(tx, tenant), "a floor below this protocol")
@@ -1771,7 +1774,6 @@ func TestClaimsV20DMRouteComponentsPostgres(t *testing.T) {
 	require.ElementsMatch(t, want, parts(tx, tenant))
 	require.Empty(t, parts(tx, tenant+"-peer"), "another tenant's closures are not this one's")
 
-	require.NoError(t, tx.Exec(`ALTER TABLE `+desiredObligationTable+` DISABLE TRIGGER ALL`).Error)
 	require.NoError(t, tx.Exec(`INSERT INTO `+desiredObligationTable+`
  (tenant_id, route, attempt_id, boot_id, placement_group, placement_epoch, erasure_epoch, device_token, revision, digest)
  VALUES (?, ?, 'late', 'old-pod', 0, 0, 0, 'unit', 1, ?)`, tenant, RouteDesiredConfiguration,

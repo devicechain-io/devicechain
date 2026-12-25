@@ -247,7 +247,7 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 	// Before COMMIT a build that can abort lets the drift through: its only
 	// exit is the signed ABORT decided (or resumed) below.
 	abortable := c.abort != nil && row.beforeCommit()
-	var held bool
+	var held, releasing bool
 	var vpartition int
 	if err := c.store.advanceActivation(ctx, row.key(), func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place activationPlace) error {
 		if !row.onPolicy(p) && !abortable {
@@ -262,6 +262,7 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 			return errors.Join(errActivationFenced, err)
 		}
 		vpartition = place.VPartition
+		releasing = row.releasesClaims(p)
 		return nil
 	}); err != nil {
 		return err
@@ -346,6 +347,12 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 			return c.decideAbort(ctx, row, generation, census, cj.UserManagement, "POLICY_CHANGED", true)
 		}
 	}
+	// Wait here for the operator, before a round is opened that would only expire.
+	if releasing && row.Phase == prepareActivation {
+		if err := c.requireConfirmed(ctx, row, census); err != nil {
+			return err
+		}
+	}
 	// A part that no longer stands gives no hash. It stops the round here
 	// without spending it, and one that came back changed starts a new one.
 	changed := old != nil && hash != nil && !bytes.Equal(old, hash)
@@ -353,7 +360,7 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 		return c.advance(ctx, row, generation, census, true)
 	}
 	if pre && row.Target == control.ModeEnforce {
-		if blockers := census.ActivationBlockers(row.TenantId); len(blockers) != 0 {
+		if blockers := census.RoundBlockers(row.TenantId); len(blockers) != 0 {
 			return fmt.Errorf("%w: %s: %s", errActivationFenced, blockers[0].Code, blockers[0].Subject)
 		}
 	}
@@ -487,6 +494,19 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 			return err
 		}
 	}
+	// A claim placed before device-management staged is not one the operator
+	// saw. From STAGED on it refuses every change of a claim.
+	if releasing && row.Phase == prepareActivation {
+		if err := c.requireConfirmed(ctx, row, census); err != nil {
+			return err
+		}
+	}
+	// COMMIT ends the claims' effect. Read once more what it ends.
+	if releasing && row.Phase == quiesceActivation {
+		if err := c.requireConfirmed(ctx, row, census); err != nil {
+			return err
+		}
+	}
 	return c.advance(ctx, row, generation, census, false)
 }
 
@@ -496,6 +516,10 @@ func (c *Coordinator) advance(ctx context.Context, row journalRequest, generatio
 		var err error
 		lifts, err = c.liftDelivery(ctx, row, generation, census)
 		if err != nil {
+			return err
+		}
+		// Before COMPLETE, so a failed reopening is tried again.
+		if err := c.reopenRoutes(ctx, row.TenantId, row.Actor, row.RequestID, row.Reason, row.Revision); err != nil {
 			return err
 		}
 	}
@@ -558,7 +582,7 @@ func (c *Coordinator) advance(ctx context.Context, row journalRequest, generatio
 					return err
 				}
 			case quiesceActivation:
-				if !set.complete(drainActivation, census) || (row.Target == control.ModeEnforce && len(census.ActivationBlockers(row.TenantId)) != 0) {
+				if !set.complete(drainActivation, census) || (row.Target == control.ModeEnforce && len(census.RoundBlockers(row.TenantId)) != 0) {
 					return errActivationFenced
 				}
 				// The policy trigger requires this transaction's matching COMMIT.

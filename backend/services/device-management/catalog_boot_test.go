@@ -23,6 +23,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-device-management/processor"
 	dmtest "github.com/devicechain-io/dc-device-management/test"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -104,6 +105,7 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 	prevControlClaimSweep := ControlClaimSweep
 	prevReplacementRecovery := ReplacementRecovery
 	prevFloorWriter, prevFloorStop := controlFloorWriter, stopControlFloorRelay
+	prevOwner, prevOwnerTransport := ownerProcess, ownerTransport
 	prevPeers := servicePeers
 	prevPin := IssuerPin
 	prevKill, prevAccounting, prevAccountant, prevSharding := AgentKillConsumer, DecodeAccounting, DecodeAccountant, stopStreamSharding
@@ -136,6 +138,7 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 		ControlClaimSweep = prevControlClaimSweep
 		ReplacementRecovery = prevReplacementRecovery
 		controlFloorWriter, stopControlFloorRelay = prevFloorWriter, prevFloorStop
+		ownerProcess, ownerTransport = prevOwner, prevOwnerTransport
 	})
 
 	issuer, err := nkeys.CreateAccount()
@@ -308,6 +311,10 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 	if failStage == "callout" {
 		t.Setenv(envCalloutIssuerSeed, "invalid-seed")
 	}
+	// afterMicroserviceInitialized, which this boot replaces, always builds these two. No pod
+	// identity is set, so neither starts anything.
+	ownerProcess = controljournal.NewOwner(Microservice, controljournal.DeviceManagement)
+	ownerTransport = controljournal.NewOwnerTransport(ownerProcess, Api)
 	t.Log("catalog boot: starting managers, consumers and callout")
 	err = afterMicroserviceStarted(ctx)
 	stopRelay = stopControlFloorRelay

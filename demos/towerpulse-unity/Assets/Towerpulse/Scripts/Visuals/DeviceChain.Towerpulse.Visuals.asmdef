@@ -12,6 +12,8 @@
         "DeviceChain.Demos.Core",
         "DeviceChain.Demos.Platform",
         "DeviceChain.Demos.DevicePlane",
+        "DeviceChain.Demos.Hud",
+        "DeviceChain.Demos.Hud.Model",
         "UnityEngine.UI"
     ],
     "includePlatforms": [],

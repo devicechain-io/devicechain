@@ -166,17 +166,17 @@ func TestCommandsOnTheWire(t *testing.T) {
 	// Aliased node metric: alias only, no name.
 	ref, err := c.sessions.LookupMetric(wireNodeT, "Setpoint")
 	require.NoError(t, err)
-	_, err = c.PublishMetric(context.Background(), ref, -2, nil)
+	_, err = publishMetric(c, context.Background(), ref, -2, nil)
 	require.NoError(t, err)
 	// Un-aliased node metric: name only.
 	ref, err = c.sessions.LookupMetric(wireNodeT, "Mode")
 	require.NoError(t, err)
-	_, err = c.PublishMetric(context.Background(), ref, "manual", nil)
+	_, err = publishMetric(c, context.Background(), ref, "manual", nil)
 	require.NoError(t, err)
 	// Aliased device metric on the DCMD topic.
 	ref, err = c.sessions.LookupMetric(wireDevT, "Run")
 	require.NoError(t, err)
-	_, err = c.PublishMetric(context.Background(), ref, true, nil)
+	_, err = publishMetric(c, context.Background(), ref, true, nil)
 	require.NoError(t, err)
 	// Rebirth: by name, even though this node aliases other metrics.
 	require.True(t, c.publishRebirth(wireNodeT.Group, wireNodeT.Node))
@@ -259,7 +259,7 @@ func TestPublishMetricAfterARebirthUsesTheNewAlias(t *testing.T) {
 		return err == nil && r.Alias == 12
 	}, 20*time.Second, 5*time.Millisecond)
 
-	used, err := c.PublishMetric(context.Background(), stale, 3, nil)
+	used, err := publishMetric(c, context.Background(), stale, 3, nil)
 	require.NoError(t, err)
 	require.NotNil(t, used.Alias)
 	assert.Equal(t, uint64(12), *used.Alias)
@@ -280,11 +280,11 @@ func TestRefusedValueIsNotPublished(t *testing.T) {
 
 	ref, err := c.sessions.LookupMetric(wireNodeT, "Setpoint")
 	require.NoError(t, err)
-	_, err = c.PublishMetric(context.Background(), ref, 300, nil) // 300 into the BIRTH-declared Int8
+	_, err = publishMetric(c, context.Background(), ref, 300, nil) // 300 into the BIRTH-declared Int8
 	require.ErrorIs(t, err, ErrValueRefused)
 
 	// Control: the same call with an in-range value does publish, so silence above is the refusal.
-	_, err = c.PublishMetric(context.Background(), ref, 100, nil)
+	_, err = publishMetric(c, context.Background(), ref, 100, nil)
 	require.NoError(t, err)
 	msgs := awaitMsgs(t, w, 1)
 	time.Sleep(300 * time.Millisecond)
@@ -299,7 +299,7 @@ func TestPublishMetricWithoutATable(t *testing.T) {
 	ref, err := c.sessions.LookupMetric(wireNodeT, "Setpoint")
 	require.NoError(t, err)
 	c.sessions.EndHostSession()
-	_, err = c.PublishMetric(context.Background(), ref, 1, nil)
+	_, err = publishMetric(c, context.Background(), ref, 1, nil)
 	assert.ErrorIs(t, err, ErrNotBorn, "the Host session's tables are gone: park and wait for the rebuild")
 }
 

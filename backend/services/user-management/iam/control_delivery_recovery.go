@@ -147,7 +147,7 @@ func (c *Coordinator) backgroundDeliveryLoss(ctx context.Context, v cr.Census, r
 }
 
 // lossWatch is what the reviews remember between passes. A review and a recovery pass can
-// both judge a loss, so they share it under a lock.
+// both judge a loss, so they share it under a lock. A status read has none (nil).
 type lossWatch struct {
 	clock         func() time.Time
 	mu            sync.Mutex
@@ -172,6 +172,9 @@ func (l *lossWatch) answered(writers map[string][]cr.Writer) {
 }
 
 func (l *lossWatch) unjudged(tenant, routes string) {
+	if l == nil {
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if routes == l.unknownRoutes {
@@ -190,6 +193,9 @@ const silenceLasts = 5 * time.Minute
 // the longest of them has been silent. A writer that answered, or that is another pod now,
 // starts again. The times are kept in memory: a restart of this process only delays a loss.
 func (l *lossWatch) silentSince(tenant string, silent []cr.SilentWriter) time.Duration {
+	if l == nil {
+		return 0
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	before := l.silence[tenant]

@@ -5,6 +5,7 @@ package graphql
 
 import (
 	"context"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"strings"
 	"testing"
 
@@ -30,6 +31,7 @@ func TestAShortMqttPasswordAnswersInvalidValueOnTheWire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	controltest.Tables(t, db)
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatal(err)
 	}

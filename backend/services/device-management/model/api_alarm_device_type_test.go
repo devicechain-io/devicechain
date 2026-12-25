@@ -33,6 +33,7 @@ func newAlarmTypeRig(t *testing.T) *alarmTypeRig {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	controlTables(t, db)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, db.AutoMigrate(&Alarm{}, &Device{}, &DeviceESIM{}, &DeviceType{}))
 	return &alarmTypeRig{api: NewApi(&rdb.RdbManager{Database: db}), db: db, devices: map[string]uint{}}

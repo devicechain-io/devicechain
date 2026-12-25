@@ -29,8 +29,8 @@ func newTestService(t *testing.T) *Service {
 	db := sqlitetest.OpenMemory(t, &gorm.Config{})
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
-	require.NoError(t, db.AutoMigrate(&iam.TenantTier{}, &iam.Tenant{}))
-	return NewService(iam.NewStore(&rdb.RdbManager{Database: db}), testSettle, testTokenHold, nil)
+	require.NoError(t, db.AutoMigrate(&iam.TenantTier{}, &iam.Tenant{}, &iam.TenantPurge{}, &iam.AgentPolicy{}))
+	return withCleanHandoff(NewService(iam.NewStore(&rdb.RdbManager{Database: db}), testSettle, testTokenHold, nil))
 }
 
 // seedTiers installs the gold/silver/bronze vocabulary the migration seeds.

@@ -4,9 +4,11 @@
 package graphql
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	gql "github.com/graph-gophers/graphql-go"
@@ -29,6 +31,11 @@ func TestControlAdmissionReadinessProbeIsBoundToCommandDelivery(t *testing.T) {
 	require.ErrorIs(t, refused.Errors[0].ResolverError, auth.ErrForbidden)
 	allowed := probe(controljournal.CommandDelivery)
 	require.Empty(t, allowed.Errors)
-	require.JSONEq(t, `{"controlAdmissionReadinessEvidence":{"tenant":"acme","writerUID":"cd-writer",
-		"writerProtocol":3,"canEnforce":false,"transports":[]}}`, string(allowed.Data))
+	// A build that enforces says so, and names the transport it can fence.
+	transports := "[]"
+	if control.Enforced {
+		transports = `["mqtt"]`
+	}
+	require.JSONEq(t, fmt.Sprintf(`{"controlAdmissionReadinessEvidence":{"tenant":"acme","writerUID":"cd-writer",
+		"writerProtocol":3,"canEnforce":%t,"transports":%s}}`, control.Enforced, transports), string(allowed.Data))
 }

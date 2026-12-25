@@ -62,6 +62,11 @@ namespace DeviceChain.Towerpulse.Story
         public bool Terminal { get { return Outcome != CardOutcome.InFlight; } }
 
         public bool Has(CardStage s) { return has[(int)s]; }
+
+        readonly Dictionary<string, double> platformSaid = new Dictionary<string, double>(StringComparer.Ordinal);
+
+        /// <summary>True when the PLATFORM (not the device, not a preview) reported this status word for the command; <paramref name="at"/> is the model time it first did.</summary>
+        public bool PlatformSaid(string status, out double at) { return platformSaid.TryGetValue(status ?? "", out at); }
         public FactSource SourceOf(CardStage s) { return source[(int)s]; }
         public double AtS(CardStage s) { return at[(int)s]; }
 
@@ -86,6 +91,9 @@ namespace DeviceChain.Towerpulse.Story
         /// <summary>The platform's status word for the command, as it spells it. Words that are not understood change nothing.</summary>
         public void ApplyPlatformStatus(string raw, double when, FactSource src = FactSource.Platform)
         {
+            // what the platform itself said, kept apart from the merged stages: the device's own word can reach a stage first, and a story row that
+            // claims the platform's record must wait for the platform
+            if (src == FactSource.Platform && !string.IsNullOrEmpty(raw) && !platformSaid.ContainsKey(raw)) platformSaid[raw] = when;
             switch (raw)
             {
                 case "QUEUED":

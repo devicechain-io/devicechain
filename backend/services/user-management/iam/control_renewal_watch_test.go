@@ -92,3 +92,23 @@ func TestARenewalAnswerEndsASilence(t *testing.T) {
 		})
 	}
 }
+
+// One pod of the release restarts. The others keep every tenant's release alive, and the pass
+// sends nothing to that pod.
+func TestARestartingPodDoesNotStopTheRenewal(t *testing.T) {
+	c, _, _ := abortFixture(t, 6)
+	c.capable = func(context.Context, string, ...string) cr.Census {
+		v := cleanCensus()
+		v.Writers[cj.CommandDelivery][1].Trusted, v.Writers[cj.CommandDelivery][1].Settling = false, true
+		v.Blockers = []cj.ReadinessBlocker{{Area: cj.CommandDelivery, Code: "WRITER_UNVERIFIED", Subject: "two"}}
+		return v
+	}
+	p := &recordedPass{}
+	require.NoError(t, c.RenewReleased(t.Context(), func(_ context.Context, writers map[string][]cr.Writer, _ int) ReleasePass {
+		require.Len(t, writers[cj.DeviceManagement], 1)
+		require.Len(t, writers[cj.CommandDelivery], 1)
+		require.Equal(t, "one", writers[cj.CommandDelivery][0].Name)
+		return p
+	}))
+	require.Len(t, p.sent, 1)
+}

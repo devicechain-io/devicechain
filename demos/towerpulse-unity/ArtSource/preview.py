@@ -11,7 +11,7 @@ east facades away, tints the zones by a made-up temperature (the hot zone is Tow
 people and lights the scene as dusk. Writes <shot>.png into --out (default ./out), which git ignores.
 
 This is a look check for the art, not the Unity scene: the tint here is one colour ramp and the
-light is Cycles'. What it does prove is that the committed models import, line up, and read.
+light is Cycles', and the scenery (trees, cars, neighbours) is left out. What it does prove is that the committed models import, line up, and read.
 """
 import sys, os, math, random, re
 
@@ -118,7 +118,8 @@ def build_scene(models, seed=3):
 
     # furniture and people: linked copies of the one imported mesh
     src = {}
-    for name in ("desk", "meeting_table", "chair", "person_seated_a", "person_seated_b", "person_standing_a", "person_standing_b"):
+    props = sorted({it["prop"] for z in lay["zones"] for it in z["furniture"]})
+    for name in props + ["person_seated_a", "person_seated_b", "person_standing_a", "person_standing_b"]:
         objs, new = import_glb(models, name)
         mesh = next(o for o in new if o.type == "MESH")
         mesh.hide_render = True

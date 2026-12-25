@@ -73,7 +73,10 @@ namespace DeviceChain.Harborpulse.Hud
             hud.Card.Dock = view.CardDock; hud.Card.MaxRows = tall ? HudModel.RailRowsTall : ChainCardState.MaxRows;
             hud.Card.BottomPx = tall ? HudModel.RailBottomTall * HudTheme.ReferenceHeight : -1;
             hud.Card.WidthPx = tall ? hud.FrameSize.x - 2 * HudTheme.SafeMarginPx : -1;
-            hud.Card.Set(view.Card, f.ClockS, view.CardExitAtS);
+            // a tall frame has room for one of them: the chart, which marks the card's own steps on its line
+            hud.Card.Set(tall && view.Chart != null ? null : view.Card, f.ClockS, view.CardExitAtS);
+            hud.Chart.Dock = view.CardDock == CardDock.BottomLeft ? CardDock.BottomRight : CardDock.BottomLeft; hud.Chart.BottomPx = hud.Card.BottomPx; hud.Chart.WidthPx = hud.Card.WidthPx;
+            hud.Chart.Set(view.Chart, f.ClockS, view.CardExitAtS);
             hud.End.Set(view.EndCard, f.ClockS);
             // the run's own lines, down the left edge under the frame's top
             var y = 28f;

@@ -76,6 +76,21 @@ func (c *OwnerClient) review(ctx context.Context, w Writer, q cj.PublisherReview
 	return out, err
 }
 
+// Claims reads one page of the tenant's live claims from device-management.
+func (c *OwnerClient) Claims(ctx context.Context, census Census, q cj.ClaimsLook) (out cj.ClaimsSeen, err error) {
+	w, ok := firstOwner(census.Writers[cj.DeviceManagement])
+	if !ok {
+		return out, cj.ErrOwnerProof
+	}
+	err = c.ask(ctx, cj.DeviceManagement, w, cj.OwnerRPCTimeout, func(b cj.OwnerBoot, end time.Time) ([]byte, error) {
+		return cj.NewClaimsChallenge(b, end, q)
+	}, func(peer cj.OwnerBoot, request, answer []byte, live cj.KeyLookup) (err error) {
+		out, err = cj.VerifyClaimsLook(peer, request, answer, live, time.Now())
+		return err
+	})
+	return out, err
+}
+
 // ask signs one identify challenge for the exact container behind a census writer.
 func (c *OwnerClient) ask(ctx context.Context, area string, w Writer, budget time.Duration, challenge func(cj.OwnerBoot, time.Time) ([]byte, error),
 	verify func(cj.OwnerBoot, []byte, []byte, cj.KeyLookup) error) error {
@@ -337,4 +352,28 @@ func (c *OwnerClient) exchange(ctx context.Context, ip string, boot cj.OwnerBoot
 		return nil, cj.OwnerBoot{}, cj.ErrOwnerProof
 	}
 	return answer, peer, nil
+}
+
+// Routes asks one owner of the census to check, close or reopen its command routes.
+func (c *OwnerClient) Routes(ctx context.Context, census Census, area string, q cj.RouteControl) ([]cj.RouteState, error) {
+	ctx, cancel := context.WithTimeout(ctx, ownerRequestTimeout)
+	defer cancel()
+	boot, ip, err := c.collectBoot(ctx, census, Requirement{Owner: area, Subject: cj.StoreSubject})
+	if err != nil {
+		return nil, err
+	}
+	q.Boot, q.Deadline = boot, time.Now().UTC().Add(cj.OwnerRPCTimeout)
+	payload, err := q.Encode()
+	if err != nil {
+		return nil, err
+	}
+	request, err := c.sign(ctx, cj.PurposeRouteControl, payload)
+	if err != nil {
+		return nil, err
+	}
+	answer, _, err := c.exchange(ctx, ip, boot, c.keys(ctx), "routes", request)
+	if err != nil {
+		return nil, err
+	}
+	return cj.OpenRouteControlAnswer(request, answer)
 }

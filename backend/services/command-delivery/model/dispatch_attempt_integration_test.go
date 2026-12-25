@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
@@ -40,7 +41,7 @@ func TestWarmFinalPullPG(t *testing.T) {
 			require.NoError(t, m.Migrate(sys))
 			require.NoError(t, m.Migrate(sys))
 			// The unchanged post-commit First must succeed on its first reuse.
-			got, err := old.claimForPull(ctx, &page[0], "d")
+			got, err := old.claimForPull(pagePinned(t, old, ctx), &page[0], "d")
 			require.NoError(t, err)
 			require.NotNil(t, got)
 			require.Equal(t, "last", got.Token)
@@ -72,7 +73,13 @@ func TestRecoveryAttemptPG(t *testing.T) {
 	_, sent, err := recorded.MarkSent(WithDispatchRoute(ctx, "sweep"), mqtt.ID)
 	require.NoError(t, err)
 	require.True(t, sent)
-	require.Len(t, statements, 3) // tenant fence, audit, command update
+	// tenant fence, audit, command update. An enforcing build first reads this tenant's
+	// policy, locks the command and reads its purge record.
+	wantStatements := 3
+	if control.Enforced {
+		wantStatements = 6
+	}
+	require.Len(t, statements, wantStatements)
 	unblock := block("false")
 	_, won, err := api.MarkSent(WithLwM2MBroker(ctx), cmd.ID)
 	unblock()
@@ -117,7 +124,7 @@ func TestRecoveryAttemptPG(t *testing.T) {
 	pull, err := api.PullCommands(ctx, "d", 1)
 	require.NoError(t, err)
 	require.Empty(t, pull)
-	claim, err := api.claimForPull(ctx, parked, "d")
+	claim, err := api.claimForPull(pagePinned(t, api, ctx), parked, "d")
 	require.NoError(t, err)
 	require.Nil(t, claim)
 

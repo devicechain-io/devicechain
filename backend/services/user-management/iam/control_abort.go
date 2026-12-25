@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
@@ -69,11 +70,20 @@ func (c *Coordinator) Abort(ctx context.Context, in ControlAbort) (*ControlStatu
 	if !row.beforeCommit() || row.FinishedAt != nil {
 		return nil, errActivationFenced
 	}
-	census := c.census(ctx, in.Tenant, row.ExpectedEffectiveRevision)
 	generation, err := claimJournalLease(db, key, c.worker, 0, 30*time.Second)
+	// A failed pass keeps its lease, so wait for one to end. Never take a live one.
+	for until := time.Now().Add(35 * time.Second); errors.Is(err, errLeaseHeld) && time.Now().Before(until) && ctx.Err() == nil; {
+		time.Sleep(200 * time.Millisecond)
+		generation, err = claimJournalLease(db, key, c.worker, 0, 30*time.Second)
+	}
 	if err != nil {
 		return nil, err
 	}
+	// The request may have moved on meanwhile. decideAbort refuses one that is past COMMIT.
+	if err := key.request(db).Where("epoch = ?", in.ExpectedEpoch).Take(&row).Error; err != nil {
+		return nil, err
+	}
+	census := c.census(ctx, in.Tenant, row.ExpectedEffectiveRevision)
 	if err := c.decideAbort(ctx, row, generation, census, in.Actor, reason, false); err != nil {
 		return nil, err
 	}
@@ -249,6 +259,13 @@ func (c *Coordinator) resumeAbort(ctx context.Context, row journalRequest, gener
 	}
 	if pending != nil {
 		return pending
+	}
+	// Aborting a return to SHADOW restores ENFORCE, which still relies on the
+	// closed routes and whose owners would refuse to open them.
+	if row.Target == control.ModeEnforce {
+		if err := c.reopenRoutes(ctx, row.TenantId, row.Actor, row.RequestID, row.Reason, row.ExpectedEffectiveRevision); err != nil {
+			return err
+		}
 	}
 	return locked(true)
 }

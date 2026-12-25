@@ -11,6 +11,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 )
@@ -18,10 +19,9 @@ import (
 func TestProposalControlAdmission(t *testing.T) {
 	rig := newCommandRig(t)
 	db := rig.api.RDB.DB(rig.ctx)
-	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.ActivationStage{}, &rdb.PurgedTenant{},
+	require.NoError(t, db.WithContext(core.WithSystemContext(rig.ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.ActivationStage{}, &rdb.PurgedTenant{},
 		&commandControlFloor{}, &controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{},
 		&commandIdentity{}, &commandRelease{}))
-	require.NoError(t, db.Exec("ALTER TABLE control_admission_policies ADD COLUMN activation_epoch bigint").Error)
 	exerciseProposalControlAdmission(t, rig)
 }
 
@@ -95,6 +95,7 @@ func exerciseProposalControlAdmission(t *testing.T, rig *commandRig) {
 	require.NoError(t, db.Exec(`INSERT INTO control_admission_policies
 (tenant_id, requested, effective, revision, activation_epoch) VALUES ('acme', 'ENFORCE', 'ENFORCE', 3, 17)`).Error)
 	installReleasedCommandOwner(t, db, 17, 3)
+	releaseForTest(t, api, 17, 3)
 	now := time.Now().UTC()
 	require.NoError(t, db.Create(&commandControlFloor{TenantId: "acme", Generation: 7, CoverageEpoch: 4,
 		Presence: control.FloorPresent, ObservedAt: now, SyncedAt: &now}).Error)

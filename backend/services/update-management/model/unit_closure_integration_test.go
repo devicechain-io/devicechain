@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/unitswap"
@@ -40,6 +42,9 @@ func TestPhysicalUnitClosePostgres(t *testing.T) {
 	a, b, reports := e.replica(), e.replica(), e.replica()
 	for _, api := range []*Api{a, b, reports} {
 		api.Devices, api.PhysicalUnits = devices, true
+		api.SetControlPolicySource(func(_ context.Context, tenant string) (cj.Policy, error) {
+			return cj.Policy{TenantId: tenant, Requested: control.ModeInherit, Effective: control.ModeShadow}, nil
+		})
 	}
 	binding := unitswap.Binding{Tenant: e.tenant, Incarnation: rdb.TenantIncarnation{Known: true}, DeviceID: id, Next: 7, Operation: "8b13afd7-547a-43fc-a814-fc4b6e66596c"}
 	db := a.RDB.DB(ctx)
@@ -276,6 +281,9 @@ func TestPhysicalUnitLegacyAssignmentSyncsAndClosesPostgres(t *testing.T) {
 	devices := &rolloutUnitLookup{syncDevices: e.devices}
 	api := e.replica()
 	api.Devices = devices
+	api.SetControlPolicySource(func(_ context.Context, tenant string) (cj.Policy, error) {
+		return cj.Policy{TenantId: tenant, Requested: control.ModeInherit, Effective: control.ModeShadow}, nil
+	})
 	e.groups.set(e.tenant, "fleet", token)
 	e.start(t, api, "legacy", 1) // the mode is off: the assignment is written with no generation
 	var row UpdateAssignment

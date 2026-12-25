@@ -28,21 +28,15 @@ PIECES = {
     "publish ticket": None,
     "commands from readings": None,
 }
-OVERLAY = "backend/cli/bootstrap/valuesoverlay.go"
 # Assignments the switch-on owes. Until main has them the rig supplies its own, and says so.
 WIRING = {
     "drain, broker roster and qualification": (DM + "main.go", "Api.Replacement = "),
     "command unit check": (CD + "main.go", "Api.Replacement = "),
     "firmware unit check": (OTA + "main.go", "api.PhysicalUnits = control.Enforced"),
-    # An enforcing build creates no tenant until its owners enrol, and they enrol only with the census on.
-    "publisher census through dcctl": (OVERLAY, '"claimReadinessCensus.enabled",'),
 }
 SWAP = ["resume", "command exchange", "firmware exchange"]
 
-SWITCH = [("backend/core/control/admit.go", "const Enforced = false", "const Enforced = true")]
 SUPPLY = {
-    "publisher census through dcctl": (OVERLAY, "var tunableValues = []string{\n",
-        "var tunableValues = []string{\n\t\"claimReadinessCensus.enabled\",\n"),
 }
 GATE = "backend/core/unitswap/gate.go"
 PLANTS = {
@@ -89,11 +83,11 @@ def edit(root, path, old, new):
 
 
 def patch(root, plants):
-    """Turns the feature on in a COPY of the tree, supplies what main does not wire, plants defects."""
+    """Supplies what main does not wire in a COPY of the tree, and plants defects."""
     if pathlib.Path(root).resolve() == ROOT:
         raise SystemExit("FAIL: refusing to patch the repository itself")
     supplied = missing(root, WIRING)
-    for item in SWITCH + [SUPPLY[name] for name in supplied if name in SUPPLY] + [PLANTS[p] for p in plants]:
+    for item in [SUPPLY[name] for name in supplied if name in SUPPLY] + [PLANTS[p] for p in plants]:
         edit(root, *item)
     return supplied
 
@@ -406,8 +400,8 @@ def selftest():
         need(control_faults(name, {**results, "readings": ["NOT_AT_A"]}), f"{name} holds with a bystander red")
     need(sorted(p for plants, _, _ in CONTROLS.values() for p in plants) == sorted(PLANTS), "a planted defect is in no control, or in two")
 
-    # The switch and every defect still apply exactly once to a copy of this tree.
-    paths = {p for p, _ in list(filter(None, PIECES.values())) + list(filter(None, WIRING.values()))} | {e[0] for e in SWITCH + list(SUPPLY.values()) + list(PLANTS.values())}
+    # Every supply and defect still applies exactly once to a copy of this tree.
+    paths = {p for p, _ in list(filter(None, PIECES.values())) + list(filter(None, WIRING.values()))} | {e[0] for e in list(SUPPLY.values()) + list(PLANTS.values())}
     with tempfile.TemporaryDirectory() as tmp:
         for path in paths:
             if (ROOT / path).is_file():

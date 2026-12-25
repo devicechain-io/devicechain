@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-command-delivery/internal/cdtest"
 	"github.com/devicechain-io/dc-command-delivery/model"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -50,6 +51,7 @@ func sqliteApi(t testing.TB) *model.Api {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
+	cdtest.Tables(t, db)
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
@@ -60,7 +62,7 @@ func sqliteApi(t testing.TB) *model.Api {
 	// whether a failed publish returns the command to the queue or retires it as cancelled.
 	// Without the table the release fails on "no such table" and the premise of this test
 	// collapses in a way that looks unrelated.
-	if err := db.AutoMigrate(&model.CommandDispatchAttempt{}, &model.Command{}, &model.CommandBatch{}, &model.DeviceGate{}, &model.DeviceGateSync{}, &controljournal.ActivationStage{}); err != nil {
+	if err := db.WithContext(core.WithSystemContext(t.Context())).AutoMigrate(&model.CommandDispatchAttempt{}, &model.Command{}, &model.CommandBatch{}, &model.DeviceGate{}, &model.DeviceGateSync{}, &controljournal.ActivationStage{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	require.NoError(t, model.NewShadowHandoffsSchema().Migrate(db))

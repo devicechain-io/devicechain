@@ -14,7 +14,10 @@ import (
 
 	"github.com/devicechain-io/dc-command-delivery/config"
 	"github.com/devicechain-io/dc-command-delivery/model"
+	"github.com/devicechain-io/dc-command-delivery/verify"
+	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/natsauth/permtest"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -45,11 +48,13 @@ func TestStartsUnderItsDeclaredCatalog(t *testing.T) {
 	prevProc, prevWriteback, prevRoster, prevDeletion := CommandDeliveryProcessor, DeadLetterWriteback, RosterConsumer, DeletionConsumer
 	prevResponses, prevCommands := CommandResponsesReader, DeviceCommandsWriter
 	prevDelivery, prevWritebackMetrics, prevDL := DeliveryMetrics, WritebackMetrics, DeadLetters
+	prevOwner := ownerProcess
 	t.Cleanup(func() {
 		Microservice, Configuration, NatsManager, RdbManager, Api, Svc = prevMs, prevCfg, prevNats, prevRdb, prevApi, prevSvc
 		CommandDeliveryProcessor, DeadLetterWriteback, RosterConsumer, DeletionConsumer = prevProc, prevWriteback, prevRoster, prevDeletion
 		CommandResponsesReader, DeviceCommandsWriter = prevResponses, prevCommands
 		DeliveryMetrics, WritebackMetrics, DeadLetters = prevDelivery, prevWritebackMetrics, prevDL
+		ownerProcess = prevOwner
 	})
 
 	Microservice = &core.Microservice{
@@ -58,6 +63,8 @@ func TestStartsUnderItsDeclaredCatalog(t *testing.T) {
 		Deployed:       true,
 		Readiness:      core.NewReadinessGate(),
 	}
+	// The real service names its process identity before the broker wiring runs.
+	ownerProcess = controljournal.NewOwner(Microservice, controljournal.CommandDelivery)
 	prevPeers := servicePeers
 	t.Cleanup(func() { servicePeers = prevPeers })
 	servicePeers = svcclient.NewPeers(Microservice.InstanceConfiguration.Infrastructure, Microservice.FunctionalArea)
@@ -72,6 +79,9 @@ func TestStartsUnderItsDeclaredCatalog(t *testing.T) {
 	RdbManager = rdb.NewRdbManager(Microservice, core.NewNoOpLifecycleCallbacks(), nil,
 		Microservice.InstanceConfiguration.Persistence.Rdb, mscfg.MicroserviceDatastoreConfiguration{})
 	Api = model.NewApi(RdbManager)
+	// With a device-management endpoint the real service always has this reader, and the
+	// broker wiring reads through it.
+	Api.ControlEvidence = verify.NewControlEvidenceReader(servicePeers.Client(auth.DeviceRead), "http://127.0.0.1:1/graphql")
 
 	ctx := context.Background()
 	require.NoError(t, Svc.Initialize(ctx), "initialize under the catalog")

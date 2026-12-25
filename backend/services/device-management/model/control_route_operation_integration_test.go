@@ -125,8 +125,7 @@ func TestClaimsV20DMRouteOperationPostgres(t *testing.T) {
 	bound.ActivationProof = second.Proof
 	api.ControlJournal = j.New(nil, api.RDB, j.StageAttributeObservation, nil)
 	moved := o.Bind(t, ctx, &bound)
-	// Only OTA is missing: this fixture proves no update history.
-	require.EqualError(t, api.CheckRelease(moved), j.ErrOwnerProof.Error()+": not excluded: OTA", "a release outlives another tenant's move")
+	require.NoError(t, api.CheckRelease(moved), "a release outlives another tenant's move")
 	full, err := api.ControlReadiness(moved, tenant)
 	require.NoError(t, err)
 	require.Equal(t, own, full.RouteComponents)
@@ -142,8 +141,10 @@ func TestClaimsV20DMRouteOperationPostgres(t *testing.T) {
 	require.NoError(t, step(second, j.ReceiptWritersIdle))
 
 	// An unfinished publish takes PUBLISHERS_CLEAR away, and with it the next step.
-	require.NoError(t, sys.Exec(`ALTER TABLE `+desiredObligationTable+` DISABLE TRIGGER ALL`).Error)
-	t.Cleanup(func() { sys.Exec(`ALTER TABLE ` + desiredObligationTable + ` ENABLE TRIGGER ALL`) })
+	require.NoError(t, sys.Exec(`ALTER TABLE `+desiredObligationTable+` DISABLE TRIGGER dc_refuse_pending_desired_delete`).Error)
+	t.Cleanup(func() {
+		sys.Exec(`ALTER TABLE ` + desiredObligationTable + ` ENABLE TRIGGER dc_refuse_pending_desired_delete`)
+	})
 	require.NoError(t, sys.Exec(`INSERT INTO `+desiredObligationTable+`
  (tenant_id, route, attempt_id, boot_id, placement_group, placement_epoch, erasure_epoch, device_token, revision, digest)
  VALUES (?, ?, 'late', 'old-pod', 0, 0, 0, 'unit', 1, ?)`, tenant, RouteDesiredConfiguration, "sha256:"+strings.Repeat("a", 64)).Error)

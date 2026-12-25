@@ -62,6 +62,8 @@ ALTER TABLE ONLY "user-management".iam_control_placement_intervals
  ADD CONSTRAINT iam_control_placement_intervals_pkey PRIMARY KEY (tenant_id, incarnation, first_epoch);
 ALTER TABLE ONLY "user-management".iam_control_policy_epoch_version
  ADD CONSTRAINT iam_control_policy_epoch_version_pkey PRIMARY KEY (singleton);
+ALTER TABLE ONLY "user-management".iam_control_return_confirmations
+ ADD CONSTRAINT iam_control_return_confirmations_pkey PRIMARY KEY (tenant_id, incarnation, request_id, claim_generation);
 ALTER TABLE ONLY "user-management".iam_control_shadow_receipts
  ADD CONSTRAINT iam_control_shadow_receipts_pkey PRIMARY KEY (tenant_id, incarnation, request_id);
 ALTER TABLE ONLY "user-management".iam_identities
@@ -835,6 +837,26 @@ CREATE TABLE "user-management".iam_control_policy_epoch_version (
  tenant_id character varying(128),
  CONSTRAINT iam_control_policy_epoch_version_singleton_check CHECK (singleton),
  CONSTRAINT iam_control_policy_epoch_version_tenant_id_check CHECK ((tenant_id IS NULL))
+);
+CREATE TABLE "user-management".iam_control_return_confirmations (
+ tenant_id character varying(128) NOT NULL,
+ incarnation bigint NOT NULL,
+ request_id character varying(128) NOT NULL,
+ claim_generation bigint NOT NULL,
+ epoch bigint NOT NULL,
+ actor character varying(256) NOT NULL,
+ reason character varying(1024) NOT NULL,
+ incident character varying(256) NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ CONSTRAINT iam_control_return_confirmations_actor_check CHECK (((actor)::text <> ''::text)),
+ CONSTRAINT iam_control_return_confirmations_claim_generation_check CHECK ((claim_generation >= 0)),
+ CONSTRAINT iam_control_return_confirmations_created_at_check CHECK (isfinite(created_at)),
+ CONSTRAINT iam_control_return_confirmations_epoch_check CHECK ((epoch > 0)),
+ CONSTRAINT iam_control_return_confirmations_incarnation_check CHECK ((incarnation > 0)),
+ CONSTRAINT iam_control_return_confirmations_incident_check CHECK ((length(btrim((incident)::text)) > 0)),
+ CONSTRAINT iam_control_return_confirmations_reason_check CHECK ((length(btrim((reason)::text)) > 0)),
+ CONSTRAINT iam_control_return_confirmations_request_id_check CHECK ((length(btrim((request_id)::text)) > 0)),
+ CONSTRAINT iam_control_return_confirmations_tenant_id_check CHECK (((tenant_id)::text <> ''::text))
 );
 CREATE TABLE "user-management".iam_control_shadow_receipts (
  tenant_id character varying(128) NOT NULL,

@@ -82,6 +82,7 @@ func newTestApi(t *testing.T) *Api {
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
+	controlTables(t, db)
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("failed to register tenant scoping: %v", err)
 	}
@@ -95,7 +96,10 @@ func newTestApi(t *testing.T) *Api {
 	// command to the queue or retires it because the batch was called off. Production
 	// always has both tables, so a fixture with only one measures a schema that does not
 	// exist — and the symptom is an unrelated release test failing on "no such table".
-	if err := db.AutoMigrate(&CommandDispatchAttempt{}, &Command{}, &CommandUnit{}, &CommandBatch{}, &DeviceGate{}, &DeviceGateSync{}); err != nil {
+	if err := db.AutoMigrate(&CommandDispatchAttempt{}, &Command{}, &CommandUnit{}, &CommandBatch{}, &DeviceGate{}, &DeviceGateSync{},
+		// A pull reads the tenant's incarnation: with no purge ledger it is unknown and the
+		// route is refused.
+		&rdb.PurgedTenant{}); err != nil {
 		t.Fatalf("failed to migrate: %v", err)
 	}
 	// Create the per-tenant partial unique index on token exactly as the real migration does
@@ -369,7 +373,7 @@ func TestExpireStale(t *testing.T) {
 	future := time.Now().Add(1 * time.Hour).Format(time.RFC3339)
 
 	// QUEUED + expired -> EXPIRED.
-	if _, err := api.CreateCommand(sysctx, &CommandCreateRequest{
+	if _, err := api.CreateCommand(core.WithTenant(context.Background(), "A"), &CommandCreateRequest{
 		Token: "q-old", DeviceToken: "d", Name: "x", ExpiresAt: &past,
 	}); err != nil {
 		t.Fatalf("create q-old failed: %v", err)
@@ -377,13 +381,13 @@ func TestExpireStale(t *testing.T) {
 	// SENT + expired -> TIMEOUT.
 	// Claim while live, then sweep after its horizon. An expired row cannot be claimed.
 	sentExpiry := time.Now().Add(30 * time.Minute).Format(time.RFC3339)
-	sentOld, err := api.CreateCommand(sysctx, &CommandCreateRequest{
+	sentOld, err := api.CreateCommand(core.WithTenant(context.Background(), "A"), &CommandCreateRequest{
 		Token: "s-old", DeviceToken: "d", Name: "x", ExpiresAt: &sentExpiry,
 	})
 	if err != nil {
 		t.Fatalf("create s-old failed: %v", err)
 	}
-	if _, claimed, err := api.MarkSent(sysctx, sentOld.ID); err != nil || !claimed {
+	if _, claimed, err := api.MarkSent(core.WithTenant(context.Background(), "A"), sentOld.ID); err != nil || !claimed {
 		t.Fatalf("mark s-old sent: claimed=%v err=%v", claimed, err)
 	}
 	// HELD + expired -> EXPIRED, NOT TIMEOUT. This is the case the vocabulary
@@ -392,7 +396,7 @@ func TestExpireStale(t *testing.T) {
 	// a single "in flight" state forces — blames the device for a delivery that
 	// was never made, and for a fleet switched off overnight that is the common
 	// case rather than an edge one.
-	heldOld, err := api.CreateCommand(sysctx, &CommandCreateRequest{
+	heldOld, err := api.CreateCommand(core.WithTenant(context.Background(), "A"), &CommandCreateRequest{
 		Token: "h-old", DeviceToken: "d", Name: "x", ExpiresAt: &past,
 	})
 	if err != nil {
@@ -402,7 +406,7 @@ func TestExpireStale(t *testing.T) {
 		t.Fatalf("hold h-old failed: %v", err)
 	}
 	// QUEUED but not yet expired -> untouched.
-	if _, err := api.CreateCommand(sysctx, &CommandCreateRequest{
+	if _, err := api.CreateCommand(core.WithTenant(context.Background(), "A"), &CommandCreateRequest{
 		Token: "q-fresh", DeviceToken: "d", Name: "x", ExpiresAt: &future,
 	}); err != nil {
 		t.Fatalf("create q-fresh failed: %v", err)

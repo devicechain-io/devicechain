@@ -47,7 +47,6 @@ func TestClaimsV20ReturnDormant(t *testing.T) {
 		require.NoError(t, c.Resume(ctx))
 	}
 
-	require.False(t, control.Enforced)
 	in.Target, in.RequestID = control.ModeShadow, "back"
 	c.store.db.Database = c.store.db.Database.Debug()
 	off := c.store.Coordinator(func(ctx context.Context, tenant, rev string) cr.Census {
@@ -56,6 +55,7 @@ func TestClaimsV20ReturnDormant(t *testing.T) {
 		require.NoError(t, v118TenantPolicy(db, tenant))
 		return cleanCensus()
 	}, nil, nil, "")
+	off.canEnforce = false
 	logs := returnLogs.Capture(t)
 	status, err := off.Request(ctx, in)
 	require.NoError(t, err)

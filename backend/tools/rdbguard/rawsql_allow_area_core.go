@@ -21,10 +21,10 @@ var rawAllowCore = rawAreaAllowList{
 		},
 
 		{
-			Path: "backend/core/controljournal/deletion_drain.go", Func: "CloseDeliveryForDeletion", Count: 2,
+			Path: "backend/core/controljournal/deletion_drain.go", Func: "CloseDeliveryForDeletion", Count: 3,
 			Why: "the tenant purge runs in the system context and names the two command-delivery tables by " +
 				"schema. The hold upsert writes tenant_id from the bound tenant and conflicts on it alone, and " +
-				"the open-send count filters tenant_id = ? with that same tenant",
+				"the end of stale ordinary sends and the open-send count filter tenant_id = ? with that same tenant",
 		},
 
 		// --- isolated PostgreSQL writer admission fixtures (integration only) ---
@@ -43,6 +43,18 @@ var rawAllowCore = rawAreaAllowList{
 			Why: "a disposable owner database: the schema name is formatted into statements that create and drop " +
 				"one fixture login, read and clear the instance floor and registrations (always-NULL tenant marker), " +
 				"and plant one never-firing guard inside a rollback-only transaction",
+		},
+		{
+			Path: "backend/core/test/writeradmission/startup.go", Func: "NewStartupLogins", Count: 2,
+			Why: "integration tests of the writer floor only: roles, grants and planted defects on a throwaway database, no tenant data",
+		},
+		{
+			Path: "backend/core/test/writeradmission/startup.go", Func: "StartupLogins.exec", Count: 1,
+			Why: "integration tests of the writer floor only: roles, grants and planted defects on a throwaway database, no tenant data",
+		},
+		{
+			Path: "backend/core/test/writeradmission/startup.go", Func: "Startup", Count: 3,
+			Why: "integration tests of the writer floor only: roles, grants and planted defects on a throwaway database, no tenant data",
 		},
 		{
 			Path: "backend/core/test/writeradmission/postgres.go", Func: "Race", Count: 25,
@@ -227,7 +239,11 @@ var rawAllowCore = rawAreaAllowList{
 			Why: "the area's writer-floor and registration tables and the role catalog: instance-wide rows with an always-NULL tenant marker, read and changed under the schema owner in one transaction; the schema name is the only formatted part and is rejected if it holds a quote",
 		},
 		{
-			Path: "backend/core/controljournal/writer_floor.go", Func: "WriterFloor.raiseOnce", Count: 4,
+			Path: "backend/core/controljournal/writer_floor.go", Func: "WriterFloor.raiseIn", Count: 4,
+			Why: "the area's writer-floor and registration tables and the role catalog: instance-wide rows with an always-NULL tenant marker, read and changed under the schema owner in one transaction; the schema name is the only formatted part and is rejected if it holds a quote",
+		},
+		{
+			Path: "backend/core/controljournal/writer_floor.go", Func: "WriterFloor.ensureIn", Count: 3,
 			Why: "the area's writer-floor and registration tables and the role catalog: instance-wide rows with an always-NULL tenant marker, read and changed under the schema owner in one transaction; the schema name is the only formatted part and is rejected if it holds a quote",
 		},
 		// --- tenant-write ---

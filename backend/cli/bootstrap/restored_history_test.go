@@ -137,6 +137,25 @@ func TestInstanceDatabaseRestoredHistory(t *testing.T) {
 		check(t, a, reset)
 		check(t, b, reset)
 	})
+	// An archive taken above the writer floor: the guard reads session_user, and admits no superuser.
+	t.Run("raisedWriterFloor", func(t *testing.T) {
+		const owner, login = `"history-b_cd-migrate"`, `"history-b_cd-serve"`
+		exec(b, `CREATE ROLE `+owner+` NOLOGIN; CREATE ROLE `+login+` LOGIN NOINHERIT; GRANT `+owner+` TO `+login+` WITH SET TRUE, INHERIT FALSE;
+			UPDATE `+table+` SET state='CLEAN' WHERE tenant_id='d';
+			ALTER SCHEMA "command-delivery" OWNER TO `+owner+`; ALTER TABLE `+table+` OWNER TO `+owner+`;
+			CREATE FUNCTION "command-delivery".admit() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
+			 IF session_user <> 'history-b_cd-serve' THEN RAISE EXCEPTION 'below the floor' USING ERRCODE = 'DCA01'; END IF; RETURN NULL; END $f$;
+			CREATE TRIGGER admit BEFORE UPDATE ON `+table+` FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".admit()`)
+		t.Cleanup(func() {
+			_, _ = b.Exec(context.Background(), `DROP OWNED BY `+owner+` CASCADE; DROP ROLE `+login+`; DROP ROLE `+owner)
+		})
+		_, err := b.Exec(ctx, `UPDATE `+table+` SET generation=generation+1`)
+		require.Equal(t, "DCA01", pgErrorCode(err), "control: the superuser alone is refused")
+		run(t, false, 2)
+		check(t, b, "UNKNOWN2,EXPOSED4,UNKNOWN5,UNKNOWN11")
+		_, err = b.Exec(ctx, `UPDATE `+table+` SET generation=generation+1`)
+		require.Equal(t, "DCA01", pgErrorCode(err), "the login must not outlive the reset")
+	})
 	t.Run("unready", func(t *testing.T) {
 		require.NoError(t, p.Close(ctx))
 		run(t, true, 0)

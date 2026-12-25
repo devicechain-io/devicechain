@@ -5,6 +5,7 @@ package graphql
 
 import (
 	"context"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"strings"
 	"testing"
 
@@ -46,6 +47,7 @@ func newIntegrationWireFixture(t *testing.T) scopeFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	controltest.Tables(t, db)
 	sqlDB, err := db.DB()
 	if err != nil {
 		t.Fatal(err)

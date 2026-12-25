@@ -68,10 +68,17 @@ func (s *servingPair) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 // OwnerServer is the enrolment listener. Nil is a listener that is off.
 type OwnerServer struct{ server *http.Server }
 
+// EnrolmentConfigured reports whether the chart named an owner account, which it does only
+// with the readiness census on and a release catalogue. It says nothing about whether the
+// census or an owner is ready.
+func EnrolmentConfigured() bool {
+	return os.Getenv("DC_OWNER_DM_ACCOUNT") != "" || os.Getenv("DC_OWNER_CD_ACCOUNT") != ""
+}
+
 // StartOwnerEnrolment opens the separate TLS-only internal port. It is off unless the chart
 // names an owner account, and a port that cannot open stops nothing else.
 func StartOwnerEnrolment(ctx context.Context, instance string, issuer OwnerIssuer, dispatch DispatchIssuer) *OwnerServer {
-	if os.Getenv("DC_OWNER_DM_ACCOUNT") == "" && os.Getenv("DC_OWNER_CD_ACCOUNT") == "" {
+	if !EnrolmentConfigured() {
 		return nil
 	}
 	listener, err := net.Listen("tcp", ":"+cj.OwnerPort)

@@ -161,6 +161,10 @@ func exerciseDeliveryHold(t *testing.T, api *Api, ctx context.Context, op j.Owne
 	t.Helper()
 	db := api.RDB.DB(ctx)
 	op.Target = control.ModeEnforce
+	// An earlier ENFORCE of this tenant may still hold the route pins, which only its
+	// return to SHADOW frees; a new request cannot be staged over them.
+	require.NoError(t, releaseRoutePins(db, op.TenantId))
+	closeRoutesForTest(t, api, ctx)
 	require.NoError(t, recoveryStep(t, api, ctx, op, j.ReceiptStaged))
 	hold := j.DeliveryOperation{Held: op.ActivationBinding, Boot: op.Boot, Deadline: op.Deadline}
 	apply := func(msg j.DeliveryOperation) error {
@@ -242,6 +246,7 @@ func TestClaimsV20DMHoldStopsExistingRevision(t *testing.T) {
 	require.Error(t, send())
 	require.Len(t, recorder.snapshot(), 1)
 	pod := NewApi(e.api.RDB)
+	sharePlacement(e.api, pod)
 	installHoldFake(pod)
 	_, err = pod.PlaceControlHold(e.ctx, req)
 	require.NoError(t, err, "a pending claim must still settle")
@@ -250,7 +255,11 @@ func TestClaimsV20DMHoldStopsExistingRevision(t *testing.T) {
 
 func TestClaimsV20DMContinuity(t *testing.T) {
 	_, err := new(Api).AnswerControlFloor(t.Context(), nil, nil)
-	require.ErrorIs(t, err, errControlDeferred)
+	refused := error(errControlDeferred)
+	if control.Enforced { // A build that checks control refuses the missing process by its proof.
+		refused = j.ErrOwnerProof
+	}
+	require.ErrorIs(t, err, refused)
 	e := claimsPost(t)
 	api, ctx := e.api, e.ctx
 	op := ownerFixture(ctx, 18, 4, control.ModeShadow)

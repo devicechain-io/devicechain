@@ -18,6 +18,31 @@ import (
 	"gorm.io/gorm"
 )
 
+// releaseCommandOwner gives api the released owner process of an ENFORCE activation,
+// which an enforcing build asks for before it lets the tenant send. The claimsfixture
+// build sets it; without that tag there is no owner to build.
+var releaseCommandOwner func(t *testing.T, api *Api, op controljournal.OwnerOperation)
+
+// releaseCommandOwnerAt is releaseCommandOwner for the rows installReleasedCommandOwner
+// writes. The claimsfixture build sets it too.
+var releaseCommandOwnerAt func(t *testing.T, api *Api, epoch, revision int64)
+
+// releaseForTest follows installReleasedCommandOwner, whose rows the release matches.
+func releaseForTest(t *testing.T, api *Api, epoch, revision int64) {
+	t.Helper()
+	if control.Enforced && releaseCommandOwnerAt != nil {
+		releaseCommandOwnerAt(t, api, epoch, revision)
+	}
+}
+
+// releaseOpForTest gives api the released owner of the activation op names.
+func releaseOpForTest(t *testing.T, api *Api, op controljournal.OwnerOperation) {
+	t.Helper()
+	if control.Enforced && releaseCommandOwner != nil && op.Target == control.ModeEnforce {
+		releaseCommandOwner(t, api, op)
+	}
+}
+
 func installReleasedCommandOwner(t *testing.T, db *gorm.DB, epoch, revision int64) {
 	t.Helper()
 	now := time.Now().UTC()

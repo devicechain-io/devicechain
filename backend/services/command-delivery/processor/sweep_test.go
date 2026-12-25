@@ -363,6 +363,11 @@ func (*fakeApi) EnterShadowSend(ctx context.Context) (context.Context, func(), e
 	return ctx, func() {}, nil
 }
 
+// An ordinary tenant: not enforced, and its handoff is open. A build that enforces claims asks.
+func (*fakeApi) BrokerDispatchEnforced(context.Context) (bool, error) { return false, nil }
+
+func (*fakeApi) CheckDispatchHandoff(context.Context, *model.Command, string) error { return nil }
+
 func (f *fakeApi) DeferClaim(ctx context.Context, id uint, nonce string) error {
 	_, _, err := f.ReleaseClaim(ctx, id, nonce)
 	return err

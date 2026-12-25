@@ -164,7 +164,7 @@ func TestABrokerThatDropsTheSessionOnARefusedPublishIsPausedNotHammered(t *testi
 	require.Equal(t, 1, online())
 
 	// The first command is published; the broker drops the session.
-	_, err := c.PublishMetric(context.Background(), ref, true, nil)
+	_, err := publishMetric(c, context.Background(), ref, true, nil)
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return c.BreakerState() == BreakerOpen }, 20*time.Second, 10*time.Millisecond,
 		"a session dropped right after a command did not open the breaker")
@@ -178,7 +178,7 @@ func TestABrokerThatDropsTheSessionOnARefusedPublishIsPausedNotHammered(t *testi
 
 	// Ten queued commands fail fast and are never published.
 	for i := 0; i < 10; i++ {
-		_, err := c.PublishMetric(context.Background(), ref, true, nil)
+		_, err := publishMetric(c, context.Background(), ref, true, nil)
 		require.ErrorIs(t, err, ErrBreakerOpen, "queued command %d", i)
 	}
 	time.Sleep(300 * time.Millisecond)
@@ -190,7 +190,7 @@ func TestABrokerThatDropsTheSessionOnARefusedPublishIsPausedNotHammered(t *testi
 	// reopens for twice as long.
 	clk.advance(breakerMinBackoff)
 	require.Equal(t, BreakerHalfOpen, c.BreakerState())
-	_, err = c.PublishMetric(context.Background(), ref, true, nil)
+	_, err = publishMetric(c, context.Background(), ref, true, nil)
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return c.BreakerState() == BreakerOpen }, 20*time.Second, 10*time.Millisecond)
 	assert.Equal(t, int32(2), proxy.dropped.Load())
@@ -203,12 +203,12 @@ func TestABrokerThatDropsTheSessionOnARefusedPublishIsPausedNotHammered(t *testi
 
 	// The publish permission is fixed: the probe is carried, and a watch with no disconnect closes it.
 	proxy.drop.Store(false)
-	_, err = c.PublishMetric(context.Background(), ref, true, nil)
+	_, err = publishMetric(c, context.Background(), ref, true, nil)
 	require.NoError(t, err)
 	clk.advance(breakerWatch)
 	assert.Equal(t, BreakerClosed, c.BreakerState())
 	assert.Equal(t, int32(2), proxy.dropped.Load(), "the carried probe dropped the session")
-	_, err = c.PublishMetric(context.Background(), ref, true, nil)
+	_, err = publishMetric(c, context.Background(), ref, true, nil)
 	assert.NoError(t, err, "a closed breaker refused a command")
 	assert.Equal(t, float64(2), testutil.ToFloat64(tripsCtr), "the trip counter does not match the two times the breaker opened")
 }

@@ -173,14 +173,14 @@ blocker multiset, removes the copy and requires the original multiset.
 The observed response never defines the expected baseline.
 
 Every reply must also carry the nine `_EXCLUSION_UNPROVEN` command route
-blockers, once each. Nothing clears them in this build. Their subjects are
+blockers, once each. The rig installs no release catalogue, so nothing clears them. Their subjects are
 a setting and a count, so one that names a seeded object fails. The rig
 removes them before it compares the rest. So the cases below leave them out,
 and `prepared` below means prepared except for the routes.
 
 | Writer or defect | Expected evidence |
 | --- | --- |
-| Candidate DM or CD | `WRITER_ENFORCEMENT_UNAVAILABLE` for each named writer. This build advertises protocol 3 and cannot enforce. |
+| Candidate DM or CD | No blocker. This build advertises protocol 3 and can enforce. |
 | Another service with the shared instance document and no release attestation | `WRITER_UNVERIFIED` for each owner it cannot prove. |
 | Published v1.18.0, also with the area label removed | The matching pod UID and protocol 1 yield `LIVE_OLD_WRITER` before the capability check. The container name still identifies the owner. |
 | v1.15.0 (no probe), v1.16.0 (no capability fields) | Keep these independent checks of the older GraphQL errors that also yield `LIVE_OLD_WRITER`. |
@@ -229,133 +229,33 @@ export DC_IT_PGHOST=127.0.0.1
 (cd backend/services/command-delivery && go test -tags integration -count=1 -v -run '^TestPostgresDispatchGuardEnforcingFixture$' ./model)
 ```
 
-## Activation qualification for the serving release
+## Activation on a release candidate
 
 This is a separate, mandatory RC run once activation is served. A SHADOW
-pass and a fixture pass are prerequisites for the live run.
-
-Run the offline fixture and judge mutations first.
+pass and an offline pass are prerequisites for the live run.
 
 ```bash
-python3 hack/claim-bridge-qualification.py selftest
+bash hack/claims-release-qualification-rig.sh selftest
 ```
 
-On a Linux amd64 RC runner with kind, Docker, kubectl, Helm, OpenTofu,
-cosign, ORAS, jq and authenticated `gh`, run the release qualification
-with the candidate archive and attestation bundle from the verified CLI
-handoff. Supply the complete pushed image and chart reference list, one
-`ghcr.io/devicechain-io/NAME@sha256:…` per line, and the archive SHA-256.
-Fetch the bridge tag so apiprobe can read its served SDL. Supply an
-apiprobe binary built from the rig checkout as a test instrument.
+The [qualification rig](claims-release-qualification-rig.sh) documents the
+live command and its inputs. It checks the candidate's CLI attestation,
+signatures, charts, images and release catalogue, and installs exactly that
+candidate on its own kind cluster. No earlier release runs beside it. In one of
+two tenants it makes a shared-attribute change, a bulk attribute change, a
+command and a one-device campaign, then activates that tenant. The other
+tenant stays in SHADOW throughout.
 
-```bash
-python3 hack/claim-bridge-qualification.py run \
-  --bridge v1.18.0 --candidate v2.0.0-rc.1 \
-  --archive "$candidate_archive" --archive-digest "sha256:$candidate_sha" \
-  --bundle "$candidate_attestation" --refs "$pushed_refs" \
-  --apiprobe "$apiprobe" --driver "$driver" --evidence "$new_evidence_directory"
-```
+The same hold is placed in both tenants, because the held effect must differ by
+mode alone. The effect is a command batch: a person's direct command may pass a
+person's hold by design. The batch is refused with `CONTROL_HOLD` in the
+activated tenant and leaves nothing stored, and it is accepted in the other.
+The same request succeeds after the hold is released, and the tenant returns to
+SHADOW. Every fact is read back from both owners' stores.
 
-The launcher checks the exact bridge Release via GitHub before creating
-kind. Both CLIs must attest to their tag and commit and carry the verified
-release manifest digest. The release signature verifier checks both OCI
-charts and the full image set. `dcctl bootstrap` and
-`dcctl fleet-manager install` apply the two charts shipped in each
-attested CLI. The launcher checks their installed templates and CRDs
-against the verified OCI packages and records the running image digests, the
-broker-admin Helm hook pin, and the released guard catalogue, seeds both
-tenants on the bridge, runs the mixed-writer SHADOW verdict there, and
-rolls the same instance to the candidate. It checks the candidate's
-census projection against the verified indexes before asking for
-readiness. The kind cluster is removed on exit.
-
-`DC_CLAIMS_RIG_REQUIRE_ALL` defaults to `1`. A required run cannot skip
-any stage. With `0`, `--skip shadow` or `--skip live-controls` allows a
-diagnostic run whose recorded verdict is `incomplete`. Publish the
-claims qualification only with a `passed` verdict and the separate
-PG16 and PG17 migration `verify` and `replay` results.
-
-The candidate supplies the serving coordinator, owner and transport
-operations through an executable driver. The rig owns the writer copies,
-coordinator kills, ordering and verdicts. To run the activation drill on
-an existing disposable instance, set `CLAIM_BRIDGE_DEPLOYMENTS` to its
-saved pinned bridge templates, `CLAIM_PG` to its PostgreSQL pod, and
-`CLAIM_DM_DB` to the database containing the DM store. Then use the
-lower-level entry point.
-
-```bash
-bash hack/claim-activation-rig.sh activation "$driver" "$kind_context" "$namespace" "$tenant" "$peer"
-```
-
-The driver receives `CLAIM_CONTEXT`, `CLAIM_NAMESPACE`, `CLAIM_TENANT`
-and `CLAIM_PEER`. The release launcher also supplies `CLAIM_STATE`
-with both apiprobe receipts and the bridge pod templates,
-`CLAIM_BRIDGE_TAG`, `CLAIM_CANDIDATE_TAG`, and `CLAIM_EVIDENCE`.
-Use `prepare` to establish current evidence and start peer traffic.
-Keep driver state across invocations. Emit only the requested result on
-stdout and fail on timeout or missing evidence. Use opaque IDs for grants
-in recordings and keep credentials in the temporary state directory.
-
-1. `readiness` returns the admin GraphQL envelope. Start prepared and
-   inactive. During each overlap `request-blocked` attempts activation
-   and returns `refused`, counts of new `requests`, `events`, `stages` and
-   `epochs`, and `policyChanged` from the stores. The census must recover
-   after each copy exits. The network isolation plant cuts only the
-   coordinator-to-writer probe traffic on the disposable kind node. A
-   separate credential-holding copy runs an image outside the catalogue.
-2. `hold-old-sql-and-grants` parks an old transaction and retains a SENT
-   grant and an OTA grant. Return `step: "HELD"`, the PostgreSQL
-   `oldSQLPID`, `outstanding: {sent, ota}` with both grant IDs,
-   `otaIssuedAt` and `otaExpiresAt` in Unix seconds, and independently
-   read `commits` and `handoffs` counts.
-   `request-enforce` starts one asynchronous request.
-   `wait-prepare-contention` returns `step: "PREPARE"`, the same
-   outstanding IDs and counts, and `preparePID` and `blockedBy`. The
-   launcher checks those PIDs against PostgreSQL before releasing the write.
-   After PREPARE recovery, `wait-drain sent ota` checks both grants,
-   `release-sent` clears one, `wait-drain ota` checks that the other still
-   blocks commit. `release-ota` waits for the issued capability to expire.
-   Each wait returns `step: "DRAIN"`, counts, and the outstanding IDs named
-   by its arguments. The final wait must observe zero outstanding grants
-   and return `issuersQuiescedAt` and `observedAt` in Unix seconds. The
-   verified quiescence must precede the drain observation by 15 minutes,
-   and the observation must follow expiry of the held capability.
-3. `wait-barrier STEP` returns the paused coordinator pod. After its
-   deletion `wait-recovery STEP` returns the recovering pod.
-   `read-barrier STEP` reads the durable receipt with `step`, `tenant`,
-   `incarnation`, `epoch`, `revision`, `recovered` and `fenced`.
-   Include the recovering worker's `workerUID` in the receipt.
-   `resume STEP` allows the next barrier. The rig checks the actual pod
-   UIDs, the common stamp, and fencing through both acknowledgements.
-4. `held-bulk-command-and-missing-evidence` exercises the served effects
-   under live holds and unavailable evidence. `legacy-write AREA POD`
-   pins traffic to each resurrected bridge pod. Return its `area` and
-   `pod`, the committed `claims` and observed transport `handoffs`
-   counts, DM `sqlstate`, and CD `refused`.
-   `return-shadow-and-retry` explicitly returns the tenant to SHADOW
-   and repeats the effects before any binary fallback.
-5. `observations` emits the measured fields consumed by
-   `activation_failures` in the rig. Keep the peer in SHADOW throughout.
-   The clean evidence must pass before injecting damage. Each planted
-   guard, ACK, drain, admission, legacy or return defect must fail only
-   the corresponding check. `effects` identifies one independent successful
-   effect per path (`humanDirect`, `unheldBulk`, `otaDownload`, `mqtt`,
-   `lwm2m`, `http`, `sparkplug`, `lpwan`). `holderAfterRemoval` records
-   the resulting holder type. `peerTraffic` records actual SHADOW writes
-   with `step`, `tenant`, `mode`, `epoch`, and `effectID` at readiness, each
-   recovered barrier, active enforcement, and return.
-6. The launcher schedules every control in
-   [claim_fault_fixtures.py](claim_fault_fixtures.py). For each, `control NAME`
-   returns `control: NAME` and the measured field in the fixture table.
-   Measure once before `plant NAME`, once with the implementation defect in
-   place, and once after `restore NAME`. Use isolated test transactions or
-   tenants for destructive controls. For `dm-stage-bypass` and
-   `cd-old-guard`, the launcher applies and restores the SQL itself.
-   Exercise the same fenced write or valid dispatch in each probe. The
-   CD plant uses the exact function definition captured from the installed
-   bridge. Preserve the three measurements with the RC. The load controls
-   also require exactly 130 tenants and 5,000
-   SHADOW PARKED rows, respectively.
+`rehearse` takes the same steps on an instance that is already installed, up to
+the activation request. It passes only when the build refuses that request as
+compiled off, and it never writes a receipt.
 
 Keep intent activation unserved until writer coverage, transport coverage
 and the guards qualify. Check that a live hold becomes tenant-owned when

@@ -273,7 +273,9 @@ func createWriterAdmission(tx *gorm.DB) error {
 
 // CheckControlWriterAdmission pins the instance tables, privileges, routines
 // and every attachment, and the marker that must exist exactly while the floor is
-// raised. The floor value itself is mutable administrative data.
+// raised. The floor value itself is mutable administrative data. Only the owner has
+// rights on the tables, except that above floor 0 the area's own tenant deletion login
+// may read them, once both logins are registered: the guard reads them as that login.
 func CheckControlWriterAdmission(tx *gorm.DB) error {
 	if err := checkControlTable(tx, "control_writer_admission", "a5349eb2214f580c1a652c2131b8cb2647221a58c1b153a1a7398c5c638f9fa0"); err != nil {
 		return err
@@ -281,8 +283,16 @@ func CheckControlWriterAdmission(tx *gorm.DB) error {
 	if err := checkControlTable(tx, "control_writer_generations", "c4cfa73110989bd5dbf7b739b610c26939651c99391790dfade47df3bcd958a8"); err != nil {
 		return err
 	}
+	relations, floorSource := writerRelations, writerFloorSource
+	evidence, err := writerEvidenceGuarded(tx)
+	if err != nil {
+		return err
+	}
+	if evidence {
+		relations, floorSource = relations+" "+writerEvidenceRelations, writerEvidenceFloorSource
+	}
 	var ok bool
-	if err := tx.Raw(writerCatalog, writerRelations, writerAdmissionSource, writerFloorSource, writerRegistrationSource, writerGuardWhen).Scan(&ok).Error; err != nil {
+	if err := tx.Raw(writerCatalog, relations, writerAdmissionSource, floorSource, writerRegistrationSource, writerGuardWhen).Scan(&ok).Error; err != nil {
 		return err
 	}
 	if !ok {
@@ -366,5 +376,11 @@ SELECT (SELECT count(*) FROM "device-management".control_writer_admission WHERE 
    JOIN pg_catalog.pg_language l ON l.oid=p.prolang JOIN routines r ON r.fn=p.proname)
  AND NOT EXISTS (SELECT FROM area a JOIN pg_catalog.pg_class c ON c.relnamespace=a.oid
    WHERE c.relname IN ('control_writer_admission','control_writer_generations')
-   AND (c.relowner<>a.nspowner OR EXISTS (SELECT FROM aclexplode(c.relacl) x WHERE x.grantee<>c.relowner)
+   AND (c.relowner<>a.nspowner OR EXISTS (SELECT FROM aclexplode(c.relacl) x WHERE x.grantee<>c.relowner
+      AND NOT (x.privilege_type='SELECT' AND NOT x.is_grantable
+       AND (SELECT minimum_protocol > 0 FROM "device-management".control_writer_admission)
+       AND EXISTS (SELECT FROM "device-management".control_writer_generations p
+        JOIN pg_catalog.pg_roles r ON r.oid=p.principal AND r.rolname=p.role_name
+        JOIN "device-management".control_writer_generations own ON p.role_name::text=regexp_replace(own.role_name::text,'dm-serve$','tenant-purge')
+        WHERE p.principal=x.grantee AND own.role_name::text LIKE '%\_dm-serve')))
      OR EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid=c.oid AND attacl IS NOT NULL)))`

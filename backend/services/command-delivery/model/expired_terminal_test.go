@@ -46,7 +46,7 @@ func TestExpireStaleLeavesAnUnknownStatusAlone(t *testing.T) {
 	sysctx := core.WithSystemContext(core.WithTenant(context.Background(), "A"))
 	past := time.Now().Add(-time.Hour).Format(time.RFC3339)
 	for _, tok := range []string{"before", "odd", "after"} {
-		if _, err := api.CreateCommand(sysctx, &CommandCreateRequest{
+		if _, err := api.CreateCommand(core.WithTenant(context.Background(), "A"), &CommandCreateRequest{
 			Token: tok, DeviceToken: "d", Name: "x", ExpiresAt: &past,
 		}); err != nil {
 			t.Fatal(err)

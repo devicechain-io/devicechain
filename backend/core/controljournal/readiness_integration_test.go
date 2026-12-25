@@ -88,6 +88,31 @@ func TestReadReadinessUsesReadOnlyTransaction(t *testing.T) {
 		require.Equal(t, GuardDormant, evidence.Guard)
 		require.Equal(t, "on", readOnly)
 
+		// An idle tenant's policy copy goes stale with no journal traffic to renew it. The
+		// read renews it, also while PREPARE holds the stage, but there only for the same revision.
+		require.NoError(t, conn.Migrator().CreateTable(&rdb.PurgedTenant{}))
+		for _, tc := range []struct {
+			name   string
+			staged bool
+			answer int64
+			want   string
+		}{{"idle", false, 3, "3"}, {"staged", true, 3, "3"}, {"staged and moved", true, 4, ""}} {
+			require.NoError(t, conn.Exec(`INSERT INTO control_admission_policies (tenant_id, requested, effective, revision, synced_at)
+				VALUES ('acme', 'SHADOW', 'SHADOW', 3, now() - interval '5 minutes')`).Error)
+			if tc.staged {
+				require.NoError(t, conn.Exec("INSERT INTO "+controlActivationStages+" (tenant_id, prepared_epoch, prepared_revision) VALUES ('acme', 1, 4)").Error)
+			}
+			idle := &Journal{live: &rdb.RdbManager{Microservice: &core.Microservice{FunctionalArea: DeviceManagement}},
+				stores: map[int]*gorm.DB{0: conn}, source: func(context.Context, string) (Policy, error) {
+					return Policy{TenantId: "acme", Requested: control.ModeShadow, Effective: control.ModeShadow, Revision: tc.answer}, nil
+				}}
+			evidence, err := idle.ReadReadiness(ctx, "acme", guard, func(*gorm.DB, time.Time, *ReadinessEvidence) error { return nil })
+			require.NoError(t, err)
+			require.Equal(t, tc.want, evidence.PolicyRevision, tc.name)
+			require.NoError(t, conn.Exec("DELETE FROM control_admission_policies").Error)
+			require.NoError(t, conn.Exec("DELETE FROM "+controlActivationStages).Error)
+		}
+
 		// The prepared-stamp verdict comes from the real catalog: each departure from the
 		// owning migration's table is named, and the correct table reads dormant again. Each
 		// read uses a fresh journal, since one journal spaces its evidence reads apart.

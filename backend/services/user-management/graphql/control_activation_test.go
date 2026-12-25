@@ -49,6 +49,8 @@ func TestAdminActivationWire(t *testing.T) {
 	const input = `(request:{tenant:"acme",requestId:"change",expectedRevision:"0",expectedEffectiveRevision:"0",reason:"operator test"}) {requestId phase active epoch blockers{code}}}`
 	const activate = "mutation {requestTenantControlEnforcement" + input
 	const abort = `mutation {abortTenantControlActivation(request:{tenant:"acme",requestId:"change",expectedIncarnation:"1",expectedEpoch:"1",reason:"cancel"}){phase}}`
+	const claims = `{tenantControlClaims(tenant:"acme"){generation live confirmed nextAfter claims{token}}}`
+	const confirm = `mutation {confirmTenantControlClaims(request:{tenant:"acme",requestId:"change",expectedIncarnation:"1",expectedEpoch:"1",claimGeneration:"0",reason:"looked",incident:"INC-1"}){phase}}`
 	const shadow = "mutation {returnTenantControlToShadow" + input
 	const query = `{tenantControlActivation(tenant:"acme"){phase requestedMode active revision incarnation revisionProvisional}}`
 	permissions := []string{string(auth.TenantRead), string(auth.TenantWrite)}
@@ -58,10 +60,10 @@ func TestAdminActivationWire(t *testing.T) {
 		{TokenType: auth.TokenTypeService, Username: "service", Authorities: permissions},
 		{TokenType: auth.TokenTypeIdentity, Username: "agent", ClientId: "client", Authorities: permissions},
 	} {
-		for _, doc := range []string{activate, abort, shadow, query} {
+		for _, doc := range []string{activate, abort, shadow, query, claims, confirm} {
 			result := schema.Exec(auth.WithClaims(ctx, caller), doc, "", nil)
 			require.NotEmpty(t, result.Errors)
-			if doc == abort {
+			if doc == abort || doc == claims || doc == confirm {
 				require.Contains(t, result.Errors[0].Message, auth.ErrForbidden.Error())
 			}
 		}
@@ -69,11 +71,11 @@ func TestAdminActivationWire(t *testing.T) {
 	// tenant:read lets an operator watch an activation but never start or return one.
 	reader := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeIdentity, Username: "watcher",
 		Authorities: []string{string(auth.TenantRead)}})
-	for _, doc := range []string{activate, abort, shadow} {
+	for _, doc := range []string{activate, abort, shadow, confirm} {
 		result := schema.Exec(reader, doc, "", nil)
 		require.NotEmpty(t, result.Errors)
 		require.JSONEq(t, `null`, string(result.Data))
-		if doc == abort {
+		if doc == abort || doc == confirm {
 			require.Contains(t, result.Errors[0].Message, auth.ErrForbidden.Error())
 		}
 	}
@@ -85,6 +87,20 @@ func TestAdminActivationWire(t *testing.T) {
 	refused := schema.Exec(ctx, abort, "", nil)
 	require.Len(t, refused.Errors, 1)
 	require.Contains(t, refused.Errors[0].Message, "needs the owning services")
+	require.NoError(t, db.Exec("CREATE TABLE iam_control_return_confirmations(tenant_id text,incarnation bigint,request_id text,claim_generation bigint,epoch bigint)").Error)
+	for _, doc := range []string{claims, confirm} {
+		refused := schema.Exec(ctx, doc, "", nil)
+		require.Len(t, refused.Errors, 1)
+		require.Contains(t, refused.Errors[0].Message, "needs the owning services")
+	}
+	for from, to := range map[string]string{`expectedIncarnation:"1"`: `expectedIncarnation:"0"`, `expectedEpoch:"1"`: `expectedEpoch:"0"`, `claimGeneration:"0"`: `claimGeneration:"-1"`} {
+		invalid := schema.Exec(ctx, strings.Replace(confirm, from, to, 1), "", nil)
+		require.Len(t, invalid.Errors, 1)
+		require.Contains(t, invalid.Errors[0].Message, "invalid control return identity")
+	}
+	cursor := schema.Exec(ctx, strings.Replace(claims, `tenant:"acme"`, `tenant:"acme",after:"x"`, 1), "", nil)
+	require.Len(t, cursor.Errors, 1)
+	require.Contains(t, cursor.Errors[0].Message, "invalid control claims cursor")
 	missing := schema.Exec(ctx, strings.Replace(abort, `expectedIncarnation:"1",`, "", 1), "", nil)
 	require.NotEmpty(t, missing.Errors)
 	for _, value := range []string{"0", "-1", "18446744073709551616"} {

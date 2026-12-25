@@ -25,7 +25,7 @@ func TestDispatchEntryPointCoverage(t *testing.T) {
 			ctx := core.WithTenant(context.Background(), "acme")
 			cmd, err := api.CreateCommand(ctx, &model.CommandCreateRequest{Token: name, DeviceToken: "dev-one", Name: "reboot"})
 			require.NoError(t, err)
-			require.NoError(t, api.RDB.Database.AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
+			require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
 			journal := controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
 			t.Cleanup(func() { _ = journal.Close(context.Background()) })
 			api.ControlJournal = journal

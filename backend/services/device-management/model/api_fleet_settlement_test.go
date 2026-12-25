@@ -192,7 +192,7 @@ func TestSettlementProtocolAndResolvedAndTail(t *testing.T) {
 			api, ctx, line := settlementFixture(t)
 			db := api.RDB.DB(ctx)
 			if mode == "protocol" {
-				require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", line.OperationId).Update("driver_protocol", 2).Error)
+				require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", line.OperationId).Update("driver_protocol", newerConfigProtocol()).Error)
 			}
 			if mode == "resolved" {
 				require.NoError(t, db.Model(line).Update("settlement", "RESOLVED_FAILED").Error)

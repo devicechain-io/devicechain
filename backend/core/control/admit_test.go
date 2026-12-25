@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,15 +18,15 @@ import (
 
 const enforcedIsConstant = Enforced
 
+// The two files behind the claims_dormant build tag, each with the only value it may hold.
+var enforcedFiles = map[string]string{"enforced.go": "true", "enforced_dormant.go": "false"}
+
 func TestEnforcedCannotBeToggled(t *testing.T) {
-	if enforcedIsConstant {
-		t.Error("Enforced must be false")
-	}
 	names, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	declared := false
+	declared := map[string]string{}
 	uses := 0
 	for _, name := range names {
 		if strings.HasSuffix(name, "_test.go") {
@@ -50,14 +51,14 @@ func TestEnforcedCannotBeToggled(t *testing.T) {
 						if id.Name != "Enforced" {
 							continue
 						}
-						declared = true
 						if gen.Tok != token.CONST || i >= len(vs.Values) {
-							t.Fatal("Enforced must be a literal false constant")
+							t.Fatal("Enforced must be a literal constant")
 						}
 						lit, ok := vs.Values[i].(*ast.Ident)
-						if !ok || lit.Name != "false" {
-							t.Error("Enforced must be declared const Enforced = false")
+						if !ok {
+							t.Fatal("Enforced must be a literal constant")
 						}
+						declared[name] = lit.Name
 					}
 				}
 			}
@@ -76,8 +77,8 @@ func TestEnforcedCannotBeToggled(t *testing.T) {
 			})
 		}
 	}
-	if !declared || uses != 1 {
-		t.Fatalf("Enforced declared=%v, uses=%d; want true, 1", declared, uses)
+	if !maps.Equal(declared, enforcedFiles) || uses != 1 {
+		t.Fatalf("Enforced declared=%v, uses=%d; want %v, 1", declared, uses, enforcedFiles)
 	}
 }
 

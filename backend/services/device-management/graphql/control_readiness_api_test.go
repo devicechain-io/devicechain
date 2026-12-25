@@ -31,7 +31,7 @@ func (readinessDialect) Name() string { return "postgres" }
 func readinessAPI(t *testing.T, ctx context.Context, purged bool) *model.Api {
 	t.Helper()
 	primary := sqlitetest.OpenMemory(t, nil)
-	require.NoError(t, primary.AutoMigrate(&rdb.PurgedTenant{}, &model.ControlClaimHead{}))
+	require.NoError(t, primary.AutoMigrate(&rdb.PurgedTenant{}, &model.ControlClaimHead{}, &model.DeviceRouteExclusion{}))
 	if purged {
 		completed := time.Now().UTC().Add(-time.Minute)
 		require.NoError(t, primary.Create(&rdb.PurgedTenant{
@@ -41,7 +41,8 @@ func readinessAPI(t *testing.T, ctx context.Context, purged bool) *model.Api {
 	api := model.NewApi(&rdb.RdbManager{Database: primary})
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}, &controljournal.Policy{}, &controljournal.Row{},
-		&model.Device{}, &model.DeviceType{}, &model.Integration{}, &model.CommandDefinition{}, &model.DeviceConfigurationRevision{}))
+		&model.Device{}, &model.DeviceType{}, &model.Integration{}, &model.CommandDefinition{}, &model.DeviceConfigurationRevision{},
+		&model.DeviceRouteExclusion{}))
 	pull := &model.DeviceType{}
 	pull.TenantId, pull.Token = "acme", "meter"
 	pull.CommandChannel.String, pull.CommandChannel.Valid = model.CommandChannelHTTPPull, true
@@ -61,6 +62,10 @@ func readinessAPI(t *testing.T, ctx context.Context, purged bool) *model.Api {
 			stmt.SQL.Reset()
 			stmt.Vars = nil
 			stmt.SQL.WriteString("SELECT false AS trigger_present")
+		case strings.Contains(q, "control_writer_admission"):
+			stmt.SQL.Reset()
+			stmt.Vars = nil
+			stmt.SQL.WriteString("SELECT 1 WHERE false") // The floor is not raised.
 		}
 	}
 	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("test:timeouts", adapt))

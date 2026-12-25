@@ -55,6 +55,22 @@ func (tr *OwnerTransport) OwnerServerForTest(t testing.TB, table partition.Table
 	return tr.newServer(t.Context())
 }
 
+// InstallReleaseForTest installs the release that the renewal request would have
+// installed, from a context carrying its placement check.
+func (tr *OwnerTransport) InstallReleaseForTest(t testing.TB, bound context.Context) {
+	t.Helper()
+	if !testing.Testing() {
+		panic("owner fixture outside tests")
+	}
+	check, ok := bound.Value(placementKey{}).(placementCheck)
+	if !ok {
+		t.Fatal("context carries no placement check")
+	}
+	if err := tr.install(bound, check, time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // CallOwnerForTest bypasses only the compiled-off guard and fixed port.
 func CallOwnerForTest(ctx context.Context, address string, boot OwnerBoot, keys CollectorKeys, action string, request []byte) ([]byte, OwnerBoot, error) {
 	if !testing.Testing() {

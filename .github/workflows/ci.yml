@@ -537,6 +537,13 @@ jobs:
       - name: silent-skip gate self-test
         run: bash hack/check-no-silent-skips.sh --self-test
 
+      # Once control.Enforced is on, go-ci-test.sh judges the shipped build against a shrink-only
+      # list. Prove the judge can fail, check the list, and that no release build names the tag.
+      - name: claims-enforced test list
+        run: |
+          python3 -I hack/claims-enforced-tests.py --self-test
+          python3 -I hack/claims-enforced-tests.py --check
+
       # The fleet module's real-Postgres suite runs inside hack/migration-diff.sh verify, behind
       # the build tag fleetpg, and its count of passed TestFleetPG* tests is what proves the tag
       # compiled anything. Prove once, here, that the count check refuses an empty suite.

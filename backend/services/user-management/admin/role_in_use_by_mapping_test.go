@@ -24,7 +24,7 @@ func TestDeleteRoleRefusesARoleAnIdpMappingNames(t *testing.T) {
 		&iam.ServiceAccount{}, &iam.ServiceAccountSecret{}, &iam.AgentPolicy{}, &iam.AgentPolicyVersion{}))
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
-	s := NewService(iam.NewStore(&rdb.RdbManager{Database: db}), testSettle, testTokenHold, nil)
+	s := withCleanHandoff(NewService(iam.NewStore(&rdb.RdbManager{Database: db}), testSettle, testTokenHold, nil))
 	ctx := context.Background()
 
 	for _, token := range []string{"mapped", "free"} {

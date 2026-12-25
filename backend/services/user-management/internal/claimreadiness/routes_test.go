@@ -37,7 +37,12 @@ func TestRouteProofRequiresUniqueOwnerEvidence(t *testing.T) {
 			require.Empty(t, check(r.owner, "acme", proof))
 			require.Equal(t, r.setting, check(r.owner, "acme"))
 			require.Equal(t, r.setting, check(r.owner, "peer", proof))
-			require.Equal(t, r.setting, check("unrelated", "acme", proof))
+			if r.owner == cj.UpdateManagement {
+				// The optional area's silence is no lost exclusion; the manifest part still stops an activation.
+				require.Empty(t, check("unrelated", "acme", proof))
+			} else {
+				require.Equal(t, r.setting, check("unrelated", "acme", proof))
+			}
 			require.Equal(t, r.setting, check(r.owner, "acme", proof, proof))
 			require.Equal(t, r.setting, check(r.owner, "acme", cj.RouteEvidence{Route: r.route}))
 			proof.Subject = "device meter"
@@ -85,7 +90,7 @@ func TestUnrecognizedRouteEvidenceBlocks(t *testing.T) {
 		"unknown":         {cj.DeviceManagement, "CARRIER_PIGEON"},
 		"empty":           {cj.CommandDelivery, ""},
 		"wrong owner":     {cj.CommandDelivery, "MQTT5"},
-		"unexpected area": {"update-management", "OTA"},
+		"unexpected area": {"outbound-connectors", "OTA"},
 	} {
 		for _, excluded := range []bool{true, false} {
 			t.Run(name, func(t *testing.T) {
@@ -104,7 +109,7 @@ func TestAdapterCountsDescribeButCannotClearBlockers(t *testing.T) {
 	for _, route := range []string{"LORAWAN", "LWM2M", "SPARKPLUG"} {
 		t.Run(route, func(t *testing.T) {
 			dm := cj.ReadinessEvidence{Tenant: "acme", Routes: []cj.RouteEvidence{{Route: route, Subject: "definitions: 1"}}}
-			c := Census{Evidence: map[string]cj.ReadinessEvidence{cj.DeviceManagement: dm}}
+			c := Census{Evidence: map[string]cj.ReadinessEvidence{cj.DeviceManagement: dm, cj.UpdateManagement: {Tenant: "acme"}}}
 			want := cj.ReadinessBlocker{Area: cj.CommandDelivery, Code: route + "_EXCLUSION_UNPROVEN", Subject: "definitions: 1"}
 			// A previous command owner has no entry for this route.
 			require.Len(t, c.RouteBlockers("acme"), 9)

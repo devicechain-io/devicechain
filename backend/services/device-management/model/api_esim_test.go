@@ -29,6 +29,7 @@ import (
 func TestRecordESIMObservation(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)
+	controlTables(t, db)
 	require.NoError(t, db.AutoMigrate(&Device{}, &DeviceESIM{}, &DeviceReplacement{}, &rdb.AuditEvent{}))
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterAuditJournal(db))

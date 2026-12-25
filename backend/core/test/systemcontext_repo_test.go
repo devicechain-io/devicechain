@@ -40,12 +40,14 @@ import (
 // in one file routinely carry methods of the same name.
 var sanctionedSystemContexts = map[string][]string{
 	// Lists only tenant IDs across the model; work remains scoped to each tenant.
-	"backend/core/rdb/tenant_sweep.go":           {"RdbManager.TenantsWithMatching"},
-	"backend/core/rdb/audit.go":                  {"RdbManager.RecordAuthEventLabeled"},
-	"backend/core/rdb/rdb.go":                    {"RdbManager.ExecuteInitialize"},
-	"backend/core/secrets/selftest.go":           {"SelfTest"},
-	"backend/core/secrets/store.go":              {"gormStore.ctxDB"},
-	"backend/services/ai-inference/model/api.go": {"Api.AIProviders", "Api.sys"},
+	"backend/core/rdb/tenant_sweep.go": {"RdbManager.TenantsWithMatching"},
+	// A scrape-time count of closure records across tenants; it returns only a number per route.
+	"backend/core/controljournal/routes_left_closed.go": {"RoutesLeftClosed"},
+	"backend/core/rdb/audit.go":                         {"RdbManager.RecordAuthEventLabeled"},
+	"backend/core/rdb/rdb.go":                           {"RdbManager.ExecuteInitialize"},
+	"backend/core/secrets/selftest.go":                  {"SelfTest"},
+	"backend/core/secrets/store.go":                     {"gormStore.ctxDB"},
+	"backend/services/ai-inference/model/api.go":        {"Api.AIProviders", "Api.sys"},
 	// Reads one scalar, the device ID sequence's last value, which is instance-wide and holds no
 	// tenant row; the replay fence compares it to bound which device IDs a replay may see.
 	"backend/services/device-management/model/api.go": {"Api.ReplayDeviceIDWatermark"},

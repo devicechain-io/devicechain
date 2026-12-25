@@ -62,6 +62,9 @@ func NeedsAreaDatabaseLogin(area string) bool { return slices.Contains(areaDatab
 // together, and dcctl's areaRoleName is held to rdb's.
 func AreaDatabaseRoleName(instance, area string) string { return instance + "_" + area }
 
+// TenantPurgeLoginKey names the login that tenant deletion erases with.
+const TenantPurgeLoginKey = "tenant-purge"
+
 // LoginRoleName names a login by its key and keeps out of PostgreSQL's reserved pg_ prefix, also
 // for the instance named pg.
 func LoginRoleName(instance, key string) string {

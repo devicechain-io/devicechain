@@ -163,8 +163,13 @@ func TestBoundaryOnlyAttributesVerifiedTenantPolicy(t *testing.T) {
 	for _, stage := range []Stage{StageCommandEnqueue, StageCommandDispatch, StageCampaignFiring, StageAttributeObservation} {
 		row.Stage = stage
 		require.Equal(t, control.ActionContinue, j.Boundary(stage, row.Decision))
-		require.Equal(t, control.ActionContinue, j.BoundaryFor(&row, active, active.PolicyStamp))
-		require.Equal(t, control.ModeShadow, row.Mode)
+		// The switched-off build holds the same policy in SHADOW.
+		mode, action := control.ModeShadow, control.ActionContinue
+		if control.Enforced {
+			mode, action = control.ModeEnforce, control.ActionDefer
+		}
+		require.Equal(t, action, j.BoundaryFor(&row, active, active.PolicyStamp))
+		require.Equal(t, mode, row.Mode)
 		require.Equal(t, "DECISION", row.PolicyRevisionSource)
 		require.Equal(t, active.Revision, row.PolicyRevision)
 	}

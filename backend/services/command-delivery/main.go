@@ -593,6 +593,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			Instance:   Microservice.InstanceConfiguration.Persistence.Rdb,
 			Migrations: model.Migrations,
 			Config:     Configuration.RdbConfiguration,
+
+			AfterMigrations: model.ControlWriterFloor.AfterMigrations(Microservice.InstanceId),
 		},
 		// Runs once the rdb manager is initialized and before the other two are built. The
 		// Api wraps that manager, the oncreate callback binds into the Api, and the GraphQL
@@ -614,6 +616,12 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			Api = model.NewApi(RdbManager)
 			ownerTransport = controljournal.NewOwnerTransport(ownerProcess, Api)
 			ownerTransport.RouteOperation = Api.AnswerRouteOperation
+			ownerTransport.Routes = Api.AnswerRoutes
+			if control.Enforced {
+				Microservice.NewScrapedGaugeVec("control_routes_left_closed",
+					"Command routes a claims request closed whose tenant does not enforce, by route.",
+					[]string{"route"}, Api.SampleRoutesLeftClosed)
+			}
 			Api.OwnerTransport = ownerTransport
 			Api.PlacementMirror = ownerTransport.Mirror
 			// Names the broker connection. The registry row itself waits for start.

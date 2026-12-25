@@ -1748,7 +1748,7 @@ type Query {
         """The tenant whose policy to read."""
         tenant: String!
     ): ControlAdmissionPolicy!
-    """Read the tenant's current evidence for future claims enforcement. Requires tenant:read."""
+    """Read the tenant's current evidence for claims enforcement. Requires tenant:read."""
     tenantControlAdmissionReadiness(
         """The tenant whose admission readiness to examine."""
         tenant: String!
@@ -1766,6 +1766,17 @@ type Query {
         """Cursor from the previous page."""
         after: String
     ): BlockedCommandPublisherPage!
+    """
+    (Preview: may change in a minor release.) The live claims that hold commands back in this
+    tenant, up to 50 at a time, read from device management. Read every page before you confirm
+    a return to SHADOW. Requires tenant:read.
+    """
+    tenantControlClaims(
+        """(Preview: may change in a minor release.) Tenant token."""
+        tenant: String!
+        """(Preview: may change in a minor release.) The nextAfter of the previous page."""
+        after: String
+    ): TenantControlClaims!
     """Read the instance default for control admission. Requires settings:read."""
     instanceControlAdmissionPolicy: ControlAdmissionInstancePolicy!
     """
@@ -1904,6 +1915,11 @@ input ControlActivationRequest {
     requestId: String!
     """Reason to include in the audit journal."""
     reason: String!
+    """
+    True to close the command routes the CONFIRM_ROUTE_CLOSURES answer named. Without it
+    nothing is closed. Ignored by a return to SHADOW.
+    """
+    confirmRouteClosures: Boolean
 }
 
 """Cancel an uncommitted activation by its original identity."""
@@ -2000,6 +2016,63 @@ type CommandPublisherDecisionResult {
     reason: String
 }
 
+"""
+(Preview: may change in a minor release.) Confirms that a return to SHADOW ends the effect of the
+claims that were read. It holds for this return and this claim generation only.
+"""
+input ControlClaimsConfirmationRequest {
+    """(Preview: may change in a minor release.) Tenant token."""
+    tenant: String!
+    """(Preview: may change in a minor release.) Request ID of the open return."""
+    requestId: String!
+    """(Preview: may change in a minor release.) Positive decimal tenant incarnation of the return."""
+    expectedIncarnation: String!
+    """(Preview: may change in a minor release.) Positive decimal epoch of the return."""
+    expectedEpoch: String!
+    """(Preview: may change in a minor release.) Decimal claim generation that was read."""
+    claimGeneration: String!
+    """(Preview: may change in a minor release.) Why the claims may stop holding commands back, 1 to 1024 bytes."""
+    reason: String!
+    """(Preview: may change in a minor release.) Incident or change reference, 1 to 256 bytes."""
+    incident: String!
+}
+
+"""(Preview: may change in a minor release.) One page of a tenant's live claims, and the return that would end them."""
+type TenantControlClaims {
+    """(Preview: may change in a minor release.) Decimal generation, moved by every change of a claim. 0 when there never was one."""
+    generation: String!
+    """(Preview: may change in a minor release.) Decimal number of live claims."""
+    live: String!
+    """(Preview: may change in a minor release.) Decimal tenant incarnation."""
+    incarnation: String!
+    """(Preview: may change in a minor release.) Request ID of the return that waits for a confirmation or has not committed yet."""
+    requestId: String
+    """(Preview: may change in a minor release.) Decimal epoch of that return."""
+    epoch: String
+    """(Preview: may change in a minor release.) Whether that return is confirmed for exactly this generation."""
+    confirmed: Boolean!
+    """(Preview: may change in a minor release.) The claims, oldest first."""
+    claims: [TenantControlClaim!]!
+    """(Preview: may change in a minor release.) Pass it as after to read the next page. Absent on the last page."""
+    nextAfter: String
+}
+
+"""(Preview: may change in a minor release.) A claim that holds commands back."""
+type TenantControlClaim {
+    """(Preview: may change in a minor release.) Claim token."""
+    token: String!
+    """(Preview: may change in a minor release.) Who holds it."""
+    holder: String!
+    """(Preview: may change in a minor release.) DEVICE or GROUP_VERSION."""
+    scopeKind: String!
+    """(Preview: may change in a minor release.) Device token, or group token and version."""
+    scope: String!
+    """(Preview: may change in a minor release.) The reason its holder gave."""
+    reason: String!
+    """(Preview: may change in a minor release.) When it ends unless renewed, in RFC 3339."""
+    expiresAt: String!
+}
+
 """Progress of one operator request. A blocked preflight allocates no epoch."""
 type ControlActivationStatus {
     """Tenant token."""
@@ -2009,6 +2082,10 @@ type ControlActivationStatus {
     """
     Current barrier, QUEUED, ABORTING, ABORTED, COMPLETE, BLOCKED or RECOVERY_REQUIRED. RECOVERY_REQUIRED means the tenant holds
     enforcement state that this build cannot finish or undo. A request answered with it changed nothing.
+    CONFIRM_ROUTE_CLOSURES names the routes enforcement would close and what each costs; repeat the request with
+    confirmRouteClosures to close them. CLOSING_ROUTES means closing has begun and is not finished: repeat the
+    request to finish it, or return to SHADOW to reopen. ROUTES_CLOSED means routes are still closed although no
+    request is running; returnTenantControlToShadow reopens them.
     """
     phase: String!
     """Mode requested by this operation."""
@@ -2031,7 +2108,7 @@ type ControlActivationStatus {
     deviceAcknowledged: Boolean!
     """Whether command delivery acknowledged this epoch."""
     commandAcknowledged: Boolean!
-    """Admission failures, owners whose signed abort readback is pending, or a placement route the operation lost."""
+    """Admission failures, owners whose signed abort readback is pending, a placement route the operation lost, or claims an operator has yet to confirm."""
     blockers: [ControlAdmissionReadinessBlocker!]!
 }
 
@@ -2045,10 +2122,29 @@ type TenantControlAdmissionReadiness {
     ready: Boolean!
     """Whether all prerequisites were verified. Like ready, this is advisory only."""
     prepared: Boolean!
-    """Whether enforcement is active for the tenant. Always false in this preview."""
+    """Whether enforcement is active for the tenant."""
     active: Boolean!
     """Unsatisfied or unverified prerequisites."""
     blockers: [ControlAdmissionReadinessBlocker!]!
+    """
+    Routes of the tenant that are not open, asked of their owners when selected.
+    Empty in a build that cannot enforce; an error when an owner cannot be asked.
+    """
+    closedRoutes: [ControlClosedRoute!]!
+}
+
+"""A command route that is not open for the tenant."""
+type ControlClosedRoute {
+    """The service that owns the route."""
+    area: String!
+    """The route."""
+    route: String!
+    """CLOSING while it drains, CLOSED once settled."""
+    state: String!
+    """What the tenant cannot do while it is closed."""
+    cost: String!
+    """When it began closing, RFC 3339."""
+    since: String
 }
 
 """One prerequisite that was unsatisfied or could not be verified."""
@@ -2778,6 +2874,15 @@ type Mutation {
         """The decision."""
         request: CommandPublisherDecisionRequest!
     ): CommandPublisherDecisionResult!
+    """
+    (Preview: may change in a minor release.) Confirm that an open return to SHADOW ends the effect
+    of the claims read with tenantControlClaims. Repeating it changes nothing. A claim changed since
+    is refused and must be read and confirmed again. Requires tenant:write.
+    """
+    confirmTenantControlClaims(
+        """(Preview: may change in a minor release.) The return, the claim generation and the audit reason."""
+        request: ControlClaimsConfirmationRequest!
+    ): ControlActivationStatus!
     """Request INHERIT or SHADOW using the current decimal revision. Requires tenant:write."""
     setTenantControlAdmissionPolicy(
         """The tenant whose policy to update."""

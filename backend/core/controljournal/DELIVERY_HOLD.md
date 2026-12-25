@@ -1,7 +1,7 @@
 # Owner delivery holds
 
 The coordinator supplies a signed `DeliveryOperation` to each owner's
-`AnswerDelivery`. The private `/internal/claims/v2/delivery` listener stays unbound while enforcement is compiled off.
+`AnswerDelivery`. The private `/internal/claims/v2/delivery` listener is served over the owner transport.
 It is independent of claim mutation seals and of the activation receipt
 vocabulary. A hold neither commits nor cancels an epoch.
 

@@ -36,6 +36,13 @@ const (
 // protocol, tenant activation and qualification of the actual write paths.
 const WriterProtocol int32 = 3
 
+// WriterFloorProtocol is the floor each owner raises when it starts (WriterFloor.Ensure). It is not
+// WriterProtocol, and must not follow it. A new pod raises the floor while pods of the previous
+// release still serve, so it may only name a protocol that the PREVIOUS supported release already
+// speaks, or the upgrade locks its own old pods out. Raise it one release after WriterProtocol.
+// v2.0 is the exception, both start at 3: its upgrade stops every older pod first.
+const WriterFloorProtocol int64 = 3
+
 // RouteEvidence belongs to one full tenant store read. Excluded requires
 // proof of both prior drain and a fence against reopening. A missing row,
 // an empty subject or an idle device alone never constitutes that proof.
@@ -76,20 +83,21 @@ type RouteComponentEvidence struct {
 }
 
 // ProveComponents appends the parts a verified closure establishes. Until the
-// area's writer floor is raised to this protocol, an older login can still
-// write past the closure, so nothing is reported.
+// area's writer floor is raised, an older login can still
+// write past the closure, so no part is reported and WriterFloorRaised is false.
 func (e *ReadinessEvidence) ProveComponents(tx *gorm.DB, area string, parts ...RouteComponentEvidence) error {
 	if area != DeviceManagement && area != CommandDelivery {
 		return errors.New("control writer floor: unknown owner " + strconv.Quote(area))
 	}
-	if len(parts) == 0 || tx.Dialector.Name() != "postgres" {
+	if tx.Dialector.Name() != "postgres" {
 		return nil
 	}
 	var admission []int64
 	if err := tx.Raw(`SELECT generation FROM "`+area+`".control_writer_admission WHERE singleton AND minimum_protocol >= ?`,
-		WriterProtocol).Scan(&admission).Error; err != nil || len(admission) != 1 {
+		WriterFloorProtocol).Scan(&admission).Error; err != nil || len(admission) != 1 {
 		return err
 	}
+	e.WriterFloorRaised = true
 	for _, p := range parts {
 		p.AdmissionGeneration = admission[0]
 		e.RouteComponents = append(e.RouteComponents, p)
@@ -111,6 +119,8 @@ type ReadinessEvidence struct {
 	Floor           string
 	FloorCurrent    bool
 	VerdictsCurrent bool
+	// WriterFloorRaised: the database refuses every writer below WriterFloorProtocol.
+	WriterFloorRaised bool
 }
 
 // ReadinessProbe identifies the process addressed by the writer census. The
@@ -138,7 +148,7 @@ func (e ReadinessEvidence) WriterBlocker(area string) string {
 		return "WRITER_ENFORCEMENT_UNAVAILABLE"
 	}
 	switch area {
-	case DeviceManagement:
+	case DeviceManagement, UpdateManagement:
 	case CommandDelivery:
 		// Only MQTT sends under a hold. The route manifest requires every other
 		// transport excluded for the tenant, so none of them has to be capable.
@@ -186,6 +196,9 @@ func assessReadiness(tenant, revision string, evidence map[string]ReadinessEvide
 			add(area, "DATABASE_GUARD_MISSING", "")
 		default:
 			add(area, "DATABASE_GUARD_INCORRECT", "")
+		}
+		if !owner.WriterFloorRaised {
+			add(area, "WRITER_FLOOR_NOT_RAISED", "")
 		}
 		if owner.PolicyRevision == "" || owner.PolicyRevision != revision {
 			add(area, "POLICY_FLOOR_STALE", "")
@@ -257,31 +270,47 @@ const (
 	// journal pool with the live SHADOW writer and the floor workers, whose own
 	// deadlines are a second, so a read must finish well inside one.
 	readinessBudget = 500 * time.Millisecond
-	// readinessSpacing is the least time between two reads in one process, so a
+	// ReadinessSpacing is the least time between two reads in one process, so a
 	// caller that loops (or a peer that can mint the evidence subject) cannot keep
 	// the pool busy: reads use at most a third of it.
-	readinessSpacing = time.Second
+	ReadinessSpacing = time.Second
+	// ReadinessWait is the longest a read waits for its turn, and readinessQueue the
+	// most reads that wait. Every user-management pod keeps reviewing the tenants that
+	// enforce, one read at a time, so an activation often finds a few reads ahead of it.
+	ReadinessWait  = 4 * time.Second
+	readinessQueue = 8
 )
 
-// ErrReadinessBusy refuses an evidence read while another runs or the last one
-// finished less than readinessSpacing ago. The caller reports the evidence as
+// ErrReadinessBusy refuses an evidence read that got no turn: too many reads were
+// waiting, or it waited ReadinessWait. The caller reports the evidence as
 // unavailable; it is never read as an empty store.
 var ErrReadinessBusy = errors.New("control admission readiness evidence is busy")
 
-// admitReadiness lets one evidence read run at a time, spaced readinessSpacing
-// apart. The returned release must be called when the read ends.
-func (j *Journal) admitReadiness(now func() time.Time) (release func(), ok bool) {
-	if !j.readinessBusy.CompareAndSwap(false, true) {
-		return nil, false
+// admitReadiness lets one evidence read run at a time, spaced ReadinessSpacing
+// apart. Others wait in order. The returned release must be called when the read ends.
+func (j *Journal) admitReadiness(ctx context.Context) (release func(), err error) {
+	j.readinessOnce.Do(func() { j.readinessTurn = make(chan struct{}, 1) })
+	defer j.readinessQueued.Add(-1)
+	if j.readinessQueued.Add(1) > readinessQueue {
+		return nil, ErrReadinessBusy
 	}
-	if now().UnixNano() < j.readinessNext.Load() {
-		j.readinessBusy.Store(false)
-		return nil, false
+	ctx, cancel := context.WithTimeout(ctx, ReadinessWait)
+	defer cancel()
+	select {
+	case j.readinessTurn <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ErrReadinessBusy
 	}
-	return func() {
-		j.readinessNext.Store(now().Add(readinessSpacing).UnixNano())
-		j.readinessBusy.Store(false)
-	}, true
+	select {
+	case <-time.After(time.Until(j.readinessNext)):
+		return func() {
+			j.readinessNext = time.Now().Add(ReadinessSpacing)
+			<-j.readinessTurn
+		}, nil
+	case <-ctx.Done():
+		<-j.readinessTurn
+		return nil, ErrReadinessBusy
+	}
 }
 
 // ReadReadiness uses the same routed, capped pool as the observational journal.
@@ -294,9 +323,9 @@ func (j *Journal) ReadReadiness(ctx context.Context, tenant string, guard GuardC
 	if routed, ok := core.TenantFromContext(ctx); !ok || tenant == "" || routed != tenant || core.IsSystemContext(ctx) {
 		return out, core.ErrNoTenant
 	}
-	release, ok := j.admitReadiness(time.Now)
-	if !ok {
-		return out, ErrReadinessBusy
+	release, err := j.admitReadiness(ctx)
+	if err != nil {
+		return out, err
 	}
 	defer release()
 	ctx, cancel := context.WithTimeout(ctx, readinessBudget)
@@ -305,7 +334,8 @@ func (j *Journal) ReadReadiness(ctx context.Context, tenant string, guard GuardC
 	if db == nil || db.Dialector.Name() != "postgres" {
 		return out, ErrStoreUnavailable
 	}
-	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	j.refreshIdlePolicy(ctx, db, tenant)
+	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec("SET LOCAL statement_timeout = 450").Error; err != nil {
 			return err
 		}
@@ -342,12 +372,22 @@ func readinessPolicyRevision(policy Policy, now time.Time) string {
 }
 
 // ObservedPath checks for a recent committed SHADOW decision. A missing or
-// unavailable observation cannot certify a path.
+// unavailable observation cannot certify a path. It says that the effect passed
+// the journalled boundary, not what a hold would have decided. A command is often
+// sent before its verdict is computed, so a dispatch deferred only for a late
+// verdict or floor counts too, when the floor it read existed (generation is set).
+// An enforcing dispatch decides again and never reads this row.
 func ObservedPath(tx *gorm.DB, tenant string, now time.Time, stage Stage, kind control.Kind, baseline string) (bool, error) {
 	query := tx.Model(&Row{}).Select("1").Where(
-		"tenant_id = ? AND stage = ? AND inserted_at > ? AND inserted_at <= ? AND mode = ? AND action = ? AND baseline = ? AND result IN ?",
-		tenant, stage, now.Add(-retention), now.Add(ReadinessClockSkew), control.ModeShadow, control.ActionContinue, baseline,
-		[]control.Outcome{control.OutcomeAdmitted, control.OutcomeManualOverHold, control.OutcomeWouldRefuse})
+		"tenant_id = ? AND stage = ? AND inserted_at > ? AND inserted_at <= ? AND mode = ? AND action = ? AND baseline = ?",
+		tenant, stage, now.Add(-retention), now.Add(ReadinessClockSkew), control.ModeShadow, control.ActionContinue, baseline)
+	decided := []control.Outcome{control.OutcomeAdmitted, control.OutcomeManualOverHold, control.OutcomeWouldRefuse}
+	if stage == StageCommandDispatch {
+		query = query.Where("(result IN ? OR (result = ? AND reason IN ? AND generation IS NOT NULL))", decided,
+			control.OutcomeWouldDefer, []control.Reason{control.ReasonVerdictExpired, control.ReasonFloorStale})
+	} else {
+		query = query.Where("result IN ?", decided)
+	}
 	if kind != "" {
 		query = query.Where("kind = ?", kind)
 	}

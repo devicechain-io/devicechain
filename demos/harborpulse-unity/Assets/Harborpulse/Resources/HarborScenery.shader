@@ -14,16 +14,18 @@ Shader "Harborpulse/CoastalScenery"
             #pragma vertex Vert
             #pragma fragment Frag
             #pragma multi_compile_instancing
+            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE
+            #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             #pragma multi_compile _ _ADDITIONAL_LIGHTS_VERTEX _ADDITIONAL_LIGHTS
             #pragma multi_compile _ _CLUSTER_LIGHT_LOOP
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
-            #include "Assets/Harborpulse/Shaders/HarborHaze.hlsl"
+            #include "Assets/Harborpulse/Shaders/HarborWeathering.hlsl"
             float4 _HarborSceneryFog; // density, height density, base height, falloff
             float4 _HarborSceneryFogColor;
             float4 _HarborSceneryFogLow; // the haze over far ground: a ray below the horizon fades to this (DayLighting.HazeColor)
             struct Attributes { float4 positionOS : POSITION; float3 normalOS : NORMAL; float4 color : COLOR; UNITY_VERTEX_INPUT_INSTANCE_ID };
-            struct Varyings { float4 positionCS : SV_POSITION; float3 world : TEXCOORD0; half3 lit : TEXCOORD1; half surface : TEXCOORD2; half3 normalWS : TEXCOORD3; half3 albedo : TEXCOORD4; };
+            struct Varyings { float4 positionCS : SV_POSITION; float3 world : TEXCOORD0; half3 lit : TEXCOORD1; half surface : TEXCOORD2; half3 normalWS : TEXCOORD3; half3 albedo : TEXCOORD4; half3 sun : TEXCOORD5; };
             Varyings Vert(Attributes input)
             {
                 UNITY_SETUP_INSTANCE_ID(input);
@@ -34,10 +36,11 @@ Shader "Harborpulse/CoastalScenery"
                 half3 n = TransformObjectToWorldNormal(input.normalOS);
                 o.normalWS = n; o.albedo = input.color.rgb;
                 Light mainLight = GetMainLight();
-                // No specular highlights or tree shadows under the overcast. Geometry supplies each facet's normal.
+                // Geometry supplies each facet's normal. The key light is kept apart from the sky's, for the shadow the fragment takes from it.
                 // Vertex palettes are authored in display RGB, like the Lit material palettes.
                 // Decode once and use Lambert's diffuse scale so concrete and meadow do not clip to cream.
-                o.lit = input.color.rgb * (SampleSH(n) + mainLight.color * saturate(dot(n, mainLight.direction)) / PI);
+                o.lit = input.color.rgb * SampleSH(n);
+                o.sun = input.color.rgb * mainLight.color * saturate(dot(n, mainLight.direction)) / PI;
                 return o;
             }
             float HashCell(float2 p) { return frac(sin(dot(p,float2(127.1,311.7)))*43758.5453); }
@@ -50,7 +53,25 @@ Shader "Harborpulse/CoastalScenery"
             }
             half4 Frag(Varyings i) : SV_Target
             {
-                half3 lit=i.lit;
+                float distanceM = distance(_WorldSpaceCameraPos, i.world);
+                float shadow = 1;
+                // what stands on the quays casts on them; past this a shadow is a pixel, and the forest does not pay for it
+                [branch] if (distanceM < 260.0)
+                    shadow = lerp(MainLightRealtimeShadow(TransformWorldToShadowCoord(i.world)), 1, smoothstep(200.0, 260.0, distanceM));
+                half3 lit = i.lit + i.sun * shadow;
+                bool ground = i.surface < .5 && i.normalWS.y > .6;
+                float wet = ground ? HarborWet() : 0;
+                float puddle = 0, gloss = 60;
+                float3 view = float3(0, 1, 0), film = float3(0, 1, 0);
+                [branch] if (wet > 0.01)
+                {
+                    puddle = HarborPuddle(i.world.xz); gloss = lerp(60, 420, puddle);
+                    view = normalize(_WorldSpaceCameraPos - i.world);
+                    // the film of water shivers in the rain
+                    float2 at = i.world.xz * 5.0;
+                    film = normalize(float3((HarborHazeNoise(at + _HarborCloudDrift.xy * 90.0) - .5) * .05, 1, (HarborHazeNoise(at.yx - _HarborCloudDrift.yx * 90.0) - .5) * .05));
+                }
+                half3 glint = 0;
                 // URP 17.5 Forward+ uses the clustered loop and requires these InputData
                 // members. Evaluate point lights per fragment: paving strips can span a quay.
                 // Keep the forest's inexpensive vertex lighting; only core surfaces need lamps.
@@ -68,14 +89,17 @@ Shader "Harborpulse/CoastalScenery"
                         CLUSTER_LIGHT_LOOP_SUBTRACTIVE_LIGHT_CHECK
                         Light light = GetAdditionalLight(lightIndex, i.world);
                         additional += light.color * light.distanceAttenuation * saturate(dot(normalWS, light.direction));
+                        if (wet > 0.01) glint += light.color * light.distanceAttenuation * pow(saturate(dot(film, normalize(view + light.direction))), gloss);
                     }
                     #endif
                     uint lightCount = GetAdditionalLightsCount();
                     LIGHT_LOOP_BEGIN(lightCount)
                         Light light = GetAdditionalLight(lightIndex, i.world);
                         additional += light.color * light.distanceAttenuation * saturate(dot(normalWS, light.direction));
+                        if (wet > 0.01) glint += light.color * light.distanceAttenuation * pow(saturate(dot(film, normalize(view + light.direction))), gloss);
                     LIGHT_LOOP_END
                     lit += i.albedo * additional / PI;
+                    glint *= wet * lerp(.05, .55, puddle);
                 }
                 #endif
                 // Vertex alpha: .1 concrete, .2 promenade pavers, .3 asphalt, .4 granite setts. Scenery uses 1, outcrop rock .9, the backdrop .6-.72.
@@ -83,25 +107,43 @@ Shader "Harborpulse/CoastalScenery"
                 if(i.surface<.5)
                 {
                     float2 p=i.world.xz;
-                    float weather=HashCell(floor(p/2.5));
+                    float pixel=max(fwidth(p.x),fwidth(p.y));
+                    float weather=HarborHazeNoise(p*.32);
                     float seams=0;
-                    if(i.surface<.15)seams=Joint(p,float2(6,6),.025);
+                    float slab=.5;
+                    if(i.surface<.15){ seams=Joint(p,float2(6,6),.025); slab=HashCell(floor(p/6)); }
                     else if(i.surface<.25)
                     {
-                        p.x+=fmod(floor(p.y/.48),2)*.4;
+                        p.x+=fmod(abs(floor(p.y/.48)),2)*.4;
                         seams=Joint(p,float2(.8,.48),.014);
+                        slab=lerp(.5,HashCell(floor(p/float2(.8,.48))),1.6*HarborFade(.48,pixel));
                     }
-                    else if(i.surface>.35)seams=Joint(p,float2(3.2,3.2),.025);
-                    float grain=HashCell(floor(p*3));
-                    float factor=1+(weather-.5)*.10+(grain-.5)*.025-seams*.06;
+                    else if(i.surface>.35){ seams=Joint(p,float2(3.2,3.2),.025); slab=HashCell(floor(p/3.2)); }
+                    else
+                    {
+                        // asphalt: patched where it was dug up, each patch a little darker inside its sealed edge, and oil where vehicles stand
+                        float2 dug=p/float2(5.5,3.4);float2 within=abs(frac(dug)-.5);
+                        float has=step(.80,HashCell(floor(dug)+31))*step(max(within.x,within.y),.36);
+                        slab=.5-has*.9;
+                        slab-=smoothstep(.70,.86,HarborHazeNoise(p*.75+9))*1.1;
+                    }
+                    float grain=HarborHazeNoise(p*9)*HarborFade(.11,pixel);
+                    float factor=.95+(weather-.5)*.20+(slab-.5)*.11+(HarborHazeNoise(p*1.7)-.5)*.07+(grain-.5)*.05-seams*.17;
+                    // dirt lies along the joints, and cracks run from them
+                    factor-=HarborCrack(p,pixel)*.17;
                     // Distance to the three finite water-facing walls, rather than infinite inland stripes.
                     float edge=min(length(float2(p.x-clamp(p.x,-120,105),p.y-75)),
                         min(length(float2(p.x-140,p.y-clamp(p.y,-80,65))),length(float2(p.x+155,p.y-clamp(p.y,-130,90)))));
                     float stain=(1-smoothstep(.6,5,edge))*(.22+.12*weather);
                     if(i.surface<.25)factor-=stain;
-                    lit*=factor;
+                    lit*=factor*(1-wet*lerp(.30,.52,puddle));
+                    // the rain's film: the sky at a grazing look, and each lamp drawn out in the puddles
+                    [branch] if(wet>.01)
+                    {
+                        float graze=.05+.95*pow(1-saturate(dot(film,view)),5);
+                        lit+=HarborWetSky(reflect(-view,film))*graze*wet*lerp(.22,.80,puddle)+glint;
+                    }
                 }
-                float distanceM = distance(_WorldSpaceCameraPos, i.world);
                 // Granite (vertex alpha 0.9): blotches, speckle and bedding cracks from the world position, no texture. The fine grain
                 // is only drawn close; from HOME the rock reads by its facets' own tones. No derivative is taken in here, so the branch
                 // is a real one and the forest and the ground, which are nearly every scenery pixel, do not pay for it.
@@ -160,6 +202,19 @@ Shader "Harborpulse/CoastalScenery"
                 float3 hazeColor = HarborHazeColor(ray, _HarborSceneryFogColor.rgb, _HarborSceneryFogLow.rgb);
                 return half4(lerp(hazeColor, lit, transmission), 1);
             }
+            ENDHLSL
+        }
+        Pass
+        {
+            Name "ShadowCaster"
+            Tags { "LightMode"="ShadowCaster" }
+            ZWrite On
+            ColorMask 0
+            HLSLPROGRAM
+            #pragma vertex ShadowVert
+            #pragma fragment ShadowFrag
+            #pragma multi_compile_instancing
+            #include "Assets/Harborpulse/Shaders/HarborShadowCaster.hlsl"
             ENDHLSL
         }
         Pass

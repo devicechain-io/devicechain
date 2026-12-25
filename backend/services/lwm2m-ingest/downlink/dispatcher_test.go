@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"sync"
 	"sync/atomic"
@@ -76,7 +77,7 @@ func (l *fakeLookup) Lookup(tenant, token string) (mux.Conn, Reach) {
 		return nil, ReachNotServed
 	}
 	if r == ReachLive {
-		return l.conn, ReachLive
+		return sessionFor(l.conn), ReachLive
 	}
 	return nil, ReachOffline
 }
@@ -272,7 +273,7 @@ type liveClaim struct {
 func (c *fakeClaimer) ClaimDispatch(_ context.Context, _, commandToken, dispatchNonce string) (string, bool, error) {
 	c.mu.Lock()
 	c.live = append(c.live, liveClaim{commandToken: commandToken, nonce: dispatchNonce})
-	nonce := fmt.Sprintf("confirmed-nonce-%d", len(c.live))
+	nonce := confirmation(fmt.Sprintf("confirmed-nonce-%d", len(c.live)))
 	obs, lost, err := c.onLive, c.liveLost, c.liveErr
 	c.mu.Unlock()
 	if obs != nil {
@@ -395,7 +396,7 @@ func (l *flakyLookup) Lookup(_, _ string) (mux.Conn, Reach) {
 	defer l.mu.Unlock()
 	l.calls++
 	if l.calls <= l.liveFor {
-		return l.conn, ReachLive
+		return sessionFor(l.conn), ReachLive
 	}
 	return nil, ReachOffline
 }
@@ -445,9 +446,9 @@ func TestDrainDispatchesHeldCommands(t *testing.T) {
 	// the nonce exists, and an outcome that named none would be refused by command-delivery:
 	// every drained command would actuate its device and then sit unanswered until it expired
 	// as TIMEOUT. The two nonces differ because the two claims do.
-	assert.Equal(t, "claim-nonce-1", resp[0].DispatchNonce,
+	assert.Equal(t, drainedNonce(1), resp[0].DispatchNonce,
 		"the drained command's outcome must name the dispatch its claim created")
-	assert.Equal(t, "claim-nonce-2", resp[1].DispatchNonce,
+	assert.Equal(t, drainedNonce(2), resp[1].DispatchNonce,
 		"each drained command names its OWN dispatch; one nonce for both would settle the wrong one")
 }
 
@@ -462,7 +463,12 @@ func TestDrainDispatchesHeldCommands(t *testing.T) {
 func TestDrainStopsWhenDeviceDropsMidDrain(t *testing.T) {
 	exec := &fakeExecutor{result: OpResult{Op: labelWrite, Success: true}}
 	pub := &fakePublisher{}
-	look := &flakyLookup{conn: &fakeConn{}, liveFor: 2} // live for the turn's own check and c1, offline thereafter
+	// Live for the turn's own check and c1, offline thereafter. An enforcing build looks once more
+	// for each command, after its confirmation.
+	look := &flakyLookup{conn: &fakeConn{}, liveFor: 2}
+	if control.Enforced {
+		look.liveFor++
+	}
 	ff := &fakeFetcher{cmds: []DrainCommand{
 		{Token: "c1", Name: CommandWrite, Payload: []byte(`{"path":"/5/0/1","value":"u"}`), Status: statusParked},
 		{Token: "c2", Name: CommandExecute, Payload: []byte(`{"path":"/5/0/2"}`), Status: statusParked},
@@ -1179,7 +1185,7 @@ func TestWakeDrainEndToEnd(t *testing.T) {
 	}
 
 	// A Register wake: Bind installs the live conn AND fires onLive → Drain.
-	connTable.Bind("acme", "pump-1", "id-1", 100, newFakeConn(1))
+	connTable.Bind("acme", "pump-1", "id-1", 100, deviceSession)
 
 	// A response is published after its op returns, so the op count reaches 2 before c2's answer
 	// exists. Wait for the answers, which are what this test reads.

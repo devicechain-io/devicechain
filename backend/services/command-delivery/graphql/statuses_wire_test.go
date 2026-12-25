@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/devicechain-io/dc-command-delivery/internal/cdtest"
 	"github.com/devicechain-io/dc-command-delivery/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -60,13 +61,14 @@ func newWireTestCtx(t *testing.T) (context.Context, *model.Api) {
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
+	cdtest.Tables(t, db)
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("failed to register tenant scoping: %v", err)
 	}
 	if err := rdb.RegisterTokenGrammar(db); err != nil {
 		t.Fatalf("failed to register token grammar: %v", err)
 	}
-	if err := db.AutoMigrate(&model.CommandDispatchAttempt{}, &model.Command{}, &model.CommandUnit{}, &model.CommandBatch{}, &model.DeviceGate{}, &model.DeviceGateSync{}); err != nil {
+	if err := db.AutoMigrate(&model.CommandDispatchAttempt{}, &model.Command{}, &model.CommandBatch{}, &model.DeviceGate{}, &model.DeviceGateSync{}); err != nil {
 		t.Fatalf("failed to migrate: %v", err)
 	}
 	for _, table := range []any{&model.Command{}, &model.CommandBatch{}} {

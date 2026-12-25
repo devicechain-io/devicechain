@@ -4,10 +4,13 @@
 package processor
 
 import (
+	"context"
 	"fmt"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-device-management/model"
@@ -41,6 +44,7 @@ func benchResolveDB(b *testing.B) *gorm.DB {
 	if err != nil {
 		b.Fatalf("open sqlite: %v", err)
 	}
+	controltest.Tables(b, db)
 	sqldb, err := db.DB()
 	if err != nil {
 		b.Fatalf("sql db: %v", err)
@@ -55,6 +59,14 @@ func benchResolveDB(b *testing.B) *gorm.DB {
 		b.Fatalf("migrate: %v", err)
 	}
 	return db
+}
+
+// benchScopeVersion answers the current-device check with one fixed scope version. Production
+// always resolves with that check, and only an event carrying a scope version may use the
+// relationship and scoped-group caches (model.ReadAheadForEvent): without it a benchmark that
+// says every lookup is warm runs several SQL statements per event.
+func benchScopeVersion(context.Context, *model.Device, time.Time) (bool, string, error) {
+	return true, "bench-v1", nil
 }
 
 // BenchmarkWarmResolve is the in-process cost of resolving one event whose every lookup is
@@ -87,6 +99,7 @@ func BenchmarkWarmResolve(b *testing.B) {
 			for _, extra := range []int{0, 20, 200} {
 				b.Run(fmt.Sprintf("tier=%s/%s/metrics=%d", tier.name, ev.name, 1+extra), func(b *testing.B) {
 					rig := newBenchResolveRig(b, extra, tier.wrap)
+					rig.rez.deviceGeneration = benchScopeVersion
 					rig.resolve(ev.event()) // warm every cache
 					rig.resetCounters()
 					b.ReportAllocs()
@@ -108,14 +121,14 @@ func BenchmarkWarmResolve(b *testing.B) {
 // event under required device authentication, the default, with every key-value lookup
 // warm, with the credential cache off (credcache=off: one credential statement per event,
 // as before the cache) and on. metadata= is the size of the device's metadata, which a hit
-// copies: 0, and 64 KiB to show what a large one costs. sqlstmts/op counts the database
+// copies: 0, and 63 KiB (just under the metadata bound) to show what a large one costs. sqlstmts/op counts the database
 // statements per event. The database is an in-memory SQLite, so the off arm's statement
 // is far cheaper here than a PostgreSQL round trip; the ratio is a floor on the saving.
 //
 // 🔴 A RUN LONGER THAN THE CREDENTIAL CACHE'S 5 S re-reads the credential once per 5 s, so
 // a -benchtime above it reads a little over 0 sqlstmts/op on the on rows.
 func BenchmarkWarmCredentialedResolve(b *testing.B) {
-	for _, metadata := range []int{0, 64 << 10} {
+	for _, metadata := range []int{0, 63 << 10} {
 		for _, cached := range []bool{false, true} {
 			name := fmt.Sprintf("credcache=%s/metadata=%d", map[bool]string{false: "off", true: "on"}[cached], metadata)
 			b.Run(name, func(b *testing.B) {
@@ -139,6 +152,7 @@ func BenchmarkWarmCredentialedResolve(b *testing.B) {
 				}
 				rez := NewEventResolver(1, rig.capi, config.AuthModeRequired, EventTimePolicy{}, nil, nil, nil, nil, nil, nil)
 				rez.SecretTransit = testSecretTransit(b)
+				rez.deviceGeneration = benchScopeVersion
 				event := func() *esmodel.UnresolvedEvent {
 					e := tempEvent("21")
 					presentSealed(b, rig.ctx, e, string(model.CredentialMqttBasic), "cred-1", secret)

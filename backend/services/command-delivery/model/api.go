@@ -22,6 +22,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/governance"
+	h "github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/limit"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/unitswap"
@@ -1613,12 +1614,30 @@ func (api *Api) releasableClaim(ctx context.Context, where string, args []any) *
 
 // releasable is releasableClaim on the caller's transaction.
 func (api *Api) releasable(db *gorm.DB, where string, args []any) *gorm.DB {
-	ctx := db.Statement.Context
-	q := db.Model(&Command{}).
+	return api.withoutOutstanding(db.Statement.Context, api.sentInLiveBatch(db, where, args))
+}
+
+func (api *Api) sentInLiveBatch(db *gorm.DB, where string, args []any) *gorm.DB {
+	return db.Model(&Command{}).
 		Where(where, args...).
 		Where("status = ?", CommandSent.String()).
-		Where("(batch_id IS NULL OR EXISTS (?))", api.lockedLiveBatch(ctx))
-	return api.withoutOutstanding(ctx, q)
+		Where("(batch_id IS NULL OR EXISTS (?))", api.lockedLiveBatch(db.Statement.Context))
+}
+
+// confirmable is releasable for a confirmation. Whoever quotes the nonce holds the envelope, so
+// the SHADOW publisher's own attempt, still open because its stream write has not returned,
+// must not make that confirmation lose. Every other unresolved attempt still does.
+func (api *Api) confirmable(tx *gorm.DB, where string, args []any) *gorm.DB {
+	q := api.sentInLiveBatch(tx, where, args)
+	if !api.checksControl() {
+		return q
+	}
+	held := outstandingCommand(api.RDB.DB(tx.Statement.Context))
+	if tx.Dialector.Name() == "postgres" { // SHADOW attempts are recorded only there.
+		held = held.Where("NOT (state = ? AND COALESCE(attempt::jsonb #>> '{Holder,Workload}', '') = ?)",
+			h.InFlight, shadowBrokerWorkload)
+	}
+	return q.Where("NOT EXISTS (?)", held)
 }
 
 // withoutOutstanding skips a command whose transmission is unresolved. Whether
@@ -2168,7 +2187,7 @@ func (api *Api) ConfirmDispatch(ctx context.Context, token, nonce string) (strin
 func (api *Api) settleRefusedConfirm(tx *gorm.DB, where string, args []any) (bool, error) {
 	ctx := tx.Statement.Context
 	var ids []uint
-	err := api.releasable(tx, where, args).
+	err := api.confirmable(tx, where, args).
 		Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Pluck("id", &ids).Error
 	if err != nil || len(ids) != 1 {
 		return false, err

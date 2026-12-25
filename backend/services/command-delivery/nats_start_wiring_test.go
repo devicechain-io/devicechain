@@ -13,7 +13,10 @@ import (
 
 	"github.com/devicechain-io/dc-command-delivery/config"
 	"github.com/devicechain-io/dc-command-delivery/model"
+	"github.com/devicechain-io/dc-command-delivery/verify"
+	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -72,12 +75,14 @@ func startNatsWiringFixture(t *testing.T) *messaging.NatsManager {
 	prevRoster, prevDeletion := RosterConsumer, DeletionConsumer
 	prevResponses, prevCommands := CommandResponsesReader, DeviceCommandsWriter
 	prevDelivery, prevWritebackMetrics := DeliveryMetrics, WritebackMetrics
+	prevOwner := ownerProcess
 	t.Cleanup(func() {
 		Microservice, Configuration, NatsManager, RdbManager, Api, Svc = prevMs, prevCfg, prevNats, prevRdb, prevApi, prevSvc
 		CommandDeliveryProcessor, DeadLetterWriteback = prevProc, prevWriteback
 		RosterConsumer, DeletionConsumer = prevRoster, prevDeletion
 		CommandResponsesReader, DeviceCommandsWriter = prevResponses, prevCommands
 		DeliveryMetrics, WritebackMetrics = prevDelivery, prevWritebackMetrics
+		ownerProcess = prevOwner
 	})
 
 	// A per-run functional area keeps the Prometheus collectors this builds from
@@ -89,6 +94,8 @@ func startNatsWiringFixture(t *testing.T) *messaging.NatsManager {
 		FunctionalArea: area,
 		Readiness:      core.NewReadinessGate(),
 	}
+	// The real service names its process identity before the broker wiring runs.
+	ownerProcess = controljournal.NewOwner(Microservice, controljournal.CommandDelivery)
 	prevPeers := servicePeers
 	t.Cleanup(func() { servicePeers = prevPeers })
 	servicePeers = svcclient.NewPeers(Microservice.InstanceConfiguration.Infrastructure, Microservice.FunctionalArea)
@@ -106,6 +113,9 @@ func startNatsWiringFixture(t *testing.T) *messaging.NatsManager {
 	RdbManager = rdb.NewRdbManager(Microservice, core.NewNoOpLifecycleCallbacks(), nil,
 		Microservice.InstanceConfiguration.Persistence.Rdb, mscfg.MicroserviceDatastoreConfiguration{})
 	Api = model.NewApi(RdbManager)
+	// With a device-management endpoint the real service always has this reader, and the
+	// broker wiring reads through it.
+	Api.ControlEvidence = verify.NewControlEvidenceReader(servicePeers.Client(auth.DeviceRead), "http://127.0.0.1:1/graphql")
 
 	NatsManager = messaging.NewNatsManager(Microservice, core.NewNoOpLifecycleCallbacks(), createNatsComponents)
 	// What Svc.Initialize installs on the manager it builds; this one is built by hand.

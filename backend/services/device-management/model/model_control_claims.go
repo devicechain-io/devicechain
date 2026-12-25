@@ -44,8 +44,8 @@ const (
 // is judged. The only claim this build places is a control hold (purpose HOLD, class MANUAL,
 // a person as holder).
 //
-// 🔴 A CLAIM RECORDS; IT DOES NOT REFUSE. Nothing in this build reads this table to stop,
-// delay or re-route an effect (control.Enforced is a constant false).
+// 🔴 IN SHADOW A CLAIM RECORDS; IT DOES NOT REFUSE. It refuses effects only for a tenant whose
+// activation is verified in ENFORCE.
 //
 // A claim is LIVE while it is unreleased and its lease has not run out on the database's
 // clock. Expiry is passive: a lapsed claim stops being live the instant its lease passes,

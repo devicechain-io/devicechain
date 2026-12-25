@@ -122,9 +122,11 @@ func newClaimsSwap(t *testing.T, api *Api) *claimsSwap {
 func claimsSwapFixture(t *testing.T) (*Api, context.Context, *claimsSwap, func(*unitswap.Binding, ...*ReplacementConfirmation) error) {
 	t.Helper()
 	api, ctx := replacementTestApi(t)
-	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&DeviceProfile{}, &DeviceProfileVersion{}, &Integration{}, &IntegrationDeviceType{},
-		&holdIntent{}, &controlProjection{}, &controlOwner{}, &controlRelease{},
-		&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &controljournal.ActivationStage{}, &ControlClaimHead{}))
+	if replacementStore == nil {
+		require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&DeviceProfile{}, &DeviceProfileVersion{}, &Integration{}, &IntegrationDeviceType{},
+			&holdIntent{}, &controlProjection{}, &controlOwner{}, &controlRelease{},
+			&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &controljournal.ActivationStage{}, &ControlClaimHead{}))
+	}
 	d := seedReplacementDevice(t, api, ctx, "dozer")
 	seedCredential(t, api, ctx, d.Token, "old", "old-unit-0123456789abcdefghij", true, nil)
 	return api, ctx, newClaimsSwap(t, api), func(resume *unitswap.Binding, confirm ...*ReplacementConfirmation) error {
@@ -267,7 +269,13 @@ func TestReplacementConfirmationCoversTheRoutesOfTheDevice(t *testing.T) {
 			require.ErrorIs(t, err, unitswap.ErrBlocked)
 			require.ErrorContains(t, err, "outside its own MQTT session: "+route+". ")
 			require.Empty(t, owner.steps)
+			if route == RouteHTTPPull { // A tenant with an open pull cannot start to enforce.
+				require.NoError(t, api.RDB.DB(ctx).Model(&DeviceType{}).Where("token = ?", "dozer-type").Update("command_channel", CommandChannelPublish).Error)
+			}
 			activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+			if route == RouteHTTPPull {
+				open(t, api, ctx, owner, route)
+			}
 			require.ErrorContains(t, swap(nil), route)
 			require.Empty(t, owner.steps)
 			activateFixture(t, api, ctx, 18, 4, control.ModeShadow)
@@ -421,6 +429,7 @@ func TestReplacementConfirmationReadsTheUpdatesAgain(t *testing.T) {
 	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
 	owner.updates = []unitswap.OpenUpdate{{Ticket: "t-1", PodUID: "pod-1"}}
 	require.ErrorIs(t, swap(nil), unitswap.ErrBlocked)
+	require.NotEmpty(t, owner.asked, "fail here, not by a panic that stops the package")
 	b := owner.asked[0].Binding
 	owner.updates = nil
 	require.NoError(t, swap(&b, &ReplacementConfirmation{Reason: "node is off", OpenUpdates: &[]string{"t-1"}}))
@@ -437,6 +446,7 @@ func TestClaimsReplacementWaitsForEarlierSends(t *testing.T) {
 	owner.open = []int{2}
 	err := swap(nil)
 	require.ErrorIs(t, err, unitswap.ErrBlocked)
+	require.NotEmpty(t, owner.asked)
 	b := owner.asked[0].Binding
 	for _, part := range []string{b.Operation, "2 command sends", "pod-of-the-send", "blockedCommandPublishers"} {
 		require.ErrorContains(t, err, part)
@@ -467,6 +477,7 @@ func TestClaimsReplacementWaitsForAPullAfterTheTypeChange(t *testing.T) {
 	owner.open = []int{1}
 	require.ErrorContains(t, swap(nil), "1 command sends")
 	require.Zero(t, rowsOf(t, api, ctx, &DeviceReplacement{}))
+	require.NotEmpty(t, owner.asked)
 	b := owner.asked[0].Binding
 	owner.open = nil
 	require.NoError(t, swap(&b))
@@ -475,7 +486,8 @@ func TestClaimsReplacementWaitsForAPullAfterTheTypeChange(t *testing.T) {
 func TestClaimsReplacementRefusesAnotherActivationAtTheSwap(t *testing.T) {
 	for name, change := range map[string]func(*testing.T, *Api, context.Context){
 		"another epoch": func(t *testing.T, api *Api, ctx context.Context) {
-			activateFixture(t, api, ctx, 18, 4, control.ModeEnforce)
+			activateFixture(t, api, ctx, 18, 4, control.ModeShadow)
+			activateFixture(t, api, ctx, 19, 5, control.ModeEnforce)
 		},
 		"back to shadow": func(t *testing.T, api *Api, ctx context.Context) {
 			activateFixture(t, api, ctx, 18, 4, control.ModeShadow)
@@ -495,9 +507,10 @@ func TestClaimsReplacementRefusesAnotherActivationAtTheSwap(t *testing.T) {
 				return
 			}
 			owner.clear = nil
+			require.NotEmpty(t, owner.asked)
 			b := owner.asked[0].Binding
 			require.NoError(t, swap(&b))
-			require.EqualValues(t, 18, owner.asked[len(owner.asked)-2].Epoch, "the resume drained under the old activation")
+			require.EqualValues(t, 19, owner.asked[len(owner.asked)-2].Epoch, "the resume drained under the old activation")
 		})
 	}
 }
@@ -517,5 +530,8 @@ func TestClaimsReplacementChecksWhoAnswered(t *testing.T) {
 		return raw, 200, err
 	}
 	require.ErrorIs(t, drain(), unitswap.ErrBlocked)
-	require.Error(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error { return owner.Qualify(tx, b, control.PolicyStamp{}) }))
+	// The tenant has no activation now, so the one the sends were counted under no longer holds.
+	require.ErrorIs(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		return owner.Qualify(tx, b, control.PolicyStamp{Tenant: b.Tenant, Epoch: 17, Revision: 3})
+	}), unitswap.ErrBlocked)
 }

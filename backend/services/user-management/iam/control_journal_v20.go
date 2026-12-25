@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -120,6 +121,8 @@ func (k journalKey) replay(tx *gorm.DB, hash []byte) (int64, error) {
 	return row.Epoch, nil
 }
 
+var errLeaseHeld = fmt.Errorf("%w: another pass holds the request", errActivationFenced)
+
 // Generation zero acquires an unowned or expired lease. A renewal must
 // present the live generation even if a pod has reacquired its own lease.
 func claimJournalLease(db *gorm.DB, key journalKey, owner string, generation int64, ttl time.Duration) (int64, error) {
@@ -144,7 +147,10 @@ func claimJournalLease(db *gorm.DB, key journalKey, owner string, generation int
 		live := row.LeaseUntil != nil && row.LeaseUntil.After(now)
 		next = row.LeaseGeneration
 		if generation == 0 {
-			if live || next == math.MaxInt64 {
+			if live {
+				return errLeaseHeld
+			}
+			if next == math.MaxInt64 {
 				return errActivationFenced
 			}
 			next++

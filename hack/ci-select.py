@@ -405,6 +405,11 @@ READERS = [
     ("backend/services/sparkplug-ingest", "downlink", ["frontend/apps/console/src/routes/devices/sparkplugCommands.ts"], [], "downlink/reasons_test.go:89"),
     ("backend/services/update-management", "model", ["deploy/opentofu/modules/traefik/**"], [], "model/edge_lockstep_test.go:31"),
     ("backend/services/user-management", ".", ["deploy/helm/devicechain-fleet/files/identity-nats.conf"], [], "provider_test.go"),
+    ("backend/services/user-management", "internal/claimreadiness", [
+        "backend/services/command-delivery/graphql/schema.graphql",
+        "backend/services/device-management/graphql/schema.graphql",
+        "backend/services/update-management/graphql/schema.graphql",
+    ], [], "internal/claimreadiness/evidence_query_test.go"),
     ("backend/services/user-management", "basemap", ["frontend/apps/console/src/components/basemap/catalog.json"], [], "basemap/catalog_test.go:32"),
     # loadtest/documents_test.go reads the served GraphQL SDL; the authored-rules fixture.
     ("backend/sims/dc-simulator", "loadtest", [SDL, "backend/testdata/authored-rules/**"], [], "loadtest/*_test.go"),
@@ -523,7 +528,7 @@ IN_MODULE = {
 # ---------------------------------------------------------------------------------------------
 SPLITS = {
     "backend/core": {"messaging": 3},
-    "backend/services/device-management": {"processor": 3, "model": 2},
+    "backend/services/device-management": {"processor": 3, "model": 3},
     # The three bootstrap PR legs took 26.7, 20.1 and 23.6 minutes at p50. With
     # 2–4 minutes of setup per runner, six evenly loaded legs model at 13–14 minutes.
     "backend/cli": {"bootstrap": 6},

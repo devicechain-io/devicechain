@@ -73,6 +73,15 @@ func tearDownAsAnOlderPod(t *testing.T, api *Api, ctx context.Context) {
 	require.False(t, enrolled, "the teardown this test depends on did not happen")
 }
 
+// principalHoldTenants is what a sweep finds when only live holds by principals are left:
+// nothing, or their tenants on a build that enforces.
+func principalHoldTenants(enforced ...string) []string {
+	if control.Enforced {
+		return enforced
+	}
+	return []string{}
+}
+
 // The scheduled pass marks the lapsed claims of every tenant that has one and leaves a live
 // claim alone.
 func TestSweepAllExpiredControlClaimsMarksEachTenantsLapses(t *testing.T) {
@@ -87,9 +96,11 @@ func TestSweepAllExpiredControlClaimsMarksEachTenantsLapses(t *testing.T) {
 	seedControlClaimRows(t, api, "quiet", 1, controlNow().Add(3*time.Hour))
 
 	// Nothing has lapsed yet and nothing holds a group version: a pass has nobody to visit.
+	// A build that enforces also visits every tenant with a live hold by a principal, to ask
+	// whether that principal may still hold it.
 	tenants, err := api.controlClaimSweepTenants(context.Background())
 	require.NoError(t, err)
-	require.Empty(t, tenants)
+	require.Equal(t, principalHoldTenants("acme", "globex", "quiet"), tenants)
 	require.NoError(t, api.SweepAllExpiredControlClaims(context.Background()))
 	require.Equal(t, int64(2), controlGeneration(t, api, ctx))
 
@@ -109,7 +120,8 @@ func TestSweepAllExpiredControlClaimsMarksEachTenantsLapses(t *testing.T) {
 	// A second pass finds nothing and changes nothing.
 	tenants, err = api.controlClaimSweepTenants(context.Background())
 	require.NoError(t, err)
-	require.Empty(t, tenants, "a tenant holding only live device holds is not visited")
+	require.Equal(t, principalHoldTenants("acme", "quiet"), tenants,
+		"a tenant holding only live device holds is not visited, unless the build enforces")
 	require.NoError(t, api.SweepAllExpiredControlClaims(context.Background()))
 	require.Equal(t, int64(3), controlGeneration(t, api, ctx))
 	require.Equal(t, int64(1), controlGeneration(t, api, attributeTestTenant("globex")))
@@ -226,7 +238,11 @@ func TestControlClaimSweepTenantsNamesOnlyTenantsWithWork(t *testing.T) {
 	advance(2 * time.Hour)
 	tenants, err := api.controlClaimSweepTenants(core.WithTenant(context.Background(), "initech"))
 	require.NoError(t, err)
-	require.Equal(t, []string{"globex", "umbrella"}, tenants)
+	want := []string{"globex", "umbrella"}
+	if control.Enforced {
+		want = []string{"globex", "initech", "umbrella"} // initech: a live hold by a principal
+	}
+	require.Equal(t, want, tenants)
 }
 
 // 🔴 THE CARRY-OVER THE SCHEDULE EXISTS FOR. A held group version torn down by a pod of the

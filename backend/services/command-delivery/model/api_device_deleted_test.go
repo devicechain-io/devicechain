@@ -65,7 +65,7 @@ func TestTheClaimRefusesACommandTheDeletionCovers(t *testing.T) {
 			claim := func(c *Command) bool {
 				t.Helper()
 				if path == "claimForPull" {
-					got, err := api.claimForPull(ctx, c, c.DeviceToken)
+					got, err := api.claimForPull(pagePinned(t, api, ctx), c, c.DeviceToken)
 					require.NoError(t, err)
 					return got != nil
 				}
@@ -116,6 +116,7 @@ func TestDeletionFloorIsMonotoneAndPreservesDisabled(t *testing.T) {
 func TestDeviceGateDeletedMigrationReplaysWithTablePrefix(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: "area_"}})
 	require.NoError(t, err)
+	controlTables(t, db)
 	require.NoError(t, db.Exec("CREATE TABLE area_device_gates (id integer PRIMARY KEY, disabled numeric NOT NULL)").Error)
 	require.NoError(t, db.Exec("INSERT INTO area_device_gates (disabled) VALUES (true)").Error)
 	for range 2 {
@@ -228,6 +229,7 @@ func TestTheSweepReadsDoNotOfferACommandTheDeletionCovers(t *testing.T) {
 func TestDeviceIncarnationMigrationReplaysPartialApplication(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: "area_"}})
 	require.NoError(t, err)
+	controlTables(t, db)
 	// Simulate interruption after commands received its column but before gates did.
 	require.NoError(t, db.Exec("CREATE TABLE area_commands (id integer PRIMARY KEY, device_incarnation bigint)").Error)
 	require.NoError(t, db.Exec("CREATE TABLE area_device_gates (id integer PRIMARY KEY)").Error)

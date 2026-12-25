@@ -19,6 +19,10 @@ import (
 	"gorm.io/gorm"
 )
 
+// replacementStore, when set, gives replacementTestApi a migrated store in place of
+// sqlite: see TestReplacementOnPostgres.
+var replacementStore func(*testing.T) *rdb.RdbManager
+
 // replacementTestApi builds the sqlite-backed Api these tests run against.
 //
 // 🔴 IT REGISTERS THE TOKEN GRAMMAR, WHICH THE REST OF THIS PACKAGE'S HARNESSES DO
@@ -51,9 +55,16 @@ import (
 // cost a few test fixes each time rather than none.
 func replacementTestApi(t *testing.T) (*Api, context.Context) {
 	t.Helper()
+	if replacementStore != nil {
+		api := NewApi(replacementStore(t))
+		api.DeviceSecretKey = testSecretKey
+		api.Replacement = testBoundary{}
+		return api, core.WithTenant(t.Context(), partialUpdateTenant)
+	}
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err, "open sqlite")
+	controlTables(t, db)
 	require.NoError(t, rdb.RegisterTenantScoping(db), "register tenant scoping")
 	require.NoError(t, rdb.RegisterTokenGrammar(db), "register token grammar")
 	// Everything DeleteDevice's cascade touches, not only what a replacement writes.

@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -13,10 +14,12 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/callbacks"
 )
 
 // Exercise the predecessor CAS, pagination, and lock-failure fixtures in
@@ -27,18 +30,19 @@ func (predecessorClaim) observe(*gorm.DB, Command) error                        
 func (predecessorClaim) lock(*gorm.DB) error                                          { return nil }
 func (predecessorClaim) persist(*gorm.DB, Command, string, *controljournal.Row) error { return nil }
 
+var bootHolder = regexp.MustCompile(`(a\.)?attempt::jsonb #>> '\{Holder,(\w+)\}'`)
+
 func commandActivationFixture(t *testing.T) (*Api, context.Context) {
 	t.Helper()
 	api := newCampaignTestApi(t)
 	ctx := as(tenantCtx(), personClaims())
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.ActivationStage{}, &rdb.PurgedTenant{},
+	require.NoError(t, db.WithContext(core.WithSystemContext(ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.ActivationStage{}, &rdb.PurgedTenant{},
 		&commandControlFloor{}, &commandControlVerdict{}, &controljournal.Row{}, &controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{},
 		&commandIdentity{}, &commandRelease{}, &dispatchGate{}, &dispatchReservation{}, &handoffReceipt{}, &shadowBoot{}, &CommandUnit{}, &unitswap.Gate{}))
 	// ActivationBinding also supplies the composite release key. The
 	// identity has a stronger, tenant-only conflict key in PostgreSQL.
 	require.NoError(t, db.Exec("CREATE UNIQUE INDEX identity_tenant ON control_activation_identities (tenant_id)").Error)
-	require.NoError(t, db.Exec("ALTER TABLE control_admission_policies ADD COLUMN activation_epoch bigint").Error)
 	require.NoError(t, db.Create(&controljournal.Policy{TenantId: "acme", Requested: control.ModeEnforce, Effective: control.ModeEnforce, Revision: 3}).Error)
 	require.NoError(t, db.Model(&controljournal.Policy{}).Where("tenant_id = ?", "acme").UpdateColumn("activation_epoch", 17).Error)
 	// Some tests present SQLite as PostgreSQL. It has no database clock: any stored time does.
@@ -54,7 +58,18 @@ func commandActivationFixture(t *testing.T) (*Api, context.Context) {
 				WriteString(&tx.Statement.SQL, sql)
 		}
 	}))
+	// Nor jsonb operators: an enforcing STAGE reads which boot holds an attempt with one.
+	holder := func(tx *gorm.DB) {
+		callbacks.BuildQuerySQL(tx)
+		if sql := tx.Statement.SQL.String(); strings.Contains(sql, "::jsonb #>>") {
+			tx.Statement.SQL.Reset()
+			tx.Statement.SQL.WriteString(bootHolder.ReplaceAllString(sql, "json_extract(CAST(${1}attempt AS TEXT), '$$.Holder.$2')"))
+		}
+	}
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:boot_holder", holder))
+	require.NoError(t, api.RDB.Database.Callback().Row().Before("gorm:row").Register("test:boot_holder", holder))
 	installReleasedCommandOwner(t, db, 17, 3)
+	releaseForTest(t, api, 17, 3)
 	now := time.Now().UTC()
 	require.NoError(t, db.Create(&commandControlFloor{TenantId: "acme", Generation: 7, CoverageEpoch: 4,
 		Presence: control.FloorPresent, ObservedAt: now, SyncedAt: &now}).Error)

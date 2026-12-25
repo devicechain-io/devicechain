@@ -249,7 +249,11 @@ func TestClaimsV20CDHoldAllowsSettlement(t *testing.T) {
 
 func TestClaimsV20CDContinuity(t *testing.T) {
 	_, err := new(Api).AnswerControlFloor(t.Context(), nil, nil)
-	require.ErrorIs(t, err, errControlDeferred)
+	refused := error(errControlDeferred)
+	if control.Enforced { // A build that checks control refuses the missing process by its proof.
+		refused = j.ErrOwnerProof
+	}
+	require.ErrorIs(t, err, refused)
 	api, ctx := commandActivationFixture(t)
 	op := commandOwnerFixture(control.ModeShadow, time.Now().UTC().Truncate(time.Microsecond))
 	db := api.RDB.DB(ctx)
