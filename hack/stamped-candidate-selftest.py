@@ -92,7 +92,9 @@ def workflow_controls(tmp):
     dependency_filter = ["jq", "-e", "-f", "hack/lib/candidate-jobs.jq"]
     run(dependency_filter, data=json.dumps(needs))
     for defect in ({}, {k: v for k, v in needs.items() if k != "candidate-rigs"},
-                   dict(needs, **{"candidate-rigs": {"result": "skipped"}})):
+                   dict(needs, **{"candidate-rigs": {"result": "skipped"}}),
+                   {k: v for k, v in needs.items() if k != "candidate-claims"},
+                   dict(needs, **{"candidate-claims": {"result": "skipped"}})):
         run(dependency_filter, data=json.dumps(defect), status=1)
 
     load = yaml.safe_load((WORKFLOWS / "loadtest-gate.yml").read_text(encoding="utf-8"))["jobs"]["bringup"]
@@ -520,6 +522,47 @@ def replay_dryrun_controls(tmp):
     print("Replay dry-run controls: missing and repeated producer IDs refused before download")
 
 
+def claims_controls(tmp):
+    """The claims phase runs the qualification with this run's files, and hands over only a matching pair."""
+    checkout = tmp / "claims-checkout"
+    (checkout / "hack").mkdir(parents=True)
+    (checkout / "backend/tools/apiprobe").mkdir(parents=True)
+    shutil.copyfile("hack/stamped-candidate-rig.sh", checkout / "hack/stamped-candidate-rig.sh")
+    (checkout / "hack/claims-release-qualification-rig.sh").write_text(
+        'set -e\nprintf "%s\\n" "$@" >"$RUNNER_TEMP/args"\n[[ -z "$RIG_FAILS" ]]\n'
+        'pair="$RUNNER_TEMP/claims/out/1234.2"\nmkdir -p "$pair"\n'
+        'echo \'{"artifacts":{"manifest":"good"}}\' >"$pair/claims-qualification.json"\n'
+        'echo receipt >"$pair/claims-qualification.receipt"\n', newline="\n")
+    body = """kind() { [[ "$*" == "get clusters" ]]; }
+go() { : >"$3"; }
+export -f kind go
+export DC_TARGET_CLI="$BASH" DC_BASELINE_CLI="$BASH"
+bash hack/stamped-candidate-rig.sh claims-qualification"""
+    for name, manifest, bundles, fails, status in (
+            ("good", "good", 1, "", 0), ("wrong manifest", "other", 1, "", 1), ("rig red", "good", 1, "1", 1),
+            ("no bundle", "good", 0, "", 1), ("two bundles", "good", 2, "", 1)):
+        work = tmp / ("claims " + name)
+        for part, count in (("pushed-refs/ref-{}/ref.txt", 2), ("bundle/{}.jsonl", bundles)):
+            for n in range(count):
+                path = work / part.format(n)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f"ref{n}\n", newline="\n")
+        env = dict(os.environ, RUNNER_TEMP=work.as_posix(), GITHUB_RUN_ID="1234", GITHUB_RUN_ATTEMPT="2",
+                   GITHUB_REF_NAME=CANDIDATE, DC_UPGRADE_CANDIDATE="1", PROVIDER_ARCHIVE_SHA="ab",
+                   PROVIDER_MANIFEST=manifest, RIG_FAILS=fails)
+        shell(f"cd '{checkout.as_posix()}'\n{body}", env=env, status=status)
+        handed = {p.name for p in work.glob("rc-receipts/*")}
+        assert handed == ({"claims-qualification.json", "claims-qualification.receipt"} if name == "good" else set()), name
+        if name == "good":
+            root = work.as_posix()
+            archive = f"{root}/pair/dcctl_{CANDIDATE[1:]}_linux_amd64.tar.gz"
+            assert (work / "args").read_text().splitlines() == [
+                "run", "--archive-digest", "sha256:ab", "--archive", archive, "--bundle", f"{root}/bundle/0.jsonl",
+                "--refs", f"{root}/claims/refs", "--apiprobe", f"{root}/claims/apiprobe", "--out", f"{root}/claims/out"]
+            assert (work / "claims/refs").read_text() == "ref0\nref1\n"
+    print("Claims handoff controls: another manifest, a red rig and a missing or second bundle hand over nothing")
+
+
 def main():
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
@@ -529,6 +572,7 @@ def main():
         upgrade_controls()
         jq_controls(tmp, intake)
         provider_receipt_controls(tmp)
+        claims_controls(tmp)
 
 
 if __name__ == "__main__":
