@@ -89,6 +89,8 @@ namespace DeviceChain.Harborpulse.Model.Director
         public IReadOnlyList<StoryCaption> Captions { get; internal set; }
         public IReadOnlyList<ChainNode> Nodes { get; internal set; }
         public IReadOnlyList<string[]> Links { get; internal set; }
+        /// <summary>The page's card says WHEN in the scene's own time of day ("sent at 16:02"), so its rows carry no seconds beside it: one minute there is one recorded second, and two clocks on one row would contradict each other.</summary>
+        public bool CardTellsTime { get; internal set; }
         public EvidenceContext Context(string run, double nowS, string source = EvidenceSource.Platform, Observation trigger = null) => new EvidenceContext(run, FromSim, ToSim, nowS, source, trigger);
     }
     public sealed class CutCaption
@@ -163,6 +165,11 @@ namespace DeviceChain.Harborpulse.Model.Director
     }
     public sealed class StoryCut
     {
+        /// <summary>
+        /// The cut of additions: chapters made to be cut into the narrated film once a day that holds their records exists. It is not a
+        /// film of its own (no cold open, no end card, no voice), and a storyboard may be without it.
+        /// </summary>
+        public const string Additions = "additions";
         /// <summary>No shot of the short cut is under four seconds, and none of the long one under five.</summary>
         public static double MinShotS(string cut) => cut == "c90" ? 4 : 5;
         /// <summary>How long a chapter's tag takes the kicker's place.</summary>
@@ -203,7 +210,7 @@ namespace DeviceChain.Harborpulse.Model.Director
                     if (pages.Length == 0) throw new FormatException("no pages");
                     var cuts = StrictJson.Array(root, "cuts").Select(e => ReadCut(e, pages, map)).ToArray();
                     Unique(cuts.Select(c => c.Id), "cut");
-                    if (!cuts.Select(c => c.Id).OrderBy(x => x, StringComparer.Ordinal).SequenceEqual(new[] { "c300", "c90" })) throw new FormatException("cuts require c90 and c300");
+                    if (!cuts.Select(c => c.Id).Where(id => id != StoryCut.Additions).OrderBy(x => x, StringComparer.Ordinal).SequenceEqual(new[] { "c300", "c90" })) throw new FormatException("cuts require c90 and c300");
                     return new Storyboard { Pages = pages, Cuts = cuts };
                 }
             }
@@ -257,6 +264,7 @@ namespace DeviceChain.Harborpulse.Model.Director
                 }
                 return node;
             }).ToArray(); Unique(page.Nodes.Select(n => n.Id), "node");
+            page.CardTellsTime = page.Nodes.Any(n => n.Needs.BindsClock);
             foreach (var need in new[] { page.Watch, page.Trigger, page.Terminal }.Concat(page.Captions.Select(c => c.Needs)).Concat(page.Nodes.Select(n => n.Needs)).Concat(page.Shots.Select(shot => shot.Until))) need?.ResolveTimes(map.Layout);
             page.Links = StrictJson.Array(chain, "links").Select(l =>
             {
@@ -357,8 +365,8 @@ namespace DeviceChain.Harborpulse.Model.Director
         static StoryCut ReadCut(JsonElement e, IReadOnlyList<StoryPage> pages, PresentationMap map)
         {
             StrictJson.Keys(e, "id", "targetS", "segments", "chapters", "loopSeamS"); var id = StrictJson.Str(e, "id");
-            if (id != "c90" && id != "c300") throw new FormatException("unknown cut " + id);
-            var target = StrictJson.Num(e, "targetS"); if (target != (id == "c90" ? 90 : 300)) throw new FormatException("cut target " + id);
+            if (id != "c90" && id != "c300" && id != StoryCut.Additions) throw new FormatException("unknown cut " + id);
+            var target = StrictJson.Num(e, "targetS"); if (target != (id == "c90" ? 90 : id == "c300" ? 300 : 54)) throw new FormatException("cut target " + id);
             var chapters = StrictJson.Array(e, "chapters").Select(c => { StrictJson.Keys(c, "id", "tag"); return new CutChapter { Id = StrictJson.Str(c, "id"), Tag = StrictJson.Str(c, "tag", "") }; }).ToArray();
             Unique(chapters.Select(c => c.Id), "chapter");
             var seam = StrictJson.Num(e, "loopSeamS", 0); if (seam < 0 || seam > 3) throw new FormatException("loop seam " + id);

@@ -72,7 +72,8 @@ namespace DeviceChain.Harborpulse.Model.Director
         long alarmStamp;
         readonly Dictionary<string, Named> names = Streams.Keys.ToDictionary(n => n, _ => new Named());
         readonly Section alarmRows = new Section(), escalations = new Section(), windows = new Section(), notifications = new Section(), replacements = new Section(),
-            credentials = new Section(), commands = new Section(), rollouts = new Section(), memberships = new Section(), measured = new Section(), runner = new Section();
+            credentials = new Section(), commands = new Section(), rollouts = new Section(), memberships = new Section(), measured = new Section(), runner = new Section(),
+            maintenance = new Section(), campaigns = new Section();
         readonly Dictionary<string, Chip> chips = new Dictionary<string, Chip>();
         readonly List<Row> streamRows = new List<Row>();
         readonly List<DirectorAlarmChange> changesSeen = new List<DirectorAlarmChange>();
@@ -118,7 +119,10 @@ namespace DeviceChain.Harborpulse.Model.Director
             ["credentials"] = new[] { "credentials" }, ["replacements"] = new[] { "credentials" },
             ["measurements"] = new[] { "measurements", "pump" }, ["commands"] = new[] { "pump" },
             ["membership"] = new[] { "alarms" }, ["artifact"] = new[] { "updates" }, ["signer"] = new[] { "updates" },
-            ["rollout"] = new[] { "updates" }, ["targets"] = new[] { "updates" }, ["assignments"] = new[] { "updates" }
+            ["rollout"] = new[] { "updates" }, ["targets"] = new[] { "updates" }, ["assignments"] = new[] { "updates" },
+            // These two are positive evidence only (which hours, which order): no claim says "nothing else happened" about them, so
+            // they carry no coverage stream, and a day without them records what it always did.
+            ["maintenance"] = Array.Empty<string>(), ["campaigns"] = Array.Empty<string>()
         };
         // Each coverage stream with the reads it needs, in the order the streams are first named above.
         static readonly KeyValuePair<string, string[]>[] StreamNames = Streams.Values.SelectMany(s => s).Distinct()
@@ -248,7 +252,7 @@ namespace DeviceChain.Harborpulse.Model.Director
                 // Versions keep growing across runs, so a stamp from the old run can never equal one from the new.
                 bindingVersion++; alarmVersion++; statusVersion++; backfillVersion++; changesVersion++; pumpOffVersion++;
                 foreach (var n in names.Values) { n.Slots.Clear(); n.Now.Clear(); n.Last.Clear(); n.Rows.Clear(); n.Content++; n.Version++; }
-                foreach (var s in new[] { alarmRows, escalations, windows, notifications, replacements, credentials, commands, rollouts, memberships, measured, runner }) { s.Stamp = -1; s.Wake = DateTimeOffset.MaxValue; s.Gaps.Clear(); s.Current.Clear(); }
+                foreach (var s in new[] { alarmRows, escalations, windows, notifications, replacements, credentials, commands, rollouts, memberships, measured, runner, maintenance, campaigns }) { s.Stamp = -1; s.Wake = DateTimeOffset.MaxValue; s.Gaps.Clear(); s.Current.Clear(); }
             }
             if (input.Sim < lastSim) throw new InvalidOperationException("observer requires a new instance on seek");
             // A clock that steps back could un-arrive an instant a join was told had come; every join looks again.
@@ -344,6 +348,8 @@ namespace DeviceChain.Harborpulse.Model.Director
                     foreach (var h in names["membership"].Now) Safe("membership", () => { ReadWorkUnits += h.Rows.Length; Membership(h.Read.Scope, h.Rows.Select(x => x.Value).ToArray(), h.Read); });
                     active = null;
                 }
+                if (Begin(maintenance, Content("maintenance") + bindingVersion)) { Safe("maintenance", Maintenance); active = null; }
+                if (Begin(campaigns, Content("campaigns"))) { foreach (var r in Rows("campaigns")) { Visit(); Safe("campaigns", () => Campaign(r.Value)); } active = null; }
                 StreamMeasurements(snapshot);
                 Measurements(); Chips(); Binding();
             }
@@ -552,13 +558,65 @@ namespace DeviceChain.Harborpulse.Model.Director
                 }
             }
             if (alarmToken != null) f["alarmToken"] = alarmToken;
+            // A command its device type's service hours govern: which hours they are, and the instant it is kept until.
+            var window = Optional(c, "maintenanceWindowToken"); if (window != null) f["windowToken"] = window;
+            var opening = window == null ? null : Optional(c, "dispatchAfter");
             var payload = Optional(c, "payload");
             if (payload != null) { using var p = JsonDocument.Parse(payload); if (p.RootElement.TryGetProperty("max_kw", out var max)) f["max_kw"] = StrictJson.Scalar(max); }
             foreach (var state in new[] { "QUEUED", "SENT", S(c, "status") }.Distinct()) {
                 var field = state == "QUEUED" ? "queuedTime" : state == "SENT" ? "sentTime" : "respondedTime";
                 var at = Optional(c, field);
-                if (at != null) Emit("command", id, device, key, cycle, state, Time(at), f, command: id);
+                // Two facts of two instants: at its queueing the opening was still ahead, and at its sending that opening had begun.
+                var own = f;
+                if (at != null && opening != null && (state == "QUEUED" || state == "SENT"))
+                    own = new Dictionary<string, string>(f) { [state == "QUEUED" ? "held" : "inWindow"] = B(state == "QUEUED" ? Time(at) < Time(opening) : Time(at) >= Time(opening)) };
+                if (at != null) Emit("command", id, device, key, cycle, state, Time(at), own, command: id);
                 else if (state == S(c, "status")) problems.Add("commands: missing " + field + " for " + id);
+            }
+        }
+        /// <summary>The service hours of the pumps' device types, one record per window: what the platform holds, with the pumps it governs.</summary>
+        void Maintenance()
+        {
+            var governed = new Dictionary<string, (JsonElement Window, List<string> Devices)>(StringComparer.Ordinal);
+            foreach (var row in Rows("maintenance")) {
+                Visit();
+                if (!row.Value.TryGetProperty("deviceType", out var type) || type.ValueKind != JsonValueKind.Object
+                    || !type.TryGetProperty("maintenanceWindow", out var window) || window.ValueKind != JsonValueKind.Object) continue;
+                var token = S(window, "token");
+                if (!governed.TryGetValue(token, out var held)) governed[token] = held = (window, new List<string>());
+                held.Devices.Add(Device(S(row.Value, "token")));
+            }
+            foreach (var pair in governed) {
+                var w = pair.Value.Window; var f = new Dictionary<string, string> { ["timezone"] = S(w, "timezone"), ["slots"] = S(w, "slots") };
+                var name = Optional(w, "name"); if (!string.IsNullOrEmpty(name)) f["title"] = name;
+                Emit("maintenance", pair.Key, "", "", "", "DECLARED", input.Now, f, new Dictionary<string, string[]> { ["devices"] = pair.Value.Devices.ToArray() });
+            }
+        }
+        /// <summary>
+        /// A name as the viewer reads it. The simulator makes one campaign per simulated day and says which in the name
+        /// ("East Quay night dim, sim day 1"); that tail is about the rehearsal, not the harbour. The full name stays in the record.
+        /// </summary>
+        public static string Title(string name)
+        {
+            var tail = (name ?? "").LastIndexOf(", sim day ", StringComparison.Ordinal);
+            return tail > 0 ? name.Substring(0, tail) : name;
+        }
+        /// <summary>A campaign as declared, and each firing of it that sent something.</summary>
+        void Campaign(JsonElement answer)
+        {
+            var c = answer.GetProperty("campaign"); var id = S(c, "token");
+            var step = c.GetProperty("steps").EnumerateArray().FirstOrDefault(s => Optional(s, "name") != null);
+            if (step.ValueKind == JsonValueKind.Undefined) return; // a campaign that names no command sends none
+            var f = new Dictionary<string, string> { ["group"] = S(c, "groupToken") };
+            var name = Optional(c, "name"); if (!string.IsNullOrEmpty(name)) { f["name"] = name; f["title"] = Title(name); }
+            var payload = Optional(step, "payload");
+            if (payload != null) { using var p = JsonDocument.Parse(payload); if (p.RootElement.ValueKind == JsonValueKind.Object && p.RootElement.TryGetProperty("level_pct", out var level)) f["level"] = StrictJson.Scalar(level); }
+            Emit("campaign", id, "", S(step, "name"), "", "DECLARED", input.Now, f);
+            foreach (var cycle in answer.GetProperty("campaignCycles").EnumerateArray()) {
+                var counts = cycle.GetProperty("counts"); var sent = counts.GetProperty("dispatched").GetInt32(); var at = Optional(cycle, "at") ?? Optional(cycle, "createdAt");
+                if (sent == 0 || at == null) continue;
+                Emit("campaign", id, "", S(step, "name"), S(cycle, "key"), "FIRED", Time(at), new Dictionary<string, string>(f) {
+                    ["resolved"] = N(cycle.GetProperty("resolved").GetInt32()), ["dispatched"] = N(sent), ["succeeded"] = N(counts.GetProperty("succeeded").GetInt32()) });
             }
         }
         void Ota(JsonElement rollout)

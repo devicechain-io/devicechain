@@ -22,13 +22,15 @@ namespace DeviceChain.Harborpulse.Visuals
             rig["Lantern"].GetComponent<MeshRenderer>().sharedMaterial = on ? mats.LampOn : p.Condition == LampCondition.Off ? mats.LampOff : p.Condition == LampCondition.Silent ? mats.LampSilent : mats.LampUnknown;
             var power = (float)frame.World.FeederPower(rig.Placement.Device.Quay);
             var lantern = rig["Lantern"].GetComponent<MeshRenderer>();
-            fadeBlock.SetColor("_EmissionColor", lantern.sharedMaterial.GetColor("_EmissionColor") * power);
+            // A dimmed lamp is seen to be dimmed: its lantern and its halo go down with the light it throws. At its full level nothing differs.
+            var level = on ? Mathf.Clamp01((float)(p.DimPct ?? 100) / 100) : 1;
+            fadeBlock.SetColor("_EmissionColor", lantern.sharedMaterial.GetColor("_EmissionColor") * (power * level));
             fadeBlock.SetColor("_BaseColor", Color.Lerp(new Color(0.10f, 0.12f, 0.15f), lantern.sharedMaterial.GetColor("_BaseColor"), power));
             lantern.SetPropertyBlock(fadeBlock);
             rig["Halo"].gameObject.SetActive(on && power > 0);
             var halo = rig["Halo"].GetComponent<MeshRenderer>();
             fadeBlock.Clear();
-            fadeBlock.SetFloat(HarborMaterials.GlowPower, power);
+            fadeBlock.SetFloat(HarborMaterials.GlowPower, power * level);
             halo.SetPropertyBlock(fadeBlock);
             light.enabled = on && power > 0 && (rig.Root.position - camera).sqrMagnitude < 520 * 520;
             light.intensity = power * 16 * (float)(p.DimPct ?? 100) / 100 * Mathf.Lerp(0.15f, 1, (float)sky.Night);

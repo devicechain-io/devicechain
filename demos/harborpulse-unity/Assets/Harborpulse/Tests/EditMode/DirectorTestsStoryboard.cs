@@ -14,7 +14,7 @@ namespace DeviceChain.Harborpulse.Tests
         [Test]
         public void CommittedStoryboardPassesTimingAndClaimLint()
         {
-            var story = DirectorKit.Story(); Assert.That(story.Pages.Select(p => p.Id), Is.EqualTo(new[] { "0", "1", "1b", "2", "3", "3c", "3b", "4", "5", "4b", "6", "7", "8", "9" }));
+            var story = DirectorKit.Story(); Assert.That(story.Pages.Select(p => p.Id), Is.EqualTo(new[] { "0", "1", "1b", "2", "3", "3c", "3b", "4", "5", "4b", "6", "7", "8", "9", "10", "11" }));
             Assert.That(story.Cuts.Single(c => c.Id == "c90").Segments.Select(s => s.Page).Distinct(), Is.EqualTo(new[] { "0", "4", "6", "7", "8", "9" }));
             foreach (var cut in story.Cuts) { Assert.That(cut.Segments.Sum(s => s.DurS), Is.EqualTo(cut.TargetS).Within(0.5)); foreach (var segment in cut.Segments) foreach (var c in segment.Captions) Assert.That(c.HoldS, Is.GreaterThanOrEqualTo(3)); }
         }
@@ -106,7 +106,7 @@ namespace DeviceChain.Harborpulse.Tests
         public void BothCutsScheduleDisclosuresSummaryAndSeams()
         {
             var story = DirectorKit.Story();
-            foreach (var cut in story.Cuts) {
+            foreach (var cut in story.Cuts.Where(c => c.Id != StoryCut.Additions)) {
                 Assert.That(cut.Segments.Where(s => s.Page == "0").SelectMany(s => s.Overlays).Select(c => c.Id), Does.Contain("disclosure"));
                 // the end card is one shot whose five lines are all overlays: they stay, in three levels, until the film ends
                 var end = cut.Segments.Single(s => s.Page == "9"); Assert.That(end.EndCard, Is.True); Assert.That(end.Captions, Is.Empty);

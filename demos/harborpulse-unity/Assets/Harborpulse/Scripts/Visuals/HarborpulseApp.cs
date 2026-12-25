@@ -43,7 +43,7 @@ namespace DeviceChain.Harborpulse.Visuals
         public const string EyeFlag = "-hp-eye";
         /// <summary>
         /// REPLAY: <c>-hp-replay DIR</c> plays a recorded live day (a recording directory, or one compact file) with no network, and
-        /// <c>-hp-cut c90|c300</c> renders that authored cut of the storyboard over it: every frame is one step of
+        /// <c>-hp-cut c90|c300|additions</c> renders that authored cut of the storyboard over it: every frame is one step of
         /// <c>-hp-render-fps</c> (30), whatever the machine's speed, and is written as a PNG into <c>-hp-render-dir</c> beside
         /// <c>render.json</c> (the segments and their rates), <c>frame_check.json</c> (every caption, shown or not, and the records
         /// behind each claim; every voice-over line, its takes and the claims that license each), <c>vo_cues.json</c> (for the audio

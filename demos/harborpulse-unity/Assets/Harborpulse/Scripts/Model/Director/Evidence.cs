@@ -54,7 +54,7 @@ namespace DeviceChain.Harborpulse.Model.Director
     /// <summary>Immutable detached observation. Times are wall seconds from recording start and absolute sim hours.</summary>
     public sealed class Observation
     {
-        public static readonly string[] Kinds = { "alarm", "command", "chip", "measure", "attempt", "window", "replacement", "credential", "artifact", "rollout", "target", "membership", "ledger", "binding" };
+        public static readonly string[] Kinds = { "alarm", "command", "chip", "measure", "attempt", "window", "replacement", "credential", "artifact", "rollout", "target", "membership", "ledger", "binding", "maintenance", "campaign" };
         public Observation(string run, string kind, string identity, string device, string key, string cycle, string command,
             string attempt, string status, double observedAtS, double occurredAtS, double sim, string source,
             IReadOnlyDictionary<string, string> fields = null, IReadOnlyDictionary<string, string[]> sets = null)
@@ -90,6 +90,12 @@ namespace DeviceChain.Harborpulse.Model.Director
         string snapshotKey, eventKey;
         public string SnapshotKey => snapshotKey ?? (snapshotKey = string.Concat(new[] { Run, Kind, Identity, Device, Key, Cycle, Command, Attempt, Source }.Select(Part)));
         public string EventKey => eventKey ?? (eventKey = string.Concat(new[] { Run, Kind, Identity, Device, Key, Cycle, Command, Attempt, Status, Source }.Select(Part)));
+        /// <summary>The scene's time of day of a record, to the nearest minute (one recorded second): 14.795 h is 14:48.</summary>
+        public static string Clock(double sim)
+        {
+            var minutes = (long)Math.Round(sim * 60, MidpointRounding.AwayFromZero) % 1440; if (minutes < 0) minutes += 1440;
+            return (minutes / 60).ToString("00", CultureInfo.InvariantCulture) + ":" + (minutes % 60).ToString("00", CultureInfo.InvariantCulture);
+        }
         public string Field(string name)
         {
             switch (name)
@@ -98,6 +104,7 @@ namespace DeviceChain.Harborpulse.Model.Director
                 case "identity": return Identity; case "command": return Command; case "attempt": return Attempt;
                 case "status": return Status; case "source": return Source;
                 case "occurredAtS": return HasOccurrence ? OccurredAtS.ToString("R", CultureInfo.InvariantCulture) : null;
+                case "clock": return HasOccurrence ? Clock(Sim) : null;
                 default: return Fields.TryGetValue(name, out var v) ? v : null;
             }
         }
@@ -165,7 +172,7 @@ namespace DeviceChain.Harborpulse.Model.Director
     /// <summary>A closed predicate language; no executable code or reflection-based JSON.</summary>
     public sealed class Needs
     {
-        static readonly string[] KnownFields = { "alarmToken", "artifactToken", "rolloutToken", "replacementToken", "beforeReading", "afterReading", "value", "runningAt", "freshDevices", "windowToken", "raisedDuringSuppression", "suppressionWindowToken", "policy", "afterClose", "alarmActive", "afterReplacement", "enabled", "max_kw", "falling", "rising", "trigger", "backdated", "readingIdentity", "signer", "code", "platform", "afterFailure", "updated", "refused", "maxInFlight", "device", "key", "identity", "cycle", "command", "attempt", "status", "source", "occurredAtS" };
+        static readonly string[] KnownFields = { "alarmToken", "artifactToken", "rolloutToken", "replacementToken", "beforeReading", "afterReading", "value", "runningAt", "freshDevices", "windowToken", "raisedDuringSuppression", "suppressionWindowToken", "policy", "afterClose", "alarmActive", "afterReplacement", "enabled", "max_kw", "falling", "rising", "trigger", "backdated", "readingIdentity", "signer", "code", "platform", "afterFailure", "updated", "refused", "maxInFlight", "title", "level", "held", "inWindow", "dispatched", "clock", "device", "key", "identity", "cycle", "command", "attempt", "status", "source", "occurredAtS" };
         public string Kind { get; private set; }
         public string Mode { get; private set; } = "occurred";
         public string Alias { get; private set; }
@@ -175,6 +182,10 @@ namespace DeviceChain.Harborpulse.Model.Director
         public IReadOnlyList<Needs> Children { get; private set; } = Array.Empty<Needs>();
         public IReadOnlyDictionary<string, string> Match { get; private set; } = new Dictionary<string, string>();
         public IReadOnlyDictionary<string, string> Bind { get; private set; } = new Dictionary<string, string>();
+        /// <summary>The name a tally binds its count to.</summary>
+        string CountName;
+        /// <summary>The predicate binds the scene's time of day of a record.</summary>
+        public bool BindsClock => Bind.Values.Contains("clock") || Children.Any(c => c.BindsClock);
         public IReadOnlyList<string> Present { get; private set; } = Array.Empty<string>();
         public bool ThroughNow { get; private set; }
         /// <summary>A set that asks only that every expected member was observed (see the parser's note).</summary>
@@ -227,10 +238,14 @@ namespace DeviceChain.Harborpulse.Model.Director
             {
                 // How many distinct values of one field the matching records carry: a count of what was recorded. It makes no
                 // "only these" statement, so it asks for no coverage; a caption or a card row binds the number it found.
-                StrictJson.Keys(body, "of", "field", "bind", "min");
+                // lastClock binds a second name: the scene's time of day of the last of the counted records ("four lamps by 22:05").
+                StrictJson.Keys(body, "of", "field", "bind", "min", "lastClock");
                 n.Children = new[] { Parse(body.GetProperty("of")) }; n.SetField = StrictJson.Str(body, "field");
                 if (!KnownFields.Contains(n.SetField)) throw new FormatException("unknown tally field " + n.SetField);
-                n.Bind = new Dictionary<string, string>(StringComparer.Ordinal) { [StrictJson.Str(body, "bind")] = "count" };
+                n.CountName = StrictJson.Str(body, "bind");
+                var counted = new Dictionary<string, string>(StringComparer.Ordinal) { [n.CountName] = "count" };
+                if (body.TryGetProperty("lastClock", out _)) counted.Add(StrictJson.Str(body, "lastClock"), "clock");
+                n.Bind = counted;
                 n.Count = StrictJson.Num(body, "min", 1);
                 if (n.Count < 1 || n.Count % 1 != 0) throw new FormatException("tally min must be a positive integer");
                 return n;
@@ -396,7 +411,14 @@ namespace DeviceChain.Harborpulse.Model.Director
                 if (distinct < Count.Value) return Result(false);
                 // one record per counted value, the first observed: the count's evidence is exactly what was counted
                 var tally = new EvidenceResult { Holds = true, Records = counted.OrderBy(o => o.ObservedAtS).ThenBy(o => o.EventKey, StringComparer.Ordinal).GroupBy(o => o.Field(SetField), StringComparer.Ordinal).Select(g => g.First()).ToArray(), Named = new Dictionary<string, Observation>(context.Named) };
-                tally.Bindings = new Dictionary<string, string>(StringComparer.Ordinal) { [Bind.Keys.First()] = distinct.ToString(CultureInfo.InvariantCulture) };
+                var found = new Dictionary<string, string>(StringComparer.Ordinal) { [CountName] = distinct.ToString(CultureInfo.InvariantCulture) };
+                foreach (var name in Bind.Where(b => b.Value == "clock").Select(b => b.Key))
+                {
+                    var clock = tally.Records.Where(o => o.HasOccurrence).OrderBy(o => o.OccurredAtS).LastOrDefault()?.Field("clock");
+                    if (clock == null) return Result(false);
+                    found[name] = clock;
+                }
+                tally.Bindings = found;
                 return tally;
             }
             if (Kind == "all" || Kind == "any")

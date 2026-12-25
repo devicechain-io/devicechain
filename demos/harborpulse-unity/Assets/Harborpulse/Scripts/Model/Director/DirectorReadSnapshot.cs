@@ -136,7 +136,8 @@ namespace DeviceChain.Harborpulse.Model.Director
             ["alarms"] = "alarms", ["suppressionStatus"] = "alarmSuppressionStatus", ["windows"] = "alarmSuppressionWindowsByToken",
             ["notifications"] = "notificationAttempts", ["replacements"] = "deviceReplacements", ["credentials"] = "deviceCredentialsByToken",
             ["artifact"] = "artifact", ["signer"] = "artifactSigner", ["rollout"] = "updateRollout", ["targets"] = "updateRolloutTargets",
-            ["assignments"] = "updateAssignment", ["membership"] = "anchorDevices", ["measurements"] = "measurementEvents", ["commands"] = "commands" });
+            ["assignments"] = "updateAssignment", ["membership"] = "anchorDevices", ["measurements"] = "measurementEvents", ["commands"] = "commands",
+            ["maintenance"] = "devicesByToken", ["campaigns"] = "campaign" });
         static readonly Dictionary<string, string[]> Required = new Dictionary<string, string[]> {
             ["alarms"] = new[] { "token", "alarmKey", "state", "severity" },
             ["notifications"] = new[] { "id", "alarmToken", "attemptedAt", "trigger", "status" },
@@ -147,7 +148,8 @@ namespace DeviceChain.Harborpulse.Model.Director
             ["targets"] = new[] { "deviceToken", "outcome" }, ["assignments"] = new[] { "token", "deviceToken", "artifact.token", "attempt.token", "attempt.state" },
             ["membership"] = new[] { "token" }, ["measurements"] = new[] { "id", "deviceToken", "name" },
             ["commands"] = new[] { "token", "deviceToken", "name", "status" }, ["windows"] = new[] { "token", "kind", "status", "targets", "alarmKeys" },
-            ["suppressionStatus"] = new[] { "alarmToken", "state", "severity" }
+            ["suppressionStatus"] = new[] { "alarmToken", "state", "severity" },
+            ["maintenance"] = new[] { "token" }, ["campaigns"] = new[] { "campaign.token", "campaign.groupToken", "campaign.steps", "campaignCycles" }
         };
         public static bool Paged(string name) => new[] { "alarms", "notifications", "replacements", "targets", "membership", "measurements", "commands" }.Contains(name);
         public static JsonElement Require(JsonElement record, string path)
@@ -162,7 +164,7 @@ namespace DeviceChain.Harborpulse.Model.Director
         {
             if (!data.TryGetProperty(Roots[name], out var root)) throw new FormatException("missing field " + Roots[name]);
             if (root.ValueKind == JsonValueKind.Null) {
-                if (new[] { "artifact", "signer", "rollout", "assignments", "targets" }.Contains(name)) return Array.Empty<JsonElement>();
+                if (new[] { "artifact", "signer", "rollout", "assignments", "targets", "campaigns" }.Contains(name)) return Array.Empty<JsonElement>();
                 throw new FormatException("null non-null field " + Roots[name]);
             }
             if (Paged(name)) {
@@ -171,11 +173,18 @@ namespace DeviceChain.Harborpulse.Model.Director
                 if (total > results.GetArrayLength()) throw new FormatException(name + " page truncated (" + results.GetArrayLength() + "/" + total + ")");
                 root = results;
             }
+            // a campaign and its cycles are two answers of one read: the row is the whole answer
+            if (name == "campaigns") root = data;
             var rows = root.ValueKind == JsonValueKind.Array ? root.EnumerateArray().ToArray() : new[] { root };
             foreach (var row in rows) {
                 foreach (var path in Required[name]) Require(row, path);
                 if (name == "assignments" && row.GetProperty("attempt").TryGetProperty("failure", out var failure) && failure.ValueKind != JsonValueKind.Null)
                     foreach (var f in new[] { "stage", "code", "platform" }) Require(failure, f);
+                if (name == "maintenance" && row.TryGetProperty("deviceType", out var type) && type.ValueKind != JsonValueKind.Null
+                    && type.TryGetProperty("maintenanceWindow", out var window) && window.ValueKind != JsonValueKind.Null)
+                    foreach (var f in new[] { "token", "timezone", "slots" }) Require(window, f);
+                if (name == "campaigns") foreach (var cycle in row.GetProperty("campaignCycles").EnumerateArray())
+                    foreach (var f in new[] { "key", "resolved", "counts.dispatched", "counts.succeeded" }) Require(cycle, f);
                 if (name == "artifact") foreach (var sig in row.GetProperty("signatures").EnumerateArray())
                     foreach (var f in new[] { "countsTowardTrust", "signer.token", "signer.keyId", "signer.state" }) Require(sig, f);
             }

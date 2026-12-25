@@ -3669,6 +3669,833 @@
         "nodes": [],
         "links": []
       }
+    },
+    {
+      "id": "10",
+      "priority": 2,
+      "windowSim": [
+        14,
+        18
+      ],
+      "plannedSim": null,
+      "preRollS": 0,
+      "triggerTimeoutS": 30,
+      "queueTtlS": 0,
+      "once": true,
+      "cutsOnly": true,
+      "watch": null,
+      "trigger": null,
+      "terminal": null,
+      "shots": [
+        {
+          "id": "10a",
+          "from": "pose:pump-basin:wide",
+          "to": "pose:pump-basin:pair",
+          "moveS": 0,
+          "holdMinS": 6,
+          "holdMaxS": 20,
+          "cueSim": 14.7,
+          "until": null,
+          "captions": [
+            "why",
+            "ordered"
+          ],
+          "followDeviceFromTrigger": "none",
+          "tags": [
+            "hp-pump-basin"
+          ]
+        },
+        {
+          "id": "10b",
+          "from": "pose:pump-basin:pair",
+          "to": "pose:pump-basin:pair",
+          "moveS": 0,
+          "holdMinS": 6,
+          "holdMaxS": 20,
+          "cueSim": 14.9,
+          "until": null,
+          "captions": [
+            "waits"
+          ],
+          "followDeviceFromTrigger": "none",
+          "tags": [
+            "hp-pump-basin"
+          ]
+        },
+        {
+          "id": "10c",
+          "from": "pose:pump-basin:pair",
+          "to": "pose:pump-basin:close",
+          "moveS": 0,
+          "holdMinS": 6,
+          "holdMaxS": 20,
+          "cueSim": 15.97,
+          "until": null,
+          "captions": [
+            "sent"
+          ],
+          "followDeviceFromTrigger": "none",
+          "tags": [
+            "hp-pump-basin"
+          ]
+        }
+      ],
+      "captions": [
+        {
+          "id": "why",
+          "kind": "scenario",
+          "source": "SCENARIO",
+          "slot": "why",
+          "lines": [
+            "The pump's well needs a flush,",
+            "and a flush stops the pump."
+          ],
+          "needs": null,
+          "holdS": 3
+        },
+        {
+          "id": "ordered",
+          "kind": "claim",
+          "source": "PLATFORM",
+          "slot": "ordered",
+          "lines": [
+            "Ordered at {ordered}. It waits for the",
+            "hours when your crew is on site."
+          ],
+          "needs": {
+            "all": [
+              {
+                "command": {
+                  "device": "hp-pump-basin",
+                  "key": "flush-well",
+                  "status": "QUEUED",
+                  "mode": "occurred",
+                  "as": "order",
+                  "fields": {
+                    "held": "true"
+                  },
+                  "present": [
+                    "windowToken"
+                  ],
+                  "bind": {
+                    "ordered": "clock"
+                  }
+                }
+              },
+              {
+                "maintenance": {
+                  "status": "DECLARED",
+                  "mode": "occurred",
+                  "identity": "$match.order.windowToken",
+                  "fromSim": 6,
+                  "toSim": 18
+                }
+              }
+            ]
+          },
+          "holdS": 3
+        },
+        {
+          "id": "waits",
+          "kind": "pre",
+          "source": "SCENARIO",
+          "slot": "waits",
+          "lines": [
+            "Until then the pump stays ready,",
+            "and nobody has to remember the flush."
+          ],
+          "needs": null,
+          "holdS": 3
+        },
+        {
+          "id": "sent",
+          "kind": "claim",
+          "source": "PLATFORM",
+          "slot": "sent",
+          "lines": [
+            "Sent at {sent}, inside those hours.",
+            "Nobody had to watch the clock."
+          ],
+          "needs": {
+            "all": [
+              {
+                "command": {
+                  "device": "hp-pump-basin",
+                  "key": "flush-well",
+                  "status": "QUEUED",
+                  "mode": "occurred",
+                  "as": "order",
+                  "fields": {
+                    "held": "true"
+                  },
+                  "present": [
+                    "windowToken"
+                  ]
+                }
+              },
+              {
+                "command": {
+                  "device": "hp-pump-basin",
+                  "key": "flush-well",
+                  "status": "SENT",
+                  "mode": "occurred",
+                  "command": "$match.order.command",
+                  "fields": {
+                    "inWindow": "true"
+                  },
+                  "bind": {
+                    "sent": "clock"
+                  }
+                }
+              }
+            ]
+          },
+          "holdS": 3
+        }
+      ],
+      "chain": {
+        "nodes": [
+          {
+            "id": "order",
+            "family": "other",
+            "label": "Flush ordered at {ordered}",
+            "source": "PLATFORM",
+            "needs": {
+              "all": [
+                {
+                  "command": {
+                    "device": "hp-pump-basin",
+                    "key": "flush-well",
+                    "status": "QUEUED",
+                    "mode": "occurred",
+                    "as": "order",
+                    "fields": {
+                      "held": "true"
+                    },
+                    "present": [
+                      "windowToken"
+                    ],
+                    "bind": {
+                      "ordered": "clock"
+                    }
+                  }
+                },
+                {
+                  "maintenance": {
+                    "status": "DECLARED",
+                    "mode": "occurred",
+                    "identity": "$match.order.windowToken",
+                    "fromSim": 6,
+                    "toSim": 18
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "hours",
+            "family": "other",
+            "label": "Waits: {window}",
+            "source": "PLATFORM",
+            "needs": {
+              "all": [
+                {
+                  "command": {
+                    "device": "hp-pump-basin",
+                    "key": "flush-well",
+                    "status": "QUEUED",
+                    "mode": "occurred",
+                    "as": "order",
+                    "fields": {
+                      "held": "true"
+                    },
+                    "present": [
+                      "windowToken"
+                    ]
+                  }
+                },
+                {
+                  "maintenance": {
+                    "status": "DECLARED",
+                    "mode": "occurred",
+                    "identity": "$match.order.windowToken",
+                    "fromSim": 6,
+                    "toSim": 18,
+                    "bind": {
+                      "window": "title"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "go",
+            "family": "other",
+            "label": "Flush sent at {sent}",
+            "source": "PLATFORM",
+            "needs": {
+              "all": [
+                {
+                  "command": {
+                    "device": "hp-pump-basin",
+                    "key": "flush-well",
+                    "status": "QUEUED",
+                    "mode": "occurred",
+                    "as": "order",
+                    "fields": {
+                      "held": "true"
+                    },
+                    "present": [
+                      "windowToken"
+                    ]
+                  }
+                },
+                {
+                  "command": {
+                    "device": "hp-pump-basin",
+                    "key": "flush-well",
+                    "status": "SENT",
+                    "mode": "occurred",
+                    "command": "$match.order.command",
+                    "fields": {
+                      "inWindow": "true"
+                    },
+                    "bind": {
+                      "sent": "clock"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "done",
+            "family": "other",
+            "label": "Flush done",
+            "source": "PLATFORM",
+            "needs": {
+              "all": [
+                {
+                  "command": {
+                    "device": "hp-pump-basin",
+                    "key": "flush-well",
+                    "status": "QUEUED",
+                    "mode": "occurred",
+                    "as": "order",
+                    "fields": {
+                      "held": "true"
+                    },
+                    "present": [
+                      "windowToken"
+                    ]
+                  }
+                },
+                {
+                  "command": {
+                    "device": "hp-pump-basin",
+                    "key": "flush-well",
+                    "status": "SUCCESSFUL",
+                    "mode": "occurred",
+                    "command": "$match.order.command"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "links": [
+          [
+            "order",
+            "hours"
+          ],
+          [
+            "hours",
+            "go"
+          ],
+          [
+            "go",
+            "done"
+          ]
+        ]
+      },
+      "context": "The Basin · the pump station and its well"
+    },
+    {
+      "id": "11",
+      "priority": 2,
+      "windowSim": [
+        21.5,
+        24
+      ],
+      "plannedSim": null,
+      "preRollS": 0,
+      "triggerTimeoutS": 30,
+      "queueTtlS": 0,
+      "once": true,
+      "cutsOnly": true,
+      "watch": null,
+      "trigger": null,
+      "terminal": null,
+      "shots": [
+        {
+          "id": "11a",
+          "from": "pose:east-quay:rise",
+          "to": "pose:east-quay:rise",
+          "moveS": 0,
+          "holdMinS": 6,
+          "holdMaxS": 20,
+          "cueSim": 22,
+          "until": null,
+          "captions": [
+            "evening",
+            "dimmed"
+          ],
+          "followDeviceFromTrigger": "none",
+          "tags": [
+            "hp-light-east-1",
+            "hp-light-east-2",
+            "hp-light-east-3",
+            "hp-light-east-4"
+          ]
+        },
+        {
+          "id": "11b",
+          "from": "pose:east-quay:rise",
+          "to": "pose:east-quay:rise",
+          "moveS": 0,
+          "holdMinS": 6,
+          "holdMaxS": 20,
+          "cueSim": 22.2,
+          "until": null,
+          "captions": [
+            "saves"
+          ],
+          "followDeviceFromTrigger": "none",
+          "tags": [
+            "hp-light-east-1",
+            "hp-light-east-2",
+            "hp-light-east-3",
+            "hp-light-east-4"
+          ]
+        },
+        {
+          "id": "11c",
+          "from": "pose:east-quay:rise",
+          "to": "pose:east-quay:rise",
+          "moveS": 0,
+          "holdMinS": 6,
+          "holdMaxS": 20,
+          "cueSim": 23,
+          "until": null,
+          "captions": [
+            "back"
+          ],
+          "followDeviceFromTrigger": "none",
+          "tags": [
+            "hp-light-east-1",
+            "hp-light-east-2",
+            "hp-light-east-3",
+            "hp-light-east-4"
+          ]
+        }
+      ],
+      "captions": [
+        {
+          "id": "evening",
+          "kind": "scenario",
+          "source": "SCENARIO",
+          "slot": "evening",
+          "lines": [
+            "Late evening. The quay is quiet and",
+            "needs less light."
+          ],
+          "needs": null,
+          "holdS": 3
+        },
+        {
+          "id": "dimmed",
+          "kind": "claim",
+          "source": "PLATFORM",
+          "slot": "dimmed",
+          "lines": [
+            "One order for the whole quay:",
+            "{n} lamps at {level} % by {at}."
+          ],
+          "needs": {
+            "all": [
+              {
+                "campaign": {
+                  "key": "set-dim",
+                  "status": "FIRED",
+                  "mode": "occurred",
+                  "as": "dim",
+                  "present": [
+                    "level",
+                    "title"
+                  ],
+                  "bind": {
+                    "level": "level"
+                  }
+                }
+              },
+              {
+                "tally": {
+                  "of": {
+                    "any": [
+                      {
+                        "measure": {
+                          "device": "hp-light-east-1",
+                          "key": "dim_pct",
+                          "mode": "occurred",
+                          "fields": {
+                            "falling": "true",
+                            "value": "$match.dim.level"
+                          }
+                        }
+                      },
+                      {
+                        "measure": {
+                          "device": "hp-light-east-2",
+                          "key": "dim_pct",
+                          "mode": "occurred",
+                          "fields": {
+                            "falling": "true",
+                            "value": "$match.dim.level"
+                          }
+                        }
+                      },
+                      {
+                        "measure": {
+                          "device": "hp-light-east-3",
+                          "key": "dim_pct",
+                          "mode": "occurred",
+                          "fields": {
+                            "falling": "true",
+                            "value": "$match.dim.level"
+                          }
+                        }
+                      },
+                      {
+                        "measure": {
+                          "device": "hp-light-east-4",
+                          "key": "dim_pct",
+                          "mode": "occurred",
+                          "fields": {
+                            "falling": "true",
+                            "value": "$match.dim.level"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "field": "device",
+                  "bind": "n",
+                  "min": 4,
+                  "lastClock": "at"
+                }
+              }
+            ]
+          },
+          "holdS": 3
+        },
+        {
+          "id": "saves",
+          "kind": "pre",
+          "source": "SCENARIO",
+          "slot": "saves",
+          "lines": [
+            "Less power used, and the quay",
+            "is still lit for whoever walks it."
+          ],
+          "needs": null,
+          "holdS": 3
+        },
+        {
+          "id": "back",
+          "kind": "claim",
+          "source": "PLATFORM",
+          "slot": "back",
+          "lines": [
+            "Full light again by {back},",
+            "all {n} lamps together."
+          ],
+          "needs": {
+            "all": [
+              {
+                "campaign": {
+                  "key": "set-dim",
+                  "status": "FIRED",
+                  "mode": "occurred",
+                  "as": "dim",
+                  "present": [
+                    "level",
+                    "title"
+                  ],
+                  "bind": {
+                    "level": "level"
+                  }
+                }
+              },
+              {
+                "tally": {
+                  "of": {
+                    "any": [
+                      {
+                        "measure": {
+                          "device": "hp-light-east-1",
+                          "key": "dim_pct",
+                          "mode": "occurred",
+                          "fields": {
+                            "rising": "true",
+                            "value": "100"
+                          }
+                        }
+                      },
+                      {
+                        "measure": {
+                          "device": "hp-light-east-2",
+                          "key": "dim_pct",
+                          "mode": "occurred",
+                          "fields": {
+                            "rising": "true",
+                            "value": "100"
+                          }
+                        }
+                      },
+                      {
+                        "measure": {
+                          "device": "hp-light-east-3",
+                          "key": "dim_pct",
+                          "mode": "occurred",
+                          "fields": {
+                            "rising": "true",
+                            "value": "100"
+                          }
+                        }
+                      },
+                      {
+                        "measure": {
+                          "device": "hp-light-east-4",
+                          "key": "dim_pct",
+                          "mode": "occurred",
+                          "fields": {
+                            "rising": "true",
+                            "value": "100"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "field": "device",
+                  "bind": "n",
+                  "min": 4,
+                  "lastClock": "back"
+                }
+              }
+            ]
+          },
+          "holdS": 3
+        }
+      ],
+      "chain": {
+        "nodes": [
+          {
+            "id": "plan",
+            "family": "other",
+            "label": "Order: {campaign}",
+            "source": "PLATFORM",
+            "needs": {
+              "campaign": {
+                "key": "set-dim",
+                "status": "FIRED",
+                "mode": "occurred",
+                "as": "dim",
+                "present": [
+                  "level",
+                  "title"
+                ],
+                "bind": {
+                  "campaign": "title"
+                }
+              }
+            }
+          },
+          {
+            "id": "dim",
+            "family": "other",
+            "label": "{n} lamps at {level} % by {at}",
+            "source": "PLATFORM",
+            "needs": {
+              "all": [
+                {
+                  "campaign": {
+                    "key": "set-dim",
+                    "status": "FIRED",
+                    "mode": "occurred",
+                    "as": "dim",
+                    "present": [
+                      "level",
+                      "title"
+                    ],
+                    "bind": {
+                      "level": "level"
+                    }
+                  }
+                },
+                {
+                  "tally": {
+                    "of": {
+                      "any": [
+                        {
+                          "measure": {
+                            "device": "hp-light-east-1",
+                            "key": "dim_pct",
+                            "mode": "occurred",
+                            "fields": {
+                              "falling": "true",
+                              "value": "$match.dim.level"
+                            }
+                          }
+                        },
+                        {
+                          "measure": {
+                            "device": "hp-light-east-2",
+                            "key": "dim_pct",
+                            "mode": "occurred",
+                            "fields": {
+                              "falling": "true",
+                              "value": "$match.dim.level"
+                            }
+                          }
+                        },
+                        {
+                          "measure": {
+                            "device": "hp-light-east-3",
+                            "key": "dim_pct",
+                            "mode": "occurred",
+                            "fields": {
+                              "falling": "true",
+                              "value": "$match.dim.level"
+                            }
+                          }
+                        },
+                        {
+                          "measure": {
+                            "device": "hp-light-east-4",
+                            "key": "dim_pct",
+                            "mode": "occurred",
+                            "fields": {
+                              "falling": "true",
+                              "value": "$match.dim.level"
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    "field": "device",
+                    "bind": "n",
+                    "min": 4,
+                    "lastClock": "at"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "full",
+            "family": "other",
+            "label": "{n} lamps at full light by {back}",
+            "source": "PLATFORM",
+            "needs": {
+              "all": [
+                {
+                  "campaign": {
+                    "key": "set-dim",
+                    "status": "FIRED",
+                    "mode": "occurred",
+                    "as": "dim",
+                    "present": [
+                      "level",
+                      "title"
+                    ],
+                    "bind": {
+                      "level": "level"
+                    }
+                  }
+                },
+                {
+                  "tally": {
+                    "of": {
+                      "any": [
+                        {
+                          "measure": {
+                            "device": "hp-light-east-1",
+                            "key": "dim_pct",
+                            "mode": "occurred",
+                            "fields": {
+                              "rising": "true",
+                              "value": "100"
+                            }
+                          }
+                        },
+                        {
+                          "measure": {
+                            "device": "hp-light-east-2",
+                            "key": "dim_pct",
+                            "mode": "occurred",
+                            "fields": {
+                              "rising": "true",
+                              "value": "100"
+                            }
+                          }
+                        },
+                        {
+                          "measure": {
+                            "device": "hp-light-east-3",
+                            "key": "dim_pct",
+                            "mode": "occurred",
+                            "fields": {
+                              "rising": "true",
+                              "value": "100"
+                            }
+                          }
+                        },
+                        {
+                          "measure": {
+                            "device": "hp-light-east-4",
+                            "key": "dim_pct",
+                            "mode": "occurred",
+                            "fields": {
+                              "rising": "true",
+                              "value": "100"
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    "field": "device",
+                    "bind": "n",
+                    "min": 4,
+                    "lastClock": "back"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "links": [
+          [
+            "plan",
+            "dim"
+          ],
+          [
+            "dim",
+            "full"
+          ]
+        ]
+      },
+      "context": "East Quay · its street lights, late in the evening"
     }
   ],
   "cuts": [
@@ -6213,6 +7040,181 @@
               }
             ]
           }
+        }
+      ]
+    },
+    {
+      "id": "additions",
+      "targetS": 54,
+      "chapters": [
+        {
+          "id": "hours"
+        },
+        {
+          "id": "evening"
+        }
+      ],
+      "segments": [
+        {
+          "page": "10",
+          "shot": "10a",
+          "chapter": "hours",
+          "durS": 10,
+          "moveS": 10,
+          "recordedWallFromS": 524,
+          "recordedWallToS": 534,
+          "seamPose": "pose:home",
+          "dissolveS": 0,
+          "captions": [
+            {
+              "id": "why",
+              "atS": 0.2,
+              "holdS": 4
+            },
+            {
+              "id": "ordered",
+              "atS": 5.4,
+              "holdS": 4
+            }
+          ],
+          "overlays": [],
+          "nodes": [
+            "order",
+            "hours",
+            "go",
+            "done"
+          ]
+        },
+        {
+          "page": "10",
+          "shot": "10b",
+          "chapter": "hours",
+          "durS": 6,
+          "moveS": 0,
+          "recordedWallFromS": 534,
+          "recordedWallToS": 598,
+          "seamPose": "pose:home",
+          "dissolveS": 0,
+          "captions": [
+            {
+              "id": "waits",
+              "atS": 0.4,
+              "holdS": 4
+            }
+          ],
+          "overlays": [],
+          "nodes": [
+            "order",
+            "hours",
+            "go",
+            "done"
+          ],
+          "push": 0.05
+        },
+        {
+          "page": "10",
+          "shot": "10c",
+          "chapter": "hours",
+          "durS": 10,
+          "moveS": 10,
+          "recordedWallFromS": 598,
+          "recordedWallToS": 608,
+          "seamPose": "pose:home",
+          "dissolveS": 0,
+          "captions": [
+            {
+              "id": "sent",
+              "atS": 3,
+              "holdS": 5
+            }
+          ],
+          "overlays": [],
+          "nodes": [
+            "order",
+            "hours",
+            "go",
+            "done"
+          ]
+        },
+        {
+          "page": "11",
+          "shot": "11a",
+          "chapter": "evening",
+          "durS": 12,
+          "moveS": 0,
+          "recordedWallFromS": 959,
+          "recordedWallToS": 971,
+          "seamPose": "pose:home",
+          "dissolveS": 0.5,
+          "captions": [
+            {
+              "id": "evening",
+              "atS": 0.4,
+              "holdS": 4
+            },
+            {
+              "id": "dimmed",
+              "atS": 5.4,
+              "holdS": 4
+            }
+          ],
+          "overlays": [],
+          "nodes": [
+            "plan",
+            "dim",
+            "full"
+          ],
+          "push": 0.06
+        },
+        {
+          "page": "11",
+          "shot": "11b",
+          "chapter": "evening",
+          "durS": 6,
+          "moveS": 0,
+          "recordedWallFromS": 971,
+          "recordedWallToS": 1018,
+          "seamPose": "pose:home",
+          "dissolveS": 0,
+          "captions": [
+            {
+              "id": "saves",
+              "atS": 0.4,
+              "holdS": 4
+            }
+          ],
+          "overlays": [],
+          "nodes": [
+            "plan",
+            "dim",
+            "full"
+          ],
+          "push": 0.04
+        },
+        {
+          "page": "11",
+          "shot": "11c",
+          "chapter": "evening",
+          "durS": 10,
+          "moveS": 0,
+          "recordedWallFromS": 1019,
+          "recordedWallToS": 1029,
+          "seamPose": "pose:home",
+          "dissolveS": 0,
+          "captions": [
+            {
+              "id": "back",
+              "atS": 5,
+              "holdS": 4
+            }
+          ],
+          "overlays": [],
+          "nodes": [
+            "plan",
+            "dim",
+            "full"
+          ],
+          "push": 0.06
         }
       ]
     }

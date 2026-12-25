@@ -30,8 +30,10 @@ namespace DeviceChain.Harborpulse.Live
             ["replacements"] = HarborReadQueries.Replacements, ["credentials"] = HarborReadQueries.Credentials,
             ["artifact"] = HarborReadQueries.Artifact, ["signer"] = HarborReadQueries.Signer, ["rollout"] = HarborReadQueries.DirectorRollout,
             ["targets"] = HarborReadQueries.Targets, ["assignments"] = HarborReadQueries.Assignment,
-            ["membership"] = HarborReadQueries.Membership, ["measurements"] = HarborReadQueries.MeasurementEvents, ["commands"] = HarborReadQueries.DirectorCommands
+            ["membership"] = HarborReadQueries.Membership, ["measurements"] = HarborReadQueries.MeasurementEvents, ["commands"] = HarborReadQueries.DirectorCommands,
+            ["maintenance"] = HarborReadQueries.DirectorMaintenance, ["campaigns"] = HarborReadQueries.DirectorCampaign
         };
+        const string NightDimJob = "night-dim";
         readonly RunnerConfig config;
         readonly TokenBroker broker;
         readonly HarborLayout layout;
@@ -77,8 +79,9 @@ namespace DeviceChain.Harborpulse.Live
                 // Nullable token lookups and empty searches still execute authorization and field validation.
                 var vars = DirectorWire.Json(w => {
                     w.WriteStartObject();
-                    if (new[] { "credentials", "windows", "suppressionStatus" }.Contains(d.Key)) { w.WriteStartArray("tokens"); w.WriteEndArray(); }
+                    if (new[] { "credentials", "windows", "suppressionStatus", "maintenance" }.Contains(d.Key)) { w.WriteStartArray("tokens"); w.WriteEndArray(); }
                     else if (new[] { "artifact", "signer", "rollout", "assignments" }.Contains(d.Key)) w.WriteString("token", "__harborpulse_probe_absent__");
+                    else if (d.Key == "campaigns") { w.WriteString("token", "__harborpulse_probe_absent__"); w.WriteBoolean("withCycles", false); }
                     else {
                         if (d.Key == "targets") w.WriteString("token", "__harborpulse_probe_absent__");
                         w.WriteStartObject("c"); w.WriteNumber("pageNumber", 1); w.WriteNumber("pageSize", 1000);
@@ -160,6 +163,12 @@ namespace DeviceChain.Harborpulse.Live
             foreach (var alarm in alarms) Add("notifications", alarm, Criteria(w => { w.WriteString("alarmToken", alarm); if (status?.StartedAt != null) w.WriteString("since", status.StartedAt.Value.ToString("O")); }));
             Add("suppressionStatus", "fleet", Tokens(alarms));
             Add("windows", "jobs", Tokens((status?.Jobs ?? Array.Empty<StoryJob>()).Where(j => !string.IsNullOrEmpty(j.Window)).Select(j => j.Window)));
+            // The service hours are the pump station's: one read for the pumps bound so far.
+            var pumps = layout.Devices.Where(d => d.Kind == DeviceKind.Pump).Select(d => boundToken(d.ExternalId)).Where(t => t != null).ToArray();
+            if (pumps.Length > 0) Add("maintenance", "pumps", Tokens(pumps));
+            // The runner names the evening's lighting campaign; what it is and what it did are the platform's own answers.
+            foreach (var job in (status?.Jobs ?? Array.Empty<StoryJob>()).Where(j => j.Name == NightDimJob && !string.IsNullOrEmpty(j.Campaign)))
+                Add("campaigns", job.Campaign, DirectorWire.Json(w => { w.WriteStartObject(); w.WriteString("token", job.Campaign); w.WriteBoolean("withCycles", true); w.WriteEndObject(); }));
             var retired = Rows("replacements").SelectMany(r => r.GetProperty("retiredCredentialTokens").EnumerateArray().Select(v => v.GetString())).Distinct().ToArray();
             Add("credentials", "retired", Tokens(retired));
             var ota = status?.Ota;
@@ -197,7 +206,7 @@ namespace DeviceChain.Harborpulse.Live
             try {
                 var used = await broker.Get(stop.Token);
                 var body = DirectorWire.Json(w => { w.WriteStartObject(); w.WriteString("query", Document(job.Name)); w.WritePropertyName("variables"); using var d = JsonDocument.Parse(job.Variables); d.RootElement.WriteTo(w); w.WriteEndObject(); });
-                var area = new[] { "artifact", "signer", "rollout", "targets", "assignments" }.Contains(job.Name) ? "update-management" : job.Name == "notifications" ? "notification-management" : job.Name == "measurements" ? "event-management" : job.Name == "commands" ? "command-delivery" : "device-management";
+                var area = new[] { "artifact", "signer", "rollout", "targets", "assignments" }.Contains(job.Name) ? "update-management" : job.Name == "notifications" ? "notification-management" : job.Name == "measurements" ? "event-management" : job.Name == "commands" || job.Name == "campaigns" ? "command-delivery" : "device-management";
                 using var req = new UnityWebRequest(config.ApiOrigin.TrimEnd('/') + "/api/" + area + "/graphql", "POST");
                 req.uploadHandler = new UploadHandlerRaw(System.Text.Encoding.UTF8.GetBytes(body)); req.downloadHandler = new DownloadHandlerBuffer(); req.timeout = 5;
                 req.SetRequestHeader("Content-Type", "application/json"); req.SetRequestHeader("Authorization", "Bearer " + used);

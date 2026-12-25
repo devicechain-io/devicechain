@@ -24,6 +24,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="AdditionsTests.cs" />
     <Compile Include="DirectorCostTests.cs" />
     <Compile Include="RecordedDayTool.cs" />
     <Compile Include="RecordedDayCutTests.cs" />

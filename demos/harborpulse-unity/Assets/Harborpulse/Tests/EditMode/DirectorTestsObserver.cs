@@ -425,6 +425,7 @@ namespace DeviceChain.Harborpulse.Tests
                     Assert.That(types.ContainsKey(type), Is.True, path + ": unknown type " + type);
                     Assert.That(types[type].ContainsKey(field), Is.True, service + ": " + path + "." + field);
                     var resultType = types[type][field]; if (query.Peek == "(") query.Skip("(", ")");
+                    while (query.Peek == "@") { query.Take(); query.Take(); if (query.Peek == "(") query.Skip("(", ")"); }
                     if (query.Peek == "{") Selection(resultType, path + "." + field);
                     else Assert.That(types.ContainsKey(resultType), Is.False, "missing sub-selection " + path + "." + field);
                 }
@@ -436,8 +437,9 @@ namespace DeviceChain.Harborpulse.Tests
         public void EveryU1AndDirectorDocumentSelectsOnlyServedFields()
         {
             foreach (var d in new[] { HarborReadQueries.DirectorAlarms, HarborReadQueries.AlarmSuppressionStatus, HarborReadQueries.Replacements, HarborReadQueries.Credentials, HarborReadQueries.Membership, HarborReadQueries.Suppressions, HarborReadQueries.Attributes, CSharpConstant("DeviceBinder", "ResolveQuery"), CSharpConstant("ObserverQueries", "ActiveAlarmsQuery"), CSharpConstant("ObserverQueries", "AlarmSubscription") }) CheckDocument("device-management", d);
-            foreach (var d in new[] { HarborReadQueries.PumpCommandsOne, HarborReadQueries.PumpCommandsTwo, HarborReadQueries.PumpCommands, HarborReadQueries.DirectorCommands }) CheckDocument("command-delivery", d);
+            foreach (var d in new[] { HarborReadQueries.PumpCommandsOne, HarborReadQueries.PumpCommandsTwo, HarborReadQueries.PumpCommands, HarborReadQueries.DirectorCommands, HarborReadQueries.DirectorCommandsNoCause, HarborReadQueries.DirectorCampaign }) CheckDocument("command-delivery", d);
             foreach (var d in new[] { HarborReadQueries.Artifact, HarborReadQueries.Signer, HarborReadQueries.DirectorRollout, HarborReadQueries.Targets, HarborReadQueries.Assignment, HarborReadQueries.Rollout }) CheckDocument("update-management", d);
+            CheckDocument("device-management", HarborReadQueries.DirectorMaintenance);
             CheckDocument("notification-management", HarborReadQueries.NotificationAttempts);
             foreach (var d in new[] { HarborReadQueries.MeasurementEvents, CSharpConstant("ObserverQueries", "MeasurementSubscription") }) CheckDocument("event-management", d);
             foreach (var d in new[] { CSharpConstant("ObserverQueries", "LocationsQuery"), CSharpConstant("ObserverQueries", "PresenceQuery") }) CheckDocument("device-state", d);

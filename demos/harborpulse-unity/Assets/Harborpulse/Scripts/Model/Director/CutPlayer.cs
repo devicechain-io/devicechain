@@ -404,7 +404,7 @@ namespace DeviceChain.Harborpulse.Model.Director
             {
                 var n = shown[i];
                 // the cue is the recorded time since the row above, in real seconds: the platform's own latency
-                nodes.Add(new RailNode { Id = n.Authored.Id, Label = n.Label, Source = n.Authored.Source, AtS = n.AtS, SincePreviousS = 0, CueS = i == 0 ? (double?)null : n.InstantS - shown[i - 1].InstantS });
+                nodes.Add(new RailNode { Id = n.Authored.Id, Label = n.Label, Source = n.Authored.Source, AtS = n.AtS, SincePreviousS = 0, CueS = i == 0 || plan.Page.CardTellsTime ? (double?)null : n.InstantS - shown[i - 1].InstantS });
             }
             frame.Rail = nodes;
             // A link is drawn only between two nodes whose records were observed in that order.

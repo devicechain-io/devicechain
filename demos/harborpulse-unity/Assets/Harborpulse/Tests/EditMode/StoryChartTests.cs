@@ -59,7 +59,7 @@ namespace DeviceChain.Harborpulse.Tests
         [Test]
         public void EveryShotThatShowsAChartHasOneAndBothFilmsShowBoth()
         {
-            foreach (var cut in DirectorKit.Story().Cuts) Assert.That(cut.Segments.Where(s => s.Chart).Select(s => s.Shot), Is.EqualTo(new[] { "4d", "4e", "4f", "7a", "7b" }), cut.Id);
+            foreach (var cut in DirectorKit.Story().Cuts.Where(c => c.Id != StoryCut.Additions)) Assert.That(cut.Segments.Where(s => s.Chart).Select(s => s.Shot), Is.EqualTo(new[] { "4d", "4e", "4f", "7a", "7b" }), cut.Id);
         }
 
         [TestCase("key")] [TestCase("device")] [TestCase("three")] [TestCase("span")] [TestCase("limit")] [TestCase("typed-limit")] [TestCase("mark-kind")] [TestCase("digit")] [TestCase("no-chart")]

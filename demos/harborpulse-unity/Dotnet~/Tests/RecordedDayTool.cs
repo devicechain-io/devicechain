@@ -11,8 +11,8 @@ using NUnit.Framework;
 namespace DeviceChain.Harborpulse.Tests
 {
     /// <summary>
-    /// A maintainer's tool, run as a test: point HARBORPULSE_RECORDING at a live day's recording directory and it plays both
-    /// cuts over it and prints each caption's fate (shown, or unmet and when the day would first have supported it), which is
+    /// A maintainer's tool, run as a test: point HARBORPULSE_RECORDING at a live day's recording directory and it plays every
+    /// cut over it and prints each caption's fate (shown, or unmet and when the day would first have supported it), which is
     /// what a cut's spans are authored against, and each voice-over line's take with the claims that failed a stronger one.
     /// HARBORPULSE_COMPACT=path also writes the day as one compact stream; HARBORPULSE_TRACE_DIR=dir writes each cut's
     /// frame_check.json and vo_cues.json; HARBORPULSE_VO_CUES=dir checks an assembly's takes against the day's gates and fails on a
@@ -36,7 +36,7 @@ namespace DeviceChain.Harborpulse.Tests
             var compact = Environment.GetEnvironmentVariable("HARBORPULSE_COMPACT");
             if (!string.IsNullOrEmpty(compact)) using (var output = new StreamWriter(compact) { NewLine = "\n" }) day.WriteCompact(output);
             Console.WriteLine("run " + day.Run + " · " + day.EndS.ToString("0.0") + " s · sim " + day.SimAt(0).ToString("0.00") + " to " + day.SimAt(day.EndS).ToString("0.00"));
-            foreach (var cut in new[] { "c90", "c300" })
+            foreach (var cut in story.Cuts.Select(c => c.Id))
             {
                 var player = new CutPlayer(story, cut, day, map);
                 for (var t = 0.0; t < player.DurationS; t += 1.0 / 30) player.Frame(t);

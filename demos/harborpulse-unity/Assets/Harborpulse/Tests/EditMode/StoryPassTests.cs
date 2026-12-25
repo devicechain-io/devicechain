@@ -65,7 +65,7 @@ namespace DeviceChain.Harborpulse.Tests
         {
             var story = DirectorKit.Story(); var c90 = story.Cuts.Single(c => c.Id == "c90");
             Assert.That(c90.Segments.Select(s => s.Page).Distinct(), Is.EqualTo(new[] { "0", "4", "6", "7", "8", "9" }));
-            foreach (var cut in story.Cuts)
+            foreach (var cut in story.Cuts.Where(c => c.Id != StoryCut.Additions))
             {
                 var said = string.Join(" ", cut.Segments.SelectMany(s => s.Vo.Takes).Select(t => t.Text));
                 foreach (var never in new[] { "Exactly", "exactly", "quiet morning", "never more than", "Nothing hidden", "damaged" })
