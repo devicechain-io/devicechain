@@ -31,6 +31,8 @@ type Writer struct {
 	// Settling marks a pod of this release that is only starting, unready or leaving
 	// (see accountPod). It is never Trusted. It explains why a writer does not answer.
 	Settling bool
+	// Self marks the pod that took the census.
+	Self bool
 }
 
 type Inventory func(context.Context) (map[string][]Writer, error)

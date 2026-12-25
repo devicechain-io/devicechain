@@ -717,6 +717,11 @@ func TestRestartingPodIsSilentAndNeverTrusted(t *testing.T) {
 				require.Equal(t, !silence, other, "%+v", census.Writers)
 				require.Nil(t, census.Hash(), "it signs nothing")
 				require.NotEmpty(t, census.RecoveryBlockers(), "it activates nothing")
+				require.False(t, census.Renewable())
+				require.Equal(t, silence && name == "extra", census.Serving().Renewable(), "a pass runs beside a settling pod, and never on one")
+				for _, writers := range census.Serving().Writers {
+					require.False(t, silence && name == "extra" && slices.ContainsFunc(writers, func(w Writer) bool { return w.Name == name }))
+				}
 				for _, writers := range census.Writers {
 					for _, w := range writers {
 						if w.Name == name {

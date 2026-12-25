@@ -326,7 +326,7 @@ func classifyWriters(instance, configSecret, self string, catalogue *releasecata
 			if (assessments[i].attested || assessments[i].settling) && !isOwner {
 				continue
 			}
-			writer := Writer{Name: p.Metadata.Name, UID: p.Metadata.UID, ExpectedArea: isOwner, Settling: assessments[i].settling,
+			writer := Writer{Name: p.Metadata.Name, UID: p.Metadata.UID, ExpectedArea: isOwner, Settling: assessments[i].settling, Self: self != "" && p.Metadata.UID == self,
 				Trusted: isOwner && ((catalogue == nil && area != controljournal.UserManagement) ||
 					(assessments[i].attested && assessments[i].origins[area]))}
 			for _, status := range p.Status.ContainerStatuses {

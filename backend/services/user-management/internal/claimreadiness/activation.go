@@ -280,6 +280,18 @@ func (c Census) IssuerBlockers() []cj.ReadinessBlocker {
 	return blockers
 }
 
+// Serving leaves out the pods of this release that are only starting or leaving, so that one
+// restart does not stop the renewal for every tenant. Only a renewal pass uses it: everything
+// that signs new authority needs the whole inventory. A settling pod renews nothing itself.
+func (c Census) Serving() Census {
+	writers := make(map[string][]Writer, len(c.Writers))
+	for area, all := range c.Writers {
+		writers[area] = slices.DeleteFunc(slices.Clone(all), func(w Writer) bool { return w.Settling && !w.Self })
+	}
+	c.Writers = writers
+	return c
+}
+
 // Renewable reports whether a pass may renew releases on these writers. Each area
 // has a writer that proved its capabilities, and the only thing wrong with any other
 // is that it did not answer. The pass skips that one, and learns nothing from it.

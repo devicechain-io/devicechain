@@ -187,7 +187,7 @@ func (c *Coordinator) RenewReleased(ctx context.Context, open func(ctx context.C
 	// Only the newest incarnation of a tenant can hold a release.
 	tenants = slices.CompactFunc(tenants, func(a, b releasedTenant) bool { return a.TenantId == b.TenantId })
 	tenants = c.inPlace(tenants)
-	writers := c.capable(ctx, tenants[0].TenantId, cj.DeviceManagement, cj.CommandDelivery)
+	writers := c.capable(ctx, tenants[0].TenantId, cj.DeviceManagement, cj.CommandDelivery).Serving()
 	if !writers.Renewable() {
 		return errActivationFenced
 	}
