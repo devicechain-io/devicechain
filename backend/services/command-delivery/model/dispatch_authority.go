@@ -95,14 +95,23 @@ func NewSignedDispatchAuthority(evidence DispatchEvidence) DispatchAuthority {
 
 // PrepareDrain forwards to evidence that has to fetch before it can sign a drain proof.
 func (a signedDispatchAuthority) PrepareDrain(ctx context.Context, in h.Envelope[h.Intent]) error {
-	if p, ok := a.DispatchEvidence.(drainPreparer); ok {
+	if p, ok := a.DispatchEvidence.(gatePreparer); ok {
 		return p.PrepareDrain(ctx, in)
 	}
 	return nil
 }
 
-type drainPreparer interface {
+// PrepareDecision forwards to evidence that has to fetch before it can check a decision.
+func (a signedDispatchAuthority) PrepareDecision(ctx context.Context) error {
+	if p, ok := a.DispatchEvidence.(gatePreparer); ok {
+		return p.PrepareDecision(ctx)
+	}
+	return nil
+}
+
+type gatePreparer interface {
 	PrepareDrain(context.Context, h.Envelope[h.Intent]) error
+	PrepareDecision(context.Context) error
 }
 
 type dispatchRequest interface {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/rsa"
+	"errors"
 	"sync"
 	"time"
 
@@ -99,9 +100,25 @@ func (p *BrokerProofs) SigningKey(_ context.Context, b h.Binding, op h.Operation
 	return c, p.Signer, nil
 }
 
+// PrepareDecision fetches this process's own service token if it has none. The issuer that a seal or
+// decision is checked against comes from it, and a closed gate may be the first thing asked of a
+// restarted process. It uses the network: call it outside every lock.
+func (p *BrokerProofs) PrepareDecision(ctx context.Context) error {
+	if p.Warm == nil {
+		return nil
+	}
+	if err := p.Warm(ctx); err != nil {
+		return errors.Join(cj.ErrStoreUnavailable, err)
+	}
+	return nil
+}
+
 // PrepareDrain fetches the credential that signs the drain proof, before the gate takes its locks,
 // and only for a seal device-management really signed. The store verifies it again under its locks.
 func (p *BrokerProofs) PrepareDrain(ctx context.Context, in h.Envelope[h.Intent]) error {
+	if err := p.PrepareDecision(ctx); err != nil {
+		return err
+	}
 	issuer, key, err := p.Issued(in.Certificate.IssuerKeyID)
 	if err != nil {
 		return err

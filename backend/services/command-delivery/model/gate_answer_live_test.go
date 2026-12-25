@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -31,8 +32,16 @@ func exerciseGateAnswers(t *testing.T, f *dispatchFixture) {
 	own := certifyDispatchBoot(t, issuer, b, cd, dm, "holder", h.OpDrained)
 	client := dispatchScopes{own, map[h.Operation]bool{}}
 	keys := auth.NewValidator(&key.PublicKey)
+	// A restarted process holds no service token, so it does not know the issuer until it fetches one.
+	name, down := "", error(nil)
 	f.Authority = NewSignedDispatchAuthority(&BrokerProofs{Live: identity.Live{Client: client, Signer: own.key,
-		Issuer: func() string { return issuer.Issuer }, Key: keys.CachedKey}})
+		Issuer: func() string { return name }, Key: keys.CachedKey,
+		Warm: func(context.Context) error {
+			if down == nil {
+				name = issuer.Issuer
+			}
+			return down
+		}}})
 	f.API.DispatchGate = f.DispatchStore
 	owner := certifyDispatchBoot(t, issuer, b, dm, cd, "owner", h.OpSeal, h.OpDecision)
 
@@ -95,6 +104,10 @@ func exerciseGateAnswers(t *testing.T, f *dispatchFixture) {
 		Generation: 8, CoverageEpoch: 5, ClaimToken: "claim"}
 	raw, err = json.Marshal(signedRequest(t, owner, h.OpDecision, decision))
 	require.NoError(t, err)
+	name, down = "", errors.New("user-management does not answer") // every replica restarted while the gate was drained
+	_, err = f.API.AnswerReopen(f.ctx, raw)
+	require.ErrorIs(t, err, controljournal.ErrStoreUnavailable)
+	down = nil
 	_, err = f.API.AnswerReopen(f.ctx, raw)
 	require.NoError(t, err)
 	var g dispatchGate

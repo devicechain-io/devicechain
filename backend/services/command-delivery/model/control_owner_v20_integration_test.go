@@ -1121,6 +1121,11 @@ func TestGateAnswersWithLiveEvidencePostgres(t *testing.T) {
 	exerciseGateAnswers(t, f)
 }
 
+func TestDispatchCancellationOfALostSealPostgres(t *testing.T) {
+	f, _, _ := pgDispatchFixture(t, "dcdispatchlostseal")
+	exerciseLostSeal(t, f)
+}
+
 func TestBrokerSettlementProofPostgres(t *testing.T) {
 	f, _, requests := pgDispatchFixture(t, "dcdispatchsettle", "mqtt")
 	exerciseBrokerSettlement(t, f, requests[0].Body, h.ConfirmedHandoff)

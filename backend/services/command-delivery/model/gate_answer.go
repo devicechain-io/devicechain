@@ -52,7 +52,7 @@ func (api *Api) AnswerSeal(ctx context.Context, raw []byte) ([]byte, error) {
 		return nil, err
 	}
 	ctx = core.WithTenant(ctx, in.Body.Binding.Activation.Tenant)
-	if p, ok := store.Authority.(drainPreparer); ok {
+	if p, ok := store.Authority.(gatePreparer); ok {
 		if err := p.PrepareDrain(ctx, in); err != nil {
 			return nil, err
 		}
@@ -89,7 +89,13 @@ func (api *Api) AnswerReopen(ctx context.Context, raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := store.Reopen(core.WithTenant(ctx, in.Body.Intent.Binding.Activation.Tenant), in); err != nil {
+	ctx = core.WithTenant(ctx, in.Body.Intent.Binding.Activation.Tenant)
+	if p, ok := store.Authority.(gatePreparer); ok {
+		if err := p.PrepareDecision(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if err := store.Reopen(ctx, in); err != nil {
 		return nil, err
 	}
 	return []byte(`{}`), nil
