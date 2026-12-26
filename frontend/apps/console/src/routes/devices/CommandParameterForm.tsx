@@ -9,6 +9,7 @@
 // command. Two forms over one contract that disagreed about coercion would produce
 // commands that behave differently depending on where an operator clicked.
 
+import '@/i18n/lazy/devices';
 import type { TranslateFn } from '@/lib/translate';
 import { useTranslation } from 'react-i18next';
 import type { CommandParameter } from '@devicechain/dashboards';
