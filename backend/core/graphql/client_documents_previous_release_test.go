@@ -159,6 +159,17 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "resumeDeviceReplacement",
 		Why:    "An older pod refuses the whole document because it does not serve resumeDeviceReplacement. resumeDeviceReplacement recognises that refusal and reports that the service is still upgrading; nothing runs on the old pod, so a retry after the upgrade resumes the swap once.",
 	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#ProvisioningProfileRenewalKeyChange": {
+		Probe:  "frontend/apps/console/src/lib/api/provisioning.ts",
+		Symbol: "getRenewalKeyChange",
+		Why:    "An older pod refuses the whole document because it does not serve x509RenewalKeyChange. getRenewalKeyChange recognises that refusal and answers null, and the form then does not offer the setting; the profile itself is read by its own query.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#SetProvisioningProfileRenewal": {
+		Probe:          "frontend/apps/console/src/lib/api/provisioning.ts",
+		Symbol:         "getRenewalKeyChange",
+		Why:            "X509RenewalPolicyInput gained the optional allowKeyChange. The form sends it only after getRenewalKeyChange has read the setting, and only when it was changed; an older pod that still gets it refuses the save and changes nothing.",
+		OnlyInputField: "X509RenewalPolicyInput.allowKeyChange",
+	},
 	"frontend/apps/console/src/gql/command-delivery/graphql.ts#CommandReissueDetails": {
 		Probe:  "frontend/apps/console/src/lib/api/command-delivery.ts",
 		Symbol: "REISSUE_UNSERVED",
