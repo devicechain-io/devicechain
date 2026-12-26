@@ -265,7 +265,8 @@ func (r requester) liveSpec(ctx context.Context, op opjournal.Operation, request
 		}
 		if instance != nil {
 			status := dcv1.InstanceStatus{ObservedGeneration: instance.Status.ObservedGeneration, Conditions: instance.Status.Conditions}
-			if instance.Generation != target.Generation || currentReady(status, instance.Generation) != metav1.ConditionTrue {
+			if instance.Generation != target.Generation ||
+				currentReady(status, instance.Generation) != metav1.ConditionTrue && !target.unfinished {
 				return empty, ErrStaleBinding
 			}
 		}
