@@ -58,7 +58,8 @@ type ownerOf struct {
 func (o *ownerOf) Verify(_ context.Context, tenant string, p credcheck.Presented) credcheck.Verdict {
 	o.asked++
 	block, _ := pem.Decode([]byte(p.Id))
-	if tenant != "acme" || p.Device != o.device || block == nil || string(block.Bytes) != string(o.leaf) {
+	named := p.Type != credcheck.AnyDevice
+	if tenant != "acme" || named && p.Device != o.device || block == nil || string(block.Bytes) != string(o.leaf) {
 		return credcheck.Rejected
 	}
 	return o.verdict
@@ -172,26 +173,42 @@ func TestPlainListenerAssertsNothing(t *testing.T) {
 	require.Zero(t, r.owner.asked)
 }
 
-// Attack: anyone who reaches the address posts for a tenant without a certificate, or with a chain
-// no device may present. Neither is charged, read or asked about; any other certificate is charged
-// before it is checked, like a credential in a body.
-func TestRequestWithoutAUsableChainIsNeitherChargedNorRead(t *testing.T) {
+// Attack: anyone who reaches the address posts for a tenant with no certificate, with a chain no device
+// may present, or with a certificate of its own. None of it is charged to the tenant or read, whether
+// the certificate is refused or cannot be checked.
+func TestRequestOfNoDeviceIsNeitherChargedNorRead(t *testing.T) {
 	r := newCertRig(t)
-	charged := 0
+	charged, received := 0, 0
 	r.es.allow = func(string, string, time.Time, bool, Origin) bool { charged++; return true }
+	r.es.received = func(string, []byte) { received++ }
 	long := r.mine
 	for len(long.Certificate) <= x509trust.MaxPresentedCerts {
 		long.Certificate = append(long.Certificate, r.mine.Certificate[0])
 	}
-	for name, certs := range map[string][]tls.Certificate{"none": nil, "too many": {long}} {
-		code, err := r.post(t, "not an event", certs...)
+	for name, tc := range map[string]struct {
+		certs []tls.Certificate
+		asked int
+	}{
+		"none": {nil, 0}, "too many": {[]tls.Certificate{long}, 0},
+		"its own": {[]tls.Certificate{selfSigned(t, "sensor-001")}, 1},
+	} {
+		r.owner.asked = 0
+		code, err := r.post(t, "not an event", tc.certs...)
 		require.NoError(t, err)
 		require.Equal(t, http.StatusUnauthorized, code, name)
+		require.Equal(t, tc.asked, r.owner.asked, name)
 	}
-	require.Zero(t, charged)
-	require.Zero(t, r.owner.asked)
+	r.owner.verdict = credcheck.Unknown
 	code, err := r.post(t, "not an event", r.mine)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusServiceUnavailable, code)
+	require.Zero(t, charged)
+	require.Zero(t, received)
+
+	r.owner.verdict = credcheck.Accepted
+	code, err = r.post(t, "not an event", r.mine)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusBadRequest, code)
 	require.Equal(t, 1, charged)
+	require.Equal(t, 1, received)
 }

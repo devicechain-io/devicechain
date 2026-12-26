@@ -100,9 +100,9 @@ func (es *HttpEventSource) stopCertificateListener(ctx context.Context) error {
 	return server.Shutdown(ctx)
 }
 
-// refusesCertificates answers a request on the HTTPS device listener that presents no certificate,
-// or a chain no device may present, before it is charged to the tenant and before its body is read.
-// Any other certificate is charged and read before it is checked, like a credential in a body.
+// refusesCertificates answers a request on the HTTPS device listener whose client is no device of the
+// tenant, before the tenant is charged for it and before its body is read: neither may be spent by
+// whoever can reach the address. Which device it is comes with the body, and is checked then.
 func (es *HttpEventSource) refusesCertificates(w http.ResponseWriter, r *http.Request, tenant string) bool {
 	if es.certificates == nil || r.TLS == nil {
 		return false
@@ -111,19 +111,49 @@ func (es *HttpEventSource) refusesCertificates(w http.ResponseWriter, r *http.Re
 	for _, c := range r.TLS.PeerCertificates {
 		chain = append(chain, c.Raw)
 	}
-	if x509trust.PresentedInBounds(chain) {
-		return false
+	if !x509trust.PresentedInBounds(chain) {
+		es.refuseCertificate(w, tenant, "")
+		return true
 	}
+	// An invented tenant takes none of the questions the real ones share.
+	if es.checks != nil && es.checks.refusedTenant(r.Context(), tenant) {
+		es.checks.count(es.Id, tenant, "", RefusedUnknownTenant)
+		writeUnauthorized(w)
+		return true
+	}
+	return es.certificateVerdict(w, r, tenant, credcheck.Presented{Type: credcheck.AnyDevice}) != credcheck.Accepted
+}
+
+func (es *HttpEventSource) refuseCertificate(w http.ResponseWriter, tenant, device string) {
 	if es.checks != nil {
-		es.checks.count(es.Id, tenant, "", RefusedCredential)
+		es.checks.count(es.Id, tenant, device, RefusedCredential)
 	}
 	writeUnauthorized(w)
-	return true
+}
+
+// certificateVerdict asks about the client's certificate and answers the request unless it is
+// accepted. It FAILS CLOSED: no answer is a 503.
+func (es *HttpEventSource) certificateVerdict(w http.ResponseWriter, r *http.Request, tenant string, p credcheck.Presented) credcheck.Verdict {
+	var chain strings.Builder
+	for _, c := range r.TLS.PeerCertificates {
+		_ = pem.Encode(&chain, &pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})
+	}
+	p.Id = chain.String()
+	verdict := es.certificates.Verifier.Verify(r.Context(), tenant, p)
+	switch verdict {
+	case credcheck.Accepted:
+	case credcheck.Rejected:
+		es.refuseCertificate(w, tenant, p.Device)
+	default:
+		w.Header().Set("Retry-After", retryAfterSeconds)
+		http.Error(w, "the client certificate could not be checked; retry later", http.StatusServiceUnavailable)
+	}
+	return verdict
 }
 
 // acceptCertificateEvent is the rest of an /events request on the HTTPS device listener, once it
 // is decoded and within its tenant's ceiling. Unlike a credential in a body, which the resolver
-// checks again, this check is the only one, so it FAILS CLOSED: no answer is a 503.
+// checks again, this check of the named device is the only one.
 func (es *HttpEventSource) acceptCertificateEvent(w http.ResponseWriter, r *http.Request, tenant, eventId string,
 	event *model.UnresolvedEvent, payload interface{}, readings int) {
 	if credentialInBody(event) {
@@ -134,22 +164,8 @@ func (es *HttpEventSource) acceptCertificateEvent(w http.ResponseWriter, r *http
 		http.Error(w, "the body must name its device", http.StatusBadRequest)
 		return
 	}
-	var chain strings.Builder
-	for _, c := range r.TLS.PeerCertificates {
-		_ = pem.Encode(&chain, &pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})
-	}
-	verdict := es.certificates.Verifier.Verify(r.Context(), tenant, credcheck.Presented{Device: event.Device, Id: chain.String()})
-	switch verdict {
-	case credcheck.Accepted:
-	case credcheck.Rejected:
-		if es.checks != nil {
-			es.checks.count(es.Id, tenant, event.Device, RefusedCredential)
-		}
-		writeUnauthorized(w)
-		return
-	default:
-		w.Header().Set("Retry-After", retryAfterSeconds)
-		http.Error(w, "the client certificate could not be checked; retry later", http.StatusServiceUnavailable)
+	verdict := es.certificateVerdict(w, r, tenant, credcheck.Presented{Device: event.Device})
+	if verdict != credcheck.Accepted {
 		return
 	}
 	assertedByClientCertificate(verdict).mark(event)

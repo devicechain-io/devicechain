@@ -32,7 +32,7 @@ const ContextCachedApiKey = gqlcore.ContextKey("cached-api")
 const ContextDeviceAuthModeKey = gqlcore.ContextKey("device-auth-mode")
 
 // CertificateCheck answers checkDeviceCertificate (processor.CalloutResponder.CheckDeviceCertificate).
-type CertificateCheck func(ctx context.Context, tenant, device string, certificates []string) (bool, error)
+type CertificateCheck func(ctx context.Context, tenant string, device *string, certificates []string) (bool, error)
 
 // ContextCertificateCheckKey carries the CertificateCheck. Absent, the query is an error.
 const ContextCertificateCheckKey = gqlcore.ContextKey("certificate-check")

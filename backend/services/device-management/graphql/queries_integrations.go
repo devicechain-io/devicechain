@@ -181,7 +181,7 @@ func (r *SchemaResolver) CheckDeviceCredential(ctx context.Context, args struct 
 // Whether a presented certificate chain authenticates a device (service plane). The verdict is
 // the auth callout's own, from the same reads; an instance that runs none cannot answer.
 func (r *SchemaResolver) CheckDeviceCertificate(ctx context.Context, args struct {
-	Device       string
+	Device       *string
 	Certificates []string
 }) (bool, error) {
 	if err := auth.AuthorizeService(ctx, auth.DeviceRead); err != nil {
