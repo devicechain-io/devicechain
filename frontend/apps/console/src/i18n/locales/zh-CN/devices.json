@@ -558,6 +558,8 @@
   "updFailureExplain_VERIFICATION_FAILED": "设备下载的字节与制品摘要不匹配，因此拒绝安装。下载已损坏或不完整；请重新分配该更新。",
   "updUnknownExplain": "设备停止报告时，更新正在运行或重启，因此结果未知。设备可能运行任一版本。在设备报告其清单或您放弃该更新之前，它会一直处于此状态。",
   "updBeyondRecall": "安装已开始，因此此更新无法再取消。",
+  "updWindowClosed": "维护窗口将于 {{opens}} 打开。设备在此之前不会开始安装。",
+  "updWindowOpen": "维护窗口开放至 {{closes}}。",
   "updCancelAction": "取消更新",
   "updCancelTitle": "取消此更新？",
   "updCancelConfirmQueued": "更新尚未到达设备，会立即取消。设备会收到通知，之后可以分配新的更新。",

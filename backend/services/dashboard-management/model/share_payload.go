@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/boarddef"
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-microservice/sharelink"
 	"github.com/google/uuid"
@@ -58,13 +58,6 @@ type shareState struct {
 	Widgets []shareWidget `json:"widgets"`
 }
 
-type shareStateIn struct {
-	ID         string          `json:"id"`
-	Name       string          `json:"name"`
-	DeviceSlot string          `json:"deviceSlot"`
-	Widgets    []shareWidgetIn `json:"widgets"`
-}
-
 type shareBreakpoint struct {
 	MinWidth float64 `json:"minWidth"`
 	Columns  int     `json:"columns"`
@@ -86,48 +79,6 @@ type shareWidget struct {
 	Series    []string            `json:"series"`
 }
 
-// The stored definition as the compiler reads it. Fields it does not name are not read, and so
-// cannot reach the payload.
-type shareDefinitionIn struct {
-	Title  string `json:"title"`
-	Canvas struct {
-		Grid struct {
-			Columns int `json:"columns"`
-		} `json:"grid"`
-		Breakpoints map[string]json.RawMessage `json:"breakpoints"`
-		Depth       json.RawMessage            `json:"depth"`
-		FullPage    json.RawMessage            `json:"fullPage"`
-	} `json:"canvas"`
-	TimeRange json.RawMessage        `json:"timeRange"`
-	States    []shareStateIn         `json:"states"`
-	Slots     map[string]shareSlotIn `json:"slots"`
-	Widgets   []shareWidgetIn        `json:"widgets"`
-}
-
-type shareSlotIn struct {
-	Type           string          `json:"type"`
-	Scope          json.RawMessage `json:"scope"`
-	DefaultBinding *struct {
-		Kind        string `json:"kind"`
-		DeviceToken string `json:"deviceToken"`
-	} `json:"defaultBinding"`
-}
-
-type shareWidgetIn struct {
-	ID         string                     `json:"id"`
-	PushState  string                     `json:"pushState"`
-	Type       string                     `json:"type"`
-	Layout     map[string]json.RawMessage `json:"layout"`
-	Options    map[string]json.RawMessage `json:"options"`
-	Datasource *struct {
-		Kind         string          `json:"kind"`
-		DeviceToken  string          `json:"deviceToken"`
-		Slot         string          `json:"slot"`
-		Measurements []string        `json:"measurements"`
-		Location     json.RawMessage `json:"location"`
-	} `json:"datasource"`
-}
-
 func shareRefusal(format string, args ...any) error {
 	return integrity.NewRefusal(integrity.ClassInvalid, "this version cannot be published as a public link: "+fmt.Sprintf(format, args...))
 }
@@ -136,8 +87,8 @@ func shareRefusal(format string, args ...any) error {
 // series manifest. Device ids in the manifest are left zero; the caller pins them once
 // device-management has said the devices are the customer's.
 func compileSharePayload(raw []byte) (datatypes.JSON, []shareSeries, error) {
-	var def shareDefinitionIn
-	if err := json.Unmarshal(raw, &def); err != nil {
+	def, err := boarddef.Parse(raw)
+	if err != nil {
 		return nil, nil, shareRefusal("the definition could not be read")
 	}
 	if len(def.Title) > maxShareShortTxt {
@@ -188,7 +139,7 @@ func compileSharePayload(raw []byte) (datatypes.JSON, []shareSeries, error) {
 	// Compile only reachable states, and only in the device contexts an exposed
 	// widget can open. Both their layouts and edges are frozen into the link.
 	type visit struct{ state, token string }
-	states := make(map[string]shareStateIn, len(def.States))
+	states := make(map[string]boarddef.State, len(def.States))
 	for _, state := range def.States {
 		if _, exists := states[state.ID]; state.ID == "" || exists {
 			return nil, nil, shareRefusal("a detail view has no id, or a repeated one")
@@ -207,7 +158,7 @@ func compileSharePayload(raw []byte) (datatypes.JSON, []shareSeries, error) {
 		}
 		if state.DeviceSlot == "" {
 			device = ""
-		} else if slot := def.Slots[state.DeviceSlot]; slot.Type != "device" || isPresent(slot.Scope) || device == "" {
+		} else if slot := def.Slots[state.DeviceSlot]; slot.Type != "device" || boarddef.Present(slot.Scope) || device == "" {
 			return "", shareRefusal("a detail view does not have a fixed device for this link")
 		}
 		entry := visit{id, device}
@@ -227,7 +178,6 @@ func compileSharePayload(raw []byte) (datatypes.JSON, []shareSeries, error) {
 		depths = append(depths, currentDepth+1)
 		return route, nil
 	}
-	var err error
 	payload.Widgets, err = compileShareWidgets(def.Widgets, def.Slots, "", "", payload.Breakpoints, rootSeries, enqueue)
 	if err != nil {
 		return nil, nil, err
@@ -274,7 +224,7 @@ func sharePreset(raw json.RawMessage) sharelink.Preset {
 }
 
 func compileShareWidgets(
-	widgets []shareWidgetIn, slots map[string]shareSlotIn, deviceSlot, deviceToken string,
+	widgets []boarddef.Widget, slots map[string]boarddef.Slot, deviceSlot, deviceToken string,
 	breakpoints map[string]shareBreakpoint, seriesOf, enqueue func(string, string) (string, error),
 ) ([]shareWidget, error) {
 	compiled := make([]shareWidget, 0, len(widgets))
@@ -377,72 +327,49 @@ func compileBox(raw json.RawMessage) (shareBox, error) {
 	return shareBox{Col: box.Col, Row: box.Row, Cols: box.Cols, Rows: box.Rows}, nil
 }
 
-// shareSelector resolves a widget's data to ONE explicit device and its measurements. Only a
-// device selector, or a device slot whose default binding is a device, resolves that way: an
-// anchor, a group, a relationship walk, a scoped slot or a location series has no fixed answer,
-// and is refused.
-func shareSelector(w shareWidgetIn, slots map[string]shareSlotIn, deviceSlot, deviceToken string) (string, []string, error) {
-	ds := w.Datasource
+// shareSelector resolves a widget's data to one explicit device and its measurements, and refuses
+// a widget that has no such fixed answer (boarddef.Widget.Device).
+func shareSelector(w boarddef.Widget, slots map[string]boarddef.Slot, deviceSlot, deviceToken string) (string, []string, error) {
 	if w.Type == "label" {
-		if ds != nil && (len(ds.Measurements) > 0 || isPresent(ds.Location)) {
+		if ds := w.Datasource; ds != nil && (len(ds.Measurements) > 0 || boarddef.Present(ds.Location)) {
 			return "", nil, shareRefusal("label %q reads data", w.ID)
 		}
 		return "", nil, nil
 	}
-	if ds == nil {
+	limit := 1
+	if w.Type == "timeseries-chart" {
+		limit = sharelink.MaxRequestSeries
+	}
+	device, measurements, problem := w.Device(slots, deviceSlot, deviceToken, limit)
+	switch problem {
+	case "":
+		return device, measurements, nil
+	case boarddef.ProblemNoSource:
 		return "", nil, shareRefusal("widget %q reads no device", w.ID)
-	}
-	if isPresent(ds.Location) {
+	case boarddef.ProblemLocation:
 		return "", nil, shareRefusal("widget %q reads a location", w.ID)
-	}
-	device := ""
-	switch ds.Kind {
-	case "device":
-		device = ds.DeviceToken
-	case "slot":
-		if deviceSlot != "" && ds.Slot == deviceSlot {
-			device = deviceToken
-			break
-		}
-		slot, ok := slots[ds.Slot]
-		if !ok || slot.Type != "device" || isPresent(slot.Scope) || slot.DefaultBinding == nil ||
-			slot.DefaultBinding.Kind != "device" {
-			return "", nil, shareRefusal("widget %q reads a slot with no fixed device", w.ID)
-		}
-		device = slot.DefaultBinding.DeviceToken
-	case "fleet":
+	case boarddef.ProblemSlot:
+		return "", nil, shareRefusal("widget %q reads a slot with no fixed device", w.ID)
+	case boarddef.ProblemFleet:
 		// A fleet total is computed over the devices the VIEWER may see, which a public link has no
 		// viewer to ask about: it would total whatever the link's customer owns today, under no one's
 		// authority. It is refused here, with the reason, rather than left to the general refusal below.
 		return "", nil, shareRefusal("widget %q totals a group of devices, which a public link cannot show", w.ID)
-	default:
-		return "", nil, shareRefusal("widget %q reads %q, which has no fixed device", w.ID, ds.Kind)
-	}
-	if core.ValidateToken(device) != nil {
+	case boarddef.ProblemDevice:
 		return "", nil, shareRefusal("widget %q names no valid device", w.ID)
-	}
-	n := len(ds.Measurements)
-	if n == 0 || (w.Type != "timeseries-chart" && n != 1) || n > sharelink.MaxRequestSeries {
+	case boarddef.ProblemCount:
 		return "", nil, shareRefusal("widget %q names no measurement, or more than it can show", w.ID)
+	case boarddef.ProblemMeasurement:
+		return "", nil, shareRefusal("widget %q names an invalid or repeated measurement", w.ID)
+	default: // boarddef.ProblemKind, and any problem added later: refused, never published
+		return "", nil, shareRefusal("widget %q reads %q, which has no fixed device", w.ID, w.Datasource.Kind)
 	}
-	seen := map[string]bool{}
-	for _, m := range ds.Measurements {
-		if !sharelink.ValidMeasurement(m) || seen[m] {
-			return "", nil, shareRefusal("widget %q names an invalid or repeated measurement", w.ID)
-		}
-		seen[m] = true
-	}
-	return device, ds.Measurements, nil
-}
-
-func isPresent(raw json.RawMessage) bool {
-	return len(raw) > 0 && string(raw) != "null"
 }
 
 // compileOptions keeps the presentation options a public widget understands and drops every
 // other one. Dropping is safe because no option can widen what the endpoint reads: the
 // manifest alone decides that. An option that names the measurement must agree with it.
-func compileOptions(w shareWidgetIn, measurements []string) (map[string]any, error) {
+func compileOptions(w boarddef.Widget, measurements []string) (map[string]any, error) {
 	out := map[string]any{}
 	for name, raw := range w.Options {
 		switch name {
@@ -492,7 +419,7 @@ func compileOptions(w shareWidgetIn, measurements []string) (map[string]any, err
 			{"bucketResolution", "", "bucket width"},
 		} {
 			raw := w.Options[option.key]
-			if !isPresent(raw) {
+			if !boarddef.Present(raw) {
 				continue
 			}
 			var value string

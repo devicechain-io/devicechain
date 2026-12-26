@@ -119,7 +119,7 @@ func (c *CalloutResponder) JitEnabled() (enabled bool, maxInFlight int, perSourc
 //  5. model.ProvisionDevice with the verified certificate. A refusal is counted jit_<code>.
 //  6. The credential, read back through the same uncached lookup a pinned connect uses.
 func (c *CalloutResponder) unknownX509Pin(ctx context.Context, req jwt.AuthorizationRequest, tenant string,
-	chain []*x509.Certificate) (*model.X509Connect, string) {
+	chain []*x509.Certificate, keyChange []byte) (*model.X509Connect, string) {
 	host := req.ClientInformation.Host
 	if c.jit == nil {
 		log.Debug().Str("tenant", tenant).Str("host", host).
@@ -282,6 +282,7 @@ func (c *CalloutResponder) unknownX509Pin(ctx context.Context, req jwt.Authoriza
 			AnchorId:          chosen.cand.Anchor.ID,
 			AnchorFingerprint: chosen.cand.Anchor.FingerprintSha256,
 			Verified:          chosen.verified,
+			KeyChangeProof:    keyChange,
 		},
 	})
 	if err != nil {
