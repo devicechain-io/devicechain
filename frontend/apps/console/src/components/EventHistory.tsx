@@ -7,6 +7,7 @@
 //
 // A member limited to some customers sees exactly what the server returns for them: the reads
 // apply the caller's scope, so nothing here filters, hides or second-guesses a row.
+import '@/i18n/lazy/devices';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';

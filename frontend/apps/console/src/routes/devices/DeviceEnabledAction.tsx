@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/devices';
 import { useTranslation } from 'react-i18next';
 import { Ban, CircleCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
