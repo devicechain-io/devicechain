@@ -20,13 +20,16 @@ func (a *Agent) status() (*ota.EdgeStatusReport, error) {
 	}
 	s := &ota.EdgeAgentStatus{Version: a.Version, OS: runtime.GOOS, Arch: runtime.GOARCH, StartedAt: a.startedAt,
 		EverySeconds: a.cfg.Status.IntervalSeconds, BacklogEvents: int64(info.State.Msgs), BacklogBytes: int64(info.State.Bytes),
-		DroppedEvents: a.droppedTotal.Load(), CommandsEnabled: a.commandsOn()}
+		DroppedEvents: a.droppedTotal.Load(), CommandsEnabled: a.commandsOn() && !a.uplink.commandsRefused.Load()}
 	if a.commandsOn() {
 		inbox, err := a.js.StreamInfo(cmdInboxStream)
 		if err != nil {
 			return nil, err
 		}
-		s.WaitingCommands, s.StoreID = int64(inbox.State.Msgs), a.cmd.storeID
+		s.WaitingCommands = int64(inbox.State.Msgs)
+		if s.CommandsEnabled {
+			s.StoreID = a.cmd.storeID
+		}
 	}
 	return &ota.EdgeStatusReport{V: ota.ReportVersion, Kind: ota.KindEdgeStatus, Agent: s}, nil
 }

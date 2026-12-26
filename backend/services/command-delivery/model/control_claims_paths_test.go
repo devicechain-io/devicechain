@@ -275,6 +275,7 @@ var claimsPaths = []claimsPath{
 	{claimsED + "agent/commands.go", "Agent.sealedPublish", "js.PublishMsg", "", &claimsException{1, "Stores a message in the agent's own inbox or answer stream."}},
 	{claimsED + "agent/commands.go", "Agent.emitReplay", "js.PublishMsg", "", &claimsException{1, "Repeats a stored device answer to the cloud."}},
 	{claimsED + "agent/uplink.go", "Uplink.Begin", "c.Publish", "", &claimsException{1, "Forwards events and answers from the agent to the cloud."}},
+	{claimsED + "agent/uplink.go", "Uplink.reportStore", "client.Publish", "", &claimsException{1, "Sends the agent's report about itself to the cloud."}},
 	{claimsED + "agent/uplink.go", "Uplink.childTopic", "GatewayDeviceSubject", "", &claimsException{1, "Builds the agent's own uplink topics."}},
 	{claimsMSG + "messaging.go", "GatewayEventsSubject", "GatewayDeviceSubject", "", &claimsException{1, "Builds the events subject, which flows to the cloud."}},
 	{claimsMSG + "messaging.go", "GatewayLeafWildcard", "GatewayDeviceSubject", "", &claimsException{1, "Builds a wildcard for grants and subscriptions. Nothing can publish on it."}},
@@ -877,6 +878,7 @@ var claimsSinks = map[claimsSinkSite][2]int{
 	{claimsED + "agent/commands.go", "Agent.sealedPublish", "nats.PublishMsg"}:   {1, 0},
 	{claimsED + "agent/commands.go", "Agent.emitReplay", "nats.PublishMsg"}:      {1, 0},
 	{claimsED + "agent/uplink.go", "Uplink.Begin", "mqtt.Publish"}:               {1, 0},
+	{claimsED + "agent/uplink.go", "Uplink.reportStore", "mqtt.Publish"}:         {1, 0},
 	// Broker control, uplink persistence, replay and qualification fixtures.
 	{claimsMSG + "affinity.go", "affinity.answerCensus", "nats.Publish"}:                                                       {1, 0},
 	{claimsMSG + "affinity.go", "affinity.census", "nats.PublishRequest"}:                                                      {1, 0},
