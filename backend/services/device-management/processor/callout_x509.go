@@ -116,7 +116,7 @@ func (c *CalloutResponder) refuseX509(obs *calloutObs, result string) (string, s
 //
 //  1. the deleted-tenant gate (as for every device connect);
 //  2. a password is a refusal: this path has none to compare, and a client sending one is
-//     confused about which credential it is presenting;
+//     confused about which credential it is presenting. A key change proof is the exception;
 //  3. the presented certificates, bounded in count and size BEFORE any is parsed;
 //  4. the pin lookup, UNCACHED (model.ResolveX509Connect): a disable must refuse the very next
 //     connect, on every replica, so no answer is ever read from memory. A certificate that pins
@@ -166,7 +166,14 @@ func (c *CalloutResponder) authorizeX509(req jwt.AuthorizationRequest, tenant st
 		log.Debug().Str("tenant", tenant).Msg("Auth-callout refused a certificate connect for a deleted tenant.")
 		return c.refuseX509(obs, x509ResultTenantRefused)
 	}
+	// The one password this path takes: the current key's signature for a renewal onto a new key.
+	// It authenticates nothing here. Only a certificate no pin knows reaches the code that checks
+	// it; a device that keeps sending it with a certificate already registered is not refused.
+	var keyChange []byte
 	if presented.Secret != nil {
+		keyChange, _ = x509trust.ParseKeyChangeProof(*presented.Secret)
+	}
+	if presented.Secret != nil && keyChange == nil {
 		log.Debug().Str("tenant", tenant).Str("host", req.ClientInformation.Host).
 			Msg("Auth-callout refused a certificate connect that also presented a password.")
 		return c.refuseX509(obs, x509ResultPasswordPresented)
@@ -199,7 +206,7 @@ func (c *CalloutResponder) authorizeX509(req jwt.AuthorizationRequest, tenant st
 		if c.jit != nil {
 			obs.path = calloutPathX509JIT
 		}
-		if found, result = c.unknownX509Pin(ctx, req, tenant, chain); found == nil {
+		if found, result = c.unknownX509Pin(ctx, req, tenant, chain, keyChange); found == nil {
 			return c.refuseX509(obs, result)
 		}
 		return c.grantX509(ctx, req, tenant, chain, found, result, obs)

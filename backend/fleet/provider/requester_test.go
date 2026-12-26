@@ -358,6 +358,10 @@ func TestDeliveryPreflight(t *testing.T) {
 			require.Empty(t, f.events)
 		})
 	}
+	repair := newDelivery(t, "Upgrade")
+	repair.kube.instance.Status.Conditions, repair.target.unfinished = nil, true
+	require.NoError(t, repair.reconcile(t.Context()))
+	require.Equal(t, 1, repair.kube.creates, "the last run failed part-way, so another may repair the instance")
 	// These the executor would refuse, so the change ends here instead of waiting.
 	replaced, exists := newDelivery(t, "Upgrade"), newDelivery(t, "Bootstrap")
 	replaced.kube.instance.UID = "new"

@@ -4,7 +4,7 @@ openapi: 3.1.0
 info:
   title: DeviceChain Provider Preview API
   version: v1
-  description: Inventory, adoption and management approval. Launch and operations return NotExecutableInThisBuild.
+  description: Inventory, adoption and, with the provider console's own sign-in, approved changes to managed Instances. Launch returns NotExecutableInThisBuild. So do operations on a provider without the console.
 servers:
   - url: /provider/v1/projects/{project}
     variables:
@@ -113,7 +113,7 @@ paths:
     get:
       operationId: preflightOperation
       x-project-permission: inventory:read
-      description: Preview. Checks a change against the last observation. The instance's runner still rehearses the change before it changes anything.
+      description: Preview. Checks a change against the last observation. An instance that is not ready can only be changed after a change that failed part-way, so that it can be repeated. The instance's runner still rehearses the change before it changes anything.
       parameters:
         - name: action
           in: query
@@ -145,12 +145,158 @@ paths:
   /instances/{id}/operations:
     parameters:
       - $ref: '#/components/parameters/Id'
-    post:
-      operationId: runInstanceOperation
-      x-project-permission: adoption:plan
+    get:
+      operationId: listOperations
+      x-project-permission: inventory:read
+      description: Preview. The latest 50 changes, newest first.
       responses:
+        '200':
+          description: Changes to this Instance.
+          content:
+            application/json:
+              schema: {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Operation'}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '501': {$ref: '#/components/responses/Disabled'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    post:
+      operationId: runInstanceOperation
+      x-project-permission: operations:request
+      description: Preview. Requests a change, which waits for approval. Repeating a requestId returns the change it already requested.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [requestId, action]
+              properties:
+                requestId: {type: string, pattern: '^[0-9A-Za-z-]{8,64}$'}
+                action: {$ref: '#/components/schemas/Action'}
+                release: {type: string}
+                areaChange: {$ref: '#/components/schemas/AreaChange'}
+      responses:
+        '200':
+          description: The change, waiting for approval.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        '400': {description: Invalid change or requestId.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/SignIn'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: The change cannot be requested now (PreflightFailed, with its problems), another change is active, or the requestId was used for a different change.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code]
+                properties:
+                  code: {type: string, enum: [PreflightFailed, OperationActive, OperationMoved, RequestReused]}
+                  problems: {type: array, items: {$ref: '#/components/schemas/Problem'}}
+        '501': {$ref: '#/components/responses/Disabled'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /instances/{id}/operations/{operation}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/Operation'
+    get:
+      operationId: getOperation
+      x-project-permission: inventory:read
+      description: Preview. One change with its history and its progress.
+      responses:
+        '200':
+          description: The change.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '501': {$ref: '#/components/responses/Disabled'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /instances/{id}/operations/{operation}/approvals:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/Operation'
+    post:
+      operationId: approveOperation
+      x-project-permission: operations:approve
+      description: Preview. Records an approval given within minutes of a two-factor sign-in, and dispatches the change when it is enough.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [digest]
+              properties:
+                digest: {type: string, description: The approval digest shown with the change.}
+                phrase: {type: string, description: The confirmation phrase. Only when approving your own request.}
+      responses:
+        '200':
+          description: The change and what the approval decided. A recorded approval may not be enough.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [operation, decision]
+                properties:
+                  operation: {$ref: '#/components/schemas/Operation'}
+                  decision:
+                    type: object
+                    required: [outcome, code, detail]
+                    properties:
+                      outcome: {type: string}
+                      code: {type: string}
+                      detail: {type: string}
+        '400': {description: Invalid approval.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/SignIn'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/NotNow'}
+        '501': {$ref: '#/components/responses/Disabled'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /instances/{id}/operations/{operation}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/Operation'
+    post:
+      operationId: cancelOperation
+      x-project-permission: operations:request
+      description: Preview. Withdraws a change that is still waiting for approval.
+      responses:
+        '200':
+          description: The cancelled change.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/SignIn'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/NotNow'}
+        '501': {$ref: '#/components/responses/Disabled'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /instances/{id}/operations/{operation}/close:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/Operation'
+    post:
+      operationId: closeOperation
+      x-project-permission: operations:approve
+      description: Preview. Ends the tracking of a dispatched change whose outcome the provider cannot learn. It stops nothing on the cluster.
+      responses:
+        '200':
+          description: The change, failed with ClosedUnknownOutcome.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/SignIn'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/NotNow'}
         '501': {$ref: '#/components/responses/Disabled'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /instances/{id}/management:
@@ -184,7 +330,7 @@ paths:
               properties:
                 digest: {type: string, pattern: '^[0-9a-f]{64}$'}
       responses:
-        '204': {description: The provider manages the Instance.}
+        '204': {description: The Instance may now be changed through operations.}
         '400': {description: Invalid plan digest.}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/SignIn'}
@@ -294,16 +440,30 @@ components:
       in: path
       required: true
       schema: {type: string}
+    Operation:
+      name: operation
+      in: path
+      required: true
+      schema: {type: string}
   responses:
     SignIn:
-      description: The change needs the provider's own sign-in.
+      description: The change needs the provider's own sign-in, or an approval needs a newer one.
       content:
         application/json:
           schema:
             type: object
             required: [code]
             properties:
-              code: {type: string, enum: [BuiltinSignInRequired]}
+              code: {type: string, enum: [BuiltinSignInRequired, StepUpRequired]}
+    NotNow:
+      description: The change moved on, or this caller cannot do this to it yet.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code]
+            properties:
+              code: {type: string, enum: [OperationMoved, TermsChanged, CoolingOff, PhraseMismatch, NotStuck]}
     Unauthorized:
       description: Missing or invalid console identity token.
       headers:
@@ -376,6 +536,48 @@ components:
         enableAreas: {type: array, items: {type: string}, description: Areas that could be enabled on this Instance.}
         disableAreas: {type: array, items: {type: string}, description: Areas that could be disabled. Their data is kept.}
         problems: {type: array, items: {$ref: '#/components/schemas/Problem'}}
+    Operation:
+      type: object
+      required: [id, action, state, requestedBy, requestedAt, updatedAt]
+      properties:
+        id: {type: string}
+        action: {type: string}
+        release: {type: string}
+        areaChange: {$ref: '#/components/schemas/AreaChange'}
+        state:
+          type: string
+          enum: [REQUESTED, APPROVED, DISPATCHED, SUCCEEDED, FAILED, REFUSED, EXPIRED, CANCELLED]
+        reason: {type: string}
+        requestedBy: {type: string}
+        requestedAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        expiresAt: {type: string, format: date-time, description: When the wait for approval ends.}
+        progress:
+          type: object
+          description: What the Instance's executor last reported.
+          properties:
+            phase: {type: string}
+            step: {type: string}
+            message: {type: string}
+            reportedAt: {type: string, format: date-time}
+            attention: {type: string, description: Why the provider stopped following the change. Its outcome is unknown until a person looks.}
+        approval:
+          type: object
+          description: What an approver needs. Present while the change waits.
+          required: [digest, selfAfter, selfPhrase]
+          properties:
+            digest: {type: string}
+            selfAfter: {type: string, format: date-time}
+            selfPhrase: {type: string}
+        events:
+          type: array
+          items:
+            type: object
+            required: [state, at]
+            properties:
+              state: {type: string}
+              by: {type: string}
+              at: {type: string, format: date-time}
     Management:
       type: object
       required: [state]
