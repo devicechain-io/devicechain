@@ -23,7 +23,6 @@ func stagedRequest() RolloutCreateRequest {
 
 func TestCohortsGateOnSuccessAndManualPromotionIsIdempotent(t *testing.T) {
 	e := newRolloutEnv(t, 4)
-	e.api.RolloutSafety = true
 	ctx := tenantCtx("acme")
 	_, err := e.api.CreateRollout(ctx, stagedRequest())
 	require.NoError(t, err)
@@ -63,7 +62,6 @@ func TestCohortsGateOnSuccessAndManualPromotionIsIdempotent(t *testing.T) {
 
 func TestFailureRateHaltsBeforeDispatchAndNeedsExplicitIdempotentOverride(t *testing.T) {
 	e := newRolloutEnv(t, 6)
-	e.api.RolloutSafety = true
 	ctx := tenantCtx("acme")
 	req := RolloutCreateRequest{Token: "rate", ArtifactToken: "fw-2", GroupToken: "fleet", MaxInFlight: 2,
 		FailureRate: &RolloutFailureRate{Percentage: 49, WindowSeconds: 600, MinimumSamples: 2}}
@@ -102,7 +100,6 @@ func TestFailureRateHaltsBeforeDispatchAndNeedsExplicitIdempotentOverride(t *tes
 
 func TestRateHaltCanResumeWhenTheCountThresholdAlsoNeedsRaising(t *testing.T) {
 	e := newRolloutEnv(t, 6)
-	e.api.RolloutSafety = true
 	ctx := tenantCtx("acme")
 	_, err := e.api.CreateRollout(ctx, RolloutCreateRequest{Token: "both", ArtifactToken: "fw-2", GroupToken: "fleet", MaxInFlight: 3,
 		FailureThreshold: ptr(2), FailureRate: &RolloutFailureRate{Percentage: 49, WindowSeconds: 600, MinimumSamples: 2}})
@@ -126,7 +123,6 @@ func TestRateHaltCanResumeWhenTheCountThresholdAlsoNeedsRaising(t *testing.T) {
 
 func TestHaltResumeRetryAfterCompletionIsIdempotent(t *testing.T) {
 	e := newRolloutEnv(t, 2)
-	e.api.RolloutSafety = true
 	ctx := tenantCtx("acme")
 	_, err := e.api.CreateRollout(ctx, RolloutCreateRequest{Token: "done", ArtifactToken: "fw-2", GroupToken: "fleet", MaxInFlight: 2,
 		FailureRate: &RolloutFailureRate{Percentage: 49, WindowSeconds: 600, MinimumSamples: 2}})
@@ -150,7 +146,6 @@ func TestHaltResumeRetryAfterCompletionIsIdempotent(t *testing.T) {
 
 func TestStaleCohortCandidateCannotClaimADeviceTwice(t *testing.T) {
 	e := newRolloutEnv(t, 4)
-	e.api.RolloutSafety = true
 	ctx := tenantCtx("acme")
 	_, err := e.api.CreateRollout(ctx, stagedRequest())
 	require.NoError(t, err)
@@ -186,7 +181,6 @@ func TestRateWindowMinimumSampleAndUnknownDenominator(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRolloutEnv(t, 4)
-			e.api.RolloutSafety = true
 			ctx := tenantCtx("acme")
 			_, err := e.api.CreateRollout(ctx, RolloutCreateRequest{Token: "r", ArtifactToken: "fw-2", GroupToken: "fleet", MaxInFlight: 2,
 				FailureRate: &RolloutFailureRate{Percentage: tc.percent, MinimumSamples: tc.minimum, WindowSeconds: 600}})
@@ -204,7 +198,6 @@ func TestRateWindowMinimumSampleAndUnknownDenominator(t *testing.T) {
 
 func TestSafetyPlansRejectAmbiguousTargetsAndInvalidBounds(t *testing.T) {
 	e := newRolloutEnv(t, 4)
-	e.api.RolloutSafety = true
 	ctx := tenantCtx("acme")
 	for _, cohorts := range [][]RolloutCohort{
 		{{Name: "missing-final", DeviceTokens: []string{"dev-0"}}},
@@ -240,7 +233,6 @@ func TestRolloutSafetyIgnoresForeignAttempts(t *testing.T) {
 	for _, state := range []ota.State{ota.StateUpdated, ota.StateFailed} {
 		t.Run(string(state), func(t *testing.T) {
 			e := newRolloutEnv(t, 1)
-			e.api.RolloutSafety = true
 			ctx, other := tenantCtx("acme"), tenantCtx("globex")
 			_, err := e.api.CreateRollout(ctx, RolloutCreateRequest{Token: "guarded", ArtifactToken: "fw-2", GroupToken: "fleet",
 				MaxInFlight: 1, Cohorts: []RolloutCohort{{Name: "canary", DeviceTokens: []string{"dev-0"}, ManualPromotion: true},
