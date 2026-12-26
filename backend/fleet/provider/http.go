@@ -32,6 +32,7 @@ const (
 	PermissionRead   = "inventory:read"
 	PermissionPlan   = "adoption:plan"
 	PermissionAccept = "adoption:accept"
+	PermissionManage = "management:authorize"
 	defaultPage      = 50
 	maxPage          = 100
 	planLifetime     = 15 * time.Minute
