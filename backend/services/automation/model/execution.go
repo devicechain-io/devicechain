@@ -205,6 +205,12 @@ func (api *Api) ConfirmPermits(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	api.permitTurns.Range(func(tenant, _ any) bool { // A deleted tenant is never visited again.
+		if !slices.Contains(tenants, tenant.(string)) {
+			api.permitTurns.Delete(tenant)
+		}
+		return true
+	})
 	_, err = core.ForEachTenantN(ctx, tenants, permitWorkers, func(ctx context.Context, tenant string) error {
 		ctx, cancel := context.WithTimeout(ctx, permitBudget)
 		defer cancel()
@@ -215,7 +221,7 @@ func (api *Api) ConfirmPermits(ctx context.Context) error {
 
 // reportPermits reports the tenant's permits: all of them, or, right after a person changed the intent
 // token names, only that its permit no longer stands. A pass that keeps running out of time on permits
-// that cannot be confirmed must not leave the same ones out: each minute starts at the next one.
+// that cannot be confirmed must not leave the same ones out: each pass starts one further on.
 func (api *Api) reportPermits(ctx context.Context, tenant, token string) error {
 	permits, err := api.Execution.Permits(ctx)
 	if errors.Is(err, ErrSeamUnserved) {
@@ -224,8 +230,12 @@ func (api *Api) reportPermits(ctx context.Context, tenant, token string) error {
 	if err != nil {
 		return err
 	}
-	if n := len(permits); token == "" && n > 0 {
-		first := int(api.now().Unix() / int64(PermitInterval/time.Second) % int64(n))
+	if token == "" && len(permits) == 0 {
+		api.permitTurns.Delete(tenant)
+	} else if token == "" {
+		turn, _ := api.permitTurns.LoadOrStore(tenant, 0)
+		api.permitTurns.Store(tenant, turn.(int)+1) // One pass handles a tenant once.
+		first := turn.(int) % len(permits)
 		permits = slices.Concat(permits[first:], permits[:first])
 	}
 	var errs []error

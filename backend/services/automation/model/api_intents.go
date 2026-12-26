@@ -94,6 +94,9 @@ type Api struct {
 	tick tickHooks
 	// countAfter is this pod's discovery position after a blocked configuration count pass.
 	countAfter atomic.Pointer[configurationCountRow]
+	// permitTurns is, per tenant with open permits, how many confirmation passes this pod made. It says
+	// where the next one starts; after a restart that may be anywhere.
+	permitTurns sync.Map
 }
 
 // NewApi builds the intent resource over a relational manager.

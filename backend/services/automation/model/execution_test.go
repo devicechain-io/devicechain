@@ -366,7 +366,7 @@ func TestTurningReviewOffWithdrawsEveryPermit(t *testing.T) {
 }
 
 // 23 permits whose check times out every time use up the pass. The healthy one behind them is still
-// confirmed within as many minutes as there are permits, on whichever pod each pass runs.
+// confirmed within as many passes as there are permits.
 func TestAPermitBehindFailingOnesIsConfirmed(t *testing.T) {
 	r := approvedRig(t)
 	r.approve()
@@ -388,8 +388,40 @@ func TestAPermitBehindFailingOnesIsConfirmed(t *testing.T) {
 		if slices.Contains(r.exec.waves, wave{healthy.ID, ""}) {
 			confirmed++
 		}
-		r.at = r.at.Add(PermitInterval)
 	}
 	require.Len(t, first, len(r.exec.permits), "every permit comes first once")
 	require.Equal(t, r.exec.budget, confirmed)
+}
+
+// Passes that start a multiple of the permit count apart, in minutes, still move on by one each.
+func TestSlowPassesReachEveryPermit(t *testing.T) {
+	r := approvedRig(t)
+	r.approve()
+	r.exec.budget = 2
+	for _, id := range []string{"5", "6"} {
+		next := r.exec.permits[0]
+		next.ID = id
+		r.exec.permits = append(r.exec.permits, next)
+	}
+	reached := map[string]bool{}
+	for range 3 {
+		r.exec.waves = nil
+		require.Error(t, r.api.ConfirmPermits(context.Background()))
+		for _, w := range r.exec.waves {
+			reached[w.permit] = true
+		}
+		r.at = r.at.Add(3 * PermitInterval)
+	}
+	require.Len(t, reached, 3)
+
+	kept := func() (n int) {
+		r.api.permitTurns.Range(func(any, any) bool { n++; return true })
+		return n
+	}
+	r.api.permitTurns.Store("deleted", 4)
+	require.Error(t, r.api.ConfirmPermits(context.Background()))
+	require.Equal(t, 1, kept(), "a deleted tenant's position goes")
+	r.exec.permits = nil
+	require.NoError(t, r.api.ConfirmPermits(context.Background()))
+	require.Zero(t, kept(), "so does that of a tenant with no open permit")
 }
