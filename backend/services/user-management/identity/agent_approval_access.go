@@ -6,18 +6,26 @@ package identity
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-user-management/agentpolicy"
 )
 
 // ApprovalAccess is visibility of the caller's own approvals inbox, not authorization to act.
 type ApprovalAccess struct {
 	InstanceEnabled bool
 	CanApprove      bool
+	// Kinds are the action kinds the caller could approve now.
+	Kinds []agentpolicy.Kind
 }
 
-// AgentApprovalAccess reads only the caller's current standing. Alarm proposals are the
-// proposal kinds supported this release; their raw write authority is alarm:write.
+// inboxKinds are the kinds an inbox can hold in this release.
+var inboxKinds = []agentpolicy.Kind{agentpolicy.KindAlarmAck, agentpolicy.KindAlarmClear, agentpolicy.KindCommandSend,
+	agentpolicy.KindBulkChange, agentpolicy.KindIntentPublish}
+
+// AgentApprovalAccess reads only the caller's current standing. CanApprove keeps its first
+// meaning, alarm proposals; Kinds answers for every kind.
 func (m *Manager) AgentApprovalAccess(ctx context.Context, claims *auth.Claims) (ApprovalAccess, error) {
 	if claims == nil || claims.Tenant == "" {
 		return ApprovalAccess{}, auth.ErrUnauthenticated
@@ -36,6 +44,15 @@ func (m *Manager) AgentApprovalAccess(ctx context.Context, claims *auth.Claims) 
 	if doc == nil {
 		return out, nil
 	}
-	out.CanApprove, err = m.approverStanding(ctx, claims.Tenant, claims.Username, doc.ApproverRoles(), auth.AlarmWrite)
-	return out, err
+	for _, kind := range inboxKinds {
+		ok, err := m.approverStanding(ctx, claims.Tenant, claims.Username, doc.ApproverRoles(), kindSource[kind])
+		if err != nil {
+			return ApprovalAccess{}, err
+		}
+		if ok {
+			out.Kinds = append(out.Kinds, kind)
+		}
+	}
+	out.CanApprove = slices.Contains(out.Kinds, agentpolicy.KindAlarmAck)
+	return out, nil
 }

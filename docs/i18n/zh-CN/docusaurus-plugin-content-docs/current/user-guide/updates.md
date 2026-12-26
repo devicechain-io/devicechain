@@ -156,6 +156,32 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **New rollout**（新建发布）需要填写令牌、可选的名称、**Artifact**（制品，仅列出可用的制品）、**Device group**（设备组）、**Devices updating at once**（同时更新的设备数）以及可选的 **Failure threshold**（失败阈值）。发布以草稿形式创建，此时不会向任何设备发送内容。
 
+### 分阶段发布 {#rollout-stages}
+
+打开 **Roll out in stages**（分阶段推出）可先更新少量设备，再更新其余设备：
+
+- **Add canary group**（添加金丝雀组）添加一个由某个设备组当前成员组成的阶段。每个成员也必须属于本次发布的设备组。
+- **Add percentage**（添加百分比）添加一个阶段，达到本次发布全部设备的某个比例，包含之前的阶段。
+- **Wait for approval before the next stage**（进入下一阶段前等待批准）让发布在该阶段完成后暂停，直到有人选择 **Continue to the next stage**（继续到下一阶段）。不勾选时，下一个阶段会自动开始。
+
+最后一个阶段始终是 **All remaining devices**（其余所有设备）。只要当前阶段中有设备失败或结果未知，下一个阶段就不会自动开始。
+
+**Pause when the failure rate gets too high**（失败率过高时暂停）按近期结果中失败的比例设置限制，可与固定的 **Failure threshold** 同时使用，也可单独使用。
+
+之后，发布页面会显示 **Stages and safety gates**（阶段与安全闸门）：每个阶段、发布的当前进度，以及继续的按钮。在 API 中，阶段称为[批次](../concepts/over-the-air-updates.md#stages)。
+
+### 设置发布可以进行的时间 {#rollout-schedule}
+
+- **Start no earlier than**（最早开始时间）是以你的本地时间计的日期和时间。选择 **Start** 之后，发布会等到该时间。
+- **Update only in a maintenance window**（仅在维护窗口内更新）会显示其余设置：**Time zone**（时区）、每周开放时段（星期几、开始时间和以分钟计的时长），以及 **Closed dates**（不开放日期），在这些日期不会开始任何时段。
+- **Use each device's own time zone**（使用每台设备自己的时区）按每台设备或其所在区域的 `timezone` 属性所指的时区计算开放时段。两者都没有的设备使用你选择的时区。
+
+窗口之外，不会通知任何设备更新，也没有设备会开始安装。窗口关闭时正在下载的设备会完成下载，并等待下次打开。发布创建后，时间安排不能更改。细节以及设备必须支持的内容，参见[开始时间和维护窗口](../concepts/over-the-air-updates.md#rollout-windows)。
+
+发布页面显示 **Schedule**（时间安排），等待期间还会在状态旁显示 **Waiting until**（等待至）。使用设备时区时，等待时间改为在 **Devices** 表中按设备显示。设备自己的 [Updates 选项卡](#assigning-an-update-to-a-device)会说明其窗口何时打开或关闭。
+
+### 控制发布 {#controlling-a-rollout}
+
 在发布页面上：
 
 - **Start**（开始）冻结设备组当前的成员作为本次发布的设备，并通知前几台设备更新。之后加入该组的设备不包括在内；离开该组的设备仍留在发布中。

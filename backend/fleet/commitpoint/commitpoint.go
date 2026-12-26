@@ -29,7 +29,7 @@
 // refusal the terms cause ends the operation only when an approver approved those exact terms, so
 // terms that nobody approved cannot end a request that is still waiting for approval.
 //
-// Unserved: nothing calls this yet. The production Standing client is umstanding.
+// The provider's approval route calls this.
 package commitpoint
 
 import (
@@ -38,6 +38,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -72,7 +73,6 @@ type Standing interface {
 
 // Committer approves and commits executor steps.
 type Committer struct {
-	db       *gorm.DB
 	journal  *opjournal.Store
 	issuer   string
 	standing Standing
@@ -90,10 +90,16 @@ type Committer struct {
 // provider admits (the configured one provider.ActorFromIdentity checks). A Committer with no
 // issuer or no standing client refuses every approval and commit rather than guess.
 func New(db *gorm.DB, issuer string, standing Standing) *Committer {
-	c := &Committer{db: db, issuer: issuer, standing: standing, now: time.Now, answerTimeout: 5 * time.Second,
+	c := &Committer{issuer: issuer, standing: standing, now: time.Now, answerTimeout: 5 * time.Second,
 		answerLife: 30 * time.Second}
 	// The journal stamps from the committer's clock, so a commit's events and record agree.
 	c.journal = opjournal.New(db).WithClock(func() time.Time { return c.now() })
+	return c
+}
+
+// WithScope makes every transaction of the committer run scope first, as opjournal.Store does.
+func (c *Committer) WithScope(scope opjournal.Scope) *Committer {
+	c.journal = c.journal.WithScope(scope)
 	return c
 }
 
@@ -129,7 +135,7 @@ func (c *Committer) Approve(ctx context.Context, project, operation string, a Ap
 	if c.standing == nil {
 		return fmt.Errorf("%w: no standing client is configured, so no approval is taken", ErrInvalid)
 	}
-	return c.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return c.journal.Within(ctx, project, func(tx *gorm.DB) error {
 		op, err := c.journal.LockIn(tx, project, operation)
 		if err != nil {
 			return err
@@ -210,8 +216,11 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 	if op.State != opjournal.StateRequested {
 		return notWaiting(op.State), nil
 	}
-	approvals, err := readApprovals(c.db.WithContext(ctx), operation, digest, c.issuer, false)
-	if err != nil {
+	var approvals []approvalRow
+	if err := c.journal.Within(ctx, project, func(tx *gorm.DB) (err error) {
+		approvals, err = readApprovals(tx, operation, digest, c.issuer, false)
+		return err
+	}); err != nil {
 		return Result{}, err
 	}
 
@@ -221,12 +230,8 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 	asked := c.now()
 	approverStanding, requesterStanding, lease := map[Session]bool{}, map[Session]bool{}, asked
 	if !overdue(op, asked) {
-		var approvers []Session
-		for _, a := range approvals {
-			approvers = append(approvers, a.session())
-		}
 		var detail string
-		approverStanding, detail = c.ask(ctx, approvers)
+		approverStanding, detail = c.ask(ctx, latestSessions(approvals))
 		if detail != "" {
 			return refused(approval.CodeAuthorityUnavailable, "%s", detail), nil
 		}
@@ -241,7 +246,7 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 	}
 
 	var result Result
-	err = c.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = c.journal.Within(ctx, project, func(tx *gorm.DB) error {
 		result = Result{}
 		locked, err := c.journal.LockIn(tx, project, operation)
 		if err != nil {
@@ -282,8 +287,8 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 			s := a.session()
 			stands, asked := approverStanding[s]
 			if !asked {
-				// Given after user-management was asked: it neither counts nor holds this commit,
-				// and the next one asks about it.
+				// An earlier sign-in of an approver who approved again, or given after
+				// user-management was asked: it neither counts nor holds this commit.
 				continue
 			}
 			key := approval.ApproverKey{Principal: s.Subject, Sid: s.Sid}
@@ -355,9 +360,11 @@ func (c *Committer) Dispatched(ctx context.Context, project, operation string) (
 		Record, RecordDigest string
 		DispatchedAt         time.Time
 	}
-	if err := c.db.WithContext(ctx).Raw(`SELECT d.record, d.record_digest, d.dispatched_at
-		FROM provider_instance_operation_dispatches d JOIN provider_instance_operations o ON o.id = d.operation_id
-		WHERE o.project_id = ? AND d.operation_id = ?`, project, operation).Scan(&rows).Error; err != nil {
+	if err := c.journal.Within(ctx, project, func(tx *gorm.DB) error {
+		return tx.Raw(`SELECT d.record, d.record_digest, d.dispatched_at
+			FROM provider_instance_operation_dispatches d JOIN provider_instance_operations o ON o.id = d.operation_id
+			WHERE o.project_id = ? AND d.operation_id = ?`, project, operation).Scan(&rows).Error
+	}); err != nil {
 		return Dispatch{}, err
 	}
 	if len(rows) != 1 {
@@ -404,6 +411,10 @@ func bound(op opjournal.Operation, t approval.Terms) string {
 	return ""
 }
 
+// MaxSessions is how many sign-ins one standing question may name. More are asked in several,
+// which share one deadline.
+const MaxSessions = 16
+
 // ask asks user-management about sessions and returns its answer per session, or a reason to
 // refuse: an error, an answer later than the timeout, or rows that are not exactly the sessions
 // asked about.
@@ -417,9 +428,13 @@ func (c *Committer) ask(ctx context.Context, sessions []Session) (map[Session]bo
 	}
 	callCtx, cancel := context.WithTimeout(ctx, c.answerTimeout)
 	defer cancel()
-	rows, err := c.standing.SessionStanding(callCtx, sessions)
-	if err != nil {
-		return nil, fmt.Sprintf("user-management did not answer: %v", err)
+	var rows []SessionStanding
+	for group := range slices.Chunk(sessions, MaxSessions) {
+		answer, err := c.standing.SessionStanding(callCtx, group)
+		if err != nil {
+			return nil, fmt.Sprintf("user-management did not answer: %v", err)
+		}
+		rows = append(rows, answer...)
 	}
 	// An answer that arrives after the call's deadline is not used, even if it arrived whole.
 	if callCtx.Err() != nil {
@@ -552,6 +567,27 @@ func readApprovals(tx *gorm.DB, operation, digest, issuer string, lock bool) ([]
 	var rows []approvalRow
 	err := tx.Raw(query, operation, digest, issuer).Scan(&rows).Error
 	return rows, err
+}
+
+// latestSessions returns each approver's latest sign-in among approvals, which are in approver
+// order. A person approves once, however many times they sign in: asking about every sign-in would
+// let one of them make the standing question too large to answer, and so block everyone's approval.
+func latestSessions(approvals []approvalRow) []Session {
+	var latest []approvalRow
+	for _, a := range approvals {
+		n := len(latest)
+		if n == 0 || latest[n-1].ApproverIssuer != a.ApproverIssuer || latest[n-1].ApproverSubject != a.ApproverSubject ||
+			latest[n-1].ApproverIncarnation != a.ApproverIncarnation {
+			latest = append(latest, a)
+		} else if a.At.After(latest[n-1].At) {
+			latest[n-1] = a
+		}
+	}
+	sessions := make([]Session, len(latest))
+	for i, a := range latest {
+		sessions[i] = a.session()
+	}
+	return sessions
 }
 
 type identity struct{ Issuer, Subject, Incarnation string }

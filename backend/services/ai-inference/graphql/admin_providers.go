@@ -284,5 +284,5 @@ func (r *AdminResolver) TestAiProvider(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return runInference(ctx, r.Inference, r.Metrics, resolved, args.Request)
+	return runInference(ctx, r.Inference, r.Metrics, resolved, args.Request, 0)
 }

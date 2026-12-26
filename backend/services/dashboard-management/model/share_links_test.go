@@ -491,6 +491,7 @@ func TestShareLinkIssuingRefusesAFleetTotalAndSaysWhy(t *testing.T) {
 	for name, tc := range map[string]struct{ widget, reason string }{
 		"fleet total":   {`{"id":"total","type":"fleet-total",` + box + `,` + fleet + `,"options":{"stat":"sum"}}`, `widget "total" is a fleet total, which totals what a signed-in viewer may see`},
 		"stat card":     {`{"id":"total","type":"stat-card",` + box + `,"datasource":{"kind":"device","deviceToken":"pump-1","measurements":["fuel"]},"options":{"stat":"sum"}}`, `widget "total" is a "stat-card", which a public link cannot show`},
+		"heat map":      {`{"id":"total","type":"devicechain/fleet-heatmap",` + box + `,` + fleet + `,"options":{"measurement":"fuel"}}`, `widget "total" is a "devicechain/fleet-heatmap", which a public link cannot show`},
 		"carried gauge": {`{"id":"total","type":"gauge",` + box + `,` + fleet + `}`, `widget "total" totals a group of devices, which a public link cannot show`},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1224,4 +1225,37 @@ func TestPublicShareKeepsTheLinkDebitWhenTheTenantRefuses(t *testing.T) {
 	var again DashboardShareBudget
 	require.NoError(t, e.db.Where("bucket = ?", "link:"+link.ID).Take(&again).Error)
 	require.Equal(t, 2*publicCost(sharedDashboardOp, 0), again.Spent)
+}
+
+// A link opens on the narrowest public window that covers the board's own range, and on the widest
+// one when the range is wider than any.
+func TestCompileSharePayloadOpensOnTheBoardsRange(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want sharelink.Preset
+	}{
+		{"", ""},
+		{`null`, ""},
+		{`{}`, ""},
+		{`{"defaultSeconds":0}`, ""},
+		{`{"defaultSeconds":"86400"}`, ""},
+		{`{"defaultSeconds":1440}`, sharelink.Hour},
+		{`{"defaultSeconds":3600}`, sharelink.Hour},
+		{`{"defaultSeconds":3601}`, sharelink.SixHours},
+		{`{"defaultSeconds":21600}`, sharelink.SixHours},
+		{`{"defaultSeconds":86400}`, sharelink.Day},
+		{`{"defaultSeconds":604800}`, sharelink.Day},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			def := shareDefinition
+			if tc.raw != "" {
+				def = strings.Replace(def, `"canvas": {`, `"timeRange": `+tc.raw+`, "canvas": {`, 1)
+			}
+			body, _, err := compileSharePayload([]byte(def))
+			require.NoError(t, err)
+			var payload struct{ Preset sharelink.Preset }
+			require.NoError(t, json.Unmarshal(body, &payload))
+			require.Equal(t, tc.want, payload.Preset)
+		})
+	}
 }

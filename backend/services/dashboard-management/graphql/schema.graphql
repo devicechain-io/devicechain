@@ -209,6 +209,8 @@ published pointer names, with its definition. Unlike the draft, this is readable
 dashboard:read.
 """
 type PublishedDashboard {
+    """Unique id of the dashboard. A dashboard deleted and created again with the same token has another id. Preview."""
+    id: ID!
     """Token of the dashboard."""
     token: String!
     """Human-readable name of the dashboard, as it is now."""

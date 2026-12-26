@@ -27,7 +27,7 @@ func TestOperationSpecFieldSet(t *testing.T) {
 		got = append(got, strings.Split(typ.Field(i).Tag.Get("json"), ",")[0])
 	}
 	sort.Strings(got)
-	want := []string{"action", "bootstrap", "bootstrapDigest", "enrollmentUID", "imageVersion", "instance", "instanceUID", "protocolVersion", "release"}
+	want := []string{"action", "areaChange", "bootstrap", "bootstrapDigest", "enrollmentUID", "imageVersion", "instance", "instanceUID", "protocolVersion", "release"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("public request field set moved: %v", got)
 	}
@@ -48,7 +48,7 @@ func TestEnrollmentFieldSetAndListSemantics(t *testing.T) {
 		fields = append(fields, strings.Split(typ.Field(i).Tag.Get("json"), ",")[0])
 	}
 	sort.Strings(fields)
-	if !reflect.DeepEqual(fields, []string{"approvedReleases", "escrowDelivery", "executorImage", "owner", "protocolVersion"}) {
+	if !reflect.DeepEqual(fields, []string{"approvedReleases", "escrowDelivery", "executorImage", "managedInstances", "owner", "protocolVersion"}) {
 		t.Fatal(fields)
 	}
 	s := executorSchema(t, "executorenrollments")
@@ -608,4 +608,47 @@ func TestInputDigestIsImmutableCEL(t *testing.T) {
 	}
 	// While not terminal, the executor may still record it beside its verdict.
 	checkCEL(t, s, status(a), pending(""), true)
+}
+
+func TestAreaChangeAndManagementSchema(t *testing.T) {
+	operation := executorSchema(t, "instanceoperations").Properties["spec"]
+	op := func(action string, change map[string]interface{}) map[string]interface{} {
+		o := map[string]interface{}{"instance": "prod", "instanceUID": "target", "enrollmentUID": "enrollment", "action": action, "protocolVersion": int64(2)}
+		if change != nil {
+			o["areaChange"] = change
+		}
+		return o
+	}
+	enable := map[string]interface{}{"enable": []interface{}{"mcp"}}
+	checkCEL(t, &operation, op("AreaChange", enable), nil, true)
+	checkCEL(t, &operation, op("AreaChange", map[string]interface{}{"disable": "mcp"}), nil, true)
+	checkCEL(t, &operation, op("AreaChange", nil), nil, false)
+	checkCEL(t, &operation, op("AreaChange", map[string]interface{}{}), nil, false)
+	checkCEL(t, &operation, op("AreaChange", map[string]interface{}{"enable": []interface{}{"mcp"}, "disable": "automation"}), nil, false)
+	checkCEL(t, &operation, op("Upgrade", enable), nil, false)
+	old := op("AreaChange", enable)
+	old["protocolVersion"] = int64(1)
+	checkCEL(t, &operation, old, nil, false)
+
+	enrollment := func(entry map[string]interface{}) map[string]interface{} {
+		return map[string]interface{}{"spec": map[string]interface{}{"owner": "owner", "executorImage": "r@sha256:" + strings.Repeat("a", 64), "escrowDelivery": "OwnerOffline", "protocolVersion": int64(2),
+			"managedInstances": []interface{}{entry}}}
+	}
+	entry := map[string]interface{}{"name": "prod", "instanceUID": "target", "planDigest": "sha256:" + strings.Repeat("a", 64), "approvalID": "6f1f0f6e-0000-4000-8000-000000000001", "approvedAt": "2026-12-25T00:00:00Z"}
+	validateExecutorObject(t, "executorenrollments", enrollment(entry), true)
+	for name := range entry {
+		missing := cloneJSON(entry)
+		delete(missing, name)
+		validateExecutorObject(t, "executorenrollments", enrollment(missing), false)
+	}
+	managed := executorSchema(t, "executorenrollments").Properties["spec"].Properties["managedInstances"]
+	if managed.XListType == nil || *managed.XListType != "map" || !reflect.DeepEqual(managed.XListMapKeys, []string{"name"}) {
+		t.Fatal("managed instances must merge by name")
+	}
+	// An approval can be withdrawn, unlike an approved release.
+	spec := executorSchema(t, "executorenrollments").Properties["spec"]
+	with := enrollment(entry)["spec"].(map[string]interface{})
+	without := cloneJSON(with)
+	delete(without, "managedInstances")
+	checkCEL(t, &spec, without, with, true)
 }

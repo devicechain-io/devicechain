@@ -212,8 +212,8 @@ func (r *TenantGovernanceResolver) GeoFencePositionBudget() (*int32, error) {
 
 // CalculatedMetricsPerProfile resolves how many calculated metrics one of this tenant's
 // profiles may publish — the tier's setting, else null. Null means the reader
-// (device-management) applies the platform default, which is zero: calculated metrics are
-// off unless the tenant's tier turns them on.
+// (device-management) applies the platform default, governance's
+// DefaultCalculatedMetricsPerProfile. Zero is the tier turning calculated metrics off.
 func (r *TenantGovernanceResolver) CalculatedMetricsPerProfile() (*int32, error) {
 	v, _ := r.t.EffectiveCalculatedMetricsPerProfile()
 	return util.IntPtrInt32("calculatedMetricsPerProfile", v)

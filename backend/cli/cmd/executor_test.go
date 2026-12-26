@@ -19,7 +19,7 @@ func TestExecutorCommandSurface(t *testing.T) {
 			if err != nil || len(rest) != 0 || c.Name() != name {
 				t.Fatalf("executor %s is missing: command=%s rest=%v error=%v", name, c.Name(), rest, err)
 			}
-			if !strings.Contains(c.Long, "Preview: the executor is installed and verified but executes no operations in this release") {
+			if !strings.Contains(c.Long, "Preview: the executor accepts requests only while a runner is connected (dcctl executor run), and only for instances and releases you approved") {
 				t.Error("the command does not explain its Preview limitation")
 			}
 			if c.Flag("kube-context") == nil {
