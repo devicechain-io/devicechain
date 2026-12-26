@@ -122,6 +122,7 @@
   "changeName": "Name",
   "change": "Change",
   "currentValues": "Values the devices hold now",
+  "currentValuesChanged": "The devices hold other values than when this change was proposed. It cannot be approved: reject it, or ask the agent for a new proposal.",
   "valueNotSet": "Not set",
   "changeDevices": "Devices",
   "changeLimits": "Limits",

@@ -19,23 +19,29 @@ import { Revealed } from './UntrustedText';
 interface ChangeReview {
   /** The platform's plan is on screen and this person may approve its kind. */
   decidable: boolean;
+  /** The devices hold other values than the plan was made over: it can only be rejected. */
+  valuesChanged?: boolean;
+  /** The digest of the present values on screen, which the approval sends back. */
+  valuesSeen?: string;
   resultRef?: string | null;
   body: ReactNode;
 }
 
-/** The preview of a proposed bulk change or intent, or null for a proposal of another kind. A decision is offered only beside the plan it binds to. */
-export function useChangeReview(proposal: AgentProposal | null): ChangeReview | null {
+/** The preview of a proposed bulk change or intent, or null for a proposal of another kind. A decision is offered only beside the plan it binds to. A new version reads the plan again. */
+export function useChangeReview(proposal: AgentProposal | null, version: number): ChangeReview | null {
   const { t } = useTranslation('approvals');
   const bulk = proposal?.kind === 'BULK_CHANGE';
   const intent = proposal && 'intent' in proposal ? proposal : null;
   const token = proposal?.token;
-  const { data, current, error } = useQuery(() => bulk ? getBulkChangeProposal(token!) : Promise.resolve(null), [bulk, token, proposal?.state], [bulk, token]);
+  const { data, current, error } = useQuery(() => bulk ? getBulkChangeProposal(token!) : Promise.resolve(null), [bulk, token, proposal?.state, version], [bulk, token]);
   const { current: kinds } = useQuery(() => bulk || intent ? getApprovableKinds() : Promise.resolve([]), [bulk || !!intent]);
   if (intent) return { decidable: !!kinds?.includes(intent.kind), resultRef: intent.resultRef, body: <IntentReview proposal={intent} /> };
   if (!proposal || !bulk) return null;
   const change = data?.bulkChange;
   return {
     decidable: !!current?.bulkChange && !!kinds?.includes(proposal.kind),
+    valuesChanged: current?.bulkChange?.currentValues?.changed,
+    valuesSeen: current?.bulkChange?.currentValues?.digest,
     resultRef: data?.resultRef,
     body: change ? <BulkChangeReview proposal={proposal} change={change} />
       : error || data ? <ErrorState description={error ?? t('planUnavailable')} /> : <LoadingState description={t('loading')} />,
@@ -53,6 +59,7 @@ function changeFields(change: string): [string, string][] {
 
 function BulkChangeReview({ proposal, change }: { proposal: AgentProposal; change: BulkChangeProposal }) {
   const { t } = useTranslation(['approvals', 'bulkChanges']);
+  const held = change.currentValues;
   const limit = (value: number | null | undefined) => value ?? t('noLimit');
   return <>
     <SectionPanel title={t('action')}><dl className="space-y-3">
@@ -60,7 +67,7 @@ function BulkChangeReview({ proposal, change }: { proposal: AgentProposal; chang
       <dt>{t('changeName')}</dt><dd><Revealed value={change.name} /></dd>
       <dt>{t('change')}</dt><dd><ul>{changeFields(change.change).map(([key, value]) =>
         <li key={key} className="break-all"><span className="text-muted-foreground">{key}:</span> <Revealed className="font-mono" value={value} /></li>)}</ul></dd>
-      {change.currentValues.length > 0 && <><dt>{t('currentValues')}</dt><dd><ul>{change.currentValues.map(({ value, valueType, deviceCount }) =>
+      {held && <><dt>{t('currentValues')}</dt><dd>{held.changed && proposal.state === 'PROPOSED' && <p role="alert">{t('currentValuesChanged')}</p>}<ul>{held.values.map(({ value, valueType, deviceCount }) =>
         <li key={JSON.stringify([valueType, value])} className="break-all">
           {value == null ? t('valueNotSet') : <Revealed className="font-mono" value={quoted(value)} />} · {t('deviceCount', { number: deviceCount })}</li>)}</ul></dd></>}
       <dt>{t('impact')}</dt><dd><Badge variant={proposal.impact === 'NORMAL' ? 'outline' : 'warning'}>{proposal.impact}</Badge></dd>

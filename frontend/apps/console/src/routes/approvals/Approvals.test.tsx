@@ -85,7 +85,7 @@ describe('bulk-change proposals', () => {
   const bulk = { ...proposal, kind: 'BULK_CHANGE' as never, proposerPrincipal: 'cho', impact: 'DISRUPTIVE', approvals: [], requiredApprovals: 1, targets: ['pump-1', 'pump-2'] };
   const plan = { resultRef: null as string | null, bulkChange: { name: 'Move site\u202e', kind: 'config.set', change: '{"key":"site","unset":false,"value":"north","valueType":"STRING"}',
     contractDigest: 'sha256:plan', maxPostsPerSecond: 5, failureThreshold: null, ambiguityThreshold: null, settleDeadlineSeconds: 600,
-    currentValues: [{ value: 'south', valueType: 'STRING', deviceCount: 1 }, { value: null, valueType: null, deviceCount: 1 }] } };
+    currentValues: { digest: 'values-1', changed: false, values: [{ value: 'south', valueType: 'STRING', deviceCount: 1 }, { value: null, valueType: null, deviceCount: 1 }] } } };
   beforeEach(() => {
     // Everything a bulk change needs, and no approver standing for alarms.
     h.authorities = ['device:read', 'device:write', 'fleet:operate'];
@@ -102,16 +102,33 @@ describe('bulk-change proposals', () => {
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).toContain('starts this bulk change on 2 devices with impact DISRUPTIVE');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Approve' }));
-    await waitFor(() => expect(h.approve).toHaveBeenCalledWith('device-management', bulk.token, bulk.digest, 0));
+    await waitFor(() => expect(h.approve).toHaveBeenCalledWith('device-management', bulk.token, bulk.digest, { approvalsSeen: 0, requiredSeen: 1, valuesSeen: 'values-1' }));
     await waitFor(() => expect(h.toast).toHaveBeenCalledWith('The bulk change was started.'));
   });
   it('shows two values that differ only in whitespace as two values', async () => {
     h.plan.mockResolvedValue({ ...plan, bulkChange: { ...plan.bulkChange, change: '{"key":"mode","value":"safe  mode","valueType":"STRING"}',
-      currentValues: [{ value: 'safe mode', valueType: 'STRING', deviceCount: 1 }] } });
+      currentValues: { digest: 'values-1', changed: false, values: [{ value: 'safe mode', valueType: 'STRING', deviceCount: 1 }] } } });
     show();
     const proposed = await screen.findByText((_, el) => el?.textContent === '"safe  mode"');
     const held = screen.getByText((_, el) => el?.textContent === '"safe mode"');
     for (const el of [proposed, held]) expect(el.className).toContain('whitespace-pre-wrap');
+  });
+  it('offers only a rejection once the devices hold other values', async () => {
+    h.plan.mockResolvedValue({ ...plan, bulkChange: { ...plan.bulkChange, currentValues: { ...plan.bulkChange.currentValues, changed: true } } });
+    show();
+    expect((await screen.findByRole('alert')).textContent).toContain('The devices hold other values');
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(false));
+    expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+  it('reads the values again after a refused approval', async () => {
+    h.approve.mockRejectedValue(new GraphQLRequestError('moved', 200, [{ message: 'moved', extensions: { code: 'CONCURRENT_APPROVAL' } }]));
+    show();
+    const button = await screen.findByRole('button', { name: 'Approve' });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    const reads = h.plan.mock.calls.length;
+    fireEvent.click(button);
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(h.plan.mock.calls.length).toBeGreaterThan(reads));
   });
   it.each([
     ['the plan cannot be read', () => h.plan.mockRejectedValue(new GraphQLRequestError('plan down', 503)), 'plan down'],
@@ -153,7 +170,7 @@ describe('intent proposals', () => {
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).toContain('publishes it over 12 devices');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Approve' }));
-    await waitFor(() => expect(h.approve).toHaveBeenCalledExactlyOnceWith('automation', intent.token, intent.digest, 0));
+    await waitFor(() => expect(h.approve).toHaveBeenCalledExactlyOnceWith('automation', intent.token, intent.digest, { approvalsSeen: 0, requiredSeen: 1 }));
     await waitFor(() => expect(h.toast).toHaveBeenCalledWith('The intent was created and published in SHADOW.'));
   });
   it('offers no decision to a person who may not approve intents', async () => {
@@ -260,7 +277,7 @@ describe('command proposals in the same approvals inbox', () => {
     const button = within(dialog).getByRole('button', { name: 'Approve' });
     expect(button.className).toContain('destructive');
     fireEvent.click(button);
-    await waitFor(() => expect(h.approve).toHaveBeenCalledExactlyOnceWith('command-delivery', 'proposal-17', proposal.digest, proposal.approvals.length));
+    await waitFor(() => expect(h.approve).toHaveBeenCalledExactlyOnceWith('command-delivery', 'proposal-17', proposal.digest, { approvalsSeen: proposal.approvals.length, requiredSeen: proposal.requiredApprovals }));
   });
   it('uses the destructive confirmation with the delivery warning on a non-final approval of a destructive command', async () => {
     h.get.mockResolvedValue({ ...commandProposal, impact: 'DESTRUCTIVE', requiredApprovals: 2, approvals: [] });
@@ -459,7 +476,7 @@ describe('proposal decisions', () => {
     expect(screen.getByText(proposal.payload).textContent).toBe(proposal.payload);
     expect(screen.getByText('alarm-9').tagName).toBe('LI');
     await approve();
-    await waitFor(() => expect(h.approve).toHaveBeenCalledExactlyOnceWith('device-management', 'proposal-17', proposal.digest, proposal.approvals.length));
+    await waitFor(() => expect(h.approve).toHaveBeenCalledExactlyOnceWith('device-management', 'proposal-17', proposal.digest, { approvalsSeen: proposal.approvals.length, requiredSeen: proposal.requiredApprovals }));
     await waitFor(() => expect(h.get).toHaveBeenCalledTimes(2));
   });
   it('falls back to sign-in only when step-up is unavailable and saves the detail return path', async () => {

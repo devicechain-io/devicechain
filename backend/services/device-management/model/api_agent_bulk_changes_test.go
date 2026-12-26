@@ -50,8 +50,16 @@ func (r *bulkRig) ask(t *testing.T, req BulkChangeProposalRequest) *BulkChangePr
 	return out
 }
 
+// shown is a, whose page showed the values p was proposed over.
+func shown(a actiongate.Approver, p *AgentProposal) actiongate.Approver {
+	if stored, err := ProposedBulkChangeOf(p); err == nil && stored != nil {
+		a.ValuesSeen = &stored.ValuesDigest
+	}
+	return a
+}
+
 func (r *bulkRig) approve(p *AgentProposal) (*AgentProposal, error) {
-	return r.api.ApproveAgentProposal(r.ctx, approver(boss, time.Now()), p.Token, p.Digest)
+	return r.api.ApproveAgentProposal(r.ctx, shown(approver(boss, time.Now()), p), p.Token, p.Digest)
 }
 
 func (r *bulkRig) changes(t *testing.T) []FleetOperation {
@@ -189,7 +197,7 @@ func TestBulkProposalStartsOnlyUnderAPersonToldItWould(t *testing.T) {
 		return r, p, func(who string, seen *int) (*AgentProposal, error) {
 			a := approver(who, time.Now())
 			a.ApprovalsSeen = seen
-			return r.api.ApproveAgentProposal(r.ctx, a, p.Token, p.Digest)
+			return r.api.ApproveAgentProposal(r.ctx, shown(a, p), p.Token, p.Digest)
 		}
 	}
 	none, one := 0, 1
@@ -241,7 +249,7 @@ func TestBulkProposalHoldsEveryStalePageToWhatItShowed(t *testing.T) {
 	approve := func(who string, seen, required int) (*AgentProposal, error) {
 		a := approver(who, time.Now())
 		a.ApprovalsSeen, a.RequiredSeen = &seen, &required
-		return r.api.ApproveAgentProposal(r.ctx, a, p.Token, p.Digest)
+		return r.api.ApproveAgentProposal(r.ctx, shown(a, p), p.Token, p.Digest)
 	}
 	for _, who := range []string{boss, raj} {
 		_, err := approve(who, 0, 2)
@@ -251,6 +259,42 @@ func TestBulkProposalHoldsEveryStalePageToWhatItShowed(t *testing.T) {
 	_, err := approve(raj, 1, 1)
 	require.True(t, actiongate.IsCode(err, actiongate.CodeConcurrentApproval), "a count that never was: %v", err)
 	done, err := approve(raj, 0, 1)
+	require.NoError(t, err)
+	require.Equal(t, string(actiongate.StateExecuted), done.State)
+}
+
+// 🔴 The person decides from the values on the page. A page read while a device held another value is
+// refused, although the value is back by the time they approve.
+func TestBulkProposalIsNotApprovedFromOtherValues(t *testing.T) {
+	r := newBulkRig(t)
+	var d Device
+	require.NoError(t, r.api.RDB.DB(r.ctx).Where("token = ?", "d1").First(&d).Error)
+	hold := func(value string) {
+		t.Helper()
+		require.NoError(t, r.api.RDB.DB(r.ctx).Where("entity_id = ?", d.ID).Delete(&EntityAttribute{}).Error)
+		require.NoError(t, r.api.RDB.DB(r.ctx).Create(&EntityAttribute{EntityType: "device", EntityId: d.ID, Scope: string(AttributeScopeShared),
+			AttrKey: "site", ValueType: "STRING", Value: sql.NullString{String: value, Valid: true}, LastUpdated: time.Now()}).Error)
+	}
+	hold("east")
+	p := r.ask(t, bulkReq("r1", "d1")).Proposal
+	hold("south")
+	page, err := r.api.ProposalCurrentValues(r.ctx, p)
+	require.NoError(t, err)
+	require.True(t, page.Changed)
+	require.Equal(t, "south", *page.Held[0].Value)
+	hold("east")
+	a := approver(boss, time.Now())
+	for _, seen := range []*string{&page.Digest, nil} {
+		a.ValuesSeen = seen
+		_, err = r.api.ApproveAgentProposal(r.ctx, a, p.Token, p.Digest)
+		require.True(t, actiongate.IsCode(err, actiongate.CodeDigestMismatch), "got %v", err)
+		require.Empty(t, r.changes(t))
+	}
+	page, err = r.api.ProposalCurrentValues(r.ctx, p)
+	require.NoError(t, err)
+	require.False(t, page.Changed)
+	a.ValuesSeen = &page.Digest
+	done, err := r.api.ApproveAgentProposal(r.ctx, a, p.Token, p.Digest)
 	require.NoError(t, err)
 	require.Equal(t, string(actiongate.StateExecuted), done.State)
 }
@@ -357,7 +401,7 @@ func TestBulkProposalRefusesASecondFactorThatExpiredBehindTheLock(t *testing.T) 
 		}
 	}))
 	maxAge := execApprove(1, boss).StepUp.MaxAge
-	_, err := r.api.ApproveAgentProposal(r.ctx, approver(boss, time.Now().Add(2*time.Second-maxAge)), p.Token, p.Digest)
+	_, err := r.api.ApproveAgentProposal(r.ctx, shown(approver(boss, time.Now().Add(2*time.Second-maxAge)), p), p.Token, p.Digest)
 	require.True(t, actiongate.IsCode(err, actiongate.CodeStepUpRequired), "got %v", err)
 	require.Len(t, r.changes(t), 1, "control: the start was reached")
 	require.False(t, r.changes(t)[0].StartedAt.Valid)
@@ -442,9 +486,9 @@ func TestBulkProposalShowsWhatDevicesHoldNow(t *testing.T) {
 	}
 	got, err := r.api.ProposalCurrentValues(r.ctx, r.ask(t, bulkReq("r1", "d1", "d2", "d3")).Proposal)
 	require.NoError(t, err)
-	require.Len(t, got, 2)
-	require.Equal(t, "south", *got[0].Value)
-	require.Equal(t, 2, got[0].Devices)
-	require.Nil(t, got[1].Value)
-	require.Equal(t, 1, got[1].Devices)
+	require.Len(t, got.Held, 2)
+	require.Equal(t, "south", *got.Held[0].Value)
+	require.Equal(t, 2, got.Held[0].Devices)
+	require.Nil(t, got.Held[1].Value)
+	require.Equal(t, 1, got.Held[1].Devices)
 }

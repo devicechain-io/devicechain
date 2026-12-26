@@ -122,6 +122,7 @@
   "changeName": "名称",
   "change": "更改",
   "currentValues": "设备当前的值",
+  "currentValuesChanged": "设备当前的值与提议此更改时不同，因此无法批准。请拒绝此提案，或让代理重新发起提案。",
   "valueNotSet": "未设置",
   "changeDevices": "设备",
   "changeLimits": "限制",

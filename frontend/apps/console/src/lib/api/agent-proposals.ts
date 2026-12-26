@@ -44,17 +44,19 @@ const APPROVE = graphql(`
   }
 `);
 const APPROVE_SHOWN = graphql(`
-  mutation ApproveShownAgentProposal($token: String!, $digest: String!, $approvalsSeen: Int) {
-    approveAgentProposal(token: $token, digest: $digest, approvalsSeen: $approvalsSeen) { token state reasons }
+  mutation ApproveShownAgentProposal($token: String!, $digest: String!, $approvalsSeen: Int, $requiredSeen: Int, $valuesSeen: String) {
+    approveAgentProposal(token: $token, digest: $digest, approvalsSeen: $approvalsSeen, requiredSeen: $requiredSeen, valuesSeen: $valuesSeen) { token state reasons }
   }
 `);
-const APPROVALS_SEEN_UNSERVED = [unservedArgument('Mutation', 'approveAgentProposal', 'approvalsSeen')];
-/** Approves with the number of approvals the person was shown. An older server does not take it and refuses before it decides anything, so it is asked again without. */
-async function approveDeviceProposal(token: string, digest: string, approvalsSeen: number) {
+const SHOWN_UNSERVED = ['approvalsSeen', 'requiredSeen', 'valuesSeen'].map(arg => unservedArgument('Mutation', 'approveAgentProposal', arg));
+/** What the page showed beside the digest: how many approvals of how many needed and, for a config.set bulk change, the digest of the devices' present values. */
+export interface ProposalShown { approvalsSeen: number; requiredSeen: number; valuesSeen?: string }
+/** Approves with what the person was shown. An older server does not take it and refuses before it decides anything, so it is asked again without. */
+async function approveDeviceProposal(token: string, digest: string, shown: ProposalShown) {
   try {
-    return (await gql('device-management', APPROVE_SHOWN, { token, digest, approvalsSeen })).approveAgentProposal;
+    return (await gql('device-management', APPROVE_SHOWN, { token, digest, ...shown })).approveAgentProposal;
   } catch (err) {
-    if (!refusedAsUnserved(err, APPROVALS_SEEN_UNSERVED)) throw err;
+    if (!refusedAsUnserved(err, SHOWN_UNSERVED)) throw err;
     return (await gql('device-management', APPROVE, { token, digest })).approveAgentProposal;
   }
 }
@@ -89,11 +91,11 @@ export async function getAgentProposal(first: string, second?: string): Promise<
   if (area === 'automation') return getIntentProposal(token);
   return area === 'command-delivery' ? getCommandProposal(token) : (await gql('device-management', DETAIL, { token })).agentProposal;
 }
-/** approvalsSeen is how many approvals the page showed: the server refuses an approval that would carry the proposal out when the person was not told so. */
-export async function approveAgentProposal(area: ProposalArea, token: string, digest: string, approvalsSeen: number) {
+/** The server refuses the approval when what the page showed no longer holds. */
+export async function approveAgentProposal(area: ProposalArea, token: string, digest: string, shown: ProposalShown) {
   checkArea(area);
-  if (area === 'automation') return approveIntentProposal(token, digest, approvalsSeen);
-  return area === 'command-delivery' ? approveCommandProposal(token, digest) : approveDeviceProposal(token, digest, approvalsSeen);
+  if (area === 'automation') return approveIntentProposal(token, digest, shown);
+  return area === 'command-delivery' ? approveCommandProposal(token, digest) : approveDeviceProposal(token, digest, shown);
 }
 export async function rejectAgentProposal(token: string, note?: string): Promise<void>;
 export async function rejectAgentProposal(area: ProposalArea, token: string, note: string | undefined): Promise<void>;

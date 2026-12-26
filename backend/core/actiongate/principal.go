@@ -87,6 +87,8 @@ type Approver struct {
 	ApprovalsSeen *int
 	// RequiredSeen is how many approvals the page said are needed; nil when the caller did not say.
 	RequiredSeen *int
+	// ValuesSeen is the digest of the present values the page showed, for an area that serves one.
+	ValuesSeen *string
 }
 
 // Shown is a, whose review page showed seen approvals of required; nil when the caller did not say.

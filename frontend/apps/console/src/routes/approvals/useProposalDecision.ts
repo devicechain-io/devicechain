@@ -11,7 +11,7 @@ import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useToast } from '@/components/ui/toast';
 import { isChangeKind, refusalReasonKey, refusedKey } from './shared';
 
-export function useProposalDecision(area: ProposalArea, token: string, current: AgentProposal | undefined, reload: () => void) {
+export function useProposalDecision(area: ProposalArea, token: string, current: AgentProposal | undefined, reload: () => void, valuesSeen?: string) {
   const { t } = useTranslation('approvals');
   const { toast } = useToast();
   const confirm = useConfirm();
@@ -48,7 +48,8 @@ export function useProposalDecision(area: ProposalArea, token: string, current: 
         setInfo(t('approvalExpired', { seconds: 0 })); reload(); return;
       }
       if (approve) {
-        const outcome = await approveAgentProposal(area, token, displayed.digest, displayed.approvals.length);
+        const outcome = await approveAgentProposal(area, token, displayed.digest,
+          { approvalsSeen: displayed.approvals.length, requiredSeen: displayed.requiredApprovals, valuesSeen });
         if (outcome.state === 'REFUSED') {
           const message = [t(refusedKey(displayed.kind)), ...outcome.reasons.map(reason => t(refusalReasonKey(reason, displayed.kind), { reason }))].join(' ');
           setInfo(message); toast(message, 'info');

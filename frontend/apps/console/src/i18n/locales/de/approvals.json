@@ -122,6 +122,7 @@
   "changeName": "Name",
   "change": "Änderung",
   "currentValues": "Aktuelle Werte der Geräte",
+  "currentValuesChanged": "Die Geräte haben andere Werte als zum Zeitpunkt dieses Vorschlags. Er kann nicht genehmigt werden: Lehnen Sie ihn ab oder fordern Sie beim Agenten einen neuen Vorschlag an.",
   "valueNotSet": "Nicht gesetzt",
   "changeDevices": "Geräte",
   "changeLimits": "Grenzen",

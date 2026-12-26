@@ -264,6 +264,9 @@ var (
 // as the last act before commit.
 func (api *Api) ApproveAgentProposal(ctx context.Context, approver actiongate.Approver, token, digest string) (result *AgentProposal, resultErr error) {
 	defer func() { api.AgentMetrics.approval(result, resultErr) }()
+	if err := api.checkValuesSeen(ctx, token, approver.ValuesSeen); err != nil {
+		return nil, err
+	}
 	return api.agentBook().Approve(ctx, approver, token, digest,
 		func(ctx context.Context, p *AgentProposal, next []actiongate.Approval, required int, willRetry bool) (*AgentProposal, error) {
 			if p.Kind == string(actiongate.KindBulkChange) {

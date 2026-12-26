@@ -122,6 +122,7 @@
   "changeName": "Nombre",
   "change": "Cambio",
   "currentValues": "Valores que tienen ahora los dispositivos",
+  "currentValuesChanged": "Los dispositivos tienen valores distintos de los que tenían cuando se propuso este cambio. No se puede aprobar: recházalo o pide al agente una nueva propuesta.",
   "valueNotSet": "Sin definir",
   "changeDevices": "Dispositivos",
   "changeLimits": "Límites",

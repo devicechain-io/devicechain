@@ -71,29 +71,26 @@ type ProposedBulkChange struct {
 	ValuesDigest string `json:"valuesDigest,omitempty"`
 }
 
-// proposedValuesDigest is the digest of what plan's devices hold for the key a config.set writes:
+// proposedValuesDigest is the digest of what the devices hold for the key a config.set writes:
 // every value whole, in ascending device order. Other kinds answer "". It is the same whenever the
 // values are, so a dry run carries the digest its proposal will. It is made under the instance's
 // key because the agent sees it: a plain hash could be compared with guesses at a value it may
 // not read.
-func (api *Api) proposedValuesDigest(ctx context.Context, change *FleetConfigSetIntent, plan *FleetPlan) (string, error) {
+func (api *Api) proposedValuesDigest(ctx context.Context, db *gorm.DB, change *FleetConfigSetIntent, tokens []string) (string, error) {
 	if change == nil {
 		return "", nil
 	}
 	if api.DeviceSecretKey == nil {
 		return "", errNoDeviceSecretKey
 	}
-	ids := make([]uint, 0, len(plan.Lines))
-	for _, line := range plan.Lines {
-		if line.TargetId != nil {
-			ids = append(ids, *line.TargetId)
-		}
+	var ids []uint
+	if err := db.Model(&Device{}).Where("token IN ?", tokens).Order("id").Pluck("id", &ids).Error; err != nil {
+		return "", err
 	}
-	slices.Sort(ids)
 	h := sha256.New()
 	for some := range slices.Chunk(ids, valuesPerRead) {
 		var held []EntityAttribute
-		if err := rdb.FindByKeys(api.RDB.DB(ctx).Select("entity_id", "value_type", "value").
+		if err := rdb.FindByKeys(db.Select("entity_id", "value_type", "value").
 			Where("entity_type = ? AND scope = ? AND attr_key = ? AND value IS NOT NULL", string(entity.TypeDevice), string(AttributeScopeShared), strings.TrimSpace(change.Key)).
 			Order("entity_id"), &held, "entity_id", some); err != nil {
 			return "", err
@@ -213,7 +210,7 @@ func (api *Api) ProposeBulkChange(ctx context.Context, proposer actiongate.Propo
 		}
 		ask.Refusals = slices.Sorted(maps.Keys(plan.RefusalCounts))
 		stored.ContractDigest = plan.ContractDigest
-		if stored.ValuesDigest, err = api.proposedValuesDigest(ctx, req.ConfigSet, plan); err != nil {
+		if stored.ValuesDigest, err = api.proposedValuesDigest(ctx, api.RDB.DB(ctx), req.ConfigSet, req.DeviceTokens); err != nil {
 			return err
 		}
 		return seal(ask)
@@ -275,7 +272,7 @@ func (api *Api) executeBulkProposal(ctx context.Context, approver actiongate.App
 	case plan.ContractDigest != stored.ContractDigest:
 		return refuse(actiongate.ReasonDependencyChanged)
 	}
-	if values, err := api.proposedValuesDigest(ctx, req.ConfigSet, plan); err != nil {
+	if values, err := api.proposedValuesDigest(ctx, api.RDB.DB(ctx), req.ConfigSet, devices); err != nil {
 		return nil, err
 	} else if values != stored.ValuesDigest {
 		// A device holds another value than the one the change was reviewed against.
@@ -402,9 +399,35 @@ type ProposalCurrentValue struct {
 	Devices   int
 }
 
-// ProposalCurrentValues reads what the devices of a config.set proposal hold NOW for its key,
-// most common first and at most MaxProposalCurrentValues. Other kinds answer none.
-func (api *Api) ProposalCurrentValues(ctx context.Context, p *AgentProposal) ([]ProposalCurrentValue, error) {
+// ProposalCurrentValues is what the devices of a config.set proposal hold NOW for its key: Held most
+// common first and at most MaxProposalCurrentValues, Digest over every one (what an approval sends
+// back), and whether it differs from when the change was proposed.
+type ProposalCurrentValues struct {
+	Held    []ProposalCurrentValue
+	Digest  string
+	Changed bool
+}
+
+// checkValuesSeen refuses an approval by a person whose page showed other values than the proposal
+// was planned over: they reviewed another change than the one that would run.
+func (api *Api) checkValuesSeen(ctx context.Context, token string, seen *string) error {
+	p, err := api.AgentProposalByToken(ctx, token, nil)
+	if err != nil {
+		return err
+	}
+	stored, err := ProposedBulkChangeOf(p)
+	if err != nil || stored == nil || stored.ValuesDigest == "" {
+		return err
+	}
+	if seen == nil || *seen != stored.ValuesDigest {
+		return actiongate.ErrDigestMismatch
+	}
+	return nil
+}
+
+// ProposalCurrentValues reads them in one snapshot, so the digest is of the values shown. Other
+// kinds answer nil.
+func (api *Api) ProposalCurrentValues(ctx context.Context, p *AgentProposal) (*ProposalCurrentValues, error) {
 	stored, err := ProposedBulkChangeOf(p)
 	if err != nil || stored == nil || stored.Kind != FleetKindConfigSet {
 		return nil, err
@@ -414,21 +437,26 @@ func (api *Api) ProposalCurrentValues(ctx context.Context, p *AgentProposal) ([]
 	if err := errors.Join(json.Unmarshal(stored.Intent, &intent), json.Unmarshal(p.TargetSet, &tokens)); err != nil {
 		return nil, err
 	}
-	db := api.RDB.DB(ctx)
 	var rows []struct {
 		ValueType sql.NullString
 		Value     sql.NullString
 		Devices   int
 	}
-	if err := db.Model(&Device{}).
-		Joins("LEFT JOIN entity_attributes a ON a.tenant_id = devices.tenant_id AND a.entity_type = ? AND a.entity_id = devices.id AND a.scope = ? AND a.attr_key = ? AND a.deleted_at IS NULL",
-			string(entity.TypeDevice), string(AttributeScopeShared), intent.Key).
-		Where("devices.token IN ?", tokens).
-		Select("a.value_type, a.value, count(*) AS devices").Group("a.value_type, a.value").
-		Order("devices DESC, a.value_type, a.value").Limit(MaxProposalCurrentValues).Scan(&rows).Error; err != nil {
+	out := &ProposalCurrentValues{}
+	if err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(ctx context.Context, db *gorm.DB) (err error) {
+		if out.Digest, err = api.proposedValuesDigest(ctx, db, &intent, tokens); err != nil {
+			return err
+		}
+		return db.Model(&Device{}).
+			Joins("LEFT JOIN entity_attributes a ON a.tenant_id = devices.tenant_id AND a.entity_type = ? AND a.entity_id = devices.id AND a.scope = ? AND a.attr_key = ? AND a.deleted_at IS NULL",
+				string(entity.TypeDevice), string(AttributeScopeShared), intent.Key).
+			Where("devices.token IN ?", tokens).
+			Select("a.value_type, a.value, count(*) AS devices").Group("a.value_type, a.value").
+			Order("devices DESC, a.value_type, a.value").Limit(MaxProposalCurrentValues).Scan(&rows).Error
+	}); err != nil {
 		return nil, err
 	}
-	out := make([]ProposalCurrentValue, 0, len(rows))
+	out.Changed = out.Digest != stored.ValuesDigest
 	for _, r := range rows {
 		v := ProposalCurrentValue{Devices: r.Devices}
 		if r.Value.Valid {
@@ -437,7 +465,7 @@ func (api *Api) ProposalCurrentValues(ctx context.Context, p *AgentProposal) ([]
 		if r.ValueType.Valid {
 			v.ValueType = &r.ValueType.String
 		}
-		out = append(out, v)
+		out.Held = append(out.Held, v)
 	}
 	return out, nil
 }

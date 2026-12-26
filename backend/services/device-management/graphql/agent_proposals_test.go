@@ -99,6 +99,7 @@ func TestProposeAndDecideAreDisjointDoors(t *testing.T) {
 		Token, Digest string
 		ApprovalsSeen *int32
 		RequiredSeen  *int32
+		ValuesSeen    *string
 	}{Token: token, Digest: digest})
 	require.True(t, actiongate.IsCode(err, actiongate.CodeApproverIsAgent), "got %v", err)
 	_, err = r.RejectAgentProposal(agent, struct {
@@ -110,6 +111,7 @@ func TestProposeAndDecideAreDisjointDoors(t *testing.T) {
 		Token, Digest string
 		ApprovalsSeen *int32
 		RequiredSeen  *int32
+		ValuesSeen    *string
 	}{Token: token, Digest: digest})
 	require.True(t, actiongate.IsCode(err, actiongate.CodeServiceTokenRefused), "got %v", err)
 
@@ -117,6 +119,7 @@ func TestProposeAndDecideAreDisjointDoors(t *testing.T) {
 		Token, Digest string
 		ApprovalsSeen *int32
 		RequiredSeen  *int32
+		ValuesSeen    *string
 	}{Token: token, Digest: digest})
 	require.NoError(t, err)
 	require.Equal(t, string(actiongate.StateExecuted), p.State())

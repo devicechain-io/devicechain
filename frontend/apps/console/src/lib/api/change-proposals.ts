@@ -14,7 +14,7 @@ const BULK = graphql(`
   query BulkChangeProposal($token: String!) {
     agentProposal(token: $token) {
       resultRef
-      bulkChange { name kind change contractDigest maxPostsPerSecond failureThreshold ambiguityThreshold settleDeadlineSeconds currentValues { value valueType deviceCount } }
+      bulkChange { name kind change contractDigest maxPostsPerSecond failureThreshold ambiguityThreshold settleDeadlineSeconds currentValues { digest changed values { value valueType deviceCount } } }
     }
   }
 `);

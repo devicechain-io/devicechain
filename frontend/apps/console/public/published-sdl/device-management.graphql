@@ -6641,7 +6641,7 @@ type AgentProposal {
     payload: String!
     """(Preview: may change in a minor release.) The targets, frozen when it was proposed: alarm tokens, or device tokens for BULK_CHANGE."""
     targets: [String!]!
-    """(Preview: may change in a minor release.) The digest of the action and its targets."""
+    """(Preview: may change in a minor release.) The digest of the action and its targets. Empty for a BULK_CHANGE read without device:read."""
     digest: String!
     """(Preview: may change in a minor release.) How much the action changes: NORMAL, or DISRUPTIVE for a bulk change that disables devices."""
     impact: String!
@@ -6697,8 +6697,18 @@ type AgentBulkChange {
     ambiguityThreshold: Int
     """(Preview: may change in a minor release.) How long a device has to answer, in seconds."""
     settleDeadlineSeconds: Int!
-    """(Preview: may change in a minor release.) For config.set, what the devices hold for the key now, most common first, at most 20 distinct values. Empty for other kinds. Needs device:read."""
-    currentValues: [AgentBulkChangeCurrentValue!]!
+    """(Preview: may change in a minor release.) For config.set, what the devices hold for the key now. Null for other kinds. Needs device:read."""
+    currentValues: AgentBulkChangeCurrentValues
+}
+
+"""(Preview: may change in a minor release.) What a proposal's devices hold now for the key it sets, read at one moment."""
+type AgentBulkChangeCurrentValues {
+    """(Preview: may change in a minor release.) The values, most common first, at most 20 distinct ones."""
+    values: [AgentBulkChangeCurrentValue!]!
+    """(Preview: may change in a minor release.) The digest of what every device holds. An approval sends it back as valuesSeen."""
+    digest: String!
+    """(Preview: may change in a minor release.) Whether the devices hold other values than when the change was proposed. Such a proposal cannot be approved."""
+    changed: Boolean!
 }
 
 """(Preview: may change in a minor release.) How many of a proposal's devices hold one value now."""
@@ -9515,6 +9525,10 @@ type Mutation {
         digest: String!
         """(Preview: may change in a minor release.) How many approvals the person was shown. When this approval would carry the proposal out and that number did not say so, it is refused with CONCURRENT_APPROVAL: reload the proposal and ask the person again. Omitted, it counts as 0 for a bulk change and is not checked for an alarm action."""
         approvalsSeen: Int
+        """(Preview: may change in a minor release.) How many approvals the person was told are needed. Given, both numbers must be the ones that hold when the approval is decided, or it is refused with CONCURRENT_APPROVAL."""
+        requiredSeen: Int
+        """(Preview: may change in a minor release.) The digest of the current values the person was shown (bulkChange.currentValues.digest). Required for a config.set bulk change: an approval over other values than it was proposed with is refused with DIGEST_MISMATCH."""
+        valuesSeen: String
     ): AgentProposal!
     """
     (Preview: may change in a minor release.) A person rejects an agent proposal that is still
@@ -12194,8 +12208,8 @@ type AgentBulkChangeProposalOutcome {
     requiredApprovals: Int!
     """(Preview: may change in a minor release.) Platform-defined codes saying why, including the plan's own refusals such as TARGET_NOT_FOUND."""
     reasons: [String!]!
-    """(Preview: may change in a minor release.) The digest an approval must name. It covers the plan."""
-    digest: String!
+    """(Preview: may change in a minor release.) The digest an approval must name. It covers the plan and, for config.set, what the devices hold for the key, so it is null for a caller without device:read."""
+    digest: String
     """(Preview: may change in a minor release.) When the proposal stops waiting for approval, as an RFC 3339 timestamp, or null when it is not waiting."""
     expiresAt: String
     """(Preview: may change in a minor release.) How many devices the proposal names."""

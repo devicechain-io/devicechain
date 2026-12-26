@@ -2354,6 +2354,8 @@ export type ApproveShownAgentProposalMutationVariables = Exact<{
   token: string;
   digest: string;
   approvalsSeen?: number | null | undefined;
+  requiredSeen?: number | null | undefined;
+  valuesSeen?: string | null | undefined;
 }>;
 
 
@@ -2743,7 +2745,7 @@ export type BulkChangeProposalQueryVariables = Exact<{
 }>;
 
 
-export type BulkChangeProposalQuery = { agentProposal: { resultRef: string | null, bulkChange: { name: string, kind: string, change: string, contractDigest: string, maxPostsPerSecond: number | null, failureThreshold: number | null, ambiguityThreshold: number | null, settleDeadlineSeconds: number, currentValues: Array<{ value: string | null, valueType: string | null, deviceCount: number }> } | null } };
+export type BulkChangeProposalQuery = { agentProposal: { resultRef: string | null, bulkChange: { name: string, kind: string, change: string, contractDigest: string, maxPostsPerSecond: number | null, failureThreshold: number | null, ambiguityThreshold: number | null, settleDeadlineSeconds: number, currentValues: { digest: string, changed: boolean, values: Array<{ value: string | null, valueType: string | null, deviceCount: number }> } | null } | null } };
 
 export type DeviceCredentialsQueryVariables = Exact<{
   criteria: DeviceCredentialSearchCriteria;
@@ -3935,11 +3937,13 @@ export const ApproveAgentProposalDocument = new TypedDocumentString(`
 }
     `) as unknown as TypedDocumentString<ApproveAgentProposalMutation, ApproveAgentProposalMutationVariables>;
 export const ApproveShownAgentProposalDocument = new TypedDocumentString(`
-    mutation ApproveShownAgentProposal($token: String!, $digest: String!, $approvalsSeen: Int) {
+    mutation ApproveShownAgentProposal($token: String!, $digest: String!, $approvalsSeen: Int, $requiredSeen: Int, $valuesSeen: String) {
   approveAgentProposal(
     token: $token
     digest: $digest
     approvalsSeen: $approvalsSeen
+    requiredSeen: $requiredSeen
+    valuesSeen: $valuesSeen
   ) {
     token
     state
@@ -4979,9 +4983,13 @@ export const BulkChangeProposalDocument = new TypedDocumentString(`
       ambiguityThreshold
       settleDeadlineSeconds
       currentValues {
-        value
-        valueType
-        deviceCount
+        digest
+        changed
+        values {
+          value
+          valueType
+          deviceCount
+        }
       }
     }
   }

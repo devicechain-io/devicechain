@@ -45,7 +45,7 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
   const { data: proposal, current, loading, error } = useQuery(() => area === 'device-management' ? getAgentProposal(token) : getAgentProposal(area, token), [area, token, version], [area, token]);
   const snapshot = proposal?.kind === 'COMMAND_SEND' ? commandSnapshot(proposal) : null;
   const { canApprove } = useApprovalAccess();
-  const change = useChangeReview(proposal);
+  const change = useChangeReview(proposal, version);
   // Decide only what this person may decide: a command with a verified snapshot and command:write,
   // an alarm only as an approver, a change only beside its plan. Otherwise the page is read-only, never an offer the server refuses.
   const decision = command ? (snapshot && hasAuthority(claims, 'command:write') ? current : undefined) : ((change ? change.decidable : canApprove) ? current : undefined);
@@ -53,12 +53,12 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
   // it (SELF_APPROVAL), so the button is disabled here with the reason shown.
   const selfApproval = !!proposal && proposal.proposerPrincipal === claims?.username && proposal.impact !== 'NORMAL';
   const expired = useExpired(proposal?.expiresAt);
-  const { act, busy, canAct: ready, stepUp, rejecting, setRejecting, note, setNote, noteTooLong, info, mutationError } = useProposalDecision(area, token, decision, reload);
+  const { act, busy, canAct: ready, stepUp, rejecting, setRejecting, note, setNote, noteTooLong, info, mutationError } = useProposalDecision(area, token, decision, reload, change?.valuesSeen);
   const canAct = ready && (!command || snapshot !== null) && !expired;
   if (!proposal) return <PageShell title={t('detailTitle')}>{loading ? <LoadingState description={t('loading')} /> : <ErrorState description={error!} />}</PageShell>;
   return <PageShell title={t('detailTitle')} titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>}
     description={token} action={<>
-      <Button disabled={!canAct || selfApproval} disabledReason={selfApproval ? t('selfApprovalNotAllowed') : null} onClick={() => void act(true)}>{t('approve')}</Button>
+      <Button disabled={!canAct || selfApproval || change?.valuesChanged} disabledReason={selfApproval ? t('selfApprovalNotAllowed') : null} onClick={() => void act(true)}>{t('approve')}</Button>
       <Button variant="destructive" disabled={!canAct} onClick={() => setRejecting(true)}>{t('reject')}</Button>
     </>}>
     <div className="space-y-4">

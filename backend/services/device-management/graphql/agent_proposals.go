@@ -283,12 +283,15 @@ func (r *SchemaResolver) ApproveAgentProposal(ctx context.Context, args struct {
 	Digest        string
 	ApprovalsSeen *int32
 	RequiredSeen  *int32
+	ValuesSeen    *string
 }) (*AgentProposalResolver, error) {
 	approver, err := r.authorizeDecision(ctx, args.Token)
 	if err != nil {
 		return nil, err
 	}
-	p, err := r.GetApi(ctx).ApproveAgentProposal(ctx, approver.Shown(args.ApprovalsSeen, args.RequiredSeen), args.Token, args.Digest)
+	approver = approver.Shown(args.ApprovalsSeen, args.RequiredSeen)
+	approver.ValuesSeen = args.ValuesSeen
+	p, err := r.GetApi(ctx).ApproveAgentProposal(ctx, approver, args.Token, args.Digest)
 	if err != nil {
 		return nil, err
 	}

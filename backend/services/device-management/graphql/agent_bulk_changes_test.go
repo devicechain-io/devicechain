@@ -59,7 +59,8 @@ func TestBulkProposalDoors(t *testing.T) {
 		Token, Digest string
 		ApprovalsSeen *int32
 		RequiredSeen  *int32
-	}{token, *out.Digest(agent), nil, nil}
+		ValuesSeen    *string
+	}{token, *out.Digest(agent), nil, nil, nil}
 	for _, one := range []auth.Authority{auth.AlarmWrite, auth.FleetOperate, auth.DeviceWrite} {
 		person.Authorities = []string{string(one)}
 		_, err = r.ApproveAgentProposal(auth.WithClaims(ctx, person), args)
@@ -130,7 +131,7 @@ func TestAProposalOnlyAgentReadsNothingThroughItsProposal(t *testing.T) {
 	require.Contains(t, payload, "valuesDigest")
 	held, err := change.CurrentValues(agent)
 	require.NoError(t, err, "control: device:read is what reading them takes")
-	require.Len(t, held, 1)
+	require.Len(t, held.Values(), 1)
 
 	api.AgentDecider = refusingDecider{}
 	for _, devices := range [][]string{{"d1"}, {"nope"}} {

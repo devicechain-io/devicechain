@@ -66,8 +66,8 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#ApproveShownAgentProposal": {
 		Probe:  "frontend/apps/console/src/lib/api/agent-proposals.ts",
-		Symbol: "APPROVALS_SEEN_UNSERVED",
-		Why:    "An older pod does not take approvalsSeen and refuses the document before it decides anything. approveDeviceProposal recognises exactly that refusal and sends ApproveAgentProposal, as the previous console does.",
+		Symbol: "SHOWN_UNSERVED",
+		Why:    "An older pod does not take what the page showed and refuses the document before it decides anything. approveDeviceProposal recognises exactly that refusal and sends ApproveAgentProposal, as the previous console does.",
 	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#BulkChangeProposal": {
 		Probe:  "frontend/apps/console/src/lib/api/change-proposals.ts",
