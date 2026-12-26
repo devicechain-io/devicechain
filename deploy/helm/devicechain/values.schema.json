@@ -463,6 +463,35 @@
             "lagCredit"
           ],
           "description": "How event-sources meters a message against its tenant's ingest ceiling. legacy is the gate as it has always run. lagCredit meters fresh traffic at pod time with a measured reader-lag credit, so a short platform stall cannot shed a tenant that stayed within its ceiling, measured per replica from the broker's own delivery metadata. Rendered as the EVENT_SOURCES_INGEST_METERING environment variable, not as an instance configuration key."
+        },
+        "deviceHttps": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Preview. An HTTPS address on which a device authenticates with its client certificate. Off while secretName is empty.",
+          "properties": {
+            "secretName": {
+              "type": "string",
+              "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$",
+              "maxLength": 253,
+              "description": "A kubernetes.io/tls Secret in the instance's namespace, holding the certificate devices verify this address by. Setting it opens the address."
+            },
+            "loadBalancer": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Settings of the LoadBalancer Service.",
+              "properties": {
+                "annotations": {
+                  "type": "object",
+                  "description": "Annotations on the LoadBalancer Service (cloud-specific, for example an internal balancer)."
+                },
+                "sourceRanges": {
+                  "type": "array",
+                  "items": { "type": "string" },
+                  "description": "CIDRs allowed to reach the balancer. Empty allows any source."
+                }
+              }
+            }
+          }
         }
       },
       "description": "Settings that belong to the event-sources area alone."

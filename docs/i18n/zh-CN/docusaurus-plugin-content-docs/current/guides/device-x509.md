@@ -10,7 +10,7 @@ title: 使用证书连接设备
 平台如何决定信任一张证书，以及这种信任到哪里为止，见[证书身份](../concepts/device-certificates.md)。在围绕它规划设备群之前，请先阅读其中的[限制](../concepts/device-certificates.md#not-supported)：CRL 由你上传或从你配置的地址获取，从不使用证书内的地址，OCSP 是按信任锚配置的可选检查且默认关闭，带名称约束的 CA 会被拒绝。
 
 :::note 状态
-在平台消息代理上的 MQTT 中可用。HTTP 和 LwM2M 不接受客户端证书。
+在平台消息代理上的 MQTT 中可用，也可用于[通过 HTTPS](#https) 发送事件（预览）。LwM2M 不接受客户端证书。
 :::
 
 ## 你需要什么 {#what-you-need}
@@ -262,6 +262,44 @@ RSA 密钥使用 SHA-256 和 PKCS #1 v1.5 签名，ECDSA 密钥使用 SHA-256 �
 - **缺少签名或签名错误**会被拒绝，并计为 `jit_certificate_key_change_refused`。不会写入任何数据。
 - **之后撤销旧证书也会停用新证书**，因为持有旧密钥的人也可能发起更换。旧证书本来就已不可用，因此只有在要停用该设备时才撤销它。
 
+## 通过 HTTPS 发送事件（预览） {#https}
+
+证书已注册的设备也可以用该证书通过 HTTPS 发送事件，请求体中无需令牌。此地址默认关闭，并且与实例平常的 Web 地址分开，因为平台必须自己终止 TLS 连接，才能看到设备证明其持有密钥。平台从不读取代理在请求头中转述的证书。
+
+要开启它，请在实例的命名空间中创建一个 `kubernetes.io/tls` Secret，其中包含设备信任的服务器证书，并在[调优覆盖文件](../deployment/tuning-an-instance.md)中写上它的名称：
+
+```yaml
+eventSources:
+  deviceHttps:
+    secretName: device-https-tls
+    loadBalancer:
+      sourceRanges:
+        - 203.0.113.0/24
+```
+
+这会创建 `event-sources-device-https` Service，即端口 443 上的负载均衡器。`sourceRanges` 为空时允许任何来源地址。Secret 续期后无需重启即可生效。必须等该版本完成滚动部署后，设备才能使用此地址。
+
+```bash
+curl --cert device.crt --key device.key \
+  -H 'Content-Type: application/json' \
+  -d '{"device":"sensor-001","eventType":"Measurement","payload":{"entries":[{"measurements":{"temperature":"21.5"}}]}}' \
+  https://devices.example.com/{instanceId}/{tenant}/events
+```
+
+请求体必须写明设备，并且证书必须正好注册给该设备。信任锚、证书链、撤销和 OCSP 的检查与 MQTT 相同。
+
+| 响应 | 含义 |
+| --- | --- |
+| `202` | 已接受。 |
+| `400` | 请求体没有写明设备，或带有凭据。在这里证书是唯一的凭据。 |
+| `401` | 该证书不能认证此设备。响应不说明原因。 |
+| `429` | 租户超出其摄取上限。请稍后重试。 |
+| `503` | 无法检查证书，或摄取正在施加背压。请在 `Retry-After` 给出的时间后重试。 |
+
+- 已撤销或已禁用的证书会在大约 10 秒后被拒绝，即使连接一直保持打开。
+- 设备不能通过 HTTPS 注册自己或续期证书。请通过 MQTT 完成这两项操作，或先固定证书。续期后，请先用新证书通过 MQTT 连接一次：在此之前 HTTPS 会拒绝它。
+- 这里只提供 `/events`。命令轮询和原始负载仍使用平常的地址以及令牌或基本凭据。
+
 ## 从 C# SDK 连接 {#csharp-sdk}
 
 C# SDK（`DeviceChain.Sdk`，以及基于它的 Unity 包）会在 TLS 握手中出示客户端证书。加载证书及其密钥，把证书交给会话，并让信任指向你的实例 CA：
@@ -303,6 +341,6 @@ await session.StartAsync(handler, cancellationToken);
 - **吊销列表由你提供；OCSP 是可选的，且有限制。** 把 CA 的吊销列表上传到信任锚，[配置获取地址](../concepts/device-certificates.md#crl-fetch)，或按指纹撤销某张证书；每种方式都会从其下一次连接起拒绝它，并结束它所影响的打开的会话（请查看结果中的 `sessionsEnded`）。撤销 CA 会让该信任锚下的所有设备重新连接。要在不撤销证书的情况下停用一台设备，请禁用它的凭据（或该设备，或信任锚）。信任锚也可以在连接时询问证书的 OCSP 响应方（`ocspMode` 为 `ENFORCE_KNOWN` 或 `REQUIRE_CURRENT`；默认为 `OFF`，实例开关 `deviceManagement.callout.ocsp.enabled` 在运营方打开之前保持关闭）。已撤销的响应会拒绝该次连接，但目前还不会结束已打开的会话或更新吊销存储，也没有后台刷新。见[撤销](../concepts/device-certificates.md#revocation)。
 - **带名称约束的 CA 会被拒绝。** 信任锚是身份的边界。
 - **重置后重新采用。** 使用固定证书恢复访问。
-- **HTTP 或 LwM2M 上没有证书认证。**
+- **HTTPS 上没有注册、续期或命令，LwM2M 上没有证书认证。**
 
 原因见[概念页](../concepts/device-certificates.md#not-supported)。消息代理一侧的内容，包括升级现有实例时会发生什么变化，见[证书认证](../deployment/device-certificates.md)。

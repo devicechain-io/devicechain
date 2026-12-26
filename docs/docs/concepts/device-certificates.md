@@ -9,7 +9,7 @@ A device can prove who it is with a **client certificate** instead of a token or
 This page explains how the platform decides to trust a certificate, and where that trust stops. To set it up, follow [Connecting with a certificate](../guides/device-x509.md); the console side is in [Provisioning and trust anchors](../user-guide/provisioning-and-trust-anchors.md). To run the broker and watch it, see [Certificate authentication](../deployment/device-certificates.md).
 
 :::note Status
-Available over **MQTT on the platform broker**. HTTP ingest and LwM2M do not accept client certificates. The C# SDK presents client certificates with RSA and ECDSA keys. See [what is not supported](#not-supported).
+Available over **MQTT on the platform broker**. Events can also be sent [over HTTPS](../guides/device-x509.md#https) with one (Preview). LwM2M does not accept client certificates. The C# SDK presents client certificates with RSA and ECDSA keys. See [what is not supported](#not-supported).
 :::
 
 ## The trust anchor is the identity boundary {#trust-anchor}
@@ -154,6 +154,6 @@ trust and revocation checks.
 - **CRL distribution points, and OCSP that ends sessions.** A CRL is fetched only from an [address you configure](#crl-fetch), never from the one inside a certificate. An OCSP check at connect exists, per anchor and off by default, but a revoked answer does not yet end live sessions or update the revocation store, and there is no background refresh. See [Revocation](#revocation).
 - **Presenting a different certificate outside renewal.** A device with a certificate pin can receive `ALREADY_PROVISIONED` if the new leaf fails the [in-place renewal requirements](../guides/device-x509.md#renewal). Pre-pin a new certificate before the old one expires, or use [certificate reset](#certificate-reset-and-recovery) to authorize re-enrollment.
 - **Ed25519 keys in the C# SDK.** The SDK presents a client certificate, but .NET has no Ed25519, so it cannot present one that uses that key type.
-- **HTTP ingest and LwM2M.** Neither authenticates with a client certificate. HTTP devices use a token or basic credential, and LwM2M devices use pre-shared keys. A certificate presented on MQTT with any username other than `{tenant}:@x509` is ignored, and the connect is judged on its token or password as before.
+- **LwM2M, and everything but events over HTTPS.** LwM2M devices use pre-shared keys. Over HTTPS a certificate authenticates [events](../guides/device-x509.md#https) only: a device does not register, renew or receive commands there. A certificate presented on MQTT with any username other than `{tenant}:@x509` is ignored, and the connect is judged on its token or password as before.
 - **Other brokers.** Only the platform's own broker authenticates by certificate. A device connecting through an operator-owned external broker is not covered.
 - **Certificates issued by the platform.** You bring your own CA and your own certificates.

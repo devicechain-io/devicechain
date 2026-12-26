@@ -100,6 +100,12 @@ func TestEveryListenerIsInTheInventory(t *testing.T) {
 			},
 			want: "dc-nats-mqtt-lb/mqtts",
 		},
+		"the HTTPS device address": {
+			mutate: func(vals map[string]interface{}) {
+				setValue(vals, "eventSources.deviceHttps.secretName", "device-https-tls")
+			},
+			want: "event-sources-device-https/device-https",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			vals := helmValues(boundState(t))

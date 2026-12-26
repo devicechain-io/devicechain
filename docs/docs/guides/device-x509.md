@@ -10,7 +10,7 @@ A device can authenticate to the platform broker with an X.509 client certificat
 How the platform decides to trust a certificate, and where that trust stops, is in [Certificate identity](../concepts/device-certificates.md). Read its [limits](../concepts/device-certificates.md#not-supported) before you plan a fleet around this: a CRL is uploaded or fetched from an address you configure, never from the one inside a certificate, OCSP is an optional per-anchor check that is off by default, name-constrained CAs are refused.
 
 :::note Status
-Available over MQTT on the platform broker. HTTP ingest and LwM2M do not accept client certificates.
+Available over MQTT on the platform broker, and for sending events [over HTTPS](#https) (Preview). LwM2M does not accept client certificates.
 :::
 
 ## What you need {#what-you-need}
@@ -264,6 +264,44 @@ RSA keys sign with SHA-256 and PKCS #1 v1.5, ECDSA keys with SHA-256, and Ed2551
 - **A missing or wrong signature** is refused and counted as `jit_certificate_key_change_refused`. Nothing is written.
 - **Revoking the old certificate afterwards also withdraws the new one**, because whoever held the old key could have asked for the change. The old certificate is already unusable, so revoke it only when you mean to stop the device.
 
+## Send events over HTTPS (Preview) {#https}
+
+A device that already has its certificate registered can also post events over HTTPS with it, and no token in the body. This address is off by default and separate from the instance's ordinary web address, because the platform must end the TLS connection itself to see the device prove that it holds the key. A certificate that a proxy reports in a header is never read.
+
+To open it, create a `kubernetes.io/tls` Secret in the instance's namespace with a server certificate your devices trust, and name it in the [tuning overlay](../deployment/tuning-an-instance.md):
+
+```yaml
+eventSources:
+  deviceHttps:
+    secretName: device-https-tls
+    loadBalancer:
+      sourceRanges:
+        - 203.0.113.0/24
+```
+
+This creates the `event-sources-device-https` Service, a load balancer on port 443. An empty `sourceRanges` allows every source address. A renewed Secret is picked up without a restart. The release must have finished rolling out before devices use the address.
+
+```bash
+curl --cert device.crt --key device.key \
+  -H 'Content-Type: application/json' \
+  -d '{"device":"sensor-001","eventType":"Measurement","payload":{"entries":[{"measurements":{"temperature":"21.5"}}]}}' \
+  https://devices.example.com/{instanceId}/{tenant}/events
+```
+
+The body must name the device, and the certificate must be registered to exactly that device. The trust anchor, the chain, revocation and OCSP are checked as for MQTT.
+
+| Answer | Meaning |
+| --- | --- |
+| `202` | Accepted. |
+| `400` | The body names no device, or carries a credential. The certificate is the only credential here. |
+| `401` | The certificate does not authenticate this device. The answer does not say why. |
+| `429` | The tenant is over its ingest ceiling. Retry later. |
+| `503` | The certificate could not be checked, or ingest is applying backpressure. Retry after the time in `Retry-After`. |
+
+- A certificate that is revoked or disabled is refused after about 10 seconds, also on a connection that stays open.
+- A device does not register itself or renew its certificate over HTTPS. Do both over MQTT, or pin the certificate first. After a renewal, connect once over MQTT with the new certificate: until then HTTPS refuses it.
+- Only `/events` is served here. Command polling and raw payloads stay on the ordinary address with a token or basic credential.
+
 ## Connect from the C# SDK {#csharp-sdk}
 
 The C# SDK (`DeviceChain.Sdk`, and the Unity package built on it) presents a client certificate in the TLS handshake. Load the certificate and its key, give the session the certificate, and point the trust at your instance CA:
@@ -305,6 +343,6 @@ The simulator plays certificate devices: `dc-simulator --x509` mints a throwaway
 - **Revocation lists come from you; OCSP is optional and limited.** Upload a CA's revocation list to the trust anchor, [configure an address to fetch it from](../concepts/device-certificates.md#crl-fetch), or revoke a certificate by fingerprint; each refuses it from its next connect and also ends the open sessions it affects (check `sessionsEnded` in the result). A CA-level revocation reconnects every device under the anchor. To stop one device without revoking a certificate, disable its credential (or the device, or the anchor). An anchor can also ask the certificate's OCSP responder at connect (`ocspMode` of `ENFORCE_KNOWN` or `REQUIRE_CURRENT`; the default is `OFF`, and the instance switch `deviceManagement.callout.ocsp.enabled` is off until an operator turns it on). A revoked answer refuses that connect, but it does not yet end live sessions or update the revocation store, and there is no background refresh. See [Revocation](../concepts/device-certificates.md#revocation).
 - **A name-constrained CA is refused.** The trust anchor is the identity boundary.
 - **Adoption after reset.** Use a pinned certificate to restore certificate access.
-- **No certificates over HTTP or LwM2M.**
+- **No registration, renewal or commands over HTTPS, and no certificates over LwM2M.**
 
 The [concept page](../concepts/device-certificates.md#not-supported) says why. For the broker side, including what changes when you upgrade an existing instance, see [Certificate authentication](../deployment/device-certificates.md).
