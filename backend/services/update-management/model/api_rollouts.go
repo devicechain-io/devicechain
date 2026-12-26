@@ -652,7 +652,8 @@ func (api *Api) resumeRollout(ctx context.Context, token string, failureThreshol
 	return api.RolloutByToken(ctx, token)
 }
 
-// AbortRollout ends a rollout for good. Devices not yet dispatched are CANCELLED; devices already
+// AbortRollout ends a rollout for good. Devices not yet dispatched are CANCELLED, and so is an update
+// that waits for a maintenance window and that its device has not answered; devices already
 // working on the update are LEFT TO FINISH, and the progress keeps reporting them, because the
 // platform cannot claim to have stopped an installer it did not stop. Cancel any one of them with
 // cancelUpdate. Aborting an ABORTED rollout is a no-op; a COMPLETED one cannot be aborted.
@@ -667,6 +668,9 @@ func (api *Api) AbortRollout(ctx context.Context, token string) (*UpdateRolloutV
 		}
 		if err := tx.Model(&UpdateRolloutTarget{}).Where("rollout_id = ? AND status = ?", r.ID, TargetPending).
 			Updates(map[string]any{"status": TargetCancelled, "updated_at": api.now()}).Error; err != nil {
+			return nil, err
+		}
+		if err := api.cancelUnanswered(tx, r.ID); err != nil {
 			return nil, err
 		}
 		api.rolloutTargetAfter.Delete(r.ID)
@@ -1200,7 +1204,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 			default:
 				res.Dispatched++
 				slots--
-				if v != nil {
+				if v != nil && !v.Assignment.WindowDueAt.Valid {
 					toPublish = append(toPublish, v)
 				}
 			}
@@ -1224,7 +1228,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 		api.rolloutTargetAfter.Delete(id)
 	}
 	for _, v := range toPublish {
-		api.publishCurrentAssignment(ctx, v, scope)
+		_ = api.publishCurrentAssignment(ctx, v, scope) // logged; a device not told asks when it connects
 	}
 	if lookupErr != nil {
 		return res, lookupErr
@@ -1305,7 +1309,7 @@ func (api *Api) dispatchOne(ctx context.Context, tx *gorm.DB, artifact *Artifact
 			return err
 		}
 		if assignmentID == 0 {
-			v, err := api.assignInTx(ctx, sp, c.target.DeviceToken, artifact, c.facts, assignmentReuseCurrent)
+			v, err := api.assignInTx(ctx, sp, c.target.DeviceToken, artifact, c.facts, assignmentReuseCurrent, c.window)
 			if err != nil {
 				return err
 			}

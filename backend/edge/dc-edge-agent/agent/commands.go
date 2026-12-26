@@ -37,6 +37,7 @@ import (
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
 	"github.com/devicechain-io/dc-edge-agent/config"
@@ -48,6 +49,7 @@ const (
 	cmdInboxStream      = "edge-command-inbox"
 	cmdResponsesStream  = "edge-command-responses"
 	cmdLedgerBucket     = "edge-command-ledger"
+	ledgerStoreKey      = "dc-edge-store"
 	cmdInboxDurable     = "edge-cmd-delivery"
 	cmdResponsesDurable = "edge-cmd-responses"
 
@@ -182,7 +184,9 @@ type ledgerEntry struct {
 
 // commandPlane is the downlink's state, present only when commands.enabled.
 type commandPlane struct {
-	kv      nats.KeyValue
+	kv nats.KeyValue
+	// storeID was made with the ledger and is kept in it, so it is lost exactly when the ledger is.
+	storeID string
 	adapter ChildAdapter
 	inbox   *nats.Subscription
 	resp    *nats.Subscription
@@ -274,6 +278,21 @@ func (a *Agent) ensureCommandPlane(js nats.JetStreamContext) error {
 		}
 		if _, err := js.CreateKeyValue(kvCfg); err != nil {
 			return fmt.Errorf("create ledger: %w", err)
+		}
+	}
+	// The store's name lives in the ledger's own stream, so it is lost exactly when the ledger is.
+	info, err := js.StreamInfo("KV_" + cmdLedgerBucket)
+	if err != nil {
+		return fmt.Errorf("read ledger: %w", err)
+	}
+	if a.cmd.storeID = info.Config.Metadata[ledgerStoreKey]; a.cmd.storeID == "" {
+		a.cmd.storeID = uuid.NewString()
+		if info.Config.Metadata == nil {
+			info.Config.Metadata = map[string]string{}
+		}
+		info.Config.Metadata[ledgerStoreKey] = a.cmd.storeID
+		if _, err := js.UpdateStream(&info.Config); err != nil {
+			return fmt.Errorf("name the ledger: %w", err)
 		}
 	}
 	return nil

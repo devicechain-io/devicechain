@@ -100,7 +100,12 @@ func (f operationFixture) bob() {
 
 func (f operationFixture) approved(t *testing.T) Operation {
 	t.Helper()
-	op := f.do(t, http.MethodPost, "/operations", map[string]string{"requestId": "request-one", "action": "Upgrade", "release": "v1.17.0"}, http.StatusOK)
+	return f.approvedAs(t, "request-one")
+}
+
+func (f operationFixture) approvedAs(t *testing.T, id string) Operation {
+	t.Helper()
+	op := f.do(t, http.MethodPost, "/operations", map[string]string{"requestId": id, "action": "Upgrade", "release": "v1.17.0"}, http.StatusOK)
 	f.bob()
 	previewRequest(t, f.h, http.MethodPost, f.base+"/operations/"+op.ID+"/approvals", map[string]string{"digest": op.Approval.Digest}, http.StatusOK)
 	return f.do(t, http.MethodGet, "/operations/"+op.ID, nil, http.StatusOK)
@@ -209,6 +214,7 @@ func TestFleetPGChangeAfterAFailedRun(t *testing.T) {
 	f := newOperationFixture(t)
 	ctx := t.Context()
 	require.NoError(t, f.delivery.Run(ctx))
+	requester := *f.actor
 	op := f.approved(t)
 	require.NoError(t, f.delivery.Run(ctx))
 	require.NoError(t, f.db.Exec(`UPDATE provider_instances SET status = jsonb_set(status::jsonb, '{conditions}', '[]')`).Error)
@@ -223,6 +229,16 @@ func TestFleetPGChangeAfterAFailedRun(t *testing.T) {
 	require.NoError(t, f.delivery.Run(ctx))
 	require.Equal(t, "FAILED", f.do(t, http.MethodGet, "/operations/"+op.ID, nil, http.StatusOK).State)
 	require.Empty(t, problems())
+
+	f.kube.instance.Status.Conditions, f.kube.object = nil, nil
+	*f.actor = requester
+	again := f.approvedAs(t, "request-again")
+	require.NoError(t, f.delivery.Run(ctx))
+	require.Equal(t, 2, f.kube.creates, "it is also sent")
+	f.kube.object.Status = api.InstanceOperationStatus{Phase: api.OperationFailed, Reason: "Interrupted",
+		ObservedGeneration: 1, ExecutorProtocolVersion: api.ExecutorProtocolVersion}
+	require.NoError(t, f.delivery.Run(ctx))
+	require.Equal(t, "FAILED", f.do(t, http.MethodGet, "/operations/"+again.ID, nil, http.StatusOK).State)
 	require.NoError(t, f.db.Exec("UPDATE provider_instance_operation_deliveries SET phase = 'Refused'").Error)
 	require.Equal(t, []Problem{{Code: "InstanceNotReady"}}, problems(), "a refused change touched nothing")
 }

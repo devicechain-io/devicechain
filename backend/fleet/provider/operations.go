@@ -196,8 +196,15 @@ func (o *operations) preflight(ctx context.Context, project, id string, change c
 	if err != nil {
 		return Preflight{}, nil, err
 	}
-	active, unfinished, err := o.inFlight(ctx, project, id)
+	active, err := o.active(ctx, project, id)
 	if err != nil {
+		return Preflight{}, nil, err
+	}
+	var unfinished bool
+	if err := o.journal.Within(ctx, project, func(tx *gorm.DB) (err error) {
+		unfinished, err = unfinishedRun(tx, project, id)
+		return err
+	}); err != nil {
 		return Preflight{}, nil, err
 	}
 	out, body := o.check(record, managed, facts, active, unfinished, change)
@@ -327,32 +334,22 @@ func semver(release string) *version.Version {
 	return v
 }
 
-// inFlight says whether instance has a change under way, and whether its last run failed after it
-// had started. Such a run may have left the instance not ready, which only another change repairs.
-func (o *operations) inFlight(ctx context.Context, project, instance string) (active, unfinished bool, err error) {
+// active reports whether the instance has a change that is not over. One whose wait for approval
+// ended is over, whether or not that is recorded yet.
+func (o *operations) active(ctx context.Context, project, instance string) (bool, error) {
 	ops, err := o.journal.List(ctx, project, instance, maxOperations)
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
-	sent, err := o.deliveries(ctx, ops)
-	if err != nil {
-		return false, false, err
-	}
-	last := opjournal.State("") // of the newest change that a runner started and that has ended
 	for _, op := range ops {
-		switch op.State {
-		case opjournal.StateRequested, opjournal.StateApproved, opjournal.StateDispatched:
-			active = active || !o.overdue(op)
-		case opjournal.StateSucceeded, opjournal.StateFailed:
-			switch api.OperationPhase(sent[op.ID].Phase) {
-			case api.OperationRunning, api.OperationSucceeded, api.OperationFailed:
-				if last == "" {
-					last = op.State
-				}
-			}
+		if o.overdue(op) {
+			continue
+		}
+		if op.State == opjournal.StateRequested || op.State == opjournal.StateApproved || op.State == opjournal.StateDispatched {
+			return true, nil
 		}
 	}
-	return active, last == opjournal.StateFailed, nil
+	return false, nil
 }
 
 func (o *operations) overdue(op opjournal.Operation) bool {
