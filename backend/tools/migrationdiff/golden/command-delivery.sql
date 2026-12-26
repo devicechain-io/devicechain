@@ -48,6 +48,8 @@ ALTER TABLE ONLY "command-delivery".agent_proposals ALTER COLUMN id SET DEFAULT 
 ALTER TABLE ONLY "command-delivery".audit_events
  ADD CONSTRAINT audit_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".audit_events ALTER COLUMN id SET DEFAULT nextval('"command-delivery".audit_events_id_seq'::regclass);
+ALTER TABLE ONLY "command-delivery".bulk_command_receipts
+ ADD CONSTRAINT bulk_command_receipts_pkey PRIMARY KEY (tenant_id, source_instance, operation_id, line_id);
 ALTER TABLE ONLY "command-delivery".campaign_cycles
  ADD CONSTRAINT campaign_cycles_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".campaign_cycles ALTER COLUMN id SET DEFAULT nextval('"command-delivery".campaign_cycles_id_seq'::regclass);
@@ -777,6 +779,18 @@ CREATE TABLE "command-delivery".audit_events (
  session_id text,
  on_behalf_of text,
  proposal text
+);
+CREATE TABLE "command-delivery".bulk_command_receipts (
+ tenant_id character varying(128) NOT NULL,
+ source_instance character varying(128) NOT NULL,
+ operation_id bigint NOT NULL,
+ line_id bigint NOT NULL,
+ request_digest character varying(64) NOT NULL,
+ device_token character varying(128) NOT NULL,
+ command_token character varying(128) NOT NULL,
+ refusal_code character varying(64) NOT NULL,
+ refusal_detail text NOT NULL,
+ created_at timestamp with time zone NOT NULL
 );
 CREATE TABLE "command-delivery".campaign_cycles (
  id bigint NOT NULL,

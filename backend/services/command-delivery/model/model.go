@@ -401,6 +401,8 @@ type CommandCreateRequest struct {
 	Cause      *CommandCauseInput
 	SourceUnit *CommandSourceUnitInput
 	reissue    *commandReissue
+	// handoff is set only for a line of a bulk change; see DecideBulkCommand.
+	handoff *bulkCommandHandoff
 }
 
 // CommandSourceUnitInput carries the decimal row ID and generation frozen by DETECT.

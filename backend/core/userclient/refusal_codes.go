@@ -54,6 +54,7 @@ var knownRefusalCodes = map[string]bool{
 	"CAUSE_INVALID":                                    true,
 	"CEILING_EXCEEDED":                                 true,
 	"CERTIFICATE_RENEWAL_OCSP_UNSUPPORTED":             true,
+	"CHANGE_ABORTED":                                   true,
 	"CLAIMS_UNCONFIRMED":                               true,
 	"CLAIM_UNKNOWN":                                    true,
 	"COMMAND_DESTRUCTIVE_REFUSED":                      true,

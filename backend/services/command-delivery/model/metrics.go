@@ -104,6 +104,7 @@ var metricSafeCodes = map[RejectionCode]struct{}{
 	RejectCampaignFieldInvalid:        {},
 	RejectCauseInvalid:                {},
 	RejectDeviceReplaced:              {},
+	RejectChangeAborted:               {},
 
 	// Relayed from device-management's enqueue gate. Listed for the label only; this
 	// is not a mirror of that service's enum and must not be treated as one.

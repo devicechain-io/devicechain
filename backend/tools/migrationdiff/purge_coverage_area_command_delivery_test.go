@@ -20,6 +20,7 @@ var purgeCoverageCommandDelivery = purgeCoverageArea{
 		{"command-delivery.control_activation_releases", `"command-delivery".control_activation_releases`, "tenant_id = ?", 1},
 		{"command-delivery.tenant_usage_command_stripes", `"command-delivery".tenant_usage_command_stripes`, "tenant_id = ?", 1},
 		{"command-delivery.tenant_usage_commands", `"command-delivery".tenant_usage_commands`, "tenant_id = ?", 1},
+		{"command-delivery.bulk_command_receipts", `"command-delivery".bulk_command_receipts`, "tenant_id = ?", 1},
 		{"command-delivery.command_units", `"command-delivery".command_units`, "tenant_id = ?", 1},
 		{"command-delivery.control_http_pull_exclusions", `"command-delivery".control_http_pull_exclusions`, "tenant_id = ?", 1},
 	},
