@@ -63,12 +63,12 @@
     "staleBinding": "Die Instanz oder ihre Registrierung hat sich geändert oder ist veraltet. Prüfen Sie den aktuellen Bestand.",
     "catalog": "Der Versionskatalog für diese Instanz ist nicht verfügbar.",
     "declaration": "Der Anbieter konnte die Instanzkonfiguration nicht auflösen.",
-    "issuer": "Der externe Anbieter hat die Anmeldung abgelehnt ({{code}}). Bitte die Administration, die Clientregistrierung zu prüfen.",
+    "issuer": "Der externe Anbieter hat die Anmeldung abgelehnt ({{code}}). Bitten Sie Ihre Administration, die Clientregistrierung zu prüfen.",
     "disabled": "Diese Version kann keine Instanzvorgänge ausführen.",
     "unavailable": "Anbieterdaten konnten nicht geladen werden. Versuchen Sie es später erneut.",
     "invalidId": "Geben Sie eine gültige Projekt- oder Instanz-ID ein.",
     "signIn": "Die Anmeldung ist fehlgeschlagen. Versuchen Sie es mit Ihrem Anbieterkonto erneut. Falls das Problem weiterhin besteht, wenden Sie sich an Ihre Administration.",
-    "candidate": "Diese Vorabversion kann die endgültige Version oder einen anderen Kandidaten nicht auflösen. Verwenden Sie einen Anbieter mit dem passenden Katalog."
+    "candidate": "Diese Vorabversion kann weder die endgültige Version noch einen anderen Kandidaten auflösen. Verwenden Sie einen Anbieter mit exakt demselben Katalog."
   },
   "signIn": "Mit DeviceChain anmelden",
   "signOut": "Abmelden",
@@ -95,7 +95,7 @@
     "requestHelp": "Die Instanz läuft mit {{release}}. Eine Änderung muss genehmigt werden und wird auf der Instanz zuerst geprobt.",
     "kind": "Änderung",
     "kinds": {
-      "upgrade": "Aktualisieren",
+      "upgrade": "Upgrade durchführen",
       "enable": "Bereich aktivieren",
       "disable": "Bereich deaktivieren"
     },
@@ -124,18 +124,18 @@
       "UNKNOWN": "Ergebnis unbekannt",
       "REFUSED": "Abgelehnt",
       "EXPIRED": "Abgelaufen",
-      "CANCELLED": "Abgebrochen"
+      "CANCELLED": "Zurückgezogen"
     },
     "requestedBy": "Angefordert von",
     "requestedAt": "Angefordert am",
     "updatedAt": "Letzte Meldung",
-    "expiresAt": "Genehmigung endet am",
+    "expiresAt": "Frist für die Genehmigung endet am",
     "step": "Aktueller Schritt",
     "reason": "Grund",
     "message": "Meldung",
     "approve": "Genehmigen",
     "approveHelp": "Ihre Genehmigung startet diese Änderung. Sie gilt nur für genau diese Anforderung.",
-    "approveOwn": "Dies ist Ihre eigene Anforderung. Sie können sie nur genehmigen, wenn es hier sonst niemand kann, nach {{time}} und durch Eingabe von: {{phrase}}",
+    "approveOwn": "Dies ist Ihre eigene Anforderung. Sie dürfen sie nur genehmigen, wenn hier niemand sonst dazu berechtigt ist. Geben Sie dazu nach {{time}} Folgendes ein: {{phrase}}",
     "phrase": "Bestätigung",
     "held": "Ihre Genehmigung wurde gespeichert, aber die Änderung wurde nicht gestartet: {{detail}}",
     "cancel": "Anforderung zurückziehen",
@@ -146,7 +146,7 @@
     "keep": "Weiter verfolgen",
     "signInAgain": "Erneut anmelden",
     "refused": {
-      "StepUpRequired": "Eine Genehmigung erfordert eine Anmeldung mit Einmalcode aus den letzten Minuten.",
+      "StepUpRequired": "Für die Genehmigung müssen Sie sich in den letzten Minuten mit einem Einmalcode angemeldet haben.",
       "BuiltinSignInRequired": "Änderungen erfordern ein DeviceChain-Anbieterkonto.",
       "CoolingOff": "Es ist zu früh, die eigene Anforderung zu genehmigen.",
       "PhraseMismatch": "Die Bestätigung stimmt nicht überein.",

@@ -161,7 +161,7 @@
     },
     "problems": {
       "NotManaged": "此实例未纳入管理。",
-      "StaleObservation": "提供商没有该实例的最新观测数据。",
+      "StaleObservation": "提供商没有该实例近期的观测数据。",
       "InstanceNotReady": "实例未就绪。",
       "DeliveryOff": "提供商当前未向此集群发送更改。",
       "OperationActive": "另一项更改正在进行。",
