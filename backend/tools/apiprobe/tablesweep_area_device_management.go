@@ -239,6 +239,10 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"instance sentinel. Nothing in device-management writes a tenant-scoped secret, so no tenant " +
 			"can own a row here. The table carries tenant_id only because it is core's shared " +
 			"secret-store table.",
+		"device-management.solution_receipts": "one row per solution setup, written only by stageSolutionDevices " +
+			"with the profile and device type it creates. The seed creates its profiles and types through their own " +
+			"mutations and sets up no solution. The model tests prove the write, the replay and the rollback, and " +
+			"the purge coverage gate proves the table's tenant column.",
 		"device-management.tenant_usage_inventory": "one row per tenant per SEALED UTC day: the registry " +
 			"balance at day-end, written only by sealUsageInventory " +
 			"(backend/services/device-management/internal/usageinventory/usage_inventory.go), and only by a " +

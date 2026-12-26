@@ -24,10 +24,19 @@ func TestProposalAuthorityRequiresSourceWrite(t *testing.T) {
 		{RulePropose, DeviceWrite, DeviceRead},
 		{RolloutPropose, ArtifactWrite, ArtifactTrust},
 		{AnnotationPropose, AlarmWrite, DeviceWrite},
+		{BulkChangePropose, FleetOperate, DeviceWrite},
+		{IntentPropose, IntentWrite, DeviceRead},
 	}
+	// What each needs beside its source; the source alone derives nothing.
+	also := map[Authority]Authority{BulkChangePropose: DeviceWrite, IntentPropose: DeviceRead}
 	for _, tc := range cases {
 		ceiling := []string{string(tc.prop)}
-		require.Equal(t, []string{string(tc.prop)}, DeriveProposalAuthorities([]string{string(tc.source)}, ceiling, false),
+		held := []string{string(tc.source)}
+		if need, ok := also[tc.prop]; ok {
+			require.Empty(t, DeriveProposalAuthorities(held, ceiling, false), "%s must not derive from %s alone", tc.prop, tc.source)
+			held = append(held, string(need))
+		}
+		require.Equal(t, []string{string(tc.prop)}, DeriveProposalAuthorities(held, ceiling, false),
 			"%s must derive from %s", tc.prop, tc.source)
 		require.Empty(t, DeriveProposalAuthorities([]string{string(tc.decoy)}, ceiling, false),
 			"%s must NOT derive from %s", tc.prop, tc.decoy)
@@ -53,11 +62,14 @@ func TestStarNeverCopiedIntoActToken(t *testing.T) {
 	}
 }
 
-// A scoped grant (customer or group anchors) never derives rule:propose: a profile serves devices
-// outside any scope.
+// A scoped grant (customer or group anchors) never derives rule:propose (a profile serves devices
+// outside any scope), nor the bulk-change and intent proposals (nobody scoped may start either).
 func TestScopedGrantNeverDerivesRulePropose(t *testing.T) {
 	held := []string{string(DeviceWrite), string(AlarmWrite)}
 	ceiling := []string{string(RulePropose), string(AlarmPropose)}
+	for _, p := range []Authority{BulkChangePropose, IntentPropose} {
+		require.Empty(t, DeriveProposalAuthorities([]string{string(AuthorityAll)}, []string{string(p)}, true), p)
+	}
 	require.Equal(t, []string{string(RulePropose), string(AlarmPropose)}, DeriveProposalAuthorities(held, ceiling, false))
 	require.Equal(t, []string{string(AlarmPropose)}, DeriveProposalAuthorities(held, ceiling, true))
 }

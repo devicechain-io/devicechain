@@ -67,6 +67,7 @@ ALTER SEQUENCE "device-management".profile_decoder_samples_id_seq OWNED BY "devi
 ALTER SEQUENCE "device-management".provisioning_profiles_id_seq OWNED BY "device-management".provisioning_profiles.id;
 ALTER SEQUENCE "device-management".secrets_id_seq OWNED BY "device-management".secrets.id;
 ALTER SEQUENCE "device-management".semantic_contexts_id_seq OWNED BY "device-management".semantic_contexts.id;
+ALTER SEQUENCE "device-management".solution_receipts_id_seq OWNED BY "device-management".solution_receipts.id;
 ALTER SEQUENCE "device-management".static_membership_generations_id_seq OWNED BY "device-management".static_membership_generations.id;
 ALTER TABLE "device-management".control_activation_aborts ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "device-management".control_activation_identities ENABLE ALWAYS TRIGGER dc_admit_control_writer;
@@ -478,6 +479,9 @@ ALTER TABLE ONLY "device-management".secrets ALTER COLUMN id SET DEFAULT nextval
 ALTER TABLE ONLY "device-management".semantic_contexts
  ADD CONSTRAINT semantic_contexts_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".semantic_contexts ALTER COLUMN id SET DEFAULT nextval('"device-management".semantic_contexts_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".solution_receipts
+ ADD CONSTRAINT solution_receipts_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "device-management".solution_receipts ALTER COLUMN id SET DEFAULT nextval('"device-management".solution_receipts_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".static_membership_generations
  ADD CONSTRAINT static_membership_generations_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".static_membership_generations ALTER COLUMN id SET DEFAULT nextval('"device-management".static_membership_generations_id_seq'::regclass);
@@ -2079,6 +2083,12 @@ CREATE SEQUENCE "device-management".secrets_id_seq
  NO MAXVALUE
  CACHE 1;
 CREATE SEQUENCE "device-management".semantic_contexts_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "device-management".solution_receipts_id_seq
  START WITH 1
  INCREMENT BY 1
  NO MINVALUE
@@ -3875,6 +3885,15 @@ CREATE TABLE "device-management".semantic_contexts (
  custom_prefixes jsonb NOT NULL,
  pack_versions jsonb NOT NULL
 );
+CREATE TABLE "device-management".solution_receipts (
+ id bigint NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ request_id character varying(128) NOT NULL,
+ digest character varying(80) NOT NULL,
+ profile_token character varying(128) NOT NULL,
+ device_type_token character varying(128) NOT NULL
+);
 CREATE TABLE "device-management".static_membership_generations (
  id bigint NOT NULL,
  tenant_id character varying(128) NOT NULL,
@@ -4047,5 +4066,6 @@ CREATE UNIQUE INDEX uix_provisioning_profiles_tenant_provision_key ON "device-ma
 CREATE UNIQUE INDEX uix_provisioning_profiles_tenant_token ON "device-management".provisioning_profiles USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_secrets_tenant_scope_name ON "device-management".secrets USING btree (tenant_id, scope, name) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_semantic_contexts_tenant ON "device-management".semantic_contexts USING btree (tenant_id) WHERE (deleted_at IS NULL);
+CREATE UNIQUE INDEX uix_solution_receipts_request ON "device-management".solution_receipts USING btree (tenant_id, request_id);
 CREATE UNIQUE INDEX uix_static_membership_generation ON "device-management".static_membership_generations USING btree (tenant_id, group_id, member_type, member_id);
 CREATE UNIQUE INDEX uix_unit_expected ON "device-management".unit_replacements USING btree (tenant_id, device_id, expected);
