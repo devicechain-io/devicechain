@@ -346,6 +346,8 @@ func (a *Agent) inFlightLocked() bool {
 //     the update's version and file;
 //  3. RUNNING, carrying the version compiled into THIS binary and the digest of THIS file;
 //  4. whatever an earlier link outage kept from being reported.
+//
+// On an error the caller tries again: a new slot that never confirms itself is rolled back.
 func (a *Agent) OnConnect(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -390,7 +392,8 @@ func (a *Agent) OnConnect(ctx context.Context) error {
 
 	if a.cfg.Slot != "" && evidenceOK {
 		if changed, err := boot.Confirm(a.cfg.Root, a.cfg.Slot); err != nil {
-			a.cfg.Log("could not confirm slot %s: %v", a.cfg.Slot, err)
+			// Unconfirmed, it will be rolled back, so it is not reported as running.
+			return fmt.Errorf("confirm slot %s: %w", a.cfg.Slot, err)
 		} else if changed {
 			a.cfg.Log("slot %s is healthy and confirmed", a.cfg.Slot)
 		}
