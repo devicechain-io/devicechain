@@ -12,7 +12,7 @@ import { DashboardHub, type DeviceResolver } from './hub';
 import { MEMBER_SEED_CONCURRENCY, type MemberBucketCriteria, type MemberRoster, type MemberSeed, type MemberSeedPlan } from './members';
 import { GraphQLRequestError } from '@devicechain/client';
 
-import { ANCHOR_DEVICES, BUCKETED_MEASUREMENTS, CUSTOMER_DEVICES, DECLARED_METRICS, DEVICE_NAMES } from './queries';
+import { ANCHOR_DEVICES, BUCKETED_MEASUREMENTS, CUSTOMER_DEVICES, DECLARED_METRICS, DEVICE_NAMES, METRIC_NAMES } from './queries';
 import { ANCHOR_PAGE_SIZE, createDeviceResolver } from './resolver';
 import type { DatasourceSelector, MeasurementSample } from './types';
 
@@ -555,5 +555,34 @@ describe('what ONE device declares', () => {
     expect(await typeless.declaredMetricsForDevice('d-1')).toBeNull();
     const failing = new DashboardHub({ resolver: resolver({ deviceType: async () => Promise.reject(new Error('down')) }) });
     expect(await failing.declaredMetricsForDevice('d-1')).toBeNull();
+  });
+});
+
+// What people call a device's metrics: one read per device type, and never an error to the chart.
+describe('metricNamesForDevice', () => {
+  const answers = (metricDefinitions: Array<{ metricKey: string; name: string | null }> | null) =>
+    h.gql.mockImplementation(async (_area: string, doc: unknown, vars: any) => {
+      if (doc === DEVICE_NAMES) return { devicesByToken: vars.tokens.map((token: string) => ({ token, name: null, deviceType: { token: 'tank' } })) };
+      if (doc !== METRIC_NAMES) throw new Error('unexpected query');
+      return { deviceTypesByToken: [{ token: 'tank', profile: metricDefinitions && { metricDefinitions } }] };
+    });
+
+  it('maps keys to names, leaves out a metric with none, and asks once per type', async () => {
+    answers([{ metricKey: 'fuel', name: 'Fuel level' }, { metricKey: 'rpm', name: null }, { metricKey: 'oil', name: '  ' }]);
+    const hub = newHub();
+    const [one, two] = await Promise.all(['d-1', 'd-2'].map((t) => hub.metricNamesForDevice(t)));
+    expect([...one]).toEqual([['fuel', 'Fuel level']]);
+    expect(two).toBe(one);
+    expect(countOf(METRIC_NAMES)).toBe(1);
+  });
+
+  it('is empty with no profile or a refused read, and asks again after a failure', async () => {
+    answers(null);
+    expect((await newHub().metricNamesForDevice('d-1')).size).toBe(0);
+    h.gql.mockRejectedValue({ forbidden: true });
+    const hub = newHub();
+    expect((await hub.metricNamesForDevice('d-1')).size).toBe(0);
+    answers([{ metricKey: 'fuel', name: 'Fuel level' }]);
+    expect((await hub.metricNamesForDevice('d-1')).get('fuel')).toBe('Fuel level');
   });
 });
