@@ -40,6 +40,35 @@ type ApprovedImage struct {
 	Digest string `json:"digest"`
 }
 
+// The lease a runner (dcctl executor run) holds in the executor's namespace while it is ready to
+// execute accepted requests, and the annotation that names the DeviceChain release it deploys.
+const (
+	ExecutorRunnerLease             = "dc-executor-runner"
+	ExecutorRunnerReleaseAnnotation = "core.devicechain.io/runner-release"
+)
+
+// ManagedInstance is the owner's approval that a provider may change one instance: the instance by
+// name and UID, and the digest of the adoption plan it was approved under (dcctl executor manage).
+// A request for an instance that is not listed is refused (NotManaged). The requester role cannot
+// write the enrollment, so a provider can never add one. Preview.
+type ManagedInstance struct {
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Name string `json:"name"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=36
+	InstanceUID string `json:"instanceUID"`
+	// +kubebuilder:validation:MaxLength=71
+	// +kubebuilder:validation:Pattern=`^sha256:[a-f0-9]{64}$`
+	PlanDigest string `json:"planDigest"`
+	// ApprovalID identifies this approval. A provider uses it once: approving again after a
+	// withdrawal is a new approval.
+	// +kubebuilder:validation:MaxLength=36
+	// +kubebuilder:validation:Pattern=`^[a-f0-9-]{36}$`
+	ApprovalID string      `json:"approvalID"`
+	ApprovedAt metav1.Time `json:"approvedAt"`
+}
+
 // The approved-release list is append-only, including removal of the whole field: an approval is
 // never edited or withdrawn in place. Starting over is unenroll, then enroll.
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.approvedReleases) || (has(self.approvedReleases) && oldSelf.approvedReleases.all(o, self.approvedReleases.exists(n, n == o)))",message="approvedReleases is append-only: an approved release cannot be edited or removed; unenroll and enroll again to start over"
@@ -50,6 +79,7 @@ type ApprovedImage struct {
 // refused, as is an edit); starting over is unenroll, then enroll.
 // +kubebuilder:validation:XValidation:rule="!has(self.approvedReleases) || self.protocolVersion >= 2",message="approvedReleases needs protocolVersion 2 or later"
 // +kubebuilder:validation:XValidation:rule="self.protocolVersion >= oldSelf.protocolVersion",message="protocolVersion cannot decrease; unenroll and enroll again to start over"
+// +kubebuilder:validation:XValidation:rule="!has(self.managedInstances) || self.protocolVersion >= 2",message="managedInstances needs protocolVersion 2 or later"
 type ExecutorEnrollmentSpec struct {
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
@@ -68,6 +98,24 @@ type ExecutorEnrollmentSpec struct {
 	// +listType=map
 	// +listMapKey=release
 	ApprovedReleases []ApprovedRelease `json:"approvedReleases,omitempty"`
+	// ManagedInstances are the instances the owner lets a provider change. Unlike an approved
+	// release, an entry can be withdrawn (dcctl executor unmanage). Preview.
+	// +optional
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=map
+	// +listMapKey=name
+	ManagedInstances []ManagedInstance `json:"managedInstances,omitempty"`
+}
+
+// ManagementOf returns the owner's approval to change this instance, or nil. The UID is part of
+// the match: a recreated instance of the same name is another instance and needs its own.
+func (s ExecutorEnrollmentSpec) ManagementOf(name, uid string) *ManagedInstance {
+	for i := range s.ManagedInstances {
+		if m := &s.ManagedInstances[i]; uid != "" && m.Name == name && m.InstanceUID == uid {
+			return m
+		}
+	}
+	return nil
 }
 
 type ExecutorCapability struct {
