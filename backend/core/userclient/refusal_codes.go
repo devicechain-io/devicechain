@@ -150,6 +150,7 @@ var knownRefusalCodes = map[string]bool{
 	"INVALID_REQUEST":                                  true,
 	"INVALID_ROLLOUT":                                  true,
 	"INVALID_SIGNER":                                   true,
+	"INVALID_TIMEZONE":                                 true,
 	"INVALID_SPEC":                                     true,
 	"INVALID_STANDING":                                 true,
 	"INVALID_TRUST_FILTER":                             true,
