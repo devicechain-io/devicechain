@@ -17,8 +17,8 @@ import (
 // Later S5 readers add restore and replacement evidence here.
 type S5 struct {
 	Replacement ReplacementEvidence
-	// ReplacementWithheld is what the build under test is expected to do with the scheduled
-	// replacement (sim.HarborpulseReplacementWithheld): refuse it and change nothing.
+	// ReplacementWithheld is whether the platform is expected to refuse the scheduled
+	// replacement and change nothing (sim.HarborpulseReplacementWithheld).
 	ReplacementWithheld  bool
 	Ledger               *sim.ScenarioS5
 	Artifact             *OTAArtifact

@@ -1702,8 +1702,7 @@ functionalAreas:
       # relax to optional/disabled only for a trusted/bootstrapping transport.
       deviceAuthMode: required
       # Whole days to retain history after an alarm clears (1 to 106751).
-      # Omitted or 0 uses 30. Leave unset until all device-management pods
-      # understand this key, then set it in a separate upgrade.
+      # Omitted or 0 uses 30. Requires v2.0 or later; v1.18 does not know this key.
       # alarmCycleRetentionDays: 30
       # How far a device-reported timestamp may lead the platform's own clock before
       # resolution replaces it with that ceiling. Resolution is the ONE place the

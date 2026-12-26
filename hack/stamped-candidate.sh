@@ -10,6 +10,10 @@ session() {
      "${GITHUB_SHA:?}" =~ ^[a-f0-9]{40}$ && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
   if [[ "${1:-}" == final ]]; then
     [[ "$tag" == v2.0.0 ]] || exit 1
+    # No attempt: the guard does not run again under "Re-run failed jobs", and a full
+    # rerun of the final cannot replace the charts it already published.
+    printf '%s %s %s\n' "$GITHUB_RUN_ID" "$tag" "$GITHUB_SHA"
+    return
   else
     [[ "$tag" =~ ^v2\.0\.0-rc\.(0|[1-9][0-9]*)$ ]] || exit 1
   fi

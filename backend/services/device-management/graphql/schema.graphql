@@ -4450,7 +4450,7 @@ input DeviceReplaceConfirmation {
     The tickets of the firmware messages accepted as still open, exactly as a refusal lists them.
     Every one that is still open must be named. Firmware meant for the old device may still be
     offered to the new one, without a time limit while the process of the listed pod could be
-    running, so stop its node first.
+    running, so stop its node first. A ticket is not accepted while its pod still exists.
     """
     openUpdates: [String!]
 }
@@ -10241,9 +10241,13 @@ type Mutation {
         request: DeviceESIMSeedRequest!
     ): Boolean!
     """
-    Requests a hardware swap for an existing logical device identity. This build refuses new swaps
-    before preparation because the service integrations for replacement are unavailable. Replacement
-    records from completed swaps remain readable. Requires device:write.
+    Replaces the physical unit behind a device. The device keeps its identity and history, every
+    credential of the old unit is disabled and a new one is issued. Commands and firmware updates meant
+    for the old unit are closed first, and its broker sessions are ended. A tenant that does not enforce
+    claims needs a confirmation; the refusal without one says what it covers. Refused where
+    update-management is not installed, and for a device that was replaced before v2.0. If the swap stops
+    part way, the device takes no commands or updates until it is continued: read
+    deviceReplacementOperation and call resumeDeviceReplacement. Requires device:write.
     An LwM2M or Sparkplug adapter finds a device by its external ID. If a person created the device, nothing
     here shows that: first remove the old unit from the adapter, or its readings keep arriving as this device
     and can trigger rules.

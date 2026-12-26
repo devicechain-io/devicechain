@@ -880,10 +880,10 @@ var entities = []entity{
 		// as part of one device's history — so the receipt keys on the device, as the
 		// device-claim entry does for the same reason.
 		TokenFrom: func(s *state) string { return s.tokens["device"] },
-		// Physical replacement is refused while its boundary lands in slices: the services
-		// cannot yet prove that work for the outgoing unit has stopped. Written against
-		// the v1.18 baseline; skipped by name against the build under test.
-		Withheld: "replaceDevice is refused until physical replacement can close and drain the outgoing unit's work",
+		// The probe's tenant does not enforce claims, so the build under test refuses this
+		// request without a confirmation, a field the v1.18 baseline does not have. Written
+		// against that baseline; skipped by name against the build under test.
+		Withheld: "replaceDevice needs a confirmation in a tenant that does not enforce claims, and the probe sends none",
 	},
 	{
 		// Depends on: device. credentialValue is NOT selected: it is write-only

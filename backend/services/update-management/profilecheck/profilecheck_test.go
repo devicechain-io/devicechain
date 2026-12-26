@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/stretchr/testify/require"
 )
 
@@ -263,6 +264,40 @@ func TestDeviceIncarnationsBatchesAndValidatesIdentity(t *testing.T) {
 	require.Equal(t, "acme", q.tenant)
 	require.Equal(t, "http://dm/graphql", q.url)
 	require.Contains(t, deviceIncarnations, "devicesByToken(tokens: $tokens) { id token }")
+}
+
+func TestDeviceUnitsOfBatchesAndRefusesAnUnclearAnswer(t *testing.T) {
+	unit := func(token string) string {
+		return fmt.Sprintf(`{"deviceToken":%q,"anchors":["customer:a"],"unit":{"tenant":"acme","deviceId":"17","generation":"0"}}`, token)
+	}
+	tokens := make([]string, 205)
+	for i := range tokens {
+		tokens[i] = fmt.Sprintf("dev-%d", i)
+	}
+	calls := 0
+	q := &fakeQuerier{respond: func(v map[string]any) (string, error) {
+		calls++
+		var rows []string
+		for _, token := range v["tokens"].([]string) {
+			if token != "dev-1" { // absent
+				rows = append(rows, unit(token))
+			}
+		}
+		return `{"deviceScopeAnchors":[` + strings.Join(rows, ",") + `]}`, nil
+	}}
+	units, err := New(q, "u").DeviceUnitsOf(context.Background(), "acme", tokens)
+	require.NoError(t, err)
+	require.Equal(t, 3, calls, "one query per chunk")
+	require.Len(t, units, 204)
+	require.NotContains(t, units, "dev-1")
+	require.Equal(t, unitswap.ResolvedUnit{Tenant: "acme", DeviceID: 17, Anchors: []string{"customer:a"}}, units["dev-204"])
+	for _, rows := range []string{`null`, `[` + unit("other") + `]`, `[` + unit("d") + `,` + unit("d") + `]`,
+		`[{"deviceToken":"d","anchors":[],"unit":null}]`, `[` + strings.Replace(unit("d"), "acme", "globex", 1) + `]`} {
+		q := &fakeQuerier{respond: func(map[string]any) (string, error) { return `{"deviceScopeAnchors":` + rows + `}`, nil }}
+		units, err := New(q, "u").DeviceUnitsOf(context.Background(), "acme", []string{"d"})
+		require.Error(t, err, rows)
+		require.Nil(t, units)
+	}
 }
 
 func TestDeviceIncarnationsRefusesInvalidAnswersAndPartialFailure(t *testing.T) {
