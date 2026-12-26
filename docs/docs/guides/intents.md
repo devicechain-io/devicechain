@@ -292,7 +292,7 @@ Acting intents are a Preview and off by default. An acting intent changes its co
 
 ### Stop it {#acting-intents-stop}
 
-`stopIntentExecution(intentToken)` needs `device:write`. When it returns, the intent changes no further device, and its open bulk change is aborted. `setIntentExecutionPolicy(enabled: false)` does the same for every intent in the tenant. Suspending or retiring the intent, or revoking its approval, stops it at once; if device-management cannot be reached at that moment, it stops within five minutes. Pausing or aborting its open bulk change by hand also ends the permission within about a minute. An intent's bulk change cannot be started or resumed by hand.
+`stopIntentExecution(intentToken)` needs `device:write`. When it returns, the intent changes no further device, and its open bulk change is aborted. `setIntentExecutionPolicy(enabled: false)` does the same for every intent in the tenant. Suspending or retiring the intent, publishing another version of it, revoking its approval, or turning review off for the tenant stops it at once; if device-management cannot be reached at that moment, it stops within five minutes. Pausing or aborting its open bulk change by hand also ends the permission within about a minute. An intent's bulk change cannot be started or resumed by hand.
 
 An approval starts an intent once. A stopped intent needs a new review, and turning a switch on again restarts nothing.
 

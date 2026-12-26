@@ -255,10 +255,11 @@ func (api *Api) IntentExecution(ctx context.Context, token string) (*IntentExecu
 	return permit.view(), nil
 }
 
-// IntentPermits lists the tenant's open permits, for the automation area to confirm each approval.
+// IntentPermits lists the tenant's open permits, for the automation area to confirm each approval. The
+// one confirmed longest ago is first, so a pass that runs out of time leaves out another one each time.
 func (api *Api) IntentPermits(ctx context.Context) ([]IntentPermit, error) {
 	var rows []IntentPermit
-	return rows, api.RDB.DB(ctx).Where("closed_at IS NULL").Order("id").Find(&rows).Error
+	return rows, api.RDB.DB(ctx).Where("closed_at IS NULL").Order("lease_until IS NOT NULL, lease_until, id").Find(&rows).Error
 }
 
 func readIntentOffer(tx *gorm.DB, token string) (*IntentOffer, error) {
@@ -593,6 +594,14 @@ func (api *Api) abortIntentWaves(ctx context.Context, waves []string, actor stri
 			log.Warn().Err(err).Str("bulkChange", wave).Msg("Unable to abort a stopped intent's bulk change; its remaining lines are skipped instead")
 		}
 	}
+}
+
+// intentStrandedWaves selects the unfinished waves of closed permits: a crash lost the abort that
+// follows a stop. They write nothing, but no later approval of the intent makes a wave beside them.
+func intentStrandedWaves(db *gorm.DB, _ time.Time) *gorm.DB {
+	return db.Where("dispatch IN ? AND EXISTS (SELECT 1 FROM intent_permits p WHERE p.tenant_id = fleet_operations.tenant_id"+
+		" AND p.id = fleet_operations.intent_permit_id AND p.closed_at IS NOT NULL)",
+		[]string{FleetDispatchReady, FleetDispatchRunning, FleetDispatchPaused})
 }
 
 // intentRouteCode answers why the tenant's desired configuration is closed to acting intents, or

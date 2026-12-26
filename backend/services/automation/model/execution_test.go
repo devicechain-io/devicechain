@@ -189,7 +189,21 @@ func TestAnApprovalThatNoLongerStandsIsReported(t *testing.T) {
 	}
 }
 
-// A person's suspend, retire or revoke reaches device-management before it returns, and only for the
+// publishAnother replaces the intent's published version with one that sets another value.
+func publishAnother(r *executionRig) error {
+	ctx := tenantCtx(tenantA)
+	in, err := findIntent(r.api.RDB.DB(ctx), tenantA, r.in.Token)
+	if err != nil {
+		return err
+	}
+	if in, err = r.api.ReplaceDraft(ctx, in.Token, string(doc(spec{value: "77"})), in.DraftDigest.String, person); err != nil {
+		return err
+	}
+	_, err = r.api.Publish(ctx, in.Token, in.DraftDigest.String, person)
+	return err
+}
+
+// A person's suspend, retire, revoke or new version reaches device-management before it returns, and only for the
 // permit it ends.
 func TestSuspendRetireAndRevokeAreToldAtOnce(t *testing.T) {
 	ctx := tenantCtx(tenantA)
@@ -203,6 +217,16 @@ func TestSuspendRetireAndRevokeAreToldAtOnce(t *testing.T) {
 			_, err := r.api.RevokeIntentApproval(ctx, r.in.Token, r.digest, person)
 			return err
 		}, permitWithdrawn},
+		"publish": {func(r *executionRig) error { return publishAnother(r) }, permitWithdrawn},
+		"roll back": {func(r *executionRig) error {
+			r.api.Execution = nil // the publish itself goes unsaid
+			err := publishAnother(r)
+			r.api.Execution = r.exec
+			if err == nil {
+				_, err = r.api.Rollback(ctx, r.in.Token, 1, person)
+			}
+			return err
+		}, permitWithdrawn},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := approvedRig(t)
@@ -212,6 +236,18 @@ func TestSuspendRetireAndRevokeAreToldAtOnce(t *testing.T) {
 			require.Equal(t, []wave{{"4", tc.want}}, r.exec.waves)
 		})
 	}
+	t.Run("turning review off stops every permit", func(t *testing.T) {
+		r := approvedRig(t)
+		r.approve()
+		r.exec.permits = append(r.exec.permits, ExecutionPermit{ID: "5", Token: r.in.Token, ApprovalDigest: promotionDigest([]byte("another"))})
+		_, err := r.api.SetIntentActuationPolicy(ctx, true, person)
+		require.NoError(t, err)
+		require.Equal(t, []wave{{"5", permitWithdrawn}}, r.exec.waves, "a permit that still holds is not told to act")
+		r.exec.waves = nil
+		_, err = r.api.SetIntentActuationPolicy(ctx, false, person)
+		require.NoError(t, err)
+		require.Equal(t, []wave{{"4", permitWithdrawn}, {"5", permitWithdrawn}}, r.exec.waves)
+	})
 	t.Run("unreachable", func(t *testing.T) {
 		r := approvedRig(t)
 		r.exec.err = errors.New("unreachable")

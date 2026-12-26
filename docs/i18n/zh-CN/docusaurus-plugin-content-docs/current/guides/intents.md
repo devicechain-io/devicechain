@@ -285,7 +285,7 @@ mutation Publish($token: String!, $digest: String!) {
 
 ### 停止 {#acting-intents-stop}
 
-`stopIntentExecution(intentToken)` 需要 `device:write` 权限。它返回后，意图不会再更改任何设备，未完成的批量变更会被中止。`setIntentExecutionPolicy(enabled: false)` 对租户中的所有意图执行同样的操作。暂停或退役意图，或撤销其批准，会立即将其停止；如果当时无法访问 device-management，它会在五分钟内停止。手动暂停或中止其未完成的批量变更，也会在大约一分钟内结束该许可。意图的批量变更不能手动启动或恢复。
+`stopIntentExecution(intentToken)` 需要 `device:write` 权限。它返回后，意图不会再更改任何设备，未完成的批量变更会被中止。`setIntentExecutionPolicy(enabled: false)` 对租户中的所有意图执行同样的操作。暂停或退役意图、发布其另一个版本、撤销其批准，或为租户关闭审核，会立即将其停止；如果当时无法访问 device-management，它会在五分钟内停止。手动暂停或中止其未完成的批量变更，也会在大约一分钟内结束该许可。意图的批量变更不能手动启动或恢复。
 
 一个批准只能启动意图一次。已停止的意图需要重新审核，重新打开开关不会重启任何意图。
 

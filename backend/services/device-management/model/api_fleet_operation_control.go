@@ -998,7 +998,8 @@ func (api *Api) ResumeFleetOperation(ctx context.Context, token, contractDigest 
 
 // ExpireFleetOperations aborts, for the tenant of ctx, the operations nobody finished: a READY one past
 // its expiry (EXPIRED_UNSTARTED) and a header that has sat in PLANNING too long (PLANNING_ABANDONED),
-// each through the same fence as any other control transition. It returns how many it aborted.
+// each through the same fence as any other control transition. It returns how many it aborted. It also
+// aborts, uncounted, what a stopped intent left open.
 // Both the discovery and the re-judgment under the fence read the database's clock: the stamps
 // they compare with were written on it.
 func (api *Api) ExpireFleetOperations(ctx context.Context) (int, error) {
@@ -1054,6 +1055,11 @@ func (api *Api) ExpireFleetOperations(ctx context.Context) (int, error) {
 		}
 		aborted++
 	}
+	var stranded []string
+	if err := intentStrandedWaves(db, seen).Model(&FleetOperation{}).Order("id").Limit(100).Pluck("token", &stranded).Error; err != nil {
+		return aborted, err
+	}
+	api.abortIntentWaves(ctx, stranded, "")
 	// Snapshot plans are never selected by ordinary expiry. Their
 	// stranded charge is released by the planner's own fenced drop.
 	dropped, err := api.expireFleetSnapshotPlans(ctx, seen, 100)

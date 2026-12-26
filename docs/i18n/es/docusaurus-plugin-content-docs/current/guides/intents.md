@@ -296,7 +296,7 @@ Las intenciones que actúan son una versión preliminar y están desactivadas de
 
 ### Detenerla {#acting-intents-stop}
 
-`stopIntentExecution(intentToken)` requiere `device:write`. Cuando responde, la intención no cambia ningún dispositivo más y su cambio masivo abierto se cancela. `setIntentExecutionPolicy(enabled: false)` hace lo mismo con todas las intenciones del tenant. Suspender o retirar la intención, o revocar su aprobación, la detiene de inmediato; si en ese momento no se puede contactar con device-management, se detiene en un máximo de cinco minutos. Pausar o cancelar a mano su cambio masivo abierto también termina el permiso en aproximadamente un minuto. El cambio masivo de una intención no se puede iniciar ni reanudar a mano.
+`stopIntentExecution(intentToken)` requiere `device:write`. Cuando responde, la intención no cambia ningún dispositivo más y su cambio masivo abierto se cancela. `setIntentExecutionPolicy(enabled: false)` hace lo mismo con todas las intenciones del tenant. Suspender o retirar la intención, publicar otra versión, revocar su aprobación o desactivar la revisión en el tenant la detiene de inmediato; si en ese momento no se puede contactar con device-management, se detiene en un máximo de cinco minutos. Pausar o cancelar a mano su cambio masivo abierto también termina el permiso en aproximadamente un minuto. El cambio masivo de una intención no se puede iniciar ni reanudar a mano.
 
 Una aprobación inicia una intención una sola vez. Una intención detenida necesita una nueva revisión, y volver a activar un interruptor no reinicia nada.
 

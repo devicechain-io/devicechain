@@ -109,8 +109,18 @@ func (api *Api) closeIntentPermitID(ctx context.Context, id uint, code string) e
 // intentPermitStop answers why the permit must close, or empty when it still holds. An error means
 // that could not be decided.
 func (api *Api) intentPermitStop(ctx context.Context, permit *IntentPermit, reported string) (string, error) {
-	// The first wave changes the plan people reviewed. From then on the permit's device list is the plan.
-	if reported != "" && (reported != IntentExecutionPlanChanged || permit.LastWaveToken == "") {
+	if reported == IntentExecutionPlanChanged {
+		// The first wave that started changes the plan people reviewed. From then on the permit's device
+		// list is the plan. One that was only created changed nothing.
+		var started int64
+		if err := api.RDB.DB(ctx).Model(&FleetOperation{}).Where("intent_permit_id = ? AND started_at IS NOT NULL", permit.ID).Count(&started).Error; err != nil {
+			return "", err
+		}
+		if started > 0 {
+			reported = ""
+		}
+	}
+	if reported != "" {
 		return reported, nil
 	}
 	now, err := fleetDBNow(api.RDB.DB(ctx))
@@ -141,6 +151,10 @@ func (api *Api) lastIntentWaveStop(ctx context.Context, permit *IntentPermit, no
 		return "", err
 	}
 	if !op.StartedAt.Valid {
+		// Only a person's abort carries a name: the automatic ones below and at a failed start do not.
+		if op.Dispatch == FleetDispatchAborted && op.StateChangedBy.String != "" {
+			return IntentWaveAborted, nil
+		}
 		// Its maker aborts a wave it cannot start. One that is still READY lost its maker.
 		if op.Dispatch == FleetDispatchReady && permit.LastWaveAt != nil && now.After(permit.LastWaveAt.Add(intentStartGrace)) {
 			api.abortIntentWaves(ctx, []string{op.Token}, "")

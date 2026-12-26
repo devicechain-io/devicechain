@@ -111,6 +111,9 @@ func (api *Api) SetIntentActuationPolicy(ctx context.Context, enabled bool, acto
 			"enabled": enabled, "generation": out.Generation, "installation": installation, "changed_at": out.ChangedAt, "changed_by": actor,
 		}).Error
 	})
+	if err == nil {
+		api.stopActing(ctx, tenant, "")
+	}
 	return out, err
 }
 

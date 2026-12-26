@@ -468,8 +468,104 @@ func TestAWaveThatCannotStartIsAborted(t *testing.T) {
 		require.Equal(t, []string{IntentExecutionActive, IntentWaveFailed}, []string{e.row(t).State, e.row(t).Permit.LastCode})
 		e.now = e.now.Add(time.Hour)
 	}
+	require.False(t, e.operation(t).StartedAt.Valid)
 	require.NoError(t, db.Model(&FleetOperation{}).Where("token IN ?", []string{"b1", "b2"}).Update("dispatch", FleetDispatchAborted).Error)
 	e.run(t, "")
+}
+
+// Round 2, finding 1: a wave that was made but never started changed no plan.
+func TestAFailedFirstStartKeepsTheReviewedPlan(t *testing.T) {
+	e := actingFixture(t, 1)
+	for _, name := range []string{"b1", "b2"} {
+		seedExpiryOperation(t, e.api, e.ctx, name, FleetDispatchRunning, e.now)
+	}
+	e.start(t)
+	_, err := e.api.RunIntentWave(e.ctx, e.row(t).Permit.ID, "")
+	require.Error(t, err)
+	require.NotEmpty(t, e.row(t).Permit.LastWaveToken)
+	e.stop = IntentExecutionPlanChanged
+	require.Equal(t, IntentExecutionStopped, e.run(t, IntentExecutionPlanChanged).State)
+}
+
+// The answer is the permit's, not its last wave's: a started wave stays the reason when a later one fails.
+func TestALaterFailedStartKeepsTheIntentActing(t *testing.T) {
+	e := actingFixture(t, 1)
+	e.start(t)
+	e.run(t, "")
+	e.finish(t, "", 0)
+	e.now = e.now.Add(time.Hour)
+	for _, name := range []string{"b1", "b2"} {
+		seedExpiryOperation(t, e.api, e.ctx, name, FleetDispatchRunning, e.now)
+	}
+	_, err := e.api.RunIntentWave(e.ctx, e.row(t).Permit.ID, "")
+	require.Error(t, err)
+	e.stop = IntentExecutionPlanChanged
+	require.Equal(t, IntentExecutionActive, e.run(t, IntentWaveInterval).State)
+}
+
+// Round 2, finding 2: a person's abort is a stop, whether or not the wave had started.
+func TestAPersonsAbortOfAnUnstartedWaveStopsTheIntent(t *testing.T) {
+	e := actingFixture(t, 1)
+	require.NoError(t, e.create("lost", e.start(t).Permit))
+	_, err := e.api.AbortFleetOperation(e.ctx, "lost", "bob")
+	require.NoError(t, err)
+	e.now = e.now.Add(time.Hour)
+	row := e.run(t, IntentWaveAborted)
+	require.Equal(t, []string{IntentExecutionStopped, IntentWaveAborted}, []string{row.State, row.Permit.StopCode})
+}
+
+// Round 2, finding 5: a crash between the stop and its abort leaves nothing in the next approval's way.
+func TestTheSweepAbortsWhatAStoppedPermitLeftOpen(t *testing.T) {
+	for _, dispatch := range []string{FleetDispatchReady, FleetDispatchRunning, FleetDispatchPaused} {
+		t.Run(dispatch, func(t *testing.T) {
+			e := actingFixture(t, 1)
+			permit := e.start(t).Permit
+			e.run(t, "")
+			old := e.operation(t).Token
+			db := e.api.RDB.DB(e.ctx)
+			require.NoError(t, db.Model(&FleetOperation{}).Where("token = ?", old).Update("dispatch", dispatch).Error)
+			sweep := func() string {
+				tenants, err := e.api.fleetExpiryTenants(context.Background())
+				require.NoError(t, err)
+				for _, tenant := range tenants {
+					_, err := e.api.ExpireFleetOperations(core.WithTenant(context.Background(), tenant))
+					require.NoError(t, err)
+				}
+				op, err := e.api.fleetOperationByToken(e.ctx, old)
+				require.NoError(t, err)
+				return op.Dispatch
+			}
+			require.Equal(t, dispatch, sweep(), "an open permit's wave is left alone")
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error { // the abort that follows was lost
+				_, err := closeIntentPermits(tx, tx.Where("id = ?", permit.ID), IntentExecutionUserStop, "bob")
+				return err
+			}))
+			e.another("b")
+			e.start(t)
+			e.now = e.now.Add(intentWaveInterval)
+			e.run(t, IntentWaveOpen)
+			require.Equal(t, FleetDispatchAborted, sweep())
+			e.run(t, "")
+		})
+	}
+}
+
+// Round 2, finding 6: the permit that waited longest for a confirmation is first.
+func TestPermitsAreServedByTheirOldestConfirmation(t *testing.T) {
+	e := actingFixture(t, 1)
+	db := e.api.RDB.DB(e.ctx)
+	early, late := e.now, e.now.Add(time.Minute)
+	for i, lease := range []*time.Time{&late, &early, nil, &early} {
+		letter := string(rune('a' + i))
+		require.NoError(t, db.Create(&IntentPermit{IntentTerms: IntentTerms{IntentToken: letter, ApprovalDigest: letter}, LeaseUntil: lease}).Error)
+	}
+	rows, err := e.api.IntentPermits(e.ctx)
+	require.NoError(t, err)
+	var order string
+	for _, r := range rows {
+		order += r.IntentToken
+	}
+	require.Equal(t, "cbda", order)
 }
 
 func TestAWaveItsMakerLostIsAborted(t *testing.T) {

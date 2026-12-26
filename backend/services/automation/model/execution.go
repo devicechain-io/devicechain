@@ -199,14 +199,14 @@ func (api *Api) ConfirmPermits(ctx context.Context) error {
 	_, err = core.ForEachTenantN(ctx, tenants, permitWorkers, func(ctx context.Context, tenant string) error {
 		ctx, cancel := context.WithTimeout(ctx, permitBudget)
 		defer cancel()
-		return api.reportPermits(ctx, tenant, "")
+		return api.reportPermits(ctx, tenant, "", true)
 	})
 	return err
 }
 
-// reportPermits reports the tenant's permits: all of them, or, right after a person changed the intent
-// token names, only that its permit no longer stands.
-func (api *Api) reportPermits(ctx context.Context, tenant, token string) error {
+// reportPermits judges the tenant's permits, or only those of the intent token names, and reports the
+// ones that no longer stand. confirm also confirms the others, which may make their next bulk change.
+func (api *Api) reportPermits(ctx context.Context, tenant, token string, confirm bool) error {
 	permits, err := api.Execution.Permits(ctx)
 	if errors.Is(err, ErrSeamUnserved) {
 		return nil // An older device-management holds no permits.
@@ -220,7 +220,7 @@ func (api *Api) reportPermits(ctx context.Context, tenant, token string) error {
 			continue
 		}
 		stop, err := api.permitStop(api.RDB.DB(ctx), tenant, permit)
-		if err == nil && (token == "" || stop != "") {
+		if err == nil && (confirm || stop != "") {
 			_, err = api.Execution.RunWave(ctx, permit.ID, stop)
 		}
 		if err != nil {
@@ -230,15 +230,15 @@ func (api *Api) reportPermits(ctx context.Context, tenant, token string) error {
 	return errors.Join(errs...)
 }
 
-// stopActing tells device-management at once that a person suspended, retired or revoked. It is best
-// effort: the next pass says it again, and with neither the permit stops posting by itself.
+// stopActing tells device-management at once that a person suspended, retired or revoked, published
+// another version, or (with no token) turned review off for the tenant. It is best effort: the next pass says it again, and with neither the permit stops posting by itself.
 func (api *Api) stopActing(ctx context.Context, tenant, token string) {
 	if api.Execution == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := api.reportPermits(ctx, tenant, token); err != nil {
+	if err := api.reportPermits(ctx, tenant, token, false); err != nil {
 		log.Warn().Err(err).Str("tenant", tenant).Str("intent", token).
 			Msg("Unable to tell device-management at once that an intent may no longer act; the next pass tells it again")
 	}
