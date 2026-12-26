@@ -24,9 +24,8 @@ type TierSpec struct {
 
 // TowerpulseShowcaseTier is the tier the Towerpulse showcase gets unless --tier names another.
 //
-// Calculated metrics are OFF in every platform tier (the ceiling is 0 until an operator turns it
-// on), so this scenario, which publishes calculated metrics, cannot run at silver. Rather than
-// loosen a default tier, the sim provisions this one tier for its own tenant and says so.
+// A platform tier may have calculated metrics off, and none allows this scenario's ingest. Rather
+// than loosen a default tier, the sim provisions this one tier for its own tenant and says so.
 //
 // The values are literals: dcctl does not import the simulator, so
 // TestTowerpulseTierCoversTheScenario in dc-simulator parses this file and holds

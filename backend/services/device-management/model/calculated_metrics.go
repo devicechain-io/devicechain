@@ -46,8 +46,8 @@ type CalculatedMetricsCeilingResolver interface {
 }
 
 // calculatedMetricsCeiling resolves the calling tenant's ceiling. With no resolver wired (a
-// unit test, an instance with no user-management coordinate) it is the platform default: no
-// tier can be read there, so none can have turned calculated metrics off.
+// unit test, an instance with no user-management coordinate) it is the platform default,
+// as for the other tier ceilings: there is no tier to read.
 func (api *Api) calculatedMetricsCeiling(ctx context.Context) (int, error) {
 	if api.CalculatedMetricsCeiling == nil {
 		return governance.DefaultCalculatedMetricsPerProfile, nil
@@ -185,12 +185,11 @@ func (p *profileFormulas) hasKey(key string) bool {
 }
 
 // measuredInputsOf is the measured metrics f and the formulas it depends on read, in the
-// plan's input order. reads says what one formula reads, here and in upstreamFormulas: its
-// InputKeys for one sample, or its Reads to include what its time functions read.
-func measuredInputsOf(plan *calcfield.Plan, f *calcfield.Formula, upstream []*calcfield.Formula, reads func(*calcfield.Formula) []string) []string {
+// plan's input order.
+func measuredInputsOf(plan *calcfield.Plan, f *calcfield.Formula, upstream []*calcfield.Formula) []string {
 	read := map[string]bool{}
 	for _, g := range append([]*calcfield.Formula{f}, upstream...) {
-		for _, k := range reads(g) {
+		for _, k := range g.InputKeys() {
 			if !plan.Env().IsCalculated(k) {
 				read[k] = true
 			}
