@@ -819,9 +819,7 @@ Cuando esté en una versión que registra una declaración, las actualizaciones 
 
 Las tres líneas de versiones más recientes se documentan completas, de la más nueva a la más antigua. Dentro de una línea, las notas de una versión de parche van antes que las de la versión que corrige.
 
-### v2.0.0 — en desarrollo {#v200-upgrade}
-
-Estas notas son de la versión en desarrollo y crecen hasta su publicación.
+### v2.0.0 — firmware en los cambios masivos, sustitución de hardware más segura y paneles que se pueden compartir {#v200-upgrade}
 
 #### Antes de actualizar a v2.0.0 {#v200-before-upgrade}
 

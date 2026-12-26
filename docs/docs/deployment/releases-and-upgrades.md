@@ -769,9 +769,7 @@ Once you are on a release that records a declaration, ordinary in-place upgrades
 
 The three most recent release lines are documented in full, newest first. Within a line, a patch release's notes come before those of the release it patches.
 
-### v2.0.0 — in development {#v200-upgrade}
-
-These notes are for the release in development and grow until it ships.
+### v2.0.0 — firmware in bulk changes, safer hardware replacement, and dashboards you can share {#v200-upgrade}
 
 #### Before you upgrade to v2.0.0 {#v200-before-upgrade}
 
