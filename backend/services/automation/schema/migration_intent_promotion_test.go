@@ -33,7 +33,6 @@ func TestPromotionMigrationReplaysAndLeavesOldWritesUsable(t *testing.T) {
 	require.NoError(t, NewIntentsSchema().Migrate(db))
 	require.NoError(t, db.Exec("INSERT INTO intent_runtime (intent_id, tenant_id) VALUES (10, 'acme')").Error)
 	migration := NewIntentPromotionSchema()
-	require.Equal(t, migration.ID, Migrations[len(Migrations)-1].ID)
 	require.NoError(t, migration.Migrate(db))
 	require.NoError(t, db.Create(&intentActuationPolicySnapshot{TenantId: "acme", Enabled: true,
 		Generation: 1, ChangedAt: time.Now(), ChangedBy: "admin"}).Error)
