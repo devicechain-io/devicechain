@@ -153,7 +153,7 @@ test.beforeEach(async ({ page, baseURL }) => {
 test('the gate covers every committed sim board', () => {
   // A board added to testdata/sim-dashboards is gated without a change here; this pins that
   // the directory was read at all (a wrong path would gate nothing and pass).
-  expect(BOARDS).toEqual(['ap-dashboard', 'bp-dashboard', 'cp-dashboard', 'cp-water', 'hp-dashboard', 'hp-lofts-dashboard', 'op-dashboard', 'sp-dashboard', 'tp-annex-dashboard', 'tp-dashboard', 'wl-gallery', 'wl-stress']);
+  expect(BOARDS).toEqual(['ap-dashboard', 'bp-dashboard', 'cp-dashboard', 'cp-night-desk', 'cp-water', 'hp-dashboard', 'hp-lofts-dashboard', 'op-dashboard', 'sp-dashboard', 'tp-annex-dashboard', 'tp-dashboard', 'wl-gallery', 'wl-stress']);
   expect(PAGES).toEqual(['cp-water&state=building']);
 });
 

@@ -42,6 +42,44 @@ type Configuration struct {
 	// agent). Absent or disabled, the agent subscribes to nothing, creates no command stream
 	// and behaves exactly as it did before the downlink existed.
 	Commands CommandsConfiguration `json:"commands"`
+
+	// Update lets the platform replace this agent with a newer signed version.
+	Update UpdateConfiguration `json:"update"`
+}
+
+// MinConfirmSeconds and MaxConfirmSeconds bound update.confirmSeconds.
+const (
+	MinConfirmSeconds = 60
+	MaxConfirmSeconds = 86400
+)
+
+// UpdateConfiguration is the opt-in remote upgrade of the agent.
+type UpdateConfiguration struct {
+	Enabled bool `json:"enabled"`
+	// TrustedKeysFile holds the PEM public keys whose signatures the agent accepts.
+	TrustedKeysFile string `json:"trustedKeysFile"`
+	// DownloadOrigin is the only https origin the agent downloads a new version from.
+	DownloadOrigin string `json:"downloadOrigin"`
+	// ConfirmSeconds is how long a new version has to reach the platform before the previous one
+	// is started again. Defaults to 600.
+	ConfirmSeconds int `json:"confirmSeconds"`
+}
+
+func (u *UpdateConfiguration) validate() error {
+	if u.ConfirmSeconds < MinConfirmSeconds || u.ConfirmSeconds > MaxConfirmSeconds {
+		return fmt.Errorf("update.confirmSeconds %d out of range %d..%d", u.ConfirmSeconds, MinConfirmSeconds, MaxConfirmSeconds)
+	}
+	if !u.Enabled {
+		return nil
+	}
+	if u.TrustedKeysFile == "" {
+		return fmt.Errorf("update.trustedKeysFile is required when update.enabled is on (the agent installs only versions signed by a key it holds)")
+	}
+	origin, err := url.Parse(u.DownloadOrigin)
+	if err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil || strings.Trim(origin.Path, "/") != "" {
+		return fmt.Errorf("update.downloadOrigin must be the platform's https origin, for example https://devicechain.example.com")
+	}
+	return nil
 }
 
 // CommandsConfiguration is the opt-in command downlink.
@@ -260,6 +298,9 @@ func (c *Configuration) ApplyDefaults() {
 		def := DefaultMetricsPort
 		c.Local.MetricsPort = &def
 	}
+	if c.Update.ConfirmSeconds == 0 {
+		c.Update.ConfirmSeconds = 600
+	}
 	if c.Commands.MaxAgeSeconds == 0 {
 		c.Commands.MaxAgeSeconds = DefaultCommandMaxAgeSeconds
 	}
@@ -342,6 +383,9 @@ func (c *Configuration) Validate() error {
 		return fmt.Errorf("local.username and local.passwordEnv must be set together (or both omitted to leave the local MQTT listener open)")
 	}
 	if err := c.Uplink.validateIdentity(); err != nil {
+		return err
+	}
+	if err := c.Update.validate(); err != nil {
 		return err
 	}
 	if err := c.Commands.validate(); err != nil {
