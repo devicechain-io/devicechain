@@ -230,8 +230,13 @@ type failedCandidate struct {
 //   - dr-automation: a fault in the restore drill's own check, not in the product. The drill
 //     expected an hour marker that the backfill moves on once that hour begins, so a run that
 //     crossed a full hour failed with everything restored. The fix is in the two drdrill files.
-//   - harborpulse: run again against the published rc.4 build. v2.0.0 is tagged only if that run
-//     shows the candidate is sound; this check cannot see that result.
+//   - harborpulse: the check expects each command and configuration line sent while a hold is in
+//     force to be recorded in SHADOW as one the hold would refuse. On the published rc.4 build a
+//     pull within about a second of its command moving to HELD can record another reason, and a
+//     line whose hold cannot be read in time is recorded as UNKNOWN. In full days on that build
+//     each of the two turned this check red alone, with every other check green. SHADOW stops
+//     nothing: the commands were still delivered and the lines still posted. Which of the two
+//     failed the candidate cannot be known, because its log did not keep the decision.
 //
 // Nothing that ships may differ from the tested commit, so the final commit may change only the
 // drill tool and this check.
