@@ -71,15 +71,24 @@ func (r *cmdRig) killedAgent(mode, env string) (store, storeID string) {
 		r.t.Fatal(err)
 	}
 	r.t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait(); _ = os.Remove(handedOverFile(store)) })
-	select {
-	case body := <-reports:
-		var rep struct{ Agent struct{ StoreID string } }
-		if err := json.Unmarshal(body, &rep); err != nil {
-			r.t.Fatal(err)
+	// The first report comes before the agent listens for commands; the one marked connected after.
+	timeout := time.After(30 * time.Second)
+	for listening := false; !listening; {
+		select {
+		case body := <-reports:
+			var rep struct {
+				Agent struct {
+					StoreID   string
+					Connected bool
+				}
+			}
+			if err := json.Unmarshal(body, &rep); err != nil {
+				r.t.Fatal(err)
+			}
+			storeID, listening = rep.Agent.StoreID, rep.Agent.Connected
+		case <-timeout:
+			r.t.Fatal("the agent process did not report that it is connected")
 		}
-		storeID = rep.Agent.StoreID
-	case <-time.After(30 * time.Second):
-		r.t.Fatal("the agent process did not report")
 	}
 	sub.Disconnect(100)
 	r.publish("dev1", []byte(strings.ReplaceAll(env, "STORE", storeID)))
