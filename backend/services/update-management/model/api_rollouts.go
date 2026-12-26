@@ -225,6 +225,9 @@ func (api *Api) CreateRollout(ctx context.Context, req RolloutCreateRequest) (*U
 	if req.FailureRate != nil {
 		r.FailureRatePlan = safetyJSON(req.FailureRate)
 	}
+	if req.StartAt != nil {
+		r.StartAt = sql.NullTime{Time: req.StartAt.UTC(), Valid: true}
+	}
 	if err := api.RDB.DB(ctx).Create(&r).Error; err != nil {
 		if again, qerr := api.rolloutByToken(api.RDB.DB(ctx), req.Token); qerr == nil && again != nil {
 			return nil, refuse(CodeRolloutExists, "a rollout with token %q already exists", req.Token)
@@ -948,6 +951,9 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 		api.rolloutTargetAfter.Delete(id)
 		return res, nil
 	}
+	if pre[0].StartAt.Valid && api.now().Before(pre[0].StartAt.Time) {
+		return res, nil
+	}
 	p, err := api.progressIn(api.RDB.DB(ctx), id)
 	if err != nil {
 		return res, err
@@ -1071,7 +1077,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 				}
 				r.CurrentCohort++
 				if err := tx.Model(&UpdateRollout{ID: r.ID, Token: r.Token}).Where("id = ?", r.ID).
-					Updates(map[string]any{"current_cohort": r.CurrentCohort, "state_changed_by": "", "state_changed_at": api.now()}).Error; err != nil {
+					Updates(map[string]any{"current_cohort": r.storedCohort(r.CurrentCohort), "state_changed_by": "", "state_changed_at": api.now()}).Error; err != nil {
 					return err
 				}
 			}
@@ -1350,7 +1356,7 @@ func (api *Api) AdvanceRollouts(ctx context.Context) (AdvanceResult, error) {
 	var running []UpdateRollout
 	for {
 		if err := api.RDB.DB(core.WithSystemContext(ctx)).Select("id", "tenant_id").
-			Where("state = ? AND id > ?", RolloutRunning, after).
+			Where("state = ? AND id > ? AND (start_at IS NULL OR start_at <= ?)", RolloutRunning, after, api.now()).
 			Order("id ASC").Limit(limit).Find(&running).Error; err != nil {
 			if api.OnRolloutListFailed != nil {
 				api.OnRolloutListFailed(err)

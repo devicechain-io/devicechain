@@ -21,6 +21,7 @@ import (
 	"github.com/devicechain-io/dc-edge-agent/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/streams"
 )
 
 // Uplink is the cloud-facing MQTT connection. The agent is a GATEWAY: it authenticates
@@ -72,6 +73,11 @@ type Uplink struct {
 	acceptsTopic   string
 	onAccept       func([]string)
 	retireOnAccept bool
+
+	// desired, when set (remote upgrade is on), receives each message the platform sends the
+	// gateway device itself; listening has a value after a connect that can hear them.
+	desired   chan []byte
+	listening chan struct{}
 
 	mu     sync.RWMutex
 	client mqtt.Client
@@ -154,6 +160,11 @@ func (up *Uplink) EventTopic(child string) (string, error) {
 // a command, in this gateway's namespace, under the same child-token discipline as EventTopic.
 func (up *Uplink) ResponseTopic(child string) (string, error) {
 	return up.childTopic(child, messaging.SegmentResponses)
+}
+
+// reportsTopic is the topic the agent speaks for itself on: its gateway device's own reports.
+func (up *Uplink) reportsTopic() string {
+	return messaging.SubjectToMqttTopic(up.instanceID + "." + up.tenant + "." + streams.DeviceReports + "." + up.gateway)
 }
 
 // childTopic is the one place a gateway-namespace topic is built.
@@ -294,10 +305,29 @@ func (up *Uplink) connectOnce(ctx context.Context) error {
 			return fmt.Errorf("subscribe to gateway acceptances: %w (retireOn is %q, which needs a platform that grants and sends them: upgrade the platform, or set uplink.retireOn to %q)", err, config.RetireOnAccept, config.RetireOnPuback)
 		}
 	}
+	listening := false
+	if up.desired != nil {
+		// Telemetry comes first: an agent that cannot hear its upgrades keeps forwarding.
+		if err := messaging.SubscribeMqttConfirmed(client, up.desiredTopic(), 1, up.handleDesired, uplinkSubscribeTimeout); err != nil {
+			up.log.Error("cannot listen for upgrades of this agent; it stays on its version", "err", err)
+		} else {
+			listening = true
+		}
+	}
 	up.mu.Lock()
 	up.client = client
 	up.mu.Unlock()
+	if listening {
+		signalOne(up.listening)
+	}
 	return nil
+}
+
+func signalOne(c chan struct{}) {
+	select {
+	case c <- struct{}{}:
+	default:
+	}
 }
 
 // waitUntilDisconnected blocks until the current client reports not-connected or
