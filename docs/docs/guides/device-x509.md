@@ -281,6 +281,8 @@ eventSources:
 
 This creates the `event-sources-device-https` Service, a load balancer on port 443. An empty `sourceRanges` allows every source address. A renewed Secret is picked up without a restart. The release must have finished rolling out before devices use the address.
 
+This needs a cloud that provisions `LoadBalancer` Services, or another controller in the cluster that gives them an address. Without one, the Service never gets an address, and `dcctl upgrade` waits 10 minutes for it and then fails with a timeout.
+
 ```bash
 curl --cert device.crt --key device.key \
   -H 'Content-Type: application/json' \
