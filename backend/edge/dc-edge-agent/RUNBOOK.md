@@ -253,5 +253,11 @@ the uplink.
   evicts them, and until then they hold `spool_oldest_age_seconds` up.
 - **Do not downgrade to a pre-E3 (E2) binary over a bounded store** — the older binary sends
   `MaxBytes=0` and silently strips the spool's size bound.
+- **Upgrading from the platform.** With `update.enabled` the installed program starts the version
+  in use from `storeDir/agent-update/slots/` as its child, and gives a newly installed version one
+  try. `journalctl` shows it under `launcher:` and `agent upgrade:`. Installing another program by
+  hand and restarting always wins over what the platform sent. The box needs a `storeDir` that
+  allows programs to run (no `noexec`). Setup and outcomes: the edge services page of the docs,
+  "Upgrade the agent from the platform".
 - **Version:** `dc-edge-agent version` reports the build (the container image tag is the
   authoritative version; a `go build`/image without release ldflags reports `dev`).
