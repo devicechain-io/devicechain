@@ -35,6 +35,7 @@ type options struct {
 	commandProposals bool
 	sessionCaps      *sessionCaps // unexported small-cap test seam; no typed-config key
 	skillReads       *prometheus.CounterVec
+	console          string // origin of the console, for links to a proposal; empty means none
 }
 
 // Option configures optional MCP capabilities.
@@ -109,6 +110,9 @@ func registerAction[In, Out any](s *mcp.Server, c *Catalog, tool *mcp.Tool, requ
 	if !strings.Contains(tool.Description, untrustedNotice) {
 		tool.Description = strings.TrimSpace(tool.Description) + " " + untrustedNotice
 	}
+	if !risk.ReadOnly {
+		tool.Description += " " + submitNotice
+	}
 	destructive := risk.DestructiveHint
 	tool.Annotations = &mcp.ToolAnnotations{ReadOnlyHint: risk.ReadOnly, DestructiveHint: &destructive, IdempotentHint: risk.ReadOnly}
 	tool.Meta = mcp.Meta{riskMetaKey: map[string]any{"impact": string(risk.Impact), "reversible": risk.Reversible, "discloses": risk.Discloses, "readOnly": risk.ReadOnly}}
@@ -117,7 +121,11 @@ func registerAction[In, Out any](s *mcp.Server, c *Catalog, tool *mcp.Tool, requ
 			var out Out
 			return nil, out, fmt.Errorf("%s", markedErrorText(actScopeRefusal))
 		}
-		return h(ctx, req, in)
+		result, out, err := h(ctx, req, in)
+		if next, ok := any(&out).(proposalHandOff); ok && err == nil {
+			next.handOff(c.console)
+		}
+		return result, out, err
 	})
 }
 

@@ -66,6 +66,8 @@ type AlarmProposalRequest struct {
 	RequestId   string
 	Rationale   *string
 	DryRun      bool
+	// ExpectedDigest is what the caller's dry run answered; nil asks for no comparison.
+	ExpectedDigest *string
 }
 
 // AlarmProposalPreview is what the platform computed about one target alarm, now: never the
@@ -193,7 +195,7 @@ func (api *Api) ProposeAlarmAction(ctx context.Context, proposer actiongate.Prop
 	}
 	ask := actiongate.Ask[AgentProposal]{Kind: kind, RequestId: req.RequestId, Rationale: req.Rationale, DryRun: req.DryRun,
 		Impact: ProposalImpactNormal, Payload: form.payload, Targets: form.targets, Dependencies: form.dependencies,
-		Digest: form.digest, TargetCount: len(tokens)}
+		Digest: form.digest, ExpectedDigest: req.ExpectedDigest, TargetCount: len(tokens)}
 	if len(form.missing) > 0 {
 		ask.Refusals = []string{ReasonAlarmNotFound}
 	}

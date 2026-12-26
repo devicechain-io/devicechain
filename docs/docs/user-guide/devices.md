@@ -525,6 +525,10 @@ This can take a few minutes.
   new device.
 - **Replacement needs update-management**, which the default installation includes, and the platform's
   own MQTT broker with device authentication.
+- **Replacement also needs the writer census**, which is off by default. Without it, the platform
+  refuses every replacement, also a confirmed one, and changes nothing. A platform operator
+  [turns the census on](../guides/enforcing-control-holds.md#census). It needs Kubernetes 1.30 or
+  newer and the release images that `dcctl` installs.
 
 Do not put new hardware behind an existing device by issuing it new credentials yourself. That
 skips the closure a replacement performs: commands and updates meant for the old unit can still

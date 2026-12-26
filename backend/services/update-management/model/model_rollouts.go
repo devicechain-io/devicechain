@@ -94,6 +94,8 @@ type UpdateRollout struct {
 	HaltSamples         int            `gorm:"not null;default:0"`
 	RateOverrideAt      sql.NullTime
 	HaltFailureEvidence sql.NullString `gorm:"type:text"`
+	// StartAt: no device is told anything before it. NULL starts dispatching at once.
+	StartAt sql.NullTime
 }
 
 // AuditLabel names the row in the audit journal.
@@ -218,6 +220,7 @@ type RolloutCreateRequest struct {
 	FailureThreshold *int
 	Cohorts          []RolloutCohort
 	FailureRate      *RolloutFailureRate
+	StartAt          *time.Time
 }
 
 // RolloutSearchCriteria filters and paginates a rollout search.
