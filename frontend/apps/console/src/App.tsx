@@ -25,12 +25,14 @@ const Home = lazy(() => import('@/routes/Home'));
 const TenantSecurityPage = lazy(() => import('@/routes/TenantSecurityPage'));
 const DevicesPage = lazy(() => import('@/routes/devices/DevicesPage'));
 const DeviceDetailPage = lazy(() => import('@/routes/devices/DeviceDetailPage'));
+const SolutionSetupPage = lazy(() => import('@/routes/solution-setup/SolutionSetupPage'));
 const BulkChangesPage = lazy(() => import('@/routes/bulk-changes/BulkChangesPage'));
 const BulkChangeDetailPage = lazy(() => import('@/routes/bulk-changes/BulkChangeDetailPage'));
 const ProvisioningProfilesPage = lazy(() => import('@/routes/provisioning/ProvisioningProfilesPage'));
 const ProvisioningProfileDetailPage = lazy(() => import('@/routes/provisioning/ProvisioningProfileDetailPage'));
 const TrustAnchorsPage = lazy(() => import('@/routes/trust-anchors/TrustAnchorsPage'));
 const TrustAnchorDetailPage = lazy(() => import('@/routes/trust-anchors/TrustAnchorDetailPage'));
+const EdgeAgentsPage = lazy(() => import('@/routes/edge-agents/EdgeAgentsPage'));
 const IntegrationsPage = lazy(() => import('@/routes/integrations/IntegrationsPage'));
 const IntegrationDetailPage = lazy(() => import('@/routes/integrations/IntegrationDetailPage'));
 const DashboardsPage = lazy(() => import('@/routes/dashboards/DashboardsPage'));
@@ -141,6 +143,7 @@ export default function App() {
           <Route index element={<Home />} />
           <Route path="devices" element={<DevicesPage />} />
           <Route path="devices/:token" element={<DeviceDetailPage />} />
+          <Route path="solution-setup" element={<SolutionSetupPage />} />
           <Route element={<BulkChangesGate />}>
             <Route path="bulk-changes" element={<BulkChangesPage />} />
             <Route path="bulk-changes/:token" element={<BulkChangeDetailPage />} />
@@ -149,6 +152,7 @@ export default function App() {
           <Route path="provisioning-profiles/:token" element={<ProvisioningProfileDetailPage />} />
           <Route path="trust-anchors" element={<TrustAnchorsPage />} />
           <Route path="trust-anchors/:token" element={<TrustAnchorDetailPage />} />
+          <Route path="edge-agents" element={<EdgeAgentsPage />} />
           <Route path="integrations" element={<IntegrationsPage />} />
           <Route path="integrations/:token" element={<IntegrationDetailPage />} />
           <Route path="dashboards" element={<DashboardsPage />} />

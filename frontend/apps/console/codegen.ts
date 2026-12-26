@@ -38,6 +38,7 @@ const config: CodegenConfig = {
         'src/lib/api/device-configuration.ts',
         'src/lib/api/maintenance-windows.ts',
         'src/lib/api/provisioning.ts',
+        'src/lib/api/edge-agents.ts',
         'src/lib/api/integrations.ts',
         'src/lib/api/payload-decoder.ts',
       ],

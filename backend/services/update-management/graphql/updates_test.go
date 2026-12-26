@@ -37,7 +37,7 @@ func (d devices) DeviceOf(_ context.Context, tenant, device string) (model.Devic
 
 type sink struct{ n int }
 
-func (s *sink) PublishDesired(context.Context, string, []byte) error { s.n++; return nil }
+func (s *sink) PublishDesired(context.Context, string, []byte, func() error) error { s.n++; return nil }
 
 func updatePlane(t *testing.T, allowUnverified bool) (*plane, *sink) {
 	t.Helper()

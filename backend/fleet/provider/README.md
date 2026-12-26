@@ -29,9 +29,31 @@ Repeated acceptance returns 409 `StaleBinding` while the plan's receipt is store
 in the project after the receipt expires removes it, and repeated acceptance then returns 404 `NotFound`,
 the same answer as for a digest that was never issued or belongs to another project.
 
-Management authorization is separate and has no HTTP endpoint.
+## Management
 
-Fetch the contract at `/provider/v1/openapi.yaml`. Capabilities report an empty executable action list, and execution requests return `NotExecutableInThisBuild`.
+Adoption is observe-only. An instance can be changed only after two separate decisions:
+
+1. The instance's owner runs `dcctl executor manage <instance> --plan sha256:<plan digest>` on the
+   instance's own cluster. The provider's role there cannot write the enrollment that holds it.
+2. An identity with `management:authorize` posts `{"digest":"<plan digest>"}` to
+   `/instances/{id}/management` from the console's built-in sign-in. A bearer token and an
+   external sign-in are refused: their standing cannot be checked.
+
+`GET /instances/{id}/management` shows where both stand. Neither a release allowlist nor an
+operation approval grants management.
+
+The observer copies the owner's entries from the verified enrollment into
+`provider_management_approvals`, only for an instance that cluster listed under that enrollment.
+The provider's decision spends an approval once. When the owner withdraws an entry
+(`dcctl executor unmanage`) or replaces it, the next observation revokes the approval and deletes
+the authorization in one transaction. The approval row stays, so its ID can never restore access:
+the owner approves again, which is a new ID, and the provider confirms again. The instance's executor
+checks the owner's entry itself, so a withdrawal holds even while the provider is not observing.
+
+With the console, `GET /instances/{id}/preflight` says what stands in the way of an upgrade or an
+area change. This build requests no change: preflight answers `DeliveryOff`.
+
+Fetch the contract at `/provider/v1/openapi.yaml`. Capabilities report an empty executable action list. Launch and operation requests return `NotExecutableInThisBuild`.
 
 ## Browser sessions
 
