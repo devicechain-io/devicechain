@@ -73,7 +73,7 @@ func (o *commandOwner) Decide(ctx context.Context, r fleetCommandRequest, action
 		return nil, errors.New("command delivery is away")
 	}
 	if action == "LOOKUP" {
-		time.Sleep(o.slow)
+		time.Sleep(o.slow) // sleep-ok: the slow lookup under test
 	}
 	if end, ok := ctx.Deadline(); ok && action == "SEND" {
 		o.room = time.Until(end)
