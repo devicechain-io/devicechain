@@ -12,7 +12,7 @@ artefacto a un dispositivo, envía al dispositivo lo que necesita para obtener l
 :::note Estado
 **Disponible hoy:** el catálogo de artefactos con una subida en streaming verificada, la asignación
 a un dispositivo cada vez, [despliegues](#rollouts) que asignan un artefacto a un grupo de dispositivos,
-un número limitado de dispositivos a la vez, con pausa, reanudación, aborto y umbral de fallos, una descarga reanudable mediante una concesión de corta duración y el
+un número limitado de dispositivos a la vez, [por etapas](#stages) si quieres, con pausa, reanudación, aborto y límite de fallos, una descarga reanudable mediante una concesión de corta duración y el
 seguimiento de cada intento con plazos. La consola tiene pantallas para los artefactos, los
 firmantes y los despliegues, y una pestaña Actualizaciones en cada dispositivo para asignar una actualización y
 seguirla; consulta [Actualizaciones](../user-guide/updates.md) en la guía de usuario. Un pequeño
@@ -21,9 +21,7 @@ dispositivo de referencia del repositorio sigue todo el lado del dispositivo del
 La ruta de actualización se validó contra ese dispositivo de referencia, no contra hardware de producción;
 consulta [Qué se ha validado](#validated).
 
-**Límites:** los despliegues no tienen programaciones ni ventanas de mantenimiento. Los despliegues por
-etapas, con aprobación manual entre etapas, son opcionales: un operador los activa con
-`infrastructure.updateManagement.rolloutSafety` en la configuración de la instancia. Las
+**Límites:** los despliegues no tienen programaciones ni ventanas de mantenimiento. Las
 actualizaciones gestionadas son **solo por MQTT**: solo un dispositivo conectado por MQTT puede recibir una,
 porque las asignaciones viajan por su canal MQTT. Los dispositivos que solo usan HTTP no pueden. La plataforma
 no actualiza en absoluto los dispositivos [LwM2M](./lwm2m.md); se actualizan con comandos ordinarios.
@@ -224,6 +222,30 @@ instalado la actualización y no haber vuelto.
 Cuando el número de dispositivos fallidos y desconocidos alcanza `failureThreshold`, el despliegue se
 pausa solo con el motivo `FAILURE_THRESHOLD`. También se pausa con `ARTIFACT_NOT_ASSIGNABLE` si el
 artefacto se retira, o pierde la firma que exige esta instancia, mientras está en curso.
+
+### Por etapas {#stages}
+
+Un despliegue puede avanzar por **cohortes** en lugar de tratar el grupo como uno solo: primero unos pocos
+dispositivos canario, después una parte cada vez mayor y al final todos. Se definen al crear el despliegue, como
+`cohorts` en `createUpdateRollout`. Una cohorte es una de estas tres cosas:
+
+- `deviceTokens`, una lista de dispositivos canario, cada uno miembro del grupo del despliegue.
+- `groupToken`, otro grupo cuyos dispositivos son los canarios. Su versión publicada se lee una vez, al crear el
+  despliegue, y todos sus dispositivos deben ser miembros del grupo del despliegue.
+- `percentage`, una parte de todo el grupo que cuenta también las cohortes anteriores. `10` y después `50`
+  actualiza la primera décima parte y luego las cuatro siguientes.
+
+Las cohortes canario van primero, los porcentajes aumentan y la última cohorte es `100`. Un plan tiene como
+máximo 20 cohortes.
+
+La siguiente cohorte empieza cuando todos los dispositivos de la actual han terminado sin fallos (un
+dispositivo omitido o cancelado no la retiene). Con `manualPromotion`, el despliegue se pausa entonces y espera a
+que una persona llame a `promoteUpdateRollout`. Un dispositivo fallido o desconocido detiene la cohorte con el
+motivo `COHORT_FAILED`; continuar de todos modos es una decisión explícita (`overrideFailure`).
+
+`failureRate` es una segunda parada automática. Pausa el despliegue cuando más del `percentage` por ciento de
+los resultados de los últimos `windowSeconds` son fallos o desconocidos, siempre que haya al menos
+`minimumSamples`. `resumeHaltedUpdateRollout` anula esa parada concreta.
 
 `updateRollout(token)` y `updateRollouts(criteria)` devuelven cada despliegue con su `progress` (recuentos
 de dispositivos pendientes, en curso, correctos, fallidos, desconocidos, cancelados y omitidos), y
