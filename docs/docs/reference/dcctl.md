@@ -2225,9 +2225,11 @@ Preview: the executor is installed and verified but executes no operations in th
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
 * [dcctl executor enroll](#dcctl-executor-enroll)	 - Install and verify the executor (Preview)
+* [dcctl executor manage](#dcctl-executor-manage)	 - Let the enrolled provider request changes to one instance (Preview)
 * [dcctl executor releases](#dcctl-executor-releases)	 - Manage the releases the executor may deploy (Preview)
 * [dcctl executor status](#dcctl-executor-status)	 - Show enrollment, capability and pending operations
 * [dcctl executor unenroll](#dcctl-executor-unenroll)	 - Remove the executor, leaving instances and resource definitions
+* [dcctl executor unmanage](#dcctl-executor-unmanage)	 - Withdraw the approval given with executor manage (Preview)
 
 ## dcctl executor enroll {#dcctl-executor-enroll}
 
@@ -2251,6 +2253,46 @@ dcctl executor enroll [flags]
   -h, --help[=true|false]      help for enroll
       --image string           executor image pinned as ref@sha256:<64 lowercase hex digits>
       --owner string           executor owner (DNS label, at most 63 characters)
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context to target (default: current context)
+```
+
+### SEE ALSO
+
+* [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
+
+## dcctl executor manage {#dcctl-executor-manage}
+
+Let the enrolled provider request changes to one instance (Preview)
+
+### Synopsis
+
+Preview: the executor is installed and verified but executes no operations in this release
+
+Records your approval, as the owner of this cluster, that the enrolled provider may
+request upgrades and area changes of this one instance. The provider console shows the
+plan digest to approve. You are asked to type the instance's name; there is no flag
+that skips it.
+
+It approves no change by itself. Each request still needs an approval in the provider
+console, a release approved here (dcctl executor releases allow), and a runner started
+here (dcctl executor run). An instance that is destroyed and created again under the
+same name is another instance and needs its own approval.
+
+```
+dcctl executor manage <instance> [flags]
+```
+
+### Options
+
+```
+      --dry-run[=true|false]   print the approval that would be recorded, without recording it
+  -h, --help[=true|false]      help for manage
+      --plan string            digest of the adoption plan to approve (sha256:...), as the provider console shows it
 ```
 
 ### Options inherited from parent commands
@@ -2384,6 +2426,39 @@ dcctl executor unenroll [flags]
 ```
       --force[=true|false]   mark unstarted protocol 1 or 2 requests Refused/Unenrolled even without enrollment, then remove any enrolled executor
   -h, --help[=true|false]    help for unenroll
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context to target (default: current context)
+```
+
+### SEE ALSO
+
+* [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
+
+## dcctl executor unmanage {#dcctl-executor-unmanage}
+
+Withdraw the approval given with executor manage (Preview)
+
+### Synopsis
+
+Preview: the executor is installed and verified but executes no operations in this release
+
+Withdraws the approval for this instance. Later requests are refused, and so is an
+accepted one that no runner has taken yet. A run already in progress finishes. To let
+the provider back in, approve again; that is a new approval.
+
+```
+dcctl executor unmanage <instance> [flags]
+```
+
+### Options
+
+```
+      --dry-run[=true|false]   print what would be withdrawn, without withdrawing it
+  -h, --help[=true|false]      help for unmanage
 ```
 
 ### Options inherited from parent commands
