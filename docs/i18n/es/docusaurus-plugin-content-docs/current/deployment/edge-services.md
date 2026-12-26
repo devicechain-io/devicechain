@@ -518,6 +518,46 @@ Una instancia creada por un `dcctl` anterior guarda sus claves en los valores de
 Helm conserva hasta diez revisiones anteriores de la versión, y esas revisiones siguen teniendo los valores antiguos; `dcctl` no reescribe el historial de Helm. Si importa que esas claves queden retiradas, Un `helm rollback` a una revisión anterior al traslado vuelve a renderizar el Secret antiguo con las claves de esa revisión, así que rota también tras cualquier rollback así. Para retirar las claves, rótalas después de la actualización ejecutando `dcctl upgrade ... --lwm2m-identities` con un archivo de claves nuevas (y vuelve a aprovisionar los dispositivos), y restringe quién puede leer Secrets en el espacio de nombres `default` hasta que las revisiones antiguas hayan caducado.
 :::
 
+### Dispositivos LwM2M con certificado de cliente (vista previa) {#lwm2m-certificates}
+
+Un dispositivo LwM2M puede autenticarse con su [certificado de dispositivo](../concepts/device-certificates.md) en lugar de una clave precompartida, en el mismo puerto. Dos ajustes lo activan:
+
+1. **El certificado del propio servicio.** Crea un Secret `kubernetes.io/tls` en el espacio de nombres de la instancia (`dci-<instance>`) con un certificado en el que confíen los dispositivos. Su clave debe ser **ECDSA**, porque los conjuntos de cifrado que usan los dispositivos LwM2M no aceptan otra. Nombra el Secret en la [superposición de ajustes](./tuning-an-instance.md). Un Secret renovado se adopta sin reiniciar.
+
+   ```yaml
+   functionalAreas:
+     lwm2m-ingest:
+       serverCertificateSecret: lwm2m-tls
+   ```
+
+2. **Los dispositivos.** En el archivo de identidades, pon en una entrada `certificateSha256` en lugar de `psk`. `identity` es entonces solo un nombre tuyo; el dispositivo nunca lo envía.
+
+   ```json
+   [
+     {
+       "identity": "sensor-2-cert",
+       "certificateSha256": "<SHA-256 del certificado de cliente, 64 dígitos hexadecimales en minúscula>",
+       "tenant": "acme",
+       "externalId": "plant-a/sensor-2"
+     }
+   ]
+   ```
+
+   ```bash
+   openssl x509 -in device.crt -outform DER | sha256sum
+   ```
+
+La entrada dice a qué dispositivo pertenece un certificado. El certificado debe estar **además** registrado para ese dispositivo en DeviceChain, bajo un ancla de confianza habilitada. Eso se comprueba cuando el dispositivo se registra y en cada Update del registro:
+
+- Un certificado que no está en el archivo, o un cliente sin su clave privada, falla en el handshake.
+- Un certificado que no está registrado para el dispositivo, está revocado o tiene el ancla de confianza deshabilitada se rechaza con `4.03`. Si ya estaba conectado, su registro termina en su siguiente Update. Hasta entonces el dispositivo todavía puede informar.
+- Si el certificado no se puede comprobar, a un registro nuevo se le pide reintentar (`5.03`) y uno existente continúa.
+
+Límites:
+
+- Un dispositivo no se da de alta ni renueva por LwM2M, y `autoRegister` no se aplica. Tras una renovación, añade el certificado nuevo al archivo y ejecuta otra vez la actualización. Dos entradas pueden nombrar el mismo dispositivo mientras cambia.
+- Una entrada con certificado sin un certificado de servidor impide que el servicio arranque, y el registro nombra el ajuste que falta.
+
 ### Exponer el puerto LwM2M {#exposing-the-lwm2m-port}
 
 :::danger Nada expone el puerto LwM2M fuera del clúster

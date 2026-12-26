@@ -9,7 +9,7 @@ title: 证书身份
 本页说明平台如何决定信任一张证书，以及这种信任到哪里为止。要进行设置，请按[使用证书连接设备](../guides/device-x509.md)操作；控制台一侧见 [预配置与信任锚](../user-guide/provisioning-and-trust-anchors.md)。要运维消息代理并进行监控，见[证书认证](../deployment/device-certificates.md)。
 
 :::note 状态
-在**平台消息代理上的 MQTT** 中可用。也可以用证书[通过 HTTPS](../guides/device-x509.md#https) 发送事件（预览）。LwM2M 不接受客户端证书。C# SDK 支持使用 RSA 和 ECDSA 密钥出示客户端证书。参见[不支持的内容](#not-supported)。
+在**平台消息代理上的 MQTT** 中可用。也可以用证书[通过 HTTPS](../guides/device-x509.md#https) 发送事件（预览）。[LwM2M](../deployment/edge-services.md#lwm2m-certificates) 设备也可以使用证书认证（预览）。C# SDK 支持使用 RSA 和 ECDSA 密钥出示客户端证书。参见[不支持的内容](#not-supported)。
 :::
 
 ## 信任锚是身份的边界 {#trust-anchor}
@@ -148,6 +148,6 @@ SHA-256 指纹传给 `recoverDeletedCertificateToken`。也可运行 `dcctl devi
 - **CRL 分发点，以及会结束会话的 OCSP。** 平台只从[你配置的地址](#crl-fetch)获取 CRL，从不使用证书内的地址。连接时的 OCSP 检查已存在，按信任锚配置且默认关闭，但已撤销的响应目前还不会结束已打开的会话或更新吊销存储，也没有后台刷新。见[撤销](#revocation)。
 - **在续期流程之外出示另一张证书。** 已固定证书的设备如果出示不符合[原地续期要求](../guides/device-x509.md#renewal)的新叶证书，可能会收到 `ALREADY_PROVISIONED`。请在旧证书到期前预先固定新证书，或通过[证书重置](#certificate-reset-and-recovery)授权重新注册。
 - **C# SDK 中的 Ed25519 密钥。** SDK 可以出示客户端证书，但 .NET 没有 Ed25519，因此无法出示使用该密钥类型的证书。
-- **LwM2M，以及 HTTPS 上除事件以外的一切。** LwM2M 设备使用预共享密钥。在 HTTPS 上，证书只能认证[事件](../guides/device-x509.md#https)：设备不能在那里注册、续期或接收命令。在 MQTT 上，如果用户名不是 `{tenant}:@x509`，出示的证书会被忽略，连接仍按其令牌或密码判断，与以前一样。
+- **通过 LwM2M 注册和续期证书，以及 HTTPS 上除事件以外的一切。** [LwM2M](../deployment/edge-services.md#lwm2m-certificates) 设备的证书必须已经注册，并由运维人员列出。在 HTTPS 上，证书只能认证[事件](../guides/device-x509.md#https)：设备不能在那里注册、续期或接收命令。在 MQTT 上，如果用户名不是 `{tenant}:@x509`，出示的证书会被忽略，连接仍按其令牌或密码判断，与以前一样。
 - **其他消息代理。** 只有平台自己的消息代理支持证书认证。通过运维方自有外部消息代理连接的设备不在覆盖范围内。
 - **由平台签发的证书。** CA 和证书都由你自己提供。

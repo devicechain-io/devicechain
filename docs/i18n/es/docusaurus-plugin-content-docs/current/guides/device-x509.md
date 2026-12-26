@@ -10,7 +10,7 @@ Un dispositivo puede autenticarse en el broker de la plataforma con un certifica
 Cómo decide la plataforma confiar en un certificado, y dónde se detiene esa confianza, está en [Identidad por certificado](../concepts/device-certificates.md). Lee sus [límites](../concepts/device-certificates.md#not-supported) antes de planificar una flota con esto: una CRL se sube o se descarga de una dirección que tú configuras, nunca de la que figura dentro de un certificado, OCSP es una comprobación opcional por ancla y desactivada por defecto, las CA con restricciones de nombre se rechazan.
 
 :::note Estado
-Disponible por MQTT en el broker de la plataforma y para enviar eventos [por HTTPS](#https) (vista previa). LwM2M no acepta certificados de cliente.
+Disponible por MQTT en el broker de la plataforma y para enviar eventos [por HTTPS](#https) (vista previa). Los dispositivos LwM2M [también](../deployment/edge-services.md#lwm2m-certificates) pueden usar un certificado (vista previa).
 :::
 
 ## Qué necesitas {#what-you-need}
@@ -345,6 +345,6 @@ El simulador representa dispositivos con certificado: `dc-simulator --x509` crea
 - **Las listas de revocación las aportas tú; OCSP es opcional y limitado.** Sube la lista de revocación de una CA al ancla de confianza, [configura una dirección de la que descargarla](../concepts/device-certificates.md#crl-fetch), o revoca un certificado por huella; todas estas opciones lo rechazan desde su siguiente conexión y además terminan las sesiones abiertas que afecta (comprueba `sessionsEnded` en el resultado). Una revocación de CA reconecta a todos los dispositivos del ancla. Para detener un dispositivo sin revocar un certificado, deshabilita su credencial (o el dispositivo, o el ancla). Un ancla también puede consultar al respondedor OCSP del certificado en la conexión (`ocspMode` con `ENFORCE_KNOWN` o `REQUIRE_CURRENT`; el valor por defecto es `OFF`, y el interruptor de la instancia `deviceManagement.callout.ocsp.enabled` está desactivado hasta que un operador lo active). Una respuesta revocada rechaza esa conexión, pero todavía no termina las sesiones abiertas ni actualiza el almacén de revocaciones, y no hay actualización en segundo plano. Consulta [Revocación](../concepts/device-certificates.md#revocation).
 - **Una CA con restricciones de nombre se rechaza.** El ancla de confianza es el límite de la identidad.
 - **Adopción después de un restablecimiento.** Usa un certificado fijado para restaurar el acceso.
-- **Sin registro, renovación ni comandos por HTTPS, y sin certificados por LwM2M.**
+- **Sin registro, renovación ni comandos por HTTPS, y sin registro ni renovación por LwM2M.**
 
 La [página de conceptos](../concepts/device-certificates.md#not-supported) explica por qué. Para el lado del broker, incluido lo que cambia al actualizar una instancia existente, consulta [Autenticación por certificado](../deployment/device-certificates.md).

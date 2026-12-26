@@ -10,7 +10,7 @@ title: 使用证书连接设备
 平台如何决定信任一张证书，以及这种信任到哪里为止，见[证书身份](../concepts/device-certificates.md)。在围绕它规划设备群之前，请先阅读其中的[限制](../concepts/device-certificates.md#not-supported)：CRL 由你上传或从你配置的地址获取，从不使用证书内的地址，OCSP 是按信任锚配置的可选检查且默认关闭，带名称约束的 CA 会被拒绝。
 
 :::note 状态
-在平台消息代理上的 MQTT 中可用，也可用于[通过 HTTPS](#https) 发送事件（预览）。LwM2M 不接受客户端证书。
+在平台消息代理上的 MQTT 中可用，也可用于[通过 HTTPS](#https) 发送事件（预览）。LwM2M 设备[也可以](../deployment/edge-services.md#lwm2m-certificates)使用证书（预览）。
 :::
 
 ## 你需要什么 {#what-you-need}
@@ -341,6 +341,6 @@ await session.StartAsync(handler, cancellationToken);
 - **吊销列表由你提供；OCSP 是可选的，且有限制。** 把 CA 的吊销列表上传到信任锚，[配置获取地址](../concepts/device-certificates.md#crl-fetch)，或按指纹撤销某张证书；每种方式都会从其下一次连接起拒绝它，并结束它所影响的打开的会话（请查看结果中的 `sessionsEnded`）。撤销 CA 会让该信任锚下的所有设备重新连接。要在不撤销证书的情况下停用一台设备，请禁用它的凭据（或该设备，或信任锚）。信任锚也可以在连接时询问证书的 OCSP 响应方（`ocspMode` 为 `ENFORCE_KNOWN` 或 `REQUIRE_CURRENT`；默认为 `OFF`，实例开关 `deviceManagement.callout.ocsp.enabled` 在运营方打开之前保持关闭）。已撤销的响应会拒绝该次连接，但目前还不会结束已打开的会话或更新吊销存储，也没有后台刷新。见[撤销](../concepts/device-certificates.md#revocation)。
 - **带名称约束的 CA 会被拒绝。** 信任锚是身份的边界。
 - **重置后重新采用。** 使用固定证书恢复访问。
-- **HTTPS 上没有注册、续期或命令，LwM2M 上没有证书认证。**
+- **HTTPS 上没有注册、续期或命令，LwM2M 上没有证书注册或续期。**
 
 原因见[概念页](../concepts/device-certificates.md#not-supported)。消息代理一侧的内容，包括升级现有实例时会发生什么变化，见[证书认证](../deployment/device-certificates.md)。

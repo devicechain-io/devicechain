@@ -97,6 +97,10 @@ func TestParseLwm2mIdentities(t *testing.T) {
 		"whitespace tenant":                `[{"identity":"h","psk":"` + b64PSK(16) + `","tenant":"  ","externalId":"e"}]`,
 		"whitespace externalId":            `[{"identity":"h","psk":"` + b64PSK(16) + `","tenant":"acme","externalId":" "}]`,
 		"whitespace deviceType autoReg":    `[{"identity":"h","psk":"` + b64PSK(16) + `","tenant":"acme","externalId":"e","autoRegister":true,"deviceTypeToken":" "}]`,
+		"psk and certificate":              `[{"identity":"h","tenant":"acme","externalId":"e","certificateSha256":"` + strings.Repeat("a", 64) + `","psk":"` + b64PSK(16) + `"}]`,
+		"certificate not hex":              `[{"identity":"h","tenant":"acme","externalId":"e","certificateSha256":"abc"}]`,
+		"certificate with autoRegister":    `[{"identity":"h","tenant":"acme","externalId":"e","certificateSha256":"` + strings.Repeat("a", 64) + `","autoRegister":true,"deviceTypeToken":"sensor"}]`,
+		"one certificate twice":            `[{"identity":"h","tenant":"acme","externalId":"e","certificateSha256":"` + strings.Repeat("a", 64) + `"},{"identity":"i","tenant":"acme","externalId":"f","certificateSha256":"` + strings.Repeat("a", 64) + `"}]`,
 		"trailing content after the array": `[{"identity":"h","psk":"` + b64PSK(16) + `","tenant":"acme","externalId":"e"}] {"junk":1}`,
 	}
 	for name, body := range reject {
@@ -139,6 +143,72 @@ func TestLwm2mProvisioningComposition(t *testing.T) {
 	// The projection must point back at the SAME secret + key the identity's pskEnv names.
 	if env["name"] != key || ref["name"] != "dci-dctest-lwm2m-identities" || ref["key"] != key {
 		t.Fatalf("extraEnv secretKeyRef does not tie to the secret: env=%v ref=%v", env, ref)
+	}
+}
+
+// A certificate identity reaches the area's configuration by its fingerprint and needs no Secret:
+// an instance with only such identities upgrades without one, and one that also holds a key does not.
+func TestALwm2mCertificateIdentityNeedsNoSecret(t *testing.T) {
+	fingerprint := strings.Repeat("a", 64)
+	ids, err := ParseLwm2mIdentities(writeIdentitiesFile(t, `[{"identity":"h","tenant":"acme","externalId":"e","certificateSha256":"`+strings.Repeat("a", 64)+`"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	area := lwm2mProvisioning("dctest", ids)
+	i0 := area["config"].(map[string]interface{})["security"].(map[string]interface{})["identities"].([]interface{})[0].(map[string]interface{})
+	if _, key := i0["pskEnv"]; key || i0["certificateSha256"] != fingerprint || len(area["extraEnv"].([]interface{})) != 0 {
+		t.Fatalf("certificate identity rendered wrong: %v %v", i0, area["extraEnv"])
+	}
+	if data := lwm2mSecretData(ids); len(data) != 0 {
+		t.Fatalf("the Secret holds %v", data)
+	}
+	settle := func(ids []Lwm2mIdentity) error {
+		st := lwm2mState(nil)
+		st.Evolving = true
+		previous := map[string]interface{}{"functionalAreas": map[string]interface{}{lwm2mAreaName: lwm2mProvisioning("dctest", ids)}}
+		_, err := settleLwm2mIdentities(t.Context(), versionedCluster(), st, previous, nil, map[string]interface{}{})
+		return err
+	}
+	if err := settle(ids); err != nil {
+		t.Errorf("an instance with only certificates was refused: %v", err)
+	}
+	if err := settle(append(ids, lwm2mIDs(b64PSK(16))...)); err == nil {
+		t.Error("a missing Secret under a held pre-shared key was not refused")
+	}
+}
+
+// The area's own certificate is the operator's to name, and reaches lwm2m-ingest alone. The
+// environment variable's name is lwm2m-ingest's ServerCertificateDirEnv.
+func TestLwm2mServerCertificateIsOffUntilItsSecretIsNamed(t *testing.T) {
+	t.Parallel()
+	const env = "LWM2M_INGEST_SERVER_CERTIFICATE_DIR"
+	overlay, err := LoadValuesOverlay([]string{writeOverlayFile(t, "lwm2m.yaml",
+		"functionalAreas:\n  lwm2m-ingest:\n    serverCertificateSecret: lwm2m-tls\n")})
+	if err != nil {
+		t.Fatalf("serverCertificateSecret was refused: %v", err)
+	}
+	areas := []interface{}{"user-management", "device-management", "device-state", "command-delivery", "event-sources", "lwm2m-ingest"}
+	overlay["enabledFunctionalAreas"] = areas
+	on, err := renderChart(t, overlay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	off, err := renderChart(t, map[string]interface{}{"enabledFunctionalAreas": areas})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(off, env) || strings.Contains(off, "dc-server-certificate") {
+		t.Error("the server certificate rendered without being asked for")
+	}
+	for _, want := range []string{"secretName: lwm2m-tls", "mountPath: /etc/dc-server-certificate"} {
+		if strings.Count(on, want) != 1 {
+			t.Errorf("want %q once, got %d", want, strings.Count(on, want))
+		}
+	}
+	for area, p := range podsOf(t, on) {
+		if _, ok := p.env[env]; ok != (area == "lwm2m-ingest") {
+			t.Errorf("%s: carries %s = %v", area, env, ok)
+		}
 	}
 }
 
