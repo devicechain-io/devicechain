@@ -115,7 +115,8 @@ type Agent struct {
 	uplink *Uplink
 
 	// Version is the build the agent reports about itself. Set before Run.
-	Version string
+	Version   string
+	startedAt time.Time
 
 	srv *natsserver.Server
 	nc  *nats.Conn
@@ -275,7 +276,7 @@ func New(cfg config.Configuration, log *slog.Logger) (*Agent, error) {
 	}
 
 	a := &Agent{
-		cfg: cfg, log: log, uplink: up, Version: "dev", localPassword: localPassword, ready: make(chan struct{}),
+		cfg: cfg, log: log, uplink: up, Version: "dev", startedAt: time.Now().UTC(), localPassword: localPassword, ready: make(chan struct{}),
 		sent: newRecentSent(), dead: newDeadLetters(cfg.Local.StoreDir),
 		pending: newPendingAccepts(), classes: newClassifier(cfg.Local.Priority.Rules),
 	}
@@ -409,6 +410,9 @@ func (a *Agent) Run(ctx context.Context) error {
 
 	go a.sampleLoop(ctx)
 	go a.shedLoop(ctx)
+	if !a.cfg.Status.Disabled {
+		go a.statusLoop(ctx)
+	}
 
 	// Announce the local-auth posture loudly so an unintentionally open listener is
 	// visible in the log at every boot (and continuously in metrics via

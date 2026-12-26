@@ -65,12 +65,12 @@ type slowDesired struct {
 	recorder
 }
 
-func (d *slowDesired) PublishDesired(ctx context.Context, device string, body []byte) error {
+func (d *slowDesired) PublishDesired(ctx context.Context, device string, body []byte, check func() error) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-time.After(4 * time.Second):
-		return d.recorder.PublishDesired(ctx, device, body)
+		return d.recorder.PublishDesired(ctx, device, body, check)
 	}
 }
 
@@ -126,9 +126,18 @@ type recorder struct {
 	mu   sync.Mutex
 	sent []published
 	err  error
+	wait func() // while the writer waits, before the check
 }
 
-func (r *recorder) PublishDesired(_ context.Context, device string, body []byte) error {
+func (r *recorder) PublishDesired(_ context.Context, device string, body []byte, check func() error) error {
+	if r.wait != nil {
+		r.wait()
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return PublishFailure(nil, true, err)
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.err != nil {
