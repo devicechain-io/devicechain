@@ -323,5 +323,6 @@ var knownRefusalCodes = map[string]bool{
 	"WINDOW_AFTER_EXPIRY":                              true,
 	"WINDOW_TOO_LARGE":                                 true,
 	"WINDOW_TOO_LATE":                                  true,
+	"WITHDRAWAL_UNCONFIRMED":                           true,
 	"WRITER_UNVERIFIED":                                true,
 }

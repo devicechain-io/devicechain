@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
@@ -354,10 +355,17 @@ func TestAnAbortMeetsEveryOtherPermitLockOnPostgres(t *testing.T) {
 			_, err := lockIntentPermit(holder, permit.ID, "UPDATE")
 			require.NoError(t, err)
 			aborted, met := make(chan error, 1), make(chan error, 1)
+			waiting := func(n int64) {
+				require.Eventually(t, func() bool {
+					var got int64
+					err := e.api.RDB.DB(core.WithSystemContext(e.ctx)).Raw("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'").Scan(&got).Error
+					return err == nil && got == n
+				}, 5*time.Second, 10*time.Millisecond)
+			}
 			go func() { _, err := e.api.AbortFleetOperation(e.ctx, "lost", "bob"); aborted <- err }()
-			time.Sleep(200 * time.Millisecond)
+			waiting(1)
 			go func() { met <- other(e, permit) }()
-			time.Sleep(300 * time.Millisecond)
+			waiting(2)
 			require.NoError(t, holder.Commit().Error)
 			require.NoError(t, <-aborted)
 			err = <-met
