@@ -11,6 +11,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -301,4 +302,38 @@ func TestAnEditRacingAClearDoesNotPutTheGatewayBack(t *testing.T) {
 	require.True(t, cleared, "the clear was never staged inside the edit; the test proves nothing")
 	require.Nil(t, gatewayOf(t, api, ctx, "c1"), "an edit wrote back the gateway it had loaded")
 	require.Equal(t, name, deviceOf(t, api, ctx, "c1").Name.String, "the edit itself was not applied")
+}
+
+// CommandGateways answers for children only, says when the gateway is disabled, and never reads
+// another tenant's devices.
+func TestCommandGatewaysNamesEachChildsGateway(t *testing.T) {
+	api, ctx := gatewayFixture(t, "gw", "gw2", "c1", "c2", "alone")
+	for child, gateway := range map[string]string{"c1": "gw", "c2": "gw2"} {
+		_, err := api.AssignDeviceGateway(ctx, child, gateway)
+		require.NoError(t, err)
+	}
+	_, err := api.UpdateDevice(ctx, "gw2", &DeviceUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(false)})
+	require.NoError(t, err)
+
+	require.NoError(t, api.RDB.DB(ctx).AutoMigrate(&EdgeAgent{}))
+	store := "5f0c2a52-9a53-4a0e-8d0c-3a4f4b1f2c11"
+	require.NoError(t, api.ApplyEdgeAgentStatus(ctx, "gw", ota.EdgeAgentStatus{Version: "2.1.0", CommandsEnabled: true, StoreID: store}, time.Now()))
+
+	ask := []string{"c1", "c2", "alone", "gw", "no-such", "c1"}
+	got, err := api.CommandGateways(ctx, ask)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []CommandGateway{
+		{DeviceToken: "c1", GatewayToken: "gw", DeviceID: deviceOf(t, api, ctx, "c1").ID, StoreID: store, Enabled: true},
+		{DeviceToken: "c2", GatewayToken: "gw2", DeviceID: deviceOf(t, api, ctx, "c2").ID}}, got)
+
+	got, err = api.CommandGateways(core.WithTenant(context.Background(), "other"), ask)
+	require.NoError(t, err)
+	require.Empty(t, got)
+
+	// GUARD: kills routing on a store alone. This agent does not take commands.
+	require.NoError(t, api.ApplyEdgeAgentStatus(ctx, "gw", ota.EdgeAgentStatus{Version: "2.1.0", StoreID: store}, time.Now().Add(time.Minute)))
+	got, err = api.CommandGateways(ctx, []string{"c1"})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Empty(t, got[0].StoreID)
 }
