@@ -1799,6 +1799,9 @@ func (rp *ResolvedEventsProcessor) replayToHead() error {
 		if rp.applyResolved(msg) {
 			replayed += rp.appliedEvents
 		}
+		if err := rp.awaitComputed(); err != nil {
+			return fmt.Errorf("replay: %w", err)
+		}
 		if replayed >= rp.cfg.CheckpointEvents && rp.clock.Now().Sub(rp.lastCheckpoint) >= rp.checkpointMinSpacing() {
 			rp.checkpoint(rp.pctx())
 			replayed = 0
@@ -1843,9 +1846,10 @@ func (rp *ResolvedEventsProcessor) run() {
 		// clears the park, the held message is delivered and applied in order, nothing skipped.
 		//
 		// The same park serves a sequence gap the loop could not read (gapHeld): the message in
-		// hand is applied only after the range before it, so nothing later may be received.
+		// hand is applied only after the range before it, so nothing later may be received. And it
+		// serves calculated values that cannot be written, until the tick has written some.
 		liveItems := items
-		if rp.idleUncommitted || rp.gapHeld != nil {
+		if rp.idleUncommitted || rp.gapHeld != nil || rp.computedFull() {
 			liveItems = nil
 		}
 		// Stamp progress at the top of EVERY pass. The select below wakes at least once per tick,
@@ -1931,6 +1935,9 @@ func (rp *ResolvedEventsProcessor) run() {
 			// messages advanced the engine, were duplicates, or were poison).
 			if rp.checkpointDue() {
 				rp.checkpoint(rp.pctx())
+			}
+			if rp.computedFull() {
+				rp.flushDetections(rp.pctx())
 			}
 		case <-ticker.C:
 			if err := rp.checkRulePlacement(); err != nil {
@@ -2229,13 +2236,10 @@ func (rp *ResolvedEventsProcessor) applyEvent(msg messaging.Message, tenant stri
 			defer span.End()
 		}
 	}
-	// 🔴 AN EVENT ALREADY APPLIED IS SKIPPED, whatever sequence it arrived under (see
-	// runtime.AppliedGuard). It is handled exactly as a disabled device's event is: a member
-	// leaves the envelope's sequence to applyEnvelope, a legacy message records its own with
-	// Skip. This is the first thing the event meets, and primeApplied runs the same call over
-	// the window before LastSeq on a restart, so live and replay agree.
-	if rp.duplicateEvent(msg.AppendTime, tenant, event) {
-		rp.metrics.recordDuplicateSkipped()
+	// An event this service wrote itself is skipped like a disabled device's below: the rules were
+	// given its values with the reading they were computed from, and it is no reading of its own.
+	// It is skipped before the duplicate guard, whose room is for readings.
+	if event.Computed {
 		if member {
 			return false
 		}
@@ -2245,9 +2249,13 @@ func (rp *ResolvedEventsProcessor) applyEvent(msg messaging.Message, tenant stri
 		}
 		return false
 	}
-	// An event this service wrote itself is skipped like a disabled device's below: the rules were
-	// given its values with the reading they were computed from, and it is no reading of its own.
-	if event.Computed {
+	// 🔴 AN EVENT ALREADY APPLIED IS SKIPPED, whatever sequence it arrived under (see
+	// runtime.AppliedGuard). It is handled exactly as a disabled device's event is: a member
+	// leaves the envelope's sequence to applyEnvelope, a legacy message records its own with
+	// Skip. This is the first thing a reading meets, and primeApplied runs the same call over
+	// the window before LastSeq on a restart, so live and replay agree.
+	if rp.duplicateEvent(msg.AppendTime, tenant, event) {
+		rp.metrics.recordDuplicateSkipped()
 		if member {
 			return false
 		}
@@ -2782,7 +2790,7 @@ func (rp *ResolvedEventsProcessor) applySeriesDrop(sd seriesDrop) {
 		// Load reports found=false as a zero row; an absent row selects nothing (see staleForRow).
 		stale = staleForRow(sd.tenant, row, !row.LastEventAt.IsZero())
 	}
-	if rp.engine.DropSeries(sd.deviceToken, stale)+rp.windows.DropSeries(sd.deviceToken, stale) > 0 {
+	if rp.engine.DropSeries(sd.deviceToken, stale)+rp.windows.DropSeries(sd.tenant, sd.deviceToken, stale) > 0 {
 		rp.dirty = true
 	}
 }
@@ -2843,7 +2851,7 @@ func (rp *ResolvedEventsProcessor) reconcileDetectionState(ctx context.Context) 
 		}
 		err = rp.RosterStore.WalkLifecycle(ctx, tenant, tokens, func(row model.DeviceRoster) {
 			stale := staleForRow(tenant, row, true)
-			dropped += rp.engine.DropSeries(row.DeviceToken, stale) + rp.windows.DropSeries(row.DeviceToken, stale)
+			dropped += rp.engine.DropSeries(row.DeviceToken, stale) + rp.windows.DropSeries(tenant, row.DeviceToken, stale)
 		})
 		if err != nil {
 			return fmt.Errorf("load roster lifecycle for detection-state reconcile: %w", err)

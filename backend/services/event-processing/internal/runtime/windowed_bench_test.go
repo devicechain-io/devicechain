@@ -122,7 +122,7 @@ func fullWindows(t testing.TB, all bool) *WindowStore {
 	windows := NewWindowStore(NewRuleRegistry(scoped), WindowBytesPerPartition, func(string) {}, func() {})
 	one := deviceWindows{Rule: scoped[0].id(), Device: "device-000000", Incarnation: 42}
 	one.reserve(&scoped[0])
-	devices := WindowBytesPerPartition / one.size
+	devices := WindowBytesPerPartition / one.Size
 	for i := range 21 {
 		for d := range devices {
 			ev := reading(time.Duration(i)*30*time.Second, "temp", fmt.Sprint(20+float64((i*d)%97)/7))

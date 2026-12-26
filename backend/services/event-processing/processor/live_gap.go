@@ -212,6 +212,11 @@ func (rp *ResolvedEventsProcessor) fillRange(from, to uint64) (err error) {
 		gap := m.StreamSeq - last - 1
 		last = m.StreamSeq
 		delivered++
+		if rp.computedFull() {
+			if rp.flushDetections(rp.pctx()); rp.computedFull() {
+				return errors.New("calculated values cannot be stored") // the range is read again from here
+			}
+		}
 		skippedBefore := rp.poisonSkipped
 		if rp.applyResolved(m) {
 			if rp.poisonSkipped != skippedBefore {

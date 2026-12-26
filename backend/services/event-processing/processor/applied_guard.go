@@ -171,7 +171,7 @@ func (rp *ResolvedEventsProcessor) primeApplied() error {
 			}
 		}
 		for _, v := range values {
-			if event, derr := rp.decode(v); derr == nil {
+			if event, derr := rp.decode(v); derr == nil && !event.Computed {
 				rp.duplicateEvent(msg.AppendTime, tenant, event)
 				events++
 			}

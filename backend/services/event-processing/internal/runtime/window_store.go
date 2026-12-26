@@ -4,6 +4,7 @@
 package runtime
 
 import (
+	"cmp"
 	"container/list"
 	"encoding/base64"
 	"encoding/hex"
@@ -12,6 +13,8 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/calcfield"
@@ -33,6 +36,15 @@ const windowIdle = calcfield.MaxWindow
 // WindowOverLimit is the outcome of a windowed metric for a device there was no room for.
 const WindowOverLimit = "over_limit"
 
+// WindowOutdated is the outcome for a reading from before the device's windows began: of an earlier
+// unit, or of an older version of the profile.
+const WindowOutdated = "outdated"
+
+// rollbackAfter is how long a device must send nothing under a version before a reading under an
+// older one starts its windows again. Until then that reading is taken for one still on its way
+// when the newer version was published. After it, the profile was rolled back.
+const rollbackAfter = 5 * time.Minute
+
 // WindowStore computes calculated metrics with a time function as readings arrive, and keeps the
 // windows they need.
 //
@@ -53,25 +65,23 @@ type WindowStore struct {
 	scratch  []calcfield.WindowState
 }
 
-// windowKey names one device. The incarnation keeps a device created again under a deleted one's
-// token apart from it.
-type windowKey struct {
-	tenant, device string
-	incarnation    uint64
-}
+// windowKey names one device. A device has one entry, whose incarnation, unit and version say whose
+// readings it holds (against).
+type windowKey struct{ tenant, device string }
 
 // deviceWindows is one device's windows, as they are held and as they are saved.
 type deviceWindows struct {
-	Rule        string `json:"rule"` // the version's entry: a device that moves to another version starts again
+	Rule        string `json:"rule"` // the version's entry
 	Device      string `json:"device"`
 	Incarnation uint64 `json:"incarnation"`
-	Seen        int64  `json:"seen"` // broker time of the last reading, in ns
-	Kept        []byte `json:"kept"` // calcfield.Windows.Append
+	Unit        uint64 `json:"unit,omitempty"` // the physical unit's generation
+	Seen        int64  `json:"seen"`           // broker time of the last reading, in ns
+	Size        int    `json:"size"`           // reserved for it, whatever it takes now
+	Kept        []byte `json:"kept"`           // calcfield.Windows.Append
 	tenant      string
-	size        int // reserved for it, whatever it takes now
 }
 
-func (d *deviceWindows) key() windowKey { return windowKey{d.tenant, d.Device, d.Incarnation} }
+func (d *deviceWindows) key() windowKey { return windowKey{d.tenant, d.Device} }
 
 // NewWindowStore builds an empty store. record counts each formula's outcome and late a reading
 // that was too old for a window.
@@ -105,22 +115,21 @@ func (s *WindowStore) Apply(tenant string, ev *resolvedevent.ResolvedEvent, appe
 		return nil
 	}
 	w := sr.Windowed
-	d := s.device(ev.SourceDeviceToken, ev.DeviceIncarnation, sr, appended)
+	d, state, none := s.device(ev, sr, appended)
 	if d == nil {
 		for range w.metas {
-			s.record(WindowOverLimit)
+			s.record(none)
 		}
 		return nil
 	}
-	state := s.decode(w, d.Kept)
-	samples := make([]resolvedevent.ResolvedMeasurementsEntry, len(p.Entries))
+	samples := slices.Clone(p.Entries)
 	var computed []resolvedevent.ResolvedMeasurementsEntry
-	for i, sample := range p.Entries {
-		samples[i] = sample
+	for _, r := range readingsOf(p.Entries) {
+		sample, at := r.sample, r.sample.OccurredTime
 		if !w.reads(sample) {
 			continue
 		}
-		if w.windows.Add(state, sample.OccurredTime, func(metric string) (string, bool) {
+		if w.windows.Add(state, at, func(metric string) (string, bool) {
 			for j := range sample.Entries {
 				if sample.Entries[j].Name == metric {
 					return sample.Entries[j].Value, true
@@ -130,10 +139,10 @@ func (s *WindowStore) Apply(tenant string, ev *resolvedevent.ResolvedEvent, appe
 		}) {
 			s.late()
 		}
-		values := w.values(sample.Entries, w.windows.Values(state, sample.OccurredTime), s.record)
-		if len(values) > 0 {
-			samples[i].Entries = append(slices.Clip(sample.Entries), values...)
-			computed = append(computed, resolvedevent.ResolvedMeasurementsEntry{Entries: values, OccurredTime: sample.OccurredTime})
+		if values := w.values(sample.Entries, w.windows.Values(state, at), s.record); len(values) > 0 {
+			// On the reading's first entry, as the values calculated from one reading alone are.
+			samples[r.first].Entries = append(slices.Clip(samples[r.first].Entries), values...)
+			computed = append(computed, resolvedevent.ResolvedMeasurementsEntry{Entries: values, OccurredTime: at})
 		}
 	}
 	d.Kept = w.windows.Append(d.Kept[:0], state)
@@ -145,6 +154,39 @@ func (s *WindowStore) Apply(tenant string, ev *resolvedevent.ResolvedEvent, appe
 		log.Error().Err(err).Str("rule", sr.id()).Msg("The values of calculated metrics with a time function could not be written as an event.")
 	}
 	ev.Payload = &resolvedevent.ResolvedMeasurementsPayload{Entries: samples}
+	return out
+}
+
+// readingOf is one reading of a message: everything it carries for one instant, however the device
+// split that into entries, with the first value of a metric it carries twice. first is the first of
+// those entries.
+type readingOf struct {
+	first  int
+	sample resolvedevent.ResolvedMeasurementsEntry
+}
+
+func readingsOf(entries []resolvedevent.ResolvedMeasurementsEntry) []readingOf {
+	out := make([]readingOf, 0, len(entries))
+	var at map[int64]int
+	if len(entries) > 1 {
+		at = make(map[int64]int, len(entries))
+	}
+	for i, e := range entries {
+		if n, ok := at[e.OccurredTime.UnixNano()]; ok {
+			all := slices.Clip(out[n].sample.Entries)
+			for _, m := range e.Entries {
+				if !slices.ContainsFunc(all, func(h resolvedevent.ResolvedMeasurementEntry) bool { return h.Name == m.Name }) {
+					all = append(all, m)
+				}
+			}
+			out[n].sample.Entries = all
+			continue
+		}
+		if at != nil {
+			at[e.OccurredTime.UnixNano()] = len(out)
+		}
+		out = append(out, readingOf{i, e})
+	}
 	return out
 }
 
@@ -178,9 +220,9 @@ func computedOutput(sr *ScopedRule, ev *resolvedevent.ResolvedEvent, computed []
 	return &ComputedOutput{Rule: sr.id(), Tenant: sr.Tenant, DedupID: id, Payload: payload}, nil
 }
 
-// device finds the device's windows, or makes room for them. It is nil when there is none. A
-// device already held always keeps its place.
-func (s *WindowStore) device(device string, incarnation uint64, sr *ScopedRule, appended time.Time) *deviceWindows {
+// device finds the device's windows, or makes room for them, and reads them. Without them it says
+// why. A device already held always keeps its place.
+func (s *WindowStore) device(ev *resolvedevent.ResolvedEvent, sr *ScopedRule, appended time.Time) (*deviceWindows, []calcfield.WindowState, string) {
 	now := appended.UnixNano()
 	if appended.IsZero() {
 		now = 0
@@ -191,88 +233,126 @@ func (s *WindowStore) device(device string, incarnation uint64, sr *ScopedRule, 
 	for e := s.order.Front(); e != nil && e.Value.(*deviceWindows).Seen < now-int64(windowIdle); e = s.order.Front() {
 		s.remove(e)
 	}
-	if e := s.devices[windowKey{sr.Tenant, device, incarnation}]; e != nil {
+	next := &deviceWindows{Rule: sr.id(), Device: ev.SourceDeviceToken, Incarnation: ev.DeviceIncarnation, Seen: now, tenant: sr.Tenant}
+	if ev.UnitGeneration != nil {
+		next.Unit = *ev.UnitGeneration
+	}
+	if e := s.devices[next.key()]; e != nil {
 		d := e.Value.(*deviceWindows)
-		if d.Rule == sr.id() {
-			d.Seen = now
-			s.order.MoveToBack(e)
-			return d
+		if ev.UnitGeneration == nil && d.Incarnation == next.Incarnation {
+			next.Unit = d.Unit // the reading does not say
+		}
+		switch d.against(next) {
+		case -1:
+			return nil, nil, WindowOutdated
+		case 0:
+			if state, err := s.decode(sr.Windowed, d.Kept); err == nil {
+				d.Seen = now
+				s.order.MoveToBack(e)
+				return d, state, ""
+			}
 		}
 		s.remove(e)
 	}
-	d := &deviceWindows{Rule: sr.id(), Device: device, Incarnation: incarnation, Seen: now}
-	d.reserve(sr)
-	if s.size+d.size > WindowBytesPerPartition || s.byTenant[sr.Tenant]+d.size > s.tenantLimit {
-		return nil
+	next.reserve(sr)
+	if s.size+next.Size > WindowBytesPerPartition || s.byTenant[sr.Tenant]+next.Size > s.tenantLimit {
+		return nil, nil, WindowOverLimit
 	}
-	s.insert(d)
-	return d
+	s.insert(next)
+	state, _ := s.decode(sr.Windowed, nil)
+	return next, state, ""
 }
 
-// reserve sets the tenant and the size: the most the device can add to the snapshot.
+// against says whether a reading belongs to what is kept (0), begins it again (1), or comes from
+// before it (-1), as one still on its way does when a unit is replaced or a version published.
+func (d *deviceWindows) against(next *deviceWindows) int {
+	if c := cmp.Or(cmp.Compare(next.Incarnation, d.Incarnation), cmp.Compare(next.Unit, d.Unit)); c != 0 || next.Rule == d.Rule {
+		return c
+	}
+	profile, version := profileVersion(d.Rule)
+	nextProfile, nextVersion := profileVersion(next.Rule)
+	if profile == nextProfile && nextVersion < version && next.Seen-d.Seen <= int64(rollbackAfter) {
+		return -1
+	}
+	return 1
+}
+
+// profileVersion splits the version out of an entry's id, "tenant/profile@7/key".
+func profileVersion(rule string) (profile string, version int) {
+	profile, rest, _ := strings.Cut(rule, "@")
+	number, _, _ := strings.Cut(rest, tenantSep)
+	version, _ = strconv.Atoi(number)
+	return profile, version
+}
+
+// reserve sets the size: the most the device can add to the snapshot.
 func (d *deviceWindows) reserve(sr *ScopedRule) {
-	d.tenant = sr.Tenant
-	empty, _ := json.Marshal(deviceWindows{Rule: d.Rule, Device: d.Device, Incarnation: d.Incarnation, Seen: math.MinInt64, Kept: []byte{}})
-	d.size = len(empty) + len(",") + base64.StdEncoding.EncodedLen(sr.Windowed.windows.MaxSize())
+	largest := *d
+	largest.Seen, largest.Size, largest.Kept = math.MinInt64, math.MaxInt32, []byte{}
+	empty, _ := json.Marshal(largest)
+	d.Size = len(empty) + len(",") + base64.StdEncoding.EncodedLen(sr.Windowed.windows.MaxSize())
 }
 
 func (s *WindowStore) insert(d *deviceWindows) {
 	s.devices[d.key()] = s.order.PushBack(d)
-	s.size += d.size
-	s.byTenant[d.tenant] += d.size
+	s.size += d.Size
+	s.byTenant[d.tenant] += d.Size
 }
 
 func (s *WindowStore) remove(e *list.Element) {
 	d := s.order.Remove(e).(*deviceWindows)
 	delete(s.devices, d.key())
-	s.size -= d.size
-	if s.byTenant[d.tenant] -= d.size; s.byTenant[d.tenant] == 0 {
+	s.size -= d.Size
+	if s.byTenant[d.tenant] -= d.Size; s.byTenant[d.tenant] == 0 {
 		delete(s.byTenant, d.tenant)
 	}
 }
 
 // decode reads a device's windows into memory the store keeps for it, valid until the next call.
-func (s *WindowStore) decode(w *Windowed, kept []byte) []calcfield.WindowState {
+func (s *WindowStore) decode(w *Windowed, kept []byte) ([]calcfield.WindowState, error) {
 	n := len(w.windows.New())
 	for len(s.scratch) < n {
 		s.scratch = append(s.scratch, nil)
 	}
 	state := s.scratch[:n]
-	if len(kept) == 0 {
-		for i := range state {
-			state[i] = state[i][:0]
-		}
-	} else if err := w.windows.Decode(kept, state); err != nil {
-		panic(err) // written by Append, or checked by Restore, for these same functions
+	if len(kept) > 0 {
+		return state, w.windows.Decode(kept, state)
 	}
-	return state
+	for i := range state {
+		state[i] = state[i][:0]
+	}
+	return state, nil
 }
 
 // RemoveMatching drops the windows kept for every matching entry id.
 func (s *WindowStore) RemoveMatching(match func(rule string) bool) int {
-	return s.removeWhere(func(d *deviceWindows) bool { return match(d.Rule) })
-}
-
-// DropSeries is Engine.DropSeries for the windows. No alarm is raised here, so only a predicate
-// that drops everything of a device drops anything.
-func (s *WindowStore) DropSeries(device string, stale func(rule string, raisedAt time.Time, raised bool) bool) int {
-	return s.removeWhere(func(d *deviceWindows) bool { return d.Device == device && stale(d.Rule, time.Time{}, false) })
-}
-
-func (s *WindowStore) removeWhere(match func(*deviceWindows) bool) int {
 	if s == nil {
 		return 0
 	}
 	n := 0
 	for e := s.order.Front(); e != nil; {
 		next := e.Next()
-		if match(e.Value.(*deviceWindows)) {
+		if match(e.Value.(*deviceWindows).Rule) {
 			s.remove(e)
 			n++
 		}
 		e = next
 	}
 	return n
+}
+
+// DropSeries is Engine.DropSeries for the windows. No alarm is raised here, so only a predicate
+// that drops everything of a device drops anything.
+func (s *WindowStore) DropSeries(tenant, device string, stale func(rule string, raisedAt time.Time, raised bool) bool) int {
+	if s == nil {
+		return 0
+	}
+	e := s.devices[windowKey{tenant, device}]
+	if e == nil || !stale(e.Value.(*deviceWindows).Rule, time.Time{}, false) {
+		return 0
+	}
+	s.remove(e)
+	return 1
 }
 
 // Devices calls visit for every device whose windows are kept.
@@ -319,8 +399,9 @@ func (s *WindowStore) AppendSnapshot(engine []byte) ([]byte, error) {
 	return slices.Concat(engine[:len(engine)-1], []byte(comma+`"`+windowSection+`":`), section, []byte("}")), nil
 }
 
-// Restore loads the windows from a snapshot AppendSnapshot wrote. Those of an entry that is gone or
-// now reads other windows are left out, as they are when the entry changes on a running engine.
+// Restore loads the windows from a snapshot AppendSnapshot wrote. It drops none: this process may
+// not have read the newest rules yet. Each entry is judged when its device's next reading arrives,
+// and counts against the limits until then or until it is idle.
 func (s *WindowStore) Restore(snapshot []byte) error {
 	var outer struct {
 		Windows *windowSnapshot `json:"windows"`
@@ -332,9 +413,8 @@ func (s *WindowStore) Restore(snapshot []byte) error {
 		return fmt.Errorf("windows of format %d in the snapshot, want %d", v, windowSnapshotVersion)
 	}
 	for _, d := range outer.Windows.Devices {
-		sr, ok := s.reg.Lookup(d.Rule)
-		if ok && sr.Windowed != nil && sr.Windowed.windows.Decode(d.Kept, sr.Windowed.windows.New()) == nil {
-			d.reserve(sr)
+		var ok bool
+		if d.tenant, ok = RuleTenant(d.Rule); ok {
 			s.insert(d)
 		}
 	}

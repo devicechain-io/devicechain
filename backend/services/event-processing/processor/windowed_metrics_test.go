@@ -39,13 +39,14 @@ type resolvedCapture struct {
 	tries  int
 	writes map[string]string // dedup id to payload
 	twice  []string          // ids written again with other bytes
+	only   string            // the one id err is for, or all of them
 }
 
 func (w *resolvedCapture) WriteMessages(ctx context.Context, msgs ...messaging.Message) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.tries++
-	if w.err != nil {
+	if w.err != nil && (w.only == "" || w.only == msgs[0].DedupID) {
 		return w.err
 	}
 	for _, m := range msgs {
@@ -100,6 +101,8 @@ type windowedRig struct {
 	seq      uint64
 	sent     []messaging.Message
 	limit    int // MaxWindowBytesPerTenant
+	guard    bool
+	stale    bool // it has not read the version's windowed metrics
 
 	denied    bool // what the broker answers about the right to publish, and how often it was asked
 	deniedErr error
@@ -137,10 +140,14 @@ func (r *windowedRig) restart() {
 		r.rp.closeDetector()
 	}
 	reg := windowedRegistry(r.t, r.defs)
+	if r.stale {
+		reg.Remove(runtime.PublishedRuleID("acme", "p@1", dmcontract.WindowedMetricsToken))
+	}
 	r.rp = &ResolvedEventsProcessor{
 		Store: r.store,
 		cfg: Config{PartitionId: "singleton", CheckpointEvents: 100000, CheckpointInterval: time.Hour, TickInterval: time.Hour,
 			Lateness: 5 * time.Second, IdleAdvanceGuard: time.Second, Clock: r.clock, Output: serialOutput,
+			AppliedGuard: r.guard, AppliedRetention: time.Hour, AppliedMaxEntries: 1000,
 			Shards: r.shards, MaxWindowBytesPerTenant: r.limit, ResolvedWriter: r.resolved,
 			ResolvedDenied: func(context.Context) (bool, error) { r.asked++; return r.denied, r.deniedErr }},
 		registry: reg, publisher: runtime.NewPublisher(r.derived, reg, (*DetectMetrics)(nil)),
@@ -271,12 +278,29 @@ func TestATimedRuleGetsAWindowedValueBeforeItCloses(t *testing.T) {
 	})
 }
 
+// A standby reads its rules when it starts and takes over later. The windows of a version published
+// in between are in the snapshot, and it has not read that version when it restores them.
+func TestATakeoverKeepsTheWindowsOfAVersionItHasNotReadYet(t *testing.T) {
+	r := newWindowedRig(t, 1, map[string]string{"hot": riseRule})
+	r.feed(windowedReading("d1", 0, "temp", "10"))
+	r.settle()
+	id := runtime.PublishedRuleID("acme", "p@1", dmcontract.WindowedMetricsToken)
+	entry, ok := r.rp.registry.Lookup(id)
+	require.True(t, ok)
+	r.stale = true
+	r.restart()
+	r.rp.applyRuleUpdate(ruleUpdate{upserts: []runtime.ScopedRule{*entry}})
+	r.feed(windowedReading("d1", time.Minute, "temp", "30"))
+	r.settle()
+	assert.Equal(t, "10", riseOf(r.resolved.events(t)[1]), "30 less the average of 10 and 30")
+}
+
 // A stream that refuses a value holds back neither the checkpoint nor an alarm: the value is
 // dropped and counted.
 func TestARefusedValueHoldsNothingBack(t *testing.T) {
 	onEveryEngine(t, func(t *testing.T, shards int) {
 		r := newWindowedRig(t, shards, map[string]string{"hot": riseRule})
-		r.resolved.fail(messaging.ErrStreamBackpressure)
+		r.resolved.fail(&nats.APIError{Code: 400, ErrorCode: 10054, Description: "message size exceeds maximum allowed"})
 		for i := range 5 {
 			r.feed(windowedReading("d1", time.Duration(i)*time.Minute, "temp", strconv.Itoa(10*i)))
 			require.True(t, r.checkpoint(), "checkpoint %d", i)
@@ -319,6 +343,133 @@ func TestAnOutageHoldsTheCheckpointAndLosesNoValue(t *testing.T) {
 		require.Len(t, out, 2)
 		assert.Equal(t, "5", riseOf(out[1]))
 	}
+}
+
+// Only the server's own answer about the message drops a value.
+func TestWhatPassesInTimeIsNotARefusal(t *testing.T) {
+	for _, err := range []error{messaging.ErrStreamBackpressure, messaging.ErrUnplacedTenant, nats.ErrTimeout, nats.ErrNoResponders,
+		nats.ErrNoStreamResponse, context.DeadlineExceeded, &nats.APIError{Code: 503, ErrorCode: 10077}, &nats.APIError{Code: 429},
+		&nats.APIError{Code: 400, ErrorCode: jsErrCodeAccountLimit}, &nats.APIError{Code: 400, ErrorCode: jsErrCodeDuplicateMsgIdInProcess}} {
+		assert.False(t, refusedByStream(fmt.Errorf("write: %w", err)), "%v", err)
+	}
+	assert.True(t, refusedByStream(fmt.Errorf("write: %w", nats.ErrMaxPayload)))
+
+	r := newWindowedRig(t, 1, nil)
+	r.resolved.fail(messaging.ErrStreamBackpressure)
+	r.feed(windowedReading("d1", 0, "temp", "10"))
+	assert.False(t, r.checkpoint())
+	r.resolved.fail(nil)
+	r.settle()
+	assert.Len(t, r.resolved.events(t), 1)
+}
+
+// Values that cannot be written stop the loop at a fixed number of them, on the live path and in a
+// replay, and none is lost.
+func TestUnwrittenValuesHaveALimit(t *testing.T) {
+	const readings = computedLimit + 300
+	feed := func(r *windowedRig) (out []messaging.Message) {
+		for i := range readings {
+			b, err := resolvedevent.MarshalResolvedEvent(windowedReading("d"+strconv.Itoa(i), 0, "temp", "10"))
+			require.NoError(t, err)
+			m := messaging.NewConsumedMessage("dc.acme.resolved-events", b, 0, nil, &fakeAck{})
+			m.StreamSeq, m.AppendTime = uint64(i+1), testBase
+			out = append(out, m)
+		}
+		r.limit = runtime.WindowBytesPerPartition
+		r.resolved.fail(nats.ErrTimeout)
+		r.restart()
+		r.deniedErr = nats.ErrConnectionClosed
+		return out
+	}
+	t.Run("live", func(t *testing.T) {
+		r := newWindowedRig(t, 1, nil)
+		reader := &fakeReader{}
+		for _, m := range feed(r) {
+			reader.results = append(reader.results, readResult{msg: m})
+		}
+		clock := newAtomicClock(testBase)
+		r.rp.clock, r.rp.cfg.Clock = clock, clock
+		r.rp.lastCheckpoint = testBase
+		r.rp.procCtx, r.rp.procCancel = context.WithCancel(context.Background())
+		r.rp.ResolvedEventsReader = reader
+		r.rp.readerWG.Add(1)
+		go r.rp.run()
+		stop := func() { r.rp.pcancel(); r.rp.readerWG.Wait() }
+		waitFor(t, "the first write", func() bool { tries, _ := r.resolved.count(); return tries > 0 })
+		time.Sleep(50 * time.Millisecond)
+		stop()
+		assert.EqualValues(t, computedLimit, r.rp.engine.LastSeq(), "the loop took no more")
+		assert.Len(t, r.rp.computed, computedLimit)
+		r.resolved.fail(nil)
+		r.settle()
+		_, writes := r.resolved.count()
+		assert.Equal(t, computedLimit, writes)
+	})
+	t.Run("gap", func(t *testing.T) {
+		r := newWindowedRig(t, 1, nil)
+		msgs := feed(r)
+		r.rp.Replay = &fakeReplayOpener{msgs: msgs, head: readings}
+		r.rp.handle(msgs[readings-1]) // all before it never arrived
+		assert.EqualValues(t, computedLimit, r.rp.engine.LastSeq())
+		require.NotNil(t, r.rp.gapHeld, "the rest of the gap waits")
+		r.resolved.fail(nil)
+		r.settle()
+		r.rp.retryGapFill()
+		r.settle()
+		_, writes := r.resolved.count()
+		assert.Equal(t, readings, writes)
+	})
+	t.Run("replay", func(t *testing.T) {
+		r := newWindowedRig(t, 1, nil)
+		msgs := feed(r)
+		r.rp.Replay = &fakeReplayOpener{msgs: msgs, head: readings}
+		done := make(chan error, 1)
+		go func() { done <- r.rp.replayToHead() }()
+		waitFor(t, "the first write", func() bool { tries, _ := r.resolved.count(); return tries >= computedConcurrency })
+		select {
+		case err := <-done:
+			t.Fatalf("the replay did not wait: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+		r.resolved.fail(nil)
+		require.NoError(t, <-done)
+		_, writes := r.resolved.count()
+		assert.Equal(t, readings, writes)
+		assert.EqualValues(t, readings, r.rp.committedSeq)
+	})
+}
+
+// What was written goes, what was not stays in front, and the order holds.
+func TestAPartlyWrittenBatchKeepsTheRest(t *testing.T) {
+	r := newWindowedRig(t, 1, nil)
+	for i := range 3 * computedConcurrency {
+		r.feed(windowedReading("d"+strconv.Itoa(i), 0, "temp", "10"))
+	}
+	all := slices.Clone(r.rp.computed)
+	r.resolved.fail(nats.ErrTimeout)
+	r.resolved.only = all[5].DedupID
+	require.Error(t, r.rp.publishComputed(context.Background()))
+	assert.Equal(t, append(all[5:6:6], all[computedConcurrency:]...), r.rp.computed)
+	r.resolved.fail(nil)
+	require.NoError(t, r.rp.publishComputed(context.Background()))
+	assert.Empty(t, r.rp.computed)
+}
+
+// The values written back are not remembered by the duplicate guard, live or after a restart: its
+// room is for readings.
+func TestWrittenBackValuesTakeNoRoomInTheDuplicateGuard(t *testing.T) {
+	r := newWindowedRig(t, 1, nil)
+	r.guard = true
+	r.restart()
+	r.feed(windowedReading("d1", 0, "temp", "10"))
+	r.settle()
+	r.feed(r.resolved.events(t)[0])
+	r.settle()
+	assert.Equal(t, 1, r.rp.applied.Len())
+	r.restart()
+	r.rp.Replay = &fakeReplayOpener{msgs: r.sent, head: r.seq}
+	require.NoError(t, r.rp.primeApplied())
+	assert.Equal(t, 1, r.rp.applied.Len())
 }
 
 // Without the right to publish, a write looks like an outage. The values are then switched off,
@@ -453,8 +604,8 @@ func TestADeletedDeviceLosesItsWindows(t *testing.T) {
 	r := newWindowedRig(t, 1, nil)
 	r.feed(windowedReading("d1", 0, "temp", "10"))
 	r.feed(windowedReading("d2", 0, "temp", "10"))
-	require.Equal(t, 1, r.rp.windows.DropSeries("d1", staleForRow("acme", model.DeviceRoster{Deleted: true}, true)))
-	assert.Zero(t, r.rp.windows.DropSeries("d2", staleForRow("acme", model.DeviceRoster{LastEventAt: testBase.Add(time.Hour)}, true)))
+	require.Equal(t, 1, r.rp.windows.DropSeries("acme", "d1", staleForRow("acme", model.DeviceRoster{Deleted: true}, true)))
+	assert.Zero(t, r.rp.windows.DropSeries("acme", "d2", staleForRow("acme", model.DeviceRoster{LastEventAt: testBase.Add(time.Hour)}, true)))
 }
 
 // A version with no time function takes the path it took before: the same events for the engine,

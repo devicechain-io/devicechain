@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 	"time"
 
@@ -38,8 +37,15 @@ func (rp *ResolvedEventsProcessor) removeRuleState(id string) {
 	rp.windows.RemoveMatching(func(rule string) bool { return rule == id })
 }
 
-// computedConcurrency is how many computed values are written at once.
-const computedConcurrency = 64
+const (
+	// computedConcurrency is how many computed values are written at once.
+	computedConcurrency = 64
+	// computedLimit is how many may wait to be written. At it they are written at once, and the loop
+	// takes no more readings until some are (computedFull).
+	computedLimit = 4096
+	// computedRetry is how long the replay waits before it writes again.
+	computedRetry = time.Second
+)
 
 // Reasons a computed value was not stored (recordComputedDropped).
 const (
@@ -52,7 +58,7 @@ const (
 // checkpoint: the broker is away, and the same values are written again.
 //
 // Two failures are not that, and drop the values instead, counted, so that they hold up no alarm:
-// the stream refuses them, or this service has no right to publish there, which is so after an
+// the server refuses them for what they are, or this service has no right to publish there, which is so after an
 // upgrade that left out the instance infrastructure. The second looks like an outage, so after a
 // failure the broker is asked (messaging.NatsManager.PublishDenied), and values are off for good
 // once it says so.
@@ -92,7 +98,11 @@ func (rp *ResolvedEventsProcessor) publishComputed(ctx context.Context) error {
 			rp.askComputedRight(batch[0].Tenant)
 		}
 		rp.metrics.recordComputedDropped(computedRefused, refused)
-		rp.computed = slices.Concat(again, rp.computed[len(batch):])
+		// In place: what is to be written again goes in front of the rest, and what is done is let go.
+		done := len(batch) - len(again)
+		copy(rp.computed[done:], again)
+		clear(rp.computed[:done])
+		rp.computed = rp.computed[done:]
 		if failure != nil && !rp.computedOff {
 			return fmt.Errorf("write calculated values: %w", failure)
 		}
@@ -100,11 +110,47 @@ func (rp *ResolvedEventsProcessor) publishComputed(ctx context.Context) error {
 	return nil
 }
 
-// refusedByStream reports whether err is an answer: the stream would not take the message.
+// computedFull reports whether the loop must wait before it takes another reading. It writes first
+// when the limit is reached, so it is only so while writing fails.
+func (rp *ResolvedEventsProcessor) computedFull() bool { return len(rp.computed) >= computedLimit }
+
+// awaitComputed is computedFull for the replay, which has no tick to write again on: it writes until
+// there is room, once a second, for as long as this term lasts.
+func (rp *ResolvedEventsProcessor) awaitComputed() error {
+	for rp.computedFull() {
+		ctx, cancel := context.WithTimeout(rp.pctx(), rp.checkpointTimeout())
+		err := rp.publishComputed(ctx)
+		cancel()
+		if err == nil || !rp.computedFull() {
+			return nil
+		}
+		if rp.leadershipEnabled() && !rp.heldNow() {
+			return err
+		}
+		log.Warn().Err(err).Msg("The replay waits until calculated values can be stored.")
+		select {
+		case <-rp.pctx().Done():
+			return err
+		case <-time.After(computedRetry):
+		}
+	}
+	return nil
+}
+
+// refusedByStream reports whether err is the server's final answer to this message: it is too large,
+// or a bad request. Everything else passes in time: a server short of resources (5xx, the account's
+// limit) or asked too often, an id still in process, a write this process holds back because the
+// stream is full, a tenant without a place yet.
 func refusedByStream(err error) bool {
 	var answer *nats.APIError
-	return messaging.IsRefusal(err) || errors.Is(err, nats.ErrMaxPayload) || errors.As(err, &answer)
+	if !errors.As(err, &answer) {
+		return errors.Is(err, nats.ErrMaxPayload)
+	}
+	return answer.Code == 400 && answer.ErrorCode != jsErrCodeAccountLimit && answer.ErrorCode != jsErrCodeDuplicateMsgIdInProcess
 }
+
+// jsErrCodeAccountLimit is JetStream's "resource limits exceeded for account", which it sends as a 400.
+const jsErrCodeAccountLimit nats.ErrorCode = 10002
 
 func (rp *ResolvedEventsProcessor) askComputedRight(tenant string) {
 	if rp.cfg.ResolvedDenied == nil {
