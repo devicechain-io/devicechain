@@ -11,7 +11,10 @@ import (
 )
 
 // box is an upright box in a local frame.
-type box struct{ geo.Box }
+type box struct {
+	geo.Box
+	id string // boxID
+}
 
 func compileBox(env geometryEnvelope) (geometry, error) {
 	if env.Box == nil {
@@ -21,7 +24,7 @@ func compileBox(env geometryEnvelope) (geometry, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &box{b}, nil
+	return &box{Box: b, id: boxID(b)}, nil
 }
 
 // contains answers from the outline first, so a position beside the box needs no height. Every face

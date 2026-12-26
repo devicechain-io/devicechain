@@ -57,6 +57,9 @@ const (
 	// via the SAME presence.Decide the device-state projection uses, so a same-state higher-session
 	// echo advances the cursor but fires nothing, and a stale lower-session edge is dropped.
 	Connectivity
+	// Crossing fires each time a series' path between two consecutive positions goes through a gate,
+	// at the interpolated instant. Positions further apart than Gap are not paired.
+	Crossing
 )
 
 // Rule is a compiled detection rule keyed by ID (tenant-token prefixed in the real
@@ -66,7 +69,8 @@ type Rule struct {
 	Kind      RuleKind
 	Timeout   time.Duration // Absence
 	Hold      time.Duration // Duration
-	Gap       time.Duration // Session (max inter-event silence within a session)
+	Gap       time.Duration // Session (max inter-event silence within a session) · Crossing (max time between two paired positions)
+	Direction Direction     // Crossing
 	Window    time.Duration // Repeating + SlidingAgg (sliding) · Aggregate (tumbling) · Correlation
 	Count     int           // Repeating / CountWindow: N · Correlation: distinct-member threshold
 	Rate      bool          // DeltaRate: compare per-second rate instead of raw change
@@ -118,6 +122,8 @@ type Event struct {
 	// sends presence session ids as strings over JSON for exactly this reason — so the engine
 	// never routes it through Value/Match.
 	Presence *PresenceEdge
+	// Gate is the position a Crossing rule reads, nil for every other kind.
+	Gate *GatePoint `json:",omitempty"`
 	// idx is the event's position in its message, set by the sharded engine so a detection can be
 	// ordered among the message's others (ord.go). Unset, and unused, for the single engine.
 	idx int32
@@ -255,6 +261,8 @@ type Detection struct {
 	// absence for a command, in place of the firing time. NOT part of the dedup identity.
 	Armed   bool      `json:",omitempty"`
 	ArmedAt time.Time `json:",omitzero"`
+	// Crossing is what a Crossing rule found, on its raised edge. NOT part of the dedup identity.
+	Crossing *CrossingInfo `json:",omitempty"`
 }
 
 // Engine is the single-writer detection core for one partition. It is fed Events (and
@@ -271,7 +279,7 @@ type Engine struct {
 	sliding  map[SeriesKey][]time.Time      // Repeating: trailing matching-event times
 	panes    map[paneKey]*paneAgg           // Aggregate: open tumbling window panes
 	closes   closeHeap                      // Aggregate: pending pane closes, ordered by end
-	lastVal  map[SeriesKey]deltaState       // DeltaRate: last sample per series
+	lastVal  map[SeriesKey]deltaState       // DeltaRate / Crossing: last sample per series
 	counts   map[SeriesKey]*countState      // CountWindow: event-count accumulator + decided frontier per series
 	session  map[SeriesKey]*paneAgg         // Session: open session accumulator per series
 	slides   map[SeriesKey]*slidingState    // SlidingAgg: trailing sliding-window state per series
@@ -1313,6 +1321,10 @@ func (e *Engine) apply(ev Event) {
 		e.applyCorrelation(ev, r)
 	case Connectivity:
 		e.applyConnectivity(ev, r)
+	case Crossing:
+		if ev.Gate != nil {
+			e.hold(ev, r)
+		}
 	}
 }
 
