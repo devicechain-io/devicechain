@@ -179,6 +179,32 @@ dcctl tenant-deletion status acme \
 
 旧版记录可能包含多次删除。租户不复存在后，该命令会报告该令牌最近一次已完成的删除，并打印其 epoch。传入 `--epoch` 可绑定到某一次特定的删除。完整的时间线以及哪些情况会阻碍删除完成，参见[租户删除](./tenant-deletion.md)。
 
+## 让提供方采集用量（预览） {#publishing-usage}
+
+实例可以发布其已封存的每日用量，供负责多个实例的提供方采集。提供方不需要登录你实例上的 DeviceChain，而是使用其已有的清单只读访问权限，从 Kubernetes 读取这些数据。
+
+1. 将以下内容加入你的 values 文件，并使用 `dcctl upgrade --values` 应用。该文件会替换实例之前的 values 文件，因此请在其中保留你的其他设置。
+
+   ```yaml
+   usageReports:
+     enabled: true
+   ```
+
+2. 允许提供方的 Kubernetes 身份读取报告。请将实例 ID `acme` 和用户名替换为你自己的值。
+
+   ```bash
+   kubectl create rolebinding provider-usage --namespace dci-acme \
+     --role dc-acme-usage-reader --user provider@example.com
+   ```
+
+event-management 每小时将每个已结束的 UTC 日写入 62 个 ConfigMap 之一，名称为 `dc-<实例 ID>-usage-00` 至 `-61`，因此最近 62 天始终可读。报告包含每个租户的 ID，以及其接收的事件数、已注册设备数和已接受的命令数。尚未最终确定的数据留空，绝不会写成零。租户从其创建当日起出现在报告中。AI 调用和连接器分发只是下限值，因此不包含在报告中。
+
+任何能够读取实例命名空间中 ConfigMap 的人都可以读取这些报告。租户开始删除后，大约一小时内会从报告中移除。要停止发布，请设置 `enabled: false` 并再次升级；这会删除这些 ConfigMap。
+
+如果其中一个 ConfigMap 被删除，其他日期仍会照常发布和读取，提供方会将该实例标记为 `damaged`。event-management 无权创建 ConfigMap。请使用同一个 values 文件运行 `dcctl upgrade` 来恢复缺失的 ConfigMap，该日的数据会在下一次每小时运行时写回。
+
+如果某一天的租户超过 10,000 个，或一个 ConfigMap 放不下，则该日不会发布。event-management 日志会指明该日期。
+
 ## 跨实例查看（预览） {#looking-across-instances-preview}
 
 如果你负责多个 DeviceChain 实例，舰队提供方预览版可提供这些实例的只读清单和仅观察的纳管计划。它不会在你的实例上执行任何操作，也不随版本打包发布。参见[提供方清单与纳管规划](./kubernetes-operator.md#provider-inventory)。
