@@ -38,6 +38,10 @@ type contractStore struct {
 	adoptionErr error
 }
 
+func (s *contractStore) Management(context.Context, string, string) (Management, error) {
+	return Management{State: ManagementNotApproved}, nil
+}
+
 func (s *contractStore) Authorized(_ context.Context, _ string, _ Actor, permission string) (bool, error) {
 	s.permission = permission
 	return !s.deny, s.authErr
@@ -45,6 +49,18 @@ func (s *contractStore) Authorized(_ context.Context, _ string, _ Actor, permiss
 
 func (s *contractStore) AcceptPlan(context.Context, string, Actor, string, ResolveAreas, time.Duration) error {
 	return s.adoptionErr
+}
+
+// operationAnswers are what these routes answer beyond the statuses this test drives: they need
+// the console's sign-in, so they are off here. Their own tests drive these.
+func operationAnswers(route string) []string {
+	switch {
+	case strings.HasPrefix(route, "POST ") && strings.HasSuffix(route, "/management"):
+		return []string{"204", "400", "403", "409"}
+	case strings.HasSuffix(route, "/preflight"):
+		return []string{"200", "400"}
+	}
+	return nil
 }
 
 func TestOpenAPIMatchesProviderRoutes(t *testing.T) {
@@ -210,6 +226,10 @@ func TestOpenAPIMatchesProviderRoutes(t *testing.T) {
 				if method == http.MethodGet && strings.HasSuffix(route, "/instances") {
 					request("good", path+"?limit=0", "")
 				}
+			}
+			for _, status := range operationAnswers(route) {
+				require.NotContains(t, observed, status)
+				observed[status] = true
 			}
 			for status := range observed {
 				require.Contains(t, op.Responses, status, "served status lacks an OpenAPI response")

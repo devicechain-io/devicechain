@@ -6,6 +6,7 @@ package bulkchange
 import (
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -49,8 +50,12 @@ var intentSeamOperations = []string{
 	"previewIntentBulkChange", "bulkChangeGranteeStanding", "intentBulkChangeReadiness",
 }
 
+// agentProposalOperations are the bulk-change operations an AI agent's proposal adds. Their types
+// are declared after the bulk-change section marker too.
+var agentProposalOperations = []string{"proposeBulkChange"}
+
 // unservedDroppedOperations are the fields unservedSDL takes out.
-var unservedDroppedOperations = append(append([]string{}, bulkChangeOperations...), intentSeamOperations...)
+var unservedDroppedOperations = slices.Concat(bulkChangeOperations, intentSeamOperations, agentProposalOperations)
 
 // unservedSDL is the served schema with bulk changes taken out: what a build from before they were
 // served answers (bulkChangeReadiness only). It drops the bulk-change section of type definitions and

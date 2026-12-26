@@ -110,8 +110,9 @@ var intentSeamOperations = []string{
 	"previewIntentBulkChange", "bulkChangeGranteeStanding", "intentBulkChangeReadiness",
 }
 
-// preServeDroppedOperations are the fields preServeSDL takes out.
-var preServeDroppedOperations = append(append([]string{}, servedBulkChangeOperations...), intentSeamOperations...)
+// preServeDroppedOperations are the fields preServeSDL takes out. proposeBulkChange is an agent's
+// request for a bulk change: its types name bulk-change types and are declared after the marker too.
+var preServeDroppedOperations = append(append([]string{"proposeBulkChange"}, servedBulkChangeOperations...), intentSeamOperations...)
 
 const bulkChangeSectionMarker = "\n# Bulk changes\n"
 
