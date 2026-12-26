@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/devices';
 import { listAll } from '@/lib/api/list-all';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
