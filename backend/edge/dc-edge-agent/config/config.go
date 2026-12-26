@@ -98,8 +98,8 @@ type StatusConfiguration struct {
 
 // CommandsConfiguration is the opt-in command downlink.
 type CommandsConfiguration struct {
-	// Enabled turns the downlink on. Default false. Enable it only after the platform routes
-	// gateway commands: an agent that subscribes earlier simply receives nothing.
+	// Enabled turns the downlink on. Default false. Enable it only once the platform is on v2.1,
+	// which routes gateway commands: an agent that subscribes earlier simply receives nothing.
 	Enabled bool `json:"enabled"`
 
 	// MaxAgeSeconds bounds how long a received command may wait for local delivery before the
@@ -410,6 +410,9 @@ func (c *Configuration) Validate() error {
 	}
 	if err := c.Commands.validate(); err != nil {
 		return err
+	}
+	if c.Commands.Enabled && c.Status.Disabled {
+		return fmt.Errorf("commands.enabled needs the status report: the platform sends commands only to an agent that reports it takes them; remove status.disabled")
 	}
 	if c.Uplink.BrokerURL == "" {
 		return fmt.Errorf("uplink.brokerUrl is required")
