@@ -604,4 +604,34 @@ func TestReplacementClosurePostgres(t *testing.T) {
 		require.Equal(t, fresh.ID, rows[0].Command.ID)
 		require.Equal(t, before, commandRow(t, api, ctx, parked.Token))
 	})
+	// A device repeats an answer whose reply it lost. On a replaced device that is accepted for the
+	// new unit's finished commands, and stays refused for the old unit's.
+	t.Run("repeated answers after release", func(t *testing.T) {
+		newCtx := WithPullUnit(ctx, v.ResolvedUnit)
+		for range 2 {
+			ok, err := api.AcknowledgeDelivery(newCtx, "fresh", "dev")
+			require.NoError(t, err)
+			require.True(t, ok)
+			_, err = api.RecordPulledResponse(newCtx, "fresh", "dev", true, nil, nil)
+			require.NoError(t, err)
+		}
+		mqtt := create("fresh-mqtt")
+		mqttNonce, claimed, err := api.MarkSent(ctx, mqtt.ID)
+		require.NoError(t, err)
+		require.True(t, claimed)
+		for range 2 {
+			row, err := api.MarkResponse(ctx, mqtt.Token, "dev", mqttNonce, true, ReachAnswered, nil, nil)
+			require.NoError(t, err)
+			require.Equal(t, CommandSuccessful.String(), row.Status)
+		}
+		_, err = api.MarkResponse(ctx, finished.Token, "dev", finishedNonce, true, ReachAnswered, nil, nil)
+		require.ErrorIs(t, err, ErrCommandNotAnswerable)
+		for _, old := range []string{finished.Token, inflight.Token} {
+			ok, err := api.AcknowledgeDelivery(newCtx, old, "dev")
+			require.Error(t, err)
+			require.False(t, ok)
+			_, err = api.RecordPulledResponse(newCtx, old, "dev", true, nil, nil)
+			require.Error(t, err)
+		}
+	})
 }

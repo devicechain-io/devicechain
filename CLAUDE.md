@@ -166,17 +166,15 @@ hack/                         license headers, dev scripts, and the VALIDATION R
                               a rig stand-in, is BLOCKED, never passed; `selftest` with no cluster. Run it
                               whenever the replacement, its owners or the unit checks change).
                               `claims-release-qualification-rig.sh` (#4363: the release-candidate gate for
-                              claims enforcement, manual on the Linux/amd64 drill VM: one fresh install of the
+                              claims enforcement, run by the release workflow's `candidate-claims` job and by hand on
+                              the Linux/amd64 drill VM: one fresh install of the
                               exact candidate on its own kind cluster, two tenants; one uses the SHADOW paths
                               readiness asks for and is activated, the same held command batch is refused there
                               and accepted in the other tenant, succeeds after the hold is released, and the
                               tenant returns to SHADOW; ten judges, each with planted defects that turn only it
-                              red, all offline in `selftest`. Only `run` writes the receipt and its companion,
-                              which the release workflow's `claims-qualification` phase reads from
-                              DC_CLAIMS_QUALIFICATION_DIR; `rehearse` takes the same steps on an installed
-                              instance up to an activation request the build refuses as compiled off, and
-                              while it is compiled off no receipt exists, so the gate stays blocked, never
-                              passing. Run it on every release candidate and whenever claims enforcement, its
+                              red, all offline in `selftest`. Only `run` writes the receipt and its companion;
+                              `rehearse` takes the same steps on an installed
+                              instance and writes none. Run it on every release candidate and whenever claims enforcement, its
                               judges or the stamped verdict change).
                               `provider-console-rig.sh` checks the stamped private rollout, enrollment,
                               publication, both sign-ins, project isolation, revocation, databases and

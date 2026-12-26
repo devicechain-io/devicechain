@@ -166,6 +166,8 @@ export interface ReplaceDeviceRequest {
   credentialValue?: string | null;
   reason?: string | null;
   unitIdentifier?: string | null;
+  // Accepts what a refusal said the server cannot exclude about the old unit. An older pod refuses it.
+  confirmation?: { reason: string } | null;
 }
 
 // Bind a new physical unit to an existing device identity. Requires device:write.

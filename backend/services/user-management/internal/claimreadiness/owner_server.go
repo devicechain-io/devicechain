@@ -94,6 +94,7 @@ func StartOwnerEnrolment(ctx context.Context, instance string, issuer OwnerIssue
 		return cj.CollectorKeys{Live: func(kid string) (ed25519.PublicKey, error) { return issuer.ActiveKey(ctx, kid) }}
 	}); client != nil {
 		inventory := InClusterInventory(instance)
+		handler.pods = NewPublisherRecovery(client).pods
 		handler.brokers = func(ctx context.Context, boot cj.OwnerBoot) (cj.BrokerPin, error) {
 			return client.publisherBrokers(ctx, inventory, boot)
 		}
