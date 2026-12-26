@@ -254,6 +254,7 @@ Some assistants can show a small interactive panel in the conversation, through 
 | View | Shown for | What it shows |
 | --- | --- | --- |
 | Telemetry chart | `aggregate_measurements` | One metric at a time as a line, with the band from lowest to highest reading, the unit in use now, the time range and the time zone. Intervals with no numeric reading are left open and counted. The values are also available as a table. |
+| Device status card | `get_device_status` | Whether the device is connected or only reporting, its open alarms and its latest readings. A state worked out from silence is marked as inferred. It says when maintenance holds on the alarms could not be checked. **Refresh** reads it again. |
 
 What to expect from them:
 
