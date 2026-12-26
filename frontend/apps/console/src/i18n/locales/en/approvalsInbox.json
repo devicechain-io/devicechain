@@ -58,6 +58,7 @@
   "source_intents": "Intent reviews",
   "note_config.set": "Set configuration",
   "note_ota.assign": "Update firmware",
+  "note_commands.send": "Send a command",
   "note_COHORT_READY": "Cohort finished, ready to promote",
   "note_COHORT_FAILED": "Cohort has failures",
   "approve": "Approve",

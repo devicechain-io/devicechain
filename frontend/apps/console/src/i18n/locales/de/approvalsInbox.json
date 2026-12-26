@@ -58,6 +58,7 @@
   "source_intents": "Intent-Prüfungen",
   "note_config.set": "Konfiguration setzen",
   "note_ota.assign": "Firmware aktualisieren",
+  "note_commands.send": "Befehl senden",
   "note_COHORT_READY": "Kohorte abgeschlossen, bereit zur Freigabe",
   "note_COHORT_FAILED": "Kohorte hat Fehler",
   "approve": "Genehmigen",

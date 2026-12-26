@@ -23,7 +23,7 @@ sidebar_position: 3
 | **智能体的意图** | 智能体请求发布新的[意图](../guides/intents.md)，发布后仅进行观察。 | `intent:read`、`intent:write`、`device:read`，以及代理策略中的批准者资格 |
 | **自动化变更** | 配置文件规则的[变更审阅](../concepts/automation-change-review.md)需要有人批准。 | `device:read`、`device:write` 和 `event:read` |
 | **发布保护变更** | 有人提议放宽某个配置文件的保护。 | `device:read` 和 `device:write` |
-| **批量变更** | [批量变更](../guides/bulk-changes.md)已完成规划，等待启动。 | `device:read`、`device:write` 和 `fleet:operate`；固件还需要 `artifact:read` 和 `artifact:write` |
+| **批量变更** | [批量变更](../guides/bulk-changes.md)已完成规划，等待启动。 | `device:read`、`device:write` 和 `fleet:operate`；固件还需要 `artifact:read` 和 `artifact:write`；命令还需 `command:read` 和 `command:write` |
 | **更新推出** | 推出在某个批次结束时停下。 | `artifact:read` 和 `artifact:write` |
 | **意图审阅** | [已发布的意图](../guides/intents.md#intent-promotion-review)需要审阅者投票。 | `intent:read`、`device:read`、`device:write` 和 `fleet:operate` |
 

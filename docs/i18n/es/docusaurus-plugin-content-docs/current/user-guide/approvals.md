@@ -23,7 +23,7 @@ Un elemento aparece solo cuando puedes decidirlo ahora. No se muestra lo que pro
 | **Intención de un agente** | Un agente pide publicar una [intención](../guides/intents.md) nueva, que después solo observa. | `intent:read`, `intent:write`, `device:read` y ser aprobador en la política de agentes |
 | **Cambio de automatización** | Una [revisión de cambios](../concepts/automation-change-review.md) de las reglas de un perfil necesita la aprobación de una persona. | `device:read`, `device:write` y `event:read` |
 | **Cambio de protección de publicación** | Alguien propuso relajar la protección de un perfil. | `device:read` y `device:write` |
-| **Cambio masivo** | Un [cambio masivo](../guides/bulk-changes.md) está planificado y espera que alguien lo inicie. | `device:read`, `device:write` y `fleet:operate`; para firmware, también `artifact:read` y `artifact:write` |
+| **Cambio masivo** | Un [cambio masivo](../guides/bulk-changes.md) está planificado y espera que alguien lo inicie. | `device:read`, `device:write` y `fleet:operate`; para firmware, también `artifact:read` y `artifact:write`; para un comando, también `command:read` y `command:write` |
 | **Despliegue de actualización** | Un despliegue se detuvo al final de una cohorte. | `artifact:read` y `artifact:write` |
 | **Revisión de intención** | Una [intención publicada](../guides/intents.md#intent-promotion-review) necesita el voto de un revisor. | `intent:read`, `device:read`, `device:write` y `fleet:operate` |
 

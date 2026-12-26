@@ -58,6 +58,7 @@
   "source_intents": "意图审阅",
   "note_config.set": "设置配置项",
   "note_ota.assign": "更新固件",
+  "note_commands.send": "发送命令",
   "note_COHORT_READY": "批次已完成，可以晋级",
   "note_COHORT_FAILED": "批次存在失败",
   "approve": "批准",
