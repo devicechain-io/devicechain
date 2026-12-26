@@ -102,3 +102,36 @@ func narrowInt(v *int64) *int32 {
 	n := int32(*v)
 	return &n
 }
+
+// CurrentValues is read on demand: only a review page asks for it. What devices hold is read with
+// device:read, whoever may read the proposal: an agent may see its own without it.
+func (r *AgentBulkChangeResolver) CurrentValues(ctx context.Context) (*AgentBulkChangeCurrentValuesResolver, error) {
+	if err := auth.Authorize(ctx, auth.DeviceRead); err != nil {
+		return nil, err
+	}
+	values, err := r.P.S.GetApi(ctx).ProposalCurrentValues(ctx, &r.P.M)
+	if err != nil || values == nil {
+		return nil, err
+	}
+	return &AgentBulkChangeCurrentValuesResolver{M: *values}, nil
+}
+
+// AgentBulkChangeCurrentValuesResolver resolves AgentBulkChangeCurrentValues.
+type AgentBulkChangeCurrentValuesResolver struct{ M model.ProposalCurrentValues }
+
+func (r *AgentBulkChangeCurrentValuesResolver) Digest() string { return r.M.Digest }
+func (r *AgentBulkChangeCurrentValuesResolver) Changed() bool  { return r.M.Changed }
+func (r *AgentBulkChangeCurrentValuesResolver) Values() []*AgentBulkChangeCurrentValueResolver {
+	out := make([]*AgentBulkChangeCurrentValueResolver, 0, len(r.M.Held))
+	for _, v := range r.M.Held {
+		out = append(out, &AgentBulkChangeCurrentValueResolver{M: v})
+	}
+	return out
+}
+
+// AgentBulkChangeCurrentValueResolver resolves AgentBulkChangeCurrentValue.
+type AgentBulkChangeCurrentValueResolver struct{ M model.ProposalCurrentValue }
+
+func (r *AgentBulkChangeCurrentValueResolver) Value() *string     { return r.M.Value }
+func (r *AgentBulkChangeCurrentValueResolver) ValueType() *string { return r.M.ValueType }
+func (r *AgentBulkChangeCurrentValueResolver) DeviceCount() int32 { return int32(r.M.Devices) }

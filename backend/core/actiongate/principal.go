@@ -83,6 +83,25 @@ type Approver struct {
 	// MfaTime is when the approver's sign-in last verified a second factor; nil when unknown.
 	MfaTime *time.Time
 	Claims  *auth.Claims
+	// ApprovalsSeen is how many approvals the review page showed; nil when the caller did not say.
+	ApprovalsSeen *int
+	// RequiredSeen is how many approvals the page said are needed; nil when the caller did not say.
+	RequiredSeen *int
+	// ValuesSeen is the digest of the present values the page showed, for an area that serves one.
+	ValuesSeen *string
+}
+
+// Shown is a, whose review page showed seen approvals of required; nil when the caller did not say.
+func (a Approver) Shown(seen, required *int32) Approver {
+	if seen != nil {
+		n := int(*seen)
+		a.ApprovalsSeen = &n
+	}
+	if required != nil {
+		n := int(*required)
+		a.RequiredSeen = &n
+	}
+	return a
 }
 
 // AuthorizeApprover is the structural check on a person approving or rejecting a proposal of an
