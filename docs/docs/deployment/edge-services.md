@@ -767,6 +767,38 @@ Finish the platform upgrade first: every `event-sources` and `device-management`
 
 Commands to devices behind a gateway are not routed yet, and the agent forwards events only.
 
+### Upgrade the agent from the platform {#agent-upgrade}
+
+:::note Preview
+The remote upgrade of the edge agent is a [Preview](./versioning-policy.md) in this release.
+:::
+
+The agent takes a new version as an ordinary signed [over-the-air update](../concepts/over-the-air-updates.md) of its gateway device. It installs only a version that is signed by a key it holds and that is newer than the one it runs. If the new version does not connect to the platform in time, the agent starts the previous one again.
+
+**Prepare the site once**, with a version of the agent that has this feature:
+
+1. Copy the public key of your [signer](../concepts/over-the-air-updates.md#signers) to the box, as a PEM file.
+2. Set `update.enabled`, `update.trustedKeysFile` and `update.downloadOrigin` in the agent's configuration, and restart the agent. The store directory must be on a filesystem that allows programs to run, with room for two more copies of the agent.
+
+**Upgrade an agent:**
+
+1. Download the release archive for the box, check it, and extract `dc-edge-agent`. The update is that file, not the archive.
+2. Add it as a firmware artifact. The component is `edge-agent/linux-arm64` or `edge-agent/linux-amd64`, the version is the release without the leading `v` (for example `2.1.1`), and the compatible profile is the one your gateway devices use. Upload the file, and [sign it](../guides/signing-updates.md).
+3. Open the gateway device and assign the artifact on its **Updates** tab. For many sites, use a [rollout](../concepts/over-the-air-updates.md#rollouts) over a group of gateways.
+
+The site's devices are disconnected for a few seconds while the agent restarts. What they published before stays in the store.
+
+| Situation | What you see |
+| --- | --- |
+| The new version connects to the platform | The update ends `UPDATED`. |
+| It stops, or does not connect within `update.confirmSeconds` | The previous version starts again, and the update ends `FAILED` with `ROLLED_BACK`. The same happens if the box or the agent restarts before the new version has connected. |
+| The file is damaged, or signed by a key the agent does not hold | It is not run. The update ends `FAILED` with `VERIFICATION_FAILED`, `SIGNATURE_INVALID` or `UNKNOWN_SIGNER`. |
+| The version is the same or older | The update ends `FAILED` with `DOWNGRADE_REFUSED`. |
+| The link drops during the download | The download continues where it stopped. |
+| `update.enabled` is off | The assignment waits. Cancel it, or turn the setting on. A version that was already confirmed keeps running. |
+
+The program you installed yourself stays in place and starts the version that is in use. To go back by hand, or to move to another version without the platform, install that program and restart the agent: it takes over from any version the platform sent. In a container, that is a new image.
+
 ### The spool {#the-spool}
 
 **The spool is a drop-oldest ring.** The local store is a durable on-disk buffer, `1 GiB` by default.
@@ -889,6 +921,10 @@ impossible. Size the spool for the safety traffic of your longest outage.
 | `uplink.backoffMinSeconds` / `uplink.backoffMaxSeconds` | `1` / `60` | Reconnection backoff bounds while the link is down. |
 | `uplink.retireOn` | `puback` | What removes an event from the spool: `puback` (the broker acknowledged the publish) or `accept` (the platform said it durably holds the event). See [retiring events on the platform's acceptance](#retire-on-accept). |
 | `uplink.acceptTimeoutSeconds` | `120` | With `retireOn: accept`, how long to wait for the platform's answer before offering the event again. Set it above the link's round trip plus the platform's ingest time. |
+| `update.enabled` | `false` | Lets the platform [upgrade this agent](#agent-upgrade). |
+| `update.trustedKeysFile` | none | PEM file of the public keys whose signatures the agent accepts. Required with `update.enabled`. |
+| `update.downloadOrigin` | none | The platform's `https` origin, the only one the agent downloads from. Required with `update.enabled`. |
+| `update.confirmSeconds` | `600` | How long a new version has to connect before the previous one starts again, from 60 to 86400. |
 | `local.priority.rules` | none | Priority classes by device token glob: `safety`, `standard`, `bulk`. See [shedding by priority class](#priority-classes). |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | The spool fill at which shedding starts, and the fill it stops at. |
 
