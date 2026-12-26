@@ -59,6 +59,17 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/device-management/graphql.ts#ProvisioningProfileRenewalKeyChange": {
+		Probe:  "frontend/apps/console/src/lib/api/provisioning.ts",
+		Symbol: "getRenewalKeyChange",
+		Why:    "An older pod refuses the whole document because it does not serve x509RenewalKeyChange. getRenewalKeyChange recognises that refusal and answers null, and the form then does not offer the setting; the profile itself is read by its own query.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#SetProvisioningProfileRenewal": {
+		Probe:          "frontend/apps/console/src/lib/api/provisioning.ts",
+		Symbol:         "getRenewalKeyChange",
+		Why:            "X509RenewalPolicyInput gained the optional allowKeyChange. The form sends it only after getRenewalKeyChange has read the setting, and only when it was changed; an older pod that still gets it refuses the save and changes nothing.",
+		OnlyInputField: "X509RenewalPolicyInput.allowKeyChange",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceReplacementOperation": {
 		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
 		Symbol: "getDeviceReplacementOperation",
