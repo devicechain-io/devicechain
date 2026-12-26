@@ -9,7 +9,9 @@ export type AgentProposalKind =
   /** (Preview: may change in a minor release.) Acknowledge alarms. */
   | 'ALARM_ACK'
   /** (Preview: may change in a minor release.) Clear alarms. */
-  | 'ALARM_CLEAR';
+  | 'ALARM_CLEAR'
+  /** (Preview: may change in a minor release.) Create and start one bulk change. */
+  | 'BULK_CHANGE';
 
 /** (Preview: may change in a minor release.) Filters for listing agent proposals. */
 export type AgentProposalSearchCriteria = {

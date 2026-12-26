@@ -245,6 +245,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Why:            otaAssignSkew,
 		OnlyInputField: "BulkChangeCreateRequest.otaAssign",
 	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#AgentProposals": {
+		Probe:  "frontend/apps/console/src/lib/api/agent-proposals.ts",
+		Symbol: "listAgentProposals",
+		Why:    "AgentProposalKind gained BULK_CHANGE, which this document could only carry as a filter. listAgentProposals refuses that filter and the inbox asks with none, so an older pod is never sent the value.",
+	},
 }
 
 // undefinedInputFields is what the check reports for a release that lacks exactly fields.

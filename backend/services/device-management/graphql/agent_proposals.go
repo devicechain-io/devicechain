@@ -34,12 +34,48 @@ func rfc3339Ptr(t *time.Time) *string {
 type AgentProposalResolver struct {
 	actiongate.View
 	M model.AgentProposal
+	S *SchemaResolver
 }
 
-func newProposalResolver(m model.AgentProposal) *AgentProposalResolver {
-	r := &AgentProposalResolver{M: m}
+func newProposalResolver(m model.AgentProposal, s *SchemaResolver) *AgentProposalResolver {
+	r := &AgentProposalResolver{M: m, S: s}
 	r.View = actiongate.ViewOf(&r.M.Record, m.CreatedAt)
 	return r
+}
+
+// readsValues reports whether the caller may learn what the devices hold. A bulk change's digest and
+// payload move with it, so whoever may not is shown neither: an agent sees its own proposals
+// without device:read.
+func (r *AgentProposalResolver) readsValues(ctx context.Context) bool {
+	return r.M.Kind != string(actiongate.KindBulkChange) || auth.Authorize(ctx, auth.DeviceRead) == nil
+}
+
+func (r *AgentProposalResolver) Digest(ctx context.Context) string {
+	if !r.readsValues(ctx) {
+		return ""
+	}
+	return r.View.Digest()
+}
+
+func (r *AgentProposalResolver) Payload(ctx context.Context) (string, error) {
+	if r.readsValues(ctx) {
+		return r.View.Payload(), nil
+	}
+	stored, err := model.ProposedBulkChangeOf(&r.M)
+	if err != nil {
+		return "", err
+	}
+	stored.ValuesDigest = ""
+	raw, err := actiongate.Canonical(stored)
+	return string(raw), err
+}
+
+func (r *AgentProposalResolver) BulkChange() (*AgentBulkChangeResolver, error) {
+	stored, err := model.ProposedBulkChangeOf(&r.M)
+	if err != nil || stored == nil {
+		return nil, err
+	}
+	return &AgentBulkChangeResolver{M: *stored, P: r}, nil
 }
 
 // AgentAlarmProposalPreviewResolver resolves AgentAlarmProposalPreview.
@@ -54,13 +90,14 @@ func (r *AgentAlarmProposalPreviewResolver) HidesLiveCondition() bool { return r
 type AgentProposalOutcomeResolver struct {
 	actiongate.OutcomeView
 	M model.ProposalOutcome
+	S *SchemaResolver
 }
 
 func (r *AgentProposalOutcomeResolver) Proposal() *AgentProposalResolver {
 	if r.M.Proposal == nil {
 		return nil
 	}
-	return newProposalResolver(*r.M.Proposal)
+	return newProposalResolver(*r.M.Proposal, r.S)
 }
 func (r *AgentProposalOutcomeResolver) Preview() []*AgentAlarmProposalPreviewResolver {
 	out := make([]*AgentAlarmProposalPreviewResolver, 0, len(r.M.Preview))
@@ -80,7 +117,7 @@ type AgentProposalSearchResultsResolver struct {
 func (r *AgentProposalSearchResultsResolver) Results() []*AgentProposalResolver {
 	out := make([]*AgentProposalResolver, 0, len(r.M.Results))
 	for _, p := range r.M.Results {
-		out = append(out, newProposalResolver(p))
+		out = append(out, newProposalResolver(p, r.S))
 	}
 	return out
 }
@@ -117,7 +154,7 @@ func (r *SchemaResolver) ProposeAlarmAction(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return &AgentProposalOutcomeResolver{OutcomeView: out.View(), M: *out}, nil
+	return &AgentProposalOutcomeResolver{OutcomeView: out.View(), M: *out, S: r}, nil
 }
 
 // proposalViewer decides who may read the ledger, and which kinds: a person sees the kinds whose
@@ -200,7 +237,7 @@ func (r *SchemaResolver) AgentProposal(ctx context.Context, args struct{ Token s
 	if !slices.Contains(kinds, p.Kind) {
 		return nil, auth.ErrForbidden
 	}
-	return newProposalResolver(*p), nil
+	return newProposalResolver(*p, r), nil
 }
 
 // authorizeDecision is the structural check on a person deciding the proposal token: every raw
@@ -255,7 +292,7 @@ func (r *SchemaResolver) ApproveAgentProposal(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return newProposalResolver(*p), nil
+	return newProposalResolver(*p, r), nil
 }
 
 // RejectAgentProposal records a person's rejection.
@@ -271,5 +308,5 @@ func (r *SchemaResolver) RejectAgentProposal(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return newProposalResolver(*p), nil
+	return newProposalResolver(*p, r), nil
 }
