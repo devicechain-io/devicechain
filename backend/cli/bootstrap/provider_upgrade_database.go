@@ -56,7 +56,7 @@ type providerUpgradeSchema struct {
 // then fleet. The v2.0.0 entry of qualifiedProviderPairs takes it when that pair is qualified, and
 // a migration added before then joins it.
 var providerSchemasFromV20 = [2]providerUpgradeSchema{1: {
-	added:  []string{"20270601000101", "20270601000102", "20270601000103"},
+	added:  []string{"20270601000101", "20270601000102", "20270601000103", "20270601000111"},
 	grants: provider.RuntimeGrantsV20(),
 }}
 
