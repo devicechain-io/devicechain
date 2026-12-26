@@ -563,6 +563,10 @@ de firmware destinados a la unidad anterior y termina su conexión. Esto puede t
   nuevo como un dispositivo nuevo.
 - **La sustitución necesita update-management**, que la instalación predeterminada incluye, y el
   broker MQTT propio de la plataforma con autenticación de dispositivos.
+- **La sustitución también necesita el censo de escritores**, que está desactivado por defecto. Sin él,
+  la plataforma rechaza toda sustitución, también una confirmada, y no cambia nada. Un operador de la
+  plataforma [activa el censo](../guides/enforcing-control-holds.md#census). Requiere Kubernetes 1.30 o
+  posterior y las imágenes de la versión que instala `dcctl`.
 
 No coloques hardware nuevo detrás de un dispositivo existente emitiéndole credenciales nuevas por
 tu cuenta. Eso omite el cierre que realiza una sustitución: los comandos y las actualizaciones

@@ -226,3 +226,29 @@ func TestCommandsRejectsOutOfRangeSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateSettings(t *testing.T) {
+	c := validConfig()
+	if err := loaded(c); err != nil || c.Update.Enabled {
+		t.Fatalf("the remote upgrade must be off by default: %v", err)
+	}
+	good := UpdateConfiguration{Enabled: true, TrustedKeysFile: "/etc/dc-edge-agent/keys.pem", DownloadOrigin: "https://dc.example.com"}
+	for name, tc := range map[string]struct {
+		change func(*UpdateConfiguration)
+		ok     bool
+	}{
+		"complete":         {func(*UpdateConfiguration) {}, true},
+		"no keys":          {func(u *UpdateConfiguration) { u.TrustedKeysFile = "" }, false},
+		"no origin":        {func(u *UpdateConfiguration) { u.DownloadOrigin = "" }, false},
+		"plain http":       {func(u *UpdateConfiguration) { u.DownloadOrigin = "http://dc.example.com" }, false},
+		"with a path":      {func(u *UpdateConfiguration) { u.DownloadOrigin = "https://dc.example.com/x" }, false},
+		"confirm too soon": {func(u *UpdateConfiguration) { u.ConfirmSeconds = 5 }, false},
+	} {
+		c := validConfig()
+		c.Update = good
+		tc.change(&c.Update)
+		if err := loaded(c); (err == nil) != tc.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

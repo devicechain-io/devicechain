@@ -22,10 +22,12 @@ const (
 	campusPool         = "cp-pool"
 	campusLibrary      = "cp-library"
 	campusWorkshop     = "cp-workshop"
+	campusWaterMain    = "cp-water-main"
 	campusLoadKey      = "electric_demand"
 	campusLimitKey     = "demand_limit"
 	campusHeatKey      = "heat_demand"
 	campusWaterKey     = "water_flow"
+	campusWaterUsedKey = "water_used"
 	campusEnergyKey    = "electricity_used"
 	campusSolarShare   = "solar_share"
 	campusSolarOutput  = "solar_output"
@@ -128,12 +130,14 @@ func campusReadings(seed int64, at time.Time, dt float64) map[string]map[string]
 		inverterLoss = expected - output
 	}
 	readings := make(map[string]map[string]float64)
-	var demand float64
+	var demand, water float64
 	for _, b := range campusBuildings() {
 		values := b.readings(seed, h, bucket, inverterLoss)
 		readings[b.token] = values
 		demand += values[campusLoadKey]
+		water += values[campusWaterKey]
 	}
+	readings[campusWaterMain] = map[string]float64{campusWaterUsedKey: math.Round(water*dt*100) / 100}
 	readings[campusSummary] = map[string]float64{
 		campusEnergyKey:  math.Round(demand*dt*100) / 100,
 		campusSolarShare: round1(100 * output / demand),
@@ -206,15 +210,33 @@ func (s *campuspulse) Manifest() SimManifest {
 		[]MetricSpec{metric(campusSolarOutput, "Generated", "kW"), metric(campusSolarTarget, "Expected in clear sun", "kW")})
 	add(campusBattery, "Campus battery", []InstanceSpec{{Token: campusBattery, Name: "Campus battery", ExternalId: "CP-S02"}},
 		[]MetricSpec{metric(campusChargeKey, "Charge", "%")})
+	add(campusWaterMain, "Main water meter", []InstanceSpec{{Token: campusWaterMain, Name: "Main water meter", ExternalId: "CP-W01"}},
+		[]MetricSpec{metric(campusWaterUsedKey, "Water used", "L")})
 
 	definition, err := buildCampuspulseDashboard()
 	if err != nil {
 		panic(fmt.Sprintf("campuspulse: build dashboard definition: %v", err))
 	}
+	water, err := buildCampusWaterBoard()
+	if err != nil {
+		panic(fmt.Sprintf("campuspulse: build water board: %v", err))
+	}
+	night, err := buildCampusNightDesk()
+	if err != nil {
+		panic(fmt.Sprintf("campuspulse: build night desk: %v", err))
+	}
 	manifest.Dashboards = []DashboardSpec{{
 		Token: CampusDashboardToken, Name: "Alderbank Campus energy",
 		Description: "Campus electricity, heat and water, with a site plan and alarms for building operators.",
 		Definition:  definition,
+	}, {
+		Token: CampusWaterBoardToken, Name: "Alderbank Campus water",
+		Description: "See where the campus uses its water, and open a building to compare it with the day before.",
+		Definition:  water,
+	}, {
+		Token: CampusNightDeskToken, Name: "Night desk",
+		Description: "A wall screen that goes round the campus by itself and turns to a building when an alarm is raised.",
+		Definition:  night,
 	}}
 	return resize(s.load, manifest)
 }

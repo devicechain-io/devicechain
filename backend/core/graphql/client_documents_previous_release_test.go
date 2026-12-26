@@ -83,7 +83,7 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Probe:          "frontend/apps/console/src/lib/api/update-management.ts",
 		Symbol:         "createRollout",
 		Why:            rolloutInputSkew,
-		OnlyInputField: "UpdateRolloutCohortInput.groupToken",
+		OnlyInputField: "UpdateRolloutCohortInput.groupToken UpdateRolloutCreateRequest.startAt",
 	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceReplacementOperation": {
 		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
