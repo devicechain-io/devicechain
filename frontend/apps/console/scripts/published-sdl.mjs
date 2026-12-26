@@ -90,7 +90,14 @@ export function render(artifacts) {
     '}',
     '',
     'export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {',
-    ...files.map((f) => `  '${f.area}': { path: 'published-sdl/${f.file}?v=${digest(f.text)}', plane: '${f.plane}' },`),
+    // One entry over several lines: two branches that change neighbouring areas then have
+    // unchanged lines between their edits, and git merges them without a conflict.
+    ...files.flatMap((f) => [
+      `  '${f.area}': {`,
+      `    path: 'published-sdl/${f.file}?v=${digest(f.text)}',`,
+      `    plane: '${f.plane}',`,
+      '  },',
+    ]),
     '};',
     '',
   ].join('\n');
