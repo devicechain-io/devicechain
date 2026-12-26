@@ -59,6 +59,11 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/device-management/graphql.ts#AgentProposals": {
+		Probe:  "frontend/apps/console/src/lib/api/agent-proposals.ts",
+		Symbol: "listAgentProposals",
+		Why:    "AgentProposalKind gained BULK_CHANGE, which this document could only carry as a filter. listAgentProposals refuses that filter and the inbox asks with none, so an older pod is never sent the value.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceReplacementOperation": {
 		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
 		Symbol: "getDeviceReplacementOperation",

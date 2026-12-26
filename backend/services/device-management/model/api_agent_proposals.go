@@ -228,6 +228,7 @@ type proposalRights struct {
 var ProposalRights = map[actiongate.Kind]proposalRights{
 	actiongate.KindAlarmAck:   {auth.AlarmRead, []auth.Authority{auth.AlarmWrite}, auth.AlarmPropose},
 	actiongate.KindAlarmClear: {auth.AlarmRead, []auth.Authority{auth.AlarmWrite}, auth.AlarmPropose},
+	actiongate.KindBulkChange: {auth.DeviceRead, []auth.Authority{auth.FleetOperate, auth.DeviceWrite}, auth.BulkChangePropose},
 }
 
 // AgentProposalByToken reads one proposal of the tenant. viewer, when non-nil, restricts it to
@@ -281,6 +282,9 @@ func (api *Api) ApproveAgentProposal(ctx context.Context, approver actiongate.Ap
 	defer func() { api.AgentMetrics.approval(result, resultErr) }()
 	return api.agentBook().Approve(ctx, approver, token, digest,
 		func(ctx context.Context, p *AgentProposal, next []actiongate.Approval, required int, willRetry bool) (*AgentProposal, error) {
+			if p.Kind == string(actiongate.KindBulkChange) {
+				return nil, fleetErr(FleetCodeKindNotExecutable, "this release does not carry out a proposed bulk change")
+			}
 			return api.executeAlarmProposal(ctx, approver, p, next, required, willRetry)
 		})
 }

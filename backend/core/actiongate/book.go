@@ -82,6 +82,12 @@ type Ask[T any] struct {
 	TargetCount                    int
 	// Refusals are the area's own reasons to refuse what the policy would allow.
 	Refusals []string
+	// Prepare works out what the ask would do (its plan, its preview) and completes the fields above.
+	// It runs only once the policy allows the ask, so a refused caller learns nothing it could find.
+	Prepare func(ask *Ask[T]) error
+	// Same reports whether an earlier proposal under this RequestId asked for the same thing. Nil
+	// compares the digests; an area whose digest also binds what the platform computed supplies it.
+	Same func(prior *T) bool
 }
 
 // Outcome is the answer to a proposal request.
@@ -138,6 +144,11 @@ func (b Book[T, P]) Propose(ctx context.Context, proposer Proposer, ask Ask[T]) 
 	dec, err := b.Decider.Actuation(ctx, ActuationRequest{Kind: ask.Kind, Impact: ask.Impact, TargetCount: ask.TargetCount})
 	if err != nil {
 		return nil, DecisionError(err)
+	}
+	if ask.Prepare != nil && dec.Verdict == VerdictApprove {
+		if err := ask.Prepare(&ask); err != nil {
+			return nil, err
+		}
 	}
 	out := &Outcome[T]{Verdict: dec.Verdict, RequiredApprovals: dec.RequiredApprovals,
 		Reasons: PersistedReasons(dec.Reasons), Digest: ask.Digest, TargetCount: ask.TargetCount}
@@ -248,7 +259,11 @@ func newRow[T any, P Row[T]](proposer Proposer, ask Ask[T], dec ActuationDecisio
 // existing answers a repeated RequestId, never the original row for a different request.
 func existing[T any, P Row[T]](prior *T, ask Ask[T]) (*Outcome[T], error) {
 	rec := P(prior).Ledger()
-	if !DigestEqual(rec.Digest, ask.Digest) {
+	same := DigestEqual(rec.Digest, ask.Digest)
+	if ask.Same != nil {
+		same = ask.Same(prior)
+	}
+	if !same {
 		return nil, conflict.New("this requestId was already used for a different proposal")
 	}
 	out := &Outcome[T]{Status: StatusExisting, Proposal: prior, Digest: rec.Digest, TargetCount: rec.TargetCount,
