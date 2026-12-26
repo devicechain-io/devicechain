@@ -78,6 +78,7 @@
   "maintenanceWindowSlotCount_one": "{{count}} 个时段（最多 {{max}} 个）",
   "maintenanceWindowSlotCount_other": "{{count}} 个时段（最多 {{max}} 个）",
   "maintenanceWindowHintTooFew": "请至少添加一个时段。",
+  "maintenanceWindowHintDuplicate": "另一个时段的日期、开始时间和时长与此相同。",
   "maintenanceWindowHintTooMany": "最多可添加 {{max}} 个时段。",
   "maintenanceWindowSlotsHelp": "服务器会验证每周时段。",
   "maintenanceWindowDay.MONDAY": "星期一",

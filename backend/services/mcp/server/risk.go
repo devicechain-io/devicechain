@@ -217,6 +217,9 @@ func register[In, Out any](s *mcp.Server, c *Catalog, tool *mcp.Tool, risk ToolR
 
 func finishRegistration[In, Out any](s *mcp.Server, c *Catalog, tool *mcp.Tool, h mcp.ToolHandlerFor[In, Out]) {
 	c.outputs[tool.Name] = reflect.TypeFor[Out]()
+	if view := viewMeta(tool.Name); view != nil {
+		tool.Meta[uiMetaKey] = view
+	}
 	// Keep the listing as declared, so AlteredTools can compare it against what the
 	// server ends up serving. Schemas are deliberately not kept: mcp.AddTool derives
 	// them from the handler's types, so a declared copy would differ from the served
