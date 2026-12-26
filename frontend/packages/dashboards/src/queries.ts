@@ -152,6 +152,30 @@ export const DECLARED_METRICS = `
   }
 ` as unknown as TypedDocument<DeclaredMetricsResult, DeclaredMetricsVariables>;
 
+// -- device-management: what people call a device type's metrics ---------------
+// Read for one device type, by a chart that names its metrics in a legend. A published version
+// carries no names, so these are the profile's own: a rename shows before the next publish.
+export interface MetricNamesResult {
+  deviceTypesByToken: Array<{
+    token: string;
+    profile: { metricDefinitions: Array<{ metricKey: string; name: string | null }> } | null;
+  }>;
+}
+
+export const METRIC_NAMES = `
+  query DashboardMetricNames($tokens: [String!]!) {
+    deviceTypesByToken(tokens: $tokens) {
+      token
+      profile {
+        metricDefinitions {
+          metricKey
+          name
+        }
+      }
+    }
+  }
+` as unknown as TypedDocument<MetricNamesResult, DeclaredMetricsVariables>;
+
 // ── device-management: list entities of one kind (root context-selector candidates) ─
 // Each anchor target type (customer/area/asset) plus bare devices exposes a
 // `<kind>(criteria){results{token name}}` query. A root context-selector lists these so a

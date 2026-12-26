@@ -25,11 +25,9 @@ const (
 	CalculatedMetricsPerProfileField = "calculatedMetricsPerProfile"
 
 	// DefaultCalculatedMetricsPerProfile is what a tenant whose tier declares nothing may
-	// publish: ZERO, so the feature is off on every default tier. It stays off until the
-	// resolver-cost measurement on a production-shaped cluster has passed, and an operator
-	// turns it on for a tier by setting the key. Zero is a real setting here, not a
-	// missing one: it is the platform's answer until that measurement says otherwise.
-	DefaultCalculatedMetricsPerProfile = 0
+	// publish. A tenant pays nothing for it until a profile publishes a formula. Zero stays a
+	// real setting: a tier that says 0 has calculated metrics off, whatever this default is.
+	DefaultCalculatedMetricsPerProfile = 8
 
 	// MaxCalculatedMetricsPerProfile is the most any tier may grant. Each one adds a
 	// measurement row per reading, so a profile at the maximum writes up to 32 extra rows
@@ -48,7 +46,7 @@ const (
 // 🔴 IT DOES NOT CACHE AND IT RETURNS AN ERROR. It is read when a profile that carries a
 // calculated metric is published, which is rare, and what a wrong answer produces there is
 // durable: a published version that every reading is then computed against. A tier may sit
-// at zero, so answering an unreachable user-management with any number but zero would raise
+// at zero (off), so answering an unreachable user-management with any number but zero would raise
 // the ceiling of exactly the tenant nobody could read. The caller refuses the publish.
 type CalculatedMetricsCeilingResolver struct {
 	fetch func(ctx context.Context, tenant string) (int, error)
