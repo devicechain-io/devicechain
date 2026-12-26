@@ -31,9 +31,9 @@ import (
 )
 
 const (
-	// TenantsEnv is the variable, on user-management alone, that lists the tenants board reports
-	// are on for (core.ParseTenantList). It is not a key of the instance document, which a pod of
-	// the previous release parses and would refuse.
+	// TenantsEnv is the variable, on user-management and notification-management, that lists the
+	// tenants board reports are on for (core.ParseTenantList). Each refuses for itself. It is not
+	// a key of the instance document, which a pod of the previous release parses and would refuse.
 	TenantsEnv = "DC_BOARD_REPORT_TENANTS"
 
 	// Subject is the only service-token subject user-management answers. It is a bound service
