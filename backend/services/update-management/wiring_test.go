@@ -95,6 +95,7 @@ func TestStartSweeperAndRolloutDriverRegisterPassOutcomes(t *testing.T) {
 	prevRolloutStats, prevDownloads := RolloutStats, DownloadStats
 	prevSweepPass, prevRolloutPass := SweepPassMetrics, RolloutPassMetrics
 	prevDeletion, prevDeletionPass := DeletionSweep, DeletionPassMetrics
+	prevOffers, prevOfferPass := WindowOffers, OfferPassMetrics
 	t.Cleanup(func() {
 		if Sweeper != nil {
 			Sweeper.Stop(context.Background())
@@ -102,6 +103,10 @@ func TestStartSweeperAndRolloutDriverRegisterPassOutcomes(t *testing.T) {
 		if Rollouts != nil {
 			Rollouts.Stop(context.Background())
 		}
+		if WindowOffers != nil {
+			WindowOffers.Stop(context.Background())
+		}
+		WindowOffers, OfferPassMetrics = prevOffers, prevOfferPass
 		Configuration, Api, Sweeper, ReportsMetrics = prevCfg, prevApi, prevSweeper, prevMetrics
 		Microservice, Rollouts = prevMs, prevRollouts
 		RolloutStats, DownloadStats = prevRolloutStats, prevDownloads
@@ -111,7 +116,7 @@ func TestStartSweeperAndRolloutDriverRegisterPassOutcomes(t *testing.T) {
 	Configuration = config.NewUpdateManagementConfiguration()
 	Configuration.Updates.SweepIntervalSeconds = 3600
 	Api = &model.Api{}
-	Sweeper, Rollouts = nil, nil
+	Sweeper, Rollouts, WindowOffers = nil, nil, nil
 	reg := prometheus.NewRegistry()
 	Microservice = &core.Microservice{InstanceId: "inst", FunctionalArea: "update-management"}
 	Microservice.UseMetricsRegistry(reg)
@@ -128,11 +133,13 @@ func TestStartSweeperAndRolloutDriverRegisterPassOutcomes(t *testing.T) {
 		require.NotNil(t, Rollouts, "startRolloutDriver started nothing")
 		require.NoError(t, Sweeper.Stop(context.Background()))
 		require.NoError(t, Rollouts.Stop(context.Background()))
+		require.NotNil(t, WindowOffers, "startRolloutDriver started no offer loop")
+		require.NoError(t, WindowOffers.Stop(context.Background()))
 	}
 
 	families, err := reg.Gather()
 	require.NoError(t, err)
-	for _, task := range []string{"deadline_sweep", "deletion_sweep", "rollout_driver"} {
+	for _, task := range []string{"deadline_sweep", "deletion_sweep", "rollout_driver", "window_offers"} {
 		name := "devicechain_updatemanagement_" + task + "_passes_total"
 		outcomes := map[string]float64{}
 		for _, family := range families {
