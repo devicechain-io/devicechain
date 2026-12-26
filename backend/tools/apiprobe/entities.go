@@ -492,6 +492,22 @@ var entities = []entity{
 		},
 	},
 	{
+		Name:     "local-frame",
+		Area:     "device-management",
+		Mutation: "createLocalFrame",
+		Input:    "LocalFrameCreateRequest!",
+		Read:     "localFramesByToken",
+		Requires: []string{"LocalFrameCreateRequest.yawDegrees"},
+		Fields:   "token name description latitude longitude elevationMeters yawDegrees",
+		Vars: func(s *state) map[string]any {
+			return map[string]any{"req": map[string]any{
+				"token": s.tok("local-frame"), "name": "apiprobe hall",
+				"description": "A hall turned 37.5 degrees from north.",
+				"latitude":    47.25, "longitude": 8.5, "elevationMeters": 412.5, "yawDegrees": 37.5,
+			}}
+		},
+	},
+	{
 		// A weekly maintenance window, so the maintenance_windows table has a row the drill
 		// can watch across an upgrade (the table sweep fails on a tenant-scoped table
 		// nothing wrote to). Slots are stored as a canonical JSON document, so selecting
@@ -1922,10 +1938,10 @@ func otherWrites() int {
 	return len(seen)
 }
 
-const tenantCreateMutations = 39
+const tenantCreateMutations = 40
 
 // unprobedCreates names the create mutations the table deliberately has NO row for, and why.
-// The count above still includes them, so the coverage message keeps saying "N of 39" and the
+// The count above still includes them, so the coverage message keeps saying "N of 40" and the
 // gap stays visible; this map only lets TestTheTableCoversEveryCreateMutation tell a reasoned
 // gap from a forgotten row. An entry here is a claim that a row CANNOT be seeded, not that it
 // is inconvenient.

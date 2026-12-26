@@ -1210,6 +1210,110 @@ type MaintenanceWindowSearchResults {
     pagination: SearchResultsPagination!
 }
 
+"""
+Preview. A local coordinate frame: metres from an origin, so that a site can be described in its
+own coordinates. x and y lie in the plane that touches the WGS84 ellipsoid at the origin and z
+points up.
+"""
+type LocalFrame implements Model & TokenReference & NamedEntity {
+    """Server-assigned numeric identifier, as a string."""
+    id: ID!
+    """When the frame was created, as an RFC 3339 timestamp."""
+    createdAt: String
+    """When the frame was last written, as an RFC 3339 timestamp."""
+    updatedAt: String
+    """Always null: deleted frames are not returned."""
+    deletedAt: String
+    """Identifier of the frame, unique within the tenant."""
+    token: String!
+    """Human-readable name, up to 128 characters. Null when none is set."""
+    name: String
+    """Free-text description, up to 1024 characters. Null when none is set."""
+    description: String
+    """How many placements the frame has had, from 1. Changing only its labels does not add one."""
+    revision: Int!
+    """Latitude of the origin, WGS84 decimal degrees."""
+    latitude: Float!
+    """Longitude of the origin, WGS84 decimal degrees."""
+    longitude: Float!
+    """Height of the origin in metres above the WGS84 ellipsoid."""
+    elevationMeters: Float!
+    """
+    The compass heading the y axis points at, in degrees clockwise from true north, 0 up to but not
+    including 360. With 0, x points east and y north.
+    """
+    yawDegrees: Float!
+}
+
+"""Preview. One placement a local frame has had. Revisions never change; the newest 200 are kept."""
+type LocalFrameRevision {
+    """The number of this placement, from 1."""
+    revision: Int!
+    """When this placement was saved, as an RFC 3339 timestamp."""
+    createdAt: String
+    """Latitude of the origin, WGS84 decimal degrees."""
+    latitude: Float!
+    """Longitude of the origin, WGS84 decimal degrees."""
+    longitude: Float!
+    """Height of the origin in metres above the WGS84 ellipsoid."""
+    elevationMeters: Float!
+    """
+    The compass heading the y axis points at, in degrees clockwise from true north, 0 up to but not
+    including 360. With 0, x points east and y north.
+    """
+    yawDegrees: Float!
+}
+
+"""Preview. Fields for a new local frame."""
+input LocalFrameCreateRequest {
+    """Identifier for the new frame. A token already in use in the tenant is refused with CONFLICT."""
+    token: String!
+    """Human-readable name, up to 128 characters."""
+    name: String
+    """Free-text description, up to 1024 characters."""
+    description: String
+    """Latitude of the origin, WGS84 decimal degrees."""
+    latitude: Float!
+    """Longitude of the origin, WGS84 decimal degrees."""
+    longitude: Float!
+    """Height of the origin in metres above the WGS84 ellipsoid, within 100000 of zero."""
+    elevationMeters: Float!
+    """The compass heading the y axis points at, 0 up to but not including 360. Omitted means 0."""
+    yawDegrees: Float
+}
+
+"""Preview. A partial update to a local frame: omit a field to leave it alone."""
+input LocalFrameUpdateRequest {
+    """New name, or null to clear it."""
+    name: String
+    """New description, or null to clear it."""
+    description: String
+    """New latitude of the origin. An explicit null is refused."""
+    latitude: Float
+    """New longitude of the origin. An explicit null is refused."""
+    longitude: Float
+    """New height of the origin above the ellipsoid, in metres. An explicit null is refused."""
+    elevationMeters: Float
+    """New heading of the y axis. An explicit null is refused."""
+    yawDegrees: Float
+}
+
+"""Preview. Criteria for searching local frames. Results are newest first."""
+input LocalFrameSearchCriteria {
+    """Page to return, starting at 1. Values below 1 are read as 1."""
+    pageNumber: Int!
+    """Results per page. Below 1 means the default of 100; above 1000 is capped at 1000."""
+    pageSize: Int!
+}
+
+"""Preview. One page of local frames matching a search."""
+type LocalFrameSearchResults {
+    """The frames on this page."""
+    results: [LocalFrame!]!
+    """Where this page sits in the full result set."""
+    pagination: SearchResultsPagination!
+}
+
 """When an operation under a maintenance window may start."""
 type MaintenanceWindowOpening {
     """False when no window has the token (it was deleted or never existed); the other fields are then meaningless."""
@@ -8996,6 +9100,25 @@ type Query {
         token: String!
     ): AssetTypeVersion
 
+    """Preview. List the tenant's local coordinate frames, one page at a time. Requires device:read."""
+    localFrames(
+        """Which page to return."""
+        criteria: LocalFrameSearchCriteria!
+    ): LocalFrameSearchResults!
+    """Preview. Find local frames by unique token. Tokens that match nothing are omitted. Requires device:read."""
+    localFramesByToken(
+        """Tokens of the frames to find."""
+        tokens: [String!]!
+    ): [LocalFrame!]!
+    """
+    Preview. The placements a local frame has had, newest first. The newest 200 are kept. Empty when no
+    frame has the token. Requires device:read.
+    """
+    localFrameRevisions(
+        """Token of the frame."""
+        token: String!
+    ): [LocalFrameRevision!]!
+
     """Find maintenance windows by unique id. Ids that match nothing are omitted. Requires device:read."""
     maintenanceWindowsById(
         """Ids of the windows to find."""
@@ -10588,6 +10711,29 @@ type Mutation {
     """
     deleteCustomerType(
         """Token of the customer type to delete."""
+        token: String!
+    ): Boolean!
+    """Preview. Create a local coordinate frame. Requires device:write."""
+    createLocalFrame(
+        """The frame to create."""
+        request: LocalFrameCreateRequest!
+    ): LocalFrame!
+    """
+    Preview. Update a local frame. Changing where it sits adds a revision; a geofence drawn in the
+    frame keeps the placement it was saved with until it is saved again. Requires device:write.
+    """
+    updateLocalFrame(
+        """Token of the frame to update."""
+        token: String!
+        """The fields to change."""
+        request: LocalFrameUpdateRequest!
+    ): LocalFrame!
+    """
+    Preview. Delete a local frame. Geofences drawn in it keep working and keep its placement. False
+    when no frame has the token. Requires device:write.
+    """
+    deleteLocalFrame(
+        """Token of the frame to delete."""
         token: String!
     ): Boolean!
     """
