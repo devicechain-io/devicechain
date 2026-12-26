@@ -388,7 +388,7 @@ func TestDeviceGrantCoversOnlyItsOwnGatewayNamespace(t *testing.T) {
 		for _, leaf := range []string{"events", "responses", "reports"} {
 			require.True(t, allows(p.Pub.Allow, messaging.GatewayDeviceSubject(permInstance, "acme", "gw1", child, leaf)), "%s/%s", child, leaf)
 		}
-		for _, leaf := range []string{"commands", "desired"} {
+		for _, leaf := range []string{"agent-commands", "commands", "desired"} { // an agent up to v2.0 listens on "commands"
 			require.True(t, allows(p.Sub.Allow, messaging.GatewayDeviceSubject(permInstance, "acme", "gw1", child, leaf)), "%s/%s", child, leaf)
 		}
 	}
