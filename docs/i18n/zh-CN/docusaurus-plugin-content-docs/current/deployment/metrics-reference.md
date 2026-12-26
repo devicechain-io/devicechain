@@ -44,6 +44,8 @@ title: 指标参考
 | `command_delivery_window_commands_undefined_total` | 在等待维护窗口、却因其设备类型当前所用的配置文件版本不再定义而失败且从未发送的指令。每条都以 `FAILED` 结束，结果为 `NOT_DELIVERED`。 |
 | `command_delivery_claims_refused_disabled_total` | 因指令的设备在分发读取已停用设备记录之后才被停用，而被领取拒绝的分发。不会发送任何内容，下一次扫描会保留该指令，且不计入 `command_delivery_claims_lost_total`。 |
 | `command_delivery_responses_dead_lettered_total` | 在记录它们的所有尝试都失败后写入死信流的设备指令响应，使设备确实给出的应答可以被看到，而不会让其指令看起来没有被应答。 |
+| `command_delivery_gateway_commands_total` | 发往边缘代理后设备的命令，按 `result` 区分：`sent` 已发给代理；`repeated` 因未收到应答而重发；`not_listening` 代理离线或未开启命令下行，命令等待；`unconfirmed` 消息代理未确认发布，会再次发送，代理绝不会交付两次。 |
+| `command_delivery_gateway_responses_total` | 代理为其后设备发送的应答，按 `result` 区分：`recorded` 已记录；`refused` 命令已结束，或并非由此代理承载；`failed` 未能存储，会再次向代理询问。 |
 | `command_delivery_responses_refused_total` | 因发布的设备并不拥有其所指指令而被拒绝的设备响应。预期为零：要么某设备在替另一设备应答，要么分发把指令发给了错误的设备。 |
 | `command_delivery_stranded_observed_total` | 发现停留在 SENT 且没有结果的指令，其停留时间超过平台仍可能在重试的时长。 |
 | `command_response_lost_not_actionable_total` | 此消费者不予处理的死信指令响应，因为其原因表明平台拒绝写入该应答，而不是尝试后失败。没有任何内容被结算：没有需要记录的丢失结果，所指指令可能仍然有效。若某个无人预料的原因出现速率上升，值得关注，因为此门默认刻意关闭。 |

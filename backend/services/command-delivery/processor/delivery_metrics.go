@@ -59,8 +59,12 @@ type DeliveryMetrics struct {
 	// the expected series, and a rate on ONE path with no traffic on the other is the
 	// shape that still means something is wrong. An unlabelled counter whose meaning is
 	// silently inverted by a feature is worse than no counter.
-	ClaimsLost     *prometheus.CounterVec
-	ClaimsStranded prometheus.Counter
+	ClaimsLost *prometheus.CounterVec
+	// GatewayCommandsTotal and GatewayResponsesTotal count commands sent through a gateway and
+	// the answers gateways sent, by what became of each.
+	GatewayCommandsTotal  *prometheus.CounterVec
+	GatewayResponsesTotal *prometheus.CounterVec
+	ClaimsStranded        prometheus.Counter
 
 	// DispatchesExhausted counts commands the release path stopped retrying, having failed
 	// to publish them as many times as the configured bound allows.
@@ -302,6 +306,14 @@ func NewDeliveryMetrics(ms *core.Microservice) DeliveryMetrics {
 		CommandSweep:      ms.NewPeriodicTaskMetrics("command_sweep"),
 		HoldReconcile:     ms.NewPeriodicTaskMetrics("hold_reconcile"),
 		StrandedReconcile: ms.NewPeriodicTaskMetrics("stranded_reconcile"),
+		GatewayCommandsTotal: seeded(ms.NewCounterVec("command_delivery_gateway_commands_total",
+			"Commands published to a gateway for a device behind it, by result. \"not_listening\" means the "+
+				"gateway was not connected or does not carry commands, so nothing was sent and the command "+
+				"waits; \"repeated\" is a command sent again because no answer came", []string{"result"}),
+			"sent", "repeated", "not_listening", "unconfirmed"),
+		GatewayResponsesTotal: seeded(ms.NewCounterVec("command_delivery_gateway_responses_total",
+			"Answers gateways sent for the devices behind them, by result. \"failed\" is asked for again; "+
+				"\"refused\" is not", []string{"result"}), "recorded", "refused", "failed"),
 		ClaimsLost: ms.NewCounterVec("command_delivery_claims_lost_total",
 			"Dispatches abandoned because another dispatcher claimed the command first, by the "+
 				"dispatch path that lost. \"sweep\" is the periodic pass, \"nudge\" is the dispatch "+
@@ -413,4 +425,13 @@ func NewDeliveryMetrics(ms *core.Microservice) DeliveryMetrics {
 					"command, exactly as it would on a sweep tick"),
 		},
 	}
+}
+
+// seeded exports every label value at zero, so a result that never happened reads as zero rather
+// than as no series.
+func seeded(c *prometheus.CounterVec, labels ...string) *prometheus.CounterVec {
+	for _, label := range labels {
+		c.WithLabelValues(label)
+	}
+	return c
 }

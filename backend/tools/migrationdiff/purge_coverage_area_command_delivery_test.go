@@ -8,6 +8,7 @@ var purgeCoverageCommandDelivery = purgeCoverageArea{
 		{"command-delivery.control_activation_identities", `"command-delivery".control_activation_identities`, "tenant_id = ?", 1},
 		{"command-delivery.unit_admission_gates", `"command-delivery".unit_admission_gates`, "tenant_id = ?", 1},
 		{"command-delivery.command_dispatch_attempts", `"command-delivery".command_dispatch_attempts`, "tenant_id = ?", 1},
+		{"command-delivery.command_gateway_dispatches", `"command-delivery".command_gateway_dispatches`, "tenant_id = ?", 1},
 		{"command-delivery.command_dispatch_gates", `"command-delivery".command_dispatch_gates`, "tenant_id = ?", 1},
 		{"command-delivery.command_dispatch_reservations", `"command-delivery".command_dispatch_reservations`, "tenant_id = ?", 1},
 		{"command-delivery.control_handoff_receipts", `"command-delivery".control_handoff_receipts`, "tenant_id = ?", 1},
