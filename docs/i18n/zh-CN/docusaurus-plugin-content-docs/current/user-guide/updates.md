@@ -170,6 +170,16 @@ import GuideShot from '@site/src/components/GuideShot';
 
 之后，发布页面会显示 **Stages and safety gates**（阶段与安全闸门）：每个阶段、发布的当前进度，以及继续的按钮。在 API 中，阶段称为[批次](/concepts/over-the-air-updates#stages)。
 
+### 设置发布可以进行的时间 {#rollout-schedule}
+
+- **Start no earlier than**（最早开始时间）是以你的本地时间计的日期和时间。选择 **Start** 之后，发布会等到该时间。
+- **Update only in a maintenance window**（仅在维护窗口内更新）会显示其余设置：**Time zone**（时区）、每周开放时段（星期几、开始时间和以分钟计的时长），以及 **Closed dates**（不开放日期），在这些日期不会开始任何时段。
+- **Use each device's own time zone**（使用每台设备自己的时区）按每台设备或其所在区域的 `timezone` 属性所指的时区计算开放时段。两者都没有的设备使用你选择的时区。
+
+窗口之外，不会通知任何设备更新，也没有设备会开始安装。窗口关闭时正在下载的设备会完成下载，并等待下次打开。发布创建后，时间安排不能更改。细节以及设备必须支持的内容，参见[开始时间和维护窗口](/concepts/over-the-air-updates#rollout-windows)。
+
+发布页面显示 **Schedule**（时间安排），等待期间还会在状态旁显示 **Waiting until**（等待至）。使用设备时区时，等待时间改为在 **Devices** 表中按设备显示。设备自己的 [Updates 选项卡](#assigning-an-update-to-a-device)会说明其窗口何时打开或关闭。
+
 ### 控制发布 {#controlling-a-rollout}
 
 在发布页面上：
