@@ -15,7 +15,7 @@ import (
 // before the responder is built, and not at all by an instance whose broker runs no callout.
 var certificateChecker atomic.Pointer[processor.CalloutResponder]
 
-func checkDeviceCertificate(ctx context.Context, tenant, device string, certificates []string) (bool, error) {
+func checkDeviceCertificate(ctx context.Context, tenant string, device *string, certificates []string) (bool, error) {
 	responder := certificateChecker.Load()
 	if responder == nil {
 		return false, errors.New("device certificates cannot be checked: device sign-in at the broker is not running")
