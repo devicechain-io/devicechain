@@ -9,6 +9,7 @@
 // profile-owned AlarmDefinition to the DETECT DetectionRule path (ADR-057); the
 // Detection Rules tab is that path's console form (slice 7a).
 
+import '@/i18n/lazy/devices';
 import { Suspense, useState } from 'react';
 import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { useTranslation } from 'react-i18next';
@@ -20,7 +21,8 @@ import { TokenField } from '@/components/ui/token-field';
 import { ENTITY_TYPE } from '@/lib/entity-types';
 import { SuggestField } from '@/components/ui/suggest-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
-import { errMessage, typeCountLabel, StatusBadge } from '@/routes/common';
+import { errMessage, StatusBadge } from '@/routes/common';
+import { typeCountLabel } from '@/routes/type-count';
 import { Textarea } from '@/components/ui/textarea';
 import {
   nameWithTokenColumn,
