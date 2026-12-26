@@ -30,7 +30,13 @@ var mutationDocs = map[string]string{
 	"requestIntentActivation":  `mutation { requestIntentActivation(token: "t", version: 1, evidenceDigest: "d") { digest } }`,
 	"approveIntentActivation":  `mutation { approveIntentActivation(token: "t", version: 1, approvalDigest: "d", round: 1) { digest } }`,
 	"revokeIntentApproval":     `mutation { revokeIntentApproval(token: "t", approvalDigest: "d") { digest } }`,
+	"approveAgentProposal":     `mutation { approveAgentProposal(token: "t", digest: "d") { token } }`,
+	"rejectAgentProposal":      `mutation { rejectAgentProposal(token: "t") { token } }`,
 }
+
+// agentMutation is the one mutation an agent may call, and nobody else
+// (TestOnlyAnAgentProposesAnIntent). It creates no intent.
+const agentMutation = "proposeIntent"
 
 var queryDocs = map[string]string{
 	"intent":                `{ intent(token: "t") { token } }`,
@@ -40,6 +46,8 @@ var queryDocs = map[string]string{
 	"intentShadowReport":    `{ intentShadowReport(token: "t", from: "2026-01-01T00:00:00Z") { plansRecorded } }`,
 	"intentEvents":          `{ intentEvents(token: "t") { nextCursor } }`,
 	"intentActuationPolicy": `{ intentActuationPolicy { enabled activationServed } }`,
+	"agentProposals":        `{ agentProposals(criteria: {pageNumber: 1, pageSize: 10}) { results { token } } }`,
+	"agentProposal":         `{ agentProposal(token: "t") { token } }`,
 }
 
 // served returns the names of the root fields of one operation type ("query" or "mutation"),
@@ -68,8 +76,10 @@ func keys(m map[string]string) []string {
 }
 
 func TestEveryMutationHasADocument(t *testing.T) {
-	require.Equal(t, served(t, "mutation"), keys(mutationDocs))
-	require.Len(t, mutationDocs, 11)
+	all := append(keys(mutationDocs), agentMutation)
+	sort.Strings(all)
+	require.Equal(t, served(t, "mutation"), all)
+	require.Len(t, mutationDocs, 13)
 	require.NotContains(t, served(t, "mutation"), "activateIntent")
 	require.Contains(t, served(t, "query"), "previewIntentActivation")
 	q := served(t, "query")
@@ -153,6 +163,8 @@ func TestEachMutationNeedsItsAuthorities(t *testing.T) {
 		"requestIntentActivation":  {{auth.IntentWrite, auth.DeviceRead}},
 		"approveIntentActivation":  {{auth.IntentRead, auth.DeviceRead, auth.DeviceWrite, auth.FleetOperate}},
 		"revokeIntentApproval":     {{auth.IntentWrite}},
+		"approveAgentProposal":     {{auth.IntentWrite, auth.DeviceRead}},
+		"rejectAgentProposal":      {{auth.IntentWrite, auth.DeviceRead}},
 	}
 	require.Equal(t, keys(mutationDocs), func() []string {
 		out := make([]string, 0, len(needs))
@@ -208,7 +220,8 @@ func notHeld() bool { return false }
 
 // stoppingMutations are the mutations that can only stop an intent. They are the ONLY ones served
 // while the broker boundary is not held: a person must be able to stop an intent exactly then.
-var stoppingMutations = map[string]bool{"suspendIntent": true, "retireIntent": true, "revokeIntentApproval": true}
+var stoppingMutations = map[string]bool{"suspendIntent": true, "retireIntent": true, "revokeIntentApproval": true,
+	"rejectAgentProposal": true}
 
 // While the broker boundary is not held, every mutation that could lead an intent to act is
 // refused BOUNDARY_NOT_HELD before the lifecycle gate is asked, and the two that only stop an
