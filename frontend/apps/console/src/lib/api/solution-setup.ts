@@ -7,6 +7,7 @@ import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/event-processing';
 import type { CompileSolutionQuery, DraftSolutionFromTextMutation } from '@/gql/event-processing/graphql';
 import { refusedAsUnserved, unservedField } from './rolling-upgrade';
+import { STAGE_UNSERVED } from './solution-devices';
 
 export type SolutionPlan = CompileSolutionQuery['compileSolution'];
 export type SolutionCheck = SolutionPlan['checks'][number];
@@ -60,6 +61,6 @@ export function setupNotServedYet(err: unknown): boolean {
   return refusedAsUnserved(err, [
     unservedField('Query', 'compileSolution'),
     unservedField('Mutation', 'draftSolutionFromText'),
-    unservedField('Mutation', 'stageSolutionDevices'),
+    STAGE_UNSERVED,
   ]);
 }

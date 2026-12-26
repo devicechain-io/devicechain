@@ -5,6 +5,7 @@
 // first download does not carry them.
 import { gql, type RequestOptions } from '@devicechain/client';
 import { graphql } from '@/gql/solution-devices';
+import { unservedField } from './rolling-upgrade';
 
 const STAGE_SOLUTION_DEVICES = graphql(`
   mutation StageSolutionDevices($requestId: ID!, $deviceBundleJson: String!) {
@@ -15,6 +16,9 @@ const STAGE_SOLUTION_DEVICES = graphql(`
     }
   }
 `);
+
+/** How a service of the previous release refuses StageSolutionDevices; it created nothing. */
+export const STAGE_UNSERVED = unservedField('Mutation', 'stageSolutionDevices');
 
 /** Safe to repeat with the same arguments: a repeat answers with what the first call created. */
 export async function stageSolutionDevices(requestId: string, deviceBundleJson: string, options?: RequestOptions): Promise<void> {

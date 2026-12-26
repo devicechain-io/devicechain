@@ -22,7 +22,10 @@ vi.mock('@/lib/capabilities', async (original) => ({
   useFunctionalAreaStatus: (area: string) => (area === h.absent ? 'absent' : 'present'),
 }));
 vi.mock('@/lib/api/device-management', () => ({ getDeviceProfile: h.profile, getDeviceType: h.type }));
-vi.mock('@/lib/api/solution-devices', () => ({ stageSolutionDevices: h.stage }));
+vi.mock('@/lib/api/solution-devices', async (original) => ({
+  ...(await original<typeof import('@/lib/api/solution-devices')>()),
+  stageSolutionDevices: h.stage,
+}));
 vi.mock('@/lib/api/dashboards', () => ({ getDashboard: h.get, createDashboard: h.create }));
 vi.mock('@devicechain/widgets', async (original) => ({
   ...(await original<typeof import('@devicechain/widgets')>()), DashboardRenderer: () => <div>board preview</div>,

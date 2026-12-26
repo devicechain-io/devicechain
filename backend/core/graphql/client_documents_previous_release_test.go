@@ -59,6 +59,21 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/event-processing/graphql.ts#CompileSolution": {
+		Probe:  "frontend/apps/console/src/lib/api/solution-setup.ts",
+		Symbol: "setupNotServedYet",
+		Why:    "An older pod refuses the whole document because it does not serve compileSolution. The page recognises that refusal with setupNotServedYet and says the upgrade has not finished; the form is kept and nothing was created.",
+	},
+	"frontend/apps/console/src/gql/event-processing/graphql.ts#DraftSolutionFromText": {
+		Probe:  "frontend/apps/console/src/lib/api/solution-setup.ts",
+		Symbol: "setupNotServedYet",
+		Why:    "An older pod refuses the whole document because it does not serve draftSolutionFromText. The page recognises that refusal with setupNotServedYet and says the upgrade has not finished; the description is kept and the templates still work.",
+	},
+	"frontend/apps/console/src/gql/solution-devices/graphql.ts#StageSolutionDevices": {
+		Probe:  "frontend/apps/console/src/lib/api/solution-devices.ts",
+		Symbol: "STAGE_UNSERVED",
+		Why:    "An older pod refuses the whole document because it does not serve stageSolutionDevices. The page recognises that refusal with setupNotServedYet and says the upgrade has not finished; nothing was created, and sending the same request again after the upgrade creates it once.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceReplacementOperation": {
 		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
 		Symbol: "getDeviceReplacementOperation",
