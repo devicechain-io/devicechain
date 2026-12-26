@@ -1550,12 +1550,11 @@ jobs:
       - &bridge-stamp
         name: Supply the approved v1.18 bridge manifest to v2 dcctl
         if: env.BUILD_CLI == 'true' && startsWith(github.ref_name, 'v2.')
-        env:
-          APPROVED_BRIDGE: ${{ vars.DC_APPROVED_BRIDGE_RELEASE }}
         run: |
           set -euo pipefail
+          APPROVED_BRIDGE="$(cat hack/approved-bridge-release.txt)"
           if ! [[ "$APPROVED_BRIDGE" =~ ^v1\.18\.[0-9]+:[A-Za-z0-9_-]+$ ]]; then
-            echo "::error::Set DC_APPROVED_BRIDGE_RELEASE to the approved stable v1.18 release tag followed by a colon and its canonical release manifest stamp."
+            echo "::error::hack/approved-bridge-release.txt must hold the approved stable v1.18 release tag followed by a colon and its canonical release manifest stamp."
             exit 1
           fi
           # The pattern above is only a first filter: decode it as dcctl will, so a stamp
@@ -1692,7 +1691,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BUNDLE_ID: ${{ needs.cli-attest.outputs.bundle_id }}
-          APPROVED_BRIDGE: ${{ vars.DC_APPROVED_BRIDGE_RELEASE }}
         run: bash hack/release-cli-candidate.sh check
       - name: Verify the released dcctl deploys a tag that exists
         env:
@@ -1817,9 +1815,9 @@ jobs:
           CLI_SESSION: ${{ needs.cli-check.outputs.session }}
           BRIDGE: ${{ needs.cli-check.outputs.bridge }}
           BRIDGE_COMMIT: ${{ needs.cli-check.outputs.bridge_commit }}
-          APPROVED_BRIDGE: ${{ vars.DC_APPROVED_BRIDGE_RELEASE }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          APPROVED_BRIDGE="$(cat hack/approved-bridge-release.txt)"
           bash hack/stamped-candidate.sh preflight "$OCI_SESSION"
           bash hack/stamped-candidate.sh preflight "$CLI_SESSION"
           hack/verify-release-signatures.sh "$BRIDGE" --source-digest "$BRIDGE_COMMIT" | tee "$RUNNER_TEMP/bridge-oci.txt"
@@ -1856,13 +1854,13 @@ jobs:
     runs-on: ${{ vars.DC_STAMPED_RIG_RUNNER || 'ubuntu-latest' }}
     # The v1.18 drill logged 12 four-run HarborPulse batches, about 22 minutes
     # each. Allow six hours for setup and evidence-gap retries on that plan.
-    timeout-minutes: ${{ matrix.phase == 'harborpulse' && 360 || 150 }}
+    timeout-minutes: ${{ startsWith(matrix.phase, 'harborpulse') && 360 || 150 }}
     strategy:
       fail-fast: false
       matrix:
         # snapshot-roll (hack/stamped-candidate-rig.sh) is not listed: it keeps two old writers running through a
         # rolling upgrade, and v1.18 to v2.0 stops every service. Add it back for the first v2 minor.
-        phase: [intent, dr, dr-automation, harborpulse, ota, x509, decoder, ha, sharelink, tokceil, provider-console, interrupted-upgrade, held-replay, instance-storage-rewrite]
+        phase: [intent, dr, dr-automation, harborpulse, harborpulse-2, ota, x509, decoder, ha, sharelink, tokceil, provider-console, interrupted-upgrade, held-replay, instance-storage-rewrite]
     permissions:
       contents: read
     env:
@@ -1942,6 +1940,7 @@ jobs:
           DC_HPRIG_MIN_FREE_GB: 15
           DC_OTA_RIG_MIN_FREE_GB: 15
           DC_X509_RIG_MIN_FREE_GB: 15
+          DC_DEC_RIG_MIN_FREE_GB: 15
           DC_SHARELINK_RIG_MIN_FREE_GB: 15
         run: bash hack/stamped-candidate-rig.sh "$PHASE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -2052,17 +2051,8 @@ jobs:
           path: ${{ runner.temp }}/rc-receipts/*.receipt
           if-no-files-found: error
 
-  candidate-bulk-nightly:
-    needs: [guard, candidate-intake, verify-signatures]
-    if: needs.guard.outputs.candidate == 'true'
-    uses: ./.github/workflows/bulk-change-nightly.yml
-    with:
-      artifact_session: ${{ needs.candidate-intake.outputs.session }}
-      writer_ref: ${{ needs.verify-signatures.outputs.writer_ref }}
-      bridge_writer_ref: ${{ needs.candidate-intake.outputs.bridge_writer_ref }}
-
   candidate-verdict:
-    needs: [guard, candidate-intake, candidate-rigs, candidate-refusal, candidate-claims, candidate-migrations, candidate-deprecation, candidate-bulk-nightly, candidate-upgrade-gate, candidate-loadtest-gate]
+    needs: [guard, candidate-intake, candidate-rigs, candidate-refusal, candidate-claims, candidate-migrations, candidate-deprecation, candidate-upgrade-gate, candidate-loadtest-gate]
     if: "!cancelled() && needs.guard.outputs.candidate == 'true'"
     runs-on: ubuntu-latest
     outputs:

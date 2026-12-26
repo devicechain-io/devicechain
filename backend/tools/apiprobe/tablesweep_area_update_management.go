@@ -24,6 +24,5 @@ var tableSweepExemptionsUpdateManagement = tableSweepArea{
 			"No GraphQL mutation mints a capability, so seeding a key would mean a device session this " +
 			"drill deliberately does not open. The assignment and attempt that a grant would answer are " +
 			"covered: update-assignment writes both through the real API.",
-		"update-management.unit_admission_gates": "The update owner creates this gate during physical unit admission or closure. Neither path is enabled for the baseline seed. The purge drill exercises both tenants.",
 	},
 }

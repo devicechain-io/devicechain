@@ -698,6 +698,7 @@ selftest_stale() {
   done
   selftest_pin_blockers
   selftest_undo
+  selftest_settle
   selftest_plant
   selftest_pin_exit
   selftest_candidate
@@ -743,6 +744,7 @@ selftest_undo() (
   current_paths() { echo '[]'; }
   sleep() { :; }
   wait_policy() { :; }
+  settle_dispatch() { :; }
   sql() {
     case "$2" in
       SELECT*pg_get_triggerdef*) echo 'CREATE TRIGGER fixture' ;;
@@ -774,6 +776,34 @@ selftest_undo() (
     got="$(defect "${args[@]:i:5}" 2>&1)" || rc=$?
     [[ "$rc:$got" == "1:claim rig: could not plant $code" ]] || die "$area $code: $rc:$got"
   done
+)
+
+# The dispatch receipts are removed only once nothing can write another: not while a
+# command is pending, nor when wait_policy enqueues one, nor ever if none settles.
+selftest_settle() (
+  local tenant=east dm_db=dm cd_db=cd phase_attempts=0 base='[]' answers want got rc
+  begin_phase() { :; }
+  pin_blockers() { echo '[]'; }
+  current_paths() { echo '[]'; }
+  sleep() { if [[ "$1" == 3 ]]; then printf S; fi; }
+  wait_policy() { printf W; }
+  plant_sql() { printf P; exit 0; }
+  dir="$(mktemp -d)"; trap 'rm -rf "$dir"' EXIT
+  sql() {
+    local n; echo >>"$dir/reads"; n="$(wc -l <"$dir/reads")"
+    case "${answers:n-1:1}" in q) echo "c1 QUEUED" ;; -) ;; x) return 1 ;; *) echo "c2 QUEUED" ;; esac
+  }
+  while IFS='|' read -r answers want; do
+    rm -f "$dir/reads"; rc=0
+    got="$(defect "$cd_area" PATH_OBSERVATION_MISSING command_dispatch PLANT UNDO 2>&1)" || rc=$?
+    [[ "$rc:$got" == "$want" ]] || die "dispatch settling $answers: $rc:$got, want $want"
+  done <<CASES
+--|0:WP
+qq--|0:SSWP
+-q--|0:WSWP
+x|1:claim rig: could not read the commands still to be dispatched
+.|1:$(printf 'S%.0s' {1..40})claim rig: inconclusive: commands that can still write a dispatch receipt: c2 QUEUED
+CASES
 )
 
 selftest_plant() (
@@ -1558,6 +1588,35 @@ plant_sql() {
   return "$rc"
 }
 
+# A batch command is not nudged: it stays QUEUED until the next delivery sweep (30 s), and
+# its dispatch receipt commits after its claim does. List the tenant's commands that can
+# still write one: QUEUED and due within the minute, or claimed with no receipt for that
+# claim yet. The journal drops a receipt after 30 s, so an older claim writes none. HELD
+# and PARKED wait for a device to connect, and none does here.
+dispatch_pending() {
+  sql "$cd_db" "SELECT string_agg(c.token||' '||c.status, ', ' ORDER BY c.id) FROM \"$cd_area\".commands c
+    WHERE c.tenant_id='$tenant' AND c.deleted_at IS NULL AND (
+      (c.status='QUEUED' AND (c.dispatch_after IS NULL OR c.dispatch_after < now()+interval '1 minute'))
+      OR (c.sent_time > now()-interval '40 seconds' AND c.dispatch_nonce IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM \"$cd_area\".control_admission_journal j WHERE j.tenant_id=c.tenant_id
+          AND j.stage='command_dispatch' AND j.effect_id=c.token||'/'||c.dispatch_nonce)))"
+}
+
+# wait_policy may itself enqueue a command, so the last look comes after it.
+settle_dispatch() {
+  local i pending
+  for ((i=0;i<40;i++)); do
+    pending="$(dispatch_pending)" || die "could not read the commands still to be dispatched"
+    if [[ -z "$pending" ]]; then
+      wait_policy
+      pending="$(dispatch_pending)" || die "could not read the commands still to be dispatched"
+      [[ -n "$pending" ]] || return 0
+    fi
+    sleep 3
+  done
+  die "inconclusive: commands that can still write a dispatch receipt: $pending"
+}
+
 defect() {
   local area="$1" code="$2" subject="$3" plant="$4" undo="$5" held="${6:-}" expected pinned
   begin_phase defect "$code" "$area"
@@ -1591,7 +1650,7 @@ defect() {
   fi
   phase_attempts=$((phase_attempts+1))
   sleep 2
-  wait_policy
+  if [[ "$subject" == command_dispatch ]]; then settle_dispatch; else wait_policy; fi
   # Even a disconnected exec may have committed. Every undo is replayable.
   restore="$undo"
   plant_sql "$restore_db" "$plant" || die "could not plant $code"

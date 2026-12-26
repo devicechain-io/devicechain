@@ -8,6 +8,8 @@ import { Copy, Replace } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { IconButton } from '@/components/ui/icon-button';
 import { Badge } from '@/components/ui/badge';
+import { Checkbox } from '@/components/ui/checkbox';
+import { ErrorBanner } from '@/components/ui/error-banner';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { LoadingState } from '@/components/ui/loading-state';
@@ -27,7 +29,12 @@ import { formatTime } from '@/lib/utils';
 import { useNoAutofill } from '@/lib/hooks/use-no-autofill';
 import { useQuery } from '@/lib/hooks/use-query';
 import { errMessage, useReload } from '@/routes/common';
-import { listDeviceReplacements, replaceDevice } from '@/lib/api/replacements';
+import {
+  getDeviceReplacementOperation,
+  listDeviceReplacements,
+  replaceDevice,
+  resumeDeviceReplacement,
+} from '@/lib/api/replacements';
 
 // DeviceReplacementPanel is the field-tech door for swapping the physical unit
 // behind a device: it retires every credential the failed unit could authenticate
@@ -45,19 +52,13 @@ import { listDeviceReplacements, replaceDevice } from '@/lib/api/replacements';
 // at device:read. DeviceDetailPage mounts the whole tab only for a device:write
 // holder, so the form is never shown to someone it would 403 for.
 //
-// 🔴 REPLACEMENT IS WITHHELD IN THIS RELEASE. The server refuses replaceDevice until
-// every service that can still act on the outgoing unit (command delivery, updates)
-// closes its work for the swap, so the panel offers no form, only a notice and the
-// history: an operator is not invited to fill in a request that is always refused.
-// replacementAvailable flips back when the server can perform it.
-export const replacementAvailable = false;
-
+// A refusal stays on screen with a checkbox to accept it: only the server knows whether this
+// tenant needs a confirmation and what it covers. A swap that stopped part way is continued, not
+// started again.
 export function DeviceReplacementPanel({
   deviceToken,
-  available = replacementAvailable,
 }: {
   deviceToken: string;
-  available?: boolean;
 }) {
   const { t } = useTranslation('devices');
   const { toast } = useToast();
@@ -65,6 +66,8 @@ export function DeviceReplacementPanel({
   const [reason, setReason] = useState('');
   const [unitIdentifier, setUnitIdentifier] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const [accepted, setAccepted] = useState(false);
   const [minted, setMinted] = useState<{ credentialType: string; credentialId: string } | null>(null);
   const [version, reload] = useReload();
   // The minted credential is device material, not the operator's own login, so
@@ -75,6 +78,8 @@ export function DeviceReplacementPanel({
     () => listDeviceReplacements(deviceToken, { pageNumber: 1, pageSize: 50 }),
     [deviceToken, version],
   );
+  const { data: latest } = useQuery(() => getDeviceReplacementOperation(deviceToken), [deviceToken, version]);
+  const unfinished = latest?.committed === false;
 
   const copy = (text: string) => {
     void navigator.clipboard?.writeText(text);
@@ -96,11 +101,26 @@ export function DeviceReplacementPanel({
     }
     setSubmitting(true);
     try {
-      const result = await replaceDevice({
+      const request = {
         deviceToken,
         reason: reason.trim() || undefined,
         unitIdentifier: unitIdentifier.trim() || undefined,
-      });
+        ...(accepted && { confirmation: { reason: reason.trim() } }),
+      };
+      // Read again here: another operator can have finished or started a swap since the page loaded.
+      const pending = await getDeviceReplacementOperation(deviceToken);
+      const result =
+        pending?.committed === false
+          ? { sessionsEnded: true, ...(await resumeDeviceReplacement(pending.operation, request)) }
+          : await replaceDevice(request);
+      setRefusal(null);
+      setAccepted(false);
+      if (!result.newCredential) {
+        // It committed before this call, so its one-time credential cannot be shown again.
+        toast(t('replaceDeviceNoCredential'), 'error');
+        reload();
+        return;
+      }
       setMinted({
         credentialType: result.newCredential.credentialType,
         credentialId: result.newCredential.credentialId,
@@ -117,7 +137,9 @@ export function DeviceReplacementPanel({
       rearm();
       reload();
     } catch (err) {
-      toast(errMessage(err), 'error');
+      setRefusal(errMessage(err));
+      setAccepted(false);
+      reload();
     } finally {
       setSubmitting(false);
     }
@@ -151,41 +173,40 @@ export function DeviceReplacementPanel({
         </div>
       )}
 
-      {available ? (
-        <div className="space-y-4 rounded-lg border border-border bg-muted/40 p-4">
-          <p className="text-xs text-muted-foreground">{t('replaceDeviceHint')}</p>
-          <FormField label={t('replacementReasonLabel')} description={t('replacementReasonHint')}>
-            <Input
-              value={reason}
-              data-shot="replacement-reason"
-              onChange={(e) => setReason(e.target.value)}
-              placeholder={t('replacementReasonPlaceholder')}
-              {...noAutofill}
-            />
-          </FormField>
-          <FormField label={t('newUnitIdentifierLabel')} description={t('newUnitIdentifierHint')}>
-            <Input
-              value={unitIdentifier}
-              data-shot="replacement-unit"
-              onChange={(e) => setUnitIdentifier(e.target.value)}
-              placeholder={t('newUnitIdentifierPlaceholder')}
-              {...noAutofill}
-            />
-          </FormField>
-          <Button onClick={submit} loading={submitting} disabled={submitting}>
-            <Replace size={14} /> {t('replaceDeviceAction')}
-          </Button>
-        </div>
-      ) : (
-        <div className="space-y-3 rounded-lg border border-border bg-muted/40 p-4">
-          <p className="text-xs text-muted-foreground" data-testid="replacement-unavailable">
-            {t('replaceDeviceUnavailable')}
-          </p>
-          <Button disabled>
-            <Replace size={14} /> {t('replaceDeviceAction')}
-          </Button>
-        </div>
-      )}
+      <div className="space-y-4 rounded-lg border border-border bg-muted/40 p-4">
+        <p className="text-xs text-muted-foreground">{t('replaceDeviceHint')}</p>
+        <FormField label={t('replacementReasonLabel')} description={t('replacementReasonHint')}>
+          <Input
+            value={reason}
+            data-shot="replacement-reason"
+            onChange={(e) => setReason(e.target.value)}
+            placeholder={t('replacementReasonPlaceholder')}
+            {...noAutofill}
+          />
+        </FormField>
+        <FormField label={t('newUnitIdentifierLabel')} description={t('newUnitIdentifierHint')}>
+          <Input
+            value={unitIdentifier}
+            data-shot="replacement-unit"
+            onChange={(e) => setUnitIdentifier(e.target.value)}
+            placeholder={t('newUnitIdentifierPlaceholder')}
+            {...noAutofill}
+          />
+        </FormField>
+        {unfinished && <p className="text-xs text-foreground">{t('replacementUnfinished')}</p>}
+        {refusal && (
+          <div className="space-y-2">
+            <ErrorBanner message={refusal} />
+            <label className="flex items-center gap-2 text-xs text-foreground">
+              <Checkbox checked={accepted} onCheckedChange={(on) => setAccepted(on === true)} />
+              {t('replacementAccept')}
+            </label>
+          </div>
+        )}
+        <Button onClick={submit} loading={submitting} disabled={submitting || (accepted && !reason.trim())}>
+          <Replace size={14} /> {t('replaceDeviceAction')}
+        </Button>
+      </div>
 
       {loading ? (
         <LoadingState description={t('loadingReplacements')} />

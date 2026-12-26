@@ -18,7 +18,6 @@ namespace DeviceChain.Towerpulse.EditorTools
     {
         public const string Dir = "Assets/Towerpulse/Art/Materials/";
         public const string TextureDir = "Assets/Towerpulse/Art/Textures/";
-        const string AirPath = "Assets/Towerpulse/Resources/SupplyAir.mat";
         /// <summary>The lamps keep the imported material: CampusView drives its colour through the glTF property names.</summary>
         const string Lamp = "M_Light_Warm";
 
@@ -79,7 +78,6 @@ namespace DeviceChain.Towerpulse.EditorTools
         {
             done.Clear();
             Directory.CreateDirectory(Dir);
-            Directory.CreateDirectory(Path.GetDirectoryName(AirPath));
             foreach (var path in Directory.GetFiles(TextureDir, "*.png"))
             {
                 var name = Path.GetFileNameWithoutExtension(path);
@@ -96,7 +94,6 @@ namespace DeviceChain.Towerpulse.EditorTools
                 imp.textureCompression = TextureImporterCompression.CompressedHQ;
                 imp.SaveAndReimport();
             }
-            Save(new Material(Need("Towerpulse/Supply Air")), AirPath);
         }
 
         static Shader Need(string name)

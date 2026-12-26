@@ -9,12 +9,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/devicechain-io/dc-microservice/userclient"
 	"github.com/rs/zerolog"
 )
@@ -249,16 +249,20 @@ func TestHarborpulseReplacementDocuments(t *testing.T) {
 	}
 }
 
-// replacementWithheldSetup is the scenario against a build that withholds replaceDevice.
+// replacementWithheldSetup is the scenario against a tenant that needs a confirmation.
 func replacementWithheldSetup(t *testing.T, defects ...string) (*harborpulse, *Runtime, *replacementFake) {
 	s, rt, f := replacementSetup(t, defects...)
 	s.replacementWithheld = true
-	f.refuse = HarborpulseReplacementWithheldRefusal
+	f.refuse = "physical replacement or unit admission blocked: " + HarborpulseReplacementWithheldRefusal + ", so confirm with a reason"
 	return s, rt, f
 }
 
 func TestHarborpulseReplacementWithheldByDefault(t *testing.T) {
-	if HarborpulseReplacementWithheldRefusal != unitswap.ErrUnavailable.Error() {
+	served, err := os.ReadFile("../../../services/device-management/model/replacement_claims.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(served, []byte(`fmt.Errorf("%w: `+HarborpulseReplacementWithheldRefusal+", ")) {
 		t.Fatal("the scenario's withheld refusal is not device-management's message")
 	}
 	if NewHarborpulse(1, Load{}).(*harborpulse).replacementWithheld != HarborpulseReplacementWithheld {
@@ -294,7 +298,7 @@ func TestHarborpulseReplacementWithheldRecordsTheRefusalOnce(t *testing.T) {
 	}
 }
 
-// The control for the build that withholds: replacement-old-credential-left-live plants a refusal
+// The control for the refused replacement: replacement-old-credential-left-live plants a refusal
 // that still retired the original credential.
 func TestHarborpulseReplacementWithheldDefectRetiresTheOriginal(t *testing.T) {
 	s, rt, f := replacementWithheldSetup(t, HarborpulseDefectReplacementOldCredentialLeftLive)

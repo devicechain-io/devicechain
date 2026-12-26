@@ -201,8 +201,8 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"first agent execution of a tenant seeds it or when a kill event for the tenant is applied. Agent " +
 			"actuation is off by default and the seed neither executes an agent proposal nor kills one, so no " +
 			"row is expected; an absent row means \"never killed\".",
-		"device-management.device_replacements": "The sweep tenant seeds against the build under test, which refuses replaceDevice until physical " +
-			"replacement can close and drain the outgoing unit's work (the device-replacement row is Withheld). The upgrade drill still " +
+		"device-management.device_replacements": "The sweep tenant seeds against the build under test, which refuses replaceDevice without " +
+			"a confirmation, and the probe sends none (the device-replacement row is Withheld). The upgrade drill still " +
 			"writes one against the baseline and reads it back. Remove this entry with the Withheld.",
 		"device-management.unit_replacements":             "Only a qualified replacement can prepare a unit transition. The baseline journal is historical and cannot establish owner acknowledgements. The purge drill covers the outbox.",
 		"device-management.control_budget_scopes":         "Bulk line reservations are dormant. Only isolated fixtures supply an interlock policy.",

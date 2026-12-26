@@ -20,6 +20,8 @@ import (
 	"github.com/devicechain-io/dc-command-delivery/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/unitswap"
+	gql "github.com/graph-gophers/graphql-go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -139,6 +141,63 @@ func TestTheAcceptanceExchangeThroughTheServedMutations(t *testing.T) {
 	require.Equal(t, "FAILED", got["dropped"]["status"])
 	require.Equal(t, "NOT_DELIVERED", got["dropped"]["outcome"])
 	require.Nil(t, got["dropped"]["deliveredTime"], "a dropped ack leaves deliveredTime null")
+}
+
+// unitGate is device-management's enqueue answer with the physical unit, which a build that
+// enforces claims asks for.
+type unitGate struct{}
+
+func (unitGate) ValidateUnitEnqueue(context.Context, string, string, []byte) (unitswap.ResolvedUnit, error) {
+	return unitswap.ResolvedUnit{Tenant: "A", DeviceID: 11}, nil
+}
+
+func (g unitGate) ValidateUnitEnqueueBatch(ctx context.Context, tokens []string, _ string, _ []byte) ([]model.BatchDeviceRefusal, map[string]unitswap.ResolvedUnit, error) {
+	units := map[string]unitswap.ResolvedUnit{}
+	for _, token := range tokens {
+		units[token], _ = g.ValidateUnitEnqueue(ctx, token, "", nil)
+	}
+	return nil, units, nil
+}
+
+// TestAServiceTokenWorksWithReplacementOn: event-sources and every other service call with a token
+// that names no tenant, only the request does. The physical unit's gate must accept that, and still
+// refuse a person's token of another tenant.
+func TestAServiceTokenWorksWithReplacementOn(t *testing.T) {
+	api, ctx := pullFixture(t)
+	api.Replacement = unitGate{}
+	mctx := asMachine(ctx)
+	created := func(ctx context.Context, token string) *gql.Response {
+		return run(ctx, `mutation($r: CommandCreateRequest!) { createCommand(request: $r) { command { status } rejection { code } } }`,
+			map[string]any{"r": map[string]any{"token": token, "deviceToken": "acme-1", "name": "setRelay"}})
+	}
+	// Each door on its own, so one that refuses does not hide the next.
+	t.Run("enqueue", func(t *testing.T) {
+		res := created(mctx, "by-service")
+		require.Empty(t, res.Errors)
+		require.JSONEq(t, `{"createCommand":{"command":{"status":"QUEUED"},"rejection":null}}`, string(res.Data))
+	})
+	t.Run("batch", func(t *testing.T) {
+		batch := createBatch(t, mctx, listRequest("fleet", "acme-1"))
+		require.Nil(t, batch.CreateCommandBatch.Rejection)
+		require.Equal(t, 1, batch.CreateCommandBatch.Batch.Accepted)
+	})
+	t.Run("pull", func(t *testing.T) {
+		mustEnqueue(t, api, ctx, "pulled", nil, nil)
+		unit := map[string]any{"u": map[string]any{"tenant": "A", "deviceId": "11", "generation": "0"}}
+		res := run(mctx, `mutation($u: CommandPullUnitInput) { pullCommands(deviceToken: "acme-1", unit: $u) { token } }`, unit)
+		require.Empty(t, res.Errors)
+		require.Contains(t, string(res.Data), `"pulled"`)
+		res = run(mctx, `mutation($u: CommandPullUnitInput) { acknowledgeCommandDelivery(token: "pulled", deviceToken: "acme-1", unit: $u) }`, unit)
+		require.Empty(t, res.Errors)
+		require.JSONEq(t, `{"acknowledgeCommandDelivery":"RECORDED"}`, string(res.Data))
+		res = run(mctx, `mutation($u: CommandPullUnitInput) { respondToPulledCommand(token: "pulled", deviceToken: "acme-1", success: true, unit: $u) }`, unit)
+		require.Empty(t, res.Errors)
+		require.JSONEq(t, `{"respondToPulledCommand":"RECORDED"}`, string(res.Data))
+	})
+	t.Run("another tenant's person", func(t *testing.T) {
+		person := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "B", Authorities: []string{string(auth.AuthorityAll)}})
+		require.NotContains(t, string(created(person, "foreign").Data), "QUEUED")
+	})
 }
 
 // TestAnUnprivilegedCallerCannotPull: a tenant user token, even one holding every authority, is
