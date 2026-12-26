@@ -33,7 +33,7 @@ var fleetHandoffKinds = map[string]fleetHandoffKind{
 	FleetKindOTAAssign: {auth.ArtifactRead, auth.ArtifactWrite, fleetOTASQL,
 		FleetOTAUnansweredCode, "the update service has not answered this handoff"},
 	FleetKindCommandsSend: {auth.CommandRead, auth.CommandWrite, fleetCommandsSQL,
-		FleetCommandUnansweredCode, "command delivery has not answered this handoff"},
+		fleetCommandUnknown, "command delivery has not answered this handoff"},
 }
 
 // fleetHandoffSQL selects every operation of a handoff kind.

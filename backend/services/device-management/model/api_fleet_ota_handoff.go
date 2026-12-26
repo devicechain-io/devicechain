@@ -130,9 +130,9 @@ type fleetHandoffDecision struct {
 }
 
 // decideFleetHandoff asks for the line's decision; nil means none is due yet.
-func (api *Api) decideFleetHandoff(ctx context.Context, op *FleetOperation, line *FleetOperationLine, fresh bool) (*fleetHandoffDecision, error) {
+func (api *Api) decideFleetHandoff(ctx context.Context, op *FleetOperation, line *FleetOperationLine, until time.Time) (*fleetHandoffDecision, error) {
 	if op.Kind == FleetKindCommandsSend {
-		return api.decideFleetCommand(ctx, op, line, fresh)
+		return api.decideFleetCommand(ctx, op, line, until)
 	}
 	// Consult the same receipt key before sending. An absent receipt covers both
 	// a crash before the first send and a receiver rollback.
@@ -154,11 +154,14 @@ func (api *Api) decideFleetHandoff(ctx context.Context, op *FleetOperation, line
 		refusalCode: receipt.RefusalCode, refusalDetail: receipt.RefusalDetail}, nil
 }
 
-// sendFleetHandoff hands a committed reservation over and records the answer. fresh says that this
-// pass, under its own lease, has just committed the reservation.
-func (api *Api) sendFleetHandoff(ctx context.Context, op *FleetOperation, lineID uint, fresh bool) (FleetPostResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, FleetStandingTimeout)
-	defer cancel()
+// sendFleetHandoff hands a committed reservation over and records the answer. until is when a recovery
+// must stop asking; it is zero when this pass, under its own lease, has just committed the reservation.
+func (api *Api) sendFleetHandoff(ctx context.Context, op *FleetOperation, lineID uint, until time.Time) (FleetPostResult, error) {
+	if op.Kind != FleetKindCommandsSend { // which gives each of its questions its own limit
+		limited, cancel := context.WithTimeout(ctx, FleetStandingTimeout)
+		defer cancel()
+		ctx = limited
+	}
 	db := api.RDB.DB(ctx)
 	var line FleetOperationLine
 	if err := fleetOTAPendingLines(db, op.ID).First(&line, lineID).Error; err != nil {
@@ -167,7 +170,7 @@ func (api *Api) sendFleetHandoff(ctx context.Context, op *FleetOperation, lineID
 		}
 		return FleetPostResult{}, err
 	}
-	decision, err := api.decideFleetHandoff(ctx, op, &line, fresh)
+	decision, err := api.decideFleetHandoff(ctx, op, &line, until)
 	if err != nil {
 		return FleetPostResult{}, err
 	}
@@ -273,12 +276,17 @@ func (api *Api) retryFleetHandoff(ctx context.Context, op *FleetOperation, caps 
 		if !time.Now().Before(until) {
 			break
 		}
-		result, err := api.sendFleetHandoff(ctx, op, id, false)
+		result, err := api.sendFleetHandoff(ctx, op, id, until)
+		if errors.Is(err, errFleetNoRoom) {
+			break
+		}
 		switch {
 		case err != nil:
 			unanswered = append(unanswered, id)
 			res.Hold = FleetHoldPostError
 			retryErr = errors.Join(retryErr, err, api.RecordFleetLineRetry(ctx, id, FleetHoldPostError, time.Time{}))
+		case result.Outcome == FleetPostReserved:
+			unanswered = append(unanswered, id) // nothing is recorded: too old, it is not waited for either
 		case result.Outcome == FleetPosted:
 			res.Posted++
 		case result.Outcome == FleetPostRefused:

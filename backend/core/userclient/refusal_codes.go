@@ -58,7 +58,6 @@ var knownRefusalCodes = map[string]bool{
 	"CLAIMS_UNCONFIRMED":                               true,
 	"CLAIM_UNKNOWN":                                    true,
 	"COMMAND_DESTRUCTIVE_REFUSED":                      true,
-	"COMMAND_HANDOFF_UNANSWERED":                       true,
 	"COMMAND_NAME_TOO_LONG":                            true,
 	"COMMAND_NOT_IN_VOCABULARY":                        true,
 	"COMMAND_REJECTED":                                 true,

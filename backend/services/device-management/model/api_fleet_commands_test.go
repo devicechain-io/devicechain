@@ -32,6 +32,8 @@ type commandOwner struct {
 	down     bool
 	unread   bool          // the outcomes cannot be read
 	late     time.Duration // how long after it was given a request is carried out
+	slow     time.Duration // how long a lookup takes
+	room     time.Duration // the time the last SEND was given
 	onSend   func()        // runs while a SEND is on its way
 	asked    []string
 }
@@ -65,10 +67,16 @@ func newCommandOwner() *commandOwner {
 		refuse: map[string]string{}, device: map[string]string{}}
 }
 
-func (o *commandOwner) Decide(_ context.Context, r fleetCommandRequest, action string) (*fleetCommandDecision, error) {
+func (o *commandOwner) Decide(ctx context.Context, r fleetCommandRequest, action string) (*fleetCommandDecision, error) {
 	o.asked = append(o.asked, action)
 	if o.down {
 		return nil, errors.New("command delivery is away")
+	}
+	if action == "LOOKUP" {
+		time.Sleep(o.slow)
+	}
+	if end, ok := ctx.Deadline(); ok && action == "SEND" {
+		o.room = time.Until(end)
 	}
 	if action == "SEND" && o.onSend != nil {
 		o.onSend()
@@ -398,23 +406,68 @@ func ageCommands(t *testing.T, api *Api, ctx context.Context, op *FleetOperation
 		UpdateColumn("posted_at", time.Now().Add(-age)).Error)
 }
 
-// A reservation first answered after seven days was never sent, and is not sent then.
+// A reservation first answered after seven days is not sent then, and nobody claims that it never was.
 func TestFleetCommandsOldReservationIsNeverFirstSent(t *testing.T) {
 	api, ctx, owner := commandFixture(t)
 	op := startCommands(t, api, ctx, "d1")
 	owner.down = true
 	require.Error(t, driveCommands(t, api, ctx, op))
-	owner.down = false
+	owner.down, owner.asked = false, nil
 	ageCommands(t, api, ctx, op, fleetOTAUnreadableAfter+time.Second)
 	require.NoError(t, api.RDB.DB(ctx).Model(&FleetOperationLine{}).Where("operation_id = ?", op.ID).UpdateColumn("last_error_at", nil).Error)
 	require.NoError(t, driveCommands(t, api, ctx, op))
-	require.Equal(t, fleetOTAPending, commandLines(t, api, ctx, op)[0].Posting, "a send may still be on its way")
-	ageCommands(t, api, ctx, op, fleetOTAUnreadableAfter+2*fleetSendWindow+time.Second)
+	require.Equal(t, []string{"LOOKUP"}, owner.asked)
+	line := commandLines(t, api, ctx, op)[0]
+	require.Equal(t, FleetPostingPosted, line.Posting)
+	require.Equal(t, string(ledger.SettlementAmbiguous), line.Settlement.String)
+	require.Equal(t, "UNKNOWN", line.Code)
+}
+
+// A threshold holds back the recovery of a reserved line too, with nothing left to plan.
+func TestFleetCommandsThresholdHoldsBackRecovery(t *testing.T) {
+	api, ctx, owner := commandFixture(t)
+	req, limit := commandRequest("d1", "d2"), int32(1)
+	req.Safety.FailureThreshold = &limit
+	op, err := api.CreateFleetOperation(ctx, req, alice.Name)
+	require.NoError(t, err)
+	op, err = api.StartFleetOperation(ctx, op.Token, op.ContractDigest, alice)
+	require.NoError(t, err)
+	owner.down = true
+	require.Error(t, driveCommands(t, api, ctx, op))
+	owner.down, owner.asked = false, nil
+	require.NoError(t, api.RDB.DB(ctx).Model(&FleetOperationLine{}).Where("operation_id = ? AND ordinal = 1", op.ID).
+		UpdateColumns(map[string]any{"posting": FleetPostingPosted, "settlement": ledger.SettlementFailed}).Error)
+	require.NoError(t, driveCommands(t, api, ctx, op))
+	require.Empty(t, owner.asked)
+	paused := reloadCommands(t, api, ctx, op)
+	require.Equal(t, FleetDispatchPaused, paused.Dispatch)
+	require.Equal(t, FleetPauseFailureThreshold, paused.PauseReason)
 	require.NoError(t, driveCommands(t, api, ctx, op))
 	require.Empty(t, owner.sent)
+}
+
+// A slow lookup takes nothing from the send; a pass with no room left leaves the line where it was.
+func TestFleetCommandsRecoveredSendHasItsOwnTime(t *testing.T) {
+	api, ctx, owner := commandFixture(t)
+	op := startCommands(t, api, ctx, "d1")
+	owner.down = true
+	require.Error(t, driveCommands(t, api, ctx, op))
+	owner.down, owner.asked, owner.slow = false, nil, 300*time.Millisecond
+	budget := fleetHandoffBudget
+	t.Cleanup(func() { fleetHandoffBudget = budget })
+	fleetHandoffBudget = 200 * time.Millisecond
+	before := commandLines(t, api, ctx, op)[0].Attempts
+	require.NoError(t, driveCommands(t, api, ctx, op))
+	require.Equal(t, []string{"LOOKUP"}, owner.asked)
 	line := commandLines(t, api, ctx, op)[0]
-	require.Equal(t, FleetPostingRefused, line.Posting)
-	require.Equal(t, FleetCommandUnansweredCode, line.Code)
+	require.Equal(t, fleetOTAPending, line.Posting)
+	require.False(t, line.NextAttemptAt.Valid, "the line kept its place")
+	require.Equal(t, before, line.Attempts)
+
+	fleetHandoffBudget = budget
+	require.NoError(t, driveCommands(t, api, ctx, op))
+	require.Len(t, owner.sent, 1)
+	require.Greater(t, owner.room, FleetStandingTimeout-100*time.Millisecond)
 }
 
 // With no time left for calls, a pass still hands over what was asked in vain after seven days, and
@@ -439,7 +492,7 @@ func TestFleetCommandsAgeOutNeedsNoCallAndTheBudgetHolds(t *testing.T) {
 	lines := commandLines(t, api, ctx, op)
 	require.Equal(t, FleetPostingPosted, lines[0].Posting)
 	require.Equal(t, string(ledger.SettlementAmbiguous), lines[0].Settlement.String)
-	require.Equal(t, FleetCommandUnansweredCode, lines[0].Code)
+	require.Equal(t, "UNKNOWN", lines[0].Code)
 	require.Equal(t, fleetOTAPending, lines[1].Posting, "not asked since the seven days ran out")
 	require.Equal(t, FleetPostingPlanned, lines[2].Posting)
 }

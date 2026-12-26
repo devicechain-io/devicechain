@@ -22,8 +22,8 @@ import (
 )
 
 const (
-	// FleetCommandUnansweredCode is the reason code of a reservation command-delivery never answered.
-	FleetCommandUnansweredCode = "COMMAND_HANDOFF_UNANSWERED"
+	// fleetCommandUnknown is the code of a command nobody can tell the end of, as command-delivery's own.
+	fleetCommandUnknown = "UNKNOWN"
 	// fleetCommandAborted is command-delivery's code for a line withdrawn before it was sent.
 	fleetCommandAborted = "CHANGE_ABORTED"
 	// fleetCommandRecoveries and fleetCommandOutcomes bound one pass's recovered reservations and the
@@ -175,11 +175,15 @@ type fleetCommandSend struct {
 	until    time.Time
 }
 
+// errFleetNoRoom ends a pass's recovery before a line's next question. The line keeps its place.
+var errFleetNoRoom = errors.New("no time left in this pass")
+
 // decideFleetCommand asks command-delivery for one reserved line's decision; nil means none is due yet.
-// fresh is the pass that just reserved the line: the reservation is its decision to send. Any other line
-// is looked up first, and is sent again only after a new decision that passes the same checks.
-func (api *Api) decideFleetCommand(ctx context.Context, op *FleetOperation, line *FleetOperationLine, fresh bool) (*fleetHandoffDecision, error) {
-	if fresh {
+// A zero until is the pass that just reserved the line: the reservation is its decision to send. Any other
+// line is looked up first, and is sent again only after a new decision that passes the same checks. Each
+// question has a time limit of its own, and none starts after until.
+func (api *Api) decideFleetCommand(ctx context.Context, op *FleetOperation, line *FleetOperationLine, until time.Time) (*fleetHandoffDecision, error) {
+	if until.IsZero() {
 		return api.askFleetCommand(ctx, op, line, "SEND", fleetCommandSend{op.Grantee, line.PostedAt.Time.Add(fleetSendWindow)})
 	}
 	db := api.RDB.DB(ctx)
@@ -190,21 +194,19 @@ func (api *Api) decideFleetCommand(ctx context.Context, op *FleetOperation, line
 	if now.Dispatch == FleetDispatchAborted {
 		return api.askFleetCommand(ctx, &now, line, "WITHDRAW", fleetCommandSend{approver: now.Grantee})
 	}
-	asked, err := fleetDBNow(db)
-	if err != nil {
-		return nil, err
-	}
 	found, err := api.askFleetCommand(ctx, &now, line, "LOOKUP", fleetCommandSend{approver: now.Grantee})
 	if err != nil || found != nil {
 		return found, err
 	}
-	// No line is sent after seven days, so by now no send can still be on its way: it never went out.
-	if asked.After(line.PostedAt.Time.Add(fleetOTAUnreadableAfter + 2*fleetSendWindow)) {
-		return &fleetHandoffDecision{refusalCode: FleetCommandUnansweredCode, refusalDetail: "not sent: command delivery could not take this command for seven days"}, nil
+	if !time.Now().Before(until) {
+		return nil, errFleetNoRoom
 	}
 	send, err := api.authorizeFleetSend(ctx, &now, line)
 	if err != nil || send == nil {
 		return nil, err
+	}
+	if !time.Now().Before(until) {
+		return nil, errFleetNoRoom
 	}
 	return api.askFleetCommand(ctx, &now, line, "SEND", *send)
 }
@@ -274,6 +276,8 @@ func (api *Api) askFleetCommand(ctx context.Context, op *FleetOperation, line *F
 	if line.PostedValue.Valid { // the sealed physical unit; see sealFleetOperation
 		request.UnitGeneration = &line.PostedValue.String
 	}
+	ctx, cancel := context.WithTimeout(ctx, FleetStandingTimeout)
+	defer cancel()
 	decision, err := api.CommandHandoff.Decide(ctx, request, action)
 	if err != nil {
 		return nil, err

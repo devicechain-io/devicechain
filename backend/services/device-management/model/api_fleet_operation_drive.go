@@ -124,6 +124,20 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	db := api.RDB.DB(ctx)
 	var canary *FleetOperationLine
 	handoffUntil := time.Now().Add(fleetHandoffBudget)
+	if op.Kind == FleetKindCommandsSend && op.Dispatch == FleetDispatchRunning {
+		// Recovery below sends too, so a threshold holds it back, unless nothing is left to send.
+		reason, err := fleetThresholdReached(db, op)
+		if err != nil {
+			return res, err
+		}
+		if reason != "" {
+			if _, finish, err := fleetDriveWork(db, op); err != nil {
+				return res, err
+			} else if !finish {
+				return api.pauseDriven(ctx, res, op, reason)
+			}
+		}
+	}
 	if fleetHandedOver(op) {
 		recoverErr := api.retryFleetHandoff(ctx, op, caps, mode, res, handoffUntil)
 		settleErr := api.settleFleetHandoff(ctx, op)
@@ -210,22 +224,11 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 
 	// 2. Snapshot thresholds were checked with the wave hints and any
 	// transition rechecks them under the fence. Legacy operations recount.
-	if op.TargetKind != fleetTargetKindSnapshot && op.EffFailureThreshold.Valid {
-		n, err := fleetFailureCount(db, op)
-		if err != nil {
+	if op.TargetKind != fleetTargetKindSnapshot {
+		if reason, err := fleetThresholdReached(db, op); err != nil {
 			return nil, err
-		}
-		if n >= int64(op.EffFailureThreshold.Int32) {
-			return api.pauseDriven(ctx, res, op, FleetPauseFailureThreshold)
-		}
-	}
-	if op.TargetKind != fleetTargetKindSnapshot && op.EffAmbiguityThreshold.Valid {
-		n, err := fleetAmbiguityCount(db, op)
-		if err != nil {
-			return nil, err
-		}
-		if n >= int64(op.EffAmbiguityThreshold.Int32) {
-			return api.pauseDriven(ctx, res, op, FleetPauseAmbiguity)
+		} else if reason != "" {
+			return api.pauseDriven(ctx, res, op, reason)
 		}
 	}
 
@@ -354,7 +357,7 @@ posting:
 			if perr == nil && r.Outcome == FleetPostReserved && op.Kind == FleetKindCommandsSend {
 				// Nothing limits how many commands are in flight, so the reservation goes out at once
 				// under the permit it already holds. One left over is recovered by the retry above.
-				r, perr = api.sendFleetHandoff(ctx, op, lineID, true)
+				r, perr = api.sendFleetHandoff(ctx, op, lineID, time.Time{})
 			}
 			bulkMetrics.post(op.Kind, r, perr, time.Since(started))
 			if perr != nil {
@@ -756,6 +759,21 @@ func (api *Api) fleetAutoPause(ctx context.Context, token string, epoch int64, r
 		return map[string]any{"dispatch": FleetDispatchPaused, "pause_reason": reason},
 			&FleetOperationEvent{Kind: fleetEventAutoPause, Reason: reason}, nil
 	})
+}
+
+// fleetThresholdReached names the threshold an explicit list's counts have reached, or "".
+func fleetThresholdReached(db *gorm.DB, op *FleetOperation) (string, error) {
+	if op.EffFailureThreshold.Valid {
+		if n, err := fleetFailureCount(db, op); err != nil || n >= int64(op.EffFailureThreshold.Int32) {
+			return FleetPauseFailureThreshold, err
+		}
+	}
+	if op.EffAmbiguityThreshold.Valid {
+		if n, err := fleetAmbiguityCount(db, op); err != nil || n >= int64(op.EffAmbiguityThreshold.Int32) {
+			return FleetPauseAmbiguity, err
+		}
+	}
+	return "", nil
 }
 
 func (api *Api) pauseDriven(ctx context.Context, res *FleetDriveResult, op *FleetOperation, reason string) (*FleetDriveResult, error) {
