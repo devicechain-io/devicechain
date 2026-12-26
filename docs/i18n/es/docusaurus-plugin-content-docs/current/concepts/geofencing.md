@@ -107,6 +107,14 @@ areas3dPreview:
 
 La consulta `geoFenceKinds` enumera los tipos que acepta una instancia, y la consola muestra el control solo cuando el tipo está ahí. Volver a desactivar el ajuste rechaza nuevos rangos de altura; los guardados siguen en vigor y se pueden renombrar o eliminar.
 
+## Marcos locales (vista previa) {#local-frames}
+
+Algunos lugares son más fáciles de describir en metros que en grados: una puerta de un circuito de carreras, un muelle de carga, un nivel de estanterías. Un **marco local** da a un sitio sus propias coordenadas.
+
+Un marco local es un origen (latitud, longitud y altura sobre el elipsoide WGS84) y un rumbo. El eje y apunta en la dirección del rumbo, el eje x a su derecha y z hacia arriba. Con rumbo 0, x es el este e y es el norte. Los tres están en metros. Crea uno en la consola en **Organización → Áreas → Marcos locales**, o con `createLocalFrame`.
+
+Cada cambio del origen o del rumbo añade una **revisión**, y las 200 más recientes siguen siendo legibles.
+
 ## Contención esférica {#the-maths-is-spherical}
 
 La contención se calcula sobre una esfera, no sobre un mapa plano, y eso no es un refinamiento. Tratar la longitud y la latitud como `x` e `y` da respuestas equivocadas en dos lugares donde se sitúan geocercas reales:

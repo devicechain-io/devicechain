@@ -125,6 +125,12 @@ const ENTITY = {
     kind: 'POLYGON_2D',
     geometry: { type: 'Polygon', coordinates: [[[12.49, 41.89], [12.51, 41.9], [12.48, 41.88], [12.49, 41.89]]] },
   }),
+  // A local frame's placement — its form sends only the numbers that changed.
+  revision: 1,
+  latitude: 47.5,
+  longitude: 8.5,
+  elevationMeters: 400,
+  yawDegrees: 30,
   // A maintenance window's schedule — read by its editor, which refuses to open without one.
   timezone: 'Europe/Berlin',
   slots: JSON.stringify([{ day: 'SATURDAY', start: '02:00', durationMinutes: 120 }]),

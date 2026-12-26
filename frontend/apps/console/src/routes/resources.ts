@@ -23,6 +23,7 @@ import { areaResource } from '@/routes/areas/resource';
 import { areaTypeResource } from '@/routes/area-types/resource';
 import { areaGroupResource } from '@/routes/area-groups/resource';
 import { geofenceResource } from '@/routes/geofences/resource';
+import { localFrameResource } from '@/routes/local-frames/resource';
 import { maintenanceWindowResource } from '@/routes/maintenance-windows/resource';
 import { notificationPolicyResource } from '@/routes/notification-policies/resource';
 
@@ -42,6 +43,7 @@ export const REGISTRY_RESOURCES: RegistryResource<any>[] = [
   areaTypeResource,
   areaGroupResource,
   geofenceResource,
+  localFrameResource,
   maintenanceWindowResource,
   notificationPolicyResource,
 ];

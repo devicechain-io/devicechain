@@ -18,6 +18,7 @@
 // one, so the patterns name the exact wording of a missing field or input field.
 
 import { GraphQLRequestError, isSchemaSkewError } from '@devicechain/client';
+import i18n from 'i18next';
 
 /** The validator's wording for a selected field the type does not define. */
 export function unservedField(type: string, field: string): RegExp {
@@ -48,3 +49,23 @@ export function refusedAsUnserved(err: unknown, refusals: RegExp[]): boolean {
   if (isSchemaSkewError(err)) return err.kind === 'unsupported' && matches(err.message);
   return err instanceof GraphQLRequestError && !!err.errors?.some(({ message }) => matches(message));
 }
+
+const AFTER_UPGRADE = 'AvailableAfterUpgrade';
+
+/**
+ * Runs an operation the previous release does not serve at all. Its refusal becomes an error that
+ * says, in the user's language, that this is available after the upgrade. Nothing ran on that pod.
+ */
+export async function servedAfterUpgrade<T>(refusal: RegExp, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    if (!refusedAsUnserved(err, [refusal])) throw err;
+    const later = new GraphQLRequestError(i18n.t('common:availableAfterUpgrade'), (err as GraphQLRequestError).status);
+    later.name = AFTER_UPGRADE;
+    throw later;
+  }
+}
+
+/** True for the error servedAfterUpgrade raises. */
+export const isAvailableAfterUpgrade = (err: unknown) => err instanceof Error && err.name === AFTER_UPGRADE;
