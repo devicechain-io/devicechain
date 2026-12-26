@@ -37,6 +37,8 @@ type SharePayload = {
   title: string;
   depth?: CanvasDepth;
   fullPage?: boolean;
+  /** The window the link opens on. Absent on a link made before links carried one. */
+  preset?: string;
   columns: number;
   breakpoints: Record<string, Breakpoint>;
   widgets: ShareWidget[];
@@ -57,6 +59,8 @@ type Variables = {
 
 export type SharedBoard = {
   payload: SharePayload;
+  /** The window the history was read over. */
+  preset: SharePreset;
   latest: Map<string, Point | null>;
   history: Map<string, Point[]>;
   stateNames?: string[];
@@ -135,13 +139,15 @@ async function read<Op extends keyof Operations>(
 
 export async function readSharedBoard(
   credential: string,
-  preset: SharePreset,
+  chosen: SharePreset | undefined,
   signal: AbortSignal,
   search = '',
 ): Promise<SharedBoard> {
   const { payload, series } = await read(credential, signal, 'sharedDashboard', undefined);
   if (payload.schemaVersion !== 1) throw new Error('Unsupported share payload version');
 
+  const own = payload.preset;
+  const preset = chosen ?? (own === 'SIX_HOURS' || own === 'DAY' ? own : 'HOUR');
   const available = new Set(series.filter((entry) => entry.available).map((entry) => entry.id));
   const { widgets, names } = resolveShareStack(payload, search, available);
   const latestIds = new Set<string>();
@@ -170,5 +176,5 @@ export async function readSharedBoard(
       history.set(seriesId, buckets);
     }
   }
-  return { payload: { ...payload, widgets }, latest, history, stateNames: names };
+  return { payload: { ...payload, widgets }, preset, latest, history, stateNames: names };
 }

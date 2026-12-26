@@ -313,6 +313,7 @@
   "maintenanceWindowHintStart": "Use a 24-hour time such as 02:00.",
   "maintenanceWindowHintDuration": "Use a whole number of minutes from 1 to {{max}}.",
   "maintenanceWindowHintTooFew": "A window needs at least one slot.",
+  "maintenanceWindowHintDuplicate": "Another slot has the same day, start and duration.",
   "maintenanceWindowHintTooMany": "A window can have at most {{max}} slots.",
   "maintenanceWindowUnreadableSlots": "This window's schedule is in a form this editor cannot read. It is stored intact and still enforced; only editing it here is unavailable.",
   "maintenanceWindowOpeningTitle": "Right now, according to the server",
