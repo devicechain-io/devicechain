@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-event-processing/internal/nldraft"
+	"github.com/devicechain-io/dc-event-processing/internal/solution"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/solutionwire"
 	"github.com/stretchr/testify/require"
@@ -78,4 +80,27 @@ func TestCompileSolutionRefusals(t *testing.T) {
 	out, msg = execCompileSolution(t, previewCtx(auth.DeviceRead), coldRoomRecipe)
 	require.Empty(t, msg)
 	require.Equal(t, "BUSY", out.CompileSolution.Diagnostics[0].Code)
+}
+
+func TestDraftSolutionFromText(t *testing.T) {
+	draft := func(r *SchemaResolver, ctx context.Context) (string, string) {
+		resp := evalSchema(t, r).Exec(ctx, `mutation { draftSolutionFromText(text: "Cold room, warn above 5 °C") {
+		  status recipeJson question diagnostics { code } attempts model } }`, "", nil)
+		if len(resp.Errors) > 0 {
+			return "", resp.Errors[0].Message
+		}
+		return string(resp.Data), ""
+	}
+	wired := &SchemaResolver{SolutionDrafter: solution.NewDrafter(stubInferer{out: nldraft.InferOutput{Candidate: coldRoomRecipe, Model: "m", Provider: "p"}})}
+	data, msg := draft(wired, previewCtx(auth.DeviceWrite))
+	require.Empty(t, msg)
+	require.Contains(t, data, `"status":"DRAFTED"`)
+	require.Contains(t, data, `"attempts":1,"model":"m"`)
+
+	data, msg = draft(&SchemaResolver{}, previewCtx(auth.DeviceWrite))
+	require.Empty(t, msg, "an installation without AI is an answer, not an error")
+	require.JSONEq(t, `{"draftSolutionFromText":{"status":"UNAVAILABLE","recipeJson":null,"question":null,"diagnostics":[],"attempts":0,"model":null}}`, data)
+
+	_, msg = draft(wired, previewCtx(auth.DeviceRead))
+	require.NotEmpty(t, msg, "device:write is required")
 }

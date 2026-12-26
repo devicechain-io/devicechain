@@ -25,15 +25,18 @@ import (
 
 const (
 	dispatchAnnotation = "core.devicechain.io/dispatch-digest"
-	settleLimit        = 2 * time.Hour
-	createTimeout      = 30 * time.Second
-	reservationMargin  = 5 * time.Second
+	// submitLimit is how long an approved change may wait to be sent: for the runner to connect, or
+	// for the instance to be ready again. Then it fails, having changed nothing.
+	submitLimit       = 15 * time.Minute
+	readTimeout       = 30 * time.Second
+	createTimeout     = 30 * time.Second
+	reservationMargin = 5 * time.Second
 )
 
 var errQuarantined = errors.New("requester: delivery requires reconciliation")
 
 // Inject a direct (uncached) client for exactly one registered cluster.
-// Nothing in the served provider constructs a requester.
+// Only Delivery (requester_loop.go) constructs a requester.
 type requesterClient interface {
 	Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error
 	Create(context.Context, client.Object, ...client.CreateOption) error
@@ -72,8 +75,9 @@ func verifyDispatch(op opjournal.Operation, dispatch commitpoint.Dispatch) error
 	return nil
 }
 
-// Reconcile performs one due attempt. Quarantine leaves the active journal
-// entry in place, including when the settlement deadline passes in doubt.
+// Reconcile performs one due attempt. A change that was never sent fails once submitLimit passes.
+// One that was sent is read for as long as it takes: only the cluster knows how it ended.
+// Quarantine leaves the active journal entry in place for a person to close.
 func (r requester) Reconcile(ctx context.Context, project, operationID string) error {
 	op, dispatch, d, err := r.store.load(ctx, project, operationID)
 	if err != nil {
@@ -97,23 +101,19 @@ func (r requester) Reconcile(ctx context.Context, project, operationID string) e
 	if d.Quarantine != "" {
 		return fmt.Errorf("%w: %s", errQuarantined, d.Quarantine)
 	}
-	deadline := dispatch.DispatchedAt.Add(settleLimit)
 	now := r.now()
 	if now.Before(dispatch.DispatchedAt) {
 		return errInvalidRequest
 	}
-	if !now.Before(deadline) {
-		return r.quarantine(ctx, op, &d, "SettlementDeadline")
+	if !d.Attempted && now.Sub(dispatch.DispatchedAt) >= submitLimit {
+		return r.unsent(ctx, op, &d, "NotSubmitted", "")
 	}
 	requested, err := requestedOperation(op)
 	if err != nil {
 		// A recognized action this build cannot submit is terminal. Never
 		// declare failure for a write another replica may already have sent.
 		if !d.Attempted && (errors.Is(err, errUnsupportedAction) || errors.Is(err, errTeardownDisabled)) {
-			d.RetryAt = nil
-			change := opjournal.Change{Project: project, Operation: op.ID, From: opjournal.StateDispatched,
-				To: opjournal.StateFailed, Reason: "NotExecutableInThisBuild"}
-			if saveErr := r.store.save(ctx, op, &d, &change); saveErr != nil {
+			if saveErr := r.unsent(ctx, op, &d, "NotExecutableInThisBuild", ""); saveErr != nil {
 				return saveErr
 			}
 		}
@@ -122,7 +122,7 @@ func (r requester) Reconcile(ctx context.Context, project, operationID string) e
 	if d.RetryAt != nil && now.Before(*d.RetryAt) {
 		return nil
 	}
-	readCtx, cancelReads := context.WithTimeout(ctx, deadline.Sub(r.now()))
+	readCtx, cancelReads := context.WithTimeout(ctx, readTimeout)
 	defer cancelReads()
 	spec := requested.spec
 	lookup := d.Attempted
@@ -141,10 +141,14 @@ func (r requester) Reconcile(ctx context.Context, project, operationID string) e
 		}
 		spec, err = r.liveSpec(readCtx, op, requested, target)
 		if err != nil {
+			var refusal clusterRefusal
+			if errors.As(err, &refusal) {
+				return r.unsent(ctx, op, &d, refusal.reason, refusal.message)
+			}
 			if errors.Is(err, errInvalidRequest) || errors.Is(err, ErrStaleBinding) {
 				return err
 			}
-			return r.retry(ctx, op, &d, deadline, err)
+			return r.retry(ctx, op, &d, err)
 		}
 	}
 
@@ -156,9 +160,6 @@ func (r requester) Reconcile(ctx context.Context, project, operationID string) e
 		// and adoption under the instance lock. Leave time for clock skew and
 		// saving the result before a peer can probe for the operation.
 		until := r.now().Add(createTimeout + reservationMargin)
-		if until.After(deadline) {
-			until = deadline
-		}
 		d.Attempted, d.RetryAt = true, &until
 		if err := r.store.reserve(ctx, op, &d, target); err != nil {
 			return err
@@ -175,10 +176,10 @@ func (r requester) Reconcile(ctx context.Context, project, operationID string) e
 		if apierrors.IsTooManyRequests(err) {
 			// Explicit throttling rejected the write before admission.
 			d.Attempted = false
-			return r.retry(ctx, op, &d, deadline, err)
+			return r.retry(ctx, op, &d, err)
 		}
 		if denied(err) {
-			return r.quarantine(ctx, op, &d, "CreateDenied")
+			return r.unsent(ctx, op, &d, "CreateDenied", "")
 		}
 	}
 	if lookup || err != nil {
@@ -190,7 +191,7 @@ func (r requester) Reconcile(ctx context.Context, project, operationID string) e
 			return r.quarantine(ctx, op, &d, "OperationMissing")
 		}
 		if err != nil {
-			return r.retry(ctx, op, &d, deadline, err)
+			return r.retry(ctx, op, &d, err)
 		}
 	}
 	if live.Name != name || live.Namespace != "" || live.UID == "" || live.Generation != 1 ||
@@ -200,10 +201,8 @@ func (r requester) Reconcile(ctx context.Context, project, operationID string) e
 		return r.quarantine(ctx, op, &d, "ConflictingOperation")
 	}
 	d.ObservedUID, d.Failures, d.RetryAt = string(live.UID), 0, nil
-	if !r.now().Before(deadline) {
-		return r.quarantine(ctx, op, &d, "SettlementDeadline")
-	}
 	status := live.Status
+	d.observe(status)
 	change := opjournal.Change{Project: project, Operation: op.ID, From: opjournal.StateDispatched, Reason: status.Reason}
 	switch status.Phase {
 	case "", api.OperationPending, api.OperationRunning:
@@ -221,7 +220,8 @@ func (r requester) Reconcile(ctx context.Context, project, operationID string) e
 	if status.ObservedGeneration != live.Generation || status.ExecutorProtocolVersion != spec.ProtocolVersion {
 		return r.quarantine(ctx, op, &d, "StaleVerdict")
 	}
-	change.Detail, err = json.Marshal(map[string]string{"uid": d.ObservedUID, "phase": string(status.Phase), "reason": status.Reason})
+	change.Detail, err = json.Marshal(map[string]string{"uid": d.ObservedUID, "phase": string(status.Phase),
+		"reason": status.Reason, "message": d.Message, "step": d.Step})
 	if err != nil {
 		return err
 	}
@@ -278,21 +278,29 @@ func denied(err error) bool {
 	return apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) || apierrors.IsInvalid(err)
 }
 
-func (r requester) retry(ctx context.Context, op opjournal.Operation, d *delivery, deadline time.Time, cause error) error {
+func (r requester) retry(ctx context.Context, op opjournal.Operation, d *delivery, cause error) error {
 	if denied(cause) {
 		return r.quarantine(ctx, op, d, "ReadDenied")
 	}
 	window := time.Second << min(d.Failures, 6)
 	next := r.now().Add(window/2 + rand.N(window/2))
-	if next.After(deadline) {
-		next = deadline
-	}
 	d.Failures++
 	d.RetryAt = &next
 	if err := r.store.save(ctx, op, d, nil); err != nil {
 		return err
 	}
 	return cause
+}
+
+// unsent ends a change that never reached the cluster, so nothing there can have changed.
+func (r requester) unsent(ctx context.Context, op opjournal.Operation, d *delivery, reason, message string) error {
+	d.Attempted, d.RetryAt, d.Message = false, nil, message
+	detail, err := json.Marshal(map[string]string{"reason": reason, "message": message})
+	if err != nil {
+		return err
+	}
+	return r.store.save(ctx, op, d, &opjournal.Change{Project: op.Project, Operation: op.ID, From: opjournal.StateDispatched,
+		To: opjournal.StateFailed, Reason: reason, Detail: detail})
 }
 
 func (r requester) quarantine(ctx context.Context, op opjournal.Operation, d *delivery, reason string) error {

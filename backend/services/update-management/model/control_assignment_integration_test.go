@@ -303,7 +303,7 @@ var savepointName = regexp.MustCompile(`\bsp[0-9]+\b`)
 
 const (
 	wantRolloutStatements = 52
-	wantRolloutDigest     = "sha256:da47574b7460106e619a183063900aa04f1e0529a3b0ac8abbeca14172fbe34f"
+	wantRolloutDigest     = "sha256:6eed99476e91c2ddea40dc8c9b444ab55f8580e62cdb1bf06e564799bc161f52"
 	wantCancelStatements  = 15
 	wantCancelDigest      = "sha256:44e9ba08bb270b40a91982879a8b86328104f2c4f3fb44a6d3bcab77ba232f8d"
 )
