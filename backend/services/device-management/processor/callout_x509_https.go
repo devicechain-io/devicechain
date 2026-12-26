@@ -24,10 +24,13 @@ var errCertificateUndecided = errors.New("the device certificate could not be ch
 // else an MQTT connect checks is checked here, from the same uncached reads. False is a refusal
 // and an error is no answer.
 //
+// A nil device asks about any device of the tenant, for a caller that has to know whether the client
+// is one before it reads which. An empty name is a refusal, never that question.
+//
 // It only reads. It registers no device and completes no renewal: a replacement certificate is
 // refused until its device has connected with it over MQTT, which is what retires the old one.
-func (c *CalloutResponder) CheckDeviceCertificate(parent context.Context, tenant, device string, certs []string) (bool, error) {
-	if device == "" || c.tenantDeleted(tenant) {
+func (c *CalloutResponder) CheckDeviceCertificate(parent context.Context, tenant string, device *string, certs []string) (bool, error) {
+	if (device != nil && *device == "") || c.tenantDeleted(tenant) {
 		return false, nil
 	}
 	chain, err := x509trust.ParseChainPEM(certs)
@@ -57,18 +60,18 @@ func (c *CalloutResponder) CheckDeviceCertificate(parent context.Context, tenant
 	case x509ResultError:
 		return false, errCertificateUndecided
 	default:
-		log.Debug().Str("tenant", tenant).Str("device", device).Str("result", refusal).
+		log.Debug().Str("tenant", tenant).Interface("device", device).Str("result", refusal).
 			Msg("A device certificate was refused over HTTPS.")
 		return false, nil
 	}
 }
 
 // httpsDeviceRefusal checks the device and the state of the credential the certificate pins.
-func (c *CalloutResponder) httpsDeviceRefusal(found *model.X509Connect, device string) string {
+func (c *CalloutResponder) httpsDeviceRefusal(found *model.X509Connect, device *string) string {
 	switch {
 	case found.Device == nil || found.Device.Token == "":
 		return x509ResultError
-	case found.Device.Token != device:
+	case device != nil && found.Device.Token != *device:
 		return x509ResultClientIDMismatch
 	case found.Device.IsDisabled(), found.Device.ConnectUnit.Pending, found.RenewalPending:
 		return x509ResultRevoked

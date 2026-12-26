@@ -44,7 +44,15 @@ func TestHTTPSCertificateRefusals(t *testing.T) {
 		require.EqualValues(t, 1, res.RowsAffected)
 	}
 	check := func(tenant, device string, certs ...string) (bool, error) {
-		return r.resp.CheckDeviceCertificate(t.Context(), tenant, device, certs)
+		return r.resp.CheckDeviceCertificate(t.Context(), tenant, &device, certs)
+	}
+	// The question asked before the event is read. It has no name to get wrong, and refuses for
+	// every other reason.
+	anyDevice := func(tenant string, certs ...string) bool {
+		t.Helper()
+		ok, err := r.resp.CheckDeviceCertificate(t.Context(), tenant, nil, certs)
+		require.NoError(t, err)
+		return ok
 	}
 	mine := pemsOf(leaf)
 	granted := func() {
@@ -52,6 +60,7 @@ func TestHTTPSCertificateRefusals(t *testing.T) {
 		ok, err := check(r.tenant, "sensor-001", mine...)
 		require.NoError(t, err)
 		require.True(t, ok, "the control is refused")
+		require.True(t, anyDevice(r.tenant, mine...), "the control is refused before its event is read")
 	}
 	granted()
 
@@ -70,6 +79,8 @@ func TestHTTPSCertificateRefusals(t *testing.T) {
 		ok, err := check(tc.tenant, tc.device, tc.certs...)
 		require.NoError(t, err, tc.attack)
 		require.False(t, ok, tc.attack)
+		wrongName := tc.tenant == r.tenant && len(tc.certs) == 1 && tc.certs[0] == mine[0]
+		require.Equal(t, wrongName, anyDevice(tc.tenant, tc.certs...), "%s, asked without a name", tc.attack)
 	}
 	require.EqualValues(t, 1, r.rows().credentials, "a check over HTTPS registers nothing")
 
@@ -100,6 +111,7 @@ func TestHTTPSCertificateRefusals(t *testing.T) {
 		ok, err := check(r.tenant, "sensor-001", mine...)
 		require.NoError(t, err, attack)
 		require.False(t, ok, attack)
+		require.False(t, anyDevice(r.tenant, mine...), "%s, asked without a name", attack)
 		step.undo()
 		granted()
 	}
@@ -112,7 +124,7 @@ func TestHTTPSCertificateLookupFailureIsNoAnswer(t *testing.T) {
 	leaf := r.ca.simDevice(t, "SN-1", time.Hour)
 	r.pin("c-1", "sensor-001", "maker", leaf)
 	r.resp.api = &faultyRevocationApi{DeviceManagementApi: r.resp.api, err: errors.New("the database is unreachable")}
-	ok, err := r.resp.CheckDeviceCertificate(t.Context(), r.tenant, "sensor-001", pemsOf(leaf))
+	ok, err := r.resp.CheckDeviceCertificate(t.Context(), r.tenant, new("sensor-001"), pemsOf(leaf))
 	require.ErrorIs(t, err, errCertificateUndecided)
 	require.False(t, ok)
 
@@ -121,7 +133,7 @@ func TestHTTPSCertificateLookupFailureIsNoAnswer(t *testing.T) {
 	leaf = r.ca.simDevice(t, "SN-1", time.Hour)
 	r.pin("c-1", "sensor-001", "maker", leaf)
 	r.resp.tenantFenced = func(context.Context, string) error { return errors.New("the fence could not be read") }
-	ok, err = r.resp.CheckDeviceCertificate(t.Context(), r.tenant, "sensor-001", pemsOf(leaf))
+	ok, err = r.resp.CheckDeviceCertificate(t.Context(), r.tenant, new("sensor-001"), pemsOf(leaf))
 	require.ErrorIs(t, err, errCertificateUndecided)
 	require.False(t, ok)
 }
@@ -134,7 +146,7 @@ func TestHTTPSCertificateIsRefusedOnOcsp(t *testing.T) {
 	r.setOcsp(string(x509trust.OCSPRequireCurrent), "http://ocsp.example.com")
 	for _, want := range []x509trust.OCSPOutcome{x509trust.OCSPGood, x509trust.OCSPRevoked, x509trust.OCSPNoAnswer} {
 		outcome = want
-		ok, err := r.resp.CheckDeviceCertificate(t.Context(), r.tenant, "dev-1", pemsOf(r.leaf, r.inter))
+		ok, err := r.resp.CheckDeviceCertificate(t.Context(), r.tenant, new("dev-1"), pemsOf(r.leaf, r.inter))
 		require.NoError(t, err)
 		require.Equal(t, want == x509trust.OCSPGood, ok, "%v", want)
 	}

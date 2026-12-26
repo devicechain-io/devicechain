@@ -8879,8 +8879,11 @@ type Query {
     error, never false.
     """
     checkDeviceCertificate(
-        """The device token the event names."""
-        device: String!
+        """
+        The device token the event names. Omit it to ask, before the event is read, whether the
+        certificate authenticates any device of this tenant; an empty string names no device and is false.
+        """
+        device: String
         """The presented certificates in PEM form, one per entry, the device's own first."""
         certificates: [String!]!
     ): Boolean!

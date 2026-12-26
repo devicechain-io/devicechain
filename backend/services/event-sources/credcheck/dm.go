@@ -41,9 +41,13 @@ func NewDM(client GraphQLClient, graphqlURL string) *DM {
 
 // certificateQuery is device-management's checkDeviceCertificate, answered under the same field
 // name. A device-management from before it refuses the field, which is an error and so UNKNOWN.
-const certificateQuery = `query($device: String!, $certificates: [String!]!) {
+const certificateQuery = `query($device: String, $certificates: [String!]!) {
   checkDeviceCredential: checkDeviceCertificate(device: $device, certificates: $certificates)
 }`
+
+// AnyDevice is the Presented.Type that asks whether a client certificate authenticates any device of
+// the tenant, before the device is known. An empty Device never asks that: it is refused.
+const AnyDevice = "any device"
 
 // NewCertificateDM is NewDM for a client certificate. The presented Id is the chain, PEM.
 func NewCertificateDM(client GraphQLClient, graphqlURL string) *DM {
@@ -56,6 +60,9 @@ func (d *DM) Check(ctx context.Context, tenant string, p Presented) (bool, error
 	if d.query == certificateQuery {
 		certs := strings.SplitAfter(p.Id, "-----END CERTIFICATE-----\n")
 		vars = map[string]any{"device": p.Device, "certificates": certs[:len(certs)-1]}
+		if p.Type == AnyDevice {
+			vars["device"] = nil
+		}
 	}
 	if p.Secret != "" {
 		vars["secret"] = p.Secret
