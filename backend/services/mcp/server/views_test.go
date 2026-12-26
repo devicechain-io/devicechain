@@ -45,7 +45,7 @@ func TestServedViewsAreTheAssembledFilesAndNothingElse(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, got.Contents, 1)
 		require.Equal(t, viewMIMEType, got.Contents[0].MIMEType)
-		require.Equal(t, view.HTML, got.Contents[0].Text)
+		require.Equal(t, view.document(""), got.Contents[0].Text)
 		// No csp member: the host's default policy, no external origin at all, then applies.
 		require.Equal(t, map[string]any{"prefersBorder": true}, got.Contents[0].Meta[uiMetaKey])
 	}
@@ -67,17 +67,30 @@ func TestServedViewsAreTheAssembledFilesAndNothingElse(t *testing.T) {
 	require.Zero(t, hits.Load(), "reading views reached the GraphQL upstream")
 }
 
+// The one address a card may open is the console's, and it is in the view's own document: a tool
+// result comes through the host, which could replace it.
+func TestAServedViewKnowsItsConsole(t *testing.T) {
+	served := func(resource string) string {
+		got, err := consoleSession(t, resource, "http://127.0.0.1:0").ReadResource(context.Background(), &mcp.ReadResourceParams{URI: "ui://devicechain/proposal-review"})
+		require.NoError(t, err)
+		return got.Contents[0].Text
+	}
+	require.Contains(t, served("https://iot.example.com/api/mcp"), `<main id="view" data-console="https://iot.example.com"></main>`)
+	require.Contains(t, served("https://mcp.example.com"), `<main id="view" data-console=""></main>`)
+	require.Contains(t, View{HTML: viewDocument("", "")}.document(`"><b>`), `data-console="&#34;&gt;&lt;b&gt;"`)
+}
+
 // The assembled bytes are pinned, so a change to a view is seen in review; the browser-side
 // tests (frontend/apps/console/src/mcp-views) load these same files. DC_UPDATE_VIEWS=1 writes them.
 func TestViewsArePinned(t *testing.T) {
 	for _, view := range platformViews {
 		path := filepath.Join("testdata", "views", view.Name+".html")
 		if os.Getenv("DC_UPDATE_VIEWS") != "" {
-			require.NoError(t, os.WriteFile(path, []byte(view.HTML), 0o644))
+			require.NoError(t, os.WriteFile(path, []byte(view.document("https://iot.example.com")), 0o644))
 		}
 		pinned, err := os.ReadFile(path)
 		require.NoError(t, err)
-		require.Equal(t, string(pinned), view.HTML, "%s changed; rerun with DC_UPDATE_VIEWS=1", path)
+		require.Equal(t, string(pinned), view.document("https://iot.example.com"), "%s changed; rerun with DC_UPDATE_VIEWS=1", path)
 	}
 }
 

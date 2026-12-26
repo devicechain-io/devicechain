@@ -98,7 +98,7 @@ func bounds(maxBodyBytes int64, stream bool) core.RequestBounds {
 // each caller is how the endpoint came to be served at a path nothing published.
 func New(resourceID, issuer string, validator func() *coreauth.Validator, gql *GraphQLClient, limits Limits, opts ...Option) (mcpHandler, metadataHandler http.Handler) {
 	// newServer owns registration, per-caller scope filtering and auditing.
-	mcpServer, _ := newServer(gql, opts...)
+	mcpServer, _ := newServer(gql, append(slices.Clone(opts), func(o *options) { o.console = consoleOrigin(resourceID) })...)
 
 	streamable := mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return mcpServer },
@@ -196,10 +196,11 @@ func newServer(gql *GraphQLClient, opts ...Option) (*mcp.Server, *Catalog) {
 		&mcp.ServerOptions{Instructions: serverInstructions, Capabilities: serverCapabilities()})
 	t := NewTools(gql)
 	c := registerTools(s, t)
+	c.console = o.console
 	// Platform skills (skills.go): the same static catalog for every caller, served as
 	// prompts and skill:// resources from the embedded files. No downstream call.
 	registerSkills(s, platformSkills, o.skillReads)
-	registerViews(s, platformViews)
+	registerViews(s, platformViews, c.console)
 	registerProposals(s, c, t, o.actuation)
 	registerBulkChangeProposals(s, c, t, o.actuation)
 	registerIntentProposals(s, c, t, o.actuation)
