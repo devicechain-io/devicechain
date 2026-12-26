@@ -64,15 +64,38 @@ class JudgeRecords(unittest.TestCase):
         self.refresh["samples"][-2:] = FIXTURE["never_minted_refresh_final"]
         self.expect("GAP", "refresh", "event-sources {tenant:read}")
 
-    def test_user_management_readiness_mint_is_required(self):
-        # The claims readiness query made user-management's tenant:read mint drivable, so the
-        # pair is no longer exempt: a run where the issuer never mints it is not clean.
+    def test_user_management_mint_is_exempt_only_while_the_recorder_is_its_only_site(self):
         for leg in self.record["legs"]:
             for sample in leg["samples"]:
                 if sample["area"] == "user-management":
                     sample["mints"] = []
                     sample["checks"] = [c for c in sample["checks"] if c[0] != "user-management"]
-        self.expect("GAP", "user-management {tenant:read} has no successful mint")
+        self.expect("PASS")
+        # A second caller makes the pair drivable, and the exemption itself then fails the run.
+        sites = [*FIXTURE["sites"], {"caller": "user-management", "grant": "tenant:read", "file": "x.go",
+                                     "func": "new", "kind": "direct"}]
+        result = judge_fixture(self.record, sites, EXEMPTIONS)
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertIn("user-management {tenant:read}: drivable", str(result["reasons"]))
+
+    def test_a_missing_usage_or_rebirth_workflow_is_a_gap(self):
+        for area, grant in (("event-management", "usage:read"), ("sparkplug-ingest", "command:claim")):
+            sites = [*FIXTURE["sites"], {"caller": area, "grant": grant, "file": "main.go", "func": "run",
+                                         "kind": "direct"}]
+            for driven in (True, False):
+                with self.subTest(area=area, driven=driven):
+                    record = deepcopy(FIXTURE["clean"])
+                    for leg, points in zip(record["legs"], (((5, 1),), ((10, 1), (15, 2)))):
+                        for at, count in points:
+                            count *= driven
+                            leg["samples"].append({"at": at, "uid": area, "area": area, "started": 1, "restarts": 0,
+                                                   "mints": [[area, grant, "ok", count]]})
+                            next(s for s in leg["samples"] if s["at"] == at and s["area"] == "user-management")[
+                                "checks"].append([area, "within_ceiling", count])
+                    result = judge_fixture(record, sites, EXEMPTIONS)
+                    self.assertEqual(result["verdict"], "PASS" if driven else "GAP", result["reasons"])
+                    if not driven:
+                        self.assertIn(f"fresh: {area} {{{grant}}} has no successful mint", result["reasons"])
 
     def test_missing_within_for_a_required_caller(self):
         for sample in self.fresh["samples"][:3]:
