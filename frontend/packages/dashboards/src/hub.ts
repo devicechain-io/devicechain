@@ -63,6 +63,7 @@ import type {
   LocationSample,
   MeasurementSample,
   SlotBinding,
+  FleetTarget,
 } from './types';
 import type { RangeWindow } from './time-range';
 
@@ -143,6 +144,8 @@ export interface DeviceResolver {
   // the resolver reads). Optional: a resolver without it yields tokens only, and a fleet widget then
   // labels rows by token and cannot report a truncated anchor.
   anchorMembers?(anchor: AnchorTarget): Promise<{ members: MemberRef[]; total: number }>;
+  // The same for a device group, a device type or a customer: one page, and the target's true size.
+  fleetMembers?(target: FleetTarget): Promise<{ members: MemberRef[]; total: number }>;
   // The measurement names the ACTIVE profile version of a device type declares (calculated metrics
   // included), or null when it declares nothing to consult. Rejects when the read fails. Optional:
   // a resolver without it leaves every member's declaration unknown.
@@ -475,6 +478,11 @@ export interface WidgetDataSource {
   // many members; the hub shares each member's upstream stream with every other widget on it.
   // Optional: a source without it leaves a fleet widget with an explained "not supported" state.
   subscribeMembers?(datasource: DatasourceSelector, sink: MemberSink): () => void;
+  // The members a selector resolves to, with their names and the true size, and no live feed: what a
+  // widget that reads stored history per device starts from. It also resolves a device group or a
+  // device type (the `fleet` selector). Optional: a source without it leaves such a widget with an
+  // explained "not supported" state. Rejects when the read fails or is refused.
+  readMembers?(datasource: DatasourceSelector): Promise<MemberRoster>;
   // Each device's seed, made by the widget's plan from the reads it asks for, delivered per device as
   // it settles (`null` when that device's plan failed; `failure` says why). Every read is bounded
   // hub-wide (MEMBER_SEED_CONCURRENCY) and shared with any identical one in flight. `cancelled` is
@@ -650,6 +658,10 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     };
   }
 
+  readMembers(datasource: DatasourceSelector): Promise<MemberRoster> {
+    return this.resolveRoster(datasource).then(({ roster }) => roster);
+  }
+
   // One resolution of a selector into a roster. An anchor goes through the resolver's member read
   // when it has one (names and the true size); everything else is the tokens resolveDevices yields.
   private async resolveRoster(datasource: DatasourceSelector): Promise<{ roster: MemberRoster; names: Set<string> }> {
@@ -658,8 +670,12 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       const { members, total } = await this.resolver.anchorMembers(datasource.anchor);
       return { roster: { members, total, unbound: false }, names };
     }
+    if (datasource.kind === 'fleet' && this.resolver.fleetMembers) {
+      const { members, total } = await this.resolver.fleetMembers(datasource.target);
+      return { roster: { members, total, unbound: false }, names };
+    }
     const groups = await this.resolveDevices(datasource);
-    const members = groups.map((g) => ({ token: g.deviceToken, name: null }));
+    const members = groups.map((g) => ({ token: g.deviceToken, name: this.resolver.loadedDeviceName?.(g.deviceToken) ?? null }));
     return { roster: { members, total: members.length, unbound: datasource.kind === 'unbound' }, names };
   }
 
