@@ -816,7 +816,7 @@ Los comandos a través de un agente de borde son una [vista previa](./versioning
 
 Envías un comando a un dispositivo tras el agente igual que a cualquier otro. La plataforma encuentra la pasarela a la que está asignado el dispositivo y envía allí el comando; el agente se lo entrega al dispositivo en su topic de comandos habitual, y la respuesta vuelve por el mismo camino. El dispositivo no necesita ningún cambio.
 
-Actívalo en la configuración del agente con `commands.enabled`, después de actualizar todas las réplicas de `command-delivery` y `device-management` y los permisos del broker. Asigna antes el dispositivo a la pasarela.
+Actívalo en la configuración del agente con `commands.enabled` y asigna el dispositivo a la pasarela. Los comandos empiezan cuando la plataforma está actualizada: con una plataforma anterior, el agente registra que no puede escuchar comandos, sigue enviando eventos y vuelve a pedirlo la próxima vez que se conecta.
 
 La plataforma usa una pasarela solo después de que su agente haya informado de que acepta comandos. Si `commands.enabled` está desactivado o si el agente es anterior a v2.1, nada pasa por la pasarela y los comandos se tratan como si el dispositivo no tuviera ninguna. Un agente con `commands.enabled` no arranca si su [informe de estado](#agent-status) está desactivado. Cuando desactives los comandos, deja activo el informe para que la plataforma lo sepa. La página **Agentes de borde** muestra qué agentes aceptan comandos.
 
@@ -827,7 +827,7 @@ Qué ocurre con un comando:
 | Situación | Lo que ves |
 | --- | --- |
 | El agente está desconectado | El comando espera y sale cuando el agente vuelve. Si caduca antes, termina en `EXPIRED` y nunca llegó al dispositivo. |
-| El agente lo tiene, pero el dispositivo aún no escucha | El agente lo guarda en disco hasta la caducidad del comando o `commands.maxAgeSeconds`, lo que llegue antes. Después no se entrega. El agente lo comunica, y el comando termina en `FAILED` con el resultado `NOT_DELIVERED`. Si antes caducó el propio comando, termina en `TIMEOUT`. |
+| El agente lo tiene, pero el dispositivo aún no escucha | El agente lo guarda en disco hasta la caducidad del comando o `commands.maxAgeSeconds`, lo que llegue antes. Después no se entrega. El agente lo comunica, y el comando termina en `FAILED` con el resultado `NOT_DELIVERED`. Si antes caducó el propio comando, termina en `TIMEOUT`. Cuando el dispositivo se suscribe a su tema de comandos, lo recibe en unos dos minutos. Un dispositivo ausente que tiene una sesión persistente con el agente cuenta como si escuchara. |
 | El dispositivo responde mientras el enlace ascendente está caído | El agente guarda la respuesta en disco y la envía al reconectar. |
 | El dispositivo lo recibió y nunca responde | El comando termina en `TIMEOUT`: puede que el dispositivo haya actuado. |
 | El enlace falla mientras se envía el comando | La plataforma no puede saber si el agente lo tiene. El comando sigue en `SENT` y se envía de nuevo. Si no llega respuesta antes de su plazo, termina en `TIMEOUT` con el resultado `UNKNOWN`. Nunca se muestra como no entregado. |
@@ -839,7 +839,7 @@ Cada comando termina una sola vez, y el agente se lo entrega al dispositivo como
 :::warning Sustituir el equipo
 Un comando pertenece al almacén del equipo al que se envió. Un equipo nuevo, o uno que perdió su almacén, tiene un almacén nuevo y no recibe los comandos del anterior. Terminan en `TIMEOUT` con el resultado `UNKNOWN`, porque el equipo anterior puede haberlos entregado. Comprueba el dispositivo y envía el comando de nuevo si aún hace falta.
 
-Usa un solo agente por identidad de pasarela. Antes de activar los comandos, actualiza o retira cualquier otro agente que use la misma pasarela: un agente anterior a v2.1 no comprueba para qué almacén es un comando y puede entregar uno que otro equipo ya entregó. Nunca pongas en marcha una copia del disco de un equipo junto al original. Ambos tienen el mismo almacén, y cada uno puede entregar el mismo comando.
+Usa un solo agente por identidad de pasarela. A un agente anterior a v2.1 nunca se le envían comandos, ni siquiera cuando ocupa el lugar de uno más nuevo; esperan hasta que vuelva un agente más nuevo. Nunca pongas en marcha una copia del disco de un equipo junto al original. Ambos tienen el mismo almacén, y cada uno puede entregar el mismo comando.
 :::
 
 **Mover un dispositivo o reutilizar su token.** Mover un dispositivo a otra pasarela no retira un comando que la pasarela anterior ya aceptó. Si el dispositivo aún es accesible desde allí, el agente anterior puede entregárselo. La plataforma no envía ese comando por la pasarela nueva.

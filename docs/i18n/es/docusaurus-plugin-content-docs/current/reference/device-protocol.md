@@ -69,7 +69,7 @@ Una pasarela (el [agente de borde](../deployment/edge-services.md#gateway-identi
 | Mensaje | Dirección | Topic MQTT |
 | --- | --- | --- |
 | [Evento](#device-event) de un dispositivo tras la pasarela | pasarela → plataforma | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/events` |
-| [Comando](#command-delivery) para un dispositivo tras la pasarela | plataforma → pasarela | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/commands` |
+| [Comando](#command-delivery) para un dispositivo tras la pasarela | plataforma → pasarela | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/agent-commands` |
 | [Respuesta al comando](#command-response) de ese dispositivo | pasarela → plataforma | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/responses` |
 | Aviso de que se rechazó un evento | plataforma → pasarela | `{instanceId}/{tenant}/gateways/{gatewayToken}/notices` |
 | Aceptación de eventos que la plataforma ya tiene | plataforma → pasarela | `{instanceId}/{tenant}/gateways/{gatewayToken}/accepts` |

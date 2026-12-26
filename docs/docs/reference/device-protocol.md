@@ -69,7 +69,7 @@ A gateway (the [edge agent](../deployment/edge-services.md#gateway-identity) is 
 | Message | Direction | MQTT topic |
 | --- | --- | --- |
 | [Event](#device-event) for a device behind the gateway | gateway → platform | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/events` |
-| [Command](#command-delivery) for a device behind the gateway | platform → gateway | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/commands` |
+| [Command](#command-delivery) for a device behind the gateway | platform → gateway | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/agent-commands` |
 | [Command response](#command-response) of that device | gateway → platform | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/responses` |
 | Notice that an event was refused | platform → gateway | `{instanceId}/{tenant}/gateways/{gatewayToken}/notices` |
 | Acceptance of events the platform now holds | platform → gateway | `{instanceId}/{tenant}/gateways/{gatewayToken}/accepts` |

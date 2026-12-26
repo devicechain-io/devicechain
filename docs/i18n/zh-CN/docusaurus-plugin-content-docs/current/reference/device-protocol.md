@@ -67,7 +67,7 @@ Schema 表达不了的内容：
 | 消息 | 方向 | MQTT 主题 |
 | --- | --- | --- |
 | 网关后设备的[事件](#device-event) | 网关 → 平台 | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/events` |
-| 发往网关后设备的[命令](#command-delivery) | 平台 → 网关 | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/commands` |
+| 发往网关后设备的[命令](#command-delivery) | 平台 → 网关 | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/agent-commands` |
 | 该设备的[命令应答](#command-response) | 网关 → 平台 | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/responses` |
 | 事件被拒绝的通知 | 平台 → 网关 | `{instanceId}/{tenant}/gateways/{gatewayToken}/notices` |
 | 平台已持有事件的接受确认 | 平台 → 网关 | `{instanceId}/{tenant}/gateways/{gatewayToken}/accepts` |

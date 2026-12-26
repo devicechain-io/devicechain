@@ -773,7 +773,7 @@ Commands through an edge agent are a [Preview](./versioning-policy.md) in this r
 
 You send a command to a device behind the agent as you do to any other device. The platform finds the gateway the device is assigned to and sends the command there; the agent hands it to the device on the device's ordinary command topic, and the device's answer comes back the same way. The device needs no change.
 
-Turn it on in the agent's configuration with `commands.enabled`, after every `command-delivery` and `device-management` replica and the broker's permissions have been upgraded. Assign the device to the gateway first.
+Turn it on in the agent's configuration with `commands.enabled`, and assign the device to the gateway. Commands start once the platform is upgraded: on an older platform the agent logs that it may not listen for commands, keeps sending events, and asks again when it next connects.
 
 The platform uses a gateway only after its agent has reported that it takes commands. If `commands.enabled` is off, or the agent is older than v2.1, nothing goes through the gateway, and commands are handled as if the device had none. An agent with `commands.enabled` does not start when its [status report](#agent-status) is turned off. When you turn commands off, leave the report on, so that the platform learns of it. The **Edge agents** page shows which agents take commands.
 
@@ -784,7 +784,7 @@ What happens to a command:
 | Situation | What you see |
 | --- | --- |
 | The agent is offline | The command waits, and goes out when the agent is back. If it expires first, it ends `EXPIRED` and never reached the device. |
-| The agent has it, but the device is not listening yet | The agent holds it on disk until the command's expiry or `commands.maxAgeSeconds`, whichever is earlier. After that it is not delivered. The agent reports it, and the command ends `FAILED` with the outcome `NOT_DELIVERED`. If the command itself expired first, it ends `TIMEOUT`. |
+| The agent has it, but the device is not listening yet | The agent holds it on disk until the command's expiry or `commands.maxAgeSeconds`, whichever is earlier. After that it is not delivered. The agent reports it, and the command ends `FAILED` with the outcome `NOT_DELIVERED`. If the command itself expired first, it ends `TIMEOUT`. When the device subscribes to its command topic, it gets the command within about two minutes. A device that is away but has a persistent session with the agent counts as listening. |
 | The device answers while the uplink is down | The agent keeps the answer on disk and sends it on reconnection. |
 | The device got it and never answers | The command ends `TIMEOUT`: the device may have acted. |
 | The link fails while the command is being sent | The platform cannot know whether the agent has it. The command stays `SENT` and is sent again. If no answer comes by its deadline, it ends `TIMEOUT` with the outcome `UNKNOWN`. It is never shown as not delivered. |
@@ -796,7 +796,7 @@ Each command ends once, and the agent hands it to the device at most once. When 
 :::warning Replacing the box
 A command belongs to the store of the box it was sent to. A new box, or one whose store was lost, has a new store and is not given the commands of the old one. They end `TIMEOUT` with the outcome `UNKNOWN`, because the old box may have delivered them. Check the device, then send the command again if it is still needed.
 
-Run one agent per gateway identity. Before you turn commands on, upgrade or remove every other agent that uses the same gateway: an agent older than v2.1 does not check which store a command is for, and can hand over a command that another box already delivered. Never run a copy of a box's disk beside the original. Both have the same store, and each can hand over the same command.
+Run one agent per gateway identity. An agent older than v2.1 is never sent commands, even when it takes the place of a newer one; they wait until a newer agent is back. Never run a copy of a box's disk beside the original. Both have the same store, and each can hand over the same command.
 :::
 
 **Moving or reusing a device.** Moving a device to another gateway does not recall a command that the old gateway has already accepted. If the device can still be reached there, the old agent may hand it over. The platform does not send that command through the new gateway.
