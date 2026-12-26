@@ -55,7 +55,6 @@ func TestDispatchDatabaseFailureDoesNotRetryAsSameArtifactRace(t *testing.T) {
 
 func exerciseDispatchDatabaseFailure(t *testing.T, api *Api, ctx context.Context, token string, state ota.State) {
 	t.Helper()
-	api.RolloutSafety = true
 	old, err := api.AssignArtifact(ctx, "dev-3", token)
 	require.NoError(t, err)
 	db := api.RDB.DB(ctx)
