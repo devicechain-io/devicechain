@@ -57,13 +57,13 @@ func agentMetricKind(kind actiongate.Kind) string {
 	}
 }
 
-func (m *AgentMetrics) proposal(kind actiongate.Kind, out *ProposalOutcome, err error) {
+func (m *AgentMetrics) proposal(kind actiongate.Kind, status string, err error) {
 	if m == nil {
 		return
 	}
 	outcome := "refused"
-	if err == nil && out != nil {
-		switch out.Status {
+	if err == nil {
+		switch status {
 		case ProposalStatusPending:
 			outcome = "created"
 		case ProposalStatusExisting:

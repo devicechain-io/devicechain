@@ -5,3 +5,6 @@
 # A checkout that converted them to CRLF would serve different bytes than CI pins.
 skills/** text eol=lf
 testdata/skills.sha256 text eol=lf
+# Views are served byte for byte, and their policy pins script and style by hash.
+views/** text eol=lf
+testdata/views/** text eol=lf
