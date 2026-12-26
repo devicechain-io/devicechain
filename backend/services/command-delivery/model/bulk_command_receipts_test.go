@@ -5,8 +5,10 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,8 +39,8 @@ func bulkFixture(t *testing.T) (*Api, *bulkValidator, context.Context, BulkComma
 	require.NoError(t, NewBulkCommandReceiptsSchema().Migrate(api.RDB.Database), "the migration can run again")
 	v := &bulkValidator{incarnation: 17}
 	api.EnqueueValidator = v
-	peer := &auth.Claims{TokenType: auth.TokenTypeService, Username: "fleet-commands"}
-	peer.Subject = "fleet-commands"
+	peer := &auth.Claims{TokenType: auth.TokenTypeService, Username: auth.FleetCommandsCaller}
+	peer.Subject = auth.FleetCommandsCaller
 	payload := `{"level":3}`
 	return api, v, auth.WithClaims(gateCtx("A"), peer), BulkCommandRequest{
 		BulkCommandOperation: BulkCommandOperation{SourceInstance: "inst", OperationID: 4}, LineID: 9,
@@ -97,9 +99,9 @@ func TestBulkCommandRefusalIsRecordedAndOutageIsNot(t *testing.T) {
 	v.err = errors.New("the owner is away")
 	_, err := api.DecideBulkCommand(ctx, req, BulkCommandSend)
 	require.Error(t, err)
-	none, err := api.DecideBulkCommand(ctx, req, BulkCommandLookup)
+	out, err := api.BulkCommandOutcomes(ctx, req.BulkCommandOperation, []int64{req.LineID})
 	require.NoError(t, err)
-	require.Nil(t, none)
+	require.Empty(t, out)
 
 	v.err = rejected(RejectDeviceNotFound, "no such device")
 	refused, err := api.DecideBulkCommand(ctx, req, BulkCommandSend)
@@ -148,6 +150,43 @@ func TestBulkCommandOfAnotherTenantLifeIsRefused(t *testing.T) {
 	require.Zero(t, countCommands(t, api, ctx))
 }
 
+func TestBulkCommandOutcomesOrderWhatIsKnown(t *testing.T) {
+	receipt := bulkCommandReceipt{LineID: 9, BulkCommandDecision: BulkCommandDecision{CommandToken: "c"}}
+	cmd := func(status CommandStatus, outcome CommandOutcome) *Command {
+		return &Command{Status: status.String(), Outcome: sql.NullString{String: string(outcome), Valid: outcome != ""}}
+	}
+	for _, tc := range []struct {
+		name    string
+		cmd     *Command
+		outcome string
+		version int64
+	}{
+		{"waiting", cmd(CommandQueued, ""), "", 1},
+		{"sent", cmd(CommandSent, ""), "", 1},
+		{"no answer", cmd(CommandTimeout, OutcomeUnknown), "UNKNOWN", 2},
+		{"unclassified", cmd(CommandFailed, ""), "UNKNOWN", 2},
+		{"row gone", nil, "UNKNOWN", 2},
+		{"late answer", cmd(CommandSuccessful, OutcomeSucceeded), "SUCCEEDED", 3},
+		{"expired unsent", cmd(CommandExpired, OutcomeNotDelivered), "NOT_DELIVERED", 3},
+		{"device refused", cmd(CommandFailed, OutcomeRejected), "REJECTED", 3},
+	} {
+		got := bulkCommandOutcome(receipt, tc.cmd)
+		require.Equal(t, tc.outcome, got.Outcome, tc.name)
+		require.Equal(t, tc.version, got.Version, tc.name)
+	}
+	receipt.CommandToken, receipt.RefusalCode = "", "DEVICE_NOT_FOUND"
+	require.EqualValues(t, 3, bulkCommandOutcome(receipt, nil).Version)
+
+	api, _, ctx, req := bulkFixture(t)
+	made, err := api.DecideBulkCommand(ctx, req, BulkCommandSend)
+	require.NoError(t, err)
+	out, err := api.BulkCommandOutcomes(ctx, req.BulkCommandOperation, []int64{8, req.LineID})
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	require.Equal(t, made.CommandToken, out[0].CommandToken)
+	require.Equal(t, CommandQueued.String(), out[0].Status)
+}
+
 // A paused change only asks; an aborted one closes the line, and no later send can reopen it.
 func TestBulkCommandLookupAndWithdraw(t *testing.T) {
 	api, v, ctx, req := bulkFixture(t)
@@ -192,4 +231,11 @@ func TestBulkCommandLateSendDecidesNothing(t *testing.T) {
 	req.LineID, req.ValidUntil = 10, time.Time{}
 	_, err = api.DecideBulkCommand(ctx, req, BulkCommandSend)
 	require.ErrorIs(t, err, ErrBulkCommandInvalid)
+}
+
+func TestBulkCommandOutcomeCutsTheDevicesWords(t *testing.T) {
+	cmd := &Command{Status: CommandFailed.String(), Outcome: sql.NullString{String: string(OutcomeRejected), Valid: true},
+		Error: sql.NullString{String: strings.Repeat("x", 3000), Valid: true}}
+	got := bulkCommandOutcome(bulkCommandReceipt{BulkCommandDecision: BulkCommandDecision{CommandToken: "c"}}, cmd)
+	require.Len(t, got.Detail, 512)
 }

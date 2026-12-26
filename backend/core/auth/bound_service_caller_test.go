@@ -12,7 +12,7 @@ import (
 // reconciler is listed before the deployment that will mount its credential, so that the shared
 // secret can never mint it.
 func TestBoundServiceCallersAreExactlyTheListed(t *testing.T) {
-	want := []string{DispatchReconcilerCaller, FleetManagerCaller, FleetOTACaller}
+	want := []string{DispatchReconcilerCaller, FleetCommandsCaller, FleetManagerCaller, FleetOTACaller}
 	if got := BoundServiceCallerNames(); !slices.Equal(got, want) {
 		t.Fatalf("BoundServiceCallerNames() = %v, want %v", got, want)
 	}
@@ -113,5 +113,21 @@ func TestOnlyTheOTAPeerMayHoldTheFleetHandoff(t *testing.T) {
 	}
 	if !IsBoundServiceCaller(FleetOTACaller) {
 		t.Fatal("the shared secret must not mint the OTA peer")
+	}
+}
+
+// A holder of the command handoff sends commands in a person's name, so no role can carry it and
+// only device-management's bound peer may ask for it.
+func TestOnlyTheCommandPeerMayHoldTheCommandHandoff(t *testing.T) {
+	if ValidAuthority(string(CommandFleetHandoff)) || !ValidServiceAuthority(string(CommandFleetHandoff)) {
+		t.Fatal("command:fleet-handoff must be reserved to service tokens")
+	}
+	for _, name := range ServiceCallerNames() {
+		if c, _ := ServiceCeiling(name); slices.Contains(c, CommandFleetHandoff) != (name == FleetCommandsCaller) {
+			t.Errorf("%s: ceiling %v", name, c)
+		}
+	}
+	if !IsBoundServiceCaller(FleetCommandsCaller) {
+		t.Fatal("the shared secret must not mint the command peer")
 	}
 }

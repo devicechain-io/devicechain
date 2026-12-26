@@ -20,6 +20,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
@@ -88,6 +89,16 @@ type BulkCommandDecision struct {
 	CommandToken  string
 	RefusalCode   string
 	RefusalDetail string
+}
+
+// BulkCommandOutcome is what is known of one decided line. Version only grows as more is known.
+type BulkCommandOutcome struct {
+	LineID int64
+	BulkCommandDecision
+	Status  string
+	Outcome string
+	Detail  string
+	Version int64
 }
 
 // bulkCommandReceipt makes a repeated handoff answer with its first decision. It is written in the
@@ -291,4 +302,70 @@ func (api *Api) sendBulkCommand(ctx context.Context, handoff *bulkCommandHandoff
 		Token: uuid.NewString(), DeviceToken: r.DeviceToken, Name: r.Command, Payload: r.Payload,
 		ExpiresAt: &expires, Metadata: &note, handoff: handoff,
 	})
+}
+
+// BulkCommandOutcomes reports what became of the named lines of one bulk change. A line with no
+// receipt is left out: it was never handed over, or its tenant's data is gone.
+func (api *Api) BulkCommandOutcomes(ctx context.Context, op BulkCommandOperation, lines []int64) ([]BulkCommandOutcome, error) {
+	if err := op.validate(ctx, api); err != nil {
+		return nil, err
+	}
+	if len(lines) > rdb.MaxLookupKeys {
+		return nil, ErrBulkCommandInvalid
+	}
+	var out []BulkCommandOutcome
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := api.bulkCommandLife(tx, op); err != nil {
+			return err
+		}
+		var receipts []bulkCommandReceipt
+		if err := tx.Where("source_instance = ? AND operation_id = ? AND line_id IN ?", op.SourceInstance, op.OperationID, lines).
+			Order("line_id").Find(&receipts).Error; err != nil || len(receipts) == 0 {
+			return err
+		}
+		tokens := make([]string, 0, len(receipts))
+		for _, r := range receipts {
+			if r.CommandToken != "" {
+				tokens = append(tokens, r.CommandToken)
+			}
+		}
+		var commands []Command
+		if len(tokens) != 0 {
+			if err := rdb.FindByKeys(tx.Unscoped(), &commands, "token", tokens); err != nil {
+				return err
+			}
+		}
+		byToken := make(map[string]*Command, len(commands))
+		for i := range commands {
+			byToken[commands[i].Token] = &commands[i]
+		}
+		for _, r := range receipts {
+			out = append(out, bulkCommandOutcome(r, byToken[r.CommandToken]))
+		}
+		return nil
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	return out, err
+}
+
+// bulkCommandOutcome orders what can be known: still in flight, finished but unknown, finished and
+// known. A late answer therefore replaces an unknown outcome and nothing replaces a known one.
+func bulkCommandOutcome(r bulkCommandReceipt, c *Command) BulkCommandOutcome {
+	out := BulkCommandOutcome{LineID: r.LineID, BulkCommandDecision: r.BulkCommandDecision, Version: 1}
+	switch {
+	case r.RefusalCode != "":
+		out.Version = 3
+	case c == nil:
+		// The command's own row is gone, so nothing will ever say what it did.
+		out.Outcome, out.Version = string(OutcomeUnknown), 2
+	default:
+		out.Status, out.Detail = c.Status, ledger.TruncateDetail(c.Error.String)
+		if !CommandStatus(c.Status).Terminal() {
+			return out
+		}
+		out.Outcome, out.Version = c.Outcome.String, 3
+		if !CommandOutcome(out.Outcome).Valid() || out.Outcome == string(OutcomeUnknown) {
+			out.Outcome, out.Version = string(OutcomeUnknown), 2
+		}
+	}
+	return out
 }
