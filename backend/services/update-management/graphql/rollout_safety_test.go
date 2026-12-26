@@ -13,9 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestStagedRolloutSafetyIsOptInOnTheWire(t *testing.T) {
+func TestStagedRolloutNeedsNoOperatorSwitchOnTheWire(t *testing.T) {
 	p, _ := rolloutPlane(t)
-	p.api.RolloutSafety = true
 	resp := p.exec(p.ctx("acme", auth.ArtifactWrite), `mutation {
 	  createUpdateRollout(request: {token: "staged", artifactToken: "fw-1", groupToken: "fleet", maxInFlight: 1,
 	    cohorts: [{name: "canary", deviceTokens: ["dev-1"], manualPromotion: true}, {name: "fleet", percentage: 100}],
@@ -31,7 +30,6 @@ func TestStagedRolloutSafetyIsOptInOnTheWire(t *testing.T) {
 
 func TestManualPromotionUsesTheFrozenCohortOnTheWire(t *testing.T) {
 	p, _ := rolloutPlane(t)
-	p.api.RolloutSafety = true
 	writer := p.ctx("acme", auth.ArtifactWrite)
 	require.Empty(t, p.exec(writer, `mutation { createUpdateRollout(request: {token: "staged", artifactToken: "fw-1", groupToken: "fleet", maxInFlight: 1,
 	 cohorts: [{name: "canary", deviceTokens: ["dev-1"], manualPromotion: true}, {name: "all", percentage: 100}]}) { token } }`, nil).Errors)
@@ -49,7 +47,6 @@ func TestManualPromotionUsesTheFrozenCohortOnTheWire(t *testing.T) {
 
 func TestFailedCohortNeedsExplicitPromotionOverrideOnTheWire(t *testing.T) {
 	p, _ := rolloutPlane(t)
-	p.api.RolloutSafety = true
 	writer := p.ctx("acme", auth.ArtifactWrite)
 	require.Empty(t, p.exec(writer, `mutation { createUpdateRollout(request: {token: "failed", artifactToken: "fw-1", groupToken: "fleet", maxInFlight: 1,
  cohorts: [{name: "canary", deviceTokens: ["dev-1"]}, {name: "all", percentage: 100}]}) { token } }`, nil).Errors)
@@ -82,18 +79,6 @@ func TestRolloutSafetySchemaEntriesStayWithRolloutControls(t *testing.T) {
 	require.Less(t, strings.Index(rollout, "    haltSamples:"), strings.Index(rollout, "    targetCount:"))
 }
 
-func TestRolloutSafetyRequiresFixedOptInOnTheWire(t *testing.T) {
-	p, _ := rolloutPlane(t)
-	writer := p.ctx("acme", auth.ArtifactWrite)
-	for _, policy := range []string{
-		`cohorts: [{name: "all", percentage: 100}]`,
-		`failureRate: {percentage: 25, windowSeconds: 600, minimumSamples: 1}`,
-	} {
-		resp := p.exec(writer, `mutation { createUpdateRollout(request: {token: "disabled", artifactToken: "fw-1", groupToken: "fleet", maxInFlight: 1, `+policy+`}) { token } }`, nil)
-		require.Equal(t, model.CodeRolloutSafetyDisabled, code(resp))
-	}
-}
-
 // The console sends promoteUpdateRollout through a document with variables. A
 // variable declared non-null with a default is refused by validation, so the
 // exact document the console sends is run here, with and without the override.
@@ -107,7 +92,6 @@ const consolePromoteDocument = `
 
 func TestConsolePromoteDocumentValidatesAndRuns(t *testing.T) {
 	p, _ := rolloutPlane(t)
-	p.api.RolloutSafety = true
 	writer := p.ctx("acme", auth.ArtifactWrite)
 	require.Empty(t, p.exec(writer, `mutation { createUpdateRollout(request: {token: "console", artifactToken: "fw-1", groupToken: "fleet", maxInFlight: 1,
  cohorts: [{name: "canary", deviceTokens: ["dev-1"]}, {name: "all", percentage: 100}]}) { token } }`, nil).Errors)
