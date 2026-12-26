@@ -98,6 +98,7 @@ type rolloutCreateRequest struct {
 	Cohorts          *[]model.RolloutCohort
 	FailureRate      *model.RolloutFailureRate
 	StartAt          *string
+	Window           *rolloutWindowInput
 }
 
 // CreateUpdateRollout declares a rollout.
@@ -111,7 +112,7 @@ func (r *SchemaResolver) CreateUpdateRollout(ctx context.Context, args struct{ R
 	}
 	req := args.Request
 	in := model.RolloutCreateRequest{Token: req.Token, ArtifactToken: req.ArtifactToken, GroupToken: req.GroupToken,
-		MaxInFlight: int(req.MaxInFlight), FailureRate: req.FailureRate}
+		MaxInFlight: int(req.MaxInFlight), FailureRate: req.FailureRate, Window: req.Window.window()}
 	if req.StartAt != nil {
 		at, err := time.Parse(time.RFC3339, *req.StartAt)
 		if err != nil {
