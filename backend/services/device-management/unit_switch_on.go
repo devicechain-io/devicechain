@@ -45,9 +45,16 @@ func (r replacementBoundary) Admit(tx *gorm.DB) (control.PolicyStamp, error) {
 		return control.PolicyStamp{}, fmt.Errorf("%w: update-management is not installed or its credential is not mounted. "+
 			"Without it nothing can close the firmware updates of the old device", unitswap.ErrUnavailable)
 	}
-	if b := replacementBrokers.Load(); b == nil || b.observer == nil {
+	b := replacementBrokers.Load()
+	if b == nil {
 		return control.PolicyStamp{}, fmt.Errorf("%w: device-management has no system connection to the broker, so it cannot prove that "+
 			"the old device is disconnected. It needs the device auth callout, and callout.issuerPinDisabled must be off", unitswap.ErrUnavailable)
+	}
+	// The observer login exists only on an instance that runs the writer census.
+	if b.observer == nil {
+		return control.PolicyStamp{}, fmt.Errorf("%w: this instance does not run the writer census, which device replacement needs. "+
+			"A platform operator turns it on with claimReadinessCensus.enabled: true in a --values file and dcctl upgrade, "+
+			"on Kubernetes 1.30 or newer", unitswap.ErrUnavailable)
 	}
 	return r.ClaimsReplacement.Admit(tx)
 }

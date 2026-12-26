@@ -72,13 +72,15 @@ var kindActScope = map[agentpolicy.Kind]string{
 	agentpolicy.KindRuleChangeset: auth.ScopeActRules,
 	agentpolicy.KindRolloutCreate: auth.ScopeActUpdates,
 	agentpolicy.KindAnnotation:    auth.ScopeActAnnotate,
+	agentpolicy.KindBulkChange:    auth.ScopeActBulkChanges,
+	agentpolicy.KindIntentPublish: auth.ScopeActIntents,
 }
 
-// KindWriteAuthority is the raw write an action of kind needs: the authority its approvers must
-// hold, and the only authority under which its execution decision may be asked.
-func KindWriteAuthority(kind agentpolicy.Kind) (auth.Authority, bool) {
-	w, ok := kindSource[kind]
-	return w, ok
+// KindWriteAuthorities is what an action of kind needs: the authorities its approvers must hold,
+// and the only ones under which its execution decision may be asked.
+func KindWriteAuthorities(kind agentpolicy.Kind) ([]auth.Authority, bool) {
+	need, ok := kindSource[kind]
+	return need, ok
 }
 
 // ActuationDetail are the figures a gate needs beside the actuation verdict.
@@ -163,12 +165,14 @@ func (m *Manager) AgentExecutionDecision(ctx context.Context, claims *auth.Claim
 	if claims == nil || auth.IsAgentOrigin(claims) {
 		return ExecutionDecision{}, fmt.Errorf("%w: agentExecutionDecision answers only a person's own session", auth.ErrForbidden)
 	}
-	w, ok := kindSource[req.Kind]
+	need, ok := kindSource[req.Kind]
 	if !ok {
 		return ExecutionDecision{Decision: agentpolicy.Decision{Verdict: agentpolicy.VerdictRefuse, Reasons: []string{agentpolicy.ReasonUnknownKind}}}, nil
 	}
-	if !claims.HasAuthority(w) {
-		return ExecutionDecision{}, auth.ErrForbidden
+	for _, w := range need {
+		if !claims.HasAuthority(w) {
+			return ExecutionDecision{}, auth.ErrForbidden
+		}
 	}
 	if req.ProposerPrincipal == "" || req.ProposerClient == "" {
 		return ExecutionDecision{}, errors.New("the proposer's principal and client are required")
@@ -266,7 +270,7 @@ func (m *Manager) AgentExecutionDecision(ctx context.Context, claims *auth.Claim
 			return err
 		}
 		roles := doc.ApproverRoles()
-		if st.EligibleApprovers, err = m.eligibleApprovers(ctx, tenant, roles, w); err != nil {
+		if st.EligibleApprovers, err = m.eligibleApprovers(ctx, tenant, roles, need); err != nil {
 			return err
 		}
 		out.Decision = agentpolicy.Decide(st, preq)
@@ -280,7 +284,7 @@ func (m *Manager) AgentExecutionDecision(ctx context.Context, claims *auth.Claim
 				continue
 			}
 			seen[p] = true
-			ok, err := m.approverStanding(ctx, tenant, p, roles, w)
+			ok, err := m.approverStanding(ctx, tenant, p, roles, need)
 			if err == nil && ok {
 				ok, err = m.approverSessionLive(ctx, tenant, p, records[p], recordErrors[p])
 			}
@@ -442,11 +446,11 @@ func (m *Manager) serviceAccountProposerStanding(ctx context.Context, tenant str
 }
 
 // approverStanding answers whether principal is an approver of tenant NOW: an enabled identity
-// with an active second factor, an enabled and unscoped membership in one of roles, holding the
-// raw write w (directly or through "*"). A superuser counts only through such a membership.
+// with an active second factor, an enabled and unscoped membership in one of roles, holding
+// every raw authority in need (directly or through "*"). A superuser counts only through such a membership.
 // It says nothing about the sign-in an approval was given from: a decision that counts an
 // approval asks approverSessionLive as well.
-func (m *Manager) approverStanding(ctx context.Context, tenant, principal string, roles []string, w auth.Authority) (bool, error) {
+func (m *Manager) approverStanding(ctx context.Context, tenant, principal string, roles []string, need []auth.Authority) (bool, error) {
 	if len(roles) == 0 {
 		return false, nil
 	}
@@ -473,8 +477,7 @@ func (m *Manager) approverStanding(ctx context.Context, tenant, principal string
 	if !inRole {
 		return false, nil
 	}
-	held := mem.TenantAuthorities()
-	if !slices.Contains(held, string(w)) && !slices.Contains(held, string(auth.AuthorityAll)) {
+	if !holdsAll(mem.TenantAuthorities(), need) {
 		return false, nil
 	}
 	ok, err := m.iam.ApproverCandidates(ctx, []uint{id.ID})

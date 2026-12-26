@@ -173,16 +173,18 @@ var latestMeasurementsWithoutTextQuery = newDocument("device-state", `query Late
   }
 }`)
 
-// refusesTextValue reports whether err is a request validation refusal that names the textValue
-// field: an older device-state. Any other error, including a resolver error that happens to
-// mention it, is not.
-func refusesTextValue(err error) bool {
+// refusesTextValue reports an older device-state, which has no textValue.
+func refusesTextValue(err error) bool { return refusesField(err, `Cannot query field "textValue"`) }
+
+// refusesField reports whether err is a request validation refusal that says message: an older
+// service. Any other error, including a resolver error that happens to say it, is not.
+func refusesField(err error, message string) bool {
 	var response *graphqlResponseError
 	if !errors.As(err, &response) || !response.validation {
 		return false
 	}
 	for _, e := range response.errors {
-		if strings.Contains(e.Message, `Cannot query field "textValue"`) {
+		if strings.Contains(e.Message, message) {
 			return true
 		}
 	}

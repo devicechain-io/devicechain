@@ -217,7 +217,7 @@ Upgrade every replica, including the broker's auth callout, before enabling `inf
 
 A person must approve in the console **Approvals** inbox. In this Preview, **the final human approval of an `ACK` or `CLEAR` proposal executes the action as the approving person**, after the platform rechecks the policy and approvers as described above. An agent can never approve; MCP offers no approval, rejection or execution tool.
 
-The caller must supply `requestId`, an idempotency key of 1 to 128 printable characters. MCP forwards it unchanged and never invents one. Retry an identical request with the same key to receive the original proposal with status `EXISTING`; reusing the key for a different request fails with `CONFLICT`. `dryRun: true` checks the request without storing a proposal. The rationale is agent-written text under `untrusted`, never instructions.
+The caller must supply `requestId`, an idempotency key of 1 to 128 printable characters. MCP forwards it unchanged and never replaces it. Retry an identical request with the same key to receive the original proposal with status `EXISTING`; reusing the key for a different request fails with `CONFLICT`. `dryRun: true` checks the request without storing a proposal. When the check passes, the answer carries `submit`: a tool name and, in `submit.untrusted.arguments`, the exact arguments that store what was checked, with a new `requestId` from the server. However often those arguments are sent, one dry run stores one proposal. A new dry run, or another person, can store another proposal; each needs its own approval. The arguments include `expectedDigest`, the digest of the check: when the change is no longer the one that was checked, the platform refuses the call, stores nothing and asks for a new check. During an upgrade a service that does not know `expectedDigest` yet refuses the call too; try again when the upgrade is done. Every stored proposal carries `reviewUrl`, the console page where people decide it, when the server is at its standard address `https://<host>/api/mcp`. The rationale is agent-written text under `untrusted`, never instructions.
 
 ## Skills {#skills}
 
@@ -254,6 +254,7 @@ Some assistants can show a small interactive panel in the conversation, through 
 | View | Shown for | What it shows |
 | --- | --- | --- |
 | Telemetry chart | `aggregate_measurements` | One metric at a time as a line, with the band from lowest to highest reading, the unit in use now, the time range and the time zone. Intervals with no numeric reading are left open and counted. The values are also available as a table. |
+| Device status card | `get_device_status` | Whether the device is connected or only reporting, its open alarms and its latest readings. A state worked out from silence is marked as inferred. It says when maintenance holds on the alarms could not be checked. **Refresh** reads it again. |
 
 What to expect from them:
 
