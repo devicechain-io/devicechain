@@ -124,6 +124,7 @@ func TestClaimsV20DMRouteOperationPostgres(t *testing.T) {
 	bound := op
 	bound.ActivationProof = second.Proof
 	api.ControlJournal = j.New(nil, api.RDB, j.StageAttributeObservation, nil)
+	closeJournalAtCleanup(t, api.ControlJournal)
 	moved := o.Bind(t, ctx, &bound)
 	require.NoError(t, api.CheckRelease(moved), "a release outlives another tenant's move")
 	full, err := api.ControlReadiness(moved, tenant)

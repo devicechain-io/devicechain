@@ -92,17 +92,18 @@ func TestAgentAdminNeverInActCeiling(t *testing.T) {
 // LITERAL, deliberately not derived from the table it checks.
 func TestActCeilingsAreExact(t *testing.T) {
 	want := map[string][]string{
-		"act:alarms":   {"alarm:propose"},
-		"act:commands": {"command:propose"},
-		"act:rules":    {"rule:propose"},
-		"act:updates":  {"rollout:propose"},
-		"act:annotate": {"annotation:propose"},
+		"act:alarms":       {"alarm:propose"},
+		"act:commands":     {"command:propose"},
+		"act:rules":        {"rule:propose"},
+		"act:updates":      {"rollout:propose"},
+		"act:annotate":     {"annotation:propose"},
+		"act:bulk-changes": {"bulkchange:propose"},
 	}
 	require.Len(t, actScopeCeilings, len(want))
 	for s, w := range want {
 		require.Equal(t, w, actScopeCeilings[s], s)
 	}
-	require.ElementsMatch(t, []string{"act:alarms", "act:commands", "act:rules", "act:updates", "act:annotate"}, ActScopes)
+	require.ElementsMatch(t, []string{"act:alarms", "act:commands", "act:rules", "act:updates", "act:annotate", "act:bulk-changes"}, ActScopes)
 }
 
 // Proposal authorities are derived, never granted: no role and no service-token request may name

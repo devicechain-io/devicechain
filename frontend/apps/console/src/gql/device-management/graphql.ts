@@ -2328,6 +2328,11 @@ export type UnregisteredIntegrationDeviceSearchCriteria = {
  * their stored values. Explicit nulls are refused.
  */
 export type X509RenewalPolicyInput = {
+  /**
+   * Preview. Allow a renewal to change the device's key, when the current key signed for it. The old
+   * certificate is then always retired on first use, whatever retireOnFirstUse says. Defaults to false.
+   */
+  allowKeyChange?: boolean | null | undefined;
   /** Enable or disable in-place certificate renewal. New profiles default to disabled. */
   enabled?: boolean | null | undefined;
   /** Seconds after expiry during which renewal is allowed, from 0 to 604800. Defaults to zero. */
@@ -3670,6 +3675,13 @@ export type ProvisioningProfileByTokenQueryVariables = Exact<{
 
 
 export type ProvisioningProfileByTokenQuery = { provisioningProfilesByToken: Array<{ id: string, token: string, name: string | null, description: string | null, provisionKey: string, strategy: string, credentialType: string, enabled: boolean, expiresAt: string | null, maxDevices: number | null, provisionedDeviceCount: number, secretIssued: boolean, x509RenewalEnabled: boolean, x509RenewalGraceSeconds: number, x509RetireOnFirstUse: boolean, createdAt: string | null, updatedAt: string | null, deviceType: { id: string, token: string, name: string | null }, trustAnchor: { token: string, name: string | null } | null }> };
+
+export type ProvisioningProfileRenewalKeyChangeQueryVariables = Exact<{
+  tokens: Array<string> | string;
+}>;
+
+
+export type ProvisioningProfileRenewalKeyChangeQuery = { provisioningProfilesByToken: Array<{ x509RenewalKeyChange: boolean }> };
 
 export type SetProvisioningProfileRenewalMutationVariables = Exact<{
   token: string;
@@ -6986,6 +6998,13 @@ export const ProvisioningProfileByTokenDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<ProvisioningProfileByTokenQuery, ProvisioningProfileByTokenQueryVariables>;
+export const ProvisioningProfileRenewalKeyChangeDocument = new TypedDocumentString(`
+    query ProvisioningProfileRenewalKeyChange($tokens: [String!]!) {
+  provisioningProfilesByToken(tokens: $tokens) {
+    x509RenewalKeyChange
+  }
+}
+    `) as unknown as TypedDocumentString<ProvisioningProfileRenewalKeyChangeQuery, ProvisioningProfileRenewalKeyChangeQueryVariables>;
 export const SetProvisioningProfileRenewalDocument = new TypedDocumentString(`
     mutation SetProvisioningProfileRenewal($token: String!, $input: X509RenewalPolicyInput!) {
   setProvisioningProfileRenewal(token: $token, input: $input) {

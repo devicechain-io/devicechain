@@ -22,6 +22,10 @@ ALTER SEQUENCE "user-management".iam_tenant_tiers_id_seq OWNED BY "user-manageme
 ALTER SEQUENCE "user-management".iam_tenants_id_seq OWNED BY "user-management".iam_tenants.id;
 ALTER SEQUENCE "user-management".secrets_id_seq OWNED BY "user-management".secrets.id;
 ALTER SEQUENCE "user-management".signing_keys_id_seq OWNED BY "user-management".signing_keys.id;
+ALTER TABLE "user-management".iam_control_activation_requests ENABLE ALWAYS TRIGGER mark_control_policy_epoch;
+ALTER TABLE "user-management".iam_control_admission_policy_revisions ENABLE ALWAYS TRIGGER guard_control_policy_epoch;
+ALTER TABLE "user-management".iam_tenant_vpartition_overrides ENABLE ALWAYS TRIGGER guard_control_placement_override;
+ALTER TABLE "user-management".iam_vpartition_assignments ENABLE ALWAYS TRIGGER guard_control_placement_assignment;
 ALTER TABLE ONLY "user-management".audit_events
  ADD CONSTRAINT audit_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "user-management".audit_events ALTER COLUMN id SET DEFAULT nextval('"user-management".audit_events_id_seq'::regclass);
@@ -36,8 +40,32 @@ ALTER TABLE ONLY "user-management".iam_agent_policy_versions
 ALTER TABLE ONLY "user-management".iam_agent_policy_versions ALTER COLUMN id SET DEFAULT nextval('"user-management".iam_agent_policy_versions_id_seq'::regclass);
 ALTER TABLE ONLY "user-management".iam_control_activation_events
  ADD CONSTRAINT iam_control_activation_events_pkey PRIMARY KEY (tenant_id, epoch, step);
+ALTER TABLE ONLY "user-management".iam_control_activation_receipts
+ ADD CONSTRAINT control_receipt_request FOREIGN KEY (tenant_id, incarnation, epoch, revision, request_id, target) REFERENCES "user-management".iam_control_activation_requests(tenant_id, incarnation, epoch, revision, request_id, target) ON DELETE CASCADE;
+ALTER TABLE ONLY "user-management".iam_control_activation_receipts
+ ADD CONSTRAINT iam_control_activation_receipts_pkey PRIMARY KEY (tenant_id, incarnation, epoch, proof_round, owner, kind, subject);
+ALTER TABLE ONLY "user-management".iam_control_activation_requests
+ ADD CONSTRAINT iam_control_activation_requests_pkey PRIMARY KEY (tenant_id, incarnation, request_id);
+ALTER TABLE ONLY "user-management".iam_control_activation_requests
+ ADD CONSTRAINT ux_control_request_binding UNIQUE (tenant_id, incarnation, epoch, revision, request_id, target);
+ALTER TABLE ONLY "user-management".iam_control_activation_requests
+ ADD CONSTRAINT ux_control_request_epoch UNIQUE (tenant_id, epoch);
+ALTER TABLE ONLY "user-management".iam_control_activation_returns
+ ADD CONSTRAINT iam_control_activation_returns_pkey PRIMARY KEY (tenant_id, incarnation, after_epoch);
+ALTER TABLE ONLY "user-management".iam_control_activation_signing_keys
+ ADD CONSTRAINT iam_control_activation_signing_keys_pkey PRIMARY KEY (key_id);
 ALTER TABLE ONLY "user-management".iam_control_admission_policy_revisions
  ADD CONSTRAINT iam_control_admission_policy_revisions_pkey PRIMARY KEY (tenant_id, revision);
+ALTER TABLE ONLY "user-management".iam_control_delivery_recovery
+ ADD CONSTRAINT iam_control_delivery_recovery_pkey PRIMARY KEY (tenant_id, incarnation, epoch);
+ALTER TABLE ONLY "user-management".iam_control_placement_intervals
+ ADD CONSTRAINT iam_control_placement_intervals_pkey PRIMARY KEY (tenant_id, incarnation, first_epoch);
+ALTER TABLE ONLY "user-management".iam_control_policy_epoch_version
+ ADD CONSTRAINT iam_control_policy_epoch_version_pkey PRIMARY KEY (singleton);
+ALTER TABLE ONLY "user-management".iam_control_return_confirmations
+ ADD CONSTRAINT iam_control_return_confirmations_pkey PRIMARY KEY (tenant_id, incarnation, request_id, claim_generation);
+ALTER TABLE ONLY "user-management".iam_control_shadow_receipts
+ ADD CONSTRAINT iam_control_shadow_receipts_pkey PRIMARY KEY (tenant_id, incarnation, request_id);
 ALTER TABLE ONLY "user-management".iam_identities
  ADD CONSTRAINT iam_identities_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "user-management".iam_identities ALTER COLUMN id SET DEFAULT nextval('"user-management".iam_identities_id_seq'::regclass);
@@ -143,6 +171,8 @@ ALTER TABLE ONLY "user-management".iam_tenant_purges ALTER COLUMN id SET DEFAULT
 ALTER TABLE ONLY "user-management".iam_tenant_tiers
  ADD CONSTRAINT iam_tenant_tiers_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "user-management".iam_tenant_tiers ALTER COLUMN id SET DEFAULT nextval('"user-management".iam_tenant_tiers_id_seq'::regclass);
+ALTER TABLE ONLY "user-management".iam_tenant_token_reservations
+ ADD CONSTRAINT iam_tenant_token_reservations_pkey PRIMARY KEY (token);
 ALTER TABLE ONLY "user-management".iam_tenant_vpartition_overrides
  ADD CONSTRAINT iam_tenant_vpartition_overrides_pkey PRIMARY KEY (tenant_token);
 ALTER TABLE ONLY "user-management".iam_tenants
@@ -164,6 +194,182 @@ ALTER TABLE ONLY "user-management".system_settings
  ADD CONSTRAINT system_settings_pkey PRIMARY KEY (key);
 ALTER TABLE ONLY "user-management".user_management_migrations
  ADD CONSTRAINT user_management_migrations_pkey PRIMARY KEY (id);
+CREATE FUNCTION "user-management".guard_control_placement_assignment() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ next bigint;
+ vp integer;
+BEGIN
+ IF TG_OP = 'UPDATE' AND OLD.vpartition = NEW.vpartition AND OLD.shard_group = NEW.shard_group THEN
+ RETURN NEW;
+ END IF;
+ IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+ RAISE EXCEPTION 'placement changes need READ COMMITTED transactions, this one is %',
+ upper(current_setting('transaction_isolation'))
+ USING ERRCODE = '55006', HINT = 'Reset default_transaction_isolation to read committed, then retry the change.';
+ END IF;
+ BEGIN
+ SELECT generation + 1 INTO next FROM "user-management".iam_partition_config WHERE id = 1 FOR UPDATE NOWAIT;
+ EXCEPTION WHEN lock_not_available THEN
+ RAISE EXCEPTION 'placement changes must lock iam_partition_config before the route they change'
+ USING ERRCODE = '55006', HINT = 'Lock the config row FOR UPDATE, change the route, then bump its generation, in one transaction.';
+ END;
+ FOREACH vp IN ARRAY ARRAY[OLD.vpartition, CASE WHEN TG_OP = 'UPDATE' THEN NEW.vpartition END] LOOP
+ CONTINUE WHEN vp IS NULL;
+ IF EXISTS (SELECT FROM "user-management".iam_control_placement_intervals
+ WHERE vpartition = vp AND broken_generation IS NULL AND protected) THEN
+ RAISE EXCEPTION 'vpartition % is held by a control activation and cannot move', vp USING ERRCODE = '55006';
+ END IF;
+ UPDATE "user-management".iam_control_placement_intervals SET broken_generation = next
+ WHERE vpartition = vp AND broken_generation IS NULL;
+ END LOOP;
+ IF TG_OP = 'DELETE' THEN
+ RETURN OLD;
+ END IF;
+ RETURN NEW;
+END;
+$$;
+CREATE FUNCTION "user-management".guard_control_placement_override() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ next bigint;
+ who text;
+BEGIN
+ IF TG_OP = 'UPDATE' AND OLD.tenant_token = NEW.tenant_token AND OLD.vpartition = NEW.vpartition THEN
+ RETURN NEW;
+ END IF;
+ IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+ RAISE EXCEPTION 'placement changes need READ COMMITTED transactions, this one is %',
+ upper(current_setting('transaction_isolation'))
+ USING ERRCODE = '55006', HINT = 'Reset default_transaction_isolation to read committed, then retry the change.';
+ END IF;
+ BEGIN
+ SELECT generation + 1 INTO next FROM "user-management".iam_partition_config WHERE id = 1 FOR UPDATE NOWAIT;
+ EXCEPTION WHEN lock_not_available THEN
+ RAISE EXCEPTION 'placement changes must lock iam_partition_config before the route they change'
+ USING ERRCODE = '55006', HINT = 'Lock the config row FOR UPDATE, change the route, then bump its generation, in one transaction.';
+ END;
+ FOREACH who IN ARRAY ARRAY[CASE WHEN TG_OP <> 'INSERT' THEN OLD.tenant_token END, CASE WHEN TG_OP <> 'DELETE' THEN NEW.tenant_token END] LOOP
+ CONTINUE WHEN who IS NULL;
+ IF EXISTS (SELECT FROM "user-management".iam_control_placement_intervals
+ WHERE tenant_id = who AND broken_generation IS NULL AND protected)
+ AND EXISTS (SELECT FROM "user-management".iam_tenants WHERE token = who AND purge_state = 'active') THEN
+ RAISE EXCEPTION 'tenant % is held by a control activation and cannot move', who USING ERRCODE = '55006';
+ END IF;
+ UPDATE "user-management".iam_control_placement_intervals SET broken_generation = next, protected = false
+ WHERE tenant_id = who AND broken_generation IS NULL;
+ END LOOP;
+ IF TG_OP = 'DELETE' THEN
+ RETURN OLD;
+ END IF;
+ RETURN NEW;
+END;
+$$;
+CREATE FUNCTION "user-management".guard_control_policy_epoch() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+ BEGIN
+ INSERT INTO "user-management".iam_control_policy_epoch_version VALUES (true)
+ ON CONFLICT (singleton) DO NOTHING;
+ IF FOUND THEN
+ -- Roll back just the probe now, releasing its unique key.
+ RAISE SQLSTATE 'ZP001';
+ END IF;
+ EXCEPTION WHEN SQLSTATE 'ZP001' THEN NULL;
+ END;
+ END IF;
+ IF EXISTS (
+ SELECT FROM "user-management".iam_control_activation_requests r
+ WHERE r.finished_at IS NULL AND (NEW.tenant_id = '' OR r.tenant_id = NEW.tenant_id)
+ AND NOT (
+ r.tenant_id = NEW.tenant_id AND r.phase = 'QUIESCE'
+ AND r.target = NEW.requested AND r.expected_revision = NEW.revision - 1
+ AND r.actor = NEW.actor AND r.reason = NEW.reason
+ AND EXISTS (
+ SELECT FROM "user-management".iam_control_activation_events e
+ WHERE e.tenant_id = r.tenant_id AND e.incarnation = r.incarnation
+ AND e.epoch = r.epoch AND e.revision = r.revision AND e.step = 'COMMIT'
+ AND EXISTS (
+ SELECT FROM pg_locks WHERE locktype = 'transactionid'
+ AND transactionid = e.xmin AND pid = pg_backend_pid()
+ AND mode = 'ExclusiveLock' AND granted
+ )
+ )
+ )
+ ) THEN
+ RAISE EXCEPTION 'control policy is fenced by an open activation' USING ERRCODE = '23514';
+ END IF;
+ RETURN NEW;
+END;
+$$;
+CREATE FUNCTION "user-management".guard_tenant_purge_epoch() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ IF NEW.purge_epoch IS NULL OR NEW.purge_epoch <= (
+ SELECT max(epoch) FROM "user-management".iam_tenant_purges WHERE token = NEW.token
+ ) THEN
+ RAISE EXCEPTION 'tenant purge epoch must advance' USING ERRCODE = '23514';
+ END IF;
+ RETURN NEW;
+END;
+$$;
+CREATE FUNCTION "user-management".guard_tenant_token() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE folded text;
+ allocated boolean;
+BEGIN
+ IF TG_OP = 'UPDATE' AND OLD.token IS NOT DISTINCT FROM NEW.token THEN
+ RETURN NEW;
+ ELSIF TG_TABLE_NAME IN ('iam_tenant_purges', 'iam_tenant_token_reservations') THEN
+ RAISE EXCEPTION 'tenant token history must be retained';
+ ELSIF TG_OP = 'DELETE' AND OLD.purge_state = 'purging'
+ AND EXISTS (SELECT FROM "user-management".iam_tenant_purges
+ WHERE token = OLD.token AND epoch = OLD.purge_epoch AND completed_at IS NOT NULL) THEN
+ RETURN OLD;
+ ELSIF TG_OP <> 'INSERT' THEN
+ RAISE EXCEPTION 'tenant tokens must be retained';
+ END IF;
+ folded := lower(NEW.token COLLATE "C");
+ INSERT INTO "user-management".iam_tenant_token_reservations (token)
+ VALUES (folded) ON CONFLICT DO NOTHING;
+ allocated := FOUND;
+ -- Lock the exact live row and let its ordinary unique index answer a retry.
+ PERFORM FROM "user-management".iam_tenants
+ WHERE token = NEW.token AND purge_state IS DISTINCT FROM 'purging' FOR SHARE;
+ IF FOUND THEN
+ RETURN NEW;
+ END IF;
+ IF NOT EXISTS (SELECT FROM "user-management".iam_tenant_purges WHERE lower(token COLLATE "C") = folded)
+ AND NOT EXISTS (SELECT FROM "user-management".purged_tenants WHERE lower(token COLLATE "C") = folded)
+ AND NOT EXISTS (SELECT FROM "user-management".iam_tenants
+ WHERE lower(token COLLATE "C") = folded AND purge_state = 'purging') THEN
+ IF EXISTS (SELECT FROM "user-management".iam_tenants WHERE lower(token COLLATE "C") = folded) THEN
+ RAISE EXCEPTION 'A tenant uses this token with different capitalization. Choose another token.';
+ END IF;
+ IF allocated THEN
+ RETURN NEW;
+ END IF;
+ END IF;
+ RAISE EXCEPTION 'This token was used by a deleted tenant. Choose another token for the new tenant. The display name can stay the same.' USING ERRCODE = 'PT001';
+END;
+$$;
+CREATE FUNCTION "user-management".mark_control_policy_epoch() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ IF NEW.finished_at IS NULL AND (TG_OP = 'INSERT' OR OLD.finished_at IS NOT NULL OR OLD.tenant_id <> NEW.tenant_id) THEN
+ INSERT INTO "user-management".iam_control_policy_epoch_version VALUES (true)
+ ON CONFLICT (singleton) DO UPDATE SET singleton = true;
+ END IF;
+ RETURN NEW;
+END;
+$$;
 CREATE FUNCTION "user-management".preserve_tier_fleet_limits() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -187,6 +393,13 @@ BEGIN
  RETURN NEW;
 END;
 $$;
+CREATE FUNCTION "user-management".refuse_control_signer_key_removal() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+ BEGIN
+ RAISE EXCEPTION 'activation verification keys are retained' USING ERRCODE = '23514';
+ END;
+ $$;
 CREATE INDEX "idx_user-management_secrets_deleted_at" ON "user-management".secrets USING btree (deleted_at);
 CREATE INDEX "idx_user-management_secrets_name" ON "user-management".secrets USING btree (name);
 CREATE INDEX "idx_user-management_secrets_scope" ON "user-management".secrets USING btree (scope);
@@ -214,6 +427,8 @@ CREATE INDEX idx_iam_tenant_tiers_deleted_at ON "user-management".iam_tenant_tie
 CREATE INDEX idx_iam_tenants_deleted_at ON "user-management".iam_tenants USING btree (deleted_at);
 CREATE INDEX idx_iam_tenants_purge_state ON "user-management".iam_tenants USING btree (purge_state);
 CREATE INDEX idx_iam_tenants_tier_id ON "user-management".iam_tenants USING btree (tier_id);
+CREATE INDEX ix_control_interval_vpartition ON "user-management".iam_control_placement_intervals USING btree (vpartition) WHERE (broken_generation IS NULL);
+CREATE INDEX ix_control_request_resume ON "user-management".iam_control_activation_requests USING btree (lease_until NULLS FIRST, updated_at, tenant_id) WHERE (finished_at IS NULL);
 CREATE SCHEMA "user-management";
 CREATE SEQUENCE "user-management".audit_events_id_seq
  START WITH 1
@@ -435,6 +650,125 @@ CREATE TABLE "user-management".iam_control_activation_events (
  CONSTRAINT control_revision_positive CHECK ((revision > 0)),
  CONSTRAINT control_step_known CHECK ((step = ANY (ARRAY['PREPARE'::text, 'QUIESCE'::text, 'COMMIT'::text, 'device-management'::text, 'command-delivery'::text])))
 );
+CREATE TABLE "user-management".iam_control_activation_receipts (
+ tenant_id character varying(128) NOT NULL,
+ incarnation bigint NOT NULL,
+ placement_group integer NOT NULL,
+ placement_epoch bigint NOT NULL,
+ epoch bigint NOT NULL,
+ revision bigint NOT NULL,
+ request_id character varying(128) NOT NULL,
+ target character varying(16) NOT NULL,
+ proof_round bigint NOT NULL,
+ owner character varying(32) NOT NULL,
+ subject character varying(128) NOT NULL,
+ kind character varying(32) NOT NULL,
+ erasure_epoch bigint,
+ census_hash bytea NOT NULL,
+ evidence_hash bytea NOT NULL,
+ evidence bytea NOT NULL,
+ observed_at timestamp with time zone NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ valid_until timestamp with time zone,
+ CONSTRAINT control_receipt_erasure CHECK ((((owner)::text = 'user-management'::text) = (erasure_epoch IS NULL))),
+ CONSTRAINT control_receipt_producer CHECK (((((owner)::text = 'user-management'::text) AND ((kind)::text = ANY ((ARRAY['CENSUS'::character varying, 'RELEASE'::character varying, 'ABORT'::character varying])::text[]))) OR (((owner)::text = 'device-management'::text) AND ((kind)::text = ANY ((ARRAY['STAGED'::character varying, 'WRITERS_IDLE'::character varying, 'ACK'::character varying, 'RELEASED'::character varying, 'ABORTED'::character varying])::text[]))) OR (((owner)::text = 'command-delivery'::text) AND ((kind)::text = ANY ((ARRAY['STAGED'::character varying, 'WRITERS_IDLE'::character varying, 'GRANTS_CLEAR'::character varying, 'HANDOFFS_CLEAR'::character varying, 'ACK'::character varying, 'RELEASED'::character varying, 'ABORTED'::character varying])::text[]))) OR (((owner)::text = 'update-management'::text) AND ((kind)::text = ANY ((ARRAY['STAGED'::character varying, 'ISSUER_IDLE'::character varying, 'GRANTS_CLEAR'::character varying, 'RELEASED'::character varying])::text[]))))),
+ CONSTRAINT control_receipt_subject CHECK ((((kind)::text = ANY ((ARRAY['ISSUER_IDLE'::character varying, 'HANDOFFS_CLEAR'::character varying])::text[])) = ((subject)::text <> 'store'::text))),
+ CONSTRAINT iam_control_activation_receipts_census_hash_check CHECK ((octet_length(census_hash) = 32)),
+ CONSTRAINT iam_control_activation_receipts_check CHECK ((isfinite(valid_until) AND (valid_until > observed_at))),
+ CONSTRAINT iam_control_activation_receipts_created_at_check CHECK (isfinite(created_at)),
+ CONSTRAINT iam_control_activation_receipts_epoch_check CHECK ((epoch > 0)),
+ CONSTRAINT iam_control_activation_receipts_erasure_epoch_check CHECK ((erasure_epoch >= 0)),
+ CONSTRAINT iam_control_activation_receipts_evidence_check CHECK (((octet_length(evidence) >= 1) AND (octet_length(evidence) <= 65536))),
+ CONSTRAINT iam_control_activation_receipts_evidence_hash_check CHECK ((octet_length(evidence_hash) = 32)),
+ CONSTRAINT iam_control_activation_receipts_incarnation_check CHECK ((incarnation > 0)),
+ CONSTRAINT iam_control_activation_receipts_observed_at_check CHECK (isfinite(observed_at)),
+ CONSTRAINT iam_control_activation_receipts_owner_check CHECK (((owner)::text = ANY ((ARRAY['user-management'::character varying, 'device-management'::character varying, 'command-delivery'::character varying, 'update-management'::character varying])::text[]))),
+ CONSTRAINT iam_control_activation_receipts_placement_epoch_check CHECK ((placement_epoch >= 0)),
+ CONSTRAINT iam_control_activation_receipts_placement_group_check CHECK ((placement_group >= 0)),
+ CONSTRAINT iam_control_activation_receipts_proof_round_check CHECK ((proof_round > 0)),
+ CONSTRAINT iam_control_activation_receipts_request_id_check CHECK ((length(btrim((request_id)::text)) > 0)),
+ CONSTRAINT iam_control_activation_receipts_revision_check CHECK ((revision > 0)),
+ CONSTRAINT iam_control_activation_receipts_subject_check CHECK (((subject)::text <> ''::text)),
+ CONSTRAINT iam_control_activation_receipts_target_check CHECK (((target)::text = ANY ((ARRAY['SHADOW'::character varying, 'ENFORCE'::character varying])::text[]))),
+ CONSTRAINT iam_control_activation_receipts_tenant_id_check CHECK (((tenant_id)::text <> ''::text))
+);
+CREATE TABLE "user-management".iam_control_activation_requests (
+ tenant_id character varying(128) NOT NULL,
+ incarnation bigint NOT NULL,
+ placement_group integer NOT NULL,
+ placement_epoch bigint NOT NULL,
+ epoch bigint NOT NULL,
+ revision bigint NOT NULL,
+ request_id character varying(128) NOT NULL,
+ target character varying(16) NOT NULL,
+ expected_revision bigint NOT NULL,
+ expected_effective_revision bigint NOT NULL,
+ request_hash bytea NOT NULL,
+ actor character varying(256) NOT NULL,
+ reason character varying(1024) NOT NULL,
+ phase character varying(16) NOT NULL,
+ proof_round bigint NOT NULL,
+ lease_owner character varying(128),
+ lease_until timestamp with time zone,
+ lease_generation bigint NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ updated_at timestamp with time zone NOT NULL,
+ finished_at timestamp with time zone,
+ CONSTRAINT control_request_expected CHECK ((expected_effective_revision >= expected_revision)),
+ CONSTRAINT control_request_finished CHECK ((finished_at >= created_at)),
+ CONSTRAINT control_request_lease CHECK (((lease_owner IS NULL) = (lease_until IS NULL))),
+ CONSTRAINT control_request_revision CHECK ((revision > expected_effective_revision)),
+ CONSTRAINT control_request_terminal CHECK ((((phase)::text = ANY ((ARRAY['COMPLETE'::character varying, 'ABORTED'::character varying])::text[])) = (finished_at IS NOT NULL))),
+ CONSTRAINT control_request_unleased CHECK (((finished_at IS NULL) OR (lease_owner IS NULL))),
+ CONSTRAINT control_request_updated CHECK ((updated_at >= created_at)),
+ CONSTRAINT iam_control_activation_requests_actor_check CHECK ((length(btrim((actor)::text)) > 0)),
+ CONSTRAINT iam_control_activation_requests_created_at_check CHECK (isfinite(created_at)),
+ CONSTRAINT iam_control_activation_requests_epoch_check CHECK ((epoch > 0)),
+ CONSTRAINT iam_control_activation_requests_expected_revision_check CHECK ((expected_revision >= 0)),
+ CONSTRAINT iam_control_activation_requests_finished_at_check CHECK (isfinite(finished_at)),
+ CONSTRAINT iam_control_activation_requests_incarnation_check CHECK ((incarnation > 0)),
+ CONSTRAINT iam_control_activation_requests_lease_generation_check CHECK ((lease_generation >= 0)),
+ CONSTRAINT iam_control_activation_requests_lease_owner_check CHECK ((length(btrim((lease_owner)::text)) > 0)),
+ CONSTRAINT iam_control_activation_requests_lease_until_check CHECK (isfinite(lease_until)),
+ CONSTRAINT iam_control_activation_requests_phase_check CHECK (((phase)::text = ANY ((ARRAY['PREPARE'::character varying, 'DRAIN'::character varying, 'QUIESCE'::character varying, 'COMMIT'::character varying, 'ACK'::character varying, 'RELEASE'::character varying, 'COMPLETE'::character varying, 'ABORTED'::character varying])::text[]))),
+ CONSTRAINT iam_control_activation_requests_placement_epoch_check CHECK ((placement_epoch >= 0)),
+ CONSTRAINT iam_control_activation_requests_placement_group_check CHECK ((placement_group >= 0)),
+ CONSTRAINT iam_control_activation_requests_proof_round_check CHECK ((proof_round > 0)),
+ CONSTRAINT iam_control_activation_requests_reason_check CHECK ((length(btrim((reason)::text)) > 0)),
+ CONSTRAINT iam_control_activation_requests_request_hash_check CHECK ((octet_length(request_hash) = 32)),
+ CONSTRAINT iam_control_activation_requests_request_id_check CHECK ((length(btrim((request_id)::text)) > 0)),
+ CONSTRAINT iam_control_activation_requests_revision_check CHECK ((revision > 0)),
+ CONSTRAINT iam_control_activation_requests_target_check CHECK (((target)::text = ANY ((ARRAY['SHADOW'::character varying, 'ENFORCE'::character varying])::text[]))),
+ CONSTRAINT iam_control_activation_requests_tenant_id_check CHECK (((tenant_id)::text <> ''::text)),
+ CONSTRAINT iam_control_activation_requests_updated_at_check CHECK (isfinite(updated_at))
+);
+CREATE TABLE "user-management".iam_control_activation_returns (
+ tenant_id character varying(128) NOT NULL,
+ incarnation bigint NOT NULL,
+ after_epoch bigint NOT NULL,
+ request_id character varying(128) NOT NULL,
+ request_hash bytea NOT NULL,
+ actor character varying(256) NOT NULL,
+ reason character varying(1024) NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ CONSTRAINT iam_control_activation_returns_actor_check CHECK ((length(btrim((actor)::text)) > 0)),
+ CONSTRAINT iam_control_activation_returns_after_epoch_check CHECK ((after_epoch > 0)),
+ CONSTRAINT iam_control_activation_returns_created_at_check CHECK (isfinite(created_at)),
+ CONSTRAINT iam_control_activation_returns_incarnation_check CHECK ((incarnation > 0)),
+ CONSTRAINT iam_control_activation_returns_reason_check CHECK ((length(btrim((reason)::text)) > 0)),
+ CONSTRAINT iam_control_activation_returns_request_hash_check CHECK ((octet_length(request_hash) = 32)),
+ CONSTRAINT iam_control_activation_returns_request_id_check CHECK ((length(btrim((request_id)::text)) > 0)),
+ CONSTRAINT iam_control_activation_returns_tenant_id_check CHECK (((tenant_id)::text <> ''::text))
+);
+CREATE TABLE "user-management".iam_control_activation_signing_keys (
+ key_id character varying(64) NOT NULL,
+ public_key bytea NOT NULL,
+ active boolean NOT NULL,
+ tenant_id character varying(128),
+ CONSTRAINT control_signer_instance_scope CHECK ((tenant_id IS NULL)),
+ CONSTRAINT control_signer_kid_length CHECK ((length((key_id)::text) = 64)),
+ CONSTRAINT control_signer_public_length CHECK ((length(public_key) = 32))
+);
 CREATE TABLE "user-management".iam_control_admission_policy_revisions (
  tenant_id character varying(128) NOT NULL,
  revision bigint NOT NULL,
@@ -442,8 +776,99 @@ CREATE TABLE "user-management".iam_control_admission_policy_revisions (
  actor character varying(256) NOT NULL,
  reason character varying(1024) NOT NULL,
  created_at timestamp with time zone NOT NULL,
- CONSTRAINT iam_control_admission_policy_revisions_requested_check CHECK (((requested)::text = ANY ((ARRAY['INHERIT'::character varying, 'SHADOW'::character varying])::text[]))),
+ CONSTRAINT iam_control_admission_policy_revisions_requested_check CHECK (((((tenant_id)::text = ''::text) AND ((requested)::text = 'SHADOW'::text)) OR (((tenant_id)::text <> ''::text) AND ((requested)::text = ANY ((ARRAY['INHERIT'::character varying, 'SHADOW'::character varying, 'ENFORCE'::character varying])::text[]))))),
  CONSTRAINT iam_control_admission_policy_revisions_revision_check CHECK ((revision > 0))
+);
+CREATE TABLE "user-management".iam_control_delivery_recovery (
+ tenant_id character varying(128) NOT NULL,
+ incarnation bigint NOT NULL,
+ epoch bigint NOT NULL,
+ request_id character varying(128) NOT NULL,
+ target character varying(16) NOT NULL,
+ revision bigint NOT NULL,
+ placement_group integer NOT NULL,
+ placement_epoch bigint NOT NULL,
+ proof_round bigint NOT NULL,
+ census_hash bytea NOT NULL,
+ device_floor bigint NOT NULL,
+ command_floor bigint NOT NULL,
+ reason character varying(32) NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ device_hold_ack bytea,
+ command_hold_ack bytea,
+ CONSTRAINT iam_control_delivery_recovery_census_hash_check CHECK ((octet_length(census_hash) = 32)),
+ CONSTRAINT iam_control_delivery_recovery_command_floor_check CHECK ((command_floor >= 0)),
+ CONSTRAINT iam_control_delivery_recovery_command_hold_ack_check CHECK (((octet_length(command_hold_ack) >= 1) AND (octet_length(command_hold_ack) <= 65536))),
+ CONSTRAINT iam_control_delivery_recovery_created_at_check CHECK (isfinite(created_at)),
+ CONSTRAINT iam_control_delivery_recovery_device_floor_check CHECK ((device_floor >= 0)),
+ CONSTRAINT iam_control_delivery_recovery_device_hold_ack_check CHECK (((octet_length(device_hold_ack) >= 1) AND (octet_length(device_hold_ack) <= 65536))),
+ CONSTRAINT iam_control_delivery_recovery_epoch_check CHECK ((epoch > 0)),
+ CONSTRAINT iam_control_delivery_recovery_incarnation_check CHECK ((incarnation > 0)),
+ CONSTRAINT iam_control_delivery_recovery_placement_epoch_check CHECK ((placement_epoch >= 0)),
+ CONSTRAINT iam_control_delivery_recovery_placement_group_check CHECK ((placement_group >= 0)),
+ CONSTRAINT iam_control_delivery_recovery_proof_round_check CHECK ((proof_round > 0)),
+ CONSTRAINT iam_control_delivery_recovery_reason_check CHECK (((reason)::text = ANY ((ARRAY['PARTICIPATION_LOST'::character varying, 'EXCLUSION_LOST'::character varying])::text[]))),
+ CONSTRAINT iam_control_delivery_recovery_request_id_check CHECK ((length(btrim((request_id)::text)) > 0)),
+ CONSTRAINT iam_control_delivery_recovery_revision_check CHECK ((revision > 0)),
+ CONSTRAINT iam_control_delivery_recovery_target_check CHECK (((target)::text = 'ENFORCE'::text)),
+ CONSTRAINT iam_control_delivery_recovery_tenant_id_check CHECK (((tenant_id)::text <> ''::text))
+);
+CREATE TABLE "user-management".iam_control_placement_intervals (
+ tenant_id character varying(128) NOT NULL,
+ incarnation bigint NOT NULL,
+ first_epoch bigint NOT NULL,
+ vpartition integer NOT NULL,
+ shard_group integer NOT NULL,
+ from_generation bigint NOT NULL,
+ broken_generation bigint,
+ protected boolean DEFAULT true NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ CONSTRAINT control_interval_closed_unprotected CHECK (((broken_generation IS NULL) OR (NOT protected))),
+ CONSTRAINT iam_control_placement_intervals_check CHECK ((broken_generation > from_generation)),
+ CONSTRAINT iam_control_placement_intervals_first_epoch_check CHECK ((first_epoch > 0)),
+ CONSTRAINT iam_control_placement_intervals_from_generation_check CHECK ((from_generation >= 0)),
+ CONSTRAINT iam_control_placement_intervals_incarnation_check CHECK ((incarnation > 0)),
+ CONSTRAINT iam_control_placement_intervals_shard_group_check CHECK ((shard_group >= 0)),
+ CONSTRAINT iam_control_placement_intervals_tenant_id_check CHECK (((tenant_id)::text <> ''::text)),
+ CONSTRAINT iam_control_placement_intervals_vpartition_check CHECK ((vpartition >= 0))
+);
+CREATE TABLE "user-management".iam_control_policy_epoch_version (
+ singleton boolean NOT NULL,
+ tenant_id character varying(128),
+ CONSTRAINT iam_control_policy_epoch_version_singleton_check CHECK (singleton),
+ CONSTRAINT iam_control_policy_epoch_version_tenant_id_check CHECK ((tenant_id IS NULL))
+);
+CREATE TABLE "user-management".iam_control_return_confirmations (
+ tenant_id character varying(128) NOT NULL,
+ incarnation bigint NOT NULL,
+ request_id character varying(128) NOT NULL,
+ claim_generation bigint NOT NULL,
+ epoch bigint NOT NULL,
+ actor character varying(256) NOT NULL,
+ reason character varying(1024) NOT NULL,
+ incident character varying(256) NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ CONSTRAINT iam_control_return_confirmations_actor_check CHECK (((actor)::text <> ''::text)),
+ CONSTRAINT iam_control_return_confirmations_claim_generation_check CHECK ((claim_generation >= 0)),
+ CONSTRAINT iam_control_return_confirmations_created_at_check CHECK (isfinite(created_at)),
+ CONSTRAINT iam_control_return_confirmations_epoch_check CHECK ((epoch > 0)),
+ CONSTRAINT iam_control_return_confirmations_incarnation_check CHECK ((incarnation > 0)),
+ CONSTRAINT iam_control_return_confirmations_incident_check CHECK ((length(btrim((incident)::text)) > 0)),
+ CONSTRAINT iam_control_return_confirmations_reason_check CHECK ((length(btrim((reason)::text)) > 0)),
+ CONSTRAINT iam_control_return_confirmations_request_id_check CHECK ((length(btrim((request_id)::text)) > 0)),
+ CONSTRAINT iam_control_return_confirmations_tenant_id_check CHECK (((tenant_id)::text <> ''::text))
+);
+CREATE TABLE "user-management".iam_control_shadow_receipts (
+ tenant_id character varying(128) NOT NULL,
+ incarnation bigint NOT NULL,
+ request_id character varying(128) NOT NULL,
+ request_hash bytea NOT NULL,
+ revision bigint NOT NULL,
+ CONSTRAINT iam_control_shadow_receipts_incarnation_check CHECK ((incarnation > 0)),
+ CONSTRAINT iam_control_shadow_receipts_request_hash_check CHECK ((octet_length(request_hash) = 32)),
+ CONSTRAINT iam_control_shadow_receipts_request_id_check CHECK ((length(btrim((request_id)::text)) > 0)),
+ CONSTRAINT iam_control_shadow_receipts_revision_check CHECK ((revision > 0)),
+ CONSTRAINT iam_control_shadow_receipts_tenant_id_check CHECK (((tenant_id)::text <> ''::text))
 );
 CREATE TABLE "user-management".iam_identities (
  id bigint NOT NULL,
@@ -676,6 +1101,11 @@ CREATE TABLE "user-management".iam_tenant_tiers (
  color character varying(32),
  revision bigint DEFAULT 1 NOT NULL
 );
+CREATE TABLE "user-management".iam_tenant_token_reservations (
+ token character varying NOT NULL COLLATE pg_catalog."C",
+ tenant_id character varying,
+ CONSTRAINT iam_tenant_token_reservations_tenant_id_check CHECK ((tenant_id IS NULL))
+);
 CREATE TABLE "user-management".iam_tenant_vpartition_overrides (
  tenant_token character varying(128) NOT NULL,
  created_at timestamp with time zone,
@@ -725,7 +1155,9 @@ CREATE TABLE "user-management".iam_tenants (
  provisioning_registrations_per_second numeric,
  provisioning_burst bigint,
  mfa_required boolean DEFAULT false NOT NULL,
- revision bigint DEFAULT 1 NOT NULL
+ revision bigint DEFAULT 1 NOT NULL,
+ control_creation_pending boolean,
+ CONSTRAINT chk_iam_tenants_creation_restricted CHECK (((NOT control_creation_pending) OR (NOT enabled)))
 );
 CREATE TABLE "user-management".iam_vpartition_assignments (
  vpartition bigint NOT NULL,
@@ -773,7 +1205,17 @@ CREATE TABLE "user-management".system_settings (
 CREATE TABLE "user-management".user_management_migrations (
  id character varying(255) NOT NULL
 );
+CREATE TRIGGER guard_control_placement_assignment AFTER DELETE OR UPDATE ON "user-management".iam_vpartition_assignments FOR EACH ROW EXECUTE FUNCTION "user-management".guard_control_placement_assignment();
+CREATE TRIGGER guard_control_placement_override AFTER INSERT OR DELETE OR UPDATE ON "user-management".iam_tenant_vpartition_overrides FOR EACH ROW EXECUTE FUNCTION "user-management".guard_control_placement_override();
+CREATE TRIGGER guard_control_policy_epoch BEFORE INSERT ON "user-management".iam_control_admission_policy_revisions FOR EACH ROW EXECUTE FUNCTION "user-management".guard_control_policy_epoch();
+CREATE TRIGGER guard_tenant_purge_epoch BEFORE UPDATE ON "user-management".iam_tenants FOR EACH ROW WHEN ((((new.purge_state)::text = 'purging'::text) AND ((old.purge_state)::text IS DISTINCT FROM (new.purge_state)::text))) EXECUTE FUNCTION "user-management".guard_tenant_purge_epoch();
+CREATE TRIGGER guard_tenant_token BEFORE INSERT OR DELETE OR UPDATE OF token ON "user-management".iam_tenants FOR EACH ROW EXECUTE FUNCTION "user-management".guard_tenant_token();
+CREATE TRIGGER mark_control_policy_epoch AFTER INSERT OR UPDATE ON "user-management".iam_control_activation_requests FOR EACH ROW EXECUTE FUNCTION "user-management".mark_control_policy_epoch();
 CREATE TRIGGER preserve_tier_fleet_limits BEFORE UPDATE OF config ON "user-management".iam_tenant_tiers FOR EACH ROW WHEN (((new.revision = old.revision) AND (new.config IS DISTINCT FROM old.config))) EXECUTE FUNCTION "user-management".preserve_tier_fleet_limits();
+CREATE TRIGGER retain_control_signer_keys BEFORE DELETE OR UPDATE OF key_id, public_key ON "user-management".iam_control_activation_signing_keys FOR EACH ROW EXECUTE FUNCTION "user-management".refuse_control_signer_key_removal();
+CREATE TRIGGER retain_control_signer_table BEFORE TRUNCATE ON "user-management".iam_control_activation_signing_keys FOR EACH STATEMENT EXECUTE FUNCTION "user-management".refuse_control_signer_key_removal();
+CREATE TRIGGER retain_tenant_token BEFORE DELETE OR UPDATE OF token ON "user-management".iam_tenant_purges FOR EACH ROW EXECUTE FUNCTION "user-management".guard_tenant_token();
+CREATE TRIGGER retain_tenant_token_reservation BEFORE DELETE OR UPDATE OF token ON "user-management".iam_tenant_token_reservations FOR EACH ROW EXECUTE FUNCTION "user-management".guard_tenant_token();
 CREATE UNIQUE INDEX idx_dead_letters_stream_seq ON "user-management".dead_letters USING btree (stream_seq, append_time);
 CREATE UNIQUE INDEX idx_iam_agent_policies_tenant ON "user-management".iam_agent_policies USING btree (tenant_id);
 CREATE UNIQUE INDEX idx_iam_agent_policy_versions_tenant_version ON "user-management".iam_agent_policy_versions USING btree (tenant_id, version);
@@ -798,3 +1240,7 @@ CREATE UNIQUE INDEX idx_iam_tenants_token ON "user-management".iam_tenants USING
 CREATE UNIQUE INDEX idx_tenant_purge_stores_purge_store ON "user-management".iam_tenant_purge_stores USING btree (tenant_purge_id, store);
 CREATE UNIQUE INDEX idx_tenant_purges_token_epoch ON "user-management".iam_tenant_purges USING btree (token, epoch);
 CREATE UNIQUE INDEX uix_secrets_tenant_scope_name ON "user-management".secrets USING btree (tenant_id, scope, name) WHERE (deleted_at IS NULL);
+CREATE UNIQUE INDEX ux_control_epoch_decision ON "user-management".iam_control_activation_receipts USING btree (tenant_id, incarnation, epoch) WHERE (((owner)::text = 'user-management'::text) AND ((kind)::text = ANY ((ARRAY['RELEASE'::character varying, 'ABORT'::character varying])::text[])));
+CREATE UNIQUE INDEX ux_control_interval_open ON "user-management".iam_control_placement_intervals USING btree (tenant_id, incarnation) WHERE (broken_generation IS NULL);
+CREATE UNIQUE INDEX ux_control_request_open ON "user-management".iam_control_activation_requests USING btree (tenant_id) WHERE (finished_at IS NULL);
+CREATE UNIQUE INDEX ux_control_signer_active ON "user-management".iam_control_activation_signing_keys USING btree (active) WHERE active;
