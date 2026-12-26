@@ -122,6 +122,7 @@ func runTheStopper(t *testing.T, whileGraphQLDrains func()) (natsStops, graphqlS
 	prevOrphanSweep := AttributeOrphanSweep
 	prevFleetExpirySweep, prevCrlFetchSweep := FleetExpirySweep, CrlFetchSweep
 	prevControlClaimSweep := ControlClaimSweep
+	prevReplacementRecovery := ReplacementRecovery
 	t.Cleanup(func() {
 		Microservice, GraphQLManager, NatsManager, Svc = prevMs, prevGql, prevNats, prevSvc
 		InboundEventsProcessor, RaiseAlarmConsumer, CalloutResponder, DeviceReportsConsumer = prevIep, prevRac, prevCallout, prevDrc
@@ -134,6 +135,7 @@ func runTheStopper(t *testing.T, whileGraphQLDrains func()) (natsStops, graphqlS
 		AttributeOrphanSweep = prevOrphanSweep
 		FleetExpirySweep, CrlFetchSweep = prevFleetExpirySweep, prevCrlFetchSweep
 		ControlClaimSweep = prevControlClaimSweep
+		ReplacementRecovery = prevReplacementRecovery
 	})
 
 	area := fmt.Sprintf("device-management-shutdown-%d", time.Now().UnixNano())
@@ -224,6 +226,7 @@ func runTheStopper(t *testing.T, whileGraphQLDrains func()) (natsStops, graphqlS
 		func(context.Context) error { return nil }, core.NewNoOpLifecycleCallbacks(), Microservice.NewPeriodicTaskMetrics("device_attribute_orphan_sweep"))
 	require.NoError(t, AttributeOrphanSweep.Initialize(context.Background()))
 	require.NoError(t, initFleetExpirySweep())
+	require.NoError(t, initReplacementRecovery())
 	CrlFetchSweep = core.NewPeriodicTask(area, "crl-fetch-sweep", time.Hour,
 		func(context.Context) error { return nil }, core.NewNoOpLifecycleCallbacks(), Microservice.NewPeriodicTaskMetrics("crl_fetch_sweep"))
 	require.NoError(t, CrlFetchSweep.Initialize(context.Background()))

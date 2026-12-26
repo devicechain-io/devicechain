@@ -148,3 +148,4 @@ backend/services/command-delivery postgres TestReplacementSettleWaitsForAReserva
 backend/services/command-delivery postgres TestUnenforcedClaimsObeyTheReplacementGatePostgres
 backend/services/command-delivery postgres TestUnenforcedSettleReadsTheTokenPostgres
 backend/services/device-management postgres TestClaimsV20DMReplacementNeedsClosedRoutesPostgres
+backend/services/device-management postgres TestReplacementOnPostgres

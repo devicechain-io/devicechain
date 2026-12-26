@@ -155,7 +155,7 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 	"frontend/apps/console/src/gql/device-management/graphql.ts#ReplaceDevicePrevious": {
 		Probe:          "frontend/apps/console/src/lib/api/replacements.ts",
 		Symbol:         "ReplaceDeviceRequest",
-		Why:            "DeviceReplaceRequest gained the optional confirmation, which only an API caller sends; the console's own ReplaceDeviceRequest has no such field, so an older pod is never sent it and this document is refused by the check only because the input type grew a field.",
+		Why:            "DeviceReplaceRequest gained the optional confirmation, which the console sends only after it showed the refusal of a server that asks for one. An older pod asks for none, and refuses the whole request if it is sent one, so nothing is replaced without the confirmation.",
 		OnlyInputField: "DeviceReplaceRequest.confirmation",
 	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#ReplaceDevice": {

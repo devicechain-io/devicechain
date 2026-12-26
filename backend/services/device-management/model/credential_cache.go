@@ -79,7 +79,7 @@ type deviceKey struct {
 type credentialEntry struct {
 	key credentialKey
 	dev deviceKey
-	// cred holds only what a hit reads: TenantId, DeviceId, CredentialType,
+	// cred holds only what a hit reads: ID, TenantId, DeviceId, CredentialType,
 	// SecretDigest, ExpiresAt, and Enabled (always true). Device is nil here. It never
 	// holds a secret: the row carries the digest, never the password.
 	cred DeviceCredential
@@ -282,7 +282,7 @@ func (c *CredentialCache) fill(key credentialKey, presentedType string, cred *De
 		device:  cloneDevice(cred.Device),
 		expires: expires,
 	}
-	e.cred.TenantId = cred.TenantId
+	e.cred.ID, e.cred.TenantId = cred.ID, cred.TenantId
 	e.size = credentialEntrySize(e)
 	if e.size > c.maxBytes {
 		return true

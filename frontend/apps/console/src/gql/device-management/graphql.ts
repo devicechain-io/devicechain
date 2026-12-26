@@ -1261,7 +1261,7 @@ export type DeviceReplaceConfirmation = {
    * The tickets of the firmware messages accepted as still open, exactly as a refusal lists them.
    * Every one that is still open must be named. Firmware meant for the old device may still be
    * offered to the new one, without a time limit while the process of the listed pod could be
-   * running, so stop its node first.
+   * running, so stop its node first. A ticket is not accepted while its pod still exists.
    */
   openUpdates?: Array<string> | null | undefined;
   /** Why the replacement goes ahead. Not blank, at most 1024 characters. */

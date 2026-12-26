@@ -25,7 +25,6 @@ import enLogin from './locales/en/login.json';
 import enNav from './locales/en/nav.json';
 import enUserMenu from './locales/en/userMenu.json';
 import enTheme from './locales/en/theme.json';
-import enDevices from './locales/en/devices.json';
 import enApprovals from './locales/en/approvals.json';
 import enAlarms from './locales/en/alarms.json';
 import enTenants from './locales/en/tenants.json';
@@ -173,7 +172,6 @@ const enResources = {
     nav: enNav,
     userMenu: enUserMenu,
     theme: enTheme,
-    devices: enDevices,
     alarms: enAlarms,
     approvals: enApprovals,
     tenants: enTenants,
