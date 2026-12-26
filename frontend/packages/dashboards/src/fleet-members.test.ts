@@ -72,6 +72,12 @@ it('previews a fleet whose devices do not all draw the same history', async () =
   expect(Math.max(...averages) - Math.min(...averages)).toBeGreaterThan(10);
 });
 
+it('previews the latest readings of a device, a little apart, at the end of the window asked for', async () => {
+  const read = await new SyntheticDataSource().latestMeasurements('synthetic-1', ['flow', 'pressure'], { endTime: '2026-10-14T06:00:00.000Z' });
+  expect(read.map(({ name, occurredTime }) => [name, occurredTime])).toEqual([['flow', '2026-10-14T06:00:00.000Z'], ['pressure', '2026-10-14T05:59:58.000Z']]);
+  expect(read.every(({ value }) => value !== null && value >= 0 && value <= 100)).toBe(true);
+});
+
 it('accepts the fleet selector on a measurement widget only when it reads history per device', () => {
   const issues = (binding: unknown) => validateWidgetDescriptor({
     id: 'acme/heat', version: '1.0.0', sdkApiVersion: 1, optionsVersion: 1, display: { title: 'Heat' }, channel: 'measurement',

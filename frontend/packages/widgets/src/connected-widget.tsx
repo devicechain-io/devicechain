@@ -389,6 +389,7 @@ function DistributionConnectedWidget({ hub, widget, Component, mode }: ChannelPr
     now: hub.now?.bind(hub),
     rawMeasurementValues: hub.rawMeasurementValues?.bind(hub),
     bucketMeasurements: hub.bucketMeasurements?.bind(hub),
+    latestMeasurements: hub.latestMeasurements?.bind(hub),
     readMembers: hub.readMembers?.bind(hub),
     boardRefresh: hub.boardRefresh,
   }), [hub]);

@@ -50,6 +50,8 @@ type Actor struct {
 	// fleet-local session for an external browser actor. Only the built-in SID
 	// can be checked for UM standing. The served plan document omits it.
 	Sid string `json:"-"`
+	// stepUp is when a console session last proved a second factor, in Unix seconds, or 0.
+	stepUp int64
 	// console is a built-in console session, whose standing was asked for this request.
 	console bool
 }
@@ -191,7 +193,7 @@ func newHandler(store Store, verify VerifyToken, areas ResolveAreas, maxAge time
 	mux := http.NewServeMux()
 	h := &handler{store: store, verify: verify, browser: browser, areas: areas, maxAge: maxAge, now: time.Now}
 	if browser != nil {
-		h.ops = newOperations(store, browser.db, maxAge)
+		h.ops = newOperations(store, browser.db, browser.issuers[IdentityIssuerBuiltin].issuer, browser.standing, maxAge)
 	}
 	h.registerRoutes(mux.HandleFunc)
 	if browser != nil {
@@ -215,8 +217,14 @@ func (h *handler) registerRoutes(handle func(string, func(http.ResponseWriter, *
 	handle("POST "+project+"/instance-plans", h.require(PermissionPlan, h.plan))
 	handle("POST "+project+"/instance-adoptions", h.require(PermissionAccept, h.accept))
 	handle("POST "+project+"/instances", h.require(PermissionPlan, unavailable))
+	const operation = project + "/instances/{id}/operations"
 	handle("GET "+project+"/instances/{id}/preflight", h.require(PermissionRead, h.operating(h.preflightOperation)))
-	handle("POST "+project+"/instances/{id}/operations", h.require(PermissionPlan, unavailable))
+	handle("GET "+operation, h.require(PermissionRead, h.operating(h.listOperations)))
+	handle("GET "+operation+"/{operation}", h.require(PermissionRead, h.operating(h.getOperation)))
+	handle("POST "+operation, h.require(PermissionRequest, h.acting(h.requestOperation)))
+	handle("POST "+operation+"/{operation}/approvals", h.require(PermissionApprove, h.acting(h.approveOperation)))
+	handle("POST "+operation+"/{operation}/cancel", h.require(PermissionRequest, h.acting(h.endOperation(false))))
+	handle("POST "+operation+"/{operation}/close", h.require(PermissionApprove, h.acting(h.endOperation(true))))
 }
 
 type projectHandler func(http.ResponseWriter, *http.Request, string, Actor)

@@ -67,7 +67,7 @@ A certificate can chain to the anchors of more than one profile. The profile who
 
 Registration on first connect **creates** devices under the strategy `ALLOW_NEW`. Under `ALLOW_NEW`, any certificate the anchor's CA issues, with a common name no device has used, registers a new device, up to the profile's `maxDevices`. If that is too open, anchor at the narrowest intermediate, set a cap, and disable the anchor on a compromise. Adopting a device you created and earmarked in advance is still unavailable.
 
-An operator can enable in-place renewal for a certificate provisioning profile. The new certificate must preserve the device's common name and public key and chain to the same anchor. See [how to renew](../guides/device-x509.md#renewal).
+An operator can enable in-place renewal for a certificate provisioning profile. The new certificate must preserve the device's common name and public key and chain to the same anchor. See [how to renew](../guides/device-x509.md#renewal). A separate setting lets a renewal bring a new key, when the device's current key has signed for it; see [renew with a new key](../guides/device-x509.md#renewal-new-key).
 
 If a private key is compromised, revoke its earliest certificate in the renewal history. This revokes every pin in that renewal chain that shares the key, including replacements that have already been used. Issue a certificate with a fresh key and pin it manually.
 
