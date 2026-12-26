@@ -126,6 +126,7 @@ export function lazyBoundaries() {
     { what: 'the console search palette', chunk: 'SearchPalette', markers: ['new-dashboard', 'resultsReady'] },
     { what: 'console resource search', chunk: 'searchSources', markers: ['refusedSearchPaths'] },
     { what: 'the English instance settings catalog', chunk: 'SettingsPage', markers: ['localeIssueNotATag'] },
+    { what: 'the English devices catalog', chunk: 'devices', markers: ['overviewTrendWindow'] },
     { what: 'dashboard state authoring', chunk: 'StateEditor', markers: ['stateWidgetAction'] },
   ];
 }
