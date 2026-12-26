@@ -13,6 +13,7 @@ import (
 
 const (
 	FleetKindOTAAssign         = "ota.assign"
+	FleetKindCommandsSend      = "commands.send"
 	FleetKindFacetsSet         = "facets.set"
 	FleetKindDevicesSetEnabled = "devices.setEnabled"
 	FleetKindGroupsMembership  = "groups.membership"
@@ -28,7 +29,7 @@ func fleetOperationAudit(tx *gorm.DB, kind string) *gorm.DB {
 }
 
 // fleetKnownKinds lists the operation kinds this build understands, including dormant Preview kinds.
-var fleetKnownKinds = [...]string{FleetKindConfigSet, FleetKindDevicesSetEnabled, FleetKindFacetsSet, FleetKindGroupsMembership, FleetKindOTAAssign}
+var fleetKnownKinds = [...]string{FleetKindConfigSet, FleetKindDevicesSetEnabled, FleetKindFacetsSet, FleetKindGroupsMembership, FleetKindOTAAssign, FleetKindCommandsSend}
 
 // FleetKindAvailability describes explicit-device execution on the answering build.
 type FleetKindAvailability struct {
@@ -78,4 +79,9 @@ func registerFleetMembershipPreview() {
 // RegisterFleetOTA opens new admission after the compatible rollout and peer wiring.
 func RegisterFleetOTA() error {
 	return ledger.Register(fleetKind(FleetKindOTAAssign))
+}
+
+// RegisterFleetCommands opens admission of bulk commands once their peer is wired.
+func RegisterFleetCommands() error {
+	return ledger.Register(fleetKind(FleetKindCommandsSend))
 }

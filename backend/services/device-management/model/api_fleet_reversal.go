@@ -114,6 +114,9 @@ func fleetReversalAdmissible(orig *FleetOperation) error {
 	if orig.TargetKind == fleetTargetKindSnapshot || orig.TargetKind == fleetTargetKindSnapshotCleanup {
 		return fleetErr(FleetCodeReversalNotReversible, "a snapshot bulk change cannot be reversed")
 	}
+	if orig.Kind == FleetKindCommandsSend {
+		return fleetErr(FleetCodeReversalNotReversible, "a command that was sent cannot be reversed")
+	}
 	if !fleetOperationDrivable(orig) {
 		return fleetErr(FleetCodeNewerThanServer, "bulk change %q was created by a newer release", orig.Token)
 	}

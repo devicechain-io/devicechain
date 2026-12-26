@@ -136,6 +136,7 @@ func (api *Api) fleetExecutableScope(db *gorm.DB) *gorm.DB {
 }
 
 const fleetOTASQL = "kind = '" + FleetKindOTAAssign + "' AND driver_protocol = 4 AND target_kind = '" + fleetTargetKindDeviceList + "'"
+const fleetCommandsSQL = "kind = '" + FleetKindCommandsSend + "' AND driver_protocol = 5 AND target_kind = '" + fleetTargetKindDeviceList + "'"
 
 func (api *Api) fleetDriverScope(db *gorm.DB) *gorm.DB {
 	db = api.fleetExecutableScope(db)
@@ -159,9 +160,9 @@ func (api *Api) fleetOrdinaryDriverScope(db *gorm.DB) *gorm.DB {
 // fleetHandoffOnlyDriverScope is one handoff kind's part of fleetDriverScope, for a query of its own.
 func (api *Api) fleetHandoffOnlyDriverScope(kind string) func(*gorm.DB) *gorm.DB {
 	return func(db *gorm.DB) *gorm.DB {
-		// The literal evidence predicate is the partial index's own (ix_fleet_operations_ota_open): an
-		// operation the driver still has work for is OPEN, and the index holds only those, so the pass
-		// reads them and not the retained headers.
+		// The literal evidence predicate is the partial index's own (ix_fleet_operations_ota_open and
+		// ix_fleet_operations_commands_open): an operation the driver still has work for is OPEN, and the
+		// index holds only those, so the pass reads them and not the retained headers.
 		return api.fleetHandoffDriverScope(db.Where("("+fleetHandoffKinds[kind].sql+") AND evidence = 'OPEN'"), kind)
 	}
 }
@@ -204,12 +205,13 @@ func fleetRequiredProtocol(kind, target string) ledger.DriverProtocol {
 func fleetProtocolFor(kind, target string, claims bool) ledger.DriverProtocol {
 	snapshot := target == fleetTargetKindSnapshot
 	return ledger.RequiredProtocol(ledger.ProtocolFeatures{
-		OTAAssignment: kind == FleetKindOTAAssign,
-		ControlClaims: claims,
-		KindDispatch:  kind != FleetKindConfigSet,
-		Snapshot:      snapshot,
-		Counters:      snapshot,
-		Waves:         snapshot,
-		MultiKey:      snapshot,
+		OTAAssignment:  kind == FleetKindOTAAssign,
+		CommandHandoff: kind == FleetKindCommandsSend,
+		ControlClaims:  claims,
+		KindDispatch:   kind != FleetKindConfigSet,
+		Snapshot:       snapshot,
+		Counters:       snapshot,
+		Waves:          snapshot,
+		MultiKey:       snapshot,
 	})
 }

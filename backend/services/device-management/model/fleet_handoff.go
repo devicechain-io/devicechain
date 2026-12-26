@@ -32,10 +32,12 @@ type fleetHandoffKind struct {
 var fleetHandoffKinds = map[string]fleetHandoffKind{
 	FleetKindOTAAssign: {auth.ArtifactRead, auth.ArtifactWrite, fleetOTASQL,
 		FleetOTAUnansweredCode, "the update service has not answered this handoff"},
+	FleetKindCommandsSend: {auth.CommandRead, auth.CommandWrite, fleetCommandsSQL,
+		fleetCommandUnknown, "command delivery has not answered this handoff"},
 }
 
 // fleetHandoffSQL selects every operation of a handoff kind.
-const fleetHandoffSQL = "(" + fleetOTASQL + ")"
+const fleetHandoffSQL = "(" + fleetOTASQL + ") OR (" + fleetCommandsSQL + ")"
 
 func isFleetHandoffKind(kind string) bool {
 	_, ok := fleetHandoffKinds[kind]
@@ -57,6 +59,8 @@ func (api *Api) fleetHandoffWired(kind string) bool {
 	switch kind {
 	case FleetKindOTAAssign:
 		return api.OTAHandoff != nil
+	case FleetKindCommandsSend:
+		return api.CommandHandoff != nil
 	}
 	return false
 }

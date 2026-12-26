@@ -1647,6 +1647,7 @@ CREATE INDEX ix_fleet_operation_lines_evidence_open ON "device-management".fleet
 CREATE INDEX ix_fleet_operation_lines_lock_order ON "device-management".fleet_operation_lines USING btree (tenant_id, operation_id, id);
 CREATE INDEX ix_fleet_operation_lines_tenant_awaiting ON "device-management".fleet_operation_lines USING btree (tenant_id, id) WHERE (((posting)::text = 'POSTED'::text) AND (evidence_revision IS NULL) AND (redacted_at IS NULL));
 CREATE INDEX ix_fleet_operation_lines_unsettled ON "device-management".fleet_operation_lines USING btree (operation_id) WHERE (((posting)::text = 'POSTED'::text) AND (evidence_revision IS NULL) AND (redacted_at IS NULL) AND (settlement IS NULL));
+CREATE INDEX ix_fleet_operations_commands_open ON "device-management".fleet_operations USING btree (tenant_id, id) WHERE (((kind)::text = 'commands.send'::text) AND ((evidence)::text = 'OPEN'::text));
 CREATE INDEX ix_fleet_operations_ota_open ON "device-management".fleet_operations USING btree (tenant_id, id) WHERE (((kind)::text = 'ota.assign'::text) AND ((evidence)::text = 'OPEN'::text));
 CREATE INDEX ix_fleet_ota_pending ON "device-management".fleet_operation_lines USING btree (tenant_id, operation_id, next_attempt_at NULLS FIRST, id) WHERE (((posting)::text = 'DISPATCHING'::text) AND (redacted_at IS NULL));
 CREATE INDEX ix_geo_fences_list_order ON "device-management".geo_fences USING btree (tenant_id, created_at DESC, token) WHERE (deleted_at IS NULL);

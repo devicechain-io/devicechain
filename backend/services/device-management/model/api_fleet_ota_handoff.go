@@ -83,6 +83,16 @@ func (api *Api) reserveFleetOTA(tx *gorm.DB, op *FleetOperation, line *FleetOper
 	return api.reserveFleetLine(tx, op, line)
 }
 
+func (api *Api) reserveFleetHandoff(tx *gorm.DB, op *FleetOperation, line *FleetOperationLine) (FleetPostOutcome, error) {
+	if op.Kind == FleetKindOTAAssign {
+		return api.reserveFleetOTA(tx, op, line)
+	}
+	if !line.TargetIncarnation.Valid || line.TargetIncarnation.Int64 <= 0 {
+		return "", errors.New("the line has no sealed device incarnation")
+	}
+	return api.reserveFleetLine(tx, op, line)
+}
+
 // reserveFleetLine commits this instance to handing the line over, in the tenant's present life.
 func (api *Api) reserveFleetLine(tx *gorm.DB, op *FleetOperation, line *FleetOperationLine) (FleetPostOutcome, error) {
 	source := api.RDB.Microservice.InstanceId
