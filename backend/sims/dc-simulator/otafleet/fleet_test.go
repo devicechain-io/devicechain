@@ -181,7 +181,7 @@ func (p *platform) assign(dev, attempt, version string, img []byte, sig *ota.Ass
 		ota.Target{Version: version, Digest: dig, RequiresReboot: true}, p.clock.Now())
 	require.NoError(p.t, err)
 	msg, err := ota.EncodeUpdateAssignment(attempt, "asg-"+attempt, "firmware", trust, sig,
-		ota.AssignmentArtifact{Version: version, Digest: dig, Size: int64(len(img)), RequiresReboot: true})
+		ota.AssignmentArtifact{Version: version, Digest: dig, Size: int64(len(img)), RequiresReboot: true}, nil)
 	require.NoError(p.t, err)
 	p.mu.Lock()
 	p.attempts[dev] = platformtest.New(p.clock, testPolicy, att)
@@ -365,7 +365,7 @@ func testInterruptedDownload(t *testing.T, sg signer) {
 	})
 	require.NoError(t, err)
 	assignment, err := ota.EncodeUpdateAssignment(a.AttemptID, a.AssignmentID, a.Component, ota.TrustSigned, sg.sign(t, img),
-		ota.AssignmentArtifact{Version: target.Version, Digest: target.Digest, Size: int64(len(img)), RequiresReboot: target.RequiresReboot})
+		ota.AssignmentArtifact{Version: target.Version, Digest: target.Digest, Size: int64(len(img)), RequiresReboot: target.RequiresReboot}, nil)
 	require.NoError(t, err)
 	ctx := t.Context()
 	require.NoError(t, client.HandleDesired(ctx, assignment))

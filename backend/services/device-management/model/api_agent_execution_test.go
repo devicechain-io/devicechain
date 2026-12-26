@@ -147,7 +147,7 @@ func testSecondDecisionFailure(t *testing.T, unavailable bool) {
 	if unavailable {
 		require.ErrorIs(t, err, actiongate.ErrPolicyUnavailable)
 	} else {
-		require.ErrorIs(t, err, errNotAnApprover)
+		require.ErrorIs(t, err, actiongate.ErrNotAnApprover)
 	}
 	require.Equal(t, string(actiongate.StateProposed), r.stored(t, p.Token).State)
 	alarms, e := r.api.AlarmsByToken(ctx, []string{"a1"})
