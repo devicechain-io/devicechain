@@ -1550,12 +1550,11 @@ jobs:
       - &bridge-stamp
         name: Supply the approved v1.18 bridge manifest to v2 dcctl
         if: env.BUILD_CLI == 'true' && startsWith(github.ref_name, 'v2.')
-        env:
-          APPROVED_BRIDGE: ${{ vars.DC_APPROVED_BRIDGE_RELEASE }}
         run: |
           set -euo pipefail
+          APPROVED_BRIDGE="$(cat ../../hack/approved-bridge-release.txt)"
           if ! [[ "$APPROVED_BRIDGE" =~ ^v1\.18\.[0-9]+:[A-Za-z0-9_-]+$ ]]; then
-            echo "::error::Set DC_APPROVED_BRIDGE_RELEASE to the approved stable v1.18 release tag followed by a colon and its canonical release manifest stamp."
+            echo "::error::hack/approved-bridge-release.txt must hold the approved stable v1.18 release tag followed by a colon and its canonical release manifest stamp."
             exit 1
           fi
           # The pattern above is only a first filter: decode it as dcctl will, so a stamp
@@ -1692,7 +1691,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BUNDLE_ID: ${{ needs.cli-attest.outputs.bundle_id }}
-          APPROVED_BRIDGE: ${{ vars.DC_APPROVED_BRIDGE_RELEASE }}
         run: bash hack/release-cli-candidate.sh check
       - name: Verify the released dcctl deploys a tag that exists
         env:
@@ -1817,9 +1815,9 @@ jobs:
           CLI_SESSION: ${{ needs.cli-check.outputs.session }}
           BRIDGE: ${{ needs.cli-check.outputs.bridge }}
           BRIDGE_COMMIT: ${{ needs.cli-check.outputs.bridge_commit }}
-          APPROVED_BRIDGE: ${{ vars.DC_APPROVED_BRIDGE_RELEASE }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          APPROVED_BRIDGE="$(cat hack/approved-bridge-release.txt)"
           bash hack/stamped-candidate.sh preflight "$OCI_SESSION"
           bash hack/stamped-candidate.sh preflight "$CLI_SESSION"
           hack/verify-release-signatures.sh "$BRIDGE" --source-digest "$BRIDGE_COMMIT" | tee "$RUNNER_TEMP/bridge-oci.txt"

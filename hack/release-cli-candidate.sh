@@ -99,9 +99,10 @@ check_version() {
 
 check_pair() {
   check_inventory
-  local stamps bundles base target commit want stamp digest info
+  local approved stamps bundles base target commit want stamp digest info
+  approved="$(cat hack/approved-bridge-release.txt)"
   mapfile -t stamps < "$stage/meta/stamps"
-  [[ ${#stamps[@]} == 4 && "${stamps[3]}" == "$APPROVED_BRIDGE" ]] || die "approval changed"
+  [[ ${#stamps[@]} == 4 && "${stamps[3]}" == "$approved" ]] || die "approval changed"
   for digest in "${stamps[@]:0:3}"; do
     [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || die "missing build digest"
   done
@@ -110,9 +111,9 @@ check_pair() {
   bridge="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
     --jq '.[] | select(.draft == false and .prerelease == false and .published_at != null) | .tag_name' |
     grep -E '^v1\.18\.(0|[1-9][0-9]*)$' | sort -V | tail -1)" || die "no published v1.18 bridge"
-  [[ -n "$bridge" && "$APPROVED_BRIDGE" == "$bridge:"?* ]] || die "latest published bridge $bridge is not approved"
+  [[ -n "$bridge" && "$approved" == "$bridge:"?* ]] || die "latest published bridge $bridge is not approved"
   # check-bridge already validated the canonical unpadded base64url at build time.
-  stamp=${APPROVED_BRIDGE#*:}
+  stamp=${approved#*:}
   while (( ${#stamp} % 4 )); do stamp+="="; done
   digest="$(printf '%s' "$stamp" | tr '_-' '/+' | base64 -d | sha256sum | cut -d' ' -f1)"
   commit="$(peel "$bridge")"
