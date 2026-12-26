@@ -282,3 +282,43 @@ func TestDashboardPublishedAt(t *testing.T) {
 		t.Fatalf("publishedAt = %s, want the version's creation time %s", got, v.CreatedAt)
 	}
 }
+
+// The published snapshot names the row, so a caller that kept the id can tell a dashboard from
+// another one created later under the same token.
+func TestPublishedDashboardIdNamesTheRowNotTheToken(t *testing.T) {
+	api, ctx := seedPublishedThenEdited(t)
+	reader := withAuthorities(ctx, auth.DashboardRead)
+	read := func() string {
+		t.Helper()
+		res := execDoc(t, reader, `{ publishedDashboard(token: "d") { id } dashboard(token: "d") { id } }`)
+		if hasErr(res) {
+			t.Fatal(res.Errors)
+		}
+		var out struct {
+			PublishedDashboard, Dashboard struct{ ID string }
+		}
+		if err := json.Unmarshal(res.Data, &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.PublishedDashboard.ID == "" || out.PublishedDashboard.ID != out.Dashboard.ID {
+			t.Fatalf("published id %q, dashboard id %q", out.PublishedDashboard.ID, out.Dashboard.ID)
+		}
+		return out.PublishedDashboard.ID
+	}
+	before := read()
+	if ok, err := api.DeleteDashboard(ctx, "d"); err != nil || !ok {
+		t.Fatalf("delete: %v %v", ok, err)
+	}
+	// Another row first, so the re-created one cannot be handed the freed id.
+	for _, token := range []string{"other", "d"} {
+		if _, err := api.CreateDashboard(ctx, &model.DashboardCreateRequest{Token: token, Definition: publishedDef}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := api.PublishDashboard(ctx, "d", nil, nil, "alice", nil); err != nil {
+		t.Fatal(err)
+	}
+	if after := read(); after == before {
+		t.Fatalf("the re-created dashboard kept id %s", after)
+	}
+}

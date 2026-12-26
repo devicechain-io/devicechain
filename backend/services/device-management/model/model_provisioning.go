@@ -132,6 +132,7 @@ type X509RenewalPolicyInput struct {
 	Enabled          dcgraphql.OptionalBool
 	GraceSeconds     dcgraphql.OptionalInt32
 	RetireOnFirstUse dcgraphql.OptionalBool
+	AllowKeyChange   dcgraphql.OptionalBool
 }
 
 // ProvisioningProfile carries the shared key+secret a fleet presents to
@@ -184,6 +185,8 @@ type ProvisioningProfile struct {
 	X509RenewalEnabled      bool  `gorm:"not null;default:false"`
 	X509RenewalGraceSeconds int32 `gorm:"not null;default:0"`
 	X509RetireOnFirstUse    bool  `gorm:"not null;default:false"`
+	// X509RenewalKeyChange lets a renewal bring a new key, on a proof signed by the current one.
+	X509RenewalKeyChange bool `gorm:"not null;default:false"`
 
 	// IssuedSecret is the provision secret as generated, on the row a create or a rotate just
 	// wrote, and "" on every row read from the database. It is not a column. The response to

@@ -106,9 +106,25 @@ func (s deliveryStore) Get(ctx context.Context, project, id string) (InventoryRe
 	var target InventoryRecord
 	err := s.inProject(ctx, project, func(tx *gorm.DB) (err error) {
 		target, err = (deliveryStore{NewPostgresStore(tx)}).managedTarget(ctx, project, id, false)
+		if err == nil {
+			target.unfinished, err = unfinishedRun(tx, project, id)
+		}
 		return err
 	})
 	return target, err
+}
+
+// unfinishedRun says whether the newest change that a runner started on the instance, and that has
+// ended, failed. It may have left the instance not ready, which only another change repairs: then
+// readiness neither blocks the request nor its delivery.
+func unfinishedRun(tx *gorm.DB, project, instance string) (failed bool, err error) {
+	err = tx.Raw(`SELECT coalesce((SELECT o.state = ? FROM provider_instance_operations o
+			JOIN provider_instance_operation_deliveries d ON d.operation_id = o.id
+			WHERE o.project_id = ? AND o.instance_id = ? AND o.state IN ? AND d.phase IN ?
+			ORDER BY o.created_at DESC, o.id LIMIT 1), false)`, string(opjournal.StateFailed), project, instance,
+		[]string{string(opjournal.StateSucceeded), string(opjournal.StateFailed)},
+		[]string{string(api.OperationRunning), string(api.OperationSucceeded), string(api.OperationFailed)}).Scan(&failed).Error
+	return failed, err
 }
 
 // Hold the adoption, authorization and instance approval against revocation

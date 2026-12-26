@@ -59,6 +59,21 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/update-management/graphql.ts#UpdateRollouts": {
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#UpdateRollout": {
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#UpdateRolloutTargets": {
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
 	"frontend/apps/console/src/gql/event-processing/graphql.ts#CompileSolution": {
 		Probe:  "frontend/apps/console/src/lib/api/solution-setup.ts",
 		Symbol: "setupNotServedYet",
@@ -90,10 +105,49 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Why:    "An older pod does not serve canApproveKinds. getApprovableKinds recognises that refusal and reads as no kinds, so a bulk change or intent stays read-only until the upgrade completes; alarm approvals use their own query.",
 	},
 	"frontend/apps/console/src/gql/update-management/graphql.ts#CreateUpdateRollout": {
-		Probe:          "frontend/apps/console/src/lib/api/update-management.ts",
-		Symbol:         "createRollout",
-		Why:            rolloutInputSkew,
-		OnlyInputField: "UpdateRolloutCohortInput.groupToken UpdateRolloutCreateRequest.startAt UpdateRolloutCreateRequest.window",
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#StartUpdateRollout": {
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#PauseUpdateRollout": {
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#ResumeUpdateRollout": {
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#PromoteUpdateRollout": {
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#ResumeHaltedUpdateRollout": {
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#AbortUpdateRollout": {
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#DeviceUpdateAssignments": {
+		Probe:  "frontend/apps/console/src/lib/api/device-updates.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
+	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#DeviceUpdateAssignmentsScoped": {
+		Probe:  "frontend/apps/console/src/lib/api/device-updates.ts",
+		Symbol: "gqlWithSchedule",
+		Why:    rolloutScheduleSkew,
 	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceReplacementOperation": {
 		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
@@ -104,6 +158,17 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
 		Symbol: "resumeDeviceReplacement",
 		Why:    "An older pod refuses the whole document because it does not serve resumeDeviceReplacement. resumeDeviceReplacement recognises that refusal and reports that the service is still upgrading; nothing runs on the old pod, so a retry after the upgrade resumes the swap once.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#ProvisioningProfileRenewalKeyChange": {
+		Probe:  "frontend/apps/console/src/lib/api/provisioning.ts",
+		Symbol: "getRenewalKeyChange",
+		Why:    "An older pod refuses the whole document because it does not serve x509RenewalKeyChange. getRenewalKeyChange recognises that refusal and answers null, and the form then does not offer the setting; the profile itself is read by its own query.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#SetProvisioningProfileRenewal": {
+		Probe:          "frontend/apps/console/src/lib/api/provisioning.ts",
+		Symbol:         "getRenewalKeyChange",
+		Why:            "X509RenewalPolicyInput gained the optional allowKeyChange. The form sends it only after getRenewalKeyChange has read the setting, and only when it was changed; an older pod that still gets it refuses the save and changes nothing.",
+		OnlyInputField: "X509RenewalPolicyInput.allowKeyChange",
 	},
 	"frontend/apps/console/src/gql/command-delivery/graphql.ts#CommandReissueDetails": {
 		Probe:  "frontend/apps/console/src/lib/api/command-delivery.ts",
@@ -289,7 +354,7 @@ func undefinedInputFields(fields string) []string {
 
 const otaAssignSkew = "The console's only caller (routes/bulk-changes/StartChange.tsx) builds config.set requests and never sends otaAssign, so its request also works on older device-management pods. The document shares the request input type the new field was added to, which is all the gate sees."
 
-const rolloutInputSkew = "A rollout request without the new input fields also works on older update-management pods. One that carries them is refused there as a whole, so no rollout is created without what it asked for."
+const rolloutScheduleSkew = "gqlWithSchedule (lib/api/rollout-schedule-support.ts) recognises an older pod's refusal of the start time and maintenance window fields, which executed nothing, and sends the same operation without them: the pages then show no schedule. A new rollout that has a schedule is still refused by that pod, because its request carries input fields the pod does not define, so none is created without its window."
 
 const esimFilterSkew = "The shipped caller builds criteria without the new eSIM filters, so its request also works on older device-management pods."
 
