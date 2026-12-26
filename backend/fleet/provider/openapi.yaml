@@ -4,7 +4,7 @@ openapi: 3.1.0
 info:
   title: DeviceChain Provider Preview API
   version: v1
-  description: Observe-only inventory and adoption. Launch and operations return NotExecutableInThisBuild.
+  description: Inventory, adoption and management approval. Launch and operations return NotExecutableInThisBuild.
 servers:
   - url: /provider/v1/projects/{project}
     variables:
@@ -107,6 +107,41 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /instances/{id}/preflight:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: preflightOperation
+      x-project-permission: inventory:read
+      description: Preview. Checks a change against the last observation. The instance's runner still rehearses the change before it changes anything.
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: {$ref: '#/components/schemas/Action'}
+        - name: release
+          in: query
+          description: The release to upgrade to.
+          schema: {type: string}
+        - name: enable
+          in: query
+          description: An area to enable. Repeat it for more areas.
+          schema: {type: array, items: {type: string}}
+        - name: disable
+          in: query
+          description: The one area to disable.
+          schema: {type: string}
+      responses:
+        '200':
+          description: Whether the change can be requested now, and what stands in its way.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Preflight'}
+        '400': {description: More areas than one change may name.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '501': {$ref: '#/components/responses/Disabled'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /instances/{id}/operations:
     parameters:
       - $ref: '#/components/parameters/Id'
@@ -116,6 +151,45 @@ paths:
       responses:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '501': {$ref: '#/components/responses/Disabled'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /instances/{id}/management:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: getManagement
+      x-project-permission: inventory:read
+      description: Preview. Where the two approvals needed to change this Instance stand.
+      responses:
+        '200':
+          description: The Instance owner's approval and the provider's confirmation.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Management'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    post:
+      operationId: confirmManagement
+      x-project-permission: management:authorize
+      description: Preview. Confirms management under the accepted adoption plan. The Instance's owner must have approved the same plan first, with dcctl executor manage.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [digest]
+              properties:
+                digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+      responses:
+        '204': {description: The provider manages the Instance.}
+        '400': {description: Invalid plan digest.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/SignIn'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: 'The owner has not approved this plan, the approval was used or withdrawn, or the binding is stale.'}
         '501': {$ref: '#/components/responses/Disabled'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /releases/{release}/profiles:
@@ -221,6 +295,15 @@ components:
       required: true
       schema: {type: string}
   responses:
+    SignIn:
+      description: The change needs the provider's own sign-in.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code]
+            properties:
+              code: {type: string, enum: [BuiltinSignInRequired]}
     Unauthorized:
       description: Missing or invalid console identity token.
       headers:
@@ -252,7 +335,7 @@ components:
             properties:
               code: {const: InventoryUnavailable}
     Disabled:
-      description: This Preview build executes no operations.
+      description: This provider does not offer the action.
       content:
         application/json:
           schema:
@@ -267,6 +350,41 @@ components:
     Mode:
       type: string
       enum: [discovered, observeOnly, pendingLaunch]
+    Action:
+      type: string
+      enum: [Upgrade, AreaChange]
+    AreaChange:
+      type: object
+      description: Areas to enable, or the one to disable. Not both.
+      additionalProperties: false
+      properties:
+        enable: {type: array, items: {type: string}}
+        disable: {type: string}
+    Problem:
+      type: object
+      required: [code]
+      properties:
+        code: {type: string}
+        detail: {type: string, description: The executor's own explanation.}
+    Preflight:
+      type: object
+      required: [ready, currentRelease, releases, enableAreas, disableAreas, problems]
+      properties:
+        ready: {type: boolean}
+        currentRelease: {type: string}
+        releases: {type: array, items: {type: string}, description: Releases the cluster's owner allows.}
+        enableAreas: {type: array, items: {type: string}, description: Areas that could be enabled on this Instance.}
+        disableAreas: {type: array, items: {type: string}, description: Areas that could be disabled. Their data is kept.}
+        problems: {type: array, items: {$ref: '#/components/schemas/Problem'}}
+    Management:
+      type: object
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [notAdopted, awaitingInstance, awaitingProvider, managed, approvalSpent]
+        planDigest: {type: string, description: The accepted adoption plan the Instance's owner approves.}
+        approvedAt: {type: string, format: date-time}
     Binding:
       type: object
       additionalProperties: false

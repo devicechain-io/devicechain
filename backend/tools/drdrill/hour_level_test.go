@@ -6,6 +6,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func refreshJob(id int, view string) timescaleJob {
@@ -54,23 +55,32 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-// The hour level's marker must come back exactly: absent and moved are both a
-// mismatch, and only an identical row passes.
-func TestTheHourLevelMarkerMustComeBackUnchanged(t *testing.T) {
+// The hour level's marker must come back: absent and moved are both a mismatch. The one
+// move that passes is the hourly backfill's, back by whole hours once the seeded hour began.
+func TestTheHourLevelMarkerMustComeBack(t *testing.T) {
 	const seeded = "2026-11-22T14:00:00Z"
-	if err := judgeHourLevelMarker(seeded, true, seeded); err != nil {
-		t.Fatalf("an unchanged marker failed: %v", err)
-	}
+	began := time.Date(2026, 11, 22, 14, 0, 0, 0, time.UTC)
+	before := began.Add(-time.Second)
 	for _, tc := range []struct {
 		name    string
 		got     string
 		present bool
+		now     time.Time
+		ok      bool
 	}{
-		{"absent", "", false},
-		{"moved", "2026-11-22T15:00:00Z", true},
+		{"unchanged", seeded, true, before, true},
+		{"unchanged after the hour began", seeded, true, began, true},
+		{"backfilled", "2026-11-22T10:00:00Z", true, began, true},
+		{"absent", "", false, began, false},
+		{"earlier before the hour began", "2026-11-22T10:00:00Z", true, before, false},
+		{"earlier and off the hour", "2026-11-22T10:30:00Z", true, began, false},
+		{"later", "2026-11-22T15:00:00Z", true, began.Add(2 * time.Hour), false},
 	} {
-		err := judgeHourLevelMarker(tc.got, tc.present, seeded)
-		if codeOf(err) != exitMismatch {
+		err := judgeHourLevelMarker(tc.got, tc.present, seeded, tc.now)
+		if tc.ok && err != nil {
+			t.Fatalf("%s: %v, want no verdict", tc.name, err)
+		}
+		if !tc.ok && codeOf(err) != exitMismatch {
 			t.Fatalf("%s: %v, want an exitMismatch verdict", tc.name, err)
 		}
 	}

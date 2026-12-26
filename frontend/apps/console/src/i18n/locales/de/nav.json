@@ -45,6 +45,7 @@
   "provisioningProfiles": "Bereitstellungsprofile",
   "trustAnchors": "Vertrauensanker",
   "integrations": "Integrationen",
+  "edgeAgents": "Edge-Agenten",
   "security": "Anmeldesicherheit",
   "monitor": "Überwachen",
   "connect": "Verbinden",
@@ -54,5 +55,6 @@
   "notificationChannels": "Benachrichtigungskanäle",
   "alarmMaintenance": "Alarmwartung",
   "eventHistory": "Ereignisverlauf",
-  "apiExplorer": "API-Explorer"
+  "apiExplorer": "API-Explorer",
+  "solutionSetup": "Lösung einrichten"
 }
