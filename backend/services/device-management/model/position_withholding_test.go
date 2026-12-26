@@ -225,12 +225,18 @@ func TestUnclassifiedAlarmsAreWithheld(t *testing.T) {
 // copy with any token changed must NOT agree, so the comparison is not vacuous, and the earlier,
 // unstamped copy must not agree either, so a service that dropped the stamp would be seen.
 func TestClassifierMatchesTheMigration(t *testing.T) {
-	// Crossing rules are newer than the migration: that one clause is the whole difference.
-	const crossing = ` OR d.def LIKE '%: "crossing"%'`
-	if strings.Count(classifyAlarmsSQL, crossing) != 1 {
-		t.Fatal("the classifier must recognise a crossing rule")
+	// Crossing rules are newer than the migration: reading the type, twice, and testing it are the
+	// whole difference.
+	service := classifyAlarmsSQL
+	for _, crossing := range []string{
+		` OR d.type = 'crossing'`, `, r.definition ->> 'type' AS type`, `, e.rule -> 'Definition' ->> 'type' AS type`,
+	} {
+		if strings.Count(service, crossing) != 1 {
+			t.Fatalf("the classifier must recognise a crossing rule by its type: %q", crossing)
+		}
+		service = strings.Replace(service, crossing, "", 1)
 	}
-	service := normalizeClassifierSQL(strings.Replace(classifyAlarmsSQL, crossing, "", 1))
+	service = normalizeClassifierSQL(service)
 	migration := normalizeClassifierSQL(schema.AlarmPositionClassifyStampedSQL)
 	if service != migration {
 		t.Fatalf("the classifier and the migration diverged:\nservice:   %s\nmigration: %s", service, migration)
