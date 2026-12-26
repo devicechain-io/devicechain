@@ -4,7 +4,6 @@
 package model
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -12,7 +11,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/devicechain-io/dc-microservice/eventtype"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"gorm.io/gorm"
@@ -31,6 +29,9 @@ const (
 	ReplayStillFailing  = "STILL_FAILING"
 	ReplayPayloadGone   = "PAYLOAD_GONE"
 )
+
+// ReplayInProgress is the detail code of a waiting item while a worker holds its claim.
+const ReplayInProgress = "IN_PROGRESS"
 
 var (
 	ErrReplayRequestConflict  = errors.New("requestId was already used with different selectors")
@@ -220,18 +221,29 @@ func ReplayReceiptsHeld(ctx context.Context, tx *gorm.DB, receipts []*ReplayRece
 	return held, nil
 }
 
-// ReplayedSources returns which of a live batch's sources a replay has already written, for the
-// tenant in ctx. It holds the tenant's budget row shared until tx ends, and a replay writes
-// under LockReplayWrites, so a live write and a replay of one source are never both undecided.
-// A tenant that never asked for a replay has no such row, and costs this one read.
-func ReplayedSources(ctx context.Context, tx *gorm.DB, receipts []*ReplayReceipt) (map[ReplayReceiptKey]bool, error) {
+// lockReplayWrites holds the tenant's replay lock until tx ends: shared for a live write that is
+// about to look at the receipts, exclusive for a replay that is about to look at the store. An
+// advisory lock exists before the tenant's first replay does, which a row would not. The erasure
+// fence is read first by both, so a deletion waiting for one of them never stands between them.
+func lockReplayWrites(ctx context.Context, tx *gorm.DB, statement string) error {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok {
-		return nil, core.ErrNoTenant
+		return core.ErrNoTenant
 	}
-	var row []string
-	if err := tx.WithContext(ctx).Model(&ReplayBudget{}).Clauses(clause.Locking{Strength: "SHARE"}).
-		Where("tenant_id = ?", tenant).Pluck("tenant_id", &row).Error; err != nil || len(row) == 0 {
+	if tx.Dialector.Name() != "postgres" {
+		return nil
+	}
+	if err := rdb.ReadFenceIfEnforced(ctx, tx, tenant); err != nil {
+		return err
+	}
+	return tx.WithContext(ctx).Exec(statement, rdb.AdvisoryLockKey("event-management/failed-replay/tenant/"+tenant)).Error
+}
+
+// ReplayedSources returns which of a live batch's sources a replay has already written, for the
+// tenant in ctx. A replay writes under LockReplayWrites, and this holds the same lock shared until
+// tx ends, so a live write and a replay of one source are never both undecided.
+func ReplayedSources(ctx context.Context, tx *gorm.DB, receipts []*ReplayReceipt) (map[ReplayReceiptKey]bool, error) {
+	if err := lockReplayWrites(ctx, tx, "SELECT pg_advisory_xact_lock_shared(?)"); err != nil {
 		return nil, err
 	}
 	return ReplayReceiptsHeld(ctx, tx, receipts)
@@ -240,8 +252,7 @@ func ReplayedSources(ctx context.Context, tx *gorm.DB, receipts []*ReplayReceipt
 // LockReplayWrites waits for the tenant's live batches that looked at the receipts, and holds
 // back later ones, until tx ends.
 func LockReplayWrites(ctx context.Context, tx *gorm.DB) error {
-	_, _, err := lockReplayBudget(ctx, tx)
-	return err
+	return lockReplayWrites(ctx, tx, "SELECT pg_advisory_xact_lock(?)")
 }
 
 // ReplayReceiptRetention keeps source receipts through the latest broker retry
@@ -258,6 +269,30 @@ func (api *Api) PruneReplayReceipts(ctx context.Context, now time.Time) (int64, 
 		Order("created_at").Limit(ReplayReceiptPruneBatch)
 	result := db.Where("(tenant_id, incarnation, source) IN (?)", expired).Delete(&ReplayReceipt{})
 	return result.RowsAffected, result.Error
+}
+
+const replayJobPruneBatch = 100
+
+// PruneReplayJobs deletes finished jobs and their items once no failure they name can be
+// replayed any more. A job that still has a waiting item is left alone.
+func (api *Api) PruneReplayJobs(ctx context.Context, now time.Time) (int64, error) {
+	var removed int64
+	ctx = core.WithSystemContext(ctx)
+	err := api.PersistInTx(ctx, func(tx *gorm.DB) error {
+		var ids []string
+		if err := tx.Model(&ReplayJob{}).Where("created_at < ?", now.Add(-ReplayReceiptRetention)).
+			Where("NOT EXISTS (SELECT 1 FROM replay_items WHERE replay_items.job_id = replay_jobs.id AND replay_items.status = ?)", ReplayPending).
+			Limit(replayJobPruneBatch).Pluck("id", &ids).Error; err != nil || len(ids) == 0 {
+			return err
+		}
+		if err := tx.Where("job_id IN ?", ids).Delete(&ReplayItem{}).Error; err != nil {
+			return err
+		}
+		res := tx.Where("id IN ?", ids).Delete(&ReplayJob{})
+		removed = res.RowsAffected
+		return res.Error
+	})
+	return removed, err
 }
 
 func HasReplayReceipt(ctx context.Context, db *gorm.DB, incarnation uint64, source string) (bool, error) {
@@ -395,18 +430,13 @@ func (api *Api) SubmitReplay(ctx context.Context, job ReplayJob, items []ReplayI
 			job.ID = prior.ID
 			return nil
 		}
-		var newPending int64
-		for _, item := range items {
-			if item.Status == ReplayPending {
-				newPending++
-			}
-		}
-		if newPending != 0 {
+		// Items that ended at once count too: they are written like the others.
+		if len(items) != 0 {
 			var pending int64
 			if err := tx.Model(&ReplayItem{}).Where("status = ?", ReplayPending).Count(&pending).Error; err != nil {
 				return err
 			}
-			if pending+newPending > MaxReplayItems {
+			if pending+int64(len(items)) > MaxReplayItems {
 				return ErrReplayQueueFull
 			}
 		}
@@ -459,15 +489,20 @@ func (api *Api) PendingReplayTenants(ctx context.Context, after string) ([]strin
 	return tenants, err
 }
 
+// ClaimReplayItem claims the tenant's next item, or none while one is in flight on any replica.
 func (api *Api) ClaimReplayItem(ctx context.Context) (*ReplayItem, string, error) {
 	var claimed *ReplayItem
 	var actor string
 	err := api.PersistInTx(ctx, func(tx *gorm.DB) error {
 		budget, now, err := lockReplayBudget(ctx, tx)
-		if err != nil || !budget.Attempt.Debit(now, 10, 10, 1) {
+		if err != nil {
 			return err
 		}
 		var item ReplayItem
+		busy := tx.Where("status = ? AND detail_code = ? AND claim_until > ?", ReplayPending, ReplayInProgress, now).Limit(1).Find(&item)
+		if busy.Error != nil || busy.RowsAffected != 0 || !budget.Attempt.Debit(now, 10, 10, 1) {
+			return busy.Error
+		}
 		res := tx.Where("status = ? AND claim_until <= ?", ReplayPending, now).
 			Order("claim_until, job_id, position").Limit(1).Find(&item)
 		if res.Error != nil || res.RowsAffected == 0 {
@@ -484,7 +519,7 @@ func (api *Api) ClaimReplayItem(ctx context.Context) (*ReplayItem, string, error
 		// the update so an expired claim cannot take an item that has just settled.
 		updated := tx.WithContext(claimCtx).Model(&ReplayItem{}).
 			Where("job_id = ? AND position = ? AND generation = ? AND status = ?", item.JobID, item.Position, item.Generation-1, ReplayPending).
-			Updates(map[string]any{"generation": item.Generation, "claim_until": item.ClaimUntil})
+			Updates(map[string]any{"generation": item.Generation, "claim_until": item.ClaimUntil, "detail_code": ReplayInProgress})
 		if updated.Error != nil || updated.RowsAffected == 0 {
 			return updated.Error
 		}
@@ -497,6 +532,16 @@ func (api *Api) ClaimReplayItem(ctx context.Context) (*ReplayItem, string, error
 		return nil
 	})
 	return claimed, actor, err
+}
+
+// ReleaseReplayItem ends an attempt that settled nothing, so the tenant's other items need not wait
+// for the claim to run out. The item itself still does.
+func (api *Api) ReleaseReplayItem(ctx context.Context, item ReplayItem) error {
+	return api.PersistInTx(ctx, func(tx *gorm.DB) error {
+		return tx.Model(&ReplayItem{}).
+			Where("job_id = ? AND position = ? AND generation = ? AND status = ?", item.JobID, item.Position, item.Generation, ReplayPending).
+			Update("detail_code", "").Error
+	})
 }
 
 // DebitReplayAdmission bounds archive queries and journal admissions across replicas.
@@ -554,70 +599,4 @@ func (api *Api) HasRecoveredFailure(ctx context.Context, id string) (bool, error
 	res := api.RDB.DB(ctx).Where("failure_id = ? AND status IN ?", id, []string{ReplayReplayed, ReplayDuplicate}).
 		Limit(1).Find(&item)
 	return res.RowsAffected == 1, res.Error
-}
-
-// ReplayEventExists reports whether the message parent was made from is stored. A changed profile
-// can give the same message another event ID, so it is also recognised by the time the platform
-// received it: every delivery of a message carries the same one. The pieces of one long device
-// report carry the same one too, so readings are only stored when one of them is.
-func (api *Api) ReplayEventExists(ctx context.Context, tx *gorm.DB, parent *Event, readings []*MeasurementEvent, altID *string) (bool, error) {
-	var found []Event
-	res := tx.WithContext(ctx).Select("event_id").
-		Where("(occurred_time = ? AND (event_id = ? OR (device_token = ? AND processed_time = ? AND event_type = ?)))",
-			parent.OccurredTime, parent.EventId, parent.DeviceToken, parent.ProcessedTime, parent.EventType).
-		Find(&found)
-	if res.Error != nil {
-		return false, res.Error
-	}
-	if len(found) > 0 {
-		stored, err := replayReadingsStored(ctx, tx, parent, readings, found)
-		if stored || err != nil {
-			return stored, err
-		}
-	}
-	if altID == nil {
-		return false, nil
-	}
-	return api.EventExistsByAltId(ctx, tx, parent.DeviceToken, *altID, parent.OccurredTime)
-}
-
-// replayReadingsStored reports whether the found events hold parent or one of its readings.
-func replayReadingsStored(ctx context.Context, tx *gorm.DB, parent *Event, readings []*MeasurementEvent, found []Event) (bool, error) {
-	ids := make([][]byte, len(found))
-	for i := range found {
-		if ids[i] = found[i].EventId; bytes.Equal(ids[i], parent.EventId) {
-			return true, nil
-		}
-	}
-	if len(readings) == 0 {
-		return parent.EventType != eventtype.Measurement, nil
-	}
-	type reading struct {
-		name string
-		at   int64
-	}
-	own := make(map[reading]bool, len(readings))
-	from, to := readings[0].OccurredTime, readings[0].OccurredTime
-	for _, r := range readings {
-		own[reading{r.Name, r.OccurredTime.UnixMicro()}] = true
-		if r.OccurredTime.Before(from) {
-			from = r.OccurredTime
-		}
-		if r.OccurredTime.After(to) {
-			to = r.OccurredTime
-		}
-	}
-	var stored []MeasurementEvent
-	// The found events are the pieces of one message, so the list is short.
-	if err := tx.WithContext(ctx).Select("name", "occurred_time").
-		Where("device_token = ? AND event_id IN ? AND occurred_time BETWEEN ? AND ?", parent.DeviceToken, ids, from, to).
-		Find(&stored).Error; err != nil {
-		return false, err
-	}
-	for _, r := range stored {
-		if own[reading{r.Name, r.OccurredTime.UnixMicro()}] {
-			return true, nil
-		}
-	}
-	return false, nil
 }

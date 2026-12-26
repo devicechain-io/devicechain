@@ -112,17 +112,15 @@ func TestReceiptBatchBlamesTheMessageWithABadSource(t *testing.T) {
 	require.Zero(t, countReceipts(t, db, "acme"))
 }
 
-// An ordinary reading stores no receipt. It asks once per batch whether its tenant ever
-// replayed, and only then which of its sources a replay has written.
+// An ordinary reading stores no receipt. It asks once per batch which of its sources a replay
+// has written (on Postgres after one more statement, the shared lock), and with replay off not
+// at all.
 func TestOrdinaryReadingsOnlyLookForAReplay(t *testing.T) {
-	cost := func(n int, on, replayed bool) int64 {
+	cost := func(n int, on bool) int64 {
 		worker, db, statements := newFencedPersistenceWorker(t)
 		require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}, &model.ReplayBudget{}))
 		worker.replayEnabled = on
 		batch := trackedBatchFrom("inbound-events", "acme", n)
-		if replayed {
-			require.NoError(t, db.WithContext(batch[0].ctx).Create(&model.ReplayBudget{TenantId: "acme"}).Error)
-		}
 		statements.Reset()
 		statements.Arm(true)
 		require.NoError(t, writeTracked(t, worker, batch))
@@ -132,8 +130,7 @@ func TestOrdinaryReadingsOnlyLookForAReplay(t *testing.T) {
 		total, _ := statements.Counts()
 		return total
 	}
-	off := cost(64, false, false)
-	require.Equal(t, off+1, cost(64, true, false))
-	require.Equal(t, off+2, cost(64, true, true))
-	require.Equal(t, off+2, cost(2, true, true), "the lookup is per batch, not per event")
+	off := cost(64, false)
+	require.Equal(t, off+1, cost(64, true))
+	require.Equal(t, off+1, cost(2, true), "the lookup is per batch, not per event")
 }

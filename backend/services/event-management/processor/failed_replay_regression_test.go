@@ -11,6 +11,7 @@ import (
 
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/eventtype"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
@@ -191,4 +192,70 @@ func TestAReplayDoesNotTakeAnotherPieceForItself(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, model.ReplayReplayed, outcomes[0].Status, outcomes[0].DetailCode)
 	require.EqualValues(t, 2, tenantEvents(t, replay.API.RDB.Database, "acme"))
+}
+
+// Another piece of the same report shares its times. Replay answers "duplicate" only when
+// everything this event says is stored; a part of it, or another value, is refused and nothing
+// is written.
+func TestAReplayComparesWhatIsStoredWithWhatItWouldStore(t *testing.T) {
+	reading := func(name, value string) resolvedevent.ResolvedMeasurementEntry {
+		return resolvedevent.ResolvedMeasurementEntry{Name: name, Value: value}
+	}
+	number := func(s string) *string { return &s }
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	readings := func(entries ...resolvedevent.ResolvedMeasurementEntry) any {
+		return &resolvedevent.ResolvedMeasurementsPayload{Entries: []resolvedevent.ResolvedMeasurementsEntry{{OccurredTime: at, Entries: entries}}}
+	}
+	position := func(when time.Time, lat string) any {
+		return &resolvedevent.ResolvedLocationsPayload{Entries: []resolvedevent.ResolvedLocationEntry{{
+			Latitude: number(lat), Longitude: number("2"), OccurredTime: when}}}
+	}
+	alert := func(kind, message string) any {
+		return &resolvedevent.ResolvedAlertsPayload{Entries: []resolvedevent.ResolvedAlertEntry{{
+			Type: kind, Level: 1, Message: message, OccurredTime: at}}}
+	}
+	for name, tc := range map[string]struct {
+		kind           eventtype.EventType
+		stored, replay any
+		want           string
+	}{
+		"the same readings":               {eventtype.Measurement, readings(reading("a", "0.123456789012")), readings(reading("a", "0.123456789012")), model.ReplayDuplicate},
+		"another value and a new reading": {eventtype.Measurement, readings(reading("a", "20")), readings(reading("a", "21"), reading("b", "5")), model.ReplayNotReplayable},
+		"one of two readings":             {eventtype.Measurement, readings(reading("a", "20")), readings(reading("a", "20"), reading("b", "5")), model.ReplayNotReplayable},
+		"more than this event":            {eventtype.Measurement, readings(reading("a", "20"), reading("b", "5")), readings(reading("a", "20")), model.ReplayDuplicate},
+		"none of its readings":            {eventtype.Measurement, readings(reading("b", "5")), readings(reading("a", "20")), model.ReplayReplayed},
+		"another alert":                   {eventtype.Alert, alert("door", "open"), alert("smoke", "high"), model.ReplayReplayed},
+		"the same alert":                  {eventtype.Alert, alert("door", "open"), alert("door", "open"), model.ReplayDuplicate},
+		"the alert says something else":   {eventtype.Alert, alert("door", "open"), alert("door", "forced"), model.ReplayNotReplayable},
+		"a fix of another moment":         {eventtype.Location, position(at.Add(-time.Second), "1"), position(at, "1"), model.ReplayReplayed},
+		"the same fix":                    {eventtype.Location, position(at, "1"), position(at, "1"), model.ReplayDuplicate},
+		"another place at that moment":    {eventtype.Location, position(at, "1"), position(at, "3"), model.ReplayNotReplayable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			replay, ctx, item, event, row := newReplayCommitFixture(t)
+			event.EventType, event.OccurredTime, event.ProcessedTime, event.Payload = tc.kind, at, at, tc.replay
+			broker := resolvedevent.PrincipalKind_BROKER_TOPIC_ASSERTED
+			event.SenderPrincipalKind = &broker
+			other := event
+			other.RecoverySource, other.Payload = "inbound-events:1:3:0", tc.stored
+			worker := &EventPersistenceWorker{Api: replay.API, replayEnabled: true}
+			_, err := worker.PersistEvent(ctx, other)
+			require.NoError(t, err)
+			require.NoError(t, replay.commitItem(ctx, "acme", item, &event, &row))
+			_, outcomes, err := replay.API.ReplayStatus(ctx, item.JobID)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, outcomes[0].Status, outcomes[0].DetailCode)
+			want := int64(1)
+			if tc.want == model.ReplayReplayed {
+				want = 2
+			}
+			require.EqualValues(t, want, tenantEvents(t, replay.API.RDB.Database, "acme"))
+			held, err := model.HasReplayReceipt(ctx, replay.API.RDB.DB(ctx), event.DeviceIncarnation, event.RecoverySource)
+			require.NoError(t, err)
+			require.Equal(t, tc.want != model.ReplayNotReplayable, held)
+			if tc.want == model.ReplayNotReplayable {
+				require.Equal(t, "PARTLY_STORED", outcomes[0].DetailCode)
+			}
+		})
+	}
 }

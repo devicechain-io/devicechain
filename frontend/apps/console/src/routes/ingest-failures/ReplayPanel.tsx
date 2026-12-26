@@ -49,7 +49,7 @@ export function ReplayPanel({ ids, filter, filterKey, onClear }: Props) {
   const { t } = useTranslation('ingestFailures');
   const confirm = useConfirm();
   const scope = ids.length > 0 ? ids.join(' ') : filterKey;
-  // The previewed selectors and the request id they will be submitted under. A retry after a lost
+  // The previewed events and the request id they will be submitted under. A retry after a lost
   // answer reuses both, so it finds the first job instead of starting a second.
   const [previewed, setPreviewed] = useState<{ scope: string; input: ReplayInput; requestId: string } | null>(null);
   const [job, setJob] = useState<ReplayJob | null>(null);
@@ -113,8 +113,11 @@ export function ReplayPanel({ ids, filter, filterKey, onClear }: Props) {
 
   const preview = async () => {
     const input: ReplayInput = ids.length > 0 ? { ids, limit: ids.length } : filter();
-    if (await run(() => replayFailedEvents({ ...input, dryRun: true }))) {
-      setPreviewed({ scope, input, requestId: newUuid() });
+    const shown = await run(() => replayFailedEvents({ ...input, dryRun: true }));
+    if (shown) {
+      // The events themselves, never the filter again: by then it can match others.
+      const previewedIds = shown.items.map((i) => i.failureId);
+      setPreviewed({ scope, input: { ids: previewedIds, limit: Math.max(previewedIds.length, 1) }, requestId: newUuid() });
     }
   };
 

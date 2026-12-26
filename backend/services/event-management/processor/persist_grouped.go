@@ -90,6 +90,15 @@ func groupedType(t eventtype.EventType) bool {
 // message's context — the per-message path's statements, in batch order. It returns the
 // index of the message whose statement failed, with the error.
 func (ep *EventPersistenceWorker) writeEach(tx *gorm.DB, batch []pendingEvent) (int, error) {
+	// The replay locks of the whole batch first, in tenant order: taken between the writes, two
+	// batches could wait for each other. With replay off there are none.
+	_, lookups, failedAt, err := ep.batchReceipts(batch)
+	if err != nil {
+		return failedAt, err
+	}
+	if _, failedAt, err = replayedMessages(tx, lookups); err != nil {
+		return failedAt, err
+	}
 	for i := range batch {
 		p := &batch[i]
 		pevent, err := ep.baseEvent(p.ctx, *p.event)

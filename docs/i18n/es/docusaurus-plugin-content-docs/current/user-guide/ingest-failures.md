@@ -85,8 +85,8 @@ Solo se pueden reproducir los eventos que fallen después de la activación. Des
 
 1. Corrige la causa: el tipo de la métrica, el decodificador o el ajuste que falta en el dispositivo.
 2. En **Fallos de ingesta**, marca eventos o ajusta los filtros para que coincidan hasta 100 eventos. Necesitas `device:write` para todo el tenant.
-3. Elige **Vista previa**. Cada evento recibe un resultado, y un motivo cuando no se puede reproducir.
-4. Elige **Reproducir** y sigue los resultados. Las reproducciones anteriores permanecen en **Reproducciones recientes**.
+3. Elige **Vista previa**. Cada evento recibe un resultado, y un motivo cuando no se puede reproducir. La vista previa no ejecuta el decodificador ni vuelve a comprobar los valores, así que un evento que **se intentará de nuevo** todavía puede fallar. Si coinciden más de 100 eventos, se incluyen los 100 más recientes.
+4. Elige **Reproducir** y sigue los resultados. Se reproducen los eventos de la vista previa, no otros posteriores que coincidan con los mismos filtros. Las reproducciones anteriores permanecen en **Reproducciones recientes**.
 
 Lo mismo desde una terminal: `dcctl events failed replay --reason INVALID --since 24h --dry-run`, y después sin `--dry-run`.
 
@@ -102,7 +102,10 @@ Lo mismo desde una terminal: `dcctl events failed replay --reason INVALID --sinc
 | Un mensaje recibido antes de crear el dispositivo, o de un dispositivo eliminado desde entonces | No |
 
 - Un evento que ya está guardado aparece como **Ya guardado** y no se añade otra vez.
+- Si solo una parte de un evento está en el historial, o el historial tiene otro valor para una de sus lecturas, el evento se rechaza y no se escribe nada.
+- Si el reloj de un dispositivo iba adelantado y la diferencia de reloj permitida se cambió después del fallo, la reproducción puede guardar una segunda copia de una lectura con otra hora.
 - Cada tenant puede tener 100 eventos en espera, y se reproducen como máximo 10 por segundo.
+- Las reproducciones terminadas se eliminan de la lista después de unos 80 días.
 - Las lecturas reproducidas no cuentan por segunda vez para el límite de ingesta del tenant.
 - Una lectura que falló antes de llegar a su dispositivo se archiva con los clientes y grupos que el dispositivo tiene en el momento de la reproducción.
 

@@ -216,7 +216,7 @@ describe('replay', () => {
     expect(getReplay).toHaveBeenCalledWith('job-1');
   });
 
-  it('reuses the request id and the selectors when a submission is tried again', async () => {
+  it('submits the previewed events, not the filter, and the same request when it is tried again', async () => {
     getReplayAvailable.mockResolvedValue(true);
     replayFailedEvents
       .mockResolvedValueOnce(job('WOULD_REPLAY', 'ELIGIBLE'))
@@ -230,7 +230,10 @@ describe('replay', () => {
     await confirmReplay();
     await waitFor(() => expect(replayFailedEvents).toHaveBeenCalledTimes(3));
     expect(replayFailedEvents.mock.calls[2]).toEqual(replayFailedEvents.mock.calls[1]);
-    expect(replayFailedEvents.mock.calls[1][0].until).toBe(replayFailedEvents.mock.calls[0][0].until);
+    expect(replayFailedEvents.mock.calls[0][0].ids).toBeUndefined();
+    expect(replayFailedEvents.mock.calls[1][0]).toEqual({
+      ids: ['a3'], limit: 1, dryRun: false, requestId: expect.stringMatching(/.{8,}/),
+    });
   });
 
   it('asks for a new preview when the choice changes, and offers no replay when nothing is eligible', async () => {
@@ -244,7 +247,7 @@ describe('replay', () => {
     fireEvent.click(screen.getAllByRole('checkbox')[0]);
     await waitFor(() => expect(button('Replay').disabled).toBe(true));
     // the old preview answered for other events, so its results are gone
-    expect(screen.queryByText('Can be replayed.')).toBeNull();
+    expect(screen.queryByText(/^Will be tried again\./)).toBeNull();
     fireEvent.click(button('Preview'));
     // a code without wording is shown as it is
     expect(await screen.findByText('SOME_NEW_CODE')).toBeTruthy();

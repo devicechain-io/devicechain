@@ -226,9 +226,27 @@ func drainForFailedReplay(ctx context.Context, typed kubernetes.Interface, st *S
 	for {
 		left := ""
 		for _, d := range live {
+			now, err := typed.AppsV1().Deployments(ns).Get(ctx, d.Name, metav1.GetOptions{})
+			if err != nil {
+				return fmt.Errorf("waiting for %s to stop: %w. Re-run the same command", d.Name, err)
+			}
+			if now.Status.ObservedGeneration < now.Generation {
+				left = "Deployment " + d.Name
+			}
 			selector, err := metav1.LabelSelectorAsSelector(d.Spec.Selector)
 			if err != nil {
 				return fmt.Errorf("reading the pod selector of %s: %w", d.Name, err)
+			}
+			// A ReplicaSet that has not been scaled down yet can still make a pod, so an empty
+			// list of pods says nothing before its controller has settled at zero.
+			sets, err := typed.AppsV1().ReplicaSets(ns).List(ctx, metav1.ListOptions{LabelSelector: selector.String()})
+			if err != nil {
+				return fmt.Errorf("waiting for %s to stop: %w. Re-run the same command", d.Name, err)
+			}
+			for _, rs := range sets.Items {
+				if rs.Spec.Replicas == nil || *rs.Spec.Replicas != 0 || rs.Status.Replicas != 0 || rs.Status.ObservedGeneration < rs.Generation {
+					left = "ReplicaSet " + rs.Name
+				}
 			}
 			pods, err := typed.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: selector.String()})
 			if err != nil {
@@ -237,7 +255,7 @@ func drainForFailedReplay(ctx context.Context, typed kubernetes.Interface, st *S
 			for _, p := range pods.Items {
 				// An evicted or finished pod keeps its object and runs nothing.
 				if p.Status.Phase != corev1.PodFailed && p.Status.Phase != corev1.PodSucceeded {
-					left = p.Name
+					left = "Pod " + p.Name
 				}
 			}
 		}
@@ -245,8 +263,8 @@ func drainForFailedReplay(ctx context.Context, typed kubernetes.Interface, st *S
 			return stillHoldsTheCluster(ctx, st, "submitting the release after stopping the event writers")
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("pod %s did not stop within %s, so the failed-event replay switch was not made. "+
-				"device-management and event-management are stopped. Remove the pod, then re-run the same command", left, timeout)
+			return fmt.Errorf("%s did not stop within %s, so the failed-event replay switch was not made. "+
+				"device-management and event-management are stopped. Once it is gone, re-run the same command", left, timeout)
 		}
 		select {
 		case <-ctx.Done():

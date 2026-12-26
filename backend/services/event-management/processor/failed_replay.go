@@ -319,12 +319,15 @@ func (r *FailedReplay) prepare(ctx context.Context, row model.FailedEventRecord,
 	parent, err := worker.baseEvent(ctx, *event)
 	if err == nil {
 		var rows model.EventRows
-		var exists bool
+		stored := model.ReplayStoredNone
 		if err = buildRows(parent, *event, &rows); err == nil {
-			exists, err = r.API.ReplayEventExists(ctx, r.API.RDB.DB(ctx), &parent, rows.Measurements, event.AltId)
+			stored, err = r.API.ReplayStored(ctx, r.API.RDB.DB(ctx), &parent, &rows)
 		}
-		if exists && err == nil && preview {
+		if err == nil && preview && stored == model.ReplayStoredAll {
 			return finish(model.ReplayDuplicate, "EVENT_ALREADY_STORED")
+		}
+		if err == nil && preview && stored == model.ReplayStoredPart {
+			return finish(model.ReplayNotReplayable, replayPartlyStored)
 		}
 	}
 	if err != nil && preview {
@@ -365,6 +368,8 @@ func (r *FailedReplay) Run(ctx context.Context) {
 			nextPrune = now.Add(time.Minute)
 			if err != nil {
 				log.Warn().Err(err).Msg("Pruning failed-event replay receipts")
+			} else if _, err := r.API.PruneReplayJobs(prune, now); err != nil {
+				log.Warn().Err(err).Msg("Pruning finished failed-event replays")
 			} else if deleted == model.ReplayReceiptPruneBatch {
 				nextPrune = now
 			}
@@ -383,29 +388,37 @@ func (r *FailedReplay) Run(ctx context.Context) {
 		} else {
 			cursor = tenants[len(tenants)-1]
 		}
-		for _, tenant := range tenants {
-			if ctx.Err() != nil {
-				return
-			}
+		// Each failure is logged for its tenant, so the pass has nothing left to report.
+		_, _ = core.ForEachTenant(ctx, tenants, func(ctx context.Context, tenant string) error {
 			if r.Inactive(tenant) {
-				continue
+				return nil
 			}
-			attempt, cancel := context.WithTimeout(core.WithTenant(ctx, tenant), 10*time.Second)
-			err = r.runItem(attempt, tenant)
-			cancel()
+			err := r.runItem(ctx, tenant)
 			if err != nil && !errors.Is(err, rdb.ErrTenantPurged) {
 				log.Warn().Err(err).Str("tenant", tenant).Msg("Attempting failed-event replay")
 			}
-		}
+			return err
+		})
 	}
 }
 
+// runItem attempts one of the tenant's items for at most ten seconds, well inside its claim.
 func (r *FailedReplay) runItem(ctx context.Context, tenant string) error {
-	item, _, err := r.API.ClaimReplayItem(ctx)
+	attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	item, _, err := r.API.ClaimReplayItem(attempt)
 	if err != nil || item == nil {
 		return err
 	}
-	ctx = model.ReplayWorkerContext(ctx, item.JobID)
+	claimed := *item
+	err = r.attemptItem(model.ReplayWorkerContext(attempt, item.JobID), tenant, item)
+	// After a settled item this matches nothing. If it fails, the claim runs out by itself.
+	release, done := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer done()
+	return errors.Join(err, r.API.ReleaseReplayItem(model.ReplayWorkerContext(release, claimed.JobID), claimed))
+}
+
+func (r *FailedReplay) attemptItem(ctx context.Context, tenant string, item *model.ReplayItem) error {
 	since := time.Now().Add(-model.MaxFailedEventSummarySpan)
 	rows, err := r.API.SelectReplayFailures(ctx, model.FailedEventSearchCriteria{Since: &since}, nil, []string{item.FailureID}, 1)
 	if err != nil {
@@ -427,6 +440,10 @@ func (r *FailedReplay) runItem(ctx context.Context, tenant string) error {
 }
 
 var errReplayWait = errors.New("replay item must wait")
+var errReplayPartlyStored = errors.New("part of the replayed event is already stored")
+
+const replayPartlyStored = "PARTLY_STORED"
+
 var errReplayIgnored = errors.New("replay event has no stored readings")
 
 func replayReadingCount(event *resolvedevent.ResolvedEvent) int {
@@ -549,6 +566,8 @@ func (r *FailedReplay) commitFencedItem(ctx context.Context, tenant string, item
 		return nil
 	case errors.Is(err, errReplayIgnored):
 		item.Status, item.DetailCode = model.ReplayNotReplayable, "NO_STORED_READINGS"
+	case errors.Is(err, errReplayPartlyStored):
+		item.Status, item.DetailCode = model.ReplayNotReplayable, replayPartlyStored
 	case writeErr != nil && errors.Is(classifyPersistFailure(writeErr), ErrDeterministic):
 		code := int32(resolvedevent.FailureReason_Invalid)
 		item.Status, item.NewReason, item.DetailCode = model.ReplayStillFailing, &code, "PERSISTENCE_FAILED"

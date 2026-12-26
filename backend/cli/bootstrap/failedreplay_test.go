@@ -151,3 +151,40 @@ func TestFailedReplayIsRecordedWithTheVersion(t *testing.T) {
 	require.NotContains(t, a, AnnotationFailedReplayActivation)
 	require.Contains(t, planAnnotationKeys, AnnotationFailedReplayActivation)
 }
+
+// No pod is listed while a ReplicaSet the controllers have not scaled down yet can still make one.
+func TestFailedReplaySwitchWaitsForTheControllers(t *testing.T) {
+	ctx := context.Background()
+	st := &State{Instance: "dctest", FailedReplayActivation: 8}
+	one, zero := int32(1), int32(0)
+	unobserved := replayDeployment("device-management", 7, 1)
+	unobserved.Generation, unobserved.Status.ObservedGeneration = 2, 1
+	set := func(spec *int32, status int32, seen int64) *appsv1.ReplicaSet {
+		return &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "em-old", Namespace: InstanceNamespace("dctest"),
+			Labels: map[string]string{"area": "event-management"}, Generation: 2},
+			Spec: appsv1.ReplicaSetSpec{Replicas: spec}, Status: appsv1.ReplicaSetStatus{Replicas: status, ObservedGeneration: seen}}
+	}
+	for name, tc := range map[string]struct {
+		obj  runtime.Object
+		left string
+	}{
+		"the Deployment has not seen it": {unobserved, "Deployment device-management"},
+		"the ReplicaSet still wants one": {set(&one, 0, 2), "ReplicaSet em-old"},
+		"the ReplicaSet reports one":     {set(&zero, 1, 2), "ReplicaSet em-old"},
+		"the ReplicaSet has not seen it": {set(&zero, 0, 1), "ReplicaSet em-old"},
+		"all at zero":                    {set(&zero, 0, 2), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			objs := []runtime.Object{tc.obj, replayDeployment("event-management", 7, 1)}
+			if tc.obj != unobserved {
+				objs = append(objs, replayDeployment("device-management", 7, 1))
+			}
+			err := drainForFailedReplay(ctx, fake.NewSimpleClientset(objs...), st, 30*time.Millisecond, time.Millisecond)
+			if tc.left == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.left+" did not stop")
+		})
+	}
+}

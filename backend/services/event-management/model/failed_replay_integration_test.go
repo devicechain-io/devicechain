@@ -40,8 +40,8 @@ func TestIntegrationReplayQueueTenantFenceAndSharedBudget(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "original-jwt-subject", seen.Actor)
 
-	// Lock at a future instant to test a burst across independent connections
-	// without relying on how many milliseconds the test machine takes.
+	// Hold the shared clock at a future instant, so the burst does not depend on how many
+	// milliseconds the test machine takes.
 	require.NoError(t, api.RDB.DB(ctx).Model(&ReplayBudget{}).Where("tenant_id = ?", tenant).
 		Updates(map[string]any{"attempt_at": time.Now().Add(time.Hour), "attempt_tokens": 10}).Error)
 	type claimedResult struct {
@@ -60,13 +60,28 @@ func TestIntegrationReplayQueueTenantFenceAndSharedBudget(t *testing.T) {
 	group.Wait()
 	close(out)
 	positions := make(map[int]bool)
+	take := func(item *ReplayItem) {
+		require.False(t, positions[item.Position])
+		positions[item.Position] = true
+		require.NoError(t, api.ReleaseReplayItem(ctx, *item))
+	}
+	var won []*ReplayItem
 	for result := range out {
 		require.NoError(t, result.err)
 		if result.item != nil {
 			require.Equal(t, "original-jwt-subject", result.actor)
-			require.False(t, positions[result.item.Position])
-			positions[result.item.Position] = true
+			won = append(won, result.item)
 		}
+	}
+	require.Len(t, won, 1, "one item of a tenant is in flight, whatever the number of replicas")
+	take(won[0])
+	for {
+		item, _, err := NewApi(api.RDB).ClaimReplayItem(ctx)
+		require.NoError(t, err)
+		if item == nil {
+			break
+		}
+		take(item)
 	}
 	require.Len(t, positions, 10)
 

@@ -41,7 +41,7 @@ func (ep *EventPersistenceWorker) claimLiveTrackedSource(ctx context.Context, tx
 // claimsLive reports whether a live event claims a receipt for its source, so that a replay can
 // tell it is stored. Only a payload decoder's output needs one: an edited decoder can give the
 // same message another time, type and names. Every other message is found in the store by its
-// own receipt time (Api.ReplayEventExists), so an ordinary reading costs no row; it only asks
+// own receipt time (Api.ReplayStored), so an ordinary reading costs no row; it only asks
 // whether a replay has written its source first (model.ReplayedSources).
 func claimsLive(source string) bool {
 	route, _ := messaging.ReplaySourceRoute(source)
@@ -239,24 +239,29 @@ func (ep *EventPersistenceWorker) replayWrite(ctx context.Context, tx *gorm.DB, 
 		}
 	}
 	api := ep.Api.(*model.Api)
-	exists, err := api.ReplayEventExists(ctx, tx, &base, rows.Measurements, event.AltId)
-	if err != nil {
-		return "", err
+	// The outcome when the store already holds some of the event, or "" when it holds none.
+	held := func() (string, error) {
+		stored, err := api.ReplayStored(ctx, tx, &base, &rows)
+		switch {
+		case err != nil:
+			return "", err
+		case stored == model.ReplayStoredAll:
+			return model.ReplayDuplicate, nil
+		case stored == model.ReplayStoredPart:
+			return "", errReplayPartlyStored // rolls the receipt back too
+		}
+		return "", nil
 	}
-	if exists {
-		return model.ReplayDuplicate, nil
+	if outcome, err := held(); err != nil || outcome != "" {
+		return outcome, err
 	}
 	result := tx.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&base)
 	if result.Error != nil {
 		return "", result.Error
 	}
 	if result.RowsAffected == 0 {
-		exists, err := api.ReplayEventExists(ctx, tx, &base, rows.Measurements, event.AltId)
-		if err != nil {
-			return "", err
-		}
-		if exists {
-			return model.ReplayDuplicate, nil
+		if outcome, err := held(); err != nil || outcome != "" {
+			return outcome, err
 		}
 		return "", fmt.Errorf("event identity conflict could not be verified")
 	}

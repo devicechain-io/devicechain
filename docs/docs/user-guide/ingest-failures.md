@@ -85,8 +85,8 @@ Only events that fail after the switch can be replayed. Switching off and on aga
 
 1. Correct the cause: the metric's type, the decoder, the missing device setting.
 2. In **Ingest failures**, tick events, or set the filters to match up to 100 events. You need `device:write` for the whole tenant.
-3. Choose **Preview**. Each event gets a result, and a reason when it cannot be replayed.
-4. Choose **Replay** and follow the results. Earlier replays stay listed under **Recent replays**.
+3. Choose **Preview**. Each event gets a result, and a reason when it cannot be replayed. Preview does not run the payload decoder or check the values again, so an event that **will be tried again** can still fail. When more than 100 events match, the newest 100 are included.
+4. Choose **Replay** and follow the results. It replays the events you previewed, not later ones that match the same filters. Earlier replays stay listed under **Recent replays**.
 
 The same from a terminal: `dcctl events failed replay --reason INVALID --since 24h --dry-run`, then without `--dry-run`.
 
@@ -102,7 +102,10 @@ The same from a terminal: `dcctl events failed replay --reason INVALID --since 2
 | A message received before the device was created, or from a device that was deleted since | No |
 
 - An event that is already stored is reported as **Already stored** and is not added again.
+- When only part of an event is in history, or history holds another value for one of its readings, the event is refused and nothing is written.
+- If a device's clock ran ahead and the allowed clock difference was changed after the event failed, replay can store a second copy of a reading under another time.
 - Each tenant can have 100 events waiting, and at most 10 a second are replayed.
+- Finished replays are removed from the list after about 80 days.
 - Replayed readings do not count against the tenant's ingest limit a second time.
 - A reading that failed before it reached its device is filed under the customers and groups the device has at the time of the replay.
 
