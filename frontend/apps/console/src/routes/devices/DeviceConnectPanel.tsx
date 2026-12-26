@@ -17,6 +17,7 @@
 // the authority listing credentials is gated on server-side. The command never carries a
 // secret: an MQTT_BASIC password and an ACCESS_TOKEN are stored only as digests and were
 // shown once when they were set, so the command holds a visible placeholder for either.
+import '@/i18n/lazy/devices';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Copy } from 'lucide-react';
