@@ -244,6 +244,28 @@ is too slow and every device at once is too risky.
 a **Device group**, **Devices updating at once** and an optional **Failure threshold**. The rollout is
 created as a draft and nothing is sent to any device yet.
 
+### Rolling out in stages {#rollout-stages}
+
+Turn on **Roll out in stages** to update a few devices first and the rest later:
+
+- **Add canary group** adds a stage made of a device group's current members. Every one of them must
+  also be in the rollout's device group.
+- **Add percentage** adds a stage that reaches a share of all the rollout's devices, counting the stages
+  before it.
+- **Wait for approval before the next stage** makes the rollout pause when the stage has finished, until
+  someone chooses **Continue to the next stage**. Without it the next stage starts by itself.
+
+The last stage is always **All remaining devices**. The next stage never starts by itself while a device in the
+current one has failed or has an unknown outcome.
+
+**Pause when the failure rate gets too high** adds a limit on the share of recent results that failed, as
+well as or instead of a fixed **Failure threshold**.
+
+The rollout's page then shows **Stages and safety gates**: each stage, where the rollout stands, and the
+button to continue. In the API a stage is a [cohort](/concepts/over-the-air-updates#stages).
+
+### Controlling a rollout {#controlling-a-rollout}
+
 On the rollout's page:
 
 - **Start** freezes the group's current members as the rollout's devices and tells the first ones to

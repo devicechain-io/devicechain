@@ -12,7 +12,7 @@ artefacto a un dispositivo, envía al dispositivo lo que necesita para obtener l
 :::note Estado
 **Disponible hoy:** el catálogo de artefactos con una subida en streaming verificada, la asignación
 a un dispositivo cada vez, [despliegues](#rollouts) que asignan un artefacto a un grupo de dispositivos,
-un número limitado de dispositivos a la vez, [por etapas](#stages) si quieres, con pausa, reanudación, aborto y límite de fallos, una descarga reanudable mediante una concesión de corta duración y el
+un número limitado de dispositivos a la vez, [por etapas](#stages) y dentro de una [ventana de mantenimiento](#rollout-windows) si quieres, con pausa, reanudación, aborto y límite de fallos, una descarga reanudable mediante una concesión de corta duración y el
 seguimiento de cada intento con plazos. La consola tiene pantallas para los artefactos, los
 firmantes y los despliegues, y una pestaña Actualizaciones en cada dispositivo para asignar una actualización y
 seguirla; consulta [Actualizaciones](../user-guide/updates.md) en la guía de usuario. Un pequeño
@@ -21,7 +21,7 @@ dispositivo de referencia del repositorio sigue todo el lado del dispositivo del
 La ruta de actualización se validó contra ese dispositivo de referencia, no contra hardware de producción;
 consulta [Qué se ha validado](#validated).
 
-**Límites:** los despliegues no tienen ventanas de mantenimiento. Las
+**Límites:** las
 actualizaciones gestionadas son **solo por MQTT**: solo un dispositivo conectado por MQTT puede recibir una,
 porque las asignaciones viajan por su canal MQTT. Los dispositivos que solo usan HTTP no pueden. La plataforma
 no actualiza en absoluto los dispositivos [LwM2M](./lwm2m.md); se actualizan con comandos ordinarios.
@@ -217,7 +217,7 @@ instalado la actualización y no haber vuelto.
 | --- | --- | --- |
 | `pauseUpdateRollout` | Ningún dispositivo más recibe la orden de actualizar. | Los dispositivos que ya se están actualizando continúan. |
 | `resumeUpdateRollout` | El envío continúa. | No pone a cero el recuento de fallos: tras una pausa por umbral se rechaza (`ROLLOUT_FAILURE_THRESHOLD_REACHED`) salvo que pases un `failureThreshold` más alto. |
-| `abortUpdateRollout` | Los dispositivos que aún no recibieron la orden quedan `CANCELLED` y el despliegue termina para siempre. | Los dispositivos que ya se están actualizando terminan, y se siguen mostrando. Cancela cualquiera de ellos con `cancelUpdate`. |
+| `abortUpdateRollout` | Los dispositivos que aún no recibieron la orden quedan `CANCELLED` y el despliegue termina para siempre. También se cancela una actualización que espera una [ventana](#rollout-windows) y a la que su dispositivo no ha respondido. | Los dispositivos que ya se están actualizando terminan, y se siguen mostrando. Cancela cualquiera de ellos con `cancelUpdate`. |
 
 Cuando el número de dispositivos fallidos y desconocidos alcanza `failureThreshold`, el despliegue se
 pausa solo con el motivo `FAILURE_THRESHOLD`. También se pausa con `ARTIFACT_NOT_ASSIGNABLE` si el
@@ -226,8 +226,8 @@ artefacto se retira, o pierde la firma que exige esta instancia, mientras está 
 ### Por etapas {#stages}
 
 Un despliegue puede avanzar por **cohortes** en lugar de tratar el grupo como uno solo: primero unos pocos
-dispositivos canario, después una parte cada vez mayor y al final todos. Se definen al crear el despliegue, como
-`cohorts` en `createUpdateRollout`. Una cohorte es una de estas tres cosas:
+dispositivos canario, después una parte cada vez mayor y al final todos. Se definen al crear el despliegue, en la
+consola o como `cohorts` en `createUpdateRollout`. La consola llama **etapa** a una cohorte. Una cohorte es una de estas tres cosas:
 
 - `deviceTokens`, una lista de dispositivos canario, cada uno miembro del grupo del despliegue.
 - `groupToken`, otro grupo cuyos dispositivos son los canarios. Su versión publicada se lee una vez, al crear el
@@ -258,14 +258,47 @@ del alcance de ese miembro. Cada inicio, pausa, reanudación y aborto queda en e
 
 Los despliegues siguen en marcha tras un reinicio y con varias réplicas del servicio: cada réplica hace
 avanzar los despliegues en curso cada pocos segundos, y un despliegue lo hace avanzar una sola réplica a
-la vez, así que el límite se respeta haya las réplicas que haya. Las
-ventanas de mantenimiento para despliegues todavía no están disponibles.
+la vez, así que el límite se respeta haya las réplicas que haya.
 
-### Una hora de inicio {#rollout-windows}
+### Una hora de inicio y una ventana de mantenimiento {#rollout-windows}
 
-Un despliegue puede llevar una hora antes de la cual no ordena actualizar a ningún dispositivo (`startAt`). Se define al crear
-el despliegue, que se inicia como siempre: un despliegue iniciado espera solo, y `waitingUntil` dice hasta cuándo. No cambia una
-vez creado el despliegue. El grupo se congela cuando inicias el despliegue, no a la hora de inicio.
+Un despliegue puede llevar una hora antes de la cual no ordena actualizar a ningún dispositivo (`startAt`), una ventana
+de mantenimiento semanal (`window`), o ambas. Se definen al crear el despliegue, que se inicia como siempre: un despliegue iniciado espera solo, y
+`waitingUntil` dice hasta cuándo. No cambian una vez creado el despliegue.
+
+Una ventana es una lista de aperturas semanales (un día, una hora local de inicio y una duración en minutos), una zona
+horaria IANA y, si quieres, `holidays`: fechas en las que no empieza ninguna apertura. Con `useDeviceTimezone`, las aperturas se leen en la zona
+horaria de cada dispositivo. Es el atributo `timezone` del dispositivo (primero `SERVER`, después `SHARED`; no se usa un valor que el propio dispositivo informe); si no lo tiene, el
+atributo `timezone` de un área a la que el dispositivo está asignado (la primera por token); y si no, la zona del despliegue. Un dispositivo cuyo
+atributo no es un nombre de zona IANA se omite con `INVALID_TIMEZONE`.
+
+La ventana cubre dos momentos: cuándo se ordena a un dispositivo actualizar y cuándo empieza a instalar.
+
+| Cuando la ventana se cierra, el dispositivo | Qué ocurre |
+| --- | --- |
+| no ha recibido la orden de actualizar | La recibe cuando la ventana se vuelve a abrir. |
+| la recibió pero no ha respondido | Se le ofrece de nuevo la actualización cuando la ventana se vuelve a abrir. |
+| está descargando o verificando | Termina y después **espera: no empieza a instalar** hasta que la ventana se vuelve a abrir. |
+| ha empezado a instalar o se está reiniciando | Termina. Una instalación nunca se interrumpe. |
+
+Un dispositivo que espera conserva su plaza dentro del límite de dispositivos que se actualizan a la vez. El tiempo con la ventana cerrada no
+cuenta para los [plazos](#deadlines) anteriores a la instalación.
+
+Mientras el despliegue está en pausa, a un dispositivo que no ha respondido no se le ofrece la actualización. Abortar el despliegue cancela
+la actualización de ese dispositivo. Uno que ya trabaja en ella continúa en su propia ventana, igual que sin ventana.
+
+**El dispositivo es quien respeta la ventana, así que tiene que saber hacerlo.** La asignación lleva la hora de apertura y la de cierre, y el dispositivo
+empieza a instalar solo entre ellas. Con la ventana abierta pregunta a la plataforma e instala solo con la respuesta a esa pregunta, de modo que una
+actualización cancelada mientras el dispositivo estaba sin conexión no se instala; un dispositivo que sigue sin conexión sigue esperando. Consulta
+[qué hace el dispositivo](../guides/connecting-a-device.md#update-window). El dispositivo necesita un reloj correcto.
+
+- Un dispositivo que ignora los campos que no conoce instala en cuanto ha verificado la imagen. Para esos dispositivos, deja tiempo suficiente
+  entre el último dispositivo que recibe la orden y el final de tu periodo real de mantenimiento.
+- Un dispositivo que rechaza los campos que no conoce, como el dispositivo de referencia de v2.0, rechaza una asignación con ventana. No se
+  instala nada y la actualización termina por tiempo agotado. Actualiza esos dispositivos una vez sin ventana.
+
+La plataforma y el dispositivo comprueban de nuevo la hora justo antes de actuar. Un mensaje que ya está en camino cuando la ventana
+se cierra todavía puede llegar un instante después.
 
 ## Cómo avanza un intento {#states}
 
@@ -321,6 +354,9 @@ nunca va a informar, `abandonUnknownUpdate(assignmentToken, reason)` cierra la a
 `CANCELLED`, guarda tu motivo, registra el cambio a tu nombre, avisa al dispositivo y libera el
 componente. No averigua qué ejecuta el dispositivo, así que compruébalo antes de dar por buena
 cualquiera de las dos versiones.
+
+Una actualización con [ventana de mantenimiento](#rollout-windows) recibe de nuevo el plazo a partir de la siguiente apertura si
+la ventana se cerró antes de que venciera.
 
 ## Firmantes {#signers}
 
