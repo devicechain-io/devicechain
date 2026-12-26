@@ -68,7 +68,9 @@ export function DeviceSilence({ device, deviceQuery, presence, readings, dropped
   const kind = presenceKind(state);
   // Not the last activity: a connection moves that without a reading. 0 when none is stored.
   const lastReading = (readings.data?.value.readings ?? []).reduce((last, r) => Math.max(last, at(r.occurredTime) || 0), 0);
-  const candidate = kind !== 'online' || (!!readings.data && !(now - lastReading < QUIET_MS));
+  // It may send only positions, say. Its rejected events are in the notice above the tabs.
+  const worksWithoutReadings = !lastReading && !readings.error && now - at(state?.lastActivityTime) < QUIET_MS;
+  const candidate = !worksWithoutReadings && (kind !== 'online' || (!!readings.data && !(now - lastReading < QUIET_MS)));
 
   const credentials = useOverviewQuery(device.token, candidate && canWrite && !device.gateway,
     () => listDeviceCredentials(device.token), OVERVIEW_REFRESH_MS);

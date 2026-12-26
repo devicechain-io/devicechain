@@ -99,7 +99,18 @@ it('shows a connected device only when its events are rejected since its last re
   expect(screen.getByRole('link', { name: 'Show the rejected events' }).getAttribute('href')).toBe('/ingest-failures?device=d1');
 });
 
-it('looks for rejections from the last reading, not from a reconnect after it', async () => {
+it('does not call a recently active device silent when it has never had a stored reading', async () => {
+  refused(4);
+  for (const over of [{ active: true }, {}]) {
+    const { unmount } = show(device(), state({ lastActivityTime: ago(1000), ...over }), { readings: lastReading(null) });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByText('Why is this device silent?')).toBeNull();
+    unmount();
+  }
+  expect(count).not.toHaveBeenCalled();
+});
+
+it('keeps an active device with an older reading, and looks for rejections from that reading, not from the reconnect', async () => {
   refused(4);
   // It reconnected a second ago: that is activity, but no reading.
   show(device(), state({ active: true, lastActivityTime: ago(1000) }));
