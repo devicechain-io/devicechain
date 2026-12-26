@@ -283,7 +283,7 @@ func New(cfg config.Configuration, log *slog.Logger) (*Agent, error) {
 	up.onNotice = a.handleNotice
 	if cfg.Commands.Enabled {
 		a.cmd = newCommandPlane(cfg.Commands)
-		up.onCommand = a.acceptCommand
+		up.onCommand, up.onLost, up.report = a.acceptCommand, a.cmd.linkLost, a.statusBody
 	}
 	up.onAccept = a.handleAccept
 	return a, nil
