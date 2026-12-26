@@ -4,7 +4,11 @@
 package provider
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
+
+	"github.com/devicechain-io/dc-fleet/opjournal"
 )
 
 func TestPreflight(t *testing.T) {
@@ -93,10 +99,112 @@ func TestPreflight(t *testing.T) {
 	}
 }
 
+func TestOperationViewSaysOnlyWhatIsKnown(t *testing.T) {
+	f := newRequestFixture(t, "Upgrade")
+	now := f.op.CreatedAt
+	expires := now.Add(time.Hour)
+	f.op.ExpiresAt = &expires
+	o := &operations{now: func() time.Time { return now }}
+	view, err := o.viewOf(f.op, delivery{})
+	require.NoError(t, err)
+	require.Equal(t, "REQUESTED", view.State)
+	require.NotNil(t, view.Approval)
+	require.NotEmpty(t, view.Approval.SelfPhrase)
+	require.Nil(t, view.Progress)
+
+	now = expires
+	view, err = o.viewOf(f.op, delivery{})
+	require.NoError(t, err)
+	require.Equal(t, "EXPIRED", view.State)
+	require.Nil(t, view.Approval, "an expired request cannot be approved")
+
+	f.op.State = opjournal.StateDispatched
+	view, err = o.viewOf(f.op, delivery{Phase: "Running", Step: "services", Quarantine: "OperationMissing"})
+	require.NoError(t, err)
+	require.Equal(t, "DISPATCHED", view.State, "an unknown outcome is neither success nor failure")
+	require.Equal(t, "OperationMissing", view.Progress.Attention)
+	require.Equal(t, "services", view.Progress.Step)
+}
+
+func TestOperationErrors(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{refusal{status: 409, code: "PreflightFailed", problems: []Problem{{Code: "RunnerOffline"}}}, 409, "PreflightFailed"},
+		{refusal{status: 403, code: "StepUpRequired"}, 403, "StepUpRequired"},
+		{opjournal.ErrNotFound, 404, CodeNotFound},
+		{ErrNotFound, 404, CodeNotFound},
+		{opjournal.ErrStale, 409, "OperationMoved"},
+		{opjournal.ErrActiveOperation, 409, "OperationActive"},
+		{opjournal.ErrRequestReused, 409, "RequestReused"},
+		{opjournal.ErrInvalid, 400, "InvalidRequest"},
+		{errors.New("db"), 503, "InventoryUnavailable"},
+	} {
+		w := httptest.NewRecorder()
+		operationError(w, tc.err)
+		require.Equal(t, tc.status, w.Code, tc.code)
+		var body struct {
+			Code     string
+			Problems []Problem
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+		require.Equal(t, tc.code, body.Code)
+		require.Equal(t, tc.code == "PreflightFailed", len(body.Problems) == 1)
+	}
+}
+
+// Bodies are refused before anything is read: these operations have no journal to reach.
+func TestOperationBodies(t *testing.T) {
+	h := &handler{store: &contractStore{}, ops: &operations{}, verify: func(ctx context.Context, token string) (Actor, error) {
+		actor, err := previewActor(ctx, token)
+		actor.console = true
+		return actor, err
+	}}
+	mux := http.NewServeMux()
+	h.registerRoutes(mux.HandleFunc)
+	for path, bodies := range map[string][]string{
+		"/instances/instance-1/operations": {"", "{}", `{"requestId":"short","action":"Upgrade"}`,
+			`{"requestId":"request-one","action":"Upgrade","binding":{}}`, `{"requestId":"request-one","action":"Upgrade"} {}`},
+		"/instances/instance-1/operations/op-1/approvals": {"", `{"digest":"x","subject":"bob"}`},
+	} {
+		for _, body := range bodies {
+			r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/provider/v1/projects/project-a"+path, strings.NewReader(body))
+			r.Header.Set("Authorization", "Bearer test")
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, r)
+			require.Equal(t, http.StatusBadRequest, w.Code, body)
+		}
+	}
+}
+
 func TestPreflightBoundsTheAreas(t *testing.T) {
 	h := &handler{store: &contractStore{}, ops: &operations{}, verify: previewActor}
 	mux := http.NewServeMux()
 	h.registerRoutes(mux.HandleFunc)
 	previewRequest(t, mux, http.MethodGet, "/instances/instance-1/preflight?action=AreaChange"+strings.Repeat("&enable=mcp", maxEnableAreas+1),
 		nil, http.StatusBadRequest)
+}
+
+// A request id names one change: a retry matches it whole, except for the release that an area
+// change takes from the instance.
+func TestARetryAsksForTheSameChange(t *testing.T) {
+	mcp := &api.AreaChangeInput{Disable: "mcp"}
+	for _, tc := range []struct {
+		journalled string
+		asked      changeRequest
+		same       bool
+	}{
+		{"Upgrade", changeRequest{Action: "Upgrade", Release: "v1.17.0"}, true},
+		{"Upgrade", changeRequest{Action: "Upgrade", Release: "v1.18.0"}, false},
+		{"Upgrade", changeRequest{Action: "AreaChange", AreaChange: mcp}, false},
+		{"AreaChange", changeRequest{Action: "AreaChange", AreaChange: mcp}, true},
+		{"AreaChange", changeRequest{Action: "AreaChange", AreaChange: &api.AreaChangeInput{Disable: "automation"}}, false},
+		{"AreaChange", changeRequest{Action: "AreaChange"}, false},
+	} {
+		same, err := tc.asked.asked(newRequestFixture(t, tc.journalled).op)
+		require.NoError(t, err)
+		require.Equal(t, tc.same, same, "%+v", tc.asked)
+	}
 }
