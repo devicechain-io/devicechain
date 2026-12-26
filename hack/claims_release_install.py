@@ -13,6 +13,8 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -30,6 +32,8 @@ CHARTS = {"charts/devicechain": "chart", "charts/devicechain-fleet": "fleet-char
 OWNERS = ("device-management", "command-delivery")
 RUNNING_IMAGES = {*OWNERS, "user-management", "update-management", "operator", "frontend",
                   "dc-nats-server", "lwm2m-ingest", "sparkplug-ingest"}
+# The event store runs this one. It is published apart from the releases, so none signs it.
+STORE_IMAGE = f"{REGISTRY}/postgresql-timescaledb"
 REQUIRED_IMAGES = RUNNING_IMAGES | {"dc-broker-admin"}
 TENANTS = ("claims-east", "claims-west")
 
@@ -198,8 +202,9 @@ def rollout_evidence(pods, nodes, refs, indexes, tag):
         spec, meta = pod["spec"], pod["metadata"]
         if pod["status"]["phase"] in ("Succeeded", "Failed"):
             continue
-        containers = [c for c in spec["containers"] if c["image"].startswith(REGISTRY + "/")]
         area = meta.get("labels", {}).get("devicechain.io/functional-area")
+        containers = [c for c in spec["containers"] if c["image"].startswith(REGISTRY + "/")
+                      and (area or re.split("[:@]", c["image"])[0] != STORE_IMAGE)]
         if area:
             require(any(c["name"] == area for c in containers), f"{meta['name']} has no release area image")
         if not containers:
@@ -231,7 +236,8 @@ def check_catalogue(catalogue, tag, manifest, refs, indexes, running_areas):
                 and {c["platform"]: c["digest"] for c in children} == indexes[name],
                 f"unverified projected image {name}")
         names.add(name)
-    require(set(running_areas) | set(OWNERS) <= names, "projected catalogue is missing a running area")
+    # The console carries an area label but is no service: dcctl never clears it by digest.
+    require((set(running_areas) | set(OWNERS)) - {"frontend"} <= names, "projected catalogue is missing a running area")
 
 
 def qualify(tag, commit, archive, sha, bundle, refs_file, apiprobe, evidence, probe):
@@ -267,6 +273,7 @@ def qualify(tag, commit, archive, sha, bundle, refs_file, apiprobe, evidence, pr
             cluster.charts(tag, refs, evidence)
             inventory = cluster.images(tag, refs, indexes, evidence)
             cluster.catalogue(tag, refs, indexes, manifest, inventory, evidence)
+            cluster.owners_answer()
             probe(cluster, state, seed_tenants(apiprobe, state, cluster))
         finally:
             try:
@@ -348,6 +355,29 @@ class Cluster:
             projections.append({"pod": pod["pod"], "uid": pod["uid"], "configMap": projected[0],
                                 "catalogue": catalogue})
         write_json(evidence / "catalogue.json", projections)
+
+    def owners_answer(self, seconds=300):
+        """Wait until each owner pod serves its port. It asks for its certificate 30 s after it starts, and again
+        every 30 s, so bootstrap can end first. Until then, a new tenant and a route request are refused."""
+        end = time.monotonic() + seconds
+        for area in OWNERS:
+            pods = self.obj("get", "pods", "-l", f"devicechain.io/functional-area={area}")["items"]
+            require(pods, f"no {area} pod")
+            for pod in pods:
+                name = pod["metadata"]["name"]
+                while not self.has_certificate(name):
+                    require(time.monotonic() < end, f"{name} did not get its owner certificate")
+                    time.sleep(2)
+
+    def has_certificate(self, pod):
+        context = ssl.create_default_context()
+        context.check_hostname, context.verify_mode = False, ssl.CERT_NONE  # only whether it has one
+        with self.forward(f"pod/{pod}", 8445) as port:
+            try:
+                with context.wrap_socket(socket.create_connection(("127.0.0.1", port), 10)):
+                    return True
+            except OSError:
+                return False
 
     def postgres(self):
         slices = self.obj("get", "endpointslices", "-l", "kubernetes.io/service-name=dc-postgresql",

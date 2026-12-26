@@ -171,3 +171,16 @@ func TestCheckBridgeDecodesAsDcctlDoes(t *testing.T) {
 		}
 	}
 }
+
+// The approved bridge is a committed file, so a bad value fails here, on the pull request that
+// changes it, and not while a release is being built.
+func TestTheCommittedBridgeIsAccepted(t *testing.T) {
+	value, err := os.ReadFile("../../../../../hack/approved-bridge-release.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if err := run([]string{"check-bridge", strings.TrimSpace(string(value))}, &out, &errOut); err != nil {
+		t.Fatalf("hack/approved-bridge-release.txt: %v", err)
+	}
+}

@@ -172,7 +172,7 @@ func TestDeviceAffinityInactiveKeepsLegacyProvisioning(t *testing.T) {
 			}
 			want := legacyInstanceLimit(t, functionalarea.ProfileDefault)
 			if len(tc.areas) > 0 {
-				want = servicePoolSize * rolloutSurge
+				want = (servicePoolSize + journalPoolSize + evidencePoolSize) * rolloutSurge
 			}
 			if total := need.total(); takeServing(&need) == 0 || len(need.Areas) != 0 || total != want {
 				t.Errorf("connection need = %+v, want only the instance's %d connections", need, want)

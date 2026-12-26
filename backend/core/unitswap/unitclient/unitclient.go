@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/devicechain-io/dc-microservice/unitswap"
+	"github.com/rs/zerolog/log"
 )
 
 // Client asks an owner to close, settle or release one unit. It makes one request per pod at most: the
@@ -33,6 +35,8 @@ type Client struct {
 	Call    func(ctx context.Context, ip, step string, payload func(target string) ([]byte, error)) ([]byte, int, error)
 	// Mutate is the fleet-ota call to update-management, under its own credential.
 	Mutate func(ctx context.Context, tenant, query string, variables map[string]any, out any) error
+	// Gone names the pods that Kubernetes no longer lists.
+	Gone func(ctx context.Context, uids []string) ([]string, error)
 }
 
 // New is nil while enforcement is compiled off or without an enrolled process. updates is
@@ -43,7 +47,7 @@ func New(p *controljournal.OwnerProcess, updates svcclient.Seam) *Client {
 	}
 	c := &Client{Resolve: func(ctx context.Context) ([]string, error) {
 		return net.DefaultResolver.LookupHost(ctx, "command-delivery-gate")
-	}, Call: p.CallUnit}
+	}, Call: p.CallUnit, Gone: p.GonePods}
 	if updates.Client != nil {
 		c.Mutate = func(ctx context.Context, tenant, query string, variables map[string]any, out any) error {
 			return updates.Client.Query(ctx, updates.URL, tenant, query, variables, out)
@@ -58,7 +62,8 @@ func New(p *controljournal.OwnerProcess, updates svcclient.Seam) *Client {
 func (c *Client) Exchange(ctx context.Context, owner string, b unitswap.Binding, generation uint) (unitswap.Receipt, error) {
 	var none unitswap.Receipt
 	if c != nil && owner == unitswap.Updates && c.Mutate != nil {
-		return c.exchangeUpdates(ctx, b, generation)
+		receipt, _, err := c.exchangeUpdates(ctx, b, generation)
+		return receipt, err
 	}
 	if c == nil || c.Resolve == nil || c.Call == nil || owner != unitswap.Commands {
 		return none, fmt.Errorf("%w: no exchange with %s", unitswap.ErrUnavailable, owner)
@@ -84,6 +89,14 @@ func (c *Client) Exchange(ctx context.Context, owner string, b unitswap.Binding,
 // this operation under this activation, which is zero for a tenant that does not enforce claims.
 func (c *Client) Settle(ctx context.Context, owner string, b unitswap.Binding, device string, active control.PolicyStamp) (unitswap.Settled, error) {
 	var none, got unitswap.Settled
+	if c != nil && owner == unitswap.Updates && c.Mutate != nil {
+		// A repeated close reads the device's open tickets again.
+		_, open, err := c.exchangeUpdates(ctx, b, 0)
+		if err != nil {
+			return none, err
+		}
+		return unitswap.Settled{Binding: b, Epoch: active.Epoch, Revision: active.Revision, Open: len(open), Updates: open}, nil
+	}
 	if c == nil || c.Resolve == nil || c.Call == nil || owner != unitswap.Commands {
 		return none, fmt.Errorf("%w: no exchange with %s", unitswap.ErrUnavailable, owner)
 	}
@@ -100,6 +113,28 @@ func (c *Client) Settle(ctx context.Context, owner string, b unitswap.Binding, d
 		return none, fmt.Errorf("%w: an answer for another operation or activation", unitswap.ErrBlocked)
 	}
 	return got, nil
+}
+
+// StillLive clears Live for each pod that Kubernetes no longer lists. Without an answer all stay live.
+func (c *Client) StillLive(ctx context.Context, open []unitswap.OpenUpdate) []unitswap.OpenUpdate {
+	var pods []string
+	for _, u := range open {
+		if u.Live && !slices.Contains(pods, u.PodUID) {
+			pods = append(pods, u.PodUID)
+		}
+	}
+	if len(pods) == 0 || c == nil || c.Gone == nil {
+		return open
+	}
+	gone, err := c.Gone(ctx, pods)
+	if err != nil {
+		log.Warn().Err(err).Msg("Cannot check whether the pods of open firmware messages still exist.")
+		return open
+	}
+	for i := range open {
+		open[i].Live = open[i].Live && !slices.Contains(gone, open[i].PodUID)
+	}
+	return open
 }
 
 func (c *Client) ask(ctx context.Context, step string, in unitswap.Request, answer any) error {
@@ -129,21 +164,21 @@ func (c *Client) ask(ctx context.Context, step string, in unitswap.Request, answ
 	return fmt.Errorf("%w: no pod of %s answered %s (last status %d)", unitswap.ErrUnavailable, unitswap.Commands, step, last)
 }
 
-func (c *Client) exchangeUpdates(ctx context.Context, b unitswap.Binding, generation uint) (unitswap.Receipt, error) {
+func (c *Client) exchangeUpdates(ctx context.Context, b unitswap.Binding, generation uint) (unitswap.Receipt, []unitswap.OpenUpdate, error) {
 	var none unitswap.Receipt
 	if err := b.Validate(ctx); err != nil {
-		return none, err
+		return none, nil, err
 	}
 	field := "otaFleetUnitClose"
 	if generation != 0 {
 		if generation != b.Next {
-			return none, unitswap.ErrBlocked
+			return none, nil, unitswap.ErrBlocked
 		}
 		field = "otaFleetUnitRelease"
 	}
 	query := `mutation($tenant:String!,$tenantEpoch:String!,$deviceId:String!,$expected:String!,$next:String!,$operation:String!){
 		receipt: ` + field + `(tenant:$tenant,tenantEpoch:$tenantEpoch,deviceId:$deviceId,expected:$expected,next:$next,operation:$operation){
-		tenant tenantEpoch deviceId expected next operation owner generation routes } }`
+		tenant tenantEpoch deviceId expected next operation owner generation routes openPublications { ticket podUid ended } } }`
 	var out struct {
 		Receipt struct {
 			Tenant      string
@@ -155,6 +190,12 @@ func (c *Client) exchangeUpdates(ctx context.Context, b unitswap.Binding, genera
 			Owner       string
 			Generation  uint `json:",string"`
 			Routes      []unitswap.Route
+
+			OpenPublications []struct {
+				Ticket string
+				PodUID string `json:"podUid"`
+				Ended  bool
+			}
 		}
 	}
 	err := c.Mutate(ctx, b.Tenant, query, map[string]any{
@@ -163,19 +204,29 @@ func (c *Client) exchangeUpdates(ctx context.Context, b unitswap.Binding, genera
 		"next": strconv.FormatUint(uint64(b.Next), 10), "operation": b.Operation,
 	}, &out)
 	if olderPeer(err, field) {
-		return none, fmt.Errorf("%w: %s does not serve %s yet", unitswap.ErrUnavailable, unitswap.Updates, field)
+		return none, nil, fmt.Errorf("%w: %s does not serve %s yet", unitswap.ErrUnavailable, unitswap.Updates, field)
+	}
+	var refused *svcclient.GraphQLError
+	if errors.As(err, &refused) && len(refused.Messages) == 1 {
+		if reason, ok := strings.CutPrefix(refused.Messages[0], unitswap.ErrBlocked.Error()); ok {
+			return none, nil, fmt.Errorf("%s %s: %w%s", unitswap.Updates, field, unitswap.ErrBlocked, reason)
+		}
 	}
 	if err != nil {
-		return none, fmt.Errorf("%s %s: %w", unitswap.Updates, field, err)
+		return none, nil, fmt.Errorf("%s %s: %w", unitswap.Updates, field, err)
 	}
 	r := out.Receipt
 	receipt := unitswap.Receipt{Binding: unitswap.Binding{Tenant: r.Tenant,
 		Incarnation: rdb.TenantIncarnation{Epoch: r.TenantEpoch, Known: true}, DeviceID: r.DeviceID,
 		Expected: r.Expected, Next: r.Next, Operation: r.Operation}, Owner: r.Owner, Generation: r.Generation, Routes: r.Routes}
 	if err := unitswap.VerifyReceipt(ctx, receipt, b, unitswap.Updates, generation); err != nil {
-		return none, err
+		return none, nil, err
 	}
-	return receipt, nil
+	var open []unitswap.OpenUpdate
+	for _, p := range r.OpenPublications {
+		open = append(open, unitswap.OpenUpdate{Ticket: p.Ticket, PodUID: p.PodUID, Live: !p.Ended})
+	}
+	return receipt, open, nil
 }
 
 // olderPeer is true only for the one answer of an update-management that predates field: a single
