@@ -172,7 +172,7 @@ func newClientRig(t *testing.T) *clientRig {
 	}
 	r.client = r.open()
 	asg, err := ota.EncodeUpdateAssignment("att-1", "asg-1", "firmware", ota.TrustUnverified, nil, ota.AssignmentArtifact{
-		Version: "2.0.0", Digest: digestOf(data), Size: int64(len(data)), RequiresReboot: true})
+		Version: "2.0.0", Digest: digestOf(data), Size: int64(len(data)), RequiresReboot: true}, nil)
 	require.NoError(t, err)
 	r.asg = asg
 	return r

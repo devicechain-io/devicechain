@@ -127,10 +127,13 @@ func TestServedSkillsAreTheEmbeddedFilesAndNothingElse(t *testing.T) {
 	}
 	served := map[string]bool{}
 	for _, r := range resources.Resources {
+		if strings.HasPrefix(r.URI, "ui://") {
+			continue // TestServedViewsAreTheAssembledFilesAndNothingElse holds these
+		}
 		served[r.URI] = true
 		want, ok := wantFiles[r.URI]
 		if !ok {
-			t.Errorf("resources/list serves %s, which is not a skill file: every resource goes through registerSkills", r.URI)
+			t.Errorf("resources/list serves %s, which is not a skill file: every resource goes through registerSkills or registerViews", r.URI)
 			continue
 		}
 		if r.MIMEType != skillMIMEType || r.Size != int64(len(want.Body)) {

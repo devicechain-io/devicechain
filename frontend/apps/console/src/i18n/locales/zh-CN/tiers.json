@@ -59,7 +59,7 @@
   "calculatedMetricsPerProfileLabel": "每个配置文件的计算指标数",
   "integrationsPerTenantLabel": "每个租户的集成数",
   "integrationsPerTenantDescription": "此层级的租户最多可持有多少个入站集成（网络服务器和 webhook 发送方，各自拥有自己的 bearer 令牌）（{{min}}–{{max}}）。0 表示没有；留空则继承平台默认值 5。",
-  "calculatedMetricsPerProfileDescription": "此层级租户的一个设备配置文件最多可发布多少个计算指标（由公式基于某次读数的其他指标计算得出）（{{min}}–{{max}}）。每个计算指标都会为每次读数多存储一项测量值。0 表示关闭；留空则继承平台默认值，默认同样是关闭。",
+  "calculatedMetricsPerProfileDescription": "此层级租户的一个设备配置文件最多可发布多少个计算指标（由公式基于某次读数的其他指标计算得出）（{{min}}–{{max}}）。每个计算指标都会为每次读数多存储一项测量值。0 表示关闭；留空则继承平台默认值，即 8。",
   "scalarInvalid": "{{label}}必须是 {{min}} 到 {{max}} 之间的整数，或留空以继承平台默认值。",
   "mfaRequiredLabel": "要求双因素身份验证",
   "mfaRequiredDescription": "此层级的每个租户都必须为密码登录使用第二重验证。这是下限：租户无法将其关闭。若不开启，则由各租户自行决定。"

@@ -47,6 +47,62 @@ func (api *Api) buildProfileSnapshotDB(db *gorm.DB, profileId uint) (datatypes.J
 	if err := db.First(&profile, profileId).Error; err != nil {
 		return nil, err
 	}
+	metrics := make([]*MetricDefinition, 0)
+	commands := make([]*CommandDefinition, 0)
+	rules := make([]*DetectionRule, 0)
+	if err := db.Where("device_profile_id = ?", profileId).Find(&metrics).Error; err != nil {
+		return nil, err
+	}
+	if err := db.Where("device_profile_id = ?", profileId).Find(&commands).Error; err != nil {
+		return nil, err
+	}
+	if err := db.Where("device_profile_id = ?", profileId).Find(&rules).Error; err != nil {
+		return nil, err
+	}
+	return api.assembleProfileSnapshot(&profile, metrics, commands, rules)
+}
+
+// draftDigests is CurrentDraftDigest for many profiles in a fixed number of statements. A profile that
+// is gone, or whose draft cannot be published as it stands, has no entry: nothing about it can be approved.
+func (api *Api) draftDigests(ctx context.Context, ids []uint) (map[uint]string, error) {
+	db := api.RDB.DB(ctx)
+	profiles, err := rdb.FindByIds[DeviceProfile](db, ids)
+	if err != nil {
+		return nil, err
+	}
+	var metricRows []*MetricDefinition
+	var commandRows []*CommandDefinition
+	var ruleRows []*DetectionRule
+	for _, dest := range []any{&metricRows, &commandRows, &ruleRows} {
+		if err := rdb.FindByKeys(db, dest, "device_profile_id", ids); err != nil {
+			return nil, err
+		}
+	}
+	metrics, commands, rules := map[uint][]*MetricDefinition{}, map[uint][]*CommandDefinition{}, map[uint][]*DetectionRule{}
+	for _, m := range metricRows {
+		metrics[m.DeviceProfileId] = append(metrics[m.DeviceProfileId], m)
+	}
+	for _, c := range commandRows {
+		commands[c.DeviceProfileId] = append(commands[c.DeviceProfileId], c)
+	}
+	for _, r := range ruleRows {
+		rules[r.DeviceProfileId] = append(rules[r.DeviceProfileId], r)
+	}
+	out := make(map[uint]string, len(profiles))
+	for _, p := range profiles {
+		raw, err := api.assembleProfileSnapshot(p, metrics[p.ID], commands[p.ID], rules[p.ID])
+		if err != nil {
+			continue
+		}
+		if digest, err := SnapshotDigest(raw); err == nil {
+			out[p.ID] = digest
+		}
+	}
+	return out, nil
+}
+
+// assembleProfileSnapshot freezes a profile's draft from rows already read.
+func (api *Api) assembleProfileSnapshot(profile *DeviceProfile, metrics []*MetricDefinition, commands []*CommandDefinition, rules []*DetectionRule) (datatypes.JSON, error) {
 	bindingDraft, err := profile.CapabilityDraft()
 	if err != nil {
 		return nil, err
@@ -68,18 +124,6 @@ func (api *Api) buildProfileSnapshotDB(db *gorm.DB, profileId uint) (datatypes.J
 			return nil, refuseDecoder("cannot publish device profile: the saved payload decoder is invalid", fmt.Errorf("the stored decoder is %d bytes, above the maximum of %d: save it again", len(*d), payloaddecode.MaxDocumentBytes))
 		}
 		decoder = json.RawMessage(*d)
-	}
-	metrics := make([]*MetricDefinition, 0)
-	commands := make([]*CommandDefinition, 0)
-	rules := make([]*DetectionRule, 0)
-	if err = db.Where("device_profile_id = ?", profileId).Find(&metrics).Error; err != nil {
-		return nil, err
-	}
-	if err = db.Where("device_profile_id = ?", profileId).Find(&commands).Error; err != nil {
-		return nil, err
-	}
-	if err = db.Where("device_profile_id = ?", profileId).Find(&rules).Error; err != nil {
-		return nil, err
 	}
 	api.ceilings.observeChildren(childKindMetric, len(metrics))
 	api.ceilings.observeChildren(childKindCommand, len(commands))
