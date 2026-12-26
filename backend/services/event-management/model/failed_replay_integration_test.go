@@ -7,7 +7,10 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"math"
+	"math/rand"
 	"sync"
 	"testing"
 	"time"
@@ -95,4 +98,26 @@ func TestIntegrationReplayQueueTenantFenceAndSharedBudget(t *testing.T) {
 		return err
 	})
 	require.ErrorIs(t, err, rdb.ErrTenantPurged)
+}
+
+// A replay's value is compared as its column would give it back, so the rounding here must be the
+// server's own.
+func TestIntegrationReplayRoundsAsTheColumnDoes(t *testing.T) {
+	db := newFailedEventsManager(t, "itreplayround").Database
+	rng := rand.New(rand.NewSource(1))
+	values := []float64{0, 6e-9, 5e-9, 4.9e-9, -5e-9, -1e-9, 1.000000005, 0.00005, -179.999999995, 90000000.12345679}
+	for range 2000 {
+		values = append(values, (rng.Float64()-0.5)*math.Pow10(rng.Intn(12)))
+	}
+	for column, places := range map[string]int{"numeric(20,8)": 8, "numeric(20,4)": 4} {
+		for _, v := range values {
+			var held float64
+			require.NoError(t, db.Raw("SELECT CAST(CAST(? AS numeric) AS "+column+")", v).Scan(&held).Error)
+			number := func(f float64) replayNumber {
+				return replayNumber{value: sql.NullFloat64{Float64: f, Valid: true}, places: places}
+			}
+			require.Equal(t, held, number(v).stored(), "%s of %v", column, v)
+			require.True(t, number(v).same(number(held)), "%s of %v", column, v)
+		}
+	}
 }

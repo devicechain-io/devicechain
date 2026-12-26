@@ -5,6 +5,7 @@ package processor
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -220,6 +221,10 @@ func TestAReplayComparesWhatIsStoredWithWhatItWouldStore(t *testing.T) {
 		want           string
 	}{
 		"the same readings":               {eventtype.Measurement, readings(reading("a", "0.123456789012")), readings(reading("a", "0.123456789012")), model.ReplayDuplicate},
+		"values the column keeps apart":   {eventtype.Measurement, readings(reading("a", "0")), readings(reading("a", "0.000000006")), model.ReplayNotReplayable},
+		"values the column stores alike":  {eventtype.Measurement, readings(reading("a", "0.00000001")), readings(reading("a", "0.000000006")), model.ReplayDuplicate},
+		"a half rounds away from zero":    {eventtype.Measurement, readings(reading("a", "-1.00000001")), readings(reading("a", "-1.000000005")), model.ReplayDuplicate},
+		"zero has no sign":                {eventtype.Measurement, readings(reading("a", "0")), readings(reading("a", "-0.000000001")), model.ReplayDuplicate},
 		"another value and a new reading": {eventtype.Measurement, readings(reading("a", "20")), readings(reading("a", "21"), reading("b", "5")), model.ReplayNotReplayable},
 		"one of two readings":             {eventtype.Measurement, readings(reading("a", "20")), readings(reading("a", "20"), reading("b", "5")), model.ReplayNotReplayable},
 		"more than this event":            {eventtype.Measurement, readings(reading("a", "20"), reading("b", "5")), readings(reading("a", "20")), model.ReplayDuplicate},
@@ -258,4 +263,29 @@ func TestAReplayComparesWhatIsStoredWithWhatItWouldStore(t *testing.T) {
 			}
 		})
 	}
+}
+
+// One pass deletes a bounded batch, so a full one is followed by another at once.
+func TestTheWorkerDeletesABacklogOfFinishedReplays(t *testing.T) {
+	replay, ctx, _, _, _ := newReplayCommitFixture(t)
+	db := replay.API.RDB.DB(ctx)
+	old := time.Now().UTC().Add(-2 * model.ReplayReceiptRetention)
+	for i := range 250 {
+		id := fmt.Sprintf("old%d", i)
+		require.NoError(t, db.Create(&model.ReplayJob{ID: id, RequestID: id, CreatedAt: old}).Error)
+	}
+	run, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		(&FailedReplay{API: replay.API}).Run(run)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	require.Eventually(t, func() bool {
+		var left int64
+		return db.Model(&model.ReplayJob{}).Where("id LIKE 'old%'").Count(&left).Error == nil && left == 0
+	}, 10*time.Second, 50*time.Millisecond)
 }

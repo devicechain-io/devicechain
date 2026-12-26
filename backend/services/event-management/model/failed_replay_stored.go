@@ -8,9 +8,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"math"
+	"math/big"
+	"strconv"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/calcfield"
 	"gorm.io/gorm"
 )
 
@@ -36,14 +38,25 @@ type replayRowKey struct {
 	at   int64
 }
 
-// replayNumber is a value and the step its column rounds to.
+// replayNumber is a value and the decimal places its column keeps.
 type replayNumber struct {
-	value sql.NullFloat64
-	step  float64
+	value  sql.NullFloat64
+	places int
 }
 
 func (a replayNumber) same(b replayNumber) bool {
-	return a.value.Valid == b.value.Valid && math.Abs(a.value.Float64-b.value.Float64) <= a.step
+	return a.value.Valid == b.value.Valid && a.stored() == b.stored()
+}
+
+// stored is the value as its column gives it back: the server rounds the shortest decimal of the
+// float (rdb.NumericColumn), a half away from zero, and FloatString rounds the same way.
+func (a replayNumber) stored() float64 {
+	exact, ok := new(big.Rat).SetString(strconv.FormatFloat(a.value.Float64, 'f', -1, 64))
+	if !ok {
+		return a.value.Float64 // NaN or an infinity
+	}
+	rounded, _ := strconv.ParseFloat(exact.FloatString(a.places), 64)
+	return rounded
 }
 
 func (a replayRow) same(b replayRow) bool {
@@ -63,12 +76,12 @@ func replayRows(rows *EventRows) []replayRow {
 			text = "=" + *m.TextValue
 		}
 		out = append(out, replayRow{key: replayRowKey{m.Name, m.OccurredTime.UnixMicro()}, text: text,
-			numbers: [6]replayNumber{{m.Value, 1e-8}}})
+			numbers: [6]replayNumber{{m.Value, calcfield.StoredDecimals}}})
 	}
 	for _, l := range rows.Locations {
 		out = append(out, replayRow{key: replayRowKey{"", l.OccurredTime.UnixMicro()},
-			numbers: [6]replayNumber{{l.Latitude, 1e-8}, {l.Longitude, 1e-8}, {l.Elevation, 1e-4},
-				{l.Accuracy, 1e-4}, {l.Speed, 1e-4}, {l.Heading, 1e-4}}})
+			numbers: [6]replayNumber{{l.Latitude, 8}, {l.Longitude, 8}, {l.Elevation, 4},
+				{l.Accuracy, 4}, {l.Speed, 4}, {l.Heading, 4}}})
 	}
 	for _, a := range rows.Alerts {
 		out = append(out, replayRow{key: replayRowKey{fmt.Sprintf("%q %q", a.Type, a.Source), a.OccurredTime.UnixMicro()},

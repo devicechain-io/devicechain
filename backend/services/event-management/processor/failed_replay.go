@@ -368,9 +368,9 @@ func (r *FailedReplay) Run(ctx context.Context) {
 			nextPrune = now.Add(time.Minute)
 			if err != nil {
 				log.Warn().Err(err).Msg("Pruning failed-event replay receipts")
-			} else if _, err := r.API.PruneReplayJobs(prune, now); err != nil {
+			} else if jobs, err := r.API.PruneReplayJobs(prune, now); err != nil {
 				log.Warn().Err(err).Msg("Pruning finished failed-event replays")
-			} else if deleted == model.ReplayReceiptPruneBatch {
+			} else if deleted == model.ReplayReceiptPruneBatch || jobs == model.ReplayJobPruneBatch {
 				nextPrune = now
 			}
 			cancel()

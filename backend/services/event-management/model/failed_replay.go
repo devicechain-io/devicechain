@@ -275,7 +275,7 @@ func (api *Api) PruneReplayReceipts(ctx context.Context, now time.Time) (int64, 
 	return result.RowsAffected, result.Error
 }
 
-const replayJobPruneBatch = 100
+const ReplayJobPruneBatch = 100
 
 // PruneReplayJobs deletes finished jobs and their items once no failure they name can be
 // replayed any more. A job that still has a waiting item is left alone.
@@ -286,7 +286,7 @@ func (api *Api) PruneReplayJobs(ctx context.Context, now time.Time) (int64, erro
 		var ids []string
 		if err := tx.Model(&ReplayJob{}).Where("created_at < ?", now.Add(-ReplayReceiptRetention)).
 			Where("NOT EXISTS (SELECT 1 FROM replay_items WHERE replay_items.job_id = replay_jobs.id AND replay_items.status = ?)", ReplayPending).
-			Limit(replayJobPruneBatch).Pluck("id", &ids).Error; err != nil || len(ids) == 0 {
+			Limit(ReplayJobPruneBatch).Pluck("id", &ids).Error; err != nil || len(ids) == 0 {
 			return err
 		}
 		return rdb.ForEachKeyBatch(ids, func(batch []string) error {
