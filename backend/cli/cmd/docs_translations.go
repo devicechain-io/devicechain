@@ -274,6 +274,11 @@ the registry.`,
 		chinese: "Preview。仅当运行器已连接（`dcctl executor run`）时，执行器才接受请求，且仅限您已批准的实例和发行版本。",
 	},
 	{
+		english: "Execute the requests the executor accepts, on this machine (Preview)",
+		spanish: "Ejecutar en esta máquina las solicitudes que acepta el ejecutor (Preview)",
+		chinese: "在本机执行执行器接受的请求（Preview）",
+	},
+	{
 		english: "Let the enrolled provider request changes to one instance (Preview)",
 		spanish: "Permitir que el proveedor inscrito solicite cambios en una instancia (Preview)",
 		chinese: "允许已登记的提供商请求更改一个实例（Preview）",
@@ -282,11 +287,6 @@ the registry.`,
 		english: "Withdraw the approval given with executor manage (Preview)",
 		spanish: "Retirar la aprobación concedida con `executor manage` (Preview)",
 		chinese: "撤回通过 `executor manage` 授予的批准（Preview）",
-	},
-	{
-		english: "Execute the requests the executor accepts, on this machine (Preview)",
-		spanish: "Ejecutar en esta máquina las solicitudes que acepta el ejecutor (Preview)",
-		chinese: "在本机执行执行器接受的请求（Preview）",
 	},
 	{
 		english: "Approves the release this dcctl was built from, naming its chart and every image by the digest the release published. " +

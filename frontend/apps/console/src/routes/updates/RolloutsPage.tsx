@@ -93,6 +93,7 @@ export default function RolloutsPage() {
           onOpenChange={setCreating}
           title={t('newRollout')}
           description={t('newRolloutDescription')}
+          contentClassName="sm:max-w-3xl"
         >
           <NewRolloutForm
             onCreated={(token) => {

@@ -33,6 +33,7 @@ import {
   DECLARED_METRICS,
   DEVICES_BY_TOKEN,
   DEVICE_NAMES,
+  METRIC_NAMES,
   type AnchorDevicesResult,
   type CustomerDevicesResult,
   type DeclaredMetricsResult,
@@ -242,6 +243,13 @@ export function createDeviceResolver(): DeviceResolver {
         const waiting = batch.get(deviceType) ?? [];
         waiting.push({ resolve, reject });
         batch.set(deviceType, waiting);
+      });
+    },
+
+    metricNames(deviceType: string): Promise<ReadonlyMap<string, string>> {
+      return gql('device-management', METRIC_NAMES, { tokens: [deviceType] }).then((r) => {
+        const metrics = r.deviceTypesByToken[0]?.profile?.metricDefinitions ?? [];
+        return new Map(metrics.flatMap(({ metricKey, name }) => (name?.trim() ? [[metricKey, name.trim()] as const] : [])));
       });
     },
 
