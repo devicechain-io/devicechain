@@ -99,6 +99,7 @@ Then retry.`,
 	allow.Flags().BoolVar(&allowDryRun, "dry-run", false, "check the enrollment and print the approval that would be written, without writing it")
 	releases.AddCommand(allow)
 	group.AddCommand(enroll, status, unenroll, releases)
+	group.AddCommand(newExecutorManageCommands(&kubeContext)...)
 	return group
 }
 

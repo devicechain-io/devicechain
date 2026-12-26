@@ -842,7 +842,9 @@ gauge loudly. `/status` records credential tokens only, never access tokens or p
 
 **The replacement is refused today** (`sim.HarborpulseReplacementWithheld`). The demo's tenant does
 not enforce claims, so `replaceDevice` needs a confirmation, and the scenario sends none. The scenario records the refusal once in its ledger (`replacementWithheld`)
-and stops retrying, and the gauge keeps reporting on its original credential. The two
+and stops retrying, and the gauge keeps reporting on its original credential. The instance needs the
+writer census (`claimReadinessCensus.enabled: true`) for that answer. Without it the server gives another
+refusal, which the scenario does not accept, and the gauge stays silent. The two
 replacement invariants then hold that the refusal changed nothing:
 - `replacement-identity`: the same logical gauge, no replacement record, refused within its beat,
   readings throughout.

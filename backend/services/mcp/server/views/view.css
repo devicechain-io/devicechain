@@ -82,3 +82,14 @@ svg text { fill: var(--muted); font-size: 12px; font-variant-numeric: tabular-nu
 .key.avg { height: 2px; }
 .key.range { height: 10px; opacity: 0.3; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+/* Cards */
+.badge { display: inline-block; padding: 2px 10px; border: 1px solid; border-radius: 999px; font-weight: 600; }
+.badge.inferred { border-style: dashed; }
+.badge.unknown { color: var(--muted); }
+.good { color: var(--good); }
+.warn { color: var(--warn); }
+.bad { color: var(--bad); }
+.when { color: var(--muted); white-space: nowrap; }
+ul { margin: 4px 0; padding: 0; list-style: none; }
+li { padding: 4px 0; overflow-wrap: anywhere; }
+[aria-disabled='true'] { opacity: 0.6; cursor: default; }

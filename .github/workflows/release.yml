@@ -1923,6 +1923,8 @@ jobs:
           sudo apt-get install -y mosquitto-clients
       - name: Run the rig and record its receipt
         env:
+          # Docker Hub limits shared runner addresses, and the host's mirror does not reach the kind node.
+          DCCTL_KIND_DOCKERIO_MIRROR: mirror.gcr.io
           PROVIDER_SESSION: ${{ needs.verify-signatures.outputs.session }}
           PROVIDER_REFS: ${{ needs.verify-signatures.outputs.provider_refs }}
           PROVIDER_ARCHIVE_SHA: ${{ needs.cli-check.outputs.candidate_sha }}

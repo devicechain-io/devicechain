@@ -473,10 +473,10 @@ func grantAuthorities(authorities []string, su, scoped bool, scope string) ([]st
 // eligibleApprovers counts the members of tenant who could approve: an enabled membership of an
 // enabled identity WITH AN ACTIVE SECOND FACTOR (approval needs a step-up, so a person who cannot
 // present one cannot approve), UNSCOPED (a customer- or group-scoped member covers only part of the tenant, and
-// a count cannot know the targets, so it is not counted), holding one of roles and the raw write
-// authority w (directly or through "*"). It may undercount, never overcount: an approval verdict
+// a count cannot know the targets, so it is not counted), holding one of roles and every raw
+// authority in need (directly or through "*"). It may undercount, never overcount: an approval verdict
 // is refused when it needs more approvers than this.
-func (m *Manager) eligibleApprovers(ctx context.Context, tenant string, roles []string, w auth.Authority) (int, error) {
+func (m *Manager) eligibleApprovers(ctx context.Context, tenant string, roles []string, need []auth.Authority) (int, error) {
 	if len(roles) == 0 {
 		return 0, nil
 	}
@@ -501,8 +501,7 @@ func (m *Manager) eligibleApprovers(ctx context.Context, tenant string, roles []
 		if !inRole {
 			continue
 		}
-		held := mem.TenantAuthorities()
-		if !slices.Contains(held, string(w)) && !slices.Contains(held, string(auth.AuthorityAll)) {
+		if !holdsAll(mem.TenantAuthorities(), need) {
 			continue
 		}
 		candidates = append(candidates, mem.IdentityID)
@@ -519,16 +518,31 @@ func (m *Manager) eligibleApprovers(ctx context.Context, tenant string, roles []
 	return n, nil
 }
 
-// kindSource is the raw write authority an action of each kind needs: the authority its approvers
-// must hold.
-var kindSource = map[agentpolicy.Kind]auth.Authority{
-	agentpolicy.KindAlarmAck:      auth.AlarmWrite,
-	agentpolicy.KindAlarmClear:    auth.AlarmWrite,
-	agentpolicy.KindCommandSend:   auth.CommandWrite,
-	agentpolicy.KindCommandBatch:  auth.CommandWrite,
-	agentpolicy.KindRuleChangeset: auth.DeviceWrite,
-	agentpolicy.KindRolloutCreate: auth.ArtifactWrite,
-	agentpolicy.KindAnnotation:    auth.AlarmWrite,
+// kindSource is the raw write authorities an action of each kind needs: what its approvers must
+// hold, all of them.
+var kindSource = map[agentpolicy.Kind][]auth.Authority{
+	agentpolicy.KindAlarmAck:      {auth.AlarmWrite},
+	agentpolicy.KindAlarmClear:    {auth.AlarmWrite},
+	agentpolicy.KindCommandSend:   {auth.CommandWrite},
+	agentpolicy.KindCommandBatch:  {auth.CommandWrite},
+	agentpolicy.KindRuleChangeset: {auth.DeviceWrite},
+	agentpolicy.KindRolloutCreate: {auth.ArtifactWrite},
+	agentpolicy.KindAnnotation:    {auth.AlarmWrite},
+	agentpolicy.KindBulkChange:    {auth.FleetOperate, auth.DeviceWrite},
+	agentpolicy.KindIntentPublish: {auth.IntentWrite, auth.DeviceRead},
+}
+
+// holdsAll reports whether a membership's authorities hold every one of need, directly or through "*".
+func holdsAll(held []string, need []auth.Authority) bool {
+	if slices.Contains(held, string(auth.AuthorityAll)) {
+		return true
+	}
+	for _, w := range need {
+		if !slices.Contains(held, string(w)) {
+			return false
+		}
+	}
+	return true
 }
 
 // clientAttested reports whether a client id names an authenticated principal: a confidential
@@ -594,8 +608,8 @@ func (m *Manager) AgentActuationDecision(ctx context.Context, claims *auth.Claim
 			return err
 		}
 		st.EligibleApprovers = 0
-		if w, ok := kindSource[req.Kind]; ok && doc.Approvers != nil {
-			if st.EligibleApprovers, err = m.eligibleApprovers(ctx, claims.Tenant, doc.Approvers.Roles, w); err != nil {
+		if need, ok := kindSource[req.Kind]; ok && doc.Approvers != nil {
+			if st.EligibleApprovers, err = m.eligibleApprovers(ctx, claims.Tenant, doc.Approvers.Roles, need); err != nil {
 				return err
 			}
 		}

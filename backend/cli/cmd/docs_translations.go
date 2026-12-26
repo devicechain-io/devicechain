@@ -274,6 +274,16 @@ the registry.`,
 		chinese: "Preview。此版本会安装并验证执行器，暂不支持执行操作。",
 	},
 	{
+		english: "Let the enrolled provider request changes to one instance (Preview)",
+		spanish: "Permitir que el proveedor inscrito solicite cambios en una instancia (Preview)",
+		chinese: "允许已登记的提供商请求更改一个实例（Preview）",
+	},
+	{
+		english: "Withdraw the approval given with executor manage (Preview)",
+		spanish: "Retirar la aprobación concedida con `executor manage` (Preview)",
+		chinese: "撤回通过 `executor manage` 授予的批准（Preview）",
+	},
+	{
 		english: "Approves the release this dcctl was built from, naming its chart and every image by the digest the release published. " +
 			"The executor refuses a Bootstrap or Upgrade whose release is not approved. To approve another release, run that release's dcctl. " +
 			"An approval cannot be edited or removed; unenroll and enroll again to start over.",

@@ -131,4 +131,42 @@ describe('NewRolloutForm', () => {
     const create = screen.getByRole('button', { name: 'Create rollout' }) as HTMLButtonElement;
     expect(create.disabled).toBe(true); // no artifact or group chosen yet
   });
+
+  it('creates a staged rollout with a canary group, an approval and a failure-rate limit', async () => {
+    gqlMock.mockImplementation((...args: unknown[]) => {
+      if (opName(args) === 'DeviceGroupTargets') {
+        const results = ['fleet', 'lab'].map((token) => ({ token, name: null, membershipMode: 'static' }));
+        return Promise.resolve({ entityGroups: { results, pagination: { totalRecords: results.length } } });
+      }
+      return Promise.resolve(answer(args));
+    });
+    const onCreated = vi.fn();
+    render(<NewRolloutForm onCreated={onCreated} />);
+    const pick = async (label: string, option: RegExp) => {
+      fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${label}`) }));
+      fireEvent.click(await screen.findByRole('button', { name: option }, { timeout: 5_000 }));
+    };
+    await waitFor(() => expect(gqlMock.mock.calls.some((c) => opName(c) === 'DeviceGroupTargets')).toBe(true));
+    fireEvent.change(screen.getByLabelText('Token'), { target: { value: 'r1' } });
+    await pick('Artifact', /gateway-fw/);
+    await pick('Device group', /fleet/);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Pause when the failure rate gets too high' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Roll out in stages' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add canary group' }));
+    expect(screen.getByRole('heading', { name: 'Stages' })).toBeTruthy();
+    const create = screen.getByRole('button', { name: 'Create rollout' }) as HTMLButtonElement;
+    expect(create.disabled).toBe(true); // the canary has no group yet
+    expect(screen.getByText('Choose a canary group.')).toBeTruthy();
+    await pick('Canary group', /lab/);
+    await waitFor(() => expect(create.disabled).toBe(false));
+    fireEvent.click(create);
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('r1'));
+    const sent = gqlMock.mock.calls.find((c) => opName(c) === 'CreateUpdateRollout')![2] as { request: Record<string, unknown> };
+    expect(sent.request.cohorts).toEqual([
+      { name: 'Canary group 1', manualPromotion: true, groupToken: 'lab' },
+      { name: 'Stage 1', manualPromotion: true, percentage: 10 },
+      { name: 'All remaining devices', percentage: 100 },
+    ]);
+    expect(sent.request.failureRate).toEqual({ percentage: 10, windowSeconds: 3600, minimumSamples: 10 });
+  }, 20_000);
 });

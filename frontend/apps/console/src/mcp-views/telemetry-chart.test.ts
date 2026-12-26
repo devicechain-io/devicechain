@@ -22,6 +22,7 @@ describe('telemetry chart view', () => {
     // The unit is today's; the readings may be older than it.
     expect(view.document.querySelector('h1')!.textContent).toBe('temp (unit now: Cel)');
     expect(view.document.querySelector('.readout')!.textContent).not.toContain('Cel');
+    expect(view.text()).toContain('one point per hour');
     expect(view.text()).toContain('24 Dec 2026');
     expect(view.text()).toContain('UTC');
     await view.click('Show values');

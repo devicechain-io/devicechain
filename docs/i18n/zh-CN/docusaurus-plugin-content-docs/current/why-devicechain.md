@@ -50,7 +50,7 @@ DeviceChain 是一个采用 Apache 2.0 许可的物联网平台,运行在 Kubern
 - **向网络服务器背后的设备下发命令。** 必须先启用 [LoRaWAN 下行](./guides/inbound-integrations.md#lorawan-downlink)，并为入站集成配置可用的下行连接器。通用发送方可以使用[可配置的 HTTP webhook](./guides/inbound-integrations.md#lorawan-downlink-webhook)作为连接器。如果未启用下行，平台会接受发给最近一次通过集成上报的设备的命令，但命令随后会失败，不会发出。
 - **移动应用。** DeviceChain 提供网页控制台和能适应手机屏幕的仪表板,也提供 [JavaScript](./reference/npm-packages.md) 客户端库,以及仓库 [`sdks/`](https://github.com/devicechain-io/devicechain/tree/main/sdks) 目录中的 .NET 和 Unity 库。它没有原生移动应用。
 - **eSIM 配置文件。** DeviceChain 记录 eSIM 清单，包括已上报的当前活动配置文件。下发或切换 eSIM 配置文件需要其他工具。
-- **空中升级的限制。** 发布没有内置的定时功能或维护窗口。[批次](./concepts/over-the-air-updates.md#stages)通过 GraphQL 定义。托管升级要求设备以普通 MQTT 设备的方式连接。仅使用 HTTP 的设备无法接收托管升级，LwM2M 设备通过普通命令升级固件。Sparkplug 没有定义固件升级机制。其节点需要另建一个普通 MQTT 设备连接才能接收托管升级。参见[哪些设备可以升级](./concepts/over-the-air-updates.md#transports)。
+- **空中升级的限制。** 发布没有内置的定时功能或维护窗口。托管升级要求设备以普通 MQTT 设备的方式连接。仅使用 HTTP 的设备无法接收托管升级，LwM2M 设备通过普通命令升级固件。Sparkplug 没有定义固件升级机制。其节点需要另建一个普通 MQTT 设备连接才能接收托管升级。参见[哪些设备可以升级](./concepts/over-the-air-updates.md#transports)。
 - **批量变更。** 控制台支持启动、暂停、恢复和中止变更，也可以准备撤销操作供审批。根据设备快照执行共享配置变更仍处于预览阶段，需要显式启用。通过显式设备列表修改分面、设备启用状态和组成员关系也仍处于预览阶段。参见[批量变更](./guides/bulk-changes.md)。
 - **仪表板场景轮播。** 播放场景轮播需要登录展台模式查看器。公开分享链接打开的是已保存仪表板版本的只读视图。参见[公开仪表板分享链接](./user-guide/dashboards.md#public-dashboard-share-links)。
 - **MCP 操作。** 可选的 [MCP 服务器](./concepts/mcp.md)提供读取工具，以及用于提出告警操作和命令的预览工具。这些提案必须经人工批准才能执行。
