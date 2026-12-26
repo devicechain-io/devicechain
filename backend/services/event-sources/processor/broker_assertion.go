@@ -4,6 +4,7 @@
 package processor
 
 import (
+	"github.com/devicechain-io/dc-event-sources/credcheck"
 	"github.com/devicechain-io/dc-event-sources/model"
 	"github.com/devicechain-io/dc-microservice/messaging"
 )
@@ -22,7 +23,7 @@ import (
 // type, instead of in a flag two sources could both set.
 //
 // What makes it structural:
-//   - the only way to obtain a true value is assertedByCaptureBroker, whose parameter is a
+//   - the only way to obtain a true value for a message is assertedByCaptureBroker, whose parameter is a
 //     messaging.Message read off the capture stream (or the MQTT message store). A paho
 //     source has no such value to pass it;
 //   - the zero value, which is what every other rawMessage carries, asserts nothing;
@@ -42,7 +43,8 @@ type brokerAssertion struct {
 	gateway, child string
 }
 
-// assertedByCaptureBroker is the ONLY constructor of a true brokerAssertion. It asserts only
+// assertedByCaptureBroker is the only constructor of a true brokerAssertion for a message (an
+// HTTPS request has assertedByClientCertificate). It asserts only
 // when the subject is the device-events shape the broker grants a device, so a message on
 // any other subject asserts nothing.
 func assertedByCaptureBroker(msg messaging.Message) brokerAssertion {
@@ -59,6 +61,14 @@ func assertedByCaptureBroker(msg messaging.Message) brokerAssertion {
 		return brokerAssertion{asserted: true, gateway: gateway, child: device}
 	}
 	return brokerAssertion{asserted: true}
+}
+
+// assertedByClientCertificate is the assertion of the HTTPS device listener (http_certificate.go):
+// this platform finished a TLS handshake in which the client proved it holds the certificate's
+// key, and device-management confirmed that the certificate is this very device's. It asserts
+// only on that confirmation, and never a gateway.
+func assertedByClientCertificate(verdict credcheck.Verdict) brokerAssertion {
+	return brokerAssertion{asserted: verdict == credcheck.Accepted}
 }
 
 // mark stamps an event that has already passed every check on its way out of the decode
