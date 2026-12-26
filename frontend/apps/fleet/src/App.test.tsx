@@ -131,7 +131,7 @@ it('shows capabilities, then the exact observe-only digest and expiry without ex
   fireEvent.change(screen.getByLabelText(en.projectId), { target: { value: 'alpha' } });
   await finishNavigation(() => fireEvent.click(screen.getByText(en.open)));
   await finishNavigation(() => fireEvent.click(screen.getByText('Factory')));
-  expect(screen.getByText(en.error.disabled)).toBeTruthy();
+  expect(screen.getByText(en.changes.adoptFirst)).toBeTruthy();
   await finishNavigation(() => fireEvent.click(screen.getByText(en.review)));
   expect(screen.getByText(plan.digest)).toBeTruthy();
   expect(screen.getByText(en.modes.observeOnly)).toBeTruthy();
@@ -166,9 +166,10 @@ it('binds the session in memory, accepts the reviewed digest and reloads observe
     instance, livePlan(), new Response(null, { status: 204 }),
     { ...instance, mode: 'observeOnly' },
     { mode: 'observeOnly', executableActions: [], reason: 'NotExecutableInThisBuild' },
+    { state: 'awaitingInstance', planDigest: plan.digest },
   ], identity);
   await finishNavigation(() => fireEvent.click(screen.getByRole('button', { name: en.accept })));
-  expect(screen.getByText(en.error.disabled)).toBeTruthy();
+  expect(screen.getByText(en.changes.open)).toBeTruthy();
   expect(screen.getByText('operator')).toBeTruthy();
   expect(screen.getByText(en.modes.observeOnly)).toBeTruthy();
   expect(screen.queryByText(en.review)).toBeNull();
@@ -176,6 +177,7 @@ it('binds the session in memory, accepts the reviewed digest and reloads observe
     '/provider/v1/projects/alpha/instances/one', '/provider/v1/projects/alpha/instance-plans',
     '/provider/v1/projects/alpha/instance-adoptions', '/provider/v1/projects/alpha/instances/one',
     '/provider/v1/projects/alpha/instances/one/capabilities',
+    '/provider/v1/projects/alpha/instances/one/management',
   ]);
   expect(JSON.parse(String(send.mock.calls[2][1]?.body))).toEqual({ digest: plan.digest });
   for (const [, init] of send.mock.calls) {
@@ -184,6 +186,18 @@ it('binds the session in memory, accepts the reviewed digest and reloads observe
   }
   expect(JSON.stringify(localStorage)).not.toContain('tab-proof');
   expect(JSON.stringify(sessionStorage)).not.toContain('tab-proof');
+});
+
+it.each([
+  ['managed', { state: 'managed', planDigest: plan.digest }, en.modes.managed],
+  ['released by its owner', { state: 'awaitingInstance', planDigest: plan.digest }, en.modes.observeOnly],
+  ['on a provider that only observes', new Response(null, { status: 404 }), en.modes.observeOnly],
+])('says what the provider may do with an adopted instance: %s', async (_, management, label) => {
+  await open('/projects/alpha/instances/one', [
+    { ...instance, mode: 'observeOnly' },
+    { mode: 'observeOnly', executableActions: [], reason: 'NotExecutableInThisBuild' }, management,
+  ]);
+  expect(screen.getByText(label)).toBeTruthy();
 });
 
 it.each([401, 403, 404, 409, 200])('fails loudly on refused or unexpected acceptance status %i', async status => {

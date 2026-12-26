@@ -128,9 +128,9 @@ instalación, no después de que los pods entren en crash-loop. Los valores se v
 ## Ejecutor dentro del clúster (Preview) {#in-cluster-executor}
 
 `dcctl install` añade las definiciones en vista previa `ExecutorEnrollment` e `InstanceOperation`.
-Para desplegar el ejecutor hay que registrarlo expresamente. En esta versión, DeviceChain no
-envía solicitudes `InstanceOperation` y el ejecutor no ejecuta ninguna acción. Si una solicitud
-supera las demás comprobaciones, se rechaza con `NotExecutableInThisBuild`. Como en cada versión,
+Para desplegar el ejecutor hay que registrarlo expresamente. Acepta actualizaciones
+y cambios de áreas mientras haya [un runner conectado](#executor-runner), para las instancias y versiones
+que el propietario aprobó. Cualquier otra solicitud válida se rechaza con `NotExecutableInThisBuild`. Como en cada versión,
 un dcctl anterior rechaza un clúster cuyas definiciones haya actualizado un `dcctl install` de la versión 1.9.
 
 Un administrador del proveedor puede registrar un propietario y una imagen fijada por su
@@ -226,6 +226,30 @@ dcctl confirme que la definición no existe, lo que requiere el permiso `get` so
 `customresourcedefinitions`. Si la definición existe pero no se sirve la versión de la API de este
 dcctl, o no se puede leer la confirmación, el comando se detiene.
 
+### Ejecutar las solicitudes aprobadas {#executor-runner}
+
+Un proveedor solo puede cambiar tu instancia si se lo permites, y solo mientras tu runner esté
+conectado. El runner es `dcctl` en una máquina que ya administra la instancia: usa allí el estado de
+infraestructura y el archivo de custodia de la instancia, y ninguno sale de esa máquina.
+
+```bash
+dcctl executor manage prod --plan "$PLAN" --kube-context prod
+dcctl executor run local --kube-context prod
+```
+
+- `dcctl executor manage` permite al proveedor registrado solicitar cambios en una instancia, según
+  el plan de adopción cuyo resumen (`sha256:` y 64 caracteres) te dio el proveedor, aquí en `$PLAN`.
+  `dcctl executor unmanage` lo retira.
+- `dcctl executor run` realiza las solicitudes aceptadas de una en una hasta que lo detengas. Cada una
+  se ensaya primero y pasa las mismas comprobaciones que el comando que escribirías. Un runner solo
+  despliega la versión de su propio `dcctl`, así que antes de actualizar a una versión nueva ejecuta
+  `dcctl install`, `dcctl executor enroll` y `dcctl executor releases allow` con esa versión.
+
+Una solicitud termina como `Succeeded` o `Failed`, y su motivo indica si se cambió algo. Si un runner
+se detiene durante un cambio, el siguiente runner lee en la propia instancia cómo terminó. Si el cambio
+quedó a medias, termina como `Interrupted`: libera el bloqueo de la ejecución detenida con
+`dcctl instances reclaim` y vuelve a solicitar el cambio.
+
 ### Solicitudes Bootstrap {#executor-bootstrap-requests}
 
 Una solicitud Bootstrap declara lo que instalaría en un bloque cerrado, `spec.bootstrap`: un
@@ -244,7 +268,7 @@ resuelta a partir del perfil y de `extraAreas` no tenga imagen en la versión ap
 digest de las opciones aceptadas en `status.inputDigest`, que no cambia una vez escrito. Una
 solicitud puede declarar el digest que espera en `spec.bootstrapDigest`; cuando es el digest de
 otras opciones, el ejecutor la rechaza como `BootstrapDigestMismatch`; entonces `status.inputDigest` contiene el digest que el ejecutor calculó para las opciones enviadas. El orden de `extraAreas`
-no cambia el digest. Como con toda acción en esta Preview, una solicitud cuyo bloque se acepta
+no cambia el digest. Ningún runner realiza un Bootstrap en esta Preview, así que una solicitud cuyo bloque se acepta
 sigue terminando `NotExecutableInThisBuild`.
 
 ### Métricas del ejecutor {#executor-metrics}
@@ -255,7 +279,7 @@ rastrea ese espacio de nombres, así que configura tú el rastreo si las quieres
 
 | Métrica | Significado |
 | --- | --- |
-| `dc_executor_decisions_total{verdict,reason}` | Cuenta los veredictos `Refused` que esta versión escribe en los recursos `InstanceOperation`. La etiqueta `reason` indica si falló la comprobación del registro o de la instancia de destino (`StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget`), la de [aprobación de la versión](#executor-approved-releases) (`ReleaseNotAllowed`) o la de [los parámetros de Bootstrap](#executor-bootstrap-requests) (`BootstrapInputInvalid`, `BootstrapDigestMismatch`). Las solicitudes que superan la validación se rechazan con `NotExecutableInThisBuild`. |
+| `dc_executor_decisions_total{verdict,reason}` | Cuenta los veredictos `Refused` que esta versión escribe en los recursos `InstanceOperation`. La etiqueta `reason` indica si falló la comprobación del registro o de la instancia de destino (`StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget`), la de [aprobación de la versión](#executor-approved-releases) (`ReleaseNotAllowed`) o la de [los parámetros de Bootstrap](#executor-bootstrap-requests) (`BootstrapInputInvalid`, `BootstrapDigestMismatch`). Las solicitudes que ningún runner conectado puede realizar se rechazan con `NotExecutableInThisBuild`. |
 | `dc_executor_operations_skipped_total{reason}` | Operaciones que el ejecutor dejó intactas porque la solicitud indica un protocolo más reciente (`protocol`) o una acción desconocida (`action`). |
 | `dc_executor_status_writes_total{kind,result}` | Intentos de escribir el estado de una `InstanceOperation` o una `ExecutorEnrollment` (`kind`), por `result`: `success`, `conflict` (otro escritor se adelantó; el ejecutor reintenta de inmediato) o `error`. Algún conflicto ocasional es normal. Una tasa sostenida de `error` significa que el ejecutor no puede escribir el estado, por lo que las operaciones quedan sin veredicto; revisa el registro del ejecutor y su RBAC. |
 
@@ -472,13 +496,49 @@ Ambas versiones admiten los campos opcionales `spec.recovery.backupPolicyRef` y 
 
 ### Inventario del proveedor y planificación de adopción (Preview) {#provider-inventory}
 
-El proveedor de flota con alcance de proyecto ofrece inventario y planes de adopción de solo observación. Su contrato está en `/provider/v1/openapi.yaml`. Cada elemento del inventario indica `desiredGeneration`, `ready`, `stale` y, si existe una observación, `observedAt` y `observationAgeSeconds`. `ready` es `Unknown` cuando no hay una observación de disponibilidad vigente para la generación declarada, y el proveedor estándar considera obsoleta una observación de más de 45 segundos. La versión preliminar no ofrece acciones ejecutables.
+El proveedor de flota con alcance de proyecto ofrece inventario y planes de adopción, y su consola puede [cambiar una instancia](#provider-changes) cuando ambas partes lo han acordado. Su contrato está en `/provider/v1/openapi.yaml`. Cada elemento del inventario indica `desiredGeneration`, `ready`, `stale` y, si existe una observación, `observedAt` y `observationAgeSeconds`. `ready` es `Unknown` cuando no hay una observación de disponibilidad vigente para la generación declarada, y el proveedor estándar considera obsoleta una observación de más de 45 segundos.
 
 Para planificar una adopción, el proveedor estándar admite instancias cuya versión registrada coincide exactamente con la de su compilación, incluida la misma versión candidata. También admite `v1.14.0`, `v1.15.0`, `v1.16.0`, `v1.17.0` y `v1.18.0` si son anteriores a la versión del proveedor. Para cualquier otra versión, la planificación devuelve HTTP 422 con `ReleaseCatalogUnavailable`. Una compilación candidata devuelve ese error para otra candidata de la misma versión o para su futura versión final.
 
 A partir de v2.0, la versión preliminar se distribuye como la imagen firmada `fleet-provider`. Sigue los [pasos de instalación del chart de flota](https://github.com/devicechain-io/devicechain/tree/main/deploy/helm/devicechain-fleet#install-the-provider-api) para habilitar la API HTTPS.
 
 Una solicitud lleva un token de identidad del emisor configurado del proveedor, y la identidad necesita un permiso de proyecto como `inventory:read` o `adoption:plan`. Un token sin la reclamación `sid` se rechaza con HTTP 401, también cuando el actor de un verificador personalizado la omite. Un permiso indica la encarnación actual de la identidad, así que vuelve a conceder el acceso después de que la cuenta se elimine y se vuelva a crear, se deshabilite y se rehabilite, se cierren todas sus sesiones o se establezca o restablezca su contraseña o su segundo factor. Un token emitido antes del cambio conserva su encarnación anterior y funciona hasta que caduca.
+
+### Cambiar una instancia desde la consola del proveedor (Preview) {#provider-changes}
+
+La consola puede actualizar una instancia y habilitar o deshabilitar sus áreas. La adopción por sí sola
+no permite nada de esto. Primero, una vez por instancia:
+
+1. En la consola, acepta el plan de adopción de la instancia. La página de la instancia muestra entonces
+   un comando `dcctl executor manage`.
+2. El propietario de la instancia ejecuta ese comando en el clúster de la instancia e inicia
+   [un runner](#executor-runner).
+3. En la consola, una persona con el permiso `management:authorize` confirma la administración.
+
+El propietario puede retirar la aprobación en cualquier momento. El proveedor no puede entonces solicitar
+nada hasta que el propietario vuelva a aprobar.
+
+Para cada cambio:
+
+1. Elige el cambio y compruébalo. La consola indica qué lo impide, por ejemplo una instancia que no está
+   lista, una versión que el propietario no ha permitido o un runner que no está conectado.
+2. Solicítalo. Requiere el permiso `operations:request`.
+3. Otra persona lo aprueba, con el permiso `operations:approve` y un inicio de sesión con un código
+   de un solo uso de los últimos cinco minutos. Un código de recuperación no basta. Si nadie más puede aprobarlo, puede hacerlo quien lo solicitó, tras una espera y
+   escribiendo una frase.
+4. Síguelo. La consola muestra el paso actual y cómo terminó el cambio.
+
+Nadie tiene estos permisos de forma predeterminada. Concédelos con `dcctl fleet-manager provider grant`.
+
+Un cambio que no se puede enviar en 15 minutos falla, y no se cambió nada. Un cambio enviado se sigue
+hasta que el clúster de la instancia informa de su final. Si el proveedor ya no puede conocer el
+resultado, la consola lo indica y deja el cambio abierto. Revisa la instancia y después deja de seguir
+el cambio.
+
+La consola no tiene ninguna credencial de tus clústeres. Los cambios los envía el proceso que observa un
+clúster, y solo si su entrada para ese clúster establece `"operate": true` y su kubeconfig tiene el rol
+`dc-executor-requester`. Consulta las
+[notas de configuración del proveedor](https://github.com/devicechain-io/devicechain/tree/main/backend/fleet/provider#changes).
 
 ### Leer la columna OPERATION {#phase}
 

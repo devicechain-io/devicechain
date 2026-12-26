@@ -79,12 +79,12 @@ v2.0 不会移除 `spec.grafanaSSO`、`spec.compact` 和 `InstanceConfiguration`
 
 #### 执行器 API 的提升 {#executor-api-promotion}
 
-**`ExecutorEnrollment` 和 `InstanceOperation` 在 v2.0 及之前保持 `core.devicechain.io/v1beta1`。**
-它们是两个次版本预览期限的明确例外：在已发布版本中启用操作执行时触发提升，前提是
+**`ExecutorEnrollment` 和 `InstanceOperation` 保持 `core.devicechain.io/v1beta1`，并从 v2.1 起受兼容性承诺保障。**
+它们是两个次版本预览期限的明确例外：在已发布版本中启用操作执行时开始受保障，前提是
 拒绝不安全实例操作的检查已发布并且已具备明确的提供方权限。它们提供的接口从该版本起受兼容性承诺保障；
 之后任何 API 版本提升都必须保留现有持久化对象。仅提升 Instance v1 不会提升执行器类型。
-当前构建中没有可执行的执行器操作：其他条件均有效的请求会以 `NotExecutableInThisBuild` 被拒绝
-（参见[集群内执行器](./kubernetes-operator.md#in-cluster-executor)）。
+从 v2.1 起可以执行升级和功能区域更改（参见[执行已批准的请求](./kubernetes-operator.md#executor-runner)）。
+使用它们的命令和提供商控制台从 v2.1 起处于预览阶段。
 
 规则测试和产品即代码**从 v1.10 起受兼容性承诺保障**，从该版本起不再属于预览。
 规则测试包括 event-processing API 的 `evaluateRules` 操作、场景文件和测试文件的格式，以及读取它们的 `dcctl test` 命令（参见[测试你的规则](../guides/testing-your-rules.md)）。

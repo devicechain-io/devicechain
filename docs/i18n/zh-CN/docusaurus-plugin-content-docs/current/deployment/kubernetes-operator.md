@@ -79,8 +79,8 @@ Chart 需要连接到集群才能将提供的密钥与已部署的副本进行�
 ## 集群内执行器（Preview） {#in-cluster-executor}
 
 `dcctl install` 会添加 `ExecutorEnrollment` 和 `InstanceOperation` 两种预览版资源定义。
-部署执行器需要显式注册。此版本的 DeviceChain 不会提交 `InstanceOperation` 请求，执行器也不会执行任何动作。
-即使请求通过其他检查，执行器也会以 `NotExecutableInThisBuild` 为由拒绝。
+部署执行器需要显式注册。在[运行器已连接](#executor-runner)期间，执行器接受针对所有者已批准的实例和版本的升级与功能区域更改。
+其他有效请求会以 `NotExecutableInThisBuild` 为由被拒绝。
 与每次发布一样，旧版 dcctl 会拒绝操作已由 1.9 版 `dcctl install` 更新资源定义的集群。
 
 提供方管理员可以注册一个所有者以及按 SHA-256 摘要固定的镜像。注册要求集群中
@@ -158,6 +158,27 @@ resourceVersion 均与归档一致。仅凭 Lease 过期无法确认工作已停
 这需要对 `customresourcedefinitions` 的 `get` 权限。如果定义存在但不提供本 dcctl 的 API 版本，
 或者无法读取确认结果，命令就会停止。
 
+### 执行已批准的请求 {#executor-runner}
+
+只有在您允许之后，并且您的运行器处于连接状态时，提供方才能更改您的实例。运行器就是在已管理该实例的机器上
+运行的 `dcctl`：它使用该机器上的实例基础设施状态和托管文件，两者都不会离开该机器。
+
+```bash
+dcctl executor manage prod --plan "$PLAN" --kube-context prod
+dcctl executor run local --kube-context prod
+```
+
+- `dcctl executor manage` 允许已注册的提供方按照指定的纳管计划请求更改一个实例，该计划的摘要（`sha256:` 加 64 个字符）由提供方提供，
+  此处保存在 `$PLAN` 中。
+  `dcctl executor unmanage` 用于撤回。
+- `dcctl executor run` 逐个执行已接受的请求，直到您停止它。每个请求都会先预演，并经过与手动输入命令相同的检查。
+  运行器只部署其自身 `dcctl` 的版本，因此在升级到新版本之前，请先用新版本运行 `dcctl install`、
+  `dcctl executor enroll` 和 `dcctl executor releases allow`。
+
+请求以 `Succeeded` 或 `Failed` 结束，其原因会说明是否更改了任何内容。如果运行器在更改期间停止，下一个运行器会从
+实例本身读取更改的结果。如果更改中途被切断，则以 `Interrupted` 结束：请使用 `dcctl instances reclaim`
+释放已停止运行的锁，然后重新请求更改。
+
 ### Bootstrap 请求 {#executor-bootstrap-requests}
 
 Bootstrap 请求在封闭的 `spec.bootstrap` 块中声明执行时拟安装的内容：一个 `profile`
@@ -171,7 +192,7 @@ Bootstrap 请求在封闭的 `spec.bootstrap` 块中声明执行时拟安装的�
 随后，对于没有该块，或包含执行器不认识的 profile、size 或区域，或包含目录拒绝的区域组合的 Bootstrap，
 执行器会以 `BootstrapInputInvalid` 拒绝。如果根据 profile 和 `extraAreas` 解析出的任一区域在已批准的版本中没有镜像，同样会以 `BootstrapInputInvalid` 拒绝。它会把所接受选项的摘要记录在 `status.inputDigest` 中，
 一经写入便不再更改。请求可以在 `spec.bootstrapDigest` 中声明其期望的摘要；当该摘要对应的是其他选项时，
-执行器会以 `BootstrapDigestMismatch` 拒绝，此时 `status.inputDigest` 给出执行器针对所提交选项计算出的摘要。`extraAreas` 的顺序不影响摘要。与本 Preview 中的所有操作一样，
+执行器会以 `BootstrapDigestMismatch` 拒绝，此时 `status.inputDigest` 给出执行器针对所提交选项计算出的摘要。`extraAreas` 的顺序不影响摘要。本 Preview 中没有运行器执行 Bootstrap，因此
 块被接受的请求仍以 `NotExecutableInThisBuild` 结束。
 
 ### 执行器指标 {#executor-metrics}
@@ -181,7 +202,7 @@ Bootstrap 请求在封闭的 `spec.bootstrap` 块中声明执行时拟安装的�
 
 | 指标 | 含义 |
 | --- | --- |
-| `dc_executor_decisions_total{verdict,reason}` | 统计此版本写入 `InstanceOperation` 的 `Refused` 判定次数。`reason` 标签指明未通过的检查，包括注册或目标实例检查（`StaleEnrollment`、`InstanceExists`、`InstanceNotFound`、`StaleTarget`）、[版本批准检查](#executor-approved-releases)（`ReleaseNotAllowed`）或 [Bootstrap 参数检查](#executor-bootstrap-requests)（`BootstrapInputInvalid`、`BootstrapDigestMismatch`）。通过验证的请求会以 `NotExecutableInThisBuild` 为由被拒绝。 |
+| `dc_executor_decisions_total{verdict,reason}` | 统计此版本写入 `InstanceOperation` 的 `Refused` 判定次数。`reason` 标签指明未通过的检查，包括注册或目标实例检查（`StaleEnrollment`、`InstanceExists`、`InstanceNotFound`、`StaleTarget`）、[版本批准检查](#executor-approved-releases)（`ReleaseNotAllowed`）或 [Bootstrap 参数检查](#executor-bootstrap-requests)（`BootstrapInputInvalid`、`BootstrapDigestMismatch`）。没有已连接的运行器可以执行的请求会以 `NotExecutableInThisBuild` 为由被拒绝。 |
 | `dc_executor_operations_skipped_total{reason}` | 执行器跳过的操作数，原因是请求指定了更新的协议（`protocol`）或未知的动作（`action`）。 |
 | `dc_executor_status_writes_total{kind,result}` | 写入 `InstanceOperation` 或 `ExecutorEnrollment`（`kind`）状态的尝试，按 `result` 区分：`success`、`conflict`（另一个写入者抢先；执行器立即重试）或 `error`。偶尔的冲突属正常。`error` 速率持续偏高，说明执行器无法写入状态，操作因此一直没有判定；请检查执行器的日志及其 RBAC。 |
 
@@ -337,13 +358,40 @@ Instance `v1beta1` 自 v2.0 起弃用，并在整个 v2.x 系列中继续提供�
 
 ### 提供方清单与纳管规划（预览）{#provider-inventory}
 
-项目范围的车队提供方支持查询清单和生成仅供观察的纳管计划，其 API 契约位于 `/provider/v1/openapi.yaml`。每个清单项报告 `desiredGeneration`、`ready`、`stale`，存在观察结果时还报告 `observedAt` 和 `observationAgeSeconds`。当所声明的代际没有当前的就绪观察结果时，`ready` 为 `Unknown`。标准提供方将超过 45 秒的观察结果视为过期。此预览功能不提供可执行的操作。
+项目范围的车队提供方支持查询清单和生成纳管计划，双方同意后还可从其控制台[更改实例](#provider-changes)，其 API 契约位于 `/provider/v1/openapi.yaml`。每个清单项报告 `desiredGeneration`、`ready`、`stale`，存在观察结果时还报告 `observedAt` 和 `observationAgeSeconds`。当所声明的代际没有当前的就绪观察结果时，`ready` 为 `Unknown`。标准提供方将超过 45 秒的观察结果视为过期。
 
 规划纳管时，标准提供方支持记录版本与自身构建版本完全一致的 Instance，包括与提供方相同的候选版本。`v1.14.0`、`v1.15.0`、`v1.16.0`、`v1.17.0` 和 `v1.18.0` 早于提供方构建版本时也受支持。对其他版本发起纳管规划请求时，API 返回 HTTP 422，错误代码为 `ReleaseCatalogUnavailable`。如果提供方运行的是候选版本，同一版本系列的其他候选版本及其最终正式版本都会收到此错误。
 
 从 v2.0 开始，预览功能随已签名的 `fleet-provider` 镜像提供。请按照[车队 Chart 安装步骤](https://github.com/devicechain-io/devicechain/tree/main/deploy/helm/devicechain-fleet#install-the-provider-api)启用 HTTPS API。
 
 请求需携带来自提供方所配置签发者的身份令牌，且该身份需要项目授权，例如 `inventory:read` 或 `adoption:plan`。缺少 `sid` 声明的令牌会被拒绝并返回 HTTP 401，自定义验证器的执行者缺少该声明时也一样。授权绑定的是身份的当前化身（incarnation），因此在账户被删除并重建、被禁用后重新启用、在所有位置登出，或其密码或第二因素被设置或重置之后，需要重新授权。变更之前签发的令牌保留其先前的化身，在过期之前仍然有效。
+
+### 从提供商控制台更改实例（Preview） {#provider-changes}
+
+控制台可以升级实例，也可以启用或禁用其功能区域。仅纳管并不允许这些操作。首先，每个实例执行一次：
+
+1. 在控制台中接受实例的纳管计划。实例页面随后会显示一条 `dcctl executor manage` 命令。
+2. 实例所有者在实例所在集群上运行该命令，并启动[运行器](#executor-runner)。
+3. 在控制台中，由具有 `management:authorize` 权限的人员确认管理。
+
+所有者可以随时撤回批准。此后，在所有者重新批准之前，提供方无法请求任何更改。
+
+每次更改：
+
+1. 选择更改并进行检查。控制台会说明阻碍因素，例如实例未就绪、所有者未允许该版本或运行器未连接。
+2. 提交请求。这需要 `operations:request` 权限。
+3. 由另一个人批准，此人需要 `operations:approve` 权限，并在最近五分钟内使用一次性代码登录过。仅使用恢复代码是不够的。如果没有其他人可以批准，
+   请求者可在等待一段时间后输入确认短语自行批准。
+4. 跟踪更改。控制台会显示当前步骤以及更改的最终结果。
+
+默认情况下，任何人都没有这些权限。请使用 `dcctl fleet-manager provider grant` 授予。
+
+如果更改在 15 分钟内无法发送，则会失败，且未做任何更改。已发送的更改会一直被跟踪，直到实例所在集群报告其结束。
+如果提供方无法再获知结果，控制台会予以说明，并保持该更改处于未结束状态。请先检查实例，然后停止跟踪该更改。
+
+控制台本身不持有您集群的任何凭据。更改由观察集群的进程发送，并且仅当该集群的条目设置了 `"operate": true`，
+且其 kubeconfig 具有 `dc-executor-requester` 角色时才会发送。请参阅
+[提供方设置说明](https://github.com/devicechain-io/devicechain/tree/main/backend/fleet/provider#changes)。
 
 ### 读取 OPERATION 列 {#phase}
 
