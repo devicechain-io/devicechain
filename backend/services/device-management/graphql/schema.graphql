@@ -12234,6 +12234,11 @@ input AgentBulkChangeProposalInput {
     rationale: String
     """(Preview: may change in a minor release.) When true, plan and decide but store nothing."""
     dryRun: Boolean
+    """
+    (Preview: may change in a minor release.) The digest a dry run answered. When what this request would store has another
+    digest, it is refused with DEPENDENCY_CHANGED and nothing is stored.
+    """
+    expectedDigest: String
 }
 
 """(Preview: may change in a minor release.) The answer to an agent's bulk-change request."""

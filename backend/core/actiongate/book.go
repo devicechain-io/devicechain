@@ -140,8 +140,10 @@ func (b Book[T, P]) Propose(ctx context.Context, proposer Proposer, ask Ask[T]) 
 			return existing[T, P](prior, ask)
 		}
 	}
-	if err := CheckExpectedDigest(ask.ExpectedDigest, ask.Digest); err != nil {
-		return nil, err
+	if ask.Prepare == nil {
+		if err := CheckExpectedDigest(ask.ExpectedDigest, ask.Digest); err != nil {
+			return nil, err
+		}
 	}
 	if b.Decider == nil {
 		return nil, ErrPolicyUnavailable
@@ -152,6 +154,10 @@ func (b Book[T, P]) Propose(ctx context.Context, proposer Proposer, ask Ask[T]) 
 	}
 	if ask.Prepare != nil && dec.Verdict == VerdictApprove {
 		if err := ask.Prepare(&ask); err != nil {
+			return nil, err
+		}
+		// Only now is the digest the one a dry run answered.
+		if err := CheckExpectedDigest(ask.ExpectedDigest, ask.Digest); err != nil {
 			return nil, err
 		}
 	}
