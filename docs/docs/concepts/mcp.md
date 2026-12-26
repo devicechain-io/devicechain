@@ -171,7 +171,7 @@ An assistant **proposes** an action and people decide. In this **preview**, off 
 
 ### Reviewing proposals in the console (preview) {#approvals-inbox}
 
-Open **Monitor > Approvals**. For alarm reviews, the inbox requires an unscoped tenant membership with
+Proposals that wait for you are listed with everything else that needs your approval under **Monitor > [Approvals](../user-guide/approvals.md)**. This section describes the full list: open **Monitor > Approvals** and choose **All agent proposals**. For alarm reviews, the inbox requires an unscoped tenant membership with
 `agent:admin` or current approver standing (an approver role, `alarm:write` and an active second factor), and the instance's agent-actions switch must be enabled. Listing proposals also
 needs `alarm:read`; approval still requires the approver role, `alarm:write` and fresh second
 factor described above. The inbox does not edit the policy document: use the policy API to

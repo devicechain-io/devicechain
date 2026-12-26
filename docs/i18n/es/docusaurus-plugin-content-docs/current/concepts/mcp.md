@@ -171,7 +171,7 @@ El asistente **propone** una acción y las personas deciden. En esta **vista pre
 
 ### Revisar propuestas en la consola (vista previa) {#approvals-inbox}
 
-Abre **Supervisión > Aprobaciones**. Para revisar alarmas, la bandeja requiere una membresía en el inquilino sin
+Las propuestas que te esperan aparecen junto con todo lo demás que necesita tu aprobación en **Supervisión > [Aprobaciones](../user-guide/approvals.md)**. Esta sección describe la lista completa: abre **Supervisión > Aprobaciones** y elige **Todas las propuestas de agentes**. Para revisar alarmas, la bandeja requiere una membresía en el inquilino sin
 restricción de alcance con `agent:admin` o un aprobador actual (rol aprobador, `alarm:write` y segundo factor activo), y el interruptor de acciones de agentes de la instancia
 debe estar habilitado. Listar propuestas también necesita `alarm:read`; aprobar sigue requiriendo
 el rol aprobador, `alarm:write` y el segundo factor reciente descritos arriba. La bandeja no edita
