@@ -351,6 +351,7 @@ cmd_up() {
     rc=0
     "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host "$instance.devicechain.test" \
       "${image_args[@]}" --version "$tag" --profile full --enable-area lwm2m-ingest,sparkplug-ingest,ai-inference,outbound-connectors \
+      --values "$(winpath "$root/hack/lib/rig-small-node-values.yaml")" \
       --values "$(winpath "$state/values.yaml")" --sparkplug-source "$(winpath "$state/sparkplug.json")"       --lwm2m-identities "$(winpath "$state/lwm2m-identities.json")" \
       --dev-allow-egress "$ip" 2>&1 | scrub | tee "$state/bootstrap.log" || rc=$?
     (( rc != 0 )) || break
