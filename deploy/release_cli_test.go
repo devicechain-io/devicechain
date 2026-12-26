@@ -31,9 +31,10 @@ func releaseSource(t *testing.T, name string) string {
 }
 
 type candidateStep struct {
-	ID, If, Run, Uses string
-	With, Env         map[string]string
-	Waiver            string `yaml:"continue-on-error"`
+	ID, Name, If, Run, Uses string
+	With, Env               map[string]string
+	Waiver                  string `yaml:"continue-on-error"`
+	WorkingDirectory        string `yaml:"working-directory"`
 }
 
 type candidateJob struct {
@@ -614,6 +615,35 @@ func TestCandidateHandoff(t *testing.T) {
 		if !slices.Equal(phases, []string{"", "bash hack/release-cli-candidate.sh handoff", "up", "ranwhat"}) {
 			t.Errorf("%s must recheck before up and enforce the verdict: %q", job, phases)
 		}
+	}
+}
+
+// Most release steps never run on a pull request. A path that is wrong for the step's own directory
+// would show up only after the tag.
+func TestReleaseStepsNameFilesThatExist(t *testing.T) {
+	path := regexp.MustCompile(`(?:\.\./)*\bhack/[\w./-]*\w`)
+	checked := 0
+	for id, job := range releaseJobs(t, "release") {
+		for _, s := range job.Steps {
+			if strings.Contains(s.WorkingDirectory, "${{") {
+				continue // known only when it runs
+			}
+			for _, line := range strings.Split(s.Run, "\n") {
+				line = strings.TrimSpace(line)
+				if strings.HasPrefix(line, "#") || strings.Contains(line, "echo ") || strings.Contains(line, "cd ") {
+					continue
+				}
+				for _, name := range path.FindAllString(line, -1) {
+					checked++
+					if _, err := os.Stat(filepath.Join("..", s.WorkingDirectory, name)); err != nil {
+						t.Errorf("%s, step %q: %v", id, s.Name, err)
+					}
+				}
+			}
+		}
+	}
+	if checked < 20 {
+		t.Fatalf("only %d paths found; the test no longer reads the steps", checked)
 	}
 }
 

@@ -1552,7 +1552,7 @@ jobs:
         if: env.BUILD_CLI == 'true' && startsWith(github.ref_name, 'v2.')
         run: |
           set -euo pipefail
-          APPROVED_BRIDGE="$(cat ../../hack/approved-bridge-release.txt)"
+          APPROVED_BRIDGE="$(cat hack/approved-bridge-release.txt)"
           if ! [[ "$APPROVED_BRIDGE" =~ ^v1\.18\.[0-9]+:[A-Za-z0-9_-]+$ ]]; then
             echo "::error::hack/approved-bridge-release.txt must hold the approved stable v1.18 release tag followed by a colon and its canonical release manifest stamp."
             exit 1
