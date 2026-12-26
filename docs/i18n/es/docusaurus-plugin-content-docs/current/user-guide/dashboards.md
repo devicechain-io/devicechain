@@ -263,6 +263,20 @@ Dos widgets responden a la primera pregunta sobre una flota: si está conectada.
 
 Una tabla de historial lista el historial almacenado de un dispositivo como filas: una fila por intervalo de tiempo dentro del intervalo de tiempo del tablero y una columna por medición. Cada cifra es el **promedio** de las lecturas de ese intervalo, no una lectura, y la tabla lo dice bajo las filas (*prom. por 5m*); la hora es el inicio del intervalo. Úsela para leer los números que hay detrás de un gráfico. Su configuración se describe en [Configurar un widget](#configurar-un-widget).
 
+Un mapa puede reproducir el recorrido de un dispositivo. Activa **Reproducción del recorrido** en un mapa
+vinculado a un solo dispositivo y el mapa dibuja el camino que siguió durante el intervalo de tiempo del
+panel, hasta 31 días. Un control bajo el mapa lo reproduce de principio a fin en unos 30 segundos, o cuatro
+veces más rápido, y el deslizador lleva a cualquier momento. El marcador se sitúa solo en posiciones que el
+dispositivo comunicó, nunca entre dos, y el texto junto al deslizador da la hora de esa posición y la
+velocidad si el dispositivo la envió. La línea se interrumpe donde el dispositivo estuvo en silencio más de
+diez minutos y mucho más de lo que suele tardar entre envíos. El mapa muestra hasta 5000 posiciones, las más
+recientes, e indica desde cuándo se muestra el recorrido si hay más. En un panel en vivo, el marcador se queda en la
+posición actual hasta que te mueves por el recorrido: arrastra el deslizador o pulsa **Reproducir** para mirar
+atrás. Un marcador en el pasado no lleva color de estado ni etiqueta de medición, porque describen el
+presente. Un mapa vinculado a varios dispositivos indica que la reproducción necesita uno solo y muestra sus
+posiciones actuales. Un visor de una versión anterior muestra el mapa sin el recorrido, y un enlace público
+no puede mostrar un mapa.
+
 ### Estilos y comparaciones de series temporales {#time-series-styles}
 
 Con acceso de edición, configura el **Estilo del gráfico** de la serie temporal como **Barras** o **Área** para mostrar los intervalos almacenados de un dispositivo, agrupados por medición. **Comparar con** superpone la misma estadística por intervalo del **Período anterior**, de **24 horas antes** o de **168 horas antes**. El historial requiere `event:read`. Los intervalos y el CSV usan límites de minuto entero. Los valores anteriores conservan sus marcas de tiempo originales en la ayuda emergente y en el CSV. El gráfico marca los huecos y los intervalos parciales. Si los períodos se solapan o el desplazamiento no es un múltiplo entero del intervalo, solo se muestra el período actual.

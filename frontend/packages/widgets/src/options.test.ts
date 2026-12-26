@@ -152,6 +152,8 @@ const SHARED_KEY_TYPES: Record<string, readonly WidgetType[]> = {
   measurement: ['latest-card', 'gauge', 'linear-gauge', 'level-gauge', 'battery', 'status-light', 'signal-bars', 'compass', 'progress-ring', 'scada-symbol', 'stat-card', 'bar-chart', 'fleet-count', 'status-grid', 'timeseries-chart'],
   // Device and originator drills and the entity selector can re-point a slot. The slot walker
   // keeps the reference alive and the editor clipboard carries it across a paste.
+  // connected-widget.tsx: a map playing one device's path answers a past range, so it has no badge.
+  tripPlayback: ['map'],
   selectionTarget: [...DEVICE_DRILL_WIDGETS, 'alarm-table', 'entity-selector'],
   // aggregate-feed.tsx asks for the trend's buckets when the stat card is set to draw one.
   sparkline: ['stat-card'],

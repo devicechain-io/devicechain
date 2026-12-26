@@ -1052,6 +1052,12 @@ export const builtinWidgetDescriptors = {
         labelId: 'widgetMapGeofenceTokens',
         helpId: 'widgetMapGeofenceTokensHint',
       },
+      tripPlayback: {
+        kind: 'boolean',
+        label: 'Trip playback',
+        labelId: 'widgetMapTripPlayback',
+        helpId: 'widgetMapTripPlaybackHint',
+      },
     },
     defaults: { title: 'Map' },
     interactions: { selection: true },

@@ -12,7 +12,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { useBoardRead, useReadingRefresh } from '../reading-feeds';
 
-export type SnapshotSource = Pick<WidgetDataSource, 'now' | 'bucketMeasurements' | 'latestMeasurements' | 'readMembers' | 'boardRefresh'>;
+export type SnapshotSource = Pick<WidgetDataSource, 'now' | 'bucketMeasurements' | 'latestMeasurements' | 'readMembers' | 'readLocationHistory' | 'boardRefresh'>;
 export type Snapshot<T> = { status: 'loading' | 'forbidden' | 'failed' } | { status: 'ready'; value: T; stale: boolean };
 
 const RETRY_SECONDS = 60;

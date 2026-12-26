@@ -281,6 +281,19 @@ not a reading, and the table says so under the rows (*avg per 5m*); the time is 
 bucket. Use it to read the numbers behind a chart. Its settings are described under
 [Configuring a widget](#configuring-a-widget).
 
+A map can play back the trip of one device. Turn on **Trip playback** for a map that is bound to one
+device, and the map draws the path that device took over the board's time range, up to 31 days. A control
+under the map plays the path from start to end in about 30 seconds, or four times as fast, and the slider
+moves to any moment of it. The marker stands only on positions the device reported, never between two, and
+the text beside the slider gives the time of that position and the speed when the device sent one. The
+line is broken where the device was silent for longer than ten minutes and for much longer than its
+usual interval. The map shows up to 5,000 positions, the newest ones, and says from when the path is shown
+when there are more. On a live board the marker stays at the current position until you move along the path;
+drag the slider or press **Play** to look back. A marker in the past has no status colour and no measurement
+label, because those describe the present. A map bound to several devices says that playback needs one
+device and shows their current positions. A viewer on an older release shows the map without the path, and a
+public link cannot show a map.
+
 ### Time-series styles and comparisons {#time-series-styles}
 
 With dashboard edit access, set the time-series **Chart style** to **Bar** or **Area** to plot stored buckets for one device grouped by measurement. **Compare with** overlays the same bucket statistic from **Previous period**, **24 hours earlier** or **168 hours earlier**. Chart history requires `event:read`. Buckets and CSV use whole-minute boundaries. The earlier values keep their original timestamps in the tooltip and CSV. The chart marks gaps and partial buckets. Overlapping windows or a shift that is not a whole number of buckets show only the current period.
