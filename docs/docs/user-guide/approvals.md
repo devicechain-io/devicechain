@@ -23,6 +23,9 @@ An item appears only when you may decide it now. Something you proposed that ano
 | **Agent's intent** | An agent asks to publish a new [intent](../guides/intents.md), which then only observes. | `intent:read`, `intent:write`, `device:read` and approver standing in the agent policy |
 | **Automation change** | A [change review](../concepts/automation-change-review.md) of a profile's rules needs a person's approval. | `device:read`, `device:write` and `event:read` |
 | **Publish protection change** | Someone proposed to loosen a profile's protection. | `device:read` and `device:write` |
+| **Bulk change** | A [bulk change](../guides/bulk-changes.md) is planned and waits to be started. | `device:read`, `device:write` and `fleet:operate`; for firmware also `artifact:read` and `artifact:write` |
+| **Update rollout** | A rollout stopped at the end of a cohort. | `artifact:read` and `artifact:write` |
+| **Intent review** | A [published intent](../guides/intents.md#intent-promotion-review) needs a reviewer's vote. | `intent:read`, `device:read`, `device:write` and `fleet:operate` |
 
 All of them need a membership for the whole tenant. Sessions of agents see nothing here. Parts of the platform that are not installed are left out.
 

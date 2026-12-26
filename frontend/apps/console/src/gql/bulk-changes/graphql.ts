@@ -242,21 +242,21 @@ export type BulkChangesQueryVariables = Exact<{
 
 export type BulkChangesQuery = { bulkChanges: { results: Array<{ token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, targetCount: number }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
-export type BulkChangeDetailFieldsFragment = { token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, initiator: string, targetKind: string, targetCount: number, executor: BulkChangeExecutorState, pauseReason: string | null, holdCode: string | null, holdSince: string | null, lastProgressAt: string | null, lastErrorCode: string | null, contractVersion: number, contractDigest: string, reversalOf: { token: string } | null, safety: { effectivePostsPerSecond: number, effectiveFailureThreshold: number | null, effectiveAmbiguityThreshold: number | null }, progress: { planned: number, posted: number, refused: number, skipped: number, cancelled: number, confirmed: number, serverApplied: number, failed: number, superseded: number, ambiguous: number, resolved: number, awaitingEvidence: number } };
+export type BulkChangeDetailFieldsFragment = { token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, expiresAt: string | null, initiator: string, targetKind: string, targetCount: number, executor: BulkChangeExecutorState, pauseReason: string | null, holdCode: string | null, holdSince: string | null, lastProgressAt: string | null, lastErrorCode: string | null, contractVersion: number, contractDigest: string, reversalOf: { token: string } | null, safety: { effectivePostsPerSecond: number, effectiveFailureThreshold: number | null, effectiveAmbiguityThreshold: number | null }, progress: { planned: number, posted: number, refused: number, skipped: number, cancelled: number, confirmed: number, serverApplied: number, failed: number, superseded: number, ambiguous: number, resolved: number, awaitingEvidence: number } };
 
 export type BulkChangeQueryVariables = Exact<{
   token: string;
 }>;
 
 
-export type BulkChangeQuery = { bulkChange: { lastErrorAt: string | null, token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, initiator: string, targetKind: string, targetCount: number, executor: BulkChangeExecutorState, pauseReason: string | null, holdCode: string | null, holdSince: string | null, lastProgressAt: string | null, lastErrorCode: string | null, contractVersion: number, contractDigest: string, progress: { retrying: number, planned: number, posted: number, refused: number, skipped: number, cancelled: number, confirmed: number, serverApplied: number, failed: number, superseded: number, ambiguous: number, resolved: number, awaitingEvidence: number }, reversalOf: { token: string } | null, safety: { effectivePostsPerSecond: number, effectiveFailureThreshold: number | null, effectiveAmbiguityThreshold: number | null } } | null };
+export type BulkChangeQuery = { bulkChange: { lastErrorAt: string | null, token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, expiresAt: string | null, initiator: string, targetKind: string, targetCount: number, executor: BulkChangeExecutorState, pauseReason: string | null, holdCode: string | null, holdSince: string | null, lastProgressAt: string | null, lastErrorCode: string | null, contractVersion: number, contractDigest: string, progress: { retrying: number, planned: number, posted: number, refused: number, skipped: number, cancelled: number, confirmed: number, serverApplied: number, failed: number, superseded: number, ambiguous: number, resolved: number, awaitingEvidence: number }, reversalOf: { token: string } | null, safety: { effectivePostsPerSecond: number, effectiveFailureThreshold: number | null, effectiveAmbiguityThreshold: number | null } } | null };
 
 export type BulkChangeWithoutRetryDiagnosticsQueryVariables = Exact<{
   token: string;
 }>;
 
 
-export type BulkChangeWithoutRetryDiagnosticsQuery = { bulkChange: { token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, initiator: string, targetKind: string, targetCount: number, executor: BulkChangeExecutorState, pauseReason: string | null, holdCode: string | null, holdSince: string | null, lastProgressAt: string | null, lastErrorCode: string | null, contractVersion: number, contractDigest: string, reversalOf: { token: string } | null, safety: { effectivePostsPerSecond: number, effectiveFailureThreshold: number | null, effectiveAmbiguityThreshold: number | null }, progress: { planned: number, posted: number, refused: number, skipped: number, cancelled: number, confirmed: number, serverApplied: number, failed: number, superseded: number, ambiguous: number, resolved: number, awaitingEvidence: number } } | null };
+export type BulkChangeWithoutRetryDiagnosticsQuery = { bulkChange: { token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, expiresAt: string | null, initiator: string, targetKind: string, targetCount: number, executor: BulkChangeExecutorState, pauseReason: string | null, holdCode: string | null, holdSince: string | null, lastProgressAt: string | null, lastErrorCode: string | null, contractVersion: number, contractDigest: string, reversalOf: { token: string } | null, safety: { effectivePostsPerSecond: number, effectiveFailureThreshold: number | null, effectiveAmbiguityThreshold: number | null }, progress: { planned: number, posted: number, refused: number, skipped: number, cancelled: number, confirmed: number, serverApplied: number, failed: number, superseded: number, ambiguous: number, resolved: number, awaitingEvidence: number } } | null };
 
 export type BulkChangeContractQueryVariables = Exact<{
   token: string;
@@ -398,6 +398,7 @@ export const BulkChangeDetailFieldsFragmentDoc = new TypedDocumentString(`
   dispatch
   evidence
   createdAt
+  expiresAt
   initiator
   targetKind
   targetCount
@@ -495,6 +496,7 @@ export const BulkChangeDocument = new TypedDocumentString(`
   dispatch
   evidence
   createdAt
+  expiresAt
   initiator
   targetKind
   targetCount
@@ -542,6 +544,7 @@ export const BulkChangeWithoutRetryDiagnosticsDocument = new TypedDocumentString
   dispatch
   evidence
   createdAt
+  expiresAt
   initiator
   targetKind
   targetCount

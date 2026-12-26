@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { hasAuthority, isScoped, type DecodedClaims } from '@devicechain/client';
+import { bulkAccess } from '@/routes/bulk-changes/access';
 import type { WaitingSource } from './model';
 
 /** Whether an area runs here, from capability discovery. */
@@ -22,5 +23,8 @@ export function eligibleSources(claims: DecodedClaims | null, absent: AreaAbsent
   if (can('command:read', 'command:write') && !absent('command-delivery')) out.push('commands');
   if (can('intent:read', 'intent:write', 'device:read') && !absent('automation')) out.push('intentProposals');
   if (can('device:read', 'device:write')) out.push('changeReviews');
+  if (bulkAccess(claims).operate) out.push('bulkChanges');
+  if (can('artifact:read', 'artifact:write') && !absent('update-management')) out.push('rollouts');
+  if (can('intent:read', 'device:read', 'device:write', 'fleet:operate') && !absent('automation')) out.push('intents');
   return out;
 }

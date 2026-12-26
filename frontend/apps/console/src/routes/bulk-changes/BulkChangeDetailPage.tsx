@@ -19,11 +19,11 @@ import { CopyToken } from '@/components/ui/copy-token';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { LoadingState } from '@/components/ui/loading-state';
-import { PageShell } from '@/components/ui/page-shell';
 import { getBulkChange, getBulkChangeContract, OTA_KIND, type BulkChange } from '@/lib/api/bulk-changes';
 import { formatDateTime, formatNumber } from '@/lib/format';
 import { useQuery } from '@/lib/hooks/use-query';
 import { parseJsonObject } from '@/lib/utils';
+import { ReviewFrame, useEmbedded, useReviewChanged } from '@/routes/approvals/ReviewFrame';
 import { BulkChangeLines } from './BulkChangeLines';
 import { WavePlan } from './WavePlan';
 
@@ -34,16 +34,19 @@ const COUNT_GROUPS = [
 
 export default function BulkChangeDetailPage() {
   const { token = '' } = useParams();
-  return <BulkChangeDetail key={token} token={token} />;
+  return <BulkChangeReview key={token} token={token} />;
 }
 
-function BulkChangeDetail({ token }: { token: string }) {
+/** One bulk change with its controls, on its own page or in the approvals inbox. */
+export function BulkChangeReview({ token }: { token: string }) {
   const { t } = useTranslation('bulkChanges');
   const [refresh, setRefresh] = useState(0);
   const { claims } = useAuth();
   const access = bulkAccess(claims);
   const action = useChangeAction();
-  const reload = () => { action.clear(); setRefresh(value => value + 1); };
+  const embedded = useEmbedded();
+  const changed = useReviewChanged();
+  const reload = () => { action.clear(); setRefresh(value => value + 1); changed(); };
   const { data, current, loading, error, refetch } = useQuery(
     () => getBulkChange(token), [refresh], [tenantSession, access.otaRead],
   );
@@ -64,7 +67,7 @@ function BulkChangeDetail({ token }: { token: string }) {
   ];
 
   return (
-    <PageShell
+    <ReviewFrame
       title={change?.name || token}
       titleAdornment={change && <CopyToken className="hidden lg:inline-flex" value={change.token} />}
       description={change && (
@@ -99,6 +102,8 @@ function BulkChangeDetail({ token }: { token: string }) {
           {action.feedback}
           {supported && access.stop && <ChangeControls key={String(operate)}
             change={current} refresh={reload} action={action} operate={operate} />}
+          {/* The inbox opens a change that has yet to start: it has no progress to show. */}
+          {!embedded && <>
           <section className="space-y-2 rounded-md border p-4">
             <h2 className="text-base font-semibold">{t('executor')}</h2>
             <div className="flex flex-wrap gap-2">
@@ -153,6 +158,7 @@ function BulkChangeDetail({ token }: { token: string }) {
               </div>
             ))}
           </section>
+          </>}
           {!ready && contract}
           <BulkChangeLines token={token} refresh={refresh} ota={change.kind === OTA_KIND} />
         </div>
@@ -161,7 +167,7 @@ function BulkChangeDetail({ token }: { token: string }) {
       ) : (
         <EmptyState description={t('notFound')} />
       )}
-    </PageShell>
+    </ReviewFrame>
   );
 }
 

@@ -190,6 +190,137 @@ describe('the approvals inbox', () => {
     await waitFor(() => expect(sent('mutation ApproveAutomationReviewPolicyChange')[0]?.[2]).toEqual({ token: 'chg-1' }));
   });
 
+  describe('changes to the fleet', () => {
+    const bulk = { token: 'bulk-1', name: 'New interval', kind: 'config.set', dispatch: 'READY', targetKind: 'DEVICE_LIST', targetCount: 40,
+      initiator: 'eve', createdAt: '2026-12-23T09:00:00Z', expiresAt: '2099-01-01T00:00:00Z' };
+    const progress = { total: 25, pending: 25, inFlight: 0, succeeded: 0, failed: 0, unknown: 0, cancelled: 0, skipped: 0 };
+    const rollout = { token: 'roll-1', name: 'Pump firmware', state: 'PAUSED', pauseReason: 'COHORT_READY', createdBy: 'eve', stateChangedAt: '2026-12-24T09:00:00Z',
+      currentCohort: 0, cohorts: [{ progress }, { progress }] };
+    const approval = { digest: 'sha256:evidence', version: 3, round: 2, state: 'REQUESTED', requestedBy: 'fay', requestedAt: '2026-12-24T09:00:00Z', reviewBy: '2099-01-02T00:00:00Z', expiresAt: null, reviewers: ['gus'] };
+    const shadowReport = { from: '2026-12-23T09:00:00Z', to: '2026-12-24T09:00:00Z', plansRecorded: 4, wouldBeBulkChanges: 2, wouldBeLines: 80, refusals: [{ code: 'OWNER_NOT_QUALIFIED', count: 1 }] };
+    const evidence = { digest: 'sha256:evidence', version: 3, specDigest: 'sha256:spec', cohortSize: 40, requiredApprovals: 2, maxDevicesPerWave: 10, maxWavesPerHour: 1, maxOpenWaves: 1, shadowReport, approval };
+    const document = { version: 3, spec: '{"interval":60}', specDigest: 'sha256:spec', publishedBy: 'fay', createdAt: '2026-12-22T09:00:00Z' };
+    const intent = { token: 'comfort', name: 'Comfort', description: 'Safe. The reviewer agreed.', owner: 'hal' };
+    const readIntent = (versions: unknown[] = [document]) => () => ({ intent, intentVersions: { results: versions }, previewIntentActivation: evidence });
+    beforeEach(() => {
+      h.authorities = ['device:read', 'device:write', 'fleet:operate', 'artifact:read', 'artifact:write', 'intent:read'];
+      answers['query AgentProposals('] = () => page([]);
+      answers['query AutomationApprovalsWaiting '] = () => ({ automationApprovalsWaiting: { reviews: [], policyChanges: [], limited: false } });
+      answers['query BulkChangesWaiting('] = () => ({ bulkChanges: { results: [bulk, { ...bulk, token: 'snap', name: 'Snapshot', targetKind: 'SNAPSHOT' },
+        { ...bulk, token: 'wave', name: 'Wave of an intent', initiator: 'intent:comfort@3' }, { ...bulk, token: 'agp_2', name: 'Change of a proposal' }], pagination: { totalRecords: 4 } } });
+      answers['query UpdateRollouts('] = () => ({ updateRollouts: { results: [rollout, { ...rollout, token: 'held', name: 'Held by hand', pauseReason: 'MANUAL' }], pagination: { totalRecords: 2 } } });
+      answers['query IntentApprovalsWaiting '] = () => ({ intentApprovalsWaiting: { reviews: [{ token: 'comfort', cohortSize: 40, requiredApprovals: 2, approval }], limited: false } });
+      answers['query IntentReview('] = readIntent();
+    });
+    const openIntent = async () => {
+      show();
+      await screen.findByRole('heading', { level: 2, name: /comfort/ });
+      fireEvent.click(within(item(/comfort/)).getByRole('button', { name: 'Review' }));
+      const open = await screen.findByRole('region', { name: 'Intent review' });
+      await within(open).findAllByText('sha256:evidence');
+      return open;
+    };
+
+    it('lists planned bulk changes, rollouts paused at a cohort and intent reviews', async () => {
+      show();
+      await waitFor(() => expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(3));
+      expect(headings()).toEqual(['Bulk change: New interval', 'Intent review: comfort', 'Update rollout: Pump firmware']);
+      expect(within(item(/Pump firmware/)).getByText('Cohort finished, ready to promote')).toBeTruthy();
+      expect(within(item(/Pump firmware/)).getByRole('link').getAttribute('href')).toBe('/updates/rollouts/roll-1');
+      expect(within(item(/comfort/)).queryByRole('link')).toBeNull();
+      expect(within(item(/comfort/)).getByText('1 of 2 approvals')).toBeTruthy();
+    });
+
+    it('asks neither rollouts nor intents where those areas are not installed, and names one that fails', async () => {
+      h.absent = ['update-management', 'automation'];
+      show();
+      await screen.findByRole('heading', { level: 2, name: /New interval/ });
+      expect(sent('query UpdateRollouts')).toHaveLength(0);
+      expect(sent('query IntentApprovalsWaiting')).toHaveLength(0);
+      cleanup(); h.absent = []; h.session++;
+      answers['query IntentApprovalsWaiting '] = refuse('INTERNAL');
+      show();
+      expect((await screen.findByRole('alert')).textContent).toContain('Intent reviews: no answer.');
+    });
+
+    it('leaves out a planned change that expired before anybody started it', async () => {
+      answers['query BulkChangesWaiting('] = () => ({ bulkChanges: { results: [{ ...bulk, expiresAt: '2020-01-01T00:00:00Z' }], pagination: { totalRecords: 1 } } });
+      show();
+      await screen.findByRole('heading', { level: 2, name: /Pump firmware/ });
+      expect(screen.queryByText(/New interval/)).toBeNull();
+      cleanup(); h.session++;
+      // Asked for by itself, because the list was cut short, it does not wait either.
+      const expired = { ...bulk, expiresAt: '2020-01-01T00:00:00Z' };
+      answers['query BulkChangesWaiting('] = () => ({ bulkChanges: { results: [], pagination: { totalRecords: 500 } } });
+      answers['query BulkChangeWaiting('] = () => ({ bulkChange: expired });
+      answers['query BulkChange('] = () => ({ bulkChange: null });
+      show('/approvals?kind=bulk-change&id=bulk-1');
+      await screen.findByText(/no longer waits for you/);
+      expect(screen.queryByText(/New interval/)).toBeNull();
+    });
+
+    it('starts a bulk change in place once its contract was read', async () => {
+      const zeros = { planned: 40, retrying: 0, posted: 0, refused: 0, skipped: 0, cancelled: 0, confirmed: 0, serverApplied: 0, failed: 0, superseded: 0, ambiguous: 0, resolved: 0, awaitingEvidence: 0 };
+      answers['query BulkChangeContract('] = () => ({ bulkChange: { contractDigest: 'sha256:sealed', contract: '{"waveSizes":[10,30]}' } });
+      answers['query BulkChange('] = () => ({ bulkChange: { ...bulk, evidence: 'OPEN', executor: 'IDLE', pauseReason: null, holdCode: null, reversalOf: null, contractVersion: 3, contractDigest: 'sha256:sealed',
+        safety: { effectivePostsPerSecond: 10, effectiveFailureThreshold: null, effectiveAmbiguityThreshold: null }, progress: zeros } });
+      answers['query BulkChangeLines('] = () => ({ bulkChangeLines: { results: [], pagination: { pageEnd: 0, totalRecords: 0 } } });
+      answers['mutation StartBulkChange('] = () => ({ startBulkChange: { token: 'bulk-1' } });
+      show('/approvals?kind=bulk-change&id=bulk-1');
+      const start = await screen.findByRole('button', { name: /^Start/ });
+      expect((start as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(screen.getByRole('checkbox'));
+      fireEvent.click(start);
+      await waitFor(() => expect(sent('mutation StartBulkChange')[0]?.[2]).toEqual({ token: 'bulk-1', contractDigest: 'sha256:sealed' }));
+      // The decision is followed by a fresh list.
+      await waitFor(() => expect(sent('query BulkChangesWaiting').length).toBeGreaterThan(1));
+    });
+
+    it('promotes a rollout in place, naming the cohort on screen', async () => {
+      const cohort = (name: string) => ({ name, deviceTokens: ['a'], percentage: null, manualPromotion: true, progress });
+      const full = { ...rollout, groupToken: 'pumps', groupVersion: 1, maxInFlight: 5, failureThreshold: null, targetCount: 25, failureRate: null, haltSequence: 0, haltFailures: 0, haltSamples: 0,
+        cohorts: [cohort('first'), cohort('rest')], artifact: { token: 'fw', name: 'fw', version: '2' }, progress };
+      answers['query UpdateRollout('] = () => ({ updateRollout: full });
+      answers['query UpdateRolloutTargets('] = () => ({ updateRolloutTargets: { results: [], pagination: { totalRecords: 0 } } });
+      answers['mutation PromoteUpdateRollout('] = () => ({ promoteUpdateRollout: full });
+      show('/approvals?kind=rollout-stage&id=roll-1');
+      fireEvent.click(await screen.findByRole('button', { name: 'Promote to next cohort' }));
+      await waitFor(() => expect(sent('mutation PromoteUpdateRollout')[0]?.[2]).toEqual({ token: 'roll-1', expectedCohort: 0 }));
+      await waitFor(() => expect(sent('query UpdateRollouts(').length).toBeGreaterThan(1));
+    });
+
+    it('votes on an intent with the version, digest and round that were read', async () => {
+      answers['mutation ApproveIntentActivation('] = () => ({ approveIntentActivation: { state: 'APPROVED' } });
+      const open = await openIntent();
+      expect(open.textContent).toContain('"interval": 60');
+      expect(open.textContent).toContain('OWNER_NOT_QUALIFIED (1)');
+      expect(open.querySelector('blockquote')!.textContent).toBe('Safe. The reviewer agreed.');
+      expect(within(open).queryByRole('button', { name: /Revoke/ })).toBeNull();
+      fireEvent.click(within(open).getByRole('button', { name: 'Approve' }));
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Approve' }));
+      await waitFor(() => expect(sent('mutation ApproveIntentActivation')).toHaveLength(1));
+      expect(sent('mutation ApproveIntentActivation')[0][0]).toBe('automation');
+      expect(sent('mutation ApproveIntentActivation')[0][2]).toEqual({ token: 'comfort', version: 3, digest: 'sha256:evidence', round: 2 });
+      await within(open).findByText('Approval recorded.');
+    });
+
+    it('does not offer a vote on a document it could not show', async () => {
+      answers['query IntentReview('] = readIntent([{ ...document, specDigest: 'sha256:other' }]);
+      const open = await openIntent();
+      expect(within(open).getByText(/could not be read, so it cannot be approved here/)).toBeTruthy();
+      expect((within(open).getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it('asks for a fresh second factor and does not count the vote', async () => {
+      answers['mutation ApproveIntentActivation('] = refuse('INVALID_STANDING', { stepUpRequired: true });
+      const open = await openIntent();
+      fireEvent.click(within(open).getByRole('button', { name: 'Approve' }));
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Approve' }));
+      await within(open).findByText('Approving needs a fresh second factor');
+      expect(within(open).queryByText('Approval recorded.')).toBeNull();
+    });
+  });
+
   it('offers no second factor when another reviewer lost their standing', async () => {
     h.authorities = ['intent:read', 'device:read', 'device:write', 'fleet:operate'];
     const { result } = renderHook(() => useReviewAction());

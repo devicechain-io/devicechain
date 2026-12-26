@@ -4,10 +4,15 @@
 import type { DecodedClaims } from '@devicechain/client';
 import { getAgentProposal, listAgentProposals, type AgentProposalRow } from '@/lib/api/agent-proposals';
 import { getApprovalStanding } from '@/lib/api/approval-standing';
-import { getAutomationApprovalsWaiting } from '@/lib/api/approvals-inbox';
+import { getAutomationApprovalsWaiting, getBulkChangesWaiting, getBulkChangeWaiting } from '@/lib/api/approvals-inbox';
+import { OTA_KIND } from '@/lib/api/bulk-changes';
+import { getIntentApprovalsWaiting } from '@/lib/api/intent-approvals';
+import { getRollout, listRollouts, type UpdateRollout } from '@/lib/api/update-management';
+import { bulkAccess } from '@/routes/bulk-changes/access';
+import { hasExpired } from '@/lib/hooks/use-expired';
 import type { ProposalArea } from '@/lib/proposal-areas';
 import { awaitsApproval, mayApproveKind, proposalDeadline } from './awaits';
-import { changeId, type ApprovalKind, type WaitingItem, type WaitingSource } from './model';
+import { changeId, intentId, type ApprovalKind, type WaitingItem, type WaitingSource } from './model';
 
 const PAGE = { pageNumber: 1, pageSize: 100 };
 type Page = { results: unknown[]; pagination: { totalRecords?: number | null } };
@@ -71,12 +76,52 @@ async function changeReviews() {
   };
 }
 
+function bulkChanges(claims: DecodedClaims): Omit<WaitingSource, 'id'> {
+  const { otaOperate } = bulkAccess(claims);
+  type Row = Awaited<ReturnType<typeof getBulkChangesWaiting>>['results'][number];
+  // Only what the review can start: a device list, in time and of a kind this person may operate. A change
+  // that an intent (`intent:`) or an agent's proposal (`agp_`) made is started by its own service, never here.
+  const waiting = (rows: Row[]) => rows
+    .filter(c => c.dispatch === 'READY' && !c.initiator.startsWith('intent:') && !c.token.startsWith('agp_') && !hasExpired(c.expiresAt) && c.targetKind === 'DEVICE_LIST' && (c.kind === 'config.set' || (c.kind === OTA_KIND && otaOperate)))
+    .map((c): WaitingItem => ({
+      kind: 'bulk-change', id: c.token, subject: c.name, note: c.kind, scope: c.targetCount,
+      proposer: { name: c.initiator }, createdAt: c.createdAt ?? undefined, deadline: c.expiresAt ?? undefined,
+    }));
+  return {
+    load: async () => { const page = await getBulkChangesWaiting(PAGE); return { items: waiting(page.results), limited: partial(page) }; },
+    find: async id => { const change = await getBulkChangeWaiting(id); return change ? waiting([change])[0] ?? null : null; },
+  };
+}
+
+const pausedRollouts = (rows: UpdateRollout[]) => rows
+  .filter(r => r.state === 'PAUSED' && (r.pauseReason === 'COHORT_READY' || r.pauseReason === 'COHORT_FAILED'))
+  .map((r): WaitingItem => ({
+    kind: 'rollout-stage', id: r.token, subject: r.name, note: r.pauseReason!, scope: r.cohorts[r.currentCohort + 1]?.progress.total || undefined,
+    proposer: { name: r.createdBy ?? '' }, createdAt: r.stateChangedAt ?? undefined,
+  }));
+const rollouts: Omit<WaitingSource, 'id'> = {
+  load: async () => { const page = await listRollouts({ ...PAGE, state: 'PAUSED' }); return { items: pausedRollouts(page.results), limited: partial(page) }; },
+  find: async id => { const rollout = await getRollout(id); return rollout ? pausedRollouts([rollout])[0] ?? null : null; },
+};
+
+async function intents() {
+  const { reviews, limited } = await getIntentApprovalsWaiting();
+  return { limited, items: reviews.map(({ token, cohortSize, requiredApprovals, approval }): WaitingItem => ({
+    kind: 'intent-review', id: intentId(token, approval.version, approval.digest), subject: token, scope: cohortSize,
+    proposer: { name: approval.requestedBy }, createdAt: approval.requestedAt, deadline: approval.reviewBy,
+    approvals: { done: approval.reviewers.length, required: requiredApprovals },
+  })) };
+}
+
 export function buildSources(ids: WaitingSource['id'][], claims: DecodedClaims): WaitingSource[] {
   const read: Record<WaitingSource['id'], () => Omit<WaitingSource, 'id'>> = {
     alarms: () => proposals('device-management', claims),
     commands: () => proposals('command-delivery', claims),
     intentProposals: () => proposals('automation', claims),
     changeReviews: () => ({ load: changeReviews }),
+    bulkChanges: () => bulkChanges(claims),
+    rollouts: () => rollouts,
+    intents: () => ({ load: intents }),
   };
   return ids.map(id => ({ id, ...read[id]() }));
 }
