@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -35,19 +36,21 @@ func (tenantUsageDimension) TableName() string { return "tenant_usage_dimensions
 func (tenantUsageDimension) AuditExempt() bool { return true }
 
 // RefreshUsageDimensions pulls only dimensions selected by the operator. A peer that
-// is unavailable during the roll leaves its days unknown until a later read succeeds.
-func (a *Api) RefreshUsageDimensions(ctx context.Context, tenant string, from, to time.Time, inventory, commands bool) {
+// is unavailable during the roll leaves its days unknown until a later read succeeds. It
+// reports whether every peer asked has answered.
+func (a *Api) RefreshUsageDimensions(ctx context.Context, tenant string, from, to time.Time, inventory, commands bool) bool {
 	if core.ValidateToken(tenant) != nil || ValidateUsageRange(from, to) != nil {
-		return
+		return false
 	}
 	lastClosedDay := usageDayStart(time.Now()).AddDate(0, 0, -1)
 	if lastClosedDay.Before(to) {
 		to = lastClosedDay
 	}
 	if to.Before(from) {
-		return
+		return true
 	}
 	var work sync.WaitGroup
+	var failed atomic.Bool
 	for _, source := range []struct {
 		enabled bool
 		kind    string
@@ -67,11 +70,13 @@ func (a *Api) RefreshUsageDimensions(ctx context.Context, tenant string, from, t
 				err = a.importUsageDimensions(ctx, source.kind, tenant, from, to, report)
 			}
 			if err != nil && !errors.Is(err, rdb.ErrTenantPurged) {
+				failed.Store(true)
 				log.Warn().Err(err).Str("dimension", source.kind).Msg("Daily usage source unavailable")
 			}
 		})
 	}
 	work.Wait()
+	return !failed.Load()
 }
 
 func (a *Api) importUsageDimensions(ctx context.Context, kind, tenant string, from, to time.Time, report usagefeed.Report) error {

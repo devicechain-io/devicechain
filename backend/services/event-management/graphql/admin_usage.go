@@ -31,7 +31,7 @@ type UsageReader interface {
 // usage:read is a system-tier authority, so a tenant access token cannot satisfy it even
 // carrying "*".
 type AdminResolver struct {
-	RefreshUsage func(context.Context, string, time.Time, time.Time, bool, bool)
+	RefreshUsage func(context.Context, string, time.Time, time.Time, bool, bool) bool
 }
 
 func adminUsageFrom(ctx context.Context) UsageReader {
