@@ -303,11 +303,12 @@ func (r *executorRunner) run(ctx context.Context, op *dcapi.InstanceOperation) o
 	ctx = withExecutingOperation(ctx, string(op.UID))
 	rehearsal := opts
 	rehearsal.DryRun = true
-	if err := r.upgrade(ctx, r.opts.Provider, rehearsal); err != nil {
-		return r.failedHere(op, err, "PreflightFailed", "Nothing was changed. The rehearsal was refused.")
-	}
+	err := r.upgrade(ctx, r.opts.Provider, rehearsal)
 	if ctx.Err() != nil {
 		return failed("RunnerStopped", "Nothing was changed. The runner was stopped before it began.")
+	}
+	if err != nil {
+		return r.failedHere(op, err, "PreflightFailed", "Nothing was changed. The rehearsal was refused.")
 	}
 	// A rehearsal takes a while, and the owner may have withdrawn the instance during it.
 	switch ready, refusal, err := r.recheck(ctx, op); {
