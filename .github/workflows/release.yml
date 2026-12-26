@@ -1940,6 +1940,7 @@ jobs:
           DC_HPRIG_MIN_FREE_GB: 15
           DC_OTA_RIG_MIN_FREE_GB: 15
           DC_X509_RIG_MIN_FREE_GB: 15
+          DC_DEC_RIG_MIN_FREE_GB: 15
           DC_SHARELINK_RIG_MIN_FREE_GB: 15
         run: bash hack/stamped-candidate-rig.sh "$PHASE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
