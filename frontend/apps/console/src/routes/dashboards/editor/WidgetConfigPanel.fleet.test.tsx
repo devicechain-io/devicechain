@@ -8,7 +8,7 @@
 
 import '@/i18n/config';
 import i18n from '@/i18n/config';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { FleetSelector, KnownWidgetInstance, WidgetType } from '@devicechain/dashboards';
@@ -26,7 +26,7 @@ afterEach(cleanup);
 const tr = (key: string) => i18n.t(key, { ns: 'dashboards' });
 const FLEET: FleetSelector = { kind: 'fleet', target: { kind: 'group', token: 'tanks' }, measurements: [] };
 
-function panel(type: WidgetType, datasource: KnownWidgetInstance['datasource'], over: Partial<React.ComponentProps<typeof WidgetConfigPanel>> = {}) {
+function panel(type: WidgetType | 'devicechain/fleet-heatmap', datasource: KnownWidgetInstance['datasource'], over: Partial<React.ComponentProps<typeof WidgetConfigPanel>> = {}) {
   const onFleet = vi.fn();
   const onDatasource = vi.fn();
   const widget = {
@@ -35,7 +35,7 @@ function panel(type: WidgetType, datasource: KnownWidgetInstance['datasource'], 
     layout: { base: { mode: 'grid' as const, col: 0, row: 0, cols: 3, rows: 3 } },
     datasource,
     options: {},
-  } as KnownWidgetInstance;
+  } as unknown as KnownWidgetInstance;
   render(
     <WidgetConfigPanel
       widget={widget}
@@ -101,5 +101,29 @@ describe('the fleet total in the settings panel', () => {
     const d = builtinWidgetDescriptors['stat-card'];
     expect((d.datasource as { selectors?: readonly string[] }).selectors).toEqual(['device', 'slot']);
     expect(Object.keys(d.options)).not.toContain('fleetMaxAgeSeconds');
+  });
+});
+
+async function chooseKind(choice: string) {
+  fireEvent.click(screen.getByText(tr('widgetLabelKind')).parentElement!.querySelector('button')!);
+  fireEvent.click(within(await screen.findByRole('dialog')).getByText(choice));
+}
+
+describe('the fleet heat map in the settings panel', () => {
+  it('offers a device group or type beside a device and an anchor', async () => {
+    const { onFleet, onDatasource } = panel('devicechain/fleet-heatmap', { kind: 'device', deviceToken: 'd', measurements: ['t'] });
+    await chooseKind(tr('widgetKindFleet'));
+    expect(onFleet).toHaveBeenCalledExactlyOnceWith({ kind: 'fleet', target: { kind: 'group', token: '' }, measurements: [] });
+    expect(onDatasource).not.toHaveBeenCalled();
+  });
+
+  it('asks for the target of a chosen group, and lets the author go back to one device', async () => {
+    const { onDatasource } = panel('devicechain/fleet-heatmap', FLEET);
+    expect(screen.getByTestId('entity-picker').getAttribute('data-value')).toBe('tanks');
+    // It shows devices, not one total, so nothing here speaks of a total.
+    expect(screen.queryByText(tr('widgetLabelFleetTargetKind'))).toBeNull();
+    expect(screen.queryByTestId('widget-fleet-notice')).toBeNull();
+    await chooseKind(i18n.t('common:familyDevice'));
+    expect(onDatasource).toHaveBeenCalledExactlyOnceWith({ kind: 'device', deviceToken: '', measurements: [] });
   });
 });

@@ -491,6 +491,7 @@ func TestShareLinkIssuingRefusesAFleetTotalAndSaysWhy(t *testing.T) {
 	for name, tc := range map[string]struct{ widget, reason string }{
 		"fleet total":   {`{"id":"total","type":"fleet-total",` + box + `,` + fleet + `,"options":{"stat":"sum"}}`, `widget "total" is a fleet total, which totals what a signed-in viewer may see`},
 		"stat card":     {`{"id":"total","type":"stat-card",` + box + `,"datasource":{"kind":"device","deviceToken":"pump-1","measurements":["fuel"]},"options":{"stat":"sum"}}`, `widget "total" is a "stat-card", which a public link cannot show`},
+		"heat map":      {`{"id":"total","type":"devicechain/fleet-heatmap",` + box + `,` + fleet + `,"options":{"measurement":"fuel"}}`, `widget "total" is a "devicechain/fleet-heatmap", which a public link cannot show`},
 		"carried gauge": {`{"id":"total","type":"gauge",` + box + `,` + fleet + `}`, `widget "total" totals a group of devices, which a public link cannot show`},
 	} {
 		t.Run(name, func(t *testing.T) {

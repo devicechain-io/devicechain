@@ -30,6 +30,11 @@ export function formatNumber(value: number): string {
   return value.toLocaleString(i18n.resolvedLanguage ?? 'en');
 }
 
+/** Every digit of the value, for a limit someone approves: 0.0004 is never shown as 0. */
+export function formatExactNumber(value: number): string {
+  return value.toLocaleString(i18n.resolvedLanguage ?? 'en', { maximumSignificantDigits: 17 });
+}
+
 const DURATION_UNITS: [Intl.NumberFormatOptions['unit'], number][] = [
   ['day', 86400], ['hour', 3600], ['minute', 60], ['second', 1],
 ];

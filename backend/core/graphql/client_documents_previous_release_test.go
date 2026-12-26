@@ -59,10 +59,20 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
-	"frontend/apps/console/src/gql/device-management/graphql.ts#AgentProposals": {
-		Probe:  "frontend/apps/console/src/lib/api/agent-proposals.ts",
-		Symbol: "listAgentProposals",
-		Why:    "AgentProposalKind gained BULK_CHANGE, which this document could only carry as a filter. listAgentProposals refuses that filter and the inbox asks with none, so an older pod is never sent the value.",
+	"frontend/apps/console/src/gql/event-processing/graphql.ts#CompileSolution": {
+		Probe:  "frontend/apps/console/src/lib/api/solution-setup.ts",
+		Symbol: "setupNotServedYet",
+		Why:    "An older pod refuses the whole document because it does not serve compileSolution. The page recognises that refusal with setupNotServedYet and says the upgrade has not finished; the form is kept and nothing was created.",
+	},
+	"frontend/apps/console/src/gql/event-processing/graphql.ts#DraftSolutionFromText": {
+		Probe:  "frontend/apps/console/src/lib/api/solution-setup.ts",
+		Symbol: "setupNotServedYet",
+		Why:    "An older pod refuses the whole document because it does not serve draftSolutionFromText. The page recognises that refusal with setupNotServedYet and says the upgrade has not finished; the description is kept and the templates still work.",
+	},
+	"frontend/apps/console/src/gql/solution-devices/graphql.ts#StageSolutionDevices": {
+		Probe:  "frontend/apps/console/src/lib/api/solution-devices.ts",
+		Symbol: "STAGE_UNSERVED",
+		Why:    "An older pod refuses the whole document because it does not serve stageSolutionDevices. The page recognises that refusal with setupNotServedYet and says the upgrade has not finished; nothing was created, and sending the same request again after the upgrade creates it once.",
 	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#ApproveShownAgentProposal": {
 		Probe:  "frontend/apps/console/src/lib/api/agent-proposals.ts",
@@ -83,7 +93,7 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Probe:          "frontend/apps/console/src/lib/api/update-management.ts",
 		Symbol:         "createRollout",
 		Why:            rolloutInputSkew,
-		OnlyInputField: "UpdateRolloutCohortInput.groupToken UpdateRolloutCreateRequest.startAt",
+		OnlyInputField: "UpdateRolloutCohortInput.groupToken UpdateRolloutCreateRequest.startAt UpdateRolloutCreateRequest.window",
 	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceReplacementOperation": {
 		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
@@ -116,6 +126,12 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol:         "CREATE_COMMAND",
 		Why:            "CommandCreateRequest gained the optional sourceUnit and CommandCauseInput the optional triggeredAt, which only a platform service sends; the console never sets either, so an older pod is never sent them and this document is refused by the check only because the input types grew fields.",
 		OnlyInputField: "CommandCauseInput.triggeredAt CommandCreateRequest.sourceUnit",
+	},
+	"frontend/packages/dashboards/src/queries.ts#DashboardTypeDevices": {
+		Probe:          "frontend/packages/dashboards/src/queries.ts",
+		Symbol:         "TYPE_DEVICES",
+		Why:            "DeviceSearchCriteria gained optional eSIM filters. readFleetPage (resolver.ts) sends only pageNumber, pageSize and deviceType, which the previous release serves, so an older pod is never sent them and this document is refused by the check only because the input type grew fields.",
+		OnlyInputField: "DeviceSearchCriteria.hasEsim DeviceSearchCriteria.esimProvider DeviceSearchCriteria.eid DeviceSearchCriteria.iccid",
 	},
 	"frontend/apps/dashboard/src/queries.ts#IdentityMembershipNames": {
 		Probe:  "frontend/apps/dashboard/src/queries.ts",
@@ -177,6 +193,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
 		Symbol: "REPLACE_DEVICE_REFUSALS",
 		Why:    "An older pod refuses the new sessionsEnded field before running anything, so the console resends the previous shape. That pod failed the whole mutation when sessions could not be ended, so its result means they were.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#EdgeAgents": {
+		Probe:  "frontend/apps/console/src/lib/api/edge-agents.ts",
+		Symbol: "listEdgeAgents",
+		Why:    "An older pod refuses the whole document because it does not serve edgeAgents. listEdgeAgents recognises that refusal and answers null, and the page says the platform is still being upgraded and asks again every 30 seconds.",
 	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#SeedDeviceEsim": {
 		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
@@ -249,6 +270,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol:         "createBulkChange",
 		Why:            otaAssignSkew,
 		OnlyInputField: "BulkChangeCreateRequest.otaAssign",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#AgentProposals": {
+		Probe:  "frontend/apps/console/src/lib/api/agent-proposals.ts",
+		Symbol: "listAgentProposals",
+		Why:    "AgentProposalKind gained BULK_CHANGE, which this document could only carry as a filter. listAgentProposals refuses that filter and the inbox asks with none, so an older pod is never sent the value.",
 	},
 }
 

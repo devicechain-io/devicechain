@@ -36,10 +36,13 @@ spec:
       containers:
         - name: mosquitto
           image: @IMAGE@
+          # Ubuntu 26.04 confines /usr/sbin/mosquitto by path, inside a kind node's containers too,
+          # and lets it read its configuration only from /etc/mosquitto.
+          command: ["/usr/sbin/mosquitto", "-c", "/etc/mosquitto/mosquitto.conf"]
           ports:
             - {name: mqtt, containerPort: 1883}
           volumeMounts:
-            - {name: conf, mountPath: /mosquitto/config/mosquitto.conf, subPath: mosquitto.conf}
+            - {name: conf, mountPath: /etc/mosquitto/mosquitto.conf, subPath: mosquitto.conf}
           readinessProbe:
             tcpSocket: {port: 1883}
       volumes:

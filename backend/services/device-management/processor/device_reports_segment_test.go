@@ -7,17 +7,22 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
 // segmentReportsApi records the device each report kind was applied for.
-type segmentReportsApi struct{ named map[string]string }
+type segmentReportsApi struct {
+	ConfigurationReportApi
+	named map[string]string
+}
 
 func (a *segmentReportsApi) ApplyDeviceESIMReport(_ context.Context, segment string, _ model.ESIMInventory) error {
 	a.named["esim.inventory"] = segment
@@ -32,6 +37,11 @@ func (a *segmentReportsApi) SyncDeviceConfiguration(_ context.Context, token str
 func (a *segmentReportsApi) ApplyDeviceConfigurationReport(_ context.Context, token string, _ int64, _ string,
 	_ model.ConfigurationStatus, _ []string) error {
 	a.named["config.status"] = token
+	return nil
+}
+
+func (a *segmentReportsApi) ApplyEdgeAgentStatus(_ context.Context, token string, _ ota.EdgeAgentStatus, _ time.Time) error {
+	a.named["edge.status"] = token
 	return nil
 }
 
@@ -52,6 +62,8 @@ func TestReportsOnTheReplacementTopicAreTheDevices(t *testing.T) {
 		"sync":           `{"v":1,"kind":"sync","bootId":"b","config":{"haveRevision":0}}`,
 		"config.status": `{"v":1,"kind":"config.status","revision":1,"digest":"sha256:` +
 			strings.Repeat("a", 64) + `","status":"APPLIED"}`,
+		"edge.status": `{"v":1,"kind":"edge.status","agent":{"version":"2.1.0","os":"linux","arch":"arm64","startedAt":"2026-12-25T10:00:00Z",` +
+			`"everySeconds":60,"backlogEvents":0,"backlogBytes":0,"droppedEvents":0,"commandsEnabled":false,"waitingCommands":0}}`,
 	}
 	for _, body := range bodies {
 		msg := messaging.NewConsumedMessage("dc.acme.device-reports.dev-1~42", []byte(body), 1, nil, &fakeAck{}).
@@ -59,7 +71,7 @@ func TestReportsOnTheReplacementTopicAreTheDevices(t *testing.T) {
 				Consumer: "dc_device-management_device-reports", Seq: 7})
 		rc.handle(context.Background(), msg)
 	}
-	want := map[string]string{"esim.inventory": "dev-1~42", "sync": "dev-1", "config.status": "dev-1"}
+	want := map[string]string{"esim.inventory": "dev-1~42", "sync": "dev-1", "config.status": "dev-1", "edge.status": "dev-1"}
 	for kind, device := range want {
 		if api.named[kind] != device {
 			t.Errorf("%s was applied for %q, want %q", kind, api.named[kind], device)

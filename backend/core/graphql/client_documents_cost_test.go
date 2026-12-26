@@ -68,6 +68,12 @@ var clientVariables = map[string]map[string]any{
 		"tokens":     []any{"device"},
 		"pagination": map[string]any{"pageNumber": 1, "pageSize": maxPageSize},
 	},
+	// frontend/packages/dashboards/src/resolver.ts readFleetPage: always one group token
+	// and ANCHOR_PAGE_SIZE (500) members, counted at the largest page.
+	"DashboardGroupDevices": {
+		"tokens": []any{"group"},
+		"page":   map[string]any{"pageNumber": 1, "pageSize": maxPageSize},
+	},
 }
 
 // unservedDocuments are GraphQL-shaped strings that no GraphQL schema ever executes, keyed by
