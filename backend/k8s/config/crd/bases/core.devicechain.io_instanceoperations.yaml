@@ -36,8 +36,8 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          InstanceOperation is one request to the enrolled executor (install, bootstrap, upgrade or
-          teardown of an instance) and, in status, the executor's decision on it. The input digest rules
+          InstanceOperation is one request to the enrolled executor (install, bootstrap, upgrade,
+          teardown or area change of an instance) and, in status, the executor's decision on it. The input digest rules
           are checked on the whole object rather than on status, so replacing or removing status cannot
           drop a recorded digest, and a digest is never recorded on a request that has no Bootstrap block.
         properties:
@@ -66,7 +66,30 @@ spec:
                 - Bootstrap
                 - Upgrade
                 - Teardown
+                - AreaChange
                 type: string
+              areaChange:
+                description: AreaChange is what an AreaChange request enables or disables.
+                  Preview.
+                properties:
+                  disable:
+                    description: AreaName names one functional area.
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                    type: string
+                  enable:
+                    items:
+                      description: AreaName names one functional area.
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
+                x-kubernetes-validations:
+                - message: an area change enables areas or disables one, and not both
+                  rule: (has(self.enable) && size(self.enable) > 0) != has(self.disable)
               bootstrap:
                 description: |-
                   Bootstrap is the closed set of choices a Bootstrap request makes. A Bootstrap without it is
@@ -161,6 +184,10 @@ spec:
             - message: instanceUID is required except for Bootstrap and Install
               rule: self.action in ['Bootstrap', 'Install'] || (has(self.instanceUID)
                 && size(self.instanceUID) > 0)
+            - message: areaChange is for an AreaChange request, which needs one
+              rule: has(self.areaChange) == (self.action == 'AreaChange')
+            - message: areaChange requires protocolVersion 2 or later
+              rule: '!has(self.areaChange) || self.protocolVersion >= 2'
           status:
             description: |-
               The parent rule protects removal; this rule protects edits while status exists.
@@ -232,6 +259,9 @@ spec:
               executorProtocolVersion:
                 format: int32
                 type: integer
+              finishedAt:
+                format: date-time
+                type: string
               inputDigest:
                 description: |-
                   InputDigest is the digest the executor computed over spec.bootstrap
@@ -256,6 +286,22 @@ spec:
               reason:
                 maxLength: 128
                 pattern: ^[A-Z][A-Za-z0-9]*$
+                type: string
+              reportedAt:
+                format: date-time
+                type: string
+              runner:
+                description: |-
+                  Runner is the worker that took the request (dcctl executor run), StartedAt when it did,
+                  Step what it was last doing and ReportedAt when it last said so. A Running request whose
+                  ReportedAt is old has an unknown outcome until a runner settles it.
+                maxLength: 253
+                type: string
+              startedAt:
+                format: date-time
+                type: string
+              step:
+                maxLength: 256
                 type: string
             required:
             - phase

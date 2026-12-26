@@ -30,6 +30,7 @@ Cada herramienta de **lectura** consulta la API GraphQL del área con el token d
 
 - `get_device_state` — el estado actual de último valor conocido del dispositivo, incluido si ese estado lo *reportó el transporte* o se *infirió del silencio*. La diferencia cambia lo que significa «no activo». Reportado significa que se sabe que el dispositivo está desconectado. Inferido significa solo que no ha llegado nada recientemente, que es también el aspecto que tiene un dispositivo sano con un intervalo de reporte lento.
 - `get_latest_measurements` — el valor más reciente por medición.
+- `get_device_status` (vista previa) — un dispositivo de un vistazo: su ficha, el estado de conexión, hasta 50 lecturas recientes y hasta 5 alarmas abiertas. Cada parte necesita el mismo permiso que su propia herramienta. Una parte que no se pudo leer aparece en `unavailable` en lugar de mostrarse vacía.
 - `query_measurements` — lecturas de series temporales sin procesar en un rango de tiempo.
 - `aggregate_measurements` — agregados por intervalos (min/max/promedio y similares) en un rango. `startTime` e `intervalSeconds` son obligatorios, `endTime` toma por defecto la hora actual y una solicitud tiene un máximo de 10 000 intervalos y de 50 000 filas (los intervalos multiplicados por el número de nombres de medición devueltos). La respuesta indica qué intervalo cubre (`window`) y qué unidad tiene ahora cada métrica (`units`), que puede no ser la de una lectura anterior. `unitsUnavailable` significa que no se pudieron leer las unidades.
 
@@ -252,6 +253,26 @@ Qué esperar de ellas:
 - **Confía en el camino hasta el servidor.** El texto de las skills sale del binario del servidor por TLS. Un proxy o una pasarela delante del servidor que pueda reescribir respuestas también puede reescribir las skills, igual que podría reescribir las descripciones de las herramientas.
 
 Los nombres de las skills, las URI de los recursos y los nombres de los prompts están [cubiertos desde v2.0](../deployment/versioning-policy.md#covered-interfaces). El texto de una skill puede cambiar en cualquier versión.
+
+## Vistas (vista previa) {#views}
+
+Algunos asistentes pueden mostrar un pequeño panel interactivo en la conversación, mediante la extensión [MCP Apps](https://github.com/modelcontextprotocol/ext-apps). Para ellos, el servidor ofrece vistas del resultado de una herramienta:
+
+| Vista | Aparece con | Qué muestra |
+| --- | --- | --- |
+| Gráfico de telemetría | `aggregate_measurements` | Una métrica cada vez, como línea, con la banda entre la lectura más baja y la más alta, la unidad que se usa ahora, el intervalo de tiempo y la zona horaria. Los intervalos sin lecturas numéricas quedan abiertos y se cuentan. Los valores también están disponibles como tabla. |
+| Tarjeta de estado del dispositivo | `get_device_status` | Si el dispositivo está conectado o solo envía datos, sus alarmas abiertas y sus últimas lecturas. Un estado deducido del silencio se marca como inferido. Avisa cuando no se pudo comprobar si las alarmas están retenidas por mantenimiento. **Refresh** vuelve a leerlo. |
+
+Qué esperar de ellas:
+
+- **La respuesta es la misma.** Una vista dibuja el resultado que el asistente ya recibió y no le añade datos. Un asistente que no muestra vistas recibe el mismo resultado como texto, igual que antes. Claude Code y otros clientes de terminal muestran el texto.
+- **Nada que activar.** Que una vista aparezca depende del asistente. Los asistentes alojados, como Claude en la web, llegan a tu instancia desde internet, así que necesitan [un punto de acceso público](#where-to-point-a-client).
+- **Ningún acceso nuevo.** Una vista no tiene token y no puede llegar por sí misma a tu instancia. Todo lo que pide pasa por el asistente como una llamada a herramienta normal, comprobada como cualquier otra.
+- **Aislada.** Una vista es una sola página autónoma incluida en el binario del servidor. No carga scripts, estilos, fuentes ni imágenes de ningún sitio, y declara una política que se lo prohíbe. El texto escrito por un dispositivo, una persona o un asistente se muestra como texto con subrayado punteado, nunca como marcado.
+- **Solo en inglés** en esta vista previa.
+- **Aún sin probar dentro de un asistente alojado.** Las vistas se han probado con la extensión publicada, en un navegador. La forma en que cada asistente las enmarca puede variar.
+
+Las vistas están en el [nivel de vista previa](../deployment/versioning-policy.md#preview-interfaces): sus direcciones, su contenido y los campos de resultado añadidos para ellas pueden cambiar en una versión menor.
 
 ## El modelo de seguridad
 

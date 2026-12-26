@@ -57,13 +57,13 @@ func agentMetricKind(kind actiongate.Kind) string {
 	}
 }
 
-func (m *AgentMetrics) proposal(kind actiongate.Kind, out *ProposalOutcome, err error) {
+func (m *AgentMetrics) proposal(kind actiongate.Kind, status string, err error) {
 	if m == nil {
 		return
 	}
 	outcome := "refused"
-	if err == nil && out != nil {
-		switch out.Status {
+	if err == nil {
+		switch status {
 		case ProposalStatusPending:
 			outcome = "created"
 		case ProposalStatusExisting:
@@ -126,8 +126,7 @@ func executionResult(p *AgentProposal, err error) string {
 	if actiongate.IsCode(err, actiongate.CodePolicyUnavailable) || actiongate.IsCode(err, actiongate.CodeFenceUnavailable) {
 		return "failed"
 	}
-	// errNotAnApprover, errSelfApproval, errConcurrentApproval, errProposalExpired and
-	// actiongate.ErrNotPending are all *actiongate.Error. A decision refused for the caller's
+	// The refusals of a person's decision are all *actiongate.Error. A decision refused for the caller's
 	// standing (auth.ErrForbidden) is a refusal too, not a failure to complete.
 	var refusal *actiongate.Error
 	if errors.As(err, &refusal) || errors.Is(err, auth.ErrForbidden) {
