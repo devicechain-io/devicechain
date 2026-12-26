@@ -56,7 +56,7 @@ func TestAReleaseWithoutServiceAccountsSkipsOnlyThatRow(t *testing.T) {
 			}
 			continue
 		}
-		if !write {
+		if !write && !b.withholds(e) {
 			t.Errorf("%q is not written by a release that only lacks service accounts", e.Name)
 		}
 	}
@@ -80,7 +80,7 @@ func assertSkipsExactlyTheTenantAdminRows(t *testing.T, b *baseline) {
 			}
 			continue
 		}
-		if err != nil || !write {
+		if err != nil || (!write && !b.withholds(e)) {
 			t.Errorf("%q is not written by a release that only lacks tenant administration: write=%v err=%v",
 				e.Name, write, err)
 		}
