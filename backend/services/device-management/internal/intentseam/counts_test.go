@@ -309,7 +309,7 @@ func TestCountProfileCapPreservesExhaustiveGroup(t *testing.T) {
 
 func TestCountEvidenceDoesNotEnterPlanObservation(t *testing.T) {
 	frozen := &frozenTarget{frag: "TRUE"}
-	digest, _ := digestSQL("a", "limit", frozen, 10)
+	digest, _ := digestSQL("a", "limit", frozen, 10, false)
 	page, _ := pageSQL("a", "limit", frozen, 0, 10)
 	count, _ := countSQL("a", "limit", frozen, 10)
 	for _, table := range []string{"device_configuration_states", "device_configuration_revisions"} {

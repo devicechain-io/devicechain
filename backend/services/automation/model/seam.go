@@ -82,6 +82,8 @@ type DigestAnswer struct {
 	Declarations    []Declaration
 	PresentCount    int64
 	OversizeCount   int64
+	// OversizeDigest is what DigestOversize adds.
+	OversizeDigest *string
 }
 
 // IntersectAnswer is groupTargetsIntersect's answer. Intersects is nil when the served field is

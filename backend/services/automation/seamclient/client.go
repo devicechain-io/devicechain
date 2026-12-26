@@ -3,7 +3,7 @@
 
 // Package seamclient is the automation area's client of device-management's intent observation
 // seam: the model.Seam that publish and rollback ask about a target and about every overlap
-// candidate, and the model.Observer an evaluation reads (observe.go). It sends the six documents
+// candidate, and the model.Observer an evaluation reads (observe.go). It sends the documents
 // registered by Documents. The separate promotion client sends a fixed read to user-management.
 // The observation client owns no identity and no mint. It sends through the area-bound
 // device:read client main.go builds (svcclient.Seam), under the caller's tenant.
@@ -69,6 +69,7 @@ type digestWire struct {
 	Declarations    *[]declarationWire `json:"declarations"`
 	PresentCount    *int64             `json:"presentCount"`
 	OversizeCount   *int64             `json:"oversizeCount"`
+	OversizeDigest  *string            `json:"oversizeDigest"`
 }
 
 type intersectWire struct {
@@ -112,6 +113,8 @@ func (c *Client) digest(ctx context.Context, doc Document, vars map[string]any) 
 				return false, malformed(doc, "a count is missing")
 			case w.Declarations == nil:
 				return false, malformed(doc, "declarations is missing")
+			case doc.Text == oversizeDigestQuery && *w.OversizeCount > 0 && w.OversizeDigest == nil:
+				return false, malformed(doc, "oversizeDigest is missing")
 			}
 			for _, d := range *w.Declarations {
 				if d.Count == nil {
@@ -125,11 +128,17 @@ func (c *Client) digest(ctx context.Context, doc Document, vars map[string]any) 
 	a := model.DigestAnswer{
 		Rejected: *w.Rejected, Code: w.Code, Reason: w.Reason, ResolvedVersion: *w.ResolvedVersion,
 		MemberCount: *w.MemberCount, Digest: w.Digest, PresentCount: *w.PresentCount, OversizeCount: *w.OversizeCount,
+		OversizeDigest: w.OversizeDigest,
 	}
 	for _, d := range *w.Declarations {
 		a.Declarations = append(a.Declarations, model.Declaration{DeclaredValueType: d.DeclaredValueType, Count: *d.Count})
 	}
 	return a, nil
+}
+
+// DigestOversize is DigestBounded with the digest of the oversize values, of the same moment.
+func (c *Client) DigestOversize(ctx context.Context, target model.Target, key string, bound int64) (model.DigestAnswer, error) {
+	return c.digest(ctx, oversizeDigestDocument, map[string]any{"target": targetVar(target), "key": key, "observationBound": bound})
 }
 
 // Intersect asks groupTargetsIntersect about a and b. Intersects stays nil when the served field

@@ -75,7 +75,7 @@ func TestEverySeamDocumentValidatesAgainstDeviceManagementsTenantSchema(t *testi
 		registered[d.Field] = d.Op
 		byText[d.Text] = true
 	}
-	require.Len(t, docs, 9, "seven seam queries plus the bounded digest and the legacy intersection")
+	require.Len(t, docs, 10, "seven seam queries plus the bounded digest, the oversize digest and the legacy intersection")
 	require.Len(t, byText, len(docs), "every registered document has distinct text")
 	require.Equal(t, seamQueries, registered)
 	require.ElementsMatch(t, Ops, []string{OpDigest, OpIntersect, OpPage, OpPreview, OpStanding, OpReadiness, OpCounts},
@@ -128,6 +128,15 @@ func TestIntentDigestDocumentsAcrossDeviceManagementGenerations(t *testing.T) {
 	}
 	require.NotEmpty(t, validationErrors(old, boundedDigestQuery))
 	require.Empty(t, validationErrors(current, boundedDigestQuery))
+
+	// The previous release lacks the digest of large values: it refuses that document alone.
+	field := regexp.MustCompile(`(?m)^[ \t]*"""[^\n]*"""\r?\n[ \t]*oversizeDigest: String\r?\n`)
+	before := field.ReplaceAllString(sdl, "")
+	require.NotEqual(t, sdl, before)
+	v20, err := graphql.ParseSchema(before, nil, graphql.UseFieldResolvers())
+	require.NoError(t, err)
+	require.NotEmpty(t, validationErrors(v20, oversizeDigestQuery))
+	require.Empty(t, validationErrors(v20, boundedDigestQuery))
 }
 
 // The registry is complete: every Document this package builds is one Documents returns, and the

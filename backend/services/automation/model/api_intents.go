@@ -305,56 +305,76 @@ func (api *Api) Create(ctx context.Context, req CreateRequest, actor string) (*I
 	if err := checkActor(actor); err != nil {
 		return nil, err
 	}
-	name := strings.TrimSpace(req.Name)
-	if name == "" || utf8.RuneCountInString(name) > MaxNameLen {
+	policy := api.admissionSnapshot()
+	d, err := newDraft(req, policy)
+	if err != nil {
+		return nil, err
+	}
+	var created *Intent
+	err = api.writeAdmitted(ctx, tenant, policy, func(tx *gorm.DB, now time.Time) error {
+		created, err = d.insert(tx, tenant, actor, []string{actor}, now)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return created, nil
+}
+
+// freshDraft is a checked CreateRequest with its canonical spec.
+type freshDraft struct {
+	CreateRequest
+	canonical, digest string
+}
+
+func newDraft(req CreateRequest, policy admissionPolicy) (*freshDraft, error) {
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" || utf8.RuneCountInString(req.Name) > MaxNameLen {
 		return nil, refuse(CodeInvalidSpec, "name must be 1 to %d characters", MaxNameLen)
 	}
 	if req.Description != nil && utf8.RuneCountInString(*req.Description) > MaxDescriptionLen {
 		return nil, refuse(CodeInvalidSpec, "description must be at most %d characters", MaxDescriptionLen)
 	}
-	policy := api.admissionSnapshot()
 	canonical, digest, err := draftOf(req.Spec, policy)
 	if err != nil {
 		return nil, err
 	}
+	return &freshDraft{CreateRequest: req, canonical: canonical, digest: digest}, nil
+}
+
+// insert writes d as a new DRAFT intent inside a lifecycle transaction. authors are who wrote it.
+func (d *freshDraft) insert(tx *gorm.DB, tenant, actor string, authors []string, now time.Time) (*Intent, error) {
 	out, err := Transition(NoLifecycle, OpCreate)
 	if err != nil {
 		return nil, err
 	}
-	var created Intent
-	err = api.writeAdmitted(ctx, tenant, policy, func(tx *gorm.DB, now time.Time) error {
-		var live []QuotaEntry
-		if err := tx.Model(&Intent{}).Select("id AS intent_id, token, lifecycle").
-			Where("tenant_id = ? AND lifecycle <> ?", tenant, string(intent.LifecycleRetired)).
-			Find(&live).Error; err != nil {
-			return err
-		}
-		if err := CheckCreate(live); err != nil {
-			return err
-		}
-		created = Intent{
-			CreatedAt: now, UpdatedAt: now, TenantId: tenant, Token: req.Token, Name: name,
-			Description: nullString(req.Description), Owner: actor, Lifecycle: string(out.To),
-			DraftSpec:   sql.NullString{String: canonical, Valid: true},
-			DraftDigest: sql.NullString{String: digest, Valid: true},
-			CreatedBy:   actorString(actor), StateChangedBy: actorString(actor),
-			StateChangedAt: sql.NullTime{Time: now, Valid: true},
-		}
-		if err := tx.Create(&created).Error; err != nil {
-			if conflict.Is(err) {
-				return refuse(CodeConflict, "an intent with token %q already exists in this tenant", req.Token)
-			}
-			return err
-		}
-		if err := created.saveDraftAuthors(tx, []string{actor}); err != nil {
-			return err
-		}
-		return recordEvent(tx, &created, out.Event, actor, now, sql.NullInt32{}, nil)
-	})
-	if err != nil {
+	var live []QuotaEntry
+	if err := tx.Model(&Intent{}).Select("id AS intent_id, token, lifecycle").
+		Where("tenant_id = ? AND lifecycle <> ?", tenant, string(intent.LifecycleRetired)).
+		Find(&live).Error; err != nil {
 		return nil, err
 	}
-	return &created, nil
+	if err := CheckCreate(live); err != nil {
+		return nil, err
+	}
+	created := Intent{
+		CreatedAt: now, UpdatedAt: now, TenantId: tenant, Token: d.Token, Name: d.Name,
+		Description: nullString(d.Description), Owner: actor, Lifecycle: string(out.To),
+		DraftSpec:   sql.NullString{String: d.canonical, Valid: true},
+		DraftDigest: sql.NullString{String: d.digest, Valid: true},
+		CreatedBy:   actorString(actor), StateChangedBy: actorString(actor),
+		StateChangedAt: sql.NullTime{Time: now, Valid: true},
+	}
+	if err := tx.Create(&created).Error; err != nil {
+		if conflict.Is(err) {
+			return nil, refuse(CodeConflict, "an intent with token %q already exists in this tenant", d.Token)
+		}
+		return nil, err
+	}
+	if err := created.saveDraftAuthors(tx, authors); err != nil {
+		return nil, err
+	}
+	return &created, recordEvent(tx, &created, out.Event, actor, now, sql.NullInt32{}, nil)
 }
 
 // recordEvent appends one journal entry for a transition of in (after it was applied).
