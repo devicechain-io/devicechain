@@ -59,6 +59,8 @@ const HARBORPULSE_LOFTS = 'hp-lofts-dashboard';
 // this file holds the options that make it that board.
 const OFFICEPULSE = 'op-dashboard';
 const CAMPUSPULSE = 'cp-dashboard';
+const CAMPUS_WATER = 'cp-water';
+const CAMPUS_NIGHT_DESK = 'cp-night-desk';
 
 // Every fixture on disk. The per-board block below walks THIS list rather than a
 // hand-written one, so a board added by any scenario is covered by every generic
@@ -128,7 +130,7 @@ describe('the sim dashboard fixtures', () => {
   // side's manifest/disk equality and by the named tests below failing to read a file
   // that moved.
   it('are exactly the boards this file knows about', () => {
-    expect(fixtureTokens()).toEqual(['ap-dashboard', BUILDINGPULSE, CAMPUSPULSE, GALLERY, HARBORPULSE, HARBORPULSE_LOFTS, OFFICEPULSE, SITEPULSE, STRESS, TOWERPULSE, TOWERPULSE_ANNEX].sort());
+    expect(fixtureTokens()).toEqual(['ap-dashboard', BUILDINGPULSE, CAMPUSPULSE, CAMPUS_WATER, CAMPUS_NIGHT_DESK, GALLERY, HARBORPULSE, HARBORPULSE_LOFTS, OFFICEPULSE, SITEPULSE, STRESS, TOWERPULSE, TOWERPULSE_ANNEX].sort());
   });
 
   it('parse without throwing', () => {
@@ -211,9 +213,10 @@ describe('the parsed sim boards', () => {
         // document written to a schema this package does not implement. The parser
         // never rejects a mismatch (it defaults the field), so nothing else would
         // notice until a future schema change reinterpreted the whole document.
-        expect(parsed(token).schemaVersion).toBe(3);
+        const version = token === CAMPUS_WATER ? 5 : 3; // 5: a board with pages of its own
+        expect(parsed(token).schemaVersion).toBe(version);
         expect(raw(token).schemaVersion, 'the fixture omits schemaVersion, so the parser ' +
-          'defaulted it and the assertion above proved nothing').toBe(3);
+          'defaulted it and the assertion above proved nothing').toBe(version);
       });
 
       // The one the parser degrades most quietly: parseDatasource drops a malformed
@@ -553,6 +556,33 @@ describe('the campus energy board', () => {
     board.widgets.find((w) => w.id === 'cp-electricity')!.options.compareTooo = 'previousPeriod';
     expect(validateDefinitionOptions(parseDashboardDefinition(board)).map((issue) => `${issue.widgetId}:${issue.key}`))
       .toContain('cp-electricity:compareTooo');
+  });
+});
+
+describe('the campus water boards', () => {
+  it('open a building on its own page, beside the day before', () => {
+    const def = parsed(CAMPUS_WATER);
+    expect(def.canvas).toMatchObject({ depth: 'glass', fullPage: true });
+    expect(def.widgets.find((w) => w.id === 'buildings')).toMatchObject({ pushState: 'building' });
+    const page = def.states?.find((state) => state.id === 'building');
+    expect(page?.deviceSlot).toBe('building');
+    expect(page?.widgets.find((w) => w.id === 'b-hours')?.options).toMatchObject({
+      seriesType: 'bar', bucketResolution: '60', compareTo: 'previousPeriod',
+    });
+  });
+
+  it('play round the campus and turn to a major alarm', () => {
+    const show = parsed(CAMPUS_NIGHT_DESK).broadcast;
+    expect(show?.alarm).toEqual({ minimumSeverity: 'MAJOR', holdSeconds: 30 });
+    expect(show?.scenes.map((scene) => scene.widgetIds)).toEqual([['plan'], ['by-building'], ['pool-flow', 'pool-now'], ['library-demand']]);
+  });
+
+  it('show each building with the water flowing into it', () => {
+    for (const token of [CAMPUS_WATER, CAMPUS_NIGHT_DESK]) {
+      const spots = parsed(token).widgets.find((w) => w.id === 'plan')?.options?.hotspots as Array<Record<string, unknown>>;
+      expect(new Set(spots.map((spot) => spot.deviceToken)).size).toBe(8);
+      for (const spot of spots) expect(spot).toMatchObject({ measurement: 'water_flow', labelMode: 'value', unit: 'L/h' });
+    }
   });
 });
 

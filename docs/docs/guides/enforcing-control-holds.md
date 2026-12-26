@@ -41,14 +41,14 @@ A device that pulls commands over HTTP must act on a command only after its ackn
 
 ## 1. Turn the writer census on {#census}
 
-Enforcement is safe only when every process that can write to the tenant is known. The census lets user-management look at the pods of the instance. Add this to your values file and apply it with `dcctl upgrade <provider> <instance> --values <file>`, without `--skip-infrastructure`:
+Enforcement is safe only when every process that can write to the tenant is known. The census lets user-management look at the pods of the instance. [Replacing a device](../user-guide/devices.md) needs it too, and works for tenants created before you turned it on. Add this to your values file and apply it with `dcctl upgrade <provider> <instance> --values <file>`, without `--skip-infrastructure`:
 
 ```yaml
 claimReadinessCensus:
   enabled: true
 ```
 
-`dcctl` checks the Kubernetes version first and supplies the image list itself. Wait until user-management, device-management and command-delivery have finished rolling out. Then create the tenant.
+`dcctl` checks the Kubernetes version first and supplies the image list itself. Wait until user-management, device-management and command-delivery have finished rolling out. To enforce, create the tenant after that.
 
 If the census is on but not ready, creating a tenant is refused. Correct the cause and create it again with the same ID.
 

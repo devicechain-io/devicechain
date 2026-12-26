@@ -292,8 +292,9 @@ DR_AREAS_SUPPORTED=(automation)
 #
 #   MINT       omit ensureAreaMintSecrets. The chart refuses the missing mint Secret (r2a) before
 #              applying a release. No login judgement can be inferred from that refusal.
-#   LOGIN      omit only ensureAreaLogin. The archived role allows LOGIN (r2e) but its old verifier
-#              rejects the new rdb password (r2f). The area cannot start or serve the draft (r3, r4a).
+#   LOGIN      omit only ensureAreaLogin, for automation's login alone. The archived role allows LOGIN
+#              (r2e) but its old verifier rejects the new rdb password (r2f). The area cannot start or
+#              serve the draft (r3, r4a).
 #              The mint probe calls user-management directly with the new credential, so r4b stays green.
 #   NOUPGRADE  the area's credentials (the four Secrets and the login) removed on the recovered
 #              instance and `dcctl upgrade` NOT run: everything is red.
@@ -331,16 +332,18 @@ dr_parse_areas() {
   printf '%s' "$out"
 }
 
-# dr_plant_go <go file> <function>: the file with `return nil` planted as the first statement of that
-# function (a one-line signature returning only error), so the function does nothing and reports success.
+# dr_plant_go <go file> <function> [<Go condition>]: the file with `return nil` planted as the first statement
+# of that function (a one-line signature returning only error), so the function does nothing and reports
+# success. With a condition, only for the calls it is true for.
 # Exactly one site, or status 1: a plant that hit nothing is a control that tests nothing.
 dr_plant_go() {
-  awk -v fn="$2" '
+  awk -v fn="$2" -v cond="${3:-}" '
     { print }
     index($0, "func " fn "(") == 1 {
       n++
       if ($0 !~ /\) error \{[[:space:]]*$/) { bad = 1; next }
-      print "\treturn nil // PLANTED by hack/dr-rig.sh: skip " fn
+      plant = cond == "" ? "return nil" : "if " cond " { return nil }"
+      print "\t" plant " // PLANTED by hack/dr-rig.sh: skip " fn
     }
     END {
       if (n != 1 || bad) {
@@ -354,9 +357,12 @@ dr_plant_go() {
 # The two steps a recovery bootstrap repairs an area-bound area with (backend/cli/bootstrap): the
 # mint Secret is written when absent (helmInstall, before the release), and the login is (re)created
 # with the rdb Secret's password (ensureInstanceDatabase, and every upgrade's admission).
+# Each entry is a file, a function and, optionally, the condition of the omission. ensureAreaLogin serves every
+# login of the instance, device-management's own included, so the omission names automation: skipping them all
+# leaves device-management unready as well, and then nothing shows that the area's own repair matters.
 DR_PLANT_SITES=(
   "backend/cli/bootstrap/areamintsecret.go ensureAreaMintSecrets"
-  "backend/cli/bootstrap/areadbrole.go ensureAreaLogin"
+  'backend/cli/bootstrap/areadbrole.go ensureAreaLogin l.Area == "automation"'
 )
 DR_FENCE_PLANT_SITE="backend/cli/bootstrap/restore_fences.go checkRestoreFences"
 DR_FENCE_TENANT=dr-rig-fence
@@ -404,10 +410,12 @@ dr_refused_for_missing_area_repair() {
 # replica unready. A generic Helm deadline or a restart note from restartAreasOnNewLogins proves nothing.
 dr_login_rollout_stalled() {
   local area="$1" instance="$2" out="$3" expected
-  expected="step \"Install instance (Helm)\": instance chart: the release succeeded, but the Deployments that mount the new mint credential of $area did not finish rolling onto it in time, so the area may still be refused its service token:
+  # The heading lists every mint credential that is new to the release (update-management's fleet-ota is minted
+  # beside the area's); the lines under it name the Deployments that are unready.
+  expected="step \"Install instance (Helm)\": instance chart: the release succeeded, but the Deployments affected by the mint credential of $area, fleet-ota did not finish rolling in time:
   $area: 0 of 1 updated replicas ready (kubectl -n dci-$instance rollout status deployment/$area)"
   # dcctl can append its restart note after a blank line.
-  local restart="this run minted a new password for area $area's database login before the release failed, so dcctl patched its Deployment's pod template"
+  local restart="area $area's database login generation changed, so dcctl patched its Deployment's pod template"
   local tail="${out#*"$expected"}"
   [[ "$out" == *"$expected" ]] && return 0
   [[ "$out" == *"$expected"$'\n\n'"$restart"* ]] || return 1
@@ -480,7 +488,7 @@ dr_restore_fence_held() {
 
 cmd_selftest() {
   say "selftest: area repair and restore fence judges, controls and plants; no cluster, no Docker, no Go"
-  local reds out site file fn tmp
+  local reds out site file fn cond tmp
   area_repair_selftest
   # The variant's areas.
   [[ -z "$(dr_parse_areas "")" ]] || fail "selftest: no DC_DRRIG_AREAS is not the plain drill"
@@ -526,11 +534,18 @@ cmd_selftest() {
   # The plant: exactly one site in each real source file, and a fixture with none, two, or a signature that
   # returns more than error, refused.
   for site in "${DR_PLANT_SITES[@]}" "$DR_FENCE_PLANT_SITE"; do
-    file="${site% *}"
-    fn="${site#* }"
-    out="$(dr_plant_go "$repo_root/$file" "$fn")" || fail "selftest: the plant does not take in $file ($fn)"
+    read -r file fn cond <<<"$site"
+    out="$(dr_plant_go "$repo_root/$file" "$fn" "$cond")" || fail "selftest: the plant does not take in $file ($fn)"
     [[ "$(grep -c 'PLANTED by hack/dr-rig.sh' <<<"$out")" == 1 ]] || fail "selftest: the plant in $file is not exactly one statement"
     [[ "$(wc -l <<<"$out")" == "$(($(wc -l <"$repo_root/$file") + 1))" ]] || fail "selftest: the plant changed more of $file than one inserted line"
+  done
+  # Every login of the instance goes through ensureAreaLogin, device-management's own too. The login plant
+  # skips the area under test and nobody else.
+  read -r file fn cond <<<"${DR_PLANT_SITES[1]}"
+  out="$(dr_plant_go "$repo_root/$file" "$fn" "$cond")"
+  for site in "${DR_AREAS_SUPPORTED[@]}"; do
+    grep -qxF $'\tif l.Area == "'"$site"$'" { return nil } // PLANTED by hack/dr-rig.sh: skip '"$fn" <<<"$out" ||
+      fail "selftest: the login plant is not limited to $site's login"
   done
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/dc-dr-selftest.XXXXXX")"
   printf 'package x\n\nfunc other() error {\n\treturn nil\n}\n' >"$tmp/none.go"
@@ -549,11 +564,32 @@ Error: step "Install instance (Helm)": instance chart: reading the mint credenti
   if dr_refused_for_missing_area_repair automation drdrill 'Error: step "Create the instance namespace": reading the mint credential of automation from Secret dci-drdrill/dci-drdrill-mint-automation, which dcctl writes before the release: secrets "dci-drdrill-mint-automation" not found'; then fail "selftest: a refusal at another step was accepted"; fi
   if dr_refused_for_missing_area_repair automation drdrill ''; then fail "selftest: no output was accepted as a refusal"; fi
   # Only the rollout wait naming this Deployment alone can explain the login plant's failure.
-  local stalled='Error: step "Install instance (Helm)": instance chart: the release succeeded, but the Deployments that mount the new mint credential of automation did not finish rolling onto it in time, so the area may still be refused its service token:
+  local stalled='Error: step "Install instance (Helm)": instance chart: the release succeeded, but the Deployments affected by the mint credential of automation, fleet-ota did not finish rolling in time:
   automation: 0 of 1 updated replicas ready (kubectl -n dci-drdrill rollout status deployment/automation)'
   dr_login_rollout_stalled automation drdrill "$stalled" || fail "selftest: the automation readiness failure was refused"
-  local restart="this run minted a new password for area automation's database login before the release failed, so dcctl patched its Deployment's pod template (devicechain.io/rdb-login-generation=0123456789abcdef) to restart its pods onto it, and did not wait for them; follow it with kubectl -n dci-drdrill rollout status deployment/automation"
+  local restart="area automation's database login generation changed, so dcctl patched its Deployment's pod template (devicechain.io/rdb-login-generation=0123456789abcdef) to restart its pods onto it, and did not wait for them; follow it with kubectl -n dci-drdrill rollout status deployment/automation"
   dr_login_rollout_stalled automation drdrill "$stalled"$'\n\n'"$restart" || fail "selftest: readiness failure with restart note was refused"
+  # A plant of a stamped candidate carries the candidate's own stamps: an upgrade by the candidate refuses a cluster
+  # installed by an older dcctl, and Deployments that do not pin the digests of its release.
+  (
+    local work="$tmp" flags="-X x/cmd.Version=2.0.0-rc.2 -X x/bootstrap.DefaultReleaseManifest=a-manifest"
+    eval "$(dr_fn_body build_planted_dcctl)"
+    eval "$(dr_fn_body winpath)"
+    # shellcheck disable=SC2329 # called by build_planted_dcctl
+    go() { if [[ "$1" == version ]]; then printf '\tbuild\t-compiler=gc\n\tbuild\t-ldflags="%s"\n\tbuild\tGOOS=linux\n' "$flags"; fi; }
+    # shellcheck disable=SC2329 # called by build_planted_dcctl
+    make() {
+      printf '%s\n' "$@" >"$tmp/make-args"
+      printf '#!/bin/sh\n' >"$tmp/planted/bin/dcctl"
+      chmod +x "$tmp/planted/bin/dcctl"
+    }
+    DC_RIG_STAMPED_CLI=candidate build_planted_dcctl "${DR_PLANT_SITES[1]}"
+    grep -qxF -- "LDFLAGS=$flags" "$tmp/make-args" || fail "selftest: a planted build of a stamped candidate does not carry its stamps"
+    DC_RIG_STAMPED_CLI="" build_planted_dcctl "${DR_PLANT_SITES[1]}"
+    if grep -q LDFLAGS "$tmp/make-args"; then fail "selftest: a planted source build was given stamps"; fi
+    flags="-s -w"
+    if (DC_RIG_STAMPED_CLI=candidate build_planted_dcctl "${DR_PLANT_SITES[1]}") 2>/dev/null; then fail "selftest: a candidate without a release manifest was planted"; fi
+  )
   # The mint control feeds its OBSERVATION into the shared judge: absence is red on r2a, a present stamped Secret is not.
   dr_mint_absence_red drdrill automation dci-drdrill-mint-automation "0|||||||" || fail "selftest: an observed absent mint Secret did not turn r2a red"
   if dr_mint_absence_red drdrill automation dci-drdrill-mint-automation "1|automation|dcctl|instance|drdrill|uid-1|41|"; then fail "selftest: a present, stamped mint Secret turned r2a red"; fi
@@ -582,7 +618,8 @@ Error: step "Install instance (Helm)": instance chart: reading the mint credenti
   done
   for out in "$restart" "$stalled"$'\n\n'"$restart"$'\nother failure' "$stalled"$'\n\n'"${restart/(devicechain.io\/rdb-login-generation=0123456789abcdef)/(anything at all)}" "" "$refusal" 'Error: step "Install instance (Helm)": instance chart: context deadline exceeded' \
     "${stalled//automation/mcp}" "${stalled//drdrill/other}" "${stalled/0 of 1/1 of 1}" \
-    "${stalled/Install instance (Helm)/Other}" "$stalled"$'\n  user-management: 0 of 1 updated replicas ready'; do
+    "${stalled/Install instance (Helm)/Other}" "$stalled"$'\n  user-management: 0 of 1 updated replicas ready' \
+    "$stalled"$'\n  device-management: 0 of 1 updated replicas ready (kubectl -n dci-drdrill rollout status deployment/device-management)'; do
     if dr_login_rollout_stalled automation drdrill "$out"; then fail "selftest: accepted an unrelated readiness failure: $out"; fi
   done
   # Offline records in the same shape as the live judgement. Even a failed release counts as present.
@@ -890,9 +927,8 @@ fi
 #             The new password, pod readiness and draft read must be red. A clean upgrade must turn
 #             every judgement green again, including the original draft digest.
 #
-# FIRST LIVE RUN on dc-drill-vm: confirm that with maxUnavailable=1 on the fresh login-only install,
-# Helm hands off to dcctl's rollout wait, which names automation alone as unready, and that the clean
-# upgrade can repair this incomplete bootstrap. A generic timeout is inconclusive.
+# With maxUnavailable=1 on the fresh login-only install, Helm hands off to dcctl's rollout wait, which names
+# automation alone as unready. A generic timeout is inconclusive.
 area="$(dr_parse_areas "${DC_DRRIG_AREAS:-}")" || fail "$area"
 area_args=()
 if [[ -n "$area" ]]; then
@@ -1059,17 +1095,29 @@ area_converged() {
 
 # build_planted_dcctl <one DR_PLANT_SITES entry> builds with a single-file overlay under $work.
 # Set a global so a build failure stops the rig, even before rebuild.
+# With a stamped candidate the planted build takes the candidate's own link flags (its version and its release
+# manifest), so the omission is all that differs: the clean upgrade afterwards refuses a cluster installed by an
+# older dcctl, and an instance whose Deployments do not pin the digests of the release.
 planted_dcctl=""
 build_planted_dcctl() {
-  local dir="$work/planted" file="${1% *}" fn="${1#* }"
+  local dir="$work/planted" file fn cond stamps
+  local stamp_args=()
+  read -r file fn cond <<<"$1"
   rm -rf "${dir:?}"
   mkdir -p "$dir/src" "$dir/bin"
   local patched="$dir/src/${file##*/}"
-  dr_plant_go "$repo_root/$file" "$fn" >"$patched" ||
+  dr_plant_go "$repo_root/$file" "$fn" "$cond" >"$patched" ||
     fail "could not plant the omission into $file ($fn); the control would test nothing"
   jq -n --arg from "$(winpath "$repo_root/$file")" --arg to "$(winpath "$patched")" \
     '{Replace: {($from): $to}}' >"$dir/overlay.json"
-  GOFLAGS="-overlay=$(winpath "$dir/overlay.json")" make -C "$repo_root/backend/cli" build BUILDDIR="$dir/bin" >/dev/null ||
+  if [[ -n "${DC_RIG_STAMPED_CLI:-}" ]]; then
+    stamps="$(go version -m "$DC_RIG_STAMPED_CLI" | sed -n 's/^[[:space:]]*build[[:space:]]*-ldflags="\(.*\)"$/\1/p')"
+    [[ "$stamps" == *DefaultReleaseManifest=?* ]] ||
+      fail "could not read the release stamps of $DC_RIG_STAMPED_CLI; a planted build without them is not the candidate"
+    stamp_args=("LDFLAGS=$stamps")
+  fi
+  GOFLAGS="-overlay=$(winpath "$dir/overlay.json")" make -C "$repo_root/backend/cli" build BUILDDIR="$dir/bin" \
+    ${stamp_args[@]+"${stamp_args[@]}"} >/dev/null ||
     fail "could not build the planted dcctl"
   planted_dcctl="$dir/bin/dcctl$(go env GOEXE)"
   [[ -x "$planted_dcctl" ]] || fail "the planted dcctl was not built at $planted_dcctl"
