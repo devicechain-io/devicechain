@@ -412,6 +412,16 @@ failures() {
   emq 'query($c:FailedEventSearchCriteria!){failedEvents(criteria:$c){results{id reason suppressed overflow}}}' \
     "$(jq -n --arg d "$1" '{c:{pageNumber:1,pageSize:10,deviceToken:$d}}')" | jq -c '.failedEvents.results'
 }
+# explain <device>: where its event went, for a run that is about to fail. The cluster is deleted next.
+explain() {
+  local area
+  note "readings of $1 stored: $(stored "$1" 2>&1); failure query: $(failures "$1" 2>&1)"
+  note "failure rows of the tenant: $(sql "SELECT source_area, reason, device_token, principal_kind, failure_stage, left(error, 200) FROM failed_event_records WHERE tenant_id = '$tenant'" 2>&1)"
+  for area in event-sources device-management event-management; do
+    note "last warnings of $area:"
+    kn logs "deploy/$area" --all-containers --since=5m 2>&1 | grep -E '"level":"(warn|error|fatal)"' | tail -n 12 | cut -c1-500 | redact || true
+  done
+}
 # settle <device> <failures|stored>: waits for a first row, then long enough for a wrong second one.
 settle() {
   local n=0
@@ -420,6 +430,7 @@ settle() {
     [[ "$n" -ge 1 ]] && { sleep 5; return; }
     sleep 2
   done
+  explain "$1"
   fail "$1 has no $2 row after two minutes"
 }
 # send_refused <device> <value>: a new device sends a reading the metric does not accept.
