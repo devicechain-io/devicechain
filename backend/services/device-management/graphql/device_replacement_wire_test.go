@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -68,13 +69,16 @@ func newReplacementWireCtx(t *testing.T, authorities ...auth.Authority) context.
 	return context.WithValue(ctx, gqlcore.ContextApiKey, api)
 }
 
-type wireBoundary struct{ clear func() }
+type wireBoundary struct {
+	clear func()
+	admit error
+}
 
 func (wireBoundary) Exchange(_ context.Context, owner string, b unitswap.Binding, g uint) (unitswap.Receipt, error) {
 	return unitswap.NewReceipt(b, owner, g), nil
 }
-func (wireBoundary) Admit(*gorm.DB) (control.PolicyStamp, error) {
-	return control.PolicyStamp{Epoch: 1, Revision: 1}, nil
+func (w wireBoundary) Admit(*gorm.DB) (control.PolicyStamp, error) {
+	return control.PolicyStamp{Epoch: 1, Revision: 1}, w.admit
 }
 func (wireBoundary) Drain(context.Context, unitswap.Binding, string, control.PolicyStamp) ([]unitswap.OpenUpdate, error) {
 	return nil, nil
@@ -104,6 +108,21 @@ func TestReplaceDeviceBusyRefusal(t *testing.T) {
 	}}
 	_, err := api.ReplaceDevice(ctx, &model.DeviceReplaceRequest{DeviceToken: "dozer-01"}, "tech", time.Now())
 	require.NoError(t, err)
+}
+
+// What this installation lacks reaches the caller word for word, and nothing is prepared.
+func TestReplaceDeviceAnswersWhatTheInstallationLacks(t *testing.T) {
+	ctx := newReplacementWireCtx(t, auth.DeviceRead, auth.DeviceWrite)
+	seedReplacementWireDevice(t, ctx)
+	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
+	refusal := fmt.Errorf("%w: this instance does not run the writer census", unitswap.ErrUnavailable)
+	api.Replacement = wireBoundary{admit: refusal}
+	result := serve(t, ctx, `mutation { replaceDevice(request:{deviceToken:"dozer-01", confirmation:{reason:"swap"}}) { device { token } } }`, nil)
+	require.Len(t, result.errs, 1)
+	require.Equal(t, refusal.Error(), result.errs[0].Message)
+	var rows int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.UnitReplacement{}).Count(&rows).Error)
+	require.Zero(t, rows)
 }
 
 func TestReplaceDeviceRequiresQualifiedOwners(t *testing.T) {

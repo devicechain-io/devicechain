@@ -152,6 +152,7 @@ type AgentCommandProposalInput struct {
 	Rationale, ExpiresAt, DeliveryMode *string
 	MaxAttempts                        *int32
 	DryRun                             *bool
+	ExpectedDigest                     *string
 }
 
 func (r *SchemaResolver) ProposeCommand(ctx context.Context, args struct{ Input AgentCommandProposalInput }) (*AgentProposalOutcomeResolver, error) {
@@ -163,7 +164,7 @@ func (r *SchemaResolver) ProposeCommand(ctx context.Context, args struct{ Input 
 	out, err := r.GetApi(ctx).ProposeCommand(ctx, proposer, model.CommandProposalRequest{
 		DeviceToken: in.DeviceToken, Name: in.Name, Payload: in.Payload, RequestId: in.RequestId,
 		Rationale: in.Rationale, ExpiresAt: in.ExpiresAt, DeliveryMode: in.DeliveryMode,
-		MaxAttempts: in.MaxAttempts, DryRun: in.DryRun != nil && *in.DryRun,
+		MaxAttempts: in.MaxAttempts, DryRun: in.DryRun != nil && *in.DryRun, ExpectedDigest: in.ExpectedDigest,
 	})
 	if err != nil {
 		return nil, proposalError(err)

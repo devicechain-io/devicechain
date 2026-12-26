@@ -50,6 +50,8 @@ type BulkChangeProposalRequest struct {
 	RequestId string
 	Rationale *string
 	DryRun    bool
+	// ExpectedDigest is what the caller's dry run answered; nil asks for no comparison.
+	ExpectedDigest *string
 }
 
 // BulkChangeProposalOutcome is the answer, with the plan the platform computed once the policy allowed it.
@@ -185,7 +187,7 @@ func (api *Api) ProposeBulkChange(ctx context.Context, proposer actiongate.Propo
 	}
 	stored := ProposedBulkChange{Name: req.Name, Kind: req.Kind, Intent: json.RawMessage(asked.intentJSON),
 		Safety: asked.safety, RequestDigest: asked.requestDigest}
-	ask := actiongate.Ask[AgentProposal]{Kind: actiongate.KindBulkChange, RequestId: in.RequestId, Rationale: in.Rationale, DryRun: in.DryRun,
+	ask := actiongate.Ask[AgentProposal]{Kind: actiongate.KindBulkChange, RequestId: in.RequestId, Rationale: in.Rationale, DryRun: in.DryRun, ExpectedDigest: in.ExpectedDigest,
 		Impact: ProposalImpactNormal, TargetCount: len(req.DeviceTokens)}
 	if req.DevicesSetEnabled != nil && !req.DevicesSetEnabled.Enabled {
 		ask.Impact = ProposalImpactDisruptive
