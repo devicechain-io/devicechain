@@ -55,5 +55,6 @@
   "notificationChannels": "Benachrichtigungskanäle",
   "alarmMaintenance": "Alarmwartung",
   "eventHistory": "Ereignisverlauf",
-  "apiExplorer": "API-Explorer"
+  "apiExplorer": "API-Explorer",
+  "solutionSetup": "Lösung einrichten"
 }
