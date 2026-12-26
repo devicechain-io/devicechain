@@ -494,6 +494,19 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
     return Array.from({ length: 5 }, (_, i) => ({ token: `synthetic-${i + 1}`, name: `Unit ${i + 1}` }));
   }
 
+  // Each measurement's reading at the end of the window, or now. A device's names differ by a few
+  // seconds, as they do when a device sends them in separate messages.
+  async latestMeasurements(deviceToken: string, measurements: readonly string[], bounds?: { endTime: string }): Promise<MeasurementSample[]> {
+    const end = bounds ? Date.parse(bounds.endTime) : Date.now();
+    return measurements.map((name, i) => {
+      const at = end - i * 2000;
+      return {
+        id: `syn-l-${deviceToken}-${name}`, deviceToken, eventType: 0, occurredTime: new Date(at).toISOString(),
+        name, value: this.valueFor(`${deviceToken}/${name}`, at, new Map()), classifier: null,
+      };
+    });
+  }
+
   async readMembers(datasource: DatasourceSelector): Promise<MemberRoster> {
     const members = this.previewMembers(datasource);
     return { members, total: members.length, unbound: datasource.kind === 'unbound' };
