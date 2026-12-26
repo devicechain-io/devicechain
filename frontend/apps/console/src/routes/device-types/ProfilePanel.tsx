@@ -9,6 +9,7 @@
 // limited (honest, not an error) — its devices are still classified and shown,
 // but carry no typed capabilities.
 
+import '@/i18n/lazy/devices';
 import { listAll } from '@/lib/api/list-all';
 import { useBreakGlass } from '@/routes/automation-reviews/use-break-glass';
 import { useEffect, useState } from 'react';
@@ -21,7 +22,8 @@ import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useQuery } from '@/lib/hooks/use-query';
-import { errMessage, typeCountLabel, useReload } from '@/routes/common';
+import { errMessage, useReload } from '@/routes/common';
+import { typeCountLabel } from '@/routes/type-count';
 import { useAuth } from '@/auth/AuthProvider';
 import { hasAuthority } from '@devicechain/client';
 import { mayWrite } from '@/lib/scope';
