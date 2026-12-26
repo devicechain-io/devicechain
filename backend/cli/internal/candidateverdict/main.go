@@ -210,7 +210,123 @@ func verifyFinal(sha string) error {
 			}
 		}
 	}
-	return fmt.Errorf("no successful v2.0.0 candidate verdict for %s", sha)
+	if err := rc4.accept(sha); err != nil {
+		return fmt.Errorf("no successful v2.0.0 candidate verdict for %s, and the one-time exception does not apply: %w", sha, err)
+	}
+	return nil
+}
+
+// failedCandidate is one candidate run whose failures a final release may carry.
+type failedCandidate struct {
+	run    int64
+	tag    string
+	sha    string
+	failed []string // every job that neither succeeded nor was skipped, sorted
+	paths  []string // every file that may differ between the candidate and the final commit
+}
+
+// rc4 is a one-time exception for v2.0.0, approved by the maintainer. The first attempt of the
+// v2.0.0-rc.4 run failed in two rigs, and candidate-verdict failed because they did:
+//   - dr-automation: a fault in the restore drill's own check, not in the product. The drill
+//     expected an hour marker that the backfill moves on once that hour begins, so a run that
+//     crossed a full hour failed with everything restored. The fix is in the two drdrill files.
+//   - harborpulse: run again against the published rc.4 build. v2.0.0 is tagged only if that run
+//     shows the candidate is sound; this check cannot see that result.
+//
+// Nothing that ships may differ from the tested commit, so the final commit may change only the
+// drill tool and this check.
+var rc4 = failedCandidate{
+	run: 51958123029,
+	tag: "v2.0.0-rc.4",
+	sha: "188d905e5ac0ce1ecd9cd52c017da8772ddc2280",
+	failed: []string{
+		"candidate-rigs (dr-automation)",
+		"candidate-rigs (harborpulse)",
+		"candidate-verdict",
+	},
+	paths: []string{
+		"backend/cli/internal/candidateverdict/main.go",
+		"backend/cli/internal/candidateverdict/main_test.go",
+		"backend/tools/drdrill/hour_level_test.go",
+		"backend/tools/drdrill/verify_events.go",
+	},
+}
+
+func (c failedCandidate) accept(sha string) error {
+	if tag := os.Getenv("GITHUB_REF_NAME"); tag != "v2.0.0" {
+		return fmt.Errorf("it is for the tag v2.0.0, not %q", tag)
+	}
+	// A shallow clone has no candidate commit, so both git commands fail there.
+	if _, err := git("merge-base", "--is-ancestor", c.sha, sha); err != nil {
+		return fmt.Errorf("%s is not shown to be an ancestor of %s: %w", c.tag, sha, err)
+	}
+	// --no-renames lists a moved file under its old path as well as its new one.
+	changed, err := git("diff-tree", "-r", "-z", "--name-only", "--no-renames", c.sha, sha)
+	if err != nil {
+		return fmt.Errorf("listing the files changed since %s: %w", c.tag, err)
+	}
+	for _, path := range strings.Split(strings.TrimSuffix(changed, "\x00"), "\x00") {
+		if !slices.Contains(c.paths, path) {
+			return fmt.Errorf("%q changed since %s", path, c.tag)
+		}
+	}
+
+	attempt := fmt.Sprintf("runs/%d/attempts/1", c.run)
+	var runs []struct {
+		ID         int64
+		Attempt    int    `json:"run_attempt"`
+		SHA        string `json:"head_sha"`
+		Tag        string `json:"head_branch"`
+		Path       string
+		Event      string
+		Status     string
+		Conclusion string
+	}
+	if err := actionPages(attempt, &runs); err != nil {
+		return err
+	}
+	if len(runs) != 1 {
+		return fmt.Errorf("%d records of run %d", len(runs), c.run)
+	}
+	if r := runs[0]; r.ID != c.run || r.Attempt != 1 || r.SHA != c.sha || r.Tag != c.tag ||
+		r.Path != ".github/workflows/release.yml" || r.Event != "push" || r.Status != "completed" {
+		return fmt.Errorf("run %d is not the completed %s release run: %+v", c.run, c.tag, r)
+	}
+	var pages []struct {
+		Total int `json:"total_count"`
+		Jobs  []releaseJob
+	}
+	if err := actionPages(attempt+"/jobs?per_page=100", &pages); err != nil {
+		return err
+	}
+	var failed []string
+	total, listed := 0, 0
+	for _, page := range pages {
+		total = page.Total
+		for _, job := range page.Jobs {
+			listed++
+			if job.Status != "completed" || job.Conclusion != "success" && job.Conclusion != "skipped" {
+				failed = append(failed, job.Name)
+			}
+		}
+	}
+	if listed != total {
+		return fmt.Errorf("run %d lists %d of its %d jobs", c.run, listed, total)
+	}
+	slices.Sort(failed)
+	if !slices.Equal(failed, c.failed) {
+		return fmt.Errorf("the jobs that failed in %s are %q, not %q", c.tag, failed, c.failed)
+	}
+	fmt.Printf("ONE-TIME EXCEPTION: no candidate passed in full. Accepting %s on %s (run %d, attempt 1), which failed %s.\n",
+		sha, c.tag, c.run, strings.Join(c.failed, ", "))
+	return nil
+}
+
+func git(args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	return string(out), err
 }
 
 func run(args []string) error {
