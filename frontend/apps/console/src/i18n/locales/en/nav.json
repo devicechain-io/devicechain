@@ -45,6 +45,7 @@
   "provisioningProfiles": "Provisioning Profiles",
   "trustAnchors": "Trust Anchors",
   "integrations": "Integrations",
+  "edgeAgents": "Edge agents",
   "security": "Sign-in Security",
   "monitor": "Monitor",
   "connect": "Connect",

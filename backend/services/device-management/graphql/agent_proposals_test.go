@@ -149,6 +149,6 @@ func TestProposalReadsAreScopedToTheCaller(t *testing.T) {
 func TestProposalReasonsAreCoarseOnReadback(t *testing.T) {
 	var m model.AgentProposal
 	m.Reasons = []byte(`["PROPOSER_LOST_AUTHORITY","OTHER","PROPOSER_SCOPED"]`)
-	r := newProposalResolver(m)
+	r := newProposalResolver(m, nil)
 	require.Equal(t, []string{actiongate.ReasonProposerNotInStanding, "OTHER"}, r.Reasons())
 }

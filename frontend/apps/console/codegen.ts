@@ -37,6 +37,7 @@ const config: CodegenConfig = {
         'src/lib/api/device-configuration.ts',
         'src/lib/api/maintenance-windows.ts',
         'src/lib/api/provisioning.ts',
+        'src/lib/api/edge-agents.ts',
         'src/lib/api/integrations.ts',
         'src/lib/api/payload-decoder.ts',
       ],
@@ -54,6 +55,13 @@ const config: CodegenConfig = {
     },
     // Optional API documents have a separate artifact module: sharing the legacy
     // device-management module would pull their strings into the initial download.
+    './src/gql/solution-devices/': {
+      schema: '../../../backend/services/device-management/graphql/schema.graphql',
+      documents: ['src/lib/api/solution-devices.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
     './src/gql/alarm-maintenance/': {
       schema: '../../../backend/services/device-management/graphql/schema.graphql',
       documents: ['src/lib/api/alarm-maintenance.ts'],
@@ -95,7 +103,7 @@ const config: CodegenConfig = {
     // re-validates authoritatively (slice 7a-2).
     './src/gql/event-processing/': {
       schema: '../../../backend/services/event-processing/graphql/schema.graphql',
-      documents: ['src/lib/api/event-processing.ts'],
+      documents: ['src/lib/api/event-processing.ts', 'src/lib/api/solution-setup.ts'],
       preset: 'client',
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },

@@ -32,6 +32,7 @@ import home from './home.json';
 import identities from './identities.json';
 import identityProviders from './identityProviders.json';
 import ingestFailures from './ingestFailures.json';
+import edgeAgents from './edgeAgents.json';
 import integrations from './integrations.json';
 import locale from './locale.json';
 import login from './login.json';
@@ -80,6 +81,7 @@ export default {
   identities,
   identityProviders,
   ingestFailures,
+  edgeAgents,
   integrations,
   locale,
   login,
