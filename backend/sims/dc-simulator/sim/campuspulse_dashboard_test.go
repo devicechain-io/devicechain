@@ -98,6 +98,13 @@ func campusBoardProblems(manifest SimManifest, definition string) []string {
 			check(len(seen) == len(campusBuildings()), "the plan has %d buildings", len(seen))
 		}
 	}
+	if board.Broadcast != nil {
+		for _, scene := range board.Broadcast.Scenes {
+			for _, id := range scene.WidgetIds {
+				check(ids[id], "scene %q shows a missing widget %q", scene.Title, id)
+			}
+		}
+	}
 	return problems
 }
 
@@ -119,6 +126,7 @@ func TestCampuspulseBoardIsConsistentWithItsManifest(t *testing.T) {
 		{CampusDashboardToken, `"selectionTarget":"building"`, `"selectionTarget":"missing-building"`, "undeclared device slot"},
 		{CampusWaterBoardToken, `"pushState":"building"`, `"pushState":"missing"`, "opens a missing page"},
 		{CampusWaterBoardToken, `"measurements":["water_used"]`, `"measurements":["water_usd"]`, "undeclared measurement"},
+		{CampusNightDeskToken, `"widgetIds":["plan"]`, `"widgetIds":["plam"]`, "missing widget"},
 	} {
 		broken := strings.Replace(boards[planted.board], planted.from, planted.to, 1)
 		problems := campusBoardProblems(m, broken)

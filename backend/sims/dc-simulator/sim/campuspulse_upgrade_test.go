@@ -15,7 +15,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/userclient"
 )
 
-// A campus tenant made before the water board keeps its devices and gains what is new when the
+// A campus tenant made before the water boards keeps its devices and gains what is new when the
 // newer simulator starts on it. Nothing it already has is created twice.
 func TestCampuspulseAddsWhatIsNewToAnOlderTenant(t *testing.T) {
 	devices := map[string]bool{}
@@ -77,7 +77,7 @@ func TestCampuspulseAddsWhatIsNewToAnOlderTenant(t *testing.T) {
 	t.Cleanup(server.Close)
 	rt := &Runtime{Session: userclient.NewTenantSession(server.Client(), server.URL, "sim@example.invalid", "pw", "acme"), Endpoints: Endpoints{DeviceMgmtGraphQL: server.URL, DashboardMgmtGraphQL: server.URL}}
 
-	want := []string{campusWaterMain, CampusWaterBoardToken}
+	want := []string{campusWaterMain, CampusWaterBoardToken, CampusNightDeskToken}
 	for range 2 { // the second start creates nothing more
 		published = nil
 		for _, d := range manifest.Expand(manifest.Seed) {

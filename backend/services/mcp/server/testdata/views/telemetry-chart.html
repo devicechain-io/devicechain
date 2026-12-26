@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-fOb5wUVCZ0PuuYZRNgs86YfthJ3c76351fLhjOtbEYw='; style-src 'sha256-SYhlGw/nEJ1HC1NyYuKPtBM/yx7e1unDMbNbiWRNhs8='; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-fOb5wUVCZ0PuuYZRNgs86YfthJ3c76351fLhjOtbEYw='; style-src 'sha256-x2NyOR7/oGQ//0ET//F/Lpy2ZmmmWRhIWiLMitvov68='; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
 <title>DeviceChain: Telemetry chart</title>
 <style>/* Copyright The DeviceChain Authors */
 /* SPDX-License-Identifier: Apache-2.0 */
@@ -100,10 +100,18 @@ svg text { fill: var(--muted); font-size: 12px; font-variant-numeric: tabular-nu
 ul { margin: 4px 0; padding: 0; list-style: none; }
 li { padding: 4px 0; overflow-wrap: anywhere; }
 [aria-disabled='true'] { opacity: 0.6; cursor: default; }
+dl { display: grid; grid-template-columns: minmax(96px, max-content) 1fr; gap: 6px 16px; margin: 12px 0; }
+dt { color: var(--muted); font-size: 13px; }
+dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.whole { white-space: pre-wrap; }
+.edge { background: var(--border); }
+pre { margin: 0; max-height: 180px; overflow: auto; white-space: pre-wrap; font: 12px/1.45 ui-monospace, Consolas, monospace; }
+code { font: 12px/1.45 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+@media (max-width: 480px) { dl { grid-template-columns: 1fr; gap: 0; } dd { margin-bottom: 8px; } }
 </style>
 </head>
 <body>
-<main id="view"></main>
+<main id="view" data-console="https://iot.example.com"></main>
 <script>// Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 'use strict';

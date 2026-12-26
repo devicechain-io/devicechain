@@ -14,8 +14,8 @@ import (
 // the one request that would store what was checked; after that, the console page where people
 // decide. Neither decides anything. No answer here can approve, reject or execute.
 
-// submitNotice tells a model the next step.
-const submitNotice = "A dry run that passes returns `submit`: to store what was checked, call submit.tool with exactly the JSON object in submit.untrusted.arguments.value. Sent again, by you or by a person, that object still stores one proposal; the offer of another dry run stores another, and each needs its own approval. Its expectedDigest makes the platform refuse, and store nothing, when the change is no longer the one that was checked: then run the dry run again. `reviewUrl`, when present, is the console page where people decide; give it to the person."
+// submitNotice tells a model the same next step the review card offers a person.
+const submitNotice = "A dry run that passes returns `submit`: to store what was checked, call submit.tool with exactly the JSON object in submit.untrusted.arguments.value. Sent again, by you or by a person pressing Submit in the card, that object still stores one proposal; the offer of another dry run stores another, and each needs its own approval. Its expectedDigest makes the platform refuse, and store nothing, when the change is no longer the one that was checked: then run the dry run again. `reviewUrl`, when present, is the console page where people decide; give it to the person."
 
 // ProposalSubmit is the request that stores a dry-run proposal, complete: a card shows it and
 // sends it, so what a person sees is what is sent. It is written from the platform's checked

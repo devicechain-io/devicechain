@@ -196,7 +196,7 @@ func (r *cmdRig) addressed(env []byte) []byte {
 // publish sends exactly these bytes, QoS 1 on the gateway commands topic.
 func (r *cmdRig) publish(device string, env []byte) {
 	r.t.Helper()
-	tok := r.cloud.Publish("test/tenant1/gateways/gw1/devices/"+device+"/commands", 1, false, env)
+	tok := r.cloud.Publish("test/tenant1/gateways/gw1/devices/"+device+"/agent-commands", 1, false, env)
 	if !tok.WaitTimeout(5*time.Second) || tok.Error() != nil {
 		r.t.Fatalf("cloud publish: %v", tok.Error())
 	}
@@ -717,7 +717,7 @@ func TestDisabledDownlinkChangesNothing(t *testing.T) {
 	}
 	// A command published to the gateway topic goes nowhere.
 	pub := mqttConnect(t, cloudAddr, "cloud-pub")
-	pub.Publish("test/tenant1/gateways/gw1/devices/dev1/commands", 1, false, cmdEnvelope("c", "dev1", "n", "")).Wait()
+	pub.Publish("test/tenant1/gateways/gw1/devices/dev1/agent-commands", 1, false, cmdEnvelope("c", "dev1", "n", "")).Wait()
 }
 
 // TestCommandMetricsAreExported pins the series operators alert on.
@@ -766,7 +766,7 @@ func TestResponseTopicStaysInTheGatewaysNamespace(t *testing.T) {
 // TestCommandsFilterIsTheGatewaysOwn pins the subscription the broker grant must permit.
 func TestCommandsFilterIsTheGatewaysOwn(t *testing.T) {
 	up := testUplink(t)
-	if got, want := up.commandsFilter(), "test/tenant1/gateways/gw1/devices/+/commands"; got != want {
+	if got, want := up.commandsFilter(), "test/tenant1/gateways/gw1/devices/+/agent-commands"; got != want {
 		t.Errorf("commandsFilter = %q, want %q", got, want)
 	}
 }
@@ -776,13 +776,13 @@ func TestUplinkIgnoresACommandOnAnotherGatewaysTopic(t *testing.T) {
 	up := testUplink(t)
 	var called atomic.Bool
 	up.onCommand = func(string, []byte) bool { called.Store(true); return true }
-	up.handleCommand(nil, fakeMessage{topic: "test/tenant1/gateways/other/devices/dev1/commands"})
+	up.handleCommand(nil, fakeMessage{topic: "test/tenant1/gateways/other/devices/dev1/agent-commands"})
 	up.handleCommand(nil, fakeMessage{topic: "test/tenant1/gateways/gw1/devices/dev1/events"})
-	up.handleCommand(nil, fakeMessage{topic: "test/tenant1/gateways/gw1/devices/a.b/commands"})
+	up.handleCommand(nil, fakeMessage{topic: "test/tenant1/gateways/gw1/devices/a.b/agent-commands"})
 	if called.Load() {
 		t.Error("a command on a foreign topic reached the agent")
 	}
-	up.handleCommand(nil, fakeMessage{topic: "test/tenant1/gateways/gw1/devices/dev1/commands"})
+	up.handleCommand(nil, fakeMessage{topic: "test/tenant1/gateways/gw1/devices/dev1/agent-commands"})
 	if !called.Load() {
 		t.Error("a command on the gateway's own topic was dropped")
 	}
@@ -1151,7 +1151,7 @@ func TestRestartReconcilesACommandWhoseInboxMessageIsGone(t *testing.T) {
 func TestWithheldAckOnCleanSessionIsNotRedelivered(t *testing.T) {
 	cloudAddr := fmt.Sprintf("127.0.0.1:%d", startCloudBroker(t))
 	pub := mqttConnect(t, cloudAddr, "cloud-pub")
-	const topic = "test/tenant1/gateways/gw1/devices/dev1/commands"
+	const topic = "test/tenant1/gateways/gw1/devices/dev1/agent-commands"
 
 	got := make(chan string, 8)
 	connect := func() mqtt.Client {
