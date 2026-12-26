@@ -827,6 +827,7 @@ class Selection:
 FRONTEND_INPUTS = [
     "frontend/**",
     "backend/services/*/graphql/**",
+    "backend/services/mcp/server/testdata/views/**",     # mcp-views/host.ts loads the served views
     # The published-SDL generator, which the console mirrors into src/gql/published-sdl for its
     # API explorer (apps/console/scripts/published-sdl.mjs); a sanitizer change moves that copy.
     "docs/scripts/generate-schema.mjs",
