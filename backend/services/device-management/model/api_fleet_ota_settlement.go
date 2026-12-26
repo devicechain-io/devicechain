@@ -88,15 +88,19 @@ func (p FleetOTAPeer) FleetOTAAttemptStatus(ctx context.Context, req ota.FleetHa
 // settleFleetHandoff reads what became of posted lines, then closes an operation nothing is owed to.
 func (api *Api) settleFleetHandoff(ctx context.Context, op *FleetOperation) error {
 	db := api.RDB.DB(ctx)
+	limit, settle := FleetDriverWorkers, api.settleFleetOTA
+	if op.Kind == FleetKindCommandsSend {
+		limit, settle = fleetCommandOutcomes, api.settleFleetCommands
+	}
 	var lines []FleetOperationLine
 	if err := db.Where("operation_id = ? AND "+fleetOTAPostedUnresolved+" AND ota_attempt_token IS NOT NULL", op.ID).
 		Where("next_attempt_at IS NULL OR next_attempt_at <= ?", fleetTimestamp(db)).
-		Order("next_attempt_at NULLS FIRST, id").Limit(FleetDriverWorkers).Find(&lines).Error; err != nil {
+		Order("next_attempt_at NULLS FIRST, id").Limit(limit).Find(&lines).Error; err != nil {
 		return err
 	}
 	var failures error
 	if len(lines) != 0 {
-		failures = api.settleFleetOTA(ctx, db, op, lines)
+		failures = settle(ctx, db, op, lines)
 	}
 	if op.Dispatch == FleetDispatchDispatched || op.Dispatch == FleetDispatchAborted {
 		remaining := db.Model(&FleetOperationLine{}).Select("1").Where("operation_id = ? AND "+fleetOTAUnresolved, op.ID)
