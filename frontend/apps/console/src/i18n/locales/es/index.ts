@@ -21,6 +21,7 @@ import esAutomationReview from './automationReview.json';
 import esAlarms from './alarms.json';
 import esDashboards from './dashboards.json';
 import esDeviceProfiles from './deviceProfiles.json';
+import esSolutionSetup from './solutionSetup.json';
 import esTenants from './tenants.json';
 import esTiers from './tiers.json';
 import esConnectors from './connectors.json';
@@ -69,6 +70,7 @@ const es = {
     automationReview: esAutomationReview,
     dashboards: esDashboards,
     deviceProfiles: esDeviceProfiles,
+    solutionSetup: esSolutionSetup,
     tenants: esTenants,
     tiers: esTiers,
     connectors: esConnectors,
