@@ -53,6 +53,7 @@
   },
   "modes": {
     "discovered": "Detectada",
+    "managed": "Administrada",
     "observeOnly": "Solo observación",
     "pendingLaunch": "Pendiente de inicio"
   },

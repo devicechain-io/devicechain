@@ -53,6 +53,7 @@
   },
   "modes": {
     "discovered": "Erkannt",
+    "managed": "Verwaltet",
     "observeOnly": "Nur beobachten",
     "pendingLaunch": "Start ausstehend"
   },

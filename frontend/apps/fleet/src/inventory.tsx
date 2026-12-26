@@ -13,7 +13,7 @@ import { Button } from './components/ui/button';
 import { TextField } from './components/ui/fields';
 import { Select } from './components/ui/select';
 import { PlanReview, canReview, loadPlan } from './plan';
-import { Changes, loadChanges } from './changes';
+import { Changes, loadChanges, readManagement } from './changes';
 import type { Ready } from './contract.generated';
 
 const readinessOptions: Record<Ready, string> = { True: 'ready', False: 'notReady', Unknown: 'unknown' };
@@ -70,7 +70,9 @@ async function loadDetail({ client, signal }: Context, id: string) {
     throw new ProviderError('unavailable');
   }
   if (instance.id !== id || capabilities.mode !== instance.mode) throw new ProviderError('staleBinding');
-  return { instance, capabilities, asOf: Date.now() };
+  // The mode says how the instance was adopted, not whether its owner has since let the provider manage it.
+  const management = instance.mode === 'observeOnly' ? await readManagement(client, id, signal) : undefined;
+  return { instance, mode: management?.state === 'managed' ? 'managed' : instance.mode, asOf: Date.now() };
 }
 
 function Inventory() {
@@ -137,7 +139,7 @@ function Inventory() {
 
 function Detail() {
   const { t, i18n } = useTranslation();
-  const { instance, capabilities, asOf } = useLoaderData<typeof loadDetail>();
+  const { instance, mode, asOf } = useLoaderData<typeof loadDetail>();
   const { binding, observedAt, spec } = instance;
   return (
     <>
@@ -162,7 +164,7 @@ function Detail() {
         </section>
         <section className="panel min-w-0 space-y-4 p-6">
           <h2>{t('capabilities')}</h2>
-          <Fields rows={[[t('mode'), t('modes.' + capabilities.mode)]]} />
+          <Fields rows={[[t('mode'), t('modes.' + mode)]]} />
           {instance.mode !== 'observeOnly' && <p className="text-sm text-muted-foreground">{t('changes.adoptFirst')}</p>}
           {instance.mode === 'observeOnly' && (
             <Link className="link inline-flex items-center gap-2 text-sm" to="changes">

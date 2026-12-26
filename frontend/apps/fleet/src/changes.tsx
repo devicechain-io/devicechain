@@ -13,18 +13,20 @@ import type { Action, AreaChange, Operation, Preflight, Problem } from './contra
 
 const active = ['REQUESTED', 'APPROVED', 'DISPATCHED'];
 
+// Absent where the provider only observes: a v2.0 provider, or a build that cannot run operations.
+export const readManagement = (client: ProviderClient, id: string, signal: AbortSignal) =>
+  client.getManagement(id, signal).catch((error: unknown) => {
+    if (error instanceof ProviderError && (error.key === 'notFound' || error.key === 'disabled')) return undefined;
+    throw error;
+  });
+
 export async function loadChanges(
   { client, signal }: { client: ProviderClient; signal: AbortSignal }, id: string, subject?: string,
 ) {
   const [instance, management] = await Promise.all([
-    client.getInstance(id, signal),
-    client.getManagement(id, signal).catch((error: unknown) => {
-      if (error instanceof ProviderError && error.key === 'notFound') return undefined;
-      throw error;
-    }),
+    client.getInstance(id, signal), readManagement(client, id, signal),
   ]);
   if (instance.id !== id) throw new ProviderError('staleBinding');
-  // The instance is there, but not its management: a v2.0 provider, which only observes.
   if (!management) throw new ProviderError('disabled');
   let preflight: Preflight | undefined;
   let operations: Operation[] | undefined; // absent where this provider offers no changes

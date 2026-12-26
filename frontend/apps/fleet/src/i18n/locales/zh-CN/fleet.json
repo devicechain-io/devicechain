@@ -53,6 +53,7 @@
   },
   "modes": {
     "discovered": "已发现",
+    "managed": "已纳入管理",
     "observeOnly": "仅观测",
     "pendingLaunch": "等待启动"
   },
