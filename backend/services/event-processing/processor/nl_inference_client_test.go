@@ -178,3 +178,18 @@ func TestIsTimeoutReadsNetErrors(t *testing.T) {
 	assert.False(t, isTimeout(context.Canceled), "the author going away is not a timeout")
 	assert.False(t, isTimeout(errors.New("connection refused")))
 }
+
+// The solution door calls its own mutation and reads its own field.
+func TestSolutionInferenceClientAsksForItsOwnFunction(t *testing.T) {
+	asked := ""
+	um, url := fakeAiInference(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		asked = string(body)
+		_, _ = io.WriteString(w, `{"data":{"inferSolutionCandidate":{"candidate":"{}","model":"m","provider":"p"}}}`)
+	})
+	out, err := NewSolutionInferenceClient(inferenceTestSeam(um, url)).Infer(context.Background(), "acme", "prompt", "")
+	require.NoError(t, err)
+	assert.Contains(t, asked, "inferSolutionCandidate(")
+	assert.NotContains(t, asked, "inferRuleCandidate")
+	assert.Equal(t, nldraft.InferOutput{Candidate: "{}", Model: "m", Provider: "p"}, out)
+}
