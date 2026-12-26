@@ -4,6 +4,7 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -311,7 +312,9 @@ func assignmentIsForDevice(asg UpdateAssignment, facts DeviceFacts) bool {
 // DesiredPublisher puts one encoded message on a device's desired-state channel. The tenant comes
 // from ctx. A nil error means the broker acknowledged the publication.
 type DesiredPublisher interface {
-	PublishDesired(ctx context.Context, deviceToken string, body []byte) error
+	// PublishDesired returns nil once the broker holds the message. check, when not nil, runs after every
+	// wait and directly before the send; its error refuses the send and is returned.
+	PublishDesired(ctx context.Context, deviceToken string, body []byte, check func() error) error
 }
 
 func (api *Api) now() time.Time {
@@ -781,6 +784,7 @@ func (api *Api) assignInTx(ctx context.Context, tx *gorm.DB, deviceToken string,
 	}
 	if window != nil {
 		asg.InstallWindow = safetyJSON(window)
+		asg.WindowDueAt = sql.NullTime{Time: now, Valid: true} // AdvanceWindows sends it
 	}
 	asg.UnitGeneration = facts.unitGeneration()
 	insert := tx
@@ -998,25 +1002,29 @@ func (api *Api) AbandonUnknown(ctx context.Context, assignmentToken, reason stri
 }
 
 // publishCurrentAssignment revalidates a committed write before its best-effort publication.
-// A failed check must never fail the write that already committed.
-func (api *Api) publishCurrentAssignment(ctx context.Context, saved *UpdateAssignmentView, scope issuerScope) {
+// A failed check must never fail the write that already committed, so most callers drop the error. It
+// is nil only when the message was sent.
+func (api *Api) publishCurrentAssignment(ctx context.Context, saved *UpdateAssignmentView, scope issuerScope) error {
 	facts, found, err := api.freshDeviceGate(ctx, saved.Assignment.DeviceToken)
 	if err != nil || !found {
 		log.Debug().Err(err).Str("assignment", saved.Assignment.Token).Msg("Skipping assignment publication: device lookup refused.")
-		return
+		if err == nil || errors.Is(err, ErrDeviceDisabled) {
+			return errOfferHeld // enabling the device offers it again
+		}
+		return err
 	}
 	v, err := api.AssignmentByToken(ctx, saved.Assignment.Token)
 	if err != nil || v == nil || v.Assignment.SupersededAt.Valid || ota.State(v.Attempt.State).Terminal() ||
 		!v.Assignment.DeviceIncarnation.Valid || !assignmentIsForDevice(v.Assignment, facts) {
 		log.Debug().Err(err).Str("assignment", saved.Assignment.Token).Msg("Skipping assignment publication: assignment is no longer current for the device.")
-		return
+		return cmp.Or(err, errNotSent)
 	}
-	api.publishAssignment(ctx, v, scope)
+	return api.publishAssignment(ctx, v, scope)
 }
 
 func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, scope issuerScope) error {
 	if v.Attempt.CancelRequested || ota.State(v.Attempt.State).Terminal() {
-		return nil
+		return errNotSent
 	}
 	trust, sig := ota.TrustUnverified, (*ota.AssignmentSignature)(nil)
 	if !v.Assignment.SignatureId.Valid && !api.AllowUnverified {
@@ -1026,7 +1034,7 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, 
 		api.Undelivered.Add(1)
 		log.Warn().Str("assignment", v.Assignment.Token).Str("device", v.Assignment.DeviceToken).
 			Msg("An unsigned update assignment is not delivered: this instance no longer allows unverified artifacts (updates.allowUnverifiedArtifacts).")
-		return nil
+		return errNotSent
 	}
 	if v.Assignment.SignatureId.Valid {
 		// The assignment was made under a signature. If that signature or its signer cannot be
@@ -1037,14 +1045,14 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, 
 			api.Undelivered.Add(1)
 			log.Error().Str("assignment", v.Assignment.Token).Int64("signature", v.Assignment.SignatureId.Int64).
 				Msg("An update assignment's pinned signature or signer cannot be read; it is not delivered.")
-			return nil
+			return errNotSent
 		}
 		alg, err := WireAlgorithm(v.Pin.Signer.Algorithm)
 		if err != nil {
 			api.Undelivered.Add(1)
 			log.Error().Err(err).Str("assignment", v.Assignment.Token).
 				Msg("An update assignment's pinned signer has an unmappable algorithm; it is not delivered.")
-			return nil
+			return errNotSent
 		}
 		trust = ota.TrustSigned
 		sig = &ota.AssignmentSignature{
@@ -1052,35 +1060,54 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, 
 			KeyID:     v.Pin.Signer.KeyId, Algorithm: alg,
 		}
 	}
-	opening, err := v.InstallOpening(api.now())
+	frame := func(opening *InstallOpening) ([]byte, error) {
+		var w *ota.InstallWindow
+		if opening != nil {
+			w = &ota.InstallWindow{Opens: opening.Start, Closes: opening.End}
+			if !opening.Start.After(api.now()) {
+				w.SyncID = v.SyncID
+			}
+		}
+		return ota.EncodeUpdateAssignment(v.Attempt.Token, v.Assignment.Token, v.Assignment.Component, trust, sig, ota.AssignmentArtifact{
+			Version: v.Artifact.Version, Digest: v.Artifact.Digest, Size: v.Artifact.SizeBytes, RequiresReboot: v.Attempt.RequiresReboot,
+		}, w)
+	}
+	opening, err := api.sendableOpening(ctx, v)
 	if err != nil {
 		return err
 	}
-	var w *ota.InstallWindow
-	if opening != nil {
-		w = &ota.InstallWindow{Opens: opening.Start, Closes: opening.End}
-		if !opening.Start.After(api.now()) {
-			w.SyncID = v.SyncID
-		}
-	}
-	body, err := ota.EncodeUpdateAssignment(v.Attempt.Token, v.Assignment.Token, v.Assignment.Component, trust, sig, ota.AssignmentArtifact{
-		Version: v.Artifact.Version, Digest: v.Artifact.Digest, Size: v.Artifact.SizeBytes, RequiresReboot: v.Attempt.RequiresReboot,
-	}, w)
-	if err != nil {
+	if _, err := frame(opening); err != nil {
 		log.Error().Err(err).Str("assignment", v.Assignment.Token).Msg("An update assignment could not be framed; it is not delivered.")
-		return nil
+		return errNotSent
 	}
 	// Shared by the post-commit path and every sync answer.
 	if err := api.admitUpdate(ctx, v.Assignment.DeviceToken, v.Artifact.Token); err != nil {
 		api.Undelivered.Add(1)
-		return nil
+		return fmt.Errorf("%w: %w", errNotSent, err)
 	}
 	// A refused unit check sends nothing, so it settles the ticket it took.
 	started, err := api.runPublication(ctx, scope, v.Assignment, func() error {
 		if err := api.checkPublicationUnit(ctx, v.Assignment); err != nil {
 			return notIssued(err)
 		}
-		return api.publish(ctx, v.Assignment.DeviceToken, body, "update.assignment")
+		// Asked again after every wait: the window may have closed or the rollout stopped meanwhile.
+		opening, err := api.sendableOpening(ctx, v)
+		if err != nil {
+			return notIssued(err)
+		}
+		body, err := frame(opening)
+		if err != nil {
+			return notIssued(err)
+		}
+		var check func() error
+		if opening != nil && v.Attempt.State == string(ota.StateQueued) {
+			// The writer waits too, for the device's turn and for the broker.
+			check = func() error { _, err := api.sendableOpening(ctx, v); return err }
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, opening.End.Sub(api.now()))
+			defer cancel()
+		}
+		return api.publish(ctx, v.Assignment.DeviceToken, body, "update.assignment", check)
 	})
 	if !started || errors.Is(err, unitswap.ErrBlocked) {
 		api.Undelivered.Add(1)
@@ -1126,17 +1153,17 @@ func (api *Api) publishCancel(ctx context.Context, asg UpdateAssignment, attempt
 		if err := api.checkPublicationUnit(ctx, asg); err != nil {
 			return notIssued(err)
 		}
-		return api.publish(ctx, asg.DeviceToken, body, "update.cancel")
+		return api.publish(ctx, asg.DeviceToken, body, "update.cancel", nil)
 	})
 	return err
 }
 
-func (api *Api) publish(ctx context.Context, deviceToken string, body []byte, kind string) error {
+func (api *Api) publish(ctx context.Context, deviceToken string, body []byte, kind string, check func() error) error {
 	if api.Desired == nil {
 		return refuse(CodeDeviceChannelUnwired, "the device channel is not available")
 	}
-	err := api.Desired.PublishDesired(ctx, deviceToken, body)
-	if err != nil {
+	err := api.Desired.PublishDesired(ctx, deviceToken, body, check)
+	if err != nil && !errors.Is(err, errOfferHeld) {
 		log.Error().Err(err).Str("device", deviceToken).Str("kind", kind).
 			Msg("Unable to publish to a device's desired channel.")
 	}
@@ -1394,7 +1421,7 @@ func (api *Api) publishSyncAnswer(ctx context.Context, deviceToken string, views
 		} else {
 			err = api.publishAssignment(ctx, v, v.issuerScope)
 		}
-		if err != nil && retryPublish {
+		if err != nil && retryPublish && !errors.Is(err, errNotSent) {
 			failed = err
 		}
 	}
@@ -1529,7 +1556,7 @@ func (api *Api) PublishGrant(ctx context.Context, deviceToken, assignmentToken s
 		if err := unit(); err != nil {
 			return notIssued(err)
 		}
-		return api.Desired.PublishDesired(ctx, deviceToken, body)
+		return api.Desired.PublishDesired(ctx, deviceToken, body, nil)
 	})
 	return err
 }

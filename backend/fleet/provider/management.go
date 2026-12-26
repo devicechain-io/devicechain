@@ -5,6 +5,7 @@ package provider
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"time"
 
@@ -135,4 +136,26 @@ func (s *PostgresStore) storeManagedInstances(tx *gorm.DB, project, cluster, enr
 		}
 	}
 	return nil
+}
+
+func (h *handler) management(w http.ResponseWriter, r *http.Request, project string, _ Actor) {
+	view, err := h.store.Management(r.Context(), project, r.PathValue("id"))
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+// manage is the provider's confirmation. It needs the instance's own approval first.
+func (h *handler) manage(w http.ResponseWriter, r *http.Request, project string, actor Actor) {
+	digest, ok := planDigest(w, r)
+	if !ok {
+		return
+	}
+	if err := h.store.AuthorizeManagement(r.Context(), project, r.PathValue("id"), digest, actor); err != nil {
+		storeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

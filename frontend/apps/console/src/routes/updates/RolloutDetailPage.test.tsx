@@ -27,6 +27,8 @@ vi.mock('@/lib/capabilities', async (importOriginal) => {
 });
 
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
+import { formatDateTime } from '@/components/ui/date-time-value';
+import { formatTime } from '@/lib/utils';
 import RolloutDetailPage from './RolloutDetailPage';
 
 function rollout(over: Record<string, unknown> = {}) {
@@ -140,6 +142,33 @@ function renderPage() {
 const sent = (op: string) => world.calls.filter((c) => c.op === op);
 
 describe('RolloutDetailPage', () => {
+  it('shows the schedule and what the rollout waits for, and says so before it starts', async () => {
+    const schedule = {
+      startAt: '2027-03-05T09:30:00Z',
+      waitingUntil: '2027-03-06T02:00:00Z',
+      window: {
+        timezone: 'Europe/Berlin',
+        useDeviceTimezone: false,
+        slots: [{ day: 'SATURDAY', start: '03:00', durationMinutes: 150 }],
+        holidays: ['2027-12-25'],
+      },
+    };
+    world.rollout = rollout(schedule);
+    renderPage();
+    expect(await screen.findByText('Waiting until ' + formatTime(schedule.waitingUntil))).toBeTruthy();
+    const facts = screen.getByTestId('rollout-schedule').textContent;
+    expect(facts).toContain('Europe/Berlin');
+    expect(facts).toContain('2 h 30 min');
+    expect(facts).toContain(formatDateTime('2027-12-25', 'date', 'en'));
+    cleanup();
+
+    world.rollout = rollout({ ...schedule, waitingUntil: null, state: 'DRAFT' });
+    renderPage();
+    expect(await screen.findByText(/they are told to update only when its schedule allows/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Start' }));
+    expect(await screen.findByText(/only when its schedule allows, up to 5 at once/)).toBeTruthy();
+  });
+
   it('shows the facts, the counts and each device with its outcome or refusal', async () => {
     renderPage();
     expect(await screen.findByText('Spring wave')).toBeTruthy();

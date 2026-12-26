@@ -34,6 +34,7 @@ function humanize(segment: string): string {
 export const NAV_SECTION_KEY: Record<string, string> = {
   '': 'home',
   devices: 'devices',
+  'solution-setup': 'solutionSetup',
   'device-types': 'deviceTypes',
   'device-profiles': 'deviceProfiles',
   'provisioning-profiles': 'provisioningProfiles',

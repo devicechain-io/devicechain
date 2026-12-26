@@ -27,6 +27,7 @@ const config: CodegenConfig = {
         'src/lib/api/trust-anchors.ts',
         'src/lib/api/alarms.ts',
         'src/lib/api/agent-proposals.ts',
+        'src/lib/api/change-proposals.ts',
         'src/lib/api/automation-reviews.ts',
         'src/lib/api/facet-keys.ts',
         'src/lib/api/facet-import.ts',

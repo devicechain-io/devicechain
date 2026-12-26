@@ -46,7 +46,7 @@ A tenant's [**tenant tier**](./tenant-tiers.md) governs which model it actually 
 - The server **never infers** a default. A grant is not a default, and there is no "make default" flag. If a tier packages no model, the tenant has **no model**: no menu means no model.
 - An assignment that points **off** the current menu resolves to **NONE**, never a silent substitution.
 
-Users do **not** pick a model per task. Model choice is operator configuration, set once per function on the tenant's settings, not a parameter on any request. There are two AI functions: **rule drafting**, and **solution drafting** (Preview), which fills in a solution setup from a description. A tenant without an assignment for a function uses its tier's default. The mechanism generalizes to future functions without changing the contract.
+Users do **not** pick a model per task. Model choice is operator configuration, set once per function on the tenant's settings, not a parameter on any request. There are two AI functions: **rule drafting**, and **solution drafting** (Preview), which fills in [Set up a solution](../user-guide/setting-up-a-solution.md#describe) from a description. A tenant without an assignment for a function uses its tier's default. The mechanism generalizes to future functions without changing the contract.
 
 ## In the console {#where-it-lives-in-the-console}
 

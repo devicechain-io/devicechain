@@ -33,14 +33,16 @@ import {
   DECLARED_METRICS,
   DEVICES_BY_TOKEN,
   DEVICE_NAMES,
+  GROUP_DEVICES,
   METRIC_NAMES,
+  TYPE_DEVICES,
   type AnchorDevicesResult,
   type CustomerDevicesResult,
   type DeclaredMetricsResult,
   type DeviceNamesResult,
   type DevicesByTokenResult,
 } from './queries';
-import type { AnchorTarget } from './types';
+import type { AnchorTarget, FleetTarget } from './types';
 
 // A generous page size for anchor membership — Phase 1 dashboards anchor to areas
 // with tens of devices, not thousands; server-side aggregation is Phase 2.
@@ -141,10 +143,38 @@ async function readAreaOrAssetPage(anchor: AnchorTarget, viewer: ViewerScope): P
     });
 }
 
+// The devices of a group, a device type or a customer: one page, and the target's true size. A group
+// of anything but devices has none, and so has a target that no longer exists. A member limited to
+// some customers may not read a group's members: that refusal is the caller's to show.
+async function readFleetPage({ kind, token }: FleetTarget): Promise<{ members: MemberRef[]; total: number }> {
+  const page = { pageNumber: 1, pageSize: ANCHOR_PAGE_SIZE };
+  if (kind === 'group') {
+    const [group] = (await gql('device-management', GROUP_DEVICES, { tokens: [token], page })).entityGroupsByToken;
+    if (group?.memberType !== 'device') return { members: [], total: 0 };
+    const tokens = group.members.results.map((m) => m.token);
+    if (tokens.length === 0) return { members: [], total: 0 };
+    const { devicesByToken } = await gql('device-management', DEVICE_NAMES, { tokens });
+    const known = new Map(devicesByToken.map((d) => [d.token, d]));
+    return {
+      members: tokens.map((t) => ({ token: t, name: known.get(t)?.name ?? null, deviceType: known.get(t)?.deviceType?.token ?? null })),
+      total: trueSize(group.members.pagination.totalRecords, tokens.length),
+    };
+  }
+  if (kind !== 'deviceType' && kind !== 'customer') throw new Error(`unknown fleet target '${String(kind)}'`);
+  const found = kind === 'deviceType'
+    ? (await gql('device-management', TYPE_DEVICES, { criteria: { ...page, deviceType: token } })).devices
+    : (await gql('device-management', ANCHOR_DEVICES, { criteria: { ...page, targetType: kind, target: token } })).anchorDevices;
+  return {
+    members: found.results.map((d) => ({ token: d.token, name: d.name, deviceType: d.deviceType?.token ?? null })),
+    total: trueSize(found.pagination?.totalRecords, found.results.length),
+  };
+}
+
 export function createDeviceResolver(): DeviceResolver {
   const viewer: ViewerScope = { scoped: null };
   const anchorCache = new Map<string, Promise<AnchorPage>>();
   const memberCache = new Map<string, Promise<{ members: MemberRef[]; total: number }>>();
+  const fleetCache = new Map<string, Promise<{ members: MemberRef[]; total: number }>>();
   // Memoize existence per token for the resolver's lifetime: many widgets on a
   // dashboard bind the same device, and a device's existence is stable for a viewing
   // session (a delete mid-session is rare and the next mount re-checks).
@@ -204,6 +234,20 @@ export function createDeviceResolver(): DeviceResolver {
             throw err;
           });
         memberCache.set(key, pending);
+      }
+      return pending;
+    },
+
+    // Memoized like an anchor: the membership is taken as stable for a viewing session.
+    fleetMembers(target: FleetTarget): Promise<{ members: MemberRef[]; total: number }> {
+      const key = JSON.stringify([target.kind, target.token]);
+      let pending = fleetCache.get(key);
+      if (!pending) {
+        pending = readFleetPage(target).catch((err) => {
+          fleetCache.delete(key);
+          throw err;
+        });
+        fleetCache.set(key, pending);
       }
       return pending;
     },

@@ -201,7 +201,7 @@ func TestClaimsV20OTAAssignmentBootPostgres(t *testing.T) {
 
 type assignmentPublisher func(context.Context, string, []byte) error
 
-func (f assignmentPublisher) PublishDesired(ctx context.Context, device string, body []byte) error {
+func (f assignmentPublisher) PublishDesired(ctx context.Context, device string, body []byte, _ func() error) error {
 	return f(ctx, device, body)
 }
 
@@ -235,7 +235,7 @@ func TestClaimsV20OTAAssignmentWorkPostgres(t *testing.T) {
 				if outcome == "settlement failed" {
 					defer cancel() // after the acknowledgement, before finish
 				}
-				return e.desired.PublishDesired(ctx, device, body)
+				return e.desired.PublishDesired(ctx, device, body, nil)
 			})
 			v, err := api.AssignArtifact(request, "dev-0", "fw-2")
 			require.NoError(t, err)
