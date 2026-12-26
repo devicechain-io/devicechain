@@ -36,6 +36,7 @@ import {
 import { LATEST_LOCATIONS_QUERY } from './internal/location-doc';
 import { readAlarmCycles, readPresenceTransitions, type IncidentPage, type PresenceTransition } from './internal/incident-reads';
 import { readLatestMeasurements, readRawMeasurementValues } from './internal/latest-measurements';
+import { readLocationHistory, type LocationHistory } from './internal/location-history';
 import { FLEET_LATEST_MEASUREMENT_QUERY } from './internal/fleet-latest-doc';
 import { FleetLatestReader, fleetViewerKey, type FleetLatestOutcome, type FleetLatestRequest, type FleetReadOptions } from './fleet-latest';
 import { fetchMapEntityLocations, fetchMapGeofences, type MapEntityLocations, type MapGeofence } from './map-entities';
@@ -458,6 +459,8 @@ export interface WidgetDataSource {
     measurements: readonly string[],
     bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>,
   ): Promise<MeasurementSample[]>;
+  /** One device's stored positions in a time range, oldest first and bounded. Needs `location:read`; rejects when refused. */
+  readLocationHistory?(deviceToken: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<LocationHistory>;
   /** Numeric raw readings for one device and name in a bounded time range. Truncation includes unscanned rows of other names. */
   rawMeasurementValues?(
     deviceToken: string,
@@ -804,6 +807,10 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
 
   fleetLatest(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome> {
     return this.fleetReader.read(request, options);
+  }
+
+  readLocationHistory(deviceToken: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<LocationHistory> {
+    return this.seedLimiter(() => readLocationHistory(deviceToken, bounds));
   }
 
   latestMeasurements(

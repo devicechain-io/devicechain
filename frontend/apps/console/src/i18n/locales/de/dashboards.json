@@ -426,6 +426,8 @@
   "widgetMapFixStaleHint": "Gilt bei aktivierter Gruppierung. Lassen Sie das Feld leer, um Positionen nach 300 Sekunden als veraltet zu markieren.",
   "widgetMapGeofenceTokens": "Geofence-Tokens",
   "widgetMapGeofenceTokensHint": "Geben Sie die Tokens der aktuellen Geozäune, die angezeigt werden sollen, durch Kommas getrennt ein.",
+  "widgetMapTripPlayback": "Fahrtwiedergabe",
+  "widgetMapTripPlaybackHint": "Zeichnet die Strecke eines Geräts im Zeitraum des Dashboards, mit einem Bedienelement zum Abspielen. Die Strecke ist unterbrochen, wo das Gerät nichts gesendet hat. Erfordert ein einzelnes Gerät.",
   "widgetTileUrlHint": "Raster-Kachelvorlage, zum Beispiel https://tiles.example.com/{z}/{x}/{y}.png. Lassen Sie das Feld leer, um die Basiskarte des Mandanten zu verwenden, was für die meisten Boards richtig ist. Eine Angabe hier überschreibt sie nur für dieses Board – und benötigt die Quellenangabe, die die Lizenz des Anbieters verlangt.",
   "widgetLabelAttribution": "Quellenangabe",
   "widgetAttributionHint": "Die Quellenangabe, die Ihr Kachelanbieter verlangt. Wird auf der Karte angezeigt.",
