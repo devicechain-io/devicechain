@@ -8,6 +8,7 @@
 // tenant's fleet vocabulary stays consistent. DeviceType update is partial, so this
 // sends the two facets it edits and nothing else.
 
+import '@/i18n/lazy/devices';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
