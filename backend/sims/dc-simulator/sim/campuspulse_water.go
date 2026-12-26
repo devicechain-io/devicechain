@@ -8,11 +8,13 @@ import (
 	"fmt"
 )
 
-// The board that follows the campus's water. The v2.0 dashboards video films this same
-// definition at normal speed, so one title says how long a day takes here and no other depends on it.
+// The two boards that follow the campus's water. The v2.0 dashboards video films these same
+// definitions at normal speed, so one title says how long a day takes here and no other depends on it.
 const (
 	CampusWaterBoardToken = "cp-water"
+	CampusNightDeskToken  = "cp-night-desk"
 	campusMainSlot        = "main"
+	campusLibrarySlot     = "library"
 	campusBuildingState   = "building"
 )
 
@@ -95,6 +97,37 @@ func buildCampusWaterBoard() (string, error) {
 			campusLine("b-heat", box{0, 9, 6, 3}, campusSelectedSlot, "Heat", campusHeatKey, "kW"),
 			campusLine("b-power", box{9, 9, 6, 3}, campusSelectedSlot, "Power", campusLoadKey, "kW"),
 		}}},
+	})
+}
+
+// The screen at the night desk plays by itself and turns to a building whose alarm goes off.
+func buildCampusNightDesk() (string, error) {
+	flow := campusLine("pool-flow", box{0, 12, 8, 4}, campusPoolSlot, "Water into the pool building", campusWaterKey, "L/h")
+	flow.Options["max"] = 1000
+	flow.Options["thresholds"] = []widgetThreshold{{Value: campusLeakLimit, Level: SeverityMajor, Label: "Night limit"}}
+	// The library's opening peak is the other major alarm, so it has a scene to turn to as well.
+	demand := campusLine("library-demand", box{0, 18, 12, 4}, campusLibrarySlot, "Electricity into the library", campusLoadKey, "kW")
+	limit := campusBuildings()[0].limit // the library's
+	demand.Options["thresholds"] = []widgetThreshold{{Value: limit, Level: SeverityMajor, Label: "Agreed limit"}}
+	return campusBoard(dashboardDefinition{
+		Title: "Night desk", Canvas: campusWaterCanvas(),
+		Slots: map[string]dashboardSlot{
+			campusAreaSlot:    harborAnchor("Alderbank Campus", "area", campusArea),
+			campusPoolSlot:    campusDeviceSlot("Pool", campusPool),
+			campusLibrarySlot: campusDeviceSlot("Library", campusLibrary),
+		},
+		Widgets: []dashboardWidget{campusWaterPlan(box{0, 12, 0, 8}), campusWaterByBuilding(box{12, 6, 0, 8}),
+			flow, campusFlowGauge("pool-now", box{12, 6, 8, 4}, campusPoolSlot), demand},
+		TimeRange: &dashboardTimeRange{DefaultSeconds: officepulseTimeRangeSeconds / 4},
+		Broadcast: &dashboardBroadcast{
+			Site: "Alderbank Campus · Night desk", Alarm: dashboardBroadcastAlarm{MinimumSeverity: "MAJOR", HoldSeconds: 30},
+			Scenes: []dashboardScene{
+				{"Around the campus", "Water flowing into each building right now.", []string{"plan"}, 14, "pan"},
+				{"Building by building", "One line for each building.", []string{"by-building"}, 12, "push"},
+				{"Pool", "Closed from nine in the evening.", []string{"pool-flow", "pool-now"}, 12, "push"},
+				{"Library", "The electricity it draws, beside its agreed limit.", []string{"library-demand"}, 12, "push"},
+			},
+		},
 	})
 }
 

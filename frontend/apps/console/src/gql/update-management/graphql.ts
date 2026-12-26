@@ -150,6 +150,8 @@ export type UpdateRolloutCreateRequest = {
   maxInFlight: number;
   /** A label; the token when omitted. */
   name?: string | null | undefined;
+  /** Preview. Tell no device before this time, an RFC 3339 timestamp. The group is still frozen when the rollout is started. A time already past has no effect. */
+  startAt?: string | null | undefined;
   /** The rollout's token, unique in the tenant. */
   token: string;
 };

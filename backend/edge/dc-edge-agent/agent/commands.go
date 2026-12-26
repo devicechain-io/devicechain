@@ -6,7 +6,7 @@ package agent
 // The command DOWNLINK: a cloud command for a device behind this agent reaches the device
 // through the agent's existing cloud link, and the device's answer goes back the same way.
 //
-//	cloud ─ …gateways/{g}/devices/{c}/commands ─▶ uplink ─▶ INBOX (durable) ─▶ ledger claim
+//	cloud ─ …gateways/{g}/devices/{c}/agent-commands ─▶ uplink ─▶ INBOX (durable) ─▶ ledger claim
 //	      ─▶ ChildAdapter (local MQTT) ─▶ child ─▶ RESPONSES stream (durable) ─▶ …/responses ─▶ cloud
 //
 // Five rules carry the whole design, and each exists because a command is a physical
@@ -201,8 +201,10 @@ type commandPlane struct {
 	// whether a command was acted on, so a command for another store is not for this agent.
 	storeID string
 	adapter ChildAdapter
-	inbox   *nats.Subscription
-	resp    *nats.Subscription
+	// listeners is set with the adapter for the embedded broker.
+	listeners *listeners
+	inbox     *nats.Subscription
+	resp      *nats.Subscription
 
 	maxAge     time.Duration
 	retryDelay time.Duration
@@ -275,7 +277,7 @@ func (a *Agent) cmdResponseSubject() string {
 }
 
 func (a *Agent) cmdLocalTopic(child string) string {
-	return messaging.SubjectToMqttTopic(messaging.DeviceScopedSubject(a.cfg.InstanceId, a.cfg.Uplink.Tenant, messaging.SubjectDeviceCommands, child))
+	return messaging.SubjectToMqttTopic(a.cmdLocalSubject(child))
 }
 
 // ensureCommandPlane creates (or adopts) the inbox, the responses capture stream and the
@@ -379,6 +381,7 @@ func (a *Agent) startCommandPlane(ctx context.Context) error {
 			return err
 		}
 		cp.adapter = &mqttChildAdapter{client: client, topic: a.cmdLocalTopic}
+		cp.listeners = &listeners{srv: a.srv, js: a.js, subject: a.cmdLocalSubject}
 	}
 
 	// No Unsubscribe on the durables, for the reason the telemetry drain has none.
@@ -942,6 +945,16 @@ func (a *Agent) deliverCommand(ctx context.Context, m *nats.Msg) {
 		// the agent connects.
 		_ = m.NakWithDelay(cp.retryDelay)
 		return
+	}
+	if cp.listeners != nil {
+		listening, err := cp.listeners.listening(child)
+		if err != nil {
+			a.log.Warn("could not tell whether a device listens for its commands; the command stays queued", "device", child, "command", env.Token, "err", err)
+		}
+		if !listening {
+			_ = m.NakWithDelay(cp.retryDelay)
+			return
+		}
 	}
 	claimed, err := cp.mutate(env.Token, func(e *ledgerEntry) bool {
 		if e.State != stAccepted {

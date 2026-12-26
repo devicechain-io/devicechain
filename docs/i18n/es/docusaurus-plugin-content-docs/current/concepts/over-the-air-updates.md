@@ -21,7 +21,7 @@ dispositivo de referencia del repositorio sigue todo el lado del dispositivo del
 La ruta de actualización se validó contra ese dispositivo de referencia, no contra hardware de producción;
 consulta [Qué se ha validado](#validated).
 
-**Límites:** los despliegues no tienen programaciones ni ventanas de mantenimiento. Las
+**Límites:** los despliegues no tienen ventanas de mantenimiento. Las
 actualizaciones gestionadas son **solo por MQTT**: solo un dispositivo conectado por MQTT puede recibir una,
 porque las asignaciones viajan por su canal MQTT. Los dispositivos que solo usan HTTP no pueden. La plataforma
 no actualiza en absoluto los dispositivos [LwM2M](./lwm2m.md); se actualizan con comandos ordinarios.
@@ -258,8 +258,14 @@ del alcance de ese miembro. Cada inicio, pausa, reanudación y aborto queda en e
 
 Los despliegues siguen en marcha tras un reinicio y con varias réplicas del servicio: cada réplica hace
 avanzar los despliegues en curso cada pocos segundos, y un despliegue lo hace avanzar una sola réplica a
-la vez, así que el límite se respeta haya las réplicas que haya. Las programaciones y las
+la vez, así que el límite se respeta haya las réplicas que haya. Las
 ventanas de mantenimiento para despliegues todavía no están disponibles.
+
+### Una hora de inicio {#rollout-windows}
+
+Un despliegue puede llevar una hora antes de la cual no ordena actualizar a ningún dispositivo (`startAt`). Se define al crear
+el despliegue, que se inicia como siempre: un despliegue iniciado espera solo, y `waitingUntil` dice hasta cuándo. No cambia una
+vez creado el despliegue. El grupo se congela cuando inicias el despliegue, no a la hora de inicio.
 
 ## Cómo avanza un intento {#states}
 
