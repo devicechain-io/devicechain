@@ -40,7 +40,7 @@ describe('alarm window editor', () => {
     await waitFor(() => expect(h.gql).toHaveBeenCalledTimes(1));
     const request = h.gql.mock.calls[0][2].request;
     expect(request).toMatchObject({ kind: 'RECURRING', startTime: null, endTime: null });
-    expect(JSON.parse(request.slots)).toEqual(Array(2).fill({ day: 'SATURDAY', start: '02:00', durationMinutes: 120 }));
+    expect(JSON.parse(request.slots)).toEqual(['SATURDAY', 'SUNDAY'].map((day) => ({ day, start: '02:00', durationMinutes: 120 })));
     expect(request.timezone).toBeTruthy();
     expect(screen.getByText(/Save to preview the next five/)).toBeTruthy();
   });
