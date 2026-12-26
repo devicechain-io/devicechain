@@ -15,6 +15,9 @@
 // user-management pod that predates this package) means "not now": the caller retries and sends
 // nothing. A Refusal means the owner may not be read for, and says why.
 //
+// Off unless the operator names tenants (TenantsEnv). Off, user-management has no such routes. On,
+// each operation refuses a tenant that is not named.
+//
 // Pattern-exempt: a wire contract between two services, not a general helper.
 package boardreport
 
@@ -27,8 +30,14 @@ import (
 )
 
 const (
-	// Subject is the only service-token subject user-management answers.
-	Subject = "notification-management"
+	// TenantsEnv is the variable, on user-management alone, that lists the tenants board reports
+	// are on for (core.ParseTenantList). It is not a key of the instance document, which a pod of
+	// the previous release parses and would refuse.
+	TenantsEnv = "DC_BOARD_REPORT_TENANTS"
+
+	// Subject is the only service-token subject user-management answers. It is a bound service
+	// caller: its tokens come only from a credential of its own, never from the shared secret.
+	Subject = auth.BoardReportCaller
 	// ClientID is the client_id of every token issued for a report.
 	ClientID = "board-report"
 
@@ -52,6 +61,10 @@ const (
 type Refusal string
 
 const (
+	// RefusalNotEnabled: the operator has not turned board reports on for this tenant. Nothing was
+	// read or changed. A permission made earlier stays as it was, and works again only if the
+	// tenant is named again.
+	RefusalNotEnabled Refusal = "NOT_ENABLED"
 	// RefusalCaller: the presented token is not a person's own signed-in session in this tenant
 	// (a service account, an agent, an operator acting in the tenant, or an ended sign-in).
 	RefusalCaller Refusal = "NOT_A_PERSON_SESSION"
@@ -105,13 +118,15 @@ type Token struct {
 	Refusal   Refusal   `json:"refusal,omitempty"`
 }
 
-// Revoked answers a revocation. Revoking twice, or an unknown permission, is not an error.
+// Revoked answers a revocation. Revoking twice, or an unknown permission, is not an error. The
+// only Refusal is RefusalNotEnabled.
 type Revoked struct {
-	Revoked bool `json:"revoked"`
+	Revoked bool    `json:"revoked"`
+	Refusal Refusal `json:"refusal,omitempty"`
 }
 
-// Admits is the caller rule of all three operations: a service token minted for
-// notification-management that names report:token itself. A wildcard does not count.
+// Admits is the caller rule of all three operations: a service token of the
+// board-report caller that names report:token itself. A wildcard does not count.
 func Admits(claims *auth.Claims) bool {
 	return claims != nil && claims.TokenType == auth.TokenTypeService && claims.Subject == Subject &&
 		slices.Contains(claims.Authorities, string(auth.ReportToken))

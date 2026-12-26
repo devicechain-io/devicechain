@@ -11,14 +11,32 @@ import (
 	"github.com/devicechain-io/dc-microservice/boardreport"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/sharelink"
+	"github.com/rs/zerolog/log"
 )
 
-// registerBoardReportHandlers serves notification-management's three board-report operations
-// (Preview): record a report owner's permission, issue a read-only token against it, revoke it.
-// They are on the INTERNAL mux only and answer only a service token minted for
-// notification-management that names report:token.
-func registerBoardReportHandlers() {
-	serveBoardReport(boardreport.CreatePath, boardreport.CreateDocument, "permission", boardreport.CreateInput.Valid,
+// reportPermissions is the part of identity.Manager the board-report operations use.
+type reportPermissions interface {
+	CreateReportPermission(ctx context.Context, tenant string, owner *auth.Claims) (boardreport.Permission, error)
+	IssueReportToken(ctx context.Context, tenant, permission string) (boardreport.Token, error)
+	RevokeReportPermission(ctx context.Context, tenant, permission string) (boardreport.Revoked, error)
+}
+
+// registerBoardReportHandlers serves the three board-report operations (Preview): record a report
+// owner's permission, issue a read-only token against it, revoke it. They are on the INTERNAL mux
+// only and answer only the board-report caller's service token.
+//
+// configured is boardreport.TenantsEnv. When it names no tenant nothing is registered: the paths
+// answer 404 like any other.
+func registerBoardReportHandlers(configured string, reports reportPermissions) error {
+	tenants, err := core.ParseTenantList(boardreport.TenantsEnv, configured)
+	if err != nil {
+		return err
+	}
+	if len(tenants) == 0 {
+		return nil
+	}
+	serveBoardReport(tenants, boardreport.CreatePath, boardreport.CreateDocument, "permission", boardreport.CreateInput.Valid,
+		boardreport.Permission{Refusal: boardreport.RefusalNotEnabled},
 		func(ctx context.Context, tenant string, in boardreport.CreateInput) (boardreport.Permission, error) {
 			validator := Microservice.Readiness.Validator()
 			if validator == nil {
@@ -29,25 +47,35 @@ func registerBoardReportHandlers() {
 			if err != nil {
 				return boardreport.Permission{Refusal: boardreport.RefusalCaller}, nil
 			}
-			return IdentityManager.CreateReportPermission(ctx, tenant, owner)
+			return reports.CreateReportPermission(ctx, tenant, owner)
 		})
-	serveBoardReport(boardreport.TokenPath, boardreport.TokenDocument, "token", boardreport.PermissionInput.Valid,
+	serveBoardReport(tenants, boardreport.TokenPath, boardreport.TokenDocument, "token", boardreport.PermissionInput.Valid,
+		boardreport.Token{Refusal: boardreport.RefusalNotEnabled},
 		func(ctx context.Context, tenant string, in boardreport.PermissionInput) (boardreport.Token, error) {
-			return IdentityManager.IssueReportToken(ctx, tenant, in.ID)
+			return reports.IssueReportToken(ctx, tenant, in.ID)
 		})
-	serveBoardReport(boardreport.RevokePath, boardreport.RevokeDocument, "revoked", boardreport.PermissionInput.Valid,
+	serveBoardReport(tenants, boardreport.RevokePath, boardreport.RevokeDocument, "revoked", boardreport.PermissionInput.Valid,
+		boardreport.Revoked{Refusal: boardreport.RefusalNotEnabled},
 		func(ctx context.Context, tenant string, in boardreport.PermissionInput) (boardreport.Revoked, error) {
-			return IdentityManager.RevokeReportPermission(ctx, tenant, in.ID)
+			return reports.RevokeReportPermission(ctx, tenant, in.ID)
 		})
+	log.Info().Int("tenants", len(tenants)).Msg("Board reports are enabled (Preview).")
+	return nil
 }
 
-func serveBoardReport[T any, R any](path, document, result string, valid func(T) bool, execute func(context.Context, string, T) (R, error)) {
+// serveBoardReport registers one operation. A tenant that is not in tenants gets notEnabled, before
+// the presented owner token or any record is looked at.
+func serveBoardReport[T any, R any](tenants map[string]bool, path, document, result string, valid func(T) bool, notEnabled R,
+	execute func(context.Context, string, T) (R, error)) {
 	var handler http.Handler = sharelink.PeerFor(sharelink.ServiceValidator(Microservice.Readiness), boardreport.Admits, document, result, valid,
 		func(ctx context.Context, in T) (R, error) {
 			tenant, ok := core.TenantFromContext(ctx)
 			if !ok {
 				var none R
 				return none, core.ErrNoTenant
+			}
+			if !tenants[tenant] {
+				return notEnabled, nil
 			}
 			return execute(ctx, tenant, in)
 		})

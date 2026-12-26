@@ -141,3 +141,32 @@ func TestFleetManagerMintRefusalIsTheMountNotTheCaller(t *testing.T) {
 		t.Fatalf("issued = %v", f.issued)
 	}
 }
+
+// The board-report caller is issued report:token for its own credential and nothing else, and with
+// that credential not mounted, as on every install today, nobody is.
+func TestBoardReportMintNeedsItsOwnCredential(t *testing.T) {
+	const credential = "board-report-mint-0123456789abcdefghijklmnopq"
+	const ask = `{"authorities":["report:token"]}`
+	f, h := boundFixture(t, map[string]string{"automation": automationCredential, auth.BoardReportCaller: credential})
+	for name, tc := range map[string]struct {
+		credential, body string
+		want             int
+	}{
+		"its own grant":        {credential, ask, http.StatusOK},
+		"another authority":    {credential, `{"authorities":["report:token","tenant:read"]}`, http.StatusForbidden},
+		"the super-authority":  {credential, `{"authorities":["*"]}`, http.StatusForbidden},
+		"another's credential": {automationCredential, ask, http.StatusForbidden},
+	} {
+		if rec := serve(h, tc.credential, tc.body); rec.Code != tc.want {
+			t.Errorf("%s: code=%d body=%s, want %d", name, rec.Code, rec.Body.String(), tc.want)
+		}
+	}
+	if !slices.Equal(f.issued, []string{auth.BoardReportCaller}) {
+		t.Fatalf("issued = %v", f.issued)
+	}
+
+	f, h = boundFixture(t, map[string]string{"automation": automationCredential})
+	if rec := serve(h, credential, ask); rec.Code != http.StatusUnauthorized || len(f.issued) != 0 {
+		t.Fatalf("not mounted: code=%d issued=%v", rec.Code, f.issued)
+	}
+}

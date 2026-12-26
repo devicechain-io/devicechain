@@ -122,8 +122,9 @@ const (
 	CommandReconcile Authority = "command:reconcile"
 	// OTAEligibilityRead is reserved for device-management's read-only assignment preview.
 	OTAEligibilityRead Authority = "ota:eligibility-read"
-	// ReportToken is reserved for notification-management's board-report operations on
-	// user-management's internal listener (core/boardreport). It has no role tier.
+	// ReportToken is reserved for the board-report caller's operations on user-management's
+	// internal listener (core/boardreport). It has no role tier, and the shared secret never
+	// mints it.
 	ReportToken Authority = "report:token"
 	// OTAFleetHandoff authorizes the fleet receipt operations and exact-attempt reads.
 	OTAFleetHandoff Authority = "ota:fleet-handoff"
