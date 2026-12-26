@@ -311,8 +311,8 @@ reached it and when the agent connects. An answered command then gives its store
 
 - **One store.** The ledger has a random ID, reported as `storeId`. A dispatch names the store it is
   for; an agent with another store drops it, counts it as `another_store` and gives no answer. A
-  copied disk has the same ID: never run the copy beside the original. An agent older than v2.1 does not check the store, so
-  run one agent per gateway identity.
+  copied disk has the same ID: never run the copy beside the original. An agent older than v2.1 does not check the store, and
+  is never sent a command. Run one agent per gateway identity.
 - **The platform's word is short-lived.** A command is handed over only within 30 seconds of the
   platform sending or repeating it, on the same link. After a restart, a lost link or a longer local
   failure it waits for the next repeat, which comes when the agent connects and then on schedule. A command of a device
