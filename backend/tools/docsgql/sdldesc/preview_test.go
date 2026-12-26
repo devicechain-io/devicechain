@@ -115,7 +115,7 @@ func TestCoveredIntentHoldAndUsageDescriptions(t *testing.T) {
 	preview := map[string][]string{
 		"automation": {
 			"IntentLifecycle.ACTIVE",
-			"Query.intentActuationPolicy", "Query.previewIntentActivation", "Mutation.setIntentActuationPolicy",
+			"Query.intentActuationPolicy", "Query.previewIntentActivation", "Query.intentApprovalsWaiting", "Mutation.setIntentActuationPolicy",
 			"Mutation.requestIntentActivation", "Mutation.approveIntentActivation", "Mutation.revokeIntentApproval",
 		},
 		"device-management": {

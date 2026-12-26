@@ -77,6 +77,9 @@ type Error struct {
 	MaxDevices  int64
 	// Quota names the budget on QUOTA_EXCEEDED.
 	Quota string
+	// StepUpRequired marks a refusal that a fresh second factor of the caller's own answers, so a
+	// client can ask for one. The other refusals under the same code are not helped by it.
+	StepUpRequired bool
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -105,6 +108,9 @@ func (e *Error) Extensions() map[string]any {
 		if e.MemberCount != nil {
 			ext["memberCount"] = *e.MemberCount
 		}
+	}
+	if e.StepUpRequired {
+		ext["stepUpRequired"] = true
 	}
 	if e.Quota != "" {
 		ext["quota"] = e.Quota

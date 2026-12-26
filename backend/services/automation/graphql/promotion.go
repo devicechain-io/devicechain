@@ -100,6 +100,47 @@ func (r *SchemaResolver) RevokeIntentApproval(ctx context.Context, args struct {
 	return &IntentApprovalResolver{out}, err
 }
 
+// IntentApprovalsWaiting takes the authorities approving takes, so it never lists a review the
+// caller would be refused.
+func (r *SchemaResolver) IntentApprovalsWaiting(ctx context.Context) (*IntentApprovalsWaitingResolver, error) {
+	if _, err := r.intentCaller(ctx, auth.IntentRead, auth.DeviceRead, auth.DeviceWrite, auth.FleetOperate); err != nil {
+		return nil, err
+	}
+	api, err := r.api()
+	if err != nil {
+		return nil, err
+	}
+	out, err := api.IntentApprovalsWaiting(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &IntentApprovalsWaitingResolver{out}, nil
+}
+
+type IntentApprovalsWaitingResolver struct{ waiting model.WaitingPromotions }
+
+func (r *IntentApprovalsWaitingResolver) Limited() bool { return r.waiting.Limited }
+func (r *IntentApprovalsWaitingResolver) Reviews() []*IntentReviewWaitingResolver {
+	out := make([]*IntentReviewWaitingResolver, 0, len(r.waiting.Reviews))
+	for _, receipt := range r.waiting.Reviews {
+		out = append(out, &IntentReviewWaitingResolver{receipt})
+	}
+	return out
+}
+
+type IntentReviewWaitingResolver struct{ receipt model.IntentPromotion }
+
+func (r *IntentReviewWaitingResolver) Token() string { return r.receipt.Evidence.Subject.Token }
+func (r *IntentReviewWaitingResolver) CohortSize() int32 {
+	return r.receipt.Evidence.Subject.CohortSize
+}
+func (r *IntentReviewWaitingResolver) RequiredApprovals() int32 {
+	return r.receipt.Evidence.Subject.RequiredApprovals
+}
+func (r *IntentReviewWaitingResolver) Approval() *IntentApprovalResolver {
+	return &IntentApprovalResolver{r.receipt}
+}
+
 type IntentActuationPolicyResolver struct{ policy model.IntentActuationPolicy }
 
 func (r *IntentActuationPolicyResolver) Enabled() bool          { return r.policy.Enabled }
