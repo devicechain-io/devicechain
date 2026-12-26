@@ -24,6 +24,7 @@ import connectors from './connectors.json';
 import dashboards from './dashboards.json';
 import deviceProfiles from './deviceProfiles.json';
 import deviceEsim from './deviceEsim.json';
+import deviceSilence from './deviceSilence.json';
 import devices from './devices.json';
 import entities from './entities.json';
 import facets from './facets.json';
@@ -71,6 +72,7 @@ export default {
   dashboards,
   deviceProfiles,
   deviceEsim,
+  deviceSilence,
   devices,
   entities,
   facets,

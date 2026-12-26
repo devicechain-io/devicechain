@@ -280,6 +280,18 @@ Abre un dispositivo con `device:read`. **Resumen** muestra su estado de conexió
 
 Al principio se muestran cuatro lecturas y hasta seis elementos de actividad reciente. Abre la pestaña correspondiente para ver más detalles. Con `alarm:read` puedes ver las alarmas activas. Con `alarm:write` también puedes elegir **Reconocer** en una alarma sin reconocer.
 
+#### ¿Por qué no informa este dispositivo? {#device-silence}
+
+Mientras un dispositivo está sin conexión o nunca ha informado, **Resumen** empieza con **¿Por qué no informa este dispositivo?** Sigue una lectura desde el dispositivo hasta el valor guardado y se detiene en el primer problema, con un enlace al lugar donde se resuelve:
+
+1. el dispositivo está habilitado;
+2. tiene una credencial válida;
+3. está conectado;
+4. no se rechazó ninguno de sus eventos desde su último informe, como máximo en las últimas 24 horas;
+5. no se descarta ninguna de sus claves de métrica.
+
+Un dispositivo conectado muestra la sección solo cuando lleva diez minutos sin informar y sus eventos se rechazan. Si la consola no puede hacer una comprobación, dice **Sin comprobar** y el motivo. Por ejemplo, un dispositivo detrás de una pasarela usa la credencial de la pasarela, y una conexión que no avisa de su final no se puede dar por perdida. Las comprobaciones de la credencial y de los eventos rechazados requieren `device:write`. Si no se encuentra ningún problema, mira del lado del dispositivo: su alimentación, su red o la dirección a la que envía.
+
 ### Básico
 
 **Básico** contiene el tipo, el ID, el nombre y la descripción del dispositivo.

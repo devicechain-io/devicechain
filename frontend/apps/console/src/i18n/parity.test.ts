@@ -149,6 +149,7 @@ describe('the shipped registries carry every namespace', () => {
     updates: () => import('@/i18n/lazy/updates'),
     tiers: () => import('@/i18n/lazy/tiers'),
     deviceEsim: () => import('@/i18n/lazy/deviceEsim'),
+    deviceSilence: () => import('@/i18n/lazy/deviceSilence'),
     alarmMaintenance: () => import('@/i18n/lazy/alarmMaintenance'),
   };
 

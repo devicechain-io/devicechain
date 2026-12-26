@@ -42,6 +42,8 @@ Si la tabla está vacía y los datos siguen sin aparecer, la plataforma no regis
 
 ## En la página de un dispositivo {#device-page}
 
+Empieza aquí si sabes qué dispositivo no informa: [¿Por qué no informa este dispositivo?](../user-guide/devices.md#device-silence), en su **Resumen**, comprueba el camino de una lectura e indica el primer problema.
+
 Cuando se rechazaron eventos de un dispositivo en las últimas 24 horas, su página de detalle lo indica, con un enlace a los motivos de ese dispositivo.
 
 ## Desde la línea de comandos {#cli}

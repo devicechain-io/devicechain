@@ -42,6 +42,8 @@ If the table is empty and the data is still missing, the platform recorded no re
 
 ## On a device's page {#device-page}
 
+Start here when you know which device is quiet: [Why is this device silent?](../user-guide/devices.md#device-silence) on its **Overview** checks the path of a reading and names the first problem.
+
 When events from a device were rejected in the last 24 hours, its detail page says so, with a link to the reasons for that device.
 
 ## From the command line {#cli}

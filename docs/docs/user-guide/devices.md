@@ -256,6 +256,18 @@ Open a device with `device:read`. **Overview** shows its connection state, lates
 
 The summary starts with four readings and shows up to six recent activity items. Open the corresponding tab for more detail. With `alarm:read` you can see the active alarms. With `alarm:write` you can also choose **Acknowledge** on an unacknowledged alarm.
 
+#### Why is this device silent? {#device-silence}
+
+While a device is offline or has never reported, **Overview** starts with **Why is this device silent?** It follows a reading from the device to the stored value and stops at the first problem, with a link to the place that solves it:
+
+1. the device is enabled;
+2. it has a valid credential;
+3. it is connected;
+4. none of its events was rejected since its last report, in the last 24 hours at most;
+5. none of its metric keys is discarded.
+
+A connected device shows the section only when it has reported nothing for ten minutes and its events are rejected. A check the console cannot make says **Not checked** and why. A device behind a gateway uses the gateway's credential, for example, and a connection that does not signal its end cannot be called lost. The checks of the credential and of rejected events need `device:write`. When no problem is found, look on the device's side: its power, its network or the address it sends to.
+
 ### Basic
 
 **Basic** holds the device's type, ID, name and description.

@@ -58,6 +58,7 @@ import { mayWrite } from '@/lib/scope';
 import { useUpdateAccess } from '@/lib/updateAuthority';
 import { EntityAttributesPanel } from '@/components/EntityAttributesPanel';
 import { Detail, DetailList } from '@/components/ui/detail-list';
+import { DeviceSilence } from './DeviceSilence';
 import { DeviceOverviewHeader, getOverviewAssignments } from './DeviceOverviewHeader';
 import { OVERVIEW_REFRESH_MS, useOverviewQuery } from './device-overview-data';
 import { recordName, quotedRecord } from '@/lib/record-name';
@@ -230,6 +231,7 @@ export default function DeviceDetailPage() {
           )}
         </TabsList>
         <TabsContent value="overview">
+          {presence.data && <DeviceSilence key={device.token} device={device} state={presence.data.value} dropped={dropped} openTab={openTab} />}
           <Suspense fallback={<LoadingState description={t('overviewLoading')} />}>
             <DeviceOverview key={device.token} token={device.token} areas={assignments.data?.value.areas ?? []}
               canReadUpdates={canReadUpdates} openTab={openTab} />
