@@ -125,7 +125,7 @@ servicio de agentes (`ServiceAccountCreateRequest.agent`) y los permisos de sus 
 `approveAgentProposal`, `rejectAgentProposal`, `agentProposals` y `agentProposal` de command-delivery
 (consulta [Acciones de agentes](../concepts/mcp.md#agent-actions)); promoción: **previsto para v2.1, después de que las aprobaciones pasen a un modelo común de aprobación**.
 Cuando están habilitadas, MCP ofrece las herramientas de propuesta en vista previa `propose_alarm_action`
-y `propose_command` (que llama a `proposeCommand`), además de `get_proposal` y `list_my_proposals` para leer propuestas.
+`propose_command` (que llama a `proposeCommand`) y `propose_bulk_change` (que llama a `proposeBulkChange`), además de `get_proposal` y `list_my_proposals` para leer propuestas.
 Su condición de promoción es **previsto para v2.1, después de que las aprobaciones pasen a un modelo común de aprobación**.
 Las personas aprueban en la consola; MCP no ofrece herramientas de aprobación, rechazo ni ejecución.
 Las herramientas MCP de lectura ordinarias siguen en el catálogo no cubierto anterior.
@@ -135,7 +135,7 @@ En **v2.1** las [vistas](../concepts/mcp.md#views) de MCP se incorporan al nivel
 `window`, `units` y `unitsUnavailable` de esa herramienta; y la herramienta `get_device_status` con su
 recurso `ui://devicechain/device-status`; y `ui://devicechain/proposal-review` con los campos de resultado
 `submit` y `reviewUrl` de las herramientas de propuesta, y su argumento `expectedDigest` con los campos de entrada GraphQL
-del mismo nombre en `AgentAlarmProposalInput` y `AgentCommandProposalInput`. Promoción: la regla predeterminada de dos versiones menores.
+del mismo nombre en `AgentAlarmProposalInput`, `AgentCommandProposalInput` y `AgentBulkChangeProposalInput`. Promoción: la regla predeterminada de dos versiones menores.
 
 La revisión de automatizaciones: `automationReviewPolicy`, `automationReviewBreakGlass`,
 `automationReview`, `automationReviews`, `setAutomationReviewPolicy`,

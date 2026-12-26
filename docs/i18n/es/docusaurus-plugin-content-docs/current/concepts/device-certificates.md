@@ -67,7 +67,7 @@ Un certificado puede encadenar con las anclas de más de un perfil. Gana el perf
 
 El registro en la primera conexión **crea** dispositivos con la estrategia `ALLOW_NEW`. Con `ALLOW_NEW`, cualquier certificado que emita la CA del ancla, con un nombre común que ningún dispositivo haya usado, registra un dispositivo nuevo, hasta el `maxDevices` del perfil. Si eso es demasiado abierto, ancla en el intermedio más estrecho, fija un tope y deshabilita el ancla ante un compromiso. Todavía no se pueden adoptar dispositivos creados y reservados de antemano.
 
-Un operador puede habilitar la renovación en el mismo dispositivo en un perfil de aprovisionamiento por certificado. El nuevo certificado debe conservar el nombre común y la clave pública del dispositivo y encadenarse a la misma ancla. Consulta [cómo renovar](../guides/device-x509.md#renewal).
+Un operador puede habilitar la renovación en el mismo dispositivo en un perfil de aprovisionamiento por certificado. El nuevo certificado debe conservar el nombre común y la clave pública del dispositivo y encadenarse a la misma ancla. Consulta [cómo renovar](../guides/device-x509.md#renewal). Otro ajuste permite que una renovación traiga una clave nueva, si la clave actual del dispositivo la ha firmado; consulta [renovar con una clave nueva](../guides/device-x509.md#renewal-new-key).
 
 Si se compromete una clave privada, revoca su certificado más antiguo en el historial de renovaciones. Esto revoca todas las credenciales fijadas de esa cadena de renovaciones que comparten la clave, incluidas las que ya se usaron. Emite un certificado con una clave nueva y fíjalo manualmente.
 

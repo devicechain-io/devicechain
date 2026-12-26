@@ -18,6 +18,7 @@
 // issue only when the caller is not scoped.
 import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/device-management';
+import { refusedAsUnserved, unservedField } from './rolling-upgrade';
 import type {
   ProvisioningProfileByTokenQuery,
   ProvisioningProfilesQuery,
@@ -134,6 +135,25 @@ const PROFILE_BY_TOKEN = graphql(`
 export async function getProvisioningProfile(token: string): Promise<ProvisioningProfileDetail | null> {
   const data = await gql('device-management', PROFILE_BY_TOKEN, { tokens: [token] });
   return data.provisioningProfilesByToken[0] ?? null;
+}
+
+const RENEWAL_KEY_CHANGE = graphql(`
+  query ProvisioningProfileRenewalKeyChange($tokens: [String!]!) {
+    provisioningProfilesByToken(tokens: $tokens) {
+      x509RenewalKeyChange
+    }
+  }
+`);
+
+/** Whether a renewal may bring a new key; null when the server that answered does not have the setting. */
+export async function getRenewalKeyChange(token: string): Promise<boolean | null> {
+  try {
+    const data = await gql('device-management', RENEWAL_KEY_CHANGE, { tokens: [token] });
+    return data.provisioningProfilesByToken?.[0]?.x509RenewalKeyChange ?? null;
+  } catch (err) {
+    if (refusedAsUnserved(err, [unservedField('ProvisioningProfile', 'x509RenewalKeyChange')])) return null;
+    throw err;
+  }
 }
 
 const SET_RENEWAL = graphql(`

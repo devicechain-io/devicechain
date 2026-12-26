@@ -533,6 +533,7 @@ func TestClaimsV20CDReadinessNamesTheGuard(t *testing.T) {
 	read := func() (controljournal.ReadinessEvidence, error) {
 		// A new journal carries no spacing from the previous read.
 		api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+		closeJournalAtCleanup(t, api.ControlJournal)
 		return api.ControlReadiness(ctx, "acme")
 	}
 	for _, tc := range []struct{ plant, restore, want string }{

@@ -185,7 +185,7 @@ describe('dashboard settings during a rolling upgrade', () => {
 
   it.each(['current', 'previous'] as const)('saves an explicit clear against the %s release SDL', async (release) => {
     const dashboardSDL = release === 'current' ? sdl('dashboard-management') : readFileSync(resolve(process.cwd(),
-      '../../../backend/core/graphql/testdata/previous-release/dashboard-management/schema.graphql'), 'utf8');
+      '../../../backend/core/graphql/testdata/v1.18/dashboard-management/schema.graphql'), 'utf8');
     serve({ 'dashboard-management': buildASTSchema(parse(dashboardSDL)) });
 
     await expect(updateDashboard('board', { ...input, clearSettings: ['CANVAS_DEPTH', 'BROADCAST'] }))

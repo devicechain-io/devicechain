@@ -44,12 +44,18 @@ ALTER TABLE ONLY fleet.provider_adoptions
  ADD CONSTRAINT provider_adoptions_instance_key UNIQUE (instance_id);
 ALTER TABLE ONLY fleet.provider_adoptions
  ADD CONSTRAINT provider_adoptions_pkey PRIMARY KEY (plan_digest);
+ALTER TABLE ONLY fleet.provider_bootstraps
+ ADD CONSTRAINT provider_bootstraps_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY fleet.provider_browser_states
+ ADD CONSTRAINT provider_browser_states_pkey PRIMARY KEY (flow_id);
 ALTER TABLE ONLY fleet.provider_clusters
  ADD CONSTRAINT provider_clusters_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY fleet.provider_clusters
  ADD CONSTRAINT provider_clusters_project_id_fkey FOREIGN KEY (project_id) REFERENCES fleet.provider_projects(id);
 ALTER TABLE ONLY fleet.provider_clusters
  ADD CONSTRAINT provider_clusters_project_id_id_key UNIQUE (project_id, id);
+ALTER TABLE ONLY fleet.provider_grant_actions
+ ADD CONSTRAINT provider_grant_actions_pkey PRIMARY KEY (request);
 ALTER TABLE ONLY fleet.provider_instance_operation_approvals
  ADD CONSTRAINT fk_provider_instance_operation_approvals_operation FOREIGN KEY (operation_id) REFERENCES fleet.provider_instance_operations(id);
 ALTER TABLE ONLY fleet.provider_instance_operation_approvals
@@ -90,6 +96,8 @@ ALTER TABLE ONLY fleet.provider_project_grants
  ADD CONSTRAINT provider_project_grants_project_id_fkey FOREIGN KEY (project_id) REFERENCES fleet.provider_projects(id);
 ALTER TABLE ONLY fleet.provider_projects
  ADD CONSTRAINT provider_projects_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY fleet.provider_quarantines
+ ADD CONSTRAINT provider_quarantines_pkey PRIMARY KEY (project_id, issuer, subject, incarnation, permission);
 ALTER TABLE ONLY fleet.purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
 ALTER TABLE ONLY fleet.runs
@@ -470,6 +478,24 @@ CREATE TABLE fleet.provider_adoptions (
  actor_sid text NOT NULL,
  accepted_at timestamp with time zone NOT NULL
 );
+CREATE TABLE fleet.provider_bootstraps (
+ id text NOT NULL,
+ binding text NOT NULL,
+ subject text NOT NULL,
+ incarnation text NOT NULL,
+ operator text NOT NULL,
+ created_at timestamp with time zone NOT NULL
+);
+CREATE TABLE fleet.provider_browser_states (
+ flow_id text NOT NULL,
+ tenant_id character varying,
+ issuer_kind text NOT NULL,
+ subject text,
+ expires_at timestamp with time zone NOT NULL,
+ retain_till timestamp with time zone NOT NULL,
+ ended_at timestamp with time zone,
+ CONSTRAINT browser_instance_v1 CHECK ((tenant_id IS NULL))
+);
 CREATE TABLE fleet.provider_clusters (
  id text NOT NULL,
  project_id text NOT NULL,
@@ -479,6 +505,17 @@ CREATE TABLE fleet.provider_clusters (
  connected boolean DEFAULT false NOT NULL,
  checked_at timestamp with time zone,
  adoption_lock boolean GENERATED ALWAYS AS (true) STORED
+);
+CREATE TABLE fleet.provider_grant_actions (
+ request text NOT NULL,
+ operator text NOT NULL,
+ operation text NOT NULL,
+ project_id text NOT NULL,
+ issuer text NOT NULL,
+ subject text NOT NULL,
+ incarnation text NOT NULL,
+ permission text NOT NULL,
+ created_at timestamp with time zone NOT NULL
 );
 CREATE TABLE fleet.provider_instance_operation_approvals (
  operation_id text NOT NULL,
@@ -590,6 +627,13 @@ CREATE TABLE fleet.provider_project_grants (
 );
 CREATE TABLE fleet.provider_projects (
  id text NOT NULL
+);
+CREATE TABLE fleet.provider_quarantines (
+ project_id text NOT NULL,
+ issuer text NOT NULL,
+ subject text NOT NULL,
+ incarnation text NOT NULL,
+ permission text NOT NULL
 );
 CREATE TABLE fleet.purged_tenants (
  token character varying(128) NOT NULL,

@@ -149,181 +149,21 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "gqlWithSchedule",
 		Why:    rolloutScheduleSkew,
 	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceReplacementOperation": {
-		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
-		Symbol: "getDeviceReplacementOperation",
-		Why:    "An older pod refuses the whole document because it does not serve deviceReplacementOperation. getDeviceReplacementOperation recognises that refusal and reads as no unfinished swap until the upgrade completes.",
+	"frontend/apps/console/src/gql/device-management/graphql.ts#ProvisioningProfileRenewalKeyChange": {
+		Probe:  "frontend/apps/console/src/lib/api/provisioning.ts",
+		Symbol: "getRenewalKeyChange",
+		Why:    "An older pod refuses the whole document because it does not serve x509RenewalKeyChange. getRenewalKeyChange recognises that refusal and answers null, and the form then does not offer the setting; the profile itself is read by its own query.",
 	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#ResumeDeviceReplacement": {
-		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
-		Symbol: "resumeDeviceReplacement",
-		Why:    "An older pod refuses the whole document because it does not serve resumeDeviceReplacement. resumeDeviceReplacement recognises that refusal and reports that the service is still upgrading; nothing runs on the old pod, so a retry after the upgrade resumes the swap once.",
-	},
-	"frontend/apps/console/src/gql/command-delivery/graphql.ts#CommandReissueDetails": {
-		Probe:  "frontend/apps/console/src/lib/api/command-delivery.ts",
-		Symbol: "REISSUE_UNSERVED",
-		Why:    "An older pod refuses the whole document because it does not serve canReissue or reissuedFromId. getCommandReissueDetails recognises exactly that refusal and returns no details, so the history and deep links (which use their own queries) work as before and no reissue action or original-command link is offered until the upgrade completes. Any other failure is rethrown.",
-	},
-	"frontend/apps/console/src/gql/command-delivery/graphql.ts#ReissueCommand": {
-		Probe:  "frontend/apps/console/src/lib/api/command-delivery.ts",
-		Symbol: "REISSUE_UNSERVED",
-		Why:    "An older pod does not serve reissueCommand. The only sender is the reissue dialog, which is rendered only when the details query answers canReissue true, a field an older pod cannot answer, so the mutation is never sent to a pod that lacks it.",
-	},
-	"frontend/apps/console/src/gql/command-delivery/graphql.ts#CreateCommand": {
-		Probe:          "frontend/apps/console/src/lib/api/command-delivery.ts",
-		Symbol:         "createCommand",
-		Why:            "CommandCreateRequest gained the optional sourceUnit and CommandCauseInput the optional triggeredAt, which only a platform service sends; the console never sets either, so an older pod is never sent them and this document is refused by the check only because the input types grew fields.",
-		OnlyInputField: "CommandCauseInput.triggeredAt CommandCreateRequest.sourceUnit",
-	},
-	"frontend/packages/dashboards/src/internal/command-doc.ts#DashboardCreateCommand": {
-		Probe:          "frontend/packages/dashboards/src/internal/command-doc.ts",
-		Symbol:         "CREATE_COMMAND",
-		Why:            "CommandCreateRequest gained the optional sourceUnit and CommandCauseInput the optional triggeredAt, which only a platform service sends; the console never sets either, so an older pod is never sent them and this document is refused by the check only because the input types grew fields.",
-		OnlyInputField: "CommandCauseInput.triggeredAt CommandCreateRequest.sourceUnit",
-	},
-	"frontend/packages/dashboards/src/queries.ts#DashboardTypeDevices": {
-		Probe:          "frontend/packages/dashboards/src/queries.ts",
-		Symbol:         "TYPE_DEVICES",
-		Why:            "DeviceSearchCriteria gained optional eSIM filters. readFleetPage (resolver.ts) sends only pageNumber, pageSize and deviceType, which the previous release serves, so an older pod is never sent them and this document is refused by the check only because the input type grew fields.",
-		OnlyInputField: "DeviceSearchCriteria.hasEsim DeviceSearchCriteria.esimProvider DeviceSearchCriteria.eid DeviceSearchCriteria.iccid",
-	},
-	"frontend/apps/dashboard/src/queries.ts#IdentityMembershipNames": {
-		Probe:  "frontend/apps/dashboard/src/queries.ts",
-		Symbol: "readMembershipNames",
-		Why:    "An older pod refuses the whole document because it does not serve tenantName. The names are read by this one query, apart from sign-in, and readMembershipNames catches any failure and returns no names, so the tenant chooser shows IDs until the upgrade completes. The sign-in, MFA and SSO documents do not select the field.",
-	},
-	"frontend/apps/console/src/gql/user-management/graphql.ts#IdentityMembershipNames": {
-		Probe:  "frontend/apps/console/src/lib/api/user-management.ts",
-		Symbol: "getIdentityMembershipNames",
-		Why:    "An older pod refuses the whole document because it does not serve tenantName. The names are read by this one query, apart from sign-in, and getIdentityMembershipNames catches any failure and returns no names, so every tenant list shows IDs until the upgrade completes. Sign-in, MFA, SSO and invitation documents do not select the field.",
-	},
-	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#BulkChangeOTALines": {
-		Probe:  "frontend/apps/console/src/lib/api/bulk-changes.ts",
-		Symbol: "OTA_UNSERVED_REFUSALS",
-		Why:    "Only a firmware rollout, offered when the server reports protocol 4, sends the OTA line references. An older pod refuses the document before running it, and the console answers OtaBulkChangeUnavailable so the operator retries after the upgrade; no rollout is shown from nothing.",
-	},
-	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#PlanOTABulkChange": {
-		Probe:  "frontend/apps/console/src/lib/api/bulk-changes.ts",
-		Symbol: "OTA_UNSERVED_REFUSALS",
-		Why:    "Only a firmware rollout names otaContract. An older pod refuses the plan before running it, and the console answers OtaBulkChangeUnavailable so nothing is created from a plan the pod could not make.",
-	},
-	"frontend/apps/console/src/gql/dashboard-management/graphql.ts#UpdateDashboardWithClearSettings": {
-		Probe:  "frontend/apps/console/src/lib/api/dashboards.ts",
-		Symbol: "CLEAR_SETTINGS_UNSERVED",
-		Why:    "An older pod refuses the clearSettings argument or DashboardSetting type before execution. The console retries the same versioned definition replacement using UpdateDashboard, which already permits the requested removal on that release.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#Devices": {
-		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
-		Symbol: "listDevices",
-		Why:    "Unfiltered lists omit the new criteria. An older pod's refusal of an applied eSIM filter leaves the selected filters in place and tells the caller to clear them or retry. The export cannot silently broaden the criteria.",
-	},
-	"frontend/apps/console/src/gql/device-state/graphql.ts#DeviceStateCount": {
-		Probe:  "frontend/apps/console/src/lib/api/device-state.ts",
-		Symbol: "countDeviceStates",
-		Why:    "The count names only pageNumber, pageSize and active, which every pod serves; it never sends presenceSource. The document shares the criteria type the new argument was added to, which is all the gate sees.",
-	},
-	"frontend/apps/console/src/gql/device-state/graphql.ts#DeviceStatesPage": {
-		Probe:  "frontend/apps/console/src/lib/api/device-state.ts",
-		Symbol: "PRESENCE_SOURCE_REFUSAL",
-		Why:    "Only the Disconnected filter names presenceSource; Online and Offline send the older criteria and work against any pod. An older pod's refusal of that one input field becomes PresenceFilterUnavailable, and the list tells the user to retry once the upgrade completes rather than showing an unfiltered list.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceESIM": {
-		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
-		Symbol: "DEVICE_ESIM_REFUSALS",
-		Why:    "The standalone inventory read recognises the old schema's missing Device.esim field. The base device read still works and the eSIM tab stays hidden.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceReplacements": {
-		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
-		Symbol: "GUARANTEE_REFUSALS",
-		Why:    "An older pod refuses the whole document because it does not record guarantee, confirmationReason or openUpdates. listDeviceReplacements recognises exactly that refusal and reads the same page with DeviceReplacementsPrevious, whose rows show as not recorded.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#ReplaceDevicePrevious": {
-		Probe:          "frontend/apps/console/src/lib/api/replacements.ts",
-		Symbol:         "ReplaceDeviceRequest",
-		Why:            "DeviceReplaceRequest gained the optional confirmation, which the console sends only after it showed the refusal of a server that asks for one. An older pod asks for none, and refuses the whole request if it is sent one, so nothing is replaced without the confirmation.",
-		OnlyInputField: "DeviceReplaceRequest.confirmation",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#ReplaceDevice": {
-		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
-		Symbol: "REPLACE_DEVICE_REFUSALS",
-		Why:    "An older pod refuses the new sessionsEnded field before running anything, so the console resends the previous shape. That pod failed the whole mutation when sessions could not be ended, so its result means they were.",
+	"frontend/apps/console/src/gql/device-management/graphql.ts#SetProvisioningProfileRenewal": {
+		Probe:          "frontend/apps/console/src/lib/api/provisioning.ts",
+		Symbol:         "getRenewalKeyChange",
+		Why:            "X509RenewalPolicyInput gained the optional allowKeyChange. The form sends it only after getRenewalKeyChange has read the setting, and only when it was changed; an older pod that still gets it refuses the save and changes nothing.",
+		OnlyInputField: "X509RenewalPolicyInput.allowKeyChange",
 	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#EdgeAgents": {
 		Probe:  "frontend/apps/console/src/lib/api/edge-agents.ts",
 		Symbol: "listEdgeAgents",
 		Why:    "An older pod refuses the whole document because it does not serve edgeAgents. listEdgeAgents recognises that refusal and answers null, and the page says the platform is still being upgraded and asks again every 30 seconds.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#SeedDeviceEsim": {
-		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
-		Symbol: "SEED_ESIM_REFUSALS",
-		Why:    "The action is shown after a successful inventory read. A write may still reach an older pod, so an unserved mutation is reported as unavailable.",
-	},
-	"frontend/packages/dashboards/src/queries.ts#DashboardListDevices": {
-		Probe:  "frontend/packages/dashboards/src/queries.ts",
-		Symbol: "LIST_DEVICES",
-		Why:    esimFilterSkew,
-	},
-	"frontend/packages/dashboards/src/inventory.ts#DashboardInventoryDevices": {
-		Probe:  "frontend/packages/dashboards/src/inventory.ts",
-		Symbol: "INVENTORY_DEVICES",
-		Why:    esimFilterSkew,
-	},
-	"frontend/packages/dashboards/src/internal/fleet-latest-doc.ts#DashboardFleetLatestMeasurement": {
-		Probe:  "frontend/packages/dashboards/src/fleet-latest.ts",
-		Symbol: "fleetRefusalCode",
-		Why:    "Older Device State pods lack the query and its target input type. The reader recognises these validation errors or a schema negotiation refusal and the card shows an unsupported status without retrying or displaying a number.",
-	},
-	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarms": {
-		Probe:  "frontend/packages/dashboards/src/internal/alarm-read.ts",
-		Symbol: "refusesDisplayFields",
-		Why:    "DashboardAlarms asks for alarmName, lastValueMetricKey, unit and originatorName. On an older pod's refusal of exactly those fields, readAlarmPage sends DashboardAlarmsBase (the same page without them) and remembers; the widgets then show the alarm key, the device token and a bare number.",
-	},
-	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmCycles": {
-		Probe:  "frontend/packages/dashboards/src/internal/incident-reads.ts",
-		Symbol: "ALARM_CURSOR_REFUSAL",
-		Why:    "When a pod refuses after, endCursor or hasMore, readAlarmCycles restarts at the first offset page. The alarm reader separately handles older pods that lack the display fields.",
-	},
-	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmCyclesBase": {
-		Probe:  "frontend/packages/dashboards/src/internal/incident-reads.ts",
-		Symbol: "ALARM_CURSOR_REFUSAL",
-		Why:    "The cursor read without display fields uses the same offset restart when an older pod refuses after, endCursor or hasMore.",
-	},
-	"frontend/packages/dashboards/src/internal/incident-reads.ts#DashboardPresenceCursor": {
-		Probe:  "frontend/packages/dashboards/src/internal/incident-reads.ts",
-		Symbol: "PRESENCE_CURSOR_REFUSAL",
-		Why:    "When a pod refuses after, endCursor or hasMore, readPresenceTransitions restarts at the first offset page.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#AlarmNames": {
-		Probe:  "frontend/apps/console/src/lib/api/alarms.ts",
-		Symbol: "ALARM_NAME_REFUSALS",
-		Why:    "readAlarmNames asks for alarmName and originatorName through the shared SchemaFallback and refusedAsUnserved; on an older pod's refusal of exactly those fields it answers with no names and remembers, so the Alarms page and the device tab show the alarm key and the device token",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#AlarmsNamed": {
-		Probe:  "frontend/apps/console/src/lib/api/alarms.ts",
-		Symbol: "ALARM_NAME_REFUSALS",
-		Why:    "listAlarmsWithNames asks for alarmName and originatorName, and on an older pod's refusal of exactly those fields repeats the read as Alarms and remembers; the home page then shows the alarm key and the device token",
-	},
-	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#BulkChange": {
-		Probe:  "frontend/apps/console/src/lib/api/bulk-changes.ts",
-		Symbol: "RETRY_DIAGNOSTICS_REFUSALS",
-		Why:    "getBulkChange asks for lastErrorAt and progress.retrying, and on an older pod's refusal of exactly those fields sends BulkChangeWithoutRetryDiagnostics; the page then shows the error unlabelled",
-	},
-	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#BulkChangeLines": {
-		Probe:  "frontend/apps/console/src/lib/api/bulk-changes.ts",
-		Symbol: "LINE_ERROR_TIME_REFUSALS",
-		Why:    "listBulkChangeLines asks for each line's lastErrorAt, and on an older pod's refusal of exactly that field sends BulkChangeLinesWithoutErrorTime; the lines then show no error time",
-	},
-	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#PlanBulkChange": {
-		Probe:          "frontend/apps/console/src/lib/api/bulk-changes.ts",
-		Symbol:         "planBulkChange",
-		Why:            otaAssignSkew,
-		OnlyInputField: "BulkChangeCreateRequest.otaAssign",
-	},
-	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#CreateBulkChange": {
-		Probe:          "frontend/apps/console/src/lib/api/bulk-changes.ts",
-		Symbol:         "createBulkChange",
-		Why:            otaAssignSkew,
-		OnlyInputField: "BulkChangeCreateRequest.otaAssign",
 	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#AgentProposals": {
 		Probe:  "frontend/apps/console/src/lib/api/agent-proposals.ts",
@@ -341,11 +181,7 @@ func undefinedInputFields(fields string) []string {
 	return out
 }
 
-const otaAssignSkew = "The console's only caller (routes/bulk-changes/StartChange.tsx) builds config.set requests and never sends otaAssign, so its request also works on older device-management pods. The document shares the request input type the new field was added to, which is all the gate sees."
-
 const rolloutScheduleSkew = "gqlWithSchedule (lib/api/rollout-schedule-support.ts) recognises an older pod's refusal of the start time and maintenance window fields, which executed nothing, and sends the same operation without them: the pages then show no schedule. A new rollout that has a schedule is still refused by that pod, because its request carries input fields the pod does not define, so none is created without its window."
-
-const esimFilterSkew = "The shipped caller builds criteria without the new eSIM filters, so its request also works on older device-management pods."
 
 // skewSchemas are the served schemas of one release, keyed "<area>/<file>" (the file's
 // base name under backend/services/<area>/graphql).
@@ -719,43 +555,6 @@ enum Kind { A B }
 	// The enum half of a grown input, on its own.
 	if got := grownInputs(saveDoc.text, cur["area/schema.graphql"].inner.AST(), prev["area/schema.graphql"].inner.AST()); !strings.Contains(strings.Join(got, ";"), "enum value Kind.B is not defined") {
 		t.Fatalf("a grown enum was not reported: %v", got)
-	}
-}
-
-func TestOTAAssignExemptionsRejectOtherSkew(t *testing.T) {
-	const file = "frontend/apps/console/src/gql/bulk-changes/graphql.ts"
-	const key = "device-management/schema.graphql"
-	const old = `schema { query: Query mutation: Mutation }
-type Query { planBulkChange(request: BulkChangeCreateRequest!): Plan }
-type Mutation { createBulkChange(request: BulkChangeCreateRequest!): Plan }
-type Plan { token: String }
-input BulkChangeCreateRequest { token: String! }`
-	prev := skewSchemas{key: MustParseSchema(old, nil)}
-	for _, op := range []string{"PlanBulkChange", "CreateBulkChange"} {
-		verb, field := "query", "planBulkChange"
-		if op == "CreateBulkChange" {
-			verb, field = "mutation", "createBulkChange"
-		}
-		d := skewDocument{file: file, op: op, targets: []string{key}}
-		e := previousReleaseExemptions[d.key()]
-		for _, tc := range []struct{ extra, selection, want string }{
-			{"", "token", ""},
-			{"other: String", "token", "BulkChangeCreateRequest.other"},
-			{"", "token added", `Cannot query field "added"`},
-		} {
-			sdl := strings.Replace(old, "token: String!", "token: String! otaAssign: String "+tc.extra, 1)
-			cur := skewSchemas{key: MustParseSchema(strings.Replace(sdl, "type Plan {", "type Plan { added: String", 1), nil)}
-			d.text = fmt.Sprintf("%s %s($request: BulkChangeCreateRequest!) { %s(request: $request) { %s } }", verb, op, field, tc.selection)
-			failures, n := judgeSkew([]skewDocument{d}, cur, prev, map[string]previousReleaseExemption{d.key(): e},
-				func(string) ([]byte, error) { return []byte(field + " " + op), nil })
-			if tc.want == "" {
-				if n != 1 || len(failures) != 0 {
-					t.Errorf("%s: otaAssign alone should be exempt: %v", op, failures)
-				}
-			} else if n != 0 || !strings.Contains(strings.Join(failures, "\n"), tc.want) {
-				t.Errorf("%s: expected refusal for %s, got %v (%d exempted)", op, tc.want, failures, n)
-			}
-		}
 	}
 }
 
