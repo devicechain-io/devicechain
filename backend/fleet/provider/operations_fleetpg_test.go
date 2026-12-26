@@ -106,6 +106,27 @@ func (f operationFixture) approved(t *testing.T) Operation {
 	return f.do(t, http.MethodGet, "/operations/"+op.ID, nil, http.StatusOK)
 }
 
+// Preflight and management answer from what the observer stored.
+func TestFleetPGPreflight(t *testing.T) {
+	f := newOperationFixture(t)
+	var managed Management
+	require.NoError(t, json.Unmarshal(previewRequest(t, f.h, http.MethodGet, f.base+"/management", nil, http.StatusOK), &managed))
+	require.Equal(t, ManagementActive, managed.State)
+	check := func(query string) (codes []string) {
+		var out Preflight
+		require.NoError(t, json.Unmarshal(previewRequest(t, f.h, http.MethodGet, f.base+"/preflight?"+query, nil, http.StatusOK), &out))
+		for _, p := range out.Problems {
+			codes = append(codes, p.Code)
+		}
+		require.Equal(t, len(codes) == 0, out.Ready)
+		return codes
+	}
+	require.Equal(t, []string{"DeliveryOff"}, check("action=Upgrade&release=v1.17.0"), "no observer sends changes yet")
+	require.NoError(t, f.db.Exec("UPDATE provider_clusters SET delivery_at = now()").Error)
+	require.Empty(t, check("action=Upgrade&release=v1.17.0"))
+	require.Contains(t, check("action=AreaChange&enable=mcp"), "RunnerOffline")
+}
+
 func TestFleetPGUpgradeFromTheConsole(t *testing.T) {
 	f := newOperationFixture(t)
 	ctx := t.Context()
