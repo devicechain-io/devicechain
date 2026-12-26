@@ -2350,6 +2350,17 @@ export type ApproveAgentProposalMutationVariables = Exact<{
 
 export type ApproveAgentProposalMutation = { approveAgentProposal: { token: string, state: AgentProposalState, reasons: Array<string> } };
 
+export type ApproveShownAgentProposalMutationVariables = Exact<{
+  token: string;
+  digest: string;
+  approvalsSeen?: number | null | undefined;
+  requiredSeen?: number | null | undefined;
+  valuesSeen?: string | null | undefined;
+}>;
+
+
+export type ApproveShownAgentProposalMutation = { approveAgentProposal: { token: string, state: AgentProposalState, reasons: Array<string> } };
+
 export type RejectAgentProposalMutationVariables = Exact<{
   token: string;
   note?: string | null | undefined;
@@ -2728,6 +2739,13 @@ export type GroupMembersQueryVariables = Exact<{
 
 
 export type GroupMembersQuery = { entityGroupsByToken: Array<{ token: string, members: { results: Array<{ id: string, token: string }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } }> };
+
+export type BulkChangeProposalQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type BulkChangeProposalQuery = { agentProposal: { resultRef: string | null, bulkChange: { name: string, kind: string, change: string, contractDigest: string, maxPostsPerSecond: number | null, failureThreshold: number | null, ambiguityThreshold: number | null, settleDeadlineSeconds: number, currentValues: { digest: string, changed: boolean, values: Array<{ value: string | null, valueType: string | null, deviceCount: number }> } | null } | null } };
 
 export type DeviceCredentialsQueryVariables = Exact<{
   criteria: DeviceCredentialSearchCriteria;
@@ -3918,6 +3936,21 @@ export const ApproveAgentProposalDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<ApproveAgentProposalMutation, ApproveAgentProposalMutationVariables>;
+export const ApproveShownAgentProposalDocument = new TypedDocumentString(`
+    mutation ApproveShownAgentProposal($token: String!, $digest: String!, $approvalsSeen: Int, $requiredSeen: Int, $valuesSeen: String) {
+  approveAgentProposal(
+    token: $token
+    digest: $digest
+    approvalsSeen: $approvalsSeen
+    requiredSeen: $requiredSeen
+    valuesSeen: $valuesSeen
+  ) {
+    token
+    state
+    reasons
+  }
+}
+    `) as unknown as TypedDocumentString<ApproveShownAgentProposalMutation, ApproveShownAgentProposalMutationVariables>;
 export const RejectAgentProposalDocument = new TypedDocumentString(`
     mutation RejectAgentProposal($token: String!, $note: String) {
   rejectAgentProposal(token: $token, note: $note) {
@@ -4936,6 +4969,32 @@ export const GroupMembersDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<GroupMembersQuery, GroupMembersQueryVariables>;
+export const BulkChangeProposalDocument = new TypedDocumentString(`
+    query BulkChangeProposal($token: String!) {
+  agentProposal(token: $token) {
+    resultRef
+    bulkChange {
+      name
+      kind
+      change
+      contractDigest
+      maxPostsPerSecond
+      failureThreshold
+      ambiguityThreshold
+      settleDeadlineSeconds
+      currentValues {
+        digest
+        changed
+        values {
+          value
+          valueType
+          deviceCount
+        }
+      }
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<BulkChangeProposalQuery, BulkChangeProposalQueryVariables>;
 export const DeviceCredentialsDocument = new TypedDocumentString(`
     query DeviceCredentials($criteria: DeviceCredentialSearchCriteria!) {
   deviceCredentials(criteria: $criteria) {

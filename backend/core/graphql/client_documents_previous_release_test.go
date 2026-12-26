@@ -64,6 +64,21 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "listAgentProposals",
 		Why:    "AgentProposalKind gained BULK_CHANGE, which this document could only carry as a filter. listAgentProposals refuses that filter and the inbox asks with none, so an older pod is never sent the value.",
 	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#ApproveShownAgentProposal": {
+		Probe:  "frontend/apps/console/src/lib/api/agent-proposals.ts",
+		Symbol: "SHOWN_UNSERVED",
+		Why:    "An older pod does not take what the page showed and refuses the document before it decides anything. approveDeviceProposal recognises exactly that refusal and sends ApproveAgentProposal, as the previous console does.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#BulkChangeProposal": {
+		Probe:  "frontend/apps/console/src/lib/api/change-proposals.ts",
+		Symbol: "BULK_UNSERVED",
+		Why:    "Sent only for a BULK_CHANGE proposal. An older pod refuses the document; orStillUpgrading recognises that and the page says the service is still upgrading, with no decision offered beside a missing plan.",
+	},
+	"frontend/apps/console/src/gql/user-management/graphql.ts#AgentApprovalKinds": {
+		Probe:  "frontend/apps/console/src/lib/api/agent-policy.ts",
+		Symbol: "KINDS_UNSERVED",
+		Why:    "An older pod does not serve canApproveKinds. getApprovableKinds recognises that refusal and reads as no kinds, so a bulk change or intent stays read-only until the upgrade completes; alarm approvals use their own query.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceReplacementOperation": {
 		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
 		Symbol: "getDeviceReplacementOperation",

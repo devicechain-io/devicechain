@@ -4,6 +4,27 @@ import { DocumentTypeDecoration } from '@graphql-typed-document-node/core';
 type Exact<T extends { [key: string]: unknown }> = { [K in keyof T]: T[K] };
 /** Internal type. DO NOT USE DIRECTLY. */
 export type Incremental<T> = T | { [P in keyof T]?: P extends ' $fragmentName' | '__typename' ? T[P] : never };
+/** (Preview: may change in a minor release.) A kind of action an AI agent may ask for. */
+export type AgentActionKind =
+  /** (Preview: may change in a minor release.) Acknowledge an alarm. */
+  | 'ALARM_ACK'
+  /** (Preview: may change in a minor release.) Clear an alarm. */
+  | 'ALARM_CLEAR'
+  /** (Preview: may change in a minor release.) Add a note to a device, asset or alarm. */
+  | 'ANNOTATION'
+  /** (Preview: may change in a minor release.) Create and start one bulk change over a list of devices. */
+  | 'BULK_CHANGE'
+  /** (Preview: may change in a minor release.) Send a command to several devices. */
+  | 'COMMAND_BATCH'
+  /** (Preview: may change in a minor release.) Send a command to one device. */
+  | 'COMMAND_SEND'
+  /** (Preview: may change in a minor release.) Create one intent and publish it to observe only. */
+  | 'INTENT_PUBLISH'
+  /** (Preview: may change in a minor release.) Start a firmware update rollout. */
+  | 'ROLLOUT_CREATE'
+  /** (Preview: may change in a minor release.) Change detection rules. */
+  | 'RULE_CHANGESET';
+
 /** (Preview: may change in a minor release.) How a version of the agent policy came to be published. */
 export type AgentPolicyOrigin =
   /** (Preview: may change in a minor release.) The version in force was republished with only agent actuation turned on or off. */
@@ -229,6 +250,11 @@ export type AgentApprovalAccessQueryVariables = Exact<{ [key: string]: never; }>
 
 
 export type AgentApprovalAccessQuery = { agentApprovalAccess: { instanceEnabled: boolean, canApprove: boolean } };
+
+export type AgentApprovalKindsQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type AgentApprovalKindsQuery = { agentApprovalAccess: { canApproveKinds: Array<AgentActionKind> } };
 
 export type AgentPolicyQueryVariables = Exact<{ [key: string]: never; }>;
 
@@ -681,6 +707,13 @@ export const AgentApprovalAccessDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<AgentApprovalAccessQuery, AgentApprovalAccessQueryVariables>;
+export const AgentApprovalKindsDocument = new TypedDocumentString(`
+    query AgentApprovalKinds {
+  agentApprovalAccess {
+    canApproveKinds
+  }
+}
+    `) as unknown as TypedDocumentString<AgentApprovalKindsQuery, AgentApprovalKindsQueryVariables>;
 export const AgentPolicyDocument = new TypedDocumentString(`
     query AgentPolicy {
   agentPolicy {
