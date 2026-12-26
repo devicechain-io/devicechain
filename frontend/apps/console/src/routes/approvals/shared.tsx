@@ -19,7 +19,7 @@ import type { AgentProposal } from '@/lib/api/agent-proposals';
 import { readsWithoutStanding } from '@/lib/proposal-areas';
 
 /** The kinds of proposal that change devices or the platform's configuration, as opposed to alarms and commands, with the page of what they produced (null: the Console has none). */
-const CHANGE_KINDS: Record<string, string | null> = { BULK_CHANGE: '/bulk-changes/' };
+const CHANGE_KINDS: Record<string, string | null> = { BULK_CHANGE: '/bulk-changes/', INTENT_PUBLISH: null };
 export const isChangeKind = (kind: string) => kind in CHANGE_KINDS;
 export const refusedKey = (kind: string) => kind === 'COMMAND_SEND' ? 'commandRefused' : isChangeKind(kind) ? 'changeRefused' : 'refused';
 
@@ -31,7 +31,7 @@ export function refusalReasonKey(reason: string, kind = '') {
     case 'EXECUTION_RATE_EXCEEDED': return 'executionRateExceeded';
     case 'GROUP_RESTRICTION_NOT_SUPPORTED': return 'groupRestrictionNotSupported';
     case 'DESTRUCTIVE_NEEDS_TWO_APPROVERS': return 'destructiveNeedsTwoApprovers';
-    case 'TOKEN_IN_USE': return 'tokenInUse';
+    case 'TOKEN_IN_USE': return isChangeKind(kind) ? 'changeTokenInUse' : 'tokenInUse';
     case 'ALREADY_ADMITTED': return 'alreadyAdmitted';
     case 'VALIDATION_UNAVAILABLE': return 'validationUnavailable';
     case 'INSTANCE_ACTUATION_OFF':

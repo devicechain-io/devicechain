@@ -6,9 +6,10 @@ import { useAuth } from '@/auth/AuthProvider';
 import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { COMMAND_PROPOSAL_AREA, PROPOSAL_AREAS, listAgentProposals, proposalPath, type AgentProposalPage, type ProposalArea } from '@/lib/api/agent-proposals';
+import { COMMAND_PROPOSAL_AREA, INTENT_PROPOSAL_AREA, PROPOSAL_AREAS, listAgentProposals, proposalPath, type AgentProposalPage, type ProposalArea } from '@/lib/api/agent-proposals';
 import { getAgentPolicy, setAgentActuation } from '@/lib/api/agent-policy';
 import type { AgentProposalState } from '@/gql/device-management/graphql';
+import { AREA, useAreaPresent } from '@/lib/capabilities';
 import { useQuery } from '@/lib/hooks/use-query';
 import { serverErrorCode } from '@/i18n/signInError';
 import { formatTime } from '@/lib/utils';
@@ -29,6 +30,7 @@ import { DataTable, DataTableBody, DataTableCell, DataTableHead, DataTableHeader
 import { ApprovalsGate, ProposalResult, StepUpPrompt } from './shared';
 
 const STATES: AgentProposalState[] = ['PROPOSED', 'EXECUTED', 'REJECTED', 'EXPIRED', 'REFUSED', 'CANCELLED', 'KILLED'];
+const TABS: Record<ProposalArea, string> = { 'device-management': 'alarmsTab', 'command-delivery': 'commandsTab', automation: 'intentsTab' };
 const pageSize = 25;
 const COLUMNS = ['proposer', 'kind', 'targets', 'expires', 'approvals', 'state', 'result', 'rationale'];
 const relativeExpiry = (value: string, language: string) =>
@@ -95,19 +97,20 @@ function Inbox() {
   // Open on a tab this person can READ (what they may decide does not decide what they may
   // read): Commands for a command reader without alarm:read, otherwise Alarms.
   const [area, setArea] = useState<ProposalArea>(!hasAuthority(claims, 'alarm:read') && hasAuthority(claims, 'command:read') ? COMMAND_PROPOSAL_AREA : 'device-management');
-  const [pages, setPages] = useState<Record<ProposalArea, number>>({ 'device-management': 1, 'command-delivery': 1 });
+  const intents = useAreaPresent(AREA.automation) && hasAuthority(claims, 'intent:read');
+  const [pages, setPages] = useState<Record<ProposalArea, number>>({ 'device-management': 1, 'command-delivery': 1, automation: 1 });
   const pageNumber = pages[area];
   const setPageNumber = (page: number) => setPages(current => ({ ...current, [area]: page }));
   const [version, reload] = useReload();
   // The rows are the answer to THIS filter and page only: `current`, never the sticky `data`, so a
   // failed or slow re-read can not leave another state's proposals on screen.
-  const { current: data, loading, error } = useQuery<AgentProposalPage>(() => area === 'command-delivery' ? listAgentProposals(area, { pageNumber, pageSize, state }) : listAgentProposals({ pageNumber, pageSize, state }), [area, pageNumber, state, version], [area]);
+  const { current: data, loading, error } = useQuery<AgentProposalPage>(() => area === 'device-management' ? listAgentProposals({ pageNumber, pageSize, state }) : listAgentProposals(area, { pageNumber, pageSize, state }), [area, pageNumber, state, version], [area]);
   return <PageShell title={t('title')} titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>}>
     <div className="space-y-4">
       {isAdmin && <KillSwitch onChanged={reload} />}
       <div role="tablist" aria-label={t('area')} className="flex gap-2">
-        {PROPOSAL_AREAS.map(value => <Button key={value} role="tab" aria-selected={area === value}
-          variant={area === value ? 'default' : 'outline'} onClick={() => setArea(value)}>{t(value === COMMAND_PROPOSAL_AREA ? 'commandsTab' : 'alarmsTab')}</Button>)}
+        {PROPOSAL_AREAS.filter(value => value !== INTENT_PROPOSAL_AREA || intents).map(value => <Button key={value} role="tab" aria-selected={area === value}
+          variant={area === value ? 'default' : 'outline'} onClick={() => setArea(value)}>{t(TABS[value])}</Button>)}
       </div>
       <ListFilters values={[state !== 'PROPOSED']}>
         <Combobox value={state} allowClear={false} aria-label={t('state')} options={STATES.map(value => ({ value, label: t(value) }))}
