@@ -7192,6 +7192,52 @@ type AutomationReviewPolicy {
     pendingChange: AutomationReviewPolicyChange
 }
 
+"""(Preview: may change in a minor release.) Automation changes that wait for the caller's own approval."""
+type AutomationApprovalsWaiting {
+    """(Preview: may change in a minor release.) Change reviews the caller may approve, newest first. Empty for a caller without event:read, who cannot approve one."""
+    reviews: [AutomationReviewWaiting!]!
+    """(Preview: may change in a minor release.) Changes to automation protection the caller may approve, newest first."""
+    policyChanges: [AutomationPolicyChangeWaiting!]!
+    """(Preview: may change in a minor release.) True when only the newest pending changes were looked at, so more may wait."""
+    limited: Boolean!
+}
+
+"""(Preview: may change in a minor release.) A change review that waits for the caller's approval. Read automationReview for its evidence."""
+type AutomationReviewWaiting {
+    """(Preview: may change in a minor release.) The review token."""
+    token: String!
+    """(Preview: may change in a minor release.) The profile whose draft was reviewed."""
+    profileToken: String!
+    """(Preview: may change in a minor release.) The changed rule token, when one rule was compared."""
+    ruleToken: String
+    """(Preview: may change in a minor release.) How the draft changes automation."""
+    kind: AutomationReviewKind!
+    """(Preview: may change in a minor release.) The frozen comparison outcome."""
+    outcome: AutomationReviewOutcome!
+    """(Preview: may change in a minor release.) The person who ran the review."""
+    createdBy: String!
+    """(Preview: may change in a minor release.) When the review was created, as an RFC 3339 timestamp."""
+    createdAt: String!
+    """(Preview: may change in a minor release.) How many people have approved it so far."""
+    approvals: Int!
+    """(Preview: may change in a minor release.) How many people must approve it under the profile's current protection."""
+    requiredApprovals: Int!
+}
+
+"""(Preview: may change in a minor release.) A change to automation protection that waits for the caller's approval. Read automationReviewPolicy for its settings."""
+type AutomationPolicyChangeWaiting {
+    """(Preview: may change in a minor release.) The policy change token."""
+    token: String!
+    """(Preview: may change in a minor release.) The protected profile token."""
+    profileToken: String!
+    """(Preview: may change in a minor release.) The person proposing the change."""
+    proposedBy: String!
+    """(Preview: may change in a minor release.) When proposed, as an RFC 3339 timestamp."""
+    proposedAt: String!
+    """(Preview: may change in a minor release.) When the change takes effect without a second person, as an RFC 3339 timestamp, or null when it waits for one."""
+    effectiveAt: String
+}
+
 """(Preview: may change in a minor release.) Requested automation protection settings; omitted optional fields use their defaults."""
 input AutomationReviewPolicyInput {
     """(Preview: may change in a minor release.) Whether publishing requires review."""
@@ -7775,6 +7821,9 @@ type Query {
         """(Preview: may change in a minor release.) The profile token."""
         profileToken: String!
     ): [AutomationReviewBreakGlass!]
+
+    """(Preview: may change in a minor release.) List the change reviews and protection changes that wait for the caller's own approval, across every profile. Leaves out what the caller could not approve: their own changes, reviews they already approved, and reviews the draft or the active version has moved past. Requires device:read and device:write and a person's own unscoped session."""
+    automationApprovalsWaiting: AutomationApprovalsWaiting!
 
     """(Preview: may change in a minor release.) Read frozen automation evidence. Requires device:read and event:read and an unscoped caller."""
     automationReview(
