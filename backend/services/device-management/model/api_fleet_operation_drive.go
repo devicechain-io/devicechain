@@ -123,8 +123,23 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	// An abandoned marker expires; PostgreSQL never consults the process clock.
 	db := api.RDB.DB(ctx)
 	var canary *FleetOperationLine
+	handoffUntil := time.Now().Add(fleetHandoffBudget)
+	if op.Kind == FleetKindCommandsSend && op.Dispatch == FleetDispatchRunning {
+		// Recovery below sends too, so a threshold holds it back, unless nothing is left to send.
+		reason, err := fleetThresholdReached(db, op)
+		if err != nil {
+			return res, err
+		}
+		if reason != "" {
+			if _, finish, err := fleetDriveWork(db, op); err != nil {
+				return res, err
+			} else if !finish {
+				return api.pauseDriven(ctx, res, op, reason)
+			}
+		}
+	}
 	if fleetHandedOver(op) {
-		recoverErr := api.retryFleetHandoff(ctx, op, caps, mode, res)
+		recoverErr := api.retryFleetHandoff(ctx, op, caps, mode, res, handoffUntil)
 		settleErr := api.settleFleetHandoff(ctx, op)
 		if err := errors.Join(recoverErr, settleErr); err != nil || op.Dispatch != FleetDispatchRunning {
 			return res, err
@@ -307,7 +322,7 @@ posting:
 		stillPacing()
 		halted := stop
 		mu.Unlock()
-		if halted {
+		if halted || fleetHandedOver(op) && !time.Now().Before(handoffUntil) {
 			break
 		}
 		select {
@@ -339,6 +354,11 @@ posting:
 			}
 			started := time.Now() // a duration on this process's monotonic clock, never compared with stored time
 			r, perr := api.PostFleetLine(ctx, op.ID, lineID, *lease)
+			if perr == nil && r.Outcome == FleetPostReserved && op.Kind == FleetKindCommandsSend {
+				// Nothing limits how many commands are in flight, so the reservation goes out at once
+				// under the permit it already holds. One left over is recovered by the retry above.
+				r, perr = api.sendFleetHandoff(ctx, op, lineID, time.Time{})
+			}
 			bulkMetrics.post(op.Kind, r, perr, time.Since(started))
 			if perr != nil {
 				// An undecided error is neither a refusal nor a reason to starve later lines. Keep it
