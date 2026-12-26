@@ -200,7 +200,7 @@ func newServer(gql *GraphQLClient, opts ...Option) (*mcp.Server, *Catalog) {
 	// Platform skills (skills.go): the same static catalog for every caller, served as
 	// prompts and skill:// resources from the embedded files. No downstream call.
 	registerSkills(s, platformSkills, o.skillReads)
-	registerViews(s, platformViews)
+	registerViews(s, platformViews, c.console)
 	registerProposals(s, c, t, o.actuation)
 	registerCommandProposals(s, c, t, o.actuation && o.commandProposals)
 	s.AddReceivingMiddleware(filterActionScopes(c))

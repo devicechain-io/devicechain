@@ -199,7 +199,7 @@ func (api *Api) PromoteRollout(ctx context.Context, token string, expected int, 
 			return nil, refuse(CodeRolloutStateConflict, "failed or unknown cohort outcomes require overrideFailure")
 		}
 		advanced = r.ID
-		return map[string]any{"current_cohort": expected + 1, "state": RolloutRunning, "pause_reason": ""}, nil
+		return map[string]any{"current_cohort": r.storedCohort(expected + 1), "state": RolloutRunning, "pause_reason": ""}, nil
 	})
 	if err != nil {
 		return nil, err
