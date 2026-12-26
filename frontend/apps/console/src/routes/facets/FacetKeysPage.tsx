@@ -169,7 +169,7 @@ export default function FacetKeysPage() {
       ) : error ? (
         <ErrorState description={error} onRetry={refetch} />
       ) : facets.length === 0 ? (
-        <EmptyState description={t('empty')} create={{ label: t('newFacet'), onClick: () => setCreating(true) }} />
+        <EmptyState description={t('empty')} create={canWrite ? { label: t('newFacet'), onClick: () => setCreating(true) } : undefined} />
       ) : (
         <DataTable>
           <DataTableHead>

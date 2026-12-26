@@ -33,6 +33,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { errMessage } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/components/ui/toast';
+import { recordName } from '@/lib/record-name';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useRemoveAiProvider } from './useRemoveAiProvider';
 import {
@@ -225,13 +226,15 @@ function AiProviderEditor({ loaded, kinds }: { loaded: AiProvider; kinds: string
     </div>
   );
 
+  // As saved last, not as it was when the page opened.
+  const saved = { token: loaded.token, name: baseline.name || null };
   return (
     <PageShell
-      title={loaded.name || loaded.token}
-      titleAdornment={loaded.name ? <CopyToken value={loaded.token} /> : undefined}
+      title={recordName(saved)}
+      titleAdornment={saved.name ? <CopyToken value={loaded.token} /> : undefined}
       banner="dashboard"
       action={
-        <Button variant="destructive" size="sm" onClick={() => remove(loaded, () => navigate('/admin/ai-providers'))}>
+        <Button variant="destructive" size="sm" onClick={() => remove(saved, () => navigate('/admin/ai-providers'))}>
           <Trash2 size={14} /> {t('common:delete')}
         </Button>
       }

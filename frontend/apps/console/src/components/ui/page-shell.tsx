@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { ReactNode } from 'react';
+import type { QueryState } from '@/lib/hooks/use-query';
 import { cn } from '@/lib/utils';
+import { FreshEditor, QueryBoundary } from './query-boundary';
 import { useAnnounceTitle } from './top-bar';
 
 export interface PageShellProps {
@@ -38,6 +40,11 @@ export interface PageShellProps {
   fullBleed?: boolean;
   /** Additional classes on the body container */
   bodyClassName?: string;
+  /**
+   * The read of the record this page edits. When refreshing it fails, the page says so with Retry,
+   * and neither the header's actions nor the form can be used until it is read again.
+   */
+  query?: QueryState<unknown>;
   children: ReactNode;
 }
 
@@ -52,6 +59,7 @@ export function PageShell({
   filters,
   fullBleed = false,
   bodyClassName,
+  query,
   children,
 }: PageShellProps) {
   const hasHeader = header || title;
@@ -113,7 +121,7 @@ export function PageShell({
                 </div>
                 {action && (
                   <div className="flex max-w-full flex-wrap items-center gap-2 [&>div]:max-w-full [&>div]:flex-wrap [&>div>button.w-full]:w-auto">
-                    {action}
+                    {query ? <FreshEditor query={query}>{action}</FreshEditor> : action}
                   </div>
                 )}
               </div>
@@ -137,7 +145,7 @@ export function PageShell({
         ) : (
           <div className={cn('mx-auto p-4 max-sm:w-full sm:p-6', bodyClassName)}>
             {filters && <div className="mb-4 flex flex-wrap items-center gap-2">{filters}</div>}
-            {children}
+            {query ? <QueryBoundary query={query}><FreshEditor query={query}>{children}</FreshEditor></QueryBoundary> : children}
           </div>
         )}
       </div>

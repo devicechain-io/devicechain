@@ -55,6 +55,10 @@ describe('autoMap', () => {
     expect(autoMap(['ID', 'Name', 'Typ', 'Typ-ID'], 'NONE')).toEqual(wanted);
   });
 
+  it('prefers the token columns to ID columns of another system', () => {
+    expect(autoMap(['ID', 'Token', 'Type ID', 'DeviceTypeToken'], 'NONE')).toEqual({ token: 1, deviceTypeToken: 3 });
+  });
+
   it('only maps credential columns in factory-credentials mode', () => {
     const header = ['token', 'credentialType', 'credentialId', 'credentialValue'];
     expect(autoMap(header, 'NONE')).toEqual({ token: 0 });

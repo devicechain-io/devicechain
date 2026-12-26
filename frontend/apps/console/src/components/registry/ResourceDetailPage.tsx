@@ -12,7 +12,7 @@ import { SectionPanel } from '@/components/ui/section-panel';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { TypeCapsule } from '@/components/TypeCapsule';
 import { Button } from '@/components/ui/button';
-import { QueryBoundary } from '@/components/ui/query-boundary';
+import { FreshEditor, QueryBoundary } from '@/components/ui/query-boundary';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useQuery } from '@/lib/hooks/use-query';
@@ -84,12 +84,14 @@ function ResourceDetail<T>({ resource }: { resource: RegistryResource<T> }) {
   };
 
   const form = (
-    <SectionPanel>
-      {resource.renderForm(item, (m) => {
-        toast(m);
-        reload();
-      })}
-    </SectionPanel>
+    <FreshEditor query={query}>
+      <SectionPanel>
+        {resource.renderForm(item, (m) => {
+          toast(m);
+          reload();
+        })}
+      </SectionPanel>
+    </FreshEditor>
   );
   // Detail tabs beside "Basic": the N-tab list wins (device profiles), else the
   // legacy single labelled extra (a group's Members, a type's Appearance).

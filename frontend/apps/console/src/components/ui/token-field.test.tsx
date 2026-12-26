@@ -141,6 +141,30 @@ describe('following the name', () => {
   });
   const taken = async (id: string) => !['pump-4', 'pump-4-2'].includes(id);
 
+  it('never replaces a typed ID, also when it equals the suggestion', async () => {
+    const view = render(<Form name="Pump 4" checkAvailability={taken} />);
+    await shows(/^pump-4$/);
+    fireEvent.change(field(), { target: { value: 'mine' } });
+    fireEvent.change(field(), { target: { value: 'pump-4' } });
+    expect(await screen.findByText('That ID is already in use.', {}, { timeout: 3000 })).toBeTruthy();
+    view.rerender(<Form name="Pump 5" checkAvailability={taken} />);
+    expect(field().value).toBe('pump-4');
+  });
+
+  it('keeps the next free ID within the longest an ID may be', async () => {
+    masks.value = { device: 'x'.repeat(128) };
+    render(<Form name="Pump" checkAvailability={async (id) => id.endsWith('-2')} />);
+    await waitFor(() => expect(field().value).toBe('x'.repeat(126) + '-2'), { timeout: 3000 });
+    expect(await screen.findByText(/^Pattern/)).toBeTruthy();
+  });
+
+  it('does not offer or accept the address of the create page', async () => {
+    render(<Form name="New" besideCreatePage />);
+    await shows(/^new-2$/);
+    fireEvent.change(field(), { target: { value: 'NEW' } });
+    expect(screen.getByText(/address of the create page/)).toBeTruthy();
+  });
+
   it('fills in without a name only when asked to', async () => {
     render(<Form name="" autoGenerate />);
     await shows(/^[a-z0-9]{6}$/);

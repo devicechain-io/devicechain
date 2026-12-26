@@ -43,6 +43,27 @@ describe('alarm window editor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create window' }));
     await waitFor(() => expect(h.gql.mock.calls.slice(-1)[0]?.[2].request?.targets).toEqual([{ type: 'DEVICE', token: 'pump-7' }]));
   });
+  it('takes a typed target ID when the list cannot be read', async () => {
+    h.authorities = ['*'];
+    h.gql.mockImplementation((_service, doc) => String(doc).includes('devices(')
+      ? Promise.reject(new Error('too many')) : Promise.resolve({ createAlarmSuppressionWindow: { token: 'w' } }));
+    render(<WindowForm onDone={vi.fn()} />, { wrapper: MemoryRouter });
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'service' } });
+    fireEvent.change(screen.getByLabelText('Reason (required)'), { target: { value: 'Replace seal' } });
+    fireEvent.change(await screen.findByLabelText('Target ID'), { target: { value: 'pump-7' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create window' }));
+    await waitFor(() => expect(h.gql.mock.calls.slice(-1)[0]?.[2].request?.targets).toEqual([{ type: 'DEVICE', token: 'pump-7' }]));
+  });
+  it('does not create a window whose page would be the create page', async () => {
+    render(<WindowForm onDone={vi.fn()} />, { wrapper: MemoryRouter });
+    fireEvent.change(screen.getByLabelText('Reason (required)'), { target: { value: 'Replace seal' } });
+    fireEvent.change(screen.getByLabelText('Target ID'), { target: { value: 'pump' } });
+    const create = screen.getByRole('button', { name: 'Create window' }) as HTMLButtonElement;
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'New' } });
+    expect(create.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'news' } });
+    expect(create.disabled).toBe(false);
+  });
   it('creates RECURRING with SlotEditor canonical JSON and previews after save', async () => {
     render(<WindowForm onDone={vi.fn()} />, { wrapper: MemoryRouter });
     fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'weekly' } });

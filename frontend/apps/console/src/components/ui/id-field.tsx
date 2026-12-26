@@ -10,7 +10,7 @@ import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { TokenField, type TokenFieldProps } from '@/components/ui/token-field';
 
-interface IdFieldProps extends Pick<TokenFieldProps, 'entityType' | 'value' | 'onChange' | 'seed' | 'checkAvailability'> {
+interface IdFieldProps extends Pick<TokenFieldProps, 'entityType' | 'value' | 'onChange' | 'seed' | 'checkAvailability' | 'besideCreatePage'> {
   id: string;
   /** The entity exists already, so its ID can only be read. */
   locked?: boolean;

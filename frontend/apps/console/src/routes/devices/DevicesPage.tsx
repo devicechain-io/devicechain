@@ -451,7 +451,7 @@ export default function DevicesPage() {
       ) : error ? (
         <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('empty')} onClearFilters={filtered ? clearFilters : undefined} create={{ label: t('newDevice'), onClick: () => setCreating(true) }} />
+        <EmptyState description={t('empty')} onClearFilters={filtered ? clearFilters : undefined} create={canWrite ? { label: t('newDevice'), onClick: () => setCreating(true) } : undefined} />
       ) : (
         <>
           <DataTable>

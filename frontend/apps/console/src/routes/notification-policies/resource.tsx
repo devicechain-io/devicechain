@@ -18,6 +18,7 @@ import { NotificationPolicyForm } from './NotificationPolicyForm';
 // The notification-policy registry, described once for the generic list/detail/new pages.
 export const notificationPolicyResource: RegistryResource<NotificationPolicyRecord> = {
   basePath: '/notification-policies',
+  createRequires: 'notification:write',
   i18nKey: 'notificationPolicy',
   banner: 'dashboard',
   // notification-management is absent from the telemetry and ingest-only profiles.

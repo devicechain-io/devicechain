@@ -183,5 +183,6 @@
   "idFixed": "Set when this was created. It cannot be changed.",
   "idHint": "Filled in from the name. You can change it now, but not later.",
   "quoted": "“{{name}}”",
-  "moreFilters": "More filters"
+  "moreFilters": "More filters",
+  "idReserved": "The address of the create page uses this ID. Choose another one."
 }

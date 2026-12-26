@@ -77,6 +77,7 @@ function TierDetail() {
 
   return (
     <PageShell
+      query={query}
       // The display name is the title; its token rides on the same line as a copyable
       // chip. Below sit the colored tier pill (the color is the tier's identity) and the
       // tenant count (a tier can be unnamed, so fall back to the token as the title too).

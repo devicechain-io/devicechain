@@ -102,3 +102,11 @@ it('recognizes an older server and retains the unsaved draft', async () => {
   expect(toast).toHaveBeenCalledWith(en.staleWrite, 'error');
   expectDraftRetained(en.saveDraft);
 });
+
+it('asks to delete the connector by the name it was saved with', async () => {
+  updateConnector.mockResolvedValue({ updatedAt: '2026-11-10T13:00:00Z' });
+  await editAndSave(en.saveDraft);
+  expect(await screen.findByRole('heading', { name: 'My unsaved name' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+  expect((await screen.findByRole('dialog')).textContent).toContain('My unsaved name');
+});

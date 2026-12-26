@@ -183,5 +183,6 @@
   "idFixed": "Beim Anlegen festgelegt. Sie kann nicht geändert werden.",
   "idHint": "Wird aus dem Namen übernommen. Sie können sie jetzt ändern, später nicht mehr.",
   "quoted": "„{{name}}“",
-  "moreFilters": "Weitere Filter"
+  "moreFilters": "Weitere Filter",
+  "idReserved": "Die Adresse der Seite zum Anlegen verwendet diese ID. Wählen Sie eine andere."
 }

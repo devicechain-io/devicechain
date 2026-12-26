@@ -106,3 +106,17 @@ describe('RoleDetailPage across a direct role-to-role navigation', () => {
     expect(listRoles).toHaveBeenCalledWith('system');
   });
 });
+
+it('a refresh that fails is shown, and the role cannot be saved until it is read again', async () => {
+  renderAt('/admin/roles/tenant/viewer', []);
+  await waitFor(async () => expect(await nameValue()).toBe('Viewer Role'));
+  listRoles.mockRejectedValueOnce(new Error('down'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
+  const retry = await screen.findByRole('button', { name: 'Retry' });
+  const save = () => screen.getByRole('button', { name: 'Save changes' });
+  expect(save().matches(':disabled')).toBe(true);
+  listRoles.mockResolvedValue([{ ...role('tenant', 'viewer', 'Viewer Role'), description: 'Changed by someone else' }]);
+  fireEvent.click(retry);
+  await waitFor(() => expect(save().matches(':disabled')).toBe(false));
+  expect((screen.getByLabelText('Description') as HTMLInputElement).value).toBe('Changed by someone else');
+});
