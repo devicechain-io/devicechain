@@ -59,7 +59,7 @@ func takeRunnerLease(ctx context.Context, client kubernetes.Interface, id, relea
 		}
 		if holder := ptrString(existing.Spec.HolderIdentity); holder != "" {
 			if !looksStale(existing, time.Now()) {
-				return nil, fmt.Errorf("another runner (%s) is already working on this cluster; stop it first", holder)
+				return nil, fmt.Errorf("another runner (%s) is already working on this cluster; stop it first. If it was killed, start this one again in %s", holder, runnerLeaseDuration)
 			}
 			fmt.Fprintf(out, "An earlier runner (%s) did not stop cleanly; checking for %s that it is gone.\n", holder, runnerLeaseDuration)
 			abandoned, watched, watchErr := leaseAbandoned(ctx, client, executorNamespace, dcapi.ExecutorRunnerLease, runnerLeaseDuration, sleep)
