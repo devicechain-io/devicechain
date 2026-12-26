@@ -30,6 +30,7 @@ Each **read** tool queries the area's GraphQL API under the caller's token. The 
 
 - `get_device_state` — the device's current last-known state, including whether that state was *reported by the transport* or *inferred from silence*. The difference changes what "not active" means. Reported means the device is known to be disconnected. Inferred means only that nothing has arrived recently, which is also what a healthy device on a slow reporting interval looks like.
 - `get_latest_measurements` — the most recent value per measurement.
+- `get_device_status` (Preview) — one device at a glance: its registry entry, connection state, up to 50 latest readings and up to 5 open alarms. Each part needs the same permission as its own tool. A part that could not be read is named in `unavailable` rather than shown as empty.
 - `query_measurements` — raw time-series readings over a time range.
 - `aggregate_measurements` — bucketed aggregates (min/max/avg and the like) over a range. `startTime` and `intervalSeconds` are required, `endTime` defaults to now, and a request is capped at 10,000 buckets and at 50,000 rows (buckets multiplied by the number of measurement names returned). The answer says which range it covers (`window`) and which unit each metric has now (`units`), which an earlier reading may not have used. `unitsUnavailable` means the units could not be read.
 
