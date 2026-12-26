@@ -112,6 +112,28 @@ type attempt struct {
 	FailCode       string `json:"failCode,omitempty"`
 	FailDetail     string `json:"failDetail,omitempty"`
 	RunDigest      string `json:"runDigest,omitempty"`
+	// Window is the maintenance window the install may begin in; nil, at any time. permitted is set
+	// only while the platform's answer to a question asked in that window is handled.
+	Window    *wire.Window `json:"window,omitempty"`
+	permitted bool
+}
+
+// mayInstall reports whether the install may begin now. The bounds alone are not enough: the update
+// may have been cancelled since they were sent, so the platform is asked once the window is open.
+func (at *attempt) mayInstall(now time.Time) bool {
+	return at.Window == nil || at.permitted && at.Window.Open(now)
+}
+
+// setWindow takes the bounds of an assignment. One without bounds leaves those already held, because a
+// platform release that does not know windows may be the one answering. It reports whether they moved.
+func (at *attempt) setWindow(asg wire.Assignment) bool {
+	w, err := asg.Window()
+	if err != nil || w == nil {
+		return false
+	}
+	moved := at.Window == nil || *at.Window != *w
+	at.Window = w
+	return moved
 }
 
 // Agent is the update agent.
@@ -125,6 +147,9 @@ type Agent struct {
 	gen      uint64 // bumped whenever the attempt a download belongs to is ended or replaced
 	cancelDL context.CancelFunc
 	asks     int
+	askID    string    // the latest question whether an install may begin, sent at askedAt
+	askedAt  time.Time // by this device's clock
+	askCount int
 	lastProg time.Time
 	nextAsk  time.Time
 	backoff  time.Duration
@@ -359,7 +384,7 @@ func (a *Agent) OnConnect(ctx context.Context) error {
 	}); err != nil {
 		return fmt.Errorf("inventory: %w", err)
 	}
-	if err := a.sendFrame(wire.Sync{V: wire.Version, Kind: wire.KindSync, BootID: a.cfg.BootID}); err != nil {
+	if err := a.sendFrame(a.connectSyncLocked()); err != nil {
 		return fmt.Errorf("sync: %w", err)
 	}
 
@@ -478,8 +503,18 @@ func (a *Agent) OnAssignment(ctx context.Context, asg wire.Assignment) {
 			if wire.Terminal(at.Stage) || wire.StageRank(at.Stage) >= wire.StageRank(wire.StageInstalling) {
 				return // done, or past the point of recall
 			}
+			if at.setWindow(asg) {
+				a.nextAsk, a.backoff = time.Time{}, 0
+			}
+			if err := a.saveLocked(); err != nil {
+				a.cfg.Log("persist the maintenance window: %v", err)
+			}
 			if !a.busy {
+				// An answer to an older question, or one asked before the window opened, permits nothing.
+				at.permitted = at.Stage == wire.StageVerified && at.Window != nil && a.askID != "" && asg.SyncID == a.askID &&
+					!a.askedAt.Before(at.Window.Opens)
 				a.resumeLocked(ctx, asg)
+				at.permitted = false
 			}
 			return
 		}
@@ -495,7 +530,8 @@ func (a *Agent) OnAssignment(ctx context.Context, asg wire.Assignment) {
 		Trust: asg.Trust, Signature: asg.Signature, KeyID: asg.KeyID, Algorithm: asg.Algorithm,
 		RequiresReboot: asg.Artifact.RequiresReboot,
 	}
-	a.asks, a.backoff = 0, 0
+	a.at.setWindow(asg)
+	a.asks, a.backoff, a.askID = 0, 0, ""
 	if err := a.saveLocked(); err != nil {
 		a.cfg.Log("cannot persist the attempt, refusing it: %v", err)
 		a.at = nil
@@ -734,19 +770,61 @@ func (a *Agent) scheduleAskLocked() {
 
 // Tick is called periodically. If an accepted attempt is still waiting for its bytes and nothing
 // is downloading, it asks again for a grant: the reply to an earlier ask may have been lost, and
-// nothing else would ever start the download.
+// nothing else would ever start the download. A verified image that waits for its maintenance window
+// asks for the assignment again once the window is open: the answer lets it install, or cancels it.
 func (a *Agent) Tick(ctx context.Context) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	at := a.at
+	at, now := a.at, a.cfg.Now()
+	if at != nil && !a.busy && at.Stage == wire.StageVerified && at.Window != nil {
+		a.askToInstallLocked()
+		return
+	}
 	if at == nil || a.busy || (at.Stage != wire.StageReceived && at.Stage != wire.StageDownloading) ||
-		a.cfg.Now().Before(a.nextAsk) {
+		now.Before(a.nextAsk) {
 		return
 	}
 	if err := a.requestGrantLocked(); err != nil {
 		a.cfg.Log("download.request: %v", err)
 	}
 	a.scheduleAskLocked()
+}
+
+// askToInstallLocked asks the platform whether the verified image may be installed now, once its window
+// is open. The answer lets it install, or cancels it.
+func (a *Agent) askToInstallLocked() {
+	now := a.cfg.Now()
+	if now.Before(a.at.Window.Opens) || now.Before(a.nextAsk) {
+		return
+	}
+	if err := a.sendFrame(a.questionLocked(now)); err != nil {
+		a.cfg.Log("sync: %v", err)
+	}
+}
+
+// questionLocked is a sync with a new id, and sets when the next one is due.
+func (a *Agent) questionLocked(now time.Time) wire.Sync {
+	a.askCount++
+	a.askID, a.askedAt = fmt.Sprintf("%s-%d", a.cfg.BootID, a.askCount), now
+	a.scheduleAskLocked()
+	return wire.Sync{V: wire.Version, Kind: wire.KindSync, BootID: a.cfg.BootID, SyncID: a.askID}
+}
+
+// connectSyncLocked is the sync of a (re)connect. The platform answers one sync in five seconds, so if a
+// verified image waits and its window is open, this sync asks whether it may be installed: a question
+// sent right behind a plain sync would be dropped. For the same reason a question just sent is repeated
+// under its own id, because the platform answers only the first of the two.
+func (a *Agent) connectSyncLocked() wire.Sync {
+	at, now := a.at, a.cfg.Now()
+	s := wire.Sync{V: wire.Version, Kind: wire.KindSync, BootID: a.cfg.BootID}
+	if at == nil || at.Stage != wire.StageVerified || at.Window == nil || now.Before(at.Window.Opens) {
+		return s
+	}
+	if a.askID != "" && !a.askedAt.Before(at.Window.Opens) && now.Sub(a.askedAt) < 5*time.Second {
+		s.SyncID = a.askID
+		return s
+	}
+	return a.questionLocked(now)
 }
 
 func (a *Agent) progress(at *attempt, gen uint64, held int64) {
@@ -796,6 +874,13 @@ func (a *Agent) verifyAndInstallLocked(ctx context.Context) {
 		if err := a.reportLocked(wire.StageVerified, nil); err != nil {
 			a.cfg.Log("VERIFIED: %v", err)
 		}
+		a.nextAsk, a.backoff = time.Time{}, 0 // the download's asks do not delay the window's
+	}
+	if !at.mayInstall(a.cfg.Now()) {
+		a.cfg.Log("update %s is verified and waits for its maintenance window (%s to %s)", at.AttemptID,
+			at.Window.Opens.Format(time.RFC3339), at.Window.Closes.Format(time.RFC3339))
+		a.askToInstallLocked()
+		return
 	}
 	// 3. identity. The image is run for the first time, and only because 1 and 2 passed.
 	id, err := verify.Describe(ctx, staged, a.cfg.PreflightTimeout)
@@ -808,6 +893,10 @@ func (a *Agent) verifyAndInstallLocked(ctx context.Context) {
 	}
 	if err := verify.CheckIdentity(id, a.cfg.Product, at.Version); err != nil {
 		a.failVerifyLocked(err)
+		return
+	}
+	if !at.mayInstall(a.cfg.Now()) {
+		a.cfg.Log("update %s: the maintenance window closed while the image was checked", at.AttemptID)
 		return
 	}
 

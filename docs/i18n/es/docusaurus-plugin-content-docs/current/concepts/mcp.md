@@ -30,6 +30,7 @@ Cada herramienta de **lectura** consulta la API GraphQL del área con el token d
 
 - `get_device_state` — el estado actual de último valor conocido del dispositivo, incluido si ese estado lo *reportó el transporte* o se *infirió del silencio*. La diferencia cambia lo que significa «no activo». Reportado significa que se sabe que el dispositivo está desconectado. Inferido significa solo que no ha llegado nada recientemente, que es también el aspecto que tiene un dispositivo sano con un intervalo de reporte lento.
 - `get_latest_measurements` — el valor más reciente por medición.
+- `get_device_status` (vista previa) — un dispositivo de un vistazo: su ficha, el estado de conexión, hasta 50 lecturas recientes y hasta 5 alarmas abiertas. Cada parte necesita el mismo permiso que su propia herramienta. Una parte que no se pudo leer aparece en `unavailable` en lugar de mostrarse vacía.
 - `query_measurements` — lecturas de series temporales sin procesar en un rango de tiempo.
 - `aggregate_measurements` — agregados por intervalos (min/max/promedio y similares) en un rango. `startTime` e `intervalSeconds` son obligatorios, `endTime` toma por defecto la hora actual y una solicitud tiene un máximo de 10 000 intervalos y de 50 000 filas (los intervalos multiplicados por el número de nombres de medición devueltos). La respuesta indica qué intervalo cubre (`window`) y qué unidad tiene ahora cada métrica (`units`), que puede no ser la de una lectura anterior. `unitsUnavailable` significa que no se pudieron leer las unidades.
 
