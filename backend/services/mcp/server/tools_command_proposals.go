@@ -196,7 +196,7 @@ func proposalGetSchema() map[string]any {
 	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"token"}, "properties": map[string]any{"token": map[string]any{"type": "string"}, "area": proposalAreaSchema()}}
 }
 func proposalAreaSchema() map[string]any {
-	return map[string]any{"type": "string", "enum": []string{"device-management", "command-delivery"}, "description": "Defaults to device-management; command-delivery requires act:commands."}
+	return map[string]any{"type": "string", "enum": []string{"device-management", "command-delivery", "automation"}, "description": "Defaults to device-management; command-delivery requires act:commands, automation requires act:intents."}
 }
 func commandProposalInputSchema() map[string]any {
 	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"deviceToken", "name", "requestId"}, "properties": map[string]any{

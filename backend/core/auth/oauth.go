@@ -87,14 +87,13 @@ const (
 	ScopeActRules    = "act:rules"
 	ScopeActUpdates  = "act:updates"
 	ScopeActAnnotate = "act:annotate"
-	// ScopeActBulkChanges and ScopeActIntents ask for a bulk change and for a new intent. The second is
-	// not in ActScopes yet, so no client can be granted it.
+	// ScopeActBulkChanges and ScopeActIntents ask for a bulk change and for a new intent.
 	ScopeActBulkChanges = "act:bulk-changes"
 	ScopeActIntents     = "act:intents"
 )
 
 // ActScopes is the act:* vocabulary, advertised only when the instance flag is on.
-var ActScopes = []string{ScopeActAlarms, ScopeActCommands, ScopeActRules, ScopeActUpdates, ScopeActAnnotate, ScopeActBulkChanges}
+var ActScopes = []string{ScopeActAlarms, ScopeActCommands, ScopeActRules, ScopeActUpdates, ScopeActAnnotate, ScopeActBulkChanges, ScopeActIntents}
 
 // actScopeCeilings is the act scope -> proposal-authority ceiling table. Nothing here may be
 // anything but a proposal authority (TestCeilingsHoldNoRawWriteOrAll).
@@ -105,6 +104,7 @@ var actScopeCeilings = map[string][]string{
 	ScopeActUpdates:     {string(RolloutPropose)},
 	ScopeActAnnotate:    {string(AnnotationPropose)},
 	ScopeActBulkChanges: {string(BulkChangePropose)},
+	ScopeActIntents:     {string(IntentPropose)},
 }
 
 // IsActScope reports whether s is one of the act:* scopes.

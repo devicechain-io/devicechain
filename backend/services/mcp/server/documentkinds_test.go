@@ -261,14 +261,14 @@ func notExactlyOneQuery(docs []document) []string {
 		switch {
 		case err != nil:
 			bad = append(bad, fmt.Sprintf("%s (%s): unreadable: %v", name, d.area, err))
-		case len(ops) != 1 || ops[0] != "query" && !((d.area == "device-management" && (d.text == allowedProposalMutation || d.text == allowedBulkProposalMutation) || d.area == "command-delivery" && d.text == allowedCommandProposalMutation) && ops[0] == "mutation"):
+		case len(ops) != 1 || ops[0] != "query" && !((d.area == "device-management" && (d.text == allowedProposalMutation || d.text == allowedBulkProposalMutation) || d.area == "command-delivery" && d.text == allowedCommandProposalMutation || d.area == "automation" && d.text == allowedIntentProposalMutation) && ops[0] == "mutation"):
 			bad = append(bad, fmt.Sprintf("%s (%s): operations %v, want exactly [query]", name, d.area, ops))
 		}
 	}
 	return bad
 }
 
-// Every document is exactly one query, except the three explicitly pinned proposal mutations.
+// Every document is exactly one query, except the four explicitly pinned proposal mutations.
 func TestReadToolsIssueOnlyQueries(t *testing.T) {
 	if len(documents) < 10 {
 		t.Fatalf("only %d documents are registered; a ratchet over an empty registry passes anything", len(documents))
@@ -346,8 +346,12 @@ const allowedBulkProposalMutation = `mutation ProposeBulkChange($input: AgentBul
  proposeBulkChange(input: $input) { status verdict requiredApprovals reasons digest expiresAt targetCount plan { admittedCount refusedCount refusals { token code } contractDigest } proposal { token kind state targets digest impact targetCount proposerPrincipal proposerClient clientAttested rationale policyVersion requiredApprovals approvals { principal approvedAt } reasons createdAt expiresAt decidedAt decidedBy note resultRef bulkChange { name kind change contractDigest } } }
 }`
 
+const allowedIntentProposalMutation = `mutation ProposeIntent($input: AgentIntentProposalInput!) {
+ proposeIntent(input: $input) { status verdict requiredApprovals reasons digest expiresAt targetCount preview { eligibility targetCode otherIntentToken memberCount presentCount declarations { declaredValueType count } } proposal { token kind state targets digest impact targetCount proposerPrincipal proposerClient clientAttested rationale policyVersion requiredApprovals approvals { principal approvedAt } reasons createdAt expiresAt decidedAt decidedBy note resultRef intent { token name description spec specDigest } } }
+}`
+
 func TestProposalMutationExceptionIsExact(t *testing.T) {
-	for _, allowed := range []document{proposeAlarmActionMutation, proposeCommandMutation, proposeBulkChangeMutation} {
+	for _, allowed := range []document{proposeAlarmActionMutation, proposeCommandMutation, proposeBulkChangeMutation, proposeIntentMutation} {
 		if bad := notExactlyOneQuery([]document{allowed}); len(bad) != 0 {
 			t.Fatal(bad)
 		}
@@ -370,12 +374,12 @@ func TestProposalMutationExceptionIsExact(t *testing.T) {
 		}
 		if len(ops) == 1 && ops[0] == "mutation" {
 			count++
-			if d != proposeAlarmActionMutation && d != proposeCommandMutation && d != proposeBulkChangeMutation {
+			if d != proposeAlarmActionMutation && d != proposeCommandMutation && d != proposeBulkChangeMutation && d != proposeIntentMutation {
 				t.Fatal("unexpected mutation")
 			}
 		}
 	}
-	if count != 3 {
-		t.Fatalf("mutations=%d want 3", count)
+	if count != 4 {
+		t.Fatalf("mutations=%d want 4", count)
 	}
 }
