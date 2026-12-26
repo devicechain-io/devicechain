@@ -21,6 +21,7 @@ import (
 	"github.com/devicechain-io/dc-edge-agent/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/streams"
 )
 
 // Uplink is the cloud-facing MQTT connection. The agent is a GATEWAY: it authenticates
@@ -173,6 +174,11 @@ func (up *Uplink) EventTopic(child string) (string, error) {
 // a command, in this gateway's namespace, under the same child-token discipline as EventTopic.
 func (up *Uplink) ResponseTopic(child string) (string, error) {
 	return up.childTopic(child, messaging.SegmentResponses)
+}
+
+// reportsTopic is the topic the agent speaks for itself on: its gateway device's own reports.
+func (up *Uplink) reportsTopic() string {
+	return messaging.SubjectToMqttTopic(up.instanceID + "." + up.tenant + "." + streams.DeviceReports + "." + up.gateway)
 }
 
 // childTopic is the one place a gateway-namespace topic is built.

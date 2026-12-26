@@ -9,15 +9,8 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/ota"
-	"github.com/devicechain-io/dc-microservice/streams"
 )
-
-// reportsTopic is the topic the agent speaks for itself on: its gateway device's own reports.
-func (up *Uplink) reportsTopic() string {
-	return messaging.SubjectToMqttTopic(up.instanceID + "." + up.tenant + "." + streams.DeviceReports + "." + up.gateway)
-}
 
 // status is the agent's report about itself right now.
 func (a *Agent) status() (*ota.EdgeStatusReport, error) {
