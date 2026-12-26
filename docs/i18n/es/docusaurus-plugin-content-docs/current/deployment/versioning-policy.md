@@ -130,6 +130,10 @@ Su condición de promoción es **previsto para v2.1, después de que las aprobac
 Las personas aprueban en la consola; MCP no ofrece herramientas de aprobación, rechazo ni ejecución.
 Las herramientas MCP de lectura ordinarias siguen en el catálogo no cubierto anterior.
 
+En **v2.1** las [vistas](../concepts/mcp.md#views) de MCP se incorporan al nivel de vista previa: el recurso
+`ui://devicechain/telemetry-chart`, su enlace desde `aggregate_measurements` y los campos de resultado
+`window`, `units` y `unitsUnavailable` de esa herramienta. Promoción: la regla predeterminada de dos versiones menores.
+
 La revisión de automatizaciones: `automationReviewPolicy`, `automationReviewBreakGlass`,
 `automationReview`, `automationReviews`, `setAutomationReviewPolicy`,
 `approveAutomationReviewPolicyChange`, `cancelAutomationReviewPolicyChange`, `runAutomationReview`,

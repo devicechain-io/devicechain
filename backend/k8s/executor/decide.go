@@ -36,14 +36,15 @@ type Verdict struct {
 
 func Decide(in DecideInput) Verdict {
 	op := in.Operation
-	if Terminal(op.Status.Phase) {
+	// A Running request belongs to the runner that took it: only a runner knows how it ended.
+	if Terminal(op.Status.Phase) || op.Status.Phase == api.OperationRunning {
 		return Verdict{}
 	}
 	if op.Spec.ProtocolVersion > CompiledProtocolVersion {
 		return Verdict{SkippedReason: "protocol"}
 	}
 	switch op.Spec.Action {
-	case api.ActionInstall, api.ActionBootstrap, api.ActionUpgrade, api.ActionTeardown:
+	case api.ActionInstall, api.ActionBootstrap, api.ActionUpgrade, api.ActionTeardown, api.ActionAreaChange:
 	default:
 		return Verdict{SkippedReason: "action"}
 	}
@@ -71,7 +72,7 @@ func Decide(in DecideInput) Verdict {
 	// Checked before the registry, so the refusal is reachable (and its control provable) while
 	// this build executes nothing, and an approval is never consulted after the fact.
 	var approved *api.ApprovedRelease
-	if op.Spec.Action == api.ActionBootstrap || op.Spec.Action == api.ActionUpgrade {
+	if op.Spec.Action == api.ActionBootstrap || op.Spec.Action == api.ActionUpgrade || op.Spec.Action == api.ActionAreaChange {
 		var message string
 		if approved, message = releaseRefusal(op, in.Enrollment); message != "" {
 			return refuse("ReleaseNotAllowed", message)
@@ -94,21 +95,69 @@ func Decide(in DecideInput) Verdict {
 			return v
 		}
 	}
-	if _, ok := in.Registry[op.Spec.Action]; !ok {
-		v := refuse("NotExecutableInThisBuild", "The action is recognised, but this Preview build executes no operations. See the release notes.")
+	if (op.Spec.AreaChange != nil) != (op.Spec.Action == api.ActionAreaChange) {
+		return refuse("AreaChangeInvalid", "spec.areaChange is for an AreaChange request, which needs one.")
+	}
+	if op.Spec.AreaChange != nil {
+		if message := areaChangeRefusal(op.Spec.AreaChange, approved); message != "" {
+			return refuse("AreaChangeInvalid", message)
+		}
+	}
+	runner := in.Registry[op.Spec.Action]
+	if runner == nil {
+		v := refuse("NotExecutableInThisBuild", "The action is recognised, but nothing executes it here: this is a Preview, and no runner that performs it is running (dcctl executor run). See the release notes.")
 		v.InputDigest = digest
 		return v
 	}
-	return Verdict{Write: true, Phase: api.OperationRunning, Reason: "Executable", InputDigest: digest}
+	// The owner's approval for this instance. Asked last of the refusals about authority, so it
+	// is never consulted for a request that could not run anyway.
+	if op.Spec.Action != api.ActionBootstrap && op.Spec.Action != api.ActionInstall &&
+		in.Enrollment.Spec.ManagementOf(op.Spec.Instance, op.Spec.InstanceUID) == nil {
+		return refuse("NotManaged", "The owner of this cluster has not approved changes to "+op.Spec.Instance+" by a provider; approve it with dcctl executor manage.")
+	}
+	if op.Spec.Release != "" && op.Spec.Release != runner.Release {
+		return refuse("RunnerReleaseMismatch", "The runner deploys "+runner.Release+", not "+op.Spec.Release+"; run dcctl executor run from a dcctl of that release.")
+	}
+	// Accepted once: a later look that still accepts it writes nothing.
+	if op.Status.Phase == api.OperationPending && op.Status.Reason == api.OperationReasonAccepted {
+		return Verdict{}
+	}
+	return Verdict{Write: true, Phase: api.OperationPending, Reason: api.OperationReasonAccepted, Message: "Accepted; waiting for the runner to take it.", InputDigest: digest}
 }
 
-// releaseRefusal returns the enrollment's approval of the release a Bootstrap or Upgrade deploys,
+// areaChangeRefusal checks an area change against the catalogue and, for areas it would deploy,
+// against the approved release's images. What the change does to this instance (an area another
+// needs, one already on) is the runner's own refusal, from the instance's declaration.
+func areaChangeRefusal(c *api.AreaChangeInput, approved *api.ApprovedRelease) string {
+	if (len(c.Enable) > 0) == (c.Disable != "") {
+		return "An area change enables areas or disables one, and not both."
+	}
+	if c.Disable != "" {
+		if !functionalarea.Known(functionalarea.FunctionalArea(c.Disable)) {
+			return strconv.Quote(string(c.Disable)) + " is not an area this executor knows."
+		}
+		return ""
+	}
+	seen := make(map[api.AreaName]bool, len(c.Enable))
+	for _, area := range c.Enable {
+		if !functionalarea.Known(functionalarea.FunctionalArea(area)) || seen[area] {
+			return strconv.Quote(string(area)) + " is not an area this executor knows, or is named twice."
+		}
+		seen[area] = true
+		if !slices.ContainsFunc(approved.Images, func(i api.ApprovedImage) bool { return i.Name == string(area) }) {
+			return "Area " + string(area) + " is not an image of release " + approved.Release + " as approved on this enrollment."
+		}
+	}
+	return ""
+}
+
+// releaseRefusal returns the enrollment's approval of the release a request deploys,
 // or why it may not deploy it. A missing release is refused, never defaulted: an operation that
 // names no release has not said what it would deploy.
 func releaseRefusal(op *api.InstanceOperation, enrollment *api.ExecutorEnrollment) (*api.ApprovedRelease, string) {
 	release := op.Spec.Release
 	if release == "" {
-		return nil, "Bootstrap and Upgrade must name the release they deploy (spec.release)."
+		return nil, "Bootstrap, Upgrade and AreaChange must name the release they deploy (spec.release)."
 	}
 	if op.Spec.ImageVersion != "" && op.Spec.ImageVersion != release {
 		return nil, "spec.imageVersion " + op.Spec.ImageVersion + " is not spec.release " + release + "."

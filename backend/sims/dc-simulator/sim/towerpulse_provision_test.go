@@ -124,7 +124,7 @@ func TestEnsureProfileRefusesToChangeAMetricsKind(t *testing.T) {
 	_ = f
 }
 
-// The tier ceiling for calculated metrics is 0 by default, and the platform refuses the publish.
+// The tier ceiling for calculated metrics may be 0, and the platform then refuses the publish.
 // The refusal must say what to change, because the platform's own message names neither the tier
 // key nor the way a sim tenant is packaged.
 func TestAPublishRefusedForCalculatedMetricsNamesTheTierCeiling(t *testing.T) {
