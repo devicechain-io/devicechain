@@ -7,7 +7,7 @@ title: Geocercas
 Una **geocerca** es un contorno con nombre sobre la superficie de la Tierra. Los dispositivos reportan dónde están, y las reglas de detección preguntan si una posición reportada está dentro de una geocerca. Las dos mitades cambian con el tiempo — *dónde estaba el dispositivo* y *cuál era la geocerca* —, así que una respuesta honesta depende de comparar la versión correcta de cada una.
 
 :::note Estado
-Disponible: la autoría de geocercas en la consola (dibujar, editar, eliminar) o a través de GraphQL, contornos `POLYGON_2D` con huecos, contención esférica en las reglas de detección, y un archivo congelado de cada conjunto de geocercas con un historial navegable. Planeado: tipos de geometría adicionales — el esquema reserva `POLYGON_2_5D` y `VOXEL_3D`, ambos rechazados hoy en la escritura.
+Disponible: la autoría de geocercas en la consola (dibujar, editar, eliminar) o a través de GraphQL, contornos `POLYGON_2D` con huecos, contención esférica en las reglas de detección, y un archivo congelado de cada conjunto de geocercas con un historial navegable. Vista previa: [geocercas con un rango de altura](#height-range) (`POLYGON_2_5D`), que activa un operador. Planeado: `VOXEL_3D`, un nombre reservado que hoy se rechaza en la escritura.
 :::
 
 ## Dibujar una geocerca {#drawing-a-fence}
@@ -76,6 +76,36 @@ Esto importa más de lo que parece. Antes de que la comprobación se ejecutara e
 :::tip La consola advierte antes de que el servidor rechace
 Mientras dibujas, la consola señala de inmediato una forma que se autointerseca. Su comprobación es una aproximación plana de la esférica que realiza el servidor, así que ambas pueden discrepar en geocercas muy grandes o en las que cruzan el antimeridiano. Por eso la consola solo *advierte*; la respuesta del servidor es la que decide.
 :::
+
+## Geocercas con un rango de altura (vista previa) {#height-range}
+
+Una geocerca puede llevar una altura mínima y una máxima, de modo que una regla distinga un dron que está dentro de una capa de aire permitida de otro que está por encima. En la consola, selecciona **Limitar por altura** e introduce ambas alturas. A través de GraphQL, el tipo del documento es `POLYGON_2_5D` y lleva un `altitude`:
+
+```json
+{
+  "kind": "POLYGON_2_5D",
+  "geometry": { "type": "Polygon", "coordinates": [[[8.54, 47.37], [8.55, 47.37], [8.55, 47.38], [8.54, 47.37]]] },
+  "altitude": { "minMeters": 400, "maxMeters": 520 }
+}
+```
+
+- Las alturas son **metros sobre el elipsoide WGS84**, la altura que informa un receptor de satélite. No son alturas sobre el suelo ni sobre el nivel del mar, que pueden diferir en decenas de metros.
+- Ambos extremos están dentro de la geocerca. La mínima debe ser menor que la máxima, y ambas deben estar a menos de 100 000 m de cero.
+- Una regla usa la misma prueba, `geo.inFence("token")`, y el historial muestra las alturas que tenía cada versión.
+- Los mapas dibujan la huella y nombran el rango junto a la geocerca.
+
+**Una posición sin altura no se puede comprobar.** Si el dispositivo está fuera de la huella, la respuesta es "fuera" sea cual sea su altura. Si está sobre la huella y el evento no lleva elevación, la plataforma no adivina: la muestra se omite y se cuenta como un error de evaluación, y también en `devicechain_eventprocessing_detect_fence_missing_height_total`. La vista previa de autoría indica las alturas que faltan como motivo. Para corregirlo, haz que el dispositivo envíe `elevation` con su posición.
+
+### Activarlo {#height-range-turn-on}
+
+Guardar una geocerca así está desactivado hasta que un operador lo permite. Primero actualiza la instancia y espera a que todos los pods estén en la v2.1 o posterior, porque un motor de detección anterior omite estas geocercas. Después, en una actualización propia, pasa esta [superposición de valores](../deployment/tuning-an-instance.md) con `--values`:
+
+```yaml title="areas-3d.yaml"
+areas3dPreview:
+  enabled: true
+```
+
+La consulta `geoFenceKinds` enumera los tipos que acepta una instancia, y la consola muestra el control solo cuando el tipo está ahí. Volver a desactivar el ajuste rechaza nuevos rangos de altura; los guardados siguen en vigor y se pueden renombrar o eliminar.
 
 ## Contención esférica {#the-maths-is-spherical}
 

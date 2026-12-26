@@ -7,7 +7,7 @@ title: Geofencing
 A **geofence** is a named boundary on the Earth's surface. Devices report where they are, and detection rules ask whether a reported position is inside a fence. Both halves move over time — *where the device was* and *what the fence was* — so an honest answer depends on comparing the right version of each.
 
 :::note Status
-Available: geofence authoring in the console (draw, edit, delete) or over GraphQL, `POLYGON_2D` boundaries with holes, spherical containment in detection rules, and a frozen archive of every fence set with a browsable history. Planned: additional geometry kinds — the schema reserves `POLYGON_2_5D` and `VOXEL_3D`, both rejected on write today.
+Available: geofence authoring in the console (draw, edit, delete) or over GraphQL, `POLYGON_2D` boundaries with holes, spherical containment in detection rules, and a frozen archive of every fence set with a browsable history. Preview: [fences with a height range](#height-range) (`POLYGON_2_5D`), which an operator turns on. Planned: `VOXEL_3D`, a reserved name that is rejected on write today.
 :::
 
 ## Drawing a fence {#drawing-a-fence}
@@ -76,6 +76,36 @@ This matters more than it sounds. Before the check ran at authoring time, such a
 :::tip The console warns before the server refuses
 While you draw, the console flags a self-crossing shape immediately. Its check is a flat approximation of the server's spherical one, so the two can disagree on very large fences or ones spanning the antimeridian. That is why the console only *warns*; the server's answer decides.
 :::
+
+## Fences with a height range (Preview) {#height-range}
+
+A fence can carry a lowest and a highest height, so a rule can tell a drone inside a permitted layer of air from one above it. In the console, select **Limit by height** and enter both heights. Over GraphQL, the document's kind is `POLYGON_2_5D` and it carries an `altitude`:
+
+```json
+{
+  "kind": "POLYGON_2_5D",
+  "geometry": { "type": "Polygon", "coordinates": [[[8.54, 47.37], [8.55, 47.37], [8.55, 47.38], [8.54, 47.37]]] },
+  "altitude": { "minMeters": 400, "maxMeters": 520 }
+}
+```
+
+- Heights are **metres above the WGS84 ellipsoid**, the height a satellite receiver reports. They are not heights above the ground or above sea level, which can differ from it by tens of metres.
+- Both ends are inside the fence. The lowest must be below the highest, and both must be within 100,000 m of zero.
+- A rule uses the same test, `geo.inFence("token")`, and the history shows the heights each version had.
+- Maps draw the footprint and name the range beside the fence.
+
+**A position without a height cannot be checked.** If the device is outside the footprint, the answer is "outside" whatever its height. If it is over the footprint and the event carries no elevation, the platform does not guess: the sample is skipped and counted as an evaluation error, and also counted in `devicechain_eventprocessing_detect_fence_missing_height_total`. The authoring preview names missing heights as the reason. To fix it, have the device send `elevation` with its position.
+
+### Turning it on {#height-range-turn-on}
+
+Saving such a fence is off until an operator allows it. First upgrade the instance and let every pod reach v2.1 or later, because an earlier detection engine skips these fences. Then, in an upgrade of its own, pass this [values overlay](../deployment/tuning-an-instance.md) with `--values`:
+
+```yaml title="areas-3d.yaml"
+areas3dPreview:
+  enabled: true
+```
+
+The `geoFenceKinds` query lists the kinds an instance accepts, and the console shows the control only when the kind is there. Turning the setting off again refuses new height ranges; stored ones stay in force, and can be renamed or deleted.
 
 ## Spherical containment {#the-maths-is-spherical}
 

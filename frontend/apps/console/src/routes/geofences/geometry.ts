@@ -24,12 +24,18 @@ export interface Vertex {
   lat: number;
 }
 
-/**
- * The only geometry kind device-management implements. `POLYGON_2_5D` and
- * `VOXEL_3D` exist in the schema as reserved names and are REJECTED on write —
- * so there is nothing for a picker to offer and the editor does not show one.
- */
 export const POLYGON_2D = 'POLYGON_2D';
+/** The same polygon with a lowest and a highest height. Accepted where `geoFenceKinds` lists it. */
+export const POLYGON_2_5D = 'POLYGON_2_5D';
+
+/** A fence's height range in metres above the WGS84 ellipsoid, both ends inside. */
+export interface HeightRange {
+  minMeters: number;
+  maxMeters: number;
+}
+
+/** The server's bound on either end of a height range, in metres. */
+export const MAX_HEIGHT_METERS = 100_000;
 
 /**
  * Mirrors the platform DEFAULT per-fence position limit. It MIRRORS the server
@@ -293,15 +299,34 @@ export function checkGeometry(vertices: readonly Vertex[]): GeometryCheck {
  * already allows them (rings after the first are holes) and this shape extends
  * to them without a format change.
  */
-export function toGeometryDocument(vertices: readonly Vertex[]): string {
+export function toGeometryDocument(vertices: readonly Vertex[], height?: HeightRange | null): string {
   const ring = vertices.map((v) => [v.lng, v.lat]);
   // Closed by construction: a literal copy of the first position, never a
   // recomputed or re-rounded one.
   if (ring.length > 0) ring.push([...ring[0]]);
   return JSON.stringify({
-    kind: POLYGON_2D,
+    kind: height ? POLYGON_2_5D : POLYGON_2D,
     geometry: { type: 'Polygon', coordinates: [ring] },
+    ...(height ? { altitude: { minMeters: height.minMeters, maxMeters: height.maxMeters } } : {}),
   });
+}
+
+/**
+ * The height range of a stored document: null when the fence has none, undefined when the document
+ * is a kind that must have one and it cannot be read. Never null for the second case — a save
+ * would then drop the fence's ceiling.
+ */
+export function heightRangeOf(raw: string): HeightRange | null | undefined {
+  try {
+    const envelope = JSON.parse(raw) as { kind?: unknown; altitude?: Partial<HeightRange> | null };
+    if (envelope.kind !== POLYGON_2_5D) return envelope.altitude == null ? null : undefined;
+    const { minMeters, maxMeters } = envelope.altitude ?? {};
+    return typeof minMeters === 'number' && typeof maxMeters === 'number' && minMeters < maxMeters
+      ? { minMeters, maxMeters }
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -324,7 +349,8 @@ export function fromGeometryDocument(raw: string): Vertex[] | null {
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
 
   const envelope = parsed as { kind?: unknown; geometry?: unknown };
-  if (envelope.kind !== POLYGON_2D) return null;
+  if (envelope.kind !== POLYGON_2D && envelope.kind !== POLYGON_2_5D) return null;
+  if (heightRangeOf(raw) === undefined) return null;
 
   const geometry = envelope.geometry as { type?: unknown; coordinates?: unknown } | undefined;
   if (!geometry || geometry.type !== 'Polygon' || !Array.isArray(geometry.coordinates)) return null;
@@ -569,7 +595,7 @@ export interface SnapshotEntry {
 export type SnapshotLookup =
   | { kind: 'absent' }
   | { kind: 'unreadable' }
-  | { kind: 'present'; vertices: Vertex[] };
+  | { kind: 'present'; vertices: Vertex[]; height: HeightRange | null };
 
 export function lookupInSnapshot(
   entries: readonly SnapshotEntry[],
@@ -579,7 +605,7 @@ export function lookupInSnapshot(
   if (!entry) return { kind: 'absent' };
   const vertices = fromGeometryDocument(entry.geometry);
   if (!vertices) return { kind: 'unreadable' };
-  return { kind: 'present', vertices };
+  return { kind: 'present', vertices, height: heightRangeOf(entry.geometry) ?? null };
 }
 
 // ── Camera ──────────────────────────────────────────────────────────────────

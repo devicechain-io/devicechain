@@ -10,7 +10,8 @@ import {
 import { listGeoFences, getGeoFence, deleteGeoFence, type GeoFence } from '@/lib/api/geofences';
 import { GeoFenceForm } from './GeoFenceForm';
 import { FenceHistoryPanel } from './FenceHistoryPanel';
-import { fromGeometryDocument } from './geometry';
+import { fromGeometryDocument, heightRangeOf } from './geometry';
+import { HeightRangeText } from './HeightRangeField';
 
 /** The vertex count an operator drew — the closing position is not one of them. */
 function vertexCount(fence: GeoFence): number | null {
@@ -44,6 +45,10 @@ export const geofenceResource: RegistryResource<GeoFence> = {
           <span className="tabular-nums">{count}</span>
         );
       },
+    },
+    {
+      header: 'entities:geofenceColHeight',
+      cell: (f) => <HeightRangeText range={heightRangeOf(f.geometry)} />,
     },
     createdColumn<GeoFence>(),
   ],
