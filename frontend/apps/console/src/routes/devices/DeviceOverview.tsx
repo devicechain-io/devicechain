@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/devices';
 import { Suspense, useId, useState, type ReactNode } from 'react';
 import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { useTranslation } from 'react-i18next';
