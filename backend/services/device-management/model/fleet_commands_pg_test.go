@@ -42,6 +42,12 @@ func TestFleetPGCommandsTwoReplicasAndErasure(t *testing.T) {
 		}
 		wg.Wait()
 	}
+	// Reserved while command delivery is away, so each is later looked up and decided anew under the fence.
+	owner.down = true
+	drive()
+	mu.Lock()
+	owner.down, owner.asked = false, nil
+	mu.Unlock()
 	require.Eventually(t, func() bool {
 		drive()
 		var posted int64
@@ -50,6 +56,10 @@ func TestFleetPGCommandsTwoReplicasAndErasure(t *testing.T) {
 	}, 30*time.Second, 200*time.Millisecond)
 	mu.Lock()
 	require.Len(t, owner.sent, 2, "each line was sent once")
+	require.Contains(t, owner.asked, "LOOKUP")
+	var now time.Time
+	require.NoError(t, db.Raw("SELECT clock_timestamp()").Scan(&now).Error)
+	require.WithinDuration(t, now, *owner.sent[0].ValidUntil, fleetSendWindow, "the send ends by the database clock")
 	owner.outcome[other.Token] = fleetCommandOutcome{Outcome: "SUCCEEDED", Version: "3"}
 	mu.Unlock()
 	_, err = api.DeleteDevice(ctx, device.Token)

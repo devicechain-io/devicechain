@@ -1272,6 +1272,8 @@ input BulkCommandRequestInput {
     payload: String
     """How long the command may wait for the device, in seconds."""
     ttlSeconds: Int!
+    """When the permission to send ends, as an RFC3339 timestamp. SEND requires it and creates nothing afterwards."""
+    validUntil: String
 }
 
 """What device-management asks for a line that may be decided already. Service use only."""
@@ -1552,7 +1554,7 @@ input SparkplugRepairInput {
 }
 
 type Mutation {
-    """Decide one line of a bulk change: create its command, or record why none is sent. Repeating a line returns its first decision. Null means nothing is decided yet, which only LOOKUP answers. Only device-management's own peer may ask."""
+    """Decide one line of a bulk change: create its command, or record why none is sent. Repeating a line returns its first decision. Null means nothing is decided: LOOKUP found no decision, or SEND came after its validUntil. Only device-management's own peer may ask."""
     decideBulkCommand(
         """The approved line."""
         request: BulkCommandRequestInput!

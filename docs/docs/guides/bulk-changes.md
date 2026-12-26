@@ -80,9 +80,9 @@ Each device's command is an ordinary command: maintenance windows, [control hold
 | `AMBIGUOUS` | The result is unknown. The command may have run. |
 | `REFUSED` | The command was never sent to this device. The code says why. |
 
-An ambiguous line is never sent again, not even when you resume the change. If the device answers later, the line takes that answer. Otherwise check the device and [record your verdict](#resolve), which for this kind also needs `command:write`. A line also becomes `AMBIGUOUS` if the command service gives no answer about it for 7 days.
+An ambiguous line is never sent again, not even when you resume the change. If the device answers later, the line takes that answer. Otherwise check the device and [record your verdict](#resolve), which for this kind also needs `command:write`. A line also becomes `AMBIGUOUS` if the command service gives no answer about it for 7 days. A command that is still waiting for its device is not ambiguous: its line stays open until the command itself expires. If you delete a device whose command may already have been sent, its line stays `AMBIGUOUS`, with the code `TARGET_ERASED`.
 
-**Pause** stops new commands. **Abort** stops them permanently. Commands already sent cannot be recalled, and their results still arrive. The signed evidence export is not available for this kind.
+**Pause** stops new commands. **Abort** stops them permanently. A send that is already under way when you pause or abort can still complete for up to about 30 seconds. The change also pauses, and sends nothing more, if the person who approved it loses the permission. Commands already sent cannot be recalled, and their results still arrive. The signed evidence export is not available for this kind.
 
 In the GraphQL API, check for an available `commands.send` entry with protocol 5 in `bulkChangeReadiness.kindAvailability`, then use the same operations as any other change. Read `commandToken` on each line:
 

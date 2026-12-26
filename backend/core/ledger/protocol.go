@@ -23,12 +23,12 @@ type ProtocolFeatures struct {
 	// CommandHandoff marks lines command-delivery carries out.
 	CommandHandoff bool
 	OTAAssignment  bool
-	Counters      bool
-	Waves         bool
-	Snapshot      bool
-	MultiKey      bool
-	KindDispatch  bool
-	ControlClaims bool
+	Counters       bool
+	Waves          bool
+	Snapshot       bool
+	MultiKey       bool
+	KindDispatch   bool
+	ControlClaims  bool
 }
 
 // RequiredProtocol is the ONE place an operation's protocol is decided. A creator must call it

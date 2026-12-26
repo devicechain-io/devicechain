@@ -5,12 +5,12 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"gorm.io/gorm"
 
@@ -29,9 +29,9 @@ const (
 	// fleetCommandRecoveries and fleetCommandOutcomes bound one pass's recovered reservations and the
 	// lines whose outcome it asks for (in one request).
 	fleetCommandRecoveries = 25
-	fleetCommandOutcomes   = 500
-	// fleetDetailBytes is the size of a line's detail column.
-	fleetDetailBytes = 512
+	fleetCommandOutcomes   = 250 // each with a detail that JSON may escape sixfold, in one 1 MiB answer
+	// fleetSendWindow is how long one decision to send a line may still be carried out.
+	fleetSendWindow = 30 * time.Second
 )
 
 // FleetCommandsSendIntent is one command, the same for every device.
@@ -116,6 +116,7 @@ type fleetCommandRequest struct {
 	Command           string                `json:"command"`
 	Payload           *string               `json:"payload"`
 	TTLSeconds        int32                 `json:"ttlSeconds"`
+	ValidUntil        *time.Time            `json:"validUntil"`
 }
 
 type fleetCommandDecision struct {
@@ -168,32 +169,107 @@ func fleetCommandOperationOf(line *FleetOperationLine) fleetCommandOperation {
 		OperationID: strconv.FormatInt(line.OperationId, 10), TenantEpoch: line.OTATenantEpoch.Time.UTC()}
 }
 
-// decideFleetCommand hands one reserved line to command-delivery. The operation is read again first: a
-// change aborted meanwhile withdraws the line, and a paused one only asks what is already decided.
-func (api *Api) decideFleetCommand(ctx context.Context, op *FleetOperation, line *FleetOperationLine) (*fleetHandoffDecision, error) {
+// fleetCommandSend is one decision to send a line: in whose name, and until when it may be carried out.
+type fleetCommandSend struct {
+	approver string
+	until    time.Time
+}
+
+// decideFleetCommand asks command-delivery for one reserved line's decision; nil means none is due yet.
+// fresh is the pass that just reserved the line: the reservation is its decision to send. Any other line
+// is looked up first, and is sent again only after a new decision that passes the same checks.
+func (api *Api) decideFleetCommand(ctx context.Context, op *FleetOperation, line *FleetOperationLine, fresh bool) (*fleetHandoffDecision, error) {
+	if fresh {
+		return api.askFleetCommand(ctx, op, line, "SEND", fleetCommandSend{op.Grantee, line.PostedAt.Time.Add(fleetSendWindow)})
+	}
+	db := api.RDB.DB(ctx)
 	var now FleetOperation
-	if err := api.RDB.DB(ctx).Select("dispatch", "grantee").Take(&now, op.ID).Error; err != nil {
+	if err := db.Take(&now, op.ID).Error; err != nil {
 		return nil, err
 	}
-	action := "SEND"
-	switch now.Dispatch {
-	case FleetDispatchAborted:
-		action = "WITHDRAW"
-	case FleetDispatchPaused:
-		action = "LOOKUP"
+	if now.Dispatch == FleetDispatchAborted {
+		return api.askFleetCommand(ctx, &now, line, "WITHDRAW", fleetCommandSend{approver: now.Grantee})
 	}
+	asked, err := fleetDBNow(db)
+	if err != nil {
+		return nil, err
+	}
+	found, err := api.askFleetCommand(ctx, &now, line, "LOOKUP", fleetCommandSend{approver: now.Grantee})
+	if err != nil || found != nil {
+		return found, err
+	}
+	// No line is sent after seven days, so by now no send can still be on its way: it never went out.
+	if asked.After(line.PostedAt.Time.Add(fleetOTAUnreadableAfter + 2*fleetSendWindow)) {
+		return &fleetHandoffDecision{refusalCode: FleetCommandUnansweredCode, refusalDetail: "not sent: command delivery could not take this command for seven days"}, nil
+	}
+	send, err := api.authorizeFleetSend(ctx, &now, line)
+	if err != nil || send == nil {
+		return nil, err
+	}
+	return api.askFleetCommand(ctx, &now, line, "SEND", *send)
+}
+
+// authorizeFleetSend decides anew that a reserved line may be sent, or returns nil when it may not be
+// now. The change's fence makes a pause or an abort come wholly before the decision or wholly after it.
+func (api *Api) authorizeFleetSend(ctx context.Context, op *FleetOperation, line *FleetOperationLine) (*fleetCommandSend, error) {
+	if op.Dispatch != FleetDispatchRunning || !api.FleetHandoffActive(op.Kind) {
+		return nil, nil
+	}
+	lease, hold, err := api.fleetLease(ctx, op)
+	switch {
+	case err != nil:
+		return nil, err
+	case hold != "":
+		return nil, errors.New("the approver's authority could not be checked: " + hold)
+	case lease == nil:
+		if _, err = api.fleetAutoPause(ctx, op.Token, op.ExecutionEpoch, FleetPauseAuthorityRevoked); isStaleDecision(err) {
+			err = nil
+		}
+		return nil, err
+	}
+	var send *fleetCommandSend
+	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := fleetTxTimeouts(tx); err != nil {
+			return err
+		}
+		if err := fleetFence(tx, fleetOpKey(op.TenantId, op.ID), true, "POST"); err != nil {
+			return err
+		}
+		var current []FleetOperation
+		if err := tx.Select("id").Where("id = ? AND dispatch = ? AND execution_epoch = ? AND grantee = ?",
+			op.ID, FleetDispatchRunning, lease.Epoch, lease.Grantee).Find(&current).Error; err != nil || len(current) == 0 {
+			return err
+		}
+		now, err := fleetDBNow(tx)
+		if err != nil || !now.Before(line.PostedAt.Time.Add(fleetOTAUnreadableAfter)) {
+			return err
+		}
+		send = &fleetCommandSend{lease.Grantee, now.Add(fleetSendWindow)}
+		return fleetCheckPostLease(*lease, tx)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return send, nil
+}
+
+func (api *Api) askFleetCommand(ctx context.Context, op *FleetOperation, line *FleetOperationLine, action string, send fleetCommandSend) (*fleetHandoffDecision, error) {
 	var intent FleetCommandsSendIntent
 	if err := json.Unmarshal([]byte(op.Intent), &intent); err != nil {
 		return nil, err
 	}
-	if !line.OTATenantEpoch.Valid {
-		return nil, errors.New("the reservation is missing its tenant epoch")
+	if !line.OTATenantEpoch.Valid || !line.PostedAt.Valid {
+		return nil, errors.New("the reservation is missing its tenant epoch or its time")
 	}
 	request := fleetCommandRequest{
 		Operation: fleetCommandOperationOf(line), LineID: strconv.FormatUint(uint64(line.ID), 10),
-		ChangeToken: op.Token, Approver: now.Grantee, DeviceToken: line.TargetKey,
+		ChangeToken: op.Token, Approver: send.approver, DeviceToken: line.TargetKey,
 		DeviceIncarnation: strconv.FormatInt(line.TargetIncarnation.Int64, 10),
 		Command:           intent.Command, Payload: intent.payload(), TTLSeconds: op.SettleDeadlineS,
+	}
+	if action == "SEND" {
+		until := send.until.UTC()
+		request.ValidUntil = &until
 	}
 	if line.PostedValue.Valid { // the sealed physical unit; see sealFleetOperation
 		request.UnitGeneration = &line.PostedValue.String
@@ -203,10 +279,10 @@ func (api *Api) decideFleetCommand(ctx context.Context, op *FleetOperation, line
 		return nil, err
 	}
 	if decision == nil {
-		if action != "LOOKUP" {
+		if action == "WITHDRAW" {
 			return nil, errors.New("missing command decision")
 		}
-		return nil, nil
+		return nil, nil // nothing recorded, or this send came too late to be carried out
 	}
 	// A command has one token and no separate attempt; both columns name it.
 	return &fleetHandoffDecision{assignment: decision.CommandToken, attempt: decision.CommandToken,
@@ -227,11 +303,12 @@ func (api *Api) settleFleetCommands(ctx context.Context, db *gorm.DB, op *FleetO
 	for i := range found {
 		answered[found[i].LineID] = &found[i]
 	}
-	asked := failures == nil
 	for i := range lines {
 		line := &lines[i]
 		outcome := answered[ids[i]]
-		if asked && (outcome == nil || outcome.CommandToken != line.OTAAssignmentToken.String) {
+		if outcome == nil || outcome.CommandToken != line.OTAAssignmentToken.String {
+			// No answer about this line, for whatever reason. A command still waiting is an answer: the
+			// line then stays open until the command itself ends.
 			failures = errors.Join(failures, markFleetOTAUnreadable(db, line))
 			outcome = nil
 		}
@@ -264,14 +341,24 @@ func (o *fleetCommandOutcome) evidence() *fleetHandoffEvidence {
 	return out
 }
 
-// truncateFleetDetail keeps another service's words inside the detail column, on a character boundary.
-func truncateFleetDetail(s string) string {
-	if len(s) <= fleetDetailBytes {
-		return s
+// A pod of the previous release lists every kind but its own handoff kind to anyone with device:read,
+// and serves the intent and the contract. Both columns therefore hold only this for a command change;
+// its sealed contract is in planning_spec, which no release serves.
+const fleetCommandsHidden = "{}"
+
+func (op *FleetOperation) hideCommands(contract string) {
+	if op.Kind == FleetKindCommandsSend {
+		op.Intent, op.PlanningSpec = fleetCommandsHidden, sql.NullString{String: contract, Valid: true}
 	}
-	s = s[:fleetDetailBytes]
-	for !utf8.ValidString(s) {
-		s = s[:len(s)-1]
+}
+
+// AfterFind restores what hideCommands moved.
+func (op *FleetOperation) AfterFind(*gorm.DB) error {
+	if op.Kind != FleetKindCommandsSend || !op.PlanningSpec.Valid {
+		return nil
 	}
-	return s
+	var contract struct{ Intent json.RawMessage }
+	err := json.Unmarshal([]byte(op.PlanningSpec.String), &contract)
+	op.Intent = string(contract.Intent)
+	return err
 }

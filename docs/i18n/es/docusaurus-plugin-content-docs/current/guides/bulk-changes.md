@@ -80,9 +80,9 @@ El comando de cada dispositivo es un comando normal: las ventanas de mantenimien
 | `AMBIGUOUS` | El resultado es desconocido. Es posible que el comando se haya ejecutado. |
 | `REFUSED` | El comando nunca se envió a este dispositivo. El código indica el motivo. |
 
-Una línea ambigua nunca se vuelve a enviar, ni siquiera al reanudar el cambio. Si el dispositivo responde más tarde, la línea adopta esa respuesta. En caso contrario, comprueba el dispositivo y [registra tu veredicto](#resolve), que para este tipo necesita además `command:write`. Una línea también pasa a `AMBIGUOUS` si el servicio de comandos no responde sobre ella durante 7 días.
+Una línea ambigua nunca se vuelve a enviar, ni siquiera al reanudar el cambio. Si el dispositivo responde más tarde, la línea adopta esa respuesta. En caso contrario, comprueba el dispositivo y [registra tu veredicto](#resolve), que para este tipo necesita además `command:write`. Una línea también pasa a `AMBIGUOUS` si el servicio de comandos no responde sobre ella durante 7 días. Un comando que sigue esperando a su dispositivo no es ambiguo: su línea permanece abierta hasta que el propio comando caduque. Si eliminas un dispositivo cuyo comando puede haberse enviado ya, su línea queda en `AMBIGUOUS`, con el código `TARGET_ERASED`.
 
-**Pausar** detiene los comandos nuevos. **Abortar** los detiene definitivamente. Los comandos ya enviados no se pueden retirar y sus resultados siguen llegando. La exportación de evidencia firmada no está disponible para este tipo.
+**Pausar** detiene los comandos nuevos. **Abortar** los detiene definitivamente. Un envío que ya está en curso al pausar o abortar todavía puede completarse durante unos 30 segundos. El cambio también se pausa, y no envía nada más, si la persona que lo aprobó pierde el permiso. Los comandos ya enviados no se pueden retirar y sus resultados siguen llegando. La exportación de evidencia firmada no está disponible para este tipo.
 
 En la API GraphQL, busca una entrada `commands.send` disponible con el protocolo 5 en `bulkChangeReadiness.kindAvailability` y usa las mismas operaciones que en cualquier otro cambio. Lee `commandToken` en cada línea:
 

@@ -35,6 +35,7 @@ type bulkCommandRequest struct {
 	Command                        string
 	Payload                        *string
 	TTLSeconds                     int32
+	ValidUntil                     *string
 }
 
 func (in bulkCommandRequest) request() (model.BulkCommandRequest, error) {
@@ -48,9 +49,14 @@ func (in bulkCommandRequest) request() (model.BulkCommandRequest, error) {
 		generation.Valid = true
 	}
 	ttl, e5 := time.ParseDuration(strconv.FormatInt(int64(in.TTLSeconds), 10) + "s")
+	var until time.Time
+	var e6 error
+	if in.ValidUntil != nil {
+		until, e6 = time.Parse(time.RFC3339Nano, *in.ValidUntil)
+	}
 	return model.BulkCommandRequest{BulkCommandOperation: op, LineID: line, ChangeToken: in.ChangeToken,
 		Approver: in.Approver, DeviceToken: in.DeviceToken, DeviceIncarnation: device, UnitGeneration: generation,
-		Command: in.Command, Payload: in.Payload, TTL: ttl}, errors.Join(e1, e2, e3, e4, e5)
+		Command: in.Command, Payload: in.Payload, TTL: ttl, ValidUntil: until}, errors.Join(e1, e2, e3, e4, e5, e6)
 }
 
 // bulkCommandAPI admits only device-management's bound peer, for one tenant at a time.

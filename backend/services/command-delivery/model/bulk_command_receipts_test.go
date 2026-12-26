@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,7 +45,7 @@ func bulkFixture(t *testing.T) (*Api, *bulkValidator, context.Context, BulkComma
 	return api, v, auth.WithClaims(gateCtx("A"), peer), BulkCommandRequest{
 		BulkCommandOperation: BulkCommandOperation{SourceInstance: "inst", OperationID: 4}, LineID: 9,
 		ChangeToken: "night-dim", Approver: "ana@example.com", DeviceToken: "lamp-1", DeviceIncarnation: 17,
-		Command: "dim", Payload: &payload, TTL: time.Hour,
+		Command: "dim", Payload: &payload, TTL: time.Hour, ValidUntil: time.Now().Add(time.Minute),
 	}
 }
 
@@ -203,4 +204,38 @@ func TestBulkCommandLookupAndWithdraw(t *testing.T) {
 	req.LineID = 10
 	_, err = api.DecideBulkCommand(ctx, req, "")
 	require.ErrorIs(t, err, ErrBulkCommandInvalid)
+}
+
+// A send that arrives after its permission ran out decides nothing, whatever the verdict would have been.
+func TestBulkCommandLateSendDecidesNothing(t *testing.T) {
+	api, v, ctx, req := bulkFixture(t)
+	late := req
+	late.ValidUntil = time.Now()
+	for _, verdict := range []error{nil, rejected(RejectDeviceNotFound, "no such device")} {
+		v.err = verdict
+		none, err := api.DecideBulkCommand(ctx, late, BulkCommandSend)
+		require.NoError(t, err)
+		require.Nil(t, none)
+		require.Zero(t, countCommands(t, api, ctx))
+		found, err := api.DecideBulkCommand(ctx, req, BulkCommandLookup)
+		require.NoError(t, err)
+		require.Nil(t, found, "no receipt either")
+	}
+	v.err = nil
+	sent, err := api.DecideBulkCommand(ctx, req, BulkCommandSend)
+	require.NoError(t, err)
+	require.NotEmpty(t, sent.CommandToken)
+	again, err := api.DecideBulkCommand(ctx, late, BulkCommandSend)
+	require.NoError(t, err)
+	require.Equal(t, sent, again, "a recorded decision is answered at any time")
+	req.LineID, req.ValidUntil = 10, time.Time{}
+	_, err = api.DecideBulkCommand(ctx, req, BulkCommandSend)
+	require.ErrorIs(t, err, ErrBulkCommandInvalid)
+}
+
+func TestBulkCommandOutcomeCutsTheDevicesWords(t *testing.T) {
+	cmd := &Command{Status: CommandFailed.String(), Outcome: sql.NullString{String: string(OutcomeRejected), Valid: true},
+		Error: sql.NullString{String: strings.Repeat("x", 3000), Valid: true}}
+	got := bulkCommandOutcome(bulkCommandReceipt{BulkCommandDecision: BulkCommandDecision{CommandToken: "c"}}, cmd)
+	require.Len(t, got.Detail, 512)
 }

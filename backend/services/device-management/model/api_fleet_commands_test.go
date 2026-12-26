@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -29,6 +30,9 @@ type commandOwner struct {
 	sent     []fleetCommandRequest
 	loseNext bool
 	down     bool
+	unread   bool          // the outcomes cannot be read
+	late     time.Duration // how long after it was given a request is carried out
+	onSend   func()        // runs while a SEND is on its way
 	asked    []string
 }
 
@@ -66,10 +70,15 @@ func (o *commandOwner) Decide(_ context.Context, r fleetCommandRequest, action s
 	if o.down {
 		return nil, errors.New("command delivery is away")
 	}
+	if action == "SEND" && o.onSend != nil {
+		o.onSend()
+	}
 	d, ok := o.decided[r.LineID]
 	switch {
 	case ok:
 	case action == "LOOKUP":
+		return nil, nil
+	case action == "SEND" && !time.Now().Add(o.late).Before(*r.ValidUntil):
 		return nil, nil
 	case action == "WITHDRAW":
 		d = fleetCommandDecision{RefusalCode: fleetCommandAborted, RefusalDetail: "aborted"}
@@ -88,6 +97,9 @@ func (o *commandOwner) Decide(_ context.Context, r fleetCommandRequest, action s
 }
 
 func (o *commandOwner) Outcomes(_ context.Context, _ fleetCommandOperation, lines []string) ([]fleetCommandOutcome, error) {
+	if o.unread {
+		return nil, errors.New("the answer is too large")
+	}
 	var out []fleetCommandOutcome
 	for _, id := range lines {
 		if d := o.decided[id]; d.CommandToken != "" {
@@ -314,4 +326,178 @@ func TestFleetCommandsNeedCommandAuthority(t *testing.T) {
 	require.NoError(t, err)
 	_, err = api.ResumeFleetOperation(ctx, op.Token, op.ContractDigest, nil, alice)
 	requireFleetCode(t, err, FleetCodeNotActivated)
+}
+
+// A worker that stalls between its decision and its call must not send after a pause or an abort.
+func TestFleetCommandsStalledSendCreatesNothingLater(t *testing.T) {
+	for _, stop := range []string{"pause", "abort"} {
+		t.Run(stop, func(t *testing.T) {
+			api, ctx, owner := commandFixture(t)
+			op := startCommands(t, api, ctx, "d1")
+			owner.late = fleetSendWindow + time.Second
+			owner.onSend = func() {
+				var err error
+				if stop == "pause" {
+					_, err = api.PauseFleetOperation(ctx, op.Token, alice.Name)
+				} else {
+					_, err = api.AbortFleetOperation(ctx, op.Token, alice.Name)
+				}
+				require.NoError(t, err)
+			}
+			require.NoError(t, driveCommands(t, api, ctx, op))
+			require.Equal(t, []string{"SEND"}, owner.asked)
+			require.Empty(t, owner.sent)
+			owner.onSend, owner.late = nil, 0
+			require.NoError(t, driveCommands(t, api, ctx, op))
+			require.Empty(t, owner.sent)
+			if stop == "abort" {
+				require.Equal(t, FleetPostingCancelled, commandLines(t, api, ctx, op)[0].Posting)
+				return
+			}
+			require.Equal(t, []string{"SEND", "LOOKUP"}, owner.asked)
+			_, err := api.ResumeFleetOperation(ctx, op.Token, op.ContractDigest, nil, alice)
+			require.NoError(t, err)
+			require.NoError(t, driveCommands(t, api, ctx, op))
+			require.Len(t, owner.sent, 1, "a resumed change decides again")
+		})
+	}
+}
+
+type switchedStanding bool
+
+func (a *switchedStanding) PrincipalStanding(_ context.Context, principals, _ []string) (map[string]bool, error) {
+	return map[string]bool{principals[0]: bool(*a)}, nil
+}
+
+// A reservation left by an outage is not sent once its approver has lost the authority.
+func TestFleetCommandsRecoveryChecksTheApprover(t *testing.T) {
+	api, ctx, owner := commandFixture(t)
+	held := switchedStanding(true)
+	api.PrincipalStanding = &held
+	op := startCommands(t, api, ctx, "d1")
+	owner.down = true
+	require.Error(t, driveCommands(t, api, ctx, op))
+	owner.down, held = false, false
+	require.NoError(t, driveCommands(t, api, ctx, op))
+	require.Empty(t, owner.sent)
+	paused := reloadCommands(t, api, ctx, op)
+	require.Equal(t, FleetDispatchPaused, paused.Dispatch)
+	require.Equal(t, FleetPauseAuthorityRevoked, paused.PauseReason)
+	require.Equal(t, fleetOTAPending, commandLines(t, api, ctx, op)[0].Posting)
+
+	held = true
+	_, err := api.ResumeFleetOperation(ctx, op.Token, op.ContractDigest, nil, alice)
+	require.NoError(t, err)
+	require.NoError(t, driveCommands(t, api, ctx, op))
+	require.Len(t, owner.sent, 1)
+}
+
+func ageCommands(t *testing.T, api *Api, ctx context.Context, op *FleetOperation, age time.Duration) {
+	t.Helper()
+	require.NoError(t, api.RDB.DB(ctx).Model(&FleetOperationLine{}).Where("operation_id = ?", op.ID).
+		UpdateColumn("posted_at", time.Now().Add(-age)).Error)
+}
+
+// A reservation first answered after seven days was never sent, and is not sent then.
+func TestFleetCommandsOldReservationIsNeverFirstSent(t *testing.T) {
+	api, ctx, owner := commandFixture(t)
+	op := startCommands(t, api, ctx, "d1")
+	owner.down = true
+	require.Error(t, driveCommands(t, api, ctx, op))
+	owner.down = false
+	ageCommands(t, api, ctx, op, fleetOTAUnreadableAfter+time.Second)
+	require.NoError(t, api.RDB.DB(ctx).Model(&FleetOperationLine{}).Where("operation_id = ?", op.ID).UpdateColumn("last_error_at", nil).Error)
+	require.NoError(t, driveCommands(t, api, ctx, op))
+	require.Equal(t, fleetOTAPending, commandLines(t, api, ctx, op)[0].Posting, "a send may still be on its way")
+	ageCommands(t, api, ctx, op, fleetOTAUnreadableAfter+2*fleetSendWindow+time.Second)
+	require.NoError(t, driveCommands(t, api, ctx, op))
+	require.Empty(t, owner.sent)
+	line := commandLines(t, api, ctx, op)[0]
+	require.Equal(t, FleetPostingRefused, line.Posting)
+	require.Equal(t, FleetCommandUnansweredCode, line.Code)
+}
+
+// With no time left for calls, a pass still hands over what was asked in vain after seven days, and
+// starts nothing else.
+func TestFleetCommandsAgeOutNeedsNoCallAndTheBudgetHolds(t *testing.T) {
+	api, ctx, owner := commandFixture(t)
+	op := startCommands(t, api, ctx, "d1", "d2", "d3")
+	require.NoError(t, api.RDB.DB(ctx).Model(&FleetOperationLine{}).Where("operation_id = ? AND ordinal = 3", op.ID).
+		UpdateColumn("next_attempt_at", time.Now().Add(time.Hour)).Error)
+	owner.down = true
+	_, err := api.DriveFleetOperation(ctx, op.Token, DefaultFleetCaps)
+	require.Error(t, err)
+	ageCommands(t, api, ctx, op, fleetOTAUnreadableAfter+time.Hour)
+	require.NoError(t, api.RDB.DB(ctx).Model(&FleetOperationLine{}).Where("operation_id = ? AND ordinal = 2", op.ID).
+		UpdateColumn("last_error_at", time.Now().Add(-2*time.Hour)).Error)
+	owner.asked = nil
+	budget := fleetHandoffBudget
+	t.Cleanup(func() { fleetHandoffBudget = budget })
+	fleetHandoffBudget = 0
+	require.NoError(t, driveCommands(t, api, ctx, op))
+	require.Empty(t, owner.asked)
+	lines := commandLines(t, api, ctx, op)
+	require.Equal(t, FleetPostingPosted, lines[0].Posting)
+	require.Equal(t, string(ledger.SettlementAmbiguous), lines[0].Settlement.String)
+	require.Equal(t, FleetCommandUnansweredCode, lines[0].Code)
+	require.Equal(t, fleetOTAPending, lines[1].Posting, "not asked since the seven days ran out")
+	require.Equal(t, FleetPostingPlanned, lines[2].Posting)
+}
+
+// Seven days without a readable outcome go to a person; a command that is still waiting does not.
+func TestFleetCommandsUnreadableOutcomeIsAmbiguousAndAWaitingCommandIsNot(t *testing.T) {
+	api, ctx, owner := commandFixture(t)
+	op := startCommands(t, api, ctx, "d1")
+	require.NoError(t, driveCommands(t, api, ctx, op))
+	ageCommands(t, api, ctx, op, fleetOTAUnreadableAfter+time.Hour)
+	require.NoError(t, driveCommands(t, api, ctx, op))
+	require.False(t, commandLines(t, api, ctx, op)[0].Settlement.Valid, "the command is still waiting")
+	owner.unread = true
+	require.Error(t, driveCommands(t, api, ctx, op))
+	require.Equal(t, string(ledger.SettlementAmbiguous), commandLines(t, api, ctx, op)[0].Settlement.String)
+	owner.unread = false
+	owner.outcome["d1"] = fleetCommandOutcome{Outcome: "SUCCEEDED", Version: "3"}
+	require.NoError(t, driveCommands(t, api, ctx, op))
+	require.Equal(t, string(ledger.SettlementConfirmed), commandLines(t, api, ctx, op)[0].Settlement.String)
+}
+
+// The command ran, its answer was lost and the device was deleted: the line says "unknown", not "skipped".
+func TestFleetCommandsErasedReservationStaysUncertain(t *testing.T) {
+	api, ctx, owner := commandFixture(t)
+	op := startCommands(t, api, ctx, "d1")
+	owner.loseNext = true
+	require.Error(t, driveCommands(t, api, ctx, op))
+	device := uint(commandLines(t, api, ctx, op)[0].TargetId.Int64)
+	require.NoError(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error { return redactFleetDeviceOnTx(tx, device) }))
+	line := commandLines(t, api, ctx, op)[0]
+	require.Equal(t, FleetPostingPosted, line.Posting)
+	require.Equal(t, string(ledger.SettlementAmbiguous), line.Settlement.String)
+	require.Equal(t, "TARGET_ERASED", line.Code)
+	require.Empty(t, line.TargetKey)
+	require.False(t, line.OTASourceInstance.Valid)
+	for range 2 { // one pass finishes the posting, the next closes the evidence
+		require.NoError(t, driveCommands(t, api, ctx, op))
+	}
+	require.Equal(t, "CLOSED", reloadCommands(t, api, ctx, op).Evidence)
+}
+
+// The columns a pod of the previous release serves to device:read never hold the command.
+func TestFleetCommandsColumnsOfThePreviousReleaseHoldNothing(t *testing.T) {
+	api, ctx, _ := commandFixture(t)
+	op, err := api.CreateFleetOperation(ctx, commandRequest("d1"), alice.Name)
+	require.NoError(t, err)
+	var intent, body string
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", op.ID).Pluck("intent", &intent).Error)
+	require.NoError(t, db.Model(&FleetOperationContract{}).Where("operation_id = ?", op.ID).Pluck("body", &body).Error)
+	require.Equal(t, "{}", intent)
+	require.Equal(t, "{}", body)
+	read := reloadCommands(t, api, ctx, op)
+	require.Equal(t, op.Intent, read.Intent)
+	require.JSONEq(t, `{"command":"reboot","payload":"{\"delay\":3}"}`, read.Intent)
+	contract, err := api.FleetOperationContractBody(ctx, read)
+	require.NoError(t, err)
+	digest, err := ledger.Digest(json.RawMessage(contract))
+	require.NoError(t, err)
+	require.Equal(t, read.ContractDigest, digest)
 }

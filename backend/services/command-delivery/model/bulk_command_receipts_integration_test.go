@@ -35,7 +35,7 @@ func TestBulkCommandSimultaneousHandoffsMakeOneCommandPostgres(t *testing.T) {
 	ctx := gateCtx("bulk-race")
 	req := BulkCommandRequest{BulkCommandOperation: BulkCommandOperation{SourceInstance: "inst", OperationID: 4}, LineID: 9,
 		ChangeToken: "night-dim", Approver: "ana@example.com", DeviceToken: "lamp-1", DeviceIncarnation: 17,
-		Command: "dim", TTL: time.Hour}
+		Command: "dim", TTL: time.Hour, ValidUntil: time.Now().Add(time.Minute)}
 	const callers = 6
 	got, errs := make([]*BulkCommandDecision, callers), make([]error, callers)
 	var wg sync.WaitGroup

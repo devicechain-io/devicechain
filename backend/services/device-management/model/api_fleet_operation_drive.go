@@ -123,8 +123,9 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	// An abandoned marker expires; PostgreSQL never consults the process clock.
 	db := api.RDB.DB(ctx)
 	var canary *FleetOperationLine
+	handoffUntil := time.Now().Add(fleetHandoffBudget)
 	if fleetHandedOver(op) {
-		recoverErr := api.retryFleetHandoff(ctx, op, caps, mode, res)
+		recoverErr := api.retryFleetHandoff(ctx, op, caps, mode, res, handoffUntil)
 		settleErr := api.settleFleetHandoff(ctx, op)
 		if err := errors.Join(recoverErr, settleErr); err != nil || op.Dispatch != FleetDispatchRunning {
 			return res, err
@@ -318,7 +319,7 @@ posting:
 		stillPacing()
 		halted := stop
 		mu.Unlock()
-		if halted {
+		if halted || fleetHandedOver(op) && !time.Now().Before(handoffUntil) {
 			break
 		}
 		select {
@@ -353,7 +354,7 @@ posting:
 			if perr == nil && r.Outcome == FleetPostReserved && op.Kind == FleetKindCommandsSend {
 				// Nothing limits how many commands are in flight, so the reservation goes out at once
 				// under the permit it already holds. One left over is recovered by the retry above.
-				r, perr = api.sendFleetHandoff(ctx, op, lineID)
+				r, perr = api.sendFleetHandoff(ctx, op, lineID, true)
 			}
 			bulkMetrics.post(op.Kind, r, perr, time.Since(started))
 			if perr != nil {

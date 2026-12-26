@@ -212,5 +212,5 @@ func applyFleetHandoffEvidence(db *gorm.DB, line *FleetOperationLine, found *fle
 	}
 	return q.Where("evidence_revision IS NULL OR evidence_revision < ?", found.version).
 		UpdateColumns(map[string]any{"settlement": verdict, "settled_at": at, "evidence_revision": found.version,
-			"code": found.code, "detail": truncateFleetDetail(found.detail), "next_attempt_at": fleetTimestampAfter(db, time.Second, time.Time{})}).Error
+			"code": found.code, "detail": ledger.TruncateDetail(found.detail), "next_attempt_at": fleetTimestampAfter(db, time.Second, time.Time{})}).Error
 }

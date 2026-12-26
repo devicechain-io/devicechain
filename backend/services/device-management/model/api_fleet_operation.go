@@ -241,9 +241,11 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 			CreatedBy: sql.NullString{String: actor, Valid: true},
 		}
 		tx = fleetOperationAudit(tx, op.Kind)
+		op.hideCommands(plan.ContractBody)
 		if err := tx.Create(op).Error; err != nil {
 			return err
 		}
+		op.Intent = plan.Intent
 		if err := tx.Create(&FleetOperationRuntime{OperationId: int64(op.ID)}).Error; err != nil {
 			return err
 		}
@@ -501,8 +503,12 @@ func sealFleetOperation(tx *gorm.DB, op *FleetOperation, plan *FleetPlan, actor 
 	if err != nil {
 		return err
 	}
+	body := plan.ContractBody
+	if op.Kind == FleetKindCommandsSend {
+		body = fleetCommandsHidden
+	}
 	if err := tx.Create(&FleetOperationContract{
-		OperationId: int64(op.ID), Version: 1, Digest: plan.ContractDigest, Body: plan.ContractBody,
+		OperationId: int64(op.ID), Version: 1, Digest: plan.ContractDigest, Body: body,
 		ApprovalKind: FleetApprovalHumanDirect, PolicyVersion: 1, ProposedBy: actor,
 		ExpiresAt: sql.NullTime{Time: now.Add(ledger.ReadyExpiry), Valid: true},
 	}).Error; err != nil {
@@ -716,6 +722,9 @@ func (api *Api) FleetOperationProgressOf(ctx context.Context, op *FleetOperation
 
 // FleetOperationContractBody returns the canonical JSON of the contract version in force.
 func (api *Api) FleetOperationContractBody(ctx context.Context, op *FleetOperation) (string, error) {
+	if op.Kind == FleetKindCommandsSend {
+		return op.PlanningSpec.String, nil
+	}
 	var c FleetOperationContract
 	if err := api.RDB.DB(ctx).Where("operation_id = ? AND version = ?", op.ID, op.ContractVersion).First(&c).Error; err != nil {
 		return "", err

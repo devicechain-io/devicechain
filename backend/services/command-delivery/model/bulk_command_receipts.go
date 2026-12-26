@@ -20,6 +20,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
@@ -52,6 +53,8 @@ var (
 	ErrBulkCommandInvalid = errors.New("invalid bulk command handoff")
 	// errBulkCommandDecided aborts an enqueue whose line another request has decided meanwhile.
 	errBulkCommandDecided = errors.New("this line of the bulk change is already decided")
+	// errBulkCommandLate aborts an enqueue whose permission to send has run out. It decides nothing.
+	errBulkCommandLate = errors.New("the bulk change's permission to send this line has run out")
 )
 
 // BulkCommandOperation names one bulk change of the source instance, in the life of the tenant it
@@ -75,6 +78,9 @@ type BulkCommandRequest struct {
 	Command           string
 	Payload           *string
 	TTL               time.Duration
+	// ValidUntil ends the permission a SEND carries, by the database clock. The change may be paused,
+	// aborted or lose its approver right after it was given, so a delayed SEND must create nothing.
+	ValidUntil time.Time
 }
 
 // BulkCommandDecision is the committed answer to one line: the command that was created, or why
@@ -149,7 +155,15 @@ func (h *bulkCommandHandoff) record(tx *gorm.DB, decision BulkCommandDecision) e
 	if made.Error == nil && made.RowsAffected == 0 {
 		return errBulkCommandDecided
 	}
-	return made.Error
+	if made.Error != nil || h.request.ValidUntil.IsZero() {
+		return made.Error
+	}
+	// Read after the insert, which can wait for another handoff of the same line.
+	now, err := rdb.WallNow(tx, time.Now)
+	if err == nil && !now.Before(h.request.ValidUntil) {
+		err = errBulkCommandLate
+	}
+	return err
 }
 
 // bulkCommandLife refuses a handoff approved in a tenant that has since been purged, and holds the
@@ -202,6 +216,7 @@ func (r BulkCommandRequest) validate(ctx context.Context, api *Api) error {
 func (r BulkCommandRequest) digest() string {
 	r.TenantEpoch = time.Time{} // compared with this store's own record of the tenant instead
 	r.Approver = ""
+	r.ValidUntil = time.Time{} // a later permission sends the same command
 	body, _ := json.Marshal(r) // strings, numbers and a duration: it cannot fail
 	sum := sha256.Sum256(body)
 	return hex.EncodeToString(sum[:])
@@ -227,8 +242,8 @@ func (api *Api) bulkCommandReceiptOf(ctx context.Context, r BulkCommandRequest) 
 	return found, err
 }
 
-// DecideBulkCommand decides one line of a bulk change, once: nil means nothing is decided, which only
-// a lookup may answer without an error. The command goes through CreateCommand as the approver's own:
+// DecideBulkCommand decides one line of a bulk change, once: nil means nothing is decided, which a
+// lookup answers, and a send that came after its ValidUntil. The command goes through CreateCommand as the approver's own:
 // the same validation, maintenance window, control claims, unit gate and undelivered-command limit
 // answer as if that person had sent it to this device alone. A repeat returns the first decision and
 // never sends a second command.
@@ -239,6 +254,11 @@ func (api *Api) DecideBulkCommand(ctx context.Context, r BulkCommandRequest, act
 	found, err := api.bulkCommandReceiptOf(ctx, r)
 	if err != nil || found != nil || action == BulkCommandLookup {
 		return found, err
+	}
+	if action != BulkCommandSend {
+		r.ValidUntil = time.Time{}
+	} else if r.ValidUntil.IsZero() {
+		return nil, ErrBulkCommandInvalid
 	}
 	handoff := &bulkCommandHandoff{api: api, request: r}
 	var refusal *EnqueueRejected
@@ -260,8 +280,9 @@ func (api *Api) DecideBulkCommand(ctx context.Context, r BulkCommandRequest, act
 			return decision, nil
 		}
 	}
-	if errors.Is(err, errBulkCommandDecided) {
-		if found, readErr := api.bulkCommandReceiptOf(ctx, r); readErr != nil || found != nil {
+	if errors.Is(err, errBulkCommandDecided) || errors.Is(err, errBulkCommandLate) {
+		late := errors.Is(err, errBulkCommandLate)
+		if found, readErr := api.bulkCommandReceiptOf(ctx, r); readErr != nil || found != nil || late {
 			return found, readErr
 		}
 	}
@@ -337,7 +358,7 @@ func bulkCommandOutcome(r bulkCommandReceipt, c *Command) BulkCommandOutcome {
 		// The command's own row is gone, so nothing will ever say what it did.
 		out.Outcome, out.Version = string(OutcomeUnknown), 2
 	default:
-		out.Status, out.Detail = c.Status, c.Error.String
+		out.Status, out.Detail = c.Status, ledger.TruncateDetail(c.Error.String)
 		if !CommandStatus(c.Status).Terminal() {
 			return out
 		}
