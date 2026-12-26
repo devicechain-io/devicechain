@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
@@ -96,6 +97,7 @@ type rolloutCreateRequest struct {
 	FailureThreshold *int32
 	Cohorts          *[]model.RolloutCohort
 	FailureRate      *model.RolloutFailureRate
+	StartAt          *string
 }
 
 // CreateUpdateRollout declares a rollout.
@@ -110,6 +112,13 @@ func (r *SchemaResolver) CreateUpdateRollout(ctx context.Context, args struct{ R
 	req := args.Request
 	in := model.RolloutCreateRequest{Token: req.Token, ArtifactToken: req.ArtifactToken, GroupToken: req.GroupToken,
 		MaxInFlight: int(req.MaxInFlight), FailureRate: req.FailureRate}
+	if req.StartAt != nil {
+		at, err := time.Parse(time.RFC3339, *req.StartAt)
+		if err != nil {
+			return nil, &model.RefusalError{Code: model.CodeInvalidRollout, Msg: fmt.Sprintf("startAt must be an RFC 3339 timestamp: %v", err)}
+		}
+		in.StartAt = &at
+	}
 	if req.Cohorts != nil {
 		in.Cohorts = *req.Cohorts
 	}
