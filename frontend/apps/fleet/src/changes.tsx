@@ -230,7 +230,7 @@ function OperationView({ op }: { op: Operation }) {
   if (op.expiresAt) rows.push([t('changes.expiresAt'), at(op.expiresAt)]);
   if (progress?.step) rows.push([t('changes.step'), progress.step]);
   if (op.reason && !active.includes(op.state)) {
-    rows.push([t('changes.reason'), t('changes.reasons.' + op.reason, { defaultValue: op.reason })]);
+    rows.push([t('changes.reason'), t('changes.reasons.' + op.reason, { defaultValue: t('changes.problems.' + op.reason, { defaultValue: op.reason }) })]);
   }
   if (progress?.message) rows.push([t('changes.message'), progress.message]);
   return (

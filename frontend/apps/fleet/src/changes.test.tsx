@@ -72,6 +72,7 @@ it('shows the owner the exact command, then lets the provider confirm', async ()
   await open({ management: { state: 'awaitingInstance', planDigest: digest } });
   expect(screen.getByText(`dcctl executor manage factory --plan sha256:${digest}`)).toBeTruthy();
   expect(screen.queryByText(en.changes.request)).toBeNull();
+  expect(screen.getAllByRole('navigation')[0].textContent).toMatch(/factory$/); // its name, not its ID
   cleanup();
   const { posts } = await open({ management: { state: 'awaitingProvider', planDigest: digest } });
   await click(en.changes.confirmManagement);
@@ -157,9 +158,11 @@ it('never calls an unknown outcome a success or a failure, and closes it only wh
 it('shows how a change ended, and stays read-only where changes are off', async () => {
   await open({ operations: [
     { ...op, state: 'FAILED', approval: undefined, reason: 'InterruptedBeforeChange' },
+    { ...op, id: 'op-2', state: 'FAILED', approval: undefined, reason: 'NotManaged' },
     { ...op, id: 'op-0', action: 'AreaChange', areaChange: { enable: ['mcp'] }, state: 'SUCCEEDED', approval: undefined, reason: 'Completed' },
   ] });
   expect(screen.getByText(en.changes.reasons.InterruptedBeforeChange)).toBeTruthy();
+  expect(screen.getByText(en.changes.problems.NotManaged)).toBeTruthy();
   expect(screen.getByText('Enable mcp')).toBeTruthy();
   expect(screen.getByText(en.changes.request)).toBeTruthy();
   cleanup();
