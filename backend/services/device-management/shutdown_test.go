@@ -120,7 +120,7 @@ func runTheStopper(t *testing.T, whileGraphQLDrains func()) (natsStops, graphqlS
 	prevCycleMaintenance := AlarmCycleMaintenance
 	prevReportMaintenance := ConfigurationReportMaintenance
 	prevOrphanSweep := AttributeOrphanSweep
-	prevFleetExpirySweep := FleetExpirySweep
+	prevFleetExpirySweep, prevCrlFetchSweep := FleetExpirySweep, CrlFetchSweep
 	prevControlClaimSweep := ControlClaimSweep
 	prevReplacementRecovery := ReplacementRecovery
 	t.Cleanup(func() {
@@ -133,7 +133,7 @@ func runTheStopper(t *testing.T, whileGraphQLDrains func()) (natsStops, graphqlS
 		AlarmCycleMaintenance = prevCycleMaintenance
 		ConfigurationReportMaintenance = prevReportMaintenance
 		AttributeOrphanSweep = prevOrphanSweep
-		FleetExpirySweep = prevFleetExpirySweep
+		FleetExpirySweep, CrlFetchSweep = prevFleetExpirySweep, prevCrlFetchSweep
 		ControlClaimSweep = prevControlClaimSweep
 		ReplacementRecovery = prevReplacementRecovery
 	})
@@ -227,6 +227,9 @@ func runTheStopper(t *testing.T, whileGraphQLDrains func()) (natsStops, graphqlS
 	require.NoError(t, AttributeOrphanSweep.Initialize(context.Background()))
 	require.NoError(t, initFleetExpirySweep())
 	require.NoError(t, initReplacementRecovery())
+	CrlFetchSweep = core.NewPeriodicTask(area, "crl-fetch-sweep", time.Hour,
+		func(context.Context) error { return nil }, core.NewNoOpLifecycleCallbacks(), Microservice.NewPeriodicTaskMetrics("crl_fetch_sweep"))
+	require.NoError(t, CrlFetchSweep.Initialize(context.Background()))
 	// The control-claims sweep is STARTED, on a short interval, with a pass that only counts: the
 	// stopper must stop it, and a sweep still running after shutdown keeps counting.
 	var sweepPasses atomic.Int64

@@ -94,6 +94,63 @@ func (f *revFixture) mode() x509trust.Mode {
 	return m
 }
 
+func TestCrlSourceStoresTheListAndRefreshesIt(t *testing.T) {
+	f, fake := newCrlSourceFixture(t)
+	first, second := f.ca.leaf(t, "SN-1"), f.ca.leaf(t, "SN-2")
+	fake.lists[crlUrl] = f.ca.crl(t, crlSpec{number: big.NewInt(1), revoked: revokedSerials(serialOf(first.cert))})
+
+	src, err := f.setSource(nil)
+	require.NoError(t, err)
+	assert.EqualValues(t, identity.DefaultCrlRefreshSeconds, src.RefreshSeconds)
+	assert.False(t, f.admits(f.verify(first)), "the fetched list is enforced")
+	assert.True(t, f.admits(f.verify(second)))
+	lists, err := f.api.DeviceRevocationListsOf(f.ctx, f.anchor.ID)
+	require.NoError(t, err)
+	require.Len(t, lists, 1)
+	assert.Equal(t, identity.RevocationSourceFetch, lists[0].Source)
+
+	fake.lists[crlUrl] = f.ca.crl(t, crlSpec{number: big.NewInt(2), revoked: revokedSerials(serialOf(first.cert), serialOf(second.cert))})
+	require.NoError(t, f.api.FetchDueRevocationLists(context.Background()))
+	assert.Equal(t, 1, fake.calls, "a source that is not due is left alone")
+	f.due()
+	require.NoError(t, f.api.FetchDueRevocationLists(context.Background()))
+	assert.False(t, f.admits(f.verify(second)), "the refreshed list is enforced")
+	assert.True(t, f.source().NextFetchAt.After(time.Now().Add(50*time.Minute)))
+}
+
+// Attack: whoever blocks or ages the list hopes revoked devices are let back in. The anchor's
+// first source therefore makes it refuse without a current list, unless the tenant chooses otherwise.
+func TestCrlSourceFailsClosedUnlessToldOtherwise(t *testing.T) {
+	entries := string(x509trust.ModeEntries)
+	for name, tc := range map[string]struct {
+		mode  *string
+		want  x509trust.Mode
+		admit bool
+	}{
+		"by default":  {nil, x509trust.ModeRequireCurrent, false},
+		"set to open": {&entries, x509trust.ModeEntries, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, fake := newCrlSourceFixture(t)
+			fake.lists[crlUrl] = f.ca.crl(t, crlSpec{})
+			_, err := f.setSource(func(r *DeviceRevocationListSourceSetRequest) { r.RevocationMode = tc.mode })
+			require.NoError(t, err)
+			require.Equal(t, tc.want, f.mode())
+			leaf := f.verify(f.ca.leaf(t, "SN-1"))
+			require.True(t, f.admits(leaf), "the list is current")
+
+			// The address stops answering and the stored list outlives its nextUpdate and the grace.
+			delete(fake.lists, crlUrl)
+			f.due()
+			require.NoError(t, f.api.FetchDueRevocationLists(context.Background()))
+			require.True(t, f.admits(leaf), "one failed fetch changes nothing while the list is current")
+			require.NoError(t, f.api.RDB.DB(f.ctx).Model(&DeviceRevocationList{}).Where("trust_anchor_id = ?", f.anchor.ID).
+				Update("next_update", time.Now().Add(-30*24*time.Hour)).Error)
+			assert.Equal(t, tc.admit, f.admits(leaf))
+		})
+	}
+}
+
 func TestCrlSourceLaterSourceLeavesTheModeAlone(t *testing.T) {
 	f, fake := newCrlSourceFixture(t)
 	fake.lists[crlUrl] = f.ca.crl(t, crlSpec{number: big.NewInt(1)})
@@ -104,6 +161,36 @@ func TestCrlSourceLaterSourceLeavesTheModeAlone(t *testing.T) {
 	_, err = f.setSource(func(r *DeviceRevocationListSourceSetRequest) { r.Url += "2" })
 	require.NoError(t, err)
 	assert.Equal(t, x509trust.ModeEntries, f.mode())
+}
+
+// Attacks on the address: it serves another CA's list, or replays an older list of the right CA to
+// bring a revoked certificate back. What is stored must not move, and the source must say so.
+func TestCrlSourceKeepsTheStoredListWhenTheNewOneIsRefused(t *testing.T) {
+	f, fake := newCrlSourceFixture(t)
+	leaf := f.ca.leaf(t, "SN-1")
+	fake.lists[crlUrl] = f.ca.crl(t, crlSpec{number: big.NewInt(5), revoked: revokedSerials(serialOf(leaf.cert))})
+	_, err := f.setSource(nil)
+	require.NoError(t, err)
+	good := f.source()
+
+	for name, raw := range map[string][]byte{
+		"another CA":  newRootCA(t, "Other Root").crl(t, crlSpec{number: big.NewInt(9)}),
+		"an old list": f.ca.crl(t, crlSpec{number: big.NewInt(4)}),
+		"not a list":  []byte("<html>secret page</html>"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake.lists[crlUrl] = raw
+			f.due()
+			require.NoError(t, f.api.FetchDueRevocationLists(context.Background()))
+			got := f.source()
+			require.NotNil(t, got.LastError)
+			assert.Contains(t, *got.LastError, "revocation list refused")
+			assert.NotContains(t, *got.LastError, "secret", "nothing the server sent is shown")
+			assert.True(t, got.LastSuccessAt.Equal(*good.LastSuccessAt))
+			assert.True(t, got.NextFetchAt.Before(time.Now().Add(crlFetchRetry+time.Minute)), "tried again soon")
+			assert.False(t, f.admits(f.verify(leaf)), "the revoked certificate stays refused")
+		})
+	}
 }
 
 func TestCrlSourceIsRefusedWhenItsFirstFetchFails(t *testing.T) {
@@ -152,6 +239,20 @@ func TestCrlSourcesPerAnchorAreBounded(t *testing.T) {
 	assert.Equal(t, refresh, f.source().RefreshSeconds)
 }
 
+// Two replicas read the same source as due; the second finds it claimed.
+func TestCrlSourceIsFetchedByOneReplica(t *testing.T) {
+	f, fake := newCrlSourceFixture(t)
+	fake.lists[crlUrl] = f.ca.crl(t, crlSpec{})
+	_, err := f.setSource(nil)
+	require.NoError(t, err)
+	f.due()
+	seen := f.source()
+	before := fake.calls
+	require.NoError(t, f.api.fetchDueRevocationList(f.ctx, seen.TenantId, &seen))
+	require.NoError(t, f.api.fetchDueRevocationList(f.ctx, seen.TenantId, &seen))
+	assert.Equal(t, 1, fake.calls-before)
+}
+
 func TestCrlSourceIsIsolatedByTenant(t *testing.T) {
 	f, fake := newCrlSourceFixture(t)
 	fake.lists[crlUrl] = f.ca.crl(t, crlSpec{})
@@ -180,6 +281,25 @@ func TestNextCrlFetch(t *testing.T) {
 	assert.Equal(t, now.Add(time.Hour), nextCrlFetch(now, hour, now.Add(24*time.Hour)))
 	assert.Equal(t, now.Add(20*time.Minute), nextCrlFetch(now, hour, now.Add(20*time.Minute)), "when the list expires")
 	assert.Equal(t, now.Add(crlFetchRetry), nextCrlFetch(now, hour, now.Add(time.Second)), "never in a loop")
+}
+
+// A request is counted against its tenant and the background refresh against nobody: that is what
+// keeps one tenant's stalling address away from every other tenant's refresh.
+func TestCrlSourceFetchesAreCountedAgainstWhoAskedForThem(t *testing.T) {
+	f, fake := newCrlSourceFixture(t)
+	fake.lists[crlUrl] = f.ca.crl(t, crlSpec{})
+	_, err := f.setSource(nil)
+	require.NoError(t, err)
+	assert.Equal(t, f.source().TenantId, fake.asker)
+
+	fake.busy = true
+	_, err = f.setSource(nil)
+	requireInvalid(t, err, "the tenant's slot is taken")
+	assert.Contains(t, err.Error(), "try again")
+	f.due()
+	require.NoError(t, f.api.FetchDueRevocationLists(context.Background()))
+	assert.Empty(t, fake.asker)
+	assert.Nil(t, f.source().LastError, "the refresh does not need a request's slot")
 }
 
 // A request that cannot succeed whatever the list says is refused before anything is downloaded,

@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/x509trust"
+	"github.com/devicechain-io/dc-microservice/x509trust/ocspclient"
 )
 
 // CRL upload, delete and the anchor's revocation settings, served end to end.
@@ -24,8 +25,12 @@ const (
 	wirePutList = `mutation ($a: String!, $c: String!, $i: String) {
   putDeviceRevocationList(anchorToken: $a, crlPem: $c, issuerChainPem: $i) {
     newlyRevoked unchanged sessionsEnded list { issuerSubject issuerKey issuerName crlNumber thisUpdate nextUpdate entryCount crlSha256 source status } } }`
-	wireDeleteList = `mutation ($a: String!, $k: String!, $n: String!) { deleteDeviceRevocationList(anchorToken: $a, issuerKey: $k, issuerName: $n) }`
-	wireAnchorRev  = `query ($t: [String!]!) { deviceTrustAnchorsByToken(tokens: $t) {
+	wireSetSource = `mutation ($a: String!, $u: String!) { setDeviceRevocationListSource(anchorToken: $a, url: $u) {
+    url issuerChainPem refreshSeconds nextFetchAt lastAttemptAt lastSuccessAt lastError } }`
+	wireDeleteSource = `mutation ($a: String!, $u: String!) { deleteDeviceRevocationListSource(anchorToken: $a, url: $u) }`
+	wireReadSources  = `query ($t: [String!]!) { deviceTrustAnchorsByToken(tokens: $t) { revocationMode revocationListSources { url lastError } revocationLists { source } } }`
+	wireDeleteList   = `mutation ($a: String!, $k: String!, $n: String!) { deleteDeviceRevocationList(anchorToken: $a, issuerKey: $k, issuerName: $n) }`
+	wireAnchorRev    = `query ($t: [String!]!) { deviceTrustAnchorsByToken(tokens: $t) {
   token revocationMode revocationStaleGrace revocationStatus revocationLists { issuerKey crlNumber entryCount status } } }`
 	wireSetMode = `mutation ($t: String!, $request: DeviceTrustAnchorUpdateRequest!) {
   updateDeviceTrustAnchor(token: $t, request: $request) { token revocationMode revocationStaleGrace revocationStatus } }`
@@ -180,5 +185,50 @@ func TestRevocationListWritesNeedUnscopedDeviceWrite(t *testing.T) {
 		if got := serve(t, ctx, wireSetMode, map[string]any{"t": "maker", "request": map[string]any{"revocationStaleGrace": "1h"}}); len(got.errs) == 0 {
 			t.Errorf("a grace change was admitted for a %s", who)
 		}
+		if got := serve(t, ctx, wireSetSource, map[string]any{"a": "maker", "u": "http://crl.example.com/ca.crl"}); len(got.errs) == 0 {
+			t.Errorf("a source was admitted for a %s", who)
+		}
+		if got := serve(t, ctx, wireDeleteSource, map[string]any{"a": "maker", "u": "http://crl.example.com/ca.crl"}); len(got.errs) == 0 {
+			t.Errorf("a source delete was admitted for a %s", who)
+		}
+	}
+}
+
+type wireCrls string
+
+func (c wireCrls) FetchCRL(context.Context, string, int) ([]byte, ocspclient.Reason) {
+	return []byte(c), ocspclient.ReasonNone
+}
+
+func (c wireCrls) FetchCRLFor(context.Context, string, string, int) ([]byte, ocspclient.Reason) {
+	return []byte(c), ocspclient.ReasonNone
+}
+
+func TestRevocationListSourceOverTheWire(t *testing.T) {
+	f := newTrustAnchorWireFixture(t)
+	ctx := f.operator()
+	ca := newWirePki(t, nil, "Maker Root", true)
+	serve(t, ctx, wireCreateAnchor, map[string]any{"request": map[string]any{"token": "maker", "certificatePem": ca.pem()}})
+	f.api.CrlFetcher = wireCrls(wireCrlPEM(t, ca, 1))
+	args := map[string]any{"a": "maker", "u": "http://crl.example.com/ca.crl"}
+	set := serve(t, ctx, wireSetSource, args)
+	if len(set.errs) > 0 {
+		t.Fatalf("set: %v", set.errs[0].Message)
+	}
+	got := set.data["setDeviceRevocationListSource"].(map[string]any)
+	if got["url"] != args["u"] || got["refreshSeconds"] != float64(3600) || got["lastError"] != nil || got["lastSuccessAt"] == nil {
+		t.Fatalf("source = %v", got)
+	}
+	read := serve(t, ctx, wireReadSources, map[string]any{"t": []any{"maker"}})
+	if len(read.errs) > 0 {
+		t.Fatalf("read: %v", read.errs[0].Message)
+	}
+	anchor := read.data["deviceTrustAnchorsByToken"].([]any)[0].(map[string]any)
+	if anchor["revocationMode"] != "REQUIRE_CURRENT" || len(anchor["revocationListSources"].([]any)) != 1 ||
+		anchor["revocationLists"].([]any)[0].(map[string]any)["source"] != "FETCH" {
+		t.Fatalf("anchor = %v", anchor)
+	}
+	if d := serve(t, ctx, wireDeleteSource, args); len(d.errs) > 0 || d.data["deleteDeviceRevocationListSource"] != true {
+		t.Fatalf("delete: %v %v", d.errs, d.data)
 	}
 }

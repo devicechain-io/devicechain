@@ -82,13 +82,13 @@ pv-{slug}-{hash}
 | 停用一台设备 | 禁用或删除它的 `X509_CERTIFICATE` 凭据，或禁用该设备 | 立即；打开的会话被结束 |
 | 停用整个 CA | 禁用信任锚 | 立即；所有依赖它的设备的会话被结束 |
 | 停用某一张证书（叶证书或中间证书，无论是否已注册） | 用 `revokeDeviceCertificate` 按指纹撤销 | 从该证书下一次连接起，所有副本都生效；它所影响的打开的会话被结束 |
-| 停用 CA 已吊销的证书 | 把该 CA 的吊销列表（CRL）上传到信任锚 | 从列表所列每张证书的下一次连接起；列表新列出的证书所对应的打开的会话被结束 |
+| 停用 CA 已吊销的证书 | 把该 CA 的吊销列表（CRL）上传到信任锚，或[让平台获取](#crl-fetch) | 从列表所列每张证书的下一次连接起；列表新列出的证书所对应的打开的会话被结束 |
 | 停用自行注册的设备 | `revokeProvisionedDevices` 或 `resetDeviceProvisioning`，与任何[自注册设备](../guides/device-self-registration.md#compromise)相同 | 立即 |
 | 让证书自然失效 | 签发短期证书 | 恰好在证书到期时 |
 
 **撤销会在证书连接时拒绝它，并结束它所影响的打开的会话。** 撤销一张叶证书（手动，或由列出它的 CRL），会结束持有它的设备的会话。撤销证书颁发机构的范围更广：当你给出它的证书，或 CRL 列出了某个已注册凭据的证书链曾使用的中间证书时，该信任锚下所有带证书凭据的设备的会话都会被结束，证书链仍受信任的设备会立即重新连接。对一个没有任何已注册凭据被发现使用过的中间证书按裸指纹手动撤销，会拒绝经由它的连接（仅限该信任锚），但不会结束任何会话，因为不知道有什么依赖它。在从早期版本升级的实例上，升级前注册的凭据没有记录中间证书，因此这样的撤销无法判断它影响哪些会话：结果会显示 `sessionsEnded: false`，用该中间证书本身（`certificatePem`）重复撤销，会结束该信任锚下所有设备的会话。会话在撤销提交时结束，10 到 40 秒后再结束一次（第二次在 10 秒后到期，由下一轮每 30 秒运行一次的重试执行），以捕获撤销那一刻正在接入的设备。如果负责结束会话的服务无法确认，撤销仍然有效；结果会显示 `sessionsEnded: false`，重复调用会再次请求。见[升级说明](https://github.com/devicechain-io/devicechain/blob/v1.2.0/docs/docs/deployment/releases-and-upgrades.md#v120-x509-sessions)。
 
-**CRL 只能上传，从不获取。** 平台不会跟随 CRL 分发点。（询问 OCSP 响应方是另一项可选检查，见下文。）你用 `putDeviceRevocationList` 把 CA 的当前列表上传到信任锚（通过 GraphQL 最大 2 MiB），或使用 `device-management` API 上的流式 `PUT /trust-anchors/{token}/crl`，格式为 DER 或 PEM。默认情况下，两种方式的上限均为 2 MiB；只有将 `deviceManagement.callout.revocation.maxCrlBytes` 调高后（最高 32 MiB），流式上传才接受更大的列表。平台会对照信任锚（或你随列表一并发送的签发者链）校验列表的签名，并为每个签发者保留一份当前列表。CRL 编号不高于此前为该签发者接受的所有编号的列表会被拒绝，所以旧列表永远不能替换新列表，即使该列表曾被删除也一样。`deleteDeviceRevocationList` 会删除一份列表及其带来的拒绝。
+**CRL 由你上传，或从你配置的地址获取。** 平台不会跟随证书内的 CRL 分发点。（询问 OCSP 响应方是另一项可选检查，见下文。）你用 `putDeviceRevocationList` 把 CA 的当前列表上传到信任锚（通过 GraphQL 最大 2 MiB），或使用 `device-management` API 上的流式 `PUT /trust-anchors/{token}/crl`，格式为 DER 或 PEM。默认情况下，两种方式的上限均为 2 MiB；只有将 `deviceManagement.callout.revocation.maxCrlBytes` 调高后（最高 32 MiB），流式上传才接受更大的列表。平台会对照信任锚（或你随列表一并发送的签发者链）校验列表的签名，并为每个签发者保留一份当前列表。CRL 编号不高于此前为该签发者接受的所有编号的列表会被拒绝，所以旧列表永远不能替换新列表，即使该列表曾被删除也一样。`deleteDeviceRevocationList` 会删除一份列表及其带来的拒绝。
 
 **手动撤销是平台自己的决定。** `revokeDeviceCertificate` 通过证书的 PEM 或 SHA-256 指纹指定证书，并可附带原因。只要该证书出现在已验证的路径上就会生效，无论其凭据或设备之后如何，所以删除凭据并不能让该证书重新注册。`unrevokeDeviceCertificate` 可将其移除。持有手动撤销的信任锚在撤销被移除之前无法删除。
 
@@ -103,6 +103,30 @@ pv-{slug}-{hash}
 当前限制：`revoked` 响应会拒绝该次连接，但目前还不会结束已打开的会话，也不会写入吊销存储，因此除了该次拒绝之外，不会共享给其他证书或副本。没有后台刷新；响应在连接需要时才获取。请仅在滚动升级完成之后才把信任锚切换到检查模式，因为尚未升级的副本不检查 OCSP，可能放行另一个副本拒绝的证书。OCSP 造成的拒绝在 `callout_x509_total` 中计为 `ocsp_revoked`（响应为已撤销）或 `ocsp_unavailable`（`REQUIRE_CURRENT` 无法确认）。
 
 由列表或手动撤销造成的拒绝在 `callout_x509_total` 中计为 `cert_revoked`，由 `REQUIRE_CURRENT` 造成的计为 `revocation_unknown`。短期证书仍然是成本最低的撤销方式；对于等不及到期的证书，才使用吊销列表和手动撤销。
+
+### 获取 CRL（预览） {#crl-fetch}
+
+`setDeviceRevocationListSource` 为信任锚指定一个获取 CRL 的地址：
+
+```graphql
+mutation {
+  setDeviceRevocationListSource(
+    anchorToken: "factory-root"
+    url: "http://crl.example.com/factory-root.crl"
+  ) {
+    nextFetchAt
+    lastError
+  }
+}
+```
+
+平台会在调用返回之前获取并存储列表；如果该地址提供的列表不可接受，则拒绝该来源。此后平台每小时获取一次，或按 `refreshSeconds`（300 至 86,400）指定的间隔获取；已存储的列表到达 `nextUpdate` 时会提前获取。获取的列表与上传的列表接受同样的检查，因此地址可以使用普通 `http`：被改动的列表无法通过签名校验，较旧的列表会因编号而被拒绝。如果列表由信任锚之下的 CA 签名，请提供 `issuerChainPem`。
+
+- **列表过旧或地址无响应时。** 已存储的列表继续有效，平台每五分钟重试一次。列表不再是当前列表之后如何处理，由信任锚的撤销模式决定（见上文）。信任锚的第一个来源会设置 `REQUIRE_CURRENT`，因此届时证书会被拒绝。若要改为放行，请在设置来源时发送 `revocationMode: ENTRIES`。之后的来源不改变模式，除非你明确发送。如果该信任锚下的其他 CA 还没有列表，`REQUIRE_CURRENT` 会被拒绝：请先用 `ENTRIES` 添加前面的来源，再在最后一个来源上发送 `REQUIRE_CURRENT`。
+- **如何监视。** 信任锚的 `revocationListSources` 显示 `lastSuccessAt`，获取失败后还会显示 `lastError`。
+- **允许哪些地址。** 仅限 `http` 和 `https`。私有、环回和链路本地地址会被拒绝，除非运营方已为实例的出站连接放行；不跟随重定向。
+
+`deleteDeviceRevocationListSource` 停止获取。已存储的列表会保留，并像其他列表一样逐渐过期。
 
 ## 证书重置和恢复 {#certificate-reset-and-recovery}
 
@@ -121,7 +145,7 @@ SHA-256 指纹传给 `recoverDeletedCertificateToken`。也可运行 `dcctl devi
 ## 不支持的内容 {#not-supported}
 
 - **名称约束。** 带名称约束的 CA 会被拒绝，如上所述。
-- **自行获取 CRL，以及会结束会话的 OCSP。** 吊销列表是上传到信任锚的；平台从不获取列表。连接时的 OCSP 检查已存在，按信任锚配置且默认关闭，但已撤销的响应目前还不会结束已打开的会话或更新吊销存储，也没有后台刷新。见[撤销](#revocation)。
+- **CRL 分发点，以及会结束会话的 OCSP。** 平台只从[你配置的地址](#crl-fetch)获取 CRL，从不使用证书内的地址。连接时的 OCSP 检查已存在，按信任锚配置且默认关闭，但已撤销的响应目前还不会结束已打开的会话或更新吊销存储，也没有后台刷新。见[撤销](#revocation)。
 - **在续期流程之外出示另一张证书。** 已固定证书的设备如果出示不符合[原地续期要求](../guides/device-x509.md#renewal)的新叶证书，可能会收到 `ALREADY_PROVISIONED`。请在旧证书到期前预先固定新证书，或通过[证书重置](#certificate-reset-and-recovery)授权重新注册。
 - **C# SDK 中的 Ed25519 密钥。** SDK 可以出示客户端证书，但 .NET 没有 Ed25519，因此无法出示使用该密钥类型的证书。
 - **HTTP 摄取与 LwM2M。** 两者都不使用客户端证书认证。HTTP 设备使用令牌或基本凭据，LwM2M 设备使用预共享密钥。在 MQTT 上，如果用户名不是 `{tenant}:@x509`，出示的证书会被忽略，连接仍按其令牌或密码判断，与以前一样。

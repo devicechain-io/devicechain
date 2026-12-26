@@ -9,6 +9,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 
+	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
 )
 
@@ -19,7 +20,7 @@ func TestPeriodicPassMetricsWiring(t *testing.T) {
 	prevCycleMaintenance := AlarmCycleMaintenance
 	prevConfigurationMaintenance := ConfigurationReportMaintenance
 	prevOrphanSweep := AttributeOrphanSweep
-	prevFleetExpirySweep := FleetExpirySweep
+	prevFleetExpirySweep, prevCrlFetchSweep, prevApi := FleetExpirySweep, CrlFetchSweep, Api
 	prevControlClaimSweep := ControlClaimSweep
 	prevReplacementRecovery := ReplacementRecovery
 	t.Cleanup(func() {
@@ -28,7 +29,7 @@ func TestPeriodicPassMetricsWiring(t *testing.T) {
 		AlarmCycleMaintenance = prevCycleMaintenance
 		ConfigurationReportMaintenance = prevConfigurationMaintenance
 		AttributeOrphanSweep = prevOrphanSweep
-		FleetExpirySweep = prevFleetExpirySweep
+		FleetExpirySweep, CrlFetchSweep, Api = prevFleetExpirySweep, prevCrlFetchSweep, prevApi
 		ControlClaimSweep = prevControlClaimSweep
 		ReplacementRecovery = prevReplacementRecovery
 	})
@@ -40,12 +41,15 @@ func TestPeriodicPassMetricsWiring(t *testing.T) {
 	require.NoError(t, initCreateEnrollMarkerHeal())
 	require.NoError(t, initAttributeOrphanSweep())
 	require.NoError(t, initFleetExpirySweep())
+	Api = &model.Api{}
+	require.NoError(t, initCrlFetchSweep())
+	require.NotNil(t, Api.CrlFetcher)
 	require.NoError(t, initControlClaimSweep())
 	require.NoError(t, initReplacementRecovery())
 	require.NoError(t, initDecodeAccounting())
 	require.NoError(t, initAlarmCycleMaintenance())
 	require.NoError(t, initConfigurationReportMaintenance())
-	tasks := []string{"agent_proposal_reaper", "alarm_position_classifier", "create_enroll_marker_heal", "device_attribute_orphan_sweep", "fleet_expiry_sweep", "control_claim_sweep", "replacement_recovery", "decode_accounting", "configuration_report_maintenance", "alarm_cycle_maintenance"}
+	tasks := []string{"agent_proposal_reaper", "alarm_position_classifier", "create_enroll_marker_heal", "device_attribute_orphan_sweep", "fleet_expiry_sweep", "crl_fetch_sweep", "control_claim_sweep", "replacement_recovery", "decode_accounting", "configuration_report_maintenance", "alarm_cycle_maintenance"}
 	subsystem := "devicemanagement"
 
 	families, err := reg.Gather()
