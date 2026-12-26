@@ -558,6 +558,8 @@
   "updFailureExplain_VERIFICATION_FAILED": "Die vom Gerät heruntergeladenen Bytes stimmen nicht mit dem Digest des Artefakts überein, daher hat es die Installation verweigert. Der Download war beschädigt oder unvollständig; weisen Sie das Update erneut zu.",
   "updUnknownExplain": "Das Update lief oder startete neu, als das Gerät aufhörte zu melden, daher ist sein Ergebnis unbekannt. Das Gerät kann auf einer der beiden Versionen sein. Es bleibt in diesem Zustand, bis das Gerät sein Inventar meldet oder Sie es aufgeben.",
   "updBeyondRecall": "Die Installation hat begonnen, daher kann dieses Update nicht mehr abgebrochen werden.",
+  "updWindowClosed": "Das Wartungsfenster öffnet {{opens}}. Vorher beginnt das Gerät nicht mit der Installation.",
+  "updWindowOpen": "Das Wartungsfenster ist bis {{closes}} geöffnet.",
   "updCancelAction": "Update abbrechen",
   "updCancelTitle": "Dieses Update abbrechen?",
   "updCancelConfirmQueued": "Das Update hat das Gerät noch nicht erreicht und wird sofort abgebrochen. Das Gerät wird benachrichtigt, und danach kann ein neues Update zugewiesen werden.",

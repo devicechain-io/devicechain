@@ -58,7 +58,7 @@ const SELECTOR_KINDS = ['device', 'anchor', 'slot', 'fleet'];
 
 // The keys each channel's binding policy may carry, mirroring ChannelBindingPolicy.
 const BINDING_KEYS: Record<WidgetChannel, readonly string[]> = {
-  measurement: ['window', 'windowSeconds', 'members', 'presence', 'history', 'distribution', 'hostRead', 'incidentHistory'],
+  measurement: ['window', 'windowSeconds', 'members', 'presence', 'history', 'distribution', 'hostRead', 'incidentHistory', 'memberHistory'],
   alarm: ['pageSize', 'state', 'severity', 'acknowledged', 'groupBy', 'countBySeverity', 'deviceType'],
   control: ['pageSize'],
   location: [],
@@ -138,7 +138,7 @@ function collectDescriptorIssues(d: unknown, id: string): DescriptorIssue[] {
   if (specs) checkDefaults(d.defaults, specs, constraints, typeof d.id === 'string' ? d.id : id, add);
   else if (!isRecord(d.defaults)) add('defaults', 'defaults must be an object');
 
-  checkDatasource(d.datasource, channel, add);
+  checkDatasource(d.datasource, channel, add, isRecord(d.binding) && isRecord(d.binding.memberHistory));
   if (channel) checkBinding(d.binding, channel, specs, add);
   checkInteractions(d.interactions, channel, add);
   checkLayout(d.layout, add);
@@ -342,7 +342,7 @@ function checkDefaults(
   for (const issue of found) add(`defaults.${issue.key}`, issue.message);
 }
 
-function checkDatasource(datasource: unknown, channel: WidgetChannel | undefined, add: Add): void {
+function checkDatasource(datasource: unknown, channel: WidgetChannel | undefined, add: Add, perDevice: boolean): void {
   if (!isRecord(datasource)) {
     add('datasource', 'datasource must be an object');
     return;
@@ -367,8 +367,8 @@ function checkDatasource(datasource: unknown, channel: WidgetChannel | undefined
   selectors.forEach((s, i) => {
     if (typeof s !== 'string' || !SELECTOR_KINDS.includes(s)) {
       add(`datasource.selectors[${i}]`, `selector must be one of ${SELECTOR_KINDS.join(', ')}, got ${JSON.stringify(s)}`);
-    } else if (s === 'fleet' && channel !== 'aggregate') {
-      add(`datasource.selectors[${i}]`, 'a fleet total is a statistic, so only an aggregate-channel widget accepts a fleet selector');
+    } else if (s === 'fleet' && channel !== 'aggregate' && !perDevice) {
+      add(`datasource.selectors[${i}]`, 'only an aggregate-channel widget, or one whose binding.memberHistory is { const: true }, accepts a fleet selector');
     } else if (channel === 'control' && s !== 'device' && s !== 'slot') {
       add(`datasource.selectors[${i}]`, 'a command target must be a device, so a control widget accepts only device and slot selectors');
     }
@@ -465,7 +465,7 @@ function checkBinding(binding: unknown, channel: WidgetChannel, specs: WidgetOpt
   // `presence` and `history` are constant switches and nothing else: `{ const: true }`. `presence` makes a
   // measurement widget read its devices' connectivity (online or offline, last seen) in place of their
   // readings; `history` makes it read one device's stored history in time buckets, not the live feed.
-  for (const key of ['presence', 'history', 'hostRead', 'incidentHistory'] as const) {
+  for (const key of ['presence', 'history', 'hostRead', 'incidentHistory', 'memberHistory'] as const) {
     const flag = binding[key];
     if (flag !== undefined && !(isRecord(flag) && flag.const === true && Object.keys(flag).length === 1)) {
       add(`binding.${key}`, 'must be { const: true }');

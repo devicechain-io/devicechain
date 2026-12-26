@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -68,6 +69,12 @@ func cmdConfig(cloudAddr string, storeDir string) config.Configuration {
 	}
 }
 
+func cmdConfigNoListener(cloudAddr, storeDir string) config.Configuration {
+	cfg := cmdConfig(cloudAddr, storeDir)
+	cfg.Local.ListenPort = -1
+	return cfg
+}
+
 // cmdRig is one cloud broker, one agent with the downlink on, and a child device on the
 // agent's local listener.
 type cmdRig struct {
@@ -114,13 +121,13 @@ func (r *cmdRig) subscribeResponses() {
 // boot starts (or restarts) the agent on the rig's store.
 func (r *cmdRig) boot(adapter ChildAdapter, tweak func(*config.Configuration)) {
 	r.t.Helper()
-	cfg := cmdConfig(r.cloudAddr, r.storeDir)
-	cfg.Local.ListenPort = -1
+	cfg := cmdConfigNoListener(r.cloudAddr, r.storeDir)
 	if tweak != nil {
 		tweak(&cfg)
 	}
 	r.a = newAgent(r.t, cfg, func(a *Agent) {
 		a.cmdAckWaitOverride = 3 * time.Second
+		a.uplink.storeSettle = 0
 		if r.agentTweak != nil {
 			r.agentTweak(a)
 		}
@@ -157,10 +164,39 @@ func cmdEnvelope(token, device, nonce string, extra string) []byte {
 	return []byte(fmt.Sprintf(`{"token":%q,"deviceToken":%q,"name":"reboot","dispatchNonce":%q%s}`, token, device, nonce, extra))
 }
 
-// send publishes a command the way the platform will: QoS 1 on the gateway commands topic.
+// storeID is the identity the agent reports for its store.
+func (r *cmdRig) storeID() string {
+	r.t.Helper()
+	report, err := r.a.status()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	b, _ := json.Marshal(report)
+	var rep struct{ Agent struct{ StoreID string } }
+	if err := json.Unmarshal(b, &rep); err != nil {
+		r.t.Fatal(err)
+	}
+	return rep.Agent.StoreID
+}
+
+// send publishes a command the way the platform does for this agent, naming its store and the
+// device's identity.
 func (r *cmdRig) send(device string, env []byte) {
 	r.t.Helper()
-	tok := r.cloud.Publish("test/tenant1/gateways/gw1/devices/"+device+"/commands", 1, false, env)
+	r.publish(device, r.addressed(env))
+}
+
+func (r *cmdRig) addressed(env []byte) []byte {
+	if !json.Valid(env) || !bytes.HasSuffix(env, []byte("}")) {
+		return env
+	}
+	return fmt.Appendf(nil, `%s,"storeId":%q,"deviceIncarnation":"1"}`, env[:len(env)-1], r.storeID())
+}
+
+// publish sends exactly these bytes, QoS 1 on the gateway commands topic.
+func (r *cmdRig) publish(device string, env []byte) {
+	r.t.Helper()
+	tok := r.cloud.Publish("test/tenant1/gateways/gw1/devices/"+device+"/agent-commands", 1, false, env)
 	if !tok.WaitTimeout(5*time.Second) || tok.Error() != nil {
 		r.t.Fatalf("cloud publish: %v", tok.Error())
 	}
@@ -240,7 +276,7 @@ func TestCommandRoundTrip(t *testing.T) {
 
 	select {
 	case got := <-r.childGot:
-		if string(got) != string(env) {
+		if string(got) != string(r.addressed(env)) {
 			t.Errorf("child received %q, want the platform's bytes %q unchanged", got, env)
 		}
 	case <-time.After(15 * time.Second):
@@ -431,6 +467,7 @@ func TestQueuedCommandSurvivesARestart(t *testing.T) {
 
 	up := &fakeAdapter{}
 	r.restart(up, nil)
+	r.send("dev1", cmdEnvelope("cmd-1", "dev1", "n1", repeated)) // as the platform does when the agent connects
 	waitUntil(t, 20*time.Second, func() bool { return up.count() == 1 })
 	waitUntil(t, 5*time.Second, func() bool { return r.ledger("cmd-1").State == stDelivered })
 	// Offer the restarted consumer another copy. A fresh message ID bypasses
@@ -599,7 +636,7 @@ func TestFullInboxRefusesDurablyAndTellsTheCloud(t *testing.T) {
 		r.send("dev1", env)
 		select {
 		case got := <-handled:
-			if got != string(env) {
+			if got != string(r.addressed(env)) {
 				t.Fatal("the agent finished handling a different command")
 			}
 		case <-time.After(10 * time.Second):
@@ -680,7 +717,7 @@ func TestDisabledDownlinkChangesNothing(t *testing.T) {
 	}
 	// A command published to the gateway topic goes nowhere.
 	pub := mqttConnect(t, cloudAddr, "cloud-pub")
-	pub.Publish("test/tenant1/gateways/gw1/devices/dev1/commands", 1, false, cmdEnvelope("c", "dev1", "n", "")).Wait()
+	pub.Publish("test/tenant1/gateways/gw1/devices/dev1/agent-commands", 1, false, cmdEnvelope("c", "dev1", "n", "")).Wait()
 }
 
 // TestCommandMetricsAreExported pins the series operators alert on.
@@ -729,7 +766,7 @@ func TestResponseTopicStaysInTheGatewaysNamespace(t *testing.T) {
 // TestCommandsFilterIsTheGatewaysOwn pins the subscription the broker grant must permit.
 func TestCommandsFilterIsTheGatewaysOwn(t *testing.T) {
 	up := testUplink(t)
-	if got, want := up.commandsFilter(), "test/tenant1/gateways/gw1/devices/+/commands"; got != want {
+	if got, want := up.commandsFilter(), "test/tenant1/gateways/gw1/devices/+/agent-commands"; got != want {
 		t.Errorf("commandsFilter = %q, want %q", got, want)
 	}
 }
@@ -739,13 +776,13 @@ func TestUplinkIgnoresACommandOnAnotherGatewaysTopic(t *testing.T) {
 	up := testUplink(t)
 	var called atomic.Bool
 	up.onCommand = func(string, []byte) bool { called.Store(true); return true }
-	up.handleCommand(nil, fakeMessage{topic: "test/tenant1/gateways/other/devices/dev1/commands"})
+	up.handleCommand(nil, fakeMessage{topic: "test/tenant1/gateways/other/devices/dev1/agent-commands"})
 	up.handleCommand(nil, fakeMessage{topic: "test/tenant1/gateways/gw1/devices/dev1/events"})
-	up.handleCommand(nil, fakeMessage{topic: "test/tenant1/gateways/gw1/devices/a.b/commands"})
+	up.handleCommand(nil, fakeMessage{topic: "test/tenant1/gateways/gw1/devices/a.b/agent-commands"})
 	if called.Load() {
 		t.Error("a command on a foreign topic reached the agent")
 	}
-	up.handleCommand(nil, fakeMessage{topic: "test/tenant1/gateways/gw1/devices/dev1/commands"})
+	up.handleCommand(nil, fakeMessage{topic: "test/tenant1/gateways/gw1/devices/dev1/agent-commands"})
 	if !called.Load() {
 		t.Error("a command on the gateway's own topic was dropped")
 	}
@@ -1114,7 +1151,7 @@ func TestRestartReconcilesACommandWhoseInboxMessageIsGone(t *testing.T) {
 func TestWithheldAckOnCleanSessionIsNotRedelivered(t *testing.T) {
 	cloudAddr := fmt.Sprintf("127.0.0.1:%d", startCloudBroker(t))
 	pub := mqttConnect(t, cloudAddr, "cloud-pub")
-	const topic = "test/tenant1/gateways/gw1/devices/dev1/commands"
+	const topic = "test/tenant1/gateways/gw1/devices/dev1/agent-commands"
 
 	got := make(chan string, 8)
 	connect := func() mqtt.Client {
@@ -1156,4 +1193,36 @@ func TestWithheldAckOnCleanSessionIsNotRedelivered(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("a fresh dispatch was not received after the reconnect")
 	}
+}
+
+// TestAPlatformRepeatIsAnsweredAgain: the platform repeats a dispatch only when no answer reached
+// it, so an answered command gives its answer again, every time, and never acts twice.
+func TestAPlatformRepeatIsAnsweredAgain(t *testing.T) {
+	r := newCmdRig(t, nil, nil)
+	child := r.child("dev1")
+	r.send("dev1", cmdEnvelope("cmd-1", "dev1", "n1", ""))
+	<-r.childGot
+	respond(child, t, "dev1", `{"commandToken":"cmd-1","success":true,"dispatchNonce":"n1"}`)
+	r.nextResponse(15 * time.Second)
+	waitUntil(t, 5*time.Second, func() bool { return r.ledger("cmd-1").State == stAnswered })
+	for range 2 {
+		r.send("dev1", cmdEnvelope("cmd-1", "dev1", "n1", repeated))
+		if cr, _ := r.nextResponse(15 * time.Second); !cr.Success || cr.DispatchNonce != "n1" {
+			t.Errorf("repeated answer = %+v", cr)
+		}
+	}
+	select {
+	case got := <-r.childGot:
+		t.Fatalf("the child was actuated again: %s", got)
+	case <-time.After(time.Second):
+	}
+}
+
+// TestARepeatTheAgentNeverGotIsDelivered: the first copy was lost on the way to this store, so the
+// repeat is the command.
+func TestARepeatTheAgentNeverGotIsDelivered(t *testing.T) {
+	fa := &fakeAdapter{}
+	r := newCmdRig(t, fa, nil)
+	r.send("dev1", cmdEnvelope("cmd-1", "dev1", "n1", repeated))
+	waitUntil(t, 10*time.Second, func() bool { return fa.count() == 1 })
 }
