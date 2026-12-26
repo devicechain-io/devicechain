@@ -123,8 +123,8 @@ operations (`agentPolicy`, `agentPolicyVersions`, `saveAgentPolicyDraft`, `publi
 `rejectAgentProposal`, `agentProposals`, `agentProposal`) and command-delivery's `proposeCommand`,
 `approveAgentProposal`, `rejectAgentProposal`, `agentProposals` and `agentProposal`
 (see [Agent actions](../concepts/mcp.md#agent-actions)); promotion: **targeted for v2.1, after approvals move to a common approval model**.
-When enabled, MCP serves the Preview proposal tools `propose_alarm_action` and `propose_command`
-(which calls `proposeCommand`), plus `get_proposal` and `list_my_proposals` for reading proposals.
+When enabled, MCP serves the Preview proposal tools `propose_alarm_action`, `propose_command`
+(which calls `proposeCommand`) and `propose_bulk_change` (which calls `proposeBulkChange`), plus `get_proposal` and `list_my_proposals` for reading proposals.
 Their promotion condition is **targeted for v2.1, after approvals move to a common approval model**. People approve in the
 console; MCP offers no approval, rejection or execution tool. The ordinary MCP read tools remain
 in the not-covered catalog above.
@@ -134,7 +134,7 @@ resource, its link from `aggregate_measurements`, and that tool's `window`, `uni
 `unitsUnavailable` result fields; and the `get_device_status` tool with its
 `ui://devicechain/device-status` resource; and `ui://devicechain/proposal-review` with the `submit` and `reviewUrl`
 result fields of the proposal tools, and their `expectedDigest` argument with the GraphQL input fields of the
-same name on `AgentAlarmProposalInput` and `AgentCommandProposalInput`. Promotion: the default two-minor rule.
+same name on `AgentAlarmProposalInput`, `AgentCommandProposalInput` and `AgentBulkChangeProposalInput`. Promotion: the default two-minor rule.
 
 Automation review: device-management's `automationReviewPolicy`, `automationReviewBreakGlass`,
 `automationReview`, `automationReviews`, `setAutomationReviewPolicy`,

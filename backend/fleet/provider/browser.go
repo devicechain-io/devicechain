@@ -154,6 +154,9 @@ type browserSession struct {
 	Subject, Incarnation, Sid string
 	Binding, FlowID           string
 	Expires                   int64
+	// StepUp is when the built-in issuer took a one-time code, in Unix seconds. A sign-in with a
+	// recovery code has none, and nor has a session an older replica sealed.
+	StepUp int64 `json:",omitempty"`
 }
 
 func (b *BrowserLogin) purpose(name string) []byte {
@@ -334,6 +337,10 @@ func (b *BrowserLogin) redeem(r *http.Request, flow *loginFlow) (browserSession,
 			return browserSession{}, errSession
 		}
 		s.Subject, s.Incarnation, s.Sid = first.Principal, auth.IdentityIncarnation(first.SessionEpoch), string(first.SessionID)
+		// A recovery code signs in, but only a one-time code is evidence for an approval.
+		if slices.Equal(first.Amr, auth.AmrPasswordOTP()) {
+			s.StepUp = first.MfaTime.Unix()
+		}
 		s.Expires = min(id.Expiry.Unix(), now.Add(5*time.Minute).Unix())
 		if err := b.stands(ctx, s); err != nil {
 			return browserSession{}, err
@@ -423,7 +430,7 @@ func (b *BrowserLogin) actor(w http.ResponseWriter, r *http.Request) (Actor, err
 	if r.Header.Get("X-Fleet-Session") != s.Binding {
 		return Actor{}, errSession
 	}
-	return Actor{Issuer: b.issuers[s.Mode].issuer, Subject: s.Subject, Incarnation: s.Incarnation, Sid: s.Sid,
+	return Actor{Issuer: b.issuers[s.Mode].issuer, Subject: s.Subject, Incarnation: s.Incarnation, Sid: s.Sid, stepUp: s.StepUp,
 		console: s.Mode == IdentityIssuerBuiltin}, nil
 }
 

@@ -234,9 +234,10 @@ credentials. Use the private Service from the management cluster, or port-forwar
 it for local access and verify TLS against the certificate's hostname. The OpenAPI
 contract is at `/provider/v1/openapi.yaml`. Project requests need a console identity
 token with a session epoch and sign-in ID, and a grant for the requested action.
-Adoption records a review and keeps the Instance observe-only. Capabilities list
-zero executable actions, and authorized instance-creation and operation requests
-return HTTP 501. Prerelease images serve
+Adoption records a review and keeps the Instance observe-only. Without the console,
+authorized instance-creation and operation requests return HTTP 501. With it, a managed
+Instance can be changed through an observer that is allowed to
+[operate its cluster](https://github.com/devicechain-io/devicechain/tree/main/backend/fleet/provider#changes). Prerelease images serve
 inventory with release catalog resolution unavailable. Restart the provider pods
 after replacing the DSN, verification key, adoption keys or serving certificate.
 

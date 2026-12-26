@@ -234,6 +234,23 @@ limited to some customers cannot read a device group, so the map tells them they
 use an anchor or a customer for them. A public link cannot show a fleet heat map, and a viewer on an older release shows it as an
 unsupported widget.
 
+A **correlation chart** plots one measurement against another, such as flow against pressure. Set the
+two measurements in the widget's settings, or select exactly two on the data source: the first is
+horizontal, the second vertical. The text under the chart always says how the two values of a point
+belong together:
+
+- With one device, each point is a time bucket within the board's time range, and its two values are
+  the averages of both measurements in that bucket. A bucket with only one of the two has no point,
+  and the chart counts them.
+- With an anchor, a device group, a device type or a customer, each point is a device and its values
+  are the latest reading of each measurement within the time range. The chart states the longest time
+  between the two readings of a device, and counts the devices that lack one. It shows 50 devices in name
+  order unless you change **Max devices** (at most 100).
+
+Point at a dot, tap it, or use the arrow keys to read it, or choose **Show as table**. The chart draws
+no trend line and calculates no correlation figure. The access rules, public links and older viewers work
+as for the fleet heat map; for several devices the viewer also needs `state:read`.
+
 <GuideShot id="dashboard-bar-pie" alt="Two bar charts of wl-sensor-01's latest temperature, humidity and battery: Latest readings with vertical bars in the data source's order, and Largest first with horizontal bars sorted largest first. Below them, two pie charts of the same readings." />
 
 Bar and pie charts compare a device's latest readings. A bar chart can instead compare one

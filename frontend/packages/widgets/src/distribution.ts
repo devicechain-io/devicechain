@@ -1,4 +1,4 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-export { histogramWidget, calendarHeatmapWidget, fleetHeatmapWidget } from './widgets/distribution-registration';
+export { histogramWidget, calendarHeatmapWidget, fleetHeatmapWidget, correlationChartWidget } from './widgets/distribution-registration';

@@ -4160,6 +4160,8 @@ type DeviceCertificateRenewal {
     retiredAt: String
     """When this unused replacement was removed."""
     supersededAt: String
+    """Preview. Whether the replacement has a different key from the predecessor."""
+    keyChanged: Boolean!
 }
 
 """What the server knew, at a replacement, about work meant for the old device."""
@@ -4562,6 +4564,11 @@ type ProvisioningProfile implements Model & TokenReference & NamedEntity & Metad
     x509RenewalGraceSeconds: Int!
     """Whether the first successful grant retires the predecessor before its expiry."""
     x509RetireOnFirstUse: Boolean!
+    """
+    Preview. Whether a renewal may bring a certificate with a new key. The device must send a
+    proof signed by its current key, and the old certificate is retired when the new one first connects.
+    """
+    x509RenewalKeyChange: Boolean!
 }
 
 """
@@ -4693,6 +4700,11 @@ input X509RenewalPolicyInput {
     graceSeconds: Int
     """Retire the predecessor on the replacement's first successful grant. Defaults to false."""
     retireOnFirstUse: Boolean
+    """
+    Preview. Allow a renewal to change the device's key, when the current key signed for it. The old
+    certificate is then always retired on first use, whatever retireOnFirstUse says. Defaults to false.
+    """
+    allowKeyChange: Boolean
 }
 
 """Criteria for listing provisioning profiles. Every facet is optional and they AND together."""

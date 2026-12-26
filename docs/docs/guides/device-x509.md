@@ -221,9 +221,48 @@ The old pin expires on schedule by default. Pass `retireOnFirstUse: true` in the
 
 If a private key is compromised, revoke its earliest certificate in the renewal history. This revokes every pin in that renewal chain that shares the key, including replacements that have already been used. Issue a certificate with a fresh key and pin it manually.
 
-Use [a manual pin](#pinned) to change keys, change anchors, or manage certificates under an OCSP-enabled anchor. Each device can hold up to three certificate pins. During a rolling upgrade, a v1.11 pod can use an existing pin and will refuse a replacement that is still unpinned.
+To change the key as well, see [renew with a new key](#renewal-new-key). Use [a manual pin](#pinned) to change anchors or manage certificates under an OCSP-enabled anchor. Each device can hold up to three certificate pins. During a rolling upgrade, a v1.11 pod can use an existing pin and will refuse a replacement that is still unpinned.
 
 Use `deviceCredentials` and `deviceCertificateRenewals` in GraphQL, or `dcctl device credentials DEVICE_TOKEN`, to inspect current credentials and renewal history. These reads require `device:write`.
+
+### Renew with a new key {#renewal-new-key}
+
+:::note Status
+Preview.
+:::
+
+A renewal can also move the device to a new private key, so a key does not have to live as long as the device. Turn it on with **Allow a renewal to change the device's key** on the profile, or pass `allowKeyChange: true` in the mutation's `input`. It is off by default, and in-place renewal must be on as well.
+
+The certificate authority's word is not enough for this: the holder of the device's **current** key must sign for the new certificate. The device does it in one connection:
+
+1. Create a new key and have your CA issue a certificate for the same common name, under the same trust anchor, with a later expiry.
+2. Sign the statement below with the **current** private key.
+3. Connect over MQTT with the **new** certificate and key, the same client ID and username, and the signature as the password.
+
+```bash
+fingerprint() { openssl x509 -in "$1" -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1; }
+
+# Five lines, no newline at the end: a fixed first line, the tenant, the common name,
+# and the SHA-256 of the current and the new certificate.
+printf 'devicechain x509 key change v1\n%s\n%s\n%s\n%s' \
+  "acme" "SN-000123" "$(fingerprint device.crt)" "$(fingerprint device-new.crt)" > statement.txt
+
+# Signed by the CURRENT key. For an Ed25519 key use: openssl pkeyutl -sign -rawin -inkey device.key -in statement.txt
+signature=$(openssl dgst -sha256 -sign device.key statement.txt | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+
+mosquitto_pub -h mqtt.example.com -p 8883 --cafile instance-ca.crt \
+  --cert device-new.crt --key device-new.key \
+  -i "devicechain:acme:pv-SN-000123-06e08144e3e8" -u "acme:@x509" -P "dc-key-change-v1.$signature" \
+  -t "devicechain/acme/devices/pv-SN-000123-06e08144e3e8/events" \
+  -m '{"device":"pv-SN-000123-06e08144e3e8","eventType":"Measurement","payload":{"entries":[{"measurements":{"temperature":"21.5"}}]}}'
+```
+
+RSA keys sign with SHA-256 and PKCS #1 v1.5, ECDSA keys with SHA-256, and Ed25519 keys sign the statement itself. The password is `dc-key-change-v1.` followed by the signature in base64url without padding. Later connections need no password; a device that keeps sending the proof is not refused.
+
+- **The old key stops when the new one is first used.** The old certificate is removed in the same step that admits the new one, whatever `retireOnFirstUse` says, and every other pin of the device that holds the old key is removed before that. A session still open on an old certificate is ended by the next session sweep, within about 30 seconds, and the sweep after it checks once more. Until the first use, the device can still connect with the old certificate, so an interrupted change can be retried.
+- **A stolen old key cannot take the device back.** After the change only the new key can sign for another one, and a certificate for the old key is refused even if your CA issues a newer one.
+- **A missing or wrong signature** is refused and counted as `jit_certificate_key_change_refused`. Nothing is written.
+- **Revoking the old certificate afterwards also withdraws the new one**, because whoever held the old key could have asked for the change. The old certificate is already unusable, so revoke it only when you mean to stop the device.
 
 ## Connect from the C# SDK {#csharp-sdk}
 
