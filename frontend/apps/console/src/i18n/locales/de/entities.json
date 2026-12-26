@@ -313,6 +313,7 @@
   "maintenanceWindowHintStart": "Verwenden Sie eine 24-Stunden-Zeit wie 02:00.",
   "maintenanceWindowHintDuration": "Verwenden Sie eine ganze Zahl von Minuten zwischen 1 und {{max}}.",
   "maintenanceWindowHintTooFew": "Ein Wartungsfenster benötigt mindestens ein Zeitfenster.",
+  "maintenanceWindowHintDuplicate": "Ein anderes Zeitfenster hat denselben Tag, Beginn und dieselbe Dauer.",
   "maintenanceWindowHintTooMany": "Ein Wartungsfenster kann höchstens {{max}} Zeitfenster haben.",
   "maintenanceWindowUnreadableSlots": "Der Zeitplan dieses Wartungsfensters liegt in einer Form vor, die dieser Editor nicht lesen kann. Er ist unverändert gespeichert und wird weiterhin durchgesetzt; nur das Bearbeiten hier ist nicht möglich.",
   "maintenanceWindowOpeningTitle": "Jetzt, laut Server",

@@ -125,6 +125,37 @@ type Assignment struct {
 	Signature    string   `json:"signature,omitempty"`
 	KeyID        string   `json:"keyId,omitempty"`
 	Algorithm    string   `json:"algorithm,omitempty"`
+	OpensAt      string   `json:"opensAt,omitempty"`
+	ClosesAt     string   `json:"closesAt,omitempty"`
+	SyncID       string   `json:"syncId,omitempty"` // repeats Sync.SyncID: the install may begin now
+}
+
+// Window is the opening an install may begin in, from Opens until Closes, exclusive.
+type Window struct {
+	Opens  time.Time `json:"opens"`
+	Closes time.Time `json:"closes"`
+}
+
+// Open reports whether t lies in the window.
+func (w Window) Open(t time.Time) bool { return !t.Before(w.Opens) && t.Before(w.Closes) }
+
+// Window is the assignment's opening, nil when it may be installed at any time.
+func (a Assignment) Window() (*Window, error) {
+	if a.OpensAt == "" && a.ClosesAt == "" {
+		return nil, nil
+	}
+	opens, err := time.Parse(time.RFC3339, a.OpensAt)
+	if err != nil {
+		return nil, fmt.Errorf("opensAt must be an RFC 3339 timestamp: %w", err)
+	}
+	closes, err := time.Parse(time.RFC3339, a.ClosesAt)
+	if err != nil {
+		return nil, fmt.Errorf("closesAt must be an RFC 3339 timestamp: %w", err)
+	}
+	if !closes.After(opens) {
+		return nil, fmt.Errorf("closesAt must be after opensAt")
+	}
+	return &Window{Opens: opens.UTC(), Closes: closes.UTC()}, nil
 }
 
 // Grant is the platform's download.grant.
@@ -162,6 +193,7 @@ type Sync struct {
 	Kind   string     `json:"kind"`
 	BootID string     `json:"bootId,omitempty"`
 	Config SyncConfig `json:"config"`
+	SyncID string     `json:"syncId,omitempty"` // only to ask whether an install may begin now
 }
 
 // Progress is bytes held and the total, when known.
@@ -218,6 +250,7 @@ type shape map[string]shape
 var anyShape = shape{
 	"v": nil, "kind": nil, "attemptId": nil, "assignmentId": nil, "component": nil,
 	"artifactDigest": nil, "seq": nil, "stage": nil, "bootId": nil, "url": nil, "expiresAt": nil,
+	"opensAt": nil, "closesAt": nil, "syncId": nil,
 	"trust": nil, "signature": nil, "keyId": nil, "algorithm": nil,
 	"revision": nil, "digest": nil, "document": nil,
 	"progress": {"bytes": nil, "total": nil},
@@ -491,7 +524,8 @@ func (a Assignment) Validate() error {
 	if a.Artifact.Size < 1 {
 		return fmt.Errorf("artifact.size must be at least 1")
 	}
-	return nil
+	_, err := a.Window()
+	return err
 }
 
 // Validate checks a download.grant. The origin pin is the device's policy and lives with the
