@@ -373,6 +373,15 @@ func (api *Api) fleetBrokerFailClosed() bool {
 // becomes the grantee the engine runs on behalf of. Broker fail-closed is snapshotted as informational
 // evidence only; it does not affect admission, dispatch or settlement.
 func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest string, by FleetApprover) (*FleetOperation, error) {
+	if err := api.refuseProposedChange(ctx, token); err != nil {
+		return nil, err
+	}
+	return api.startFleetOperation(ctx, token, contractDigest, by, nil)
+}
+
+// startFleetOperation is StartFleetOperation with consume, when given, run in the same transaction
+// once the contract is approved: what it returns decides whether the start commits.
+func (api *Api) startFleetOperation(ctx context.Context, token, contractDigest string, by FleetApprover, consume func(tx *gorm.DB) error) (*FleetOperation, error) {
 	tenant, _ := core.TenantFromContext(ctx)
 	return api.fleetControl(ctx, token, fleetEventStart, func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
 		if op.Kind == FleetKindOTAAssign {
@@ -401,6 +410,11 @@ func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest s
 		}
 		if err := api.fleetApproveContract(tx, op, by, now); err != nil {
 			return nil, nil, err
+		}
+		if consume != nil {
+			if err := consume(tx); err != nil {
+				return nil, nil, err
+			}
 		}
 		changes := map[string]any{
 			"dispatch": FleetDispatchRunning, "pause_reason": "", "grantee": by.Name,

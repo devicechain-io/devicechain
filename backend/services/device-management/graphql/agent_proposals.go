@@ -279,13 +279,18 @@ func (r *SchemaResolver) authorizeDecision(ctx context.Context, token string) (a
 
 // ApproveAgentProposal records a person's approval.
 func (r *SchemaResolver) ApproveAgentProposal(ctx context.Context, args struct {
-	Token  string
-	Digest string
+	Token         string
+	Digest        string
+	ApprovalsSeen *int32
+	RequiredSeen  *int32
+	ValuesSeen    *string
 }) (*AgentProposalResolver, error) {
 	approver, err := r.authorizeDecision(ctx, args.Token)
 	if err != nil {
 		return nil, err
 	}
+	approver = approver.Shown(args.ApprovalsSeen, args.RequiredSeen)
+	approver.ValuesSeen = args.ValuesSeen
 	p, err := r.GetApi(ctx).ApproveAgentProposal(ctx, approver, args.Token, args.Digest)
 	if err != nil {
 		return nil, err

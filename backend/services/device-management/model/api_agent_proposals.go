@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
-	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
@@ -216,21 +215,6 @@ func (o *ProposalOutcome) status() string {
 	return o.Status
 }
 
-// proposalRights are what a person needs to read and to decide a proposal of each kind this area
-// holds. The first write is also the structural check made before the proposal is read.
-type proposalRights struct {
-	Read    auth.Authority
-	Write   []auth.Authority
-	Propose auth.Authority
-}
-
-// ProposalRights is this area's vocabulary; command proposals belong to command-delivery.
-var ProposalRights = map[actiongate.Kind]proposalRights{
-	actiongate.KindAlarmAck:   {auth.AlarmRead, []auth.Authority{auth.AlarmWrite}, auth.AlarmPropose},
-	actiongate.KindAlarmClear: {auth.AlarmRead, []auth.Authority{auth.AlarmWrite}, auth.AlarmPropose},
-	actiongate.KindBulkChange: {auth.DeviceRead, []auth.Authority{auth.FleetOperate, auth.DeviceWrite}, auth.BulkChangePropose},
-}
-
 // AgentProposalByToken reads one proposal of the tenant. viewer, when non-nil, restricts it to
 // that agent's own proposals.
 func (api *Api) AgentProposalByToken(ctx context.Context, token string, viewer *actiongate.Proposer) (*AgentProposal, error) {
@@ -280,10 +264,13 @@ var (
 // as the last act before commit.
 func (api *Api) ApproveAgentProposal(ctx context.Context, approver actiongate.Approver, token, digest string) (result *AgentProposal, resultErr error) {
 	defer func() { api.AgentMetrics.approval(result, resultErr) }()
+	if err := api.checkValuesSeen(ctx, token, approver.ValuesSeen); err != nil {
+		return nil, err
+	}
 	return api.agentBook().Approve(ctx, approver, token, digest,
 		func(ctx context.Context, p *AgentProposal, next []actiongate.Approval, required int, willRetry bool) (*AgentProposal, error) {
 			if p.Kind == string(actiongate.KindBulkChange) {
-				return nil, fleetErr(FleetCodeKindNotExecutable, "this release does not carry out a proposed bulk change")
+				return api.executeBulkProposal(ctx, approver, p, next, required, willRetry)
 			}
 			return api.executeAlarmProposal(ctx, approver, p, next, required, willRetry)
 		})
@@ -292,7 +279,11 @@ func (api *Api) ApproveAgentProposal(ctx context.Context, approver actiongate.Ap
 // RejectAgentProposal ends the proposal token as REJECTED by person, with an optional note: any
 // person who could approve the kind may stop it.
 func (api *Api) RejectAgentProposal(ctx context.Context, person actiongate.Approver, token string, note *string) (*AgentProposal, error) {
-	return api.agentBook().Reject(ctx, person, token, note)
+	p, err := api.agentBook().Reject(ctx, person, token, note)
+	if err == nil && p.Kind == string(actiongate.KindBulkChange) {
+		api.abandonProposedChange(ctx, p, person.Principal)
+	}
+	return p, err
 }
 
 // ExpireAgentProposals moves due PROPOSED rows to EXPIRED in independently committed tenant pages.
