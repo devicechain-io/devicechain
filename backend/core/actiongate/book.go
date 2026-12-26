@@ -413,6 +413,16 @@ func (r *Record) CheckFinal(dec ExecutionDecision, approver Approver, approvals 
 	return nil
 }
 
+// FinalSet is CheckFinal and ExecutedSet for an effect whose decision was asked BEFORE its
+// transaction: called with the proposal's row locked, so a second factor or an expiry that ran out
+// while the transaction waited for its locks no longer counts.
+func (r *Record) FinalSet(dec ExecutionDecision, approver Approver, approvals []Approval, required int, resultRef string, now time.Time) (map[string]any, error) {
+	if err := r.CheckFinal(dec, approver, approvals, required, now); err != nil {
+		return nil, err
+	}
+	return r.ExecutedSet(approver, approvals, required, resultRef, now)
+}
+
 // ExecutedSet is what the transition to EXECUTED writes, consuming the final approval.
 func (r *Record) ExecutedSet(approver Approver, approvals []Approval, required int, resultRef string, now time.Time) (map[string]any, error) {
 	raw, err := json.Marshal(approvals)
@@ -520,6 +530,17 @@ func (b Book[T, P]) approveOnce(ctx context.Context, approver Approver, token, d
 	next := slices.DeleteFunc(slices.Clone(approvals), func(a Approval) bool { return a.Sub == approver.Principal })
 	next = append(next, Approval{Sub: approver.Principal, Sid: approver.Sid, Amr: approver.Amr, MfaTime: approver.MfaTime, At: now})
 	final := Tally(next, dec.ValidApprovers, rec.ProposerSub, dec.RequiredApprovals, dec.AllowSelfConfirm, dec.StepUp, now) >= dec.RequiredApprovals
+	if !rec.shown(approver, len(approvals), dec.RequiredApprovals, final) {
+		// Another approval landed, or the policy asks for another number, since this person was shown
+		// the proposal: what they confirmed is not what their approval would now do.
+		if dec.RequiredApprovals != rec.RequiredApprovals {
+			// The stored number is what a reloaded page shows.
+			if err := RecordApproval(b.DB(ctx), new(T), rec.Token, rec.Revision, approvals, dec.RequiredApprovals, now); err != nil {
+				return nil, landedFirst(err)
+			}
+		}
+		return nil, ErrConcurrentApproval
+	}
 	if final {
 		done, err := execute(ctx, p, next, dec.RequiredApprovals, willRetry)
 		return done, landedFirst(err)
@@ -528,6 +549,29 @@ func (b Book[T, P]) approveOnce(ctx context.Context, approver Approver, token, d
 		return nil, landedFirst(err)
 	}
 	return b.ByToken(ctx, rec.Token, nil)
+}
+
+// shown reports whether a's page showed what holds now. A caller that says how many approvals were
+// needed is held to both numbers; one that does not, only when its approval is final (toldFinal).
+func (r *Record) shown(a Approver, approvals, required int, final bool) bool {
+	if a.RequiredSeen == nil {
+		return !final || r.toldFinal(a.ApprovalsSeen)
+	}
+	return *a.RequiredSeen == required && a.ApprovalsSeen != nil && *a.ApprovalsSeen == approvals
+}
+
+// toldFinal reports whether a page that showed seen approvals told the person that the next one
+// carries the proposal out. A caller that does not say what it showed is trusted for the kinds an
+// earlier release approved without it.
+func (r *Record) toldFinal(seen *int) bool {
+	shown := 0
+	switch {
+	case seen != nil:
+		shown = *seen
+	case r.Kind != string(KindBulkChange) && r.Kind != string(KindIntentPublish):
+		return true
+	}
+	return shown+1 >= r.RequiredApprovals
 }
 
 // DecisionError keeps a refusal of the caller's own standing and hides every other failure to decide.
