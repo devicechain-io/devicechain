@@ -47,6 +47,7 @@ const mount = (
   options: Record<string, unknown>,
   read: (window: HistoryWindow) => MeasurementBucket[] | Promise<MeasurementBucket[]>,
   range = timeRange,
+  extra: Partial<WidgetDataSource> = {},
 ) => {
   const bucketMeasurements = vi.fn<NonNullable<WidgetDataSource['bucketMeasurements']>>(async (_ds, window) => await read(window));
   const hub: WidgetDataSource = {
@@ -57,6 +58,7 @@ const mount = (
     subscribeAlarms: vi.fn(() => () => {}),
     subscribeCommands: vi.fn(() => () => {}),
     subscribeLocations: () => () => {},
+    ...extra,
   };
   const evidence = createBoardExport();
   const view = render(<evidence.Provider>
@@ -333,4 +335,21 @@ it('uses loaded measurement names for the comparison legend while tooltips retai
   expect(option.legend.formatter(option.series[1].name)).toBe('Earlier period · Electricity use');
   expect(bucketMeasurements).toHaveBeenCalledTimes(2);
   expect(hub.subscribeWidget).not.toHaveBeenCalled();
+});
+
+it('names a comparison legend from the device profile, and by its key until or unless it can', async () => {
+  const read = (window: HistoryWindow) => daily(Date.parse(window.startTime), [2]);
+  const legend = () => (plot() as PlotOption & { legend: { formatter: (key: string) => string } }).legend.formatter(plot().series[1].name);
+  let answer!: (names: ReadonlyMap<string, string>) => void;
+  const metricNamesForDevice = vi.fn(() => new Promise<ReadonlyMap<string, string>>((resolve) => { answer = resolve; }));
+  mount({ ...sums, compareTo: 'previousPeriod' }, read, timeRange, { metricNamesForDevice });
+  await screen.findByTestId('chart');
+  expect(legend()).toBe('Earlier period · meter');
+  answer(new Map([['meter', 'Electricity use']]));
+  await waitFor(() => expect(legend()).toBe('Earlier period · Electricity use'));
+  expect(metricNamesForDevice.mock.calls).toEqual([['meter-1']]);
+  cleanup();
+  mount({ ...sums, compareTo: 'previousPeriod' }, read, timeRange, { metricNamesForDevice: async () => new Map() });
+  await screen.findByTestId('chart');
+  expect(legend()).toBe('Earlier period · meter');
 });

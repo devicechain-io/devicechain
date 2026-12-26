@@ -9336,12 +9336,36 @@ type FacetValueImportRowResult {
     message: String
 }
 
+"""(Preview: may change in a minor release.) What a solution setup created in device management."""
+type SolutionDeviceDraft {
+    """(Preview: may change in a minor release.) Token of the draft device profile."""
+    profileToken: String!
+    """(Preview: may change in a minor release.) Token of the device type that adopts the profile."""
+    deviceTypeToken: String!
+    """(Preview: may change in a minor release.) True when an earlier call with the same requestId had already created them."""
+    replayed: Boolean!
+}
+
 # Contains mutations executed against model.
 """
 The writes of the tenant data plane. A field's description names the authority it needs; a write
 applies to the caller's tenant only.
 """
 type Mutation {
+    """
+    (Preview: may change in a minor release.) Creates the device side of a solution setup as drafts,
+    all of it or none: a device profile with its metrics and detection rules, and a device type that
+    adopts it. Sending the same requestId with the same bundle again returns what the first call
+    created, with replayed true. The same requestId with another bundle, a token already in use, or
+    a setup whose profile or type was since renamed or deleted is refused with CONFLICT. Nothing is
+    published. Requires device:write, plus the authority each action in a rule's definition needs.
+    """
+    stageSolutionDevices(
+        """(Preview: may change in a minor release.) A unique id for this setup, at most 128 characters. Reuse it only to send the same setup again."""
+        requestId: ID!
+        """(Preview: may change in a minor release.) The device bundle exactly as compileSolution on the event-processing service returned it."""
+        deviceBundleJson: String!
+    ): SolutionDeviceDraft!
     """
     (Preview: may change in a minor release.) Submit for review without changing alarms. Requires
     alarm:read and alarm:propose-delegated-ack. An identical retry returns the same receipt.

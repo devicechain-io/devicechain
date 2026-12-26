@@ -1048,7 +1048,7 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, 
 	}
 	body, err := ota.EncodeUpdateAssignment(v.Attempt.Token, v.Assignment.Token, v.Assignment.Component, trust, sig, ota.AssignmentArtifact{
 		Version: v.Artifact.Version, Digest: v.Artifact.Digest, Size: v.Artifact.SizeBytes, RequiresReboot: v.Attempt.RequiresReboot,
-	})
+	}, nil)
 	if err != nil {
 		log.Error().Err(err).Str("assignment", v.Assignment.Token).Msg("An update assignment could not be framed; it is not delivered.")
 		return nil
