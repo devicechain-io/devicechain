@@ -4,12 +4,12 @@ section: whats-new
 
 ## en
 
-- **One inbox for approvals (Preview).** **Monitor → Approvals** now lists what waits for your approval, soonest deadline first: what AI agents asked for on alarms, devices, bulk changes and intents. You review and decide each item there, with the same checks as before. A part of the platform that does not answer is named, so the page never looks empty by mistake. The list of all agent proposals, with the switch for agent actions, is now behind **All agent proposals**. See [Approvals](../user-guide/approvals.md).
+- **One inbox for approvals (Preview).** **Monitor → Approvals** now lists what waits for your approval, soonest deadline first: what AI agents asked for on alarms, devices, bulk changes and intents, automation change reviews, and changes to publish protection. You review and decide each item there, with the same checks as before. A part of the platform that does not answer is named, so the page never looks empty by mistake. The list of all agent proposals, with the switch for agent actions, is now behind **All agent proposals**. See [Approvals](../user-guide/approvals.md).
 
 ## es
 
-- **Una sola bandeja de aprobaciones (vista previa).** **Supervisión → Aprobaciones** muestra ahora lo que espera tu aprobación, primero lo que vence antes: lo que los agentes de IA piden sobre alarmas, dispositivos, cambios masivos e intenciones. Revisas y decides cada elemento allí, con las mismas comprobaciones que antes. Si una parte de la plataforma no responde, se indica cuál, de modo que la página nunca parece vacía por error. La lista de todas las propuestas de agentes, con el interruptor de sus acciones, está ahora en **Todas las propuestas de agentes**. Consulta [Aprobaciones](../user-guide/approvals.md).
+- **Una sola bandeja de aprobaciones (vista previa).** **Supervisión → Aprobaciones** muestra ahora lo que espera tu aprobación, primero lo que vence antes: lo que los agentes de IA piden sobre alarmas, dispositivos, cambios masivos e intenciones, las revisiones de cambios de automatización y los cambios de la protección de publicación. Revisas y decides cada elemento allí, con las mismas comprobaciones que antes. Si una parte de la plataforma no responde, se indica cuál, de modo que la página nunca parece vacía por error. La lista de todas las propuestas de agentes, con el interruptor de sus acciones, está ahora en **Todas las propuestas de agentes**. Consulta [Aprobaciones](../user-guide/approvals.md).
 
 ## zh-CN
 
-- **统一的审批收件箱（预览）。** **监控 → 审批**现在列出等待您批准的事项，最早到期的在前：AI 代理针对告警、设备、批量变更和意图提出的请求。您可以在该处审阅并决定每个事项，检查与以前相同。平台的某个部分没有响应时，页面会指出其名称，因此不会误显示为空。所有代理提议的列表及代理操作开关现在位于**所有智能体提案**。参见[审批](../user-guide/approvals.md)。
+- **统一的审批收件箱（预览）。** **监控 → 审批**现在列出等待您批准的事项，最早到期的在前：AI 代理针对告警、设备、批量变更和意图提出的请求、自动化变更审阅，以及发布保护变更。您可以在该处审阅并决定每个事项，检查与以前相同。平台的某个部分没有响应时，页面会指出其名称，因此不会误显示为空。所有代理提议的列表及代理操作开关现在位于**所有智能体提案**。参见[审批](../user-guide/approvals.md)。

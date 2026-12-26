@@ -4,9 +4,10 @@
 import type { DecodedClaims } from '@devicechain/client';
 import { getAgentProposal, listAgentProposals, type AgentProposalRow } from '@/lib/api/agent-proposals';
 import { getApprovalStanding } from '@/lib/api/approval-standing';
+import { getAutomationApprovalsWaiting } from '@/lib/api/approvals-inbox';
 import type { ProposalArea } from '@/lib/proposal-areas';
 import { awaitsApproval, mayApproveKind, proposalDeadline } from './awaits';
-import type { ApprovalKind, WaitingItem, WaitingSource } from './model';
+import { changeId, type ApprovalKind, type WaitingItem, type WaitingSource } from './model';
 
 const PAGE = { pageNumber: 1, pageSize: 100 };
 type Page = { results: unknown[]; pagination: { totalRecords?: number | null } };
@@ -51,11 +52,31 @@ function proposals(area: ProposalArea, claims: DecodedClaims): Omit<WaitingSourc
   };
 }
 
+async function changeReviews() {
+  const { reviews, policyChanges, limited } = await getAutomationApprovalsWaiting();
+  return {
+    limited,
+    items: [
+      ...reviews.map((r): WaitingItem => ({
+        kind: 'rule-review', id: r.token, note: r.outcome,
+        subject: r.ruleToken ? `${r.profileToken} · ${r.ruleToken}` : r.profileToken,
+        proposer: { name: r.createdBy }, createdAt: r.createdAt,
+        approvals: { done: r.approvals, required: r.requiredApprovals },
+      })),
+      ...policyChanges.map((c): WaitingItem => ({
+        kind: 'protection-change', id: changeId(c.profileToken, c.token), subject: c.profileToken,
+        proposer: { name: c.proposedBy }, createdAt: c.proposedAt, deadline: c.effectiveAt ?? undefined,
+      })),
+    ],
+  };
+}
+
 export function buildSources(ids: WaitingSource['id'][], claims: DecodedClaims): WaitingSource[] {
   const read: Record<WaitingSource['id'], () => Omit<WaitingSource, 'id'>> = {
     alarms: () => proposals('device-management', claims),
     commands: () => proposals('command-delivery', claims),
     intentProposals: () => proposals('automation', claims),
+    changeReviews: () => ({ load: changeReviews }),
   };
   return ids.map(id => ({ id, ...read[id]() }));
 }

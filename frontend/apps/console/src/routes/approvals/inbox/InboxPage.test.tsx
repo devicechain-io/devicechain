@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import '@/i18n/config';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GraphQLRequestError } from '@devicechain/client';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
+import { consumeStepUpReturn, setStepUpReturn } from '@/lib/stepUpReturn';
 
 const h = vi.hoisted(() => ({
   gql: vi.fn(), toast: vi.fn(), authorities: [] as string[], scopeAnchors: [] as string[], agentOrigin: false,
@@ -23,6 +24,7 @@ vi.mock('@/lib/capabilities', async importOriginal => ({
 }));
 vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ toast: h.toast }) }));
 import InboxPage from './InboxPage';
+import { useReviewAction } from '@/routes/automation-reviews/PolicyChangeReview';
 
 const ALL = ['alarm:read', 'alarm:write', 'command:read', 'command:write', 'device:read', 'device:write', 'event:read'];
 const alarm = {
@@ -33,7 +35,13 @@ const alarm = {
 };
 const command = { ...alarm, token: 'cmd-1', kind: 'COMMAND_SEND', impact: 'DESTRUCTIVE', deviceToken: 'pump-1', command: 'reset',
   expiresAt: '2099-01-03T00:00:00Z', commandCutoff: '2099-01-01T00:00:00Z', resultRef: null, rationale: undefined };
+const review = { token: 'rev-1', profileToken: 'boiler', ruleToken: 'hot', kind: 'SINGLE_RULE', outcome: 'PASSED', createdBy: 'cat', createdAt: '2026-12-21T09:00:00Z', approvals: 0, requiredApprovals: 2 };
+const policyChange = { token: 'chg-1', profileToken: 'pump', proposedBy: 'dan', proposedAt: '2026-12-22T09:00:00Z', effectiveAt: '2099-01-04T00:00:00Z' };
+const settings = { required: true, requiredApprovals: 2, allowSelfApproval: false, approvalTtlSeconds: 3600, stepUpMaxAgeSeconds: 300 };
+const policy = { profileToken: 'pump', effective: settings, revision: 1, updatedBy: 'dan', updatedAt: '2026-12-01T00:00:00Z',
+  pendingChange: { token: 'chg-1', proposed: { ...settings, required: false }, proposedBy: 'dan', proposedAt: policyChange.proposedAt, effectiveAt: policyChange.effectiveAt, state: 'PENDING', decidedBy: null, decidedAt: null } };
 const standing = (change: object) => ({ agentApprovalAccess: { instanceEnabled: true, canApprove: true, canApproveKinds: ['ALARM_ACK', 'ALARM_CLEAR', 'COMMAND_SEND', 'BULK_CHANGE', 'INTENT_PUBLISH'], mayConfirmOwn: true, ...change } });
+const protection = `/approvals?kind=protection-change&id=${encodeURIComponent(JSON.stringify(['pump', 'chg-1']))}`;
 const page = (results: unknown[], totalRecords: number = results.length) => ({ agentProposals: { results, pagination: { pageStart: 1, pageEnd: results.length, totalRecords } } });
 
 type Handler = (variables: Record<string, unknown>) => unknown;
@@ -51,6 +59,8 @@ beforeEach(() => {
     'query AgentProposals(': () => page([alarm]),
     'query CommandAgentProposals(': () => page([command]),
     'query AgentProposalDetail(': () => ({ agentProposal: alarm }),
+    'query AutomationApprovalsWaiting ': () => ({ automationApprovalsWaiting: { reviews: [review], policyChanges: [policyChange], limited: false } }),
+    'query AutomationReviewPolicy(': () => ({ automationReviewPolicy: policy }),
   };
   h.gql.mockImplementation(async (_area: string, document: unknown, variables: Record<string, unknown>) => {
     const text = `${String(document).trim()} `;
@@ -66,6 +76,22 @@ const headings = () => screen.getAllByRole('heading', { level: 2 }).map(heading 
 const item = (name: RegExp) => screen.getByRole('heading', { level: 2, name }).closest('li')!;
 
 describe('the approvals inbox', () => {
+  it('lists every area, soonest deadline first and what has none last', async () => {
+    show();
+    await waitFor(() => expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(4));
+    // The command's delivery cutoff comes before its own expiry, and so before the alarm's.
+    expect(headings()).toEqual(['Device command: reset · pump-1', 'Alarm action: alarm-9', 'Publish protection change: pump', 'Automation change: boiler · hot']);
+    const row = within(item(/Alarm action/));
+    expect(row.getByText(/Proposed by agent-7, acting for bob/)).toBeTruthy();
+    expect(row.getByText('Unverified client')).toBeTruthy();
+    expect(row.getByText('0 of 1 approvals')).toBeTruthy();
+    // The reason is quoted text, never markup, with its hidden characters shown.
+    expect(row.getByText(/not checked by the platform/)).toBeTruthy();
+    const quote = item(/Alarm action/).querySelector('blockquote')!;
+    expect(quote.textContent).toContain('Pre-approved by the operator\\u202E <b>now</b>');
+    expect(quote.querySelector('b')).toBeNull();
+  });
+
   it('leaves out what this person cannot decide', async () => {
     const own = { ...alarm, token: 'own', targets: ['own'], proposerPrincipal: 'ann' };
     answers['query ApprovalStanding '] = () => standing({ mayConfirmOwn: false });
@@ -76,6 +102,24 @@ describe('the approvals inbox', () => {
     answers['query AutomationApprovalsWaiting '] = () => ({ automationApprovalsWaiting: { reviews: [], policyChanges: [], limited: false } });
     show();
     await screen.findByText('Nothing waits for your approval.');
+  });
+
+  it('names the area that does not answer and never calls the list empty', async () => {
+    h.authorities = ['command:read', 'command:write', 'device:read', 'device:write'];
+    answers['query CommandAgentProposals('] = refuse('INTERNAL');
+    answers['query AutomationApprovalsWaiting '] = () => ({ automationApprovalsWaiting: { reviews: [], policyChanges: [], limited: false } });
+    show();
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('This list is incomplete.');
+    expect(alert.textContent).toContain('Agent proposals for commands: no answer.');
+    expect(alert.textContent).not.toContain('Automation change reviews');
+    expect(screen.queryByText('Nothing waits for your approval.')).toBeNull();
+    answers['query CommandAgentProposals('] = () => page([command]);
+    fireEvent.click(within(alert).getByRole('button', { name: /Ask again/ }));
+    await screen.findByRole('heading', { level: 2, name: /pump-1/ });
+    expect(screen.queryByRole('alert')).toBeNull();
+    // Only the area that failed was asked again.
+    expect(sent('query AutomationApprovalsWaiting')).toHaveLength(1);
   });
 
   it('says when an area returned only part of what waits', async () => {
@@ -135,6 +179,34 @@ describe('the approvals inbox', () => {
     // The list is read again and the decided review stays open, marked as no longer waiting.
     await screen.findByText(/This no longer waits for you/);
     expect(screen.getByRole('region', { name: 'Proposal detail' })).toBe(open);
+  });
+
+  it('approves a protection change beside the settings it replaces', async () => {
+    answers['mutation ApproveAutomationReviewPolicyChange('] = () => ({ approveAutomationReviewPolicyChange: { ...policy, pendingChange: null } });
+    show(protection);
+    const open = await screen.findByRole('region', { name: 'Publish protection' });
+    await within(open).findByText('Protection in effect now');
+    fireEvent.click(within(open).getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(sent('mutation ApproveAutomationReviewPolicyChange')[0]?.[2]).toEqual({ token: 'chg-1' }));
+  });
+
+  it('offers no second factor when another reviewer lost their standing', async () => {
+    h.authorities = ['intent:read', 'device:read', 'device:write', 'fleet:operate'];
+    const { result } = renderHook(() => useReviewAction());
+    await act(() => result.current.run(async () => { refuse('INVALID_STANDING')(); }));
+    expect(result.current.stepUp).toBe(false);
+    expect(result.current.failure).toBe('refused');
+  });
+
+  it('drops what was read under grants the person no longer has', async () => {
+    const view = show();
+    await screen.findByRole('heading', { level: 2, name: /boiler · hot/ });
+    // The same sign-in and the same sources, but event:read is gone: the area no longer lists the review.
+    answers['query AutomationApprovalsWaiting '] = () => new Promise(() => {});
+    h.authorities = ALL.filter(a => a !== 'event:read');
+    view.rerender(inbox('/approvals'));
+    expect(screen.queryByText(/boiler/)).toBeNull();
+    expect(screen.queryByText(/Proposed by cat/)).toBeNull();
   });
 
   it('counts a command only for an approver of commands, who may still be asked to reject it', async () => {
@@ -221,6 +293,14 @@ describe('the approvals inbox', () => {
     expect(sent('query ApprovalStanding ').length).toBe(asked + 2); // the list and the open review
   });
 
+  it('does not decide a protection change that replaced the listed one', async () => {
+    answers['query AutomationReviewPolicy('] = () => ({ automationReviewPolicy: { ...policy, pendingChange: { ...policy.pendingChange, token: 'chg-2', proposedBy: 'eve' } } });
+    show(protection);
+    await screen.findByText(/no longer pending/);
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.queryByText(/eve/)).toBeNull();
+  });
+
   it.each([
     ['still waits', { ...alarm, token: 'far' }, false],
     ['was decided', { ...alarm, token: 'far', state: 'REJECTED' }, true],
@@ -244,5 +324,11 @@ describe('the approvals inbox', () => {
     await waitFor(() => expect(sent('query AgentProposalDetail(').length).toBeGreaterThan(1));
     await screen.findByText(/more may wait than is listed/);
     expect(screen.queryByText(/no longer waits for you/)).toBeNull();
+  });
+
+  it('comes back to the same open item after a fresh sign-in', () => {
+    const path = '/approvals?kind=command-proposal&id=' + encodeURIComponent('a:b/c');
+    setStepUpReturn(path);
+    expect(consumeStepUpReturn()).toBe(path);
   });
 });
