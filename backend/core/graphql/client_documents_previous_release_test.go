@@ -112,6 +112,12 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Why:            "CommandCreateRequest gained the optional sourceUnit and CommandCauseInput the optional triggeredAt, which only a platform service sends; the console never sets either, so an older pod is never sent them and this document is refused by the check only because the input types grew fields.",
 		OnlyInputField: "CommandCauseInput.triggeredAt CommandCreateRequest.sourceUnit",
 	},
+	"frontend/packages/dashboards/src/queries.ts#DashboardTypeDevices": {
+		Probe:          "frontend/packages/dashboards/src/queries.ts",
+		Symbol:         "TYPE_DEVICES",
+		Why:            "DeviceSearchCriteria gained optional eSIM filters. readFleetPage (resolver.ts) sends only pageNumber, pageSize and deviceType, which the previous release serves, so an older pod is never sent them and this document is refused by the check only because the input type grew fields.",
+		OnlyInputField: "DeviceSearchCriteria.hasEsim DeviceSearchCriteria.esimProvider DeviceSearchCriteria.eid DeviceSearchCriteria.iccid",
+	},
 	"frontend/apps/dashboard/src/queries.ts#IdentityMembershipNames": {
 		Probe:  "frontend/apps/dashboard/src/queries.ts",
 		Symbol: "readMembershipNames",
