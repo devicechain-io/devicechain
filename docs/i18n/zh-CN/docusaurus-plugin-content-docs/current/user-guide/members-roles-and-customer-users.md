@@ -150,7 +150,7 @@ sidebar_position: 19
 
 控制台中客户的页面有两个与此相关的选项卡：
 
-- **Devices**（设备）列出分配给该客户的设备，即其用户能看到的设备。请在设备自己的 **Assignment**（分配）选项卡中分配设备。
+- **Devices**（设备）列出分配给该客户的设备，即其用户能看到的设备。请在设备自己的 **Assignment**（分配）部分中分配设备。
 - **Users**（用户）列出仅限于该客户的成员。**Invite user**（邀请用户）打开邀请时，**Can see** 已设置为该客户。只有能读取成员的管理员才能看到此选项卡。
 
 {/* TODO(screenshot): customer-users, a customer's Users tab. */}

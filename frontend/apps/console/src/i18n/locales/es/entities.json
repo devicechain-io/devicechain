@@ -218,7 +218,7 @@
   "assetChildrenTitle": "Directamente debajo",
   "assetChildrenLoading": "Cargando activos dependientes…",
   "assetNoChildren": "No hay nada archivado bajo este activo.",
-  "assignedDevicesEmpty": "Todavía no hay dispositivos asignados. Asigna uno desde la pestaña Asignación del dispositivo.",
+  "assignedDevicesEmpty": "Todavía no hay dispositivos asignados. Asigna uno en Asignación, en la pestaña Detalles del dispositivo.",
   "assetPropertiesContractDeclaresNone": "La versión {{version}} del contrato de este tipo no declara propiedades, así que este activo no lleva ninguna.",
   "assetPropertiesEmpty": "No hay propiedades almacenadas.",
   "assetPropertiesExplain": "Estos valores completan el contrato publicado como versión {{version}} por el tipo de este activo.",

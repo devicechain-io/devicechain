@@ -4,7 +4,7 @@ title: Device Presence
 
 # Device Presence
 
-DeviceChain keeps a live **presence** signal for every device: whether it is online now, and when it last connected, disconnected or reported activity. Presence is part of a device's [last-known state](./architecture.md), the same projection that holds its most recent measurements. You see it on the device's **Connectivity** tab in the console.
+DeviceChain keeps a live **presence** signal for every device: whether it is online now, and when it last connected, disconnected or reported activity. Presence is part of a device's [last-known state](./architecture.md), the same projection that holds its most recent measurements. You see it in the device's **Connectivity** section in the console.
 
 How DeviceChain decides a device is online depends on the transport, so that is where this page starts.
 
@@ -67,13 +67,13 @@ So DeviceChain periodically compares the broker's live connection list with what
 
 Devices that reconnect after a broker restart are corrected by their own reconnect. The rest are corrected by a later comparison, one that can account for the whole cluster, as described next and in the [scale-down caveat](#resizing-the-broker-cluster).
 
-The comparison declines to mark anything offline unless it can account for **every** node of the broker cluster. If one node is slow or unreachable, its devices are missing from the list and look the same as devices that have genuinely gone. Wrongly marking a live device offline is the more damaging error, because everything keyed on presence acts on it: the device reads offline on its Connectivity tab, and a [Connectivity rule](./event-processing.md#condition-types) raises a disconnect alarm for a device that was reachable the whole time. In that situation DeviceChain still marks newly seen devices online, and waits for the next pass to make the offline call.
+The comparison declines to mark anything offline unless it can account for **every** node of the broker cluster. If one node is slow or unreachable, its devices are missing from the list and look the same as devices that have genuinely gone. Wrongly marking a live device offline is the more damaging error, because everything keyed on presence acts on it: the device reads offline in its Connectivity section, and a [Connectivity rule](./event-processing.md#condition-types) raises a disconnect alarm for a device that was reachable the whole time. In that situation DeviceChain still marks newly seen devices online, and waits for the next pass to make the offline call.
 
 ### Where the presence source shows {#where-the-presence-source-shows}
 
 The presence source is shown wherever it changes what a reading means:
 
-- **Console.** The Connectivity tab names the source, *Reported by the transport* or *Inferred from activity*, and shows when the transport last reported on the device and, when it gave one, the transport session. It also distinguishes a device the transport reported **Disconnected** from one that is merely **Offline**. Offline means nothing has arrived recently, which is also exactly what a healthy device on a slow reporting interval looks like. Below the card, the **Presence timeline** lists the device's most recent transitions, newest first: connected, disconnected, or released back to inferred presence. A device whose presence is only inferred has no timeline, because nothing reported a transition.
+- **Console.** The Connectivity section names the source, *Reported by the transport* or *Inferred from activity*, and shows when the transport last reported on the device and, when it gave one, the transport session. It also distinguishes a device the transport reported **Disconnected** from one that is merely **Offline**. Offline means nothing has arrived recently, which is also exactly what a healthy device on a slow reporting interval looks like. Below the card, the **Presence timeline** lists the device's most recent transitions, newest first: connected, disconnected, or released back to inferred presence. A device whose presence is only inferred has no timeline, because nothing reported a transition.
 - **[MCP](./mcp.md).** The `get_device_state` tool returns `presenceSource` alongside the state, and tells the assistant not to report an inferred inactive device as down.
 - **API.** `presenceSource` is a field on `device-state`'s `DeviceState` type, returning `ASSERTED` or `INFERRED`; `presenceTime` and `sessionId` on the same type give the stamp of the last transition. `inactivityAlarmTime` on the same type is deprecated: it is the instant the inactivity sweep marked the device offline for going quiet, and null for a device the sweep has not marked or that is active again, so use `lastDisconnectTime`, which also covers a disconnect the transport reported. The history behind it is the `stateChangeEvents` query on the event store: it takes the same criteria as the other event reads (a device token, a time range and a page), returns each transition's `state` (`CONNECTED`, `DISCONNECTED` or `DEMOTED`), and requires `event:read`. A member whose access is limited to some customers sees only transitions recorded while the device belonged to one of them.
 
@@ -96,7 +96,7 @@ A detection rule can fire directly on a connect/disconnect edge. The [Connectivi
 
 The Connectivity condition complements the timeout-based Absence rule (authoritative death versus inferred silence), and the two are meant to be paired.
 
-An authoritative disconnect also updates the device's live state, so the Connectivity tab shows the device offline the moment the transport reports it.
+An authoritative disconnect also updates the device's live state, so the Connectivity section shows the device offline the moment the transport reports it.
 
 ## Operating presence {#running-it}
 

@@ -11,9 +11,9 @@ import GuideShot from '@site/src/components/GuideShot';
 
 本章面向租户管理员以及发布设备软件的人员，介绍控制台界面；更新如何端到端运作，请参阅[空中更新](/concepts/over-the-air-updates)，创建密钥和为制品签名请参阅[为更新签名](/guides/signing-updates)。
 
-更新服务是可选的，并非每个安装都运行它。如果你的实例没有运行，侧边栏中就没有 **Update software**（更新软件）组，设备也没有 Updates 选项卡。参见[启用](/concepts/over-the-air-updates#enabling)。
+更新服务是可选的，并非每个安装都运行它。如果你的实例没有运行，侧边栏中就没有 **Update software**（更新软件）组，设备也没有 Updates 部分。参见[启用](/concepts/over-the-air-updates#enabling)。
 
-侧边栏中，**Operate → Update software**（运维 → 更新软件） 有三个界面：**Artifacts**（制品）、**Rollouts**（发布）和 **Signers**（签名者）。更新整个设备组在 [Rollouts](#rollouts) 上进行。为设备分配更新在设备自己的页面上进行，即其 [Updates 选项卡](#assigning-an-update-to-a-device)。
+侧边栏中，**Operate → Update software**（运维 → 更新软件） 有三个界面：**Artifacts**（制品）、**Rollouts**（发布）和 **Signers**（签名者）。更新整个设备组在 [Rollouts](#rollouts) 上进行。为设备分配更新在设备自己的页面上进行，即其 [Updates 部分](#assigning-an-update-to-a-device)。
 
 ## 制品 {#artifacts}
 
@@ -112,11 +112,11 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 为设备分配更新 {#assigning-an-update-to-a-device}
 
-更新逐台分配，在设备的页面上进行。打开设备并选择 **Updates** 选项卡。只有当你的实例运行更新服务，且你有权读取更新时，该选项卡才会出现。
+更新逐台分配，在设备的页面上进行。打开设备并打开 **Commands** 选项卡中的 **Updates** 部分。只有当你的实例运行更新服务，且你有权读取更新时，该部分才会出现。
 
-<GuideShot id="updates-device-tab" alt="Lobby thermostat 设备的 Updates 选项卡。在 Current update 下，Thermostat firmware 2.4.0 为 Signed 和 QUEUED，附有部件、尝试 ID、进度 Not reported、上次报告时间、分配者、Needs reboot Yes，以及固定的签名者 Acme release signing key（ACTIVE）。随后是“Cancel update”按钮。下方的 Assign an update 部分有 Artifact 选择器、一条设备已有更新正在进行的说明，以及禁用的 Assign 按钮。" />
+<GuideShot id="updates-device-tab" alt="Lobby thermostat 设备的 Updates 部分。在 Current update 下，Thermostat firmware 2.4.0 为 Signed 和 QUEUED，附有部件、尝试 ID、进度 Not reported、上次报告时间、分配者、Needs reboot Yes，以及固定的签名者 Acme release signing key（ACTIVE）。随后是“Cancel update”按钮。下方的 Assign an update 部分有 Artifact 选择器、一条设备已有更新正在进行的说明，以及禁用的 Assign 按钮。" />
 
-顶部的链接指向签名指南和签名者的工作方式。**Refresh**（刷新）重新加载该选项卡。
+顶部的链接指向签名指南和签名者的工作方式。**Refresh**（刷新）重新加载该部分。
 
 ### 当前更新 {#current-update}
 
@@ -148,7 +148,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ### 被禁用的设备 {#a-disabled-device}
 
-当设备被禁用时，选项卡会说明它已与更新隔绝。在设备重新启用之前不能分配新的更新，**Assign** 处于禁用状态。禁用设备不会召回已在进行中的更新；如果不希望它继续，请在此选项卡上取消。取消时，仍在排队的更新会立即取消；设备已经接手的更新在设备被禁用期间保持 **Cancel pending**，因为它的报告会被拒绝：取消在设备重新启用并确认时完成，否则更新会在其所处阶段的截止期以超时结束。
+当设备被禁用时，该部分会说明它已与更新隔绝。在设备重新启用之前不能分配新的更新，**Assign** 处于禁用状态。禁用设备不会召回已在进行中的更新；如果不希望它继续，请在此部分中取消。取消时，仍在排队的更新会立即取消；设备已经接手的更新在设备被禁用期间保持 **Cancel pending**，因为它的报告会被拒绝：取消在设备重新启用并确认时完成，否则更新会在其所处阶段的截止期以超时结束。
 
 ## 发布 {#rollouts}
 
@@ -160,7 +160,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 - **Start**（开始）冻结设备组当前的成员作为本次发布的设备，并通知前几台设备更新。之后加入该组的设备不包括在内；离开该组的设备仍留在发布中。
 - **Pause**（暂停）停止通知更多设备。已在更新的设备会继续，**Resume**（恢复）从停下的地方继续。
-- **Abort**（中止）取消尚未通知的设备并结束发布。已在更新的设备会被留下完成更新；你可以在其自己的 [Updates 选项卡](#assigning-an-update-to-a-device)中取消其中任意一台。
+- **Abort**（中止）取消尚未通知的设备并结束发布。已在更新的设备会被留下完成更新；你可以在其自己的 [Updates 部分](#assigning-an-update-to-a-device)中取消其中任意一台。
 
 摘要显示待处理、进行中、成功、失败、未知、已取消和已跳过的设备数量，**Devices**（设备）表列出每台设备及其结果，并可按结果筛选。被跳过的设备是按与单台分配相同的规则被拒绝的（例如已停用的设备，或正忙于另一项更新的设备），其 **Reason**（原因）列会说明原因。结果未知的设备计为失败，并继续占用 **Devices updating at once** 中的名额。
 

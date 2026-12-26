@@ -218,7 +218,7 @@
   "assetChildrenTitle": "Direkt darunter",
   "assetChildrenLoading": "Untergeordnete Assets werden geladen…",
   "assetNoChildren": "Unter diesem Asset ist nichts abgelegt.",
-  "assignedDevicesEmpty": "Noch keine Geräte zugewiesen. Weisen Sie eines auf dem Tab „Zuweisung“ des Geräts zu.",
+  "assignedDevicesEmpty": "Noch keine Geräte zugewiesen. Weisen Sie eines auf dem Tab „Details“ des Geräts unter „Zuweisung“ zu.",
   "assetPropertiesContractDeclaresNone": "Version {{version}} des Vertrags dieses Typs deklariert keine Eigenschaften, daher hat dieses Asset keine.",
   "assetPropertiesEmpty": "Keine Eigenschaften gespeichert.",
   "assetPropertiesExplain": "Diese Werte füllen den Vertrag, den der Typ dieses Assets als Version {{version}} veröffentlicht hat.",

@@ -254,7 +254,7 @@ and cutting over only when you can see the new one agrees with the old.
 2. Create the model through the API or console, publish the profiles, and import a **pilot fleet**
    of a few dozen devices from CSV, with their existing credentials if you are keeping them.
 3. Re-point those devices, or their bridge, and confirm readings arrive with the right units on the
-   device's **Connectivity** and **Events** tabs.
+   device's **Connectivity** section and its **Readings and events** tab.
 4. Rebuild the rules those devices need and the dashboard their owners use, and confirm an alarm
    raises, notifies and clears the way it does today.
 

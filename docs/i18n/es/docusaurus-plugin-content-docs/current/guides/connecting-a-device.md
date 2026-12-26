@@ -213,7 +213,7 @@ Un client id incorrecto, un prefijo `{tenant}:` ausente y una credencial incorre
 ### Publicación de un evento {#publishing-an-event}
 
 :::tip Deja que la consola lo escriba
-La pestaña **Enviar datos** de la página de un dispositivo en la consola construye este comando, y el de HTTP más abajo, para ese dispositivo: su token, su credencial y lecturas de ejemplo para las métricas que declara su perfil publicado. Consulta [Enviar datos](/user-guide/devices#send-data).
+La sección **Enviar datos** de la página de un dispositivo en la consola construye este comando, y el de HTTP más abajo, para ese dispositivo: su token, su credencial y lecturas de ejemplo para las métricas que declara su perfil publicado. Consulta [Enviar datos](/user-guide/devices#send-data).
 :::
 
 Publica el cuerpo del evento en el topic de eventos de tu dispositivo:
@@ -486,7 +486,7 @@ La plataforma registra un `config.status` solo cuando el dispositivo tiene esa r
 
 ### Restaurar o copiar una configuración {#restore-copy-configuration}
 
-La configuración de un dispositivo puede volver a una revisión anterior, o hacerse igual a la de otro dispositivo: por ejemplo, para deshacer un cambio erróneo o para dar a una unidad de reemplazo la configuración de la unidad que reemplazó. Ambas cosas se hacen desde la pestaña **Configuración** de la página del dispositivo, por un operador con `device:write`, o con las mutaciones `restoreDeviceConfiguration` y `copyDeviceConfiguration`.
+La configuración de un dispositivo puede volver a una revisión anterior, o hacerse igual a la de otro dispositivo: por ejemplo, para deshacer un cambio erróneo o para dar a una unidad de reemplazo la configuración de la unidad que reemplazó. Ambas cosas se hacen desde la sección **Configuración** de la página del dispositivo, por un operador con `device:write`, o con las mutaciones `restoreDeviceConfiguration` y `copyDeviceConfiguration`.
 
 - **Restaurar** toma una de las revisiones del propio dispositivo del historial de revisiones. **Copiar de otro dispositivo** toma la revisión más reciente de otro dispositivo del mismo inquilino.
 - La consola muestra primero una vista previa: cada clave, su valor actual, el valor que tendrá y si se añade, se cambia o se elimina. Nada cambia hasta que eliges **Aplicar**.

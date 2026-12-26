@@ -18,6 +18,7 @@ import { presenceKind } from '@/lib/presence';
 import { recordName } from '@/lib/record-name';
 import { mayWrite } from '@/lib/scope';
 import { cn, formatTime } from '@/lib/utils';
+import type { DeviceSectionId } from './DeviceSection';
 import { OVERVIEW_REFRESH_MS, relativeTime, useOverviewQuery } from './device-overview-data';
 
 const DAY_MS = 24 * 3600_000;
@@ -49,7 +50,7 @@ export function DeviceSilence({ device, state, dropped, openTab }: {
   /** Null when the device has never reported. */
   state: DeviceState | null;
   dropped: DroppedMeasurement[] | null | undefined;
-  openTab: (tab: string) => void;
+  openTab: (tab: DeviceSectionId) => void;
 }) {
   const { t, i18n } = useTranslation(['deviceSilence', 'devices', 'ingestFailures']);
   const { claims } = useAuth();
@@ -74,7 +75,7 @@ export function DeviceSilence({ device, state, dropped, openTab }: {
   // A connected device that reports seldom is not silent. One whose events are refused is.
   if (!candidate || (kind === 'online' && refusedCount === 0)) return null;
 
-  const tab = (value: string, label: string) => (
+  const tab = (value: DeviceSectionId, label: string) => (
     <Button variant="link" size="sm" className="h-auto p-0" onClick={() => openTab(value)}>{label}</Button>
   );
   const unread = (query: { loading: boolean }) => t(!canWrite ? 'noPermission' : query.loading ? 'checking' : 'unreadable');

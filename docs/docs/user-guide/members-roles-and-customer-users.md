@@ -227,7 +227,7 @@ then send a command to the devices they can see and are refused for any other.
 A customer's page in the console has two tabs for this:
 
 - **Devices** lists the devices assigned to the customer: the ones its users see. Assign a device
-  from the device's own **Assignment** tab.
+  from the device's own **Assignment** section.
 - **Users** lists the members limited to this customer. **Invite user** opens the invitation
   with **Can see** already set to this customer. The tab is shown only to administrators who can
   read members.

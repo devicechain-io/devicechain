@@ -8,7 +8,7 @@ title: Managing Device Assignments
 An **assignment** relates a device to a customer, area or asset, so its telemetry carries organizational context. In DeviceChain an assignment is a **tracked relationship** on the uniform entity graph. There is no separate assignment record.
 
 :::note Status
-Available. Manage assignments from the **Assignment** tab on the device detail page in the console, or over the device-management GraphQL API.
+Available. Manage assignments from the **Assignment** section on the device detail page in the console, or over the device-management GraphQL API.
 :::
 
 ## Assignment organizes; it does not gate {#assignment-organizes-it-does-not-gate}
@@ -30,7 +30,7 @@ Anchors are captured at write time, so history is stable. A device that later mo
 
 ## Assign a device (console) {#assign-a-device-console}
 
-1. Open the device's detail page and select the **Assignment** tab.
+1. Open the device's detail page and open the **Assignment** section of the **Details** tab.
 2. Choose a target type (Customer / Area / Asset) and pick the target entity.
 3. Click **Assign**.
 4. Repeat to add more assignments. The device can be assigned to several targets at once.

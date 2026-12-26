@@ -279,6 +279,8 @@ if (mode === 'surfaces') {
       for (const tab of tabs.slice(1)) {
         await page.locator(`[data-shot-tab="${tab}"]`).click();
         await settle();
+        for (const closed of await page.locator('[data-shot="page"] h2 > [aria-expanded="false"]').all().then((all) => all.reverse())) await closed.click();
+        await settle();
         await shoot(`tab-${tab.replace(/[^a-z0-9-]/gi, '_')}`);
       }
       for (const [name, icon] of [['create', 'plus'], ['confirm', 'trash-2']]) {

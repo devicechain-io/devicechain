@@ -218,7 +218,7 @@
   "assetChildrenTitle": "直接下级",
   "assetChildrenLoading": "正在加载子资产…",
   "assetNoChildren": "此资产之下没有任何内容。",
-  "assignedDevicesEmpty": "尚未分配设备。请在设备的“分配”选项卡中分配。",
+  "assignedDevicesEmpty": "尚未分配设备。请在设备的“详细信息”选项卡的“分配”部分中分配。",
   "assetPropertiesContractDeclaresNone": "此类型契约的版本 {{version}} 没有声明任何属性，因此此资产不带任何属性。",
   "assetPropertiesEmpty": "没有存储任何属性。",
   "assetPropertiesExplain": "这些值用于填充此资产的类型所发布的版本 {{version}} 契约。",

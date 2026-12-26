@@ -19,6 +19,13 @@ interface SectionPanelProps {
   className?: string;
   collapsible?: boolean;
   defaultCollapsed?: boolean;
+  /** Controls a collapsible panel from outside. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  /** Hide the body when closed instead of dropping it, so nothing typed in it is lost. It is still first built on opening. */
+  keepMounted?: boolean;
+  /** The user-guide capture anchor of a collapsible panel's button, found like a tab's. */
+  shot?: string;
 }
 
 export function SectionPanel({
@@ -29,26 +36,40 @@ export function SectionPanel({
   className,
   collapsible,
   defaultCollapsed,
+  open: controlled,
+  onOpenChange,
+  keepMounted,
+  shot,
 }: SectionPanelProps) {
-  const [open, setOpen] = useState(!defaultCollapsed);
+  const [own, setOwn] = useState(!defaultCollapsed);
+  const open = controlled ?? own;
+  const [built, setBuilt] = useState(open);
+  if (open && !built) setBuilt(true);
 
   // The header renders when there's a title or an action to show.
   const header = (title || action) && (
     <div className={cn('flex flex-col', open && 'mb-4')}>
       <div className="flex items-center justify-between gap-3 max-sm:flex-wrap">
         {collapsible && title ? (
-          <button
-            type="button"
-            onClick={() => setOpen((v) => !v)}
-            aria-expanded={open}
-            className="flex items-center gap-1.5 text-lg font-semibold text-foreground transition-colors hover:text-muted-foreground max-sm:min-h-10 max-sm:text-start"
-          >
-            {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-            {title}
-          </button>
-        ) : (
+          <h2 className="min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => {
+                setOwn(!open);
+                onOpenChange?.(!open);
+              }}
+              aria-expanded={open}
+              data-shot-tab={shot}
+              data-state={shot && (open ? 'active' : 'inactive')}
+              className="flex w-full items-center gap-1.5 text-start text-lg font-semibold text-foreground transition-colors hover:text-muted-foreground max-sm:min-h-10"
+            >
+              {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+              {title}
+            </button>
+          </h2>
+        ) : title ? (
           <h2 className="text-lg font-semibold text-foreground max-sm:wrap-anywhere">{title}</h2>
-        )}
+        ) : <span />}
         {action && (
           <div data-section-actions="" className="flex items-center gap-2">
             {action}
@@ -62,7 +83,7 @@ export function SectionPanel({
   return (
     <section className={cn('rounded-lg border border-border bg-card p-6 max-sm:min-w-0 max-sm:p-4', className)}>
       {header}
-      {(!collapsible || open) && children}
+      {collapsible && keepMounted ? built && <div hidden={!open}>{children}</div> : (!collapsible || open) && children}
     </section>
   );
 }

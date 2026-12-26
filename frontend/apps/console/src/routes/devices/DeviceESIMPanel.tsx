@@ -90,7 +90,7 @@ export function DeviceESIMPanel({ token, inventory, canReadIdentifiers, canRecor
   const showDialog = canRecord && (!reported || open);
   return (
     <SectionPanel
-      title={t('title')}
+      className="border-0 p-0 max-sm:p-0"
       action={showDialog && (
         <Dialog open={open} onOpenChange={changeOpen}>
           <DialogTrigger asChild><Button variant="outline">{t('record')}</Button></DialogTrigger>

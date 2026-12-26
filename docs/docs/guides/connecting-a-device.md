@@ -213,7 +213,7 @@ A bad client id, a missing `{tenant}:` prefix and a bad credential all produce t
 ### Publishing an event {#publishing-an-event}
 
 :::tip Let the console write it
-The **Send data** tab of a device's page in the console builds this command, and the HTTP one below, for that device: its token, its credential and example readings for the metrics its published profile declares. See [Send data](/user-guide/devices#send-data).
+The **Send data** section of a device's page in the console builds this command, and the HTTP one below, for that device: its token, its credential and example readings for the metrics its published profile declares. See [Send data](/user-guide/devices#send-data).
 :::
 
 Publish the event body to your device's events topic:
@@ -490,7 +490,7 @@ The platform records a `config.status` only when the device has that revision an
 
 ### Restoring or copying a configuration {#restore-copy-configuration}
 
-A device's configuration can be set back to an earlier revision, or made the same as another device's: for example, to undo a bad change, or to give a replacement unit the configuration of the unit it replaced. Both are done from the **Configuration** tab of the device page by an operator with `device:write`, or with the `restoreDeviceConfiguration` and `copyDeviceConfiguration` mutations.
+A device's configuration can be set back to an earlier revision, or made the same as another device's: for example, to undo a bad change, or to give a replacement unit the configuration of the unit it replaced. Both are done from the **Configuration** section of the device page by an operator with `device:write`, or with the `restoreDeviceConfiguration` and `copyDeviceConfiguration` mutations.
 
 - **Restore** takes one of the device's own revisions from the revision history. **Copy from another device** takes the latest revision of another device in the same tenant.
 - The console first shows a preview: every key, its current value, the value it will have, and whether it is added, changed or removed. Nothing changes until you choose **Apply**.

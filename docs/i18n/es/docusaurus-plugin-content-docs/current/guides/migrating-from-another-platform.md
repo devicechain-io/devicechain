@@ -154,7 +154,7 @@ El orden siguiente reduce el riesgo: se mueven primero unos pocos dispositivos, 
 
 1. Levanta una instancia con el [inicio rápido](../quickstart/first-device.md) para una prueba, o sigue [bootstrap](../deployment/bootstrap.md) para una real, y lee [ajustar una instancia](../deployment/tuning-an-instance.md) y el [rendimiento medido](../deployment/bootstrap.md#measured-throughput) frente al tamaño de tu flota.
 2. Crea el modelo mediante la API o la consola, publica los perfiles e importa desde CSV una **flota piloto** de unas decenas de dispositivos, con sus credenciales actuales si las vas a conservar.
-3. Redirige esos dispositivos, o su puente, y confirma que las lecturas llegan con las unidades correctas en las pestañas **Conectividad** y **Eventos** del dispositivo.
+3. Redirige esos dispositivos, o su puente, y confirma que las lecturas llegan con las unidades correctas en la sección **Conectividad** y la pestaña **Lecturas y eventos** del dispositivo.
 4. Reconstruye las reglas que esos dispositivos necesitan y el panel que usan sus propietarios, y confirma que una alarma se levanta, notifica y despeja como lo hace hoy.
 
 ### 3. Ejecutar en paralelo

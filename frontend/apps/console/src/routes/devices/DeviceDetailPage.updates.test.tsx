@@ -100,28 +100,32 @@ describe('the Updates tab', () => {
   it('is shown when the area is deployed and the caller may read it, and carries the device facts', async () => {
     setAccess({ canWrite: true });
     renderPage(false);
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Updates' }));
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Commands' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Updates' }));
     expect((await screen.findByTestId('updates-panel')).textContent).toBe('dev-1|false|true');
   });
 
   it('passes read-only access through to the panel', async () => {
     setAccess({ canWrite: false });
     renderPage();
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Updates' }));
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Commands' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Updates' }));
     expect((await screen.findByTestId('updates-panel')).textContent).toBe('dev-1|true|false');
   });
 
   it('is absent while the area is not known to be deployed', async () => {
     setAccess({ status: 'unknown', present: false, canRead: false, canWrite: false });
     renderPage();
-    await screen.findByRole('tab', { name: 'Overview' });
-    expect(screen.queryByRole('tab', { name: 'Updates' })).toBeNull();
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Commands' }));
+    await screen.findByRole('button', { name: 'Configuration' });
+    expect(screen.queryByRole('button', { name: 'Updates' })).toBeNull();
   });
 
   it('is absent for a caller who cannot read artifacts', async () => {
     setAccess({ canRead: false, canWrite: false });
     renderPage();
-    await screen.findByRole('tab', { name: 'Overview' });
-    expect(screen.queryByRole('tab', { name: 'Updates' })).toBeNull();
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Commands' }));
+    await screen.findByRole('button', { name: 'Configuration' });
+    expect(screen.queryByRole('button', { name: 'Updates' })).toBeNull();
   });
 });

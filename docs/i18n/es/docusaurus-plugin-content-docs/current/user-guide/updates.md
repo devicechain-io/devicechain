@@ -19,17 +19,17 @@ principio a fin, consulta [actualizaciones por aire](../concepts/over-the-air-up
 crear claves y firmar artefactos, consulta [firma de actualizaciones](../guides/signing-updates.md).
 
 El servicio de actualizaciones es opcional y no todas las instalaciones lo ejecutan. Si la tuya no lo
-hace, la barra lateral no tiene el grupo **Actualizar software** y los dispositivos no tienen la pestaña
+hace, la barra lateral no tiene el grupo **Actualizar software** y los dispositivos no tienen la sección
 Actualizaciones. Consulta [cómo activarlo](../concepts/over-the-air-updates.md#enabling).
 
 En la barra lateral, **Operar → Actualizar software** tiene tres pantallas: **Artefactos**, **Despliegues** y **Firmantes**.
 Actualizar un grupo de dispositivos completo se hace en [Despliegues](#rollouts). La
 asignación de una actualización a un dispositivo se hace en la página del propio dispositivo, en su
-[pestaña Actualizaciones](#assigning-an-update-to-a-device).
+[sección Actualizaciones](#assigning-an-update-to-a-device).
 
 Algunos textos de esta área aparecen en inglés en la consola, aunque uses el español: por ejemplo, el
 título **Updates** de la cabecera, los estados de una actualización como **QUEUED** o el de un firmante
-como **ACTIVE** en la pestaña del dispositivo, y los nombres de los datos de procedencia de un
+como **ACTIVE** en esa sección del dispositivo, y los nombres de los datos de procedencia de un
 artefacto. Esta guía los cita tal como aparecen.
 
 ## Artefactos
@@ -179,13 +179,13 @@ conserva la firma con la que se asignó, de modo que se sigue entregando tal com
 ## Asignar una actualización a un dispositivo {#assigning-an-update-to-a-device}
 
 Las actualizaciones se asignan de dispositivo en dispositivo, desde la página del dispositivo. Abre el
-dispositivo y elige la pestaña **Actualizaciones**. La pestaña solo aparece si tu instancia ejecuta el
+dispositivo y elige la sección **Actualizaciones** de la pestaña **Comandos**. Solo aparece si tu instancia ejecuta el
 servicio de actualizaciones y tienes permiso para leer actualizaciones.
 
-<GuideShot id="updates-device-tab" alt="La pestaña Actualizaciones del dispositivo Lobby thermostat. En Actualización actual, Thermostat firmware 2.4.0 está Firmado y QUEUED, con su componente, el ID del intento, el progreso No informado, la hora del último informe, quién la asignó, Requiere reinicio Sí y el firmante fijado Acme release signing key, ACTIVE. Le sigue el botón Cancelar actualización. Debajo, la sección Asignar una actualización tiene un selector de artefacto, una nota de que el dispositivo ya tiene una actualización en curso y el botón Asignar desactivado." />
+<GuideShot id="updates-device-tab" alt="La sección Actualizaciones del dispositivo Lobby thermostat. En Actualización actual, Thermostat firmware 2.4.0 está Firmado y QUEUED, con su componente, el ID del intento, el progreso No informado, la hora del último informe, quién la asignó, Requiere reinicio Sí y el firmante fijado Acme release signing key, ACTIVE. Le sigue el botón Cancelar actualización. Debajo, la sección Asignar una actualización tiene un selector de artefacto, una nota de que el dispositivo ya tiene una actualización en curso y el botón Asignar desactivado." />
 
 Los enlaces de arriba llevan a la guía de firma y a cómo funcionan los firmantes. **Actualizar** vuelve
-a cargar la pestaña.
+a cargar la sección.
 
 ### Actualización actual
 
@@ -244,9 +244,9 @@ artefacto, el estado, el fallo si lo hubo, cuándo se asignó cada una y quién 
 
 ### Un dispositivo deshabilitado
 
-Cuando un dispositivo está deshabilitado, la pestaña indica que no recibe actualizaciones. No se puede
+Cuando un dispositivo está deshabilitado, la sección indica que no recibe actualizaciones. No se puede
 asignar ninguna actualización nueva hasta que se vuelva a habilitar, y **Asignar** está desactivado.
-Deshabilitar el dispositivo no revoca una actualización ya en curso; cancélala en esta pestaña si no
+Deshabilitar el dispositivo no revoca una actualización ya en curso; cancélala en esta sección si no
 debe continuar. Una actualización en cola se cancela de inmediato. Una que el dispositivo ya ha
 recogido queda en **Cancelación pendiente** mientras el dispositivo esté deshabilitado, porque se
 rechazan sus informes: la cancelación se completa cuando el dispositivo se vuelve a habilitar y la
@@ -270,7 +270,7 @@ En la página del despliegue:
   continúan, y **Reanudar** sigue desde donde se detuvo.
 - **Abortar** cancela los dispositivos que aún no recibieron la orden y termina el despliegue. Los que
   ya se están actualizando terminan; puedes cancelar cualquiera de ellos desde su propia
-  [pestaña Actualizaciones](#assigning-an-update-to-a-device).
+  [sección Actualizaciones](#assigning-an-update-to-a-device).
 
 El resumen muestra cuántos dispositivos están pendientes, en curso, correctos, fallidos,
 desconocidos, cancelados y omitidos, y la tabla **Dispositivos** muestra cada uno con su resultado,

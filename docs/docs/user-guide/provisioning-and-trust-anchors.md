@@ -127,7 +127,7 @@ Select an anchor to see its SHA-256 fingerprint, subject, issuer, the dates it i
 
 ## Certificate credentials on a device {#certificate-credentials}
 
-A device can hold a credential that is a certificate. Open the device, then its **Credentials** tab
+A device can hold a credential that is a certificate. Open the device, then its **Credentials** section
 (see [Credentials](/user-guide/devices#credentials)). Under **Type** choose **X509_CERTIFICATE** and:
 
 1. Paste the **Device certificate (PEM)**. It is the device's own certificate, optionally followed by
@@ -142,7 +142,7 @@ then computes the certificate's **SHA-256 pin**, which becomes the credential's 
 as **Certificate pinned** with the common name and the date until which it is valid. The pin is public;
 it identifies the certificate and is not a secret.
 
-Each row on the tab shows the common name, the pin, the anchor and the earliest expiry across the
+Each row in the section shows the common name, the pin, the anchor and the earliest expiry across the
 certificate and its chain, flagged when it is near or past. A device can hold at most **three**
 certificate credentials; the console says so before you try a fourth. A certificate credential with no
 trust anchor cannot authenticate; remove it and add it again.
@@ -201,6 +201,6 @@ For replacement requirements and the restriction on OCSP-enabled anchors, see
 - [Device self-registration](/guides/device-self-registration): the firmware side, error codes and
   recovering from a leaked secret.
 - [Device credentials](/guides/device-credentials)
-- [Devices](/user-guide/devices): the device page and its Credentials tab.
+- [Devices](/user-guide/devices): the device page and its Credentials section.
 - [Inbound integrations](/user-guide/inbound-integrations): senders that are not devices themselves.
 - [Audit](/user-guide/audit): registrations and credential changes are recorded.

@@ -90,7 +90,7 @@ describe('the latest readings on the device page', () => {
         </ConfirmProvider>
       </MemoryRouter>,
     );
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Connectivity' }));
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Connection' }));
     await screen.findByText('mode');
 
     const mode = valueCell('mode').querySelector('span') as HTMLElement;

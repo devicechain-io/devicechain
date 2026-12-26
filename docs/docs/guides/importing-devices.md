@@ -54,7 +54,7 @@ Devices are always created **enabled**; there is no column for disabling a devic
 
 | Mode | What it does | Secrets in the file |
 | --- | --- | --- |
-| **None** (`NONE`) | Creates the devices only. Credentials are added afterwards, from the device's **Credentials** tab or over GraphQL. | No |
+| **None** (`NONE`) | Creates the devices only. Credentials are added afterwards, from the device's **Credentials** section or over GraphQL. | No |
 | **Factory credentials** (`FACTORY_CREDENTIALS`) | Creates each device together with the credential your factory supplied for it, in one transaction. A row never ends up with a device and no credential, or the reverse. | Yes: the file already exists at your factory; import consumes it and creates none |
 
 There is no mode that generates credentials and hands you a file of secrets. DeviceChain does not author a secret-bearing file.

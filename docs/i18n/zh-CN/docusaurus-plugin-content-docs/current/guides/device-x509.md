@@ -76,7 +76,7 @@ mutation {
 适用于你自己创建设备并且知道每台设备证书的情形。
 
 1. 创建设备（批量创建见[导入设备](./importing-devices.md)）。令牌由你选择。
-2. 添加一个 `X509_CERTIFICATE` 凭据。在控制台中打开设备的**凭据（Credentials）**标签页，选择证书类型，粘贴 `device.crt` 并选择信任锚。通过 GraphQL：
+2. 添加一个 `X509_CERTIFICATE` 凭据。在控制台中打开设备的**凭据（Credentials）**部分，选择证书类型，粘贴 `device.crt` 并选择信任锚。通过 GraphQL：
 
    ```graphql
    mutation {

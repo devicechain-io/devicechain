@@ -233,7 +233,7 @@ otro.
 La página de un cliente en la consola tiene dos pestañas para esto:
 
 - **Dispositivos** lista los dispositivos asignados al cliente: los que ven sus usuarios. Asigna un
-  dispositivo desde la pestaña **Asignación** del propio dispositivo.
+  dispositivo desde la sección **Asignación** del propio dispositivo.
 - **Usuarios** lista los miembros limitados a este cliente. **Invitar usuario** abre la invitación
   con **Puede ver** ya fijado en este cliente. La pestaña solo se muestra a los administradores que
   pueden leer los miembros.

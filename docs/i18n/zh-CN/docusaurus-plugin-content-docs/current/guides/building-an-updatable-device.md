@@ -93,7 +93,7 @@ bin/ota-boot --root "$ROOT" -- \
 
 `--credential-id` 是凭据 ID，而不是 MQTT 用户名：程序按[连接设备](./connecting-a-device.md)所述，把 `{tenant}:{credentialId}` 作为用户名，把 `{instance}:{tenant}:{device}` 作为客户端 ID。`--tls-server-name` 用来按 broker 主机以外的名称校验 broker 证书，适用于证书未覆盖 `localhost` 的本地集群。
 
-构建第二个版本更高的镜像，以部件 `firmware` 把它声明为制品，签名后分配给设备。你可以在设备的“更新”选项卡上看到这次尝试从 `INITIATED` 经 `DOWNLOADING`、`VERIFIED`、`REBOOTING` 走到 `UPDATED`。如果分配的镜像由设备没有的密钥签名，这次尝试会在下载之后以 `FAILED` 结束，代码为 `UNKNOWN_SIGNER`。如果分配的镜像版本并不更新，设备会在下载任何内容之前就拒绝它。
+构建第二个版本更高的镜像，以部件 `firmware` 把它声明为制品，签名后分配给设备。你可以在设备的“更新”部分中看到这次尝试从 `INITIATED` 经 `DOWNLOADING`、`VERIFIED`、`REBOOTING` 走到 `UPDATED`。如果分配的镜像由设备没有的密钥签名，这次尝试会在下载之后以 `FAILED` 结束，代码为 `UNKNOWN_SIGNER`。如果分配的镜像版本并不更新，设备会在下载任何内容之前就拒绝它。
 
 ## 真实设备还必须补上什么 {#what-a-real-device-must-add}
 

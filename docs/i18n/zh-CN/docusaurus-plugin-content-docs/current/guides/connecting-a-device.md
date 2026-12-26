@@ -213,7 +213,7 @@ MQTT 主题直接映射为 NATS subject。发布到 `{instanceId}/{tenant}/devic
 ### 发布事件 {#publishing-an-event}
 
 :::tip 让控制台来写
-控制台设备页面上的 **Send data**（发送数据）选项卡会为该设备生成这条命令以及下文的 HTTP 命令：包括它的令牌、凭据，以及其已发布配置文件所声明指标的示例读数。参见[发送数据](/user-guide/devices#send-data)。
+控制台设备页面上的 **Send data**（发送数据）部分会为该设备生成这条命令以及下文的 HTTP 命令：包括它的令牌、凭据，以及其已发布配置文件所声明指标的示例读数。参见[发送数据](/user-guide/devices#send-data)。
 :::
 
 将事件正文发布到设备自己的事件主题：
@@ -477,7 +477,7 @@ mosquitto_pub \
 
 ### 恢复或复制配置 {#restore-copy-configuration}
 
-设备的配置可以恢复到较早的修订版本，也可以设置为与另一台设备相同：例如撤销一次错误的更改，或让替换设备获得被替换设备的配置。两者都可以由拥有 `device:write` 的操作员在设备页面的**配置**选项卡中完成，或通过 `restoreDeviceConfiguration` 和 `copyDeviceConfiguration` 变更完成。
+设备的配置可以恢复到较早的修订版本，也可以设置为与另一台设备相同：例如撤销一次错误的更改，或让替换设备获得被替换设备的配置。两者都可以由拥有 `device:write` 的操作员在设备页面的**配置**部分中完成，或通过 `restoreDeviceConfiguration` 和 `copyDeviceConfiguration` 变更完成。
 
 - **恢复（Restore）**从修订历史中选取设备自己的某个修订版本。**从其他设备复制**选取同一租户中另一台设备的最新修订版本。
 - 控制台会先显示预览：每个键、其当前值、之后的值，以及它是新增、更改还是删除。在选择**应用（Apply）**之前，不会有任何更改。

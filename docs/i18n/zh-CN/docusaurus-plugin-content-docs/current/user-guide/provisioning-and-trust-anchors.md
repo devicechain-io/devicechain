@@ -82,7 +82,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 设备上的证书凭据 {#certificate-credentials}
 
-设备可以持有一种证书类型的凭据。打开设备，再打开其 **Credentials** 选项卡（参见[凭据](/user-guide/devices#credentials)）。在 **Type** 中选择 **X509_CERTIFICATE**，然后：
+设备可以持有一种证书类型的凭据。打开设备，再打开其 **Credentials** 部分（参见[凭据](/user-guide/devices#credentials)）。在 **Type** 中选择 **X509_CERTIFICATE**，然后：
 
 1. 粘贴 **Device certificate (PEM)**（设备证书）。这是设备自己的证书，后面可以附上把它连到信任锚的中间证书。只能是证书，绝不能是私钥。
 2. 选择证书链必须到达的 **Trust anchor**（信任锚）。只会提供已启用且未过期的信任锚。
@@ -90,7 +90,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 平台会立即验证证书链，并拒绝证书链无法完成认证的证书。随后它计算证书的 **SHA-256 pin**（指纹），将其作为凭据的 id，并以 **Certificate pinned**（证书已固定）的形式回显，同时给出通用名称和有效期截止日期。该 pin 是公开的；它用于标识证书，不是机密。
 
-该选项卡的每一行显示通用名称、pin、信任锚，以及证书及其证书链中最早的过期时间，临近或已过期时会加以标记。一台设备最多可以持有**三个**证书凭据；在你尝试添加第四个之前，控制台就会提示这一点。没有信任锚的证书凭据无法完成认证；请移除后重新添加。
+该部分的每一行显示通用名称、pin、信任锚，以及证书及其证书链中最早的过期时间，临近或已过期时会加以标记。一台设备最多可以持有**三个**证书凭据；在你尝试添加第四个之前，控制台就会提示这一点。没有信任锚的证书凭据无法完成认证；请移除后重新添加。
 
 ## 证书预配置文件 {#certificate-profiles}
 
@@ -120,6 +120,6 @@ import GuideShot from '@site/src/components/GuideShot';
 
 - [设备自注册](/guides/device-self-registration)：固件一侧、错误代码，以及机密泄露后的恢复。
 - [设备凭据](/guides/device-credentials)
-- [设备](/user-guide/devices)：设备页面及其 Credentials 选项卡。
+- [设备](/user-guide/devices)：设备页面及其 Credentials 部分。
 - [入站集成](/user-guide/inbound-integrations)：本身不是设备的发送方。
 - [审计](/user-guide/audit)：注册和凭据变更都会被记录。

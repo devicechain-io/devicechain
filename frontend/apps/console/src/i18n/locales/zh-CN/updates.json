@@ -151,7 +151,7 @@
   "rolloutStartConfirmTitle": "启动 {{name}}？",
   "rolloutStartConfirmBody": "{{group}} 的当前成员将成为此推出的设备，其中最多 {{cap}} 台会立即收到更新指令。",
   "rolloutAbortConfirmTitle": "中止 {{name}}？",
-  "rolloutAbortConfirmBody": "尚未收到指令的设备将被取消。加载此页面时正在更新的 {{inFlight}} 台设备会继续完成，因为安装程序无法召回；可在设备的“更新”标签页中取消其中任何一台。已中止的推出无法恢复。",
+  "rolloutAbortConfirmBody": "尚未收到指令的设备将被取消。加载此页面时正在更新的 {{inFlight}} 台设备会继续完成，因为安装程序无法召回；可在设备的“命令”选项卡的“更新”部分中取消其中任何一台。已中止的推出无法恢复。",
   "rolloutThresholdPanelTitle": "已在失败阈值处暂停",
   "rolloutThresholdPanelBody": "{{failures}} 台设备失败或结果未知，已达到 {{threshold}} 的阈值。恢复不会重置该计数：如需继续，请设置更高的阈值。",
   "rolloutResumeWithThreshold": "以此阈值恢复",

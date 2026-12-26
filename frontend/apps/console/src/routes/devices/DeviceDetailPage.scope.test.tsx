@@ -6,7 +6,7 @@
 // refuses its assignment, facet values, stored configuration and every change to the
 // device itself — so those tabs and actions are left out rather than shown to fail.
 import '@/i18n/config';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -61,6 +61,16 @@ beforeEach(() => {
   );
 });
 
+// The names of every tab and of every section in them.
+async function everything() {
+  const names: string[] = [];
+  for (const tab of await screen.findAllByRole('tab')) {
+    fireEvent.mouseDown(tab);
+    names.push(tab.textContent!, ...[...document.querySelectorAll('h2 > [aria-expanded]')].map((b) => b.textContent!));
+  }
+  return names;
+}
+
 function renderPage(scope: string[], authorities: string[] = ['*']) {
   claims.value = { ...claims.value, scopeAnchors: scope, authorities };
   render(
@@ -72,14 +82,15 @@ function renderPage(scope: string[], authorities: string[] = ['*']) {
   );
 }
 
-const SERVED = ['Connectivity', 'Events', 'Commands', 'Updates'];
+const SERVED = ['Connectivity', 'Readings and events', 'Commands', 'Updates'];
 const REFUSED = ['Assignment', 'Facets', 'Configuration', 'Credentials', 'Send data', 'Replacement'];
 
 describe('the device page for a customer user', () => {
   it('shows only the tabs the server serves a scoped member, and no device actions', async () => {
     renderPage(['customer:acme']);
-    for (const name of SERVED) expect(await screen.findByRole('tab', { name }), name).toBeTruthy();
-    for (const name of REFUSED) expect(screen.queryByRole('tab', { name }), name).toBeNull();
+    const offered = await everything();
+    for (const name of SERVED) expect(offered).toContain(name);
+    for (const name of REFUSED) expect(offered).not.toContain(name);
     expect(screen.queryByRole('button', { name: /Delete/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Disable/ })).toBeNull();
   });
@@ -88,7 +99,7 @@ describe('the device page for a customer user', () => {
   // above is the scope's doing and not the fixture's.
   it('shows every tab to the same authorities without a scope', async () => {
     renderPage([]);
-    for (const name of [...SERVED, ...REFUSED]) expect(await screen.findByRole('tab', { name }), name).toBeTruthy();
+    expect(await everything()).toEqual(expect.arrayContaining([...SERVED, ...REFUSED]));
     expect(screen.getByRole('button', { name: /Delete/ })).toBeTruthy();
   });
 });
@@ -128,20 +139,20 @@ describe('self-registration provenance on the device page', () => {
 
   it('is not requested at all for a customer user', async () => {
     renderPage(['customer:acme']);
-    await screen.findByRole('tab', { name: 'Basic' });
+    await screen.findByRole('button', { name: 'Basic' });
     expect(asked()).toHaveLength(0);
     expect(gqlMock.mock.calls.some((c) => /query DeviceProvisioning/.test(String(c[1])))).toBe(false);
   });
 
   it('is requested for the same authorities without a scope', async () => {
     renderPage([]);
-    await screen.findByRole('tab', { name: 'Credentials' });
+    await screen.findByRole('tab', { name: 'Details' });
     await waitFor(() => expect(asked().length).toBeGreaterThan(0));
   });
 
   it('is not requested for a member who cannot read credentials', async () => {
     renderPage([], ['device:read']);
-    await screen.findByRole('tab', { name: 'Basic' });
+    await screen.findByRole('button', { name: 'Basic' });
     expect(asked()).toHaveLength(0);
   });
 });

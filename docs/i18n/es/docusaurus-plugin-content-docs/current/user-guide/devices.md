@@ -10,7 +10,7 @@ import GuideShot from '@site/src/components/GuideShot';
 Un dispositivo es una cosa física que se conecta a DeviceChain y envía datos: un termostato, un
 contador, un localizador. Este capítulo trata la lista de dispositivos, las formas de añadirlos
 (de uno en uno, en masa o desde un archivo CSV), la exportación de la lista, la deshabilitación de
-un dispositivo y cada pestaña de la página de un dispositivo.
+un dispositivo y cada parte de la página de un dispositivo.
 
 Es para los usuarios y administradores del inquilino que registran y cuidan los dispositivos. Todo
 dispositivo pertenece a un tipo de dispositivo, así que necesitas al menos un tipo antes de añadir
@@ -66,7 +66,7 @@ Elige **Nuevo dispositivo**.
 5. Elige **Crear dispositivo**.
 
 Un dispositivo nuevo que se conecta por sí mismo no puede enviar nada hasta que tenga una credencial.
-Añádela desde su pestaña [Credenciales](#credentials). Un dispositivo que informa a través de una
+Añádela desde su sección [Credenciales](#credentials). Un dispositivo que informa a través de una
 [integración de entrada](../guides/inbound-integrations.md) necesita un alias en su lugar.
 
 ### Alias {#aliases}
@@ -268,7 +268,19 @@ dispositivo, su ID (con un botón para copiarlo), su tipo y, si está deshabilit
 distintivo **Deshabilitado**. A la derecha están **Deshabilitar** (o **Habilitar**) y
 **Eliminar**. Eliminar un dispositivo no se puede deshacer.
 
-La página se organiza en pestañas. Puede que no las veas todas: **Credenciales**, **Enviar datos** y
+La página tiene seis pestañas. Una pestaña con varias secciones las muestra una debajo de otra: selecciona el título de una
+sección para abrirla o cerrarla. Una sección se carga al abrirla por primera vez y conserva lo que escribiste mientras está cerrada.
+
+| Pestaña | Secciones |
+| --- | --- |
+| **Resumen** | Lo que requiere atención ahora |
+| **Lecturas y eventos** | El historial de eventos almacenado |
+| **Alarmas** | Las alarmas generadas en el dispositivo |
+| **Comandos** | **Comandos**, **Configuración**, **Actualizaciones** |
+| **Conexión** | **Conectividad**, **Credenciales**, **Enviar datos**, **Pasarela**, **eSIM**, **Sustitución** |
+| **Detalles** | **Básico**, **Asignación**, **Facetas** |
+
+Puede que no las veas todas: **Credenciales**, **Enviar datos** y
 **Sustitución** requieren permiso para modificar dispositivos, y **Actualizaciones** solo aparece
 cuando tu instalación ejecuta el servicio de actualizaciones y tienes permiso para verlas. **Alarmas**
 requiere `alarm:read`. Los miembros limitados a una parte del inquilino no ven **Asignación**,
@@ -278,7 +290,7 @@ requiere `alarm:read`. Los miembros limitados a una parte del inquilino no ven *
 
 Abre un dispositivo con `device:read`. **Resumen** muestra su estado de conexión, últimas lecturas, alarmas activas, ubicación, tareas pendientes y actividad reciente según tu rol. Las lecturas requieren `state:read` y su historial requiere `event:read`. Los comandos requieren `command:read`, la configuración requiere `device:read` en todo el inquilino y las actualizaciones requieren `artifact:read` y el área de actualizaciones. Las ubicaciones informadas requieren `location:read`. Puedes ver la posición de instalación con `location:read` o `location:installed:read`.
 
-Al principio se muestran cuatro lecturas y hasta seis elementos de actividad reciente. Abre la pestaña correspondiente para ver más detalles. Con `alarm:read` puedes ver las alarmas activas. Con `alarm:write` también puedes elegir **Reconocer** en una alarma sin reconocer.
+Al principio se muestran cuatro lecturas y hasta seis elementos de actividad reciente. Cada parte enlaza a su pestaña para ver más detalles. Con `alarm:read` puedes ver las alarmas activas. Con `alarm:write` también puedes elegir **Reconocer** en una alarma sin reconocer.
 
 #### ¿Por qué no informa este dispositivo? {#device-silence}
 
@@ -296,7 +308,7 @@ Un dispositivo conectado muestra la sección solo cuando lleva diez minutos sin 
 
 **Básico** contiene el tipo, el ID, el nombre y la descripción del dispositivo.
 
-<GuideShot id="device-detail-basic" alt="La página del dispositivo Lobby thermostat, ID bp-therm-001, de tipo Building Pulse Thermostat. Arriba a la derecha están los botones Deshabilitar y Eliminar. Las pestañas son Básico, Asignación, Facetas, Conectividad, Eventos, Comandos, Configuración, Actualizaciones, Credenciales y Sustitución. La pestaña Básico está abierta, con el Tipo de dispositivo, un campo ID atenuado con la nota 'El id del dispositivo; no se puede cambiar.', Nombre y Descripción, y un botón Guardar cambios." />
+<GuideShot id="device-detail-basic" alt="La página del dispositivo Lobby thermostat, ID bp-therm-001, de tipo Building Pulse Thermostat. Arriba a la derecha están los botones Deshabilitar y Eliminar. Las pestañas son Resumen, Lecturas y eventos, Alarmas, Comandos, Conexión y Detalles. En Detalles está abierta la sección Básico, con el Tipo de dispositivo, un campo ID atenuado con la nota 'El id del dispositivo; no se puede cambiar.', Nombre y Descripción, y un botón Guardar cambios." />
 
 Puedes cambiar el tipo, el nombre y la descripción y elegir **Guardar cambios**. El ID no se
 puede cambiar.
@@ -307,7 +319,7 @@ puede cambiar.
 los datos del dispositivo, pero no decide si puede enviar datos: un dispositivo sin asignación
 sigue enviándolos.
 
-<GuideShot id="device-detail-assignment" alt="La pestaña Asignación. Arriba hay un selector Tipo de destino con el valor Cliente, un selector Destino vacío y un botón Asignar. Debajo, una tabla enumera tres asignaciones, cada una con un botón Desasignar: el activo bp-hvac-01, el cliente bp-acme y el área bp-bldg-01." />
+<GuideShot id="device-detail-assignment" alt="La sección Asignación. Arriba hay un selector Tipo de destino con el valor Cliente, un selector Destino vacío y un botón Asignar. Debajo, una tabla enumera tres asignaciones, cada una con un botón Desasignar: el activo bp-hvac-01, el cliente bp-acme y el área bp-bldg-01." />
 
 Elige un **Tipo de destino** (**Cliente**, **Área** o **Activo**), selecciona el **Destino** y
 elige **Asignar**. Un dispositivo puede tener varias asignaciones a la vez. **Desasignar** quita
@@ -329,11 +341,11 @@ Una pasarela no puede estar a su vez detrás de otra pasarela.
 **Facetas** contiene los valores que describen el dispositivo, como la zona o la planta en la que
 está. **Explorar** y los grupos dinámicos encuentran dispositivos por estos valores.
 
-<GuideShot id="device-detail-facets" alt="La pestaña Facetas. En 'Valores de faceta' hay dos facetas, Zone (STRING) con el valor lobby y Floor (LONG) con el valor 1, cada una con los botones Guardar y Limpiar. Bajo Zone, una nota indica que cambiar el valor mueve la entidad dentro o fuera del grupo Rooftop units. Debajo, 'Otros atributos' enumera schedule (SHARED, STRING, weekday-standard) y setpoint (SHARED, DOUBLE, 22.5), cada uno con un botón Eliminar, y un botón Añadir atributo." />
+<GuideShot id="device-detail-facets" alt="La sección Facetas. En 'Valores de faceta' hay dos facetas, Zone (STRING) con el valor lobby y Floor (LONG) con el valor 1, cada una con los botones Guardar y Limpiar. Bajo Zone, una nota indica que cambiar el valor mueve la entidad dentro o fuera del grupo Rooftop units. Debajo, 'Otros atributos' enumera schedule (SHARED, STRING, weekday-standard) y setpoint (SHARED, DOUBLE, 22.5), cada uno con un botón Eliminar, y un botón Añadir atributo." />
 
 - **Valores de faceta** enumera las facetas que tu inquilino ha declarado. Escribe un valor y
   elige **Guardar**, o **Limpiar** para quitarlo. Cuando un valor decide la pertenencia a un grupo
-  dinámico, la pestaña te dice de qué grupos entraría o saldría el dispositivo con el cambio.
+  dinámico, la sección te dice de qué grupos entraría o saldría el dispositivo con el cambio.
 - **Otros atributos** enumera todo lo demás que se guarda en el dispositivo. Puedes añadir un
   atributo compartido con **Añadir atributo** y eliminarlo. Los valores que informa el
   dispositivo (**CLIENT**) o que fija la plataforma (**SERVER**) se muestran solo como
@@ -346,7 +358,7 @@ Las facetas y Explorar tienen su propio capítulo.
 
 **Conectividad** muestra si el dispositivo está conectado y sus lecturas más recientes.
 
-<GuideShot id="device-detail-connectivity" alt="La pestaña Conectividad. La sección Conectividad muestra el distintivo En línea, el Origen de la presencia 'Inferido a partir de la actividad' y las filas Última conexión, Última actividad y Última desconexión, cuyas horas están ocultas en esta captura. La sección Últimas lecturas enumera las mediciones co2, humidity, setpoint y temperature, con sus valores y horas ocultos." />
+<GuideShot id="device-detail-connectivity" alt="La sección Conectividad. La sección Conectividad muestra el distintivo En línea, el Origen de la presencia 'Inferido a partir de la actividad' y las filas Última conexión, Última actividad y Última desconexión, cuyas horas están ocultas en esta captura. La sección Últimas lecturas enumera las mediciones co2, humidity, setpoint y temperature, con sus valores y horas ocultos." />
 
 - El distintivo dice **En línea**, **Desconectado** o **Fuera de línea**.
 - **Origen de la presencia** indica cómo se sabe. **Reportado por el transporte** significa que la
@@ -355,7 +367,7 @@ Las facetas y Explorar tienen su propio capítulo.
 - **Última conexión**, **Última actividad** y **Última desconexión** dan las horas.
 - **Últimas lecturas** enumera el último valor de cada medición y cuándo llegó.
 
-Cuando un dispositivo inferido se queda callado, la pestaña añade la nota «Sin actividad
+Cuando un dispositivo inferido se queda callado, la sección añade la nota «Sin actividad
 reciente»: hace un tiempo que no envía nada, algo que también puede parecer un dispositivo sano
 con un intervalo de envío lento.
 
@@ -364,9 +376,9 @@ sección **Última posición conocida**, con su latitud, longitud y, cuando se i
 elevación, la precisión, la velocidad y el rumbo. El termostato de la captura no cumple ninguna de
 las dos condiciones, así que la sección no aparece.
 
-### Eventos
+### Lecturas y eventos {#eventos}
 
-**Eventos** es el historial de eventos almacenados del dispositivo, del más reciente al más
+**Lecturas y eventos** es el historial de eventos almacenados del dispositivo, del más reciente al más
 antiguo, 25 por página. Encima de la tabla puedes acotarlo:
 
 - **Intervalo de tiempo**: la última hora, las últimas 24 horas, 7 días o 30 días, todo, o un
@@ -381,7 +393,7 @@ Las páginas se leen hasta el momento en que elegiste el intervalo, de modo que 
 desplazan las filas mientras paginas. Selecciona **Actualizar** para incluir los que llegaron
 después. Cambiar cualquier filtro vuelve a la primera página.
 
-<GuideShot id="device-detail-events" alt="La pestaña Eventos: una tabla con las columnas Ocurrió, Tipo y Origen. Diez filas muestran el tipo Medición y el origen http1, con las horas ocultas en esta captura. Debajo se lee 'Mostrando los 10 eventos más recientes.'" />
+<GuideShot id="device-detail-events" alt="La pestaña Lecturas y eventos: una tabla con las columnas Ocurrió, Tipo y Origen. Diez filas muestran el tipo Medición y el origen http1, con las horas ocultas en esta captura. Debajo se lee 'Mostrando los 10 eventos más recientes.'" />
 
 Cada fila muestra cuándo ocurrió el evento, su tipo (por ejemplo, una medición) y el origen por el
 que llegó. **Supervisión → Historial de eventos** busca de la misma forma en todos los
@@ -423,7 +435,7 @@ comando a muchos dispositivos a la vez, usa un lote de comandos.
 **Configuración** muestra los ajustes que DeviceChain guarda para que el dispositivo los aplique,
 y si el dispositivo ya los aplicó.
 
-<GuideShot id="device-detail-configuration" alt="La pestaña Configuración. Un distintivo Pendiente y el texto de que la revisión #3 espera a aplicarse y el dispositivo no ha informado de ninguna revisión. Debajo están la Revisión deseada #3 con su resumen sha256, la Revisión informada 'Nunca ha informado' y guiones en Estado del informe, Informado y Última sincronización. Una tabla de Claves declaradas enumera setpoint (DOUBLE), schedule (STRING) y reportIntervalSeconds (LONG) con sus descripciones. 'Atributos compartidos no declarados' muestra floor y zone. Al final está el Documento deseado, una línea de JSON con schedule y setpoint." />
+<GuideShot id="device-detail-configuration" alt="La sección Configuración. Un distintivo Pendiente y el texto de que la revisión #3 espera a aplicarse y el dispositivo no ha informado de ninguna revisión. Debajo están la Revisión deseada #3 con su resumen sha256, la Revisión informada 'Nunca ha informado' y guiones en Estado del informe, Informado y Última sincronización. Una tabla de Claves declaradas enumera setpoint (DOUBLE), schedule (STRING) y reportIntervalSeconds (LONG) con sus descripciones. 'Atributos compartidos no declarados' muestra floor y zone. Al final está el Documento deseado, una línea de JSON con schedule y setpoint." />
 
 La configuración de un dispositivo es un pequeño documento construido a partir de sus atributos
 compartidos. Solo se incluyen las claves que declara su perfil. Cada cambio crea una nueva
@@ -439,7 +451,7 @@ compartidos. Solo se incluyen las claves que declara su perfil. Cada cambio crea
   **Aplicada** o **Rechazada**. Cuando el dispositivo rechaza una configuración, se enumeran sus
   motivos.
 - **Claves declaradas** enumera las claves que declara el perfil, tomadas de su versión publicada
-  activa. Sus valores se cambian como atributos compartidos en la pestaña [Facetas](#facets).
+  activa. Sus valores se cambian como atributos compartidos en la sección [Facetas](#facets).
 - **Atributos compartidos no declarados** son atributos compartidos que el perfil no nombra.
   Nunca se envían al dispositivo.
 - **Documento deseado** es el documento exacto que se envía al dispositivo.
@@ -453,7 +465,7 @@ dos casos la consola muestra primero una vista previa, y nada cambia hasta que e
 Para restaurar una revisión anterior, elige **Restaurar** en su fila del
 **Historial de revisiones**.
 
-<GuideShot id="device-configuration-restore" alt="La pestaña Configuración desplazada hacia abajo. Una vista previa 'Restaurar revisión #2' indica que se cambia 1 clave, que se crea una revisión nueva que se envía al dispositivo y que las revisiones anteriores no se modifican. Su tabla tiene las columnas Clave, Actual, Después y Cambio: schedule sigue en weekday-standard, y setpoint pasa de 22.5 a 21, marcado como Cambiada. Siguen los botones Aplicar y Cancelar. Debajo está el Historial de revisiones con las revisiones #3 y #2, sus resúmenes, sus horas de creación y quién las cambió, y un botón Restaurar en la #2." />
+<GuideShot id="device-configuration-restore" alt="La sección Configuración desplazada hacia abajo. Una vista previa 'Restaurar revisión #2' indica que se cambia 1 clave, que se crea una revisión nueva que se envía al dispositivo y que las revisiones anteriores no se modifican. Su tabla tiene las columnas Clave, Actual, Después y Cambio: schedule sigue en weekday-standard, y setpoint pasa de 22.5 a 21, marcado como Cambiada. Siguen los botones Aplicar y Cancelar. Debajo está el Historial de revisiones con las revisiones #3 y #2, sus resúmenes, sus horas de creación y quién las cambió, y un botón Restaurar en la #2." />
 
 Para copiar la configuración de otro dispositivo, elígelo en **Copiar de otro dispositivo** y
 elige **Previsualizar cambios**. La copia toma la última revisión de ese dispositivo.
@@ -477,7 +489,7 @@ actualizaciones. Se trata en el capítulo de actualizaciones remotas.
 
 **Credenciales** contiene lo que usa el dispositivo para demostrar quién es al conectarse.
 
-<GuideShot id="device-detail-credentials" alt="La pestaña Credenciales de Rooftop AHU 2 return air. Arriba, un formulario con un selector Tipo con el valor ACCESS_TOKEN, un campo ID de acceso con un botón Generar y un botón Agregar credencial. Debajo, una tabla enumera dos credenciales: MQTT_BASIC con el id rooftop-ahu-2 y la nota de que la contraseña está establecida y no se puede mostrar, habilitada, con los botones Establecer nueva contraseña y Eliminar; y ACCESS_TOKEN, cuyo id está oculto en esta captura, habilitada, con un botón Eliminar." />
+<GuideShot id="device-detail-credentials" alt="La sección Credenciales de Rooftop AHU 2 return air. Arriba, un formulario con un selector Tipo con el valor ACCESS_TOKEN, un campo ID de acceso con un botón Generar y un botón Agregar credencial. Debajo, una tabla enumera dos credenciales: MQTT_BASIC con el id rooftop-ahu-2 y la nota de que la contraseña está establecida y no se puede mostrar, habilitada, con los botones Establecer nueva contraseña y Eliminar; y ACCESS_TOKEN, cuyo id está oculto en esta captura, habilitada, con un botón Eliminar." />
 
 Hay tres tipos:
 
@@ -493,7 +505,7 @@ Una contraseña MQTT solo se muestra una vez: justo después de añadir la crede
 elegir **Establecer nueva contraseña** para cambiarla. La plataforma solo guarda un resumen de un
 solo sentido, así que nunca puede volver a mostrar la contraseña.
 
-<GuideShot id="device-credentials-shown-once" alt="La pestaña Credenciales con un recuadro destacado titulado 'Nueva contraseña establecida'. Pide copiarla ahora porque no se volverá a ver y la anterior ya no funciona; muestra el usuario rooftop-ahu-2 y la nueva contraseña con un botón para copiarla, y un botón Listo." />
+<GuideShot id="device-credentials-shown-once" alt="La sección Credenciales con un recuadro destacado titulado 'Nueva contraseña establecida'. Pide copiarla ahora porque no se volverá a ver y la anterior ya no funciona; muestra el usuario rooftop-ahu-2 y la nueva contraseña con un botón para copiarla, y un botón Listo." />
 
 Copia la contraseña, dásela al dispositivo y elige **Listo**. Cuando estableces una contraseña
 nueva, la anterior deja de funcionar en cuanto guardas.
@@ -524,23 +536,23 @@ La consola no puede conocer algunos valores, así que el comando deja un marcado
 | `<instance-id>` | El id de instancia elegido al instalar la instancia. Es el espacio de nombres de Kubernetes de la instancia sin el prefijo `dci-`. |
 | `<mqtt-host>` | El host en el que se expone el listener MQTT. El listener usa TLS, así que guarda el certificado de la CA de la instancia como `instance-ca.crt`. |
 | `<ingest-host>` | El host del listener de ingesta HTTP, puerto 8081. Una instalación predeterminada no lo expone fuera del clúster, salvo el webhook de integración entrante en `/api/integrations/{tenant}/{integration}` de la dirección HTTPS de la instancia; consulta [Tu primer dispositivo](../quickstart/first-device.md#5-open-a-path-to-the-ingest-endpoint). |
-| `<password>` | La contraseña de una credencial `MQTT_BASIC`. Solo se muestra una vez, al establecerla. Si la has perdido, establece una nueva en la pestaña **Credenciales**. |
+| `<password>` | La contraseña de una credencial `MQTT_BASIC`. Solo se muestra una vez, al establecerla. Si la has perdido, establece una nueva en la sección **Credenciales**. |
 
-La pestaña no ofrece ningún comando cuando el comando no podría funcionar, y en su lugar indica
+La sección no ofrece ningún comando cuando el comando no podría funcionar, y en su lugar indica
 qué corregir:
 
 - El dispositivo está **deshabilitado**. Los eventos de un dispositivo deshabilitado se descartan
   al llegar.
 - El dispositivo no tiene ninguna credencial habilitada y sin caducar. Por defecto, la plataforma
-  exige una credencial en cada conexión y en cada evento. Añade una primero en la pestaña
+  exige una credencial en cada conexión y en cada evento. Añade una primero en la sección
   **Credenciales**.
 
 Un dispositivo que no está asignado a nada puede enviar datos; sus eventos se almacenan.
 
-Como **Credenciales**, la pestaña requiere permiso para modificar dispositivos.
+Como **Credenciales**, la sección requiere permiso para modificar dispositivos.
 
 Un `202` de HTTP, o un acuse de recibo MQTT, significa que el evento se recibió, no que se
-almacenó. Búscalo en la pestaña **Eventos**.
+almacenó. Búscalo en la pestaña **Lecturas y eventos**.
 
 Consulta [Conectar un dispositivo](../guides/connecting-a-device.md).
 
@@ -566,7 +578,7 @@ de firmware destinados a la unidad anterior y termina su conexión. Esto puede t
   destinado a la unidad anterior todavía puede llegar a la nueva. Después, confirma mediante la API
   todos los tickets de la lista. Un ticket no se acepta mientras su pod siga existiendo.
 - **Si una sustitución se detiene a medias**, el dispositivo no recibe comandos ni actualizaciones
-  hasta que se termine. Abre la pestaña y vuelve a seleccionar **Sustituir unidad**. Puede hacerlo
+  hasta que se termine. Abre la sección y vuelve a seleccionar **Sustituir unidad**. Puede hacerlo
   cualquiera que tenga permiso para modificar dispositivos. Durante unos dos minutos después de reiniciar
   device-management, la plataforma puede rechazarlo; pasado ese tiempo, inténtalo de nuevo.
 - **Quita primero la unidad anterior de su adaptador LwM2M o Sparkplug**, si usa uno. De lo contrario,
@@ -580,12 +592,12 @@ No coloques hardware nuevo detrás de un dispositivo existente emitiéndole cred
 tu cuenta. Eso omite el cierre que realiza una sustitución: los comandos y las actualizaciones
 destinados a la unidad anterior todavía pueden llegar a la nueva, y el inventario eSIM de la unidad
 anterior permanece en el dispositivo. Para aislar una unidad averiada o perdida, deshabilita sus
-credenciales en la pestaña **Credenciales**. Eso le impide conectarse y no hace nada más.
+credenciales en la sección **Credenciales**. Eso le impide conectarse y no hace nada más.
 
 Tras una sustitución, una lectura que la unidad anterior envió con QoS 2, o que tu propio broker
 retuvo, todavía puede activar una regla para la unidad nueva.
 
-<GuideShot id="device-detail-replacement" alt="La pestaña Sustitución de Boiler room thermostat. Un formulario pide un motivo y el identificador de la unidad nueva sobre el botón Sustituir unidad. Debajo, el historial indica que no hay sustituciones registradas." />
+<GuideShot id="device-detail-replacement" alt="La sección Sustitución de Boiler room thermostat. Un formulario pide un motivo y el identificador de la unidad nueva sobre el botón Sustituir unidad. Debajo, el historial indica que no hay sustituciones registradas." />
 
 La tabla enumera las sustituciones anteriores: cuándo, quién, por qué, la unidad nueva y cuántas
 credenciales se retiraron.

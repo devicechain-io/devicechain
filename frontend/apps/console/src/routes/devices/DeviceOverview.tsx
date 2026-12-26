@@ -27,6 +27,7 @@ import { formatNumber } from '@/lib/format';
 import { cn, formatTime } from '@/lib/utils';
 import { AlarmSeverityBadge } from '@/routes/alarms/badges';
 import { errMessage } from '@/routes/common';
+import type { DeviceSectionId } from './DeviceSection';
 import { OVERVIEW_REFRESH_MS, relativeTime, useOverviewQuery } from './device-overview-data';
 
 const DeviceOverviewMap = lazy(() => import('./DeviceOverviewMap'));
@@ -62,7 +63,7 @@ export default function DeviceOverview({
   token: string;
   areas: string[];
   canReadUpdates: boolean;
-  openTab: (tab: string, hash?: string) => void;
+  openTab: (tab: DeviceSectionId, hash?: string) => void;
 }) {
   const { claims } = useAuth();
   const { t, i18n } = useTranslation(['devices', 'alarms']);
@@ -138,7 +139,7 @@ export default function DeviceOverview({
     }
   };
 
-  const work: { label: string; tab: string }[] = [];
+  const work: { label: string; tab: DeviceSectionId }[] = [];
   const queuedCount = queued.data?.value.pagination?.totalRecords;
   if (queuedCount != null && queuedCount > 0) work.push({ label: t('overviewQueued', { count: queuedCount }), tab: 'commands' });
   const config = configuration.data?.value;
@@ -151,7 +152,7 @@ export default function DeviceOverview({
   }
   const pendingSources = [queued, configuration, updates];
   const historySources = [events, commands, alarmHistory, configuration, updates];
-  const timeline: { id: string; time: string; label: ReactNode; tab: string; hash?: string }[] = [];
+  const timeline: { id: string; time: string; label: ReactNode; tab: DeviceSectionId; hash?: string }[] = [];
   for (const event of events.data?.value.results ?? []) {
     if (event.occurredTime) timeline.push({ id: `event-${event.id}`, time: event.occurredTime, label: <EventTypeLabel eventType={event.eventType} />, tab: 'events' });
   }

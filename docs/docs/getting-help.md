@@ -74,7 +74,7 @@ usually faster than waiting on a reply.
     device and metric, once per device and metric.
 
     The same fact is on the device's page in the console: when a device is losing keys, a notice
-    above the tabs says how many, and the Connectivity tab lists each key with the reason, the last
+    above the tabs says how many, and the Connectivity section lists each key with the reason, the last
     value the device sent, how many times and when it last did. The same list is `droppedMeasurements`
     on the device-state GraphQL endpoint. It keeps at most 32 keys per device and is visible to
     everyone who can read the device's latest readings.

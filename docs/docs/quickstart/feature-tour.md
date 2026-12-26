@@ -120,7 +120,7 @@ The script creates two devices of the type, `coldroom-a1` and `coldroom-a2`, and
 `MQTT_BASIC` credential. A device presents the username `<tenant>:<credentialId>` and its password;
 the platform stores only a digest of the password.
 
-In the console: **Devices → Devices**, then the **Credentials** tab of a device. See
+In the console: **Devices → Devices**, then the **Credentials** section of a device. See
 [Devices](/user-guide/devices) and [Device credentials](../guides/device-credentials.md).
 
 ## 4. A customer, and which device is theirs {#4-a-customer}
@@ -130,7 +130,7 @@ relationship of type `assigned` from the device to the customer. `coldroom-a2` i
 unassigned, in the same tenant. That is what lets the last step show the customer seeing one device
 while the operator sees both.
 
-In the console: **Organization → Customers**, and the device's **Assignment** tab. See
+In the console: **Organization → Customers**, and the device's **Assignment** section. See
 [Assets, customers and areas](/user-guide/assets-customers-areas) and
 [Managing assignments](../guides/managing-assignments.md).
 

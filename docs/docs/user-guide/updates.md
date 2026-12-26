@@ -18,11 +18,11 @@ console screens; for how updates work end to end, see
 artifacts, see [signing updates](/guides/signing-updates).
 
 The update service is optional, and not every installation runs it. If yours does not, the sidebar
-has no **Update software** group and devices have no Updates tab. See
+has no **Update software** group and devices have no Updates section. See
 [turning it on](/concepts/over-the-air-updates#enabling).
 
 In the sidebar, **Operate → Update software** has three screens: **Artifacts**, **Rollouts** and **Signers**. Updating a
-whole device group happens on [Rollouts](#rollouts); assigning an update to a single device happens on the device's own page, on its [Updates tab](#assigning-an-update-to-a-device).
+whole device group happens on [Rollouts](#rollouts); assigning an update to a single device happens on the device's own page, on its [Updates section](#assigning-an-update-to-a-device).
 
 ## Artifacts
 
@@ -167,12 +167,12 @@ assigned with, so it is still delivered as it was assigned. See
 ## Assigning an update to a device
 
 Updates are assigned one device at a time, from the device's page. Open the device and choose the
-**Updates** tab. The tab appears only when your instance runs the update service and you are allowed
+**Updates** section of the **Commands** tab. It appears only when your instance runs the update service and you are allowed
 to read updates.
 
-<GuideShot id="updates-device-tab" alt="The Updates tab of the Lobby thermostat device. Under Current update, Thermostat firmware 2.4.0 is Signed and QUEUED, with its component, attempt ID, progress Not reported, last report time, assigner, Needs reboot Yes, and the pinned signer Acme release signing key, ACTIVE. A Cancel update button follows. Below, the Assign an update section has an Artifact picker, a note that the device already has an update in progress, and a disabled Assign button." />
+<GuideShot id="updates-device-tab" alt="The Updates section of the Lobby thermostat device. Under Current update, Thermostat firmware 2.4.0 is Signed and QUEUED, with its component, attempt ID, progress Not reported, last report time, assigner, Needs reboot Yes, and the pinned signer Acme release signing key, ACTIVE. A Cancel update button follows. Below, the Assign an update section has an Artifact picker, a note that the device already has an update in progress, and a disabled Assign button." />
 
-The links at the top lead to the signing guide and to how signers work. **Refresh** reloads the tab.
+The links at the top lead to the signing guide and to how signers work. **Refresh** reloads the section.
 
 ### Current update
 
@@ -228,9 +228,9 @@ any failure, when each was assigned, and by whom.
 
 ### A disabled device
 
-When a device is disabled, the tab says that it is cut off from updates. No new update
+When a device is disabled, the section says that it is cut off from updates. No new update
 can be assigned until the device is enabled again, and **Assign** is disabled. Disabling the device
-does not recall an update already in flight; cancel it on this tab if it should not proceed. A
+does not recall an update already in flight; cancel it in this section if it should not proceed. A
 queued update is cancelled at once. One the device has already picked up stays **Cancel pending**
 while the device is disabled, because its reports are refused: the cancel completes when the device
 is enabled again and confirms, or the update ends as timed out at its stage deadline.
@@ -251,7 +251,7 @@ On the rollout's page:
 - **Pause** stops more devices being told. Devices already updating carry on, and **Resume** carries
   on from where it stopped.
 - **Abort** cancels the devices not yet told and ends the rollout. Devices already updating are left to
-  finish; you can cancel any of them from its own [Updates tab](#assigning-an-update-to-a-device).
+  finish; you can cancel any of them from its own [Updates section](#assigning-an-update-to-a-device).
 
 The summary shows how many devices are pending, in flight, succeeded, failed, unknown, cancelled and
 skipped, and the **Devices** table lists each one with its outcome, filterable by outcome. A skipped

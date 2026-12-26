@@ -76,7 +76,7 @@ Pick one for each fleet.
 Use this when you create devices yourself and know each device's certificate.
 
 1. Create the device (see [Importing devices](./importing-devices.md) for many at once). Its token is your choice.
-2. Add an `X509_CERTIFICATE` credential. In the console, open the device's **Credentials** tab, choose the certificate type, paste `device.crt` and pick the anchor. Over GraphQL:
+2. Add an `X509_CERTIFICATE` credential. In the console, open the device's **Credentials** section, choose the certificate type, paste `device.crt` and pick the anchor. Over GraphQL:
 
    ```graphql
    mutation {

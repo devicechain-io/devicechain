@@ -218,7 +218,7 @@
   "assetChildrenTitle": "Directly below",
   "assetChildrenLoading": "Loading child assets…",
   "assetNoChildren": "Nothing is filed under this asset.",
-  "assignedDevicesEmpty": "No devices are assigned yet. Assign one from the device's Assignment tab.",
+  "assignedDevicesEmpty": "No devices are assigned yet. Assign one under Assignment on the device's Details tab.",
   "assetPropertiesContractDeclaresNone": "Version {{version}} of this type’s contract declares no properties, so this asset carries none.",
   "assetPropertiesEmpty": "No properties stored.",
   "assetPropertiesExplain": "These values fill the contract published as version {{version}} by this asset’s type.",

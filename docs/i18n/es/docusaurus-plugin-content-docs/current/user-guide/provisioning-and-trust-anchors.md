@@ -137,7 +137,7 @@ y un panel **En uso** con el número de credenciales y perfiles de aprovisionami
 
 ## Credenciales de certificado en un dispositivo {#certificate-credentials}
 
-Un dispositivo puede tener una credencial que sea un certificado. Abre el dispositivo y su pestaña
+Un dispositivo puede tener una credencial que sea un certificado. Abre el dispositivo y su sección
 **Credenciales** (consulta [Credenciales](/user-guide/devices#credentials)). En **Tipo** elige
 **X509_CERTIFICATE** y:
 
@@ -153,7 +153,7 @@ autenticar. Después calcula el **pin SHA-256** del certificado, que pasa a ser 
 y lo muestra como **Certificado fijado**, con el nombre común y la fecha hasta la que es válido. El pin
 es público; identifica el certificado y no es un secreto.
 
-Cada fila de la pestaña muestra el nombre común, el pin, el ancla y la primera caducidad de todo el
+Cada fila de la sección muestra el nombre común, el pin, el ancla y la primera caducidad de todo el
 certificado y su cadena, señalada cuando está próxima o vencida. Un dispositivo puede tener como máximo
 **tres** credenciales de certificado; la consola lo indica antes de que intentes añadir una cuarta. Una
 credencial de certificado sin ancla de confianza no puede autenticar; quítala y añádela de nuevo.
@@ -213,6 +213,6 @@ Consulta los requisitos del certificado de reemplazo y la restricción para ancl
 - [Autorregistro de dispositivos](/guides/device-self-registration): el lado del firmware, los códigos de
   error y cómo recuperarse de un secreto filtrado.
 - [Credenciales de dispositivo](/guides/device-credentials)
-- [Dispositivos](/user-guide/devices): la página del dispositivo y su pestaña Credenciales.
+- [Dispositivos](/user-guide/devices): la página del dispositivo y su sección Credenciales.
 - [Integraciones de entrada](/user-guide/inbound-integrations): remitentes que no son dispositivos.
 - [Auditoría](/user-guide/audit): los registros y los cambios de credenciales quedan anotados.

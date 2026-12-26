@@ -20,7 +20,7 @@
 | 登录成功，但 API 调用返回 401 | 检查客户端令牌的受众和接收服务的拒绝日志；有效令牌也可能绑定到了其他资源。 | [令牌受众检查](./observability.md#token-audience-checks)。 |
 | 用户无法通过第二因素验证 | 检查时钟同步和账户审计记录。如果在密码验证成功后的猜测尝试中被锁定，应先重置密码，再重置第二因素。 | [第二因素锁定](./observability.md#mfa-alerts)。 |
 | MQTT 超时或 TLS 握手失败 | 检查 DNS、证书中的主机名、TCP 可达性和 Gateway 监听器状态。 | [外部 MQTT 故障排查](./connecting-from-outside.md#troubleshooting)。 |
-| 设备已连接，但缺少遥测 | 确认租户和设备，再查看失败事件原因及设备 Connectivity 选项卡中丢弃的测量值。 | [为什么看不到我的数据？](../guides/why-isnt-my-data-showing-up.md)和[常见遥测原因](../getting-help.md#things-that-silently-swallow-data)。 |
+| 设备已连接，但缺少遥测 | 确认租户和设备，再查看失败事件原因及设备 Connectivity 部分中丢弃的测量值。 | [为什么看不到我的数据？](../guides/why-isnt-my-data-showing-up.md)和[常见遥测原因](../getting-help.md#things-that-silently-swallow-data)。 |
 | 遥测延迟，积压持续增长 | 在阶段看板找到第一个缓慢的消费者；区分待投递和处理中消息，并检查下游数据库及消息代理。 | [消费者积压](./observability.md#consumer-backlog)、[摄入背压](./observability.md#ingest-backpressure)和[调优](./tuning-an-instance.md)。 |
 | 命令一直排队或被暂缓 | 重试前检查命令状态、设备在线状态、维护窗口和命令通道。 | [命令投递告警](./observability.md#command-delivery-alerts)和[发送命令](../guides/sending-commands.md)。 |
 | 规则没有触发报警 | 检查已发布的配置文件版本、传入指标以及检测引擎的规则错误和回放状态。 | [检测引擎](./detection-engine.md)和[测试规则](../guides/testing-your-rules.md)。 |

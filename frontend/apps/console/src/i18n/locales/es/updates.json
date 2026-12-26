@@ -151,7 +151,7 @@
   "rolloutStartConfirmTitle": "¿Iniciar {{name}}?",
   "rolloutStartConfirmBody": "Los miembros actuales de {{group}} pasan a ser los dispositivos del despliegue, y hasta {{cap}} de ellos reciben ahora la orden de actualizar.",
   "rolloutAbortConfirmTitle": "¿Abortar {{name}}?",
-  "rolloutAbortConfirmBody": "Los dispositivos que aún no recibieron la orden se cancelan. Los {{inFlight}} dispositivos que se estaban actualizando al cargar esta página terminan su actualización, porque un instalador no se puede retirar; puedes cancelar cualquiera de ellos desde la pestaña Actualizaciones del dispositivo. Un despliegue abortado no se puede reanudar.",
+  "rolloutAbortConfirmBody": "Los dispositivos que aún no recibieron la orden se cancelan. Los {{inFlight}} dispositivos que se estaban actualizando al cargar esta página terminan su actualización, porque un instalador no se puede retirar; puedes cancelar cualquiera de ellos en Actualizaciones, en la pestaña Comandos del dispositivo. Un despliegue abortado no se puede reanudar.",
   "rolloutThresholdPanelTitle": "Pausado en su umbral de fallos",
   "rolloutThresholdPanelBody": "{{failures}} dispositivos fallaron o tienen un resultado desconocido, lo que alcanza el umbral de {{threshold}}. Reanudar no pone ese recuento a cero: para continuar, fija un umbral más alto.",
   "rolloutResumeWithThreshold": "Reanudar con este umbral",

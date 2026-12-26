@@ -277,7 +277,7 @@ Activa cualquiera de ellas solo cuando todas las réplicas de `event-sources` y 
 
 ### 3. Envía una carga útil {#device-connection-send}
 
-La pestaña **Enviar datos** de un dispositivo en la consola tiene la opción **Carga útil sin procesar**, que construye estos comandos con la credencial del propio dispositivo. Guarda los seis bytes en un archivo:
+La sección **Enviar datos** de un dispositivo en la consola tiene la opción **Carga útil sin procesar**, que construye estos comandos con la credencial del propio dispositivo. Guarda los seis bytes en un archivo:
 
 ```bash
 printf '\x00\xd7\x5a\x0c\xe4\x01' > payload.bin
@@ -303,7 +303,7 @@ mosquitto_pub --cafile instance-ca.crt \
   -f payload.bin
 ```
 
-Un `202` o un acuse de recibo MQTT significa que la carga útil se recibió, no que se decodificó. Busca las lecturas en la pestaña Eventos del dispositivo: `temperature` 21.5, `humidity` 45, `battery` 3300 y `door` 1.
+Un `202` o un acuse de recibo MQTT significa que la carga útil se recibió, no que se decodificó. Busca las lecturas en la pestaña Lecturas y eventos del dispositivo: `temperature` 21.5, `humidity` 45, `battery` 3300 y `door` 1.
 
 ### 4. Cuando no funciona {#device-connection-failures}
 
