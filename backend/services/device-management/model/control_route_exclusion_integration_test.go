@@ -44,6 +44,17 @@ func (p *routeTestPublisher) PublishDesiredConfiguration(_ context.Context, toke
 	return DesiredSentAndFlushed
 }
 
+// closeJournalAtCleanup stops a journal with its test. An open one prunes its table every minute, on
+// a connection of its own, for the rest of the binary: enough to refuse a later writer floor raise.
+func closeJournalAtCleanup(t *testing.T, j *controljournal.Journal) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = j.Close(ctx)
+	})
+}
+
 func routeExclusionPG(t *testing.T) (*Api, context.Context, string, *gorm.DB, *routeTestPublisher) {
 	t.Helper()
 	api, ctx, tenant := controlPG(t)
@@ -301,6 +312,7 @@ func TestClaimsV20DMRouteExclusionPostgres(t *testing.T) {
 
 	// The served readiness passes the same binding.
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
+	closeJournalAtCleanup(t, api.ControlJournal)
 	served, err := api.ControlReadiness(ctx, tenant)
 	require.NoError(t, err)
 	excluded := map[string]bool{}
@@ -1685,6 +1697,7 @@ func TestClaimsV20DMRouteSettleAgreesWithReadinessPostgres(t *testing.T) {
 func TestReleaseCheckReadsTheDeviceClosuresPostgres(t *testing.T) {
 	api, ctx, tenant, sys, _ := routeExclusionPG(t)
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
+	closeJournalAtCleanup(t, api.ControlJournal)
 	open := func(want string) {
 		t.Helper()
 		err := api.CheckRelease(ctx)

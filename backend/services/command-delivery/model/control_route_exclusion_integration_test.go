@@ -34,6 +34,17 @@ func routeExclusionApi(t *testing.T, database string) (*Api, context.Context, *g
 	return api, ctx, sys
 }
 
+// closeJournalAtCleanup stops a journal with its test. An open one prunes its table every minute, on
+// a connection of its own, for the rest of the binary: enough to refuse a later writer floor raise.
+func closeJournalAtCleanup(t *testing.T, j *controljournal.Journal) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = j.Close(ctx)
+	})
+}
+
 // waitForWaiterUnlessReturned waits until a session waits on a lock, and fails at once if the
 // operation that should be waiting has returned instead.
 func waitForWaiterUnlessReturned(t *testing.T, db *gorm.DB, returned <-chan error, what string) {
@@ -434,6 +445,7 @@ func TestClaimsV20CDRouteFenceUnderActivationPostgres(t *testing.T) {
 func TestReleaseCheckReadsTheCommandClosuresPostgres(t *testing.T) {
 	api, ctx, sys := routeExclusionApi(t, "dcclaimsrelease")
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	closeJournalAtCleanup(t, api.ControlJournal)
 	open := func(ctx context.Context, want string) {
 		t.Helper()
 		err := api.CheckRelease(ctx)
