@@ -682,6 +682,17 @@ def drive(suffix, threshold):
         workflow("em-measurement-stream", outcome == "received", outcome)
     step("em-measurement-stream", stream)
 
+    # event-management {usage:read}: an operator reads the tenant's daily usage. Asking for the two figures
+    # other services seal pulls them from device-management and command-delivery on each read.
+    def usage():
+        day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 86400))
+        rows = gql("event-management", admin(),
+                   "query($t:String!,$d:String!){tenantEventUsage(tenant:$t,from:$d,to:$d)"
+                   "{tenant day registeredDevices commandsAccepted}}",
+                   {"t": TENANT, "d": day}, "/admin/graphql")["tenantEventUsage"]
+        workflow("em-tenant-usage", [(row["tenant"], row["day"]) for row in rows] == [(TENANT, day)], f"{len(rows)} day(s)")
+    step("em-tenant-usage", usage)
+
     # event-management {device:read}: a deleted device feeds the anchor sweep's holder repair.
     def delete():
         victim = f"tc-x-{suffix}"

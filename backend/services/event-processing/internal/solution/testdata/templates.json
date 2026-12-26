@@ -1,0 +1,124 @@
+[
+  {
+    "version": 1,
+    "token": "coldroom",
+    "name": "Cold room",
+    "description": "",
+    "metrics": [
+      {
+        "key": "temperature",
+        "name": "Temperature",
+        "dataType": "DOUBLE",
+        "unit": "°C"
+      },
+      {
+        "key": "battery",
+        "name": "Battery",
+        "dataType": "DOUBLE",
+        "unit": "%"
+      }
+    ],
+    "alarms": [
+      {
+        "key": "too-warm",
+        "name": "Too warm",
+        "metric": "temperature",
+        "op": "gt",
+        "threshold": 8,
+        "forSeconds": 600,
+        "severity": "critical"
+      },
+      {
+        "key": "low-battery",
+        "name": "Low battery",
+        "metric": "battery",
+        "op": "lt",
+        "threshold": 20,
+        "forSeconds": 0,
+        "severity": "warning"
+      }
+    ],
+    "dashboard": "overview"
+  },
+  {
+    "version": 1,
+    "token": "device",
+    "name": "Device detail",
+    "description": "",
+    "metrics": [
+      {
+        "key": "temperature",
+        "name": "Temperature",
+        "dataType": "DOUBLE",
+        "unit": "°C"
+      },
+      {
+        "key": "humidity",
+        "name": "Humidity",
+        "dataType": "DOUBLE",
+        "unit": "%"
+      }
+    ],
+    "alarms": [
+      {
+        "key": "too-warm",
+        "name": "Too warm",
+        "metric": "temperature",
+        "op": "gt",
+        "threshold": 30,
+        "forSeconds": 300,
+        "severity": "major"
+      }
+    ],
+    "dashboard": "device"
+  },
+  {
+    "version": 1,
+    "token": "alarms",
+    "name": "Alarm watch",
+    "description": "",
+    "metrics": [
+      {
+        "key": "temperature",
+        "name": "Temperature",
+        "dataType": "DOUBLE",
+        "unit": "°C"
+      },
+      {
+        "key": "running",
+        "name": "Running",
+        "dataType": "BOOLEAN"
+      }
+    ],
+    "alarms": [
+      {
+        "key": "overheated",
+        "name": "Overheated",
+        "metric": "temperature",
+        "op": "gt",
+        "threshold": 80,
+        "forSeconds": 0,
+        "severity": "critical"
+      },
+      {
+        "key": "too-warm",
+        "name": "Too warm",
+        "metric": "temperature",
+        "op": "gt",
+        "threshold": 60,
+        "forSeconds": 300,
+        "severity": "warning"
+      },
+      {
+        "key": "stopped",
+        "name": "Stopped",
+        "metric": "running",
+        "op": "eq",
+        "threshold": 0,
+        "forSeconds": 60,
+        "severity": "major"
+      }
+    ],
+    "dashboard": "alarms"
+  }
+]

@@ -1,5 +1,11 @@
 [
   {
+    "caller": "user-management",
+    "grant": "tenant:read",
+    "class": "static-unreachable",
+    "reason": "Only the dead-letter producer used by the max-delivery recorder asks for this grant. Its one reader consumes dead-letters, and that NotLettered stream returns before consulting the producer's tenant lifecycle gate. The claims readiness query sends a token user-management issued itself and never mints."
+  },
+  {
     "caller": "device-state",
     "grant": "tenant:read",
     "class": "failure-only",

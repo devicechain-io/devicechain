@@ -200,7 +200,7 @@ The **Export CSV** button is not specific to alarms. The console's **Devices** l
 
 Both are fed by live subscriptions, so state changes appear as they happen.
 
-A profile's own editor also shows **rule health** — per-rule status, last-fired time, and fire count — alongside a **live feed** of detections as they occur. You can confirm a newly published rule is behaving before it ever raises an alarm.
+A profile's own editor also shows **rule health** — per-rule status, last-fired time, and fire count — alongside a **live feed** of detections as they occur. You can confirm a newly published rule is behaving before it ever raises an alarm. When and how often a rule that reads positions fired is shown only to someone who also holds `location:read`.
 
 Each published version keeps its own statistics. Those of a version that has been replaced are removed once its rules have gone a week without firing. If a rollback later makes that version active again, rule health says its history was removed and when, and the last-fired times and fire counts it shows cover only the fires since then.
 

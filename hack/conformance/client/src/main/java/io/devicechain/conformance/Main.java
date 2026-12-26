@@ -163,7 +163,8 @@ public final class Main {
      * A Sparkplug B edge node (Eclipse Tahu). It waits for the Host Application's STATE to read ONLINE,
      * publishes an NBIRTH declaring temperature (alias 1) and humidity (alias 2), then NDATA. With
      * --alias-offset N the NDATA addresses alias 1+N instead of 1: a decoder off-by-one (control N2) that
-     * a correct decoder attributes to the neighbouring metric.
+     * a correct decoder attributes to the neighbouring metric. With --data-first true it publishes one
+     * NDATA before the NBIRTH and waits for the Host to command the rebirth that repairs it.
      */
     static void sparkplugNode(Map<String, String> a) throws Exception {
         String scenario = "sparkplug-node";
@@ -194,6 +195,7 @@ public final class Main {
         o.setWill(ndeath, enc.getBytes(will, false), 0, false);
 
         CountDownLatch online = new CountDownLatch(1);
+        CountDownLatch commanded = new CountDownLatch(1);
         c.setCallback(new MqttCallback() {
             @Override
             public void connectionLost(Throwable cause) {
@@ -210,6 +212,7 @@ public final class Main {
                     }
                 } else if (t.contains("/NCMD/")) {
                     status(scenario, "ncmd", t);
+                    commanded.countDown();
                 }
             }
 
@@ -225,6 +228,20 @@ public final class Main {
             status(scenario, "error", "the Host Application's STATE never read ONLINE within " + waitState + "s");
             c.disconnect();
             System.exit(2);
+        }
+
+        if (Boolean.parseBoolean(a.getOrDefault("data-first", "false"))) {
+            SparkplugBPayload early = new SparkplugBPayloadBuilder()
+                    .setTimestamp(new Date())
+                    .setSeq(1L)
+                    .addMetric(new MetricBuilder(1L, MetricDataType.Double, temperature).createMetric())
+                    .createPayload();
+            c.publish(ndata, new MqttMessage(enc.getBytes(early, false)));
+            if (commanded.await(30, TimeUnit.SECONDS)) {
+                status(scenario, "rebirth-commanded", node);
+            } else {
+                status(scenario, "rebirth-timeout", "no NCMD within 30s of data before a birth");
+            }
         }
 
         long seq = 0;
