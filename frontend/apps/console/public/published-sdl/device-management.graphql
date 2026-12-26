@@ -11712,6 +11712,8 @@ type BulkChangeLine {
   otaAssignmentToken: String
   """The exact attempt created by this OTA handoff. Null before posting and after redaction."""
   otaAttemptToken: String
+  """Preview. The command this line sent, for kind commands.send. Null before it is sent and after redaction."""
+  commandToken: String
   """The value the device held before, as JSON. Null until the line is applied."""
   prior: String
   """The value that was applied, as JSON. Null for a firmware update line, which applies no value."""
@@ -11860,13 +11862,21 @@ input BulkChangeOtaAssignInput {
   canaryFirst: Boolean
 }
 
+"""Preview. Send one command to every listed device. A command that was sent cannot be reversed."""
+input BulkChangeCommandsSendInput {
+  """Preview. The command's key in each device's published profile."""
+  command: String!
+  """Preview. The command's parameters as a JSON object, the same for every device."""
+  payload: String
+}
+
 """A request to plan or create a bulk change."""
 input BulkChangeCreateRequest {
   """Identifier for the operation, unique within the tenant."""
   token: String!
   """Name shown to people."""
   name: String!
-  """The kind of operation. config.set is covered by the compatibility policy; facets.set, devices.setEnabled and groups.membership are Preview and may change in a minor release."""
+  """The kind of operation. config.set is covered by the compatibility policy; facets.set, devices.setEnabled, groups.membership and commands.send are Preview and may change in a minor release."""
   kind: String!
   """The change, for kind config.set."""
   configSet: BulkChangeConfigSetInput
@@ -11878,6 +11888,8 @@ input BulkChangeCreateRequest {
   groupsMembership: BulkChangeGroupsMembershipInput
   """Preview. Sole intent for ota.assign. Disabled. A reservation committed before an abort can still create an assignment after the abort."""
   otaAssign: BulkChangeOtaAssignInput
+  """Preview. Sole intent for commands.send. Requires command:write. A command waits for its device until the change's settle deadline."""
+  commandsSend: BulkChangeCommandsSendInput
   """Tokens of the devices to change, at most 10000. A token that names no device in this tenant becomes a refused line."""
   deviceTokens: [String!]!
   """Preview. Frozen target for createBulkChange only. Supply an empty deviceTokens list when using a snapshot. Requires snapshot activation."""

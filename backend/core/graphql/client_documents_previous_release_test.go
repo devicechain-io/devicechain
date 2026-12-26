@@ -106,6 +106,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "OTA_UNSERVED_REFUSALS",
 		Why:    "Only a firmware rollout, offered when the server reports protocol 4, sends the OTA line references. An older pod refuses the document before running it, and the console answers OtaBulkChangeUnavailable so the operator retries after the upgrade; no rollout is shown from nothing.",
 	},
+	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#BulkChangeCommandLines": {
+		Probe:  "frontend/apps/console/src/lib/api/bulk-changes.ts",
+		Symbol: "OTA_UNSERVED_REFUSALS",
+		Why:    "Only a commands.send change, offered when the server reports protocol 5, sends the command references. An older pod refuses the document before running it, and the console says the lines are unavailable until the upgrade completes; other changes use their own query.",
+	},
 	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#PlanOTABulkChange": {
 		Probe:  "frontend/apps/console/src/lib/api/bulk-changes.ts",
 		Symbol: "OTA_UNSERVED_REFUSALS",
@@ -215,14 +220,14 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#PlanBulkChange": {
 		Probe:          "frontend/apps/console/src/lib/api/bulk-changes.ts",
 		Symbol:         "planBulkChange",
-		Why:            otaAssignSkew,
-		OnlyInputField: "BulkChangeCreateRequest.otaAssign",
+		Why:            otaAssignSkew + commandsSendSkew,
+		OnlyInputField: "BulkChangeCreateRequest.otaAssign BulkChangeCreateRequest.commandsSend",
 	},
 	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#CreateBulkChange": {
 		Probe:          "frontend/apps/console/src/lib/api/bulk-changes.ts",
 		Symbol:         "createBulkChange",
-		Why:            otaAssignSkew,
-		OnlyInputField: "BulkChangeCreateRequest.otaAssign",
+		Why:            otaAssignSkew + commandsSendSkew,
+		OnlyInputField: "BulkChangeCreateRequest.otaAssign BulkChangeCreateRequest.commandsSend",
 	},
 }
 
@@ -236,6 +241,8 @@ func undefinedInputFields(fields string) []string {
 }
 
 const otaAssignSkew = "The console's only caller (routes/bulk-changes/StartChange.tsx) builds config.set requests and never sends otaAssign, so its request also works on older device-management pods. The document shares the request input type the new field was added to, which is all the gate sees."
+
+const commandsSendSkew = " It names commandsSend only for a commands.send change, which it offers only when the server reports that kind available on protocol 5. An older pod that still receives one refuses the request before it runs anything."
 
 const esimFilterSkew = "The shipped caller builds criteria without the new eSIM filters, so its request also works on older device-management pods."
 
@@ -635,14 +642,14 @@ input BulkChangeCreateRequest { token: String! }`
 			{"other: String", "token", "BulkChangeCreateRequest.other"},
 			{"", "token added", `Cannot query field "added"`},
 		} {
-			sdl := strings.Replace(old, "token: String!", "token: String! otaAssign: String "+tc.extra, 1)
+			sdl := strings.Replace(old, "token: String!", "token: String! otaAssign: String commandsSend: String "+tc.extra, 1)
 			cur := skewSchemas{key: MustParseSchema(strings.Replace(sdl, "type Plan {", "type Plan { added: String", 1), nil)}
 			d.text = fmt.Sprintf("%s %s($request: BulkChangeCreateRequest!) { %s(request: $request) { %s } }", verb, op, field, tc.selection)
 			failures, n := judgeSkew([]skewDocument{d}, cur, prev, map[string]previousReleaseExemption{d.key(): e},
 				func(string) ([]byte, error) { return []byte(field + " " + op), nil })
 			if tc.want == "" {
 				if n != 1 || len(failures) != 0 {
-					t.Errorf("%s: otaAssign alone should be exempt: %v", op, failures)
+					t.Errorf("%s: otaAssign and commandsSend alone should be exempt: %v", op, failures)
 				}
 			} else if n != 0 || !strings.Contains(strings.Join(failures, "\n"), tc.want) {
 				t.Errorf("%s: expected refusal for %s, got %v (%d exempted)", op, tc.want, failures, n)

@@ -31,14 +31,14 @@ const LINE_ERROR_LABEL: Partial<Record<BulkChangeLinePosting, 'lineCurrentError'
   POSTED: 'lineRecoveredError',
 };
 
-export function BulkChangeLines({ token, refresh, ota = false }: { token: string; refresh: number; ota?: boolean }) {
+export function BulkChangeLines({ token, refresh, kind }: { token: string; refresh: number; kind: string }) {
   const { t } = useTranslation('bulkChanges');
   const [cursors, setCursors] = useState<number[]>([]);
   const afterOrdinal = cursors[cursors.length - 1];
   const { data, loading, error, refetch } = useQuery(
-    () => listBulkChangeLines(token, { pageNumber: 1, pageSize: PAGE_SIZE, afterOrdinal }, ota),
+    () => listBulkChangeLines(token, { pageNumber: 1, pageSize: PAGE_SIZE, afterOrdinal }, kind),
     [refresh],
-    [token, afterOrdinal, ota],
+    [token, afterOrdinal, kind],
   );
   const results = data?.results ?? [];
   const first = results[0]?.ordinal ?? null;
@@ -81,6 +81,7 @@ export function BulkChangeLines({ token, refresh, ota = false }: { token: string
                   {line.otaAssignmentToken && <div className="font-mono">
                     {line.otaAssignmentToken} / {line.otaAttemptToken}
                   </div>}
+                  {line.commandToken && <div>{t('commandToken')} · <code>{line.commandToken}</code></div>}
                   {line.lastErrorCode && (
                     <div>
                       <span>{t(LINE_ERROR_LABEL[line.posting] ?? 'lineLastError', { code: line.lastErrorCode })}</span>
@@ -89,7 +90,8 @@ export function BulkChangeLines({ token, refresh, ota = false }: { token: string
                       )}
                     </div>
                   )}
-                  {!line.code && !line.detail && !line.lastErrorCode && !line.otaAssignmentToken && t('noDiagnostic')}
+                  {!line.code && !line.detail && !line.lastErrorCode && !line.otaAssignmentToken && !line.commandToken
+                    && t('noDiagnostic')}
                 </DataTableCell>
               </DataTableRow>
             ))}

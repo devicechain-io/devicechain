@@ -20,7 +20,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { LoadingState } from '@/components/ui/loading-state';
 import { PageShell } from '@/components/ui/page-shell';
-import { getBulkChange, getBulkChangeContract, OTA_KIND, type BulkChange } from '@/lib/api/bulk-changes';
+import { getBulkChange, getBulkChangeContract, COMMANDS_KIND, OTA_KIND, type BulkChange } from '@/lib/api/bulk-changes';
 import { formatDateTime, formatNumber } from '@/lib/format';
 import { useQuery } from '@/lib/hooks/use-query';
 import { parseJsonObject } from '@/lib/utils';
@@ -45,12 +45,16 @@ function BulkChangeDetail({ token }: { token: string }) {
   const action = useChangeAction();
   const reload = () => { action.clear(); setRefresh(value => value + 1); };
   const { data, current, loading, error, refetch } = useQuery(
-    () => getBulkChange(token), [refresh], [tenantSession, access.otaRead],
+    () => getBulkChange(token), [refresh], [tenantSession, access.otaRead, access.commandRead],
   );
-  const change = data?.kind === OTA_KIND && !access.otaRead ? null : data;
+  // A kind another service carries out is read and operated under that service's grants as well.
+  const grants = (kind?: string) => kind === OTA_KIND ? { read: access.otaRead, operate: access.otaOperate }
+    : kind === COMMANDS_KIND ? { read: access.commandRead, operate: access.commandOperate }
+      : { read: access.read, operate: access.operate };
+  const change = data && !grants(data.kind).read && data.kind !== 'config.set' ? null : data;
   const supported = current?.targetKind === 'DEVICE_LIST' &&
-    (current.kind === 'config.set' || (current.kind === OTA_KIND && access.otaRead));
-  const operate = current?.kind === OTA_KIND ? access.otaOperate : access.operate;
+    (current.kind === 'config.set' || ([OTA_KIND, COMMANDS_KIND].includes(current.kind) && grants(current.kind).read));
+  const { operate } = grants(current?.kind);
   const ready = supported && operate && current.dispatch === 'READY';
   const contract = change && <BulkChangeContract change={change} refresh={refresh}
     start={ready && <StartReady key={current.contractDigest} change={current} refresh={reload} action={action} />} />;
@@ -154,7 +158,7 @@ function BulkChangeDetail({ token }: { token: string }) {
             ))}
           </section>
           {!ready && contract}
-          <BulkChangeLines token={token} refresh={refresh} ota={change.kind === OTA_KIND} />
+          <BulkChangeLines token={token} refresh={refresh} kind={change.kind} />
         </div>
       ) : loading ? (
         <LoadingState description={t('loadingDetail')} />

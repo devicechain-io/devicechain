@@ -24,6 +24,7 @@ type Documents = {
     "\n  query BulkChangeLines($token: String!, $criteria: BulkChangeLineSearchCriteria!) {\n    bulkChangeLines(token: $token, criteria: $criteria) {\n      results {\n        ...BulkChangeLineFields\n        lastErrorAt\n      }\n      pagination {\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": typeof types.BulkChangeLinesDocument,
     "\n  query BulkChangeLinesWithoutErrorTime($token: String!, $criteria: BulkChangeLineSearchCriteria!) {\n    bulkChangeLines(token: $token, criteria: $criteria) {\n      results {\n        ...BulkChangeLineFields\n      }\n      pagination {\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": typeof types.BulkChangeLinesWithoutErrorTimeDocument,
     "\n  query BulkChangeOTALines($token: String!, $criteria: BulkChangeLineSearchCriteria!) {\n    bulkChangeLines(token: $token, criteria: $criteria) {\n      results { ...BulkChangeLineFields lastErrorAt otaAssignmentToken otaAttemptToken }\n      pagination { pageEnd totalRecords }\n    }\n  }\n": typeof types.BulkChangeOtaLinesDocument,
+    "\n  query BulkChangeCommandLines($token: String!, $criteria: BulkChangeLineSearchCriteria!) {\n    bulkChangeLines(token: $token, criteria: $criteria) {\n      results { ...BulkChangeLineFields lastErrorAt commandToken }\n      pagination { pageEnd totalRecords }\n    }\n  }\n": typeof types.BulkChangeCommandLinesDocument,
     "\n  query BulkChangeOTAReadiness {\n    bulkChangeReadiness { kindAvailability { kind requiredDriverProtocol available } }\n  }\n": typeof types.BulkChangeOtaReadinessDocument,
     "\n  fragment BulkChangePlanFields on BulkChangePlan {\n    admittedCount\n    refusedCount\n    refusals { ordinal token code }\n    planDigest\n    contractDigest\n  }\n": typeof types.BulkChangePlanFieldsFragmentDoc,
     "\n  query PlanBulkChange($request: BulkChangeCreateRequest!) {\n    planBulkChange(request: $request) { ...BulkChangePlanFields }\n  }\n": typeof types.PlanBulkChangeDocument,
@@ -47,6 +48,7 @@ const documents: Documents = {
     "\n  query BulkChangeLines($token: String!, $criteria: BulkChangeLineSearchCriteria!) {\n    bulkChangeLines(token: $token, criteria: $criteria) {\n      results {\n        ...BulkChangeLineFields\n        lastErrorAt\n      }\n      pagination {\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": types.BulkChangeLinesDocument,
     "\n  query BulkChangeLinesWithoutErrorTime($token: String!, $criteria: BulkChangeLineSearchCriteria!) {\n    bulkChangeLines(token: $token, criteria: $criteria) {\n      results {\n        ...BulkChangeLineFields\n      }\n      pagination {\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": types.BulkChangeLinesWithoutErrorTimeDocument,
     "\n  query BulkChangeOTALines($token: String!, $criteria: BulkChangeLineSearchCriteria!) {\n    bulkChangeLines(token: $token, criteria: $criteria) {\n      results { ...BulkChangeLineFields lastErrorAt otaAssignmentToken otaAttemptToken }\n      pagination { pageEnd totalRecords }\n    }\n  }\n": types.BulkChangeOtaLinesDocument,
+    "\n  query BulkChangeCommandLines($token: String!, $criteria: BulkChangeLineSearchCriteria!) {\n    bulkChangeLines(token: $token, criteria: $criteria) {\n      results { ...BulkChangeLineFields lastErrorAt commandToken }\n      pagination { pageEnd totalRecords }\n    }\n  }\n": types.BulkChangeCommandLinesDocument,
     "\n  query BulkChangeOTAReadiness {\n    bulkChangeReadiness { kindAvailability { kind requiredDriverProtocol available } }\n  }\n": types.BulkChangeOtaReadinessDocument,
     "\n  fragment BulkChangePlanFields on BulkChangePlan {\n    admittedCount\n    refusedCount\n    refusals { ordinal token code }\n    planDigest\n    contractDigest\n  }\n": types.BulkChangePlanFieldsFragmentDoc,
     "\n  query PlanBulkChange($request: BulkChangeCreateRequest!) {\n    planBulkChange(request: $request) { ...BulkChangePlanFields }\n  }\n": types.PlanBulkChangeDocument,
@@ -97,6 +99,10 @@ export function graphql(source: "\n  query BulkChangeLinesWithoutErrorTime($toke
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
 export function graphql(source: "\n  query BulkChangeOTALines($token: String!, $criteria: BulkChangeLineSearchCriteria!) {\n    bulkChangeLines(token: $token, criteria: $criteria) {\n      results { ...BulkChangeLineFields lastErrorAt otaAssignmentToken otaAttemptToken }\n      pagination { pageEnd totalRecords }\n    }\n  }\n"): typeof import('./graphql').BulkChangeOtaLinesDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query BulkChangeCommandLines($token: String!, $criteria: BulkChangeLineSearchCriteria!) {\n    bulkChangeLines(token: $token, criteria: $criteria) {\n      results { ...BulkChangeLineFields lastErrorAt commandToken }\n      pagination { pageEnd totalRecords }\n    }\n  }\n"): typeof import('./graphql').BulkChangeCommandLinesDocument;
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */

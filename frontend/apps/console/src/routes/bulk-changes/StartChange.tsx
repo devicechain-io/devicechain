@@ -15,10 +15,11 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectItem } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import type { BulkChangeCreateRequest } from '@/gql/bulk-changes/graphql';
-import { createBulkChange, OTA_KIND, otaBulkChangeAvailable, planBulkChange } from '@/lib/api/bulk-changes';
+import { availableHandoffKinds, COMMANDS_KIND, createBulkChange, OTA_KIND, planBulkChange } from '@/lib/api/bulk-changes';
 import { useQuery } from '@/lib/hooks/use-query';
 import { parseJsonObject } from '@/lib/utils';
 import { bulkAccess } from './access';
+import { CommandFields, useCommandFields } from './CommandFields';
 import { ContractSummary } from './ContractSummary';
 import { searchDevices } from '@/lib/api/pickers';
 import { formatDuration, formatNumber } from '@/lib/format';
@@ -37,6 +38,8 @@ interface Review {
 function PlanReview({ request, plan }: Review) {
   const { t } = useTranslation('bulkChanges');
   const { configSet, safety, deviceTokens } = request;
+  const contract = request.kind === COMMANDS_KIND ? { kind: request.kind, intent: request.commandsSend, safety }
+    : plan.otaContract && parseJsonObject(plan.otaContract);
   return <>
     <div className="space-y-3 rounded-md bg-muted p-4">
       <p role="status" className="text-base font-semibold">{t('totals', {
@@ -58,9 +61,9 @@ function PlanReview({ request, plan }: Review) {
           {deviceTokens.join('\n')}
         </pre>
       </section>
-      {request.kind === OTA_KIND ? <section className="min-w-0 space-y-2">
+      {request.kind === OTA_KIND || request.kind === COMMANDS_KIND ? <section className="min-w-0 space-y-2">
         <h3 className="font-semibold">{request.name}</h3>
-        {plan.otaContract ? <ContractSummary contract={parseJsonObject(plan.otaContract)} devices={deviceTokens.length} />
+        {contract ? <ContractSummary contract={contract} devices={deviceTokens.length} />
           : <p role="alert">{t('contractUnavailable')}</p>}
       </section> : <section className="min-w-0 space-y-2 break-words">
         <h3 className="font-semibold">{request.name}</h3>
@@ -86,13 +89,18 @@ export function StartChange({ cancel }: { cancel: () => void }) {
   const { run, busy, feedback, clear } = useChangeAction();
   const reviewCreated = useReviewCreatedChange();
   const { claims } = useAuth();
-  const { otaOperate } = bulkAccess(claims);
-  const { current: otaAvailable } = useQuery(
-    () => otaOperate ? otaBulkChangeAvailable() : Promise.resolve(false), [], [tenantSession, otaOperate],
+  const { otaOperate, commandOperate } = bulkAccess(claims);
+  const { current: served } = useQuery(
+    () => otaOperate || commandOperate ? availableHandoffKinds() : Promise.resolve([]),
+    [], [tenantSession, otaOperate, commandOperate],
   );
+  const offered = [OTA_KIND, COMMANDS_KIND].filter(k => served?.includes(k)
+    && (k === OTA_KIND ? otaOperate : commandOperate));
   const [kind, setKind] = useState('config.set');
   const [canaryFirst, setCanaryFirst] = useState(false);
   const ota = kind === OTA_KIND;
+  const commands = kind === COMMANDS_KIND;
+  const unavailable = kind !== 'config.set' && !offered.includes(kind);
   const [tokens, setTokens] = useState('');
   const [valueType, setType] = useState('STRING');
   const [review, setReview] = useState<Review>();
@@ -100,10 +108,13 @@ export function StartChange({ cancel }: { cancel: () => void }) {
   // Match the planner's first-occurrence order so refusal ordinals line up with the review.
   const deviceTokens = [...new Set(entries)];
   const tooMany = entries.length > 10000;
+  const command = useCommandFields(commands ? deviceTokens[0] ?? '' : '');
 
   function preview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (review || tooMany || !deviceTokens.length || (ota && !otaAvailable)) return;
+    if (review || tooMany || !deviceTokens.length || unavailable) return;
+    const commandsSend = commands ? command.read() : undefined;
+    if (commands && !commandsSend) return;
     const data = new FormData(event.currentTarget);
     const key = String(data.get('key')).trim();
     const request = {
@@ -113,7 +124,7 @@ export function StartChange({ cancel }: { cancel: () => void }) {
       deviceTokens,
       ...(ota ? { otaAssign: {
         artifactToken: String(data.get('artifactToken')).trim(), maxInFlight: Number(data.get('maxInFlight')), canaryFirst,
-      } } : { configSet: valueType === 'unset' ? { key, unset: true } : { key, valueType, value: String(data.get('value')) } }),
+      } } : commandsSend ? { commandsSend } : { configSet: valueType === 'unset' ? { key, unset: true } : { key, valueType, value: String(data.get('value')) } }),
       safety: safetyFrom(data),
     };
     void run(async () => setReview({ request, plan: await planBulkChange(request) }));
@@ -138,10 +149,10 @@ export function StartChange({ cancel }: { cancel: () => void }) {
             {tooMany && <p role="alert" className="text-destructive">{t('tooMany')}</p>}
           </div>
           <div className="min-w-0 space-y-3">
-            {otaAvailable ? <FormField label={t('kind')}>
+            {offered.length > 0 ? <FormField label={t('kind')}>
               <Select value={kind} onChange={setKind} disabled={busy || !!review}>
                 <SelectItem value="config.set">{t('kind_config.set')}</SelectItem>
-                <SelectItem value={OTA_KIND}>{t('kind_ota.assign')}</SelectItem>
+                {offered.map(k => <SelectItem key={k} value={k}>{t('kind_' + k)}</SelectItem>)}
               </Select>
             </FormField> : <h3 className="font-semibold">{t('kind_config.set')}</h3>}
             <FormField label={t('name')}><Input name="name" required pattern={/.*\S.*/.source} /></FormField>
@@ -152,7 +163,7 @@ export function StartChange({ cancel }: { cancel: () => void }) {
                 <Checkbox checked={canaryFirst} onCheckedChange={value => setCanaryFirst(value === true)} />
                 {t('canaryFirst')}
               </label>
-            </> : <div className="space-y-3">
+            </> : commands ? <CommandFields fields={command} disabled={busy || !!review} /> : <div className="space-y-3">
               <div className="grid gap-3 sm:grid-cols-2">
                 <FormField label={t('setting')}><Input name="key" required pattern={/.*\S.*/.source} /></FormField>
                 <FormField label={t('valueType')}>
@@ -170,13 +181,13 @@ export function StartChange({ cancel }: { cancel: () => void }) {
         </div>
         <div className="border-t pt-4"><SafetyLimits /></div>
       </fieldset>
-      {!review && <Button loading={busy} disabled={tooMany || !deviceTokens.length} type="submit">{t('plan')}</Button>}
+      {!review && <Button loading={busy} disabled={tooMany || !deviceTokens.length || (commands && command.unreadable)} type="submit">{t('plan')}</Button>}
     </form>
     {review && <div className="space-y-5">
       <PlanReview {...review} />
       <p>{t('createHelp')}</p>
       <div className="flex flex-wrap gap-2">
-        <Button loading={busy} disabled={!review.plan.admittedCount || (ota && (!otaAvailable || !review.plan.otaContract))}
+        <Button loading={busy} disabled={!review.plan.admittedCount || unavailable || (ota && !review.plan.otaContract)}
           onClick={() => run(async () => reviewCreated(await createBulkChange(review.request), review.plan))}>{t('create')}</Button>
         <Button variant="outline" disabled={busy} onClick={() => { clear(); setReview(undefined); }}>{t('common:back')}</Button>
       </div>

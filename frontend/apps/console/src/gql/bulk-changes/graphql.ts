@@ -4,6 +4,14 @@ import { DocumentTypeDecoration } from '@graphql-typed-document-node/core';
 type Exact<T extends { [key: string]: unknown }> = { [K in keyof T]: T[K] };
 /** Internal type. DO NOT USE DIRECTLY. */
 export type Incremental<T> = T | { [P in keyof T]?: P extends ' $fragmentName' | '__typename' ? T[P] : never };
+/** Preview. Send one command to every listed device. A command that was sent cannot be reversed. */
+export type BulkChangeCommandsSendInput = {
+  /** Preview. The command's key in each device's published profile. */
+  command: string;
+  /** Preview. The command's parameters as a JSON object, the same for every device. */
+  payload?: string | null | undefined;
+};
+
 /** The change a config.set operation makes: one declared SHARED configuration key, set or unset. */
 export type BulkChangeConfigSetInput = {
   /** The configuration key. */
@@ -18,6 +26,8 @@ export type BulkChangeConfigSetInput = {
 
 /** A request to plan or create a bulk change. */
 export type BulkChangeCreateRequest = {
+  /** Preview. Sole intent for commands.send. Requires command:write. A command waits for its device until the change's settle deadline. */
+  commandsSend?: BulkChangeCommandsSendInput | null | undefined;
   /** The change, for kind config.set. */
   configSet?: BulkChangeConfigSetInput | null | undefined;
   /** Tokens of the devices to change, at most 10000. A token that names no device in this tenant becomes a refused line. */
@@ -28,7 +38,7 @@ export type BulkChangeCreateRequest = {
   facetsSet?: BulkChangeFacetsSetInput | null | undefined;
   /** Preview. The intent for kind groups.membership. Disabled by default. Check bulkChangeReadiness before use. */
   groupsMembership?: BulkChangeGroupsMembershipInput | null | undefined;
-  /** The kind of operation. config.set is covered by the compatibility policy; facets.set, devices.setEnabled and groups.membership are Preview and may change in a minor release. */
+  /** The kind of operation. config.set is covered by the compatibility policy; facets.set, devices.setEnabled, groups.membership and commands.send are Preview and may change in a minor release. */
   kind: string;
   /** Name shown to people. */
   name: string;
@@ -290,6 +300,14 @@ export type BulkChangeOtaLinesQueryVariables = Exact<{
 
 
 export type BulkChangeOtaLinesQuery = { bulkChangeLines: { results: Array<{ lastErrorAt: string | null, otaAssignmentToken: string | null, otaAttemptToken: string | null, ordinal: number, targetToken: string | null, redacted: boolean, posting: BulkChangeLinePosting, settlement: BulkChangeLineSettlement | null, code: string | null, detail: string | null, lastErrorCode: string | null }>, pagination: { pageEnd: number | null, totalRecords: number | null } } };
+
+export type BulkChangeCommandLinesQueryVariables = Exact<{
+  token: string;
+  criteria: BulkChangeLineSearchCriteria;
+}>;
+
+
+export type BulkChangeCommandLinesQuery = { bulkChangeLines: { results: Array<{ lastErrorAt: string | null, commandToken: string | null, ordinal: number, targetToken: string | null, redacted: boolean, posting: BulkChangeLinePosting, settlement: BulkChangeLineSettlement | null, code: string | null, detail: string | null, lastErrorCode: string | null }>, pagination: { pageEnd: number | null, totalRecords: number | null } } };
 
 export type BulkChangeOtaReadinessQueryVariables = Exact<{ [key: string]: never; }>;
 
@@ -654,6 +672,30 @@ export const BulkChangeOtaLinesDocument = new TypedDocumentString(`
   detail
   lastErrorCode
 }`) as unknown as TypedDocumentString<BulkChangeOtaLinesQuery, BulkChangeOtaLinesQueryVariables>;
+export const BulkChangeCommandLinesDocument = new TypedDocumentString(`
+    query BulkChangeCommandLines($token: String!, $criteria: BulkChangeLineSearchCriteria!) {
+  bulkChangeLines(token: $token, criteria: $criteria) {
+    results {
+      ...BulkChangeLineFields
+      lastErrorAt
+      commandToken
+    }
+    pagination {
+      pageEnd
+      totalRecords
+    }
+  }
+}
+    fragment BulkChangeLineFields on BulkChangeLine {
+  ordinal
+  targetToken
+  redacted
+  posting
+  settlement
+  code
+  detail
+  lastErrorCode
+}`) as unknown as TypedDocumentString<BulkChangeCommandLinesQuery, BulkChangeCommandLinesQueryVariables>;
 export const BulkChangeOtaReadinessDocument = new TypedDocumentString(`
     query BulkChangeOTAReadiness {
   bulkChangeReadiness {

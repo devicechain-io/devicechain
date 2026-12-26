@@ -12,7 +12,7 @@ import { Input } from '@/components/ui/input';
 import type { BulkChangeReversalRequest, BulkChangeSafetyInput } from '@/gql/bulk-changes/graphql';
 import {
   abortBulkChange, pauseBulkChange, previewBulkChangeResume, previewBulkChangeReversal,
-  OTA_KIND, resumeBulkChange, reverseBulkChange, startBulkChange, type BulkChange,
+  COMMANDS_KIND, OTA_KIND, resumeBulkChange, reverseBulkChange, startBulkChange, type BulkChange,
 } from '@/lib/api/bulk-changes';
 import { formatNumber } from '@/lib/format';
 import { useChangeAction, useReviewCreatedChange } from './ChangeAction';
@@ -50,7 +50,8 @@ export function ChangeControls({ change, refresh, action, operate }: Props & { o
   // An ambiguous canary can still be resolved as confirmed and resumed; the server refuses resume until then.
   const canaryAmbiguous = ota && change.pauseReason === 'OTA_CANARY_AMBIGUOUS';
   const canaryFailed = ota && !canaryAmbiguous && change.pauseReason?.startsWith('OTA_CANARY_');
-  const canReverse = !ota && operate && ['DISPATCHED', 'ABORTED'].includes(dispatch)
+  const commands = change.kind === COMMANDS_KIND;
+  const canReverse = !ota && !commands && operate && ['DISPATCHED', 'ABORTED'].includes(dispatch)
     && !change.reversalOf && change.pauseReason !== 'RETENTION_EXPIRED';
 
   if (!canAbort && !canReverse) return null;
@@ -58,7 +59,7 @@ export function ChangeControls({ change, refresh, action, operate }: Props & { o
     {canReverse && <Reversal change={change} action={action} />}
     {canAbort && <div className="flex flex-wrap items-center gap-3">
       {aborting ? <>
-        <p className="w-full">{t(ota ? 'otaAbortWarning' : 'abortWarning')}</p>
+        <p className="w-full">{t(ota ? 'otaAbortWarning' : commands ? 'commandsAbortWarning' : 'abortWarning')}</p>
         <Button variant="destructive" disabled={action.busy}
           onClick={() => action.runControl(() => abortBulkChange(token), refresh)}>{t('confirmAbort')}</Button>
         <Button variant="outline" disabled={action.busy} onClick={() => setAborting(false)}>{t('common:cancel')}</Button>
