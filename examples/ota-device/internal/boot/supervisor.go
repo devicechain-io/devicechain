@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"syscall"
 	"time"
 
 	"devicechain.io/examples/ota-device/internal/fsutil"
@@ -17,6 +18,9 @@ import (
 // ExitReboot is the exit status by which the payload asks to be started again at once, the way a
 // device asks to reboot (EX_TEMPFAIL).
 const ExitReboot = 75
+
+// stopGrace is how long a program that was asked to stop has before it is killed.
+const stopGrace = 45 * time.Second
 
 // Runner runs one slot's image to completion and returns its exit status. confirmed reports
 // whether the slot has confirmed itself (so a watchdog can tell a healthy child from a hung one).
@@ -144,6 +148,15 @@ func ProcessRunner(root string, args []string, confirmTimeout time.Duration, ext
 		cmd := exec.CommandContext(ctx, ImagePath(root, slot), args...)
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		cmd.Env = append(os.Environ(), append([]string{"OTA_SLOT=" + slot, "OTA_ROOT=" + root}, extraEnv...)...)
+		// Stopping the launcher stops the program the way a service manager would: asked first, and
+		// killed only when it does not leave.
+		cmd.Cancel = func() error {
+			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+				return cmd.Process.Kill()
+			}
+			return nil
+		}
+		cmd.WaitDelay = stopGrace
 		if err := cmd.Start(); err != nil {
 			return 0, err
 		}
