@@ -73,6 +73,8 @@ type AlarmProposalRequest struct {
 	RequestId   string
 	Rationale   *string
 	DryRun      bool
+	// ExpectedDigest is what the caller's dry run answered; nil asks for no comparison.
+	ExpectedDigest *string
 }
 
 // AlarmProposalPreview is what the platform computed about one target alarm, now: never the
@@ -220,6 +222,9 @@ func (api *Api) ProposeAlarmAction(ctx context.Context, proposer actiongate.Prop
 		} else if prior != nil {
 			return existingOutcome(prior, form.digest)
 		}
+	}
+	if err := actiongate.CheckExpectedDigest(req.ExpectedDigest, form.digest); err != nil {
+		return nil, err
 	}
 	if api.AgentDecider == nil {
 		return nil, errAgentDecider

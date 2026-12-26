@@ -149,6 +149,8 @@ type AgentAlarmProposalInput struct {
 	RequestId   string
 	Rationale   *string
 	DryRun      *bool
+
+	ExpectedDigest *string
 }
 
 // ProposeAlarmAction is an agent's request to acknowledge or clear alarms. Only an agent's token
@@ -163,7 +165,7 @@ func (r *SchemaResolver) ProposeAlarmAction(ctx context.Context, args struct {
 	in := args.Input
 	out, err := r.GetApi(ctx).ProposeAlarmAction(ctx, proposer, model.AlarmProposalRequest{
 		Action: model.AlarmProposalAction(in.Action), AlarmTokens: in.AlarmTokens, RequestId: in.RequestId,
-		Rationale: in.Rationale, DryRun: in.DryRun != nil && *in.DryRun,
+		Rationale: in.Rationale, DryRun: in.DryRun != nil && *in.DryRun, ExpectedDigest: in.ExpectedDigest,
 	})
 	if err != nil {
 		return nil, err

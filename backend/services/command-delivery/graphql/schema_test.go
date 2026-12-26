@@ -50,7 +50,7 @@ func TestAgentProposalServedSDL(t *testing.T) {
 		"AgentProposalState":          {"PROPOSED", "EXECUTED", "REJECTED", "EXPIRED", "REFUSED", "CANCELLED", "KILLED"},
 		"AgentProposalVerdict":        {"REFUSE", "APPROVE"},
 		"AgentProposalStatus":         {"DRY_RUN", "PENDING_APPROVAL", "REFUSED", "EXISTING"},
-		"AgentCommandProposalInput":   {"deviceToken", "name", "payload", "requestId", "rationale", "expiresAt", "deliveryMode", "maxAttempts", "dryRun"},
+		"AgentCommandProposalInput":   {"deviceToken", "name", "payload", "requestId", "rationale", "expiresAt", "deliveryMode", "maxAttempts", "dryRun", "expectedDigest"},
 		"AgentCommandProposalPreview": {"deviceToken", "incarnation", "command", "payload", "payloadPresent", "impact", "definition", "cutoff", "dispatchAfter", "windowToken"},
 		"AgentCommandProposalOutcome": {"status", "verdict", "requiredApprovals", "reasons", "digest", "expiresAt", "targetCount", "preview", "proposal"},
 		"AgentProposal":               {"token", "kind", "state", "payload", "targets", "digest", "impact", "targetCount", "proposerPrincipal", "proposerClient", "clientAttested", "rationale", "policyVersion", "requiredApprovals", "approvals", "reasons", "createdAt", "expiresAt", "decidedAt", "decidedBy", "note", "deviceToken", "command", "commandCutoff", "resultRef"},
