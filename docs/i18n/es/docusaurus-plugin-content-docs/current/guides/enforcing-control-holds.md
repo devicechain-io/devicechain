@@ -41,14 +41,14 @@ Un dispositivo que recoge comandos por HTTP debe ejecutar un comando solo despu�
 
 ## 1. Activar el censo de escritores {#census}
 
-Aplicar las retenciones solo es seguro cuando se conoce cada proceso que puede escribir en el inquilino. El censo permite que user-management consulte los pods de la instancia. Añade esto a tu archivo de valores y aplícalo con `dcctl upgrade <provider> <instance> --values <file>`, sin `--skip-infrastructure`:
+Aplicar las retenciones solo es seguro cuando se conoce cada proceso que puede escribir en el inquilino. El censo permite que user-management consulte los pods de la instancia. La [sustitución de un dispositivo](../user-guide/devices.md) también lo necesita, y funciona con los inquilinos creados antes de activarlo. Añade esto a tu archivo de valores y aplícalo con `dcctl upgrade <provider> <instance> --values <file>`, sin `--skip-infrastructure`:
 
 ```yaml
 claimReadinessCensus:
   enabled: true
 ```
 
-`dcctl` comprueba primero la versión de Kubernetes y proporciona él mismo la lista de imágenes. Espera a que user-management, device-management y command-delivery terminen de desplegarse. Después crea el inquilino.
+`dcctl` comprueba primero la versión de Kubernetes y proporciona él mismo la lista de imágenes. Espera a que user-management, device-management y command-delivery terminen de desplegarse. Para aplicar las retenciones, crea el inquilino después.
 
 Si el censo está activado pero no está listo, la creación de un inquilino se rechaza. Corrige la causa y créalo de nuevo con el mismo ID.
 

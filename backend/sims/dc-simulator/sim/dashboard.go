@@ -30,6 +30,16 @@ type dashboardDefinition struct {
 	Widgets       []dashboardWidget        `json:"widgets"`
 	Slots         map[string]dashboardSlot `json:"slots,omitempty"`
 	TimeRange     *dashboardTimeRange      `json:"timeRange,omitempty"`
+	States        []dashboardState         `json:"states,omitempty"`
+}
+
+// dashboardState mirrors DashboardState: a page inside the board, opened for the device a widget
+// with pushState hands to DeviceSlot.
+type dashboardState struct {
+	Id         string            `json:"id"`
+	Name       string            `json:"name"`
+	DeviceSlot string            `json:"deviceSlot"`
+	Widgets    []dashboardWidget `json:"widgets"`
 }
 
 // dashboardTimeRange mirrors BoardTimeRange: the span (seconds) the board's time-aware widgets
@@ -42,6 +52,7 @@ type dashboardCanvas struct {
 	Grid        dashboardGrid  `json:"grid"`
 	Sizing      string         `json:"sizing"`
 	Depth       string         `json:"depth,omitempty"`
+	FullPage    bool           `json:"fullPage,omitempty"`
 	Breakpoints map[string]int `json:"breakpoints"`
 }
 
@@ -96,6 +107,7 @@ type dashboardWidget struct {
 	Datasource *dashboardDatasource          `json:"datasource,omitempty"`
 	Options    map[string]any                `json:"options,omitempty"`
 	Frame      *dashboardFrame               `json:"frame,omitempty"`
+	PushState  string                        `json:"pushState,omitempty"`
 }
 
 type dashboardFrame struct {
@@ -220,6 +232,10 @@ type dashboardAnchorTarget struct {
 
 // The definition format the builders write.
 const dashboardSchemaVersion = 3
+
+// dashboardStatesSchemaVersion mirrors STATES_SCHEMA_VERSION, the format of a board with pages of
+// its own. A release that does not know it refuses the board instead of dropping them.
+const dashboardStatesSchemaVersion = 5
 
 // The sim boards' canvas grid (shared by every scenario's board), matching the frontend's
 // DEFAULT_GRID: 12 columns, cells of at least 56 px, an 8 px gutter and no padding. At the 960 px
