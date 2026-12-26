@@ -82,6 +82,9 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"anchor from a CA the tool mints and signs for; that belongs with the rig's simulator, which gains " +
 			"CRL and intermediate minting for exactly this (the x509 rig's revocation steps). The upload itself " +
 			"is proved end to end by device-management's own wire, REST and Postgres tests.",
+		"device-management.device_revocation_list_sources": "the addresses revocation lists are fetched from, " +
+			"written by setDeviceRevocationListSource only after a list fetched from the address was accepted. " +
+			"Empty for the same reason as device_revocation_lists: no list can be signed for the drill's keyless anchor.",
 		"device-management.device_revocation_issuers": "one row per issuer a list was ever stored for, carrying " +
 			"its CRL-number high-water mark. Written with the first list upload, so it is empty for the same " +
 			"reason as device_revocation_lists: the drill cannot sign a list for its keyless anchor.",

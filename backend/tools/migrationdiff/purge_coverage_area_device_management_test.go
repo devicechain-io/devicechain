@@ -80,6 +80,7 @@ var purgeCoverageDeviceManagement = purgeCoverageArea{
 		"device-management.device_profile_activations":           representedTenantPredicate,
 		"device-management.device_replacements":                  representedTenantPredicate,
 		"device-management.device_revocation_issuers":            representedTenantPredicate,
+		"device-management.device_revocation_list_sources":       representedTenantPredicate,
 		"device-management.device_revocation_lists":              representedTenantPredicate,
 		"device-management.device_revoked_certificates":          representedTenantPredicate,
 		"device-management.device_trust_anchors":                 representedTenantPredicate,

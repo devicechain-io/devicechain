@@ -36,22 +36,25 @@ func OcspModeFromEnum(name string) (x509trust.OCSPMode, bool) {
 // ValidateOcspResponderUrl refuses a URL that cannot be a responder: http or https only, a host,
 // no userinfo, no fragment. It is advice at write time; the egress guard at dial time is the
 // boundary (a host that resolves to a private address passes here and is refused there).
-func ValidateOcspResponderUrl(raw string) error {
+func ValidateOcspResponderUrl(raw string) error { return validateFetchUrl("ocspResponderUrl", raw) }
+
+// validateFetchUrl is that check for any address a tenant asks this service to dial.
+func validateFetchUrl(field, raw string) error {
 	if len(raw) > MaxOcspResponderUrlLength {
-		return InvalidAnchor("ocspResponderUrl is at most %d characters", MaxOcspResponderUrlLength)
+		return InvalidAnchor("%s is at most %d characters", field, MaxOcspResponderUrlLength)
 	}
 	if strings.TrimSpace(raw) != raw || raw == "" {
-		return InvalidAnchor("ocspResponderUrl must be an http or https URL with no surrounding space")
+		return InvalidAnchor("%s must be an http or https URL with no surrounding space", field)
 	}
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return InvalidAnchor("ocspResponderUrl must be an http or https URL with a host")
+		return InvalidAnchor("%s must be an http or https URL with a host", field)
 	}
 	if u.User != nil {
-		return InvalidAnchor("ocspResponderUrl must not carry credentials")
+		return InvalidAnchor("%s must not carry credentials", field)
 	}
 	if strings.Contains(raw, "#") {
-		return InvalidAnchor("ocspResponderUrl must not carry a fragment")
+		return InvalidAnchor("%s must not carry a fragment", field)
 	}
 	return nil
 }

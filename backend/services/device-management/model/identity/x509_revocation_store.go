@@ -63,7 +63,7 @@ func LockCrlWriters(tx *gorm.DB, tenant string, anchorId uint) error {
 // anchor's CRL-writer lock (and, deliberately, not yet the anchor row). newList reports that a list
 // was created rather than replaced, which is the caller's counter to bump under the anchor lock.
 func StoreRevocationList(tx *gorm.DB, tenant string, anchor *DeviceTrustAnchor, rl *x509trust.RevocationList,
-	entryCount int, lim RevocationLimits, keepNew bool) (res *RevocationListPutResult, newList bool, err error) {
+	entryCount int, source string, lim RevocationLimits, keepNew bool) (res *RevocationListPutResult, newList bool, err error) {
 	// Every issuer row of the anchor, locked: the exact one carries the high-water mark, and the
 	// others decide whether the identity conflicts.
 	var issuers []DeviceRevocationIssuer
@@ -145,7 +145,7 @@ func StoreRevocationList(tx *gorm.DB, tenant string, anchor *DeviceTrustAnchor, 
 	list.NextUpdate = rl.NextUpdate
 	list.EntryCount = int32(entryCount)
 	list.CrlSha256 = rl.SHA256
-	list.Source = RevocationSourceUpload
+	list.Source = source
 	if err := tx.Save(list).Error; err != nil {
 		return nil, false, err
 	}
