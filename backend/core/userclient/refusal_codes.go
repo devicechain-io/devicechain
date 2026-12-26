@@ -317,6 +317,7 @@ var knownRefusalCodes = map[string]bool{
 	"UNKNOWN_TENANT":                                   true,
 	"UNKNOWN_VALUE":                                    true,
 	"UNREVIEWED_MEMBER":                                true,
+	"UNSTATED_LIMIT":                                   true,
 	"UNSUPPORTED":                                      true,
 	"UNSUPPORTED_DECODER_KIND":                         true,
 	"UNVERIFIED_ARTIFACT_REFUSED":                      true,
