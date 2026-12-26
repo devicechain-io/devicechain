@@ -426,6 +426,8 @@
   "widgetMapFixStaleHint": "Applies when clustering is enabled. Leave blank to mark fixes stale after 300 seconds.",
   "widgetMapGeofenceTokens": "Geofence tokens",
   "widgetMapGeofenceTokensHint": "Enter comma-separated tokens for the current geofences to draw.",
+  "widgetMapTripPlayback": "Trip playback",
+  "widgetMapTripPlaybackHint": "Draws the path one device took over the dashboard time range, with a control to play it. The path is broken where the device was silent. Needs a single device.",
   "widgetTileUrlHint": "Raster tile template, for example https://tiles.example.com/{z}/{x}/{y}.png. Leave empty to use the tenant's basemap, which is what most boards should do. Setting one here overrides it for this board only — and needs the credit line the provider's licence requires.",
   "widgetLabelAttribution": "Attribution",
   "widgetAttributionHint": "The credit line your tile provider requires. Shown on the map.",
