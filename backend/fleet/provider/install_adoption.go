@@ -56,23 +56,50 @@ const adoptionPredicate = `(project_id = ( SELECT k.project_id
 func (r *DatabaseReport) checkPolicies(ctx context.Context, q rowQuerier) []string {
 	var disabled []string
 	for _, table := range []string{"provider_adoption_plans", "provider_adoptions"} {
-		var enabled, shape, owned bool
-		var predicate string
-		err := q.QueryRow(ctx, `SELECT c.relrowsecurity,
+		if !r.checkPolicy(ctx, q, table, adoptionPredicate) {
+			disabled = append(disabled, table)
+		}
+	}
+	return disabled
+}
+
+// checkPolicy reports whether table has row security on. The table must hold one policy, for every
+// role and command, with this predicate.
+func (r *DatabaseReport) checkPolicy(ctx context.Context, q rowQuerier, table, want string) bool {
+	var enabled, shape, owned bool
+	var predicate string
+	err := q.QueryRow(ctx, `SELECT c.relrowsecurity,
    count(p.oid)=1 AND coalesce(bool_and(p.polname='adoption_project' AND p.polcmd='*'
     AND p.polpermissive AND p.polroles='{0}'::oid[] AND p.polwithcheck IS NULL),false),
    coalesce(min(pg_get_expr(p.polqual,p.polrelid)),''), pg_get_userbyid(c.relowner)=session_user
    FROM pg_class c LEFT JOIN pg_policy p ON p.polrelid=c.oid
    WHERE c.relnamespace='fleet'::regnamespace AND c.relname=$1 AND c.relkind='r'
    GROUP BY c.oid`, table).Scan(&enabled, &shape, &predicate, &owned)
-		r.check(err == nil && owned, table+" wrong owner")
-		r.isolation(err, shape && strings.Join(strings.Fields(predicate), " ") == strings.Join(strings.Fields(adoptionPredicate), " "), table+" missing or unexpected policy")
-		if !enabled {
-			r.IsolationBroken = r.IsolationBroken || err == nil
-			disabled = append(disabled, table)
-		}
+	r.check(err == nil && owned, table+" wrong owner")
+	r.isolation(err, shape && strings.Join(strings.Fields(predicate), " ") == strings.Join(strings.Fields(want), " "), table+" missing or unexpected policy")
+	r.IsolationBroken = r.IsolationBroken || err == nil && !enabled
+	return enabled
+}
+
+// checkScopes pins the policies migration 20270601000103 enabled on what follows an adoption.
+func (r *DatabaseReport) checkScopes(ctx context.Context, q rowQuerier) {
+	const operation = "operation_id"
+	key := strings.TrimSuffix(strings.TrimPrefix(adoptionPredicate, "(project_id = "), ")")
+	in := func(column, id, table string) string {
+		return "(" + column + " IN ( SELECT " + id + " FROM fleet." + table + " WHERE (" + id[:2] + "project_id = " + key + ")))"
 	}
-	return disabled
+	for _, t := range []struct{ table, predicate string }{
+		{"provider_management_approvals", adoptionPredicate},
+		{"provider_management_authorizations", in("plan_digest", "a.plan_digest", "provider_adoptions a")},
+		{"provider_instance_operations", adoptionPredicate},
+		{"provider_instance_operation_events", in(operation, "o.id", "provider_instance_operations o")},
+		{"provider_instance_operation_approvals", in(operation, "o.id", "provider_instance_operations o")},
+		{"provider_instance_operation_dispatches", in(operation, "o.id", "provider_instance_operations o")},
+		{"provider_instance_operation_deliveries", in(operation, "o.id", "provider_instance_operations o")},
+	} {
+		enabled := r.checkPolicy(ctx, q, t.table, t.predicate)
+		r.check(enabled, t.table+" row security inactive")
+	}
 }
 
 func (a adoptionCheck) run(ctx context.Context, owner, runtime *pgx.Conn, r *DatabaseReport) {
@@ -99,6 +126,9 @@ func (a adoptionCheck) run(ctx context.Context, owner, runtime *pgx.Conn, r *Dat
 		}
 	}
 	disabled := r.checkPolicies(ctx, tx)
+	if a.grants == nil { // the source of an upgrade does not have them yet
+		r.checkScopes(ctx, tx)
+	}
 	switch len(disabled) {
 	case 0:
 		r.State = "enabled, proof pending"
