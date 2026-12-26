@@ -141,6 +141,10 @@ func TestBoardReportCredentialRolloutRetriesWithSameStamp(t *testing.T) {
 	checkMintReleaseRollout(t, auth.BoardReportCaller, "notification-management")
 }
 
+func TestFleetCommandsCredentialRolloutRetriesWithSameStamp(t *testing.T) {
+	checkMintReleaseRollout(t, auth.FleetCommandsCaller, "device-management")
+}
+
 func checkMintReleaseRollout(t *testing.T, subject, callerDeployment string) {
 	t.Helper()
 	ctx := context.Background()
@@ -152,6 +156,8 @@ func checkMintReleaseRollout(t *testing.T, subject, callerDeployment string) {
 		st.EnabledAreas[2] = "automation"
 	case auth.BoardReportCaller:
 		st.EnabledAreas[2] = "notification-management"
+	case auth.FleetCommandsCaller:
+		st.EnabledAreas[2] = "command-delivery"
 	}
 	st.ImageRegistry, st.ImageVersion = DefaultImageRegistry, "v0.0.0-test"
 	st.Values["ingressHost"] = "localhost"

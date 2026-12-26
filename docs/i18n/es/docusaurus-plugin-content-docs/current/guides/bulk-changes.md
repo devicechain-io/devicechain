@@ -10,7 +10,7 @@ Los cambios masivos se sirven desde v1.10, en la API GraphQL de device-managemen
 
 El descubrimiento de capacidades de instantáneas mediante `bulkChangeSnapshotCapabilities` está cubierto a partir de v1.18.
 
-**Funciones en vista previa.** Ejecutar `config.set` sobre una instantánea sigue siendo una función en vista previa que requiere activación explícita. Los tipos `facets.set`, `devices.setEnabled` y `groups.membership` también siguen en vista previa. Estas designaciones no modifican las garantías de compatibilidad de las operaciones y opciones existentes.
+**Funciones en vista previa.** Ejecutar `config.set` sobre una instantánea sigue siendo una función en vista previa que requiere activación explícita. Los tipos `facets.set`, `devices.setEnabled`, `groups.membership` y `commands.send` también están en vista previa. Estas designaciones no modifican las garantías de compatibilidad de las operaciones y opciones existentes.
 
 Un cambio solo se ejecuta cuando la instancia está activada para ello: `dcctl bulk-change readiness` incluye `config.set` entre los tipos ejecutables cuando la base de datos aplica el protocolo de escritura de atributos de dispositivo y tu tenant no tiene filas de atributos huérfanas. Iniciar y reanudar comprueban esos mismos dos hechos.
 
@@ -61,6 +61,36 @@ query Lines($token: String!) { bulkChangeLines(token: $token, criteria: {pageNum
 ```
 
 Compara las dos huellas después de crear el cambio. Usa `bulkChange` para consultar el estado, `pauseBulkChange` o `abortBulkChange` para detener el envío y `previewBulkChangeResume` seguido de `resumeBulkChange` con la huella del contrato de la vista previa para reanudar. Las líneas OTA requieren `artifact:read`. La comprobación `bulkChangeEvidenceExport` y la descarga de evidencia firmada también requieren `artifact:read`, además de los permisos habituales de exportación.
+
+## Enviar un comando a muchos dispositivos (vista previa) {#commands}
+
+Un cambio masivo de tipo `commands.send` envía un comando, con los mismos parámetros, a un máximo de 10 000 dispositivos de una lista y registra el resultado de cada uno. **Un comando enviado no se puede revertir**, por lo que este tipo no admite reversión.
+
+1. En **Dispositivos → Cambios masivos**, elige **Iniciar un cambio → Enviar un comando**. Usa una cuenta personal con acceso a todo el tenant y los permisos `device:read`, `device:write`, `fleet:operate`, `command:read` y `command:write`.
+2. Introduce los dispositivos, elige el comando y completa sus parámetros. El formulario sigue el primer dispositivo de la lista. La vista previa comprueba todos los dispositivos: se rechaza, con el motivo, un dispositivo deshabilitado o cuyo perfil publicado no acepta el comando o sus parámetros.
+3. Define la tasa, los umbrales de pausa y el plazo de respuesta. Ese plazo es también el tiempo que un comando espera a su dispositivo.
+4. Crea el cambio, revisa el contrato sellado e inícialo.
+
+El comando de cada dispositivo es un comando normal: las ventanas de mantenimiento, las [retenciones de control](./control-holds.md), la sustitución de dispositivos y los límites de comandos del tenant se aplican igual que al enviar un solo comando a ese dispositivo. Si alguno de ellos rechaza el comando, la línea muestra el mismo motivo. El comando aparece en el historial del dispositivo y la línea del cambio muestra su token.
+
+| Línea | Significado |
+| --- | --- |
+| `CONFIRMED` | El dispositivo informó de que el comando se completó correctamente. |
+| `FAILED` | El dispositivo rechazó el comando, o el comando terminó sin entregarse. |
+| `AMBIGUOUS` | El resultado es desconocido. Es posible que el comando se haya ejecutado. |
+| `REFUSED` | El comando nunca se envió a este dispositivo. El código indica el motivo. |
+
+Una línea ambigua nunca se vuelve a enviar, ni siquiera al reanudar el cambio. Si el dispositivo responde más tarde, la línea adopta esa respuesta. En caso contrario, comprueba el dispositivo y [registra tu veredicto](#resolve), que para este tipo necesita además `command:write`. Una línea también pasa a `AMBIGUOUS` si el servicio de comandos no responde sobre ella durante 7 días. Un comando que sigue esperando a su dispositivo no es ambiguo: su línea permanece abierta hasta que el propio comando caduque. Si eliminas un dispositivo cuyo comando puede haberse enviado ya, su línea queda en `AMBIGUOUS`, con el código `TARGET_ERASED`.
+
+**Pausar** detiene los comandos nuevos. **Abortar** los detiene definitivamente. Un envío que ya está en curso al pausar o abortar todavía puede completarse durante unos 30 segundos. El cambio también se pausa, y no envía nada más, si la persona que lo aprobó pierde el permiso. Los comandos ya enviados no se pueden retirar y sus resultados siguen llegando. La exportación de evidencia firmada no está disponible para este tipo.
+
+En la API GraphQL, busca una entrada `commands.send` disponible con el protocolo 5 en `bulkChangeReadiness.kindAvailability` y usa las mismas operaciones que en cualquier otro cambio. Lee `commandToken` en cada línea:
+
+```json
+{"request":{"token":"dim-lamps-1","name":"Dim lamps","kind":"commands.send","deviceTokens":["lamp-001","lamp-002"],"commandsSend":{"command":"dim","payload":"{\"level\":40}"},"safety":{"maxPostsPerSecond":10,"failureThreshold":5,"settleDeadlineSeconds":3600}}}
+```
+
+Para enviar un comando a un grupo, o sin la vista previa ni los umbrales de pausa de un cambio masivo, usa un [lote de comandos](./commanding-a-fleet.md).
 
 ## Planificar y crear {#plan-and-create}
 
