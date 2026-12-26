@@ -11,6 +11,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -499,6 +500,106 @@ func TestTheReceiptPoolSizeMatchesTheServicePools(t *testing.T) {
 	}
 }
 
+// 🔴 EVERY POOL BESIDE THE LIVE ONE IS COUNTED. The callers of rdb.OpenAuxiliaryPostgres are the
+// witness: a new one, a pool of another size, or a service that starts opening the control
+// journal's stores fails here until instanceConnectionNeed counts it.
+func TestThePoolsBesideTheLiveOneAreBudgeted(t *testing.T) {
+	t.Parallel()
+	opens := regexp.MustCompile(`\bOpenAuxiliaryPostgres\(\w+, (\w+)\)`)
+	journal := regexp.MustCompile(`\.OpenStores\(\)`)
+	pools := map[string]string{}
+	var journals []string
+	root := filepath.Join("..", "..")
+	for _, dir := range []string{"core", "services"} {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, e fs.DirEntry, err error) error {
+			if err != nil || e.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			src, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			rel, _ := filepath.Rel(root, path)
+			rel = filepath.ToSlash(rel)
+			calls := strings.Count(string(src), "OpenAuxiliaryPostgres(") - strings.Count(string(src), "func OpenAuxiliaryPostgres(")
+			for _, m := range opens.FindAllStringSubmatch(string(src), -1) {
+				pools[rel] += m[1]
+				calls--
+			}
+			if calls != 0 {
+				t.Errorf("%s opens an auxiliary pool this test cannot size", rel)
+			}
+			if dir == "services" && journal.Match(src) {
+				journals = append(journals, strings.Split(rel, "/")[1])
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[string]string{
+		"core/controljournal/journal.go":                            "1", // twice: journalPoolSize
+		"core/usagereceipt/pools.go":                                "PoolConnections",
+		"services/device-management/model/command_evidence_pool.go": "commandEvidenceSlots",
+	}
+	if !maps.Equal(pools, want) {
+		t.Errorf("the pools beside the live one are %v, and instanceConnectionNeed counts %v", pools, want)
+	}
+	if want := []string{"command-delivery", "device-management"}; !slices.Equal(journals, want) {
+		t.Errorf("the control journal's stores are opened by %v, and are counted for %v", journals, want)
+	}
+
+	src, err := os.ReadFile(filepath.Join(root, "core", "controljournal", "journal.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "range []bool{false, true}") || journalPoolSize != 2 {
+		t.Errorf("the control journal no longer opens two pools for each store, or they are not budgeted at %d", journalPoolSize)
+	}
+	src, err = os.ReadFile(filepath.Join(root, "services", "device-management", "model", "command_evidence_pool.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^\s*(?:const )?commandEvidenceSlots\s*=\s*(\d+)$`).FindSubmatch(src)
+	if m == nil || string(m[1]) != strconv.Itoa(evidencePoolSize) {
+		t.Errorf("commandEvidenceSlots is %q and is budgeted at %d", m, evidencePoolSize)
+	}
+	// What the two logins may hold, spelled out: a pod's pools, and a second pod's in a rollout.
+	need, err := instanceConnectionNeed(&State{Profile: "default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []areaLimit{{Area: "dm-serve", Limit: 48}, {Area: "cd-serve", Limit: 44}}; !slices.Equal(need.Areas, want) {
+		t.Errorf("the serving logins hold %v, want %v", need.Areas, want)
+	}
+}
+
+// The default budget also admits a full-profile instance, and both of two v1.18 default-profile
+// instances as they upgrade one after the other.
+func TestTheDefaultBudgetAdmitsAFullInstanceAndUpgradedOnes(t *testing.T) {
+	total := func(profile string) int {
+		t.Helper()
+		need, err := relationalProvisioningNeed(&State{Profile: profile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return need.total()
+	}
+	const released = 8 * servicePoolSize * rolloutSurge // a v1.18 default-profile login
+	usable := defaultMaxConnections - rdbReservedConnections
+	for what, need := range map[string]int{
+		"a full-profile instance":    total("full"),
+		"the first of two upgrades":  total("default") + released,
+		"the second of two upgrades": 2 * total("default"),
+	} {
+		if need > usable {
+			t.Errorf("%s needs %d connections and the default budget has %d", what, need, usable)
+		}
+		t.Logf("%s: %d of %d", what, need, usable)
+	}
+}
+
 // 🔴 A RESTORE IS A ONE-SHOT FLAG, NOT A CLUSTER SETTING, and which of the two it is
 // decides whether the NEXT ordinary install is refused.
 //
@@ -652,10 +753,12 @@ func TestSettlingTheRelationalArchivePathLeavesAnOrdinaryInstallAlone(t *testing
 // --max-connections help and the OpenTofu default. It is derived here from the same sizing the
 // bootstrap admits an instance against, so it cannot stay true in prose while a profile grows.
 func TestTheDefaultBudgetAdmitsTwoDefaultProfileInstances(t *testing.T) {
-	limit, err := instanceConnectionLimit(&State{Profile: "default"})
+	// Every login counts, not only the instance's own: that is what admission adds up.
+	each, err := relationalProvisioningNeed(&State{Profile: "default"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	limit := each.total()
 	if need := 2*limit + rdbReservedConnections; need > defaultMaxConnections {
 		t.Errorf("two default-profile instances need %d connections (2 x %d + %d reserved) and the default budget is %d: "+
 			"raise defaultMaxConnections and postgres_max_connections together, and the texts that say \"two\"",

@@ -157,7 +157,7 @@ variable "postgres_storage" {
 }
 
 variable "postgres_max_connections" {
-  description = "max_connections on the shared relational store: the connection budget every instance on this cluster is admitted against. Each instance's login is limited to (its relational areas x 20 x 2), so 700 admits two default-profile instances (2 x 320 + 20 for the operator, the exporter and dcctl). Changing it restarts the store's instances one at a time."
+  description = "max_connections on the shared relational store: the connection budget every instance on this cluster is admitted against. Each instance's logins are limited to their services' pools, twice over for a rollout, so 700 admits two default-profile instances (2 x 339 + 20 for the operator, the exporter and dcctl). Changing it restarts the store's instances one at a time."
   type        = number
   default     = 700
 

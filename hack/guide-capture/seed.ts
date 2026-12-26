@@ -700,10 +700,8 @@ async function seedMqttCredential() {
         r: { token: 'cred-rooftop-ahu-2-mqtt', deviceToken: 'bp-therm-003', credentialType: 'MQTT_BASIC', credentialId: 'rooftop-ahu-2', credentialValue: 'Rooftop-AHU2-9f3kQ7vL', enabled: true },
       }),
   );
-  // No replacement is seeded: replaceDevice is refused in this release (physical replacement is
-  // withheld until every service that can still act on the outgoing unit closes its work for the
-  // swap), so the Replacement tab is shot with its notice and an empty history. The boiler-room
-  // thermostat stays its subject, with a credential, for the release that brings it back.
+  // No replacement is seeded, so the Replacement tab is shot with its form and an empty history.
+  // The boiler-room thermostat is its subject and has a credential.
   await ensure(
     `credential for ${SPARE}`,
     async () => (await gql(DM, `query($d:String){deviceCredentials(criteria:{pageNumber:1,pageSize:5,device:$d}){results{token}}}`, { d: SPARE })).deviceCredentials.results.length > 0,

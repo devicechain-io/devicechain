@@ -21,6 +21,7 @@ func TestPeriodicPassMetricsWiring(t *testing.T) {
 	prevOrphanSweep := AttributeOrphanSweep
 	prevFleetExpirySweep := FleetExpirySweep
 	prevControlClaimSweep := ControlClaimSweep
+	prevReplacementRecovery := ReplacementRecovery
 	t.Cleanup(func() {
 		Microservice, AgentProposalReaper, AlarmPositionClassifier, CreateEnrollMarkerHeal = prevMS, prevReaper, prevClassifier, prevMarkerHeal
 		DecodeAccounting, DecodeAccountant = prevAccounting, prevAccountant
@@ -29,6 +30,7 @@ func TestPeriodicPassMetricsWiring(t *testing.T) {
 		AttributeOrphanSweep = prevOrphanSweep
 		FleetExpirySweep = prevFleetExpirySweep
 		ControlClaimSweep = prevControlClaimSweep
+		ReplacementRecovery = prevReplacementRecovery
 	})
 	Microservice = &core.Microservice{FunctionalArea: "device-management"}
 	reg := prometheus.NewRegistry()
@@ -39,10 +41,11 @@ func TestPeriodicPassMetricsWiring(t *testing.T) {
 	require.NoError(t, initAttributeOrphanSweep())
 	require.NoError(t, initFleetExpirySweep())
 	require.NoError(t, initControlClaimSweep())
+	require.NoError(t, initReplacementRecovery())
 	require.NoError(t, initDecodeAccounting())
 	require.NoError(t, initAlarmCycleMaintenance())
 	require.NoError(t, initConfigurationReportMaintenance())
-	tasks := []string{"agent_proposal_reaper", "alarm_position_classifier", "create_enroll_marker_heal", "device_attribute_orphan_sweep", "fleet_expiry_sweep", "control_claim_sweep", "decode_accounting", "configuration_report_maintenance", "alarm_cycle_maintenance"}
+	tasks := []string{"agent_proposal_reaper", "alarm_position_classifier", "create_enroll_marker_heal", "device_attribute_orphan_sweep", "fleet_expiry_sweep", "control_claim_sweep", "replacement_recovery", "decode_accounting", "configuration_report_maintenance", "alarm_cycle_maintenance"}
 	subsystem := "devicemanagement"
 
 	families, err := reg.Gather()

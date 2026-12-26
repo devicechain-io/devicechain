@@ -103,6 +103,7 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 	prevOrphanSweep := AttributeOrphanSweep
 	prevFleetExpirySweep := FleetExpirySweep
 	prevControlClaimSweep := ControlClaimSweep
+	prevReplacementRecovery := ReplacementRecovery
 	prevFloorWriter, prevFloorStop := controlFloorWriter, stopControlFloorRelay
 	prevOwner, prevOwnerTransport := ownerProcess, ownerTransport
 	prevPeers := servicePeers
@@ -135,6 +136,7 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 		AgentKillConsumer, DecodeAccounting, DecodeAccountant, stopStreamSharding = prevKill, prevAccounting, prevAccountant, prevSharding
 		FleetExpirySweep = prevFleetExpirySweep
 		ControlClaimSweep = prevControlClaimSweep
+		ReplacementRecovery = prevReplacementRecovery
 		controlFloorWriter, stopControlFloorRelay = prevFloorWriter, prevFloorStop
 		ownerProcess, ownerTransport = prevOwner, prevOwnerTransport
 	})
@@ -241,6 +243,9 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 				return err
 			}
 			if err = initControlClaimSweep(); err != nil {
+				return err
+			}
+			if err = initReplacementRecovery(); err != nil {
 				return err
 			}
 			if err = initDecodeAccounting(); err != nil {
@@ -552,6 +557,7 @@ func captureCatalogBootCleanup(ctx context.Context, svc *service.Service) func()
 	add("report maintenance", ConfigurationReportMaintenance != nil, ConfigurationReportMaintenance.Stop)
 	add("attribute orphans", AttributeOrphanSweep != nil, AttributeOrphanSweep.Stop)
 	add("control claim sweep", ControlClaimSweep != nil, ControlClaimSweep.Stop)
+	add("replacement recovery", ReplacementRecovery != nil, ReplacementRecovery.Stop)
 	add("inbound events", InboundEventsProcessor != nil, InboundEventsProcessor.Stop)
 	add("decode accounting", DecodeAccounting != nil, DecodeAccounting.Stop)
 	add("decode flush", DecodeAccounting != nil && DecodeAccountant != nil, DecodeAccountant.Flush)

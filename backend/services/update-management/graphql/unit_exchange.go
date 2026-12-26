@@ -29,7 +29,24 @@ func (in otaUnitBinding) binding() (unitswap.Binding, error) {
 		DeviceID: uint(device), Expected: uint(expected), Next: uint(next), Operation: in.Operation}, errors.Join(e1, e2, e3, e4)
 }
 
-type otaUnitReceipt struct{ value unitswap.Receipt }
+type otaUnitReceipt struct {
+	value unitswap.Receipt
+	open  []model.OpenPublication
+}
+
+type otaOpenPublication struct{ m model.OpenPublication }
+
+func (r otaOpenPublication) Ticket() string { return r.m.Ticket }
+func (r otaOpenPublication) PodUid() string { return r.m.PodUID }
+func (r otaOpenPublication) Ended() bool    { return r.m.Ended }
+
+func (r *otaUnitReceipt) OpenPublications() []otaOpenPublication {
+	out := make([]otaOpenPublication, len(r.open))
+	for i, m := range r.open {
+		out[i] = otaOpenPublication{m}
+	}
+	return out
+}
 
 func (r *otaUnitReceipt) Tenant() string { return r.value.Tenant }
 func (r *otaUnitReceipt) TenantEpoch() string {
@@ -52,7 +69,16 @@ func (r *otaUnitReceipt) Routes() []string {
 func decimal(v uint) string { return strconv.FormatUint(uint64(v), 10) }
 
 func (r *SchemaResolver) OTAFleetUnitClose(ctx context.Context, args otaUnitBinding) (*otaUnitReceipt, error) {
-	return r.otaUnitStep(ctx, args, (*model.Api).CloseReplacedUnit)
+	var open []model.OpenPublication
+	receipt, err := r.otaUnitStep(ctx, args, func(api *model.Api, ctx context.Context, b unitswap.Binding) (receipt unitswap.Receipt, err error) {
+		receipt, open, err = api.CloseReplacedUnit(ctx, b)
+		return receipt, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	receipt.open = open
+	return receipt, nil
 }
 
 func (r *SchemaResolver) OTAFleetUnitRelease(ctx context.Context, args otaUnitBinding) (*otaUnitReceipt, error) {
@@ -79,5 +105,5 @@ func (r *SchemaResolver) otaUnitStep(ctx context.Context, in otaUnitBinding,
 	if err != nil {
 		return nil, err
 	}
-	return &otaUnitReceipt{receipt}, nil
+	return &otaUnitReceipt{value: receipt}, nil
 }

@@ -229,13 +229,13 @@ READERS = [
         ".github/workflows/release.yml",
         ".github/workflows/upgrade-gate.yml",
         ".github/workflows/loadtest-gate.yml",
-        ".github/workflows/bulk-change-nightly.yml",
         "hack/stamped-candidate-rig.sh",
     ], [], "internal/candidateverdict/main_test.go"),
     ("backend/cli", "failedevents", ["backend/services/event-management/graphql/**"], [], "failedevents/*_test.go"),
     ("backend/cli", "intent", ["backend/services/automation/graphql/**"], [], "intent/client_test.go, preview_test.go, read_test.go, watch_test.go, write_test.go: the served automation SDL"),
     ("backend/cli", "sim", ["backend/sims/dc-simulator/sim/handshake.go"], [], "sim/handshake_lockstep_test.go:30"),
     ("backend/cli", "internal/prepr", ["hack/pre-pr.sh"], [], "internal/prepr/main_test.go:25"),
+    ("backend/cli", "releasemanifest/cmd/releasemanifest", ["hack/approved-bridge-release.txt"], [], "releasemanifest/cmd/releasemanifest/main_test.go"),
     # core/test walks every .go file in the repository (logsink, defaultorder, sharedcache, ...).
     ("backend/core", "test", ["**/*.go", "go.work"], [], "test/*_repo_test.go"),
     # The fence's live-suite gate and its no-consumer guard: the CI script and allow-list it
@@ -419,6 +419,7 @@ READERS = [
         "frontend/packages/dashboards/src/types.ts",
         "frontend/testdata/**",
         "backend/cli/sim/*.go",
+        "backend/services/device-management/model/replacement_claims.go",
         "backend/services/event-processing/internal/review/testdata/**",
         "demos/**",
     ], [], "sim/*_test.go"),
