@@ -323,7 +323,7 @@ func TestAStoppedRunRecordsItsEnd(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	h := newRunnerHarness(t, acceptedOperation(), runnerEnrollment(), runnerInstance(nil), func(*runnerHarness, UpgradeOptions) error {
 		cancel()
-		return nil
+		return context.Canceled
 	})
 	if err := h.loop(ctx); err != nil {
 		t.Fatal(err)
