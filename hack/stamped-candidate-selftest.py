@@ -64,12 +64,17 @@ def workflow_controls(tmp):
             "${{ needs.candidate-verdict.outputs.session || needs.guard.outputs.final_session }}")
         assert guard["if"] == "needs.guard.outputs.candidate == 'true' || github.ref_name == 'v2.0.0'"
         assert "candidate-verdict" in jobs[name]["needs"]
-        for tag in (CANDIDATE, "v2.0.0"):
-            shell(action_steps[0]["run"], env=dict(env, GITHUB_REF_NAME=tag, VERDICT_SESSION=f"1234.2 {tag} {sha}"))
-            stale = shell(action_steps[0]["run"], status=1,
-                          env=dict(env, GITHUB_REF_NAME=tag, VERDICT_SESSION=f"1234.1 {tag} {sha}"))
-            assert "Publication verdict is missing or from another release session" in stale.stderr, name
-    print("Publisher controls: attempt 1 refused in attempt 2 for " + ", ".join(PUBLISHERS))
+        # The final keeps one session for every attempt, so its failed jobs can run again.
+        for tag, good, stale in ((CANDIDATE, f"1234.2 {CANDIDATE} {sha}", (f"1234.1 {CANDIDATE} {sha}",)),
+                                 ("v2.0.0", f"1234 v2.0.0 {sha}", (f"1233 v2.0.0 {sha}", f"1234 v2.0.0 {'0' * 40}",
+                                                                 f"1234 {CANDIDATE} {sha}", ""))):
+            shell(action_steps[0]["run"], env=dict(env, GITHUB_REF_NAME=tag, VERDICT_SESSION=good))
+            for session in stale:
+                refused = shell(action_steps[0]["run"], status=1,
+                                env=dict(env, GITHUB_REF_NAME=tag, VERDICT_SESSION=session))
+                assert "Publication verdict is missing or from another release session" in refused.stderr, name
+    print("Publisher controls: a candidate's attempt 1 refused in attempt 2, a final's other run, commit, tag "
+          "and missing session refused, for " + ", ".join(PUBLISHERS))
 
     assert jobs["perf"]["needs"] == "release-tag"
     route = jobs["release-tag"]["steps"][1]["run"]

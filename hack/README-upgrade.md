@@ -213,6 +213,8 @@ are for a run by hand and for that minor.
 The `rc-receipts-*` artifacts contain phase, verdict, tag, commit, run ID and
 run attempt. Receipts are checked by name, SHA, run and attempt.
 Re-run all jobs for a fresh acceptance session after a failure.
+The final `v2.0.0` run is the opposite: use "Re-run failed jobs" there. A full
+rerun would package the charts again, and a published chart is never replaced.
 Reruns reuse the retained chart archives. OCI images and charts are public
 before the drills so the stamped clients can pull them.
 
