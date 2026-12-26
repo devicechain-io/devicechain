@@ -5,6 +5,7 @@ package graphql
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
@@ -117,30 +118,48 @@ func (r *SchemaResolver) ProposeAlarmAction(ctx context.Context, args struct {
 	return &AgentProposalOutcomeResolver{OutcomeView: out.View(), M: *out}, nil
 }
 
-// proposalViewer decides who may read the ledger: a person holding alarm:read sees the tenant's
-// proposals (nil viewer); an agent holding alarm:propose sees only its own client's proposals for
-// the principal it acts for. Anyone else is refused, and so is every scoped caller.
-func proposalViewer(ctx context.Context) (*actiongate.Proposer, error) {
+// proposalViewer decides who may read the ledger, and which kinds: a person sees the kinds whose
+// read authority they hold (nil viewer); an agent holding a proposal authority of this area sees
+// its own client's proposals for the principal it acts for. Anyone else is refused, and so is every
+// scoped caller.
+func proposalViewer(ctx context.Context) (*actiongate.Proposer, []string, error) {
 	claims, ok := auth.ClaimsFromContext(ctx)
 	if !ok {
-		return nil, auth.ErrUnauthenticated
+		return nil, nil, auth.ErrUnauthenticated
 	}
-	if auth.IsAgentOrigin(claims) {
-		p, err := actiongate.AuthorizeProposer(ctx, auth.AlarmPropose)
-		if err != nil {
-			return nil, err
-		}
-		return &p, nil
-	}
+	agent := auth.IsAgentOrigin(claims)
 	// A service token is not agent-origin by the predicate, and no service token may read the
 	// ledger: no service token is allowed on any agent path.
-	if claims.TokenType != auth.TokenTypeAccess {
-		return nil, auth.ErrForbidden
+	if !agent && claims.TokenType != auth.TokenTypeAccess {
+		return nil, nil, auth.ErrForbidden
 	}
-	if err := auth.Authorize(ctx, auth.AlarmRead); err != nil {
-		return nil, err
+	var viewer *actiongate.Proposer
+	var kinds []string
+	var refusal error
+	for _, kind := range actiongate.Kinds {
+		rights, ok := model.ProposalRights[kind]
+		if !ok {
+			continue
+		}
+		var err error
+		if agent {
+			var p actiongate.Proposer
+			if p, err = actiongate.AuthorizeProposer(ctx, rights.Propose); err == nil {
+				viewer = &p
+			}
+		} else {
+			err = auth.Authorize(ctx, rights.Read)
+		}
+		if err == nil {
+			kinds = append(kinds, string(kind))
+		} else if refusal == nil {
+			refusal = err
+		}
 	}
-	return nil, nil
+	if len(kinds) == 0 {
+		return nil, nil, refusal
+	}
+	return viewer, kinds, nil
 }
 
 // AgentProposals pages the ledger.
@@ -152,14 +171,13 @@ func (r *SchemaResolver) AgentProposals(ctx context.Context, args struct {
 		Kind       *string
 	}
 }) (*AgentProposalSearchResultsResolver, error) {
-	viewer, err := proposalViewer(ctx)
+	viewer, kinds, err := proposalViewer(ctx)
 	if err != nil {
 		return nil, err
 	}
 	found, err := r.GetApi(ctx).AgentProposals(ctx, model.AgentProposalSearchCriteria{
 		Pagination: rdb.Pagination{PageNumber: args.Criteria.PageNumber, PageSize: args.Criteria.PageSize},
-		Search: actiongate.Search{State: args.Criteria.State, Kind: args.Criteria.Kind,
-			Kinds: []string{string(actiongate.KindAlarmAck), string(actiongate.KindAlarmClear)}},
+		Search:     actiongate.Search{State: args.Criteria.State, Kind: args.Criteria.Kind, Kinds: kinds},
 	}, viewer)
 	if err != nil {
 		return nil, err
@@ -169,7 +187,7 @@ func (r *SchemaResolver) AgentProposals(ctx context.Context, args struct {
 
 // AgentProposal reads one proposal.
 func (r *SchemaResolver) AgentProposal(ctx context.Context, args struct{ Token string }) (*AgentProposalResolver, error) {
-	viewer, err := proposalViewer(ctx)
+	viewer, kinds, err := proposalViewer(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -177,28 +195,47 @@ func (r *SchemaResolver) AgentProposal(ctx context.Context, args struct{ Token s
 	if err != nil {
 		return nil, err
 	}
+	if !slices.Contains(kinds, p.Kind) {
+		return nil, auth.ErrForbidden
+	}
 	return newProposalResolver(*p), nil
 }
 
-// authorizeDecision is the structural check on a person deciding the proposal token: the raw
+// authorizeDecision is the structural check on a person deciding the proposal token: every raw
 // write its kind needs, from a person's own access token.
 func (r *SchemaResolver) authorizeDecision(ctx context.Context, token string) (actiongate.Approver, error) {
-	// The write a kind needs is the same for every kind this release has; it is asserted before
-	// the proposal is read so that a caller without it learns nothing about the proposal.
-	approver, err := actiongate.AuthorizeApprover(ctx, auth.AlarmWrite)
-	if err != nil {
-		return actiongate.Approver{}, err
+	// One of the writes is asserted before the proposal is read, so that a caller who could decide
+	// nothing learns nothing about it.
+	var approver actiongate.Approver
+	var refusal error
+	allowed := false
+	for _, kind := range actiongate.Kinds {
+		rights, ok := model.ProposalRights[kind]
+		if !ok || allowed {
+			continue
+		}
+		a, err := actiongate.AuthorizeApprover(ctx, rights.Write[0])
+		if err == nil {
+			approver, allowed = a, true
+		} else if refusal == nil {
+			refusal = err
+		}
+	}
+	if !allowed {
+		return actiongate.Approver{}, refusal
 	}
 	p, err := r.GetApi(ctx).AgentProposalByToken(ctx, token, nil)
 	if err != nil {
 		return actiongate.Approver{}, err
 	}
-	w, ok := model.ProposalWriteAuthority(p.Kind)
+	rights, ok := model.ProposalRights[actiongate.Kind(p.Kind)]
 	if !ok {
 		return actiongate.Approver{}, auth.ErrForbidden
 	}
-	if err := auth.Authorize(ctx, w); err != nil {
-		return actiongate.Approver{}, err
+	for _, w := range rights.Write {
+		if err := auth.Authorize(ctx, w); err != nil {
+			return actiongate.Approver{}, err
+		}
 	}
 	return approver, nil
 }
