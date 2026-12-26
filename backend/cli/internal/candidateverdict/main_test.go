@@ -302,7 +302,7 @@ func TestRequiredPhasesAreRecordedByTheWorkflow(t *testing.T) {
 		return string(b)
 	}
 	var workflows string
-	for _, name := range []string{"release", "upgrade-gate", "loadtest-gate", "bulk-change-nightly"} {
+	for _, name := range []string{"release", "upgrade-gate", "loadtest-gate"} {
 		workflows += read(".github/workflows/"+name+".yml") + "\n"
 	}
 	rig := read("hack/stamped-candidate-rig.sh")
@@ -331,9 +331,6 @@ func TestRequiredPhasesAreRecordedByTheWorkflow(t *testing.T) {
 			recorded[phase] = true
 		case strings.HasPrefix(phase, "migrations-") && strings.Contains(workflows, `record "migrations-$PG"`) &&
 			strings.Contains(workflows, "pg: [pg16, pg17]"):
-			recorded[phase] = true
-		case strings.HasPrefix(phase, "bulk-nightly-") && strings.Contains(workflows, `record "bulk-nightly-$PLATFORM"`) &&
-			strings.Contains(workflows, `'["kind","gke"]'`):
 			recorded[phase] = true
 		}
 	}

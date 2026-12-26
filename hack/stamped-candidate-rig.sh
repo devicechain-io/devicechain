@@ -11,6 +11,10 @@ export DC_RIG_STAMPED_TAG="${GITHUB_REF_NAME:?}" DC_RIG_STAMPED_CLI="${DC_TARGET
 clusters="$(kind get clusters)"
 [[ -z "$clusters" ]] || { echo "Candidate rig requires a clean kind runner" >&2; exit 1; }
 
+harborpulse() {
+  DC_HPRIG_VERSION="$DC_RIG_STAMPED_TAG" DC_HPRIG_PART="$1" DC_HPRIG_CONTROLS=all DC_HPRIG_BATCH=4 bash hack/harborpulse-rig.sh all
+}
+
 case "$phase" in
   v117-refusal)
     DC_UPGRADE_IMAGES=pull DC_UPGRADE_TAG="$DC_RIG_STAMPED_TAG" \
@@ -57,9 +61,9 @@ case "$phase" in
   intent) DC_INTENT_RIG_REQUIRE_ALL=1 bash hack/intent-rig.sh stamped-lifecycle ;;
   dr) DC_VERSION="$DC_RIG_STAMPED_TAG" bash hack/dr-rig.sh all ;;
   dr-automation) DC_VERSION="$DC_RIG_STAMPED_TAG" DC_DRRIG_AREAS=automation bash hack/dr-rig.sh all ;;
-  harborpulse)
-    DC_HPRIG_VERSION="$DC_RIG_STAMPED_TAG" DC_HPRIG_CONTROLS=all DC_HPRIG_BATCH=4 bash hack/harborpulse-rig.sh all
-    ;;
+  # Twelve batches on one runner come close to the six hours GitHub allows a job.
+  harborpulse) harborpulse 1/2 ;;
+  harborpulse-2) harborpulse 2/2 ;;
   provider-console)
     exec bash hack/stamped-candidate.sh provider-console
     ;;

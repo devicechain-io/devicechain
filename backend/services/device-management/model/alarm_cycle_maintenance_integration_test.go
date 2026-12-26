@@ -609,7 +609,9 @@ func TestAlarmCyclesForeignKeyYieldsToPurge(t *testing.T) {
 // A fresh install starts with empty tables and no statistics, and a session keeps the plans it
 // made then. Each transition must still read a few index entries, not every row of the tenant.
 func TestAlarmCyclesTransitionReadsAreBoundedWithoutStatistics(t *testing.T) {
-	const alarms, sample, entryBound, pageBound = 5000, 50, 10, 60
+	// The fault is a lookup that reads all 5000 rows for each alarm. A snapshot held elsewhere in the
+	// database keeps dead index entries readable, which takes the most from 9 to 15 entries per alarm.
+	const alarms, sample, entryBound, pageBound = 5000, 50, 40, 60
 	api := NewApi(postgresRdbManagerWithMigrations(t, fmt.Sprintf("dccold%d", time.Now().UnixNano()), schema.Migrations))
 	sys := core.WithSystemContext(t.Context())
 	db := api.RDB.Database.WithContext(sys)
