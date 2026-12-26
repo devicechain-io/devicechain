@@ -118,6 +118,9 @@ type Api struct {
 	// ShareLinks enables public dashboard share links for the tenants it names. Nil
 	// leaves them off for every tenant, which is the default.
 	ShareLinks *ShareLinkPolicy
+	// NoteDevices names the device a note is about. Nil refuses notes about a device
+	// (ErrNoteDevicesUnverifiable); notes about the whole dashboard need no lookup.
+	NoteDevices DeviceIdentifier
 	// noteLimit is a test seam; zero uses the fixed production cap.
 	noteLimit int64
 }

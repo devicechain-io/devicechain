@@ -24,15 +24,15 @@ func TestPostgresNoteCapHoldsUnderConcurrentWriters(t *testing.T) {
 	api.noteLimit = 3
 	noteBoard(t, api, "d1")
 	at := "2027-01-01T00:00:00Z"
-	addNote(t, api, "d1", "a", at, "")
-	addNote(t, api, "d1", "b", at, "")
+	addNote(t, api, "d1", "a", at, "", "")
+	addNote(t, api, "d1", "b", at, "", "")
 	var wg sync.WaitGroup
 	results := make(chan error, 8)
 	start := make(chan struct{})
 	for range 8 {
 		wg.Go(func() {
 			<-start
-			_, err := api.CreateDashboardNote(noteCtx("ana"), noteRequest("d1", "c", at, ""))
+			_, err := api.CreateDashboardNote(noteCtx("ana"), noteRequest("d1", "c", at, "", ""))
 			results <- err
 		})
 	}
@@ -55,7 +55,7 @@ func TestPostgresNoteCapHoldsUnderConcurrentWriters(t *testing.T) {
 func TestPostgresNotesCascadeAndAreChecked(t *testing.T) {
 	api := pgApi(t)
 	noteBoard(t, api, "d1")
-	n := addNote(t, api, "d1", "a", "2027-01-01T00:00:00Z", "2027-01-01T01:00:00Z")
+	n := addNote(t, api, "d1", "a", "2027-01-01T00:00:00Z", "2027-01-01T01:00:00Z", "")
 	sys := api.RDB.Database.WithContext(core.WithSystemContext(context.Background()))
 	require.Error(t, sys.Exec(`UPDATE "dashboard-management".dashboard_notes SET device_token = 'p' WHERE id = ?`, n.ID).Error)
 	require.Error(t, sys.Exec(`UPDATE "dashboard-management".dashboard_notes SET ends_at = starts_at WHERE id = ?`, n.ID).Error)
@@ -68,12 +68,12 @@ func TestPostgresNotesCascadeAndAreChecked(t *testing.T) {
 // A member limited to a customer reads notes through the dashboard's share, on the real server.
 func TestPostgresScopedNoteReads(t *testing.T) {
 	api := pgApi(t)
+	api.NoteDevices = deviceIDs{"pump-1": 7}
 	pgDashboard(t, api, "d-acme", "customer:acme")
 	pgDashboard(t, api, "d-globex", "customer:globex")
 	for _, board := range []string{"d-acme", "d-globex"} {
-		addNote(t, api, board, "whole board", "2027-01-01T00:00:00Z", "")
-		n := addNote(t, api, board, "one device", "2027-01-01T00:00:00Z", "")
-		require.NoError(t, api.RDB.DB(noteCtx("ana")).Model(n).Updates(map[string]any{"device_token": "pump-1", "device_id": 7}).Error)
+		addNote(t, api, board, "whole board", "2027-01-01T00:00:00Z", "", "")
+		addNote(t, api, board, "one device", "2027-01-01T00:00:00Z", "", "pump-1")
 	}
 	found, err := api.DashboardNotes(pgMember("customer:acme"), DashboardNoteSearchCriteria{DashboardToken: "d-acme"})
 	require.NoError(t, err)

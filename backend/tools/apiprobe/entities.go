@@ -1498,9 +1498,10 @@ var entities = []entity{
 
 	{
 		// Depends on: dashboard. The read's criteria are a literal (see ReadVars), so the
-		// dashboard goes by its literal token there.
+		// dashboard goes by its literal token there. The note names no device, so the row stands
+		// on its dashboard alone.
 		//
-		// canDelete is the caller's, not the row's, so it is not selected.
+		// canEdit and canDelete are the caller's, not the row's, so they are not selected.
 		// A release from before notes skips the row by its mutation's name; it is a leaf.
 		Name:      "dashboard-note",
 		Area:      "dashboard-management",
@@ -1511,7 +1512,7 @@ var entities = []entity{
 		ReadVars:  map[string]any{"pageNumber": 1, "pageSize": 10, "dashboardToken": "apiprobe-dashboard"},
 		MatchBy:   "id",
 		TokenFrom: func(s *state) string { return s.tok("dashboard-note") },
-		Fields:    "id text startsAt endsAt author",
+		Fields:    "id text startsAt endsAt deviceToken author",
 		Vars: func(s *state) map[string]any {
 			return map[string]any{"req": map[string]any{
 				"dashboardToken": s.tok("dashboard"),

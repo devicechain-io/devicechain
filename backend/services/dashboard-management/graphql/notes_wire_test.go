@@ -13,7 +13,16 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	core "github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
+
+// noteDevices is a device-management in which each named token is a device with the given id.
+type noteDevices map[string]int64
+
+func (d noteDevices) DeviceID(_ context.Context, _, token string) (int64, bool, error) {
+	id, ok := d[token]
+	return id, ok, nil
+}
 
 // person is a member of the whole tenant with a sign-in name.
 func (f *shareFixture) person(email string, authorities ...auth.Authority) context.Context {
@@ -26,20 +35,21 @@ func (f *shareFixture) person(email string, authorities ...auth.Authority) conte
 // note writes a note as an operator, about device unless it is "".
 func (f *shareFixture) note(t *testing.T, dashboard, text, device string) string {
 	t.Helper()
+	f.api.NoteDevices = noteDevices{"pump-1": 7, "pump-2": 8}
 	req := &model.DashboardNoteCreateRequest{DashboardToken: dashboard, StartsAt: "2027-01-01T00:00:00Z", Text: text}
+	if device != "" {
+		req.DeviceToken = &device
+	}
 	n, err := f.api.CreateDashboardNote(f.person("op@acme.invalid", auth.AlarmWrite), req)
 	require.NoError(t, err)
-	if device != "" {
-		require.NoError(t, f.api.RDB.DB(f.author("acme-tenant")).Model(n).Updates(map[string]any{"device_token": device, "device_id": 7}).Error)
-	}
 	return n.ID
 }
 
 type noteRow struct {
-	Id, Text, StartsAt string
-	EndsAt             *string
-	Author             *string
-	CanDelete          bool
+	Id, Text, StartsAt  string
+	EndsAt              *string
+	DeviceToken, Author *string
+	CanEdit, CanDelete  bool
 }
 
 type notesAnswer struct {
@@ -51,7 +61,7 @@ type notesAnswer struct {
 func readNotes(t *testing.T, ctx context.Context, args string) *notesAnswer {
 	t.Helper()
 	res := exec(ctx, `{ dashboardNotes(criteria: {pageNumber: 1, pageSize: 50, `+args+`}) { canCreate pagination { totalRecords } results {
-		id text startsAt endsAt author canDelete } } }`, nil)
+		id text startsAt endsAt deviceToken author canEdit canDelete } } }`, nil)
 	require.Empty(t, res.Errors)
 	var out struct{ DashboardNotes *notesAnswer }
 	require.NoError(t, json.Unmarshal(res.Data, &out))
@@ -71,7 +81,7 @@ func texts(a *notesAnswer) []string {
 func TestWhoMayWriteNotes(t *testing.T) {
 	f := newShareFixture(t)
 	f.dashboard(t, "acme-tenant", "d1", true, "acme")
-	const create = `mutation { createDashboardNote(request: {dashboardToken: "d1", startsAt: "2027-01-01T00:00:00Z", text: "x"}) { canDelete } }`
+	const create = `mutation { createDashboardNote(request: {dashboardToken: "d1", startsAt: "2027-01-01T00:00:00Z", text: "x"}) { canEdit canDelete } }`
 	agent := f.person("op@acme.invalid", auth.AlarmWrite)
 	claims, _ := auth.ClaimsFromContext(agent)
 	claims.ClientId = "assistant"
@@ -100,43 +110,47 @@ func TestWhoMayWriteNotes(t *testing.T) {
 	}
 }
 
-// A person deletes only their own note, and a manager anybody's.
-func TestNotesAreDeletedByTheirAuthorOrAManager(t *testing.T) {
+// A person edits only their own note; a manager deletes anybody's but edits none but their own.
+func TestNotesAreEditedByTheirAuthorAndDeletedByAManager(t *testing.T) {
 	f := newShareFixture(t)
 	f.dashboard(t, "acme-tenant", "d1", true, "acme")
 	id := f.note(t, "d1", "pump replaced", "")
 	author, other := f.person("op@acme.invalid", auth.AlarmWrite), f.person("op2@acme.invalid", auth.AlarmWrite)
 	manager := f.person("boss@acme.invalid", auth.DashboardWrite)
-	may := func(ctx context.Context) bool { return readNotes(t, ctx, `dashboardToken: "d1"`).Results[0].CanDelete }
-	remove := func(ctx context.Context, id string) (bool, error) {
-		res := exec(ctx, `mutation($id: ID!) { deleteDashboardNote(id: $id) }`, map[string]any{"id": id})
-		if len(res.Errors) > 0 {
-			return false, res.Errors[0].ResolverError
+	update := func(ctx context.Context) error {
+		res := exec(ctx, `mutation($id: ID!) { updateDashboardNote(id: $id, request: {text: "changed"}) { text } }`, map[string]any{"id": id})
+		if len(res.Errors) == 0 {
+			return nil
 		}
-		var out struct{ DeleteDashboardNote bool }
-		require.NoError(t, json.Unmarshal(res.Data, &out))
-		return out.DeleteDashboardNote, nil
+		return res.Errors[0].ResolverError
 	}
-	require.True(t, may(author))
-	require.False(t, may(other))
-	require.True(t, may(manager))
+	require.ErrorIs(t, update(other), auth.ErrForbidden)
+	require.ErrorIs(t, update(manager), auth.ErrForbidden)
+	require.Equal(t, []string{"pump replaced"}, texts(readNotes(t, author, `dashboardToken: "d1"`)))
+	require.NoError(t, update(author))
 
-	_, err := remove(other, id)
+	rights := func(ctx context.Context) [2]bool {
+		r := readNotes(t, ctx, `dashboardToken: "d1"`).Results[0]
+		require.Equal(t, "changed", r.Text)
+		return [2]bool{r.CanEdit, r.CanDelete}
+	}
+	require.Equal(t, [2]bool{true, true}, rights(author))
+	require.Equal(t, [2]bool{false, false}, rights(other))
+	require.Equal(t, [2]bool{false, true}, rights(manager))
+
+	_, err := f.api.DeleteDashboardNote(other, id)
 	require.ErrorIs(t, err, auth.ErrForbidden)
 	require.Len(t, readNotes(t, author, `dashboardToken: "d1"`).Results, 1)
-	for _, ctx := range []context.Context{manager, author} {
-		deleted, err := remove(ctx, id)
-		require.NoError(t, err)
-		require.True(t, deleted)
-		deleted, err = remove(ctx, id)
-		require.NoError(t, err)
-		require.False(t, deleted, "there is no such note any more")
-		id = f.note(t, "d1", "pump replaced", "")
-	}
+	deleted, err := f.api.DeleteDashboardNote(manager, id)
+	require.NoError(t, err)
+	require.True(t, deleted)
+	deleted, err = f.api.DeleteDashboardNote(author, id)
+	require.NoError(t, err)
+	require.False(t, deleted)
 }
 
 // A member limited to a customer reads the notes about a whole dashboard shared with it, without
-// the author's name, and never one that names a device. A
+// the author's name, and never one that names a device, asked for by that device or not. A
 // dashboard outside its scope, and one that was never published, answer null.
 func TestALimitedMemberReadsOnlyNotesAboutTheWholeDashboard(t *testing.T) {
 	f := newShareFixture(t)
@@ -153,23 +167,27 @@ func TestALimitedMemberReadsOnlyNotesAboutTheWholeDashboard(t *testing.T) {
 	require.Equal(t, "op@acme.invalid", *readNotes(t, operator, `dashboardToken: "d1"`).Results[0].Author)
 
 	member := f.member("customer:acme")
-	got := readNotes(t, member, `dashboardToken: "d1"`)
-	require.Equal(t, []string{"heat wave"}, texts(got))
-	require.Equal(t, 1, got.Pagination.TotalRecords, "the count must not tell of a hidden note")
-	require.Nil(t, got.Results[0].Author)
-	require.False(t, got.CanCreate || got.Results[0].CanDelete)
+	for _, args := range []string{`dashboardToken: "d1"`, `dashboardToken: "d1", deviceToken: "pump-2"`} {
+		got := readNotes(t, member, args)
+		require.Equal(t, []string{"heat wave"}, texts(got), args)
+		require.Equal(t, 1, got.Pagination.TotalRecords, "the count must not tell of a hidden note")
+		require.Nil(t, got.Results[0].Author)
+		require.False(t, got.CanCreate || got.Results[0].CanEdit || got.Results[0].CanDelete)
+	}
 	require.Nil(t, readNotes(t, member, `dashboardToken: "d-globex"`))
 	require.Nil(t, readNotes(t, member, `dashboardToken: "d-draft"`))
 	require.Nil(t, readNotes(t, member, `dashboardToken: "nothing"`))
 }
 
-// Another tenant's person neither reads nor deletes a note, by its id or its dashboard.
+// Another tenant's person neither reads, changes nor deletes a note, by its id or its dashboard.
 func TestNotesStayInTheirTenant(t *testing.T) {
 	f := newShareFixture(t)
 	f.dashboard(t, "acme-tenant", "d1", true)
 	id := f.note(t, "d1", "pump replaced", "")
 	stranger := core.WithTenant(f.person("op@acme.invalid", auth.DashboardWrite), "other-tenant")
 	require.Nil(t, readNotes(t, stranger, `dashboardToken: "d1"`))
+	_, err := f.api.UpdateDashboardNote(stranger, id, &model.DashboardNoteUpdateRequest{})
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	deleted, err := f.api.DeleteDashboardNote(stranger, id)
 	require.NoError(t, err)
 	require.False(t, deleted)

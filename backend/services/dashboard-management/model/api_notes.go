@@ -5,6 +5,8 @@ package model
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-microservice/limit"
 	"github.com/google/uuid"
@@ -38,6 +41,17 @@ func (*noteLimitError) Extensions() map[string]any {
 	return map[string]any{"code": "DASHBOARD_NOTE_LIMIT"}
 }
 
+// ErrNoteDevicesUnverifiable refuses a note about a device, and a read for one, when
+// device-management cannot be asked which device the token names.
+var ErrNoteDevicesUnverifiable = errors.New("notes about a device are not available: devices cannot be looked up, " +
+	"because the device-management endpoint or service secret is not configured")
+
+// DeviceIdentifier asks device-management which device a token names now. found is false when it
+// names none; an error means the answer could not be obtained.
+type DeviceIdentifier interface {
+	DeviceID(ctx context.Context, tenant, token string) (id int64, found bool, err error)
+}
+
 func invalidNote(format string, args ...any) error {
 	return integrity.NewRefusal(integrity.ClassInvalid, fmt.Sprintf(format, args...))
 }
@@ -50,9 +64,8 @@ type NoteRights struct {
 	Manager bool
 }
 
-func (r NoteRights) CanDelete(n *DashboardNote) bool {
-	return r.Manager || (r.Author != "" && n.Author == r.Author)
-}
+func (r NoteRights) CanEdit(n *DashboardNote) bool   { return r.Author != "" && n.Author == r.Author }
+func (r NoteRights) CanDelete(n *DashboardNote) bool { return r.Manager || r.CanEdit(n) }
 
 // NoteRightsOf decides who writes notes: a signed-in person of the whole tenant who can read
 // dashboards and holds dashboard:write or alarm:write, the authority of the people who work with
@@ -132,6 +145,21 @@ func (api *Api) noteDashboard(ctx context.Context, token string) (uint, error) {
 	return dash.ID, nil
 }
 
+func (api *Api) noteDevice(ctx context.Context, token string) (int64, bool, error) {
+	if api.NoteDevices == nil {
+		return 0, false, ErrNoteDevicesUnverifiable
+	}
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok {
+		return 0, false, core.ErrNoTenant
+	}
+	id, found, err := api.NoteDevices.DeviceID(ctx, tenant, token)
+	if err != nil {
+		return 0, false, fmt.Errorf("the device could not be checked: %w", err)
+	}
+	return id, found, nil
+}
+
 // CreateDashboardNote pins a note to a time on the dashboard's charts.
 func (api *Api) CreateDashboardNote(ctx context.Context, request *DashboardNoteCreateRequest) (*DashboardNote, error) {
 	rights, err := NoteRightsOf(ctx)
@@ -161,9 +189,20 @@ func (api *Api) CreateDashboardNote(ctx context.Context, request *DashboardNoteC
 	if note.DashboardID, err = api.noteDashboard(ctx, request.DashboardToken); err != nil {
 		return nil, err
 	}
+	if request.DeviceToken != nil {
+		id, found, err := api.noteDevice(ctx, *request.DeviceToken)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, fmt.Errorf("%w: device %q does not exist", gorm.ErrRecordNotFound, *request.DeviceToken)
+		}
+		note.DeviceToken, note.DeviceID = request.DeviceToken, &id
+	}
 
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		// The dashboard row serializes writers for the count, and holds off a delete.
+		// The dashboard row serializes writers for the count, and holds off a delete. By id: the
+		// token may name another dashboard since the device was looked up.
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
 			Where("id = ?", note.DashboardID).First(&Dashboard{}).Error; err != nil {
 			return err
@@ -188,6 +227,77 @@ func (api *Api) noteCap() int64 {
 		return api.noteLimit
 	}
 	return maxNotesPerDashboard
+}
+
+// UpdateDashboardNote changes the caller's own note. Another person's note is refused, for a
+// dashboard manager too: the text stands under its author's name.
+func (api *Api) UpdateDashboardNote(ctx context.Context, id string, request *DashboardNoteUpdateRequest) (*DashboardNote, error) {
+	rights, err := NoteRightsOf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := api.refuseDeletedTenant(ctx); err != nil {
+		return nil, err
+	}
+	var note DashboardNote
+	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).First(&note).Error; err != nil {
+			return err
+		}
+		if !rights.CanEdit(&note) {
+			return auth.ErrForbidden
+		}
+		changes, err := request.changes(&note)
+		if err != nil || len(changes) == 0 {
+			return err
+		}
+		return tx.Model(&note).Where("author = ?", rights.Author).Updates(changes).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &note, nil
+}
+
+// changes folds the request onto the stored note and returns the columns it names.
+func (r *DashboardNoteUpdateRequest) changes(note *DashboardNote) (map[string]any, error) {
+	changes := map[string]any{}
+	start, end := note.StartsAt, note.EndsAt
+	if r.Text.Set {
+		raw, err := r.Text.ApplyToRequired("text", note.Body)
+		if err != nil {
+			return nil, err
+		}
+		if changes["body"], err = noteText(raw); err != nil {
+			return nil, err
+		}
+	}
+	if r.StartsAt.Set {
+		raw, err := r.StartsAt.ApplyToRequired("startsAt", "")
+		if err != nil {
+			return nil, err
+		}
+		if start, err = noteTime("startsAt", raw); err != nil {
+			return nil, err
+		}
+		changes["starts_at"] = start
+	}
+	if r.EndsAt.Set {
+		end = nil
+		if r.EndsAt.Value != nil {
+			at, err := noteTime("endsAt", *r.EndsAt.Value)
+			if err != nil {
+				return nil, err
+			}
+			end = &at
+		}
+		stored := sql.NullTime{}
+		if end != nil {
+			stored = sql.NullTime{Time: *end, Valid: true}
+		}
+		changes["ends_at"] = stored
+	}
+	return changes, checkNoteRange(start, end)
 }
 
 // DeleteDashboardNote deletes the caller's own note, or anybody's for a dashboard manager. It
@@ -241,12 +351,21 @@ func (api *Api) DashboardNotes(ctx context.Context, search DashboardNoteSearchCr
 		return nil, err
 	}
 	_, scoped := auth.ScopeFromContext(ctx)
+	deviceID := int64(0)
+	if !scoped && search.DeviceToken != nil {
+		if deviceID, err = api.notedDevice(ctx, dashboardID, *search.DeviceToken); err != nil {
+			return nil, err
+		}
+	}
 
 	out := &DashboardNoteSearchResults{Results: make([]DashboardNote, 0)}
 	out.Pagination, err = api.RDB.FindPage(ctx, &DashboardNote{}, func(q *gorm.DB) *gorm.DB {
 		q = q.Where("dashboard_id = ?", dashboardID)
-		if scoped {
+		switch {
+		case scoped || (search.DeviceToken != nil && deviceID == 0):
 			q = q.Where("device_id IS NULL")
+		case search.DeviceToken != nil:
+			q = q.Where("(device_id IS NULL OR device_id = ?)", deviceID)
 		}
 		if from != nil {
 			q = q.Where("COALESCE(ends_at, starts_at) >= ?", *from)
@@ -260,4 +379,19 @@ func (api *Api) DashboardNotes(ctx context.Context, search DashboardNoteSearchCr
 		return nil, err
 	}
 	return out, nil
+}
+
+// notedDevice is the id of the device the token names now, or 0 when it names none. A dashboard
+// without a note about any device needs no lookup, so its charts never depend on one.
+func (api *Api) notedDevice(ctx context.Context, dashboardID uint, token string) (int64, error) {
+	var about int64
+	if err := api.RDB.DB(ctx).Model(&DashboardNote{}).
+		Where("dashboard_id = ? AND device_id IS NOT NULL", dashboardID).Count(&about).Error; err != nil {
+		return 0, err
+	}
+	if about == 0 {
+		return 0, nil
+	}
+	id, _, err := api.noteDevice(ctx, token)
+	return id, err
 }
