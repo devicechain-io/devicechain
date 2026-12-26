@@ -113,7 +113,7 @@ export function Changes() {
         <h1 className="wrap-anywhere">{t('changes.title', { name: instance.binding.instanceName })}</h1>
         <Snapshot asOf={asOf} every={busy ? 5_000 : undefined} />
       </div>
-      <Link className="link text-sm" to="..">{t('changes.back')}</Link>
+      <Link className="link block w-fit text-sm" to="..">{t('changes.back')}</Link>
       <Management />
       {!operations && <p className="text-sm text-muted-foreground">{t('changes.off')}</p>}
       {preflight && management.state === 'managed' && !busy && <RequestForm preflight={preflight} />}
