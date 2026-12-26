@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -443,6 +444,36 @@ func TestFleetCommandsThresholdHoldsBackRecovery(t *testing.T) {
 	require.Equal(t, FleetDispatchPaused, paused.Dispatch)
 	require.Equal(t, FleetPauseFailureThreshold, paused.PauseReason)
 	require.NoError(t, driveCommands(t, api, ctx, op))
+	require.Empty(t, owner.sent)
+}
+
+// A refusal found by recovery counts at once: the lines recovered after it in the same pass are not sent.
+func TestFleetCommandsRecoveredRefusalHoldsBackTheNextSend(t *testing.T) {
+	api, ctx, owner := commandFixture(t)
+	req, limit := commandRequest("d1", "d2"), int32(1)
+	req.Safety.FailureThreshold = &limit
+	op, err := api.CreateFleetOperation(ctx, req, alice.Name)
+	require.NoError(t, err)
+	op, err = api.StartFleetOperation(ctx, op.Token, op.ContractDigest, alice)
+	require.NoError(t, err)
+	owner.down = true
+	require.Error(t, driveCommands(t, api, ctx, op))
+	lines := commandLines(t, api, ctx, op)
+	require.Equal(t, fleetOTAPending, lines[0].Posting)
+	require.Equal(t, fleetOTAPending, lines[1].Posting)
+	owner.down, owner.asked = false, nil
+	owner.decided[strconv.FormatUint(uint64(lines[0].ID), 10)] = fleetCommandDecision{RefusalCode: "DEVICE_HELD", RefusalDetail: "held"}
+
+	require.NoError(t, driveCommands(t, api, ctx, op))
+	require.Equal(t, []string{"LOOKUP", "LOOKUP"}, owner.asked)
+	lines = commandLines(t, api, ctx, op)
+	require.Equal(t, FleetPostingRefused, lines[0].Posting)
+	require.Equal(t, fleetOTAPending, lines[1].Posting)
+
+	require.NoError(t, driveCommands(t, api, ctx, op))
+	paused := reloadCommands(t, api, ctx, op)
+	require.Equal(t, FleetDispatchPaused, paused.Dispatch)
+	require.Equal(t, FleetPauseFailureThreshold, paused.PauseReason)
 	require.Empty(t, owner.sent)
 }
 

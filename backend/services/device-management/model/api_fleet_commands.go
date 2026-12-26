@@ -242,6 +242,9 @@ func (api *Api) authorizeFleetSend(ctx context.Context, op *FleetOperation, line
 			op.ID, FleetDispatchRunning, lease.Epoch, lease.Grantee).Find(&current).Error; err != nil || len(current) == 0 {
 			return err
 		}
+		if reason, err := fleetThresholdReached(tx, op); err != nil || reason != "" {
+			return err // the driver pauses the change
+		}
 		now, err := fleetDBNow(tx)
 		if err != nil || !now.Before(line.PostedAt.Time.Add(fleetOTAUnreadableAfter)) {
 			return err
