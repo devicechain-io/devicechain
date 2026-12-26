@@ -79,6 +79,18 @@ async function readPeriod(
   return { ...period, read };
 }
 
+// The display names of the device's metrics. The chart never waits for them: it draws keys until
+// they arrive, and keeps the keys if they do not.
+export function useMetricNames(hub: WidgetDataSource, deviceToken: string): ReadonlyMap<string, string> | undefined {
+  const [got, setGot] = useState<{ hub: WidgetDataSource; deviceToken: string; names: ReadonlyMap<string, string> }>();
+  useEffect(() => {
+    let live = true;
+    void hub.metricNamesForDevice?.(deviceToken).then((names) => live && setGot({ hub, deviceToken, names }), () => undefined);
+    return () => { live = false; };
+  }, [hub, deviceToken]);
+  return got?.hub === hub && got.deviceToken === deviceToken ? got.names : undefined;
+}
+
 // Read both windows from the same clock snapshot, and publish the pair together. An old
 // selector, span or pause must never supply a baseline for the newly selected window.
 export function useChartPeriods(

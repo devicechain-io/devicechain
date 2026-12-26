@@ -27,7 +27,7 @@ export type TierScalar = {
   key: string;
   // The smallest legal value. Omitted means 1: every ceiling but one refuses 0, because 0
   // would admit nothing. calculatedMetricsPerProfile is that one: 0 is how a tier says
-  // calculated metrics are off, and it is the platform default too. integrationsPerTenant
+  // calculated metrics are off; the platform default is 8. integrationsPerTenant
   // also takes 0 (a tier that holds no integrations), though its platform default is 5.
   min?: number;
   max: number;

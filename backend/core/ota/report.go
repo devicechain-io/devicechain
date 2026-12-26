@@ -95,7 +95,7 @@ var reportShape = shape{
 		"backlogEvents": nil, "backlogBytes": nil, "droppedEvents": nil, "commandsEnabled": nil, "waitingCommands": nil,
 		"storeId": nil, "connected": nil},
 	// The assignment and download kinds (assignment.go) share the envelope too.
-	"url": nil, "expiresAt": nil, "trust": nil,
+	"url": nil, "expiresAt": nil, "trust": nil, "opensAt": nil, "closesAt": nil, "syncId": nil,
 	"signature": nil, "keyId": nil, "algorithm": nil,
 	"artifact": {"version": nil, "digest": nil, "size": nil, "requiresReboot": nil},
 }

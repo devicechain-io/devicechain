@@ -64,6 +64,12 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "listEdgeAgents",
 		Why:    "An older pod refuses the whole document because it does not serve edgeAgents. listEdgeAgents recognises that refusal and answers null, and the page says the platform is still being upgraded and asks again every 30 seconds.",
 	},
+	"frontend/apps/console/src/gql/update-management/graphql.ts#CreateUpdateRollout": {
+		Probe:          "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol:         "createRollout",
+		Why:            rolloutInputSkew,
+		OnlyInputField: "UpdateRolloutCohortInput.groupToken",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceReplacementOperation": {
 		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
 		Symbol: "getDeviceReplacementOperation",
@@ -241,6 +247,8 @@ func undefinedInputFields(fields string) []string {
 }
 
 const otaAssignSkew = "The console's only caller (routes/bulk-changes/StartChange.tsx) builds config.set requests and never sends otaAssign, so its request also works on older device-management pods. The document shares the request input type the new field was added to, which is all the gate sees."
+
+const rolloutInputSkew = "A rollout request without the new input fields also works on older update-management pods. One that carries them is refused there as a whole, so no rollout is created without what it asked for."
 
 const esimFilterSkew = "The shipped caller builds criteria without the new eSIM filters, so its request also works on older device-management pods."
 
