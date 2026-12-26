@@ -71,6 +71,8 @@ var numericLabelExemptions = map[string]string{
 	"IntentJournalEvent.version":                    "Published version identifier.",
 	"IntentActivationPreview.version":               "Published version identifier.",
 	"IntentActivationPreview.requiredApprovals":     "Human approval quorum.",
+	"IntentReviewWaiting.requiredApprovals":         "Human approval quorum.",
+	"IntentReviewWaiting.cohortSize":                "Members of the pinned cohort a person reviews, not a live count.",
 	"IntentActivationPreview.maxDevicesPerWave":     "Reviewed wave size ceiling.",
 	"IntentActivationPreview.maxOpenWaves":          "Reviewed concurrency ceiling.",
 	"IntentActivationPreview.maxWavesPerHour":       "Reviewed wave start rate ceiling.",

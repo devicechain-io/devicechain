@@ -612,6 +612,26 @@ type IntentPriorApproval {
   reviewers: [String!]!
 }
 
+"""Preview. Intent reviews that wait for the caller's own vote."""
+type IntentApprovalsWaiting {
+  """The open reviews the caller may vote in, soonest deadline first."""
+  reviews: [IntentReviewWaiting!]!
+  """True when the tenant holds more stored reviews than one read looks at, so more may wait."""
+  limited: Boolean!
+}
+
+"""Preview. One open review. Read previewIntentActivation with the approval's version and digest for its evidence."""
+type IntentReviewWaiting {
+  """The intent's token."""
+  token: String!
+  """Members of the pinned shadow cohort."""
+  cohortSize: Int!
+  """Distinct qualified reviewers required for this cohort."""
+  requiredApprovals: Int!
+  """The review receipt, with the version, digest and round to vote with."""
+  approval: IntentApproval!
+}
+
 """(Preview: may change in a minor release.) The kind of action an agent proposal asks for."""
 enum AgentProposalKind {
     """(Preview: may change in a minor release.) Create one intent and publish it. A published intent only observes."""
@@ -794,6 +814,12 @@ type AgentProposalSearchResults {
 }
 
 type Query {
+  """
+  Preview. Lists the intent reviews that wait for the caller's own vote. Leaves out reviews the caller may not vote in:
+  as requester, owner, publisher or draft author, or after voting in the current round. Empty while the tenant's opt-in is off.
+  Requires a person with tenant-wide intent:read, device:read, device:write and fleet:operate.
+  """
+  intentApprovalsWaiting: IntentApprovalsWaiting!
   """
   (Preview: may change in a minor release.) The intents AI agents have proposed, newest first. A person needs
   intent:read; an AI agent's token (one holding intent:propose) sees only its own client's
