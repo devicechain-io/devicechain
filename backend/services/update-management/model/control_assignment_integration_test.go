@@ -201,7 +201,7 @@ func TestClaimsV20OTAAssignmentBootPostgres(t *testing.T) {
 
 type assignmentPublisher func(context.Context, string, []byte) error
 
-func (f assignmentPublisher) PublishDesired(ctx context.Context, device string, body []byte) error {
+func (f assignmentPublisher) PublishDesired(ctx context.Context, device string, body []byte, _ func() error) error {
 	return f(ctx, device, body)
 }
 
@@ -235,7 +235,7 @@ func TestClaimsV20OTAAssignmentWorkPostgres(t *testing.T) {
 				if outcome == "settlement failed" {
 					defer cancel() // after the acknowledgement, before finish
 				}
-				return e.desired.PublishDesired(ctx, device, body)
+				return e.desired.PublishDesired(ctx, device, body, nil)
 			})
 			v, err := api.AssignArtifact(request, "dev-0", "fw-2")
 			require.NoError(t, err)
@@ -303,7 +303,7 @@ var savepointName = regexp.MustCompile(`\bsp[0-9]+\b`)
 
 const (
 	wantRolloutStatements = 52
-	wantRolloutDigest     = "sha256:6eed99476e91c2ddea40dc8c9b444ab55f8580e62cdb1bf06e564799bc161f52"
+	wantRolloutDigest     = "sha256:b609a8091498088664fcbc2fe2d74039e80a4256a1cffaec9da0a32008a6f267"
 	wantCancelStatements  = 15
-	wantCancelDigest      = "sha256:44e9ba08bb270b40a91982879a8b86328104f2c4f3fb44a6d3bcab77ba232f8d"
+	wantCancelDigest      = "sha256:c025b43a3491aea5ea5084d921507951a88d3769d1efb5ed8e73c7470e9cfed1"
 )

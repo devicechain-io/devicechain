@@ -25,8 +25,8 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"probe's tenant administrator signs in with a password only, so these actions are refused with " +
 			"SECOND_FACTOR_REQUIRED by design, exactly like an agent-policy loosening. The table's tenant " +
 			"column is proved by the purge coverage gate, and its reads are swept through automationReviewBreakGlass.",
-		"device-management.agent_proposals": "the agent-proposal ledger, written only by proposeAlarmAction, " +
-			"which accepts nothing but an AI agent's access token carrying alarm:propose; a person's console " +
+		"device-management.agent_proposals": "the agent-proposal ledger, written only by proposeAlarmAction and proposeBulkChange, " +
+			"which accept nothing but an AI agent's access token carrying the matching proposal authority; a person's console " +
 			"token, like the tenant administrator this probe runs as, is refused with AGENT_ONLY by design. Such " +
 			"a token exists only through an act:* OAuth grant behind three switches that are off on the drill " +
 			"instance. The table's tenant column is proved by the purge coverage gate, and its reads are swept " +
@@ -88,6 +88,9 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 		"device-management.device_credential_chain_links": "the path a certificate credential was created " +
 			"through, written alongside the credential. The drill's seed pins no X.509 credential (it registers " +
 			"no CA), so there is no credential to hang a link off.",
+		"device-management.edge_agents": "what an edge agent last reported about itself. The only writer is the consumer of the " +
+			"device-reports channel, which needs a device session this drill does not open; no GraphQL mutation reaches " +
+			"the table. Its tenant column is proved by the purge coverage gate and its reads by the edgeAgents query.",
 		"device-management.device_configuration_states": "the configuration state a device last REPORTED or synced. " +
 			"The only writer is device-management's consumer of the device-reports channel, which acts on " +
 			"messages published by a device under its own broker grant; no GraphQL mutation reaches the " +
