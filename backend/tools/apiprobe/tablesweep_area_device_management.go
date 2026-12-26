@@ -88,6 +88,9 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 		"device-management.device_credential_chain_links": "the path a certificate credential was created " +
 			"through, written alongside the credential. The drill's seed pins no X.509 credential (it registers " +
 			"no CA), so there is no credential to hang a link off.",
+		"device-management.edge_agents": "what an edge agent last reported about itself. The only writer is the consumer of the " +
+			"device-reports channel, which needs a device session this drill does not open; no GraphQL mutation reaches " +
+			"the table. Its tenant column is proved by the purge coverage gate and its reads by the edgeAgents query.",
 		"device-management.device_configuration_states": "the configuration state a device last REPORTED or synced. " +
 			"The only writer is device-management's consumer of the device-reports channel, which acts on " +
 			"messages published by a device under its own broker grant; no GraphQL mutation reaches the " +
