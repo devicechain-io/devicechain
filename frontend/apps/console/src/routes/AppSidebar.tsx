@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { useId, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useId, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -42,6 +42,7 @@ import {
   LockKeyhole,
   PlugZap,
 } from 'lucide-react';
+import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { TextTooltip } from '@/components/ui/tooltip';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
@@ -307,6 +308,9 @@ export function navLeaves(nodes: readonly NavNode[] = NAV): NavLeaf[] {
   return nodes.flatMap((n) => (isLeaf(n) ? [n] : n.items.flatMap((i) => (isLeaf(i) ? [i] : i.children))));
 }
 
+// Its reads and strings stay out of the first download.
+const WaitingCount = lazy(() => import('@/routes/approvals/inbox/WaitingCount'));
+
 function canSee(leaf: NavLeaf, claims: DecodedClaims | null, updatesVisible: boolean, approverVisible: boolean): boolean {
   if (leaf.href === '/bulk-changes') return bulkAccess(claims).read;
   if (isScoped(claims) && !leaf.scoped) return false;
@@ -476,13 +480,15 @@ function NavLeafLink({ leaf, pathname }: { leaf: NavLeaf; pathname: string }) {
   const active = isActive(pathname, leaf.href);
   const hintId = useId();
   const hint = leaf.hintKey ? t(leaf.hintKey) : undefined;
+  const preview = <Badge variant="secondary" className="text-[0.625rem]">{t('approvals:preview')}</Badge>;
   const link = (
     <SidebarMenuSubButton asChild isActive={active} className={subLinkClass(active)}>
       <Link to={leaf.href} aria-describedby={hint ? hintId : undefined}>
         <leaf.icon />
         <span>{t(leaf.labelKey)}</span>
         {leaf.labelKey === 'approvals' && (
-          <Badge variant="secondary" className="text-[0.625rem]">{t('approvals:preview')}</Badge>
+          // The count takes the badge's place: German and Spanish do not fit both on one line.
+          <ErrorBoundary fallback={() => preview}><Suspense fallback={preview}><WaitingCount>{preview}</WaitingCount></Suspense></ErrorBoundary>
         )}
       </Link>
     </SidebarMenuSubButton>

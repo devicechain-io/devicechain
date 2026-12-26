@@ -85,5 +85,7 @@
   "intentOwner": "{{name}}，所有者为 {{owner}}",
   "intentPublished": "由 {{name}} 于 {{when}} 发布",
   "intentRequested": "由 {{name}} 于 {{when}} 申请审阅",
-  "intentDescription": "作者撰写的说明（平台未核实）"
+  "intentDescription": "作者撰写的说明（平台未核实）",
+  "waiting": "{{count}} 项等待您审批",
+  "waitingAtLeast": "至少 {{count}} 项等待您审批"
 }

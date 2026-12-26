@@ -85,5 +85,7 @@
   "intentOwner": "{{name}}, owned by {{owner}}",
   "intentPublished": "Published by {{name}} at {{when}}",
   "intentRequested": "Review requested by {{name}} at {{when}}",
-  "intentDescription": "Description written by its author (not checked by the platform)"
+  "intentDescription": "Description written by its author (not checked by the platform)",
+  "waiting": "{{count}} waiting for you",
+  "waitingAtLeast": "at least {{count}} waiting for you"
 }

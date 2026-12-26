@@ -24,6 +24,7 @@ vi.mock('@/lib/capabilities', async importOriginal => ({
 }));
 vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ toast: h.toast }) }));
 import InboxPage from './InboxPage';
+import WaitingCount from './WaitingCount';
 import { useReviewAction } from '@/routes/automation-reviews/PolicyChangeReview';
 
 const ALL = ['alarm:read', 'alarm:write', 'command:read', 'command:write', 'device:read', 'device:write', 'event:read'];
@@ -120,6 +121,21 @@ describe('the approvals inbox', () => {
     expect(screen.queryByRole('alert')).toBeNull();
     // Only the area that failed was asked again.
     expect(sent('query AutomationApprovalsWaiting')).toHaveLength(1);
+  });
+
+  it('counts in the navigation what the page lists, from one read of each area', async () => {
+    const view = render(<MemoryRouter><ConfirmProvider><WaitingCount /><InboxPage /></ConfirmProvider></MemoryRouter>);
+    await screen.findByText('4 waiting for you');
+    expect(sent('query AgentProposals(')).toHaveLength(1);
+    view.unmount(); h.session++;
+    answers['query CommandAgentProposals('] = refuse('INTERNAL');
+    render(<WaitingCount />);
+    await screen.findByText('at least 3 waiting for you');
+    cleanup(); h.session++; h.authorities = ['alarm:read', 'alarm:write'];
+    answers['query AgentProposals('] = () => page([]);
+    const none = render(<WaitingCount />);
+    await waitFor(() => expect(sent('query AgentProposals(')).toHaveLength(3));
+    await waitFor(() => expect(none.container.textContent).toBe(''));
   });
 
   it('says when an area returned only part of what waits', async () => {
