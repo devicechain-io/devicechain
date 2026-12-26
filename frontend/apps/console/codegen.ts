@@ -62,6 +62,14 @@ const config: CodegenConfig = {
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },
     },
+    // What the policy lets a person approve, read by the approval pages only, for the same reason.
+    './src/gql/approval-standing/': {
+      schema: '../../../backend/services/user-management/graphql/schema.graphql',
+      documents: ['src/lib/api/approval-standing.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
     './src/gql/dashboard-management/': {
       schema: '../../../backend/services/dashboard-management/graphql/schema.graphql',
       documents: ['src/lib/api/dashboard-list.ts', 'src/lib/api/dashboards.ts', 'src/lib/api/dashboard-share-links.ts'],

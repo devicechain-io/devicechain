@@ -18,14 +18,18 @@ type ApprovalAccess struct {
 	CanApprove      bool
 	// Kinds are the action kinds the caller could approve now.
 	Kinds []agentpolicy.Kind
+	// MayConfirmOwn: the policy lets a person approve what their own agent proposed, when it is of
+	// normal impact and needs one approval.
+	MayConfirmOwn bool
 }
 
 // inboxKinds are the kinds an inbox can hold in this release.
 var inboxKinds = []agentpolicy.Kind{agentpolicy.KindAlarmAck, agentpolicy.KindAlarmClear, agentpolicy.KindCommandSend,
 	agentpolicy.KindBulkChange, agentpolicy.KindIntentPublish}
 
-// AgentApprovalAccess reads only the caller's current standing. CanApprove keeps its first
-// meaning, alarm proposals; Kinds answers for every kind.
+// AgentApprovalAccess reads only the caller's current standing, with the check the execution
+// decision makes of every approver. CanApprove keeps its first meaning, alarm proposals; Kinds
+// answers for every kind.
 func (m *Manager) AgentApprovalAccess(ctx context.Context, claims *auth.Claims) (ApprovalAccess, error) {
 	if claims == nil || claims.Tenant == "" {
 		return ApprovalAccess{}, auth.ErrUnauthenticated
@@ -44,6 +48,7 @@ func (m *Manager) AgentApprovalAccess(ctx context.Context, claims *auth.Claims) 
 	if doc == nil {
 		return out, nil
 	}
+	out.MayConfirmOwn = doc.SelfConfirmAllowed()
 	for _, kind := range inboxKinds {
 		ok, err := m.approverStanding(ctx, claims.Tenant, claims.Username, doc.ApproverRoles(), kindSource[kind])
 		if err != nil {

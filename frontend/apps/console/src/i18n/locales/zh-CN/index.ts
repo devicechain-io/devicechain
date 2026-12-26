@@ -11,6 +11,7 @@ import aiProviders from './aiProviders.json';
 import alarmMaintenance from './alarmMaintenance.json';
 import alarms from './alarms.json';
 import approvals from './approvals.json';
+import approvalsInbox from './approvalsInbox.json';
 import audit from './audit.json';
 import automationReview from './automationReview.json';
 import basemap from './basemap.json';
@@ -58,6 +59,7 @@ export default {
   alarmMaintenance,
   alarms,
   approvals,
+  approvalsInbox,
   audit,
   automationReview,
   basemap,

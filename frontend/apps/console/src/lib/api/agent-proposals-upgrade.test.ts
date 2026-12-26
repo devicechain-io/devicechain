@@ -10,7 +10,6 @@ vi.mock('@devicechain/client', async (original) => ({
   gql: h.gql,
 }));
 import { GraphQLRequestError } from '@devicechain/client';
-import { getApprovableKinds } from './agent-policy';
 import { getBulkChangeProposal } from './change-proposals';
 import { approveIntentProposal, getIntentProposal, listIntentProposals, rejectIntentProposal } from './intent-proposals';
 
@@ -35,13 +34,5 @@ describe('intent proposals on an older pod', () => {
     const other = refused(`permission denied for ${field}`);
     h.gql.mockRejectedValueOnce(other);
     await expect(call()).rejects.toBe(other);
-  });
-
-  it('names no approvable kinds when an older server does not serve them, and only then', async () => {
-    h.gql.mockRejectedValueOnce(refused('Cannot query field "canApproveKinds" on type "AgentApprovalAccess". Did you mean "canApprove"?'));
-    await expect(getApprovableKinds()).resolves.toEqual([]);
-    const other = refused('permission denied for canApproveKinds');
-    h.gql.mockRejectedValueOnce(other);
-    await expect(getApprovableKinds()).rejects.toBe(other);
   });
 });

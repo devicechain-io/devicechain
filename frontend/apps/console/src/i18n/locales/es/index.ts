@@ -17,6 +17,7 @@ import esTheme from './theme.json';
 import deviceEsim from './deviceEsim.json';
 import esDevices from './devices.json';
 import esApprovals from './approvals.json';
+import approvalsInbox from './approvalsInbox.json';
 import esAutomationReview from './automationReview.json';
 import esAlarms from './alarms.json';
 import esDashboards from './dashboards.json';
@@ -65,6 +66,7 @@ const es = {
     devices: esDevices,
     alarms: esAlarms,
     approvals: esApprovals,
+    approvalsInbox,
     automationReview: esAutomationReview,
     dashboards: esDashboards,
     deviceProfiles: esDeviceProfiles,

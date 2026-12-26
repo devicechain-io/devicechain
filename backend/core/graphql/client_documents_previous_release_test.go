@@ -59,6 +59,11 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/approval-standing/graphql.ts#ApprovalStanding": {
+		Probe:  "frontend/apps/console/src/lib/api/approval-standing.ts",
+		Symbol: "getApprovalStanding",
+		Why:    "An older pod refuses the document because it does not serve canApproveKinds and mayConfirmOwn. getApprovalStanding recognises that refusal and asks for the two fields it does serve; the other two stay unknown, and unknown offers no approval.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#AgentProposals": {
 		Probe:  "frontend/apps/console/src/lib/api/agent-proposals.ts",
 		Symbol: "listAgentProposals",
@@ -73,11 +78,6 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Probe:  "frontend/apps/console/src/lib/api/change-proposals.ts",
 		Symbol: "BULK_UNSERVED",
 		Why:    "Sent only for a BULK_CHANGE proposal. An older pod refuses the document; orStillUpgrading recognises that and the page says the service is still upgrading, with no decision offered beside a missing plan.",
-	},
-	"frontend/apps/console/src/gql/user-management/graphql.ts#AgentApprovalKinds": {
-		Probe:  "frontend/apps/console/src/lib/api/agent-policy.ts",
-		Symbol: "KINDS_UNSERVED",
-		Why:    "An older pod does not serve canApproveKinds. getApprovableKinds recognises that refusal and reads as no kinds, so a bulk change or intent stays read-only until the upgrade completes; alarm approvals use their own query.",
 	},
 	"frontend/apps/console/src/gql/automation/graphql.ts#IntentAgentProposals": {
 		Probe:  "frontend/apps/console/src/lib/api/intent-proposals.ts",
