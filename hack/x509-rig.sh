@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The X.509 (mTLS) device-authentication rig: certificate devices take a real instance's broker,
-# end to end, ten planted defects are refused, and the OCSP check meets a live responder (N11-N17).
+# end to end, ten planted defects are refused, the OCSP check meets a live responder (N11-N17), and
+# a device renews onto a new key (N18-N23), and devices post events over HTTPS (N24-N28).
 #
 # WHAT THIS GATES
 #
@@ -108,6 +109,33 @@
 #      admitted no-answer case is shown red through the GOOD device's OCSP trace checker
 #      ([allowed]), so the check that guards each case is seen to fail on its defect.
 #
+#   8  RENEWAL ONTO A NEW KEY, in a tenant of its own. A device registers with a certificate from an
+#      openssl CA, then connects with a certificate for the same name, a later expiry and a NEW key,
+#      sending the signature its CURRENT key made as the password. Admitted (jit_renewed), its
+#      telemetry stored, and from then on it connects without the signature (ok). Around it:
+#        N18 the profile does not allow a new key: a valid signature is still refused
+#        N19 no signature
+#        N20 a signature made by the NEW key, not the current one
+#        N21 the current key's signature for a different certificate
+#        N22 the old certificate, once the new one has been used
+#        N23 a stolen old key: a still later certificate for it, signed for by it, does not take
+#            the device back
+#      N18-N21 come first, and the old certificate still connects after them: a refused change
+#      costs the device nothing.
+#
+#   9  EVENTS OVER HTTPS with a client certificate, in a tenant of its own. `dcctl upgrade --values`
+#      opens eventSources.deviceHttps; devices with pinned certificates post to the Service's node
+#      port from the device container's network, judged by the answer and by the store: 202 and the
+#      event is stored, or 401 and it is not. Around it:
+#        N24 no certificate
+#        N25 no certificate, but one named in the headers a proxy would set
+#        N26 a certificate from another CA, with the same CN
+#        N27 a device's own certificate, naming another device in the body
+#        N28 a disabled credential, which must stop within 30 seconds (the answer is remembered
+#            for about 10) while the other device goes on
+#      A kind cluster has no load balancer, and Helm waits for one, so the rig writes an address into
+#      the Service's status, as a cloud would. Nothing is sent to that address.
+#
 # RELEASED IMAGES. DC_X509_RIG_RELEASE=v1.3.0 runs the rig against a published release instead of
 # this tree: `up` downloads that release's dcctl (for this host) and its linux/amd64 dc-simulator
 # from the GitHub release, checks both against the release's checksums, and installs and
@@ -115,6 +143,8 @@
 # responder is the only thing still built from this tree.
 #
 #   hack/x509-rig.sh ocsp    the checkers offline, steps 1 and 2, then step 7 alone
+#   hack/x509-rig.sh newkey  the same, then step 8 alone
+#   hack/x509-rig.sh https   the same, then step 9 alone
 #
 # THE CHECKERS (see "CHECKERS"). Each attempt is a RECORD (what the broker answered, the counters
 # before and after, whether the event persisted, whether the device exists); the checkers are pure
@@ -715,10 +745,13 @@ client_id() { printf '%s:%s:%s' "$instance" "$tenant" "$1"; }
 # AND the publish was acknowledged.
 A_RC=0
 A_OUT=""
+# x509_proof: what a certificate connect sends as its password, as mosquitto_pub arguments. Empty
+# except while step 8 presents a key change.
+x509_proof=()
 pub_x509() {
   A_RC=0
   A_OUT="$(dx timeout 25 mosquitto_pub -h "$node_ip" -p "$mqtt_node_port" -V mqttv311 --cafile /work/broker-ca.pem --insecure \
-    --cert "$1" --key "$2" -i "$3" -u "$tenant:@x509" -q 1 \
+    --cert "$1" --key "$2" -i "$3" -u "$tenant:@x509" "${x509_proof[@]}" -q 1 \
     -t "$instance/$tenant/devices/$4/events" \
     -m "{\"device\":\"$4\",\"eventType\":\"Measurement\",\"payload\":{\"entries\":[{\"measurements\":{\"temperature\":\"$5\"}}]}}" 2>&1)" || A_RC=$?
   A_OUT="${A_OUT//$'
@@ -908,6 +941,19 @@ offline_controls() {
   out="$(check_pin_state 1 3 3 0 0)" || fail "check_pin_state rejects a healthy pin: $out"
   note "healthy pin: accepted by check_pin_state"
   ocsp_offline_controls
+  set_https 202 202 1
+  out="$(check_https)" || fail "check_https rejects an accepted, stored event: $out"
+  set_https 401 401 0
+  out="$(check_https)" || fail "check_https rejects a refused, absent event: $out"
+  note "an accepted post and a refused one: each accepted by check_https"
+  set_https 202 401 1
+  expect_red "a post that was to be refused, and was not" "answer events" yes check_https
+  set_https 401 401 1
+  expect_red "a refused post whose event was stored" "events" yes check_https
+  set_https 202 202 0
+  expect_red "an accepted post whose event was lost" "events" yes check_https
+  set_https 503 401 0
+  expect_red "a certificate nobody could check, taken for a refusal" "answer" yes check_https
   # Completeness and release identity: a run that skipped a control, or tested another tag than the
   # release it names, never closes green.
   [[ "$(x5_completeness 1 ran)" == FULL ]] || fail "x5_completeness refused a run where step 7 and N16 ran"
@@ -978,11 +1024,20 @@ token_alive() {
   pass "token device alive ($1): password connect accepted, event $val stored"
 }
 
+# tenant_sign_in: tenant_token, for the member of $tenant.
+tenant_sign_in() {
+  local ident
+  ident="$(login "$member_email" "$member_password")"
+  tenant_token="$(gql "$um/graphql" - 'mutation($i:String!,$t:String!){selectTenant(identityToken:$i,tenant:$t){accessToken}}' \
+    "$(jq -n --arg i "$ident" --arg t "$tenant" '{i:$i,t:$t}')" | jq -r '.selectTenant.accessToken')"
+  [[ -n "$tenant_token" && "$tenant_token" != null ]] || fail "could not enter tenant $tenant"
+}
+
 # make_tenant <registration burst>: the tenant $tenant (fresh per run), a member who administers
 # it ($member_email), signed in as that member (tenant_token), with the device profile and type
 # the devices use. The superuser signs in on the first call.
 make_tenant() {
-  local burst="$1" pw tier ident
+  local burst="$1" pw tier
   if [[ -z "$admin_token" ]]; then
     pw="$(k -n "$namespace" get secret "dci-$instance-superuser" -o jsonpath='{.data.password}' | base64 -d)"
     [[ -n "$pw" ]] || fail "Secret $namespace/dci-$instance-superuser holds no superuser password"
@@ -1004,10 +1059,7 @@ make_tenant() {
     fail "could not create the tenant member"
   adm 'mutation($e:String!,$t:String!){addMembership(email:$e,tenant:$t,roleTokens:["tenant-admin"]){email}}' \
     "$(jq -n --arg e "$member_email" --arg t "$tenant" '{e:$e,t:$t}')" >/dev/null || fail "could not add the membership"
-  ident="$(login "$member_email" "$member_password")"
-  tenant_token="$(gql "$um/graphql" - 'mutation($i:String!,$t:String!){selectTenant(identityToken:$i,tenant:$t){accessToken}}' \
-    "$(jq -n --arg i "$ident" --arg t "$tenant" '{i:$i,t:$t}')" | jq -r '.selectTenant.accessToken')"
-  [[ -n "$tenant_token" && "$tenant_token" != null ]] || fail "could not enter tenant $tenant"
+  tenant_sign_in
 
   dmq 'mutation($r:DeviceProfileCreateRequest){createDeviceProfile(request:$r){token}}' \
     "$(jq -n --arg t "$profile" '{r:{token:$t,name:"X509 rig device"}}')" >/dev/null || fail "createDeviceProfile"
@@ -1180,17 +1232,18 @@ mk_inter() {
   } >"$d/$n.ext"
   ossl x509 -req -in "$d/$n.csr" -CA "$4" -CAkey "$5" -set_serial "0x$(openssl rand -hex 8)" -days 30 -sha256 -extfile "$d/$n.ext" -out "$d/$n.pem" 2>/dev/null
 }
-# mk_leaf <dir> <cn> <eku yes|no> <signer pem> <signer key> <out crt> <out key>
+# mk_leaf <dir> <cn> <eku yes|no> <signer pem> <signer key> <out crt> <key> [days]: a key that exists
+# is used as it is.
 mk_leaf() {
   local d="$1" cn="$2"
-  mk_key "$7"
+  [[ -s "$7" && -n "${8:-}" ]] || mk_key "$7"
   ossl req -new -key "$7" -subj "/CN=$cn" -out "$d/leaf.csr" 2>/dev/null
   {
     echo "basicConstraints=critical,CA:FALSE"
     echo "keyUsage=critical,digitalSignature"
     [[ "$3" != yes ]] || echo "extendedKeyUsage=clientAuth"
   } >"$d/leaf.ext"
-  ossl x509 -req -in "$d/leaf.csr" -CA "$4" -CAkey "$5" -set_serial "0x$(openssl rand -hex 8)" -days 30 -sha256 -extfile "$d/leaf.ext" -out "$6" 2>/dev/null
+  ossl x509 -req -in "$d/leaf.csr" -CA "$4" -CAkey "$5" -set_serial "0x$(openssl rand -hex 8)" -days "${8:-30}" -sha256 -extfile "$d/leaf.ext" -out "$6" 2>/dev/null
 }
 
 # craft_pair <index> <cn-owner dir> then the cert/key are written over the simulator-minted files, so the
@@ -1646,6 +1699,21 @@ ocsp_switch_state() {
   else echo unknown; fi
 }
 
+# upgrade_with <values file> [dcctl flags...]: an operator's upgrade onto one more tuning file. dcctl
+# replaces the recorded overlay as a whole, so every file this run applied is given again.
+overlays=()
+upgrade_with() {
+  local f
+  overlays+=("$1")
+  shift
+  local -a args=(upgrade local "$instance" "$@")
+  for f in "${overlays[@]}"; do args+=(--values "$(winpath "$f")"); done
+  if [[ -n "$release" ]]; then args+=(--version "$release"); else args+=(--registry localhost:5000 --version "$(tr -d '\r\n' <"$state_dir/image-tag")"); fi
+  note "dcctl ${args[*]}"
+  ensure_dcctl
+  "$dcctl" "${args[@]}" 2>&1 | redact
+}
+
 # ocsp_switch_on: the documented way. The instance switch is fixed configuration, so it is an
 # operator's `dcctl upgrade --values` that rolls device-management onto it.
 ocsp_switch_on() {
@@ -1658,11 +1726,8 @@ functionalAreas:
           enabled: true
           allowRequireCurrent: true
 EOF
-  local -a args=(upgrade local "$instance" --values "$(winpath "$work/ocsp-values.yaml")")
-  if [[ -n "$release" ]]; then args+=(--version "$release"); else args+=(--registry localhost:5000 --version "$(tr -d '\r\n' <"$state_dir/image-tag")"); fi
-  say "turning the instance's OCSP switch on: dcctl ${args[*]}"
-  ensure_dcctl
-  "$dcctl" "${args[@]}" 2>&1 | redact
+  say "turning the instance's OCSP switch on"
+  upgrade_with "$work/ocsp-values.yaml"
   k -n "$namespace" rollout status deploy/device-management --timeout=600s
   local st
   st="$(ocsp_switch_state)"
@@ -1838,6 +1903,254 @@ only)."
 }
 
 # ---------------------------------------------------------------------------
+# Step 8: a renewal onto a new key (N18-N23)
+# ---------------------------------------------------------------------------
+
+# enter_tenant <suffix>: a step's own tenant, with a registration budget it cannot spend, and the
+# simulator pointed at it. leave_tenant goes back to the first one. Both sign in again: a run
+# outlives a token.
+home_tenant=""
+home_password=""
+enter_tenant() {
+  home_tenant="$tenant"
+  home_password="$member_password"
+  tenant="$tenant$1"
+  member_email="x509-rig@$tenant.test"
+  admin_token=""
+  make_tenant 100
+  write_handshake
+  note "this step runs in tenant $tenant (its own registration budget)"
+}
+leave_tenant() {
+  tenant="$home_tenant"
+  member_password="$home_password"
+  member_email="x509-rig@$tenant.test"
+  tenant_sign_in
+  write_handshake
+}
+
+fingerprint() { ossl x509 -in "$1" -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1; }
+
+# prove_key_change <common name> <current cert> <new cert> <signing key>: the next connects send, as
+# their password, the signature a device sends with a certificate for a new key. It is made with
+# OpenSSL alone, as the documentation tells a device to.
+prove_key_change() {
+  local from to signature
+  from="$(fingerprint "$2")"
+  to="$(fingerprint "$3")"
+  printf 'devicechain x509 key change v1\n%s\n%s\n%s\n%s' "$tenant" "$1" "$from" "$to" >"$work/newkey/statement"
+  signature="$(ossl dgst -sha256 -sign "$4" "$work/newkey/statement" | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
+  x509_proof=(-P "dc-key-change-v1.$signature")
+}
+
+newkey_summary=""
+step8_newkey() {
+  say "STEP 8: a renewal onto a new key (N18-N23)"
+  enter_tenant k
+  local d="$work/newkey" cn tok cid renewal
+  mkdir -p "$d"
+  mk_root "$d"
+  dmq 'mutation($r:DeviceTrustAnchorCreateRequest!){createDeviceTrustAnchor(request:$r){token}}' \
+    "$(jq -n --rawfile p "$d/root.pem" '{r:{token:"x509rig-newkey-ca",name:"New key rig CA",certificatePem:$p,enabled:true}}')" >/dev/null ||
+    fail "createDeviceTrustAnchor x509rig-newkey-ca"
+  dmq 'mutation($r:ProvisioningProfileCreateRequest){createProvisioningProfile(request:$r){profile{token}}}' \
+    "$(jq -n --arg ty "$dtype" '{r:{token:"x509rig-jit-newkey",name:"X509 rig JIT (new key)",provisionKey:"x509-rig-jit-key-newkey",strategy:"ALLOW_NEW",deviceTypeToken:$ty,credentialType:"X509_CERTIFICATE",enabled:true,trustAnchorToken:"x509rig-newkey-ca"}}')" >/dev/null ||
+    fail "createProvisioningProfile x509rig-jit-newkey"
+  # The simulator only names the device: its CN and the token that derives from it.
+  simp pki-newkey x5k- x509rig-newkey-unused --x509-pinned 0 --x509-jit 1 --x509-mint-only 2>>"$work/sim.err" || fail "could not mint the device's name"
+  cn="$(entry pki-newkey jit 0 externalId)"
+  tok="$(entry pki-newkey jit 0 token)"
+  cid="$(client_id "$tok")"
+  # The certificates, each expiring later than the one before it (the CA lives 30 days).
+  mk_leaf "$d" "$cn" yes "$d/root.pem" "$d/root.key" "$d/old.pem" "$d/old.key" 10
+  mk_leaf "$d" "$cn" yes "$d/root.pem" "$d/root.key" "$d/new.pem" "$d/new.key" 20
+  mk_leaf "$d" "$cn" yes "$d/root.pem" "$d/root.key" "$d/other.pem" "$d/other.key" 20
+  mk_leaf "$d" "$cn" yes "$d/root.pem" "$d/root.key" "$d/stolen.pem" "$d/old.key" 25
+
+  local W=/work/newkey
+  attempt "the device registers with its first certificate" jit_created admit $W/old.pem $W/old.key "$cid" "$tok" yes
+
+  # ---- the switch ----
+  renewal='mutation($t:String!,$i:X509RenewalPolicyInput!){setProvisioningProfileRenewal(token:$t,input:$i){x509RenewalKeyChange}}'
+  [[ "$(dmq "$renewal" '{"t":"x509rig-jit-newkey","i":{"enabled":true}}' | jq -r '.setProvisioningProfileRenewal.x509RenewalKeyChange')" == false ]] ||
+    fail "a profile that renews in place allows a new key without being told to"
+  prove_key_change "$cn" "$d/old.pem" "$d/new.pem" "$d/old.key"
+  attempt "N18 a new key, signed for, under a profile that does not allow one" jit_already_provisioned deny $W/new.pem $W/new.key "$cid" "$tok" no
+  [[ "$(dmq "$renewal" '{"t":"x509rig-jit-newkey","i":{"allowKeyChange":true}}' | jq -r '.setProvisioningProfileRenewal.x509RenewalKeyChange')" == true ]] ||
+    fail "the profile did not take allowKeyChange"
+
+  # ---- the signature ----
+  x509_proof=()
+  attempt "N19 a new key with no signature" jit_certificate_key_change_refused deny $W/new.pem $W/new.key "$cid" "$tok" no
+  prove_key_change "$cn" "$d/old.pem" "$d/new.pem" "$d/new.key"
+  attempt "N20 a new key signed for by itself" jit_certificate_key_change_refused deny $W/new.pem $W/new.key "$cid" "$tok" no
+  prove_key_change "$cn" "$d/old.pem" "$d/other.pem" "$d/old.key"
+  attempt "N21 the current key's signature for another certificate" jit_certificate_key_change_refused deny $W/new.pem $W/new.key "$cid" "$tok" no
+  x509_proof=()
+  attempt "control: after four refused changes the device still connects with its certificate" ok admit $W/old.pem $W/old.key "$cid" "$tok" no
+
+  # ---- the change ----
+  prove_key_change "$cn" "$d/old.pem" "$d/new.pem" "$d/old.key"
+  attempt "the new key, signed for by the current one" jit_renewed admit $W/new.pem $W/new.key "$cid" "$tok" yes
+  x509_proof=()
+  attempt "the new certificate alone, from then on" ok admit $W/new.pem $W/new.key "$cid" "$tok" no
+  attempt "N22 the old certificate, after the new one was used" revoked deny $W/old.pem $W/old.key "$cid" "$tok" no
+  prove_key_change "$cn" "$d/new.pem" "$d/stolen.pem" "$d/old.key"
+  attempt "N23 a later certificate for the old key, signed for by the old key" jit_certificate_key_change_refused deny $W/stolen.pem $W/old.key "$cid" "$tok" no
+  x509_proof=()
+  attempt "control: the device keeps its new key" ok admit $W/new.pem $W/new.key "$cid" "$tok" no
+
+  leave_tenant
+  token_alive "after the new key step, in the first tenant"
+  newkey_summary="A device moved to a new key (step 8): refused while the profile did not allow it (N18), with no
+signature (N19), one by the new key (N20) and one for another certificate (N21); admitted once its current
+key had signed, after which the old certificate (N22) and a later one for the old key (N23) were refused."
+}
+
+# ---------------------------------------------------------------------------
+# Step 9: events over HTTPS with a client certificate (N24-N28)
+# ---------------------------------------------------------------------------
+
+H_CODE=0
+H_WANT=0
+H_EVENTS=0
+set_https() { H_CODE="$1"; H_WANT="$2"; H_EVENTS="$3"; }
+
+# check_https: a checker (see CHECKERS) over one post. answer: the status is not the one the case
+# wants; events: the value was stored although it was to be refused, or was not although accepted.
+check_https() {
+  local -a tags=()
+  local want=0
+  [[ "$H_WANT" != 202 ]] || want=1
+  [[ "$H_CODE" == "$H_WANT" ]] || { tags+=(answer); echo "  answer: HTTP $H_CODE, wanted $H_WANT"; }
+  [[ "$H_EVENTS" == "$want" ]] || { tags+=(events); echo "  events: stored=$H_EVENTS, wanted $want"; }
+  if ((${#tags[@]})); then echo "RED: ${tags[*]}"; return 1; fi
+  echo "HTTP $H_CODE; event stored: $H_EVENTS"
+  echo GREEN
+}
+
+# server_certificate <dir> <name>: an openssl CA and a certificate for <name>, a server's.
+server_certificate() {
+  local d="$1"
+  mkdir -p "$d"
+  mk_root "$d"
+  mk_key "$d/server.key"
+  ossl req -new -key "$d/server.key" -subj "/CN=$2" -out "$d/server.csr" 2>/dev/null
+  printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:%s\n' "$2" >"$d/server.ext"
+  ossl x509 -req -in "$d/server.csr" -CA "$d/root.pem" -CAkey "$d/root.key" -set_serial "0x$(openssl rand -hex 8)" -days 30 -sha256 -extfile "$d/server.ext" -out "$d/server.pem" 2>/dev/null
+}
+# server_secret <name> <dir>: that certificate as the kubernetes.io/tls Secret an operator creates.
+server_secret() {
+  k -n "$namespace" create secret tls "$1" --cert "$(winpath "$2/server.pem")" --key "$(winpath "$2/server.key")" --dry-run=client -o yaml |
+    k apply -f - >/dev/null
+}
+
+https_name="device-https.$host"
+https_svc=event-sources-device-https
+https_node_port=""
+
+# https_post <device named in the body> <value> <curl arguments...>: prints the status. curl is the
+# kind node image's (the device image has none), in the device container's network.
+https_post() {
+  local dev="$1" val="$2" image
+  shift 2
+  image="$(docker inspect "$cluster-control-plane" -f '{{.Config.Image}}')"
+  dk run --rm "${container_user[@]}" --network "container:$device_container" --label devicechain.io/x509-rig="$cluster" \
+    -v "$(winpath "$work"):/work" --entrypoint curl "$image" -sS --max-time 20 -o /dev/null -w '%{http_code}' \
+    --cacert /work/https/root.pem --resolve "$https_name:$https_node_port:$node_ip" "$@" -H 'Content-Type: application/json' \
+    -d "{\"device\":\"$dev\",\"eventType\":\"Measurement\",\"payload\":{\"entries\":[{\"measurements\":{\"temperature\":\"$val\"}}]}}" \
+    "https://$https_name:$https_node_port/$instance/$tenant/events"
+}
+
+# https_attempt <label> <202|401> <device named> <curl arguments...>: one post, judged. A refusal is
+# also shown red to the judgement an accepted post gets.
+https_attempt() {
+  local label="$1" want="$2" dev="$3" val code stored out
+  shift 3
+  val="$(next_value)"
+  code="$(https_post "$dev" "$val" "$@")" || fail "$label: curl got no answer (status '$code')"
+  if [[ "$want" == 202 ]]; then
+    stored="$(wait_persisted "$dev" "$val" 60)"
+  else
+    sleep 6
+    stored="$(event_persisted "$dev" "$val")"
+  fi
+  set_https "$code" "$want" "$stored"
+  out="$(check_https)" || fail "$label: $out"
+  pass "$label: $(head -n1 <<<"$out")"
+  [[ "$want" == 202 ]] && return
+  H_WANT=202
+  expect_red "$label: judged as an accepted post" "answer events" yes check_https
+}
+
+# https_open: the documented way: the server certificate's Secret, then the overlay that names it.
+https_open() {
+  local pid i
+  server_certificate "$work/https" "$https_name"
+  server_secret x509rig-device-https "$work/https"
+  printf 'eventSources:\n  deviceHttps:\n    secretName: x509rig-device-https\n' >"$work/https-values.yaml"
+  say "opening the HTTPS address for devices"
+  # The stand-in for a cloud's load balancer (see the header). 192.0.2.10 is a documentation address.
+  (
+    for ((i = 0; i < 450; i++)); do
+      if k -n "$namespace" get svc "$https_svc" >/dev/null 2>&1; then
+        k -n "$namespace" patch svc "$https_svc" --subresource=status --type=merge \
+          -p '{"status":{"loadBalancer":{"ingress":[{"ip":"192.0.2.10"}]}}}' >/dev/null && exit 0
+      fi
+      sleep 2
+    done
+    exit 1
+  ) &
+  pid=$!
+  upgrade_with "$work/https-values.yaml"
+  wait "$pid" || fail "the Service $https_svc never appeared"
+  k -n "$namespace" rollout status deploy/event-sources --timeout=600s
+  https_node_port="$(k -n "$namespace" get svc "$https_svc" -o json | jq -r '.spec.ports[0].nodePort // empty')"
+  [[ -n "$https_node_port" ]] || fail "the Service $https_svc has no node port"
+  note "https://$https_name reaches event-sources at $node_ip:$https_node_port"
+}
+
+https_summary=""
+step9_https() {
+  say "STEP 9: events over HTTPS with a client certificate (N24-N28)"
+  enter_tenant h
+  local d0 d1 own0 own1 other pem deadline code
+  simp pki-https x5h- x509rig-https-ca --x509-pinned 2 --x509-register --x509-device-type "$dtype" --x509-mint-only 2>>"$work/sim.err" ||
+    fail "could not mint and register the HTTPS devices"
+  simp pki-https-other x5h- x509rig-https-other --x509-pinned 1 --x509-mint-only 2>>"$work/sim.err" || fail "could not mint the other CA"
+  d0="$(entry pki-https pinned 0 token)"
+  d1="$(entry pki-https pinned 1 token)"
+  [[ "$(entry pki-https-other pinned 0 token)" == "$d0" ]] || fail "the other CA's certificate does not carry device 1's name"
+  own0=(--cert "/work/pki-https/$(entry pki-https pinned 0 certFile)" --key "/work/pki-https/$(entry pki-https pinned 0 keyFile)")
+  own1=(--cert "/work/pki-https/$(entry pki-https pinned 1 certFile)" --key "/work/pki-https/$(entry pki-https pinned 1 keyFile)")
+  other=(--cert "/work/pki-https-other/$(entry pki-https-other pinned 0 certFile)" --key "/work/pki-https-other/$(entry pki-https-other pinned 0 keyFile)")
+  https_open
+
+  https_attempt "a device posts with its certificate" 202 "$d0" "${own0[@]}"
+  https_attempt "N24 no certificate" 401 "$d0"
+  pem="$(jq -Rrs @uri <"$work/pki-https/$(entry pki-https pinned 0 certFile)")"
+  https_attempt "N25 no certificate, and headers that claim one" 401 "$d0" -H "X-SSL-Client-Cert: $pem" -H "X-Forwarded-Client-Cert: Cert=\"$pem\"" -H "X-SSL-Client-Verify: SUCCESS"
+  https_attempt "N26 a certificate from another CA, with device 1's name" 401 "$d0" "${other[@]}"
+  https_attempt "N27 device 1's certificate, naming device 2" 401 "$d1" "${own0[@]}"
+  https_attempt "N28 control: device 2 posts with its certificate" 202 "$d1" "${own1[@]}"
+  dmq 'mutation($t:String!,$r:DeviceCredentialUpdateRequest!){updateDeviceCredential(token:$t,request:$r){token enabled}}' \
+    "$(jq -n --arg t "$d1-x509" '{t:$t,r:{enabled:false}}')" >/dev/null || fail "could not disable credential $d1-x509"
+  deadline=$((SECONDS + 30))
+  while code="$(https_post "$d1" "$(next_value)" "${own1[@]}")" && [[ "$code" != 401 ]]; do
+    ((SECONDS < deadline)) || fail "N28: 30 seconds after its credential was disabled the device still gets HTTP $code"
+    sleep 2
+  done
+  https_attempt "N28 a disabled credential" 401 "$d1" "${own1[@]}"
+  https_attempt "control: device 1 still posts" 202 "$d0" "${own0[@]}"
+
+  leave_tenant
+  token_alive "after the HTTPS step, in the first tenant"
+  https_summary="Devices posted events over HTTPS with their certificates (step 9) and had them stored; no certificate
+(N24), one only claimed in headers (N25), another CA's (N26), another device's (N27) and a disabled one
+(N28) were each answered 401 and nothing was stored."
+}
+
+# ---------------------------------------------------------------------------
 # run
 # ---------------------------------------------------------------------------
 
@@ -1867,13 +2180,17 @@ cmd_run() {
   else
     warn "STEP 7 (OCSP) NOT RUN: DC_X509_RIG_OCSP=$ocsp_on"
   fi
+  step8_newkey
+  step9_https
   x5_finish "$(x5_completeness "$ocsp_on" "$ocsp_n16")" "X509 RIG GREEN: on a default instance ${release:+of the published $release images}${release:-built from this tree}, the DeviceChain broker requested client
 certificates; $n_pinned pinned devices and $m_jit JIT-registered devices connected and had their telemetry
 stored through their certificates while the token device kept working. Nine planted defects (N1-N9)
 each turned the platform's own counter, the device's CONNACK and the store red for the reason they were
 planted, the checkers were shown to go red on the opposite verdict, and the callout's issuer pin held
 the broker's live servers without refusing one genuine request (N10).${ocsp_summary:+
-$ocsp_summary}"
+$ocsp_summary}
+$newkey_summary
+$https_summary"
 }
 
 # run_evidence prints what is under test and refuses an instance whose device-management image is
@@ -1923,8 +2240,8 @@ x5_finish() {
   say "$2"
 }
 
-# cmd_run_ocsp: the checkers offline, the broker and the first tenant, then step 7 alone.
-cmd_run_ocsp() {
+# cmd_run_part <ocsp|newkey|https>: the checkers offline, the broker and the first tenant, then that step alone.
+cmd_run_part() {
   need kind; need kubectl; need docker; need jq; need curl; need openssl; need go
   cluster_exists || fail "kind cluster $cluster does not exist; run 'hack/x509-rig.sh up'"
   k get ns "$namespace" >/dev/null 2>&1 || fail "instance $instance is not on $cluster; run 'hack/x509-rig.sh up'"
@@ -1932,14 +2249,26 @@ cmd_run_ocsp() {
   run_id="$(date -u +%H%M%S)"
   tenant="${DC_X509_RIG_TENANT:-x5$run_id}"
   member_email="x509-rig@$tenant.test"
-  say "run $run_id (OCSP only): tenant $tenant on instance $instance (cluster $cluster)"
+  say "run $run_id ($1 only): tenant $tenant on instance $instance (cluster $cluster)"
   run_evidence
   offline_controls
   discover
   step1_broker
   step2_setup
-  step7_ocsp
-  x5_finish "$(x5_completeness 1 "$ocsp_n16")" "X509 RIG (OCSP) GREEN: $ocsp_summary"
+  case "$1" in
+    ocsp)
+      step7_ocsp
+      x5_finish "$(x5_completeness 1 "$ocsp_n16")" "X509 RIG (OCSP) GREEN: $ocsp_summary"
+      ;;
+    newkey)
+      step8_newkey
+      say "X509 RIG (new key) GREEN: $newkey_summary"
+      ;;
+    https)
+      step9_https
+      say "X509 RIG (HTTPS) GREEN: $https_summary"
+      ;;
+  esac
 }
 
 rig_cmd="${1:-}"
@@ -1947,8 +2276,8 @@ case "$rig_cmd" in
   up) cmd_up ;;
   run) cmd_run ;;
   all) cmd_up; cmd_run ;;
-  ocsp) cmd_run_ocsp ;;
+  ocsp | newkey | https) cmd_run_part "$rig_cmd" ;;
   down) cmd_down ;;
   controls) offline_controls ;;
-  *) fail "usage: hack/x509-rig.sh up | run | all | ocsp | down | controls" ;;
+  *) fail "usage: hack/x509-rig.sh up | run | all | ocsp | newkey | https | down | controls" ;;
 esac

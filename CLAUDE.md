@@ -108,8 +108,10 @@ hack/                         license headers, dev scripts, and the VALIDATION R
                               connect, connect through the DeviceChain broker image of a default
                               instance on its own kind cluster and have their telemetry stored; nine
                               planted defects N1-N9, each judged by the callout's own counters, the
-                              device's refusal and the store; run it whenever the broker image, the
-                              auth callout or core/x509trust changes)
+                              device's refusal and the store; then OCSP against a live responder
+                              (N11-N17), a renewal onto a new key (N18-N23) and events over HTTPS
+                              (N24-N28); run it whenever the broker image, the auth callout, the
+                              HTTPS device listener or core/x509trust changes)
                               and `decoder-rig.sh` (a codec-less LoRaWAN network server posts raw frames
                               through the ingress; a tenant payload decoder turns them into stored
                               readings, a paired broken decoder records DECODE_FAILED and shows in the
