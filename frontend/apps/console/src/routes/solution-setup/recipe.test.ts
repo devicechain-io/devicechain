@@ -5,7 +5,9 @@ import { describe, expect, it } from 'vitest';
 import { unresolvedWidgets } from '@devicechain/dashboards';
 import { validateDefinitionOptions } from '@devicechain/widgets';
 import en from '@/i18n/locales/en/solutionSetup.json';
-import served from '../../../../../../backend/services/event-processing/internal/solution/testdata/templates.json';
+// Imported ?raw: a .json import makes tsc read the file, and the console image builds without
+// backend/ in its context.
+import SERVED_JSON from '../../../../../../backend/services/event-processing/internal/solution/testdata/templates.json?raw';
 import { changeReading, idSeed, LAYOUTS, newAlarm, newReading, recipeDashboard, templateRecipe, TEMPLATES } from './recipe';
 
 const t = (key: string) => (en as Record<string, string>)[key] ?? `missing ${key}`;
@@ -15,7 +17,7 @@ describe('solution templates', () => {
   // cannot ship.
   it('are the recipes the service is tested against', () => {
     const recipes = TEMPLATES.map(({ id }) => ({ ...templateRecipe(id, t), token: id.toLowerCase() }));
-    expect(recipes).toEqual(served);
+    expect(recipes).toEqual(JSON.parse(SERVED_JSON));
   });
 
   it.each(TEMPLATES.flatMap(({ id }) => LAYOUTS.map((dashboard) => [id, dashboard] as const)))(
