@@ -419,19 +419,20 @@ explain() {
   note "failure rows of the tenant: $(sql "SELECT source_area, reason, device_token, principal_kind, failure_stage, left(error, 200) FROM failed_event_records WHERE tenant_id = '$tenant'" 2>&1)"
   for area in event-sources device-management event-management; do
     note "last warnings of $area:"
-    kn logs "deploy/$area" --all-containers --since=5m 2>&1 | grep -E '"level":"(warn|error|fatal)"' | tail -n 12 | cut -c1-500 | redact || true
+    kn logs "deploy/$area" --all-containers --since=10m 2>&1 | grep -E '"level":"(warn|error|fatal)"' | tail -n 12 | cut -c1-500 | redact || true
   done
 }
 # settle <device> <failures|stored>: waits for a first row, then long enough for a wrong second one.
+# A refused reading is recorded only at its fifth delivery, one minute apart, so after four minutes.
 settle() {
   local n=0
-  for _ in $(seq 1 60); do
+  for _ in $(seq 1 240); do
     if [[ "$2" == stored ]]; then n="$(stored "$1")"; else n="$(failures "$1" | jq length)"; fi
     [[ "$n" -ge 1 ]] && { sleep 5; return; }
     sleep 2
   done
   explain "$1"
-  fail "$1 has no $2 row after two minutes"
+  fail "$1 has no $2 row after eight minutes"
 }
 # send_refused <device> <value>: a new device sends a reading the metric does not accept.
 send_refused() { device "$1"; publish_reading "$1" "$2"; settle "$1" failures; }
