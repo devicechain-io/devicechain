@@ -108,6 +108,51 @@ spec:
                 maxLength: 512
                 pattern: ^[^@\s]+@sha256:[a-f0-9]{64}$
                 type: string
+              managedInstances:
+                description: |-
+                  ManagedInstances are the instances the owner lets a provider change. Unlike an approved
+                  release, an entry can be withdrawn (dcctl executor unmanage). Preview.
+                items:
+                  description: |-
+                    ManagedInstance is the owner's approval that a provider may change one instance: the instance by
+                    name and UID, and the digest of the adoption plan it was approved under (dcctl executor manage).
+                    A request for an instance that is not listed is refused (NotManaged). The requester role cannot
+                    write the enrollment, so a provider can never add one. Preview.
+                  properties:
+                    approvalID:
+                      description: |-
+                        ApprovalID identifies this approval. A provider uses it once: approving again after a
+                        withdrawal is a new approval.
+                      maxLength: 36
+                      pattern: ^[a-f0-9-]{36}$
+                      type: string
+                    approvedAt:
+                      format: date-time
+                      type: string
+                    instanceUID:
+                      maxLength: 36
+                      minLength: 1
+                      type: string
+                    name:
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    planDigest:
+                      maxLength: 71
+                      pattern: ^sha256:[a-f0-9]{64}$
+                      type: string
+                  required:
+                  - approvalID
+                  - approvedAt
+                  - instanceUID
+                  - name
+                  - planDigest
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               owner:
                 maxLength: 63
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -136,6 +181,8 @@ spec:
             - message: protocolVersion cannot decrease; unenroll and enroll again
                 to start over
               rule: self.protocolVersion >= oldSelf.protocolVersion
+            - message: managedInstances needs protocolVersion 2 or later
+              rule: '!has(self.managedInstances) || self.protocolVersion >= 2'
           status:
             properties:
               capability:
@@ -147,6 +194,7 @@ spec:
                       - Bootstrap
                       - Upgrade
                       - Teardown
+                      - AreaChange
                       type: string
                     type: array
                     x-kubernetes-list-type: set

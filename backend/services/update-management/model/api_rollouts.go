@@ -27,7 +27,6 @@ import (
 
 // Refusal codes of the rollout plane.
 const (
-	CodeRolloutSafetyDisabled       = "ROLLOUT_SAFETY_DISABLED"
 	CodeRolloutNotFound             = "ROLLOUT_NOT_FOUND"
 	CodeRolloutExists               = "ROLLOUT_ALREADY_EXISTS"
 	CodeRolloutStateConflict        = "ROLLOUT_STATE_CONFLICT"
@@ -165,17 +164,17 @@ func (api *Api) artifactAssignable(a *Artifact) error {
 
 // CreateRollout declares a rollout in DRAFT. Nothing is resolved or dispatched until it starts.
 func (api *Api) CreateRollout(ctx context.Context, req RolloutCreateRequest) (*UpdateRolloutView, error) {
-	if err := api.requireRolloutSafety(len(req.Cohorts) > 0 || req.FailureRate != nil); err != nil {
-		return nil, err
-	}
-	if err := validateSafety(req); err != nil {
-		return nil, err
-	}
 	if err := api.RefuseDeletedTenant(ctx); err != nil {
 		return nil, err
 	}
 	if _, ok := core.TenantFromContext(ctx); !ok {
 		return nil, errors.New("creating a rollout requires a tenant")
+	}
+	if err := api.resolveCanaries(ctx, &req); err != nil {
+		return nil, err
+	}
+	if err := validateSafety(req); err != nil {
+		return nil, err
 	}
 	if err := core.ValidateToken(req.Token); err != nil {
 		return nil, refuse(CodeInvalidRollout, "token: %v", err)
@@ -323,9 +322,6 @@ func (api *Api) StartRollout(ctx context.Context, token string) (*UpdateRolloutV
 	}
 	if r == nil {
 		return nil, refuse(CodeRolloutNotFound, "no rollout with token %q", token)
-	}
-	if err := api.requireRolloutSafety(r.CohortPlan.Valid || r.FailureRatePlan.Valid); err != nil {
-		return nil, err
 	}
 	if r.State != RolloutDraft {
 		return nil, refuse(CodeRolloutStateConflict, "rollout %q is %s; only a %s rollout can be started", token, r.State, RolloutDraft)

@@ -4,6 +4,7 @@
 // The tenant's stored events, searchable: the same history one device's Events tab shows, across
 // every device the member may read. A member limited to some customers gets only those
 // customers' events; the server applies that, so this page sends the same search for everyone.
+import '@/i18n/lazy/devices';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
