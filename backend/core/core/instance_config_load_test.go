@@ -397,7 +397,7 @@ func TestAFailedReplayValueInTheDocumentIsIgnored(t *testing.T) {
 				name := METRICS_NAMESPACE + "_" + ms.MetricsSubsystem() + "_failed_event_replay_unavailable"
 				want := "# HELP " + name + " Whether configured failed-event replay is unavailable.\n" +
 					"# TYPE " + name + " gauge\n" +
-					name + "{reason=\"not_switched_on\"} 1\n"
+					name + "{reason=\"not_available_in_this_release\"} 1\n"
 				require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(want), name))
 			}
 		})
