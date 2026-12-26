@@ -8,6 +8,7 @@
 // TIMEOUT reads as "it failed" when the command may well have been obeyed and not reported.
 // This says which it is. Renders nothing for any other command.
 
+import '@/i18n/lazy/devices';
 import { useTranslation } from 'react-i18next';
 import { Info, TriangleAlert } from 'lucide-react';
 import { sparkplugOutcome } from './sparkplugCommands';
