@@ -1197,11 +1197,11 @@
             "properties": {
               "security": {
                 "type": "object",
-                "description": "lwm2m-ingest: the DTLS listener settings and the pre-shared-key identities.",
+                "description": "lwm2m-ingest: the DTLS listener settings and the device identities.",
                 "properties": {
                   "identities": {
                     "type": "array",
-                    "description": "lwm2m-ingest: one binding per pre-shared-key identity. dcctl writes these from --lwm2m-identities.",
+                    "description": "lwm2m-ingest: one binding per pre-shared-key or certificate identity. dcctl writes these from --lwm2m-identities.",
                     "items": {
                       "type": "object",
                       "properties": {
@@ -1473,6 +1473,12 @@
           "credentialsChecksum": {
             "type": "string",
             "description": "A stamp, salted per instance and derived from the version of the credentials Secret dcctl writes for this area outside the release (sparkplug-ingest's broker passwords, lwm2m-ingest's pre-shared keys). It is set on the area's pod template so a rotated credential rolls the pods; the credential, or anything computed from it, is never a value. Set by dcctl."
+          },
+          "serverCertificateSecret": {
+            "type": "string",
+            "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$",
+            "maxLength": 253,
+            "description": "lwm2m-ingest, Preview: a kubernetes.io/tls Secret in the instance's namespace, with an ECDSA key, that the service presents to devices that authenticate with a client certificate. Empty serves pre-shared keys alone."
           },
           "extraEnv": {
             "type": "array",

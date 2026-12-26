@@ -2797,6 +2797,11 @@ functionalAreas:
       - name: coaps
         port: 5684
         protocol: UDP
+    # serverCertificateSecret (Preview) lets devices authenticate with a client certificate: a
+    # kubernetes.io/tls Secret in the instance's namespace, with an ECDSA key, that the service
+    # presents to them. You create it; a renewal is picked up without a restart. The devices are
+    # the identities below that carry a certificateSha256. Empty serves pre-shared keys alone.
+    serverCertificateSecret: ""
     config: {}
       # listen:
       #   host: 0.0.0.0
@@ -2812,6 +2817,10 @@ functionalAreas:
       #       externalId: plant-a/sensor-1 # REQUIRED. The device external id device-management keys on (explicit, distinct from the opaque wire identity).
       #       deviceTypeToken: sensor      # Device type stamped on the device row when autoRegister creates it. Required when autoRegister is true.
       #       autoRegister: true           # Create the device row on first registration (ALLOW_NEW). An unknown device never reaches here — it has no PSK.
+      #     - identity: sensor-2-cert      # A certificate credential: a name of your own, never sent. No pskEnv and no autoRegister.
+      #       certificateSha256: <64 hex>  # SHA-256 of the client certificate, which must also be registered to the device.
+      #       tenant: acme
+      #       externalId: plant-a/sensor-2
       # ingestRateLimit:                   # Per-tenant ingest ceiling: charged once per Notify before decode, and in READINGS
       #   readingsPerSecond: 1000          # (decoded samples) after it, at the same number. Readings over it are dropped and
       #   burst: 2000                      # counted on ingest_samples_shed_total. A tenant's tier overrides both. Why 1000:

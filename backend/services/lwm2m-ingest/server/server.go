@@ -23,6 +23,9 @@
 package server
 
 import (
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net"
 	"sync"
@@ -31,6 +34,7 @@ import (
 
 	"github.com/devicechain-io/dc-lwm2m-ingest/session"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/x509trust"
 	piondtls "github.com/pion/dtls/v3"
 	coapdtls "github.com/plgd-dev/go-coap/v3/dtls"
 	dtlsserver "github.com/plgd-dev/go-coap/v3/dtls/server"
@@ -80,12 +84,17 @@ type Metrics struct {
 // Connection ID. MaxSessions is the live-session ceiling (must be >= 1). IdleTimeout
 // of 0 disables idle-session reaping.
 type Config struct {
-	Addr             string
-	Credentials      map[string][]byte
-	CIDLength        int
-	HandshakeTimeout time.Duration
-	MaxSessions      int
-	IdleTimeout      time.Duration
+	Addr        string
+	Credentials map[string][]byte
+	// Certificates maps a client certificate's SHA-256 to its identity, and ServerCertificate is
+	// what this server presents to such a client (an ECDSA key; the constrained suites use no
+	// other). A nil ServerCertificate serves pre-shared keys alone, exactly as before.
+	Certificates      map[string]string
+	ServerCertificate func() (*tls.Certificate, error)
+	CIDLength         int
+	HandshakeTimeout  time.Duration
+	MaxSessions       int
+	IdleTimeout       time.Duration
 }
 
 // Server is the running CoAP/DTLS transport. Build it with New, then Serve (blocks)
@@ -206,6 +215,27 @@ func buildServerDTLSConfig(cfg Config, onAuthFailure func()) *piondtls.Config {
 		},
 		// The LwM2M-mandated constrained cipher suite (OMA LwM2M 1.x security).
 		CipherSuites: []piondtls.CipherSuiteID{piondtls.TLS_PSK_WITH_AES_128_CCM_8},
+	}
+	if cfg.ServerCertificate != nil {
+		dtlsCfg.GetCertificate = func(*piondtls.ClientHelloInfo) (*tls.Certificate, error) { return cfg.ServerCertificate() }
+		dtlsCfg.CipherSuites = append(dtlsCfg.CipherSuites,
+			piondtls.TLS_ECDHE_ECDSA_WITH_AES_128_CCM_8, piondtls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256)
+		// Required on the certificate suites only: a pre-shared key client is not asked for one.
+		// pion checks the client's signature over the handshake, the proof that it holds the key.
+		// Which certificates may connect is the list's to say; whether one is still good is asked
+		// at registration (registry.Handlers).
+		dtlsCfg.ClientAuth = piondtls.RequireAnyClientCert
+		dtlsCfg.VerifyPeerCertificate = func(certs [][]byte, _ [][]*x509.Certificate) error {
+			if x509trust.PresentedInBounds(certs) {
+				if _, ok := cfg.Certificates[fmt.Sprintf("%x", sha256.Sum256(certs[0]))]; ok {
+					return nil
+				}
+			}
+			if onAuthFailure != nil {
+				onAuthFailure()
+			}
+			return fmt.Errorf("dtls: unknown client certificate")
+		}
 	}
 	if cfg.CIDLength > 0 {
 		// Enabling CID makes pion route inbound records by Connection ID rather than by
