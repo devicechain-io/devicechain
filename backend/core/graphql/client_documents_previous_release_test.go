@@ -642,14 +642,14 @@ input BulkChangeCreateRequest { token: String! }`
 			{"other: String", "token", "BulkChangeCreateRequest.other"},
 			{"", "token added", `Cannot query field "added"`},
 		} {
-			sdl := strings.Replace(old, "token: String!", "token: String! otaAssign: String "+tc.extra, 1)
+			sdl := strings.Replace(old, "token: String!", "token: String! otaAssign: String commandsSend: String "+tc.extra, 1)
 			cur := skewSchemas{key: MustParseSchema(strings.Replace(sdl, "type Plan {", "type Plan { added: String", 1), nil)}
 			d.text = fmt.Sprintf("%s %s($request: BulkChangeCreateRequest!) { %s(request: $request) { %s } }", verb, op, field, tc.selection)
 			failures, n := judgeSkew([]skewDocument{d}, cur, prev, map[string]previousReleaseExemption{d.key(): e},
 				func(string) ([]byte, error) { return []byte(field + " " + op), nil })
 			if tc.want == "" {
 				if n != 1 || len(failures) != 0 {
-					t.Errorf("%s: otaAssign alone should be exempt: %v", op, failures)
+					t.Errorf("%s: otaAssign and commandsSend alone should be exempt: %v", op, failures)
 				}
 			} else if n != 0 || !strings.Contains(strings.Join(failures, "\n"), tc.want) {
 				t.Errorf("%s: expected refusal for %s, got %v (%d exempted)", op, tc.want, failures, n)
