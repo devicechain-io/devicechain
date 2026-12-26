@@ -59,16 +59,20 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
-	"frontend/apps/console/src/gql/device-management/graphql.ts#ProvisioningProfileRenewalKeyChange": {
-		Probe:  "frontend/apps/console/src/lib/api/provisioning.ts",
-		Symbol: "getRenewalKeyChange",
-		Why:    "An older pod refuses the whole document because it does not serve x509RenewalKeyChange. getRenewalKeyChange recognises that refusal and answers null, and the form then does not offer the setting; the profile itself is read by its own query.",
+	"frontend/apps/console/src/gql/event-processing/graphql.ts#CompileSolution": {
+		Probe:  "frontend/apps/console/src/lib/api/solution-setup.ts",
+		Symbol: "setupNotServedYet",
+		Why:    "An older pod refuses the whole document because it does not serve compileSolution. The page recognises that refusal with setupNotServedYet and says the upgrade has not finished; the form is kept and nothing was created.",
 	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#SetProvisioningProfileRenewal": {
-		Probe:          "frontend/apps/console/src/lib/api/provisioning.ts",
-		Symbol:         "getRenewalKeyChange",
-		Why:            "X509RenewalPolicyInput gained the optional allowKeyChange. The form sends it only after getRenewalKeyChange has read the setting, and only when it was changed; an older pod that still gets it refuses the save and changes nothing.",
-		OnlyInputField: "X509RenewalPolicyInput.allowKeyChange",
+	"frontend/apps/console/src/gql/event-processing/graphql.ts#DraftSolutionFromText": {
+		Probe:  "frontend/apps/console/src/lib/api/solution-setup.ts",
+		Symbol: "setupNotServedYet",
+		Why:    "An older pod refuses the whole document because it does not serve draftSolutionFromText. The page recognises that refusal with setupNotServedYet and says the upgrade has not finished; the description is kept and the templates still work.",
+	},
+	"frontend/apps/console/src/gql/solution-devices/graphql.ts#StageSolutionDevices": {
+		Probe:  "frontend/apps/console/src/lib/api/solution-devices.ts",
+		Symbol: "STAGE_UNSERVED",
+		Why:    "An older pod refuses the whole document because it does not serve stageSolutionDevices. The page recognises that refusal with setupNotServedYet and says the upgrade has not finished; nothing was created, and sending the same request again after the upgrade creates it once.",
 	},
 	"frontend/apps/console/src/gql/update-management/graphql.ts#CreateUpdateRollout": {
 		Probe:          "frontend/apps/console/src/lib/api/update-management.ts",
@@ -85,6 +89,17 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
 		Symbol: "resumeDeviceReplacement",
 		Why:    "An older pod refuses the whole document because it does not serve resumeDeviceReplacement. resumeDeviceReplacement recognises that refusal and reports that the service is still upgrading; nothing runs on the old pod, so a retry after the upgrade resumes the swap once.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#ProvisioningProfileRenewalKeyChange": {
+		Probe:  "frontend/apps/console/src/lib/api/provisioning.ts",
+		Symbol: "getRenewalKeyChange",
+		Why:    "An older pod refuses the whole document because it does not serve x509RenewalKeyChange. getRenewalKeyChange recognises that refusal and answers null, and the form then does not offer the setting; the profile itself is read by its own query.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#SetProvisioningProfileRenewal": {
+		Probe:          "frontend/apps/console/src/lib/api/provisioning.ts",
+		Symbol:         "getRenewalKeyChange",
+		Why:            "X509RenewalPolicyInput gained the optional allowKeyChange. The form sends it only after getRenewalKeyChange has read the setting, and only when it was changed; an older pod that still gets it refuses the save and changes nothing.",
+		OnlyInputField: "X509RenewalPolicyInput.allowKeyChange",
 	},
 	"frontend/apps/console/src/gql/command-delivery/graphql.ts#CommandReissueDetails": {
 		Probe:  "frontend/apps/console/src/lib/api/command-delivery.ts",
@@ -240,6 +255,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol:         "createBulkChange",
 		Why:            otaAssignSkew,
 		OnlyInputField: "BulkChangeCreateRequest.otaAssign",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#AgentProposals": {
+		Probe:  "frontend/apps/console/src/lib/api/agent-proposals.ts",
+		Symbol: "listAgentProposals",
+		Why:    "AgentProposalKind gained BULK_CHANGE, which this document could only carry as a filter. listAgentProposals refuses that filter and the inbox asks with none, so an older pod is never sent the value.",
 	},
 }
 

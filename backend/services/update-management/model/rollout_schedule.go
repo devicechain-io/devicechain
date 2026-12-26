@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/maintwindow"
+	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
@@ -56,7 +57,8 @@ func (r *UpdateRollout) AfterFind(*gorm.DB) error {
 // the rollout's zone would install at an hour nobody chose for that device.
 const CodeInvalidTimezone = "INVALID_TIMEZONE"
 
-// RolloutWindow is the weekly schedule a rollout's devices may be told to update in.
+// RolloutWindow is the weekly schedule a rollout's devices may be told to update in and may begin
+// to install in. On an assignment, Timezone is the zone settled for that device.
 type RolloutWindow struct {
 	Timezone string `json:"timezone"`
 	// UseDeviceTimezone reads each device's own zone; Timezone is then for devices without one.
@@ -120,9 +122,48 @@ func (r UpdateRollout) WaitingUntil(now time.Time) (*time.Time, error) {
 	return &at, nil
 }
 
+// installSchedule is the window an assignment may be installed in, nil when it has none.
+func (a UpdateAssignment) installSchedule() (*maintwindow.Schedule, *RolloutWindow, error) {
+	w, err := decodeWindow(a.InstallWindow)
+	if err != nil || w == nil {
+		return nil, nil, err
+	}
+	s, err := w.schedule(w.Timezone)
+	return s, w, err
+}
+
+// InstallOpening is the window a device is in or waits for, before it begins to install.
+type InstallOpening struct {
+	Timezone string
+	maintwindow.Interval
+}
+
+// InstallOpening returns the assignment's current or next window, nil when it has none or when it
+// no longer matters because the device began to install or the update ended.
+func (v UpdateAssignmentView) InstallOpening(now time.Time) (*InstallOpening, error) {
+	s, w, err := v.Assignment.installSchedule()
+	if err != nil || s == nil || v.Assignment.SupersededAt.Valid || !beforeInstall(v.Attempt.State) {
+		return nil, err
+	}
+	return &InstallOpening{Timezone: w.Timezone, Interval: s.Next(now)}, nil
+}
+
+// InstallOpeningNow is InstallOpening by this service's clock.
+func (api *Api) InstallOpeningNow(v UpdateAssignmentView) (*InstallOpening, error) {
+	return v.InstallOpening(api.now())
+}
+
 // RolloutWaitingUntil is WaitingUntil by this service's clock.
 func (api *Api) RolloutWaitingUntil(r UpdateRollout) (*time.Time, error) {
 	return r.WaitingUntil(api.now())
+}
+
+func beforeInstall(state string) bool {
+	switch ota.State(state) {
+	case ota.StateQueued, ota.StateInitiated, ota.StateDownloading, ota.StateDownloaded, ota.StateVerified:
+		return true
+	}
+	return false
 }
 
 func (api *Api) validateSchedule(req RolloutCreateRequest) error {
@@ -179,8 +220,8 @@ func (c *candidate) settleWindow(w *RolloutWindow, zone string) {
 	c.window, c.schedule = &own, s
 }
 
-// A column that only paces the platform's own work is written through this: it is not an operator's
-// change, so it leaves no audit entry.
+// The window columns that only pace the platform's own work are written through these: they are not
+// an operator's change, so they leave no audit entry.
 type targetNotBefore struct {
 	ID uint
 	rdb.TenantScoped
@@ -190,8 +231,62 @@ type targetNotBefore struct {
 func (targetNotBefore) TableName() string { return "update_rollout_targets" }
 func (targetNotBefore) AuditExempt() bool { return true }
 
+type attemptWindowHold struct {
+	ID uint
+	rdb.TenantScoped
+	Version         int64
+	WindowHoldUntil sql.NullTime
+}
+
+func (attemptWindowHold) TableName() string { return "update_attempts" }
+func (attemptWindowHold) AuditExempt() bool { return true }
+
 // holdTargets leaves targets PENDING until their own window opens.
 func holdTargets(db *gorm.DB, ids []uint, until time.Time) error {
 	return db.Model(&targetNotBefore{}).Where("id IN ? AND status = ?", ids, TargetPending).
 		Update("not_before", until.UTC()).Error
+}
+
+// windowExpiry is when an attempt last heard from at `last` runs out of time under a window. Time
+// while the window is closed does not count, because the device was asked to wait: a stage that ran
+// out inside the opening it was last heard in is over as it would be without a window, and any other
+// gets the deadline again from the next opening, or that whole opening when the deadline is longer.
+func windowExpiry(s *maintwindow.Schedule, last time.Time, deadline time.Duration) time.Time {
+	opening := s.Next(last)
+	if !opening.Start.After(last) {
+		if end := last.Add(deadline); !end.After(opening.End) {
+			return end
+		}
+		opening = s.Next(opening.End)
+	}
+	if end := opening.Start.Add(deadline); end.Before(opening.End) {
+		return end
+	}
+	return opening.End
+}
+
+// holdForWindow reports whether an attempt whose stage deadline passed is only waiting for its
+// window, and records until when so the sweep does not read it again on every pass.
+func (api *Api) holdForWindow(ctx context.Context, asg UpdateAssignment, row UpdateAttempt, now time.Time) (bool, error) {
+	if !beforeInstall(row.State) {
+		return false, nil
+	}
+	s, _, err := asg.installSchedule()
+	if err != nil || s == nil {
+		return false, err
+	}
+	var deadline time.Duration
+	for _, g := range deadlineGroups(api.Policy) {
+		for _, state := range g.states {
+			if state == row.State {
+				deadline = g.after
+			}
+		}
+	}
+	until := windowExpiry(s, row.LastReportAt, deadline)
+	if !now.Before(until) {
+		return false, nil
+	}
+	return true, api.RDB.DB(ctx).Model(&attemptWindowHold{}).Where("id = ? AND version = ?", row.ID, row.Version).
+		Update("window_hold_until", until.UTC()).Error
 }
