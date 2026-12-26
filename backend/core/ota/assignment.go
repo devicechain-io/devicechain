@@ -33,6 +33,14 @@ import (
 // update.cancel is sent for an assignment the platform no longer wants the device to work on: the
 // operator cancelled it, or a device that asked for a download grant named an assignment that is
 // no longer current. A device that has not begun to install answers with ABANDONED.
+//
+// An assignment with a maintenance window also carries "opensAt" and "closesAt": the device may BEGIN
+// to install from opensAt until closesAt, exclusive. They limit only that step: a device downloads and
+// verifies outside the window, then waits, and an install begun inside it runs to its end. The bounds
+// permit nothing by themselves: once the window is open and the image is verified, the device sends a
+// sync with a "syncId" it has not used before, and begins only on the assignment that repeats it. Any
+// other assignment, an answer to an older sync included, may have waited on the way since before the
+// update was cancelled. An assignment without bounds does not remove bounds the device already has.
 const (
 	KindDownloadRequest  = "download.request"
 	KindUpdateAssignment = "update.assignment"
@@ -108,6 +116,38 @@ type UpdateAssignment struct {
 	Signature string `json:"signature,omitempty"`
 	KeyID     string `json:"keyId,omitempty"`
 	Algorithm string `json:"algorithm,omitempty"`
+	// OpensAt and ClosesAt (RFC 3339) are both present or both absent: see Window.
+	OpensAt  string `json:"opensAt,omitempty"`
+	ClosesAt string `json:"closesAt,omitempty"`
+	// SyncID repeats the syncId of the sync this assignment answers, only while the window is open. It is
+	// what permits a device to begin the install; an assignment without it only tells the bounds.
+	SyncID string `json:"syncId,omitempty"`
+}
+
+// InstallWindow is the opening a device may begin to install in: from Opens until Closes, exclusive.
+// SyncID is set on the answer that permits the install now.
+type InstallWindow struct {
+	Opens, Closes time.Time
+	SyncID        string
+}
+
+// Window parses opensAt and closesAt, nil when the assignment has none.
+func (u UpdateAssignment) Window() (*InstallWindow, error) {
+	if u.OpensAt == "" && u.ClosesAt == "" {
+		return nil, nil
+	}
+	opens, err := time.Parse(time.RFC3339, u.OpensAt)
+	if err != nil {
+		return nil, fmt.Errorf("ota: opensAt must be an RFC 3339 timestamp: %w", err)
+	}
+	closes, err := time.Parse(time.RFC3339, u.ClosesAt)
+	if err != nil {
+		return nil, fmt.Errorf("ota: closesAt must be an RFC 3339 timestamp: %w", err)
+	}
+	if !closes.After(opens) {
+		return nil, fmt.Errorf("ota: closesAt must be after opensAt")
+	}
+	return &InstallWindow{Opens: opens.UTC(), Closes: closes.UTC(), SyncID: u.SyncID}, nil
 }
 
 // AssignmentSignature is the signature block of a SIGNED assignment.
@@ -194,7 +234,14 @@ func (u UpdateAssignment) Validate() error {
 	if a.Size < 1 {
 		return fmt.Errorf("ota: artifact.size must be at least 1")
 	}
-	return nil
+	w, err := u.Window()
+	if err != nil || u.SyncID == "" {
+		return err
+	}
+	if w == nil {
+		return fmt.Errorf("ota: syncId requires opensAt and closesAt")
+	}
+	return checkID("syncId", u.SyncID)
 }
 
 // DownloadGrant is the platform's answer to a download.request.
@@ -277,12 +324,17 @@ func checkID(name, v string) error {
 }
 
 // EncodeUpdateAssignment builds the down message that hands a device an update.
-// trust is TrustUnverified (sig must be nil) or TrustSigned (sig is required).
-func EncodeUpdateAssignment(attemptID, assignmentID, component, trust string, sig *AssignmentSignature, a AssignmentArtifact) ([]byte, error) {
+// trust is TrustUnverified (sig must be nil) or TrustSigned (sig is required). w is nil for an update
+// that may be installed at any time.
+func EncodeUpdateAssignment(attemptID, assignmentID, component, trust string, sig *AssignmentSignature, a AssignmentArtifact, w *InstallWindow) ([]byte, error) {
 	m := UpdateAssignment{V: ReportVersion, Kind: KindUpdateAssignment, AttemptID: attemptID,
 		AssignmentID: assignmentID, Component: component, Trust: trust, Artifact: a}
 	if sig != nil {
 		m.Signature, m.KeyID, m.Algorithm = sig.Signature, sig.KeyID, sig.Algorithm
+	}
+	if w != nil {
+		m.OpensAt, m.ClosesAt = w.Opens.UTC().Format(time.RFC3339), w.Closes.UTC().Format(time.RFC3339)
+		m.SyncID = w.SyncID
 	}
 	if err := m.Validate(); err != nil {
 		return nil, err

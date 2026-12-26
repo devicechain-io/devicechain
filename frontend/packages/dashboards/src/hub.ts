@@ -147,6 +147,8 @@ export interface DeviceResolver {
   // included), or null when it declares nothing to consult. Rejects when the read fails. Optional:
   // a resolver without it leaves every member's declaration unknown.
   declaredMetrics?(deviceType: string): Promise<string[] | null>;
+  /** The display names of a device type's metrics, by key; a metric with no name is left out. Rejects when the read fails. */
+  metricNames?(deviceType: string): Promise<ReadonlyMap<string, string>>;
   // The token of the device type a device belongs to, or null when it has none (or does not exist).
   // Rejects when the read fails. Optional: a resolver without it cannot say what a single device's
   // profile declares.
@@ -492,6 +494,8 @@ export interface WidgetDataSource {
   // empty state of a single-device widget ("this device does not report that"). `null` when it cannot
   // say, with the same rule: unknown is read as declared. Optional like the above.
   declaredMetricsForDevice?(deviceToken: string): Promise<readonly string[] | null>;
+  /** The display names of one device's metrics, by key. Empty when they cannot be read: show the key then. */
+  metricNamesForDevice?(deviceToken: string): Promise<ReadonlyMap<string, string>>;
   // A presence widget's roster and connectivity: the members the selector resolves to (delivered
   // once), then a whole snapshot of their device-state on every poll (online or offline, last active).
   // Optional: a source with no device-state to read (a recorded run) omits it, and the widget then
@@ -686,6 +690,24 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       return type ? await this.declaredMetrics(type) : null;
     } catch {
       return null;
+    }
+  }
+
+  // One read per device type for the session; a failed one is dropped, so a later ask tries again.
+  private readonly metricNames = new Map<string, Promise<ReadonlyMap<string, string>>>();
+
+  async metricNamesForDevice(deviceToken: string): Promise<ReadonlyMap<string, string>> {
+    const { resolver, metricNames } = this;
+    let type: string | null | undefined;
+    try {
+      type = await resolver.deviceType?.(deviceToken);
+      if (!type || !resolver.metricNames) return new Map();
+      const names = metricNames.get(type) ?? resolver.metricNames(type);
+      metricNames.set(type, names);
+      return await names;
+    } catch {
+      if (type) metricNames.delete(type);
+      return new Map();
     }
   }
 
