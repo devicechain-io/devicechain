@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
+	"html"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -38,6 +39,10 @@ var (
 	viewBridge string
 	//go:embed views/telemetry-chart.js
 	telemetryChartScript string
+	//go:embed views/device-status.js
+	deviceStatusScript string
+	//go:embed views/proposal-review.js
+	proposalReviewScript string
 )
 
 // View is one served view.
@@ -58,6 +63,28 @@ var platformViews = []View{
 		Tools:       []string{"aggregate_measurements"},
 		HTML:        viewDocument("Telemetry chart", telemetryChartScript),
 	},
+	{
+		Name: "device-status", Title: "Device status",
+		Description: "Preview. Draws the result of get_device_status as a card.",
+		Tools:       []string{"get_device_status"},
+		HTML:        viewDocument("Device status", deviceStatusScript),
+	},
+	{
+		Name: "proposal-review", Title: "Proposal review",
+		Description: "Preview. Draws a proposal as a card that can submit it for approval. People approve or reject in the console only.",
+		Tools:       []string{"propose_alarm_action", "propose_command", "propose_bulk_change", "propose_intent", "get_proposal"},
+		HTML:        viewDocument("Proposal review", proposalReviewScript),
+	},
+}
+
+// viewRoot is the element a view fills. document writes the console's address into it.
+const viewRoot = `<main id="view"`
+
+// document is the view as this server serves it: with the origin of its console, the only one
+// a card opens a link to. That comes from the server's own configuration and stands outside
+// the script, so the policy's hashes hold for every address.
+func (v View) document(console string) string {
+	return strings.Replace(v.HTML, viewRoot, viewRoot+` data-console="`+html.EscapeString(console)+`"`, 1)
 }
 
 // viewDocument assembles one self-contained document. The policy inside it is a second layer
@@ -77,7 +104,7 @@ func viewDocument(title, script string) string {
 <style>` + viewStyle + `</style>
 </head>
 <body>
-<main id="view"></main>
+` + viewRoot + `></main>
 <script>` + code + `</script>
 </body>
 </html>
@@ -109,9 +136,9 @@ func serverCapabilities() *mcp.ServerCapabilities {
 
 // registerViews serves every view as a resource, the same bytes to every caller, with no
 // downstream request.
-func registerViews(s *mcp.Server, views []View) {
+func registerViews(s *mcp.Server, views []View, console string) {
 	for _, view := range views {
-		uri, text := view.URI(), view.HTML
+		uri, text := view.URI(), view.document(console)
 		s.AddResource(&mcp.Resource{URI: uri, Name: view.Name, Title: view.Title, Description: view.Description,
 			MIMEType: viewMIMEType, Size: int64(len(text))},
 			func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
