@@ -52,8 +52,8 @@ const DASHBOARD_BY_TOKEN = graphql(`
 
 // The DRAFT, which is author-only: a caller without dashboard:write is refused. Members
 // who may not write read the published snapshot with getPublishedDashboard instead.
-export async function getDashboard(token: string): Promise<Dashboard | null> {
-  const data = await gql('dashboard-management', DASHBOARD_BY_TOKEN, { token });
+export async function getDashboard(token: string, options?: RequestOptions): Promise<Dashboard | null> {
+  const data = await gql('dashboard-management', DASHBOARD_BY_TOKEN, { token }, options);
   return data.dashboard ?? null;
 }
 

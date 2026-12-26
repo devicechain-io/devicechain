@@ -376,7 +376,9 @@ const timezoneAttribute = "timezone"
 // server refuses a query over either limit.
 const timezoneBatch = min(graphql.DefaultGraphQLMaxFieldAliases, graphql.DefaultGraphQLMaxQueryRootFields)
 
-// DeviceTimezones reads the time zones recorded for devices: the timezone attribute of each device, else of the
+var _ model.TimezoneLookup = (*Checker)(nil)
+
+// DeviceTimezones implements model.TimezoneLookup: the timezone attribute of each device, else of the
 // first of its areas (by token) that has one. Only values the platform sets count, SERVER before
 // SHARED; one the device reports about itself does not decide when it is updated.
 func (c *Checker) DeviceTimezones(ctx context.Context, tenant string, deviceTokens []string) (map[string]string, error) {
