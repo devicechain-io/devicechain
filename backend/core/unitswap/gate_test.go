@@ -111,6 +111,9 @@ func TestScopedGate(t *testing.T) {
 		{scoped, ResolvedUnit{"one", 8, 0, []string{"customer:theirs"}, time.Time{}}},
 		{scoped, ResolvedUnit{"one", 9, 0, nil, time.Time{}}},
 		{core.WithTenant(scoped, "other"), ResolvedUnit{"other", 10, 0, unit.Anchors, time.Time{}}},
+		{auth.WithClaims(plain, &auth.Claims{TokenType: auth.TokenTypeAccess}), unit},
+		{auth.WithClaims(plain, &auth.Claims{TokenType: auth.TokenTypeService, Tenant: "other"}), unit},
+		{auth.WithClaims(plain, &auth.Claims{TokenType: auth.TokenTypeService}), ResolvedUnit{"other", 7, 0, nil, time.Time{}}},
 	} {
 		require.NoError(t, db.WithContext(tc.ctx).Transaction(func(tx *gorm.DB) error {
 			require.ErrorIs(t, AdmitResolved(tx, tc.unit), ErrBlocked)
@@ -141,4 +144,10 @@ func TestScopedGate(t *testing.T) {
 	var audit rdb.AuditEvent
 	require.NoError(t, db.WithContext(plain).Where("table_name = ?", "unit_admission_gates").Take(&audit).Error)
 	require.Equal(t, "operator", audit.Actor)
+	// A service token names no tenant: the one of the request counts.
+	service := auth.WithClaims(plain, &auth.Claims{TokenType: auth.TokenTypeService, Username: "event-sources"})
+	require.NoError(t, db.WithContext(service).Transaction(func(tx *gorm.DB) error {
+		return AdmitResolved(tx, ResolvedUnit{"one", 12, 0, nil, time.Time{}})
+	}))
+	count(2)
 }

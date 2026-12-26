@@ -500,7 +500,11 @@ func wireDeviceManagementGates(infra mscfg.InfrastructureConfiguration, peers *s
 	}
 	client := peers.Client(auth.DeviceRead)
 	url, _ := peers.URL(infra.DeviceManagement.Endpoint())
-	Api.EnqueueValidator = verify.NewEnqueueValidator(client, url)
+	validator := verify.NewEnqueueValidator(client, url)
+	Api.EnqueueValidator = validator
+	if control.Enforced {
+		Api.Replacement = validator
+	}
 	Api.DeviceAnchors = verify.NewDeviceAnchorLookup(client, url)
 	Api.BatchValidator = verify.NewBatchValidator(client, url)
 	Api.GroupTargetResolver = verify.NewGroupResolver(client, url)

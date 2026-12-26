@@ -34,8 +34,8 @@ func previewMajorPause(ctx context.Context, typed kubernetes.Interface, st *Stat
 	}
 	c := out(ctx)
 	c.printf(`
-Planned v1.18 to v2.0 service pause (advisory preview). Today's command still performs a rolling upgrade and can restart the broker.
-  During the planned pause, services would stop and the broker would stay up. Already-connected platform MQTT devices can publish while their grants remain valid. New connections and reconnects can fail.
+Planned v1.18 to v2.0 service pause (advisory preview). This command stops every service of the instance before it migrates the databases. It can restart the broker before the pause.
+  During the pause the broker stays up. Already-connected platform MQTT devices can publish while their grants remain valid. New connections and reconnects can fail.
   MQTT QoS 0 is best effort. A broker crash, leader change or full buffer can cost messages.
   MQTT command responses and device reports can be kept in their own bounded streams or in the MQTT message store with fail-closed QoS 1. The sample checks telemetry capture and the fail-closed store when present.
   New HTTP ingest and LoRaWAN webhook requests are not accepted or stored during the pause. DeviceChain does not buffer LwM2M, external MQTT or Sparkplug.
