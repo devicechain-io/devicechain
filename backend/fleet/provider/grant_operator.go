@@ -41,6 +41,14 @@ type providerGrantAction struct {
 	CreatedAt                                                                         time.Time
 }
 
+// grantable are the permissions an operator may grant.
+var grantable = []string{PermissionRead, PermissionPlan, PermissionAccept, PermissionUsage, PermissionManage, PermissionRequest, PermissionApprove}
+
+// firstAdministrator are the permissions Finalize gives the first administrator. It is a list of
+// its own, so that a new grantable permission is never handed out by default: acting on an
+// instance is always an explicit grant.
+var firstAdministrator = []string{PermissionRead, PermissionPlan, PermissionAccept, PermissionUsage}
+
 var errGrant = errors.New("invalid provider grant operation or stale bootstrap")
 
 func (g GrantOperator) locked(ctx context.Context, fn func(*gorm.DB) error) error {
@@ -201,7 +209,7 @@ func (g GrantOperator) Finalize(ctx context.Context, subject, incarnation string
 		if done {
 			return nil
 		}
-		for _, permission := range grantable[:3] {
+		for _, permission := range firstAdministrator {
 			if err := g.insert(tx, Actor{Issuer: g.Issuer, Subject: subject, Incarnation: incarnation}, permission); err != nil {
 				return err
 			}
@@ -214,10 +222,6 @@ func (g GrantOperator) insert(tx *gorm.DB, a Actor, permission string) error {
 	return tx.Exec(`INSERT INTO provider_project_grants (project_id,issuer,subject,incarnation,permission)
 VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING`, g.Project, a.Issuer, a.Subject, a.Incarnation, permission).Error
 }
-
-// grantable are the permissions an operator may grant. Finalize gives the first administrator
-// only the first three: acting on an instance is always an explicit grant.
-var grantable = []string{PermissionRead, PermissionPlan, PermissionAccept, PermissionManage, PermissionRequest, PermissionApprove}
 
 // Change accepts only a pinned built-in incarnation, or an exact external
 // subject in the configured client namespace. Revoke may name a past epoch.

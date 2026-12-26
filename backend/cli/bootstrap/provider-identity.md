@@ -559,7 +559,7 @@ and a unique request ID) for subsequent operations.
   replica to enforce the session record.
 - `grant` and `revoke` take `--issuer`, `--subject`, `--permission` and
   the exact built-in `--incarnation`. Use one of `inventory:read`,
-  `adoption:plan` and `adoption:accept`. For external users omit the
+  `usage:read`, `adoption:plan` and `adoption:accept`. For external users omit the
   incarnation and supply the exact external subject. The configured client
   determines its namespace. A repeated mutation ID is rejected. Check the
   audit records before retrying a lost reply with a new ID.

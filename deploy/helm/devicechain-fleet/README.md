@@ -99,6 +99,8 @@ values file; add `ca.crt` to its database Secret first.
    GRANT USAGE ON SCHEMA fleet TO fleet_provider;
    GRANT SELECT ON fleet.provider_project_grants, fleet.provider_clusters,
        fleet.provider_instances, fleet.provider_adoption_plans, fleet.provider_adoption_keys TO fleet_provider;
+   GRANT SELECT ON fleet.provider_usage_sources, fleet.provider_usage_reports,
+       fleet.provider_usage_days, fleet.provider_usage_corrections TO fleet_provider;
    GRANT UPDATE (adoption_lock) ON fleet.provider_project_grants, fleet.provider_clusters TO fleet_provider;
    GRANT INSERT (digest, project_id, cluster_id, instance_id, actor_incarnation, expires_at),
        UPDATE (consumed_at), DELETE ON fleet.provider_adoption_plans TO fleet_provider;

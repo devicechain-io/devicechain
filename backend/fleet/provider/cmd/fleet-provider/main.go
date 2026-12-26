@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-fleet/provider"
+	"github.com/devicechain-io/dc-fleet/usage"
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/jackc/pgx/v5"
@@ -26,6 +27,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	corev1 "k8s.io/api/core/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -122,6 +124,7 @@ func serve(runtime serverRuntime) error {
 	}
 	launch := func(target clusterReader, reader client.Reader) {
 		go observeCluster(ctx, store, target, reader)
+		go collectUsage(ctx, usage.NewStore(db), target, reader)
 		if delivery := deliveries[target]; delivery != nil {
 			go deliverChanges(ctx, delivery)
 		}
@@ -221,7 +224,7 @@ func startReaders(path string, build func(clusterReader, *k8sruntime.Scheme) (cl
 		return errors.New("invalid provider cluster reader configuration")
 	}
 	scheme := k8sruntime.NewScheme()
-	if err := dcv1beta1.AddToScheme(scheme); err != nil {
+	if err := errors.Join(dcv1beta1.AddToScheme(scheme), corev1.AddToScheme(scheme)); err != nil {
 		return err
 	}
 	clients := make([]client.Reader, len(readers))
@@ -246,6 +249,9 @@ func newReader(target clusterReader, scheme *k8sruntime.Scheme) (client.Reader, 
 	if err != nil {
 		return nil, errors.New("loading a provider cluster kubeconfig failed")
 	}
+	// Reading usage takes three small requests per day held. The default of 5 a second would
+	// make the inventory, which shares this client, wait behind them.
+	cfg.QPS, cfg.Burst = 50, 100
 	reader, err := client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		return nil, errors.New("creating a provider cluster reader failed")
@@ -270,6 +276,23 @@ func observeCluster(ctx context.Context, store *provider.PostgresStore, target c
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+		}
+	}
+}
+
+// collectUsage reads the usage reports of the cluster's instances. It starts one observation
+// later than observeCluster, which finds the instances.
+func collectUsage(ctx context.Context, store *usage.Store, target clusterReader, reader client.Reader) {
+	wait := pollInterval
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = usage.CollectInterval
+		if err := store.CollectCluster(ctx, target.Project, target.ClusterID, reader, provider.VerifiedRead); err != nil {
+			log.Print("recording provider usage failed")
 		}
 	}
 }

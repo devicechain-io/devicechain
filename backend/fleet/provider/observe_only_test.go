@@ -35,6 +35,11 @@ func TestServedRoutesWriteToNoCluster(t *testing.T) {
 		"GET " + project + "/instances/{id}",
 		"GET " + project + "/instances/{id}/capabilities",
 		"GET " + project + "/releases/{release}/profiles",
+		// Collected usage: reads of the provider's own database.
+		"GET " + project + "/usage",
+		"GET " + project + "/usage/tenants",
+		"GET " + project + "/usage/tenant",
+		"GET " + project + "/usage/export",
 		// Records a review in the provider's own database; reads the instance, never writes it.
 		"POST " + project + "/instance-plans",
 		// Records the acceptance and marks inventory observe-only; nothing reaches the cluster.
@@ -90,7 +95,7 @@ func TestServedProviderHasNoExecutionPath(t *testing.T) {
 	starts := 0
 	const crClient = "sigs.k8s.io/controller-runtime/pkg/client"
 	var scanned int
-	for _, dir := range []string{".", filepath.Join("cmd", "fleet-provider")} {
+	for _, dir := range []string{".", filepath.Join("cmd", "fleet-provider"), filepath.Join("..", "usage")} {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			t.Fatal(err)
