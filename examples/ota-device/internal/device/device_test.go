@@ -165,6 +165,29 @@ func TestRunningIsRetriedIfTheLinkWasDown(t *testing.T) {
 	assert.Equal(t, 1, countOf(e.rec.stages(t), "RUNNING"))
 }
 
+// GUARD: kills reporting RUNNING for a slot that is still on trial. The launcher would roll it back
+// after the platform was told the update had succeeded.
+func TestRunningIsNotReportedBeforeTheSlotIsConfirmed(t *testing.T) {
+	e := newEnv(t)
+	img := mkImage(t, "fw-101", "1.0.1", product, "good")
+	e.run(e.publish(img, img.bytes, e.signer, nil), "fw-101")
+	require.NoError(t, boot.Save(e.root, boot.State{Confirmed: "a", Pending: "b", Tries: 1}))
+	require.NoError(t, os.Mkdir(filepath.Join(e.root, "aside"), 0o700))
+	good := filepath.Join(e.root, "aside", "boot.json")
+	require.NoError(t, os.Rename(boot.StatePath(e.root), good))
+	require.NoError(t, os.Mkdir(boot.StatePath(e.root), 0o700)) // neither read nor replaced
+
+	e.agent = e.newAgent("b", "1.0.1", "boot-2")
+	require.Error(t, e.agent.OnConnect(context.Background()), "the caller must try again")
+	assert.NotContains(t, e.rec.stages(t), "RUNNING")
+
+	require.NoError(t, os.Remove(boot.StatePath(e.root)))
+	require.NoError(t, os.Rename(good, boot.StatePath(e.root)))
+	require.NoError(t, e.agent.OnConnect(context.Background()))
+	assert.Equal(t, boot.State{Confirmed: "b"}, e.bootState())
+	assert.Equal(t, 1, countOf(e.rec.stages(t), "RUNNING"))
+}
+
 func countOf(ss []string, s string) int {
 	n := 0
 	for _, x := range ss {
