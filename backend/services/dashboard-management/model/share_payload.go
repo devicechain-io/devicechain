@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/integrity"
@@ -44,6 +45,7 @@ type sharePayload struct {
 	Title         string                     `json:"title"`
 	Depth         string                     `json:"depth,omitempty"`
 	FullPage      bool                       `json:"fullPage,omitempty"`
+	Preset        sharelink.Preset           `json:"preset,omitempty"` // the window the link opens on
 	States        []shareState               `json:"states,omitempty"`
 	Columns       int                        `json:"columns"`
 	Breakpoints   map[string]shareBreakpoint `json:"breakpoints"`
@@ -96,9 +98,10 @@ type shareDefinitionIn struct {
 		Depth       json.RawMessage            `json:"depth"`
 		FullPage    json.RawMessage            `json:"fullPage"`
 	} `json:"canvas"`
-	States  []shareStateIn         `json:"states"`
-	Slots   map[string]shareSlotIn `json:"slots"`
-	Widgets []shareWidgetIn        `json:"widgets"`
+	TimeRange json.RawMessage        `json:"timeRange"`
+	States    []shareStateIn         `json:"states"`
+	Slots     map[string]shareSlotIn `json:"slots"`
+	Widgets   []shareWidgetIn        `json:"widgets"`
 }
 
 type shareSlotIn struct {
@@ -155,6 +158,7 @@ func compileSharePayload(raw []byte) (datatypes.JSON, []shareSeries, error) {
 		payload.Depth = depth
 	}
 	payload.FullPage = string(def.Canvas.FullPage) == "true"
+	payload.Preset = sharePreset(def.TimeRange)
 	for label, rawBP := range def.Canvas.Breakpoints {
 		bp, err := compileBreakpoint(label, rawBP, columns)
 		if err != nil {
@@ -255,6 +259,18 @@ func compileSharePayload(raw []byte) (datatypes.JSON, []shareSeries, error) {
 		return nil, nil, shareRefusal("it is too large")
 	}
 	return body, manifest, nil
+}
+
+// sharePreset is the public window for a board's own time range, or none when it names no usable one.
+func sharePreset(raw json.RawMessage) sharelink.Preset {
+	var in struct {
+		DefaultSeconds float64 `json:"defaultSeconds"`
+	}
+	if json.Unmarshal(raw, &in) != nil || in.DefaultSeconds <= 0 {
+		return ""
+	}
+	// Capped before the conversion, so no stored number can overflow a duration.
+	return sharelink.PresetFor(time.Duration(min(in.DefaultSeconds, 1e6) * float64(time.Second)))
 }
 
 func compileShareWidgets(

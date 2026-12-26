@@ -218,8 +218,8 @@ retired, or loses the signature this instance requires, while it runs.
 ### In stages {#stages}
 
 A rollout can move through **cohorts** instead of treating the group as one: a few canary devices first,
-then a growing share, then everything. Define them as `cohorts` in `createUpdateRollout` when you
-create the rollout. A cohort is one of three things:
+then a growing share, then everything. Define them when you create the rollout, in the console or as
+`cohorts` in `createUpdateRollout`. The console calls a cohort a **stage**. A cohort is one of three things:
 
 - `deviceTokens`, a list of canary devices, each a member of the rollout's group.
 - `groupToken`, a second group whose devices are the canaries. Its published version is read once, when you create the
