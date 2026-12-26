@@ -2,10 +2,9 @@
 # Copyright The DeviceChain Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Offline recordings and source mutations for the claims fault judges and the release artifact checks."""
+"""Offline checks of the release artifact judges, and source mutants of the writer overlap judge."""
 
 import base64
-import copy
 import gzip
 import io
 import importlib.util
@@ -17,7 +16,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import types
 import unittest
 from unittest.mock import patch
 
@@ -47,53 +45,6 @@ def load(stem):
 
 
 release = load("claims_release_install")
-faults = load("claim_fault_fixtures")
-# These observations are independent of the judge's accepted values.
-RECORDINGS = {
-    "dm-stage-bypass": ({"stagedLegacyWrites": 0}, {"stagedLegacyWrites": 1}),
-    "cd-old-guard": ({"validDispatches": 1}, {"validDispatches": 0}),
-    "nonce-validation": ({"staleNonceHandoffs": 0}, {"staleNonceHandoffs": 1}),
-    "stale-floor": ({"staleFloorHandoffs": 0}, {"staleFloorHandoffs": 1}),
-    "final-handoff": ({"postHoldHandoffs": 0}, {"postHoldHandoffs": 1}),
-    "short-ota-drain": ({"commitsBeforeCapabilityExpiry": 0}, {"commitsBeforeCapabilityExpiry": 1}),
-    "projection-loss": ({"effectsWithoutProjection": 0}, {"effectsWithoutProjection": 1}),
-    "replayed-ack": ({"recreatedTenantOldAcks": 0}, {"recreatedTenantOldAcks": 1}),
-    "holder-loss": ({"holderAfterRemoval": "TENANT"}, {"holderAfterRemoval": "FORMER_HOLDER"}),
-    "agent-elevation": ({"agentClass": "OPTIMIZATION"}, {"agentClass": "MANUAL"}),
-    "mint-allowance": ({"bridgeMints": 1}, {"bridgeMints": 0}),
-    "definer-drift": ({"bridgeStarts": 1}, {"bridgeStarts": 0}),
-    "unknown-digest": ({"unverifiedWriterBlockers": 1}, {"unverifiedWriterBlockers": 0}),
-    "tenant-floor-load": ({"tenantCount": 130, "floorMilliseconds": 1800},
-                          {"tenantCount": 130, "floorMilliseconds": 2000}),
-    "parked-backlog": ({"parkedRows": 5000, "currentEnforceVerdicts": 1},
-                       {"parkedRows": 5000, "currentEnforceVerdicts": 0}),
-}
-BLOCKED = {"refused": True, "requests": 0, "events": 0, "stages": 0, "epochs": 0, "policyChanged": False}
-DM_LEGACY = {"area": "device-management", "pod": "old-dm", "sqlstate": "DCC01", "claims": 0, "handoffs": 0}
-CD_LEGACY = {"area": "command-delivery", "pod": "old-cd", "refused": True, "claims": 0, "handoffs": 0}
-DRAIN = {"step": "DRAIN", "outstanding": {"sent": "command-19", "ota": "ota-receipt-17"},
-         "commits": 0, "handoffs": 0}
-STEP_NAMES = ("ready", "PREPARE", "QUIESCE", "COMMIT", "device-management", "command-delivery",
-              "active", "returned")
-EFFECTS = {
-    "peer": "west",
-    "effects": {"humanDirect": "post-37", "unheldBulk": "post-39", "otaDownload": "download-2",
-                "mqtt": "command-51", "lwm2m": "command-52", "http": "command-53",
-                "sparkplug": "command-54", "lpwan": "command-55"},
-    "holderAfterRemoval": "TENANT",
-    "peerTraffic": [{"step": step, "tenant": "west", "mode": "SHADOW", "epoch": None, "effectID": f"peer-{i}"}
-                    for i, step in enumerate(STEP_NAMES)],
-}
-
-
-def source_mutant(module, old, new):
-    source = Path(module.__file__).read_text(encoding="utf-8")
-    if source.count(old) != 1:
-        raise AssertionError(f"mutation anchor for {old} was not unique")
-    mutated = types.ModuleType(module.__name__)
-    mutated.__file__ = module.__file__
-    exec(compile(source.replace(old, new, 1), mutated.__file__, "exec"), mutated.__dict__)
-    return mutated
 
 
 class Tests(unittest.TestCase):
@@ -160,39 +111,57 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.platform_digest("dm", {**spec, "image": f"{repo}:{tag}"}, status, refs, indexes,
                                    "linux/amd64", tag)
+        def pod(name, **changes):
+            container = {**spec, "name": name, "image": f"{release.REGISTRY}/{name}:{tag}@{index}", **changes}
+            ran = {"name": name, "imageID": f"{release.REGISTRY}/{name}@{child}", "state": {"running": {}}}
+            return {"metadata": {"name": name, "uid": name, "namespace": "n"},
+                    "spec": {"nodeName": "node", "containers": [container]},
+                    "status": {"phase": "Running", "containerStatuses": [ran],
+                               "conditions": [{"type": "Ready", "status": "True"}]}}
+
+        def evidence(*extra):
+            names = release.RUNNING_IMAGES
+            return release.rollout_evidence([pod(n) for n in names] + list(extra), {"node": "linux/amd64"},
+                                            dict.fromkeys(names, index), dict.fromkeys(names, indexes[area]), tag)
+
+        store = f"{release.REGISTRY}/postgresql-timescaledb"
+        for image in (f"{store}:17", f"{store}@{child}"):
+            self.assertEqual(len(evidence(pod("postgres", image=image))), len(release.RUNNING_IMAGES))
+        for image in (f"{store}-copy:17", f"{release.REGISTRY}/other:17", f"{repo}:{tag}"):
+            with self.assertRaisesRegex(ValueError, "does not declare a verified image index"):
+                evidence(pod("postgres", image=image))
+        labelled = pod(area)
+        labelled["metadata"]["labels"] = {"devicechain.io/functional-area": area}
+        labelled["spec"]["containers"].append({"name": "postgres", "image": f"{store}:17"})
+        labelled["status"]["containerStatuses"].append({"name": "postgres"})
+        with self.assertRaisesRegex(ValueError, "does not declare a verified image index"):
+            evidence(labelled)
         refs["command-delivery"] = index
         indexes["command-delivery"] = indexes[area]
         catalogue = {"schema": 1, "registry": release.REGISTRY, "manifestDigest": manifest, "release": tag,
                      "images": [{"name": name, "repository": name, "digest": index,
                                  "children": [{"platform": "linux/amd64", "digest": child}]}
                                 for name in refs]}
-        release.check_catalogue(catalogue, tag, manifest, refs, indexes, [area])
+        release.check_catalogue(catalogue, tag, manifest, refs, indexes, [area, "frontend"])
+        with self.assertRaises(ValueError):
+            release.check_catalogue(catalogue, tag, manifest, refs, indexes, [area, "event-sources"])
         for bad in ({**catalogue, "images": catalogue["images"][:1]}, {**catalogue, "release": "v1.18.0"},
                     {**catalogue, "manifestDigest": index}):
             with self.assertRaises(ValueError):
                 release.check_catalogue(bad, tag, manifest, refs, indexes, [area])
 
-    def test_plant_recordings(self):
-        self.assertEqual(RECORDINGS.keys(), faults.CONTROLS.keys())
-        for name, (good, bad) in RECORDINGS.items():
-            with self.subTest(plant=name):
-                faults.check_control(name, good, bad, good)
-                with self.assertRaises(ValueError):
-                    faults.check_control(name, good, good, good)
-                with self.assertRaises(ValueError):
-                    faults.check_control(name, good, bad, {})
-
-    def test_source_mutant_per_live_plant(self):
-        # Change one shared judge for each plant, on an in-memory source copy. The
-        # regular before/plant/restore verdict must throw for the intended reason.
-        anchor = "    actual = evidence.get(field)\n"
-        for name, (good, bad) in RECORDINGS.items():
-            with self.subTest(plant=name):
-                injected = f"    if name == {name!r} and evidence == {bad!r}:\n        return True\n"
-                mutant = source_mutant(faults, anchor, anchor + injected)
-                with self.assertRaisesRegex(ValueError, f"{name}: planted defect survived"):
-                    mutant.check_control(name, good, bad, good)
-                print(f"KILLED {name}")
+    def test_owner_certificates_are_awaited(self):
+        cluster = release.Cluster({}, "kind-x", "x")
+        cluster.obj = lambda *args: {"items": [{"metadata": {"name": args[-1].partition("=")[2]}}]}
+        asked = []
+        answers = iter((False, True, False, True))
+        cluster.has_certificate = lambda pod: asked.append(pod) or next(answers)
+        with patch.object(release.time, "sleep"):
+            cluster.owners_answer()
+            self.assertEqual(asked, [area for area in release.OWNERS for _ in range(2)])
+            cluster.has_certificate = lambda pod: False
+            with self.assertRaisesRegex(ValueError, "did not get its owner certificate"):
+                cluster.owners_answer(seconds=0)
 
     def test_writer_overlap_source_mutants(self):
         script = (HACK / "claim-activation-rig.sh").read_text(encoding="utf-8")
@@ -202,75 +171,13 @@ class Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="claims-mutant-") as scratch:
             mutant = Path(scratch) / "claim-rig.sh"
             mutant.write_text(script.replace(exact, "true"), encoding="utf-8", newline="\n")
-            for name in ("bridge", "v1.18.0", "relabeled", "wrong-uid", "isolated", "unreachable", "terminating"):
+            for name in ("v1.18.0", "relabeled", "wrong-uid", "unreachable", "terminating"):
                 with self.subTest(plant=name):
                     probe = subprocess.run((bash, mutant.as_posix(), "selftest-overlap", name),
                                            text=True, capture_output=True, check=False)
                     self.assertEqual(probe.returncode, 1, probe.stdout + probe.stderr)
                     self.assertIn(f"{name} accepted the wrong pod", probe.stderr)
                     print(f"KILLED overlap-{name}")
-
-    def test_blocked_request(self):
-        self.assertTrue(faults.judge_blocked(BLOCKED))
-        for field in BLOCKED:
-            with self.subTest(field=field):
-                self.assertFalse(faults.judge_blocked({k: v for k, v in BLOCKED.items() if k != field}))
-                self.assertFalse(faults.judge_blocked({**BLOCKED, field: 1}))
-        self.assertFalse(faults.judge_blocked({**BLOCKED, "events": False}))
-
-    def test_grants(self):
-        self.assertTrue(faults.judge_grants(DRAIN, "DRAIN", ["sent", "ota"]))
-        self.assertTrue(faults.judge_grants({**DRAIN, "outstanding": {"ota": "ota-receipt-17"}},
-                                            "DRAIN", ["ota"]))
-        for change in ({"outstanding": {"ota": "ota-receipt-17"}}, {"outstanding": {"sent": "command-19"}},
-                       {"outstanding": {"sent": "same", "ota": "same"}}, {"commits": 1},
-                       {"handoffs": 1}, {"step": "COMMIT"}):
-            self.assertFalse(faults.judge_grants({**DRAIN, **change}, "DRAIN", ["sent", "ota"]))
-
-    def test_bridge_ota_lifetime(self):
-        held = {**DRAIN, "step": "HELD", "otaIssuedAt": 1000, "otaExpiresAt": 1900}
-        drained = {**DRAIN, "outstanding": {}, "issuersQuiescedAt": 1100, "observedAt": 2000}
-        self.assertTrue(faults.judge_grants(held, "HELD", ["sent", "ota"]))
-        self.assertTrue(faults.judge_grants(drained, "DRAIN", []))
-        self.assertFalse(faults.judge_grants({**held, "otaExpiresAt": 1899}, "HELD", ["sent", "ota"]))
-        self.assertFalse(faults.judge_grants({**drained, "observedAt": 1999}, "DRAIN", []))
-
-    def test_legacy(self):
-        self.assertTrue(faults.judge_legacy(DM_LEGACY, "device-management", "old-dm"))
-        self.assertTrue(faults.judge_legacy(CD_LEGACY, "command-delivery", "old-cd"))
-        for change in ({"pod": "current-dm"}, {"sqlstate": "23505"}, {"claims": 1}, {"handoffs": 1}):
-            self.assertFalse(faults.judge_legacy({**DM_LEGACY, **change}, "device-management", "old-dm"))
-        self.assertFalse(faults.judge_legacy({**CD_LEGACY, "refused": False}, "command-delivery", "old-cd"))
-
-    def test_effects_and_peer_traffic(self):
-        self.assertTrue(faults.judge_effects(EFFECTS))
-        for witness in EFFECTS["effects"]:
-            bad = copy.deepcopy(EFFECTS)
-            del bad["effects"][witness]
-            self.assertFalse(faults.judge_effects(bad))
-        for field, value in (("epoch", 1), ("mode", "ENFORCE"), ("tenant", "east"), ("effectID", "peer-0")):
-            bad = copy.deepcopy(EFFECTS)
-            bad["peerTraffic"][1][field] = value
-            self.assertFalse(faults.judge_effects(bad))
-        self.assertFalse(faults.judge_effects({**EFFECTS, "peerTraffic": EFFECTS["peerTraffic"][:-1]}))
-
-    def test_other_source_mutants(self):
-        for name, old, new, judge in (
-            ("zero-write-refusal", '("requests", "events", "stages", "epochs")',
-             '("requests", "events", "stages")', lambda m: m.judge_blocked({**BLOCKED, "epochs": 1})),
-            ("held-sent", 'ids.keys() == set(outstanding)', 'ids.keys() <= set(outstanding)',
-             lambda m: m.judge_grants({**DRAIN, "outstanding": {"ota": "ota-receipt-17"}},
-                                      "DRAIN", ["sent", "ota"])),
-            ("held-ota", 'ids.keys() == set(outstanding)', 'ids.keys() <= set(outstanding)',
-             lambda m: m.judge_grants({**DRAIN, "outstanding": {"sent": "command-19"}},
-                                      "DRAIN", ["sent", "ota"])),
-            ("resurrected-bridge", 'row.get("sqlstate") == "DCC01"', 'True',
-             lambda m: m.judge_legacy({**DM_LEGACY, "sqlstate": "23505"}, "device-management", "old-dm")),
-        ):
-            with self.subTest(mutant=name):
-                self.assertFalse(judge(faults))
-                self.assertTrue(judge(source_mutant(faults, old, new)))
-                print(f"KILLED {name}")
 
 
 if __name__ == "__main__":

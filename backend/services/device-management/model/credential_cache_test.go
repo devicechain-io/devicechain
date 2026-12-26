@@ -774,3 +774,21 @@ func TestAnEvictionWithNoTenantEvictsNothing(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, reads, "an eviction naming the tenant evicted nothing")
 }
+
+// An event's credential is checked twice: at the HTTP ingress, which fills the cache, and in the
+// resolver, which asks for the physical unit and is answered from the cache.
+func TestACachedCredentialStillNamesItsPhysicalUnit(t *testing.T) {
+	f := newCredentialCacheFixture(t)
+	presented := basic("cred-1", "s3cret-0123456789")
+	missed := f.mustAuthenticate(t, presented, 1, "the ingress check")
+	require.False(t, missed.ConnectUnit.Checked)
+	ctx := WithEventSourceUnit(f.ctx)
+	hit, err := f.capi.AuthenticateDevice(ctx, presented, f.t0)
+	require.NoError(t, err)
+	require.True(t, hit.ConnectUnit.Bound)
+	f.cache.Clear()
+	fresh, err := f.capi.AuthenticateDevice(ctx, presented, f.t0)
+	require.NoError(t, err)
+	require.NotZero(t, fresh.ConnectCredentialID)
+	require.Equal(t, fresh, hit, "a hit answers what a database read answers")
+}

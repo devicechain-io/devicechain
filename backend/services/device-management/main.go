@@ -1609,10 +1609,16 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err = wireFleetOTA(Api, Microservice.InstanceConfiguration.Infrastructure, os.Getenv); err != nil {
 				return err
 			}
+			if control.Enforced {
+				Api.Replacement = newReplacementBoundary(Api, ownerProcess)
+			}
 			if err = initFleetExpirySweep(); err != nil {
 				return err
 			}
 			if err = initControlClaimSweep(); err != nil {
+				return err
+			}
+			if err = initReplacementRecovery(); err != nil {
 				return err
 			}
 			if err = initFleetTargetSnapshotSweep(); err != nil {
@@ -1796,6 +1802,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	if err = ControlClaimSweep.Start(ctx); err != nil {
 		return err
 	}
+	if err = ReplacementRecovery.Start(ctx); err != nil {
+		return err
+	}
 	if FleetTargetSnapshotSweep != nil {
 		if err = FleetTargetSnapshotSweep.Start(ctx); err != nil {
 			return err
@@ -1889,6 +1898,7 @@ func afterMicroserviceStarted(ctx context.Context) error {
 			return err
 		}
 		if IssuerPin != nil {
+			replacementBrokers.Store(IssuerPin)
 			CalloutResponder.WithRenewalBroker(IssuerPin.conn)
 			Api.CertificateSessionKicker = processor.NewCertificateSessionKicker(IssuerPin.conn, Microservice.InstanceId,
 				processor.NewCompleteSystemGather(IssuerPin.conn, Configuration.Callout.IssuerPinGatherWindowDuration()))
@@ -2039,6 +2049,9 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 		return err
 	}
 	if err := ControlClaimSweep.Stop(ctx); err != nil {
+		return err
+	}
+	if err := ReplacementRecovery.Stop(ctx); err != nil {
 		return err
 	}
 	if FleetTargetSnapshotSweep != nil {
@@ -2201,6 +2214,9 @@ func beforeMicroserviceTerminated(ctx context.Context) error {
 		return err
 	}
 	if err := ControlClaimSweep.Terminate(ctx); err != nil {
+		return err
+	}
+	if err := ReplacementRecovery.Terminate(ctx); err != nil {
 		return err
 	}
 	if FleetTargetSnapshotSweep != nil {
