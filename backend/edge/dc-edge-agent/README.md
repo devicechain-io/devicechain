@@ -257,12 +257,16 @@ fails the build, and a new `devicechain_edge_*` metric fails it until a panel re
 
 Opt-in (`commands.enabled`, default off; off, the agent behaves exactly as before and exports no
 command series). A cloud command for a device behind this agent arrives on the gateway's own
-namespace (`{instance}/{tenant}/gateways/{gateway}/devices/{child}/commands`), is delivered to the
+namespace (`{instance}/{tenant}/gateways/{gateway}/devices/{child}/agent-commands`), is delivered to the
 child on its ordinary golden command topic (`{instance}/{tenant}/device-commands/{child}`, the
 platform's bytes unchanged), and the child's answer on its golden response topic
 (`{instance}/{tenant}/command-responses/{child}`) goes back on
 `.../gateways/{gateway}/devices/{child}/responses`. A child therefore behaves identically behind
 the agent or on the cloud broker.
+
+Commands start once the platform is upgraded. A platform older than v2.1 refuses the subscription:
+the agent logs that, keeps sending events, reports that it takes no commands, and asks again each
+time it connects.
 
 ```
 cloud ─commands─▶ uplink ─▶ INBOX (durable) ─▶ ledger claim ─▶ local MQTT adapter ─▶ child
@@ -278,6 +282,10 @@ What it guarantees:
   command token, or a re-dispatch with a new nonce, never reaches the child twice. A publish whose
   outcome is unknown is **not** retried; an agent that died mid-publish reports the command
   `UNANSWERED` (it may have been acted on) rather than sending it again.
+- **Only to a device that listens.** The local broker acknowledges a publish that nobody subscribed
+  to and drops it, so the agent looks first. A command waits in the inbox until its device is
+  subscribed to its command topic, or is away with a persistent local session that subscribed with
+  QoS 1 or 2. Any subscription that covers the topic counts, a wildcard one included.
 - **Expiry.** A command is held to the earlier of its envelope `expiresAt` (optional, additive) and
   `commands.maxAgeSeconds` from acceptance, fixed once. A command still waiting at its deadline is
   never delivered; the cloud is told `UNSENT`. A device that must not act late should enforce

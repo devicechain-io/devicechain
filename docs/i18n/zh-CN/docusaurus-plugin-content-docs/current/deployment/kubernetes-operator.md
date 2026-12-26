@@ -193,7 +193,7 @@ Bootstrap 请求在封闭的 `spec.bootstrap` 块中声明执行时拟安装的�
 - **`InstanceConfiguration`**（`instanceconfigurations.core.devicechain.io`，短名 `dcic`）：可保存实例配置文档的资源。定义会被安装，但 `dcctl bootstrap` 不会创建该资源，Operator 也不监视它。每个 Pod 从挂载的实例配置 Secret 读取实例配置。**已弃用：**读取或写入该资源时 API 服务器会发出警告，后续的主版本将删除该定义。
 
 - **`ExecutorEnrollment`**（`executorenrollments.core.devicechain.io`，`dce`）——执行器的唯一注册资源，记录所有者、固定镜像和观察到的能力。
-- **`InstanceOperation`**（`instanceoperations.core.devicechain.io`，`dcop`）——不可变的操作请求及其裁决；本 Preview 不执行任何操作。
+- **`InstanceOperation`**（`instanceoperations.core.devicechain.io`，`dcop`）——不可变的操作请求及其裁决。本 Preview 仅在运行器已连接（`dcctl executor run`）时接受请求，且实例和发行版本必须已获所有者批准。
 
 `Instance` 声明中有两个字段已**弃用**，后续的主版本将删除它们。带有这两个字段的实例不受任何影响：
 
