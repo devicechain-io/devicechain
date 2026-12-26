@@ -327,7 +327,7 @@ cmd_up() {
     *) fail "DC_OTA_RIG_BOOTSTRAP_MODE must be profile-default or enable-area, got '$bootstrap_mode'" ;;
   esac
   # --no-escrow: this instance exists to be torn down.
-  "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster"     --host "$host" "${image_args[@]}" --version "$tag" ${area_args[@]+"${area_args[@]}"} 2>&1 | redact
+  "$dcctl" bootstrap local "$instance" --yes --no-escrow --values "$(winpath "$repo_root/hack/lib/rig-small-node-values.yaml")" --cluster "$cluster"     --host "$host" "${image_args[@]}" --version "$tag" ${area_args[@]+"${area_args[@]}"} 2>&1 | redact
   say "UP COMPLETE: run 'hack/ota-rig.sh run'"
 }
 

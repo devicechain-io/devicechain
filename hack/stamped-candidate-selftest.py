@@ -321,6 +321,25 @@ say() { :; }
             assert receipt.read_text() == f"1234.2 {CANDIDATE} {sha} upgrade-{phase} skipped{detail}\n"
 
 
+def small_node_controls():
+    """A default-size install does not schedule on a 4-CPU runner. Every such candidate rig passes the small
+    requests, and passes them again on each upgrade --values, which replaces the recorded overlay."""
+    small = "/hack/lib/rig-small-node-values.yaml"
+
+    def missing(source):
+        lines = re.sub(r"\\\n\s*", " ", source).splitlines()
+        calls = [line for line in lines if not line.lstrip().startswith("#") and (
+            re.search(r'dcctl" (?:"\$baseline" )?bootstrap ', line) or
+            re.search(r"\bupgrade (?:local )?\"\$instance\" .*--values", line))]
+        assert calls
+        return [line for line in calls if small not in line], len(calls)
+
+    for rig, count in (("intent", 1), ("sharelink", 2), ("ota", 1), ("x509", 3), ("decoder", 2), ("tokceil", 1)):
+        source = Path(f"hack/{rig}-rig.sh").read_text(encoding="utf-8")
+        assert missing(source) == ([], count), (rig, missing(source))
+        assert len(missing(source.replace(small, "/other.yaml"))[0]) == count
+
+
 RECEIPT_CALL = '-es -L hack/lib --arg session "$current" -f hack/lib/provider-console-receipt.jq'
 
 
@@ -575,6 +594,7 @@ def main():
         replay_dryrun_controls(tmp)
         fixture_controls(tmp)
         upgrade_controls()
+        small_node_controls()
         jq_controls(tmp, intake)
         provider_receipt_controls(tmp)
         claims_controls(tmp)
