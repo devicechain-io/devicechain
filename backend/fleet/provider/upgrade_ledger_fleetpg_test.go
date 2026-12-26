@@ -143,6 +143,16 @@ func TestFleetPGUpgradeFromV20(t *testing.T) {
 	require.NoError(t, f.migrate(t, proceed))
 	require.True(t, exact(schema.Migrations, RuntimeGrants()))
 	require.Empty(t, f.VerifyAdoption(ctx, "a", installKey).Problems)
+
+	// A v2.0 pod that starts beside the new ones asks for its own privileges and migrations.
+	runtime, err := gorm.Open(postgres.Open(u.String()), &gorm.Config{Logger: logger.Discard})
+	require.NoError(t, err)
+	pool, err := runtime.DB()
+	require.NoError(t, err)
+	defer pool.Close()
+	_, err = rdb.VerifyRuntimePrivileges(ctx, runtime, "fleet", RuntimeGrantsV20())
+	require.NoError(t, err)
+	require.NoError(t, rdb.VerifyMigrationChain(ctx, runtime, "fleet", source, false))
 }
 
 // An upgrade proves adoption isolation against the qualified source's grant
