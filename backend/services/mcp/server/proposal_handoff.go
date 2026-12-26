@@ -70,6 +70,24 @@ func (p *commandPreviewResponse) submission(o CommandProposalOutcome, in Propose
 	return newProposalSubmit("propose_command", o.Digest, in.Rationale, arguments)
 }
 
+// The plan answers no change and no devices, so the offer repeats the call. The digest covers all of
+// it: arguments that do not produce this very plan are refused. A caller without device:read is told
+// no digest, and is offered nothing.
+func (o *BulkChangeProposalOutcome) submission(in ProposeBulkChangeInput) *ProposalSubmit {
+	if !passedDryRun(o.Status, o.Verdict, o.Digest) || o.Plan == nil || o.Plan.RefusedCount != 0 || o.Plan.AdmittedCount != o.TargetCount {
+		return nil
+	}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return nil
+	}
+	var arguments map[string]any
+	if json.Unmarshal(raw, &arguments) != nil {
+		return nil
+	}
+	return newProposalSubmit("propose_bulk_change", o.Digest, in.Rationale, arguments)
+}
+
 // olderProposalService explains the one refusal a caller cannot understand: a service from
 // before the digest check does not know the field and refuses the request that carries it.
 func olderProposalService(err error) error {
@@ -86,6 +104,8 @@ type proposalHandOff interface{ handOff(console string) }
 func (o *ProposalOutcome) handOff(console string) { o.Proposal.handOff(console) }
 
 func (o *CommandProposalOutcome) handOff(console string) { o.Proposal.handOff(console) }
+
+func (o *BulkChangeProposalOutcome) handOff(console string) { o.Proposal.handOff(console) }
 
 func (o *ListMyProposalsOutput) handOff(console string) {
 	for i := range o.Proposals {
