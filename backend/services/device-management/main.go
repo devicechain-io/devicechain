@@ -1691,9 +1691,10 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 					// The cached decorator is offered alongside the plain api so the profile
 					// publish/rollback mutations can invalidate the shared ingest cache they
 					// share with the processor (ADR-045 slice c); all other resolvers use Api.
-					graphql.ContextCachedApiKey:      CachedApi,
-					graphql.ContextDeviceAuthModeKey: Configuration.DeviceAuthMode,
-					gqlcore.ContextNatsKey:           Svc.Nats,
+					graphql.ContextCachedApiKey:        CachedApi,
+					graphql.ContextDeviceAuthModeKey:   Configuration.DeviceAuthMode,
+					graphql.ContextCertificateCheckKey: graphql.CertificateCheck(checkDeviceCertificate),
+					gqlcore.ContextNatsKey:             Svc.Nats,
 				}
 			},
 		},
@@ -1941,6 +1942,7 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		// the devices still connected drain it. Off, nothing is sampled or registered.
 		MqttStoreBackoff = wireMqttStoreBackoff(infra.Nats.MqttFailClosed, NatsManager, MqttStoreBackoffMetrics,
 			CalloutRefusedStoreFull, CalloutResponder)
+		certificateChecker.Store(CalloutResponder)
 		if err = CalloutResponder.Start(); err != nil {
 			return err
 		}
