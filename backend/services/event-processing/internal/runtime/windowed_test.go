@@ -309,7 +309,7 @@ func TestTheSnapshotRestoresTheWindows(t *testing.T) {
 	assert.Error(t, newStoreRig(t, 0).store.Restore([]byte(`{"windows":{"v":2}}`)))
 	assert.Error(t, newStoreRig(t, 0).store.Restore([]byte(`{"windows":{"v":1,"devices":"AA"}}`)))
 	cut := newStoreRig(t, 0)
-	require.NoError(t, cut.store.Restore(regexp.MustCompile(`"kept":"[^"]*"`).ReplaceAll(snap, []byte(`"kept":"AA=="`))))
+	require.NoError(t, cut.store.Restore(regexp.MustCompile(`"kept":"([^"]*)[^"]{4}"`).ReplaceAll(snap, []byte(`"kept":"$1"`))))
 	assert.Equal(t, "0", cut.apply(from("a", 2*time.Minute, "temp", "20"))["rise"], "windows that cannot be read start again")
 	assert.Equal(t, 2, cut.store.order.Len())
 }
