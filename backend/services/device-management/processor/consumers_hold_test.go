@@ -120,6 +120,7 @@ func TestAHeldRaiseAlarmEdgeIsLeftUnackedOnShutdown(t *testing.T) {
 
 // reportsApi refuses its first `failures` calls with err.
 type reportsApi struct {
+	ConfigurationReportApi
 	failures int32
 	err      error
 	calls    atomic.Int32
