@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -97,6 +98,10 @@ func draftResolution(in *[]previewMetricInput) (*dmmodel.ProfileResolution, []gr
 	r := dmmodel.NewProfileResolution(dmmodel.ProfileScope{}, defs)
 	return &r, nil
 }
+
+// windowedPreview is given with every preview over a profile that has such metrics.
+var windowedPreview = rules.Warning{Code: "windowedPreview", Message: "this profile has calculated metrics with a time function; the preview works them out again, " +
+	"so where a reading arrived late their values can differ from live detection"}
 
 // windowedRule is the calculated metrics with a time function that the replay computes again from
 // the readings, as live detection does: the draft's when there is one, else the published version's.
@@ -297,6 +302,7 @@ func (r *SchemaResolver) PreviewRule(ctx context.Context, args struct{ Input pre
 	}
 	if windowed != nil {
 		reg.Upsert(*windowed)
+		compiled.Warnings = append(slices.Clip(compiled.Warnings), windowedPreview)
 	}
 
 	startedAt := time.Now()

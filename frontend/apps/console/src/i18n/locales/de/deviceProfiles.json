@@ -477,6 +477,7 @@
   "ruleValueMetricLabel": "Wertmetrik",
   "ruleWarning.negatedAttributeGuard": "Diese Bedingung prüft, dass das Attribut „{{p0}}“ NICHT gesetzt ist, daher gilt die Regel für jedes Gerät ohne dieses Attribut – auch für Geräte, bei denen es nie gesetzt wurde, auf etwas anderes als eine Zahl gesetzt wurde oder mit dem Geltungsbereich CLIENT gesetzt wurde. Wenn Sie nur die ohne es konfigurierten Geräte meinten, fügen Sie eine weitere Prüfung hinzu, die das ausdrückt.",
   "ruleWarning.negatedAttributeGuardDisjunct": "Diese Bedingung ist immer wahr, wenn das Attribut „{{p0}}“ NICHT gesetzt ist, unabhängig vom Messwert, daher löst sie für jedes Gerät ohne dieses Attribut aus und für diese gilt kein Schwellenwert – auch für Geräte, bei denen es nie gesetzt wurde, auf etwas anderes als eine Zahl gesetzt wurde oder mit dem Geltungsbereich CLIENT gesetzt wurde. Wenn Sie einen Ersatzgrenzwert meinten, verwenden Sie eine Bedingung: \"t\" in m && (\"{{p0}}\" in attr ? m[\"t\"] > attr[\"{{p0}}\"] : m[\"t\"] > 80.0).",
+  "ruleWarning.windowedPreview": "Dieses Profil hat berechnete Metriken mit einer Zeitfunktion. Die Vorschau berechnet sie neu, daher können ihre Werte von der Live-Erkennung abweichen, wenn ein Messwert verspätet eintraf.",
   "ruleWindowLabel": "Fenster",
   "ruleWindowModeCountDescription": "Ein Fenster aus N Ereignissen, nicht aus Zeit.",
   "ruleWindowModeCountLabel": "Anzahl",

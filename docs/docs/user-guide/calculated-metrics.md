@@ -114,7 +114,8 @@ sees when readings arrive. Nothing is stored.
   samples `missing_input`.
 - A [time function](#time-functions) is worked out from the device's stored readings, including those
   just before the window you chose. They are taken in the order of their own time, so where a reading
-  arrived late the result can differ from the value that is stored.
+  arrived late the result can differ from the value that is stored. They are also taken across
+  profile versions, while a newly published version starts with empty windows.
 - A window is at most 7 days. One holding more than 50,000 samples, or more than 250,000 input
   values, is refused rather than cut short. Choose a shorter window.
 - It needs permission to read the device's events. A member limited to some customers sees only
@@ -163,7 +164,8 @@ defaults.
 
 A metric whose formula uses a [time function](#time-functions) is computed again too, from the
 readings in the order they arrived. The preview reads the time just before the range you chose, so
-that its windows are full at the start, and says so when those readings are no longer available.
+that its windows are full at the start, and says so when those readings are no longer available. Where
+readings arrived late, their values in a preview can differ from live detection, and the preview says so.
 
 The recomputation reads each reading's values as the device sent them, at full precision, so it
 gives the same value the published formula would compute for that reading. Two things it cannot
@@ -321,7 +323,10 @@ For example, `temp - window.avg(temp, "10m")` is how far a temperature is from i
   temp`. A gap in the readings is not filled in: an average is over the values that did arrive.
 - **Publishing starts the windows again.** Every newly published version starts with empty windows, so
   its first values cover less than the full window. Readings stored before the version are not read.
-  The windows of a device that sends nothing for 24 hours are dropped too.
+  The windows of a device that sends nothing for 24 hours are dropped too, and a replacement unit
+  starts with empty ones. A reading still on its way from before the change gets no value. After a
+  rollback, the older version starts again for a device once 5 minutes have passed since its last
+  reading under the newer version. Until then its readings get no value from these metrics.
 - **In detection rules**, every rule sees the reading once, when it arrives, with these values beside
   the others. One condition can therefore combine them with other metrics of the same reading, in a
   form or in a CEL expression. The rule does not wait for the value to be stored. An

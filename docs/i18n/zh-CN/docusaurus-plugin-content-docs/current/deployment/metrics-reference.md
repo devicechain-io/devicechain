@@ -187,8 +187,8 @@ title: 指标参考
 | `detect_tenants_over_retained_sample_budget` | 当前超过逐租户保留样本预算的租户。 |
 | `detect_tenants_over_rule_budget` | 当前超过逐租户规则数预算的租户。 |
 | `detect_watermark_lag_seconds` | 挂钟时间减去最近一次检查点时引擎的水位线。 |
-| `detect_windowed_metrics_total{outcome}` | 公式使用时间函数的[计算指标](../user-guide/calculated-metrics.md#time-functions)，每个指标每次上报按结果计数一次：`computed`、`over_limit`（没有空间容纳新设备的窗口，参见 `maxWindowBytesPerTenant`），或没有值的原因（窗口为空时为 `missing_input`）。 |
-| `detect_windowed_unstored_total{reason}` | 这些指标的值已计算并被规则使用、但没有存储的上报数量。`refused`：事件流没有接受它们。`denied`：event-processing 没有发布它们的权限，这发生在跳过基础设施的升级之后；请包含基础设施重新升级，然后重启 event-processing。应当为零。 |
+| `detect_windowed_metrics_total{outcome}` | 公式使用时间函数的[计算指标](../user-guide/calculated-metrics.md#time-functions)，每个指标每次上报按结果计数一次：`computed`、`over_limit`（没有空间容纳新设备的窗口，参见 `maxWindowBytesPerTenant`）、`outdated`（早于设备窗口起点的上报：来自已更换的设备单元或较旧的配置文件版本），或没有值的原因（窗口为空时为 `missing_input`）。 |
+| `detect_windowed_unstored_total{reason}` | 这些指标的值已计算并被规则使用、但没有存储的上报数量。`refused`：消息代理最终拒绝了它们，例如因为过大。中断或流已满不会丢失任何值：它们会被重新写入。`denied`：event-processing 没有发布它们的权限，这发生在跳过基础设施的升级之后；请包含基础设施重新升级，然后重启 event-processing。应当为零。 |
 
 ## 事件处理：响应动作 {#event-processing-react}
 

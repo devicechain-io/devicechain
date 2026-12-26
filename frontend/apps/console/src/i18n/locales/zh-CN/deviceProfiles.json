@@ -477,6 +477,7 @@
   "ruleValueMetricLabel": "取值指标",
   "ruleWarning.negatedAttributeGuard": "此条件检验属性“{{p0}}”未设置，因此规则适用于所有没有该属性的设备，包括从未设置过它、设置为非数字值或以 CLIENT 范围设置的设备。如果您只想针对配置了无此属性的设备，请再添加一个条件加以说明。",
   "ruleWarning.negatedAttributeGuardDisjunct": "只要属性“{{p0}}”未设置，此条件就为真，与读数无关，因此它会对所有没有该属性的设备触发，且这些设备不适用任何阈值，包括从未设置过它、设置为非数字值或以 CLIENT 范围设置的设备。如果您想要的是后备限值，请使用条件表达式：\"t\" in m && (\"{{p0}}\" in attr ? m[\"t\"] > attr[\"{{p0}}\"] : m[\"t\"] > 80.0)。",
+  "ruleWarning.windowedPreview": "此配置文件包含使用时间函数的计算指标。预览会重新计算它们，因此如果有上报迟到，其值可能与实时检测不同。",
   "ruleWindowLabel": "窗口",
   "ruleWindowModeCountDescription": "按 N 个事件划分的窗口，而非按时间。",
   "ruleWindowModeCountLabel": "计数",

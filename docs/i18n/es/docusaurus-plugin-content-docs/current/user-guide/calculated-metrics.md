@@ -129,6 +129,8 @@ se almacena nada.
 - Una [función de tiempo](#time-functions) se obtiene de las lecturas almacenadas del dispositivo,
   incluidas las inmediatamente anteriores a la ventana que elegiste. Se toman en el orden de su
   propia hora, así que, si una lectura llegó tarde, el resultado puede diferir del valor almacenado.
+  También se toman a través de las versiones del perfil, mientras que una versión recién publicada
+  empieza con las ventanas vacías.
 - Una ventana abarca como máximo 7 días. Una con más de 50.000 muestras, o más de 250.000 valores
   de entrada, se rechaza en lugar de recortarse. Elige una ventana más corta.
 - Necesita permiso para leer los eventos del dispositivo. Un miembro limitado a algunos clientes ve
@@ -180,7 +182,8 @@ ningún valor para sus lecturas. Si no se pueden leer las constantes, o el perfi
 Una métrica cuya fórmula usa una [función de tiempo](#time-functions) también se recalcula, a partir
 de las lecturas en el orden en que llegaron. La vista previa lee el tiempo inmediatamente anterior al
 intervalo que elegiste, para que las ventanas estén llenas al principio, e indica si esas lecturas ya
-no están disponibles.
+no están disponibles. Si hubo lecturas que llegaron tarde, sus valores en una vista previa pueden
+diferir de la detección en vivo, y la vista previa lo indica.
 
 El recálculo lee los valores de cada lectura tal como los envió el dispositivo, con precisión
 completa, así que da el mismo valor que calcularía la fórmula publicada para esa lectura. Hay dos
@@ -350,7 +353,10 @@ separados.
 - **Publicar reinicia las ventanas.** Cada versión recién publicada empieza con las ventanas vacías,
   así que sus primeros valores abarcan menos que la ventana completa. No se leen las lecturas
   almacenadas antes de la versión. También se descartan las ventanas de un dispositivo que no envía
-  nada durante 24 horas.
+  nada durante 24 horas, y una unidad de reemplazo empieza con ventanas vacías. Una lectura de antes
+  del cambio que aún estaba en camino no recibe valor. Tras una reversión, la versión anterior vuelve a
+  empezar para un dispositivo cuando han pasado 5 minutos desde su última lectura con la versión más
+  nueva. Hasta entonces sus lecturas no reciben valor de estas métricas.
 - **En las reglas de detección**, cada regla ve la lectura una sola vez, cuando llega, con estos
   valores junto a los demás. Por eso una sola condición puede combinarlos con otras métricas de la
   misma lectura, en un formulario o en una expresión CEL. La regla no espera a que el valor se

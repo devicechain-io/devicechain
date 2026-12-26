@@ -7,6 +7,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	dmcontract "github.com/devicechain-io/dc-device-management/contract"
 	"github.com/devicechain-io/dc-event-processing/model"
@@ -127,6 +128,26 @@ func TestAPreviewComputesTheTimeFunctionsOfItsDraft(t *testing.T) {
 		}
 		if (got == nil) != (c.want == "") || got != nil && !strings.Contains(got.Definition, `"key":"`+c.want+`"`) {
 			t.Errorf("%s: got %+v, want %q", name, got, c.want)
+		}
+	}
+}
+
+// A preview over time functions says that late readings can make it differ from live detection.
+func TestAPreviewWithATimeFunctionSaysItCanDifferFromLive(t *testing.T) {
+	r := &SchemaResolver{Profiles: publishedProfiles(t, true), Replay: emptyReplay{first: time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)}}
+	for _, expr := range []string{`window.max(temperature, "5m")`, `temperature * 2.0`} {
+		res, err := r.PreviewRule(previewCtx(auth.DeviceRead, auth.LocationRead),
+			withDraft(previewInput(plainDraft, "2026-08-01T00:00:00Z", "2026-08-02T00:00:00Z"), draftTemp,
+				previewMetricInput{MetricKey: "f", DataType: "DOUBLE", Expression: strp(expr)}))
+		if err != nil || !res.Ok() {
+			t.Fatalf("%s: %v %v", expr, err, res)
+		}
+		said := false
+		for _, d := range res.Diagnostics() {
+			said = said || strings.Contains(d.Message(), "can differ from live detection")
+		}
+		if want := strings.Contains(expr, "window."); said != want {
+			t.Errorf("%s: note given = %v, want %v", expr, said, want)
 		}
 	}
 }
