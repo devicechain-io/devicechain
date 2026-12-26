@@ -363,8 +363,12 @@ func (api *Api) startProposedChange(ctx context.Context, approver actiongate.App
 
 // refuseProposedChange keeps a change an agent proposed off the ordinary start: only its proposal's
 // final approval starts it. The proposal's effect token is the mark, and it is stored before the
-// change exists, so reading it ahead of the start's transaction misses nothing.
+// change exists, so reading it ahead of the start's transaction misses nothing. Every effect token
+// begins with actiongate.TokenPrefix, so an ordinary change never reads the ledger.
 func (api *Api) refuseProposedChange(ctx context.Context, token string) error {
+	if !strings.HasPrefix(token, actiongate.TokenPrefix) {
+		return nil
+	}
 	var n int64
 	if err := api.RDB.DB(ctx).Model(&AgentProposal{}).Where("effect_token = ?", token).Count(&n).Error; err != nil {
 		return err

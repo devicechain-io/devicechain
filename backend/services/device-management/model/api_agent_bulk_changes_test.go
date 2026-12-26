@@ -221,6 +221,16 @@ func TestBulkProposalStartsOnlyUnderAPersonToldItWould(t *testing.T) {
 	})
 }
 
+// An ordinary start reads no proposal, so it costs the same whatever the ledger holds.
+func TestAnOrdinaryStartReadsNoProposal(t *testing.T) {
+	r := newBulkRig(t)
+	op, err := r.api.CreateFleetOperation(r.ctx, setReq("by-hand", "d1"), boss)
+	require.NoError(t, err)
+	require.NoError(t, r.db.Migrator().DropTable(&AgentProposal{}))
+	_, err = r.api.StartFleetOperation(r.ctx, op.Token, op.ContractDigest, FleetApprover{Name: boss})
+	require.NoError(t, err)
+}
+
 // The digest binds the plan, the name and the limits: a stored row edited after review no longer
 // passes, because the contract it names is not the one the platform plans.
 func TestBulkProposalRefusesAnEditedPayload(t *testing.T) {
