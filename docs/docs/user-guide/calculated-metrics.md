@@ -12,8 +12,9 @@ charted, alarmed on and shown on the device like any measurement the device sent
 for people who author device profiles. It covers what a calculated metric is, how to write one,
 the formula language, and what happens when a formula cannot produce a value.
 
-Calculated metrics are **off by default**. Your instance operator turns them on by giving your
-tenant's tier a ceiling above zero. See [Turning calculated metrics on](#turning-calculated-metrics-on).
+Calculated metrics are **on by default**: a profile may publish up to 8. Your instance operator can
+change that number for your tenant's tier, or turn them off. See
+[How many a profile may publish](#turning-calculated-metrics-on).
 
 ## What a calculated metric is
 
@@ -442,17 +443,20 @@ and say why from then on, until you leave the page. It is never hidden for those
   value. If one message carries two samples for the same instant, they produce one calculated row
   per metric name, and the first value written is the one kept.
 
-## Turning calculated metrics on
+## How many a profile may publish {#turning-calculated-metrics-on}
 
 How many calculated metrics one profile may publish is set per **tier**, by the instance operator,
 as **Calculated metrics per profile** under **Admin console → Tenants → Tiers**, on the tier's
-**Settings** tab. The platform default is `0`, which
-means calculated metrics are off: you can write formulas and test them, but publishing a profile
-that has one is refused with:
+**Settings** tab. A tier that leaves it blank gets the platform default, `8`. A tier set to `0` has
+calculated metrics off: you can write formulas and test them, but publishing a profile that has one
+is refused with:
 
 > cannot publish device profile: it has N calculated metric(s), and calculated metrics are not
 > enabled for this tenant's tier
 
+Lowering the number changes what can be published next; a version already published keeps computing.
+
 When the ceiling is above zero but below the number the profile has, the message says how many the
 tier allows per profile. The most any tier can grant is 32. Ask your operator to raise the ceiling
-if you need calculated metrics.
+if you need more. Each calculated metric stores one more measurement for every reading it applies
+to; see [event store sizing](../deployment/tuning-an-instance.md#event-store-sizing).

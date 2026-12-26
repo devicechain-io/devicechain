@@ -24,6 +24,32 @@ func RuntimeGrants() []rdb.Grant {
 		{Table: "provider_instances", Privs: []rdb.Priv{s}, Columns: map[rdb.Priv][]string{u: {"adopted"}}},
 		{Table: "provider_adoption_keys", Privs: []rdb.Priv{s}},
 		{Table: "provider_adoption_plans", Privs: []rdb.Priv{s, d}, Columns: map[rdb.Priv][]string{i: {"digest", "project_id", "cluster_id", "instance_id", "actor_incarnation", "expires_at"}, u: {"consumed_at"}}},
+		{Table: "provider_adoptions", Privs: []rdb.Priv{s}, Columns: map[rdb.Priv][]string{i: {"plan_digest", "project_id", "cluster_id", "enrollment_uid", "instance_id", "instance_name", "instance_uid", "generation", "actor_issuer", "actor_subject", "actor_incarnation", "actor_sid", "accepted_at"}}},
+		// The instance's decisions are read and spent here, never made here.
+		{Table: "provider_management_approvals", Privs: []rdb.Priv{s}, Columns: map[rdb.Priv][]string{u: {"consumed_at"}}},
+		{Table: "provider_management_authorizations", Privs: []rdb.Priv{s, i}},
+		{Table: "provider_instance_operations", Privs: []rdb.Priv{s, i}, Columns: map[rdb.Priv][]string{u: {"state", "state_reason", "last_progress_at", "expires_at"}}},
+		{Table: "provider_instance_operation_events", Privs: []rdb.Priv{s, i}},
+		{Table: "provider_instance_operation_approvals", Privs: []rdb.Priv{s, i}, Columns: map[rdb.Priv][]string{u: {"consumed_at"}}},
+		{Table: "provider_instance_operation_dispatches", Privs: []rdb.Priv{s, i}},
+		{Table: "provider_instance_operation_deliveries", Privs: []rdb.Priv{s}},
+	}
+}
+
+// RuntimeGrantsV20 is the manifest v2.0 stamped, which an upgrade from it must find. It is a
+// record of that release: never edit it.
+func RuntimeGrantsV20() []rdb.Grant {
+	const s, i, u, d = rdb.PrivSelect, rdb.PrivInsert, rdb.PrivUpdate, rdb.PrivDelete
+	return []rdb.Grant{
+		{Table: rdb.MigrationTableName("fleet"), Privs: []rdb.Priv{s}},
+		{Table: rdb.FenceTable, Privs: []rdb.Priv{s}},
+		{Table: "audit_events", Privs: []rdb.Priv{s, i}, Sequences: true},
+		{Table: "provider_project_grants", Privs: []rdb.Priv{s}, Columns: map[rdb.Priv][]string{u: {"adoption_lock"}}},
+		{Table: "provider_browser_states", Privs: []rdb.Priv{s, i, u, d}},
+		{Table: "provider_clusters", Privs: []rdb.Priv{s}, Columns: map[rdb.Priv][]string{u: {"adoption_lock"}}},
+		{Table: "provider_instances", Privs: []rdb.Priv{s}, Columns: map[rdb.Priv][]string{u: {"adopted"}}},
+		{Table: "provider_adoption_keys", Privs: []rdb.Priv{s}},
+		{Table: "provider_adoption_plans", Privs: []rdb.Priv{s, d}, Columns: map[rdb.Priv][]string{i: {"digest", "project_id", "cluster_id", "instance_id", "actor_incarnation", "expires_at"}, u: {"consumed_at"}}},
 		{Table: "provider_adoptions", Columns: map[rdb.Priv][]string{i: {"plan_digest", "project_id", "cluster_id", "enrollment_uid", "instance_id", "instance_name", "instance_uid", "generation", "actor_issuer", "actor_subject", "actor_incarnation", "actor_sid", "accepted_at"}}},
 	}
 }

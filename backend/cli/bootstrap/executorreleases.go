@@ -16,6 +16,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/dynamic"
 )
 
 // executorReleasesFieldManager is not executorFieldManager on purpose. Enrollment applies the
@@ -54,20 +55,9 @@ func AllowExecutorRelease(ctx context.Context, kubeContext string, dryRun bool, 
 		return fmt.Errorf("refusing to approve a release: %w", err)
 	}
 	entry := approvedReleaseFrom(m)
-	dyn, _, _, err := executorClients(kubeContext)
+	dyn, enrollment, err := readEnrolledExecutor(ctx, kubeContext, "approve a release")
 	if err != nil {
 		return err
-	}
-	ns, err := readOwnedExecutorNamespace(ctx, dyn)
-	if err != nil {
-		return err
-	}
-	enrollment, err := readExecutorEnrollment(ctx, dyn)
-	if err != nil {
-		return fmt.Errorf("reading ExecutorEnrollment/cluster: %w", err)
-	}
-	if ns == nil || enrollment == nil {
-		return errors.New("refusing to approve a release: no executor is enrolled on this cluster; run dcctl executor enroll first")
 	}
 	// An enrollment below this release's protocol is still decided by an executor that has no
 	// allowlist: an approval written there would be recorded and never consulted.
@@ -132,6 +122,27 @@ func AllowExecutorRelease(ctx context.Context, kubeContext string, dryRun bool, 
 	}
 	fmt.Fprintf(out, "Approved release %s (chart %s, %d images).\n", entry.Release, entry.ChartDigest, len(entry.Images))
 	return nil
+}
+
+// readEnrolledExecutor returns the cluster's enrollment for an owner's change to it, refusing a
+// cluster that has none. doing completes "refusing to ...".
+func readEnrolledExecutor(ctx context.Context, kubeContext, doing string) (dynamic.Interface, *unstructured.Unstructured, error) {
+	dyn, _, _, err := executorClients(kubeContext)
+	if err != nil {
+		return nil, nil, err
+	}
+	ns, err := readOwnedExecutorNamespace(ctx, dyn)
+	if err != nil {
+		return nil, nil, err
+	}
+	enrollment, err := readExecutorEnrollment(ctx, dyn)
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading ExecutorEnrollment/cluster: %w", err)
+	}
+	if ns == nil || enrollment == nil {
+		return nil, nil, fmt.Errorf("refusing to %s: no executor is enrolled on this cluster; run dcctl executor enroll first", doing)
+	}
+	return dyn, enrollment, nil
 }
 
 func enrollmentApprovedReleases(enrollment *unstructured.Unstructured) ([]dcapi.ApprovedRelease, error) {

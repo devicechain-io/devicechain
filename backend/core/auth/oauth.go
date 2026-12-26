@@ -87,6 +87,10 @@ const (
 	ScopeActRules    = "act:rules"
 	ScopeActUpdates  = "act:updates"
 	ScopeActAnnotate = "act:annotate"
+	// ScopeActBulkChanges and ScopeActIntents ask for a bulk change and for a new intent. Neither is
+	// in ActScopes yet, so no client can be granted one.
+	ScopeActBulkChanges = "act:bulk-changes"
+	ScopeActIntents     = "act:intents"
 )
 
 // ActScopes is the act:* vocabulary, advertised only when the instance flag is on.

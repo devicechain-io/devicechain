@@ -15,7 +15,7 @@ import { errorCode } from '@devicechain/client';
 
 import { aggregateStrings } from '../aggregate-strings';
 import { chartHistory, chartInterval, chartPresentation } from '../reading-options';
-import { PERIOD_TIMEOUT, useChartPeriods, type ChartPeriod } from '../chart-period-feed';
+import { PERIOD_TIMEOUT, useChartPeriods, useMetricNames, type ChartPeriod } from '../chart-period-feed';
 import { WidgetDataSourceContext } from '../widget-data-source';
 import { periodChartStrings } from './period-chart-strings';
 import { isPartialBucket, PeriodPlot, periodSeries } from './period-plot';
@@ -55,6 +55,7 @@ function DevicePeriods({ widget, hub, ds }: {
   const overlaps = wanted !== undefined && wanted < span * 1000;
   const shift = misaligned || overlaps ? undefined : wanted;
   const periods = useChartPeriods(hub, ds, span, range?.paused ? range.pausedAt : undefined, interval, spec.stat, shift);
+  const metricNames = useMetricNames(hub, ds.deviceToken);
   const title = optString(widget.options, 'title');
   const unit = spec.stat === 'count' ? undefined : optString(widget.options, 'unit');
   const precision = spec.stat === 'count' ? 0 : optNumber(widget.options, 'precision');
@@ -66,7 +67,7 @@ function DevicePeriods({ widget, hub, ds }: {
   const statistic = `${aggregate.stats[spec.stat]} · ${spanLabel(interval)}`;
   const names = ds.measurements.length ? ds.measurements : [...new Set(periods?.flatMap(({ read }) =>
     read.status === 'ready' ? read.samples.map((sample) => sample.name) : []))];
-  const displayNames = new Map<string, string>();
+  const displayNames = new Map(metricNames);
   for (const period of periods ?? []) {
     if (period.read.status !== 'ready') continue;
     for (const sample of period.read.samples) {
