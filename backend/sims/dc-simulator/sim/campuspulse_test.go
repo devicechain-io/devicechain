@@ -71,9 +71,10 @@ func TestCampuspulseMeterBalanceAndBattery(t *testing.T) {
 	for second := int64(0); second < 24*60; second += 5 {
 		at := time.Unix(second, 0)
 		readings := campusReadings(1, at, officeIntervalHours(5*time.Second))
-		var demand float64
+		var demand, water float64
 		for _, b := range campusBuildings() {
 			v := readings[b.token]
+			water += v[campusWaterKey]
 			demand += v[campusLoadKey]
 			if v[campusHeatKey] <= 0 || v[campusWaterKey] < 0 || v[campusLoadKey] <= 0 {
 				t.Fatalf("%s has an invalid reading at %s: %v", b.name, at, v)
@@ -83,6 +84,9 @@ func TestCampuspulseMeterBalanceAndBattery(t *testing.T) {
 		if math.Abs(summary[campusEnergyKey]-demand/12) > 0.0051 ||
 			summary[campusSolarShare] != round1(100*readings[campusSolar][campusSolarOutput]/demand) {
 			t.Fatalf("meter summary disagrees with the buildings or roof at %s", at)
+		}
+		if used := readings[campusWaterMain][campusWaterUsedKey]; math.Abs(used-water/12) > 0.0051 {
+			t.Fatalf("the main meter says %.2f L at %s, the buildings %.2f", used, at, water/12)
 		}
 		energy[second/60] += summary[campusEnergyKey]
 		if charge := readings[campusBattery][campusChargeKey]; charge < 20 || charge > 85 {
