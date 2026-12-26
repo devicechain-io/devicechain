@@ -33,8 +33,8 @@ import (
 //   - the instance operation lease is held throughout, checked during the inventory and again
 //     after every judgment, so a report never outlives the lease it was computed under.
 //
-// It reports and applies nothing, and nothing needs its report: replay is switched on with
-// dcctl upgrade --failed-event-replay. It stays because v1.18 shipped the command.
+// It reports and applies nothing, and nothing needs its report. It stays because v1.18
+// shipped the command.
 
 // ErrReplayManifestRefused wraps every reason the preflight cannot use a release's manifest.
 var ErrReplayManifestRefused = errors.New("replay manifest refused")
@@ -52,7 +52,7 @@ const (
 // The preflight has always reported replay as locked, and still does: it cannot switch it on.
 const (
 	ReplayActivationLocked      = "locked"
-	replayPreflightNotTheSwitch = "this command does not switch replay on; use dcctl upgrade --failed-event-replay"
+	replayPreflightNotTheSwitch = "replay is not available in this release, and this command does not switch it on"
 )
 
 // ReplayPreflightResult is the production preflight's report.

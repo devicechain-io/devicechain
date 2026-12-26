@@ -23,7 +23,7 @@ Preflight: all checks passed. ✨
 
 -- stderr (0 bytes) --
 
--- engine (1731 bytes) --
+-- engine (1700 bytes) --
 {
   "Provider": "local",
   "Options": {
@@ -49,7 +49,6 @@ Preflight: all checks passed. ✨
     "MQTTExposure": "",
     "MQTTHost": "",
     "DevAllowEgress": null,
-    "FailedEventReplay": null,
     "BrokerMaxConnections": null,
     "EventStoreMaxWALMiB": null,
     "EventStoreCheckpointTimeout": null,
