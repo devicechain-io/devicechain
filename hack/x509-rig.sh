@@ -117,7 +117,8 @@
 #        N19 no signature
 #        N20 a signature made by the NEW key, not the current one
 #        N21 the current key's signature for a different certificate
-#        N22 the old certificate, once the new one has been used
+#        N22 the old certificate, once the new one has been used: its pin is gone, so it is
+#            refused as a retired certificate at registration (jit_revoked)
 #        N23 a stolen old key: a still later certificate for it, signed for by it, does not take
 #            the device back
 #      N18-N21 come first, and the old certificate still connects after them: a refused change
@@ -1955,7 +1956,7 @@ step8_newkey() {
   attempt "the new key, signed for by the current one" jit_renewed admit $W/new.pem $W/new.key "$cid" "$tok" yes
   x509_proof=()
   attempt "the new certificate alone, from then on" ok admit $W/new.pem $W/new.key "$cid" "$tok" no
-  attempt "N22 the old certificate, after the new one was used" revoked deny $W/old.pem $W/old.key "$cid" "$tok" no
+  attempt "N22 the old certificate, after the new one was used" jit_revoked deny $W/old.pem $W/old.key "$cid" "$tok" no
   prove_key_change "$cn" "$d/new.pem" "$d/stolen.pem" "$d/old.key"
   attempt "N23 a later certificate for the old key, signed for by the old key" jit_certificate_key_change_refused deny $W/stolen.pem $W/old.key "$cid" "$tok" no
   x509_proof=()
