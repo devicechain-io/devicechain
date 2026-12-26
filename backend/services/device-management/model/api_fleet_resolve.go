@@ -136,12 +136,12 @@ func (api *Api) ResolveAmbiguousFleetLines(ctx context.Context, req FleetAmbigui
 		if err := tx.First(&op, head.ID).Error; err != nil {
 			return err
 		}
-		if !fleetUsesDeviceReports(&op) && !fleetOTAExplicit(&op) {
+		if !fleetUsesDeviceReports(&op) && !fleetHandedOver(&op) {
 			return fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
 		}
-		if fleetOTAExplicit(&op) {
-			// A verdict on a firmware line speaks for the artifact it installs.
-			if err := auth.Authorize(ctx, auth.ArtifactWrite); err != nil {
+		if k, ok := fleetHandoffKinds[op.Kind]; ok {
+			// A verdict on a handoff line speaks for the artifact or command it carried.
+			if err := auth.Authorize(ctx, k.write); err != nil {
 				return err
 			}
 		}

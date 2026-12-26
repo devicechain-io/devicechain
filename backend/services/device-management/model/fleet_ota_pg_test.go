@@ -97,7 +97,7 @@ func TestFleetPGOTAReplacementSettlement(t *testing.T) {
 			if name != "before-post" {
 				post(0, FleetPostReserved)
 				peer.loseReply = name == "lost-reply"
-				_, err := api.sendFleetOTA(ctx, op, lines[0].ID)
+				_, err := api.sendFleetHandoff(ctx, op, lines[0].ID)
 				if peer.loseReply {
 					require.ErrorContains(t, err, "reply lost")
 				} else {
@@ -117,14 +117,14 @@ func TestFleetPGOTAReplacementSettlement(t *testing.T) {
 			require.Equal(t, &peer.live, preview.Lines[0].UnitGeneration)
 			if name == "before-post" {
 				post(0, FleetPostReserved)
-				result, err := api.sendFleetOTA(ctx, op, lines[0].ID)
+				result, err := api.sendFleetHandoff(ctx, op, lines[0].ID)
 				require.NoError(t, err)
 				require.Equal(t, FleetPostResult{Outcome: FleetPostRefused, Code: ota.FleetDeviceReplaced}, result)
 				require.Zero(t, peer.calls)
 				budget(1)
 			} else {
 				if peer.loseReply {
-					result, err := api.sendFleetOTA(ctx, op, lines[0].ID)
+					result, err := api.sendFleetHandoff(ctx, op, lines[0].ID)
 					require.NoError(t, err)
 					require.Equal(t, FleetPosted, result.Outcome)
 				}
@@ -146,8 +146,8 @@ func TestFleetPGOTAReplacementSettlement(t *testing.T) {
 				replica := NewApi(api.RDB)
 				replica.OTAHandoff = peer
 				done := make(chan error, 2)
-				go func() { done <- api.settleFleetOTA(ctx, op) }()
-				go func() { done <- replica.settleFleetOTA(ctx, op) }()
+				go func() { done <- api.settleFleetHandoff(ctx, op) }()
+				go func() { done <- replica.settleFleetHandoff(ctx, op) }()
 				require.NoError(t, <-done)
 				require.NoError(t, <-done)
 				// A delayed poll cannot change the closed verdict, even if its
@@ -208,7 +208,7 @@ func TestFleetPGOTASignedEvidence(t *testing.T) {
 	require.Equal(t, "CANCELLED", pending.targets[1].Posting)
 	rejectClosed()
 
-	_, err = replica.sendFleetOTA(ctx, op, lines[0].ID)
+	_, err = replica.sendFleetHandoff(ctx, op, lines[0].ID)
 	require.NoError(t, err)
 	require.NoError(t, db.First(&lines[0], lines[0].ID).Error)
 	require.NoError(t, applyFleetOTAStatus(db, &lines[0], &ota.FleetAttemptStatus{State: ota.StateUnknown, Version: 7}))
@@ -217,7 +217,7 @@ func TestFleetPGOTASignedEvidence(t *testing.T) {
 	rejectClosed()
 
 	require.NoError(t, applyFleetOTAStatus(db, &lines[0], &ota.FleetAttemptStatus{State: ota.StateCancelled, Version: 8, FailureDetail: "operator cancelled"}))
-	require.NoError(t, replica.settleFleetOTA(ctx, op))
+	require.NoError(t, replica.settleFleetHandoff(ctx, op))
 	closed := capture()
 	require.False(t, closed.header.Unsettled)
 	target := closed.targets[0]
@@ -493,7 +493,7 @@ func TestFleetPGOTAHandoffLostReply(t *testing.T) {
 	blocked, err := api.PostFleetLine(ctx, op.ID, lines[1].ID, lease)
 	require.NoError(t, err)
 	require.Equal(t, FleetPostFenceRefused, blocked.Outcome)
-	_, err = api.sendFleetOTA(ctx, op, lines[0].ID)
+	_, err = api.sendFleetHandoff(ctx, op, lines[0].ID)
 	require.ErrorContains(t, err, "reply lost")
 	peer.loseReply = false
 	op, err = api.AbortFleetOperation(ctx, op.Token, alice.Name)
@@ -523,7 +523,7 @@ func TestFleetPGOTAHandoffUnknownCapacity(t *testing.T) {
 	api, ctx, op, lines, lease, peer := runningOTAHandoff(t)
 	_, err := api.PostFleetLine(ctx, op.ID, lines[0].ID, lease)
 	require.NoError(t, err)
-	_, err = api.sendFleetOTA(ctx, op, lines[0].ID)
+	_, err = api.sendFleetHandoff(ctx, op, lines[0].ID)
 	require.NoError(t, err)
 	db := api.RDB.DB(ctx)
 	require.NoError(t, db.First(&lines[0], lines[0].ID).Error)
@@ -555,7 +555,7 @@ func TestFleetPGOTAHandoffUnknownCapacity(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, FleetPostReserved, outcome.Outcome)
 	peer.receipt = nil // There is no receiver receipt yet for the second line.
-	_, err = api.sendFleetOTA(ctx, op, lines[1].ID)
+	_, err = api.sendFleetHandoff(ctx, op, lines[1].ID)
 	require.NoError(t, err)
 	observed = FleetOperationLine{}
 	require.NoError(t, db.First(&observed, lines[1].ID).Error)
@@ -633,7 +633,7 @@ func TestFleetPGOTAHandoffTenantDeletion(t *testing.T) {
 	peer.loseReply = true
 	_, err := api.PostFleetLine(ctx, op.ID, lines[0].ID, lease)
 	require.NoError(t, err)
-	_, err = api.sendFleetOTA(ctx, op, lines[0].ID)
+	_, err = api.sendFleetHandoff(ctx, op, lines[0].ID)
 	require.ErrorContains(t, err, "reply lost")
 	sys := core.WithSystemContext(ctx)
 	plan, err := tenantpurge.Classify(sys, api.RDB.Database)
@@ -642,7 +642,7 @@ func TestFleetPGOTAHandoffTenantDeletion(t *testing.T) {
 	tenant, _ := core.TenantFromContext(ctx)
 	_, err = tenantpurge.Sweep(sys, api.RDB.Database, plan, tenant, time.Now(), nil)
 	require.NoError(t, err)
-	result, err := api.sendFleetOTA(ctx, op, lines[0].ID)
+	result, err := api.sendFleetHandoff(ctx, op, lines[0].ID)
 	require.NoError(t, err)
 	require.Equal(t, FleetPostLostRace, result.Outcome, "purged handoff was still eligible")
 	require.Equal(t, 1, peer.reads, "purged handoff reached the peer")
@@ -655,7 +655,7 @@ func TestFleetPGOTAUnreadableStatusBecomesAmbiguous(t *testing.T) {
 	api, ctx, op, lines, lease, peer := runningOTAHandoff(t)
 	_, err := api.PostFleetLine(ctx, op.ID, lines[0].ID, lease)
 	require.NoError(t, err)
-	_, err = api.sendFleetOTA(ctx, op, lines[0].ID)
+	_, err = api.sendFleetHandoff(ctx, op, lines[0].ID)
 	require.NoError(t, err)
 	db := api.RDB.DB(ctx)
 	age := func(days int) {
@@ -666,7 +666,7 @@ func TestFleetPGOTAUnreadableStatusBecomesAmbiguous(t *testing.T) {
 	}
 	settle := func() FleetOperationLine {
 		t.Helper()
-		_ = api.settleFleetOTA(ctx, op)
+		_ = api.settleFleetHandoff(ctx, op)
 		var got FleetOperationLine
 		require.NoError(t, db.First(&got, lines[0].ID).Error)
 		return got
@@ -715,11 +715,11 @@ func TestFleetPGOTAUnansweredReservationBecomesAmbiguousAndResolvable(t *testing
 	}
 	require.Equal(t, fleetOTAPending, line().Posting)
 	age(6)
-	require.NoError(t, ageOutFleetOTAReservations(db, op, []uint{lines[0].ID}))
+	require.NoError(t, ageOutFleetHandoffs(db, op, []uint{lines[0].ID}))
 	require.Equal(t, fleetOTAPending, line().Posting, "a reservation younger than a week was handed over")
 
 	age(8)
-	require.NoError(t, ageOutFleetOTAReservations(db, op, []uint{lines[0].ID}))
+	require.NoError(t, ageOutFleetHandoffs(db, op, []uint{lines[0].ID}))
 	got := line()
 	require.Equal(t, FleetPostingPosted, got.Posting)
 	require.Equal(t, "AMBIGUOUS", got.Settlement.String)
@@ -762,7 +762,7 @@ func TestFleetPGOTAAmbiguousCanaryPausesAndResumeChecksTheDigestFirst(t *testing
 			outcome, err := api.PostFleetLine(ctx, op.ID, lines[0].ID, lease)
 			require.NoError(t, err)
 			require.Equal(t, FleetPostReserved, outcome.Outcome)
-			_, err = api.sendFleetOTA(ctx, op, lines[0].ID)
+			_, err = api.sendFleetHandoff(ctx, op, lines[0].ID)
 			require.NoError(t, err)
 			attempt := ota.Attempt{State: ota.StateUpdating, Target: ota.Target{Version: "2", RequiresReboot: true},
 				Component: "firmware", InstallBootID: "before"}
