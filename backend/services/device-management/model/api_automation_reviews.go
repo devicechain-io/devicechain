@@ -426,6 +426,22 @@ type ReviewApproval struct {
 	Incarnation string `json:"incarnation,omitempty"`
 }
 
+// ownReview, voteOf and castBy are who may vote on a review. ApproveAutomationReview decides with them and
+// AutomationApprovalsWaiting lists with them, so the list never offers or hides what the vote would not.
+
+// ownReview: the creator and the draft's authors leave the decision to somebody else, unless the policy lets them.
+func ownReview(policy ReviewPolicySettings, createdBy string, authors []string, principal string) bool {
+	return !policy.AllowSelfApproval && (createdBy == principal || slices.Contains(authors, principal))
+}
+
+// voteOf is the index of principal's recorded approval, or -1.
+func voteOf(approvals []ReviewApproval, principal string) int {
+	return slices.IndexFunc(approvals, func(a ReviewApproval) bool { return a.Sub == principal })
+}
+
+// castBy: the approval was given by this incarnation of the identity. One that was not is replaced by a new vote.
+func (a ReviewApproval) castBy(incarnation string) bool { return a.Incarnation == incarnation }
+
 // checkReviewCurrent runs before step-up, so an approver is never asked to verify
 // a second factor for evidence that already describes an obsolete draft/baseline.
 func (api *Api) checkReviewCurrent(ctx context.Context, r *AutomationReview) error {
@@ -530,7 +546,7 @@ func (api *Api) ApproveAutomationReview(ctx context.Context, approver actiongate
 		if authors == nil {
 			return nil, fmt.Errorf("stored review draft authors are missing")
 		}
-		if !policy.AllowSelfApproval && (approver.Principal == r.CreatedBy || slices.Contains(authors, approver.Principal)) {
+		if ownReview(policy, r.CreatedBy, authors, approver.Principal) {
 			return nil, actiongate.Refusal(actiongate.CodeSelfApproval, "the review creator and draft authors cannot approve this review", true)
 		}
 		var approvals []ReviewApproval
@@ -560,8 +576,8 @@ func (api *Api) ApproveAutomationReview(ctx context.Context, approver actiongate
 		// re-created, a reset, a disable) or none (recorded before approvals were bound) is
 		// REPLACED by this one rather than answered: left in place it fails every publish, or
 		// is held only to the email, while the retry is told it succeeded.
-		if i := slices.IndexFunc(approvals, func(a ReviewApproval) bool { return a.Sub == approver.Principal }); i >= 0 {
-			if approvals[i].Incarnation == incarnation {
+		if i := voteOf(approvals, approver.Principal); i >= 0 {
+			if approvals[i].castBy(incarnation) {
 				return r, nil
 			}
 			approvals[i] = approval
