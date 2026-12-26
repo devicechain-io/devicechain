@@ -351,6 +351,7 @@ cmd_up() {
     rc=0
     "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host "$instance.devicechain.test" \
       "${image_args[@]}" --version "$tag" --profile full --enable-area lwm2m-ingest,sparkplug-ingest,ai-inference,outbound-connectors \
+      --values "$(winpath "$root/hack/lib/rig-small-node-values.yaml")" \
       --values "$(winpath "$state/values.yaml")" --sparkplug-source "$(winpath "$state/sparkplug.json")"       --lwm2m-identities "$(winpath "$state/lwm2m-identities.json")" \
       --dev-allow-egress "$ip" 2>&1 | scrub | tee "$state/bootstrap.log" || rc=$?
     (( rc != 0 )) || break
@@ -904,7 +905,7 @@ EOF
   return 0
 }
 
-# A Tahu node on a NEW node id per leg: the commands dispatcher drains a target only when the
+# A Tahu node on a NEW node id per leg, sending data before its birth: the commands dispatcher drains a target only when the
 # birth names a node it has not indexed, and NDATA charges the sample limiter.
 tahu_node() {
   [[ -n "$tahu_image" ]] || tahu_image="$(client_ref tahu)"
@@ -927,10 +928,13 @@ spec:
           image: $tahu_image
           args: [--scenario, sparkplug-node, --url, "tcp://mosquitto.conformance-broker.svc.cluster.local:1883",
                  --client-id, "tc-$suffix", --group, tokceil, --node, "n-$suffix", --host-id, tokceil-host,
-                 --data-count, "3", --wait-state, "120"]
+                 --data-count, "3", --wait-state, "120", --data-first, "true"]
 EOF
   if wait_job "$job" 320; then wf sp-tahu-node ok "n-$suffix"; else wf sp-tahu-node fail "see job $job"; fi
   ns logs "job/$job" 2>&1 | scrub >"$out/$job.log" || true
+  # sparkplug-ingest {command:claim}: data before a birth makes the host ask command-delivery for the
+  # grant to command a rebirth. The node saw that command.
+  if grep -q '"rebirth-commanded"' "$out/$job.log"; then wf sp-rebirth ok; else wf sp-rebirth fail "see $job.log"; fi
 }
 
 # A Leshan client registering, updating and deregistering under the rig identity: the
