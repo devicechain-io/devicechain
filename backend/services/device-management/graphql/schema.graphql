@@ -6573,6 +6573,8 @@ enum AgentProposalKind {
     ALARM_ACK
     """(Preview: may change in a minor release.) Clear alarms."""
     ALARM_CLEAR
+    """(Preview: may change in a minor release.) Create and start one bulk change."""
+    BULK_CHANGE
 }
 
 """(Preview: may change in a minor release.) Where an agent proposal is in its life."""
@@ -6696,11 +6698,11 @@ type AgentProposal {
     state: AgentProposalState!
     """(Preview: may change in a minor release.) The action, as canonical JSON written by the platform."""
     payload: String!
-    """(Preview: may change in a minor release.) The targets, frozen when it was proposed: alarm tokens."""
+    """(Preview: may change in a minor release.) The targets, frozen when it was proposed: alarm tokens, or device tokens for BULK_CHANGE."""
     targets: [String!]!
-    """(Preview: may change in a minor release.) The digest of the action and its targets."""
+    """(Preview: may change in a minor release.) The digest of the action and its targets. Empty for a BULK_CHANGE read without device:read."""
     digest: String!
-    """(Preview: may change in a minor release.) How much the action changes: NORMAL for alarms."""
+    """(Preview: may change in a minor release.) How much the action changes: NORMAL, or DISRUPTIVE for a bulk change that disables devices."""
     impact: String!
     """(Preview: may change in a minor release.) How many targets."""
     targetCount: Int!
@@ -6730,6 +6732,30 @@ type AgentProposal {
     decidedBy: String
     """(Preview: may change in a minor release.) The note left with a rejection, or null."""
     note: String
+    """(Preview: may change in a minor release.) What an executed proposal produced: the bulk change's token for BULK_CHANGE. Null until it is executed."""
+    resultRef: String
+    """(Preview: may change in a minor release.) The proposed bulk change, for BULK_CHANGE. Null for other kinds."""
+    bulkChange: AgentBulkChange
+}
+
+"""(Preview: may change in a minor release.) A bulk change an agent proposed, as the platform planned it. An approval binds to this plan: when the change or its devices no longer produce the same contract digest, or for config.set a device holds another value for the key, the proposal is refused instead of carried out."""
+type AgentBulkChange {
+    """(Preview: may change in a minor release.) The name the bulk change will have."""
+    name: String!
+    """(Preview: may change in a minor release.) The kind of bulk change: config.set, facets.set, devices.setEnabled or groups.membership."""
+    kind: String!
+    """(Preview: may change in a minor release.) The change, as canonical JSON written by the platform."""
+    change: String!
+    """(Preview: may change in a minor release.) The digest of the plan: the change, the devices it resolved to and the limits."""
+    contractDigest: String!
+    """(Preview: may change in a minor release.) The most devices changed per second."""
+    maxPostsPerSecond: Int
+    """(Preview: may change in a minor release.) Failed devices that pause the change, or null for no limit."""
+    failureThreshold: Int
+    """(Preview: may change in a minor release.) Devices without a clear answer that pause the change, or null for no limit."""
+    ambiguityThreshold: Int
+    """(Preview: may change in a minor release.) How long a device has to answer, in seconds."""
+    settleDeadlineSeconds: Int!
 }
 
 """(Preview: may change in a minor release.) Filters for listing agent proposals."""
@@ -9285,8 +9311,9 @@ type Query {
     ): AreaSearchResults!
     """
     (Preview: may change in a minor release.) The tenant's agent proposals, newest first. A person
-    needs alarm:read; an AI agent's token (one holding alarm:propose) sees only its own client's
-    proposals for the person it acts for. A member limited to part of the tenant is refused.
+    sees alarm proposals with alarm:read and bulk changes with device:read; an AI agent's token
+    (one holding alarm:propose or bulkchange:propose) sees only its own client's proposals for
+    the person it acts for. A member limited to part of the tenant is refused.
     """
     agentProposals(
         """(Preview: may change in a minor release.) The filters, and the page to return."""
@@ -9598,12 +9625,25 @@ type Mutation {
         input: AgentAlarmProposalInput!
     ): AgentProposalOutcome!
     """
+    (Preview: may change in a minor release.) An AI agent asks for one bulk change
+    over a list of devices. Only an agent's token holding bulkchange:propose may call it. The
+    platform plans the change now and changes nothing. The final approval plans it again: the
+    same plan is created and started as the approving person, and any other plan, or for
+    config.set another value held by a device, ends the proposal REFUSED (DEPENDENCY_CHANGED). Refused unless the tenant's agent policy names
+    tools.bulkChanges.
+    """
+    proposeBulkChange(
+        """(Preview: may change in a minor release.) The request."""
+        input: AgentBulkChangeProposalInput!
+    ): AgentBulkChangeProposalOutcome!
+    """
     (Preview: may change in a minor release.) A person approves an agent proposal. The digest
     must be the one shown for the proposal. The approver must be a person (never an agent), hold
     the write the action needs, be in an approver role of the agent policy, and have verified a
     second factor recently enough (STEP_UP_REQUIRED otherwise). The final approval carries out
-    the action as that person, in one transaction after asking the policy again. If an alarm
-    was raised again or policy now refuses, the proposal ends REFUSED and nothing is done.
+    the action as that person, after asking the policy again. If an alarm was raised again, a
+    bulk change plans differently or policy now refuses, the proposal ends REFUSED and nothing
+    is done.
     Earlier approvals are recorded. This preview is off by default and never automatic.
     """
     approveAgentProposal(
@@ -12252,4 +12292,57 @@ type IntentBulkChangeReadiness {
   refused with SEAM_TIMEOUT or SEAM_BUSY instead.
   """
   ready: Boolean
+}
+
+"""(Preview: may change in a minor release.) An AI agent's request for a bulk change. Give the one change its kind takes."""
+input AgentBulkChangeProposalInput {
+    """(Preview: may change in a minor release.) Name shown to people, 1 to 128 characters."""
+    name: String!
+    """(Preview: may change in a minor release.) config.set, facets.set, devices.setEnabled or groups.membership."""
+    kind: String!
+    """(Preview: may change in a minor release.) The change, for config.set."""
+    configSet: BulkChangeConfigSetInput
+    """(Preview: may change in a minor release.) The change, for facets.set."""
+    facetsSet: BulkChangeFacetsSetInput
+    """(Preview: may change in a minor release.) The change, for devices.setEnabled."""
+    devicesSetEnabled: BulkChangeDevicesSetEnabledInput
+    """(Preview: may change in a minor release.) The change, for groups.membership."""
+    groupsMembership: BulkChangeGroupsMembershipInput
+    """(Preview: may change in a minor release.) The devices, by token: 1 to 1000. Duplicates count once. A device that cannot be changed refuses the whole proposal."""
+    deviceTokens: [String!]!
+    """(Preview: may change in a minor release.) The limits to run under."""
+    safety: BulkChangeCreateSafety
+    """(Preview: may change in a minor release.) The agent's own key for this request, as for proposeAlarmAction."""
+    requestId: String!
+    """(Preview: may change in a minor release.) Why the agent asks, at most 2048 bytes. Stored and shown to approvers as untrusted text."""
+    rationale: String
+    """(Preview: may change in a minor release.) When true, plan and decide but store nothing."""
+    dryRun: Boolean
+    """
+    (Preview: may change in a minor release.) The digest a dry run answered. When what this request would store has another
+    digest, it is refused with DEPENDENCY_CHANGED and nothing is stored.
+    """
+    expectedDigest: String
+}
+
+"""(Preview: may change in a minor release.) The answer to an agent's bulk-change request."""
+type AgentBulkChangeProposalOutcome {
+    """(Preview: may change in a minor release.) What happened to the request."""
+    status: AgentProposalStatus!
+    """(Preview: may change in a minor release.) The stored proposal, or null when nothing was stored (a dry run, or a refusal at the rate limits)."""
+    proposal: AgentProposal
+    """(Preview: may change in a minor release.) The tenant's verdict."""
+    verdict: AgentProposalVerdict!
+    """(Preview: may change in a minor release.) How many distinct people must approve: 0 when refused, otherwise 1 or 2."""
+    requiredApprovals: Int!
+    """(Preview: may change in a minor release.) Platform-defined codes saying why, including the plan's own refusals such as TARGET_NOT_FOUND."""
+    reasons: [String!]!
+    """(Preview: may change in a minor release.) The digest an approval must name. It covers the plan and, for config.set, what the devices hold for the key, so it is null for a caller without device:read."""
+    digest: String
+    """(Preview: may change in a minor release.) When the proposal stops waiting for approval, as an RFC 3339 timestamp, or null when it is not waiting."""
+    expiresAt: String
+    """(Preview: may change in a minor release.) How many devices the proposal names."""
+    targetCount: Int!
+    """(Preview: may change in a minor release.) The plan the platform computed. Null for a repeated request and for a refusal that is not the plan's own: a policy that refuses is asked before anything is planned."""
+    plan: BulkChangePlan
 }
