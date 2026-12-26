@@ -9,7 +9,7 @@ import { CopyToken } from '@/components/ui/copy-token';
 import { ErrorState } from '@/components/ui/error-state';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { formatTime } from '@/lib/utils';
-import { revealInvisible } from './invisible';
+import { Revealed, UntrustedText } from './UntrustedText';
 
 interface CommandSnapshot {
   deviceToken: string;
@@ -92,15 +92,6 @@ function ApprovalCountdown({ expiresAt }: { expiresAt: string }) {
     <p className="mt-3">{t('commandDeliveryNotice')}</p>
   </SectionPanel>;
 }
-// Revealed shows untrusted text with every invisible format character made visible, and a
-// warning badge when there was any (see revealInvisible).
-function Revealed({ value, pre, paragraph, className }: { value: string; pre?: boolean; paragraph?: boolean; className?: string }) {
-  const { t } = useTranslation('approvals');
-  const shown = revealInvisible(value);
-  const text = pre ? <pre className={className}>{shown.text}</pre>
-    : paragraph ? <p className={className}>{shown.text}</p> : <span className={className}>{shown.text}</span>;
-  return <>{shown.found && <Badge variant="warning">{t('invisibleCharacters')}</Badge>}{text}</>;
-}
 export function CommandProposalReview({ proposal, snapshot }: { proposal: CommandAgentProposal; snapshot: CommandSnapshot | null }) {
   const { t } = useTranslation('approvals');
   return <>
@@ -115,6 +106,6 @@ export function CommandProposalReview({ proposal, snapshot }: { proposal: Comman
       <dt>{t('digest')}</dt><dd><p className="font-mono break-all">{proposal.digest}</p><CopyToken value={proposal.digest} /></dd>
     </dl></SectionPanel> : <ErrorState description={t('snapshotUnavailable')} />}
     <ApprovalCountdown expiresAt={proposal.expiresAt} />
-    <SectionPanel title={t('agentRationale')}><Revealed paragraph className="whitespace-pre-wrap break-words" value={proposal.rationale ?? ''} /></SectionPanel>
+    <SectionPanel title={t('agentRationale')}><UntrustedText value={proposal.rationale ?? ''} /></SectionPanel>
   </>;
 }
