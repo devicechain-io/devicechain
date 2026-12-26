@@ -71,7 +71,7 @@ func newRunnerHarness(t *testing.T, op *dcapi.InstanceOperation, enrollment *dca
 	dyn := executorTestDynamic(runnerObject(t, op), runnerObject(t, enrollment), runnerObject(t, instance))
 	h := &runnerHarness{}
 	h.executorRunner = &executorRunner{id: "runner-a", dyn: dyn, typed: kubefake.NewClientset(), claimNS: "dc-k8s-system", out: &bytes.Buffer{},
-		opts: ExecutorRunOptions{KubeContext: "ctx", DcctlVersion: runnerRelease, Once: true}, now: time.Now,
+		opts: ExecutorRunOptions{KubeContext: "ctx", DcctlVersion: strings.TrimPrefix(runnerRelease, "v"), Once: true}, release: runnerRelease, now: time.Now,
 		sleep: func(context.Context, time.Duration) error { return nil },
 		upgrade: func(ctx context.Context, _ Provider, opts UpgradeOptions) error {
 			h.calls = append(h.calls, upgradeCall{opts, executingOperation(ctx)})
@@ -114,7 +114,7 @@ func TestTheRunnerRehearsesThenRuns(t *testing.T) {
 		t.Fatalf("calls %+v", h.calls)
 	}
 	for _, c := range h.calls {
-		if c.op != "op-1" || c.opts.Instance != "prod" || c.opts.ImageVersion != runnerRelease || c.opts.KubeContext != "ctx" || c.opts.DcctlVersion != runnerRelease ||
+		if c.op != "op-1" || c.opts.Instance != "prod" || c.opts.ImageVersion != runnerRelease || c.opts.KubeContext != "ctx" || c.opts.DcctlVersion != strings.TrimPrefix(runnerRelease, "v") ||
 			c.opts.AcceptMajorPause || c.opts.AllowSkippedMinor || c.opts.AllowEnvelopeDowngrade {
 			t.Fatalf("call %+v", c)
 		}
@@ -398,4 +398,20 @@ func TestTheRunnerLease(t *testing.T) {
 		t.Fatalf("take over: %v after %s", err, watched)
 	}
 	third.release()
+}
+
+// A released dcctl reports its version without the "v" its release is tagged with, so the release a
+// runner deploys comes from its manifest and never from that version.
+func TestRunnerReleaseIsTheManifestsRelease(t *testing.T) {
+	stampPinTestManifest(t, pinTestManifest(runnerRelease, "operator"))
+	if got, err := runnerReleaseOf(StampedReleaseManifest()); err != nil || got != runnerRelease {
+		t.Fatalf("release %q, %v", got, err)
+	}
+	setPinTestStamp(t, "dev", "")
+	if _, err := runnerReleaseOf(StampedReleaseManifest()); err == nil || !strings.Contains(err.Error(), "not a release build") {
+		t.Fatalf("a build without a manifest: %v", err)
+	}
+	if err := RunExecutor(context.Background(), ExecutorRunOptions{DcctlVersion: "v2.1.0"}, nil); err == nil || !strings.Contains(err.Error(), "not a release build") {
+		t.Fatalf("a version alone is not a release: %v", err)
+	}
 }
