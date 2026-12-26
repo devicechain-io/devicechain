@@ -273,7 +273,7 @@ rastrea ese espacio de nombres, así que configura tú el rastreo si las quieres
   posterior elimina la definición.
 
 - **`ExecutorEnrollment`** (`executorenrollments.core.devicechain.io`, `dce`) — el registro único del propietario, la imagen fijada y las capacidades observadas del ejecutor.
-- **`InstanceOperation`** (`instanceoperations.core.devicechain.io`, `dcop`) — una solicitud de operación inmutable y su decisión; esta Preview no ejecuta operaciones.
+- **`InstanceOperation`** (`instanceoperations.core.devicechain.io`, `dcop`) — una solicitud de operación inmutable y su decisión. Esta Preview acepta una solicitud solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y para una instancia y una versión que el propietario aprobó.
 
 Dos campos de una declaración `Instance` están **obsoletos**, y una versión mayor posterior los
 elimina. Nada cambia para una instancia que los lleve:
