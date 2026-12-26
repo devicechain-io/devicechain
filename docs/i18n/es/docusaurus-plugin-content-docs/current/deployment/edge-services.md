@@ -826,14 +826,14 @@ El agente recibe una versión nueva como una [actualización inalámbrica](../co
 **Actualiza un agente:**
 
 1. Descarga el archivo de la versión para el equipo, compruébalo y extrae `dc-edge-agent`. La actualización es ese fichero, no el archivo comprimido.
-2. Añádelo como artefacto de firmware. El componente es `edge-agent/linux-arm64` o `edge-agent/linux-amd64`, la versión es la de la publicación sin la `v` inicial (por ejemplo `2.1.1`) y el perfil compatible es el que usan tus dispositivos pasarela. Márcalo como que requiere reinicio. Sube el fichero y [fírmalo](../guides/signing-updates.md).
+2. Añádelo como artefacto de firmware. El componente es `edge-agent/linux-arm64` o `edge-agent/linux-amd64`, la versión es la de la publicación sin la `v` inicial (por ejemplo `2.1.1`) y el perfil compatible es el que usan tus dispositivos pasarela. Sube el fichero y [fírmalo](../guides/signing-updates.md).
 3. Abre el dispositivo pasarela y asigna el artefacto en su pestaña **Actualizaciones**. Para muchas plantas, usa un [despliegue](../concepts/over-the-air-updates.md#rollouts) sobre un grupo de pasarelas.
 
 Los dispositivos de la planta se desconectan unos segundos mientras el agente se reinicia. Lo que publicaron antes permanece en el almacén.
 
 | Situación | Qué ves |
 | --- | --- |
-| La versión nueva se conecta a la plataforma | La actualización termina `RUNNING`. |
+| La versión nueva se conecta a la plataforma | La actualización termina `UPDATED`. |
 | Se detiene o no se conecta dentro de `update.confirmSeconds` | Vuelve a arrancar la versión anterior y la actualización termina `FAILED` con `ROLLED_BACK`. Ocurre lo mismo si el equipo o el agente se reinicia antes de que la versión nueva se haya conectado. |
 | El fichero está dañado o firmado con una clave que el agente no tiene | No se ejecuta. La actualización termina `FAILED` con `VERIFICATION_FAILED`, `SIGNATURE_INVALID` o `UNKNOWN_SIGNER`. |
 | La versión es la misma o más antigua | La actualización termina `FAILED` con `DOWNGRADE_REFUSED`. |
