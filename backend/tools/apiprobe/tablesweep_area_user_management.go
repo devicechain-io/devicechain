@@ -52,6 +52,12 @@ var tableSweepExemptionsUserManagement = tableSweepArea{
 			"the edge tenant-owned roles added, and no system-role row can point at a tenant's role, so it " +
 			"is empty for every tenant by construction. The tenant-owned role itself is covered: " +
 			"tenant-role writes iam_roles through the real API.",
+		// ---- nothing can write it yet ------------------------------------------------
+		"user-management.iam_report_permissions": "a member's agreement that a board report is read with " +
+			"their rights. No API call creates one yet: the only writer answers the bound board-report " +
+			"service caller, and no install mounts that caller's credential. The slice that mounts it " +
+			"(3b of scheduled board reports) makes the row seedable by saving a report, and must seed one " +
+			"and remove this entry.",
 		// ---- single sign-on is NOT here, and it used to be --------------------------
 		//
 		// iam_idp_connection_tenants and iam_idp_role_mappings were exempt while the drill had no
