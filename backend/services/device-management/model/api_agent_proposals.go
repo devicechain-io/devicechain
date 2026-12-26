@@ -15,7 +15,6 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
-	"github.com/devicechain-io/dc-microservice/conflict"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/datatypes"
@@ -50,17 +49,17 @@ func (a AlarmProposalAction) kind() actiongate.Kind {
 // Bounds of an alarm proposal.
 const (
 	MaxProposalAlarms     = 100
-	MaxProposalRequestId  = 128
-	MaxProposalRationale  = 2048
+	MaxProposalRequestId  = actiongate.MaxRequestId
+	MaxProposalRationale  = actiongate.MaxRationale
 	MaxProposalRejectNote = 512
 )
 
 // Outcome statuses of a proposal request.
 const (
-	ProposalStatusDryRun          = "DRY_RUN"
-	ProposalStatusPending         = "PENDING_APPROVAL"
-	ProposalStatusRefused         = "REFUSED"
-	ProposalStatusExisting        = "EXISTING"
+	ProposalStatusDryRun          = actiongate.StatusDryRun
+	ProposalStatusPending         = actiongate.StatusPending
+	ProposalStatusRefused         = actiongate.StatusRefused
+	ProposalStatusExisting        = actiongate.StatusExisting
 	ReasonAlarmNotFound           = "ALARM_NOT_FOUND"
 	ProposalImpactNormal          = "NORMAL"
 	proposalDependencyRaisedTimes = "raisedTimes"
@@ -86,22 +85,16 @@ type AlarmProposalPreview struct {
 	HidesLiveCondition bool
 }
 
-// ProposalOutcome is the answer to a proposal request.
+// ProposalOutcome is the answer to a proposal request. Preview is empty for a repeated request.
 type ProposalOutcome struct {
-	Status            string
-	Proposal          *AgentProposal
-	Verdict           actiongate.Verdict
-	RequiredApprovals int
-	Reasons           []string
-	Digest            string
-	ExpiresAt         *time.Time
-	TargetCount       int
-	Preview           []AlarmProposalPreview
+	actiongate.Outcome[AgentProposal]
+	Preview []AlarmProposalPreview
 }
 
-// errAgentDecider is the refusal when the area has no way to ask the tenant's policy: a wiring
-// fault, which refuses every proposal rather than deciding without the policy.
-var errAgentDecider = actiongate.ErrPolicyUnavailable
+// agentBook is this area's proposal ledger.
+func (api *Api) agentBook() actiongate.Book[AgentProposal, *AgentProposal] {
+	return actiongate.Book[AgentProposal, *AgentProposal]{DB: api.RDB.DB, Decider: api.AgentDecider, Scope: LedgerScope}
+}
 
 // normalizeAlarmProposal validates and normalizes a request: tokens deduplicated and sorted, so
 // the canonical form, and with it the digest, depends only on what is asked.
@@ -110,13 +103,8 @@ func normalizeAlarmProposal(req AlarmProposalRequest) (actiongate.Kind, []string
 	if kind == "" {
 		return "", nil, fmt.Errorf("unknown alarm action %q", req.Action)
 	}
-	if n := len(req.RequestId); n == 0 || n > MaxProposalRequestId || !printable(req.RequestId) {
-		return "", nil, fmt.Errorf("requestId must be 1 to %d printable characters", MaxProposalRequestId)
-	}
-	if req.Rationale != nil {
-		if len(*req.Rationale) > MaxProposalRationale || !utf8.ValidString(*req.Rationale) || strings.ContainsRune(*req.Rationale, 0) {
-			return "", nil, fmt.Errorf("rationale must be valid text of at most %d bytes", MaxProposalRationale)
-		}
+	if err := actiongate.CheckRequest(req.RequestId, req.Rationale); err != nil {
+		return "", nil, err
 	}
 	if len(req.AlarmTokens) == 0 || len(req.AlarmTokens) > MaxProposalAlarms {
 		return "", nil, fmt.Errorf("a proposal names 1 to %d alarms", MaxProposalAlarms)
@@ -192,18 +180,13 @@ func (api *Api) buildAlarmProposal(ctx context.Context, kind actiongate.Kind, ac
 	return f, nil
 }
 
-// ProposeAlarmAction records an agent's request to acknowledge or clear alarms, after the gate:
-// the tenant's decision (asked under the agent's own token), the targets' validation, and the
-// counters under their locks. proposer comes from actiongate.AuthorizeProposer, which the resolver
-// has already applied.
-//
-// A dry run decides and validates but stores nothing. A request whose requestId this client and
-// principal have used before returns that proposal when it asks for the same thing, and is a
-// CONFLICT when it asks for something else.
+// ProposeAlarmAction records an agent's request to acknowledge or clear alarms
+// (actiongate.Book.Propose). proposer comes from actiongate.AuthorizeProposer, which the resolver
+// has already applied. Proposals change no alarms.
 func (api *Api) ProposeAlarmAction(ctx context.Context, proposer actiongate.Proposer, req AlarmProposalRequest) (result *ProposalOutcome, resultErr error) {
 	defer func() {
 		if !req.DryRun {
-			api.AgentMetrics.proposal(req.Action.kind(), result, resultErr)
+			api.AgentMetrics.proposal(req.Action.kind(), result.status(), resultErr)
 		}
 	}()
 	kind, tokens, err := normalizeAlarmProposal(req)
@@ -214,210 +197,28 @@ func (api *Api) ProposeAlarmAction(ctx context.Context, proposer actiongate.Prop
 	if err != nil {
 		return nil, err
 	}
-	if !req.DryRun {
-		if prior, err := api.proposalByRequest(ctx, proposer, req.RequestId); err != nil {
-			return nil, err
-		} else if prior != nil {
-			return existingOutcome(prior, form.digest)
-		}
+	ask := actiongate.Ask[AgentProposal]{Kind: kind, RequestId: req.RequestId, Rationale: req.Rationale, DryRun: req.DryRun,
+		Impact: ProposalImpactNormal, Payload: form.payload, Targets: form.targets, Dependencies: form.dependencies,
+		Digest: form.digest, TargetCount: len(tokens)}
+	if len(form.missing) > 0 {
+		ask.Refusals = []string{ReasonAlarmNotFound}
 	}
-	if api.AgentDecider == nil {
-		return nil, errAgentDecider
-	}
-	// Tenant policy gates proposals; the local kill fence guards execution only.
-	// This decision has no actuation generation, and a closed fence may await re-enable
-	// by the next execution, so checking the row here would prevent that recovery.
-	// Proposals change no alarms: a fenced approval leaves them pending for a later
-	// approval with a newer generation, or until they expire.
-	dec, err := api.AgentDecider.Actuation(ctx, actiongate.ActuationRequest{Kind: kind, Impact: ProposalImpactNormal, TargetCount: len(tokens)})
-	if err != nil {
-		if errors.Is(err, auth.ErrForbidden) {
-			return nil, err
-		}
-		return nil, actiongate.ErrPolicyUnavailable
-	}
-	out := &ProposalOutcome{
-		Verdict: dec.Verdict, RequiredApprovals: dec.RequiredApprovals, Reasons: actiongate.PersistedReasons(dec.Reasons),
-		Digest: form.digest, TargetCount: len(tokens), Preview: form.preview,
-	}
-	switch dec.Verdict {
-	case actiongate.VerdictApprove:
-	case actiongate.VerdictAuto:
-		// No automatic path in this release: an AUTO verdict is a refusal here, whatever answered it.
-		out.Verdict, out.RequiredApprovals = actiongate.VerdictRefuse, 0
-		out.Reasons = append(out.Reasons, actiongate.ReasonAutoNotAvailable)
-	default:
-		out.Verdict, out.RequiredApprovals = actiongate.VerdictRefuse, 0
-	}
-	if len(form.missing) > 0 && out.Verdict != actiongate.VerdictRefuse {
-		out.Verdict, out.RequiredApprovals = actiongate.VerdictRefuse, 0
-		out.Reasons = append(out.Reasons, ReasonAlarmNotFound)
-	}
-	now := time.Now().UTC()
-	if req.DryRun {
-		out.Status = ProposalStatusDryRun
-		if out.Verdict == actiongate.VerdictApprove {
-			exp := now.Add(dec.Expiry)
-			out.ExpiresAt = &exp
-		}
-		return out, nil
-	}
-
-	row, err := api.newProposalRow(proposer, kind, req, form, dec, out, now)
+	out, err := api.agentBook().Propose(ctx, proposer, ask)
 	if err != nil {
 		return nil, err
 	}
-	var refusedByCounter string
-	var existing *AgentProposal
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := actiongate.LockCounters(tx, LedgerScope, proposer.Tenant, proposer.Client, proposer.Principal); err != nil {
-			return err
-		}
-		// Two identical retries can both miss the lookup before the locks; the second must find
-		// the first row under the client lock, not count against the limit the first just took.
-		var prior []AgentProposal
-		if err := tx.Where("proposer_client = ? AND proposer_sub = ? AND request_id = ?", proposer.Client, proposer.Principal, req.RequestId).Limit(1).Find(&prior).Error; err != nil {
-			return err
-		}
-		if len(prior) > 0 {
-			existing = &prior[0]
-			return nil
-		}
-		counts, err := countProposals(tx, proposer, now)
-		if err != nil {
-			return err
-		}
-		if reason := actiongate.LimitsFor(dec.ActionsPerHour).Refusal(counts); reason != "" {
-			// Not stored: a flood held at the limit must not grow the ledger without bound.
-			refusedByCounter = reason
-			return nil
-		}
-		return tx.Create(row).Error
-	})
-	if err != nil {
-		if conflict.Is(err) {
-			// A racing call with the same requestId landed first.
-			prior, perr := api.proposalByRequest(ctx, proposer, req.RequestId)
-			if perr == nil && prior != nil {
-				return existingOutcome(prior, form.digest)
-			}
-		}
-		return nil, err
+	result = &ProposalOutcome{Outcome: *out}
+	if out.Status != ProposalStatusExisting {
+		result.Preview = form.preview
 	}
-	if existing != nil {
-		return existingOutcome(existing, form.digest)
-	}
-	if refusedByCounter != "" {
-		out.Status, out.Verdict, out.RequiredApprovals = ProposalStatusRefused, actiongate.VerdictRefuse, 0
-		out.Reasons = append(out.Reasons, refusedByCounter)
-		return out, nil
-	}
-	out.Proposal = row
-	if row.State == string(actiongate.StateProposed) {
-		out.Status = ProposalStatusPending
-		out.ExpiresAt = &row.ExpiresAt
-	} else {
-		out.Status = ProposalStatusRefused
-	}
-	return out, nil
+	return result, nil
 }
 
-// newProposalRow builds the ledger row of a decided proposal: PROPOSED when it awaits approval,
-// REFUSED (stored for the record, expired at once) otherwise.
-func (api *Api) newProposalRow(proposer actiongate.Proposer, kind actiongate.Kind, req AlarmProposalRequest,
-	form *alarmProposalForm, dec actiongate.ActuationDecision, out *ProposalOutcome, now time.Time) (*AgentProposal, error) {
-	token, err := actiongate.NewToken()
-	if err != nil {
-		return nil, err
+func (o *ProposalOutcome) status() string {
+	if o == nil {
+		return ""
 	}
-	effect, err := actiongate.NewToken()
-	if err != nil {
-		return nil, err
-	}
-	reasons, err := json.Marshal(actiongate.PersistedReasons(out.Reasons))
-	if err != nil {
-		return nil, err
-	}
-	row := &AgentProposal{Model: gorm.Model{CreatedAt: now, UpdatedAt: now}, Record: actiongate.Record{
-		Token: token, RequestId: req.RequestId, EffectToken: effect, Kind: string(kind),
-		State: string(actiongate.StateProposed), Payload: datatypes.JSON(form.payload),
-		TargetSet: datatypes.JSON(form.targets), Dependencies: datatypes.JSON(form.dependencies),
-		Digest: form.digest, Impact: ProposalImpactNormal, TargetCount: out.TargetCount,
-		ProposerSub: proposer.Principal, ProposerClient: proposer.Client, ClientAttested: dec.ClientAttested,
-		Rationale: req.Rationale, PolicyVersion: dec.PolicyVersion, RequiredApprovals: out.RequiredApprovals,
-		Approvals: datatypes.JSON("[]"), Reasons: datatypes.JSON(reasons), ExpiresAt: now.Add(dec.Expiry),
-	}}
-	if proposer.Sid != "" {
-		sid := proposer.Sid
-		row.ProposerSid = &sid
-	}
-	if out.Verdict != actiongate.VerdictApprove {
-		row.State = string(actiongate.StateRefused)
-		row.ExpiresAt = now
-		row.DecidedAt = &now
-	}
-	return row, nil
-}
-
-func nonNilStrings(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-	return s
-}
-
-// countProposals reads the counters for proposer inside the locked transaction.
-func countProposals(tx *gorm.DB, proposer actiongate.Proposer, now time.Time) (actiongate.Counts, error) {
-	var c actiongate.Counts
-	since := now.Add(-actiongate.CounterWindow)
-	if err := tx.Model(&AgentProposal{}).Where("proposer_client = ? AND created_at > ?", proposer.Client, since).
-		Count(&c.ClientHour).Error; err != nil {
-		return c, err
-	}
-	if err := tx.Model(&AgentProposal{}).Where("proposer_sub = ? AND created_at > ?", proposer.Principal, since).
-		Count(&c.PrincipalHour).Error; err != nil {
-		return c, err
-	}
-	err := tx.Model(&AgentProposal{}).Where("proposer_client = ? AND state = ? AND expires_at > ?",
-		proposer.Client, string(actiongate.StateProposed), now).Count(&c.ClientOpen).Error
-	return c, err
-}
-
-// proposalByRequest finds the proposal this client and principal made under requestId, or nil.
-func (api *Api) proposalByRequest(ctx context.Context, proposer actiongate.Proposer, requestId string) (*AgentProposal, error) {
-	var found []AgentProposal
-	if err := api.RDB.DB(ctx).Where("proposer_client = ? AND proposer_sub = ? AND request_id = ?",
-		proposer.Client, proposer.Principal, requestId).Limit(1).Find(&found).Error; err != nil {
-		return nil, err
-	}
-	if len(found) == 0 {
-		return nil, nil
-	}
-	return &found[0], nil
-}
-
-// existingOutcome answers a repeated requestId: the original proposal when it asked for the same
-// thing, a CONFLICT otherwise. It never answers the original row for a different request.
-func existingOutcome(prior *AgentProposal, digest string) (*ProposalOutcome, error) {
-	if !actiongate.DigestEqual(prior.Digest, digest) {
-		return nil, conflict.New("this requestId was already used for a different proposal")
-	}
-	out := &ProposalOutcome{
-		Status: ProposalStatusExisting, Proposal: prior, Digest: prior.Digest, TargetCount: prior.TargetCount,
-		RequiredApprovals: prior.RequiredApprovals, Verdict: actiongate.VerdictApprove,
-	}
-	if prior.State == string(actiongate.StateRefused) {
-		out.Verdict, out.RequiredApprovals = actiongate.VerdictRefuse, 0
-	}
-	if err := json.Unmarshal(prior.Reasons, &out.Reasons); err != nil {
-		out.Reasons = []string{}
-	}
-	out.Reasons = actiongate.PersistedReasons(out.Reasons)
-	if prior.State == string(actiongate.StateProposed) {
-		exp := prior.ExpiresAt
-		out.ExpiresAt = &exp
-	}
-	return out, nil
+	return o.Status
 }
 
 // kindWrite is the raw write an approver of each kind must hold.
@@ -435,18 +236,7 @@ func ProposalWriteAuthority(kind string) (auth.Authority, bool) {
 // AgentProposalByToken reads one proposal of the tenant. viewer, when non-nil, restricts it to
 // that agent's own proposals.
 func (api *Api) AgentProposalByToken(ctx context.Context, token string, viewer *actiongate.Proposer) (*AgentProposal, error) {
-	q := api.RDB.DB(ctx).Where("token = ?", token)
-	if viewer != nil {
-		q = q.Where("proposer_client = ? AND proposer_sub = ?", viewer.Client, viewer.Principal)
-	}
-	var found []AgentProposal
-	if err := q.Limit(1).Find(&found).Error; err != nil {
-		return nil, err
-	}
-	if len(found) == 0 {
-		return nil, gorm.ErrRecordNotFound
-	}
-	return &found[0], nil
+	return api.agentBook().ByToken(ctx, token, viewer)
 }
 
 // AgentProposalSearchCriteria filters the ledger.
@@ -568,7 +358,7 @@ func (api *Api) ApproveAgentProposal(ctx context.Context, approver actiongate.Ap
 			principals = append(principals, approver.Principal)
 		}
 		if api.AgentDecider == nil {
-			return nil, errAgentDecider
+			return nil, actiongate.ErrPolicyUnavailable
 		}
 		sid := ""
 		if p.ProposerSid != nil {

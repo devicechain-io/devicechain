@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -60,6 +61,7 @@ func TestOperationTerminalConditionAndInstallLookup(t *testing.T) {
 			scheme := runtime.NewScheme()
 			_ = api.AddToScheme(scheme)
 			_ = corev1.AddToScheme(scheme)
+			_ = coordinationv1.AddToScheme(scheme)
 			objects := []client.Object{in.Operation, in.Enrollment, pod}
 			if action == api.ActionUpgrade {
 				objects = append(objects, in.Instance)
@@ -123,6 +125,7 @@ func TestARequestRightAfterAnApprovalIsHeldNotRefused(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = api.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
+	_ = coordinationv1.AddToScheme(scheme)
 	// The cache: the enrollment as verified, before v1.17.0 was approved.
 	cache := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.InstanceOperation{}).
 		WithObjects(in.Operation, in.Enrollment.DeepCopy(), in.Instance, pod.DeepCopy()).Build()
@@ -146,7 +149,7 @@ func TestARequestRightAfterAnApprovalIsHeldNotRefused(t *testing.T) {
 	}
 }
 
-// A Bootstrap that recorded its input digest while Running keeps it when a later verdict replaces
+// A Bootstrap that recorded its input digest while accepted keeps it when a later verdict replaces
 // its status, here the target Instance appearing: the definition refuses a status that drops it,
 // so a writer that forgot it would strand the request.
 func TestALaterVerdictKeepsTheRecordedInputDigest(t *testing.T) {
@@ -156,11 +159,12 @@ func TestALaterVerdictKeepsTheRecordedInputDigest(t *testing.T) {
 	in.Operation.Spec.Action, in.Operation.Spec.InstanceUID = api.ActionBootstrap, ""
 	in.Operation.Spec.Bootstrap = &api.BootstrapInput{Profile: "default", Size: "base"}
 	recorded := in.Operation.Spec.Bootstrap.Digest()
-	in.Operation.Status = api.InstanceOperationStatus{Phase: api.OperationRunning, Reason: "Executable", InputDigest: recorded}
+	in.Operation.Status = api.InstanceOperationStatus{Phase: api.OperationPending, Reason: "Accepted", InputDigest: recorded}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "self", Namespace: "executor"}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "manager", Image: in.Enrollment.Spec.ExecutorImage}}}, Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "manager", ImageID: "runtime"}}}}
 	scheme := runtime.NewScheme()
 	_ = api.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
+	_ = coordinationv1.AddToScheme(scheme)
 	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.InstanceOperation{}).WithObjects(in.Operation, in.Enrollment, pod, in.Instance).Build()
 	r := &OperationReconciler{Client: c, Reader: c, Self: SelfIdentity{"self", "executor"}}
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: "request"}}); err != nil {

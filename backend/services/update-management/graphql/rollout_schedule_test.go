@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const scheduleFields = `startAt waitingUntil window { timezone useDeviceTimezone slots { day start durationMinutes } holidays }`
+const scheduleFields = `startAt waitingUntil maxInFlight window { timezone useDeviceTimezone slots { day start durationMinutes } holidays }`
 
 func TestARolloutScheduleRoundTripsThroughTheSchema(t *testing.T) {
 	p, _ := rolloutPlane(t)
@@ -23,13 +23,13 @@ func TestARolloutScheduleRoundTripsThroughTheSchema(t *testing.T) {
 			"slots": []any{map[string]any{"day": "SUNDAY", "start": "02:00", "durationMinutes": 240}}}}
 	resp := p.exec(writer, create, map[string]any{"r": request})
 	require.Empty(t, resp.Errors)
-	require.JSONEq(t, `{"createUpdateRollout":{"startAt":"2026-11-01T09:00:00Z","waitingUntil":null,"window":{"timezone":"Europe/Berlin",
+	require.JSONEq(t, `{"createUpdateRollout":{"startAt":"2026-11-01T09:00:00Z","waitingUntil":null,"maxInFlight":1,"window":{"timezone":"Europe/Berlin",
 	  "useDeviceTimezone":false,"slots":[{"day":"SUNDAY","start":"02:00","durationMinutes":240}],"holidays":["2026-12-25"]}}}`, string(resp.Data))
 
 	require.Empty(t, p.exec(writer, `mutation { createUpdateRollout(request: {token: "plain", artifactToken: "fw-1", groupToken: "fleet", maxInFlight: 1}) { token } }`, nil).Errors)
 	resp = p.exec(reader, `{ updateRollout(token: "plain") { `+scheduleFields+` } }`, nil)
 	require.Empty(t, resp.Errors)
-	require.JSONEq(t, `{"updateRollout":{"startAt":null,"waitingUntil":null,"window":null}}`, string(resp.Data))
+	require.JSONEq(t, `{"updateRollout":{"startAt":null,"waitingUntil":null,"maxInFlight":1,"window":null}}`, string(resp.Data))
 
 	request["token"] = "no-holidays"
 	delete(request["window"].(map[string]any), "holidays")
