@@ -33,6 +33,8 @@ func TestPreflight(t *testing.T) {
 		facts   clusterFacts
 		active  bool
 		change  changeRequest
+		// unfinished: the last run failed after it had started
+		unfinished bool
 	}
 	for _, tc := range []struct {
 		name string
@@ -83,6 +85,7 @@ func TestPreflight(t *testing.T) {
 		{"not observed", func(i *input) { i.record.ObservedAt = i.record.ObservedAt.Add(-time.Hour) }, "StaleObservation"},
 		{"never observed", func(i *input) { i.facts.enrollment = nil }, "StaleObservation"},
 		{"not ready", func(i *input) { i.record.Status.Conditions = nil }, "InstanceNotReady"},
+		{"not ready after a run that failed", func(i *input) { i.record.Status.Conditions, i.unfinished = nil, true }, ""},
 		{"delivery never ran", func(i *input) { i.facts.delivered = nil }, "DeliveryOff"},
 		{"delivery stopped", func(i *input) { at := i.facts.delivered.Add(-time.Hour); i.facts.delivered = &at }, "DeliveryOff"},
 		{"busy", func(i *input) { i.active = true }, "OperationActive"},
@@ -99,10 +102,10 @@ func TestPreflight(t *testing.T) {
 			f.enrollment.Status.Capability.ExecutableActions = []api.OperationAction{api.ActionUpgrade, api.ActionAreaChange}
 			f.target.Adopted = true
 			f.target.Spec.ExtraFunctionalAreas = []string{"automation"}
-			in := input{f.target, Management{State: ManagementActive}, clusterFacts{f.enrollment, &now}, false, upgrade}
+			in := input{f.target, Management{State: ManagementActive}, clusterFacts{f.enrollment, &now}, false, upgrade, false}
 			tc.edit(&in)
 			o := &operations{maxAge: time.Minute, now: func() time.Time { return now }}
-			got, body := o.check(in.record, in.managed, in.facts, in.active, in.change)
+			got, body := o.check(in.record, in.managed, in.facts, in.active, in.unfinished, in.change)
 			var codes []string
 			for _, p := range got.Problems {
 				codes = append(codes, p.Code)

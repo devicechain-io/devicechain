@@ -113,7 +113,7 @@ paths:
     get:
       operationId: preflightOperation
       x-project-permission: inventory:read
-      description: Preview. Checks a change against the last observation. The instance's runner still rehearses the change before it changes anything.
+      description: Preview. Checks a change against the last observation. An instance that is not ready can only be changed after a change that failed part-way, so that it can be repeated. The instance's runner still rehearses the change before it changes anything.
       parameters:
         - name: action
           in: query

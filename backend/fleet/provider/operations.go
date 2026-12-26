@@ -196,15 +196,15 @@ func (o *operations) preflight(ctx context.Context, project, id string, change c
 	if err != nil {
 		return Preflight{}, nil, err
 	}
-	active, err := o.active(ctx, project, id)
+	active, unfinished, err := o.inFlight(ctx, project, id)
 	if err != nil {
 		return Preflight{}, nil, err
 	}
-	out, body := o.check(record, managed, facts, active, change)
+	out, body := o.check(record, managed, facts, active, unfinished, change)
 	return out, body, nil
 }
 
-func (o *operations) check(record InventoryRecord, managed Management, facts clusterFacts, active bool, change changeRequest) (Preflight, json.RawMessage) {
+func (o *operations) check(record InventoryRecord, managed Management, facts clusterFacts, active, unfinished bool, change changeRequest) (Preflight, json.RawMessage) {
 	now := o.now()
 	out := Preflight{CurrentRelease: record.Spec.ImageVersion, Releases: []string{}, EnableAreas: []string{}, DisableAreas: []string{}, Problems: []Problem{}}
 	problem := func(code, detail string) { out.Problems = append(out.Problems, Problem{code, detail}) }
@@ -222,7 +222,7 @@ func (o *operations) check(record InventoryRecord, managed Management, facts clu
 	switch {
 	case facts.enrollment == nil || !record.current(now, o.maxAge) || record.Deleting:
 		problem("StaleObservation", "")
-	case currentReady(record.Status, record.Generation) != metav1.ConditionTrue:
+	case currentReady(record.Status, record.Generation) != metav1.ConditionTrue && !unfinished:
 		problem("InstanceNotReady", "")
 	}
 	if facts.delivered == nil || now.Sub(*facts.delivered) > o.maxAge {
@@ -327,22 +327,32 @@ func semver(release string) *version.Version {
 	return v
 }
 
-// active reports whether the instance has a change that is not over. One whose wait for approval
-// ended is over, whether or not that is recorded yet.
-func (o *operations) active(ctx context.Context, project, instance string) (bool, error) {
+// inFlight says whether instance has a change under way, and whether its last run failed after it
+// had started. Such a run may have left the instance not ready, which only another change repairs.
+func (o *operations) inFlight(ctx context.Context, project, instance string) (active, unfinished bool, err error) {
 	ops, err := o.journal.List(ctx, project, instance, maxOperations)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
+	sent, err := o.deliveries(ctx, ops)
+	if err != nil {
+		return false, false, err
+	}
+	last := opjournal.State("") // of the newest change that a runner started and that has ended
 	for _, op := range ops {
-		if o.overdue(op) {
-			continue
-		}
-		if op.State == opjournal.StateRequested || op.State == opjournal.StateApproved || op.State == opjournal.StateDispatched {
-			return true, nil
+		switch op.State {
+		case opjournal.StateRequested, opjournal.StateApproved, opjournal.StateDispatched:
+			active = active || !o.overdue(op)
+		case opjournal.StateSucceeded, opjournal.StateFailed:
+			switch api.OperationPhase(sent[op.ID].Phase) {
+			case api.OperationRunning, api.OperationSucceeded, api.OperationFailed:
+				if last == "" {
+					last = op.State
+				}
+			}
 		}
 	}
-	return false, nil
+	return active, last == opjournal.StateFailed, nil
 }
 
 func (o *operations) overdue(op opjournal.Operation) bool {
