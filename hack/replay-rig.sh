@@ -435,7 +435,7 @@ settle() {
   fail "$1 has no $2 row after eight minutes"
 }
 # send_refused <device> <value>: a new device sends a reading the metric does not accept.
-send_refused() { device "$1"; publish_reading "$1" "$2"; settle "$1" failures; }
+send_refused() { device "$1"; publish_reading "$1" "$2"; settle "$1" failures; tenant_login; }
 
 replay_job() {
   local input id job
