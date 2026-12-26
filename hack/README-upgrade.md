@@ -158,6 +158,13 @@ live command and artifact inputs.
 
 ### Prepare the F6L scale fixtures
 
+The v2.0 candidate does not run this measurement. It holds a v1.18
+device-management pod beside the candidate's, and the upgrade to v2.0 stops
+that area first, so no v2.0 install can be in that state. It returns to the
+candidate with the first v2 minor, whose upgrades are rolling again. v2.0
+therefore claims no posting rate for 100k-device bulk changes. The steps below
+are for a run by hand and for that minor.
+
 1. Check out the full candidate SHA in a clean checkout. Start the ordinary
    RC release run and wait for OCI verification and candidate intake. Use the
    candidate device-management digest from `ref-device-management` and the
