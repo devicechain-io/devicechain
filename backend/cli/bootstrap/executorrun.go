@@ -11,13 +11,13 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	dcapi "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-k8s/executor"
+	"github.com/devicechain-io/dcctl/releasemanifest"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -26,9 +26,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/util/retry"
 )
-
-// releaseTag is the form the request and the approval name a release in.
-var releaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
 
 const (
 	runnerPollInterval = 10 * time.Second
@@ -54,7 +51,10 @@ type ExecutorRunOptions struct {
 // executorRunner is a running worker. Its fields that are functions are the seams a test
 // replaces: everything around them is reads and compare-and-set writes of the request.
 type executorRunner struct {
-	opts    ExecutorRunOptions
+	opts ExecutorRunOptions
+	// release is the tag this dcctl's own release manifest carries, which is how a request and an
+	// approval name a release. opts.DcctlVersion is the same number without its "v".
+	release string
 	id      string
 	dyn     dynamic.Interface
 	typed   kubernetes.Interface
@@ -77,8 +77,9 @@ func RunExecutor(ctx context.Context, opts ExecutorRunOptions, out io.Writer) er
 	if out == nil {
 		out = io.Discard
 	}
-	if !releaseTag.MatchString(opts.DcctlVersion) {
-		return fmt.Errorf("refusing to run: this dcctl (%q) is not a release build, and a runner deploys only its own release", opts.DcctlVersion)
+	release, err := runnerReleaseOf(StampedReleaseManifest())
+	if err != nil {
+		return err
 	}
 	// 🔴 THE CONTEXT IS NAMED ONCE AND PASSED TO EVERY RUN. A request read from this cluster must
 	// never act on whatever cluster this machine's record names for an instance of that name;
@@ -100,22 +101,34 @@ func RunExecutor(ctx context.Context, opts ExecutorRunOptions, out io.Writer) er
 	if err != nil {
 		return err
 	}
-	r := &executorRunner{opts: opts, id: id, dyn: dyn, typed: typed, claimNS: claimNS, out: out,
+	r := &executorRunner{opts: opts, release: release, id: id, dyn: dyn, typed: typed, claimNS: claimNS, out: out,
 		upgrade: Upgrade, sleep: sleepCtx, now: time.Now}
 	approved, err := enrollmentApprovedReleases(enrollment)
 	if err != nil {
 		return err
 	}
-	if !slices.ContainsFunc(approved, func(a dcapi.ApprovedRelease) bool { return a.Release == opts.DcctlVersion }) {
-		fmt.Fprintf(out, "Release %s is not approved on this enrollment yet, so every request will be refused until you run dcctl executor releases allow.\n", opts.DcctlVersion)
+	if !slices.ContainsFunc(approved, func(a dcapi.ApprovedRelease) bool { return a.Release == release }) {
+		fmt.Fprintf(out, "Release %s is not approved on this enrollment yet, so every request will be refused until you run dcctl executor releases allow.\n", release)
 	}
-	lease, err := takeRunnerLease(ctx, typed, id, opts.DcctlVersion, r.sleep, out)
+	lease, err := takeRunnerLease(ctx, typed, id, release, r.sleep, out)
 	if err != nil {
 		return err
 	}
 	defer lease.release()
-	fmt.Fprintf(out, "Runner %s is ready on context %s for release %s. Leave it running; stop it with Ctrl+C.\n", id, operatorValue(opts.KubeContext), opts.DcctlVersion)
+	fmt.Fprintf(out, "Runner %s is ready on context %s for release %s. Leave it running; stop it with Ctrl+C.\n", id, operatorValue(opts.KubeContext), release)
 	return r.loop(lease.ctx)
+}
+
+// runnerReleaseOf is the release a runner deploys: the one its own manifest records, the same record
+// 'dcctl executor releases allow' approves.
+func runnerReleaseOf(m releasemanifest.Manifest, err error) (string, error) {
+	if errors.Is(err, releasemanifest.ErrNotStamped) {
+		return "", errors.New("refusing to run: this dcctl is not a release build, and a runner deploys only its own release")
+	}
+	if err != nil {
+		return "", fmt.Errorf("refusing to run: %w", err)
+	}
+	return m.Release, nil
 }
 
 // newRunnerID names a runner without naming its user or machine: the id is shown to the provider.
@@ -246,7 +259,7 @@ func (r *executorRunner) recheck(ctx context.Context, op *dcapi.InstanceOperatio
 	}
 	undecided := op.DeepCopy()
 	undecided.Status = dcapi.InstanceOperationStatus{}
-	runner := &executor.Runner{Release: r.opts.DcctlVersion}
+	runner := &executor.Runner{Release: r.release}
 	verdict := executor.Decide(executor.DecideInput{Enrollment: &enrollment, Verification: executor.Verification{Ready: true},
 		Operation: undecided, Instance: instance,
 		Registry: executor.Registry{dcapi.ActionUpgrade: runner, dcapi.ActionAreaChange: runner}})
