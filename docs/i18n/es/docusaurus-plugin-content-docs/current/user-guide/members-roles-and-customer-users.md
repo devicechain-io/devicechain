@@ -177,6 +177,8 @@ Ningún rol integrado incluye explícitamente el permiso `fleet:operate`, aunque
 
 `control:hold` autoriza colocar, renovar, liberar y leer [retenciones de control](../guides/control-holds.md) (vista previa). Una retención registra y no rechaza nada en esta versión, así que concederla no da a nadie el poder de detener una escritura o un comando. No se incluye en ningún rol integrado, aunque `*` ya la satisface, y un miembro limitado a un cliente o a un grupo actúa solo sobre las retenciones dentro de ese ámbito. Como con `fleet:operate`, concédela a roles personalizados solo cuando la actualización haya terminado de desplegarse, y retira las concesiones antes de volver a una versión anterior: un pod antiguo de user-management rechaza cualquier edición de un rol que la contenga.
 
+`report:write` es para los informes programados de paneles (vista previa), que todavía no están disponibles: hasta entonces, concederla no tiene efecto en esta versión. Permitirá a un miembro enviar por correo un panel publicado según una programación, leído con los permisos que ese miembro tenga en el momento del envío. No se incluye en ningún rol integrado, aunque `*` ya la satisface. Como con `fleet:operate`, concédela a roles personalizados solo cuando la actualización haya terminado de desplegarse.
+
 Las autoridades que no tienes aparecen atenuadas: nadie puede conceder más de lo que tiene. Un rol
 solo puede llevar autoridades del inquilino, así que nunca se ofrecen permisos de nivel de
 instancia.

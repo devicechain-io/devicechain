@@ -174,6 +174,8 @@ No built-in role explicitly grants `fleet:operate`, though `*` already satisfies
 
 `control:hold` authorizes placing, renewing, releasing and reading [control holds](../guides/control-holds.md) (Preview). A hold records and refuses nothing in this release, so granting it gives nobody the power to stop a write or a command. It is not seeded into any built-in role, though `*` already satisfies it, and a member limited to a customer or a group acts only on the holds inside that scope. As with `fleet:operate`, grant it to custom roles only after the upgrade has finished rolling out, and remove the grants before going back to an earlier release: an older user-management pod rejects any edit of a role that contains it.
 
+`report:write` is for scheduled board reports (Preview), which are not available yet: granting it has no effect until they are. It will let a member have a published dashboard emailed on a schedule, read with that member's own rights at the time it is sent. It is not seeded into any built-in role, though `*` already satisfies it. As with `fleet:operate`, grant it to custom roles only after the upgrade has finished rolling out.
+
 Authorities you do not hold yourself are greyed out: nobody can grant more than they have. A role
 can only carry tenant authorities, so instance-level permissions are never offered.
 

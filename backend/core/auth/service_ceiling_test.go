@@ -112,7 +112,7 @@ func TestServiceCeilingTableIsPinned(t *testing.T) {
 		"fleet-manager":           {"identity:session-standing"},
 		"fleet-ota":               {"ota:eligibility-read", "ota:fleet-handoff"},
 		"lwm2m-ingest":            {"command:claim", "command:park", "command:read", "device:read", "device:write", "state:read", "tenant:read"},
-		"notification-management": {"alarm:read", "tenant:read"},
+		"notification-management": {"alarm:read", "report:token", "tenant:read"},
 		"outbound-connectors":     {"command:claim", "device:read", "tenant:read"},
 		"sparkplug-ingest":        {"command:claim", "command:park", "command:read", "device:read", "device:write", "state:read", "tenant:read"},
 		"update-management":       {"device:read", "tenant:read"},

@@ -26,6 +26,13 @@ const peerConcurrency = 8
 // validate verifies a service token; it returns an error for anything else.
 func Peer[T any, R any](validate func(string) (*auth.Claims, error), authority auth.Authority, document, result string,
 	valid func(T) bool, execute func(context.Context, T) (R, error)) http.Handler {
+	return PeerFor(validate, func(c *auth.Claims) bool { return Admits(c, authority) }, document, result, valid, execute)
+}
+
+// PeerFor is Peer with the caller rule given by admits, for an internal operation that is not a
+// share link's (core/boardreport). Everything else, from the body rule to the limits, is the same.
+func PeerFor[T any, R any](validate func(string) (*auth.Claims, error), admits func(*auth.Claims) bool, document, result string,
+	valid func(T) bool, execute func(context.Context, T) (R, error)) http.Handler {
 	inflight := make(chan struct{}, peerConcurrency)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -45,7 +52,7 @@ func Peer[T any, R any](validate func(string) (*auth.Claims, error), authority a
 			return
 		}
 		tenant := r.Header.Get(auth.ServiceTenantHeader)
-		if !Admits(claims, authority) || core.ValidateToken(tenant) != nil {
+		if !admits(claims) || core.ValidateToken(tenant) != nil {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}

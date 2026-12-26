@@ -420,6 +420,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 
 	// Serve the share-link issuer check to dashboard-management (Preview).
 	registerShareIssuerHandler()
+	registerBoardReportHandlers()
 
 	// Serve the OAuth 2.1 Authorization-Server Metadata (RFC 8414) when an issuer
 	// URL is configured (ADR-047). Absent an issuer the OAuth surface stays off,

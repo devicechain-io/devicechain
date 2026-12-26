@@ -57,6 +57,9 @@ const UnknownCallerLabel = "other"
 // device-management and command-delivery under it, and a user-management one release older
 // than that event-management must already admit the grant, or every pull minted against it
 // during the roll is refused and both figures stay unavailable.
+//
+// "notification-management" holds ReportToken ahead of its first mint site, the scheduled board
+// report's worker.
 var serviceCallers = map[string][]Authority{
 	"ai-inference":            {TenantRead},
 	"automation":              {DeviceRead, TenantRead},
@@ -71,7 +74,7 @@ var serviceCallers = map[string][]Authority{
 	"fleet-manager":           {IdentitySessionStanding},
 	"fleet-ota":               {OTAEligibilityRead, OTAFleetHandoff},
 	"lwm2m-ingest":            {DeviceRead, DeviceWrite, StateRead, TenantRead, CommandRead, CommandClaim, CommandPark},
-	"notification-management": {TenantRead, AlarmRead},
+	"notification-management": {TenantRead, AlarmRead, ReportToken},
 	"outbound-connectors":     {TenantRead, CommandClaim, DeviceRead},
 	"sparkplug-ingest":        {TenantRead, DeviceRead, DeviceWrite, StateRead, CommandRead, CommandClaim, CommandPark},
 	"update-management":       {DeviceRead, TenantRead},
