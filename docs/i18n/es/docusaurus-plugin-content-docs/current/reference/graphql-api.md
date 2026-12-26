@@ -108,7 +108,8 @@ llamador. Algunas autoridades no coinciden con la intuición:
   tiene `location:read`: sus horas de activación y de borrado son la entrada y la salida del dispositivo de la
   geocerca. Sin ella, las consultas de alarmas, los recuentos de alarmas, `alarmDispositions` y `alarmStream`
   omiten la alarma, y `acknowledgeAlarm`, `clearAlarm` y `setAlarmDisposition` responden como ante un token
-  desconocido. Las detecciones de esa misma regla se omiten de `detectionStream` en los mismos términos.
+  desconocido. Las detecciones de esa misma regla se omiten de `detectionStream` en los mismos términos, y
+  `ruleHealth` omite cuándo y cuántas veces se disparó y lo indica en `message`.
 - La posición instalada de un activo fijo (`Device.installedPosition`, `Asset.installedPosition`) requiere
   `location:installed:read`, que está incluida en `location:read`. Es un dato de instalación y nunca recurre
   a una posición comunicada por el dispositivo. Sin ninguno de esos permisos, recibes `positionWithheld: true`
