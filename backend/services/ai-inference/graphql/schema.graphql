@@ -85,6 +85,18 @@ type Mutation {
         """The prompt to send."""
         request: InferenceRequest!
     ): InferenceResult!
+    """
+    (Preview: may change in a minor release.) Drafts a solution recipe: sends the prompt to the
+    model the calling tenant has been assigned for solution drafting, or else its tier's default
+    model, and returns the output unchecked. It fails for the same reasons as inferRuleCandidate.
+    The prompt and system prompt together may not exceed 4096 bytes and the answer is limited to
+    2048 tokens. Only the event-processing service may call it; people and applications use
+    draftSolutionFromText on the event-processing service.
+    """
+    inferSolutionCandidate(
+        """(Preview: may change in a minor release.) The prompt to send."""
+        request: InferenceRequest!
+    ): InferenceResult!
 }
 
 schema {
