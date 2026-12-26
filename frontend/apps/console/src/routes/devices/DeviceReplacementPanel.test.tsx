@@ -287,6 +287,20 @@ describe('DeviceReplacementPanel', () => {
       .filter(([, doc]) => String(doc).includes(operation))
       .map(([, , variables]) => variables as { operation?: string; request: Record<string, unknown> });
 
+  it('shows what the installation lacks word for word', async () => {
+    const refusal =
+      'physical replacement requires compatible services, owner closure and verified drainage: this instance does not run the writer census, which device replacement needs. A platform operator turns it on with claimReadinessCensus.enabled: true in a --values file and dcctl upgrade, on Kubernetes 1.30 or newer';
+    gqlMock.mockImplementation((_service: string, doc: string) =>
+      String(doc).includes('mutation ReplaceDevice')
+        ? Promise.reject(new GraphQLRequestError(refusal, 200, [{ message: refusal }]))
+        : Promise.resolve(emptyJournal),
+    );
+    render(<DeviceReplacementPanel deviceToken="dozer-01" />);
+    await waitFor(() => expect(gqlMock).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: /Replace unit/ }));
+    expect(await screen.findByText(refusal)).toBeTruthy();
+  });
+
   it('sends a confirmation only after a refusal was read and accepted with a reason', async () => {
     const refusal = 'this tenant does not enforce claims. Your confirmation also covers: HTTP_PULL.';
     gqlMock.mockImplementation((_service: string, doc: string, variables: { request?: { confirmation?: unknown } }) => {
