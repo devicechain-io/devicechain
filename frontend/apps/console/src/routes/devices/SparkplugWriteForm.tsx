@@ -7,6 +7,7 @@
 // list and the value against the declared datatype and says why when it refuses. How the
 // text becomes a JSON scalar is sparkplugCommands.ts's rule, shown to the operator below.
 
+import '@/i18n/lazy/devices';
 import { useTranslation } from 'react-i18next';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
