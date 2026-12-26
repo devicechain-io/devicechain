@@ -126,16 +126,19 @@ describe('setting up a solution', () => {
     h.compile.mockResolvedValueOnce({ deviceBundleJson: null, checks: [], diagnostics: [{ path: 'alarms[1].threshold', code: 'REQUIRED' }] });
     page();
     press('Cold room');
+    // The page scrolls in an effect, which can run just after the text it belongs to is on screen.
+    const scrolled = (times: number) => waitFor(() => expect(seen).toHaveBeenCalledTimes(times));
+    await scrolled(1);
     seen.mockClear();
     press('Test and review');
     await screen.findByRole('alert');
-    expect(seen).toHaveBeenCalledTimes(1);
+    await scrolled(1);
     fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'cold-1' } });
     fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'cold-2' } });
     expect(seen).toHaveBeenCalledTimes(1);
     press('Test and review');
     await screen.findByRole('button', { name: 'Approve and create' });
-    expect(seen).toHaveBeenCalledTimes(2);
+    await scrolled(2);
   });
 
   it.each(['while it was compiled', 'while the ID was checked'])('drops a plan whose recipe was edited %s', async (when) => {

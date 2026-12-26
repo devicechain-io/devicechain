@@ -202,6 +202,7 @@ func newServer(gql *GraphQLClient, opts ...Option) (*mcp.Server, *Catalog) {
 	registerSkills(s, platformSkills, o.skillReads)
 	registerViews(s, platformViews, c.console)
 	registerProposals(s, c, t, o.actuation)
+	registerBulkChangeProposals(s, c, t, o.actuation)
 	registerCommandProposals(s, c, t, o.actuation && o.commandProposals)
 	s.AddReceivingMiddleware(filterActionScopes(c))
 	s.AddReceivingMiddleware(limitToolExecution)

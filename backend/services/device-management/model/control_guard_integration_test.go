@@ -569,6 +569,7 @@ func TestClaimsV20DMReadinessNamesTheGuard(t *testing.T) {
 		}
 		// A new journal carries no spacing from the previous read.
 		api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
+		closeJournalAtCleanup(t, api.ControlJournal)
 		got, err := api.ControlReadiness(ctx, tenant)
 		refused := api.CheckRelease(ctx)
 		if tc.restore != "" {
