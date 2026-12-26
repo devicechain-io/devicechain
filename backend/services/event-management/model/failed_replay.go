@@ -225,7 +225,7 @@ func ReplayReceiptsHeld(ctx context.Context, tx *gorm.DB, receipts []*ReplayRece
 // about to look at the receipts, exclusive for a replay that is about to look at the store. An
 // advisory lock exists before the tenant's first replay does, which a row would not. The erasure
 // fence is read first by both, so a deletion waiting for one of them never stands between them.
-func lockReplayWrites(ctx context.Context, tx *gorm.DB, statement string) error {
+func lockReplayWrites(ctx context.Context, tx *gorm.DB, exclusive bool) error {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok {
 		return core.ErrNoTenant
@@ -236,14 +236,18 @@ func lockReplayWrites(ctx context.Context, tx *gorm.DB, statement string) error 
 	if err := rdb.ReadFenceIfEnforced(ctx, tx, tenant); err != nil {
 		return err
 	}
-	return tx.WithContext(ctx).Exec(statement, rdb.AdvisoryLockKey("event-management/failed-replay/tenant/"+tenant)).Error
+	key := rdb.AdvisoryLockKey("event-management/failed-replay/tenant/" + tenant)
+	if exclusive {
+		return tx.WithContext(ctx).Exec("SELECT pg_advisory_xact_lock(?)", key).Error
+	}
+	return tx.WithContext(ctx).Exec("SELECT pg_advisory_xact_lock_shared(?)", key).Error
 }
 
 // ReplayedSources returns which of a live batch's sources a replay has already written, for the
 // tenant in ctx. A replay writes under LockReplayWrites, and this holds the same lock shared until
 // tx ends, so a live write and a replay of one source are never both undecided.
 func ReplayedSources(ctx context.Context, tx *gorm.DB, receipts []*ReplayReceipt) (map[ReplayReceiptKey]bool, error) {
-	if err := lockReplayWrites(ctx, tx, "SELECT pg_advisory_xact_lock_shared(?)"); err != nil {
+	if err := lockReplayWrites(ctx, tx, false); err != nil {
 		return nil, err
 	}
 	return ReplayReceiptsHeld(ctx, tx, receipts)
@@ -252,7 +256,7 @@ func ReplayedSources(ctx context.Context, tx *gorm.DB, receipts []*ReplayReceipt
 // LockReplayWrites waits for the tenant's live batches that looked at the receipts, and holds
 // back later ones, until tx ends.
 func LockReplayWrites(ctx context.Context, tx *gorm.DB) error {
-	return lockReplayWrites(ctx, tx, "SELECT pg_advisory_xact_lock(?)")
+	return lockReplayWrites(ctx, tx, true)
 }
 
 // ReplayReceiptRetention keeps source receipts through the latest broker retry
