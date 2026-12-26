@@ -285,6 +285,7 @@ export interface DashboardRendererProps {
     timeRange?: TimeRangeState;
     setAbsoluteTimeRange?: TimeRangeControls['setAbsolute'];
     readEventPage?: EventPageReader;
+    chartNotes?: ChartNotesSource;
     broadcastMotion?: boolean;
     stateNavigation?: StateNavigation;
 }
@@ -698,6 +699,11 @@ export declare const WIDGET_OPTIONS: {
             readonly labelId: 'widgetLabelMarkCommands';
             readonly helpId: 'widgetHintMarkCommands';
         };
+        readonly markNotes: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelMarkNotes';
+            readonly helpId: 'widgetHintMarkNotes';
+        };
         readonly min: {
             readonly kind: 'number';
             readonly labelId: 'widgetLabelMin';
@@ -776,6 +782,7 @@ export declare const WIDGET_OPTIONS: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -783,6 +790,7 @@ export declare const WIDGET_OPTIONS: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -808,6 +816,7 @@ export declare const WIDGET_OPTIONS: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -815,6 +824,7 @@ export declare const WIDGET_OPTIONS: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -822,6 +832,7 @@ export declare const WIDGET_OPTIONS: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -3667,6 +3678,11 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly labelId: 'widgetLabelMarkCommands';
             readonly helpId: 'widgetHintMarkCommands';
         };
+        readonly markNotes: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelMarkNotes';
+            readonly helpId: 'widgetHintMarkNotes';
+        };
         readonly min: {
             readonly kind: 'number';
             readonly labelId: 'widgetLabelMin';
@@ -3745,6 +3761,7 @@ export declare const builtinWidgetDefinitions: readonly [
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -3752,6 +3769,7 @@ export declare const builtinWidgetDefinitions: readonly [
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -3777,6 +3795,7 @@ export declare const builtinWidgetDefinitions: readonly [
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -3784,6 +3803,7 @@ export declare const builtinWidgetDefinitions: readonly [
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -3791,6 +3811,7 @@ export declare const builtinWidgetDefinitions: readonly [
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -6589,6 +6610,11 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly labelId: 'widgetLabelMarkCommands';
             readonly helpId: 'widgetHintMarkCommands';
         };
+        readonly markNotes: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelMarkNotes';
+            readonly helpId: 'widgetHintMarkNotes';
+        };
         readonly min: {
             readonly kind: 'number';
             readonly labelId: 'widgetLabelMin';
@@ -6667,6 +6693,7 @@ export declare const builtinWidgetDefinitions: readonly [
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -6674,6 +6701,7 @@ export declare const builtinWidgetDefinitions: readonly [
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -6699,6 +6727,7 @@ export declare const builtinWidgetDefinitions: readonly [
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -6706,6 +6735,7 @@ export declare const builtinWidgetDefinitions: readonly [
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -6713,6 +6743,7 @@ export declare const builtinWidgetDefinitions: readonly [
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -9510,6 +9541,11 @@ export declare const builtinWidgetDescriptors: {
             readonly labelId: 'widgetLabelMarkCommands';
             readonly helpId: 'widgetHintMarkCommands';
         };
+        readonly markNotes: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelMarkNotes';
+            readonly helpId: 'widgetHintMarkNotes';
+        };
         readonly min: {
             readonly kind: 'number';
             readonly labelId: 'widgetLabelMin';
@@ -9588,6 +9624,7 @@ export declare const builtinWidgetDescriptors: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -9595,6 +9632,7 @@ export declare const builtinWidgetDescriptors: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -9620,6 +9658,7 @@ export declare const builtinWidgetDescriptors: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -9627,6 +9666,7 @@ export declare const builtinWidgetDescriptors: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -9634,6 +9674,7 @@ export declare const builtinWidgetDescriptors: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -12828,6 +12869,11 @@ export declare const builtinWidgetDescriptors: {
             readonly labelId: 'widgetLabelMarkCommands';
             readonly helpId: 'widgetHintMarkCommands';
         };
+        readonly markNotes: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelMarkNotes';
+            readonly helpId: 'widgetHintMarkNotes';
+        };
         readonly min: {
             readonly kind: 'number';
             readonly labelId: 'widgetLabelMin';
@@ -12906,6 +12952,7 @@ export declare const builtinWidgetDescriptors: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -12913,6 +12960,7 @@ export declare const builtinWidgetDescriptors: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -12938,6 +12986,7 @@ export declare const builtinWidgetDescriptors: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -12945,6 +12994,7 @@ export declare const builtinWidgetDescriptors: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -12952,6 +13002,7 @@ export declare const builtinWidgetDescriptors: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];

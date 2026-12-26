@@ -117,6 +117,11 @@ it('plots seven daily sums as seven bars and keeps thresholds on the value axis'
   expect(screen.getByText(/time brush.*unavailable/)).toBeDefined();
 });
 
+it('says that note markers are not drawn over time buckets', async () => {
+  mount({ ...sums, markNotes: true }, () => daily(start, [6]));
+  expect(await screen.findByText(/command and note markers.*unavailable/, {}, { timeout: 10_000 })).toBeDefined();
+});
+
 it('keeps a missing bucket distinct from zero in the plot, the keyboard readout and CSV', async () => {
   const { evidence, container } = mount(sums, () => daily(start, [0, null, 12, 2, 5, 5, 3]));
   await screen.findByTestId('chart');
