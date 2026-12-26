@@ -62,7 +62,8 @@ func TestClaimsV20OTAAssignmentDormantPostgres(t *testing.T) {
 }
 
 // A rollout step and a cancel run the same statements as before issuer wiring while
-// enforcement is off. The baselines come from the tree before the wiring; the
+// enforcement is off. The counts come from the tree before the wiring; the digests were
+// taken again when rollout schedules added columns to these same statements. The
 // trace is printed whole on drift.
 func TestClaimsV20OTARolloutCancelDormantPostgres(t *testing.T) {
 	e := newPGRollouts(t, 1)

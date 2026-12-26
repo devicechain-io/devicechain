@@ -221,6 +221,10 @@ func (s *campuspulse) Manifest() SimManifest {
 	if err != nil {
 		panic(fmt.Sprintf("campuspulse: build water board: %v", err))
 	}
+	night, err := buildCampusNightDesk()
+	if err != nil {
+		panic(fmt.Sprintf("campuspulse: build night desk: %v", err))
+	}
 	manifest.Dashboards = []DashboardSpec{{
 		Token: CampusDashboardToken, Name: "Alderbank Campus energy",
 		Description: "Campus electricity, heat and water, with a site plan and alarms for building operators.",
@@ -229,6 +233,10 @@ func (s *campuspulse) Manifest() SimManifest {
 		Token: CampusWaterBoardToken, Name: "Alderbank Campus water",
 		Description: "See where the campus uses its water, and open a building to compare it with the day before.",
 		Definition:  water,
+	}, {
+		Token: CampusNightDeskToken, Name: "Night desk",
+		Description: "A wall screen that goes round the campus by itself and turns to a building when an alarm is raised.",
+		Definition:  night,
 	}}
 	return resize(s.load, manifest)
 }
