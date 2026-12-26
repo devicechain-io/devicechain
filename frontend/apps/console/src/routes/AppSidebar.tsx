@@ -41,6 +41,7 @@ import {
   KeyRound,
   LockKeyhole,
   PlugZap,
+  WandSparkles,
   Router,
 } from 'lucide-react';
 import { TextTooltip } from '@/components/ui/tooltip';
@@ -64,6 +65,7 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar';
 import { getAgentApprovalAccess } from '@/lib/api/agent-policy';
+import { readsWithoutStanding } from '@/lib/proposal-areas';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useAuth } from '@/auth/AuthProvider';
 import { useCurrentTenant } from '@/auth/TenantProvider';
@@ -146,6 +148,7 @@ export const NAV: NavNode[] = [
       // All of device-management is gated by device:read (there is no separate
       // devicetype:read), so these share the same requirement.
       { labelKey: 'devices', href: '/devices', icon: Cpu, requires: 'device:read', scoped: true },
+      { labelKey: 'solutionSetup', href: '/solution-setup', icon: WandSparkles, requires: 'device:write' },
       { labelKey: 'deviceTypes', href: '/device-types', icon: Boxes, requires: 'device:read' },
       // Detection rules, calculated metrics and commands exist only as tabs INSIDE a profile, so
       // the entry says so: nobody looks for a rule editor under "Device Profiles".
@@ -359,11 +362,11 @@ const groupId = (g: NavGroupNode) => `group:${g.labelKey}`;
 
 export function useVisibleNav() {
   const { claims, identityToken } = useAuth();
-  const askApprovalAccess = !isScoped(claims) && !hasAuthority(claims, 'agent:admin') && (hasAuthority(claims, 'alarm:write') || hasAuthority(claims, 'command:read'));
+  const askApprovalAccess = !isScoped(claims) && !hasAuthority(claims, 'agent:admin') && (hasAuthority(claims, 'alarm:write') || readsWithoutStanding(claims));
   const approvalAccess = useQuery(() => askApprovalAccess ? getAgentApprovalAccess() : Promise.resolve(null),
     [askApprovalAccess, claims?.tenant, claims?.username, identityToken]);
   const updates = useUpdateAccess();
-  return visibleNav(claims, updates.canRead, !!approvalAccess.current?.instanceEnabled && (approvalAccess.current.canApprove || hasAuthority(claims, 'command:read')));
+  return visibleNav(claims, updates.canRead, !!approvalAccess.current?.instanceEnabled && (approvalAccess.current.canApprove || readsWithoutStanding(claims)));
 }
 
 export function AppSidebar({ nav }: { nav: NavNode[] }) {
@@ -479,7 +482,7 @@ function NavLeafLink({ leaf, pathname }: { leaf: NavLeaf; pathname: string }) {
       <Link to={leaf.href} aria-describedby={hint ? hintId : undefined}>
         <leaf.icon />
         <span>{t(leaf.labelKey)}</span>
-        {leaf.labelKey === 'approvals' && (
+        {(leaf.labelKey === 'approvals' || leaf.labelKey === 'solutionSetup') && (
           <Badge variant="secondary" className="text-[0.625rem]">{t('approvals:preview')}</Badge>
         )}
       </Link>

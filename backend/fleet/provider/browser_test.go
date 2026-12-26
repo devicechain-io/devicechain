@@ -377,6 +377,34 @@ func TestBrowserClaims(t *testing.T) {
 	x.complete("")
 }
 
+// Only a built-in console session, which is asked about on every request, manages an instance or
+// changes one. A bearer token and an external sign-in hold the same grants here and are refused.
+func TestChangesNeedTheConsoleSignIn(t *testing.T) {
+	f := fixture.New(t)
+	c := newConsoleTest(t, f, true)
+	c.store.all = true
+	const instance = projectPath + "instances/instance-1/"
+	routes := []string{"management"}
+	const refused = `{"code":"BuiltinSignInRequired"}` + "\n"
+	session, binding := c.start("builtin").complete("")
+	for _, route := range routes {
+		w := c.request("POST", instance+route, nil, "", func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+f.BuiltinBearer) })
+		require.Equal(t, 403, w.Code, route)
+		require.Equal(t, refused, w.Body.String(), route)
+		w = c.request("POST", instance+route, session, binding)
+		require.NotEqual(t, 403, w.Code, route)
+		require.NotEqual(t, 404, w.Code, route)
+	}
+	c.store.grantee = Actor{Issuer: fixture.ExternalIssuer, Subject: fixture.ExternalSub,
+		Incarnation: ExternalIdentityIncarnationPrefix + fixture.ClientID}
+	session, binding = c.start("external").complete("")
+	for _, route := range routes {
+		w := c.request("POST", instance+route, session, binding)
+		require.Equal(t, 403, w.Code, route)
+		require.Equal(t, refused, w.Body.String(), route)
+	}
+}
+
 func TestBrowserGrants(t *testing.T) {
 	f := fixture.New(t)
 	c := newConsoleTest(t, f, true)
