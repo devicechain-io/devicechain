@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-U/WOvelU67Fp4n/nHwRamPcWlkYxMCmv8rCDUqZxCx8='; style-src 'sha256-x2NyOR7/oGQ//0ET//F/Lpy2ZmmmWRhIWiLMitvov68='; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-fOb5wUVCZ0PuuYZRNgs86YfthJ3c76351fLhjOtbEYw='; style-src 'sha256-x2NyOR7/oGQ//0ET//F/Lpy2ZmmmWRhIWiLMitvov68='; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
 <title>DeviceChain: Telemetry chart</title>
 <style>/* Copyright The DeviceChain Authors */
 /* SPDX-License-Identifier: Apache-2.0 */
@@ -248,8 +248,8 @@ const time = (value, options) => {
   }).format(date);
 };
 const duration = (seconds) => {
-  for (const [size, name] of [[86400, 'day'], [3600, 'hour'], [60, 'minute']]) {
-    if (seconds >= size && seconds % size === 0) return seconds === size ? name : `${seconds / size} ${name}s`;
+  for (const [size, name] of [[86400, 'day'], [3600, 'hour'], [60, 'minute'], [1, 'second']]) {
+    if (seconds >= size && seconds % size === 0) return seconds === size ? `1 ${name}` : `${seconds / size} ${name}s`;
   }
   return `${seconds} seconds`;
 };
@@ -309,7 +309,7 @@ start((data) => {
   if (!Array.isArray(data.buckets) || !w) return say('This view does not know this answer. Read the text instead.', 'error');
   const interval = w.intervalSeconds * 1000;
   const metrics = metricsOf(data);
-  const title = () => el('p', { class: 'muted' }, `Device ${clean(w.deviceToken)} · one point per ${duration(w.intervalSeconds)}`);
+  const title = () => el('p', { class: 'muted' }, `Device ${clean(w.deviceToken)} · one point per ${duration(w.intervalSeconds).replace(/^1 /, '')}`);
   const range = () => el('p', { class: 'muted' }, `${time(w.startTime)} to ${time(w.endTime)} (${timeZone()})`);
   if (!metrics.length) {
     root.replaceChildren(heading('No numeric readings'), title(), range(), el('p', null, 'No numeric readings match this request in this time range. The device may have sent other data.'));
