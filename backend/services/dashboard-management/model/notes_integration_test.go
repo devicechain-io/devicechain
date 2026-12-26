@@ -8,46 +8,50 @@ package model
 
 import (
 	"context"
-	"errors"
-	"sync"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm/clause"
 )
 
 func TestPostgresNotesInARange(t *testing.T) { checkNotesInARange(t, pgApi(t)) }
 
-// Writers on one dashboard share its last places: exactly one of eight gets the last one.
+// A writer waits for one that is adding the dashboard's last allowed note, and counts it.
 func TestPostgresNoteCapHoldsUnderConcurrentWriters(t *testing.T) {
 	api := pgApi(t)
-	api.noteLimit = 3
+	api.noteLimit = 2
 	noteBoard(t, api, "d1")
 	at := "2027-01-01T00:00:00Z"
-	addNote(t, api, "d1", "a", at, "")
-	addNote(t, api, "d1", "b", at, "")
-	var wg sync.WaitGroup
-	results := make(chan error, 8)
-	start := make(chan struct{})
-	for range 8 {
-		wg.Go(func() {
-			<-start
-			_, err := api.CreateDashboardNote(noteCtx("ana"), noteRequest("d1", "c", at, ""))
-			results <- err
-		})
-	}
-	close(start)
-	wg.Wait()
-	close(results)
-	written := 0
-	for err := range results {
-		if err == nil {
-			written++
-		} else {
-			require.True(t, errors.Is(err, ErrNoteLimit), "%v", err)
-		}
-	}
-	require.Equal(t, 1, written)
+	first := addNote(t, api, "d1", "a", at, "")
+
+	// A writer that has added the last note the limit allows, and not committed it yet.
+	holder := api.RDB.DB(noteCtx("ana")).Begin()
+	require.NoError(t, holder.Error)
+	defer holder.Rollback()
+	require.NoError(t, holder.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
+		Where("id = ?", first.DashboardID).First(&Dashboard{}).Error)
+	last := *first
+	last.ID = uuid.NewString()
+	require.NoError(t, holder.Create(&last).Error)
+	var pid int
+	require.NoError(t, holder.Raw("SELECT pg_backend_pid()").Row().Scan(&pid))
+
+	second := make(chan error, 1)
+	go func() {
+		_, err := api.CreateDashboardNote(noteCtx("ana"), noteRequest("d1", "c", at, ""))
+		second <- err
+	}()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := holder.Raw("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))", pid).
+			Row().Scan(&waiting)
+		return err == nil && waiting
+	}, 20*time.Second, 10*time.Millisecond, "the second writer never waited for the first")
+	require.NoError(t, holder.Commit().Error)
+	require.ErrorIs(t, <-second, ErrNoteLimit, "it counted before the first writer's note was there")
 }
 
 // A pod of the previous release deletes a dashboard with statements that name no note, and the
