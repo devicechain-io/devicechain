@@ -119,7 +119,7 @@
         },
         "areaMintSecrets": {
           "type": "object",
-          "description": "Area-bound mint credentials: a map of area name to the name of the Secret holding that area's service-token mint credential (key `credential`). Only areas that mint through the area-bound endpoint have one; each is mounted into that area ALONE and into user-management, which checks it, at /etc/dci-mint/<area>/credential. An area not listed uses dci-<id>-mint-<area>, the Secret dcctl writes. The area-bound endpoint enforces the area's authority ceiling on every token minted through it, and the area's pod mounts a reduced instance document that carries no shared credential, the shared service secret included. With update-management installed, the fleet-ota entry names the credential mounted only by device-management and user-management when its stamp is set.",
+          "description": "Area-bound mint credentials: a map of area name to the name of the Secret holding that area's service-token mint credential (key `credential`). Only areas that mint through the area-bound endpoint have one; each is mounted into that area ALONE and into user-management, which checks it, at /etc/dci-mint/<area>/credential. An area not listed uses dci-<id>-mint-<area>, the Secret dcctl writes. The area-bound endpoint enforces the area's authority ceiling on every token minted through it, and the area's pod mounts a reduced instance document that carries no shared credential, the shared service secret included. With update-management installed, the fleet-ota entry names the credential mounted only by device-management and user-management when its stamp is set. With notification-management installed, the board-report entry names the credential mounted only by notification-management and user-management when its stamp is set.",
           "additionalProperties": {
             "type": "string"
           }
@@ -1097,6 +1097,22 @@
             "maximum": 65536,
             "default": 320,
             "description": "device-management only. Size, in MiB, of the disk-backed emptyDir that a signed bulk-change evidence download is staged in before its first byte is sent (the root filesystem stays read-only). The 288 MiB minimum covers two 128 MiB downloads plus 32 MiB for filesystem overhead. Quota accounting counts unlinked files while they are open, and exceeding the emptyDir size limit can evict the pod."
+          },
+          "boardReports": {
+            "type": "object",
+            "description": "notification-management only. Opt-in settings for board reports (Preview): a published dashboard sent by email on a schedule. This release stores reports and does not send them yet.",
+            "additionalProperties": false,
+            "properties": {
+              "tenants": {
+                "type": "array",
+                "description": "Tenant tokens allowed to save board reports. An empty list leaves them off. notification-management and user-management both read the list. A tenant taken off it keeps its reports, and can still pause and delete them.",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+                  "maxLength": 128
+                }
+              }
+            }
           },
           "shareLinks": {
             "type": "object",

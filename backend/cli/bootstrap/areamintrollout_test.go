@@ -137,14 +137,21 @@ func TestFleetOTACredentialRolloutRetriesWithSameStamp(t *testing.T) {
 	checkMintReleaseRollout(t, auth.FleetOTACaller, "device-management")
 }
 
+func TestBoardReportCredentialRolloutRetriesWithSameStamp(t *testing.T) {
+	checkMintReleaseRollout(t, auth.BoardReportCaller, "notification-management")
+}
+
 func checkMintReleaseRollout(t *testing.T, subject, callerDeployment string) {
 	t.Helper()
 	ctx := context.Background()
 	shortRolloutPoll(t)
 	st := mintState(t)
 	st.EnabledAreas = []string{"user-management", "device-management", "update-management"}
-	if subject == "automation" {
+	switch subject {
+	case "automation":
 		st.EnabledAreas[2] = "automation"
+	case auth.BoardReportCaller:
+		st.EnabledAreas[2] = "notification-management"
 	}
 	st.ImageRegistry, st.ImageVersion = DefaultImageRegistry, "v0.0.0-test"
 	st.Values["ingressHost"] = "localhost"
@@ -209,10 +216,10 @@ func checkMintReleaseRollout(t *testing.T, subject, callerDeployment string) {
 		t.Fatalf("the release was handed stamp %v, the Secret's is %v", installed, liveStamp(t))
 	}
 
-	// An OTA retry must still witness both Deployments with the same stamp.
+	// A hosted caller's retry must still witness both Deployments with the same stamp.
 	again, reads := run(t, first)
 	wantReads := 0
-	if subject == auth.FleetOTACaller {
+	if subject != "automation" {
 		wantReads = 2
 	}
 	if got := mintStampsOf(t, again)[subject]; got != installed || reads != wantReads {
