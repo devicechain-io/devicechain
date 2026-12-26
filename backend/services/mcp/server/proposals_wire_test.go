@@ -71,12 +71,16 @@ func TestProposalScopeAndInstanceGatesOverHTTP(t *testing.T) {
 		if scope == coreauth.ScopeActAlarms || scope == coreauth.ScopeActCommands {
 			continue
 		}
+		extra := []string{"get_proposal", "list_my_proposals"}
+		if scope == coreauth.ScopeActBulkChanges {
+			extra = append(extra, "propose_bulk_change")
+		}
 		cases = append(cases, struct {
 			name    string
 			enabled bool
 			scopes  string
 			extra   []string
-		}{scope, true, "read-only " + scope, []string{"get_proposal", "list_my_proposals"}})
+		}{scope, true, "read-only " + scope, extra})
 	}
 	cases = append(cases, struct {
 		name    string
@@ -119,10 +123,10 @@ func TestProposalScopeAndInstanceGatesOverHTTP(t *testing.T) {
 					if tool.Annotations == nil {
 						t.Fatal("missing annotations")
 					}
-					if tool.Annotations.ReadOnlyHint != (tool.Name != "propose_alarm_action") {
+					if tool.Annotations.ReadOnlyHint == strings.HasPrefix(tool.Name, "propose_") {
 						t.Fatal("incorrect read hint")
 					}
-					if tool.Name == "propose_alarm_action" && (tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint || tool.Annotations.IdempotentHint) {
+					if strings.HasPrefix(tool.Name, "propose_") && (tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint || tool.Annotations.IdempotentHint) {
 						t.Fatal("incorrect proposal annotations")
 					}
 				}
@@ -403,7 +407,7 @@ func TestProposalActionMappingAndOptionalVariables(t *testing.T) {
 	}
 }
 func TestActionDeclarationsArePublishedAndClassified(t *testing.T) {
-	cs, _ := proposalSession(t, "http://unused.invalid", true, "read-only act:alarms")
+	cs, _ := proposalSession(t, "http://unused.invalid", true, "read-only act:alarms act:bulk-changes")
 	listed, err := cs.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)

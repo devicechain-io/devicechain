@@ -199,7 +199,7 @@ func TestServedSkillsAreTheEmbeddedFilesAndNothingElse(t *testing.T) {
 // tools switched on, read identical instructions, listings, prompts and files.
 func TestSkillCatalogIsTheSameForEveryCaller(t *testing.T) {
 	readOnly, _ := skillSession(t, "acme", coreauth.ScopeReadOnly, false)
-	actor, _ := skillSession(t, "globex", "read-only act:alarms act:commands location", true)
+	actor, _ := skillSession(t, "globex", "read-only act:alarms act:commands act:bulk-changes location", true)
 	a, b := servedSkillCatalog(t, readOnly), servedSkillCatalog(t, actor)
 	if a != b {
 		t.Fatalf("two callers were served different skill catalogs:\n--- acme read-only ---\n%s\n--- globex with action scopes ---\n%s", a, b)
@@ -572,7 +572,7 @@ func servedToolArgs(t *testing.T, cs *mcp.ClientSession) map[string]map[string]b
 // every action scope sees when the proposal tools are switched on.
 func TestSkillsNameOnlyServedToolsAndArguments(t *testing.T) {
 	plain, _ := skillSession(t, "acme", coreauth.ScopeReadOnly, false)
-	full, _ := skillSession(t, "acme", "read-only act:alarms act:commands location", true)
+	full, _ := skillSession(t, "acme", "read-only act:alarms act:commands act:bulk-changes location", true)
 	alwaysOn := map[string]bool{}
 	for name := range servedToolArgs(t, plain) {
 		alwaysOn[name] = true
