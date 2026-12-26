@@ -9367,6 +9367,15 @@ type Mutation {
         stopCode: String
     ): IntentWaveResult!
     """
+    Preview. Automation service only. Closes the named permits together, because the tenant turned review
+    off. When it answers true, none of them changes another device. A permit that is already closed is
+    left as it is, so the call can be repeated.
+    """
+    withdrawIntentPermits(
+        """The permits, from intentPermits. At most one page of them."""
+        permitIds: [String!]!
+    ): Boolean!
+    """
     (Preview: may change in a minor release.) Submit for review without changing alarms. Requires
     alarm:read and alarm:propose-delegated-ack. An identical retry returns the same receipt.
     """

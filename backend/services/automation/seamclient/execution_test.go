@@ -43,8 +43,12 @@ func TestTheExecutionCallsCarryTheExactTerms(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "PLAN_CHANGED", code)
 
+	wave = seamtest.Data("withdrawIntentPermits", "true")
+	require.NoError(t, c.WithdrawPermits(tenantCtx(t), []string{"7", "8"}))
+
 	reqs := dm.Requests()
-	require.Len(t, reqs, 4)
+	require.Len(t, reqs, 5)
+	require.Equal(t, map[string]any{"permitIds": []any{"7", "8"}}, reqs[4].Variables)
 	require.Equal(t, map[string]any{"input": map[string]any{"intentId": "9", "intentToken": "lights", "version": float64(3), "epoch": "4",
 		"compilerBuild": "b", "spec": "{}", "specDigest": "s", "approvalDigest": "a", "approvalRound": float64(2),
 		"expiresAt": "1970-01-01T00:00:00Z", "members": "AQI=", "reviewers": []any{map[string]any{"principal": "rae", "incarnation": "i"}}}}, reqs[1].Variables)
@@ -67,4 +71,8 @@ func TestAnIncompleteExecutionAnswerIsNoAnswer(t *testing.T) {
 	reply = seamtest.Data("runIntentWave", "null")
 	_, err = c.RunWave(tenantCtx(t), "7", "")
 	require.Error(t, err)
+	for _, body := range []string{"null", "false"} {
+		reply = seamtest.Data("withdrawIntentPermits", body)
+		require.Error(t, c.WithdrawPermits(tenantCtx(t), []string{"7"}))
+	}
 }

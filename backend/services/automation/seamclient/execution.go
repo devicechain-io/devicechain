@@ -80,3 +80,13 @@ func (c *Client) RunWave(ctx context.Context, permit, stop string) (string, erro
 	}
 	return *w.Code, nil
 }
+
+// WithdrawPermits closes the permits together. Only true is an acknowledgment.
+func (c *Client) WithdrawPermits(ctx context.Context, permits []string) error {
+	var done bool
+	err := c.query(ctx, withdrawDocument, map[string]any{"permitIds": permits}, &done, required(withdrawDocument))
+	if err == nil && !done {
+		err = malformed(withdrawDocument, "the withdrawal was not acknowledged")
+	}
+	return err
+}

@@ -435,7 +435,7 @@ func TestTheCreateItselfAdmitsTheWave(t *testing.T) {
 	permit := e.start(t).Permit
 	require.NoError(t, e.create("a", permit))
 	requireFleetCode(t, e.create("b", permit), IntentWaveOpen)
-	_, err := e.api.AbortFleetOperation(e.ctx, "a", "")
+	_, err := e.api.abortFleetOperation(e.ctx, "a", "", false)
 	require.NoError(t, err)
 	requireFleetCode(t, e.create("c", permit), IntentWaveInterval)
 	e.now = e.now.Add(time.Hour)
@@ -509,9 +509,10 @@ func TestAPersonsAbortOfAnUnstartedWaveStopsTheIntent(t *testing.T) {
 	require.NoError(t, e.create("lost", e.start(t).Permit))
 	_, err := e.api.AbortFleetOperation(e.ctx, "lost", "bob")
 	require.NoError(t, err)
+	row := e.row(t)
+	require.Equal(t, []string{IntentExecutionStopped, IntentWaveAborted, "bob"}, []string{row.State, row.Permit.StopCode, row.Permit.ClosedBy})
 	e.now = e.now.Add(time.Hour)
-	row := e.run(t, IntentWaveAborted)
-	require.Equal(t, []string{IntentExecutionStopped, IntentWaveAborted}, []string{row.State, row.Permit.StopCode})
+	e.run(t, IntentExecutionNotActive)
 }
 
 // Round 2, finding 5: a crash between the stop and its abort leaves nothing in the next approval's way.
@@ -550,22 +551,36 @@ func TestTheSweepAbortsWhatAStoppedPermitLeftOpen(t *testing.T) {
 	}
 }
 
-// Round 2, finding 6: the permit that waited longest for a confirmation is first.
-func TestPermitsAreServedByTheirOldestConfirmation(t *testing.T) {
+// A wave whose last answer settled after the pass judged it is judged again where its token would be replaced.
+func TestTheCreateItselfJudgesTheLastWave(t *testing.T) {
+	for settlement, want := range map[string]string{"FAILED": IntentWaveOpen, "": ""} {
+		t.Run("settled "+settlement, func(t *testing.T) {
+			e := actingFixture(t, 1)
+			e.start(t)
+			permit := e.run(t, "").Permit
+			e.finish(t, settlement, len(settlement)/len("FAILED"))
+			e.now = e.now.Add(time.Hour)
+			err := e.create("next", permit)
+			if want == "" {
+				require.NoError(t, err)
+				return
+			}
+			requireFleetCode(t, err, want)
+			require.Equal(t, permit.LastWaveToken, e.row(t).Permit.LastWaveToken, "its evidence stays")
+			require.Equal(t, IntentExecutionStopped, e.run(t, FleetPauseFailureThreshold).State)
+		})
+	}
+}
+
+func TestPermitsAreListedInOrder(t *testing.T) {
 	e := actingFixture(t, 1)
 	db := e.api.RDB.DB(e.ctx)
-	early, late := e.now, e.now.Add(time.Minute)
-	for i, lease := range []*time.Time{&late, &early, nil, &early} {
-		letter := string(rune('a' + i))
-		require.NoError(t, db.Create(&IntentPermit{IntentTerms: IntentTerms{IntentToken: letter, ApprovalDigest: letter}, LeaseUntil: lease}).Error)
+	for _, letter := range []string{"b", "a", "c"} {
+		require.NoError(t, db.Create(&IntentPermit{IntentTerms: IntentTerms{IntentToken: letter, ApprovalDigest: letter}}).Error)
 	}
 	rows, err := e.api.IntentPermits(e.ctx)
 	require.NoError(t, err)
-	var order string
-	for _, r := range rows {
-		order += r.IntentToken
-	}
-	require.Equal(t, "cbda", order)
+	require.Equal(t, "bac", rows[0].IntentToken+rows[1].IntentToken+rows[2].IntentToken)
 }
 
 func TestAWaveItsMakerLostIsAborted(t *testing.T) {

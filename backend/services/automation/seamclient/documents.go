@@ -123,6 +123,10 @@ const (
     code
   }
 }`
+
+	withdrawMutation = `mutation WithdrawIntentPermits($permitIds: [String!]!) {
+  withdrawIntentPermits(permitIds: $permitIds)
+}`
 )
 
 var (
@@ -137,6 +141,7 @@ var (
 	permitsDocument         = Document{Op: OpPermits, Field: "intentPermits", Text: permitsQuery}
 	offerDocument           = Document{Op: OpOffer, Field: "offerIntentExecution", Text: offerMutation}
 	waveDocument            = Document{Op: OpWave, Field: "runIntentWave", Text: waveMutation}
+	withdrawDocument        = Document{Op: OpWithdraw, Field: "withdrawIntentPermits", Text: withdrawMutation}
 )
 
 // Documents is the registry: every document the client sends, one per seam query device-management
@@ -144,9 +149,9 @@ var (
 // query without the overlap size) that Intersect falls back to when an older device-management does
 // not serve the size fields.
 //
-// Exactly two are mutations. Neither confers authority: device-management keeps the first until a
-// person starts it, and judges the second on the permit that person opened.
+// Exactly three are mutations. None confers authority: device-management keeps the first until a person
+// starts it, judges the second on the permit that person opened, and the third only closes permits.
 func Documents() []Document {
 	return []Document{digestDocument, intersectDocument, pageDocument, previewDocument, standingDocument, readinessDocument, boundedDigestDocument, legacyIntersectDocument, countsDocument,
-		permitsDocument, offerDocument, waveDocument}
+		permitsDocument, offerDocument, waveDocument, withdrawDocument}
 }

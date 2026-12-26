@@ -6,6 +6,8 @@ package model
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -20,12 +22,22 @@ type executorFake struct {
 	reads   int
 	offers  []ExecutionOffer
 	waves   []wave
+	// budget is how many calls of one pass get an answer. 0 is no limit.
+	budget    int
+	sick      map[string]bool
+	withdrawn [][]string
+	lost      error  // the acknowledgment of a withdrawal
+	listed    func() // runs once the permits were read
 }
 
 type wave struct{ permit, stop string }
 
 func (f *executorFake) Permits(context.Context) ([]ExecutionPermit, error) {
 	f.reads++
+	if listed := f.listed; listed != nil {
+		f.listed = nil
+		listed()
+	}
 	return f.permits, f.err
 }
 
@@ -35,8 +47,19 @@ func (f *executorFake) OfferExecution(_ context.Context, o ExecutionOffer) (*Exe
 }
 
 func (f *executorFake) RunWave(_ context.Context, permit, stop string) (string, error) {
+	if f.budget > 0 && len(f.waves) >= f.budget {
+		return "", context.DeadlineExceeded
+	}
 	f.waves = append(f.waves, wave{permit, stop})
+	if f.sick[permit] {
+		return "", errors.New("a reviewer's standing timed out")
+	}
 	return "", nil
+}
+
+func (f *executorFake) WithdrawPermits(_ context.Context, permits []string) error {
+	f.withdrawn = append(f.withdrawn, permits)
+	return f.lost
 }
 
 type executionRig struct {
@@ -236,18 +259,6 @@ func TestSuspendRetireAndRevokeAreToldAtOnce(t *testing.T) {
 			require.Equal(t, []wave{{"4", tc.want}}, r.exec.waves)
 		})
 	}
-	t.Run("turning review off stops every permit", func(t *testing.T) {
-		r := approvedRig(t)
-		r.approve()
-		r.exec.permits = append(r.exec.permits, ExecutionPermit{ID: "5", Token: r.in.Token, ApprovalDigest: promotionDigest([]byte("another"))})
-		_, err := r.api.SetIntentActuationPolicy(ctx, true, person)
-		require.NoError(t, err)
-		require.Equal(t, []wave{{"5", permitWithdrawn}}, r.exec.waves, "a permit that still holds is not told to act")
-		r.exec.waves = nil
-		_, err = r.api.SetIntentActuationPolicy(ctx, false, person)
-		require.NoError(t, err)
-		require.Equal(t, []wave{{"4", permitWithdrawn}, {"5", permitWithdrawn}}, r.exec.waves)
-	})
 	t.Run("unreachable", func(t *testing.T) {
 		r := approvedRig(t)
 		r.exec.err = errors.New("unreachable")
@@ -280,4 +291,105 @@ func TestAnUnknownStandingConfirmsAndStopsNothing(t *testing.T) {
 	require.Error(t, r.api.ConfirmPermits(context.Background()))
 	r.exec.err = ErrSeamUnserved
 	require.NoError(t, r.api.ConfirmPermits(context.Background()), "an older device-management has no permits")
+}
+
+// Turning review off withdraws every open permit at once, and says so when that is not confirmed.
+func TestTurningReviewOffWithdrawsEveryPermit(t *testing.T) {
+	ctx := tenantCtx(tenantA)
+	rig := func(t *testing.T) (*executionRig, []string) {
+		r := approvedRig(t)
+		r.approve()
+		var ids []string
+		for i := range 26 {
+			id := strconv.Itoa(100 + i)
+			r.exec.permits = append(r.exec.permits, ExecutionPermit{ID: id, Token: "quiet" + id})
+		}
+		slices.Reverse(r.exec.permits) // the running one is last
+		for _, p := range r.exec.permits {
+			ids = append(ids, p.ID)
+		}
+		return r, ids
+	}
+	off := func(r *executionRig) error {
+		_, err := r.api.SetIntentActuationPolicy(ctx, false, person)
+		return err
+	}
+	enabled := func(r *executionRig) bool {
+		policy, err := r.api.IntentActuationPolicy(ctx)
+		require.NoError(r.t, err)
+		return policy.Enabled
+	}
+	t.Run("in one call", func(t *testing.T) {
+		r, ids := rig(t)
+		require.NoError(t, off(r))
+		require.Equal(t, [][]string{ids}, r.exec.withdrawn)
+		require.Empty(t, r.exec.waves)
+		require.Equal(t, 1, r.exec.reads)
+	})
+	t.Run("a lost answer is said, and repeating works", func(t *testing.T) {
+		r, ids := rig(t)
+		r.exec.lost = errors.New("connection reset")
+		wantCode(t, off(r), CodeWithdrawalUnconfirmed)
+		require.False(t, enabled(r), "review itself is off")
+		r.exec.lost = nil
+		require.NoError(t, off(r))
+		require.Equal(t, [][]string{ids, ids}, r.exec.withdrawn)
+	})
+	for name, err := range map[string]error{"unreachable": errors.New("unreachable"), "an older pod answered": ErrSeamUnserved} {
+		t.Run(name, func(t *testing.T) {
+			r, _ := rig(t)
+			r.exec.err = err
+			wantCode(t, off(r), CodeWithdrawalUnconfirmed)
+			require.False(t, enabled(r))
+		})
+	}
+	t.Run("no device-management on this pod", func(t *testing.T) {
+		r, _ := rig(t)
+		r.api.Execution = nil
+		wantCode(t, off(r), CodeWithdrawalUnconfirmed)
+	})
+	t.Run("turned on again meanwhile", func(t *testing.T) {
+		r, _ := rig(t)
+		r.exec.listed = func() {
+			_, err := r.api.SetIntentActuationPolicy(ctx, true, person)
+			require.NoError(t, err)
+		}
+		wantCode(t, off(r), CodeWithdrawalUnconfirmed)
+		require.Empty(t, r.exec.withdrawn, "a permit of the new opt-in may be on the list")
+	})
+	t.Run("nothing open", func(t *testing.T) {
+		r, _ := rig(t)
+		r.exec.permits = nil
+		require.NoError(t, off(r))
+		require.Empty(t, r.exec.withdrawn)
+	})
+}
+
+// 23 permits whose check times out every time use up the pass. The healthy one behind them is still
+// confirmed within as many minutes as there are permits, on whichever pod each pass runs.
+func TestAPermitBehindFailingOnesIsConfirmed(t *testing.T) {
+	r := approvedRig(t)
+	r.approve()
+	healthy := r.exec.permits[0]
+	r.exec.permits, r.exec.sick, r.exec.budget = nil, map[string]bool{}, 22
+	for i := range 23 {
+		sick := healthy
+		sick.ID = strconv.Itoa(100 + i)
+		r.exec.sick[sick.ID] = true
+		r.exec.permits = append(r.exec.permits, sick)
+	}
+	r.exec.permits = append(r.exec.permits, healthy)
+	first := map[string]bool{}
+	confirmed := 0
+	for range len(r.exec.permits) {
+		r.exec.waves = nil
+		require.Error(t, r.api.ConfirmPermits(context.Background()))
+		first[r.exec.waves[0].permit] = true
+		if slices.Contains(r.exec.waves, wave{healthy.ID, ""}) {
+			confirmed++
+		}
+		r.at = r.at.Add(PermitInterval)
+	}
+	require.Len(t, first, len(r.exec.permits), "every permit comes first once")
+	require.Equal(t, r.exec.budget, confirmed)
 }

@@ -65,18 +65,20 @@ var seamQueries = map[string]string{
 	"intentPermits":               OpPermits,
 	"offerIntentExecution":        OpOffer,
 	"runIntentWave":               OpWave,
+	"withdrawIntentPermits":       OpWithdraw,
 }
 
-// The area may ask device-management for exactly two writes, and both are judged there on a permission
-// a person holds. A third is a decision, not an edit to this list.
-func TestTheAreaSendsOnlyTheTwoExecutionMutations(t *testing.T) {
+// The area may ask device-management for exactly three writes. Two are judged there on a permission a
+// person holds, and the third only takes such permissions away. A fourth is a decision, not an edit to
+// this list.
+func TestTheAreaSendsOnlyTheExecutionMutations(t *testing.T) {
 	var mutations []string
 	for _, d := range Documents() {
 		if !strings.HasPrefix(d.Text, "query ") {
 			mutations = append(mutations, d.Field)
 		}
 	}
-	require.Equal(t, []string{"offerIntentExecution", "runIntentWave"}, mutations)
+	require.Equal(t, []string{"offerIntentExecution", "runIntentWave", "withdrawIntentPermits"}, mutations)
 }
 
 func TestEverySeamDocumentValidatesAgainstDeviceManagementsTenantSchema(t *testing.T) {
@@ -90,10 +92,10 @@ func TestEverySeamDocumentValidatesAgainstDeviceManagementsTenantSchema(t *testi
 		registered[d.Field] = d.Op
 		byText[d.Text] = true
 	}
-	require.Len(t, docs, 12, "seven seam queries, the three execution documents, plus the bounded digest and the legacy intersection")
+	require.Len(t, docs, 13, "seven seam queries, the four execution documents, plus the bounded digest and the legacy intersection")
 	require.Len(t, byText, len(docs), "every registered document has distinct text")
 	require.Equal(t, seamQueries, registered)
-	require.ElementsMatch(t, Ops, []string{OpDigest, OpIntersect, OpPage, OpPreview, OpStanding, OpReadiness, OpCounts, OpPermits, OpOffer, OpWave},
+	require.ElementsMatch(t, Ops, []string{OpDigest, OpIntersect, OpPage, OpPreview, OpStanding, OpReadiness, OpCounts, OpPermits, OpOffer, OpWave, OpWithdraw},
 		"every operation has a document, and every document an operation")
 
 	s := deviceManagementTenantSchema(t)

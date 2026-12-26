@@ -900,7 +900,9 @@ automation area cannot show that the message broker refuses an anonymous client,
 except suspendIntent and retireIntent is refused BOUNDARY_NOT_HELD.
 """
 type Mutation {
-    """Preview. Records tenant opt-in for promotion review. Requires tenant-wide intent:actuation-policy and a person's own session."""
+    """Preview. Records tenant opt-in for promotion review. Requires tenant-wide intent:actuation-policy and a person's own session.
+    Disabling also stops every acting intent of the tenant before it answers. When that is not confirmed, review is
+    off and the call is refused WITHDRAWAL_UNCONFIRMED: repeat it."""
     setIntentActuationPolicy(
         """Whether the tenant allows new reviews. Disabling invalidates prior approvals for future use."""
         enabled: Boolean!

@@ -151,17 +151,17 @@ func (api *Api) lastIntentWaveStop(ctx context.Context, permit *IntentPermit, no
 		return "", err
 	}
 	if !op.StartedAt.Valid {
-		// Only a person's abort carries a name: the automatic ones below and at a failed start do not.
-		if op.Dispatch == FleetDispatchAborted && op.StateChangedBy.String != "" {
-			return IntentWaveAborted, nil
-		}
 		// Its maker aborts a wave it cannot start. One that is still READY lost its maker.
 		if op.Dispatch == FleetDispatchReady && permit.LastWaveAt != nil && now.After(permit.LastWaveAt.Add(intentStartGrace)) {
 			api.abortIntentWaves(ctx, []string{op.Token}, "")
 		}
 		return "", nil
 	}
-	db := api.RDB.DB(ctx)
+	return startedWaveStop(api.RDB.DB(ctx), op)
+}
+
+// startedWaveStop answers why a wave that started ends its permit, or empty.
+func startedWaveStop(db *gorm.DB, op *FleetOperation) (string, error) {
 	failed, err := fleetFailureCount(db, op)
 	if err != nil {
 		return "", err
@@ -297,6 +297,20 @@ func admitIntentWave(tx *gorm.DB, permit *IntentPermit, wave string) error {
 	}
 	if code != "" {
 		return fleetErr(code, "the intent's next bulk change is not due")
+	}
+	// The last wave is finished, so its outcome is final. If it settled after this pass judged it, the next
+	// pass must still find it: refused here, its token is not replaced. Read without a lock, because a
+	// start takes the operation's before the admission lock this transaction holds.
+	var last []FleetOperation
+	if err := tx.Where("token = ? AND started_at IS NOT NULL", locked.LastWaveToken).Limit(1).Find(&last).Error; err != nil {
+		return err
+	}
+	for i := range last {
+		if stop, err := startedWaveStop(tx, &last[i]); err != nil {
+			return err
+		} else if stop != "" {
+			return fleetErr(IntentWaveOpen, "the intent's last bulk change ended with %s", stop)
+		}
 	}
 	now, err := fleetDBNow(tx)
 	if err != nil {

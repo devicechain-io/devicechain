@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -18,6 +19,10 @@ import (
 
 // CodeApprovalNotCurrent refuses terms whose review is not approved, or no longer covers the intent.
 const CodeApprovalNotCurrent = "APPROVAL_NOT_CURRENT"
+
+// CodeWithdrawalUnconfirmed: review is off, but device-management did not confirm that every acting
+// intent stopped. Turning review off again repeats the withdrawal.
+const CodeWithdrawalUnconfirmed = "WITHDRAWAL_UNCONFIRMED"
 
 // Why the approval behind a permit no longer stands. device-management closes the permit with it.
 const (
@@ -33,6 +38,8 @@ const (
 	PermitInterval = time.Minute
 	permitWorkers  = 4
 	permitBudget   = 45 * time.Second
+	// withdrawTimeout bounds the two calls a person waits for when review is turned off.
+	withdrawTimeout = 30 * time.Second
 )
 
 // ExecutionState is what device-management holds once the terms were offered.
@@ -66,6 +73,8 @@ type Executor interface {
 	// RunWave confirms the permit, or closes it when stop says why its approval no longer stands. It
 	// answers why no bulk change was made, or empty when one was.
 	RunWave(ctx context.Context, permit, stop string) (string, error)
+	// WithdrawPermits closes the permits together. Without an error, none of them acts again.
+	WithdrawPermits(ctx context.Context, permits []string) error
 }
 
 // approvedTerms reads the exact approval and judges it against the intent as it is now. standing is
@@ -199,14 +208,15 @@ func (api *Api) ConfirmPermits(ctx context.Context) error {
 	_, err = core.ForEachTenantN(ctx, tenants, permitWorkers, func(ctx context.Context, tenant string) error {
 		ctx, cancel := context.WithTimeout(ctx, permitBudget)
 		defer cancel()
-		return api.reportPermits(ctx, tenant, "", true)
+		return api.reportPermits(ctx, tenant, "")
 	})
 	return err
 }
 
-// reportPermits judges the tenant's permits, or only those of the intent token names, and reports the
-// ones that no longer stand. confirm also confirms the others, which may make their next bulk change.
-func (api *Api) reportPermits(ctx context.Context, tenant, token string, confirm bool) error {
+// reportPermits reports the tenant's permits: all of them, or, right after a person changed the intent
+// token names, only that its permit no longer stands. A pass that keeps running out of time on permits
+// that cannot be confirmed must not leave the same ones out: each minute starts at the next one.
+func (api *Api) reportPermits(ctx context.Context, tenant, token string) error {
 	permits, err := api.Execution.Permits(ctx)
 	if errors.Is(err, ErrSeamUnserved) {
 		return nil // An older device-management holds no permits.
@@ -214,13 +224,17 @@ func (api *Api) reportPermits(ctx context.Context, tenant, token string, confirm
 	if err != nil {
 		return err
 	}
+	if n := len(permits); token == "" && n > 0 {
+		first := int(api.now().Unix() / int64(PermitInterval/time.Second) % int64(n))
+		permits = slices.Concat(permits[first:], permits[:first])
+	}
 	var errs []error
 	for _, permit := range permits {
 		if token != "" && permit.Token != token {
 			continue
 		}
 		stop, err := api.permitStop(api.RDB.DB(ctx), tenant, permit)
-		if err == nil && (confirm || stop != "") {
+		if err == nil && (token == "" || stop != "") {
 			_, err = api.Execution.RunWave(ctx, permit.ID, stop)
 		}
 		if err != nil {
@@ -230,15 +244,44 @@ func (api *Api) reportPermits(ctx context.Context, tenant, token string, confirm
 	return errors.Join(errs...)
 }
 
-// stopActing tells device-management at once that a person suspended, retired or revoked, published
-// another version, or (with no token) turned review off for the tenant. It is best effort: the next pass says it again, and with neither the permit stops posting by itself.
+// withdrawPermits closes, in one device-management transaction, every permit open once review is off. A
+// permit started later has no lease and is judged under the new policy before it gets one.
+func (api *Api) withdrawPermits(ctx context.Context, tenant string, off IntentActuationPolicy) error {
+	if api.Execution == nil {
+		return errors.New("device-management is not configured on this pod")
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), withdrawTimeout)
+	defer cancel()
+	permits, err := api.Execution.Permits(ctx)
+	if err != nil {
+		return err
+	}
+	current, err := readActuationPolicy(api.RDB.DB(ctx), tenant)
+	if err != nil {
+		return err
+	}
+	if current.Generation != off.Generation {
+		return errors.New("the review policy was changed again")
+	}
+	if len(permits) == 0 {
+		return nil
+	}
+	ids := make([]string, len(permits))
+	for i, permit := range permits {
+		ids[i] = permit.ID
+	}
+	return api.Execution.WithdrawPermits(ctx, ids)
+}
+
+// stopActing tells device-management at once that a person suspended, retired or revoked, or published
+// another version. It is best effort: the next pass says it again, and with neither the permit stops posting by itself.
 func (api *Api) stopActing(ctx context.Context, tenant, token string) {
 	if api.Execution == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := api.reportPermits(ctx, tenant, token, false); err != nil {
+	if err := api.reportPermits(ctx, tenant, token); err != nil {
 		log.Warn().Err(err).Str("tenant", tenant).Str("intent", token).
 			Msg("Unable to tell device-management at once that an intent may no longer act; the next pass tells it again")
 	}

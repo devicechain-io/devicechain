@@ -285,7 +285,11 @@ mutation Publish($token: String!, $digest: String!) {
 
 ### 停止 {#acting-intents-stop}
 
-`stopIntentExecution(intentToken)` 需要 `device:write` 权限。它返回后，意图不会再更改任何设备，未完成的批量变更会被中止。`setIntentExecutionPolicy(enabled: false)` 对租户中的所有意图执行同样的操作。暂停或退役意图、发布其另一个版本、撤销其批准，或为租户关闭审核，会立即将其停止；如果当时无法访问 device-management，它会在五分钟内停止。手动暂停或中止其未完成的批量变更，也会在大约一分钟内结束该许可。意图的批量变更不能手动启动或恢复。
+`stopIntentExecution(intentToken)` 需要 `device:write` 权限。它返回后，意图不会再更改任何设备，未完成的批量变更会被中止。`setIntentExecutionPolicy(enabled: false)` 对租户中的所有意图执行同样的操作。暂停或退役意图、发布其另一个版本，或撤销其批准，会立即将其停止；如果当时无法访问 device-management，它会在五分钟内停止。手动中止其未完成的批量变更会同时结束该许可，手动暂停则会在大约一分钟内结束该许可。
+
+使用 `setIntentActuationPolicy(enabled: false)` 关闭审核时，会先停止租户中所有正在执行的意图，然后才返回。如果以 `WITHDRAWAL_UNCONFIRMED` 拒绝，则审核已关闭，但尚未确认所有意图都已停止。请重复该调用，直到成功。如果未得到确认，每个意图也会在五分钟内停止。
+
+意图的批量变更不能手动启动或恢复。
 
 一个批准只能启动意图一次。已停止的意图需要重新审核，重新打开开关不会重启任何意图。
 

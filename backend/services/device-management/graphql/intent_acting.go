@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	util "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/intent"
+	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
 type IntentExecutionPolicyResolver struct {
@@ -160,8 +162,9 @@ type IntentExecutionOfferInput struct {
 
 type IntentReviewerInput struct{ Principal, Incarnation string }
 
-// OfferIntentExecution and RunIntentWave are the only writes the automation area may ask for. Neither
-// lets it act: the first waits for a person, and the second is judged on what that person started.
+// OfferIntentExecution, RunIntentWave and WithdrawIntentPermits are the only writes the automation area may
+// ask for. None lets it act: the first waits for a person, the second is judged on what that person
+// started, and the third only takes permission away.
 func (r *SchemaResolver) OfferIntentExecution(ctx context.Context, args struct{ Input IntentExecutionOfferInput }) (*IntentExecutionResolver, error) {
 	if err := intentSeamCaller(ctx); err != nil {
 		return nil, err
@@ -222,6 +225,25 @@ func (r *SchemaResolver) RunIntentWave(ctx context.Context, args struct {
 		return nil, err
 	}
 	return &IntentWaveResultResolver{code}, nil
+}
+
+func (r *SchemaResolver) WithdrawIntentPermits(ctx context.Context, args struct{ PermitIds []string }) (bool, error) {
+	if err := intentSeamCaller(ctx); err != nil {
+		return false, err
+	}
+	if len(args.PermitIds) > rdb.MaxLookupKeys {
+		return false, fmt.Errorf("at most %d permits can be withdrawn at once", rdb.MaxLookupKeys)
+	}
+	ids := make([]uint, len(args.PermitIds))
+	for i, raw := range args.PermitIds {
+		id, err := executionID(raw)
+		if err != nil {
+			return false, err
+		}
+		ids[i] = uint(id)
+	}
+	err := r.GetApi(ctx).WithdrawIntentPermits(ctx, ids)
+	return err == nil, err
 }
 
 var intentStopCode = regexp.MustCompile(`^[A-Z][A-Z_]{0,63}$`)

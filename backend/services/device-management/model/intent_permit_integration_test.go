@@ -7,6 +7,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -283,4 +284,133 @@ func TestTheStoreAllowsOnePermitPerApprovalOnPostgres(t *testing.T) {
 	require.NoError(t, e.api.closeIntentPermitID(e.ctx, permit.ID, IntentExecutionUserStop))
 	require.True(t, rdb.IsUniqueViolation(open(permit.ApprovalDigest)), "an approval is used once")
 	require.NoError(t, open("sha256:"+strings.Repeat("b", 64)))
+}
+
+// A person's abort that lands between a pass reading the last wave and cleaning it up is the end of the
+// permit: that pass makes no other wave, and the aborted one stays the last.
+func TestAnAbortThatRacesTheCleanupStopsTheIntentOnPostgres(t *testing.T) {
+	e := actingPG(t, 1)
+	permit := e.start(t).Permit
+	require.NoError(t, e.create("lost", permit))
+	cleanupFleetTestOperation(t, e.api, e.ctx, "lost")
+	db := e.api.RDB.DB(e.ctx)
+	require.NoError(t, db.Model(&IntentPermit{ID: permit.ID}).Update("last_wave_at", gorm.Expr("clock_timestamp() - interval '1 hour'")).Error)
+
+	const hook = "test:read-last-wave"
+	var once sync.Once
+	callbacks := e.api.RDB.Database.Callback().Query()
+	require.NoError(t, callbacks.After("gorm:query").Register(hook, func(tx *gorm.DB) {
+		op, ok := tx.Statement.Dest.(*FleetOperation)
+		if !ok || op.Token != "lost" {
+			return
+		}
+		once.Do(func() {
+			require.Equal(t, FleetDispatchReady, op.Dispatch, "the pass read it before the abort")
+			_, err := e.api.AbortFleetOperation(e.ctx, "lost", "bob")
+			require.NoError(t, err)
+		})
+	}))
+	t.Cleanup(func() { require.NoError(t, callbacks.Remove(hook)) })
+	e.run(t, IntentExecutionNotActive)
+
+	row := e.row(t)
+	require.Equal(t, []string{IntentExecutionStopped, IntentWaveAborted, "bob", "lost"},
+		[]string{row.State, row.Permit.StopCode, row.Permit.ClosedBy, row.Permit.LastWaveToken})
+	var waves int64
+	require.NoError(t, db.Model(&FleetOperation{}).Where("intent_permit_id = ?", permit.ID).Count(&waves).Error)
+	require.EqualValues(t, 1, waves)
+}
+
+// The abort closes the permit while it holds the wave's fence. Every other path that takes the permit
+// meets it here at the same time, and none of them deadlocks.
+func TestAnAbortMeetsEveryOtherPermitLockOnPostgres(t *testing.T) {
+	for name, other := range map[string]func(e *actingEnv, permit IntentPermit) error{
+		"admission": func(e *actingEnv, permit IntentPermit) error { return e.create("next", permit) },
+		"tenant switch": func(e *actingEnv, _ IntentPermit) error {
+			_, err := e.api.SetIntentExecutionPolicy(e.ctx, false, "carol")
+			return err
+		},
+		"withdrawal": func(e *actingEnv, permit IntentPermit) error {
+			return e.api.WithdrawIntentPermits(e.ctx, []uint{permit.ID})
+		},
+		"start": func(e *actingEnv, permit IntentPermit) error {
+			op, err := e.api.fleetOperationByToken(e.ctx, "lost")
+			if err != nil {
+				return err
+			}
+			_, err = e.api.StartFleetOperation(e.ctx, "lost", op.ContractDigest, FleetApprover{Name: permit.StartedBy,
+				Authorities: fleetStartAuthorities, Session: permit.StartedSession, permit: &permit})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := actingPG(t, 1)
+			permit := e.start(t).Permit
+			require.NoError(t, e.create("lost", permit))
+			cleanupFleetTestOperation(t, e.api, e.ctx, "lost")
+			// Hold the permit until both wait: the abort holds the wave's fence, the other its own first locks.
+			holder := e.api.RDB.DB(e.ctx).Begin()
+			require.NoError(t, holder.Error)
+			defer holder.Rollback()
+			_, err := lockIntentPermit(holder, permit.ID, "UPDATE")
+			require.NoError(t, err)
+			aborted, met := make(chan error, 1), make(chan error, 1)
+			go func() { _, err := e.api.AbortFleetOperation(e.ctx, "lost", "bob"); aborted <- err }()
+			time.Sleep(200 * time.Millisecond)
+			go func() { met <- other(e, permit) }()
+			time.Sleep(300 * time.Millisecond)
+			require.NoError(t, holder.Commit().Error)
+			require.NoError(t, <-aborted)
+			err = <-met
+			var refusal *FleetOperationError
+			require.True(t, err == nil || errors.As(err, &refusal), "%v", err)
+			require.Equal(t, IntentExecutionStopped, e.row(t).State)
+			require.Equal(t, FleetDispatchAborted, e.operation(t).Dispatch)
+		})
+	}
+}
+
+// One withdrawal closes every permit it names, a running wave's among 26 that never started one. It
+// waits for the line in flight, and no line after it is written. A confirmation that was already on its
+// way revives nothing, and a repeat leaves the next approval alone.
+func TestAWithdrawalStopsEveryNamedPermitOnPostgres(t *testing.T) {
+	e := actingPG(t, 2)
+	db := e.api.RDB.DB(e.ctx)
+	acting := e.start(t).Permit
+	ids := []uint{}
+	for i := range 26 {
+		quiet := acting
+		quiet.ID, quiet.IntentToken, quiet.ApprovalDigest = 0, fmt.Sprintf("quiet%d", i), fmt.Sprintf("sha256:%064d", i)
+		require.NoError(t, db.Create(&quiet).Error)
+		ids = append(ids, quiet.ID)
+	}
+	ids = append(ids, acting.ID)
+	e.run(t, "")
+	op, lines := e.operation(t), e.lines(t)
+	withdrawn := make(chan error, 1)
+	at(t, "claim", func() {
+		go func() { withdrawn <- e.api.WithdrawIntentPermits(e.ctx, ids) }()
+		requireStillWaiting(t, withdrawn)
+	})
+	res, err := e.postLine(op, lines[0].ID)
+	require.NoError(t, err)
+	require.Equal(t, FleetPosted, res.Outcome, "it was in flight before the withdrawal")
+	require.NoError(t, <-withdrawn)
+	open, err := e.api.IntentPermits(e.ctx)
+	require.NoError(t, err)
+	require.Empty(t, open)
+	require.Equal(t, IntentExecutionWithdrawn, e.row(t).Permit.StopCode)
+
+	code, err := e.api.RunIntentWave(e.ctx, acting.ID, "")
+	require.NoError(t, err)
+	require.Equal(t, IntentExecutionNotActive, code)
+	res, err = e.postLine(op, lines[1].ID)
+	require.NoError(t, err)
+	require.Equal(t, FleetPostResult{Outcome: FleetPostSkipped, Code: IntentExecutionNotActive}, res)
+	e.requireUnwritten(t, lines[1].ID, "SKIPPED")
+
+	e.another("e")
+	e.start(t)
+	require.NoError(t, e.api.WithdrawIntentPermits(e.ctx, ids))
+	require.Equal(t, IntentExecutionActive, e.row(t).State)
 }

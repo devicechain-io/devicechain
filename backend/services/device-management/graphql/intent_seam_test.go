@@ -106,6 +106,10 @@ func TestTheSeamAnswersOnlyTheAutomationService(t *testing.T) {
 				}{PermitId: "1"})
 				return err
 			},
+			"withdrawIntentPermits": func() error {
+				_, err := r.WithdrawIntentPermits(ctx, struct{ PermitIds []string }{[]string{"1"}})
+				return err
+			},
 			"intentPermits": func() error {
 				_, err := r.IntentPermits(ctx)
 				return err
