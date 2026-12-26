@@ -4,7 +4,8 @@
 #
 # The X.509 (mTLS) device-authentication rig: certificate devices take a real instance's broker,
 # end to end, ten planted defects are refused, the OCSP check meets a live responder (N11-N17), and
-# a device renews onto a new key (N18-N23), and devices post events over HTTPS (N24-N28).
+# a device renews onto a new key (N18-N23), and devices use their certificates over HTTPS (N24-N28)
+# and LwM2M (N29-N32).
 #
 # WHAT THIS GATES
 #
@@ -136,6 +137,17 @@
 #      A kind cluster has no load balancer, and Helm waits for one, so the rig writes an address into
 #      the Service's status, as a cloud would. Nothing is sent to that address.
 #
+#  10  LwM2M with a client certificate, in a tenant of its own. `dcctl enable-area` starts
+#      lwm2m-ingest, `dcctl upgrade` gives it a server certificate and a file of certificate
+#      identities, and a node port of the rig's own exposes its UDP port, which the platform leaves to
+#      the operator. The device is backend/services/lwm2m-ingest/interop/certdevice, built from this
+#      tree. It is judged by the CoAP answer it got and by the stored CONNECTED event:
+#        N29 a certificate registered in DeviceChain that the file does not list: no handshake
+#        N30 a listed certificate presented without its key: no handshake
+#        N31 a listed certificate that is not registered to the device its entry names: 4.03
+#        N32 a credential disabled while its device is registered: the next Update ends the
+#            registration (4.04) and the device cannot register again (4.03)
+#
 # RELEASED IMAGES. DC_X509_RIG_RELEASE=v1.3.0 runs the rig against a published release instead of
 # this tree: `up` downloads that release's dcctl (for this host) and its linux/amd64 dc-simulator
 # from the GitHub release, checks both against the release's checksums, and installs and
@@ -145,6 +157,7 @@
 #   hack/x509-rig.sh ocsp    the checkers offline, steps 1 and 2, then step 7 alone
 #   hack/x509-rig.sh newkey  the same, then step 8 alone
 #   hack/x509-rig.sh https   the same, then step 9 alone
+#   hack/x509-rig.sh lwm2m   the same, then step 10 alone
 #
 # THE CHECKERS (see "CHECKERS"). Each attempt is a RECORD (what the broker answered, the counters
 # before and after, whether the event persisted, whether the device exists); the checkers are pure
@@ -954,6 +967,19 @@ offline_controls() {
   expect_red "an accepted post whose event was lost" "events" yes check_https
   set_https 503 401 0
   expect_red "a certificate nobody could check, taken for a refusal" "answer" yes check_https
+  set_lwm2m "register 2.01" "register 2.01" 1 1
+  out="$(check_lwm2m)" || fail "check_lwm2m rejects a registered device: $out"
+  set_lwm2m "handshake refused" "handshake refused" 0 0
+  out="$(check_lwm2m)" || fail "check_lwm2m rejects a refused handshake: $out"
+  note "a registered device and a refused handshake: each accepted by check_lwm2m"
+  set_lwm2m "register 2.01" "register 4.03" 1 0
+  expect_red "a device that was to be refused, and registered" "answer events" yes check_lwm2m
+  set_lwm2m "register 5.03" "register 4.03" 0 0
+  expect_red "a certificate nobody could check, taken for a refusal over LwM2M" "answer" yes check_lwm2m
+  set_lwm2m "register 2.01" "register 2.01" 0 1
+  expect_red "a registration whose event was lost" "events" yes check_lwm2m
+  [[ "$(lwm2m_answer $'no session: register: handshake error: context deadline exceeded')" == "no session"* ]] ||
+    fail "lwm2m_answer took a service that did not answer for a refused handshake"
   # Completeness and release identity: a run that skipped a control, or tested another tag than the
   # release it names, never closes green.
   [[ "$(x5_completeness 1 ran)" == FULL ]] || fail "x5_completeness refused a run where step 7 and N16 ran"
@@ -2151,6 +2177,147 @@ step9_https() {
 }
 
 # ---------------------------------------------------------------------------
+# Step 10: LwM2M with a client certificate (N29-N32)
+# ---------------------------------------------------------------------------
+
+L_OUT=""
+L_WANT=""
+L_STORED=0
+L_WANT_STORED=0
+set_lwm2m() { L_OUT="$1"; L_WANT="$2"; L_STORED="$3"; L_WANT_STORED="$4"; }
+
+# check_lwm2m: a checker (see CHECKERS) over one session. answer: the device was not answered what the
+# case wants; events: the device's CONNECTED event is stored although it never registered, or is not.
+check_lwm2m() {
+  local -a tags=()
+  [[ "$L_OUT" == "$L_WANT" ]] || { tags+=(answer); echo "  answer: '$L_OUT', wanted '$L_WANT'"; }
+  [[ "$L_STORED" == "$L_WANT_STORED" ]] || { tags+=(events); echo "  events: CONNECTED stored=$L_STORED, wanted $L_WANT_STORED"; }
+  if ((${#tags[@]})); then echo "RED: ${tags[*]}"; return 1; fi
+  echo "$L_OUT; CONNECTED stored: $L_STORED"
+  echo GREEN
+}
+
+# lwm2m_answer <certdevice output>: its answers on one line. A handshake the SERVER refused, which
+# it says with an alert, is told from one it never answered.
+lwm2m_answer() {
+  local out="${1//$'\n'/, }"
+  if [[ "$out" == "no session"*"handshake error: alert"* ]]; then echo "handshake refused"; else echo "$out"; fi
+}
+
+# lwm2m_connected <device token> prints 1 if a CONNECTED event of the device is stored.
+lwm2m_connected() {
+  emq 'query($c:EventSearchCriteria!){stateChangeEvents(criteria:$c){results{state}}}' \
+    "$(jq -n --arg d "$1" '{c:{pageNumber:1,pageSize:200,deviceToken:$d}}')" |
+    jq -r '[.stateChangeEvents.results[]? | select(.state == "CONNECTED")] | length | if . > 0 then 1 else 0 end'
+}
+
+lwm2m_name="lwm2m.$host"
+lwm2m_node_port=""
+# lwm2m_device <cert> <key> [certdevice flags...]: one device, in the device container.
+lwm2m_device() {
+  local cert="$1" key="$2" out
+  shift 2
+  out="$(dx timeout 330 /work/certdevice -addr "$node_ip:$lwm2m_node_port" -server-name "$lwm2m_name" -ca /work/lwm2m/root.pem \
+    -cert "$cert" -key "$key" "$@" 2>&1 || true)"
+  lwm2m_answer "$out"
+}
+
+# lwm2m_judge <label> <answer> <wanted answer> <device token> <wanted CONNECTED 0|1>: the verdict on one
+# session. A refusal is also shown red to the judgement a registered device gets.
+lwm2m_judge() {
+  local label="$1" deadline=$((SECONDS + 60)) stored out
+  if [[ "$5" == 1 ]]; then
+    while stored="$(lwm2m_connected "$4")" && [[ "$stored" != 1 ]] && ((SECONDS < deadline)); do sleep 2; done
+  else
+    sleep 6
+    stored="$(lwm2m_connected "$4")"
+  fi
+  set_lwm2m "$2" "$3" "$stored" "$5"
+  out="$(check_lwm2m)" || fail "$label: $out"
+  pass "$label: $(head -n1 <<<"$out")"
+  [[ "$5" == 1 ]] && return
+  set_lwm2m "$2" "register 2.01" "$stored" 1
+  expect_red "$label: judged as a registered device" "answer events" yes check_lwm2m
+}
+
+# lwm2m_up <identities file>: the documented way, and the UDP path the operator provides.
+lwm2m_up() {
+  say "starting lwm2m-ingest with a server certificate and the certificate identities"
+  ensure_dcctl
+  "$dcctl" enable-area local "$instance" lwm2m-ingest --kube-context "$kube_context" 2>&1 | redact
+  server_certificate "$work/lwm2m" "$lwm2m_name"
+  server_secret x509rig-lwm2m "$work/lwm2m"
+  printf 'functionalAreas:\n  lwm2m-ingest:\n    serverCertificateSecret: x509rig-lwm2m\n' >"$work/lwm2m-values.yaml"
+  upgrade_with "$work/lwm2m-values.yaml" --lwm2m-identities "$(winpath "$1")"
+  k -n "$namespace" rollout status deploy/lwm2m-ingest --timeout=600s
+  k -n "$namespace" get deploy lwm2m-ingest -o json |
+    jq '{apiVersion:"v1",kind:"Service",metadata:{name:"x509rig-lwm2m-udp"},spec:{type:"NodePort",selector:.spec.selector.matchLabels,ports:[{name:"coaps",port:5684,protocol:"UDP"}]}}' |
+    k -n "$namespace" apply -f - >/dev/null
+  lwm2m_node_port="$(k -n "$namespace" get svc x509rig-lwm2m-udp -o json | jq -r '.spec.ports[0].nodePort // empty')"
+  [[ -n "$lwm2m_node_port" ]] || fail "the rig's UDP Service has no node port"
+  note "coaps://$node_ip:$lwm2m_node_port reaches lwm2m-ingest"
+}
+
+lwm2m_summary=""
+step10_lwm2m() {
+  say "STEP 10: LwM2M with a client certificate (N29-N32)"
+  enter_tenant l
+  local i out deadline pid
+  local -a tok=() cert=() key=() ext=()
+  (cd "$repo_root/backend/services/lwm2m-ingest" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$work/certdevice" ./interop/certdevice) ||
+    fail "could not build the LwM2M device"
+  dx chmod 0755 /work/certdevice
+  simp pki-lwm2m x5l- x509rig-lwm2m-ca --x509-pinned 4 --x509-register --x509-device-type "$dtype" --x509-mint-only 2>>"$work/sim.err" ||
+    fail "could not mint and register the LwM2M devices"
+  simp pki-lwm2m-other x5l- x509rig-lwm2m-other --x509-pinned 1 --x509-mint-only 2>>"$work/sim.err" || fail "could not mint the other CA"
+  for ((i = 0; i < 4; i++)); do
+    tok+=("$(entry pki-lwm2m pinned "$i" token)")
+    ext+=("$(entry pki-lwm2m pinned "$i" externalId)")
+    cert+=("pki-lwm2m/$(entry pki-lwm2m pinned "$i" certFile)")
+    key+=("pki-lwm2m/$(entry pki-lwm2m pinned "$i" keyFile)")
+  done
+  local other_cert other_key
+  other_cert="pki-lwm2m-other/$(entry pki-lwm2m-other pinned 0 certFile)"
+  other_key="pki-lwm2m-other/$(entry pki-lwm2m-other pinned 0 keyFile)"
+  # Devices 1 and 2 are listed with their own certificates, device 3 with one that DeviceChain does
+  # not know, and device 4 not at all.
+  jq -n --arg t "$tenant" --arg e0 "${ext[0]}" --arg e1 "${ext[1]}" --arg e2 "${ext[2]}" \
+    --arg f0 "$(fingerprint "$work/${cert[0]}")" --arg f1 "$(fingerprint "$work/${cert[1]}")" --arg f2 "$(fingerprint "$work/$other_cert")" \
+    '[{identity:"rig-1",certificateSha256:$f0,tenant:$t,externalId:$e0},
+      {identity:"rig-2",certificateSha256:$f1,tenant:$t,externalId:$e1},
+      {identity:"rig-3",certificateSha256:$f2,tenant:$t,externalId:$e2}]' >"$work/lwm2m-identities.json"
+  lwm2m_up "$work/lwm2m-identities.json"
+
+  # The service binds its port once it holds its lease, a moment after its pod is ready.
+  deadline=$((SECONDS + 120))
+  while out="$(lwm2m_device "/work/${cert[0]}" "/work/${key[0]}")" && [[ "$out" == "no session"* ]] && ((SECONDS < deadline)); do sleep 5; done
+  lwm2m_judge "a device registers with its certificate" "$out" "register 2.01" "${tok[0]}" 1
+  lwm2m_judge "N29 a certificate the file does not list" "$(lwm2m_device "/work/${cert[3]}" "/work/${key[3]}")" "handshake refused" "${tok[3]}" 0
+  lwm2m_judge "N30 a listed certificate without its key" "$(lwm2m_device "/work/${cert[1]}" "/work/${key[0]}")" "handshake refused" "${tok[1]}" 0
+  lwm2m_judge "N31 a listed certificate that is not registered to its device" "$(lwm2m_device "/work/$other_cert" "/work/$other_key")" "register 4.03" "${tok[2]}" 0
+
+  lwm2m_device "/work/${cert[1]}" "/work/${key[1]}" -update-when /work/lwm2m-update >"$work/n32.out" &
+  pid=$!
+  deadline=$((SECONDS + 60))
+  until [[ "$(lwm2m_connected "${tok[1]}")" == 1 ]]; do
+    ((SECONDS < deadline)) || fail "N32: device 2 did not register: $(cat "$work/n32.out")"
+    sleep 2
+  done
+  dmq 'mutation($t:String!,$r:DeviceCredentialUpdateRequest!){updateDeviceCredential(token:$t,request:$r){token enabled}}' \
+    "$(jq -n --arg t "${tok[1]}-x509" '{t:$t,r:{enabled:false}}')" >/dev/null || fail "could not disable credential ${tok[1]}-x509"
+  : >"$work/lwm2m-update"
+  wait "$pid"
+  lwm2m_judge "N32 a credential disabled while its device is registered" "$(<"$work/n32.out")" "register 2.01, update 4.04, register 4.03" "${tok[1]}" 1
+  lwm2m_judge "control: device 1 still registers" "$(lwm2m_device "/work/${cert[0]}" "/work/${key[0]}")" "register 2.01" "${tok[0]}" 1
+
+  leave_tenant
+  token_alive "after the LwM2M step, in the first tenant"
+  lwm2m_summary="An LwM2M device registered with its certificate (step 10); one the file does not list (N29) and one
+without its key (N30) got no session, one not registered to its device (N31) was refused, and disabling a
+credential ended its device's registration at the next Update (N32)."
+}
+
+# ---------------------------------------------------------------------------
 # run
 # ---------------------------------------------------------------------------
 
@@ -2182,6 +2349,7 @@ cmd_run() {
   fi
   step8_newkey
   step9_https
+  step10_lwm2m
   x5_finish "$(x5_completeness "$ocsp_on" "$ocsp_n16")" "X509 RIG GREEN: on a default instance ${release:+of the published $release images}${release:-built from this tree}, the DeviceChain broker requested client
 certificates; $n_pinned pinned devices and $m_jit JIT-registered devices connected and had their telemetry
 stored through their certificates while the token device kept working. Nine planted defects (N1-N9)
@@ -2190,7 +2358,8 @@ planted, the checkers were shown to go red on the opposite verdict, and the call
 the broker's live servers without refusing one genuine request (N10).${ocsp_summary:+
 $ocsp_summary}
 $newkey_summary
-$https_summary"
+$https_summary
+$lwm2m_summary"
 }
 
 # run_evidence prints what is under test and refuses an instance whose device-management image is
@@ -2240,7 +2409,7 @@ x5_finish() {
   say "$2"
 }
 
-# cmd_run_part <ocsp|newkey|https>: the checkers offline, the broker and the first tenant, then that step alone.
+# cmd_run_part <ocsp|newkey|https|lwm2m>: the checkers offline, the broker and the first tenant, then that step alone.
 cmd_run_part() {
   need kind; need kubectl; need docker; need jq; need curl; need openssl; need go
   cluster_exists || fail "kind cluster $cluster does not exist; run 'hack/x509-rig.sh up'"
@@ -2268,6 +2437,10 @@ cmd_run_part() {
       step9_https
       say "X509 RIG (HTTPS) GREEN: $https_summary"
       ;;
+    lwm2m)
+      step10_lwm2m
+      say "X509 RIG (LwM2M) GREEN: $lwm2m_summary"
+      ;;
   esac
 }
 
@@ -2276,8 +2449,8 @@ case "$rig_cmd" in
   up) cmd_up ;;
   run) cmd_run ;;
   all) cmd_up; cmd_run ;;
-  ocsp | newkey | https) cmd_run_part "$rig_cmd" ;;
+  ocsp | newkey | https | lwm2m) cmd_run_part "$rig_cmd" ;;
   down) cmd_down ;;
   controls) offline_controls ;;
-  *) fail "usage: hack/x509-rig.sh up | run | all | ocsp | newkey | https | down | controls" ;;
+  *) fail "usage: hack/x509-rig.sh up | run | all | ocsp | newkey | https | lwm2m | down | controls" ;;
 esac
