@@ -563,7 +563,7 @@ dcctl bootstrap local devicechain
   - 如果实例通过 dcctl 安装，请使用 v1.18 的 `dcctl upgrade` 应用这些值。等待所有 user-management 副本启用规则并完成滚动部署，再运行 v2.0 的 `dcctl install`。该命令会检查每个已声明实例的 v1.18 工作负载。
   - 在 v2.0 中，`observe` 会在启动时记录警告，作用域规则仍会强制执行。
   - 查询 `devicechain_usermanagement_oauth_unscoped_client_credentials_total` 时，将 `verdict="would_reject"` 改为 `verdict="rejected"`。
-- **请在升级前完成硬件更换。** 在仍运行 v1.18 时，保存新设备的凭据并确认它可以连接。升级会禁用 `replaceDevice`，升级完成后更换功能恢复可用。**在 v1.18 上更换过的设备无法在 v2.0 上再次更换**：请将其新硬件注册为新设备。
+- **请在升级前完成硬件更换。** 在仍运行 v1.18 时，保存新设备的凭据并确认它可以连接。升级会禁用 `replaceDevice`，升级完成后，在开启写入者普查之前，v2.0 会拒绝更换。**如果你在 v1.18 上更换过设备，并希望继续这样做，请开启普查**，方法见下文“请准备写入者普查”。**在 v1.18 上更换过的设备无法在 v2.0 上再次更换**：请将其新硬件注册为新设备。
 - **请在升级前完成或中止固件发布。** v2.0 不会更新 v1.18 的发布尚未到达的设备，该发布会一直处于打开状态。请将其中止，并在升级后启动新的发布。
 - **请在升级前让 HTTP 拉取设备的命令执行完毕。** 对于 v1.18 为使用 HTTP 拉取通道的设备排队的命令，v2.0 不会下发，也不接受设备对其的确认或响应。请先让设备取走并答复这些命令，或在升级后重新发送未完成的命令。MQTT 设备不受影响。
 - **请在升级前让活动的周期执行完毕。** 活动最多提前 36 小时规划每个周期。对于 v1.18 已规划的周期，v2.0 会跳过其中尚未发送命令的每台设备，原因为 `DEVICE_REPLACED`。如果该周期必须执行，请在升级后删除该活动并重新创建。
@@ -593,7 +593,7 @@ dcctl bootstrap local devicechain
 - **ECharts 导入。** 请将以下名称的导入来源从 `@devicechain/widgets` 改为 `@devicechain/widget-sdk/echarts`：`EChart`, `buildLineOption`, `buildGaugeOption`, `resolveChartTheme`, `useChartTheme`, `EChartOption`, `LineChartOptions`, `GaugeChartOptions`, `ChartTheme`。
 - **其他组件导入。** 请使用 `@devicechain/widgets` 的 `BuiltinOptionIssue` 替换 `OptionIssue`。将 `WIDGET_CHANNEL[id]` 替换为 `builtinWidgetDescriptors[id].channel`，将 `WIDGET_BINDS_DATASOURCE[id]` 替换为 `builtinWidgetDescriptors[id].datasource.mode !== 'none'`。请使用 `@devicechain/dashboards` 的 `isTerminalCommandStatus` 替换 `isTerminalStatus`。
 - **TypeScript 穷举分支。** 如果代码对 `@devicechain/dashboards` 的 `DatasourceSelector['kind']` 或 `DatasourceSelectorKind` 使用穷举 switch，请添加 `case 'fleet'`。对 `WidgetType` 使用穷举 switch 时，也请处理 `fleet-total`。
-- **仅当你打算强制执行控制保持时，才需要准备写入者普查。** 它默认关闭。请在创建以后需要强制执行的租户之前，在 `--values` 文件中设置 `claimReadinessCensus.enabled: true` 来开启它。
+- **如果你要更换设备，或打算强制执行控制保持，请准备写入者普查。** 两者都需要它，而它默认关闭。请在 `dcctl upgrade` 使用的 `--values` 文件中设置 `claimReadinessCensus.enabled: true` 来开启它。该文件会替换为该实例记录的值，因此请在其中保留你的其他设置。如果是为了更换设备，可以随时开启，对已有的租户同样有效。如果是为了强制执行控制保持，请在创建以后需要强制执行的租户之前开启。
   - 它需要 Kubernetes 1.30 或更高版本，以及由 `dcctl` 安装的正式发布镜像。运行 `dcctl` 的账号必须能够管理 `kube-node-lease` 中的 Role 和 RoleBinding，读取实例命名空间中的 `dc-<instance.id>-owner-tls` Secret，并创建用于 TokenReview 的 ClusterRole 和 ClusterRoleBinding。
   - 不要在 `extraEnv` 中设置 `DC_OWNER_DM_ACCOUNT`、`DC_OWNER_CD_ACCOUNT` 和 `DC_OWNER_POD_NAME`。如果由 Chart 创建共享服务账号，请将 `serviceAccount.name` 设为不同于专用服务账号的名称。Chart 会拒绝这些冲突配置。
   - 再次关闭普查时，请在升级命令中省略 `--skip-infrastructure`，以便撤销额外的权限。
@@ -632,7 +632,7 @@ dcctl bootstrap local devicechain
 - **更换设备硬件时，会先关闭旧设备的工作。** 在新设备接替之前，平台会关闭发给旧设备的命令和固件更新，并结束其连接。如果更换中途停止，任何有权修改设备的人都可以继续。
   - 历史记录会说明是全部工作均已关闭，还是由操作员确认了无法排除的情况。未强制执行控制保持的租户始终需要该确认。
   - 规则仍可能同时使用两台设备的读数。
-  - 更换需要 update-management。未安装它的实例无法更换设备。
+  - 更换需要 update-management 和写入者普查。默认安装已包含 update-management，但普查默认关闭。缺少其中任何一项，`replaceDevice` 都会被拒绝。请参见[如何开启普查](../guides/enforcing-control-holds.md#census)，它需要 Kubernetes 1.30 或更高版本。
   - GraphQL 架构新增 `DeviceReplaceResult.sessionsEnded`。`false` 表示平台无法确认旧设备的会话已结束。结果仍会包含新设备的一次性凭据。
 - **更换实体设备后重新下发命令。** 你可以在控制台的命令历史记录中或通过命令投递 API，将已结束的命令重新下发到当前在役的设备。新命令会关联原命令。如果结果未知，你必须确认原命令可能已经执行。
 - **当读数未指明物理设备时，规则命令仍然有效。** 由普通 MQTT 读数、设备组，或并非由任何读数开始的静默所触发的规则仍会发送命令：发给原设备；对于替换设备，仅当规则的触发时间比替换设备接管命令下发至少晚一分钟时才发送。对于静默，以开启该静默的读数的接收时间为准，而不是规则触发的时间。更换之后，旧设备以 QoS 2 发送的读数，或被你自己的消息代理滞留的读数，仍可能为新设备触发规则。

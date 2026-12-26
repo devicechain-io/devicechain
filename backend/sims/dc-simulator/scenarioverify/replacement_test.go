@@ -313,3 +313,85 @@ func TestReplacementInstantIsComparedAsAnInstant(t *testing.T) {
 		t.Fatal("a declared instant a second away passed")
 	}
 }
+
+// Ingress answers 202 to a disabled credential that keeps failing, and nothing is stored. After a
+// refusal that is no lack of evidence: the credential reads back disabled and the judge says so,
+// stored or not. An enabled credential whose probe was not stored still gives no verdict.
+func TestAProbeOfTheOriginalCredentialAfterARefusal(t *testing.T) {
+	wait := replacementProbeWait
+	replacementProbeWait = time.Millisecond
+	t.Cleanup(func() { replacementProbeWait = wait })
+	original, _ := sim.DeriveDeviceCredential(1, sim.HarborpulseReplacementDevice)
+	for name, c := range map[string]struct {
+		enabled, stored bool
+		readErr, red    string
+	}{
+		"disabled, not stored": {false, false, "", "disabled"},
+		"disabled, stored":     {false, true, "", "disabled"},
+		"enabled, not stored":  {true, false, "not yet stored: no verdict", ""},
+		"enabled, stored":      {true, true, "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := cleanDay()
+			fixture.cleanReplacementWithheld()
+			readings := fixture.s5.Replacement.Readings
+			probed := ""
+			ingress := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					Payload struct {
+						Entries []struct{ OccurredTime string }
+					}
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Payload.Entries) != 1 {
+					t.Errorf("probe body: %v %+v", err, body)
+				} else {
+					probed = body.Payload.Entries[0].OccurredTime
+				}
+				w.WriteHeader(http.StatusAccepted)
+			}))
+			t.Cleanup(ingress.Close)
+			r := s5ReaderServer(t, func(doc string, _ map[string]json.RawMessage) (any, int) {
+				page := func(rows ...any) any {
+					return map[string]any{"results": rows, "pagination": map[string]any{"totalRecords": len(rows)}}
+				}
+				switch {
+				case strings.Contains(doc, "devicesByToken("):
+					return map[string]any{"devicesByToken": []any{fixture.s5.Replacement.Device}}, 0
+				case strings.Contains(doc, "deviceReplacements("):
+					return map[string]any{"deviceReplacements": page()}, 0
+				case strings.Contains(doc, "deviceCredentialsByToken("):
+					cred := fixture.s5.Replacement.Credentials[original]
+					cred.Enabled = c.enabled
+					return map[string]any{"deviceCredentialsByToken": []any{cred}}, 0
+				case strings.Contains(doc, "measurementEvents("):
+					if !c.stored {
+						return map[string]any{"measurementEvents": page()}, 0
+					}
+					return map[string]any{"measurementEvents": page(map[string]any{"deviceToken": sim.HarborpulseReplacementDevice,
+						"occurredTime": probed, "name": sim.HarborpulseBatteryKey, "value": 3.14159})}, 0
+				}
+				t.Errorf("unexpected %s", doc)
+				return nil, http.StatusInternalServerError
+			})
+			r.seed, r.http, r.ingress = 1, ingress.Client(), ingress.URL
+			r.endpoints.DeviceMgmtGraphQL, r.events = r.endpoints.UpdateMgmtGraphQL, r.endpoints.UpdateMgmtGraphQL
+			o := fixture.observe()
+			o.S5.Replacement = ReplacementEvidence{}
+			err := readReplacement(t.Context(), r, &o)
+			if c.readErr != "" {
+				if err == nil || !strings.Contains(err.Error(), c.readErr) {
+					t.Fatalf("read = %v, want %q", err, c.readErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("no evidence: %v", err)
+			}
+			o.S5.Replacement.Readings = readings // the day's stream, which this server does not serve
+			err = replacementCredential(o)
+			if c.red == "" && err != nil || c.red != "" && (err == nil || !strings.Contains(err.Error(), c.red)) {
+				t.Fatalf("judged %v, want %q", err, c.red)
+			}
+		})
+	}
+}
