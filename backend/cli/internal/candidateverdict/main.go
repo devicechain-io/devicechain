@@ -30,7 +30,7 @@ var requiredPhases = strings.Fields(`
 	v117-refusal intent dr dr-automation harborpulse ota x509 decoder ha sharelink tokceil
 	deprecation-window migrations-pg16 migrations-pg17
 	interrupted-upgrade held-replay signed-carry automation-carry instance-storage-rewrite
-	provider-console claims-qualification
+	provider-console claims-qualification harborpulse-2
 `)
 
 // oldWriterPhases run a baseline device-management pod beside the upgraded ones. The crossing from v1.18

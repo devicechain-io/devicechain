@@ -129,7 +129,7 @@ func TestHarborPulseCandidateBudget(t *testing.T) {
 	rig := releaseSource(t, "hack/stamped-candidate-rig.sh")
 	timeout := releaseJobs(t, "release")["candidate-rigs"].Timeout
 	const allControls = "DC_HPRIG_CONTROLS=all"
-	const fullBudget = "${{ matrix.phase == 'harborpulse' && 360 || 150 }}"
+	const fullBudget = "${{ startsWith(matrix.phase, 'harborpulse') && 360 || 150 }}"
 	for _, tc := range []struct {
 		name, timeout, rig string
 		want               bool
@@ -137,10 +137,12 @@ func TestHarborPulseCandidateBudget(t *testing.T) {
 		{"full qualification", timeout, rig, true},
 		{"old timeout", "150", rig, false},
 		{"clean day only", timeout, strings.Replace(rig, allControls, "DC_HPRIG_CONTROLS=none", 1), false},
+		{"one half twice", timeout, strings.Replace(rig, "harborpulse 2/2", "harborpulse 1/2", 1), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := tc.timeout == fullBudget &&
-				strings.Contains(tc.rig, allControls+" DC_HPRIG_BATCH=4 bash hack/harborpulse-rig.sh all")
+				strings.Contains(tc.rig, "\n  harborpulse) harborpulse 1/2 ;;\n  harborpulse-2) harborpulse 2/2 ;;\n") &&
+				strings.Contains(tc.rig, `DC_HPRIG_PART="$1" `+allControls+" DC_HPRIG_BATCH=4 bash hack/harborpulse-rig.sh all")
 			if got != tc.want {
 				t.Fatalf("HarborPulse timeout or control plan: accepted=%t, want %t", got, tc.want)
 			}

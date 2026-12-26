@@ -128,7 +128,7 @@ roll, the deprecation window, and migration verify and replay on PG16 and PG17.
 [HarborPulse](harborpulse-rig.sh) runs 48 scenarios with all controls enabled,
 including the clean and witness runs. The default batch size of 12 gives four
 batches. The [stamped runner](stamped-candidate-rig.sh) sets `DC_HPRIG_BATCH=4`
-for 12 batches. The release job has a six-hour timeout.
+for 12 batches, half of them in each of two jobs. Each job has a six-hour timeout.
 
 Separate candidate fixtures run the interrupted upgrade and the continuity
 stages for held replay, signed evidence and automation carry. Each receipt
