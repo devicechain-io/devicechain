@@ -289,12 +289,14 @@ func (api *Api) PruneReplayJobs(ctx context.Context, now time.Time) (int64, erro
 			Limit(replayJobPruneBatch).Pluck("id", &ids).Error; err != nil || len(ids) == 0 {
 			return err
 		}
-		if err := tx.Where("job_id IN ?", ids).Delete(&ReplayItem{}).Error; err != nil {
-			return err
-		}
-		res := tx.Where("id IN ?", ids).Delete(&ReplayJob{})
-		removed = res.RowsAffected
-		return res.Error
+		return rdb.ForEachKeyBatch(ids, func(batch []string) error {
+			if err := tx.Where("job_id IN ?", batch).Delete(&ReplayItem{}).Error; err != nil {
+				return err
+			}
+			res := tx.Where("id IN ?", batch).Delete(&ReplayJob{})
+			removed += res.RowsAffected
+			return res.Error
+		})
 	})
 	return removed, err
 }
