@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,8 +20,9 @@ import (
 	"gorm.io/gorm"
 )
 
-// THE CEREMONY, once. Every area that keeps a proposal ledger records what an agent asks in the same
-// steps, after the policy's answer. The area adds only what its action IS and how it is built.
+// THE CEREMONY, once. Every area that keeps a proposal ledger runs the same steps: record what an
+// agent asks after the policy's answer, and let people approve or reject exactly that. The area
+// adds only what its action IS: how it is built, and how it is carried out (Execute).
 
 // Row is an area's ledger row: a pointer to a model embedding Record.
 type Row[T any] interface {
@@ -41,10 +43,11 @@ type Book[T any, P Row[T]] struct {
 	Scope string
 }
 
-// Bounds of the text an agent sends.
+// Bounds of the text an agent or an approver sends.
 const (
-	MaxRequestId = 128
-	MaxRationale = 2048
+	MaxRequestId  = 128
+	MaxRationale  = 2048
+	MaxRejectNote = 512
 )
 
 // Outcome statuses of a proposal request.
@@ -53,6 +56,17 @@ const (
 	StatusPending  = "PENDING_APPROVAL"
 	StatusRefused  = "REFUSED"
 	StatusExisting = "EXISTING"
+)
+
+// The refusals of a person's decision.
+var (
+	ErrExpired        = Refusal(CodeExpired, "the proposal has expired", false)
+	ErrDigestMismatch = Refusal(CodeDigestMismatch,
+		"the digest does not match the proposal: what you were shown is not what is stored; reload it and review it again", false)
+	ErrNotAnApprover = Refusal(CodeNotAnApprover,
+		"you are not an approver of this proposal: approvers hold an approver role in the agent policy, the write the action needs, and an active second factor", true)
+	ErrSelfApproval = Refusal(CodeSelfApproval,
+		"the person an agent acted for cannot approve its proposal here: it needs another person", true)
 )
 
 // Ask is an agent's request, already normalized by its area.
@@ -298,10 +312,236 @@ func (b Book[T, P]) ByToken(ctx context.Context, token string, viewer *Proposer)
 	return found, err
 }
 
+// Pending reads a proposal for a person's decision: still PROPOSED and inside its expiry.
+func (b Book[T, P]) Pending(ctx context.Context, token string, now time.Time) (*T, error) {
+	p, err := b.ByToken(ctx, token, nil)
+	if err != nil {
+		return nil, err
+	}
+	rec := P(p).Ledger()
+	if rec.State != string(StateProposed) {
+		return nil, ErrNotPending
+	}
+	if !rec.ExpiresAt.After(now) {
+		return nil, ErrExpired
+	}
+	return p, nil
+}
+
+// ExecutionQuestion is what user-management is asked about r with these approvers.
+func (r *Record) ExecutionQuestion(principals []string, sessions []ApproverSession) ExecutionRequest {
+	req := ExecutionRequest{ProposalToken: r.Token, Kind: Kind(r.Kind), Impact: r.Impact, TargetCount: r.TargetCount,
+		ProposerPrincipal: r.ProposerSub, ProposerClient: r.ProposerClient, Approvers: principals, ApproverSessions: sessions}
+	if r.ProposerSid != nil {
+		req.ProposerSid = *r.ProposerSid
+	}
+	return req
+}
+
+// RefusedByPolicy is a decision that ends the proposal, with the reasons to store.
+type RefusedByPolicy struct{ Reasons []string }
+
+func (e *RefusedByPolicy) Error() string { return "the agent policy refuses the proposal" }
+
+func refusedByPolicy(dec ExecutionDecision) error {
+	if dec.Verdict == VerdictApprove {
+		return nil
+	}
+	reasons := PersistedReasons(dec.Reasons)
+	if dec.Verdict == VerdictAuto {
+		reasons = append(reasons, ReasonAutoNotAvailable)
+	}
+	return &RefusedByPolicy{Reasons: reasons}
+}
+
+func (r *Record) checkApprover(dec ExecutionDecision, approver Approver, now time.Time) error {
+	if !slices.Contains(dec.ValidApprovers, approver.Principal) {
+		return ErrNotAnApprover
+	}
+	if err := CheckStepUp(approver, dec.StepUp, now); err != nil {
+		return err
+	}
+	if approver.Principal == r.ProposerSub && (!dec.AllowSelfConfirm || dec.RequiredApprovals > 1) {
+		return ErrSelfApproval
+	}
+	return nil
+}
+
+// CheckFinal judges the decision asked again as the last act before the effect commits. It only
+// reads memory, so it may follow a commit-point decision (CommitPoint). required is what the
+// approvals were counted against; a policy that now asks for another number is a concurrent change.
+func (r *Record) CheckFinal(dec ExecutionDecision, approver Approver, approvals []Approval, required int, now time.Time) error {
+	if err := refusedByPolicy(dec); err != nil {
+		return err
+	}
+	if err := r.checkApprover(dec, approver, now); err != nil {
+		return err
+	}
+	if dec.RequiredApprovals < 1 || dec.RequiredApprovals != required ||
+		Tally(approvals, dec.ValidApprovers, r.ProposerSub, dec.RequiredApprovals, dec.AllowSelfConfirm, dec.StepUp, now) < dec.RequiredApprovals {
+		return ErrConcurrentApproval
+	}
+	if !r.ExpiresAt.After(now) {
+		return ErrExpired
+	}
+	return nil
+}
+
+// ExecutedSet is what the transition to EXECUTED writes, consuming the final approval.
+func (r *Record) ExecutedSet(approver Approver, approvals []Approval, required int, resultRef string, now time.Time) (map[string]any, error) {
+	raw, err := json.Marshal(approvals)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"decided_at": now, "decided_by": approver.Principal, "executed_at": now, "result_ref": resultRef,
+		"approvals": datatypes.JSON(raw), "revision": r.Revision + 1, "required_approvals": required}, nil
+}
+
+// Execute carries out p under its final approval. It must ask the decision again (CheckFinal) and
+// consume the proposal in the transaction that commits the effect. willRetry says the caller
+// decides again on ErrNotPending, so that attempt did not end the proposal.
+type Execute[T any] func(ctx context.Context, p *T, approvals []Approval, required int, willRetry bool) (*T, error)
+
+// Approve records approver's approval of the proposal token, bound to digest.
+//
+// The order is the contract:
+//
+//  1. the proposal must still be PROPOSED, inside its expiry, and its stored digest must equal the
+//     one the approver was shown;
+//  2. collect previous approvers with their stored sign-ins and the caller with their current sign-in;
+//  3. user-management is asked, under the APPROVER'S own token and with no cache, whether the
+//     proposal may still go ahead: the original client, the proposer's standing and every counted
+//     approver's standing, under the current policy. A refusal ends the proposal as REFUSED;
+//  4. an approver whose fresh approval from the SAME sign-in is stored is answered unchanged;
+//     otherwise their entry is replaced after the checks. The approver must be valid, with a second
+//     factor fresh by the policy's measure, and may be the proposer only when the policy allows
+//     self-confirmation of a single-approval proposal;
+//  5. the final approval executes with the decision asked again; earlier approvals are recorded
+//     with a compare-and-set on the row's revision.
+func (b Book[T, P]) Approve(ctx context.Context, approver Approver, token, digest string, execute Execute[T]) (*T, error) {
+	for attempt := 0; ; attempt++ {
+		p, err := b.approveOnce(ctx, approver, token, digest, execute, attempt == 0)
+		if !errors.Is(err, errLandedFirst) {
+			return p, err
+		}
+		if attempt > 0 {
+			return nil, ErrConcurrentApproval
+		}
+		// Another decision landed first: decide again on what is there now.
+	}
+}
+
+var errLandedFirst = errors.New("another decision landed first")
+
+func landedFirst(err error) error {
+	if errors.Is(err, ErrNotPending) {
+		return errLandedFirst
+	}
+	return err
+}
+
+func (b Book[T, P]) approveOnce(ctx context.Context, approver Approver, token, digest string, execute Execute[T], willRetry bool) (*T, error) {
+	p, err := b.Pending(ctx, token, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	rec := P(p).Ledger()
+	if !DigestEqual(rec.Digest, digest) {
+		return nil, ErrDigestMismatch
+	}
+	approvals, err := ParseApprovals(rec.Approvals)
+	if err != nil {
+		return nil, err
+	}
+	sessions := slices.DeleteFunc(ApproverSessions(approvals), func(s ApproverSession) bool { return s.Principal == approver.Principal })
+	if approver.Sid != "" {
+		sessions = append(sessions, ApproverSession{Principal: approver.Principal, Sid: approver.Sid})
+	}
+	principals := Principals(approvals)
+	if !slices.Contains(principals, approver.Principal) {
+		principals = append(principals, approver.Principal)
+	}
+	if b.Decider == nil {
+		return nil, ErrPolicyUnavailable
+	}
+	dec, err := b.Decider.Execution(ctx, rec.ExecutionQuestion(principals, sessions))
+	// The decision is a remote call, so the window and step-up are judged when the approval is
+	// written, not when the request arrived.
+	now := time.Now().UTC()
+	if !rec.ExpiresAt.After(now) {
+		return nil, ErrExpired
+	}
+	if err != nil {
+		return nil, DecisionError(err)
+	}
+	var refused *RefusedByPolicy
+	if errors.As(refusedByPolicy(dec), &refused) {
+		return b.End(ctx, rec.Token, StateRefused, approver.Principal, nil, refused.Reasons, now)
+	}
+	if !slices.Contains(dec.ValidApprovers, approver.Principal) {
+		return nil, ErrNotAnApprover
+	}
+	for _, a := range approvals {
+		if a.Sub == approver.Principal && auth.SameSession(auth.SessionID(a.Sid), auth.SessionID(approver.Sid)) && auth.StepUpFreshAt(a.Amr, a.MfaTime, dec.StepUp, now) {
+			// Nothing to write; answer what is stored NOW, not the row read before the remote
+			// decision, which a concurrent decision may have moved on.
+			return b.ByToken(ctx, rec.Token, nil)
+		}
+	}
+	if err := rec.checkApprover(dec, approver, now); err != nil {
+		return nil, err
+	}
+	next := slices.DeleteFunc(slices.Clone(approvals), func(a Approval) bool { return a.Sub == approver.Principal })
+	next = append(next, Approval{Sub: approver.Principal, Sid: approver.Sid, Amr: approver.Amr, MfaTime: approver.MfaTime, At: now})
+	final := Tally(next, dec.ValidApprovers, rec.ProposerSub, dec.RequiredApprovals, dec.AllowSelfConfirm, dec.StepUp, now) >= dec.RequiredApprovals
+	if final {
+		done, err := execute(ctx, p, next, dec.RequiredApprovals, willRetry)
+		return done, landedFirst(err)
+	}
+	if err := RecordApproval(b.DB(ctx), new(T), rec.Token, rec.Revision, next, dec.RequiredApprovals, now); err != nil {
+		return nil, landedFirst(err)
+	}
+	return b.ByToken(ctx, rec.Token, nil)
+}
+
 // DecisionError keeps a refusal of the caller's own standing and hides every other failure to decide.
 func DecisionError(err error) error {
 	if errors.Is(err, auth.ErrForbidden) {
 		return err
 	}
 	return ErrPolicyUnavailable
+}
+
+// Reject ends the proposal token as REJECTED by person, with an optional note. A rejection only
+// stops something, so it needs no step-up and no policy read.
+func (b Book[T, P]) Reject(ctx context.Context, person Approver, token string, note *string) (*T, error) {
+	if err := checkText("note", note, MaxRejectNote); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	p, err := b.Pending(ctx, token, now)
+	if err != nil {
+		return nil, err
+	}
+	return b.End(ctx, P(p).Ledger().Token, StateRejected, person.Principal, note, nil, now)
+}
+
+// End moves a PROPOSED proposal to a terminal state through the one conditional transition, and
+// returns it.
+func (b Book[T, P]) End(ctx context.Context, token string, to State, by string, note *string, reasons []string, now time.Time) (*T, error) {
+	set := map[string]any{"decided_at": now, "decided_by": by}
+	if note != nil {
+		set["note"] = *note
+	}
+	if reasons != nil {
+		raw, err := json.Marshal(PersistedReasons(reasons))
+		if err != nil {
+			return nil, err
+		}
+		set["reasons"] = datatypes.JSON(raw)
+	}
+	if err := Transition(b.DB(ctx), new(T), token, StateProposed, to, now, set); err != nil {
+		return nil, err
+	}
+	return b.ByToken(ctx, token, nil)
 }
