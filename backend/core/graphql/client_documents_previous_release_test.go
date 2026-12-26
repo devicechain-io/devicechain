@@ -59,6 +59,12 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/update-management/graphql.ts#CreateUpdateRollout": {
+		Probe:          "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol:         "createRollout",
+		Why:            rolloutInputSkew,
+		OnlyInputField: "UpdateRolloutCohortInput.groupToken",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceReplacementOperation": {
 		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
 		Symbol: "getDeviceReplacementOperation",
@@ -236,6 +242,8 @@ func undefinedInputFields(fields string) []string {
 }
 
 const otaAssignSkew = "The console's only caller (routes/bulk-changes/StartChange.tsx) builds config.set requests and never sends otaAssign, so its request also works on older device-management pods. The document shares the request input type the new field was added to, which is all the gate sees."
+
+const rolloutInputSkew = "A rollout request without the new input fields also works on older update-management pods. One that carries them is refused there as a whole, so no rollout is created without what it asked for."
 
 const esimFilterSkew = "The shipped caller builds criteria without the new eSIM filters, so its request also works on older device-management pods."
 

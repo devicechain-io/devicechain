@@ -12,7 +12,7 @@ the device proves it is running the new version.
 :::note Status
 **Available today:** the artifact catalogue with a verified streaming upload, assignment to one
 device at a time, [rollouts](#rollouts) that assign an artifact to a device group a capped number of
-devices at a time with pause, resume, abort and a failure threshold, a resumable download through a
+devices at a time, [in stages](#stages) if you want, with pause, resume, abort and a failure limit, a resumable download through a
 short-lived grant, and tracking of each attempt with deadlines. The console has screens for artifacts,
 signers and rollouts, and an Updates tab on each device for assigning and following an update; see
 [Updates](/user-guide/updates) in the user guide. A small reference device in the repository follows the
@@ -20,9 +20,7 @@ whole device side of the protocol; see [Building an Updatable Device](../guides/
 The update path was validated against that reference device, not against production hardware; see
 [What has been validated](#validated).
 
-**Limits:** rollouts have no schedules or maintenance windows. Staged rollouts, with a manual approval
-between stages, are opt-in: an operator turns them on with
-`infrastructure.updateManagement.rolloutSafety` in the instance configuration. Managed updates are
+**Limits:** rollouts have no schedules or maintenance windows. Managed updates are
 **MQTT-only**: only a device connected over MQTT can receive one, because assignments travel on its MQTT
 channel. Devices that speak only HTTP cannot. [LwM2M](./lwm2m.md) devices are not updated by the platform at all;
 they are updated with ordinary commands. [Sparkplug](./sparkplug.md) defines no firmware update, so a Sparkplug
@@ -216,6 +214,29 @@ under `maxInFlight` and counts as a failure, because it may have installed the u
 When the number of failed and unknown devices reaches `failureThreshold`, the rollout pauses itself
 with the reason `FAILURE_THRESHOLD`. It also pauses with `ARTIFACT_NOT_ASSIGNABLE` if the artifact is
 retired, or loses the signature this instance requires, while it runs.
+
+### In stages {#stages}
+
+A rollout can move through **cohorts** instead of treating the group as one: a few canary devices first,
+then a growing share, then everything. Define them as `cohorts` in `createUpdateRollout` when you
+create the rollout. A cohort is one of three things:
+
+- `deviceTokens`, a list of canary devices, each a member of the rollout's group.
+- `groupToken`, a second group whose devices are the canaries. Its published version is read once, when you create the
+  rollout, and every device in it must be a member of the rollout's group.
+- `percentage`, a share of the whole group that counts the cohorts before it. `10` then `50` updates the
+  first tenth, then the next four tenths.
+
+Canary cohorts come first, percentages increase, and the last cohort is `100`. A plan has at most 20 cohorts.
+
+The next cohort starts once every device in the current one has finished without a failure (a skipped
+or cancelled device does not hold it back). With `manualPromotion` the rollout then pauses and waits for
+a person to call `promoteUpdateRollout`. A failed or unknown device stops the cohort with the reason
+`COHORT_FAILED`; moving on anyway is an explicit decision (`overrideFailure`).
+
+`failureRate` is a second automatic stop. It pauses the rollout when more than `percentage` percent of the
+results in the last `windowSeconds` are failures or unknown, once there are at least `minimumSamples` of them.
+`resumeHaltedUpdateRollout` overrides that one stop.
 
 `updateRollout(token)` and `updateRollouts(criteria)` return each rollout with its `progress` (counts of
 pending, in-flight, succeeded, failed, unknown, cancelled and skipped devices), and
