@@ -34,7 +34,7 @@ const (
 func TestAgentProcess(t *testing.T) {
 	store := os.Getenv(killStoreEnv)
 	if store == "" {
-		t.Skip("started by the tests that kill it")
+		return // an ordinary run; the tests below start this process and fail without it
 	}
 	a := newAgent(t, cmdConfigNoListener(os.Getenv(killCloudEnv), store), func(a *Agent) {
 		a.cmdAckWaitOverride = 3 * time.Second // as cmdRig's agents, which take over the store
