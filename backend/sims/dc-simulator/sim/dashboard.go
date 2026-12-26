@@ -31,6 +31,7 @@ type dashboardDefinition struct {
 	Slots         map[string]dashboardSlot `json:"slots,omitempty"`
 	TimeRange     *dashboardTimeRange      `json:"timeRange,omitempty"`
 	States        []dashboardState         `json:"states,omitempty"`
+	Broadcast     *dashboardBroadcast      `json:"broadcast,omitempty"`
 }
 
 // dashboardState mirrors DashboardState: a page inside the board, opened for the device a widget
@@ -40,6 +41,27 @@ type dashboardState struct {
 	Name       string            `json:"name"`
 	DeviceSlot string            `json:"deviceSlot"`
 	Widgets    []dashboardWidget `json:"widgets"`
+}
+
+// dashboardBroadcast mirrors BroadcastShow: scenes a wall screen plays in turn, and the alarms
+// it turns to.
+type dashboardBroadcast struct {
+	Site   string                  `json:"site"`
+	Alarm  dashboardBroadcastAlarm `json:"alarm"`
+	Scenes []dashboardScene        `json:"scenes"`
+}
+
+type dashboardBroadcastAlarm struct {
+	MinimumSeverity string `json:"minimumSeverity"`
+	HoldSeconds     int    `json:"holdSeconds"`
+}
+
+type dashboardScene struct {
+	Title           string   `json:"title"`
+	Caption         string   `json:"caption"`
+	WidgetIds       []string `json:"widgetIds"`
+	DurationSeconds int      `json:"durationSeconds"`
+	Transition      string   `json:"transition"`
 }
 
 // dashboardTimeRange mirrors BoardTimeRange: the span (seconds) the board's time-aware widgets
