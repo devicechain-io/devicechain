@@ -20,7 +20,7 @@ whole device side of the protocol; see [Building an Updatable Device](../guides/
 The update path was validated against that reference device, not against production hardware; see
 [What has been validated](#validated).
 
-**Limits:** rollouts have no schedules or maintenance windows. Managed updates are
+**Limits:** rollouts have no maintenance windows. Managed updates are
 **MQTT-only**: only a device connected over MQTT can receive one, because assignments travel on its MQTT
 channel. Devices that speak only HTTP cannot. [LwM2M](./lwm2m.md) devices are not updated by the platform at all;
 they are updated with ordinary commands. [Sparkplug](./sparkplug.md) defines no firmware update, so a Sparkplug
@@ -248,8 +248,13 @@ and abort is recorded in the [audit journal](../user-guide/audit.md) under the p
 
 Rollouts keep running across restarts and with several replicas of the service: each replica advances
 the running rollouts every few seconds, and a rollout is advanced by one replica at a time, so the cap
-holds however many replicas there are. Schedules and maintenance windows for rollouts are not
-available yet.
+holds however many replicas there are. Maintenance windows for rollouts are not available yet.
+
+### A start time {#rollout-windows}
+
+A rollout can carry a time before which it tells no device to update (`startAt`). Set it when you create the rollout and
+start it as usual: a started rollout waits by itself, and `waitingUntil` says until when. The time is fixed once the rollout
+is created. The group is frozen when you start the rollout, not at the start time.
 
 ## How an attempt progresses {#states}
 
