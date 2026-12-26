@@ -38,6 +38,8 @@ var (
 	viewBridge string
 	//go:embed views/telemetry-chart.js
 	telemetryChartScript string
+	//go:embed views/device-status.js
+	deviceStatusScript string
 )
 
 // View is one served view.
@@ -57,6 +59,12 @@ var platformViews = []View{
 		Description: "Preview. Draws the result of aggregate_measurements as a chart.",
 		Tools:       []string{"aggregate_measurements"},
 		HTML:        viewDocument("Telemetry chart", telemetryChartScript),
+	},
+	{
+		Name: "device-status", Title: "Device status",
+		Description: "Preview. Draws the result of get_device_status as a card.",
+		Tools:       []string{"get_device_status"},
+		HTML:        viewDocument("Device status", deviceStatusScript),
 	},
 }
 

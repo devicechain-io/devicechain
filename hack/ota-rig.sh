@@ -327,7 +327,7 @@ cmd_up() {
     *) fail "DC_OTA_RIG_BOOTSTRAP_MODE must be profile-default or enable-area, got '$bootstrap_mode'" ;;
   esac
   # --no-escrow: this instance exists to be torn down.
-  "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster"     --host "$host" "${image_args[@]}" --version "$tag" ${area_args[@]+"${area_args[@]}"} 2>&1 | redact
+  "$dcctl" bootstrap local "$instance" --yes --no-escrow --values "$(winpath "$repo_root/hack/lib/rig-small-node-values.yaml")" --cluster "$cluster"     --host "$host" "${image_args[@]}" --version "$tag" ${area_args[@]+"${area_args[@]}"} 2>&1 | redact
   say "UP COMPLETE: run 'hack/ota-rig.sh run'"
 }
 
@@ -1230,6 +1230,14 @@ OVERLAP_JQ="$RFC3339_JQ"'
 # overlap_problems <targets-json> prints one line per problem; none means the updates were serial.
 overlap_problems() { jq -r "$OVERLAP_JQ | .[]" <<<"$1"; }
 
+# image_tag <image>: its tag. A released dcctl pins each image as <name>:<tag>@sha256:<digest>, so the
+# reference does not end in the tag.
+image_tag() {
+  local i="${1%%@*}"
+  i="${i##*/}"
+  [[ "$i" != *:* ]] || printf '%s' "${i##*:}"
+}
+
 # offline_controls proves, with no cluster, that the overlap check can fail, and fails for the
 # right reason, before its green answer on the real rollout is believed.
 offline_controls() {
@@ -2050,8 +2058,8 @@ cmd_run() {
   note "update-management image: $image"
   [[ -f "$state_dir/image-tag" ]] || fail "$state_dir/image-tag is missing: this instance was not brought up by this rig's 'up'"
   want_tag="$(tr -d '\r\n' <"$state_dir/image-tag")"
-  [[ "${image##*:}" == "$want_tag" ]] ||
-    fail "update-management runs tag '${image##*:}', but 'up' built '$want_tag': this is not the build under test"
+  [[ "$(image_tag "$image")" == "$want_tag" ]] ||
+    fail "update-management runs tag '$(image_tag "$image")', but 'up' built '$want_tag': this is not the build under test"
   offline_controls
   discover
   step1_download_base

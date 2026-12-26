@@ -5849,8 +5849,16 @@ bulkroll_finish() {
   pods="$(bulkroll_pods)"
   if [[ "$br_mode" == check-v2 ]]; then
     # The copy was retired before the pause (bulkroll_retire), so the old side has written already.
+    # dcctl may roll the writer once more at its end, so a candidate pod can still be leaving. Wait for
+    # that one only: a pod of another release fails at once.
+    deadline=$((SECONDS + 180))
+    until bulkroll_topology candidate "$br_uid" "$br_image" <<<"$pods"; do
+      jq -e --arg ref "$br_new_ref" 'all(.[]; .image==$ref)' <<<"$pods" >/dev/null || fail "BULKROLL old pod remains: $pods"
+      ((SECONDS < deadline)) || fail "BULKROLL the candidate writer did not settle: $pods"
+      sleep 2
+      pods="$(bulkroll_pods)"
+    done
     printf '%s\n' "$pods" >"$bc_dir/candidate-pods.json"
-    bulkroll_topology candidate "$br_uid" "$br_image" <<<"$pods" || fail "BULKROLL old pod remains"
     [[ -s "$bc_dir/stopped.json" ]] || fail "BULKROLL never saw the instance without a device-management pod"
     br_release="$(<"$bc_dir/stopped.json")"
   else
@@ -6052,6 +6060,19 @@ selftest_bulkroll() (
     bulkroll_finish >/dev/null
     [[ "$sequence" == " first dispatched reports closed https://ingress/api/device-management/graphql final" ]] ||
       fail "bulkroll candidate order: $sequence"
+    # A candidate pod that is still leaving is waited for. PLANTED: a bridge pod is not.
+    (
+      sleep() { : >"$bc_dir/slept"; }
+      bulkroll_pods() {
+        if [[ -e "$bc_dir/slept" ]]; then echo "[$new]"; else jq -c '[., (.name="leaving"|.uid="d"|.ready=false)]' <<<"$new"; fi
+      }
+      sequence="" && bulkroll_finish >/dev/null
+      [[ -e "$bc_dir/slept" ]] || fail "bulkroll judged a candidate pod that was still leaving"
+      rm "$bc_dir/slept"
+      bulkroll_pods() { echo "[$new,$writer]"; }
+      if (bulkroll_finish) >/dev/null 2>&1; then fail "bulkroll accepted a bridge pod after the upgrade"; fi
+      [[ ! -e "$bc_dir/slept" ]] || fail "bulkroll waited for a bridge pod"
+    )
     # PLANTED: the instance was never seen without a writer.
     if (rm "$bc_dir/stopped.json"; bulkroll_finish) >/dev/null 2>&1; then
       fail "bulkroll accepted an upgrade that never stopped the writer"

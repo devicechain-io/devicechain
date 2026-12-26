@@ -39,6 +39,8 @@ var toolAuthorities = map[string][]coreauth.Authority{
 	// device-state/graphql/queries.go — DeviceStatesByDeviceToken, LatestMeasurements
 	"get_device_state":        {coreauth.StateRead},
 	"get_latest_measurements": {coreauth.StateRead},
+	// Composes get_device, get_device_state, get_latest_measurements and list_alarms.
+	"get_device_status": {coreauth.DeviceRead, coreauth.StateRead, coreauth.AlarmRead},
 	// device-management: DevicesByToken + DeviceCommandVocabulary
 	// (queries_command_enqueue.go), both device:read.
 	"get_device_capabilities": {coreauth.DeviceRead},
