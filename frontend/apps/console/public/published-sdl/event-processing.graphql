@@ -867,8 +867,12 @@ type RuleHealth {
     """
     # The edge of the most recent fire ("raised"/"resolved"), or null if never fired.
     lastSignal: String
-    """Why the rule does not compile when status is COMPILE_ERROR; null otherwise."""
-    # A human-readable diagnostic when status is COMPILE_ERROR, else null.
+    """
+    Why the rule does not compile when status is COMPILE_ERROR, and that when and how often the
+    rule fired is withheld when it is; null otherwise. It is withheld from a caller without
+    location:read when the rule reads a position or does not compile.
+    """
+    # A human-readable diagnostic when status is COMPILE_ERROR, or that the firing fields are withheld; else null.
     message: String
     """
     When the rule's firing history was removed, as an RFC 3339 timestamp; null if it never was.
