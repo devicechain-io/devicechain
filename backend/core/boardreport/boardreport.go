@@ -16,7 +16,8 @@
 // nothing. A Refusal means the owner may not be read for, and says why.
 //
 // Off unless the operator names tenants (TenantsEnv). Off, user-management has no such routes. On,
-// each operation refuses a tenant that is not named.
+// recording a permission and asking for a token are refused for a tenant that is not named, and
+// revoking works for every tenant: taking a right away never depends on the feature being on.
 //
 // Pattern-exempt: a wire contract between two services, not a general helper.
 package boardreport
@@ -62,8 +63,8 @@ type Refusal string
 
 const (
 	// RefusalNotEnabled: the operator has not turned board reports on for this tenant. Nothing was
-	// read or changed. A permission made earlier stays as it was, and works again only if the
-	// tenant is named again.
+	// read or changed. A permission made earlier stays as it was: it can be revoked, and works
+	// again only if the tenant is named again.
 	RefusalNotEnabled Refusal = "NOT_ENABLED"
 	// RefusalCaller: the presented token is not a person's own signed-in session in this tenant
 	// (a service account, an agent, an operator acting in the tenant, or an ended sign-in).
@@ -118,11 +119,9 @@ type Token struct {
 	Refusal   Refusal   `json:"refusal,omitempty"`
 }
 
-// Revoked answers a revocation. Revoking twice, or an unknown permission, is not an error. The
-// only Refusal is RefusalNotEnabled.
+// Revoked answers a revocation. Revoking twice, or an unknown permission, is not an error.
 type Revoked struct {
-	Revoked bool    `json:"revoked"`
-	Refusal Refusal `json:"refusal,omitempty"`
+	Revoked bool `json:"revoked"`
 }
 
 // Admits is the caller rule of all three operations: a service token of the

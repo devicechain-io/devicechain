@@ -36,7 +36,7 @@ func registerBoardReportHandlers(configured string, reports reportPermissions) e
 		return nil
 	}
 	serveBoardReport(tenants, boardreport.CreatePath, boardreport.CreateDocument, "permission", boardreport.CreateInput.Valid,
-		boardreport.Permission{Refusal: boardreport.RefusalNotEnabled},
+		&boardreport.Permission{Refusal: boardreport.RefusalNotEnabled},
 		func(ctx context.Context, tenant string, in boardreport.CreateInput) (boardreport.Permission, error) {
 			validator := Microservice.Readiness.Validator()
 			if validator == nil {
@@ -50,12 +50,13 @@ func registerBoardReportHandlers(configured string, reports reportPermissions) e
 			return reports.CreateReportPermission(ctx, tenant, owner)
 		})
 	serveBoardReport(tenants, boardreport.TokenPath, boardreport.TokenDocument, "token", boardreport.PermissionInput.Valid,
-		boardreport.Token{Refusal: boardreport.RefusalNotEnabled},
+		&boardreport.Token{Refusal: boardreport.RefusalNotEnabled},
 		func(ctx context.Context, tenant string, in boardreport.PermissionInput) (boardreport.Token, error) {
 			return reports.IssueReportToken(ctx, tenant, in.ID)
 		})
+	// Taking a right away never depends on the feature being on for the tenant.
 	serveBoardReport(tenants, boardreport.RevokePath, boardreport.RevokeDocument, "revoked", boardreport.PermissionInput.Valid,
-		boardreport.Revoked{Refusal: boardreport.RefusalNotEnabled},
+		nil,
 		func(ctx context.Context, tenant string, in boardreport.PermissionInput) (boardreport.Revoked, error) {
 			return reports.RevokeReportPermission(ctx, tenant, in.ID)
 		})
@@ -64,8 +65,8 @@ func registerBoardReportHandlers(configured string, reports reportPermissions) e
 }
 
 // serveBoardReport registers one operation. A tenant that is not in tenants gets notEnabled, before
-// the presented owner token or any record is looked at.
-func serveBoardReport[T any, R any](tenants map[string]bool, path, document, result string, valid func(T) bool, notEnabled R,
+// the presented owner token or any record is looked at. A nil notEnabled serves every tenant.
+func serveBoardReport[T any, R any](tenants map[string]bool, path, document, result string, valid func(T) bool, notEnabled *R,
 	execute func(context.Context, string, T) (R, error)) {
 	var handler http.Handler = sharelink.PeerFor(sharelink.ServiceValidator(Microservice.Readiness), boardreport.Admits, document, result, valid,
 		func(ctx context.Context, in T) (R, error) {
@@ -74,8 +75,8 @@ func serveBoardReport[T any, R any](tenants map[string]bool, path, document, res
 				var none R
 				return none, core.ErrNoTenant
 			}
-			if !tenants[tenant] {
-				return notEnabled, nil
+			if notEnabled != nil && !tenants[tenant] {
+				return *notEnabled, nil
 			}
 			return execute(ctx, tenant, in)
 		})

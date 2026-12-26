@@ -130,8 +130,8 @@ func TestBoardReportsAreOffUnlessTenantsAreNamed(t *testing.T) {
 	require.ErrorContains(t, registerBoardReportHandlers("tenant-a;tenant-b", &recordedReports{}), boardreport.TenantsEnv)
 }
 
-// Every operation refuses a tenant the operator did not name, before anything is read, and serves
-// one that is named.
+// Create and token refuse a tenant the operator did not name, before anything is read, and serve
+// one that is named. Revoke serves both.
 func TestBoardReportsAnswerOnlyTheNamedTenants(t *testing.T) {
 	f := newBoardReportFixture(t, "tenant-b, tenant-a")
 	id := uuid.NewString()
@@ -139,7 +139,7 @@ func TestBoardReportsAnswerOnlyTheNamedTenants(t *testing.T) {
 	want := map[string]struct{ refused, served, call string }{
 		boardreport.CreatePath: {`{"data":{"permission":{"refusal":"NOT_ENABLED"}}}`, `{"data":{"permission":{"id":"made"}}}`, "create tenant-a ana@example.com"},
 		boardreport.TokenPath:  {`{"data":{"token":{"refusal":"NOT_ENABLED"}}}`, `{"data":{"token":{"token":"issued"}}}`, "token tenant-a " + id},
-		boardreport.RevokePath: {`{"data":{"revoked":{"revoked":false,"refusal":"NOT_ENABLED"}}}`, `{"data":{"revoked":{"revoked":true}}}`, "revoke tenant-a " + id},
+		boardreport.RevokePath: {"", `{"data":{"revoked":{"revoked":true}}}`, "revoke tenant-a " + id},
 	}
 	for path, body := range f.calls(t, id) {
 		t.Run(path, func(t *testing.T) {
@@ -147,6 +147,12 @@ func TestBoardReportsAnswerOnlyTheNamedTenants(t *testing.T) {
 			for _, unnamed := range []string{"tenant-c", "Tenant-A", "tenant"} {
 				w := f.post(internalAuthMux(), path, caller, unnamed, body)
 				require.Equal(t, http.StatusOK, w.Code)
+				if path == boardreport.RevokePath {
+					require.JSONEq(t, want[path].served, w.Body.String())
+					require.Equal(t, []string{"revoke " + unnamed + " " + id}, f.reports.calls)
+					f.reports.calls = nil
+					continue
+				}
 				require.JSONEq(t, want[path].refused, w.Body.String())
 			}
 			require.Empty(t, f.reports.calls)
