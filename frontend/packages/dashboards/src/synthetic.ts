@@ -13,7 +13,7 @@
 
 import { alarmOverlaps, commandInRange } from './event-window';
 import type { HistoryWindow } from './history';
-import type { MemberRef, MemberSeed, MemberSeedPlan, MemberSink, PresenceSink } from './members';
+import type { MemberRef, MemberRoster, MemberSeed, MemberSeedPlan, MemberSink, PresenceSink } from './members';
 import type { MeasurementBucket } from './queries';
 import type {
   AlarmStreamSink,
@@ -437,8 +437,13 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
   // (a minimum and maximum inside [min, max]).
   async bucketMeasurements(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]> {
     const names = datasource.measurements.length > 0 ? datasource.measurements : [DEFAULT_NAME];
+    // A preview fleet's devices are out of phase with each other, as in subscribeMembers, and draw
+    // three waves over the window: at the live pace every bucket would average to the same value.
+    const member = datasource.kind === 'device' && datasource.deviceToken.startsWith('synthetic-') ? datasource.deviceToken : undefined;
+    const seriesOf = (name: string) => (member ? `${member}/${name}` : name);
     const from = Date.parse(window.startTime);
     const to = Date.parse(window.endTime);
+    const pace = member ? (3 * this.periodMs) / Math.max(1, to - from) : 1;
     // A window asked in buckets narrower than itself (a history table, a trend) gets one bucket per
     // interval, aligned on the epoch as the store's are; one as wide as the window gets the single
     // bucket below.
@@ -458,7 +463,7 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
           // Six instants inside the bucket, never the next bucket's start.
           const sampleStart = daily ? Math.max(start, from) : start;
           const sampleEnd = daily ? Math.min(start + width, to) : start + width;
-          const values = Array.from({ length: 6 }, (_v, j) => this.valueFor(name, sampleStart + (sampleEnd - sampleStart) * j / 6, walk));
+          const values = Array.from({ length: 6 }, (_v, j) => this.valueFor(seriesOf(name), (sampleStart + (sampleEnd - sampleStart) * j / 6) * pace, walk));
           const sum = values.reduce((a, v) => a + v, 0);
           return { bucketStart: new Date(start).toISOString(), name, avg: sum / values.length, min: Math.min(...values), max: Math.max(...values), sum, count: values.length };
         });
@@ -487,6 +492,11 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
   private previewMembers(datasource: DatasourceSelector): MemberRef[] {
     if (datasource.kind === 'unbound') return [];
     return Array.from({ length: 5 }, (_, i) => ({ token: `synthetic-${i + 1}`, name: `Unit ${i + 1}` }));
+  }
+
+  async readMembers(datasource: DatasourceSelector): Promise<MemberRoster> {
+    const members = this.previewMembers(datasource);
+    return { members, total: members.length, unbound: datasource.kind === 'unbound' };
   }
 
   subscribeMembers(datasource: DatasourceSelector, sink: MemberSink): () => void {
