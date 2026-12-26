@@ -31,6 +31,7 @@ type ConfigurationReportApi interface {
 	SyncDeviceConfiguration(ctx context.Context, deviceToken string, haveRevision int64) (*model.DeviceConfigurationRevision, error)
 	ApplyDeviceConfigurationReport(ctx context.Context, deviceToken string, revision int64, digest string,
 		status model.ConfigurationStatus, errs []string) error
+	ApplyEdgeAgentStatus(ctx context.Context, gatewayToken string, s ota.EdgeAgentStatus, reportedAt time.Time) error
 }
 
 // Reasons a device message is counted as rejected, beyond the model's report refusals
@@ -44,14 +45,15 @@ const (
 )
 
 // DeviceReportsConsumer is the durable consumer of the device-reports channel: what a device
-// says to the platform about its configuration and eSIM inventory. It handles three kinds,
+// says to the platform about itself. It handles four kinds,
 //
 //   - esim.inventory: a complete snapshot for the unit in service;
 //   - sync: the device is connected and says what it holds; the consumer mints a revision when
 //     the device's document has moved, and delivers the current one (Api.SyncDeviceConfiguration);
 //   - config.status: the device reports RECEIVED, APPLIED or REJECTED for a revision; the
 //     consumer records it when the device has that revision with that digest
-//     (Api.ApplyDeviceConfigurationReport).
+//     (Api.ApplyDeviceConfigurationReport);
+//   - edge.status: what the edge agent signed in as this device says about itself.
 //
 // 🔴 THE DEVICE AND THE TENANT COME FROM THE SUBJECT, NEVER FROM THE BODY. The broker confines
 // a device's grant to publishing on its own device-reports subject, so the token in the subject
@@ -319,6 +321,24 @@ func (rc *DeviceReportsConsumer) handle(ctx context.Context, msg messaging.Messa
 			return
 		default:
 			rc.retryOrDrop(msgctx, msg, token, done, err, "config.status")
+			return
+		}
+	case rep.EdgeStatus != nil:
+		at := msg.AppendTime
+		if at.IsZero() {
+			at = time.Now()
+		}
+		err := rc.held(msgctx, msg, func(c context.Context) error {
+			return rc.Api.ApplyEdgeAgentStatus(c, token, *rep.EdgeStatus.Agent, at)
+		})
+		var refusal *model.ConfigurationReportRefusal
+		switch {
+		case err == nil:
+		case errors.As(err, &refusal):
+			rc.refused(msgctx, msg, token, refusal, done)
+			return
+		default:
+			rc.retryOrDrop(msgctx, msg, token, done, err, rep.Kind)
 			return
 		}
 	default:

@@ -146,6 +146,7 @@ describe('the shipped registries carry every namespace', () => {
     explorer: () => import('@/i18n/lazy/explorer'),
     home: () => import('@/i18n/lazy/home'),
     integrations: () => import('@/i18n/lazy/integrations'),
+    solutionSetup: () => import('@/i18n/lazy/solutionSetup'),
     updates: () => import('@/i18n/lazy/updates'),
     deviceEsim: () => import('@/i18n/lazy/deviceEsim'),
     devices: () => import('@/i18n/lazy/devices'),
