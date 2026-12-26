@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/devices';
 import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { NumberField } from '@/components/ui/number-field';
 import { useMemo, useState } from 'react';
