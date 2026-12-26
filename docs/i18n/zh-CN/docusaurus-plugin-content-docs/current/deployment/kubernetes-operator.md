@@ -339,7 +339,7 @@ Instance `v1beta1` 自 v2.0 起弃用，并在整个 v2.x 系列中继续提供�
 
 项目范围的车队提供方支持查询清单和生成仅供观察的纳管计划，其 API 契约位于 `/provider/v1/openapi.yaml`。每个清单项报告 `desiredGeneration`、`ready`、`stale`，存在观察结果时还报告 `observedAt` 和 `observationAgeSeconds`。当所声明的代际没有当前的就绪观察结果时，`ready` 为 `Unknown`。标准提供方将超过 45 秒的观察结果视为过期。此预览功能不提供可执行的操作。
 
-规划纳管时，标准提供方支持记录版本与自身构建版本完全一致的 Instance，包括与提供方相同的候选版本。`v1.14.0`、`v1.15.0`、`v1.16.0`、`v1.17.0` 和 `v1.18.0` 早于提供方构建版本时也受支持。对其他版本发起纳管规划请求时，API 返回 HTTP 422，错误代码为 `ReleaseCatalogUnavailable`。如果提供方运行的是候选版本，同一版本系列的其他候选版本及其最终正式版本都会收到此错误。
+规划纳管时，标准提供方支持记录版本与自身构建版本完全一致的 Instance，包括与提供方相同的候选版本。`v1.14.0`、`v1.15.0`、`v1.16.0`、`v1.17.0`、`v1.18.0` 和 `v2.0.0` 早于提供方构建版本时也受支持。对其他版本发起纳管规划请求时，API 返回 HTTP 422，错误代码为 `ReleaseCatalogUnavailable`。如果提供方运行的是候选版本，同一版本系列的其他候选版本及其最终正式版本都会收到此错误。
 
 从 v2.0 开始，预览功能随已签名的 `fleet-provider` 镜像提供。请按照[车队 Chart 安装步骤](https://github.com/devicechain-io/devicechain/tree/main/deploy/helm/devicechain-fleet#install-the-provider-api)启用 HTTPS API。
 

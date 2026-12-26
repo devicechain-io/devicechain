@@ -1,0 +1,26 @@
+{
+  "Profiles": {
+    "default": ["user-management", "device-management", "event-sources", "event-management", "device-state", "dashboard-management", "command-delivery", "notification-management", "event-processing", "update-management"],
+    "full": ["user-management", "device-management", "event-sources", "event-management", "device-state", "dashboard-management", "command-delivery", "notification-management", "event-processing", "update-management", "ai-inference", "outbound-connectors", "mcp", "sparkplug-ingest", "lwm2m-ingest", "automation"],
+    "telemetry": ["user-management", "device-management", "event-sources", "event-management", "device-state", "dashboard-management"],
+    "ingest-only": ["user-management", "device-management", "event-sources"]
+  },
+  "HardDependencies": {
+    "user-management": null,
+    "device-management": null,
+    "event-sources": ["device-management"],
+    "event-management": ["device-management"],
+    "device-state": ["device-management"],
+    "dashboard-management": ["device-management"],
+    "command-delivery": ["device-management"],
+    "notification-management": ["device-management"],
+    "event-processing": ["device-management"],
+    "outbound-connectors": ["event-processing"],
+    "mcp": ["device-management"],
+    "ai-inference": null,
+    "sparkplug-ingest": ["device-management"],
+    "lwm2m-ingest": ["device-management"],
+    "update-management": ["device-management"],
+    "automation": ["device-management"]
+  }
+}
