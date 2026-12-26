@@ -28,6 +28,9 @@ export const POLYGON_2D = 'POLYGON_2D';
 /** The same polygon with a lowest and a highest height. Accepted where `geoFenceKinds` lists it. */
 export const POLYGON_2_5D = 'POLYGON_2_5D';
 
+/** An upright box in a local frame; its GeoJSON is the outline the server derived. */
+export const BOX_3D = 'BOX_3D';
+
 /** A fence's height range in metres above the WGS84 ellipsoid, both ends inside. */
 export interface HeightRange {
   minMeters: number;
@@ -349,7 +352,7 @@ export function fromGeometryDocument(raw: string): Vertex[] | null {
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
 
   const envelope = parsed as { kind?: unknown; geometry?: unknown };
-  if (envelope.kind !== POLYGON_2D && envelope.kind !== POLYGON_2_5D) return null;
+  if (![POLYGON_2D, POLYGON_2_5D, BOX_3D].includes(String(envelope.kind))) return null;
   if (heightRangeOf(raw) === undefined) return null;
 
   const geometry = envelope.geometry as { type?: unknown; coordinates?: unknown } | undefined;

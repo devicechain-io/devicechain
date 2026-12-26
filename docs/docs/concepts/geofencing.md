@@ -7,7 +7,7 @@ title: Geofencing
 A **geofence** is a named boundary on the Earth's surface. Devices report where they are, and detection rules ask whether a reported position is inside a fence. Both halves move over time — *where the device was* and *what the fence was* — so an honest answer depends on comparing the right version of each.
 
 :::note Status
-Available: geofence authoring in the console (draw, edit, delete) or over GraphQL, `POLYGON_2D` boundaries with holes, spherical containment in detection rules, and a frozen archive of every fence set with a browsable history. Preview: [fences with a height range](#height-range) (`POLYGON_2_5D`), which an operator turns on. Planned: `VOXEL_3D`, a reserved name that is rejected on write today.
+Available: geofence authoring in the console (draw, edit, delete) or over GraphQL, `POLYGON_2D` boundaries with holes, spherical containment in detection rules, and a frozen archive of every fence set with a browsable history. Preview: [fences with a height range](#height-range) (`POLYGON_2_5D`) and [boxes in a local frame](#boxes) (`BOX_3D`), which an operator turns on. Planned: `VOXEL_3D`, a reserved name that is rejected on write today.
 :::
 
 ## Drawing a fence {#drawing-a-fence}
@@ -107,13 +107,38 @@ areas3dPreview:
 
 The `geoFenceKinds` query lists the kinds an instance accepts, and the console shows the control only when the kind is there. Turning the setting off again refuses new height ranges; stored ones stay in force, and can be renamed or deleted.
 
-## Local frames (Preview) {#local-frames}
+## Boxes in a local frame (Preview) {#boxes}
 
-Some places are easier to describe in metres than in degrees: a gate on a race course, a loading bay, a layer of racks. A **local frame** gives a site its own coordinates.
+Some places are easier to describe in metres than in degrees: a gate on a race course, a loading bay, a layer of racks. A **local frame** gives a site its own coordinates, and a **box** is a geofence placed in them.
+
+### Local frames {#local-frames}
 
 A local frame is an origin (latitude, longitude and height above the WGS84 ellipsoid) and a heading. The y axis points along the heading, the x axis to its right, and z up. With heading 0, x is east and y is north. All three are in metres. Create one in the console under **Organization → Areas → Local frames**, or with `createLocalFrame`.
 
-Every change to the origin or the heading adds a **revision**, and the newest 200 revisions stay readable.
+Every change to the origin or the heading adds a **revision**, and the newest 200 revisions stay readable. A box keeps the revision it was saved with, so moving or deleting a frame never moves a fence that is in force. To move a box to the frame's current placement, change one of its numbers in the console, or send its document again over GraphQL.
+
+### Drawing a box {#box-fence}
+
+On a new geofence, choose **Box in a local frame**, pick the frame, and enter the centre, the heading and the size. The outline appears on the map as you type. Over GraphQL, the kind is `BOX_3D`:
+
+```json
+{
+  "kind": "BOX_3D",
+  "box": {
+    "frame": { "token": "race-course" },
+    "center": { "x": 40, "y": 0, "z": 3 },
+    "headingDegrees": 90,
+    "size": { "depth": 1.4, "width": 9, "height": 6 }
+  }
+}
+```
+
+- **Depth** is measured along the box's heading, **width** across it, and **height** upwards. The heading turns clockwise from the frame's y axis.
+- The centre is the middle of the box, so the gate above reaches from the ground to 6 m.
+- Each side is between 0.1 m and 10,000 m, and the centre is within 10,000 m of the origin.
+- The platform adds the frame's placement and the outline to the stored document. Anything you send for those is replaced.
+
+Rules use the same `geo.inFence("token")`. A box needs a height for every position near its outline, exactly as a [height range](#height-range) does, and the [same setting](#height-range-turn-on) allows saving one.
 
 ## Spherical containment {#the-maths-is-spherical}
 

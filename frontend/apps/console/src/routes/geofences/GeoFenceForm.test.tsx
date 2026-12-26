@@ -88,9 +88,11 @@ vi.mock('./FenceMap', () => ({
     attribution,
     initialCenter,
     initialZoom,
+    vertices,
   }: FenceMapProps) => (
     <div
       data-testid="fake-map"
+      data-first-lat={vertices[0]?.lat ?? ''}
       data-disabled={String(!!disabled)}
       data-closed={String(!!closed)}
       data-tile-url={tileUrl ?? ''}
@@ -311,6 +313,94 @@ describe('GeoFenceForm height range', () => {
 
   it('refuses to edit a fence whose range it cannot read', async () => {
     render(<GeoFenceForm entity={fence({ geometry: prism.replace('"maxMeters":120', '"top":120') })} onDone={vi.fn()} />);
+    expect(await screen.findByText(UNREADABLE)).toBeTruthy();
+  });
+});
+
+describe('GeoFenceForm box in a local frame', () => {
+  const FRAME = {
+    id: 'lf-1', token: 'race-course', name: 'Race course', description: null, revision: 3,
+    latitude: 35.25, longitude: -115.75, elevationMeters: 800, yawDegrees: 0, createdAt: '2026-12-01T12:00:00Z',
+  };
+  const size = { depth: 1.4, width: 9, height: 6 };
+  const stored = JSON.stringify({
+    kind: 'BOX_3D',
+    geometry: { type: 'Polygon', coordinates: [ROME_RING] },
+    box: { frame: { token: 'race-course', revision: 2 }, center: { x: 40, y: 0, z: 3 }, headingDegrees: 90, size },
+  }).replace('"revision":2', '"revision":2,"latitude":35.5,"longitude":-115.75,"elevationMeters":800,"yawDegrees":0');
+  const boxFence = (geometry = stored) => fence({ geometry, kind: 'BOX_3D' });
+  function serve(geoFenceKinds: string[]) {
+    gqlMock.mockImplementation((service: string) =>
+      Promise.resolve(service === 'user-management/settings'
+        ? { tokenMasks: '{}' }
+        : {
+            geoFenceKinds, createGeoFence: {}, updateGeoFence: {},
+            localFrames: { results: [FRAME], pagination: { pageStart: 1, pageEnd: 1, totalRecords: 1 } },
+          }));
+  }
+  const saves = () => fenceCalls().filter((c) => (c[2] as { request?: unknown } | undefined)?.request);
+  const type = (label: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+  it('is offered only where the instance accepts it', async () => {
+    serve(['POLYGON_2D', 'POLYGON_2_5D']);
+    render(<GeoFenceForm onDone={vi.fn()} />);
+    await screen.findByLabelText('Limit by height (Preview)');
+    expect(screen.queryByText('Box in a local frame (Preview)')).toBeNull();
+  });
+
+  it('sends the frame, centre, heading and size, and no outline of its own', async () => {
+    serve(['POLYGON_2D', 'POLYGON_2_5D', 'BOX_3D']);
+    render(<GeoFenceForm onDone={vi.fn()} />);
+    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'gate-1' } });
+    fireEvent.click(await screen.findByText('Box in a local frame (Preview)'));
+    fireEvent.click(await screen.findByLabelText('Local frame'));
+    fireEvent.click(await screen.findByRole('button', { name: /Race course/ }));
+    type('Centre x (m)', '40');
+    type('Centre z (m)', '3');
+    type('Heading (degrees)', '90');
+    type('Depth (m)', '1.4');
+    type('Width (m)', '9');
+    expect(button(CREATE_ACTION).disabled, 'no height yet').toBe(true);
+    type('Height (m)', '6');
+    fireEvent.click(button(CREATE_ACTION));
+    await waitFor(() => expect(saves()).toHaveLength(1));
+    expect(JSON.parse(requestFrom(saves()[0]).geometry)).toEqual({
+      kind: 'BOX_3D',
+      box: { frame: { token: 'race-course' }, center: { x: 40, y: 0, z: 3 }, headingDegrees: 90, size },
+    });
+  });
+
+  it('says when the frame has moved, and a rename leaves the box where it was saved', async () => {
+    serve(['POLYGON_2D']);
+    render(<GeoFenceForm entity={boxFence()} onDone={vi.fn()} />);
+    expect((await screen.findByTestId('fence-box-frame-moved')).textContent).toMatch(/has moved/);
+    fireEvent.click(button(SAVE_ACTION));
+    await waitFor(() => expect(saves()).toHaveLength(1));
+    expect('geometry' in requestFrom(saves()[0])).toBe(false);
+  });
+
+  it('draws the box where it was saved, and where a change would put it', async () => {
+    serve(['BOX_3D']);
+    // The same token and revision number on another site: a frame deleted and made again.
+    render(<GeoFenceForm entity={boxFence(stored.replace('"revision":2', '"revision":3'))} onDone={vi.fn()} />);
+    await screen.findByTestId('fence-box-frame-moved');
+    const drawnAt = () => Number(screen.getByTestId('fake-map').dataset.firstLat).toFixed(2);
+    expect(drawnAt()).toBe('35.50');
+    type('Centre z (m)', '4');
+    expect(drawnAt()).toBe('35.25');
+  });
+
+  it('does not say a frame has moved when only its revision number differs', async () => {
+    serve(['BOX_3D']);
+    render(<GeoFenceForm entity={boxFence(stored.replace('"latitude":35.5', '"latitude":35.25'))} onDone={vi.fn()} />);
+    await screen.findByText('Race course');
+    expect(screen.queryByTestId('fence-box-frame-moved')).toBeNull();
+  });
+
+  it('refuses to edit a box it cannot read', async () => {
+    serve(['BOX_3D']);
+    render(<GeoFenceForm entity={fence({ geometry: stored.replace('"depth":1.4', '"length":1.4'), kind: 'BOX_3D' })} onDone={vi.fn()} />);
     expect(await screen.findByText(UNREADABLE)).toBeTruthy();
   });
 });
