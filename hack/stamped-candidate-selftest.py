@@ -339,6 +339,13 @@ def small_node_controls():
         assert missing(source) == ([], count), (rig, missing(source))
         assert len(missing(source.replace(small, "/other.yaml"))[0]) == count
 
+    # A released dcctl pins images by digest; the rig compares the tag before it.
+    source = Path("hack/ota-rig.sh").read_text(encoding="utf-8")
+    assert '"$(image_tag "$image")" == "$want_tag"' in source
+    for image, tag in ((f"ghcr.io/x/update-management:{CANDIDATE}@{DIGEST}", CANDIDATE),
+                       ("localhost:5000/update-management:ota-1", "ota-1"), (f"localhost:5000/x@{DIGEST}", "")):
+        assert shell(function(source, "image_tag") + f"\nimage_tag {image}").stdout == tag
+
 
 RECEIPT_CALL = '-es -L hack/lib --arg session "$current" -f hack/lib/provider-console-receipt.jq'
 
