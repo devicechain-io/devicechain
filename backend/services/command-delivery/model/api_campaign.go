@@ -117,9 +117,13 @@ const (
 // whose single cycle outlasts the budget still progresses). Only the calls out to group
 // and site resolution are cut by it, as a context deadline.
 var campaignPlanBudget = 2 * time.Second
+
+// campaignUnitBudget bounds the read of a group's physical units, one call per 1,000 devices, so
+// that MaxCampaignTargets fits. The tenant's firing and the replica's next tick wait for it.
+var campaignUnitBudget = 10 * time.Second
 var errCampaignPlanBudget = errors.New("campaign planning budget exhausted")
 
-// errCampaignResolutionTimeout is a group or site resolution that outlasted the planning
+// errCampaignResolutionTimeout is a group, site or unit resolution that outlasted its
 // budget. The campaign is not marked failed (the dependency may only be slow), but the
 // pass reports it, so a resolver that never answers is not a silent stall.
 var errCampaignResolutionTimeout = errors.New("campaign planning: target resolution timed out")
@@ -128,6 +132,7 @@ type campaignPlanState struct {
 	rows, cycles int
 	targets      map[string]*batchTargets
 	sites        map[string]map[string]Site
+	units        map[string]map[string]unitswap.ResolvedUnit
 }
 
 // campaignTenantBudget bounds the time one pass spends firing one tenant's campaigns. A pass
@@ -586,7 +591,8 @@ func (api *Api) tickTenant(ctx context.Context, now time.Time, pass string) erro
 	// Planning has its own admission budget so firing keeps its turn even when group
 	// resolution or a large insert consumes the planning allowance.
 	planDeadline := time.Now().Add(campaignPlanBudget)
-	state := &campaignPlanState{targets: map[string]*batchTargets{}, sites: map[string]map[string]Site{}}
+	state := &campaignPlanState{targets: map[string]*batchTargets{}, sites: map[string]map[string]Site{},
+		units: map[string]map[string]unitswap.ResolvedUnit{}}
 	var planning []*Campaign
 	for _, c := range campaigns {
 		if c.Enabled && (!c.PlannedThrough.Valid || c.PlannedThrough.Time.Before(now.Add(CampaignPlanAhead-campaignReplanMargin))) {
@@ -860,16 +866,21 @@ func (api *Api) materializeCycle(ctx context.Context, c *Campaign, trigger *sche
 		return err
 	}
 
-	var units map[string]unitswap.ResolvedUnit
-	if api.Replacement != nil && len(targets.deviceTokens) != 0 {
+	units := state.units[group]
+	if api.Replacement != nil && units == nil && len(targets.deviceTokens) != 0 {
 		// One owner snapshot per bounded read supplies the unit for every step.
 		// The owner returns the unit even if the vocabulary refuses the command.
-		rctx, cancel := context.WithTimeout(ctx, campaignPlanBudget)
+		rctx, cancel := context.WithTimeout(ctx, campaignUnitBudget)
 		_, _, units, err = api.validateBatchTargets(rctx, targets.deviceTokens, steps[0].Name, []byte(steps[0].Payload))
+		timedOut := rctx.Err() != nil && ctx.Err() == nil
 		cancel()
 		if err != nil {
+			if timedOut {
+				return fmt.Errorf("%w: device units: %v", errCampaignResolutionTimeout, err)
+			}
 			return err
 		}
+		state.units[group] = units
 	}
 	now := api.campaignClock()
 	cycle := &CampaignCycle{

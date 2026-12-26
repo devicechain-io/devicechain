@@ -5,6 +5,7 @@
 // One row per scheme (a DevEUI, a network server's device id, or a name the tenant chose). The
 // rules live in deviceAliases.ts; this component only lays them out.
 
+import '@/i18n/lazy/devices';
 import { useTranslation } from 'react-i18next';
 import { Plus, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';

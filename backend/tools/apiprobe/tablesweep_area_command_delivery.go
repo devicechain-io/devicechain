@@ -14,7 +14,6 @@ var tableSweepExemptionsCommandDelivery = tableSweepArea{
 			"appears when the first agent command execution of a tenant seeds it or when a kill event for the " +
 			"tenant is applied. The seed neither executes an agent proposal nor kills one, so no row is " +
 			"expected; an absent row means \"never killed\".",
-		"command-delivery.unit_admission_gates":           "The command owner creates this gate during physical unit admission or closure. Neither path is enabled for the baseline seed. The purge drill exercises both tenants.",
 		"command-delivery.control_budget_scopes":          "Command effect reservations are dormant. Only isolated fixtures supply an interlock policy.",
 		"command-delivery.control_activation_identities":  "command activation is not served. The owner migration and purge drill cover this private tenant fence.",
 		"command-delivery.command_dispatch_gates":         "Only the activation of a tenant that enforces claims writes a gate. The purge drill seeds this table.",
@@ -30,7 +29,6 @@ var tableSweepExemptionsCommandDelivery = tableSweepArea{
 		"command-delivery.control_writer_generations":     "instance-wide writer login registrations with an enforced NULL tenant marker. Nothing registers one yet; the purge drill seeds one and checks that it survives.",
 		"command-delivery.command_dispatch_attempts":      "Only an LwM2M broker or wake claim records a dispatch attempt, and the baseline seed sends no LwM2M command. The two-tenant PostgreSQL purge witness (TestPurgeDrillErasesOneTenantAndLeavesTheOther) seeds this table for both tenants.",
 		"command-delivery.bulk_command_receipts":          "Only device-management's bound peer writes a receipt, while a bulk command change runs. The seed runs none. The purge drill seeds this table for both tenants.",
-		"command-delivery.command_units":                  "Unit binding is disabled for ordinary command writers. The purge drill exercises both tenants.",
 		"command-delivery.control_http_pull_exclusions":   "An HTTP pull closure is written only for a tenant that enforces claims. The purge drill seeds this table.",
 		"command-delivery.control_activation_stages": "a tenant's prepared activation stamp in command-delivery. " +
 			"A row exists only while the coordinator has an epoch prepared, and only isolated fixtures drive the " +

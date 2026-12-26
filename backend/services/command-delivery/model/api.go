@@ -222,8 +222,8 @@ type Api struct {
 	// EnqueueValidator, when set, gates CreateCommand on the target device existing
 	// and on the command matching the device profile's published vocabulary.
 	EnqueueValidator CommandEnqueueValidator
-	// Replacement is deliberately unwired until all writers and owners are
-	// qualified. When set, it also performs the ordinary enqueue validation.
+	// Replacement is set in a build that enforces claims. It also performs the
+	// ordinary enqueue validation.
 	Replacement interface {
 		ValidateUnitEnqueue(context.Context, string, string, []byte) (unitswap.ResolvedUnit, error)
 	}
@@ -489,18 +489,11 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		}
 	}
 
-	// An instance-wide service presents the tenant in the authenticated request context.
-	// Bind its claims before the unitswap gate checks that tenant under the write lock.
 	automation := false
 	if api.Replacement != nil {
 		claims, _ := auth.ClaimsFromContext(ctx)
-		service := claims != nil && claims.TokenType == auth.TokenTypeService
-		automation = request.SourceUnit != nil || request.Cause != nil || service && claims.Username == "event-processing"
-		if automation && service && claims.Tenant == "" {
-			bound := *claims
-			bound.Tenant, _ = core.TenantFromContext(ctx)
-			ctx = auth.WithClaims(ctx, &bound)
-		}
+		automation = request.SourceUnit != nil || request.Cause != nil ||
+			claims != nil && claims.TokenType == auth.TokenTypeService && claims.Username == "event-processing"
 	}
 
 	// Reject a malformed JSON payload here, with a code, rather than letting it reach the

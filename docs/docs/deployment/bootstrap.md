@@ -210,7 +210,7 @@ the areas it enables. `dcctl bootstrap` refuses an instance whose reservation do
 what is left.
 
 The default profile runs eight services that use the database, so one default-profile instance
-reserves 327 connections and `700` admits two of them. A cluster installed with an earlier
+reserves 339 connections and `700` admits two of them. A cluster installed with an earlier
 default (`600`) keeps its budget on a re-run, so a second default-profile instance, or an
 upgrade that grows an instance's reservation, can be refused: raise the budget first by re-running the `dcctl install` the cluster was installed with, adding `--max-connections 700` (for example `dcctl install local --max-connections 700`).
 

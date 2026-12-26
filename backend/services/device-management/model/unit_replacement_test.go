@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -276,4 +277,33 @@ func TestResumeRequiresTheReceiptBoundToThisSwap(t *testing.T) {
 	wrongEpoch.Incarnation.Epoch = wrongEpoch.Incarnation.Epoch.Add(time.Second)
 	require.ErrorIs(t, resume(wrongEpoch), unitswap.ErrBlocked)
 	require.NoError(t, resume(first.Binding))
+}
+
+// The recovery task of any replica asks the same owners as a running swap. Whichever records an
+// answer first, the other must go on.
+func TestReplacementGoesOnWhenRecoveryRecordsAnAnswerFirst(t *testing.T) {
+	api, ctx := replacementTestApi(t)
+	d := seedReplacementDevice(t, api, ctx, "dozer")
+	other := NewApi(api.RDB)
+	other.Replacement = testBoundary{}
+	raced := map[string]bool{}
+	api.Replacement = testBoundary{reply: func(r unitswap.Receipt) (unitswap.Receipt, error) {
+		if step := fmt.Sprintf("%s %t", r.Owner, r.Generation != 0); !raced[step] {
+			raced[step] = true
+			require.NoError(t, other.RecoverReplacements(ctx))
+		}
+		return r, nil
+	}}
+	result, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: d.Token}, "tech", time.Now())
+	require.NoError(t, err)
+	require.Len(t, raced, 4, "both owners, close and release")
+	var op UnitReplacement
+	require.NoError(t, api.RDB.DB(ctx).Take(&op).Error)
+	require.Equal(t, result.Replacement.ID, *op.Generation)
+	require.NotNil(t, op.UpdatesReleased)
+
+	// A row that is no longer this operation still refuses.
+	op.CommandsReleased, op.UpdatesReleased = nil, nil
+	require.NoError(t, api.RDB.DB(ctx).Model(&UnitReplacement{}).Where("operation = ?", op.Operation).Update("generation", nil).Error)
+	require.ErrorIs(t, api.exchangeUnit(ctx, op), unitswap.ErrBlocked)
 }

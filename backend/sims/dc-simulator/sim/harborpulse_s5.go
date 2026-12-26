@@ -16,8 +16,8 @@ type ScenarioS5 struct {
 	OTA           ScenarioOTA            `json:"ota"`
 	RestoreDrains []ScenarioRestoreDrain `json:"restoreDrains,omitempty"`
 	Replacement   *ScenarioReplacement   `json:"replacement,omitempty"`
-	// ReplacementWithheld records the build's refusal of the scheduled replacement while
-	// replaceDevice is withheld (HarborpulseReplacementWithheld). Never set beside Replacement.
+	// ReplacementWithheld records the platform's refusal of the scheduled replacement
+	// while it is withheld (HarborpulseReplacementWithheld). Never set beside Replacement.
 	ReplacementWithheld *ScenarioReplacementWithheld `json:"replacementWithheld,omitempty"`
 }
 
