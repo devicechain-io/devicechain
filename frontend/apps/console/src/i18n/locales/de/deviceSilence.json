@@ -30,10 +30,13 @@
   "accepted_unchecked": "Abgelehnte Ereignisse",
   "acceptedYes": "Keines seit dem letzten Messwert.",
   "acceptedYesDay": "Keines in den letzten 24 Stunden.",
+  "acceptedYesDays": "Keines in den letzten {{days}} Tagen.",
   "acceptedNo_one": "{{count, number}} seit dem letzten Messwert: {{reason}}.",
   "acceptedNo_other": "{{count, number}} seit dem letzten Messwert. Das neueste: {{reason}}.",
   "acceptedNoDay_one": "{{count, number}} in den letzten 24 Stunden: {{reason}}.",
   "acceptedNoDay_other": "{{count, number}} in den letzten 24 Stunden. Das neueste: {{reason}}.",
+  "acceptedNoDays_one": "{{count, number}} in den letzten {{days}} Tagen: {{reason}}.",
+  "acceptedNoDays_other": "{{count, number}} in den letzten {{days}} Tagen. Das neueste: {{reason}}.",
   "keys_ok": "Seine Metrikschlüssel werden gespeichert",
   "keys_problem": "Einige seiner Metrikschlüssel werden verworfen",
   "keys_unchecked": "Seine Metrikschlüssel",
@@ -46,7 +49,7 @@
   "openCredentials": "Zugangsdaten anzeigen",
   "openRefused": "Abgelehnte Ereignisse anzeigen",
   "openKeys": "Schlüssel anzeigen",
-  "nothingWrong": "Auf dieser Seite wurde kein Problem gefunden. Prüfen Sie Strom und Netzwerk des Geräts und die Adresse, an die es sendet.",
+  "nothingWrong": "Bei den möglichen Prüfungen wurde kein Problem gefunden. Prüfen Sie Strom und Netzwerk des Geräts und die Adresse, an die es sendet.",
   "notAll": "Nicht alles konnte geprüft werden: {{checks}}.",
   "openConnect": "So senden Sie Daten"
 }

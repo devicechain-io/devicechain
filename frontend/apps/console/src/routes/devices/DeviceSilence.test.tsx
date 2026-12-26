@@ -79,12 +79,35 @@ it('calls a missing or expired credential a possible reason and goes on with the
   expect(openTab).toHaveBeenCalledWith('credentials');
 });
 
-it('says so when nothing is wrong on this side', async () => {
-  show(device(), state({ presenceSource: 'INFERRED' }));
-  await waitFor(() => expect(steps()).toEqual([
-    'It is enabled', 'It has a valid credential', 'Its connection', 'No event of it was rejected', 'Its metric keys are stored',
-  ]));
-  expect(screen.getByText(/No problem was found on this side/)).toBeTruthy();
+it('limits the conclusion to the checks that could be made, and names the others', async () => {
+  show(device({ gateway: { token: 'gw', name: 'Gateway' } }), state({ presenceSource: 'INFERRED' }));
+  expect(await screen.findByText(/No problem was found in the checks that could be made\..*Not everything could be checked: Its credential, Its connection\./)).toBeTruthy();
+  expect(steps()).toEqual(['It is enabled', 'Its credential', 'Its connection', 'No event of it was rejected', 'Its metric keys are stored']);
+  // Nothing failed, so there is nothing to retry.
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+});
+
+it('waits for the count since a new reading instead of showing the one since the reading before', async () => {
+  refused(4);
+  const s = state({ presenceSource: 'INFERRED' });
+  const { rerender } = show(device(), s);
+  expect(await screen.findByText(/^4 since the last reading/)).toBeTruthy();
+  let answer = (_: number) => {};
+  count.mockReturnValue(new Promise<number>((resolve) => { answer = resolve; }));
+  rerender(page(device(), s, { readings: lastReading(ago(HOUR)) }));
+  expect(steps()[3]).toBe('Rejected events');
+  expect(screen.getByText('Checking…')).toBeTruthy();
+  expect(screen.queryByText(/No problem was found/)).toBeNull();
+  answer(0);
+  expect(await screen.findByText('No event of it was rejected')).toBeTruthy();
+});
+
+it('looks back 7 days at most, says so, and links to a list of the same days', async () => {
+  refused(4);
+  show(device({ createdAt: ago(900 * HOUR) }), state({ presenceSource: 'INFERRED' }), { readings: lastReading(ago(800 * HOUR)) });
+  expect(await screen.findByText(/^4 in the last 7 days/)).toBeTruthy();
+  expect(Math.abs(Date.parse(count.mock.calls[0][1]) - (Date.now() - 168 * HOUR))).toBeLessThan(60_000);
+  expect(screen.getByRole('link', { name: 'Show the rejected events' }).getAttribute('href')).toBe('/ingest-failures?device=d1&range=168');
 });
 
 it('shows a connected device only when its events are rejected since its last reading', async () => {
@@ -96,7 +119,7 @@ it('shows a connected device only when its events are rejected since its last re
   refused(4);
   show(device(), online);
   expect(await screen.findByText('Its events are rejected')).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Show the rejected events' }).getAttribute('href')).toBe('/ingest-failures?device=d1');
+  expect(screen.getByRole('link', { name: 'Show the rejected events' }).getAttribute('href')).toBe('/ingest-failures?device=d1&range=24');
 });
 
 it('does not call a recently active device silent when it has never had a stored reading', async () => {
@@ -167,13 +190,12 @@ it('tells a reader what was not checked, without asking for it', () => {
   expect(failed).not.toHaveBeenCalled();
 });
 
-it('names the checks that could not be read, offers Retry, and gives no all-clear', async () => {
+it('names the checks that could not be read, and offers Retry', async () => {
   credentials.mockRejectedValue(new Error('down'));
   count.mockRejectedValue(new Error('down'));
   show(device(), state({ presenceSource: 'INFERRED' }), { dropped: broken() });
-  expect(await screen.findByText(/Not everything could be checked: Its credential, Rejected events, Its metric keys\./)).toBeTruthy();
+  expect(await screen.findByText(/Not everything could be checked: Its credential, Its connection, Rejected events, Its metric keys\./)).toBeTruthy();
   expect(screen.getAllByText('Not checked: it could not be read.')).toHaveLength(3);
-  expect(screen.queryByText(/No problem was found/)).toBeNull();
   refused(0);
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
   expect(refetch).toHaveBeenCalledTimes(1);
@@ -186,7 +208,7 @@ it('withdraws an earlier answer when its refresh fails, also while it is read ag
   expect(await screen.findByText(/No problem was found/)).toBeTruthy();
   const old = [] as DroppedMeasurement[];
   rerender(page(device(), s, { dropped: broken(old) }));
-  expect(screen.getByText(/Not everything could be checked: Its metric keys\./)).toBeTruthy();
+  expect(screen.getByText(/Not everything could be checked: Its connection, Its metric keys\./)).toBeTruthy();
   rerender(page(device(), s, { dropped: { ...broken(old), loading: true, error: null, refreshError: null } }));
   expect(steps()[4]).toBe('Its metric keys');
   expect(screen.queryByText(/No problem was found/)).toBeNull();

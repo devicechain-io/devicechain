@@ -275,10 +275,10 @@ While a device is offline or has never reported, **Overview** starts with **Why 
 1. the device is enabled;
 2. it has a valid credential;
 3. it is connected;
-4. none of its events was rejected since its last stored reading, or in the last 24 hours when no reading is stored;
+4. none of its events was rejected since its last stored reading, in the last 7 days at most, or in the last 24 hours when no reading is stored;
 5. none of its metric keys was discarded after its last stored reading.
 
-A connected device shows the section only when no reading of it was stored for ten minutes and its events are rejected. A device that was active in the last ten minutes and has never had a stored reading, such as a tracker that sends only positions, does not show it. A missing or expired credential is only a possible reason, because an integration may send for the device, so the later checks still run. A check the console cannot make says **Not checked** and why. A device behind a gateway uses the gateway's credential, for example, and a connection that does not signal its end cannot be called lost. The checks of the credential and of rejected events need `device:write`. When a check could not be read, the section names it and offers **Retry**. When no problem is found, look on the device's side: its power, its network or the address it sends to.
+A connected device shows the section only when no reading of it was stored for ten minutes and its events are rejected. A device that was active in the last ten minutes and has never had a stored reading, such as a tracker that sends only positions, does not show it. A missing or expired credential is only a possible reason, because an integration may send for the device, so the later checks still run. A check the console cannot make says **Not checked** and why. A device behind a gateway uses the gateway's credential, for example, and a connection that does not signal its end cannot be called lost. The checks of the credential and of rejected events need `device:write`. When it finds no problem in the checks it could make, it names the ones it could not, and offers **Retry** for those that failed. Then look on the device's side: its power, its network or the address it sends to.
 
 ### Basic
 

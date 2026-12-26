@@ -75,6 +75,25 @@ function GoTo({ to }: { to: string }) {
 
 afterEach(cleanup);
 
+it('opens the tab a link names, also from the page itself, and Basic when there is no such tab', async () => {
+  const selected = () => screen.getByRole('tab', { selected: true }).textContent;
+  const page = (entry: string) => render(<MemoryRouter initialEntries={[entry]}><ConfirmProvider>
+    <GoTo to="/things/alpha?tab=draft" />
+    <Routes><Route path="/things/:token" element={<ResourceDetailPage resource={resourceWith(vi.fn())} />} /></Routes>
+  </ConfirmProvider></MemoryRouter>);
+  page('/things/alpha?tab=draft');
+  await screen.findByText('name-alpha');
+  expect(selected()).toBe('draft-tab');
+  fireEvent.mouseDown(screen.getByRole('tab', { name: 'Basic' }));
+  expect(selected()).toBe('Basic');
+  fireEvent.click(screen.getByRole('button', { name: 'go-/things/alpha?tab=draft' }));
+  expect(selected()).toBe('draft-tab');
+  cleanup();
+  page('/things/alpha?tab=nope');
+  await screen.findByText('name-alpha');
+  expect(selected()).toBe('Basic');
+});
+
 describe('ResourceDetailPage across a direct entity-to-entity navigation', () => {
   it('retries an initial failure and preserves the selected tab and draft after a failed refresh', async () => {
     const resource = resourceWith(vi.fn());

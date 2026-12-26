@@ -30,10 +30,13 @@
   "accepted_unchecked": "被拒绝的事件",
   "acceptedYes": "自最近一次读数以来没有。",
   "acceptedYesDay": "最近 24 小时内没有。",
+  "acceptedYesDays": "最近 {{days}} 天内没有。",
   "acceptedNo_one": "自最近一次读数以来 {{count, number}} 个。最新原因：{{reason}}。",
   "acceptedNo_other": "自最近一次读数以来 {{count, number}} 个。最新原因：{{reason}}。",
   "acceptedNoDay_one": "最近 24 小时内 {{count, number}} 个。最新原因：{{reason}}。",
   "acceptedNoDay_other": "最近 24 小时内 {{count, number}} 个。最新原因：{{reason}}。",
+  "acceptedNoDays_one": "最近 {{days}} 天内 {{count, number}} 个。最新原因：{{reason}}。",
+  "acceptedNoDays_other": "最近 {{days}} 天内 {{count, number}} 个。最新原因：{{reason}}。",
   "keys_ok": "它的指标键均已存储",
   "keys_problem": "部分指标键被丢弃",
   "keys_unchecked": "它的指标键",
@@ -46,7 +49,7 @@
   "openCredentials": "显示凭据",
   "openRefused": "显示被拒绝的事件",
   "openKeys": "显示这些键",
-  "nothingWrong": "在平台一侧没有发现问题。请检查设备的电源、网络以及它的发送地址。",
+  "nothingWrong": "在能够进行的检查中没有发现问题。请检查设备的电源、网络以及它的发送地址。",
   "notAll": "有些项目无法检查：{{checks}}。",
   "openConnect": "如何发送数据"
 }

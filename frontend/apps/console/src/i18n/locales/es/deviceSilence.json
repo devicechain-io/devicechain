@@ -30,10 +30,13 @@
   "accepted_unchecked": "Eventos rechazados",
   "acceptedYes": "Ninguno desde la última lectura.",
   "acceptedYesDay": "Ninguno en las últimas 24 horas.",
+  "acceptedYesDays": "Ninguno en los últimos {{days}} días.",
   "acceptedNo_one": "{{count, number}} desde la última lectura: {{reason}}.",
   "acceptedNo_other": "{{count, number}} desde la última lectura. El más reciente: {{reason}}.",
   "acceptedNoDay_one": "{{count, number}} en las últimas 24 horas: {{reason}}.",
   "acceptedNoDay_other": "{{count, number}} en las últimas 24 horas. El más reciente: {{reason}}.",
+  "acceptedNoDays_one": "{{count, number}} en los últimos {{days}} días: {{reason}}.",
+  "acceptedNoDays_other": "{{count, number}} en los últimos {{days}} días. El más reciente: {{reason}}.",
   "keys_ok": "Sus claves de métrica se guardan",
   "keys_problem": "Algunas de sus claves de métrica se descartan",
   "keys_unchecked": "Sus claves de métrica",
@@ -46,7 +49,7 @@
   "openCredentials": "Mostrar las credenciales",
   "openRefused": "Mostrar los eventos rechazados",
   "openKeys": "Mostrar las claves",
-  "nothingWrong": "No se encontró ningún problema en este lado. Comprueba la alimentación y la red del dispositivo, y la dirección a la que envía.",
+  "nothingWrong": "No se encontró ningún problema en las comprobaciones que se pudieron hacer. Comprueba la alimentación y la red del dispositivo, y la dirección a la que envía.",
   "notAll": "No se pudo comprobar todo: {{checks}}.",
   "openConnect": "Cómo enviar datos"
 }

@@ -30,10 +30,13 @@
   "accepted_unchecked": "Rejected events",
   "acceptedYes": "None since the last reading.",
   "acceptedYesDay": "None in the last 24 hours.",
+  "acceptedYesDays": "None in the last {{days}} days.",
   "acceptedNo_one": "{{count, number}} since the last reading: {{reason}}.",
   "acceptedNo_other": "{{count, number}} since the last reading. The newest: {{reason}}.",
   "acceptedNoDay_one": "{{count, number}} in the last 24 hours: {{reason}}.",
   "acceptedNoDay_other": "{{count, number}} in the last 24 hours. The newest: {{reason}}.",
+  "acceptedNoDays_one": "{{count, number}} in the last {{days}} days: {{reason}}.",
+  "acceptedNoDays_other": "{{count, number}} in the last {{days}} days. The newest: {{reason}}.",
   "keys_ok": "Its metric keys are stored",
   "keys_problem": "Some of its metric keys are discarded",
   "keys_unchecked": "Its metric keys",
@@ -46,7 +49,7 @@
   "openCredentials": "Show the credentials",
   "openRefused": "Show the rejected events",
   "openKeys": "Show the keys",
-  "nothingWrong": "No problem was found on this side. Check the device's power and network, and the address it sends to.",
+  "nothingWrong": "No problem was found in the checks that could be made. Check the device's power and network, and the address it sends to.",
   "notAll": "Not everything could be checked: {{checks}}.",
   "openConnect": "How to send data"
 }

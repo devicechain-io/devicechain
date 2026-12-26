@@ -104,6 +104,17 @@ describe('IngestFailuresPage', () => {
     );
   });
 
+  it('opens with the period a link names, and with a day when it names none it offers', async () => {
+    const day = 24 * 3600_000;
+    for (const [query, span] of [['?range=168', 7 * day], ['?range=5', day]] as const) {
+      listFailedEvents.mockClear();
+      renderAt(`/ingest-failures${query}`);
+      await waitFor(() => expect(listFailedEvents).toHaveBeenCalled());
+      expect(Math.abs(Date.now() - span - Date.parse(listFailedEvents.mock.calls[0][0].since))).toBeLessThan(60_000);
+      cleanup();
+    }
+  });
+
   it('offers decoder failures as a reason and seeds the filter from the link the Decoder tab offers', async () => {
     renderAt('/ingest-failures?reason=DECODE_FAILED');
     await waitFor(() =>

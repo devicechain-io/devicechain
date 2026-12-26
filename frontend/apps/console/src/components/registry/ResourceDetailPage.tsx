@@ -1,9 +1,9 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { Trash2 } from 'lucide-react';
 import { PageShell } from '@/components/ui/page-shell';
 import { PendingPage } from '@/components/ui/pending-page';
@@ -21,6 +21,8 @@ import type { RegistryResource } from '@/components/registry/types';
 import { useAuth } from '@/auth/AuthProvider';
 import { hasAuthority } from '@devicechain/client';
 import { recordName, quotedRecord } from '@/lib/record-name';
+
+const BASIC = 'basic';
 
 // Generic detail page: loads the entity by token, frames it with a header toolbar
 // (Back + Delete), renders the resource's form, and appends any extra panels
@@ -44,6 +46,11 @@ function ResourceDetail<T>({ resource }: { resource: RegistryResource<T> }) {
   const navigate = useNavigate();
   const { toast } = useToast();
   const confirm = useConfirm();
+  // A link may name the tab to open (`?tab=`), also one followed from this page.
+  const { search, key: visit } = useLocation();
+  const linked = new URLSearchParams(search).get('tab');
+  const [open, setOpen] = useState({ visit: '', tab: '' });
+  if (linked && open.visit !== visit) setOpen({ visit, tab: linked });
 
   const query = useQuery(
     () => resource.load(token),
@@ -143,7 +150,7 @@ function ResourceDetail<T>({ resource }: { resource: RegistryResource<T> }) {
           beside it. */}
       {resource.renderDetailNotice?.(item)}
       <QueryBoundary query={query}>
-      <Tabs defaultValue="basic">
+      <Tabs value={extraTabs.some(({ value }) => value === open.tab) ? open.tab : BASIC} onValueChange={(tab) => setOpen({ visit, tab })}>
         <TabsList>
           <TabsTrigger value="basic">{t('common:basicTab')}</TabsTrigger>
           {extraTabs.map((tab) => (
