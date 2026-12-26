@@ -159,7 +159,7 @@
   "geofenceBoxFrame": "Marco local",
   "geofenceBoxFrameHelp": "La caja se coloca en metros de este marco.",
   "geofenceBoxNoFrames": "Aún no hay marcos locales. Crea uno primero en Áreas.",
-  "geofenceBoxFrameMoved": "El marco se ha movido desde que se guardó esta caja: la caja usa la revisión {{saved}} y el marco está en la revisión {{current}}. Cambiar un número y guardar mueve la caja a la ubicación actual.",
+  "geofenceBoxFrameMoved": "El marco se ha movido desde que se guardó esta caja, y la caja sigue donde estaba. Cambiar un número y guardar mueve la caja a la ubicación actual.",
   "geofenceBoxX": "Centro x (m)",
   "geofenceBoxY": "Centro y (m)",
   "geofenceBoxZ": "Centro z (m)",

@@ -159,7 +159,7 @@
   "geofenceBoxFrame": "Local frame",
   "geofenceBoxFrameHelp": "The box is placed in metres of this frame.",
   "geofenceBoxNoFrames": "There are no local frames yet. Create one under Areas first.",
-  "geofenceBoxFrameMoved": "The frame has moved since this box was saved: the box uses revision {{saved}}, the frame is at revision {{current}}. Changing a number and saving moves the box to the current placement.",
+  "geofenceBoxFrameMoved": "The frame has moved since this box was saved, and the box stays where it was. Changing a number and saving moves the box to the current placement.",
   "geofenceBoxX": "Centre x (m)",
   "geofenceBoxY": "Centre y (m)",
   "geofenceBoxZ": "Centre z (m)",

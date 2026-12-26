@@ -27,9 +27,6 @@ func TestCompileCrossing(t *testing.T) {
 	if _, err := Compile(rule(func(r *Rule) { r.Direction = "" }), DefaultLimits()); err != nil {
 		t.Fatalf("no direction means any: %v", err)
 	}
-	if cr, err := Compile(rule(func(r *Rule) { r.Gap = 0 }), DefaultLimits()); err != nil || cr.Core.Gap != 300*time.Millisecond {
-		t.Fatalf("no gap means 300 ms: (%+v, %v)", cr, err)
-	}
 	for field, edit := range map[string]func(*Rule){
 		"gate":      func(r *Rule) { r.Gate = "" },
 		"gap":       func(r *Rule) { r.Gap = Duration(-time.Second) },
@@ -54,6 +51,29 @@ func TestCompileCrossing(t *testing.T) {
 		var invalid *ValidationError
 		if _, err := Compile(r, DefaultLimits()); !errors.As(err, &invalid) || invalid.Field != field {
 			t.Errorf("%s on a threshold: got %v", field, err)
+		}
+	}
+}
+
+// Leaving the gap out means 300 ms; a gap of zero is a mistake, not the same thing.
+func TestCrossingGapLeftOutOrZero(t *testing.T) {
+	SetCrossings(true)
+	t.Cleanup(func() { SetCrossings(false) })
+	compile := func(gap string) (*CompiledRule, error) {
+		r, err := Decode([]byte(`{"name":"Lap","type":"crossing","gate":"start"` + gap + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.ID = "acme/p@1/lap"
+		return Compile(r, DefaultLimits())
+	}
+	if cr, err := compile(""); err != nil || cr.Core.Gap != 300*time.Millisecond {
+		t.Fatalf("no gap: (%+v, %v)", cr, err)
+	}
+	for _, gap := range []string{`,"gap":"0s"`, `,"gap":"-1s"`} {
+		var invalid *ValidationError
+		if _, err := compile(gap); !errors.As(err, &invalid) || invalid.Field != "gap" {
+			t.Errorf("%s: got %v", gap, err)
 		}
 	}
 }

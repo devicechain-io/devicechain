@@ -159,7 +159,7 @@
   "geofenceBoxFrame": "Lokales Bezugssystem",
   "geofenceBoxFrameHelp": "Der Quader wird in Metern dieses Bezugssystems platziert.",
   "geofenceBoxNoFrames": "Es gibt noch keine lokalen Bezugssysteme. Legen Sie zuerst eines unter Bereiche an.",
-  "geofenceBoxFrameMoved": "Das Bezugssystem wurde seit dem Speichern dieses Quaders verschoben: Der Quader nutzt Revision {{saved}}, das Bezugssystem steht bei Revision {{current}}. Wird eine Zahl geändert und gespeichert, rückt der Quader an die aktuelle Lage.",
+  "geofenceBoxFrameMoved": "Das Bezugssystem wurde seit dem Speichern dieses Quaders verschoben, der Quader bleibt an seiner Stelle. Wird eine Zahl geändert und gespeichert, rückt der Quader an die aktuelle Lage.",
   "geofenceBoxX": "Mitte x (m)",
   "geofenceBoxY": "Mitte y (m)",
   "geofenceBoxZ": "Mitte z (m)",

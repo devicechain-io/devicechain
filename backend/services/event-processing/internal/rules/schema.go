@@ -42,6 +42,13 @@ func Decode(data []byte) (Rule, error) {
 	if _, err := dec.Token(); err != io.EOF {
 		return Rule{}, fmt.Errorf("decode rule: unexpected trailing content after the rule object")
 	}
+	if r.Type == TypeCrossing && r.Gap == 0 {
+		// Only the document tells a gap that was left out from a gap of zero, which Compile refuses.
+		var given struct{ Gap *Duration }
+		if err := json.Unmarshal(data, &given); err == nil && given.Gap == nil {
+			r.Gap = Duration(defaultCrossingGap)
+		}
+	}
 	return r, nil
 }
 

@@ -159,7 +159,7 @@
   "geofenceBoxFrame": "局部坐标系",
   "geofenceBoxFrameHelp": "长方体以此坐标系的米数定位。",
   "geofenceBoxNoFrames": "还没有局部坐标系。请先在“区域”下创建一个。",
-  "geofenceBoxFrameMoved": "保存此长方体之后，坐标系已移动：长方体使用修订版 {{saved}}，坐标系当前为修订版 {{current}}。更改任一数字并保存后，长方体会移到当前位置。",
+  "geofenceBoxFrameMoved": "保存此长方体之后，坐标系已移动，长方体仍在原处。更改任一数字并保存后，长方体会移到当前位置。",
   "geofenceBoxX": "中心 x（米）",
   "geofenceBoxY": "中心 y（米）",
   "geofenceBoxZ": "中心 z（米）",

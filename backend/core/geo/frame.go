@@ -41,12 +41,18 @@ func (f Frame) Validate() error {
 	return nil
 }
 
-func ecef(lat, lon, h float64) (x, y, z float64) {
-	if lon == -180 {
-		lon = 180 // one meridian, whose two spellings have sines that differ in the last bit
+// meridian is the sine and cosine of a longitude. The 180 degree meridian has two spellings and is one
+// line, with a sine of zero that the rounded number for pi misses.
+func meridian(lon float64) (sin, cos float64) {
+	if math.Abs(lon) == 180 {
+		return 0, -1
 	}
+	return math.Sincos(lon * math.Pi / 180)
+}
+
+func ecef(lat, lon, h float64) (x, y, z float64) {
 	sinLat, cosLat := math.Sincos(lat * math.Pi / 180)
-	sinLon, cosLon := math.Sincos(lon * math.Pi / 180)
+	sinLon, cosLon := meridian(lon)
 	n := wgs84A / math.Sqrt(1-wgs84E2*sinLat*sinLat)
 	return (n + h) * cosLat * cosLon, (n + h) * cosLat * sinLon, (n*(1-wgs84E2) + h) * sinLat
 }
@@ -57,7 +63,7 @@ func (f Frame) ToLocal(lat, lon, elevation float64) Local {
 	x, y, z := ecef(lat, lon, elevation)
 	dx, dy, dz := x-x0, y-y0, z-z0
 	sinLat, cosLat := math.Sincos(f.OriginLat * math.Pi / 180)
-	sinLon, cosLon := math.Sincos(f.OriginLon * math.Pi / 180)
+	sinLon, cosLon := meridian(f.OriginLon)
 	east := -sinLon*dx + cosLon*dy
 	north := -sinLat*cosLon*dx - sinLat*sinLon*dy + cosLat*dz
 	up := cosLat*cosLon*dx + cosLat*sinLon*dy + sinLat*dz
@@ -69,7 +75,7 @@ func (f Frame) ToLocal(lat, lon, elevation float64) Local {
 func (f Frame) ToGeodetic(p Local) (lat, lon, elevation float64) {
 	east, north := Turn(p.X, p.Y, -f.YawDegrees)
 	sinLat, cosLat := math.Sincos(f.OriginLat * math.Pi / 180)
-	sinLon, cosLon := math.Sincos(f.OriginLon * math.Pi / 180)
+	sinLon, cosLon := meridian(f.OriginLon)
 	x, y, z := ecef(f.OriginLat, f.OriginLon, f.OriginElevation)
 	x += -sinLon*east - sinLat*cosLon*north + cosLat*cosLon*p.Z
 	y += cosLon*east - sinLat*sinLon*north + cosLat*sinLon*p.Z

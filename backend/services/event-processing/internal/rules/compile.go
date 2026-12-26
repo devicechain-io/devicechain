@@ -4,7 +4,6 @@
 package rules
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -870,7 +869,7 @@ func compileConnectivity(r Rule, cr *CompiledRule) (string, error) {
 // says little about where a device went, or when.
 const maxCrossingGap = 10 * time.Second
 
-// defaultCrossingGap joins positions reported ten times a second across two lost ones.
+// defaultCrossingGap is what Decode reads from a crossing that leaves the gap out. It joins positions reported ten times a second across two lost ones.
 const defaultCrossingGap = 300 * time.Millisecond
 
 func compileCrossing(r Rule, cr *CompiledRule) (string, error) {
@@ -880,8 +879,8 @@ func compileCrossing(r Rule, cr *CompiledRule) (string, error) {
 	if err := validateMetric(r.Gate); err != nil {
 		return "", invalid(r.ID, "gate", "a crossing needs the token of a box geofence: %v", err)
 	}
-	gap := cmp.Or(r.Gap.D(), defaultCrossingGap)
-	if gap < 0 || gap > maxCrossingGap {
+	gap := r.Gap.D()
+	if gap <= 0 || gap > maxCrossingGap {
 		return "", invalid(r.ID, "gap", "the longest time between two positions of a crossing is above 0 and at most %s", maxCrossingGap)
 	}
 	switch r.Direction {

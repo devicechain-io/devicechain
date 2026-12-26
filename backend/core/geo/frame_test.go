@@ -103,3 +103,18 @@ func TestToLocalAtTheAntimeridian(t *testing.T) {
 		}
 	}
 }
+
+// Going straight up over the origin does not move a position off it, however the meridian is spelled:
+// a gate there would read the smallest step to one side as a passage.
+func TestStraightUpStaysOverTheOrigin(t *testing.T) {
+	for _, origin := range []float64{-180, 0, 180} {
+		for _, lon := range []float64{origin, -origin} {
+			b := Box{Frame: Frame{OriginLon: origin}, HeadingDegrees: 90, Depth: 1, Width: 4, Height: 4}
+			for _, height := range []float64{0, 1, 0.3, -1, 1234.5} {
+				if ahead, _, up := b.Relative(0, lon, height); ahead != 0 || math.Abs(up-height) > 1e-6 {
+					t.Errorf("origin %v, longitude %v, height %v: %v ahead, %v up", origin, lon, height, ahead, up)
+				}
+			}
+		}
+	}
+}

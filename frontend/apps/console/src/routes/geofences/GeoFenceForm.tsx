@@ -82,13 +82,15 @@ export function GeoFenceForm({
   const { t } = useTranslation(['entities', 'common', 'basemap']);
   const tenantBasemap = useTenantBasemap();
   const editing = entity != null;
+  // What the form opened on. An edit names what differs from this, whatever the fence is by now.
+  const [opened] = useState(entity);
 
   const [token, setToken] = useState(entity?.token ?? '');
   const [name, setName] = useState(entity?.name ?? '');
   const [description, setDescription] = useState(entity?.description ?? '');
   const initialVertices = useMemo(
-    () => (entity?.geometry ? (fromGeometryDocument(entity.geometry) ?? []) : []),
-    [entity?.geometry],
+    () => (opened?.geometry ? (fromGeometryDocument(opened.geometry) ?? []) : []),
+    [opened],
   );
   const [vertices, setVertices] = useState<Vertex[]>(initialVertices);
   const kinds = useQuery(getGeoFenceKinds, []);
@@ -98,7 +100,7 @@ export function GeoFenceForm({
   const [hadHeight] = useState(height != null);
   const heightOffered = hadHeight || (kinds.data ?? []).includes(POLYGON_2_5D);
   // A fence keeps the way it was made: only a new one can choose between drawing and a box.
-  const savedBox = useMemo(() => (entity ? boxOf(entity.geometry) : null), [entity]);
+  const savedBox = useMemo(() => (opened ? boxOf(opened.geometry) : null), [opened]);
   const [shape, setShape] = useState<'drawn' | 'box'>(savedBox ? 'box' : 'drawn');
   const [box, setBox] = useState(savedBox?.draft ?? EMPTY_BOX);
   const boxOffered = !editing && (kinds.data ?? []).includes(BOX_3D);
@@ -162,7 +164,7 @@ export function GeoFenceForm({
     setFormError(null);
     setBusy(true);
     try {
-      // 🔴 AN EDIT SENDS EXACTLY WHAT THIS EDITOR EDITS, AND NOTHING ELSE. It used to
+      // 🔴 AN EDIT SENDS EXACTLY WHAT WAS CHANGED HERE, AND NOTHING ELSE. It used to
       // send the fence's whole stored state — metadata included — because the update was
       // a full replace and an omitted field was a deleted one. Under the partial update
       // an omitted field is left alone, so re-sending metadata would mean writing back a
@@ -174,14 +176,14 @@ export function GeoFenceForm({
         description: description.trim() || null,
         geometry: shape === 'box' ? toBoxDocument(box) : toGeometryDocument(vertices, heightRange),
       };
-      if (editing) {
-        // An unchanged shape is not named, so a rename works even where the instance refuses new
-        // fences of this kind.
-        const { geometry, ...rest } = edited;
-        const unchanged = savedBox
-          ? geometry === toBoxDocument(savedBox.draft)
-          : hadHeight && geometry === toGeometryDocument(initialVertices, heightRangeOf(entity.geometry));
-        await updateGeoFence(entity.token, unchanged ? rest : edited);
+      if (opened && entity) {
+        const before: typeof edited = {
+          name: opened.name?.trim() || null,
+          description: opened.description?.trim() || null,
+          geometry: savedBox ? toBoxDocument(savedBox.draft) : toGeometryDocument(initialVertices, heightRangeOf(opened.geometry)),
+        };
+        const changed = (Object.keys(edited) as (keyof typeof edited)[]).filter((key) => edited[key] !== before[key]);
+        await updateGeoFence(entity.token, Object.fromEntries(changed.map((key) => [key, edited[key]])));
         onDone(t('entities:geofenceUpdatedToast', { token: entity.token }));
       } else {
         const created: Required<GeoFenceCreateRequest> = {
@@ -283,7 +285,7 @@ export function GeoFenceForm({
       {shape === 'box' && (
         <BoxFields
           draft={box}
-          savedRevision={savedBox?.revision}
+          saved={savedBox}
           onChange={setBox}
           disabled={busy}
           map={{ tileUrl: basemap?.tileUrl, attribution: basemap?.attribution ?? undefined }}

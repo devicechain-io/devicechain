@@ -8,7 +8,7 @@ import { FormField } from '@/components/ui/form-field';
 import { NumberField } from '@/components/ui/number-field';
 import { listLocalFrames, type LocalFrame } from '@/lib/api/local-frames';
 import { useQuery } from '@/lib/hooks/use-query';
-import { BOX_NUMBERS, boxComplete, boxOutline, type BoxDraft, type BoxNumber } from './box';
+import { BOX_NUMBERS, boxComplete, boxOutline, samePlacement, toBoxDocument, type BoxDraft, type BoxNumber, type Placement } from './box';
 import { FenceMap, type FenceMapProps } from './FenceMap';
 
 const ANY_STEP = 'any';
@@ -26,14 +26,14 @@ const LABELS: Record<BoxNumber, string> = {
 /** The editor of a box fence: its frame, its place and size in it, and where that is on the map. */
 export function BoxFields({
   draft,
-  savedRevision,
+  saved,
   onChange,
   disabled,
   map,
 }: {
   draft: BoxDraft;
-  /** The frame revision a stored box was saved in; undefined for a new one. */
-  savedRevision?: number;
+  /** The stored box and the placement it was saved in; null for a new one. */
+  saved: { draft: BoxDraft; placement: Placement } | null;
   onChange: (next: BoxDraft) => void;
   disabled?: boolean;
   map: Pick<FenceMapProps, 'tileUrl' | 'attribution'>;
@@ -42,7 +42,10 @@ export function BoxFields({
   const frames = useQuery(() => listLocalFrames({ pageNumber: 1, pageSize: 1000 }), []);
   const known: LocalFrame[] = frames.data?.results ?? [];
   const frame = known.find((f) => f.token === draft.frame);
-  const outline = frame && boxComplete(draft) ? boxOutline(draft, frame) : null;
+  // An unchanged box stays where it was saved; saving a change puts it in the frame as it is now.
+  const unchanged = saved && toBoxDocument(draft) === toBoxDocument(saved.draft);
+  const placement = unchanged ? saved.placement : frame;
+  const outline = placement && boxComplete(draft) ? boxOutline(draft, placement) : null;
 
   return (
     <div className="space-y-3">
@@ -61,9 +64,9 @@ export function BoxFields({
           allowClear={false}
         />
       </FormField>
-      {savedRevision !== undefined && frame && frame.revision !== savedRevision && (
+      {saved && frame && draft.frame === saved.draft.frame && !samePlacement(frame, saved.placement) && (
         <p className="text-muted-foreground text-xs" data-testid="fence-box-frame-moved">
-          {t('entities:geofenceBoxFrameMoved', { saved: savedRevision, current: frame.revision })}
+          {t('entities:geofenceBoxFrameMoved')}
         </p>
       )}
       <div className="grid gap-3 sm:grid-cols-3">
@@ -83,8 +86,8 @@ export function BoxFields({
         ))}
       </div>
       <p className="text-muted-foreground text-xs">{t('entities:geofenceBoxHelp')}</p>
-      {/* The map fits its camera once, so a different frame is a different map. */}
-      {outline && <FenceMap key={draft.frame} vertices={outline} onChange={() => {}} disabled {...map} />}
+      {/* The map fits its camera once, so a different place is a different map. */}
+      {outline && <FenceMap key={unchanged ? 'saved' : draft.frame} vertices={outline} onChange={() => {}} disabled {...map} />}
     </div>
   );
 }

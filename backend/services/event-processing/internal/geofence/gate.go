@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/devicechain-io/dc-microservice/geo"
 )
@@ -43,7 +44,9 @@ func (fs *FenceSet) Gate(token string, p Position) (GateView, error) {
 		return GateView{}, ErrNoHeight
 	}
 	ahead, right, up := b.Relative(p.Lat, p.Lon, p.Elevation)
-	return GateView{Gate: b.id, Depth: ahead, Side: right / (b.Width / 2), Up: up / (b.Height / 2)}, nil
+	// To the micrometre: rounding errors in the conversion would otherwise move a position that climbs on
+	// the centre plane from one side of the gate to the other.
+	return GateView{Gate: b.id, Depth: math.Round(ahead*1e6) / 1e6, Side: right / (b.Width / 2), Up: up / (b.Height / 2)}, nil
 }
 
 func boxID(b geo.Box) string {
