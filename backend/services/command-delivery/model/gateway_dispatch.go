@@ -29,7 +29,7 @@ type CommandGatewayDispatch struct {
 	DeviceId    uint64
 	FirstSentAt time.Time
 	// Repeats counts how often this dispatch was claimed to be sent again, and RepeatAt is when it is due
-	// next, null when it is not repeated any more.
+	// next: null until its first publish returned, and again when it is not repeated any more.
 	Repeats  int
 	RepeatAt *time.Time
 }
@@ -64,18 +64,17 @@ func gatewayDispatchOf(ctx context.Context) GatewayDispatch {
 	return to
 }
 
-// recordGatewayDispatch runs in the winning claim's transaction.
+// recordGatewayDispatch runs in the winning claim's transaction. The dispatch is not repeatable yet, so
+// nothing else can send it while its first publish may still turn out to have reached nobody.
 func recordGatewayDispatch(tx *gorm.DB, to GatewayDispatch, id uint, nonce string) error {
 	tenant, ok := core.TenantFromContext(tx.Statement.Context)
 	if !ok {
 		return core.ErrNoTenant
 	}
-	now := time.Now()
-	due := now.Add(GatewayRepeatAfter)
 	return tx.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "tenant_id"}, {Name: "command_id"}}, UpdateAll: true,
 	}).Create(&CommandGatewayDispatch{TenantId: tenant, CommandID: id, DispatchNonce: nonce,
-		Gateway: to.Token, StoreId: to.StoreID, DeviceId: to.DeviceID, FirstSentAt: now, RepeatAt: &due}).Error
+		Gateway: to.Token, StoreId: to.StoreID, DeviceId: to.DeviceID, FirstSentAt: time.Now()}).Error
 }
 
 // deleteGatewayDispatches removes the gateway dispatches of hard-deleted commands, as
@@ -220,22 +219,20 @@ func (api *Api) ClaimGatewayRepeat(ctx context.Context, d CommandGatewayDispatch
 	return res.RowsAffected == 1, res.Error
 }
 
-// TakeBackGatewayDispatch ends the repeats of a dispatch whose first publish reached nobody, so that
-// its command can be queued again. It answers false when a repeat was claimed: the gateway may have
-// that one. The repeat's claim and this write take turns on the row, and repeats only grows, so
-// exactly one of them wins.
-func (api *Api) TakeBackGatewayDispatch(ctx context.Context, id uint, nonce string) (bool, error) {
-	res := api.gatewayDispatchRows(ctx, CommandGatewayDispatch{CommandID: id, DispatchNonce: nonce}).
-		Where("repeats = 0").Update("repeat_at", nil)
-	return res.RowsAffected == 1, res.Error
+// StartGatewayRepeats makes a dispatch repeatable, once its first publish returned and the gateway has
+// it or may have it.
+func (api *Api) StartGatewayRepeats(ctx context.Context, id uint, nonce string) error {
+	return api.gatewayDispatchRows(ctx, CommandGatewayDispatch{CommandID: id, DispatchNonce: nonce}).
+		Update("repeat_at", time.Now().Add(GatewayRepeatAfter)).Error
 }
 
-// RescheduleGatewayRepeats sets when dispatches of one tenant are repeated next, nil for never.
+// RescheduleGatewayRepeats sets when dispatches of one tenant are repeated next, nil for never. A
+// dispatch that is not repeatable stays so, however old the read was that led here.
 func (api *Api) RescheduleGatewayRepeats(ctx context.Context, ds []CommandGatewayDispatch, at *time.Time) error {
 	if len(ds) == 0 {
 		return nil
 	}
-	return api.gatewayDispatchRows(ctx, ds...).Update("repeat_at", at).Error
+	return api.gatewayDispatchRows(ctx, ds...).Where("repeat_at IS NOT NULL").Update("repeat_at", at).Error
 }
 
 // gatewayDispatchRows selects dispatches that are still the current ones of their commands.

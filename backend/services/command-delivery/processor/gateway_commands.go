@@ -35,7 +35,7 @@ type gatewayStore interface {
 	GatewayConnected(ctx context.Context, gateway string, now time.Time) error
 	ReadyGatewayRepeats(ctx context.Context, due []model.CommandGatewayDispatch, now time.Time) ([]model.GatewayRepeat, error)
 	ClaimGatewayRepeat(ctx context.Context, d model.CommandGatewayDispatch, now time.Time) (bool, error)
-	TakeBackGatewayDispatch(ctx context.Context, id uint, nonce string) (bool, error)
+	StartGatewayRepeats(ctx context.Context, id uint, nonce string) error
 	RescheduleGatewayRepeats(ctx context.Context, ds []model.CommandGatewayDispatch, at *time.Time) error
 	MarkGatewayResponse(ctx context.Context, gateway, commandToken, child, dispatchNonce string,
 		success bool, reach model.Reach, payload, errMsg *string) (*model.Command, error)
@@ -76,29 +76,21 @@ func (cproc *CommandDeliveryProcessor) gatewayNow(ctx context.Context, cmd *mode
 }
 
 // sendThroughGateway publishes a command to its gateway. Only ErrDevicePublishUnavailable says that
-// nothing was sent; after any other error the gateway may have the command.
-func (cproc *CommandDeliveryProcessor) sendThroughGateway(ctx context.Context, cmd *model.Command, gateway string, envelope []byte) error {
+// nothing was sent; after any other result the gateway may have the command, and from then on the
+// dispatch is repeated.
+func (cproc *CommandDeliveryProcessor) sendThroughGateway(ctx context.Context, cmd *model.Command, gateway, nonce string, envelope []byte) error {
 	if cproc.GatewayCommands == nil {
 		return messaging.ErrDevicePublishUnavailable
 	}
 	err := cproc.GatewayCommands.PublishGatewayCommand(ctx, cmd.TenantId, gateway, cmd.DeviceToken, envelope)
 	cproc.countGatewaySend(err, "sent")
-	return err
-}
-
-// deferClaim puts a claimed command back in the queue when its publish reached nobody. A command
-// that was meanwhile repeated to its gateway stays sent.
-func (cproc *CommandDeliveryProcessor) deferClaim(ctx context.Context, cmd *model.Command, nonce string, route routing) error {
-	if route.gateway != "" {
-		store, ok := cproc.Api.(gatewayStore)
-		if !ok {
-			return errors.New("nobody can say whether the gateway command was repeated")
-		}
-		if free, err := store.TakeBackGatewayDispatch(ctx, cmd.ID, nonce); err != nil || !free {
-			return err
+	if store, ok := cproc.Api.(gatewayStore); ok && !errors.Is(err, messaging.ErrDevicePublishUnavailable) {
+		if startErr := store.StartGatewayRepeats(ctx, cmd.ID, nonce); startErr != nil {
+			log.Error().Err(startErr).Str("command", cmd.Token).
+				Msg("A command sent to a gateway will not be sent again; without an answer it ends with its outcome unknown.")
 		}
 	}
-	return cproc.Api.DeferClaim(ctx, cmd.ID, nonce)
+	return err
 }
 
 func (cproc *CommandDeliveryProcessor) countGatewaySend(err error, sent string) {

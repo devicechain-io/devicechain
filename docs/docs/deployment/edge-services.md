@@ -799,6 +799,12 @@ A command belongs to the store of the box it was sent to. A new box, or one whos
 Run one agent per gateway identity. Before you turn commands on, upgrade or remove every other agent that uses the same gateway: an agent older than v2.1 does not check which store a command is for, and can hand over a command that another box already delivered. Never run a copy of a box's disk beside the original. Both have the same store, and each can hand over the same command.
 :::
 
+**Moving or reusing a device.** Moving a device to another gateway does not recall a command that the old gateway has already accepted. If the device can still be reached there, the old agent may hand it over. The platform does not send that command through the new gateway.
+
+Before you use a device's token again for another device, make sure that the old device's session with the agent has ended, and that the old device cannot connect again. The agent delivers to whoever listens on that token's command topic.
+
+**When the outcome is `UNKNOWN`.** The device may have acted. Check the device before you send the command again.
+
 **Control claims.** A command that goes through an agent is not covered by control claims, because the agent delivers it later. A tenant that enforces claims cannot send commands this way: they stay undelivered until they expire. A tenant that has sent commands through an agent cannot turn enforcement on.
 
 ### The agents in the Console {#agent-status}
@@ -972,7 +978,7 @@ impossible. Size the spool for the safety traffic of your longest outage.
 | `commands.enabled` | `false` | Takes commands for the devices behind this agent. See [commands to devices behind the agent](#agent-commands). |
 | `commands.maxAgeSeconds` | `3600` | The longest a command waits on the box for its device. A command that expires earlier is held to its own expiry. At most 604800 (7 days). |
 | `commands.inboxMaxBytes` / `commands.responsesMaxBytes` | `64 MiB` each | Disk budgets for waiting commands and for answers. A full inbox refuses new commands; it never drops one it holds. The floor is 1 MiB. |
-| `commands.retryDelaySeconds` | `5` | The wait before a failed local delivery is tried again. |
+| `commands.retryDelaySeconds` | `5` | The wait before a failed local delivery is tried again. Keep it well below 30 seconds: the agent hands a command over only within 30 seconds of receiving it from the platform. With a longer wait the retry comes too late, and the command waits for the platform to send it again or expires without being delivered. |
 | `status.disabled` | `false` | Turns off the agent's [report about itself](#agent-status). |
 | `status.intervalSeconds` | `60` | How often the agent reports, from 10 to 3600. |
 | `update.enabled` | `false` | Lets the platform [upgrade this agent](#agent-upgrade). |

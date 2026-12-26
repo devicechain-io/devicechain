@@ -49,13 +49,20 @@ func (f *fakeGateways) PublishGatewayCommand(_ context.Context, _, gateway, chil
 
 // assigned is device-management's answer, which a test changes while the processor may still
 // remember the last one.
-type assigned struct{ now, remembered map[string]presence.Gateway }
+type assigned struct {
+	now, remembered map[string]presence.Gateway
+	// asked replaces the current answer while it is set.
+	asked func() (presence.Gateway, error)
+}
 
 func (a *assigned) DeviceGateways(context.Context, []string) (map[string]presence.Gateway, error) {
 	return a.remembered, nil
 }
 
 func (a *assigned) CurrentGateway(_ context.Context, device string) (presence.Gateway, error) {
+	if a.asked != nil {
+		return a.asked()
+	}
 	return a.now[device], nil
 }
 
@@ -160,29 +167,103 @@ func TestAnUnconfirmedGatewaySendStaysSent(t *testing.T) {
 	require.Equal(t, model.OutcomeUnknown.String(), found[0].Outcome.String)
 }
 
-// GUARD: kills taking a command back after a repeat of it was sent. The first publish was slow and
-// reached nobody, but by then the gateway had connected and another replica had repeated it.
-func TestALateRefusalDoesNotTakeBackARepeatedCommand(t *testing.T) {
-	for name, repeat := range map[string]error{"delivered": nil, "reached nobody": messaging.ErrGatewayNotListening} {
+// refusedStore runs before once a definite refusal is about to queue the command again.
+type refusedStore struct {
+	*model.Api
+	before func()
+}
+
+func (s *refusedStore) DeferClaim(ctx context.Context, id uint, nonce string) error {
+	s.before()
+	return s.Api.DeferClaim(ctx, id, nonce)
+}
+
+// GUARD: kills a dispatch that can be repeated before its first publish returned. The gateway
+// connects while that publish is on its way, and another replica's sweep, held in its lookup of the
+// gateway, writes its new time after the refusal. The command would reach the gateway and be queued.
+func TestARefusedCommandIsNotRepeatedByAStaleSweep(t *testing.T) {
+	api, proc, gateways, _ := gatewayProc(t)
+	queueFor(t, api, "c-1", "child")
+	dm := proc.Gateways.(*assigned)
+	asking, answer, swept := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	gateways.err = messaging.ErrGatewayNotListening
+	gateways.during = func() {
+		dm.asked = func() (presence.Gateway, error) {
+			close(asking)
+			<-answer
+			return presence.Gateway{}, errors.New("device-management is away")
+		}
+		require.NoError(t, api.GatewayConnected(gateTenantCtx(), "gw", time.Now()))
+		go func() {
+			defer close(swept)
+			proc.repeatGatewayCommands(context.Background(), time.Now())
+		}()
+		select {
+		case <-asking:
+		case <-swept:
+		}
+	}
+	proc.Api = &refusedStore{Api: api, before: func() {
+		close(answer)
+		<-swept
+		dm.asked, gateways.err = nil, nil
+		proc.repeatGatewayCommands(context.Background(), time.Now().Add(model.GatewayRepeatAfter+time.Second))
+	}}
+	sweepOnce(t, proc)
+	require.Len(t, gateways.sends, 1, "nothing repeats a command that is queued again")
+	require.Equal(t, model.CommandQueued.String(), gateStatusOf(t, api, "c-1"))
+}
+
+// GUARD: kills the same early repeat when the first publish did, or may have, reached the gateway, and
+// a dispatch that is then never repeated. A refused one goes back to the queue at once.
+func TestADispatchIsRepeatedOnlyAfterItsFirstPublishReturned(t *testing.T) {
+	for name, first := range map[string]error{"sent": nil, "unconfirmed": errors.New("no confirmation"),
+		"refused": messaging.ErrGatewayNotListening} {
 		t.Run(name, func(t *testing.T) {
 			api, proc, gateways, _ := gatewayProc(t)
 			queueFor(t, api, "c-1", "child")
-			gateways.err = messaging.ErrGatewayNotListening
+			gateways.err = first
 			gateways.during = func() {
-				gateways.err = repeat
 				require.NoError(t, api.GatewayConnected(gateTenantCtx(), "gw", time.Now()))
-				proc.repeatGatewayCommands(context.Background(), time.Now())
+				proc.repeatGatewayCommands(context.Background(), time.Now().Add(time.Hour))
+				require.Len(t, gateways.sends, 1, "its first publish has not returned")
 			}
 			sweepOnce(t, proc)
+			gateways.err = nil
+			require.NoError(t, api.GatewayConnected(gateTenantCtx(), "gw", time.Now()))
+			proc.repeatGatewayCommands(context.Background(), time.Now())
+			if name == "refused" {
+				require.Len(t, gateways.sends, 1)
+				require.Equal(t, model.CommandQueued.String(), gateStatusOf(t, api, "c-1"))
+				return
+			}
 			require.Len(t, gateways.sends, 2)
 			require.Equal(t, model.CommandSent.String(), gateStatusOf(t, api, "c-1"))
 			require.Equal(t, gateways.sends[0].fields["dispatchNonce"], gateways.sends[1].fields["dispatchNonce"])
-
-			gateways.err = nil
-			proc.repeatGatewayCommands(context.Background(), time.Now().Add(2*time.Hour))
-			require.Len(t, gateways.sends, 3, "it is still repeated")
 		})
 	}
+}
+
+// GUARD: kills a sweep giving a new time to a dispatch whose repeats ended after the sweep read it.
+func TestAStaleSweepDoesNotStartEndedRepeatsAgain(t *testing.T) {
+	api, proc, gateways, _ := gatewayProc(t)
+	queueFor(t, api, "c-1", "child")
+	sweepOnce(t, proc)
+	at := time.Now().Add(model.GatewayRepeatAfter + time.Second)
+	dm := proc.Gateways.(*assigned)
+	asked := 0
+	dm.asked = func() (presence.Gateway, error) {
+		asked++
+		gatewayAnswer(proc, "gw", "child", "c-1", gateways.sends[0].fields["dispatchNonce"].(string))
+		proc.repeatGatewayCommands(context.Background(), at)
+		return presence.Gateway{}, errors.New("device-management is away")
+	}
+	proc.repeatGatewayCommands(context.Background(), at)
+	require.Equal(t, 1, asked)
+	require.Equal(t, model.CommandSuccessful.String(), gateStatusOf(t, api, "c-1"))
+	left, err := api.GatewayRepeatTenants(context.Background(), at.Add(24*time.Hour))
+	require.NoError(t, err)
+	require.Empty(t, left)
 }
 
 // GUARD: kills one tenant keeping the sweep for as long as its gateways are slow, and the commands

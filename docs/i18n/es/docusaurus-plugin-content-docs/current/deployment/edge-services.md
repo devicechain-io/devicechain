@@ -842,6 +842,12 @@ Un comando pertenece al almacén del equipo al que se envió. Un equipo nuevo, o
 Usa un solo agente por identidad de pasarela. Antes de activar los comandos, actualiza o retira cualquier otro agente que use la misma pasarela: un agente anterior a v2.1 no comprueba para qué almacén es un comando y puede entregar uno que otro equipo ya entregó. Nunca pongas en marcha una copia del disco de un equipo junto al original. Ambos tienen el mismo almacén, y cada uno puede entregar el mismo comando.
 :::
 
+**Mover un dispositivo o reutilizar su token.** Mover un dispositivo a otra pasarela no retira un comando que la pasarela anterior ya aceptó. Si el dispositivo aún es accesible desde allí, el agente anterior puede entregárselo. La plataforma no envía ese comando por la pasarela nueva.
+
+Antes de volver a usar el token de un dispositivo para otro, asegúrate de que la sesión del dispositivo anterior con el agente ha terminado y de que ese dispositivo no puede volver a conectarse. El agente entrega a quien escuche en el topic de comandos de ese token.
+
+**Cuando el resultado es `UNKNOWN`.** Puede que el dispositivo haya actuado. Comprueba el dispositivo antes de enviar el comando de nuevo.
+
 **Reclamaciones de control.** Un comando que pasa por un agente no queda cubierto por las reclamaciones de control, porque el agente lo entrega más tarde. Un inquilino que las hace cumplir no puede enviar comandos por esta vía: quedan sin entregar hasta que caducan. Un inquilino que ha enviado comandos a través de un agente no puede activar ese cumplimiento.
 
 ### Los agentes en la Consola {#agent-status}
@@ -1023,7 +1029,7 @@ caída más larga.
 | `commands.enabled` | `false` | Acepta comandos para los dispositivos tras este agente. Consulta [comandos a dispositivos tras el agente](#agent-commands). |
 | `commands.maxAgeSeconds` | `3600` | Lo máximo que un comando espera a su dispositivo en el equipo. Un comando que caduca antes se atiene a su propia caducidad. Como máximo 604800 (7 días). |
 | `commands.inboxMaxBytes` / `commands.responsesMaxBytes` | `64 MiB` cada uno | Presupuestos de disco para los comandos en espera y para las respuestas. Una bandeja llena rechaza comandos nuevos; nunca descarta uno que ya guarda. El mínimo es 1 MiB. |
-| `commands.retryDelaySeconds` | `5` | La espera antes de reintentar una entrega local fallida. |
+| `commands.retryDelaySeconds` | `5` | La espera antes de reintentar una entrega local fallida. Mantenla muy por debajo de 30 segundos: el agente solo entrega un comando en los 30 segundos siguientes a recibirlo de la plataforma. Con una espera mayor, el reintento llega tarde y el comando espera a que la plataforma lo envíe de nuevo o caduca sin entregarse. |
 | `status.disabled` | `false` | Desactiva el [informe del agente sobre sí mismo](#agent-status). |
 | `status.intervalSeconds` | `60` | Cada cuánto informa el agente, de 10 a 3600. |
 | `update.enabled` | `false` | Permite que la plataforma [actualice este agente](#agent-upgrade). |

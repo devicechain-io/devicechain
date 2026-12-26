@@ -971,7 +971,7 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 		if _, err := model.SettleShadowPublish(claimCtx, cmd.ID, nonce, handoffErr, true); err != nil {
 			return errors.Join(handoffErr, err)
 		}
-		if err := cproc.deferClaim(tenantCtx, cmd, nonce, route); err != nil {
+		if err := cproc.Api.DeferClaim(tenantCtx, cmd.ID, nonce); err != nil {
 			incr(cproc.ClaimsStranded, 1)
 			return errors.Join(handoffErr, err)
 		}
@@ -994,7 +994,7 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 		// This does not use the writer's socket, so nothing can prove later that a failed send
 		// ended: an unconfirmed one stays on record until the process stops.
 		barrier = messaging.PublishBarrier{}
-		err = cproc.sendThroughGateway(tenantCtx, cmd, route.gateway, msg.Value)
+		err = cproc.sendThroughGateway(tenantCtx, cmd, route.gateway, nonce, msg.Value)
 	} else {
 		barrier, notSent, err = messaging.WriteTracked(tenantCtx, writer, cmd.DeviceToken, msg)
 	}
@@ -1010,7 +1010,7 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 		if refused {
 			// No request entered the socket or a reconnect buffer. Even a
 			// burst of nudges during a restart must not exhaust the command.
-			if deferErr := cproc.deferClaim(tenantCtx, cmd, nonce, route); deferErr != nil {
+			if deferErr := cproc.Api.DeferClaim(tenantCtx, cmd.ID, nonce); deferErr != nil {
 				incr(cproc.ClaimsStranded, 1)
 				return errors.Join(err, deferErr)
 			}

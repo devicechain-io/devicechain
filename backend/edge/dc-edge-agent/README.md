@@ -308,7 +308,10 @@ reached it and when the agent connects. An answered command then gives its store
 - **The platform's word is short-lived.** A command is handed over only within 30 seconds of the
   platform sending or repeating it, on the same link. After a restart, a lost link or a longer local
   failure it waits for the next repeat, which comes when the agent connects and then on schedule. A command of a device
-  whose token has since passed to another device is not handed over.
+  whose token has since passed to another device is not handed over. A `commands.retryDelaySeconds` of 30 or more
+  makes every local retry miss that time.
+- **Moving a child recalls nothing.** After a move to another gateway, this agent can still hand over what it had
+  accepted, if the child is still reachable here. End the old local session before a token is used again.
 
 Enable it only after the platform is on v2.1: an agent that subscribes earlier simply
 receives nothing. It also needs the status report (`status.disabled` off): the platform sends commands only
