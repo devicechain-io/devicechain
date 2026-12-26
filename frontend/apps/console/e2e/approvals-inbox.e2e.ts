@@ -32,6 +32,18 @@ const command = {
   payload: JSON.stringify({ v: 1, intent: { deviceToken: 'pump-house-2-controller', command: 'factoryReset', payloadPresent: true, payload: { keepNetwork: true, delaySeconds: 30 }, expiresAt: null },
     effective: { incarnation: '42', definition: hash('c3'), impact: 'DESTRUCTIVE', cutoff } }),
 };
+const agentChange = {
+  ...alarm, token: 'agp_change', kind: 'BULK_CHANGE', targets: ['meter-1', 'meter-2', 'meter-3'], targetCount: 3, digest: hash('c4'), payload: '{}',
+  rationale: 'These meters report too seldom to see a leak within the hour.', expiresAt: '2026-12-25T19:00:00Z',
+};
+const agentChangePlan = { resultRef: null, bulkChange: { name: 'Report every five minutes', kind: 'config.set', contractDigest: hash('c5'),
+  change: '{"key":"reporting.intervalSeconds","unset":false,"value":"300","valueType":"LONG"}', maxPostsPerSecond: 5, failureThreshold: 1, ambiguityThreshold: null, settleDeadlineSeconds: 600,
+  currentValues: { digest: hash('c6'), changed: false, values: [{ value: '3600', valueType: 'LONG', deviceCount: 2 }, { value: null, valueType: null, deviceCount: 1 }] } } };
+const agentIntent = {
+  ...alarm, token: 'agp_intent', kind: 'INTENT_PUBLISH', targets: ['office-units:4'], targetCount: 184, digest: hash('c7'), resultRef: null,
+  rationale: 'Offices are empty at night.', expiresAt: '2026-12-25T20:00:00Z',
+  intent: { token: 'weekend-setback', name: 'Lower heating at weekends', description: null, specDigest: hash('c8'), spec: '{"target":{"group":"office-units"},"set":{"setpoint.offset":-3}}' },
+};
 const window = {
   role: 'NORMAL', start: '2026-12-22T00:00:00Z', end: '2026-12-24T00:00:00Z', leadInStart: '2026-12-21T23:00:00Z', stream: 'resolved-events',
   firstSeq: '18200', lastSeq: '44930', inputDigest: hash('d4'), degraded: [], changesTruncated: false,
@@ -94,7 +106,8 @@ const everything: Answers = {
   AgentApprovalAccess: { agentApprovalAccess: { instanceEnabled: true, canApprove: true } },
   ApprovalStanding: { agentApprovalAccess: { instanceEnabled: true, canApprove: true, canApproveKinds: ['ALARM_ACK', 'ALARM_CLEAR', 'COMMAND_SEND', 'BULK_CHANGE', 'INTENT_PUBLISH'], mayConfirmOwn: true } },
   AgentPolicy: { agentPolicy: { published: null, operatorSuspended: false, actuationOff: false, instanceEnabled: true, actuationInEffect: true } },
-  AgentProposals: { agentProposals: pages([alarm]) }, AgentProposalDetail: { agentProposal: alarm },
+  AgentProposals: { agentProposals: pages([alarm, agentChange]) }, AgentProposalDetail: { agentProposal: alarm },
+  IntentAgentProposals: { agentProposals: pages([agentIntent]) }, IntentAgentProposalDetail: { agentProposal: agentIntent },
   CommandAgentProposals: { agentProposals: pages([{ ...command, rationale: undefined, payload: undefined }]) }, CommandAgentProposalDetail: { agentProposal: command },
   AutomationApprovalsWaiting: { automationApprovalsWaiting: { limited: false, policyChanges: [policyChange], reviews: [{ ...ruleReview, approvals: 1 }] } },
   AutomationReviewDetail: { automationReview: { ...ruleReview, approvals: [{ principal: 'maintainer@example.test', approvedAt: '2026-12-24T18:00:00Z', policyRevision: 3 }] } },
@@ -105,7 +118,7 @@ const everything: Answers = {
   IntentReview: intentReview,
 };
 const nothing: Answers = {
-  ...everything, AgentProposals: { agentProposals: pages([]) }, CommandAgentProposals: { agentProposals: pages([]) },
+  ...everything, AgentProposals: { agentProposals: pages([]) }, CommandAgentProposals: { agentProposals: pages([]) }, IntentAgentProposals: { agentProposals: pages([]) },
   AutomationApprovalsWaiting: { automationApprovalsWaiting: { limited: false, policyChanges: [], reviews: [] } },
   BulkChangesWaiting: { bulkChanges: pages([]) }, UpdateRollouts: { updateRollouts: pages([]) }, IntentApprovalsWaiting: { intentApprovalsWaiting: { limited: false, reviews: [] } },
 };
@@ -123,6 +136,8 @@ const cases: Case[] = [
   { name: 'may-not-approve-link', path: opened('alarm-proposal', 'alarm-1'), authorities: ['device:read', 'alarm:read', 'command:read'],
     answers: { ...everything, ApprovalStanding: { agentApprovalAccess: { instanceEnabled: true, canApprove: false, canApproveKinds: [], mayConfirmOwn: true } } }, expected: /Night shift assistant/ },
   { name: 'open-alarm', path: opened('alarm-proposal', 'alarm-1'), expected: /Approve/ },
+  { name: 'open-agent-change', path: opened('change-proposal', 'agp_change'), answers: { ...everything, AgentProposalDetail: { agentProposal: agentChange }, BulkChangeProposal: { agentProposal: agentChangePlan } }, expected: /reporting\.intervalSeconds|Set configuration/ },
+  { name: 'open-agent-intent', path: opened('intent-proposal', 'agp_intent'), expected: /Lower heating at weekends/ },
   { name: 'open-command', path: opened('command-proposal', 'cmd-1'), expected: /keepNetwork/ },
   { name: 'open-rule', path: opened('rule-review', 'rev-1'), expected: /Door left open/ },
   { name: 'open-protection', path: opened('protection-change', JSON.stringify(['pump-station', 'chg-1'])), expected: /Approve/ },
@@ -206,7 +221,7 @@ for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 4
   await visit(page, baseURL!, { name: 'navigation', language, answers: { ...everything, CommandAgentProposals: null,
     AgentProposals: { agentProposals: pages(Array.from({ length: 100 }, (_, i) => ({ ...alarm, token: `alarm-${i}` }))) } }, expected: /pump-station/ }, 'light', width);
   if (width === 400) await page.locator('[data-sidebar="trigger"]').click();
-  const entry = page.locator('a[href="/approvals"]').filter({ hasText: '105+' });
+  const entry = page.locator('a[href="/approvals"]').filter({ hasText: '106+' });
   await expect(entry).toBeVisible();
   await shot(page, `navigation-${language}-${width}`);
   const lines = await entry.evaluate(link => {
