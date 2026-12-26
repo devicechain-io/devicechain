@@ -151,13 +151,14 @@ type contractGrantStore struct {
 	grantee Actor
 	err     error
 	asked   bool
+	all     bool // every permission, not only reading and planning
 }
 
 func (s *contractGrantStore) Authorized(_ context.Context, project string, actor Actor, permission string) (bool, error) {
 	s.asked = true
 	allowed := project == s.record.Project && actor.Issuer == s.grantee.Issuer &&
 		actor.Subject == s.grantee.Subject && actor.Incarnation == s.grantee.Incarnation &&
-		(permission == PermissionRead || permission == PermissionPlan)
+		(s.all || permission == PermissionRead || permission == PermissionPlan)
 	return allowed, s.err
 }
 

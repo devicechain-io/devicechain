@@ -50,6 +50,8 @@ type Actor struct {
 	// fleet-local session for an external browser actor. Only the built-in SID
 	// can be checked for UM standing. The served plan document omits it.
 	Sid string `json:"-"`
+	// console is a built-in console session, whose standing was asked for this request.
+	console bool
 }
 
 // ActorFromIdentity admits a verified identity token as a provider actor. The isolation
@@ -89,6 +91,8 @@ type Store interface {
 	AdoptionTarget(context.Context, string, string, string) (InventoryRecord, error)
 	RecordPlan(context.Context, InventoryRecord, Actor, ResolveAreas) (adoptionPlan, error)
 	AcceptPlan(context.Context, string, Actor, string, ResolveAreas, time.Duration) error
+	Management(context.Context, string, string) (Management, error)
+	AuthorizeManagement(context.Context, string, string, string, Actor) error
 }
 
 // ResolveAreas resolves a declaration against the trusted catalog for a particular release.
@@ -114,6 +118,7 @@ type handler struct {
 	store   Store
 	verify  VerifyToken
 	browser *BrowserLogin
+	ops     *operations // nil without the console's sign-in
 	areas   ResolveAreas
 	maxAge  time.Duration
 	now     func() time.Time
@@ -184,7 +189,11 @@ func newHandler(store Store, verify VerifyToken, areas ResolveAreas, maxAge time
 		return nil, errors.New("provider requires a store, token verifier, release catalog and observation lifetime")
 	}
 	mux := http.NewServeMux()
-	(&handler{store: store, verify: verify, browser: browser, areas: areas, maxAge: maxAge, now: time.Now}).registerRoutes(mux.HandleFunc)
+	h := &handler{store: store, verify: verify, browser: browser, areas: areas, maxAge: maxAge, now: time.Now}
+	if browser != nil {
+		h.ops = newOperations(store, browser.db, maxAge)
+	}
+	h.registerRoutes(mux.HandleFunc)
 	if browser != nil {
 		return browser.console(mux), nil
 	}
@@ -200,10 +209,13 @@ func (h *handler) registerRoutes(handle func(string, func(http.ResponseWriter, *
 	handle("GET "+project+"/instances", h.require(PermissionRead, h.list))
 	handle("GET "+project+"/instances/{id}", h.require(PermissionRead, h.get))
 	handle("GET "+project+"/instances/{id}/capabilities", h.require(PermissionRead, h.capabilities))
+	handle("GET "+project+"/instances/{id}/management", h.require(PermissionRead, h.management))
+	handle("POST "+project+"/instances/{id}/management", h.require(PermissionManage, h.acting(h.manage)))
 	handle("GET "+project+"/releases/{release}/profiles", h.require(PermissionRead, h.profiles))
 	handle("POST "+project+"/instance-plans", h.require(PermissionPlan, h.plan))
 	handle("POST "+project+"/instance-adoptions", h.require(PermissionAccept, h.accept))
 	handle("POST "+project+"/instances", h.require(PermissionPlan, unavailable))
+	handle("GET "+project+"/instances/{id}/preflight", h.require(PermissionRead, h.operating(h.preflightOperation)))
 	handle("POST "+project+"/instances/{id}/operations", h.require(PermissionPlan, unavailable))
 }
 
@@ -466,21 +478,29 @@ func buildPlan(record InventoryRecord, actor Actor, expires time.Time, areas Res
 	return plan, nil
 }
 
-func (h *handler) accept(w http.ResponseWriter, r *http.Request, project string, actor Actor) {
+// planDigest reads a request naming one accepted or issued plan, or answers that it does not.
+func planDigest(w http.ResponseWriter, r *http.Request) (string, bool) {
 	var request struct {
 		Digest string `json:"digest"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF || len(request.Digest) != sha256.Size*2 {
-		fail(w, http.StatusBadRequest, "InvalidPlanDigest")
+	if decoder.Decode(&request) == nil && decoder.Decode(new(any)) == io.EOF {
+		raw, err := hex.DecodeString(request.Digest)
+		if err == nil && len(raw) == sha256.Size && hex.EncodeToString(raw) == request.Digest {
+			return request.Digest, true
+		}
+	}
+	fail(w, http.StatusBadRequest, "InvalidPlanDigest")
+	return "", false
+}
+
+func (h *handler) accept(w http.ResponseWriter, r *http.Request, project string, actor Actor) {
+	digest, ok := planDigest(w, r)
+	if !ok {
 		return
 	}
-	if raw, err := hex.DecodeString(request.Digest); err != nil || hex.EncodeToString(raw) != request.Digest {
-		fail(w, http.StatusBadRequest, "InvalidPlanDigest")
-		return
-	}
-	if err := h.store.AcceptPlan(r.Context(), project, actor, request.Digest, h.areas, h.maxAge); err != nil {
+	if err := h.store.AcceptPlan(r.Context(), project, actor, digest, h.areas, h.maxAge); err != nil {
 		storeError(w, err)
 		return
 	}
