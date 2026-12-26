@@ -31,6 +31,7 @@ const ProvisioningProfilesPage = lazy(() => import('@/routes/provisioning/Provis
 const ProvisioningProfileDetailPage = lazy(() => import('@/routes/provisioning/ProvisioningProfileDetailPage'));
 const TrustAnchorsPage = lazy(() => import('@/routes/trust-anchors/TrustAnchorsPage'));
 const TrustAnchorDetailPage = lazy(() => import('@/routes/trust-anchors/TrustAnchorDetailPage'));
+const EdgeAgentsPage = lazy(() => import('@/routes/edge-agents/EdgeAgentsPage'));
 const IntegrationsPage = lazy(() => import('@/routes/integrations/IntegrationsPage'));
 const IntegrationDetailPage = lazy(() => import('@/routes/integrations/IntegrationDetailPage'));
 const DashboardsPage = lazy(() => import('@/routes/dashboards/DashboardsPage'));
@@ -149,6 +150,7 @@ export default function App() {
           <Route path="provisioning-profiles/:token" element={<ProvisioningProfileDetailPage />} />
           <Route path="trust-anchors" element={<TrustAnchorsPage />} />
           <Route path="trust-anchors/:token" element={<TrustAnchorDetailPage />} />
+          <Route path="edge-agents" element={<EdgeAgentsPage />} />
           <Route path="integrations" element={<IntegrationsPage />} />
           <Route path="integrations/:token" element={<IntegrationDetailPage />} />
           <Route path="dashboards" element={<DashboardsPage />} />

@@ -1601,6 +1601,14 @@ export type EsimInventorySource =
   /** Inventory seeded by an operator. */
   | 'OPERATOR_SEED';
 
+/** Paging for the edge agents list. */
+export type EdgeAgentSearchCriteria = {
+  /** 1-based page number. */
+  pageNumber: number;
+  /** Rows per page. */
+  pageSize: number;
+};
+
 /** Criteria for listing entity attributes. Every facet is optional and they AND together. */
 export type EntityAttributeSearchCriteria = {
   /** Only attributes whose key is one of these, at most 1000 keys. */
@@ -3370,6 +3378,13 @@ export type CalculatedMetricPlanQueryVariables = Exact<{
 
 
 export type CalculatedMetricPlanQuery = { calculatedMetricPlan: { version: number, activeSince: string | null, calculated: Array<{ key: string, unit: string | null, expression: string, dataType: string, minValue: number | null, maxValue: number | null, newInVersion: boolean, changedSinceEarlier: boolean, nameSharedWithOtherProfiles: boolean, inputs: Array<string> | null, measuredInputs: Array<string> | null, constants: Array<string> | null }>, measured: Array<{ key: string, dataType: string }> } };
+
+export type EdgeAgentsQueryVariables = Exact<{
+  criteria: EdgeAgentSearchCriteria;
+}>;
+
+
+export type EdgeAgentsQuery = { edgeAgents: { results: Array<{ deviceCount: number, gateway: { id: string, token: string, name: string | null, enabled: boolean }, status: { version: string, os: string, arch: string, reportedAt: string, overdue: boolean, backlogEvents: number, backlogBytes: number, droppedEvents: number, commandsEnabled: boolean, waitingCommands: number } | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
 export type EntityAttributesQueryVariables = Exact<{
   criteria: EntityAttributeSearchCriteria;
@@ -6268,6 +6283,38 @@ export const CalculatedMetricPlanDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<CalculatedMetricPlanQuery, CalculatedMetricPlanQueryVariables>;
+export const EdgeAgentsDocument = new TypedDocumentString(`
+    query EdgeAgents($criteria: EdgeAgentSearchCriteria!) {
+  edgeAgents(criteria: $criteria) {
+    results {
+      gateway {
+        id
+        token
+        name
+        enabled
+      }
+      deviceCount
+      status {
+        version
+        os
+        arch
+        reportedAt
+        overdue
+        backlogEvents
+        backlogBytes
+        droppedEvents
+        commandsEnabled
+        waitingCommands
+      }
+    }
+    pagination {
+      pageStart
+      pageEnd
+      totalRecords
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<EdgeAgentsQuery, EdgeAgentsQueryVariables>;
 export const EntityAttributesDocument = new TypedDocumentString(`
     query EntityAttributes($criteria: EntityAttributeSearchCriteria!) {
   entityAttributes(criteria: $criteria) {

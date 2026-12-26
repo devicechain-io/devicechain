@@ -173,6 +173,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "REPLACE_DEVICE_REFUSALS",
 		Why:    "An older pod refuses the new sessionsEnded field before running anything, so the console resends the previous shape. That pod failed the whole mutation when sessions could not be ended, so its result means they were.",
 	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#EdgeAgents": {
+		Probe:  "frontend/apps/console/src/lib/api/edge-agents.ts",
+		Symbol: "listEdgeAgents",
+		Why:    "An older pod refuses the whole document because it does not serve edgeAgents. listEdgeAgents recognises that refusal and answers null, and the page says the platform is still being upgraded and asks again every 30 seconds.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#SeedDeviceEsim": {
 		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
 		Symbol: "SEED_ESIM_REFUSALS",
