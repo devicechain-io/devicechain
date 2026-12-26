@@ -290,6 +290,29 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "listBoardReports",
 		Why:    boardReportSkew,
 	},
+	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#BulkChangeCommandLines": {
+		Probe:  "frontend/apps/console/src/lib/api/bulk-changes.ts",
+		Symbol: "OTA_UNSERVED_REFUSALS",
+		Why:    "Only a commands.send change, offered when the server reports protocol 5, sends the command references. An older pod refuses the document before running it, and the console says the lines are unavailable until the upgrade completes; other changes use their own query.",
+	},
+	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#PlanBulkChange": {
+		Probe:          "frontend/apps/console/src/lib/api/bulk-changes.ts",
+		Symbol:         "planBulkChange",
+		Why:            commandsSendSkew,
+		OnlyInputField: "BulkChangeCreateRequest.commandsSend",
+	},
+	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#PlanOTABulkChange": {
+		Probe:          "frontend/apps/console/src/lib/api/bulk-changes.ts",
+		Symbol:         "planBulkChange",
+		Why:            commandsSendSkew,
+		OnlyInputField: "BulkChangeCreateRequest.commandsSend",
+	},
+	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#CreateBulkChange": {
+		Probe:          "frontend/apps/console/src/lib/api/bulk-changes.ts",
+		Symbol:         "createBulkChange",
+		Why:            commandsSendSkew,
+		OnlyInputField: "BulkChangeCreateRequest.commandsSend",
+	},
 }
 
 // undefinedInputFields is what the check reports for a release that lacks exactly fields.
@@ -300,6 +323,8 @@ func undefinedInputFields(fields string) []string {
 	}
 	return out
 }
+
+const commandsSendSkew = "The console names commandsSend only for a commands.send change, which it offers only when the server reports that kind available on protocol 5. An older pod that still receives one refuses the request before it runs anything."
 
 const boardReportSkew = "The page offers this only after listBoardReports was answered by a service that serves board reports; the answer of an older pod is null and offers nothing. notification-management stops its old pod before it starts the new one, so no older pod can answer after that."
 

@@ -259,6 +259,19 @@ describe('the approvals inbox', () => {
       expect((await screen.findByRole('alert')).textContent).toContain('Intent reviews: no answer.');
     });
 
+    it('lists a planned bulk command only for a person who may send commands', async () => {
+      answers['query BulkChangesWaiting('] = () => ({ bulkChanges: { results: [bulk, { ...bulk, token: 'cmd', name: 'Restart pumps', kind: 'commands.send' }], pagination: { totalRecords: 2 } } });
+      show();
+      await screen.findByRole('heading', { level: 2, name: /New interval/ });
+      expect(screen.queryByText(/Restart pumps/)).toBeNull();
+      cleanup(); h.session++;
+      h.authorities.push('command:read', 'command:write');
+      answers['query CommandAgentProposals('] = () => page([]);
+      show();
+      await screen.findByRole('heading', { level: 2, name: /Restart pumps/ });
+      expect(within(item(/Restart pumps/)).getByText('Send a command')).toBeTruthy();
+    });
+
     it('leaves out a planned change that expired before anybody started it', async () => {
       answers['query BulkChangesWaiting('] = () => ({ bulkChanges: { results: [{ ...bulk, expiresAt: '2020-01-01T00:00:00Z' }], pagination: { totalRecords: 1 } } });
       show();

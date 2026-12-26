@@ -58,6 +58,7 @@
   "source_intents": "Revisiones de intenciones",
   "note_config.set": "Establecer configuración",
   "note_ota.assign": "Actualizar firmware",
+  "note_commands.send": "Enviar un comando",
   "note_COHORT_READY": "Etapa completada, lista para continuar",
   "note_COHORT_FAILED": "La etapa terminó con fallos",
   "approve": "Aprobar",

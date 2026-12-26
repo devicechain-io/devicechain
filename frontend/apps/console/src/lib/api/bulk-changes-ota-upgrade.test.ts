@@ -26,7 +26,7 @@ describe('firmware rollouts on an older pod', () => {
 
   it('turns the refusal of the line references into OtaBulkChangeUnavailable', async () => {
     h.gql.mockRejectedValueOnce(refused('Cannot query field "otaAttemptToken" on type "BulkChangeLine".'));
-    await expect(listBulkChangeLines('t', {} as never, true)).rejects.toBeInstanceOf(OtaBulkChangeUnavailable);
+    await expect(listBulkChangeLines('t', {} as never, OTA_KIND)).rejects.toBeInstanceOf(OtaBulkChangeUnavailable);
   });
 
   it('lets any other failure through unchanged (a refusal that merely names the field is not one)', async () => {
