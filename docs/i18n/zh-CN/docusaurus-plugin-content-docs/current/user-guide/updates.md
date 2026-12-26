@@ -176,7 +176,7 @@ import GuideShot from '@site/src/components/GuideShot';
 - **Update only in a maintenance window**（仅在维护窗口内更新）会显示其余设置：**Time zone**（时区）、每周开放时段（星期几、开始时间和以分钟计的时长），以及 **Closed dates**（不开放日期），在这些日期不会开始任何时段。
 - **Use each device's own time zone**（使用每台设备自己的时区）按每台设备或其所在区域的 `timezone` 属性所指的时区计算开放时段。两者都没有的设备使用你选择的时区。
 
-窗口之外，不会通知任何设备更新，也没有设备会开始安装。窗口关闭时正在下载的设备会完成下载，并等待下次打开。发布创建后，时间安排不能更改。细节以及设备必须支持的内容，参见[开始时间和维护窗口](/concepts/over-the-air-updates#rollout-windows)。
+窗口之外，不会通知任何设备更新，也没有设备会开始安装。窗口关闭时正在下载的设备会完成下载，并等待下次打开。发布创建后，时间安排不能更改。细节以及设备必须支持的内容，参见[开始时间和维护窗口](../concepts/over-the-air-updates.md#rollout-windows)。
 
 发布页面显示 **Schedule**（时间安排），等待期间还会在状态旁显示 **Waiting until**（等待至）。使用设备时区时，等待时间改为在 **Devices** 表中按设备显示。设备自己的 [Updates 选项卡](#assigning-an-update-to-a-device)会说明其窗口何时打开或关闭。
 

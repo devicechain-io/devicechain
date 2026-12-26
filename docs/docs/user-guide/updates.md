@@ -274,7 +274,7 @@ button to continue. In the API a stage is a [cohort](../concepts/over-the-air-up
 
 Outside the window no device is told to update and none begins to install. A device that is downloading when the window
 closes finishes the download and waits for the next opening. The schedule cannot be changed after the rollout is created.
-See [A start time and a maintenance window](/concepts/over-the-air-updates#rollout-windows) for the details, and for what a device must support.
+See [A start time and a maintenance window](../concepts/over-the-air-updates.md#rollout-windows) for the details, and for what a device must support.
 
 The rollout's page shows the **Schedule** and, while it waits, **Waiting until** beside its state. With device time zones, that wait
 is shown for each device in the **Devices** table instead. A device's own [Updates tab](#assigning-an-update-to-a-device) says when its window opens or closes.
