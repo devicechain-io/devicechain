@@ -59,6 +59,8 @@ type SyncReport struct {
 	Kind   string      `json:"kind"`
 	BootID string      `json:"bootId,omitempty"`
 	Config *SyncConfig `json:"config"`
+	// SyncID is sent by a device that asks whether it may install now; the answer repeats it.
+	SyncID string `json:"syncId,omitempty"`
 }
 
 // SyncConfig is what the device holds. HaveRevision 0 means it holds none.
@@ -218,6 +220,11 @@ func (s SyncReport) Validate() error {
 	}
 	if s.BootID != "" {
 		if err := checkBootID(s.BootID); err != nil {
+			return err
+		}
+	}
+	if s.SyncID != "" {
+		if err := checkID("syncId", s.SyncID); err != nil {
 			return err
 		}
 	}
