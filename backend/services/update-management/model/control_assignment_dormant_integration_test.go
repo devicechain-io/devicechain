@@ -35,7 +35,7 @@ func TestClaimsV20OTAAssignmentDormantPostgres(t *testing.T) {
 	require.Zero(t, api.Undelivered.Load())
 	require.Empty(t, logs.String())
 	want, err := ota.EncodeUpdateAssignment(v.Attempt.Token, v.Assignment.Token, "firmware", ota.TrustUnverified, nil,
-		ota.AssignmentArtifact{Version: "1.0.0", Digest: v.Artifact.Digest, Size: 12, RequiresReboot: true})
+		ota.AssignmentArtifact{Version: "1.0.0", Digest: v.Artifact.Digest, Size: 12, RequiresReboot: true}, nil)
 	require.NoError(t, err)
 	require.Equal(t, want, e.desired.sent[0].body)
 
@@ -62,7 +62,8 @@ func TestClaimsV20OTAAssignmentDormantPostgres(t *testing.T) {
 }
 
 // A rollout step and a cancel run the same statements as before issuer wiring while
-// enforcement is off. The baselines come from the tree before the wiring; the
+// enforcement is off. The counts come from the tree before the wiring; the digests were
+// taken again when rollout schedules added columns to these same statements. The
 // trace is printed whole on drift.
 func TestClaimsV20OTARolloutCancelDormantPostgres(t *testing.T) {
 	e := newPGRollouts(t, 1)

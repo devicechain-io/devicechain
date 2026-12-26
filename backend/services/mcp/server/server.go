@@ -98,7 +98,7 @@ func bounds(maxBodyBytes int64, stream bool) core.RequestBounds {
 // each caller is how the endpoint came to be served at a path nothing published.
 func New(resourceID, issuer string, validator func() *coreauth.Validator, gql *GraphQLClient, limits Limits, opts ...Option) (mcpHandler, metadataHandler http.Handler) {
 	// newServer owns registration, per-caller scope filtering and auditing.
-	mcpServer, _ := newServer(gql, opts...)
+	mcpServer, _ := newServer(gql, append(slices.Clone(opts), func(o *options) { o.console = consoleOrigin(resourceID) })...)
 
 	streamable := mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return mcpServer },
@@ -193,12 +193,14 @@ func newServer(gql *GraphQLClient, opts ...Option) (*mcp.Server, *Catalog) {
 		opt(&o)
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: serverName, Version: serverVersion},
-		&mcp.ServerOptions{Instructions: serverInstructions})
+		&mcp.ServerOptions{Instructions: serverInstructions, Capabilities: serverCapabilities()})
 	t := NewTools(gql)
 	c := registerTools(s, t)
+	c.console = o.console
 	// Platform skills (skills.go): the same static catalog for every caller, served as
 	// prompts and skill:// resources from the embedded files. No downstream call.
 	registerSkills(s, platformSkills, o.skillReads)
+	registerViews(s, platformViews, c.console)
 	registerProposals(s, c, t, o.actuation)
 	registerCommandProposals(s, c, t, o.actuation && o.commandProposals)
 	s.AddReceivingMiddleware(filterActionScopes(c))
@@ -256,6 +258,13 @@ func registerTools(s *mcp.Server, t *Tools) *Catalog {
 		Discloses: "the current value of every metric a named device reports — the tenant's live product data for that device, though only its present state and not its history",
 	}, t.GetLatestMeasurements)
 	register(s, c, &mcp.Tool{
+		Name:        "get_device_status",
+		Description: "Preview. One answer to \"how is this device?\": its registry entry, connection state, latest readings (up to 50) and open alarms (up to 5), read together. Use it for one device; use the separate tools for several devices, for history or for all alarms. A part that could not be read is named in `unavailable`: say it is unknown, never that it is empty. `suppressionUnavailable` means maintenance holds on the alarms are unknown. `state` is absent when the device has never reported. Its `presenceSource` means what it means in get_device_state: unless it is exactly ASSERTED, `active` false means not reporting, never offline.",
+	}, ToolRisk{
+		Exposure: ExposureTelemetry, Scale: ScaleAddressed,
+		Discloses: "for one named device: its registry entry, whether it is connected, its current readings and its open alarms, each only when the caller may read it",
+	}, t.GetDeviceStatus)
+	register(s, c, &mcp.Tool{
 		Name:        "get_device_capabilities",
 		Description: "Report what a device can measure and what it can be told to do. `commands` is the device's PUBLISHED command vocabulary — the platform accepts exactly these, with `parameterSchema` (under `untrusted`, with the key, name and description) describing each one's arguments. `commandsConstrained` says whether the vocabulary is enforced at all: when it is false the platform accepts ANY command key and `commands` is empty, so an empty list means the vocabulary is OPEN, not that the device takes no commands. `metrics` are the profile's DRAFT metric definitions (data type, with the key, name and unit under `untrusted`) and may name metrics the device does not yet report; `activeVersion` is the published profile version the device resolves, and when it is null the profile has never been published, so treat the listed metrics as not yet active.",
 	}, ToolRisk{
@@ -271,7 +280,7 @@ func registerTools(s *mcp.Server, t *Tools) *Catalog {
 	}, t.QueryMeasurements)
 	register(s, c, &mcp.Tool{
 		Name:        "aggregate_measurements",
-		Description: "Return time-bucketed avg/min/max/sum/count of a device's measurements over a window (intervalSeconds sets the bucket width, e.g. 3600 for hourly). The token-efficient way to read trends — prefer this over query_measurements for anything but a small exact-value lookup. Always bound the query with startTime/endTime: without a window it returns a bucket for the entire history.",
+		Description: "Return time-bucketed avg/min/max/sum/count of a device's measurements over a window (intervalSeconds sets the bucket width, e.g. 3600 for hourly). The token-efficient way to read trends — prefer this over query_measurements for anything but a small exact-value lookup. Always bound the query with startTime/endTime: without a window it returns a bucket for the entire history. `window` is the range answered; an interval with no readings has no bucket. `units` gives the unit each metric has NOW, as last reported; earlier readings may have used another, so do not convert or relabel history from it, and unitsUnavailable means units could not be read.",
 	}, ToolRisk{
 		Exposure: ExposureTelemetry, Scale: ScaleWindow,
 		Discloses: "a statistical summary of a device's readings that, called with no window, spans everything the platform still retains — the one tool here whose single call is bounded by the retention rather than by a page",

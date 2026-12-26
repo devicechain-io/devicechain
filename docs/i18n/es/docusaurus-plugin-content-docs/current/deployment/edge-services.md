@@ -810,6 +810,38 @@ Termina primero la actualización de la plataforma: todas las réplicas de `even
 
 Los comandos a dispositivos tras una pasarela aún no se enrutan, y el agente solo reenvía eventos.
 
+### Actualizar el agente desde la plataforma {#agent-upgrade}
+
+:::note Vista previa
+La actualización remota del agente de borde es una [vista previa](./versioning-policy.md) en esta versión.
+:::
+
+El agente recibe una versión nueva como una [actualización inalámbrica](../concepts/over-the-air-updates.md) firmada normal de su dispositivo pasarela. Solo instala una versión firmada con una clave que él tiene y más nueva que la que ejecuta. Si la versión nueva no se conecta a la plataforma a tiempo, el agente vuelve a arrancar la anterior.
+
+**Prepara la planta una vez**, con una versión del agente que incluya esta función:
+
+1. Copia al equipo la clave pública de tu [firmante](../concepts/over-the-air-updates.md#signers), como archivo PEM.
+2. Define `update.enabled`, `update.trustedKeysFile` y `update.downloadOrigin` en la configuración del agente y reinícialo. El directorio del almacén debe estar en un sistema de archivos que permita ejecutar programas, con espacio para dos copias más del agente.
+
+**Actualiza un agente:**
+
+1. Descarga el archivo de la versión para el equipo, compruébalo y extrae `dc-edge-agent`. La actualización es ese fichero, no el archivo comprimido.
+2. Añádelo como artefacto de firmware. El componente es `edge-agent/linux-arm64` o `edge-agent/linux-amd64`, la versión es la de la publicación sin la `v` inicial (por ejemplo `2.1.1`) y el perfil compatible es el que usan tus dispositivos pasarela. Sube el fichero y [fírmalo](../guides/signing-updates.md).
+3. Abre el dispositivo pasarela y asigna el artefacto en su pestaña **Actualizaciones**. Para muchas plantas, usa un [despliegue](../concepts/over-the-air-updates.md#rollouts) sobre un grupo de pasarelas.
+
+Los dispositivos de la planta se desconectan unos segundos mientras el agente se reinicia. Lo que publicaron antes permanece en el almacén.
+
+| Situación | Qué ves |
+| --- | --- |
+| La versión nueva se conecta a la plataforma | La actualización termina `UPDATED`. |
+| Se detiene o no se conecta dentro de `update.confirmSeconds` | Vuelve a arrancar la versión anterior y la actualización termina `FAILED` con `ROLLED_BACK`. Ocurre lo mismo si el equipo o el agente se reinicia antes de que la versión nueva se haya conectado. |
+| El fichero está dañado o firmado con una clave que el agente no tiene | No se ejecuta. La actualización termina `FAILED` con `VERIFICATION_FAILED`, `SIGNATURE_INVALID` o `UNKNOWN_SIGNER`. |
+| La versión es la misma o más antigua | La actualización termina `FAILED` con `DOWNGRADE_REFUSED`. |
+| El enlace se corta durante la descarga | La descarga continúa donde se detuvo. |
+| `update.enabled` está desactivado | La asignación espera. Cancélala o activa el ajuste. Una versión ya confirmada sigue en marcha. |
+
+El programa que instalaste tú permanece en su sitio y arranca la versión en uso. Para volver atrás a mano, o pasar a otra versión sin la plataforma, instala ese programa y reinicia el agente: sustituye a cualquier versión que haya enviado la plataforma. En un contenedor, eso es una imagen nueva.
+
 ### El almacén local {#the-spool}
 
 **El almacén local es un anillo que descarta lo más antiguo.** Es un búfer durable en disco, de
@@ -940,6 +972,10 @@ caída más larga.
 | `uplink.backoffMinSeconds` / `uplink.backoffMaxSeconds` | `1` / `60` | Cotas de la espera creciente de reconexión mientras el enlace está caído. |
 | `uplink.retireOn` | `puback` | Qué quita un evento del spool: `puback` (el broker confirmó la publicación) o `accept` (la plataforma dijo que almacena el evento de forma duradera). Consulta [retirar eventos con la aceptación de la plataforma](#retire-on-accept). |
 | `uplink.acceptTimeoutSeconds` | `120` | Con `retireOn: accept`, cuánto esperar la respuesta de la plataforma antes de ofrecer el evento de nuevo. Ponlo por encima del viaje de ida y vuelta del enlace más el tiempo de ingesta de la plataforma. |
+| `update.enabled` | `false` | Permite que la plataforma [actualice este agente](#agent-upgrade). |
+| `update.trustedKeysFile` | ninguno | Archivo PEM con las claves públicas cuyas firmas acepta el agente. Obligatorio con `update.enabled`. |
+| `update.downloadOrigin` | ninguno | El origen `https` de la plataforma, el único del que descarga el agente. Obligatorio con `update.enabled`. |
+| `update.confirmSeconds` | `600` | Cuánto tiempo tiene una versión nueva para conectarse antes de que arranque de nuevo la anterior, de 60 a 86400. |
 | `local.priority.rules` | ninguna | Clases de prioridad por glob de token de dispositivo: `safety`, `standard`, `bulk`. Consulta [descarte por clase de prioridad](#priority-classes). |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | El llenado del spool en el que empieza el descarte y el llenado en el que se detiene. |
 

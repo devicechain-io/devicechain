@@ -16,7 +16,6 @@ import (
 
 func TestCohortProgressAndSearchIsolation(t *testing.T) {
 	e := newRolloutEnv(t, 0)
-	e.api.RolloutSafety = true
 	ctx := tenantCtx("acme")
 	plan := make([]RolloutCohort, 20)
 	for i := range plan {

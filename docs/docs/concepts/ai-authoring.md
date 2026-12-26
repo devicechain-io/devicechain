@@ -46,7 +46,7 @@ A tenant's [**tenant tier**](./tenant-tiers.md) governs which model it actually 
 - The server **never infers** a default. A grant is not a default, and there is no "make default" flag. If a tier packages no model, the tenant has **no model**: no menu means no model.
 - An assignment that points **off** the current menu resolves to **NONE**, never a silent substitution.
 
-Users do **not** pick a model per task. Model choice is operator configuration, set once per function on the tenant's settings, not a parameter on any request. The one AI function in the GA vocabulary is **rule drafting**; the mechanism generalizes to future functions without changing the contract.
+Users do **not** pick a model per task. Model choice is operator configuration, set once per function on the tenant's settings, not a parameter on any request. There are two AI functions: **rule drafting**, and **solution drafting** (Preview), which fills in a solution setup from a description. A tenant without an assignment for a function uses its tier's default. The mechanism generalizes to future functions without changing the contract.
 
 ## In the console {#where-it-lives-in-the-console}
 
@@ -79,7 +79,7 @@ This is a decision, not a gap. A customer that needs to run on its own key and i
   - The provider entity is designed to accept other kinds, but other kinds are refused at write until their implementation lands, rather than accepted and left inert.
 - **The repair loop is bounded.** A candidate the compiler rejects is fed back with the compiler's own error a fixed, small number of times. If no candidate compiles by then, the draft comes back unsuccessful, with the compiler's reasons and the model's last attempt so you can see what it tried. The loop never loosens the compiler to make a draft fit.
 - **Every tenant call is capped server-side**: prompt size, output length, timeout, and a per-tenant request rate. None of these is caller-supplied, and none of them is unlimited.
-- **One function.** The GA vocabulary has exactly one AI function, rule drafting, and the calling service names it. A caller cannot choose its own function, because choosing a function would be choosing an entitlement.
+- **A fixed list of functions.** Rule drafting and solution drafting (Preview) are the only two, and the server decides which one a call uses. A caller cannot choose its own function, because choosing a function would be choosing an entitlement.
 
 ### Exception: provider connectivity tests {#one-deliberate-exception-to-the-consent-gate}
 

@@ -29,7 +29,7 @@ type MetricSpec struct {
 	// profile's measured metrics (and, as `device.name`, numbers the device carries in its
 	// metadata) on every reading, so a device never reports it. Which of the two a metric is
 	// is fixed when it is created, and a calculated metric counts against the tenant tier's
-	// calculatedMetricsPerProfile ceiling, which is 0 until an operator raises it.
+	// calculatedMetricsPerProfile ceiling, which a tier may set to 0 (off).
 	Expression string
 }
 

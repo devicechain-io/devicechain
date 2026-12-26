@@ -433,7 +433,7 @@ cmd_up() {
     say "installing the cluster prerequisites from the PUBLISHED release $release"
     "$dcctl" install local --yes --cluster "$cluster" --no-monitoring --version "$release" 2>&1 | redact
     say "bootstrapping $instance on the DEFAULT profile from the published $release images"
-    "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host "$host" --version "$release" 2>&1 | redact
+    "$dcctl" bootstrap local "$instance" --yes --no-escrow --values "$(winpath "$repo_root/hack/lib/rig-small-node-values.yaml")" --cluster "$cluster" --host "$host" --version "$release" 2>&1 | redact
     say "UP COMPLETE: run 'DC_X509_RIG_RELEASE=$release hack/x509-rig.sh run'"
     return
   fi
@@ -450,7 +450,7 @@ cmd_up() {
   "$dcctl" install local --yes --cluster "$cluster" --no-monitoring --build --version "$tag" 2>&1 | redact
   say "bootstrapping $instance on the DEFAULT profile (no flag turns X.509 on: it comes with the default)"
   # --no-escrow: this instance exists to be torn down.
-  "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host "$host" --build --version "$tag" 2>&1 | redact
+  "$dcctl" bootstrap local "$instance" --yes --no-escrow --values "$(winpath "$repo_root/hack/lib/rig-small-node-values.yaml")" --cluster "$cluster" --host "$host" --build --version "$tag" 2>&1 | redact
   say "UP COMPLETE: run 'hack/x509-rig.sh run'"
 }
 
@@ -1684,7 +1684,7 @@ functionalAreas:
           enabled: true
           allowRequireCurrent: true
 EOF
-  local -a args=(upgrade local "$instance" --values "$(winpath "$work/ocsp-values.yaml")")
+  local -a args=(upgrade local "$instance" --values "$(winpath "$repo_root/hack/lib/rig-small-node-values.yaml")" --values "$(winpath "$work/ocsp-values.yaml")")
   if [[ -n "$release" ]]; then args+=(--version "$release"); else args+=(--registry localhost:5000 --version "$(tr -d '\r\n' <"$state_dir/image-tag")"); fi
   say "turning the instance's OCSP switch on: dcctl ${args[*]}"
   ensure_dcctl

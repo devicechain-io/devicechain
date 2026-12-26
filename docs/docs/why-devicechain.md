@@ -49,7 +49,7 @@ considering.
 | **Multi-tenancy and customer access** | You design it, usually late and with difficulty. | Usually account-level separation; per-customer views are yours to build. | Often present, sometimes in the paid edition. | One instance serves many [tenants](./concepts/multi-tenancy.md), and a tenant can give its own customers [scoped logins](./user-guide/members-roles-and-customer-users.md#customer-users). |
 | **Closed-loop commands** | You build the queue, retries and result tracking. | Usually a command or job feature, with differing levels of result tracking. | Varies. | A [command](./concepts/commands.md#command-lifecycle) is persisted and tracked to an [outcome](./concepts/commands.md#outcome). A device that is away has its commands held, and a rule can send one. |
 | **Rules and alarms** | You pick and wire a rules engine. | Usually a rules service, often stateless per message. | Varies. | [Streaming detection rules](./concepts/event-processing.md) that give the same result when events are replayed, and [alarms](./concepts/event-processing.md#the-alarm-lifecycle) with a lifecycle and a path to a person. |
-| **Over-the-air updates** | You build the artifact store, signing and tracking. | Often available as a managed service. | Varies, and sometimes an enterprise feature. | [Signed artifacts, tracked attempts and group rollouts](./concepts/over-the-air-updates.md), for devices on MQTT. See the limits [below](#not-yet). |
+| **Over-the-air updates** | You build the artifact store, signing and tracking. | Often available as a managed service. | Varies, and sometimes an enterprise feature. | [Signed artifacts, tracked attempts and staged group rollouts](./concepts/over-the-air-updates.md), for devices on MQTT. See the limits [below](#not-yet). |
 | **Evidence about operations** | Whatever you measure yourself. | Service-level terms, but you cannot inspect the platform. | Varies. | A [measured throughput](./deployment/bootstrap.md#measured-throughput) table that states its workload and caveats, [signed releases](./deployment/verifying-releases.md) you can verify, and [disaster recovery](./deployment/disaster-recovery.md) with a restore procedure. The repository's [`hack/`](https://github.com/devicechain-io/devicechain/tree/main/hack) directory holds the high-availability and recovery validation rigs, which are run by hand against a real cluster. |
 
 ## When something else is the better choice {#when-something-else-fits}
@@ -100,10 +100,7 @@ This list is here so that you find these things out before you adopt DeviceChain
   It has no native mobile application.
 - **eSIM profiles.** DeviceChain records eSIM inventory, including the reported active profile.
   Provisioning or switching eSIM profiles requires separate tooling.
-- **Over-the-air update limits.** Rollouts have no built-in schedules or maintenance windows. To
-  create a [staged rollout](./concepts/over-the-air-updates.md#rollouts), an operator must enable
-  rollout safety and define the stages through GraphQL. Stages can include a canary group and
-  require manual approval to proceed. Managed updates require a regular MQTT device connection.
+- **Over-the-air update limits.** Rollouts have no built-in maintenance windows. Managed updates require a regular MQTT device connection.
   HTTP-only devices cannot use them, and LwM2M firmware updates use ordinary commands. Sparkplug
   defines no firmware update mechanism. Its nodes need a separate ordinary MQTT device connection
   for managed updates. See

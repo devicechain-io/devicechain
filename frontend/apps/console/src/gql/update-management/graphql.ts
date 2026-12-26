@@ -120,11 +120,17 @@ export type UpdateAssignmentSearchCriteria = {
 export type UpdateRolloutCohortInput = {
   /** Explicit members of the frozen fleet, without duplicates across cohorts. */
   deviceTokens?: Array<string>;
+  /**
+   * Select the devices of this group instead of naming them. The group's published version is read once, when the
+   * rollout is created, and the answer's deviceTokens show which devices that was. Refused when the group is empty or
+   * has a device outside the rollout's own group.
+   */
+  groupToken?: string | null | undefined;
   /** Require explicit promotion after targets succeed or are skipped/cancelled. */
   manualPromotion?: boolean;
   /** Unique nonempty cohort label, up to 128 bytes. */
   name: string;
-  /** Cumulative fleet percentage from 1 to 100; zero selects explicit devices. */
+  /** Cumulative fleet percentage from 1 to 100; zero selects explicit devices or a group. */
   percentage?: number;
 };
 
@@ -144,6 +150,8 @@ export type UpdateRolloutCreateRequest = {
   maxInFlight: number;
   /** A label; the token when omitted. */
   name?: string | null | undefined;
+  /** Preview. Tell no device before this time, an RFC 3339 timestamp. The group is still frozen when the rollout is started. A time already past has no effect. */
+  startAt?: string | null | undefined;
   /** The rollout's token, unique in the tenant. */
   token: string;
 };

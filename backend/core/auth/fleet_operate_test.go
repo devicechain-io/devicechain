@@ -61,11 +61,11 @@ func TestFleetOperateAbsentFromOAuthCeilings(t *testing.T) {
 	}
 }
 
-// Granting fleet operation control must not implicitly give an agent a proposal
-// capability; any future delegation needs its own explicit decision.
-func TestFleetOperateIsNotAProposalSource(t *testing.T) {
+// Fleet operation control lets an agent ASK for one thing: a bulk change people approve. No
+// other proposal may come from it, and it is never itself a proposal.
+func TestFleetOperateIsTheSourceOfBulkChangeProposalsOnly(t *testing.T) {
 	for proposal, source := range proposalSources {
-		if source == FleetOperate || proposal == FleetOperate {
+		if (source == FleetOperate) != (proposal == BulkChangePropose) || proposal == FleetOperate {
 			t.Errorf("fleet:operate appears in proposalSources: %s -> %s", proposal, source)
 		}
 	}

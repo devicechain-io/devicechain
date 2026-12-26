@@ -295,7 +295,6 @@ func buildApi(ctx context.Context) (*model.Api, error) {
 
 	api.Policy = Configuration.Policy()
 	api.AllowUnverified = Configuration.Updates.AllowUnverifiedArtifacts
-	api.RolloutSafety = Microservice.InstanceConfiguration.Infrastructure.UpdateManagement.RolloutSafety
 	api.DownloadBaseURL = Configuration.Updates.DownloadBaseURL
 	api.CapabilityTTL = time.Duration(Configuration.Updates.CapabilityTTLSeconds) * time.Second
 	api.OnRolloutStep = RolloutStats.Observe
@@ -333,6 +332,7 @@ func buildApi(ctx context.Context) (*model.Api, error) {
 		api.Devices = checker
 		api.Groups = checker
 		api.Incarnations = checker
+		api.Timezones = checker
 		log.Info().Str("deviceManagement", url).Msg("Compatible profiles are validated against device-management.")
 	}
 	return api, nil
