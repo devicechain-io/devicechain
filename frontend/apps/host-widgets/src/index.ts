@@ -22,7 +22,7 @@ import {
   markdownWidget,
   presenceTransitionsWidget,
 } from '@devicechain/widgets';
-import { calendarHeatmapWidget, fleetHeatmapWidget, histogramWidget } from '@devicechain/widgets/distribution';
+import { calendarHeatmapWidget, correlationChartWidget, fleetHeatmapWidget, histogramWidget } from '@devicechain/widgets/distribution';
 
 import { extensionWidgets } from './extensions';
 
@@ -39,7 +39,7 @@ let shared: WidgetRegistry | undefined;
 // hostWidgetRegistry is the deployment's registry, built on first use and then shared. A
 // registry is sealed, so sharing it carries no state.
 export function hostWidgetRegistry(): WidgetRegistry {
-  shared ??= createHostWidgetRegistry([markdownWidget, eventLogWidget, histogramWidget, calendarHeatmapWidget, fleetHeatmapWidget, alarmTimelineWidget, presenceTransitionsWidget, ...extensionWidgets]);
+  shared ??= createHostWidgetRegistry([markdownWidget, eventLogWidget, histogramWidget, calendarHeatmapWidget, fleetHeatmapWidget, correlationChartWidget, alarmTimelineWidget, presenceTransitionsWidget, ...extensionWidgets]);
   return shared;
 }
 

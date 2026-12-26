@@ -6,30 +6,21 @@
 // limiter. A refresh that fails keeps the picture on screen and says how old it is; a row that fails
 // says so in its place, and never reads as a device with no data.
 
-import { isForbiddenError } from '@devicechain/client';
+import { spanLabel, type DatasourceSelector, type WidgetInstance } from '@devicechain/dashboards';
 import {
-  DEFAULT_TIME_RANGE_SECONDS,
-  MAX_ABSOLUTE_SPAN_SECONDS,
-  spanLabel,
-  type DatasourceSelector,
-  type WidgetDataSource,
-  type WidgetInstance,
-} from '@devicechain/dashboards';
-import {
-  css, fontVar, formatDateTime, formatValue, optNumber, optString, spaceVar, useWidgetScale, useWidgetTimeRange,
-  useWidgetTimeZone, viewerLocale, WidgetFrame, type WidgetProps,
+  css, fontVar, formatDateTime, formatValue, optNumber, optString, spaceVar, useWidgetScale, useWidgetTimeZone,
+  viewerLocale, WidgetFrame, type WidgetProps,
 } from '@devicechain/widget-sdk';
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type SyntheticEvent } from 'react';
+import { useId, useRef, useState, type KeyboardEvent, type ReactNode, type SyntheticEvent } from 'react';
 
 import { aggregateStrings } from '../aggregate-strings';
-import { useBoardRead, useReadingRefresh } from '../reading-feeds';
 import { chartHistory } from '../reading-options';
 import { seedWindow } from '../seed-window';
 import { distributionStrings } from './distribution-strings';
 import { heatmapCells, heatmapColumns, heatmapRowLimit, heatmapRows, heatmapShade, type HeatmapColumns, type HeatmapRow } from './fleet-heatmap-model';
 import { fleetHeatmapStrings } from './fleet-heatmap-strings';
+import { isSourceChosen, useSnapshot, useSnapshotRange, type SnapshotSource } from './snapshot-read';
 
-type Source = Pick<WidgetDataSource, 'now' | 'bucketMeasurements' | 'readMembers' | 'boardRefresh'>;
 type Message = 'loading' | 'chooseSource' | 'chooseMeasurement' | 'rangeTooLarge' | 'unsupported' | 'forbidden' | 'failed' | 'noDevices' | 'noReadings';
 
 interface Heatmap {
@@ -40,94 +31,51 @@ interface Heatmap {
   total: number;
   readAt: number;
 }
-type Answer = { status: 'ready'; map: Heatmap; stale?: boolean } | { status: Message };
+type Answer = Heatmap | 'noDevices' | 'noReadings';
 
-const RETRY_SECONDS = 60;
-const NONE: Source = {};
+const NONE: SnapshotSource = {};
 
-export function FleetHeatmap({ widget, source = NONE }: WidgetProps & { source?: Source }) {
-  const range = useWidgetTimeRange();
+export function FleetHeatmap({ widget, source = NONE }: WidgetProps & { source?: SnapshotSource }) {
+  const range = useSnapshotRange();
   const ds = widget.datasource;
   const sole = ds?.measurements.length === 1 ? ds.measurements[0] : undefined;
   const name = optString(widget.options, 'measurement')?.trim() || sole;
   const { stat } = chartHistory(widget);
   const limit = heatmapRowLimit(optNumber(widget.options, 'maxRows'));
-  const absolute = range?.absolute;
-  const span = absolute ? (absolute.toMs - absolute.fromMs) / 1000 : range?.spanSeconds ?? DEFAULT_TIME_RANGE_SECONDS;
-  const pausedAt = absolute?.toMs ?? (range?.paused ? range.pausedAt : undefined);
-  const inRange = span > 0 && span <= MAX_ABSOLUTE_SPAN_SECONDS;
-  const chosen = isChosen(ds);
+  const chosen = isSourceChosen(ds);
   const supported = !!source.readMembers && !!source.bucketMeasurements;
-  const ready = chosen && !!name && inRange && supported;
-  const key = JSON.stringify([ds, name, stat, limit, span, pausedAt]);
-  const every = Math.min(300, Math.max(RETRY_SECONDS, span / 36));
-  const tick = useReadingRefresh(ready && pausedAt === undefined, every * 1000);
-  const { refresh, watch } = useBoardRead(source, key, ready);
-  const [held, setHeld] = useState<{ source: Source; key: string; answer: Answer }>();
-  const reading = useRef<object | undefined>(undefined);
+  const ready = chosen && !!name && range.inRange && supported;
+  const read = useSnapshot<Answer>(source, JSON.stringify([ds, name, stat, limit]), ready, range,
+    (at) => readHeatmap(source, ds!, name!, stat, limit, seedWindow(range.span, at)));
 
-  // A pass belongs to its question: another one, or leaving, drops it.
-  useEffect(() => () => { reading.current = undefined; }, [source, key, ready]);
-
-  useEffect(() => {
-    // A slow read is not joined by the next tick's: one pass per question at a time.
-    if (!ready || reading.current) return;
-    const pass = (reading.current = {});
-    void readHeatmap(source, ds!, name!, stat, limit, seedWindow(span, pausedAt ?? source.now?.() ?? Date.now())).then(
-      (answer) => {
-        if (reading.current !== pass) return;
-        reading.current = undefined;
-        watch.current?.settle('ready');
-        setHeld({ source, key, answer });
-      },
-      (error: unknown) => {
-        if (reading.current !== pass) return;
-        reading.current = undefined;
-        const forbidden = isForbiddenError(error);
-        watch.current?.settle(forbidden ? 'unavailable' : 'failed');
-        setHeld((before) => ({
-          source, key,
-          answer: !forbidden && before?.source === source && before.key === key && before.answer.status === 'ready'
-            ? { ...before.answer, stale: true } : { status: forbidden ? 'forbidden' : 'failed' },
-        }));
-      },
-    );
-    // `key` holds every input of the question by value.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source, key, ready, tick, refresh]);
-
-  let answer: Answer;
-  if (!chosen) answer = { status: 'chooseSource' };
-  else if (!name) answer = { status: 'chooseMeasurement' };
-  else if (!inRange) answer = { status: 'rangeTooLarge' };
-  else if (!supported) answer = { status: 'unsupported' };
-  else answer = held?.source === source && held.key === key ? held.answer : { status: 'loading' };
+  let message: Message | undefined;
+  if (!chosen) message = 'chooseSource';
+  else if (!name) message = 'chooseMeasurement';
+  else if (!range.inRange) message = 'rangeTooLarge';
+  else if (!supported) message = 'unsupported';
+  else if (read.status !== 'ready') message = read.status;
+  else if (typeof read.value === 'string') message = read.value;
 
   const locale = viewerLocale();
   return (
     <WidgetFrame title={optString(widget.options, 'title')}>
-      {answer.status === 'ready' ? <HeatmapView widget={widget} map={answer.map} stale={answer.stale === true} name={name!} /> : (
-        <p role="status" aria-busy={answer.status === 'loading'} style={{ fontSize: fontVar('sm') }}>
-          {answer.status === 'chooseSource' || answer.status === 'noDevices' || answer.status === 'unsupported'
-            ? fleetHeatmapStrings(locale)[answer.status] : distributionStrings(locale)[answer.status]}
-        </p>
-      )}
+      {message === undefined && read.status === 'ready' && typeof read.value !== 'string'
+        ? <HeatmapView widget={widget} map={read.value} stale={read.stale} name={name!} /> : (
+          <p role="status" aria-busy={message === 'loading'} style={{ fontSize: fontVar('sm') }}>
+            {message === 'chooseSource' || message === 'noDevices' || message === 'unsupported'
+              ? fleetHeatmapStrings(locale)[message] : message && distributionStrings(locale)[message]}
+          </p>
+        )}
     </WidgetFrame>
   );
 }
 
-function isChosen(ds: DatasourceSelector | undefined): boolean {
-  if (ds?.kind === 'device') return ds.deviceToken !== '';
-  if (ds?.kind === 'anchor') return ds.anchor.targetToken !== '';
-  return ds?.kind === 'fleet' && ds.target.token !== '';
-}
-
 async function readHeatmap(
-  source: Source, ds: DatasourceSelector, name: string, stat: ReturnType<typeof chartHistory>['stat'], limit: number,
+  source: SnapshotSource, ds: DatasourceSelector, name: string, stat: ReturnType<typeof chartHistory>['stat'], limit: number,
   window: { startTime: string; endTime: string },
 ): Promise<Answer> {
   const roster = await source.readMembers!(ds);
-  if (roster.members.length === 0) return { status: 'noDevices' };
+  if (roster.members.length === 0) return 'noDevices';
   const from = Date.parse(window.startTime);
   const to = Date.parse(window.endTime);
   const columns = heatmapColumns(from, to);
@@ -145,11 +93,8 @@ async function readHeatmap(
     }
   }));
   if (rows.every(({ cells }) => cells === 'failed')) throw failure;
-  if (rows.every(({ cells }) => cells !== 'failed' && cells.every((value) => value === null))) return { status: 'noReadings' };
-  return {
-    status: 'ready',
-    map: { columns, from, to, rows, total: Math.max(roster.total, roster.members.length), readAt: source.now?.() ?? Date.now() },
-  };
+  if (rows.every(({ cells }) => cells !== 'failed' && cells.every((value) => value === null))) return 'noReadings';
+  return { columns, from, to, rows, total: Math.max(roster.total, roster.members.length), readAt: source.now?.() ?? Date.now() };
 }
 
 const HEADING_PX = 60;

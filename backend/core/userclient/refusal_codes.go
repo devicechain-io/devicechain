@@ -53,6 +53,7 @@ var knownRefusalCodes = map[string]bool{
 	"CANDIDATE_TARGET_REJECTED":                        true,
 	"CAUSE_INVALID":                                    true,
 	"CEILING_EXCEEDED":                                 true,
+	"CERTIFICATE_KEY_CHANGE_REFUSED":                   true,
 	"CERTIFICATE_RENEWAL_OCSP_UNSUPPORTED":             true,
 	"CLAIMS_UNCONFIRMED":                               true,
 	"CLAIM_UNKNOWN":                                    true,
