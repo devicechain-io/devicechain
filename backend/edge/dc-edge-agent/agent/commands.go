@@ -9,7 +9,7 @@ package agent
 //	cloud ─ …gateways/{g}/devices/{c}/commands ─▶ uplink ─▶ INBOX (durable) ─▶ ledger claim
 //	      ─▶ ChildAdapter (local MQTT) ─▶ child ─▶ RESPONSES stream (durable) ─▶ …/responses ─▶ cloud
 //
-// Four rules carry the whole design, and each exists because a command is a physical
+// Five rules carry the whole design, and each exists because a command is a physical
 // actuation rather than a telemetry sample:
 //
 //  1. DURABLE BEFORE ACKNOWLEDGED. The MQTT message from the cloud is acknowledged only after
@@ -24,6 +24,9 @@ package agent
 //  4. THE TOKEN IS THE ACTUATION, THE NONCE IS THE DISPATCH. A repeat of a token never reaches
 //     the child twice; a repeat with a newer nonce only changes which dispatch the eventual
 //     answer is addressed to.
+//  5. THE PLATFORM SAYS WHOSE IT IS. A command names the one store it was sent to, so no other
+//     agent acts on it, and the identity of its device. It is handed over only shortly after the
+//     platform sent or repeated it to this process, on the same link; later it waits for a repeat.
 
 import (
 	"context"
@@ -46,10 +49,13 @@ import (
 )
 
 const (
-	cmdInboxStream      = "edge-command-inbox"
-	cmdResponsesStream  = "edge-command-responses"
-	cmdLedgerBucket     = "edge-command-ledger"
-	ledgerStoreKey      = "dc-edge-store"
+	cmdInboxStream     = "edge-command-inbox"
+	cmdResponsesStream = "edge-command-responses"
+	cmdLedgerBucket    = "edge-command-ledger"
+	ledgerStoreKey     = "dc-edge-store"
+	// cmdPermit is how long one message of the platform lets a command be handed over.
+	cmdPermit = 30 * time.Second
+
 	cmdInboxDurable     = "edge-cmd-delivery"
 	cmdResponsesDurable = "edge-cmd-responses"
 
@@ -148,12 +154,18 @@ func (m *mqttChildAdapter) Deliver(ctx context.Context, child string, envelope [
 }
 
 // commandEnvelope is the part of the platform's command envelope the agent reads. The
-// envelope is forwarded to the child byte for byte; ExpiresAt is the one additive field.
+// envelope is forwarded to the child byte for byte. The last four are what the platform adds for a
+// gateway: when the command ends, the store and the device it is for, and, on every copy but the
+// first, that it was sent before.
 type commandEnvelope struct {
 	Token         string     `json:"token"`
 	DeviceToken   string     `json:"deviceToken"`
 	DispatchNonce string     `json:"dispatchNonce"`
 	ExpiresAt     *time.Time `json:"expiresAt,omitempty"`
+	StoreID       string     `json:"storeId"`
+	// DeviceIncarnation grows with every device created under the same token.
+	DeviceIncarnation uint64 `json:"deviceIncarnation,string"`
+	Repeated          bool   `json:"repeated"`
 }
 
 // ledgerEntry is what the agent remembers about one command token.
@@ -185,7 +197,8 @@ type ledgerEntry struct {
 // commandPlane is the downlink's state, present only when commands.enabled.
 type commandPlane struct {
 	kv nats.KeyValue
-	// storeID was made with the ledger and is kept in it, so it is lost exactly when the ledger is.
+	// storeID was made with the ledger and is kept in it. Without that ledger nobody can say
+	// whether a command was acted on, so a command for another store is not for this agent.
 	storeID string
 	adapter ChildAdapter
 	inbox   *nats.Subscription
@@ -204,12 +217,53 @@ type commandPlane struct {
 	// claims holds the tokens THIS process has claimed. A ledger entry in "delivering" that is
 	// not in here was claimed by an earlier run that died mid-publish.
 	claims sync.Map
+
+	// What the platform has told THIS process: until when it vouches for each command it sent or
+	// repeated, and the newest identity of each child.
+	toldMu   sync.Mutex
+	permit   time.Duration
+	told     map[string]time.Time
+	children map[string]uint64
+}
+
+// hear records what one copy of a command says about its child. It answers false when the child is
+// by now another device under the same token.
+func (cp *commandPlane) hear(child string, incarnation uint64) bool {
+	cp.toldMu.Lock()
+	defer cp.toldMu.Unlock()
+	cp.children[child] = max(cp.children[child], incarnation)
+	return cp.children[child] == incarnation
+}
+
+func (cp *commandPlane) setTold(token string, told bool) {
+	cp.toldMu.Lock()
+	defer cp.toldMu.Unlock()
+	if told {
+		cp.told[token] = time.Now().Add(cp.permit)
+	} else {
+		delete(cp.told, token)
+	}
+}
+
+// linkLost ends every permission: the platform cannot take one back any more.
+func (cp *commandPlane) linkLost() {
+	cp.toldMu.Lock()
+	defer cp.toldMu.Unlock()
+	clear(cp.told)
+}
+
+// standing says whether the platform still vouches for a stored command, and whether its child has
+// been replaced.
+func (cp *commandPlane) standing(token, child string, incarnation uint64) (told, replaced bool) {
+	cp.toldMu.Lock()
+	defer cp.toldMu.Unlock()
+	return time.Now().Before(cp.told[token]), cp.children[child] > incarnation
 }
 
 // newCommandPlane builds the plane's configuration and counters. Everything that needs the
 // running server (the ledger, the consumers, the adapter) is attached later by startCommandPlane.
 func newCommandPlane(cc config.CommandsConfiguration) *commandPlane {
-	return &commandPlane{maxAge: time.Duration(cc.MaxAgeSeconds) * time.Second,
+	return &commandPlane{permit: cmdPermit, told: map[string]time.Time{}, children: map[string]uint64{}, maxAge: time.Duration(cc.MaxAgeSeconds) * time.Second,
 		retryDelay: time.Duration(cc.RetryDelaySeconds) * time.Second}
 }
 
@@ -510,13 +564,26 @@ func (a *Agent) acceptCommand(child string, raw []byte) bool {
 		return a.refuseCommand("device_mismatch", child, env.Token, &env)
 	}
 
+	if env.StoreID != cp.storeID {
+		// Sent to another agent under this identity, or to this box before it lost its store. That
+		// one may have acted, and this ledger cannot know, so nothing is done and nothing is said:
+		// without an answer the platform ends the command with its outcome unknown.
+		return a.refuseCommand("another_store", child, env.Token, nil)
+	}
+	if !cp.hear(child, env.DeviceIncarnation) {
+		return a.refuseCommand("device_replaced", child, env.Token, &env)
+	}
+
 	if le, _, err := cp.get(env.Token); err == nil {
+		if le.State == stAccepted && le.Device == child {
+			cp.setTold(env.Token, true)
+		}
 		return a.repeatCommand(child, &env, le)
 	} else if !errors.Is(err, nats.ErrKeyNotFound) {
 		a.log.Warn("command ledger unreadable; leaving the command unacknowledged", "err", err)
 		return false
 	}
-
+	cp.setTold(env.Token, true)
 	if err := a.sealedPublish(cmdInboxPrefix+child, raw, env.Token+":"+env.DispatchNonce); err != nil {
 		if strings.Contains(err.Error(), "maximum bytes exceeded") {
 			// Refused, visibly, and the cloud is told: an older command is never evicted.
@@ -561,6 +628,11 @@ func (a *Agent) repeatCommand(child string, env *commandEnvelope, le *ledgerEntr
 		if le.State == stExpired {
 			// A redelivery of a refused command: the owed answer may not have been queued.
 			return a.emitSynthetic(child, env.Token, env.DispatchNonce, reachUnsent, refusedWhy, "refuse:"+env.Token+":"+env.DispatchNonce)
+		}
+		if env.Repeated && le.State == stAnswered && !le.ReplayPending && len(le.Response) > 0 {
+			// The platform sends a dispatch again only when it has no answer, so the one sent before
+			// was lost after the broker took it. Each request is owed its own copy.
+			return a.emitReplay(child, env.Token, fmt.Sprintf("%s:%d", le.Nonce, time.Now().UnixNano()), le.Response)
 		}
 		// A redelivery may be the chance to finish a replay a failure left owing.
 		return a.settleReplay(child, env.Token)
@@ -680,12 +752,14 @@ func (a *Agent) emitSynthetic(child, token, nonce, reach, why, msgID string) boo
 	return true
 }
 
-func (a *Agent) emitReplay(child, token, nonce string, stored json.RawMessage) bool {
+// emitReplay queues a stored answer again. id tells this replay from others of the same command:
+// a second one with the same id is dropped as a duplicate.
+func (a *Agent) emitReplay(child, token, id string, stored json.RawMessage) bool {
 	m := nats.NewMsg(cmdSyntheticPrefix + child)
 	m.Data = []byte(stored)
 	m.Header.Set(hdrSeal, a.cmdSeal)
 	m.Header.Set(hdrReplay, "1")
-	m.Header.Set(nats.MsgIdHdr, "replay:"+token+":"+nonce)
+	m.Header.Set(nats.MsgIdHdr, "replay:"+token+":"+id)
 	if _, err := a.js.PublishMsg(m); err != nil {
 		a.log.Warn("could not queue a replayed answer for the cloud", "device", child, "command", token, "err", err)
 		return false
@@ -812,6 +886,7 @@ func (a *Agent) deliverCommand(ctx context.Context, m *nats.Msg) {
 	}
 	switch le.State {
 	case stDelivered, stAnswered:
+		cp.setTold(env.Token, false)
 		cp.duplicates.Add(1)
 		_ = m.AckSync()
 		return
@@ -846,7 +921,8 @@ func (a *Agent) deliverCommand(ctx context.Context, m *nats.Msg) {
 	}
 
 	// stAccepted
-	if !time.Now().Before(le.Deadline) {
+	told, replaced := cp.standing(env.Token, child, env.DeviceIncarnation)
+	if replaced || !time.Now().Before(le.Deadline) {
 		if _, err := cp.mutate(env.Token, func(e *ledgerEntry) bool {
 			if e.State != stAccepted {
 				return false
@@ -858,6 +934,13 @@ func (a *Agent) deliverCommand(ctx context.Context, m *nats.Msg) {
 			return
 		}
 		a.expireCommand(m, child, env.Token, le.Nonce)
+		return
+	}
+	if !told {
+		// The platform has not spoken of it for a while, or not to this process. The device may have
+		// been deleted or moved since, so it waits for the platform's repeat, which comes soon after
+		// the agent connects.
+		_ = m.NakWithDelay(cp.retryDelay)
 		return
 	}
 	claimed, err := cp.mutate(env.Token, func(e *ledgerEntry) bool {
@@ -925,6 +1008,7 @@ func (a *Agent) deliverCommand(ctx context.Context, m *nats.Msg) {
 		_ = m.NakWithDelay(cp.retryDelay)
 		return
 	}
+	cp.setTold(env.Token, false)
 	cp.delivered.Add(1)
 	_ = m.AckSync()
 }
@@ -933,10 +1017,11 @@ func (a *Agent) deliverCommand(ctx context.Context, m *nats.Msg) {
 func (a *Agent) expireCommand(m *nats.Msg, child, token, nonce string) {
 	cp := a.cmd
 	if !a.emitSynthetic(child, token, nonce, reachUnsent,
-		"the command expired at the edge agent before it could be delivered to the device", "expired:"+token) {
+		"the command expired at the edge agent, or its device was replaced, before it could be delivered", "expired:"+token) {
 		_ = m.NakWithDelay(cp.retryDelay)
 		return
 	}
+	cp.setTold(token, false)
 	cp.expired.Add(1)
 	_ = m.AckSync()
 }

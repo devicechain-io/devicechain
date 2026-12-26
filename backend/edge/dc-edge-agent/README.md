@@ -245,7 +245,7 @@ fails the build, and a new `devicechain_edge_*` metric fails it until a panel re
 - **`reports` are not forwarded yet.** The platform grants the gateway the `reports` leaf of its
   namespace, but nothing captures it. The agent publishes events, and (with the command
   downlink on) command responses.
-- **Commands reach children only with the downlink on, and only once the platform routes them.**
+- **Commands reach children only with the downlink on, and only from a platform of v2.1 or later.**
   See [Command downlink](#command-downlink). `desired` is not delivered yet.
 - **The plain NATS client port is unbound** (`DontListen`) so the MQTT gateway is the
   only exposed surface — this is enforced and tested, not incidental.
@@ -298,8 +298,24 @@ Metrics (when enabled): `commands_received_total`, `commands_delivered_total`,
 `command_responses_forwarded_total`, `command_responses_refused_total{reason}`,
 `command_responses_dropped_total`, `command_inbox_depth`.
 
-Enable it only after the platform routes gateway commands: an agent that subscribes earlier simply
-receives nothing. Switching it off later leaves the streams and ledger on disk untouched; delete
+The platform sends a dispatch again, with the same nonce and `repeated: true`, when no answer has
+reached it and when the agent connects. An answered command then gives its stored answer again.
+
+- **One store.** The ledger has a random ID, reported as `storeId`. A dispatch names the store it is
+  for; an agent with another store drops it, counts it as `another_store` and gives no answer. A
+  copied disk has the same ID: never run the copy beside the original. An agent older than v2.1 does not check the store, so
+  run one agent per gateway identity.
+- **The platform's word is short-lived.** A command is handed over only within 30 seconds of the
+  platform sending or repeating it, on the same link. After a restart, a lost link or a longer local
+  failure it waits for the next repeat, which comes when the agent connects and then on schedule. A command of a device
+  whose token has since passed to another device is not handed over. A `commands.retryDelaySeconds` of 30 or more
+  makes every local retry miss that time.
+- **Moving a child recalls nothing.** After a move to another gateway, this agent can still hand over what it had
+  accepted, if the child is still reachable here. End the old local session before a token is used again.
+
+Enable it only after the platform is on v2.1: an agent that subscribes earlier simply
+receives nothing. It also needs the status report (`status.disabled` off): the platform sends commands only
+to a gateway that has reported them enabled, so the agent refuses to start with both settings. Switching it off later leaves the streams and ledger on disk untouched; delete
 `edge-command-*` from the store deliberately if you want them gone.
 
 ## Configuration
