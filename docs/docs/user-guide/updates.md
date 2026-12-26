@@ -262,7 +262,7 @@ current one has failed or has an unknown outcome.
 well as or instead of a fixed **Failure threshold**.
 
 The rollout's page then shows **Stages and safety gates**: each stage, where the rollout stands, and the
-button to continue. In the API a stage is a [cohort](/concepts/over-the-air-updates#stages).
+button to continue. In the API a stage is a [cohort](../concepts/over-the-air-updates.md#stages).
 
 ### Controlling a rollout {#controlling-a-rollout}
 

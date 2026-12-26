@@ -4,6 +4,7 @@
 // The alarms raised on one device: the same rows the tenant alarm list shows, narrowed to this
 // device, so an operator looking at a device can see what is wrong with it and acknowledge it
 // without leaving the page. The tenant list is one link away for the rest.
+import '@/i18n/lazy/devices';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';

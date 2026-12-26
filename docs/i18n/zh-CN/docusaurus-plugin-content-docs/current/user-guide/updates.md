@@ -168,7 +168,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **Pause when the failure rate gets too high**（失败率过高时暂停）按近期结果中失败的比例设置限制，可与固定的 **Failure threshold** 同时使用，也可单独使用。
 
-之后，发布页面会显示 **Stages and safety gates**（阶段与安全闸门）：每个阶段、发布的当前进度，以及继续的按钮。在 API 中，阶段称为[批次](/concepts/over-the-air-updates#stages)。
+之后，发布页面会显示 **Stages and safety gates**（阶段与安全闸门）：每个阶段、发布的当前进度，以及继续的按钮。在 API 中，阶段称为[批次](../concepts/over-the-air-updates.md#stages)。
 
 ### 控制发布 {#controlling-a-rollout}
 

@@ -599,9 +599,10 @@ func TestTheSendCheckRunsAfterTheDevicesTurn(t *testing.T) {
 	m, w, _, _ := publisherBehindProxy(t, "update-management", streams.DeviceDesired)
 	js := &countingJetStream{latencyJetStream: &latencyJetStream{latency: time.Second}}
 	m.device.js = js
-	stopped, refusal := false, errors.New("stopped")
+	var stopped atomic.Bool // the check runs on the sender's goroutine
+	refusal := errors.New("stopped")
 	check := func() error {
-		if stopped {
+		if stopped.Load() {
 			return refusal
 		}
 		return nil
@@ -621,7 +622,7 @@ func TestTheSendCheckRunsAfterTheDevicesTurn(t *testing.T) {
 			}
 		})
 		synctest.Wait()
-		stopped = true // while the second waits for its turn
+		stopped.Store(true) // while the second waits for its turn
 		wg.Wait()
 	})
 	require.EqualValues(t, 1, js.sent.Load())

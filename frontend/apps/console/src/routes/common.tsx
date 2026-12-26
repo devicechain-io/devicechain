@@ -39,13 +39,6 @@ export function errMessage(err: unknown): string {
   return 'Could not reach the server.';
 }
 
-// typeCountLabel renders a device-type adoption count (ADR-045): "unused" at zero,
-// else a pluralized "N type(s)". Shared by the profiles list column and the
-// type-picker options so the two stay in lockstep.
-export function typeCountLabel(count: number, t: TFunction): string {
-  return count === 0 ? t('devices:typeCountUnused') : t('devices:typeCount', { count });
-}
-
 // StatusBadge renders an enabled/disabled pill — green with a check when enabled,
 // muted with a slash when not, so status reads at a glance from colour + icon.
 export function StatusBadge({ enabled }: { enabled: boolean }) {
