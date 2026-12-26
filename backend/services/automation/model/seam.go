@@ -134,6 +134,10 @@ func (api *Api) oversizeDigest(ctx context.Context, s intent.Spec) (string, erro
 	digest, err := callSeam(ctx, api.Rulings.SeamBusyRetries, func() (string, error) {
 		return seam.OversizeDigest(ctx, Target{s.Target.GroupToken, s.Target.GroupVersion}, s.Point.ConfigKey)
 	})
+	if err == nil && digest == "" {
+		// The caller was told of a large value, so an answer without one read a later state.
+		err = errors.New("the values changed while they were read")
+	}
 	if err != nil {
 		return "", unavailable(ctx, "the large values", err)
 	}

@@ -50,11 +50,16 @@ type storeSeam struct {
 	// large, when set, is what one member of every target holds: a value the digest reports by its
 	// length alone, and OversizeDigest reads.
 	large string
+	// shrunk: the large value is gone by the time OversizeDigest reads.
+	shrunk bool
 }
 
 func (s *storeSeam) OversizeDigest(context.Context, Target, string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.shrunk {
+		return "", s.fail
+	}
 	return "sha256:" + s.large, s.fail
 }
 
