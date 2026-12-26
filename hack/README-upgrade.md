@@ -128,7 +128,7 @@ roll, the deprecation window, and migration verify and replay on PG16 and PG17.
 [HarborPulse](harborpulse-rig.sh) runs 48 scenarios with all controls enabled,
 including the clean and witness runs. The default batch size of 12 gives four
 batches. The [stamped runner](stamped-candidate-rig.sh) sets `DC_HPRIG_BATCH=4`
-for 12 batches. The release job has a six-hour timeout.
+for 12 batches, half of them in each of two jobs. Each job has a six-hour timeout.
 
 Separate candidate fixtures run the interrupted upgrade and the continuity
 stages for held replay, signed evidence and automation carry. Each receipt
@@ -157,6 +157,13 @@ See the [qualification rig](claims-release-qualification-rig.sh) for the
 live command and artifact inputs.
 
 ### Prepare the F6L scale fixtures
+
+The v2.0 candidate does not run this measurement. It holds a v1.18
+device-management pod beside the candidate's, and the upgrade to v2.0 stops
+that area first, so no v2.0 install can be in that state. It returns to the
+candidate with the first v2 minor, whose upgrades are rolling again. v2.0
+therefore claims no posting rate for 100k-device bulk changes. The steps below
+are for a run by hand and for that minor.
 
 1. Check out the full candidate SHA in a clean checkout. Start the ordinary
    RC release run and wait for OCI verification and candidate intake. Use the
@@ -206,6 +213,8 @@ live command and artifact inputs.
 The `rc-receipts-*` artifacts contain phase, verdict, tag, commit, run ID and
 run attempt. Receipts are checked by name, SHA, run and attempt.
 Re-run all jobs for a fresh acceptance session after a failure.
+The final `v2.0.0` run is the opposite: use "Re-run failed jobs" there. A full
+rerun would package the charts again, and a published chart is never replaced.
 Reruns reuse the retained chart archives. OCI images and charts are public
 before the drills so the stamped clients can pull them.
 

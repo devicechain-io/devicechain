@@ -71,9 +71,19 @@ func legacyInstanceLimit(t *testing.T, profile functionalarea.Profile) int {
 		if relationalAreas[a] {
 			n += servicePoolSize * rolloutSurge
 		}
+		switch a {
+		case functionalarea.DeviceManagement:
+			n += (journalPoolSize + evidencePoolSize) * rolloutSurge
+		case functionalarea.CommandDelivery:
+			n += journalPoolSize * rolloutSurge
+		}
 	}
 	return n
 }
+
+// servingAuxiliary is what the pools beside the live one add to an instance that runs
+// both device-management and command-delivery.
+const servingAuxiliary = (2*journalPoolSize + evidencePoolSize) * rolloutSurge
 
 // 🔴🔴 AN INSTANCE THAT RUNS NO AREA-BOUND RELATIONAL AREA KEEPS ITS NUMBERS AND GETS NO NEW
 // OBJECTS: the same limit for its login, nothing more admitted, no area login, no Secret, no

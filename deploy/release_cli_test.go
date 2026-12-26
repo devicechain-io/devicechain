@@ -31,9 +31,10 @@ func releaseSource(t *testing.T, name string) string {
 }
 
 type candidateStep struct {
-	ID, If, Run, Uses string
-	With, Env         map[string]string
-	Waiver            string `yaml:"continue-on-error"`
+	ID, Name, If, Run, Uses string
+	With, Env               map[string]string
+	Waiver                  string `yaml:"continue-on-error"`
+	WorkingDirectory        string `yaml:"working-directory"`
 }
 
 type candidateJob struct {
@@ -116,10 +117,8 @@ func TestReleaseAcceptanceBoundaries(t *testing.T) {
 			writer = true
 		}
 	}
-	nightly := jobs["candidate-bulk-nightly"].With
 	f6l := releaseSource(t, "hack/bulk-change-f6l.sh")
-	if !verified || !writer || nightly["writer_ref"] != "${{ needs.verify-signatures.outputs.writer_ref }}" ||
-		nightly["bridge_writer_ref"] != "${{ needs.candidate-intake.outputs.bridge_writer_ref }}" ||
+	if !verified || !writer ||
 		!strings.Contains(f6l, "writer \"${F6L_WRITER_REF:?}\" \"$F6L_IMAGE_DIGEST\"") ||
 		!strings.Contains(f6l, "writer \"${F6L_BRIDGE_WRITER_REF:?}\" \"$F6L_PREVIOUS_DIGEST\"") {
 		t.Error("F6L accepts a fixture's unverified digest")
@@ -130,7 +129,7 @@ func TestHarborPulseCandidateBudget(t *testing.T) {
 	rig := releaseSource(t, "hack/stamped-candidate-rig.sh")
 	timeout := releaseJobs(t, "release")["candidate-rigs"].Timeout
 	const allControls = "DC_HPRIG_CONTROLS=all"
-	const fullBudget = "${{ matrix.phase == 'harborpulse' && 360 || 150 }}"
+	const fullBudget = "${{ startsWith(matrix.phase, 'harborpulse') && 360 || 150 }}"
 	for _, tc := range []struct {
 		name, timeout, rig string
 		want               bool
@@ -138,10 +137,12 @@ func TestHarborPulseCandidateBudget(t *testing.T) {
 		{"full qualification", timeout, rig, true},
 		{"old timeout", "150", rig, false},
 		{"clean day only", timeout, strings.Replace(rig, allControls, "DC_HPRIG_CONTROLS=none", 1), false},
+		{"one half twice", timeout, strings.Replace(rig, "harborpulse 2/2", "harborpulse 1/2", 1), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := tc.timeout == fullBudget &&
-				strings.Contains(tc.rig, allControls+" DC_HPRIG_BATCH=4 bash hack/harborpulse-rig.sh all")
+				strings.Contains(tc.rig, "\n  harborpulse) harborpulse 1/2 ;;\n  harborpulse-2) harborpulse 2/2 ;;\n") &&
+				strings.Contains(tc.rig, `DC_HPRIG_PART="$1" `+allControls+" DC_HPRIG_BATCH=4 bash hack/harborpulse-rig.sh all")
 			if got != tc.want {
 				t.Fatalf("HarborPulse timeout or control plan: accepted=%t, want %t", got, tc.want)
 			}
@@ -614,6 +615,35 @@ func TestCandidateHandoff(t *testing.T) {
 		if !slices.Equal(phases, []string{"", "bash hack/release-cli-candidate.sh handoff", "up", "ranwhat"}) {
 			t.Errorf("%s must recheck before up and enforce the verdict: %q", job, phases)
 		}
+	}
+}
+
+// Most release steps never run on a pull request. A path that is wrong for the step's own directory
+// would show up only after the tag.
+func TestReleaseStepsNameFilesThatExist(t *testing.T) {
+	path := regexp.MustCompile(`(?:\.\./)*\bhack/[\w./-]*\w`)
+	checked := 0
+	for id, job := range releaseJobs(t, "release") {
+		for _, s := range job.Steps {
+			if strings.Contains(s.WorkingDirectory, "${{") {
+				continue // known only when it runs
+			}
+			for _, line := range strings.Split(s.Run, "\n") {
+				line = strings.TrimSpace(line)
+				if strings.HasPrefix(line, "#") || strings.Contains(line, "echo ") || strings.Contains(line, "cd ") {
+					continue
+				}
+				for _, name := range path.FindAllString(line, -1) {
+					checked++
+					if _, err := os.Stat(filepath.Join("..", s.WorkingDirectory, name)); err != nil {
+						t.Errorf("%s, step %q: %v", id, s.Name, err)
+					}
+				}
+			}
+		}
+	}
+	if checked < 20 {
+		t.Fatalf("only %d paths found; the test no longer reads the steps", checked)
 	}
 }
 

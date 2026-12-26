@@ -436,9 +436,8 @@ export const recipes: Recipe[] = [
   deviceTab('device-detail-replacement', 'bp-therm-boiler', 'replacement', {
     mask: true,
     pii: true,
-    // Replacement is withheld in this release: the tab shows its notice and the history, no form.
     then: async (page) => {
-      await page.locator('[data-testid="replacement-unavailable"]').waitFor({ timeout: 30_000 });
+      await page.locator('[data-shot="replacement-reason"]').waitFor({ timeout: 30_000 });
     },
     sources: [DEVICE_DETAIL, 'routes/devices/DeviceReplacementPanel.tsx'],
   }),

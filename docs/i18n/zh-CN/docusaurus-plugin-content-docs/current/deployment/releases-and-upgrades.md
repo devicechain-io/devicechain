@@ -97,19 +97,11 @@ dcctl bootstrap local devicechain --host localhost --no-tls --version <version>
 
 ## 升级现有的 Helm 安装 {#chart-only-upgrade}
 
-此流程仅适用于已直接使用 Helm 安装的实例。创建新实例请遵循 [dcctl 安装指南](./bootstrap.md)。
+此流程仅适用于已直接使用 Helm 安装的实例，且仅用于在 v1 版本之间升级。创建新实例请遵循 [dcctl 安装指南](./bootstrap.md)。
 
 `dcctl upgrade` 需要由 `dcctl` 写入的实例声明和配置。对于现有的 Helm 安装，请保留其 Helm release 和取值。
 
-**实例仍在 v1.18 时，先把流量完全切换到 Gateway。** v2.0 chart 只接受
-`ingress.controller: gateway`，不再有 `ingress.legacy`、`ingress.className`、
-`ingress.annotations` 和 `ingress.uploadMaxBodySize`。设置了其中任何一项的值文件会被拒绝，
-仍拥有 Ingress 对象的 release 也会被拒绝。在 v1.18 上设置 `ingress.controller: gateway` 和
-`ingress.legacy.enabled: true`（如使用 TLS，请在 `ingress.gateway.tlsSecretName` 中为 Gateway
-指定独立的 TLS Secret），让两种入口同时提供该主机。确认主机能通过 Gateway 应答，再切换 DNS。
-之后才从你沿用的值中移除 `ingress.legacy`、`ingress.className`、`ingress.annotations` 和
-`ingress.uploadMaxBodySize`，并为升级设置 `ingress.removeLegacyRoutes: true`。步骤与检查见
-[迁移到 Traefik](./ingress-cutover.md)。
+**请使用 `dcctl` 从 v1.18 升级到 v2.0。** 直接通过 Helm 安装的实例没有受支持的 v2.0 就地升级方式。请勿对其运行升级到 v2.0 的 `helm upgrade`：它既不会先停止 v1.18 服务，也不会创建新的数据库登录账号。
 
 运行 `helm upgrade` 前，请检查滚动更新所需的 PostgreSQL 连接预算。从 v1.16 开始，
 每个 AI 推理或出站连接器 Pod 都需要为每个 PostgreSQL 分片组的用量回执额外计入一个连接。
@@ -527,13 +519,263 @@ dcctl bootstrap local devicechain
 
 最近三条发布线的完整说明按从新到旧排列。同一发布线内，补丁版本的说明位于其所修补版本的说明之前。
 
-### v2.0.0 — 开发中 {#v200-upgrade}
-
-这些说明针对开发中的版本，会持续补充直到发布。
+### v2.0.0 — 批量变更支持固件、更安全的硬件更换与可分享的仪表板 {#v200-upgrade}
 
 #### 升级到 v2.0.0 前 {#v200-before-upgrade}
 
+- **从 v1.18 升级到 v2.0 是一次计划内停机：整个实例都会停止。** `dcctl upgrade` 会显示计划并请你确认。在脚本中请使用 `--accept-major-pause`。随后它会停止该实例的所有服务，将数据库迁移到 v2.0，并启动 v2.0 服务。完成之前，API 和控制台不可用。所需时间取决于数据库的大小。之后 v2 内的升级仍为滚动升级。请按以下顺序操作：
+  1. **在仍运行 v1.18 时，完成本节中的准备工作**：Instance 存储、Gateway、OAuth 作用域、`read committed`、硬件更换、固件发布，以及未完成的命令和活动周期。
+  2. **备份两个数据库**（关系型存储和事件存储），并确认备份可以恢复。请将根密钥托管文件和 values 文件与备份一起保存。没有它们就无法回到 v1.18。参见[灾难恢复](./disaster-recovery.md#two-tiers)。
+  3. **使用 v2.0 的 `dcctl` 运行 `dcctl install`**，每个集群一次。
+  4. **对每个实例运行 `dcctl upgrade <provider> <instance>`。** 可先加上 `--dry-run` 查看计划，此时不会做任何更改。
+- **停机期间发送的遥测数据可能不会被存储。** HTTP、LoRaWAN、LwM2M、Sparkplug 和外部 MQTT 消息不会被接收。设备的 MQTT 消息仅保留在消息代理容量有限的缓冲区中。如果缓冲区已满或消息代理更换领导者，即使是已确认的消息也可能丢失，设备也可能无法连接。请选择业务较少的时段，并尽可能让设备在升级后重新发送数据。
+- **清除会阻止停机开始的因素。** 如果发现实例命名空间中有你自己的工作负载、有你自己的数据库会话、有已暂停的 Deployment，或 values 中的副本数为 `0`，升级会拒绝执行，并让实例保持在 v1.18。
+- **如果升级中断，请使用相同的选项再次运行同一命令。** 如果中断发生在数据库迁移开始之前，dcctl 会继续升级或将实例恢复到 v1.18。在此之后只会继续升级。如果之前的运行仍占用集群，或留下了未完成的 Helm 修订版本，dcctl 会显示需要先运行的命令。
+- **请使用 `dcctl` 从 v1.18 升级到 v2.0。** 直接通过 Helm 安装的实例没有受支持的 v2.0 就地升级方式。请勿对其运行升级到 v2.0 的 `helm upgrade`：它既不会先停止 v1.18 服务，也不会创建新的数据库登录账号。
+- **将所有实例升级到 v1.18.0，并准备 Instance 存储。** 运行 v2.0 的 `dcctl install` 之前，集群中每个已声明的实例都必须运行正式发布的 v1.18.0，且部署已完成。版本更旧的实例需先升级到 v1.18.0。
+  - 如果 Instance CRD 仍使用 `v1beta1` 作为存储版本，请由快照负责人验证可从集群外的 Kubernetes 控制平面快照恢复。在运行 v1.18 的 `dcctl install` 将存储切换到 `v1` 之前，在 Operator 命名空间的 `dc-instance-storage-snapshot` ConfigMap 中记录该快照。将快照引用填入 `snapshotRef`，将 `crdUID` 设为当前 Instance CRD 的 UID，并设置 `restoreVerified=true`。
+  - CRD 切换到 `v1` 后，运行 `dcctl instances rewrite-storage --kube-context <context>` 重写已存储的对象。如果重写尚未完成，请重新运行该命令。如果命令报告 `[v1]` 但缺少有效的重写证明，请按提示将 `v1beta1` 恢复到 `status.storedVersions`，然后重试。确认存储版本为 `v1`，且 `status.storedVersions` 仅列出 `v1`。v2.0 还会检查重写已完成，或存在从一开始就使用 `v1` 存储的记录。
+  - 在 Instance 清单中使用 `apiVersion: core.devicechain.io/v1`。从 v2.0 起，版本策略涵盖 Instance `v1`。Kubernetes 在整个 v2.x 系列中仍提供 `v1beta1`，并返回弃用警告。
+  - 完成下文的 Gateway 切换和 OAuth 步骤，并等待所有服务完成 v1.18 滚动部署。使用 `dcctl` 升级时，v1.18.0 镜像必须是正式发布的镜像，并按摘要固定。请使用与你所用的 v2.0 `dcctl` 构建版本对应的发布镜像。v2.0 安装会检查所有已声明实例的运行版本和 OAuth 规则的强制执行状态。
+  - 运行 `dcctl install` 或 `dcctl upgrade` 的 Kubernetes 身份需要对 `nodes` 具有集群级 `get` 权限。命令会读取相关 Pod 所在的节点，并根据镜像索引中该节点平台对应的信息验证正在运行的镜像摘要。
+  - 运行 v2.0 的 `dcctl install` 前，请协调处理缺少现行 Instance 声明的 DeviceChain Helm 发行实例。任何发行实例缺少声明都会导致安装停止。
+  - 完成下文的准备工作后，先运行 v2.0 的 `dcctl install`，再对每个由 `dcctl` 管理的实例运行 `dcctl upgrade`。请完成升级后再启用或停用功能领域。如果升级停滞，请按[恢复未完成升级的流程](#v1170-before-upgrade)继续升级。
+  - 为实例添加 device-state 时，请在本次升级的 values 文件中设置 `functionalAreas.device-state.config.projection.deviceAffinity: 'off'`。启用亲和性时，如果缺少 device-state 的 Deployment，升级会拒绝添加该功能领域。
+  - 如果为 MQTT 5 预览版维护自定义 NATS 权限，请在升级前更新权限。允许 MQTT 5 监听器向 `$DC.<instanceId>.mqtt5-policy.v1` 发布消息，并允许 device-management 订阅该主题。如果旧的共享登录账号仍存在，请禁止该账号在此主题上发布和订阅。`dcctl` 会更新其管理的消息代理上的这些权限。
+  - 如果升级报告缺少 MQTT 5 预览版的登录 Secret，请从备份恢复后重试。如果首次启用在写入这些 Secret 前中断，请先恢复启用前的消息代理配置，再重试。
+- **按安装方式选择操作步骤。** 创建新实例时，请使用 `dcctl install` 和 `dcctl bootstrap`，也可以使用这两个命令提供的[终端安装界面](./install-terminal-ui.md)。直接通过 Helm 安装的实例没有受支持的 v2.0 就地升级方式。参见[升级现有的 Helm 安装](#chart-only-upgrade)。
+- **使用 v1.18 的 `dcctl` 将流量切换到 Gateway。** 对于由 `dcctl` 管理且仍使用 Ingress 路由的实例，请按照 [Gateway 切换指南](./ingress-cutover.md)操作。
+  1. 运行 `dcctl install <provider>` 准备集群，再对每个受影响的实例运行 `dcctl upgrade <provider> <instance> --ingress-controller auto`。在此步骤更改 Gateway 类或主机名。在 values 文件中设置 `ingress.gateway.className`，修改 Instance 的 `spec.host` 更改 HTTP 主机名，或用 `--mqtt-host` 更改 MQTT 主机名。
+  2. 等待 Gateway 报告 `Programmed`，且 GatewayClass 和路由报告 `Accepted`。验证通过 Gateway 的 TLS 和流量，再按需切换 DNS。如果本地集群的旧控制器占用 80 和 443 端口，请使用 `dcctl install` 打印的 Traefik `kubectl port-forward` 命令。
+  3. 流量切换后，在 v1.18 上运行 `dcctl upgrade <provider> <instance> --drop-legacy-ingress`。运行前，请用 `kubectl -n dci-<instance> get gateway devicechain` 确认 Gateway 为 `Programmed`。运行 `kubectl -n dci-<instance> get httproute -o yaml`，检查实例每条路由的 `status.parents`。其中 `devicechain` Gateway 对应条目的条件必须为 `Accepted=True`，且该条件的 `observedGeneration` 必须与路由的 `metadata.generation` 一致。如果 Gateway 使用 HTTPS，v1.18.0 的命令会检查证书的就绪状态和签发方。如果使用 v2.0 移除路由，命令还要求 Gateway 为 `Programmed`、GatewayClass 为 `Accepted`，且已部署 Chart 中的 HTTPRoute 均由该 Gateway 标记为 `Accepted`。用户提供的 HTTPS Secret 缺失或不完整时，v2.0 命令会拒绝执行。如果 DNS 仍指向旧控制器或无法验证，命令会发出警告。
+  4. 切换完成后，运行 `dcctl install <provider> --remove-legacy-ingress` 移除由 `dcctl` 管理的旧控制器。也可以在 v2.0 上执行。如果 `dcctl` 管理旧控制器但无法验证其 Helm 发行实例，则安装停止。单独管理的旧控制器会保留。使用单独的 OpenTofu 状态时，请参阅 [Gateway 切换指南](./ingress-cutover.md) 核实控制器的归属。
+- **如果你自己运行 ingress-nginx，且使用上游的发行名称（`ingress-nginx`）。** `dcctl` 根据自己的状态判断归属，绝不会接管或移除并非由它安装的控制器。你有三种选择：
+  1. 最稳妥：先在 v1.18 上完成向 Gateway 的切换。实例由 Gateway 提供服务后，v2.0 的 `dcctl install` 和 `dcctl upgrade` 不会改动你的控制器，`--remove-legacy-ingress` 也不会找到需要移除的内容。在本地集群上，你的控制器仍占用 80 和 443 端口，请通过 Traefik 的 NodePort 或 `kubectl port-forward` 访问 Traefik。
+  2. 如果在运行 v1.18.0 `dcctl install` 之前集群上已有该控制器，普通的 `dcctl install` 会以 `cannot re-use a name that is still in use` 失败，并使集群处于部分安装状态；此后 `dcctl upgrade` 和 `bootstrap` 都会拒绝执行，直到安装完成。请改为运行 `dcctl install <provider> --remove-legacy-ingress`。它不会改动你的控制器。只要还有任何 Ingress 使用 `nginx` 类，它就会拒绝执行且不做任何更改，其中包括你自己应用的 Ingress，以及仍由 Ingress 对象提供服务的实例。
+  3. 否则，请在 v1.18 步骤之前卸载你的控制器，让 `dcctl` 安装并记录自己的控制器。这会中断该控制器所服务的全部主机，请安排维护窗口。
+- **v2.0 的 Gateway 检查和设置。** v2.0 Chart 不再生成 Ingress 对象。升级或同步时清理这些对象可能移除仍在承载流量的路由。如果某实例仍有归属于它的 Ingress 却没有可用的 Gateway，`dcctl install` 的初步检查会在更新 Operator、CRD 或安装记录之前停止。存在可用的 Gateway 即可通过此项初步检查。请在升级前完成上述流量检查和切换。使用 `kubectl -n dci-<instance> get ingress` 列出实例的实时 Ingress。
+  - 只有 Chart 能列出旧 Ingress，且对象带有发行实例注解或使用 v1.18 的名称，同时 `ingress.removeLegacyRoutes` 未设置或为 false 时，Chart 才能检测到旧 Ingress。离线渲染和客户端试运行会跳过实时检查。`dcctl` 还会检查上一个 Helm 清单，并在通过移除检查后设置 `ingress.removeLegacyRoutes`。
+  - `ingress.controller` 只接受 `gateway`，且 `dcctl` 拒绝 `--ingress-controller nginx`。Chart 不再接受 `ingress.className`、`ingress.annotations`、`ingress.uploadMaxBodySize` 或 `ingress.legacy`。在 `dcctl` 的 values 文件中，如果前三项已有记录，CLI 会警告并忽略这些项；新增或修改的值，以及任何 `ingress.legacy`，都会被拒绝。沿用自上一个发行实例、现已移除的设置会被丢弃。
+  - `--drop-legacy-ingress` 和 `--remove-legacy-ingress` 参数以及 `dcctl install --aws-nlb nginx` 或 `all` 已弃用，在 v2.0 中仍然有效。
+- **在所有现有实例仍运行 v1.18 时，启用 OAuth 作用域规则的强制执行。**
+  - 先更新 OAuth 客户端。从 v1.2 开始，在 `client_credentials` 请求中指定 `resource` 却省略 `scope` 或留空的用法已弃用。v2.0 的 `/oauth/token` 会拒绝此类请求并返回 `invalid_scope`。请明确指定作用域，例如 `read-only`。如果客户端需要未绑定资源的写入令牌，则省略 `resource`。
+  - 在升级时沿用的 values 中，将 `functionalAreas.user-management.unscopedClientCredentials` 设置为 `enforce`。
+  - 如果实例通过 dcctl 安装，请使用 v1.18 的 `dcctl upgrade` 应用这些值。等待所有 user-management 副本启用规则并完成滚动部署，再运行 v2.0 的 `dcctl install`。该命令会检查每个已声明实例的 v1.18 工作负载。
+  - 在 v2.0 中，`observe` 会在启动时记录警告，作用域规则仍会强制执行。
+  - 查询 `devicechain_usermanagement_oauth_unscoped_client_credentials_total` 时，将 `verdict="would_reject"` 改为 `verdict="rejected"`。
+- **请在升级前完成硬件更换。** 在仍运行 v1.18 时，保存新设备的凭据并确认它可以连接。升级会禁用 `replaceDevice`，升级完成后更换功能恢复可用。**在 v1.18 上更换过的设备无法在 v2.0 上再次更换**：请将其新硬件注册为新设备。
+- **请在升级前完成或中止固件发布。** v2.0 不会更新 v1.18 的发布尚未到达的设备，该发布会一直处于打开状态。请将其中止，并在升级后启动新的发布。
+- **请在升级前让 HTTP 拉取设备的命令执行完毕。** 对于 v1.18 为使用 HTTP 拉取通道的设备排队的命令，v2.0 不会下发，也不接受设备对其的确认或响应。请先让设备取走并答复这些命令，或在升级后重新发送未完成的命令。MQTT 设备不受影响。
+- **请在升级前让活动的周期执行完毕。** 活动最多提前 36 小时规划每个周期。对于 v1.18 已规划的周期，v2.0 会跳过其中尚未发送命令的每台设备，原因为 `DEVICE_REPLACED`。如果该周期必须执行，请在升级后删除该活动并重新创建。
+- **升级后，重试覆盖的设备会减少。** 重试命令批次或活动周期时，不包含首次被拒绝的设备，也不包含升级前已发送的批次或周期中的设备。请向这些设备发送新命令。
+- **如果升级停在更换禁用机制这一步，** 请排除原因后再次运行 `dcctl upgrade`。日志会指出失败的步骤。
+  - **锁或连接超时：** 另一个会话持有迁移所需的锁，或数据库没有空闲连接。如果数据库报告了表名，错误信息会指出该表。请终止阻塞的会话。
+  - **禁用机制未生效：** 它缺失、已关闭或被改动，例如在手动修改或恢复之后。请使用 Secret `dci-<instance>-rdb-dm-serve` 中的登录账号登录关系型数据库。如果只是被关闭，请执行 `ALTER TABLE "device-management".device_replacements ENABLE ALWAYS TRIGGER block_unprepared_replacement;`。如果其触发器或函数缺失或被改动，请执行 `DELETE FROM "device-management".device_management_migrations WHERE id = '20270412000033';`，并确认其报告恰好删除了一行。下次运行升级时会重新安装该机制。
+- **写入 PostgreSQL 时使用 `read committed` 隔离级别。** 使用默认设置的 PostgreSQL 安装无需更改。在任何更严格的隔离级别下，数据库会拒绝修改设备的 `SHARED` 属性，也会拒绝修改租户的分区或固定设置。
+  - 升级前，请使用实例的登录账号在实例数据库中执行 `SHOW default_transaction_isolation;`。如果返回其他值，请将服务器、数据库或登录账号中的覆盖设置重置为 `read committed`，并重启 PgBouncer 等外部连接池，让其连接使用新设置。升级后仍请保持该设置。
+  - `dcctl upgrade` 会在停止服务之前检查每个写入设备属性的登录账号。如果它拒绝执行，请按照提示操作，然后重新运行。
+- **删除租户后，其令牌永久停用。** 请停止重用已删除租户的令牌，并更新这样做的自动配置脚本。新令牌不能再与已删除或现有租户的令牌相同，仅大小写不同也不行。显示名称可以相同，现有租户不受影响。
+  - 升级前，请将现有租户与删除历史进行对照。使用重用令牌创建的租户，仍可能受到前一个租户的延迟删除请求或消息的影响。另请检查是否有仅大小写不同的现用令牌。
+  - 恢复备份后，请先核对并补齐令牌历史，再创建租户。
+- **device-management 和 command-delivery 使用各自的数据库登录账号。** 在停机期间，`dcctl upgrade` 会把这两个 schema 分别移交给各自的角色，并为服务提供以该角色身份运行的登录账号：`<id>_dm-serve` 和 `<id>_cd-serve`。实例的登录账号 `<id>` 不再能读写这两个 schema，因此请修改用它读取这些数据的脚本或报表。
+  - 这两个账号的连接数取自实例原有的上限。
+  - 如果恢复的是此更改之前的备份，`dcctl bootstrap` 会在启动服务之前完成移交。
+  - 要轮换其中某个密码，请仅删除实例命名空间中对应的 Secret，然后运行 `dcctl upgrade`。Secret 名称格式为 `dci-<instance>-rdb-<area>-<purpose>`，其中区域为 `dm` 或 `cd`，用途为 `serve`、`migrate` 或 `purge`。轮换 `serve` 密码会重启该服务的 Pod。
+- **只有服务自己的数据库登录账号才能写入设备属性、命令以及相关的控制记录。** PostgreSQL 会拒绝任何其他登录账号（包括超级用户）的写入，并报告错误 `writer below control protocol floor`。如果你有直接写入这些表的脚本，请改用 API。
+- **为新增的少量连接预留余量。** 租户删除现在使用专用的数据库登录账号 `<id>_tenant-purge`，每个实例需要在关系型存储上多占用 4 个连接。`dcctl upgrade` 会创建该账号及其 Secret `dci-<id>-rdb-tenant-purge`；如果存储没有足够的余量，它会在做出任何更改之前拒绝执行。没有该账号，user-management 不会启动：如果 Secret 被删除，请运行 `dcctl upgrade` 重新创建。如果你限制了 NATS 连接数，请为 `command-delivery`、`device-management` 和 `update-management` 的每个 Pod 各多留一个连接。
+- **安装了 update-management 时，device-management 会在升级结束时再重启一次。** dcctl 会再次提交 Helm 发行实例，从而开放固件发布。在此之前固件发布不可用。如果 dcctl 在两步之间被中断，下一次 `dcctl upgrade` 会将其开放。升级还会多创建一个 Secret，即 device-management 访问 update-management 所用的凭据。
+- **通过 HTTP 拉取命令的设备必须仅在确认被接受后才执行命令。** 设备原本就必须在执行命令之前先确认，现在还必须等待 `204` 应答。请求超时，或收到 `429` 或 `5xx` 时，必须重新发送确认。收到 `401` 时，必须先更新凭据。收到 `403`、`404` 或 `409` 时，必须停止并丢弃该命令。请检查不读取应答就执行命令的设备固件。C# SDK 本来就会对除 `204` 之外的任何应答引发异常。参见 [HTTP 命令拉取](../concepts/commands.md#http-command-pull)。
+- **升级前请检查 LoRaWAN 下行 Webhook。** 检查每个连接器的草稿和最新发布的版本。从 `headers` 和 `authHeader` 中移除所有以 `X-DC-` 开头或名为 `Proxy-Authorization` 的请求头（不区分大小写）。对于 `authHeader`，请使用默认的 `Authorization` 或网络服务器接受的其他请求头。重新输入 API 令牌，保存并发布连接器。v2.0 会将受影响的命令标记为 `UNSENT`，并在死信中记录原因。要查看它们，请运行 `dcctl dead-letters list` 并加上 `--kind command --source outbound-connectors`。
+- **今后每次升级之前，请将强制执行控制保持的租户返回 `SHADOW`。** 这与从 v1.18 升级无关，因为在 v1.18 上没有租户可以强制执行。在 v2.0（包括候选版本）上使用[强制执行](../guides/enforcing-control-holds.md#upgrade)之后，则需要这样做：让每个租户返回，等到返回为 `COMPLETE`，再升级，等待滚动更新完成，然后重新请求强制执行。如果另一个版本的 Pod 启动时租户仍在强制执行，该租户会以 `RECOVERY_REQUIRED` 停止；在你让它返回 `SHADOW` 之前，平台既不接受也不发送它的命令。
+- **从你自行管理的实例配置 Secret 中移除重复的 JSON 成员。** Helm 现在会拒绝该 Secret 及其挂载副本中的重复成员。请在升级前删除重复项，并保留当前生效的配置。使用 `instance.existingSecret` 时，请将 `instance.existingSecretChecksum` 设为更新后的 `instance-runtime` 文档的 SHA-256 摘要。使用 `instance.configMountSecret` 时，请创建一个包含两个已清理条目的新版本副本，并将该值指向它。将现有根密钥保留在专用 Secret 和 `instance` 条目中，并从 `instance-runtime` 中移除。
+- **移除现在由 Chart 设置的变量。** Chart 会为命令投递服务设置 `DC_POD_NAME`、`DC_NODE_NAME` 和 `DC_COMMAND_RELEASE`。`functionalAreas.command-delivery.extraEnv` 中使用这些名称的条目会被忽略，可以删除。
+- **Widget SDK 导入。** 在 v2.0 中，请将以下名称的导入来源从 `@devicechain/widgets` 改为 `@devicechain/widget-sdk`：`pickSample`, `optBoolean`, `WidgetProps`, `WidgetComponent`, `WidgetFrame`, `WidgetSubjectProvider`, `WidgetSelectProvider`, `useWidgetSelect`, `WidgetTimeZoneProvider`, `useWidgetTimeZone`, `WidgetThemeRootProvider`, `useWidgetThemeRoot`, `WidgetCandidatesProvider`, `useWidgetCandidates`, `useFlashOnChange`, `flashTextStyle`, `flashBackgroundStyle`, `FlashValue`, `fitValueFont`, `useMeasurementStream`, `useAlarmStream`, `useCommandStream`, `useLocationStream`, `useDatasourceAvailability`, `useDashboardHub`, `useHubConnectionState`, `HubConnectionBadge`, `useResolvedBindings`, `useViewerBindings`, `useSlotCandidates`, `useCandidates`, `css`, `FlashDirection`, `WidgetFrameProps`, `WidgetSelect`, `WidgetCandidates`, `MeasurementStreamState`, `AlarmStreamState`, `CommandStreamState`, `LocationStreamState`, `CandidatesState`, `DatasourceAvailability`, `HubConnectionBadgeProps`, `ThemeVar`。
+- **ECharts 导入。** 请将以下名称的导入来源从 `@devicechain/widgets` 改为 `@devicechain/widget-sdk/echarts`：`EChart`, `buildLineOption`, `buildGaugeOption`, `resolveChartTheme`, `useChartTheme`, `EChartOption`, `LineChartOptions`, `GaugeChartOptions`, `ChartTheme`。
+- **其他组件导入。** 请使用 `@devicechain/widgets` 的 `BuiltinOptionIssue` 替换 `OptionIssue`。将 `WIDGET_CHANNEL[id]` 替换为 `builtinWidgetDescriptors[id].channel`，将 `WIDGET_BINDS_DATASOURCE[id]` 替换为 `builtinWidgetDescriptors[id].datasource.mode !== 'none'`。请使用 `@devicechain/dashboards` 的 `isTerminalCommandStatus` 替换 `isTerminalStatus`。
+- **TypeScript 穷举分支。** 如果代码对 `@devicechain/dashboards` 的 `DatasourceSelector['kind']` 或 `DatasourceSelectorKind` 使用穷举 switch，请添加 `case 'fleet'`。对 `WidgetType` 使用穷举 switch 时，也请处理 `fleet-total`。
+- **仅当你打算强制执行控制保持时，才需要准备写入者普查。** 它默认关闭。请在创建以后需要强制执行的租户之前，在 `--values` 文件中设置 `claimReadinessCensus.enabled: true` 来开启它。
+  - 它需要 Kubernetes 1.30 或更高版本，以及由 `dcctl` 安装的正式发布镜像。运行 `dcctl` 的账号必须能够管理 `kube-node-lease` 中的 Role 和 RoleBinding，读取实例命名空间中的 `dc-<instance.id>-owner-tls` Secret，并创建用于 TokenReview 的 ClusterRole 和 ClusterRoleBinding。
+  - 不要在 `extraEnv` 中设置 `DC_OWNER_DM_ACCOUNT`、`DC_OWNER_CD_ACCOUNT` 和 `DC_OWNER_POD_NAME`。如果由 Chart 创建共享服务账号，请将 `serviceAccount.name` 设为不同于专用服务账号的名称。Chart 会拒绝这些冲突配置。
+  - 再次关闭普查时，请在升级命令中省略 `--skip-infrastructure`，以便撤销额外的权限。
+- **如果你在 v1.18 上启用了可选的舰队提供方。** 它是通过 Helm 安装的，因此请[使用 `helm upgrade` 和提供方的值文件](https://docs.devicechain.io/zh-CN/deployment/fleet-manager#rerun)升级。`dcctl fleet-manager install` 会拒绝启用了 `provider.enabled` 的发行实例，`dcctl fleet-manager provider upgrade` 只处理由 dcctl 安装的提供方。升级前请先完成以下操作：
+  - 新建一个数据库 Secret，包含 `ca.crt` 和使用 `sslmode=verify-full` 且主机名与服务器证书匹配的 `dsn`。将 `provider.databaseSecretName` 指向该 Secret，并保留旧 Secret 直到部署完成。
+  - 如果值文件包含 `provider.console`，请确保其每个 Secret 的名称不与其他提供方 Secret 或镜像拉取 Secret 重复（默认名称为 `fleet-standing`、`fleet-console-trust` 和 `fleet-browser`）。否则升级会失败并提示 `providerIdentity requires dedicated Secret names`。
+  - 防止接管密钥进入 PostgreSQL 日志。为舰队运行时登录账号将 `log_parameter_max_length` 和 `log_parameter_max_length_on_error` 设为 `0`，将 `debug_print_parse`、`debug_print_rewritten` 和 `debug_print_plan` 设为 `off`。如果已加载 `auto_explain`，请将 `auto_explain.log_min_duration` 设为 `-1`。关闭参数审计，并避免提供方和 dcctl 经过会记录 SQL 的代理。这些设置在下次登录时生效，因此请在升级前重新连接 v1.18 的连接池并用 `SHOW` 检查。如果无法检查，请暂停接管。升级后请继续保留这些设置。
+- **运行 `dcctl install` 的脚本。** 传入 `--ui=plain`，即使在交互式终端中也会保留纯文本输出和提示。使用 v2.0 的默认设置时，如果没有连接终端或有输入输出流被重定向，命令仍会使用纯文本模式。
+- **.NET 和 Unity SDK：早于约一年的读数。** 当 `occurredTime` 早于当前时间超过 365 天 23 小时时，`EmitMeasurementsAsync` 和 `EmitLocationAsync` 现在会在发送之前抛出 `ArgumentOutOfRangeException`。平台会拒绝超过 366 天的读数。此前，MQTT 可能会确认这类读数，而平台随后将其丢弃。如果应用会上传旧读数，请在更新 SDK 之前处理该异常。
+- **如果设备会上报 eSIM 清单，请做好准备。** DeviceChain 现在可以记录设备的 eSIM：其 EID 和配置文件。上报只会记录清单，绝不会切换配置文件。
+  1. 如果 PostgreSQL 记录语句或对语句进行日志采样，请为 device-management 的数据库登录账号设置 `log_parameter_max_length = 0`。否则，按精确标识符搜索和写入清单可能会被拒绝。
+  2. 升级后，请为需要查看完整 EID 和 ICCID 或按标识符精确筛选的角色授予 `device:esim:identifiers:read`。其他人只能看到末四位。
+  3. 允许设备通过 MQTT 发布 `esim.inventory`。升级之前上报过的清单必须重新上报。拥有整个租户的 `device:write` 和 `device:esim:identifiers:read` 权限的操作员可用 `seedDeviceEsim` 录入设备清单；如果设备已上报，该操作会返回 `false`。
+- **升级前已更换硬件的 eSIM 上报。** 升级后，请重新连接新设备并重新上报其 eSIM 清单。如果保存了最近一次更换的 `replacement.id`，请在上报主题末尾加上 `~{replacementId}`，即可立即识别新设备。使用常规主题时，请以 QoS 0 或 1 发布，并从更换时间与旧硬件最后一个凭据被停用、删除或转移的时间中取较晚者，等待超过 13 小时。因此被拒绝的上报计入 `replaced_unit`，并发送到该设备的死信流。
+- **升级后请重新发布未处理的意图草稿。** 仅当你打算使用意图晋升审核（预览）时才需要这样做。在 v1.18 上发布的版本没有作者记录，因此请先做一次新的修改并发布，再申请审核。请向决定租户是否使用审核的自定义角色授予 `intent:actuation-policy` 权限。
+- **图表设置无法在公开视图中显示时，会拒绝创建新的公开链接。** v1.18 会接受这类图表，但公开视图会忽略这些设置，只绘制各时间桶的平均值。v2.0 会指出相关图表并拒绝创建链接。如需分享图表，请使用折线图，关闭时段比较，按测量项分组，选择平均值，并将时间桶宽度设为自动。先发布仪表板，再创建链接。包含设备群汇总的仪表板无法分享。
+- **升级后，请重新加载所有打开的仪表板编辑器。** 浏览器中仍打开的 v1.18 编辑器会在保存时丢弃新的**场景轮播**和**立体**设置。它会拒绝打开使用详情状态、设备清单或下载视图上下文的仪表板。
+
 #### v2.0.0 新增内容 {#v200-whats-new}
+
+- **以下接口在 v2.0 退出预览。** [版本策略](./versioning-policy.md)现在涵盖它们：
+  - **命令和审批：** 会话内 `stepUp`，以及命令和批次的 `originClass` 证据。
+  - **备份：** 流和对象备份，包括验证和恢复规划。
+  - **设备：** X.509 就地续期，以及配置文件能力发现和编写，含照明词汇。
+  - **AI 代理：** MCP 技能名称、资源 URI 和提示名称，以及读取意图计划、详情、版本历史、影子报告、配置计数和事件的 MCP 工具。
+  - **意图、保持和用量：** 自动化区域的按需启用入口和 `automationInfo`；用于观察、预览、起草和发布意图以及读取影子评估结果的 GraphQL 操作；用于记录控制保持并查看它会拒绝哪些操作的 GraphQL 操作；以及两项管理用量查询，它们按日报告整数下限。
+  - **`dcctl` 命令：** `setup` 和 `doctor` 及其退出码、`rollout-fence status`、`intent` 的读取和生命周期命令（包括 `preview`）、用于导出每日事件用量的 `usage export`，以及仅用于观察的 `fleet-manager install` 和 `uninstall`，连同 `FleetManager` 记录和观察器的 chart 配置值。
+  - **控制台：** 德语。
+- **仍处于预览阶段：** 控制保持的强制执行、待处理的保持、意图晋升审核、意图激活、`rollout-fence` 的写入操作、可选的舰队提供方，以及 `dcctl usage export --include-admissions`。
+- **使用 `dcctl` 安装 DeviceChain。** 按照[安装指南](./bootstrap.md)，使用 `dcctl install` 准备集群，再用 `dcctl bootstrap` 创建实例。这两个命令都提供[终端安装界面](./install-terminal-ui.md)。v2.0 中，`dcctl install` 在交互终端中默认打开此界面。在 CI、重定向流或使用 `--yes`、`--dev` 或 `--dry-run` 时会使用纯文本输出。使用 `dcctl upgrade` 更新实例。对于已通过 Helm 安装的实例，请参阅[升级现有 Helm 安装](#chart-only-upgrade)。
+- **控制保持可以拒绝操作（预览）。** 平台运维人员可以逐个把租户从 `SHADOW` 切换到 `ENFORCE`。在该模式下，有效的保持会以 `CONTROL_HOLD` 拒绝它所覆盖的共享配置写入和命令，人员自己直接发起的操作除外。升级不会切换任何租户：在 `SHADOW` 下，保持会立即记录，不会阻止任何操作。参见[强制执行控制保持](../guides/enforcing-control-holds.md)。
+  - 只有在 v2.0 上、写入者普查已开启时创建的租户才能切换。从 v1.18 升级而来的租户会一直处于 `SHADOW`。
+  - 只有通过 MQTT 3.1.1 发送的命令受到覆盖，因此租户强制执行期间，HTTP 命令拉取、期望配置、MQTT 5 连接和固件更新都会关闭。
+  - 管理 API 可以请求强制执行、中止请求，并在运维人员确认随之失效的保持之后让租户返回 `SHADOW`。`tenantControlAdmissionReadiness` 会指出阻止租户切换的原因。
+  - 如果某个命令投递进程在发送过程中停止，所有租户的强制执行都会被阻止。`blockedCommandPublishers` 会列出这些进程。在你确认该进程已彻底停止后，`assumeCommandPublisherSends` 会记录其命令可能已送达。这些命令绝不会重新发送，并以结果未知告终。
+- **更换设备硬件时，会先关闭旧设备的工作。** 在新设备接替之前，平台会关闭发给旧设备的命令和固件更新，并结束其连接。如果更换中途停止，任何有权修改设备的人都可以继续。
+  - 历史记录会说明是全部工作均已关闭，还是由操作员确认了无法排除的情况。未强制执行控制保持的租户始终需要该确认。
+  - 规则仍可能同时使用两台设备的读数。
+  - 更换需要 update-management。未安装它的实例无法更换设备。
+  - GraphQL 架构新增 `DeviceReplaceResult.sessionsEnded`。`false` 表示平台无法确认旧设备的会话已结束。结果仍会包含新设备的一次性凭据。
+- **更换实体设备后重新下发命令。** 你可以在控制台的命令历史记录中或通过命令投递 API，将已结束的命令重新下发到当前在役的设备。新命令会关联原命令。如果结果未知，你必须确认原命令可能已经执行。
+- **当读数未指明物理设备时，规则命令仍然有效。** 由普通 MQTT 读数、设备组，或并非由任何读数开始的静默所触发的规则仍会发送命令：发给原设备；对于替换设备，仅当规则的触发时间比替换设备接管命令下发至少晚一分钟时才发送。对于静默，以开启该静默的读数的接收时间为准，而不是规则触发的时间。更换之后，旧设备以 QoS 2 发送的读数，或被你自己的消息代理滞留的读数，仍可能为新设备触发规则。
+- **可在预配配置文件中设置证书续期。** 在控制台中，拥有 `device:write` 权限的成员可以启用就地续期、设置证书过期后的续期宽限期（按小时或天），并在替换证书首次成功连接时停用旧证书。
+- **在批量变更中更新固件。** 按设备列表顺序发布制品，可限制下发速率和并发数，也可在首台设备上试运行。启动前请审核封存的制品摘要和记录的签名者，并在变更详情页查看预留和尝试结果。
+- **Python 设备 SDK（预览）。** 从 `sdks/python` 安装 [Python SDK](../reference/python-sdk.md)，即可通过启用 TLS 的 MQTT 连接发送事件并响应命令。需要 Python 3.10 或更高版本。设备可使用访问令牌或 X.509 证书进行身份验证。该 SDK 处于预览阶段，针对真实代理服务器的互操作性检查尚待完成。
+- **仪表板公开分享链接。** 实例运维人员为租户启用后，获授权的成员可以在控制台的“共享”侧栏中为已发布的仪表板创建、复制和撤销链接。持有有效链接的任何人都可以查看该已发布版本及符合条件的设备读数，无需登录。视图为只读，即使发布了更新版本，链接仍显示所保存的版本。分享功能默认关闭，现有的租户允许列表会保留。
+- **详情视图和全页仪表板。** 从仪表板打开设备详情视图，再通过面包屑返回。可在控制台中编辑和预览详情视图。公开链接可在其设备和指标范围内显示详情视图，最多 12 层。全页布局占满视口并保留仪表板外观。
+- **仪表板立体外观。** 在仪表板编辑器的“看板外观”中选择“立体”，即可添加多层阴影或玻璃效果。只有当面板显示告警，或读数达到 `major` 或 `critical` 级别的阈值时，面板才会升起。对于已分享的仪表板，请创建新的公开链接以显示该外观。
+- **通过 API 清除立体外观或场景轮播。** 替换草稿时必须保留 `canvas.depth` 和 `broadcast`。如需清除，请发送 `clearSettings`，指定 `CANVAS_DEPTH`、`BROADCAST` 或两者，并提供草稿当前的 `expectedUpdatedAt`。否则服务器会返回 `DASHBOARD_SETTING_CLEAR_REQUIRED`。
+- **仪表板场景轮播。** 在仪表板编辑器中选择「场景轮播」，用仪表板及其组件创建定时轮播，然后在展台模式下打开已发布的仪表板。轮播可切换到轮播所用设备的新告警，随后回到原场景。屏幕会显示数据源故障，并遵循显示设备的减少动态效果设置。屏幕上的上一个、暂停和下一个按钮在几秒无操作后淡出，在有指针、触摸或按键操作，或其中一个按钮获得焦点时重新出现。
+- **仪表板模板库。** 打开「仪表板 → 新建仪表板」预览八种布局，包括智能楼宇、能源、冷链、室内空气质量和运维大屏。查看每种布局所需的设备，选择模板即可创建草稿。
+- **设备群汇总组件和最新读数 API。** 汇总某一测量项在设备组、设备类型或客户范围内的最新读数：总和、平均值、最小值、最大值或上报设备数。卡片涵盖查看者可访问的设备，显示计算时间以及参与计算的设备数，例如 50 台中有 48 台参与，另外两台读数已过时。公开链接无法显示设备群汇总。
+  - 设备状态 API 的 `fleetLatestMeasurement` 返回同样的统计数据，需要 `state:read` 和 `device:read` 权限。如果目标包含超过 20,000 台可见设备，或单位未知或不一致，查询会被拒绝，并返回错误代码而不是部分结果。
+  - 设备管理 API 的 `fleetMeasurementMembers` 会列出可见成员，需要 `device:read` 权限。请将 `cap` 设为 1 至 20,000 之间的值。如果访问权限有范围限制，请查询范围内的设备组或客户。
+- **仪表板设备清单。** 在设备槽位上启用清单，即可分页浏览设备、查看资产层级，或选择静态设备组和已发布的动态设备组。选择设备后，绑定到该槽位的组件会随之更新。
+- **仪表板设备群地图。** 启用后可聚合邻近的设备位置、使用键盘浏览组内设备，并识别过时的位置。可将所选地理围栏的边界添加到地图，供有权访问的查看者使用。
+- **交互式平面图。** 在实时仪表板中，点击图片热点即可为关联组件选择设备或房间，或打开已发布的仪表板。热点可以显示名称和带单位的实时读数。标记按阈值区间显示颜色，屏幕阅读器可以读出区间名称。
+- **时序柱状图、面积图和时段比较。** 可用柱状图或面积图显示分桶统计值，并与更早时段的同一统计值比较。图表和 CSV 会保留较早数据的原始日期。缺少数据的时间桶会标明，被窗口截断的时间桶会标记为不完整。如果窗口重叠或偏移量不是整数个时间桶，则不显示比较。分桶时间窗口和 CSV 导出现在以整分钟开始和结束。现有图表保留原有设置。公开链接仅显示折线图。
+- **内置世界地图随主题切换。** 地图组件和地理围栏编辑器可在浅色和深色之间切换，保留当前视图、标记和正在绘制的围栏。配置了瓦片提供商的地图继续使用该提供商的瓦片。
+- **展示墙取证。** 启用选项后，仪表板的 ZIP 下载文件包含当前选择、时间范围和更新状态。展示模式的控件在仪表板上方自动换行，轮播会在连接中断导致预加载失败后重试。
+- **仪表板组件更易阅读和使用。**
+  - 告警表、时间线和图表图例会在有显示名称时使用该名称，缺少名称时显示告警键。查看者可以按严重程度或状态筛选告警表中已加载的行。
+  - 最新读数卡片、仪表和统计卡片可以显示当前阈值标签。统计卡片可用颜色表示数值下降是改善，例如用量减少。
+  - 显示设备的符号、卡片和计数器可为仪表板上的其他组件选中该设备。SCADA 组件新增九种能源符号。
+  - 时间范围、选择项和提示框现在都是 DeviceChain 自己的控件，可用键盘操作。长标签会换行、可滚动或缩短，不再被直接截断。现有仪表板无需更改。
+- **仪表板命令不会重复发送。** 组件等待回复期间，发送按钮会保持禁用，并忽略双击中的第二次点击。如果回复丢失，用相同的设备、命令和负载重试会沿用提交令牌，服务器因此能够识别。自定义宿主必须转发 `@devicechain/dashboards` 中 `WidgetActions.sendCommand` 可选的第四个参数所带的 `{ token }`。
+- **命令组件保留最新的实际状态。** 较早观测但较晚送达的读数不再覆盖较新的读数。
+- **告警时间线和在线状态变更。** 这两个组件现在可读取某一时间范围内最多 1,000 条记录（原为 100 条），有新记录到达时仍从最后一条继续，并可在读取失败后通过仪表板的“刷新”按钮重新加载。时间线会说明它只显示每条告警的最新周期。
+- **保存仪表板时保留无法识别的字段。** 只要控制台能够打开仪表板，保存或导出仪表板 JSON 时就会保留当前编辑器版本无法识别的字段和组件。导出为模板时会省略无法识别的字段、组件选项和组件。
+- **eSIM 清单。** 设备的 eSIM 选项卡显示清单及其来源，获授权的操作员可在此录入。设备列表及其 CSV 导出和 GraphQL 可按清单或连接服务提供商筛选设备。同一租户中，一个 EID 或 ICCID 同一时间只属于一台设备。精确搜索所用的标识符不会进入网址，MCP 设备工具遵循调用者的标识符权限。
+- **控制台首页。** 在一个页面上查看活动告警、近期断开连接的设备、批量变更、更新发布以及等待你审批的事项。显示哪些面板取决于你的权限。设备注册表为空时，首页会引导你连接第一台设备并确认数据已到达。
+- **控制台首页的实时演示。** 如果租户尚无设备，可以启动包含 12 个冷库传感器的演示，在已发布的仪表板上查看温度、门状态和告警。演示在浏览器标签页中运行。重新加载后可继续演示，也可在首页移除演示资源。
+- **设备概览。** 在「设备」中选择一台设备，打开「概览」即可查看连接状态、最新读数、活动告警、位置、待处理事项和近期活动。如果你有权限，可以直接在概览中确认告警。
+- **从控制台顶部搜索。** 点击“搜索”或按 Ctrl+K（Mac 上按 ⌘K），即可跳转到页面，按名称或令牌查找设备、仪表板和其他资源，打开新建设备或仪表板的表单，或在浅色与深色主题之间切换。
+- **按状态筛选设备列表。** 新的“状态”筛选只显示在线、离线或已断开的设备，并在整个设备群范围内给出正确的分页和总数。主页上的“在线”和“离线”总数会打开已筛选的列表。状态会替换其他列表筛选条件，不能与它们组合。在 `deviceStates` 搜索中，将可选字段 `presenceSource` 设为 `ASSERTED` 或 `INFERRED`，即可区分已上报的断开与单纯的静默。
+- **在控制台发起批量变更。** 打开**批量变更 → 发起变更**，在开始前审核设备列表的共享设置变更。你可以跟踪进度和各设备的结果、暂停变更、预览恢复、中止变更，或创建需单独批准的回退变更。控制台会显示最近一次可重试的错误、等待重试的设备数量，以及下发等待的原因。GraphQL 新增 `BulkChange.lastErrorAt`、`BulkChangeLine.lastErrorAt` 和 `BulkChangeProgress.retrying`。变更类型筛选器会标记仍处于预览阶段的类型。
+- **更易访问的控制台。** 你可以用键盘打开列表中的每一行，无需鼠标即可在画布中为规则连线，并可通过“跳到内容”跳过导航。对话框关闭后会把焦点还给打开它的控件。按钮、菜单和消息都具有可访问的名称，并在两种主题下加深了对比度不足的文字。
+- **控制台可在手机和窄屏上使用。** 页面不再横向滚动，标题和操作按钮可以换行，宽表格支持触控和键盘滚动，触控区域更大。列表筛选和仪表板操作各集中在一个按钮中。日期和时间字段跟随控制台的主题和语言。
+- **控制台中的数字字段。** 字段会保留你输入的数字，滚动页面时数值不变。以前可能在没有提示的情况下保存上一个有效数字的表单，现在会在字段包含非数字文本时禁用保存按钮，并说明原因。
+- **未能加载的页面现在可以重试。** 升级替换了已打开标签页下的控制台文件，或网络中断时，未能加载的页面或面板会显示错误，其中的**重试**按钮没有任何作用。现在它会重新获取该页面，旁边还提供**重新加载**。
+- **按名称显示租户。** 登录时的租户选择器、租户切换器、管理控制台、仪表板查看器和 OAuth 同意页面会同时显示租户名称和 ID，便于区分同名租户。未命名的租户显示其 ID。客户端可以在成员关系列表中请求 `tenantName`，并继续使用 ID 选择租户。
+- **`dcctl` 的 `--tenant` 接受租户名称。** 精确匹配的 ID 优先。如果两个租户同名，dcctl 会列出它们的 ID。在没有终端时，更改内容的命令需要提供 ID。
+- **新租户使用生成的 ID。** 控制台会生成 UUID 并提供复制按钮；省略令牌时，`createTenant` 也会生成一个。如果答复丢失，使用同一 ID 重试会确认该租户，而不会再创建一个，因此可能重试的 API 客户端应保存并发送自己的 UUID。`dcctl tenant create` 的行为相同，`--resume` 会重新发送已保存的请求。你仍可通过 API 指定 ID，现有租户保留其 ID。
+- **`dcctl` 会在网络故障后重试下载 Chart。** 安装、升级或恢复时，只有报告的所有错误均为 Chart 下载网络故障时才会重试。
+  - 最多尝试三次，两次重试前分别等待 5 秒和 15 秒。只有等待时间能在首次尝试开始后的十分钟内结束，才会安排重试。重新应用前，`dcctl` 会确认集群身份未改变且仍持有集群租约。重试耗尽时，错误会列出主机及尝试次数。安装中断后，重新运行同一条 `dcctl install` 命令即可继续。
+- **`dcctl upgrade` 会在记录升级设置之前确认仍持有集群租约。** 如果命令读取实例声明时租约被其他进程接管，原来的升级进程会在记录目标版本和设置之前停止。
+- **更安全地删除实例。** 如果 Helm 报告了发布不存在以外的卸载错误，或卸载后仍能查到发布记录，`dcctl destroy` 会停止。确认发布已不存在后，才会继续删除基础设施和数据库。
+- **启动时验证数据库架构。** 如果查询超时，Pod 日志会指出是哪条查询，Kubernetes 会重启 Pod 以重试。可能的原因是锁等待或数据库繁忙。重试期间，在 PostgreSQL 的 `pg_stat_activity` 中找到等待中的会话，再用 `pg_blocking_pids(pid)` 找出阻塞它的会话。
+- **告警历史记录。** 设备管理服务现在会记录告警的每个周期。对于升级之前的告警，只能恢复仍保存的最近一个周期，并会跳过触发时间与解除时间相同的已解除告警。周期会在解除 30 天后删除，可通过 `functionalAreas.device-management.config.alarmCycleRetentionDays` 更改。未解除的周期和告警本身会保留。
+- **告警在各处使用相同的名称。** 告警页面、设备上的“告警”选项卡、仪表板和主页都显示告警的自定义名称和设备名称。只有在没有名称时，才显示告警键和设备令牌。GraphQL 客户端可以查询告警名称、最近一次读数的指标和单位，以及设备名称；除访问告警的权限外，还需要租户范围的 `device:read`。升级之前的告警在再次触发之前可能缺少这些详情。
+- **告警通知的恢复能力更强。** 系统会先让每个目标都获得一次发送机会，再重试失败的目标，并跳过已接收通知的目标。其他调度器可以接管中断的升级级别，包括最后一级。始终未送达的目标会记录在死信中。进程崩溃仍可能导致通知重复。
+- **编辑通知渠道。** 渠道的地址和凭据现在会一起保存。每次发送前，系统会读取当前的地址和凭据，并在本次发送的所有重试中沿用。如果在 v1.18 上保存渠道时失败过，请在升级后核对其地址并重新输入凭据。
+- **命令在发送的那一刻会再次检查。** 如果平台等待数据库锁期间命令已过期，或其设备已被停用，该命令不再发送。传输层在执行前所做的检查现在也包括过期和设备停用。已停用设备的命令保持 `HELD`，直到设备重新启用。因过期而被拒绝的命令通常以 `EXPIRED` 结束，但如果过期清扫在拒绝被记录之前先处理了它，仍可能以 `TIMEOUT` 结束。
+- **丢失的命令响应。** 将命令标记为失败之前，命令投递服务现在会核对响应是否属于同一设备和同一次下发。无法证明这一点的响应会保留在死信中供查看，命令状态保持不变。
+- **命令恢复。** 只有当记录的路由和设备当前的在线状态都指向 LwM2M 时，才会在设备通过 LwM2M 唤醒时重试滞留的命令。没有路由记录的尝试会保持 `SENT` 状态，直到得到处理结果或超时。记录只表明 DeviceChain 选择了哪条路由，而不表明设备实际收到了什么。
+- **活动重试会保持正确的状态。** 如果 v1.18 上的重试中断，导致部分设备仍标记为已拒绝，请再次执行重试。它会更正周期摘要，不会重复发送这些设备的命令。
+- **设备更新。** 设备会在下次同步时收到错过的更新通知，已结束的更新不再遮挡其他组件仍在进行的更新。如果在打开文件期间下载授权过期或任务被取消，服务器会在发送任何数据之前拒绝下载。同一时刻开始的两次制品上传不再会被混淆。
+- **意图晋升审核（预览）。** 租户可以选择启用对某个已发布意图确切版本的审核，前提是已观察其计划将执行的操作至少 24 小时。批准有效期为七天。从最后一天起可以申请续期。续期需要对仍然有效的同一计划重新进行独立投票，且不能将批准延长至首次申请后的第 90 天之后。续期待处理期间，原批准在到期前仍然可见。该预览版不支持激活意图。
+- **舰队提供方控制台（预览）。** 可选的舰队提供方现在有了自己的网页控制台和登录。拥有项目授权的用户可以查看清单并接受仅用于观察的计划。接受计划只会记录一次审核，不会更改实例。登录使用 DeviceChain 账号，也可以选用外部 OpenID Connect 签发方。
+  - 安装时，先[准备提供方的两个数据库](https://docs.devicechain.io/zh-CN/deployment/fleet-provider-databases)，再依次使用 `dcctl fleet-manager provider` 的 `bootstrap`、`install`、`enroll`、`finalize` 命令，最后再次运行 `install` 进行发布。`--dry-run` 可预览安装。在 dcctl 通过 HTTPS 检查完所有端点之前，控制台不会对外公开。参见[发布提供方控制台](https://docs.devicechain.io/zh-CN/deployment/fleet-manager#provider-console)。
+  - `provider rotate` 可更换数据库密码、接管密钥、签名密钥或签发方信任，`--abort` 可撤销尚未切换任何凭据的轮换。请预留登录中断时间。参见[轮换凭据](https://docs.devicechain.io/zh-CN/deployment/fleet-provider-databases#rotate)。
+  - `provider uninstall` 会保留观察器和数据库，因此可以重新安装控制台。`provider restore` 可恢复一对匹配的数据库备份。部分操作顺序尚不支持：恢复或重新安装之后不能升级或轮换，轮换之后不能卸载。
+  - `provider upgrade` 只能修复已与 dcctl 运行同一 v2 版本的控制台。v2.0.0 没有获准升级到更高版本的路径。
+  - 运行 dcctl 的身份需要对 `nodes` 具有集群级 `get` 权限。请勿对 v2.0 安装的控制台使用 v1.18 版 dcctl：它的卸载会遗留路由、数据库、密钥和 Secret。
+- **舰队提供方可以接管 v1.18.0 实例（预览）。** v2.0 提供方可为运行 v1.18.0 的实例创建接管计划，并仍接受由 v1.18.0 提供方签发且尚未过期的计划。
+- **舰队观察器的变更使用 dcctl 集群锁。** 安装、升级和卸载会报告当前的锁持有者。如果 Helm 发布在检查后发生变化，升级和卸载会停止。在新的管理集群中，dcctl 会创建 Operator 命名空间来保存锁。无法创建 Operator 命名空间的账户会收到警告，并在没有锁的情况下继续。
+- **客户端 SDK 的会话变更和请求取消。** `@devicechain/client` 的 `RequestOptions.signal` 接受 `AbortSignal`。更换访问令牌获取函数会清除架构缓存。如果应用在用户登录、退出或切换租户时继续使用同一函数，请调用 `invalidateAuthSession()`。使用 `getAuthSessionGeneration()` 读取当前会话代数，使用 `subscribeAuthSession()` 监听变更。启用架构协商后，经过身份验证的架构探测限时 15 秒。
+- **校园能源管理演示。** 运行 `dcctl sim create campus --manifest campuspulse`，然后用生成的文件启动 `dc-simulator --handshake <file>`。在 Alderbank 校园看板上，可以查看八栋楼宇的用电需求，对比前一个模拟日的逐小时用电量，并跟踪光伏发电量和电池电量。使用校园平面图、楼宇列表或告警排查泳池疑似漏水、图书馆用电需求突增或光伏逆变器跳闸。每个模拟日持续 24 分钟。
+- **智能办公室演示场景。** 运行 `dcctl sim create office --manifest officepulse`，然后用生成的文件启动 `dc-simulator --handshake <file>`。模拟器会创建一栋两层的楼宇、八个上报温度、湿度、CO2 和人数的房间，以及电表和水表，并以压缩为 24 分钟的一天运行。模拟器还会发布一个仪表板，其中包括按楼层查看房间及平面图、按小时显示的用电量和用水量及其与上一周期的对比、区间说明文字，以及可筛选、可打开的告警。
+- **城市空气质量演示。** 使用 `dcctl sim create airpulse --manifest airpulse` 创建模拟，然后使用命令输出的文件路径运行 `dc-simulator --handshake <file>`。在布拉肯福德空气质量仪表板上，可以查看 12 个室外监测站中哪些正在上报、哪些地点有活动告警。在分区地图或空气质量评分排名中选择站点，即可将该站点最近一个模拟日的读数与演示限值对照。每个模拟日持续 24 分钟，包含午后臭氧升高、早高峰污染加重和一个站点停止上报的情景。
+- **无人机竞速模拟器。** 模拟器的 `drone-race` 清单使用随机种子运行一场可重现的八机竞速，提供三维遥测、赛门参考用时和圈速。使用 `drone-race` 握手文件时，请运行 `dc-simulator --handshake <file> --race-output <new-directory>`。输出目录必须尚不存在，用于保存 `telemetry.ndjson` 和 `truth.json`。仪表板录制会在有海拔数据时将其保留。
+- **数据库或消息代理不可用时，死信不再丢失。** 投递次数耗尽的通知现在会一直等待并重试，直到死信写入成功。如果服务在最后一次投递时无法写入死信，只要原始消息仍被保留，记录器就可以在之后补写。这只恢复失败的记录，失败的操作仍需单独恢复。此类故障期间 `MaxDeliveryRecordsWaiting` 可能触发，死信写入后即恢复。
+- **设备的最后一次读数不再因反复合并失败而丢失。** 以前，当某个读数的实时状态合并在每次投递尝试中都失败时，该读数会在未应用的情况下被视为已处理。现在设备状态服务会修复它，在已有更新读数时保留更新的那个，并在修复失败时重试。两个副本同时更改同一设备的状态时，落败的一方会立即重试，而不必等待重新投递。
+- **事件持久化。** 事件管理服务会等待消息代理确认失败事件报告已写入，再确认对应的源消息。如果发布失败，消息代理可以在现有投递次数上限内重新投递源消息。
+- **事件汇总和每日用量。** 汇总的刷新和回填使用各自的时限，会重试被中断的更改，并且不再影响其他查询的时限。每日事件用量在停机后补算时会保留当天所有小时的数据，时钟偏快也不会再导致提前结算某个小时。
+- **后台任务不再因遗留的数据库锁而停滞。** 在 v1.18 中，锁操作失败后，连接池中的连接可能仍持有锁，从而延迟租户清除或属性清理。现在，任务在无法确认锁是否已获取或已释放时会丢弃该连接。`devicechain_rdb_advisory_session_cleanup_failures_total{reason}` 统计这些情况，预期为零。即使只有两个可用连接，device-management 的并发任务也不再相互阻塞。
+- **单个租户的故障不再拖累其他租户。** 当某个租户的工作失败或积压时，其他租户的归属和删除更新、告警分类、提案到期和更新期限仍会继续处理。到期现在以数据库时钟为准，因此时钟偏快的副本不会使任何内容提前到期。
+- **已删除的租户保持删除状态。** 删除完成后，两个数据库仍会拒绝使用已停用租户 ID 的写入。
+  - 当无法核实租户状态时，事件会等待且不予确认。新告警 `EventPersistenceFenceConflict` 会通知运维人员排查。
+  - 在清除期间，重新注册的 LwM2M 设备会收到 `4.03 Forbidden`。
+  - 如果恢复后的数据库对某个删除的记录不一致，恢复会在启动服务之前停止。参见[恢复实例](./disaster-recovery.md#recover)。
+- **将设备在线状态恢复为推断模式时会报告部分进度。** 发布失败时，GraphQL 会返回消息代理在该页确认的事件数和最后确认的游标。`dcctl` 会显示进度并提示可以安全地重新运行命令。不同的无会话在线状态声明现在使用不同的去重 ID。
+- **更清晰的 NATS 登录错误。** 服务会立即报告启动时的永久故障（例如登录被拒绝），而不是等到启动期限结束，并且不会在这些消息中包含凭据。如果静态 NATS 登录账号缺少权限块，配置检查会指出该账号。请使用 `dcctl broker permissions` 生成的文档进行修正。
+- **HTTP 集成凭据轮换。** 当副本发现某个凭据被拒绝时，只有使用该凭据且尚未完成的设备和解码器查询会返回 HTTP 503。请使用当前有效的凭据重试这些请求。已使用新凭据的上行消息和下行确认消息仍可正常处理。在集成被停用之前已被接受的请求仍可能完成。
+- **消息代理中断。** 中断不足一小时期间，服务仍按原有方式使用重连缓冲区。主连接或身份验证连接连续断开约一小时后，服务会关闭该连接并丢弃其中尚未发送的消息，存活检查随即失败，Kubernetes 会重启 Pod。外部 MQTT 消息在本地队列中另有约一小时的等待上限，排队时间可能叠加在中断时长之上。
+- **登录。** OAuth 令牌端点可在每个副本上接受刚签发的授权码；授权码存储没有响应时，会返回 `server_error` 而不是 `invalid_grant`。在接受过程中过期的邀请会被拒绝。中断的 SSO 设置不会留下不完整的连接，正在分配的默认角色也不能被删除。仪表板查看器会立即退出登录，如果服务器在五秒内未确认，会显示提示。
+- **AI 提供商凭据。** 新提供商及其密钥现在会一起保存，端点和密钥也会一起读取。此前，在编辑期间生成规则草稿或测试提供商，可能会将新密钥发送到原端点。选择模型和读取密钥共用五秒的时限。如果数据库响应过慢导致超时，生成草稿或测试会失败，且不会调用提供商。
+- **批量变更。** 在启动请求处理期间到期的批量变更会保持未启动状态，该请求会返回到期错误。如果你使用基于快照的预览功能，升级后约 35 秒，在确认所有 device-management Pod 都运行同一版本之后，基于快照的变更才能再次启动。在此之前，启动或恢复会返回 `BULK_CHANGES_NOT_ACTIVATED`，请重复该请求。
+- **并发的设备更改会返回 `STALE_WRITE`。** 创建、编辑、迁移或删除凭据，重置预配，删除配置文件，分配网关，更改设备和设备类型，以及处理委托的告警审批时，如果另一写入正占用相同的行，这些操作现在会在短时间内重试。如果冲突持续，则返回 `STALE_WRITE`，且未写入任何数据：请重新读取后再次调用。
+  - 设备持续繁忙时，使用预配密钥和密钥口令的 HTTPS 注册会返回 `503 PROVISIONING_UNAVAILABLE` 和 `Retry-After: 1`。通过 MQTT 进行的证书注册会像往常一样被拒绝连接。设备可以重新连接。
+  - 中途停止的设备导入会说明已创建多少台设备。重新导入时，这些行会显示为 `EXISTS`。
+- **重用令牌不再导致操作错误的记录。** 如果在请求处理期间，某条记录被删除并使用同一令牌创建了另一条记录，该请求现在不会影响新记录。
+  - 较慢的类型、维护窗口、通知渠道或通知策略删除请求会返回 `false`。编辑入站集成或预配配置文件会返回 `NOT_FOUND`。
+  - 重试批次或活动时，会以 `RETRY_NOT_ELIGIBLE` 拒绝被重用的设备令牌，而不会把旧命令发送给新设备。启用 `allowPartial` 时，其他设备仍会重试。
+  - 事件列表、测量汇总和计算指标预览只返回同一台设备的数据。重新创建的集成不会继承帧样本，事件清理会保留属于新记录的内容。
+- **列表总数与其中的行一致。** 成员、邀请和服务账号列表以及通知列表现在从同一个数据库快照读取页面及其总数。
+- **同一时刻发生的更改。** 发布的设备配置文件中的指标、命令和规则来自同一时刻的草稿。新告警根据同一时点的设备归属确定哪些用户可以查看。与编辑同时发生的事件或告警会使用编辑后的设备、配置文件或范围。较早的启用事件迟到时，已禁用的设备仍保持禁用，其正在处理的报告也不再更改配置状态。
+- **已删除的记录保持删除状态，不会留下失去父项的类型或配置文件。**
+  - 写入所引用的类型、配置文件或其他父项如果刚刚被删除，该写入不再将其恢复，而是以“未找到”失败。如果在创建或兑现设备认领时删除该设备，仍有两种情况未覆盖：认领仍可能记录该设备，或者仍可能留下指向它的归属关联。
+  - 将设备移到另一类型，或将类型或定义移到另一配置文件时，如果另一请求正在更改相同的行，会返回 `STALE_WRITE`。未写入任何内容：请重新读取后重试。
+  - 正在使用的类型或配置文件无法删除。如果某个配置文件持续收到写入，删除操作会在约五秒后放弃，且不删除任何内容。
+- **检查一次 v1.18 遗留的记录。** 升级后，请在每个存放 device-management 数据的数据库上运行以下查询。它只读取数据，正常情况下不返回任何行。如果结果中有预配配置文件，通过它进行的注册会以 `PROVISIONING_MISCONFIGURED` 失败。
+
+    ```sql
+    BEGIN READ ONLY;
+    SET LOCAL lock_timeout = '2s';
+    SET LOCAL statement_timeout = '60s';
+    SELECT 'provisioning_profiles' AS tbl, c.tenant_id, c.token
+      FROM "device-management".provisioning_profiles c
+      LEFT JOIN "device-management".device_types p
+        ON p.id = c.device_type_id AND p.tenant_id = c.tenant_id AND p.deleted_at IS NULL
+      WHERE c.deleted_at IS NULL AND p.id IS NULL
+    UNION ALL
+    SELECT 'device_types', c.tenant_id, c.token
+      FROM "device-management".device_types c
+      LEFT JOIN "device-management".device_profiles p
+        ON p.id = c.profile_id AND p.tenant_id = c.tenant_id AND p.deleted_at IS NULL
+      WHERE c.deleted_at IS NULL AND c.profile_id IS NOT NULL AND p.id IS NULL
+    UNION ALL
+    SELECT 'command_definitions', c.tenant_id, c.token
+      FROM "device-management".command_definitions c
+      LEFT JOIN "device-management".device_profiles p
+        ON p.id = c.device_profile_id AND p.tenant_id = c.tenant_id AND p.deleted_at IS NULL
+      WHERE c.deleted_at IS NULL AND p.id IS NULL
+    UNION ALL
+    SELECT 'metric_definitions', c.tenant_id, c.token
+      FROM "device-management".metric_definitions c
+      LEFT JOIN "device-management".device_profiles p
+        ON p.id = c.device_profile_id AND p.tenant_id = c.tenant_id AND p.deleted_at IS NULL
+      WHERE c.deleted_at IS NULL AND p.id IS NULL
+    UNION ALL
+    SELECT 'detection_rules', c.tenant_id, c.token
+      FROM "device-management".detection_rules c
+      LEFT JOIN "device-management".device_profiles p
+        ON p.id = c.device_profile_id AND p.tenant_id = c.tenant_id AND p.deleted_at IS NULL
+      WHERE c.deleted_at IS NULL AND p.id IS NULL;
+    COMMIT;
+    ```
+
+  将列出的每个预配配置文件改为现有类型，或将其删除。将每个设备类型指向现有配置文件，或清除其配置文件。删除每个定义。该查询无法发现被 v1.18 恢复的父项，因为该父项已重新存在。请再次删除此类父项。
+- **控制台西班牙语和德语文本：**11 处本应显示重音字母却显示问号的标签（主要在仪表板热点设置中）已恢复正确。租户删除完成后的德语文本现在说明该租户的令牌保持停用；此前误称可以再次使用。清除开始前显示的西班牙语和德语文本也不再将其称为数据恢复。
+- **控制台简体中文文本：**此前仅显示问号的 21 处标签（例如手机上的“筛选”按钮和仪表板热点设置）现在会正常显示文字。
 
 ### v1.18.0 — 通往 v2.0 的过渡版本、控制台中的批量变更与更丰富的仪表板 {#v1180-upgrade}
 
