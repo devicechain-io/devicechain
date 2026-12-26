@@ -269,7 +269,11 @@ CREATE TABLE "notification-management".notification_states (
  ordered_severity character varying(16),
  severity_cycle timestamp with time zone,
  severity_unverified boolean DEFAULT false NOT NULL,
- severity_checked_at timestamp with time zone
+ severity_checked_at timestamp with time zone,
+ pending_escalation_tier bigint,
+ pending_escalation_lease timestamp with time zone,
+ pending_escalation_attempts bigint,
+ pending_escalation_owner text
 );
 CREATE TABLE "notification-management".purged_tenants (
  token character varying(128) NOT NULL,
