@@ -342,6 +342,8 @@ def small_node_controls():
     # A released dcctl pins images by digest; the rig compares the tag before it.
     source = Path("hack/ota-rig.sh").read_text(encoding="utf-8")
     assert '"$(image_tag "$image")" == "$want_tag"' in source
+    ledger = Path("hack/lib/ota-ledger.sh").read_text(encoding="utf-8")
+    assert '"$(image_tag "$image")" == "$tag"' in ledger and "image##*:" not in source + ledger
     for image, tag in ((f"ghcr.io/x/update-management:{CANDIDATE}@{DIGEST}", CANDIDATE),
                        ("localhost:5000/update-management:ota-1", "ota-1"), (f"localhost:5000/x@{DIGEST}", "")):
         assert shell(function(source, "image_tag") + f"\nimage_tag {image}").stdout == tag
