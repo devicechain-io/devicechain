@@ -313,6 +313,7 @@
   "maintenanceWindowHintStart": "Usa una hora de 24 horas, como 02:00.",
   "maintenanceWindowHintDuration": "Usa un número entero de minutos de 1 a {{max}}.",
   "maintenanceWindowHintTooFew": "Una ventana necesita al menos una franja.",
+  "maintenanceWindowHintDuplicate": "Otra franja tiene el mismo día, inicio y duración.",
   "maintenanceWindowHintTooMany": "Una ventana puede tener como máximo {{max}} franjas.",
   "maintenanceWindowUnreadableSlots": "El calendario de esta ventana tiene un formato que este editor no puede leer. Se conserva intacto y se sigue aplicando; solo la edición aquí no está disponible.",
   "maintenanceWindowOpeningTitle": "Ahora mismo, según el servidor",
