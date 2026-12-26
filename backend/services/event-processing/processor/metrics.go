@@ -81,9 +81,10 @@ type DetectMetrics struct {
 	// bounded: no per-tenant labels (the ADR-023 G.3 lesson) — the per-tenant state budget is
 	// an ADR-023 governance concern (slice 6), where the label set is budgeted. The one
 	// labelled series is rejected-detection reason, a fixed two-value enum.
-	rulesActive       prometheus.Gauge
-	fanoutEventsTotal prometheus.Counter
-	fanoutEvalErrors  prometheus.Counter
+	rulesActive        prometheus.Gauge
+	fanoutEventsTotal  prometheus.Counter
+	fanoutEvalErrors   prometheus.Counter
+	fenceMissingHeight prometheus.Counter
 	// ruleStatWriteFailures counts rule-health batch transactions that failed through the
 	// store's fault and were discarded. No labels: the worker swallows the error by design, so
 	// this is the only aggregate signal of a broken projection write (a per-tenant or per-rule
@@ -257,6 +258,7 @@ func newDetectMetrics(ms *core.Microservice) *DetectMetrics {
 		rulesActive:            ms.NewGauge("detect_rules_active", "Rules loaded into the DETECT engine."),
 		fanoutEventsTotal:      ms.NewCounter("detect_fanout_events_total", "Per-rule core events produced by the resolved-event fan-out."),
 		fanoutEvalErrors:       ms.NewCounter("detect_fanout_eval_errors_total", "Leaf-predicate evaluation errors during fan-out (the sample is skipped for that rule, not fed as a non-match)."),
+		fenceMissingHeight:     ms.NewCounter("detect_fence_missing_height_total", "Positions inside the footprint of a geofence with a height range that reported no height, so the rule could not be checked. Also counted in detect_fanout_eval_errors_total."),
 		ruleStatWriteFailures:  ms.NewCounter("detect_rule_stat_write_failures_total", "Rule-health fire counter batch writes (one tenant's transaction) that failed or timed out and were discarded, not retried. Detection is unaffected (the counters are written off the detection loop), but the console's rule-health counts fall short while this rises; the fires lost are in detect_rule_stat_updates_discarded_total with reason write_failed, and the cause is in the service log."),
 		duplicateSkippedTotal:  ms.NewCounter("detect_duplicate_events_skipped_total", "Events DETECT skipped because an event with the same identity (tenant, device, type, occurred time, alternate id, payload) was already applied inside the recent window: a duplicate the resolved stream delivered under a second sequence, such as a republish across a rolling upgrade or a residual of envelope settlement. Each is an event that would otherwise have been applied twice. A sustained non-zero rate means something upstream is storing events twice."),
 		guardPrimeSeconds:      ms.NewGauge("detect_guard_prime_seconds", "Wall-clock seconds the last term build spent reading the stream to prime the duplicate-event guard. Zero until a build primed one. It is the part of a leader change that grows with the event rate."),
@@ -764,7 +766,7 @@ func (m *DetectMetrics) setRulesActive(n int) {
 }
 
 // RecordFanout records one message's fan-out breadth and any leaf-eval errors (runtime.Metrics).
-func (m *DetectMetrics) RecordFanout(events, evalErrors int) {
+func (m *DetectMetrics) RecordFanout(events, evalErrors, noHeight int) {
 	if m == nil {
 		return
 	}
@@ -773,6 +775,9 @@ func (m *DetectMetrics) RecordFanout(events, evalErrors int) {
 	}
 	if evalErrors > 0 {
 		m.fanoutEvalErrors.Add(float64(evalErrors))
+	}
+	if noHeight > 0 {
+		m.fenceMissingHeight.Add(float64(noHeight))
 	}
 }
 

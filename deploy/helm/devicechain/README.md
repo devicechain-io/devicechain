@@ -721,6 +721,8 @@ generated from the schema; do not edit it by hand.
 | `claimReadinessCensus` | object | - | Opt-in writer census for control-admission readiness. Uses a dedicated user-management ServiceAccount. |
 | `claimReadinessCensus.enabled` | boolean | `false` | Allow user-management to list pods for readiness. With a release catalogue it can also get individual pods and the dc-nats StatefulSet in the instance namespace, get nodes and their leases in kube-node-lease, and create TokenReviews. Needs Kubernetes 1.30 or newer. |
 | `claimReadinessCensus.release` | string | `""` | The candidate release's image catalogue (canonical JSON), written by dcctl from its stamped release record. Not an operator setting. Empty: the census recognises no pod by image digest. |
+| `areas3dPreview` | object | - | Preview opt-in for three-dimensional areas. |
+| `areas3dPreview.enabled` | boolean | `false` | Accept geofences with a height range. Turn it on in an upgrade of its own, after every service runs v2.1 or later. |
 | `fleetSnapshotScalePreview` | object | - | Preview opt-in for 100,000-target snapshot bulk changes. Runs device-management under a dedicated ServiceAccount that may list the instance namespace's pods. |
 | `fleetSnapshotScalePreview.enabled` | boolean | `false` | Lift the 256-target snapshot planner cap on device-management, once every device-management pod runs the same image digest. |
 | `serviceAccount` | object | - | The ServiceAccount the area Deployments run as, in place of the namespace's default one. |

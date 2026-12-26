@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -76,15 +75,14 @@ func (GeoFence) DefaultOrder() string {
 // function — only a new branch in the containment evaluator.
 const (
 	// GeoFenceKindPolygon2D is a 2D polygon on the WGS84 ellipsoid: a GeoJSON Polygon,
-	// exterior ring first, optional interior rings (holes). The only kind implemented.
+	// exterior ring first, optional interior rings (holes).
 	GeoFenceKindPolygon2D = "POLYGON_2D"
 
-	// GeoFenceKindPolygon25D is RESERVED, not implemented: the same GeoJSON Polygon
-	// plus an altitude band, carried as an additive `altitude` member of the same
+	// GeoFenceKindPolygon25D is the same GeoJSON Polygon plus a height range, carried as an
+	// additive `altitude` member of the same
 	// document — {"minMeters": <float>, "maxMeters": <float>}, metres above the
 	// ELLIPSOID, matching the platform-wide coordinate contract that ResolvedLocationEntry
-	// documents. Accepting it is a validator branch and an evaluator branch; it needs no
-	// column, no migration, and no change to any already-stored fence.
+	// documents. Storing one is refused until the instance opts in (Api.Areas3D).
 	GeoFenceKindPolygon25D = "POLYGON_2_5D"
 
 	// GeoFenceKindVoxel3D is RESERVED, not implemented: a set of cuboids, carried as a
@@ -104,10 +102,8 @@ const (
 // an existing field plus new sibling members — no DDL, and every already-stored
 // POLYGON_2D document keeps parsing unchanged.
 //
-// Altitude and Voxels are deliberately absent as Go fields: a field that is settable but
-// unenforced is worse than no field, because it reads as support. They are named in the
-// kind constants above so the shape is on record, and they arrive with the branch that
-// honours them.
+// Voxels are deliberately absent as a Go field: a field that is settable but unenforced is
+// worse than no field, because it reads as support.
 type GeoFenceGeometry struct {
 	// Kind is one of the GeoFenceKind* constants. Required — a document with no kind is
 	// rejected rather than defaulted, because defaulting is how a 3D fence authored
@@ -117,6 +113,8 @@ type GeoFenceGeometry struct {
 	// {"type":"Polygon","coordinates":[[[lon,lat],…]]}. Carried raw so the authored
 	// bytes reach storage unmodified.
 	Geometry json.RawMessage `json:"geometry"`
+	// Altitude is the height range of a POLYGON_2_5D fence, and absent on every other kind.
+	Altitude *GeoFenceAltitude `json:"altitude,omitempty"`
 }
 
 // Bounds enforced at AUTHORING time — the ones that are PLATFORM properties, the same for
@@ -223,11 +221,10 @@ const (
 
 	// MaxGeoFencePositionOrdinates bounds how many numbers one position may carry.
 	//
-	// 🔴 IT IS EXACTLY TWO BECAUSE THE KIND IS EXACTLY 2D, and until it existed the check
+	// 🔴 IT IS EXACTLY TWO: a height range is one member of the document, never a third ordinate, and until it existed the check
 	// was `len(pos) < 2` — a MINIMUM, which admitted a position of arbitrary width. 512
 	// positions of 7 "1e308" ordinates is 30 KB of request text and 1.1 MB of stored jsonb,
-	// accepted, over the response cap on its own. Nothing reads a third ordinate: the 2.5D
-	// and voxel kinds are named, reserved and refused, and the console's own reader already
+	// accepted, over the response cap on its own. Nothing reads a third ordinate, and the console's own reader already
 	// requires exactly two (it returns null for anything else rather than open an editor
 	// that would drop the rest on save). A maximum, not a minimum, is what makes a position
 	// count a size bound again.
@@ -574,7 +571,8 @@ func jsonbRenderedLen(doc []byte) int {
 // with exactly two readers (this validator and the DETECT compiler); accepting keys
 // neither of them reads never bought anything.
 var (
-	geoFenceEnvelopeKeys = map[string]bool{"kind": true, "geometry": true}
+	geoFenceEnvelopeKeys = map[string]bool{"kind": true, "geometry": true, "altitude": true}
+	geoFenceAltitudeKeys = map[string]bool{"minMeters": true, "maxMeters": true}
 	geoJSONGeometryKeys  = map[string]bool{"type": true, "coordinates": true}
 )
 
@@ -607,6 +605,7 @@ func allowedKeyList(allowed map[string]bool) string {
 type canonicalGeoFenceGeometry struct {
 	Kind     string          `json:"kind"`
 	Geometry json.RawMessage `json:"geometry"`
+	Altitude json.RawMessage `json:"altitude,omitempty"`
 }
 
 type canonicalGeoJSONPolygon struct {
@@ -667,29 +666,38 @@ func validateGeoFenceGeometry(raw string) (string, int, error) {
 	if err := json.Unmarshal([]byte(raw), geom); err != nil {
 		return "", 0, fmt.Errorf("unable to parse geofence geometry: %w", err)
 	}
-	var canonicalGeometry json.RawMessage
+	var canonicalGeometry, canonicalAltitude json.RawMessage
 	positions := 0
+	if geom.Kind == GeoFenceKindPolygon2D && probe["altitude"] != nil {
+		return "", 0, fmt.Errorf("a %s geofence has no height range; use kind %s to give it one",
+			GeoFenceKindPolygon2D, GeoFenceKindPolygon25D)
+	}
 	switch geom.Kind {
-	case GeoFenceKindPolygon2D:
+	case GeoFenceKindPolygon2D, GeoFenceKindPolygon25D:
 		c, n, err := canonicalizePolygon2D(geom.Geometry)
 		if err != nil {
 			return "", 0, err
 		}
 		canonicalGeometry, positions = c, n
+		if geom.Kind == GeoFenceKindPolygon25D {
+			if canonicalAltitude, err = canonicalizeAltitude(probe["altitude"]); err != nil {
+				return "", 0, err
+			}
+		}
 	case "":
 		return "", 0, fmt.Errorf("geofence geometry must declare a kind (%q)", GeoFenceKindPolygon2D)
-	case GeoFenceKindPolygon25D, GeoFenceKindVoxel3D:
+	case GeoFenceKindVoxel3D:
 		// Named, reserved, and NOT accepted. Storing one would mean a rule could name a
 		// fence whose containment nothing can evaluate — worse than refusing it, because
 		// the rule would silently never fire.
 		return "", 0, fmt.Errorf("geofence geometry kind %q is reserved but not yet supported; use %q",
 			geom.Kind, GeoFenceKindPolygon2D)
 	default:
-		return "", 0, fmt.Errorf("unsupported geofence geometry kind %q (supported: %q)",
-			geom.Kind, GeoFenceKindPolygon2D)
+		return "", 0, fmt.Errorf("unsupported geofence geometry kind %q (supported: %q, %q)",
+			geom.Kind, GeoFenceKindPolygon2D, GeoFenceKindPolygon25D)
 	}
 
-	canonical, err := json.Marshal(&canonicalGeoFenceGeometry{Kind: geom.Kind, Geometry: canonicalGeometry})
+	canonical, err := json.Marshal(&canonicalGeoFenceGeometry{Kind: geom.Kind, Geometry: canonicalGeometry, Altitude: canonicalAltitude})
 	if err != nil {
 		return "", 0, fmt.Errorf("unable to canonicalize geofence geometry: %w", err)
 	}
@@ -744,12 +752,11 @@ func geoFencePositionsIn(document []byte) (int, error) {
 	if err := json.Unmarshal(document, &geom); err != nil {
 		return 0, fmt.Errorf("unable to parse a stored geofence geometry document: %w", err)
 	}
-	// Only Polygon2D has positions to count, and it is the only kind that can be stored:
-	// validateGeoFenceGeometry refuses the reserved kinds outright. A kind this function
+	// Every kind that can be stored carries a Polygon, and its positions are the count. A kind this function
 	// does not know is an error rather than a zero, because a zero would read as "this
 	// fence costs nothing" and silently exempt a whole geometry family from the budget the
 	// day one is accepted.
-	if geom.Kind != GeoFenceKindPolygon2D {
+	if geom.Kind != GeoFenceKindPolygon2D && geom.Kind != GeoFenceKindPolygon25D {
 		return 0, fmt.Errorf("stored geofence geometry has kind %q, which has no position count", geom.Kind)
 	}
 	var g geoJSONGeometry
@@ -784,7 +791,7 @@ func canonicalizePolygon2D(raw json.RawMessage) (json.RawMessage, int, error) {
 		return nil, 0, fmt.Errorf("unable to parse the GeoJSON geometry object: %w", err)
 	}
 	if g.Type != "Polygon" {
-		return nil, 0, fmt.Errorf("geometry kind %s requires a GeoJSON Polygon, got %q", GeoFenceKindPolygon2D, g.Type)
+		return nil, 0, fmt.Errorf("a geofence requires a GeoJSON Polygon, got %q", g.Type)
 	}
 	var rings [][][]float64
 	if err := json.Unmarshal(g.Coordinates, &rings); err != nil {
@@ -841,8 +848,8 @@ func canonicalizePolygon2D(raw json.RawMessage) (json.RawMessage, int, error) {
 			// minimum this used to be is what let a position be arbitrarily wide, and a wide
 			// position is unbounded storage that nothing ever reads.
 			if len(pos) != MaxGeoFencePositionOrdinates {
-				return nil, 0, fmt.Errorf("polygon ring %d position %d has %d ordinates; a %s position is "+
-					"exactly [longitude, latitude] (%d)", i, j, len(pos), GeoFenceKindPolygon2D,
+				return nil, 0, fmt.Errorf("polygon ring %d position %d has %d ordinates; a position is "+
+					"exactly [longitude, latitude] (%d)", i, j, len(pos),
 					MaxGeoFencePositionOrdinates)
 			}
 			lon, lat := pos[0], pos[1]
@@ -917,7 +924,7 @@ func canonicalRingsJSON(rings [][][]float64) json.RawMessage {
 				if k > 0 {
 					b.WriteByte(',')
 				}
-				b.WriteString(strconv.FormatFloat(ord, 'f', -1, 64))
+				b.WriteString(decimalJSON(ord))
 			}
 			b.WriteByte(']')
 		}

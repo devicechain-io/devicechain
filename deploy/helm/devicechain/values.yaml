@@ -1301,6 +1301,12 @@ claimReadinessCensus:
 fleetSnapshotScalePreview:
   enabled: false
 
+# Preview. Accept geofences with a height range. Turn it on in an upgrade of its own, after every
+# service runs v2.1 or later: an earlier event-processing pod cannot evaluate such a fence and
+# skips the check. Turning it off again refuses new ones; the stored ones keep working.
+areas3dPreview:
+  enabled: false
+
 # NetworkPolicy for outbound-connectors: a SECOND, network-level layer over the tenant
 # egress boundary.
 #

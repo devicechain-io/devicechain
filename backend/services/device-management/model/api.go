@@ -350,6 +350,10 @@ type Api struct {
 	// than as an ungoverned one. main.go warns at startup when it leaves this nil.
 	GeoFenceCapsResolver GeoFenceCapsResolver
 
+	// Areas3D admits writes of three-dimensional geofences (geofence_height.go). Off by default:
+	// a pod of the previous release cannot evaluate them.
+	Areas3D bool
+
 	// CalculatedMetricsCeiling, when set, supplies how many calculated metrics one of the
 	// tenant's profiles may publish. NIL MEANS THE PLATFORM DEFAULT, WHICH IS ZERO: with
 	// nothing wired, no profile may publish a calculated metric.

@@ -94,7 +94,7 @@ func CompileGeometry(document []byte) (Compiled, error) {
 		// disagree about the kind vocabulary — which is exactly what must be loud.
 		return c, fmt.Errorf("geometry kind %q cannot be evaluated by this engine", env.Kind)
 	}
-	geom, err := compile(env.Geometry)
+	geom, err := compile(env)
 	if err != nil {
 		return c, fmt.Errorf("geometry kind %q could not be compiled: %w", env.Kind, err)
 	}

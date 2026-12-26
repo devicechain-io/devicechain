@@ -162,7 +162,7 @@ const (
 // Metrics is the fan-out/publish observability sink, implemented by the processor (which
 // owns the prometheus registration). Bounded cardinality: no per-tenant labels.
 type Metrics interface {
-	RecordFanout(events, evalErrors int)
+	RecordFanout(events, evalErrors, noHeight int)
 	RecordDerivedPublished()
 	RecordDerivedRejected(reason RejectReason)
 	// RecordDerivedPublishAck observes how long one derived publish waited for the broker's

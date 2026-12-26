@@ -58,6 +58,14 @@ func (r *SchemaResolver) GeoFencesByToken(ctx context.Context, args struct {
 	return result, nil
 }
 
+// GeoFenceKinds lists the geometry kinds this instance accepts on write.
+func (r *SchemaResolver) GeoFenceKinds(ctx context.Context) ([]string, error) {
+	if err := auth.Authorize(ctx, auth.DeviceRead); err != nil {
+		return nil, err
+	}
+	return r.GetApi(ctx).GeoFenceKinds(), nil
+}
+
 // List all geofences that match the given criteria.
 func (r *SchemaResolver) GeoFences(ctx context.Context, args struct {
 	Criteria model.GeoFenceSearchCriteria

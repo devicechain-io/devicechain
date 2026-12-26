@@ -4,6 +4,8 @@
 package runtime
 
 import (
+	"errors"
+
 	"github.com/devicechain-io/dc-event-processing/internal/detect/core"
 	"github.com/devicechain-io/dc-event-processing/internal/detect/predicate"
 	"github.com/devicechain-io/dc-event-processing/internal/geofence"
@@ -32,6 +34,17 @@ type PlanResult struct {
 	// which for a Duration rule is the safe outcome (a false would cancel the hold; a skip
 	// preserves it). The count is surfaced for metrics rather than failing the whole message.
 	EvalErrors int
+	// NoHeight counts the EvalErrors that mean "this position is inside a fence's footprint and
+	// reports no height": the device's data, not the rule, is what is missing.
+	NoHeight int
+}
+
+// evalFailed counts one sample a rule's leaf could not answer.
+func (res *PlanResult) evalFailed(err error) {
+	res.EvalErrors++
+	if errors.Is(err, geofence.ErrNoHeight) {
+		res.NoHeight++
+	}
 }
 
 // DescopeOp names a (rule, series) whose keyed state the engine must drop + resolve because the
@@ -213,7 +226,7 @@ func (reg *RuleRegistry) Plan(seq uint64, tenant string, ev *resolvedevent.Resol
 
 			e, err := cr.BuildEvent(seq, in.Device, "", in)
 			if err != nil {
-				res.EvalErrors++
+				res.evalFailed(err)
 				continue
 			}
 			e.Unit = unit
@@ -279,7 +292,7 @@ func (res *PlanResult) fanCorrelation(seq uint64, cr *rules.CompiledRule, ev *re
 		pinned.Anchors = pinAnchor(in.Anchors, at, a.AnchorToken)
 		e, err := cr.BuildEvent(seq, a.AnchorToken, in.Device, pinned)
 		if err != nil {
-			res.EvalErrors++
+			res.evalFailed(err)
 			continue
 		}
 		res.Events = append(res.Events, e)

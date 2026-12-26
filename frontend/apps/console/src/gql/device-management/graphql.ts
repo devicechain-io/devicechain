@@ -1816,8 +1816,8 @@ export type GeoFenceCreateRequest = {
   /** Free-text description, up to 1024 characters. */
   description?: string | null | undefined;
   /**
-   * The geometry document, as described on GeoFence.geometry. Must declare kind POLYGON_2D; reserved
-   * kinds are refused.
+   * The geometry document, as described on GeoFence.geometry. Must declare a kind geoFenceKinds
+   * lists.
    */
   geometry: string;
   /** Caller-defined metadata. Must be valid JSON; an empty string means none. */
