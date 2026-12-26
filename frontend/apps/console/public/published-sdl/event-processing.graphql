@@ -852,18 +852,20 @@ type RuleHealth {
     status: RuleStatus!
     """
     When the rule last fired, as an RFC 3339 timestamp of the event time; null if it has never
-    fired.
+    fired, or when this is withheld (message then says so).
     """
     # RFC3339 logical time of the most recent fire, or null if the rule has never fired.
     lastFiredAt: String
     """
-    How many times the rule has fired over its lifetime; 0 if never. Approximate, since a replay
-    can count a firing again, and capped at 2147483647.
+    How many times the rule has fired over its lifetime; 0 if never, or when this is withheld
+    (message then says so). Approximate, since a replay can count a firing again, and capped at
+    2147483647.
     """
     # Lifetime fire count (approximate — a replay may re-count; see RuleStat). Zero if never fired.
     fireCount: Int!
     """
-    The edge of the most recent fire, "raised" or "resolved"; null if the rule has never fired.
+    The edge of the most recent fire, "raised" or "resolved"; null if the rule has never fired, or
+    when this is withheld (message then says so).
     """
     # The edge of the most recent fire ("raised"/"resolved"), or null if never fired.
     lastSignal: String
