@@ -166,6 +166,20 @@ class JudgeRecords(unittest.TestCase):
         self.fresh["samples"][2]["checks"].append(["device-state", "within_ceiling", 1])
         self.expect("FAIL", "mint subject device-state")
 
+    def test_only_a_known_second_caller_may_be_seeded_and_it_may_not_mint(self):
+        for area, caller, count, clean in (
+                ("device-management", "fleet-ota", 0, True), ("device-management", "fleet-ota", 1, False),
+                ("user-management", "user-management-control-readiness", 0, True),
+                ("user-management", "user-management-control-readiness", 1, False),
+                ("user-management", "fleet-ota", 0, False), ("device-management", "other", 0, False)):
+            with self.subTest(area=area, caller=caller, count=count):
+                record = deepcopy(FIXTURE["clean"])
+                sample = next(s for s in record["legs"][0]["samples"] if s["area"] == area or area == "device-management")
+                sample["area"] = area
+                sample.setdefault("mints", []).append([caller, "", "ok", count])
+                reasons = judge_fixture(record, FIXTURE["sites"], EXEMPTIONS)["reasons"]
+                self.assertEqual(any(f"mint subject {caller} on {area}" in r for r in reasons), not clean, reasons)
+
     def test_missing_required_leg(self):
         self.record["legs"].pop()
         self.expect("GAP", "refresh")
