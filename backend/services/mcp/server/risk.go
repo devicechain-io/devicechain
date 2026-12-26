@@ -127,6 +127,8 @@ type Catalog struct {
 	// outputs is the Go type each tool returns, recorded by register so the provenance ratchet
 	// walks the types the server actually serves rather than a list kept beside them.
 	outputs map[string]reflect.Type
+	// console is the console's origin, for the links registerAction puts on proposals.
+	console string
 }
 
 // NewCatalog builds an empty catalog.

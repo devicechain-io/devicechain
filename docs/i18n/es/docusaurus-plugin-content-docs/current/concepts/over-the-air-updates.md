@@ -226,8 +226,8 @@ artefacto se retira, o pierde la firma que exige esta instancia, mientras está 
 ### Por etapas {#stages}
 
 Un despliegue puede avanzar por **cohortes** en lugar de tratar el grupo como uno solo: primero unos pocos
-dispositivos canario, después una parte cada vez mayor y al final todos. Se definen al crear el despliegue, como
-`cohorts` en `createUpdateRollout`. Una cohorte es una de estas tres cosas:
+dispositivos canario, después una parte cada vez mayor y al final todos. Se definen al crear el despliegue, en la
+consola o como `cohorts` en `createUpdateRollout`. La consola llama **etapa** a una cohorte. Una cohorte es una de estas tres cosas:
 
 - `deviceTokens`, una lista de dispositivos canario, cada uno miembro del grupo del despliegue.
 - `groupToken`, otro grupo cuyos dispositivos son los canarios. Su versión publicada se lee una vez, al crear el

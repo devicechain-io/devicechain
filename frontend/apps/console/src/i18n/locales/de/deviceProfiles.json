@@ -115,6 +115,7 @@
   "healthEdgeResolved": "behoben",
   "healthEmpty": "Keine veröffentlichten Erkennungsregeln. Erstellen Sie Regeln im Tab „Erkennungsregeln“ und veröffentlichen Sie das Profil.",
   "healthFeedEmpty": "Warten auf Erkennungen… Auslösungen erscheinen hier, sobald Regeln greifen.",
+  "healthFiringsWithheld": "Wann und wie oft diese Regel ausgelöst hat, wird nicht angezeigt: Sie liest Positionen, und Ihnen fehlt location:read.",
   "healthFiresSinceRemoved": "seitdem",
   "healthHistoryRemoved": "Der Auslösungsverlauf dieser Version vor dem {{date}} wurde entfernt: Die Version wurde durch eine spätere ersetzt, ihre Regeln hatten aufgehört auszulösen, und ein Zurücksetzen auf eine frühere Version hat sie inzwischen wieder aktiviert. Zeitpunkte der letzten Auslösung und Auslösungszahlen umfassen nur die Auslösungen seitdem.",
   "healthIntro": "Regelzustand pro Regel für die aktive veröffentlichte Version dieses Profils. Eine Regel löst erst nach der Veröffentlichung des Profils auf Live-Telemetrie aus. Auslösungszahlen und Zeitpunkte der letzten Auslösung sind ungefähr: Sie werden im Hintergrund geschrieben, können daher einige Sekunden verzögert sein und Auslösungen verpassen, solange die Datenbank überlastet ist. Das letzte Signal ist das jüngste, das die Zähler gesehen haben, nicht der aktuelle Alarmzustand der Regel.",

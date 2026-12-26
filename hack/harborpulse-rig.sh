@@ -827,6 +827,10 @@ functionalAreas:
     config:
       calculatedBackfill:
         enabled: true
+# The replacement beat needs the writer census. dcctl supplies its image list only for a stamped
+# release: DC_RIG_STAMPED_CLI with DC_HPRIG_VERSION.
+claimReadinessCensus:
+  enabled: true
 VALUES
   say "bootstrapping $instance with LPWAN downlink, calculated backfill and Automation"
   "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host localhost --no-tls \

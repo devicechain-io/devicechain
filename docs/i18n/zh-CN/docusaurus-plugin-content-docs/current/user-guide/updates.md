@@ -156,6 +156,22 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **New rollout**（新建发布）需要填写令牌、可选的名称、**Artifact**（制品，仅列出可用的制品）、**Device group**（设备组）、**Devices updating at once**（同时更新的设备数）以及可选的 **Failure threshold**（失败阈值）。发布以草稿形式创建，此时不会向任何设备发送内容。
 
+### 分阶段发布 {#rollout-stages}
+
+打开 **Roll out in stages**（分阶段推出）可先更新少量设备，再更新其余设备：
+
+- **Add canary group**（添加金丝雀组）添加一个由某个设备组当前成员组成的阶段。每个成员也必须属于本次发布的设备组。
+- **Add percentage**（添加百分比）添加一个阶段，达到本次发布全部设备的某个比例，包含之前的阶段。
+- **Wait for approval before the next stage**（进入下一阶段前等待批准）让发布在该阶段完成后暂停，直到有人选择 **Continue to the next stage**（继续到下一阶段）。不勾选时，下一个阶段会自动开始。
+
+最后一个阶段始终是 **All remaining devices**（其余所有设备）。只要当前阶段中有设备失败或结果未知，下一个阶段就不会自动开始。
+
+**Pause when the failure rate gets too high**（失败率过高时暂停）按近期结果中失败的比例设置限制，可与固定的 **Failure threshold** 同时使用，也可单独使用。
+
+之后，发布页面会显示 **Stages and safety gates**（阶段与安全闸门）：每个阶段、发布的当前进度，以及继续的按钮。在 API 中，阶段称为[批次](../concepts/over-the-air-updates.md#stages)。
+
+### 控制发布 {#controlling-a-rollout}
+
 在发布页面上：
 
 - **Start**（开始）冻结设备组当前的成员作为本次发布的设备，并通知前几台设备更新。之后加入该组的设备不包括在内；离开该组的设备仍留在发布中。

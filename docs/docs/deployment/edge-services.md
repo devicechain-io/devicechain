@@ -797,14 +797,14 @@ The agent takes a new version as an ordinary signed [over-the-air update](../con
 **Upgrade an agent:**
 
 1. Download the release archive for the box, check it, and extract `dc-edge-agent`. The update is that file, not the archive.
-2. Add it as a firmware artifact. The component is `edge-agent/linux-arm64` or `edge-agent/linux-amd64`, the version is the release without the leading `v` (for example `2.1.1`), and the compatible profile is the one your gateway devices use. Mark it as requiring a reboot. Upload the file, and [sign it](../guides/signing-updates.md).
+2. Add it as a firmware artifact. The component is `edge-agent/linux-arm64` or `edge-agent/linux-amd64`, the version is the release without the leading `v` (for example `2.1.1`), and the compatible profile is the one your gateway devices use. Upload the file, and [sign it](../guides/signing-updates.md).
 3. Open the gateway from **Connect → Edge agents** and assign the artifact on its **Updates** tab. For many sites, use a [rollout](../concepts/over-the-air-updates.md#rollouts) over a group of gateways.
 
 The site's devices are disconnected for a few seconds while the agent restarts. What they published before stays in the store.
 
 | Situation | What you see |
 | --- | --- |
-| The new version connects to the platform | The update ends `RUNNING`, and the agents list shows the new version. |
+| The new version connects to the platform | The update ends `UPDATED`, and the agents list shows the new version. |
 | It stops, or does not connect within `update.confirmSeconds` | The previous version starts again, and the update ends `FAILED` with `ROLLED_BACK`. The same happens if the box or the agent restarts before the new version has connected. |
 | The file is damaged, or signed by a key the agent does not hold | It is not run. The update ends `FAILED` with `VERIFICATION_FAILED`, `SIGNATURE_INVALID` or `UNKNOWN_SIGNER`. |
 | The version is the same or older | The update ends `FAILED` with `DOWNGRADE_REFUSED`. |

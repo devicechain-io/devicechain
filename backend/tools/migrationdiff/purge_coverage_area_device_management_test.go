@@ -127,6 +127,7 @@ var purgeCoverageDeviceManagement = purgeCoverageArea{
 		"device-management.purged_tenants":                       purgeTombstone,
 		"device-management.secrets":                              representedTenantPredicate,
 		"device-management.semantic_contexts":                    representedTenantPredicate,
+		"device-management.solution_receipts":                    representedTenantPredicate,
 		"device-management.static_membership_generations":        representedTenantPredicate,
 		"device-management.usage_inventory_seals":                indirectTable,
 	},

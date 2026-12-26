@@ -54,7 +54,7 @@ start((data) => {
   if (!Array.isArray(data.buckets) || !w) return say('This view does not know this answer. Read the text instead.', 'error');
   const interval = w.intervalSeconds * 1000;
   const metrics = metricsOf(data);
-  const title = () => el('p', { class: 'muted' }, `Device ${clean(w.deviceToken)} · one point per ${duration(w.intervalSeconds)}`);
+  const title = () => el('p', { class: 'muted' }, `Device ${clean(w.deviceToken)} · one point per ${duration(w.intervalSeconds).replace(/^1 /, '')}`);
   const range = () => el('p', { class: 'muted' }, `${time(w.startTime)} to ${time(w.endTime)} (${timeZone()})`);
   if (!metrics.length) {
     root.replaceChildren(heading('No numeric readings'), title(), range(), el('p', null, 'No numeric readings match this request in this time range. The device may have sent other data.'));

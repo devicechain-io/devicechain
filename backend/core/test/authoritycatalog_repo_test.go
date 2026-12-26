@@ -35,6 +35,11 @@ var authorityExemptions = []authorityExemption{
 		Reason: "reserved to dashboard-management's service token; sharelink.Peer reads it"},
 	{Authority: string(auth.AnnotationPropose), Kind: "future",
 		Reason: "derived under act:annotate; the assistant-annotation proposal mutation is not in this release"},
+	// The scopes of these two are not grantable yet either, so no token carries them.
+	{Authority: string(auth.BulkChangePropose), Kind: "future",
+		Reason: "no scope derives it yet; the bulk-change proposal mutation follows"},
+	{Authority: string(auth.IntentPropose), Kind: "future",
+		Reason: "no scope derives it yet; the intent proposal mutation follows"},
 }
 
 var (

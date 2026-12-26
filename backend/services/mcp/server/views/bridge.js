@@ -134,8 +134,8 @@ const time = (value, options) => {
   }).format(date);
 };
 const duration = (seconds) => {
-  for (const [size, name] of [[86400, 'day'], [3600, 'hour'], [60, 'minute']]) {
-    if (seconds >= size && seconds % size === 0) return seconds === size ? name : `${seconds / size} ${name}s`;
+  for (const [size, name] of [[86400, 'day'], [3600, 'hour'], [60, 'minute'], [1, 'second']]) {
+    if (seconds >= size && seconds % size === 0) return seconds === size ? `1 ${name}` : `${seconds / size} ${name}s`;
   }
   return `${seconds} seconds`;
 };
