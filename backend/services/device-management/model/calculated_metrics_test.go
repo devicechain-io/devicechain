@@ -203,8 +203,13 @@ func TestThePublishGateEnforcesTheCeiling(t *testing.T) {
 		return f
 	}
 
-	t.Run("nothing wired is the platform default, off", func(t *testing.T) {
+	t.Run("nothing wired is the platform default", func(t *testing.T) {
 		f := setup(t)
+		require.NoError(t, f.publish())
+	})
+	t.Run("an explicit zero is off", func(t *testing.T) {
+		f := setup(t)
+		f.api.CalculatedMetricsCeiling = &stubCeiling{n: 0}
 		err := f.publish()
 		var ce *CalculatedMetricsCeilingError
 		require.ErrorAs(t, err, &ce)

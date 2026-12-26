@@ -18,6 +18,11 @@ import (
 	"gorm.io/gorm"
 )
 
+// InFlightLimit is how many devices may be updating at once. A rollout with a schedule stores it
+// negated: a pod of a release that does not know schedules, still running during an upgrade, then
+// finds no free slot and tells no device.
+func (r UpdateRollout) InFlightLimit() int { return max(r.MaxInFlight, -r.MaxInFlight) }
+
 // CodeInvalidTimezone skips a target whose own time zone attribute names no zone. Falling back to
 // the rollout's zone would install at an hour nobody chose for that device.
 const CodeInvalidTimezone = "INVALID_TIMEZONE"
