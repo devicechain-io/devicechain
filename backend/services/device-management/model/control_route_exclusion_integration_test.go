@@ -24,6 +24,7 @@ import (
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	dctest "github.com/devicechain-io/dc-microservice/test"
+	"github.com/devicechain-io/dc-microservice/test/writeradmission"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -1757,7 +1758,9 @@ func TestClaimsV20DMRouteComponentsPostgres(t *testing.T) {
 	require.NoError(t, tx.Exec(`INSERT INTO "device-management".control_writer_generations (role_name, principal, protocol)
  SELECT rolname, oid, ? FROM pg_roles WHERE rolname = session_user`, controljournal.WriterProtocol).Error)
 	require.NoError(t, tx.Exec(`LOCK TABLE "device-management".control_writer_admission IN ACCESS EXCLUSIVE MODE`).Error)
-	require.NoError(t, tx.Exec(`UPDATE "device-management".control_writer_admission SET minimum_protocol = 2 WHERE singleton`).Error)
+	writeradmission.Raise(t, tx, func(sp *gorm.DB) error {
+		return sp.Exec(`UPDATE "device-management".control_writer_admission SET minimum_protocol = 2 WHERE singleton`).Error
+	})
 	require.Empty(t, parts(tx, tenant), "a floor below this protocol")
 	require.NoError(t, tx.Exec(`UPDATE "device-management".control_writer_admission SET minimum_protocol = ? WHERE singleton`, controljournal.WriterProtocol).Error)
 	var admission int64
