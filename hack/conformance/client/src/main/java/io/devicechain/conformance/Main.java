@@ -233,7 +233,7 @@ public final class Main {
         if (Boolean.parseBoolean(a.getOrDefault("data-first", "false"))) {
             SparkplugBPayload early = new SparkplugBPayloadBuilder()
                     .setTimestamp(new Date())
-                    .setSeq(1)
+                    .setSeq(1L)
                     .addMetric(new MetricBuilder(1L, MetricDataType.Double, temperature).createMetric())
                     .createPayload();
             c.publish(ndata, new MqttMessage(enc.getBytes(early, false)));
