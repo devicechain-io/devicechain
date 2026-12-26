@@ -148,6 +148,42 @@ func TestHarborpulseHoldEvidenceGap(t *testing.T) {
 			requireGap(t, s, "start pump", reason)
 		})
 	}
+	for _, reason := range []string{"CLAIM_STORE_UNAVAILABLE", "TIMEOUT"} {
+		t.Run("the held bulk line unread: "+reason, func(t *testing.T) {
+			s := fresh()
+			gapRows(s, "fleet/1", reason, "attribute_observation")
+			requireGap(t, s, "held bulk line", "attribute_observation UNKNOWN/"+reason)
+		})
+	}
+	for _, reason := range []string{"GENERATION_RACED", "VERDICT_EXPIRED", "UNRESOLVED_SCOPE"} {
+		t.Run("the held bulk line with another UNKNOWN reason is a failure: "+reason, func(t *testing.T) {
+			s := fresh()
+			gapRows(s, "fleet/1", reason, "attribute_observation")
+			requirePlain(t, s, "attribute_observation UNKNOWN/"+reason)
+		})
+	}
+	t.Run("the held bulk line without a decision is a failure", func(t *testing.T) {
+		s := fresh()
+		s.Storage.Hold.Rows = slices.DeleteFunc(slices.Clone(s.Storage.Hold.Rows), func(r holdJournalRow) bool { return r.Stage == "attribute_observation" })
+		requirePlain(t, s, "attribute_observation has no row")
+	})
+	for _, status := range []string{"SENT", "FAILED", "EXPIRED"} {
+		t.Run("the pre-queued command ending "+status+" is a failure, beside a gap too", func(t *testing.T) {
+			s := fresh()
+			s.Storage.Hold.Commands[2].Status = status
+			gapRows(s, "dim", "TIMEOUT", "command_enqueue")
+			requirePlain(t, s, "pre-hold batch has no successful effect")
+		})
+	}
+	t.Run("a pull that deferred under the hold is a failure", func(t *testing.T) {
+		s := fresh()
+		for i := range s.Storage.Hold.Rows {
+			if r := &s.Storage.Hold.Rows[i]; r.Stage == "command_dispatch" && r.RelatedEffect == "queued" {
+				r.Result, r.Reason, r.ClaimToken = "WOULD_DEFER", "VERDICT_EXPIRED", ""
+			}
+		}
+		requirePlain(t, s, "command_dispatch WOULD_DEFER/VERDICT_EXPIRED")
+	})
 	t.Run("a gap never passes", func(t *testing.T) {
 		s := fresh()
 		gapRows(s, "dim", "TIMEOUT", "command_enqueue")
@@ -210,6 +246,35 @@ func TestHarborpulseHoldEvidenceGap(t *testing.T) {
 		s.Storage.Hold.Rows = slices.DeleteFunc(slices.Clone(s.Storage.Hold.Rows), func(r holdJournalRow) bool { return r.Stage == "command_enqueue" && r.EffectID == "pump" })
 		requirePlain(t, s, "command_enqueue has no row")
 	})
+}
+
+func TestHarborpulseHoldFailureNamesTheRawEvidence(t *testing.T) {
+	o := cleanDay().observe()
+	s := cleanHarborpulseHold(o)
+	o.Shadow = s
+	if err := eastQuayHold(o); err != nil {
+		t.Fatal(err)
+	}
+	s.Storage.Hold.Commands[2].Status = "FAILED"
+	s.Storage.Hold.Lines[0].Revision = 3
+	gapRows(s, "fleet/1", "TIMEOUT", "attribute_observation")
+	err := eastQuayHold(o)
+	if err == nil {
+		t.Fatal("a failed pre-queued command passed")
+	}
+	for _, want := range []string{"pre-queued command FAILED", "1 bulk lines [fleet/1 " + sim.HarborpulseIntentLamp + " posting=POSTED revision=3 value=55]",
+		"status=FAILED class=MANUAL", "effect=fleet/1 for= UNKNOWN/TIMEOUT claim=none", "effect=queued for=queued WOULD_REFUSE/CONTROL_HOLD claim=own", "route=PULL_CLAIM"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the failure lacks %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "queued/nonce") || strings.Contains(err.Error(), "pull-hold") {
+		t.Errorf("the failure prints a dispatch nonce or a claim token: %v", err)
+	}
+	o.Shadow.Storage = nil
+	if err := eastQuayHold(o); err == nil || !strings.Contains(err.Error(), "no hold evidence") {
+		t.Fatalf("missing storage evidence: %v", err)
+	}
 }
 
 func TestEvidenceGapIsInconclusiveNeverAPass(t *testing.T) {
