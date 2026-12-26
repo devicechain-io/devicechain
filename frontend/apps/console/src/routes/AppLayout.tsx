@@ -1,12 +1,12 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { SidebarInset, SidebarPage, SidebarProvider, SidebarSkipLink, SidebarTrigger } from '@/components/ui/sidebar';
 import { AppSidebar, isLeaf, NAV, navLeaves, useVisibleNav } from '@/routes/AppSidebar';
-import { PageTitleContext, TopBarPath } from '@/components/ui/top-bar';
+import { PageTitleContext, TopBarPath, type PageParent } from '@/components/ui/top-bar';
 import { SearchButton } from '@/components/console-search/SearchButton';
 import { TenantChip } from '@/routes/TenantChip';
 import { TenantProvider } from '@/auth/TenantProvider';
@@ -17,8 +17,8 @@ import { RouteSuspense } from '@/components/RouteSuspense';
 
 /** Where an address is in the sidebar: its section, its list, and whether it is a record of that list. */
 export function placeOf(pathname: string) {
-  // A review has no list of its own; it is reached from Approvals.
-  const path = pathname.replace(/^\/automation-reviews/, '/approvals');
+  // A review has no list of its own; it is reached from a device profile, which its page names once read.
+  const path = pathname.replace(/^\/automation-reviews/, '/device-profiles');
   for (const node of NAV) {
     const list = navLeaves([node]).find(({ href }) => path === href || path.startsWith(`${href}/`));
     if (list) return { section: isLeaf(node) ? undefined : node.labelKey, list, detail: path !== list.href };
@@ -40,7 +40,8 @@ export default function AppLayout() {
 
 function TenantShell() {
   const { t } = useTranslation('nav');
-  const [title, setTitle] = useState<string>();
+  const [{ title, parent }, setPage] = useState<{ title?: string; parent?: PageParent }>({});
+  const announce = useCallback((title?: string, parent?: PageParent) => setPage({ title, parent }), []);
   const { pathname } = useLocation();
   const nav = useVisibleNav();
   const place = placeOf(pathname);
@@ -54,9 +55,9 @@ function TenantShell() {
           {place && (
             <TopBarPath
               section={place.section && t(place.section)}
-              list={t(place.list.labelKey)}
+              list={parent?.label ?? t(place.list.labelKey)}
               // A dashboard has its own way back, which asks about unsaved edits first.
-              to={place.detail && place.list.href !== '/dashboards' ? place.list.href : undefined}
+              to={parent?.to ?? (place.detail && place.list.href !== '/dashboards' ? place.list.href : undefined)}
               record={place.detail ? title : undefined}
             />
           )}
@@ -69,7 +70,7 @@ function TenantShell() {
           {/* Key the boundary by route so a page crash auto-clears on navigation. */}
           <ErrorBoundary key={pathname}>
             <RouteSuspense>
-              <PageTitleContext value={setTitle}><Outlet /></PageTitleContext>
+              <PageTitleContext value={announce}><Outlet /></PageTitleContext>
             </RouteSuspense>
           </ErrorBoundary>
         </SidebarPage>

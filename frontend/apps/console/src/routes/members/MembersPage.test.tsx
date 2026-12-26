@@ -22,6 +22,7 @@ const h = vi.hoisted(() => ({
   remove: vi.fn(),
   toast: vi.fn(),
   criteria: null as unknown,
+  read: null as Promise<void> | null,
 }));
 
 vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: h.claims }) }));
@@ -52,6 +53,7 @@ vi.mock('@devicechain/client', async (orig) => ({
   // Only the read of one member goes through the real module here.
   gql: vi.fn(async (_area: string, _doc: unknown, vars: { criteria: unknown }) => {
     h.criteria = vars.criteria;
+    await h.read;
     return { members: { results: h.members, pagination: { pageStart: 1, pageEnd: h.members.length, totalRecords: h.members.length } } };
   }),
 }));
@@ -74,6 +76,7 @@ vi.mock('@/lib/api/members', async (orig) => ({
   removeMember: h.remove,
 }));
 
+import { MemberAccessForm } from './MemberAccessSheet';
 import MemberPage from './MemberPage';
 import MembersPage from './MembersPage';
 
@@ -103,6 +106,7 @@ function renderPage(entry = '/members') {
 
 beforeEach(() => {
   h.claims = { username: 'boss@oem.example', authorities: ['*'], scopeAnchors: [] };
+  h.read = null;
   h.invite.mockReset();
   h.setScope.mockReset();
   h.setRoles.mockReset();
@@ -387,5 +391,39 @@ describe('the page of a member', () => {
     fireEvent.click(await screen.findByText('Disable'));
     await waitFor(() => expect(h.setEnabled).toHaveBeenCalledWith('ann@acme.example', false));
     expect(await heading('Members')).toBeTruthy();
+  });
+
+  it('takes no edit from Save until the member is read again', async () => {
+    h.members = [member({ email: 'ann@acme.example' })];
+    let saved = () => {};
+    let read = () => {};
+    h.setRoles.mockReturnValue(new Promise<void>((resolve) => { saved = resolve; }));
+    renderPage('/members/ann@acme.example');
+    const off = () => [screen.getByLabelText('Roles'), screen.getByRole('radio', { name: 'Whole tenant' }), screen.getByRole('button', { name: 'Save changes' })]
+      .map((el) => (el as HTMLButtonElement).disabled);
+    fireEvent.click(await screen.findByLabelText('Roles'));
+    fireEvent.click(await screen.findByText('Acme operator'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(off()).toEqual([true, true, true]));
+    h.read = new Promise<void>((resolve) => { read = resolve; });
+    saved();
+    await waitFor(() => expect(h.toast).toHaveBeenCalled());
+    expect(off()).toEqual([true, true, true]);
+    read();
+    await waitFor(() => expect(off()).toEqual([false, false, false]));
+  });
+
+  it('compares with what was saved when the member could not be read again', async () => {
+    h.setRoles.mockResolvedValue(undefined);
+    const onDone = vi.fn();
+    render(<MemberAccessForm member={member({ email: 'ann@acme.example' }) as never} onDone={onDone} />);
+    fireEvent.click(await screen.findByLabelText('Roles'));
+    fireEvent.click(await screen.findByText('Acme operator'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Acme operator' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(2));
+    expect(h.setRoles).toHaveBeenLastCalledWith('ann@acme.example', ['viewer']);
   });
 });

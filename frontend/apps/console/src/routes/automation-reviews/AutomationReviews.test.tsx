@@ -15,6 +15,7 @@ vi.mock('@/lib/api/automation-reviews', () => ({ getAutomationReviewPolicy: h.po
 vi.mock('@/lib/api/device-management', () => ({ listDetectionRules: h.rules }));
 vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: { tenant: 'tenant', username: 'ann', authorities: h.authorities, scopeAnchors: [] }, identityToken: 'session' }) }));
 vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ toast: h.toast }) }));
+import { PageTitleContext } from '@/components/ui/top-bar';
 import AutomationReviewPage from './AutomationReviewPage';
 import { AutomationReviewPanel } from './AutomationReviewPanel';
 
@@ -58,6 +59,12 @@ function show(panel = false) {
 }
 
 describe('review detail', () => {
+  it('leads back to the reviews of its device profile', async () => {
+    const announce = vi.fn();
+    render(<PageTitleContext value={announce}><MemoryRouter initialEntries={['/automation-reviews/review-1']}><Routes>
+      <Route path="/automation-reviews/:token" element={<AutomationReviewPage />} /></Routes></MemoryRouter></PageTitleContext>);
+    await waitFor(() => expect(announce).toHaveBeenLastCalledWith(expect.any(String), { to: '/device-profiles/profile-1?tab=change-review', label: 'profile-1' }));
+  });
   it('shows the version that consumed the review', async () => {
     h.get.mockResolvedValue({ ...review, consumedVersion: 4 }); show();
     await screen.findByText('Consumed by version 4');

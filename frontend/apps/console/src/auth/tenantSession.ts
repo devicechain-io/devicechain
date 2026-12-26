@@ -13,10 +13,18 @@ export function tenantSessionSignal(): AbortSignal {
   return lifetime.signal;
 }
 
+/** Fires when the tenant or the signed-in session changes: a question asked before it is no longer valid. */
+export const sessionChanges = new EventTarget();
+
+export function announceSessionChange() {
+  sessionChanges.dispatchEvent(new Event('change'));
+}
+
 export function stopTenantWork() {
   const previous = lifetime;
   lifetime = new AbortController();
   previous.abort();
+  announceSessionChange();
 }
 
 export function invalidateTenantSession() {

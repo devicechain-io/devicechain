@@ -30,7 +30,7 @@ describe('placeOf', () => {
     expect(placeOf('/devices/pump-1')).toMatchObject({ section: 'devices', list: { href: '/devices' }, detail: true });
     expect(placeOf('/device-types/pump')).toMatchObject({ list: { href: '/device-types' }, detail: true });
     expect(placeOf('/updates/rollouts/r1')).toMatchObject({ list: { href: '/updates/rollouts' }, detail: true });
-    expect(placeOf('/automation-reviews/r1')).toMatchObject({ list: { href: '/approvals' }, detail: true });
+    expect(placeOf('/automation-reviews/r1')).toMatchObject({ list: { href: '/device-profiles' }, detail: true });
     expect(placeOf('/nothing-here')).toBeNull();
   });
 });

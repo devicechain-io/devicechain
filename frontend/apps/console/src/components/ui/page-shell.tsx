@@ -5,11 +5,13 @@ import type { ReactNode } from 'react';
 import type { QueryState } from '@/lib/hooks/use-query';
 import { cn } from '@/lib/utils';
 import { FreshEditor, QueryBoundary } from './query-boundary';
-import { useAnnounceTitle } from './top-bar';
+import { useAnnounceTitle, type PageParent } from './top-bar';
 
 export interface PageShellProps {
   /** Page title in the sticky header. On a detail page also the end of the top bar's path. */
   title?: string;
+  /** Where the top bar leads back to, when that is not the list the address belongs to. */
+  parent?: PageParent;
   /**
    * Inline node rendered on the SAME line as the title, after it — the standard slot for
    * an entity's copyable token (see CopyToken). Kept apart from `description` (which sits
@@ -50,6 +52,7 @@ export interface PageShellProps {
 
 export function PageShell({
   title,
+  parent,
   titleAdornment,
   description,
   action,
@@ -63,7 +66,7 @@ export function PageShell({
   children,
 }: PageShellProps) {
   const hasHeader = header || title;
-  useAnnounceTitle(title);
+  useAnnounceTitle(title, parent);
 
   return (
     <div className="flex h-full min-w-0 flex-col">

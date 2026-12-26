@@ -18,6 +18,7 @@ import * as React from 'react';
 import { useTranslation } from 'react-i18next';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 
+import { sessionChanges } from '@/auth/tenantSession';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
@@ -97,6 +98,14 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
     setPending(null);
     request.resolve(confirmed);
   }, []);
+
+  // The dialog sits above the router and outlives a tenant switch, but the answer would then act
+  // in the new tenant: a change of tenant or session answers no.
+  React.useEffect(() => {
+    const refuse = () => settle(false);
+    sessionChanges.addEventListener('change', refuse);
+    return () => sessionChanges.removeEventListener('change', refuse);
+  }, [settle]);
 
   const { t } = useTranslation('common');
   const options = pending?.options;

@@ -18,7 +18,7 @@ import { acknowledgeAlarm, listAlarmsWithNames, type NamedAlarm } from '@/lib/ap
 import { listCommands } from '@/lib/api/command-delivery';
 import { getDeviceConfigurationSummary } from '@/lib/api/device-configuration';
 import { getDeviceInstalledPosition, getDeviceMetricVocabulary } from '@/lib/api/device-management';
-import { getLatestLocation, getLatestMeasurements } from '@/lib/api/device-state';
+import { getLatestLocation, type LatestMeasurements } from '@/lib/api/device-state';
 import { isFinishedUpdate, listDeviceUpdateAssignments } from '@/lib/api/device-updates';
 import { DEVICE_TREND_BUCKET_SECONDS, DEVICE_TREND_HOURS, getDeviceReadingTrends, listEvents } from '@/lib/api/event-management';
 import { isForbiddenError } from '@/lib/api/errors';
@@ -28,7 +28,7 @@ import { cn, formatTime } from '@/lib/utils';
 import { AlarmSeverityBadge } from '@/routes/alarms/badges';
 import { errMessage } from '@/routes/common';
 import type { DeviceSectionId } from './DeviceSection';
-import { OVERVIEW_REFRESH_MS, relativeTime, useOverviewQuery } from './device-overview-data';
+import { OVERVIEW_REFRESH_MS, relativeTime, useOverviewQuery, type OverviewQuery } from './device-overview-data';
 
 const DeviceOverviewMap = lazy(() => import('./DeviceOverviewMap'));
 const READING_LIMIT = 4;
@@ -58,9 +58,10 @@ function SummaryText({ children }: { children: ReactNode }) {
 }
 
 export default function DeviceOverview({
-  token, areas, canReadUpdates, openTab,
+  token, readings, areas, canReadUpdates, openTab,
 }: {
   token: string;
+  readings: OverviewQuery<LatestMeasurements>;
   areas: string[];
   canReadUpdates: boolean;
   openTab: (tab: DeviceSectionId, hash?: string) => void;
@@ -84,7 +85,6 @@ export default function DeviceOverview({
 
   const now = Date.now();
   const r = (timestamp: string | null | undefined) => relativeTime(timestamp, now, i18n.resolvedLanguage ?? 'en');
-  const readings = useOverviewQuery(token, canReadState, () => getLatestMeasurements(token), refresh);
   const hasReadings = (readings.data?.value.readings?.length ?? 0) > 0;
   const vocabulary = useOverviewQuery(token, hasReadings, () => getDeviceMetricVocabulary(token));
   const trends = useOverviewQuery(token, canReadEvents && hasReadings, () => getDeviceReadingTrends(token, Date.now()), refresh);

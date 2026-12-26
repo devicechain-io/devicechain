@@ -75,27 +75,29 @@ export function MemberInviteSheet({
 const NONE: string[] = [];
 
 /** The roles and scope of a member, or of a person to invite when there is no member yet. */
-export function MemberAccessForm({ member: editing, presetCustomers = NONE, onDone, onIssued }: {
+export function MemberAccessForm({ member: editing, pending = false, presetCustomers = NONE, onDone, onIssued }: {
   member?: Member;
+  /** The stored access is being read again: a change made now would be lost. */
+  pending?: boolean;
   presetCustomers?: string[];
   onDone?: (message: string) => void;
   onIssued?: (value: { email: string; code: string }) => void;
 }) {
   const { t } = useTranslation('members');
-  const initialRoles = useMemo(() => editing?.roles.map((r) => r.token) ?? NONE, [editing]);
-  const initialCustomers = useMemo(
-    () => editing?.scope.filter((a) => a.kind === 'CUSTOMER').map((a) => a.token) ?? presetCustomers,
-    [editing, presetCustomers],
-  );
-  const initialGroups = useMemo(() => editing?.scope.filter((a) => a.kind === 'GROUP').map((a) => a.token) ?? NONE, [editing]);
+  // What the server holds as far as this form knows: what it was opened with, then what it saved.
+  const [stored, setStored] = useState(() => ({
+    roles: editing?.roles.map((r) => r.token) ?? NONE,
+    customers: editing?.scope.filter((a) => a.kind === 'CUSTOMER').map((a) => a.token) ?? presetCustomers,
+    groups: editing?.scope.filter((a) => a.kind === 'GROUP').map((a) => a.token) ?? NONE,
+  }));
 
   const [email, setEmail] = useState('');
-  const [roles, setRoles] = useState<string[]>(initialRoles);
+  const [roles, setRoles] = useState<string[]>(stored.roles);
   const [scopeMode, setScopeMode] = useState<ScopeMode>(
-    initialCustomers.length + initialGroups.length > 0 ? 'limited' : 'all',
+    stored.customers.length + stored.groups.length > 0 ? 'limited' : 'all',
   );
-  const [customers, setCustomers] = useState<string[]>(initialCustomers);
-  const [groups, setGroups] = useState<string[]>(initialGroups);
+  const [customers, setCustomers] = useState<string[]>(stored.customers);
+  const [groups, setGroups] = useState<string[]>(stored.groups);
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -129,6 +131,7 @@ export function MemberAccessForm({ member: editing, presetCustomers = NONE, onDo
     return [...known, ...extra];
   }, [accessGroups, groups]);
 
+  const locked = busy || pending;
   const limited = scopeMode === 'limited';
   const scope = limited ? [...customers.map(customerAnchor), ...groups.map(groupAnchor)] : [];
   const scopeIncomplete = limited && customers.length + groups.length === 0;
@@ -143,15 +146,16 @@ export function MemberAccessForm({ member: editing, presetCustomers = NONE, onDo
         onIssued?.({ email: email.trim(), code: res.invitationCode });
         return;
       }
-      const sameRoles = sameSet(roles, initialRoles);
-      const sameScope =
-        sameSet(limited ? customers : [], initialCustomers) && sameSet(limited ? groups : [], initialGroups);
+      const next = { roles, customers: limited ? customers : NONE, groups: limited ? groups : NONE };
+      const sameRoles = sameSet(next.roles, stored.roles);
+      const sameScope = sameSet(next.customers, stored.customers) && sameSet(next.groups, stored.groups);
       // When both change they go in ONE call, so a refusal of either leaves both unchanged
       // — the state the form still shows — instead of saving the roles and then failing on
       // the scope. A single change keeps its own call.
       if (!sameRoles && !sameScope) await setMemberAccess(editing.email, roles, scope);
       else if (!sameRoles) await setMemberRoles(editing.email, roles);
       else if (!sameScope) await setMemberScope(editing.email, scope);
+      setStored(next);
       onDone?.(t('accessSavedToast', { email: editing.email }));
     } catch (err) {
       setFormError(memberErrorMessage(err, t, { CONFLICT: 'members:errorAlreadyMember', NOT_FOUND: 'members:errorUnknownRoleOrScope' }));
@@ -188,6 +192,7 @@ export function MemberAccessForm({ member: editing, presetCustomers = NONE, onDo
           options={roleOptions}
           value={roles}
           onChange={setRoles}
+          disabled={locked}
           placeholder={t('rolesPlaceholder')}
           searchPlaceholder={t('rolesSearchPlaceholder')}
           emptyMessage={t('rolesEmpty')}
@@ -198,6 +203,7 @@ export function MemberAccessForm({ member: editing, presetCustomers = NONE, onDo
           options={scopeOptions}
           value={scopeMode}
           onValueChange={setScopeMode}
+          disabled={locked}
           ariaLabel={t('scopeLabel')}
           tone="joined"
           size="sm"
@@ -211,6 +217,7 @@ export function MemberAccessForm({ member: editing, presetCustomers = NONE, onDo
               options={customerOptions}
               value={customers}
               onChange={setCustomers}
+              disabled={locked}
               placeholder={t('scopeCustomersPlaceholder')}
               searchPlaceholder={t('scopeCustomersSearchPlaceholder')}
               emptyMessage={t('scopeCustomersEmpty')}
@@ -222,6 +229,7 @@ export function MemberAccessForm({ member: editing, presetCustomers = NONE, onDo
               options={groupOptions}
               value={groups}
               onChange={setGroups}
+              disabled={locked}
               placeholder={t('scopeGroupsPlaceholder')}
               searchPlaceholder={t('scopeGroupsSearchPlaceholder')}
               emptyMessage={t('scopeGroupsEmpty')}
@@ -241,7 +249,7 @@ export function MemberAccessForm({ member: editing, presetCustomers = NONE, onDo
         <Button
           onClick={submit}
           loading={busy}
-          disabled={busy || scopeIncomplete || scopeTooLong || (!editing && (!email.trim() || roles.length === 0))}
+          disabled={locked || scopeIncomplete || scopeTooLong || (!editing && (!email.trim() || roles.length === 0))}
         >
           {editing ? t('common:saveChanges') : t('inviteButton')}
         </Button>

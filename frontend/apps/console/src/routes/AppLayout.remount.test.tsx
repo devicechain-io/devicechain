@@ -30,11 +30,14 @@ vi.mock('@/components/ui/sidebar', () => ({
   SidebarSkipLink: () => null,
   SidebarTrigger: () => null,
 }));
-vi.mock('@/routes/AppSidebar', () => ({ AppSidebar: () => null, useVisibleNav: () => [], navLeaves: () => [], NAV: [] }));
+vi.mock('@/routes/AppSidebar', async (orig) => ({
+  ...(await orig<typeof import('@/routes/AppSidebar')>()), AppSidebar: () => null, useVisibleNav: () => [],
+}));
 vi.mock('@/routes/TenantChip', () => ({ TenantChip: () => null }));
 vi.mock('@/components/ui/error-boundary', () => ({ ErrorBoundary: Pass }));
 vi.mock('@/components/RouteSuspense', () => ({ RouteSuspense: Pass }));
 
+import { useAnnounceTitle } from '@/components/ui/top-bar';
 import AppLayout from './AppLayout';
 
 function LayoutRoute() {
@@ -84,4 +87,20 @@ describe('AppLayout session identity', () => {
       expect(screen.getByRole('button', { name: `${name}: 1` })).toBeTruthy();
     }
   });
+});
+
+it('leads back to the record a page says it belongs to, and to its list until then', () => {
+  function Review({ profile }: { profile?: string }) {
+    useAnnounceTitle('Review', profile ? { to: `/device-profiles/${profile}?tab=change-review`, label: profile } : undefined);
+    return null;
+  }
+  const page = (profile?: string) => (
+    <MemoryRouter initialEntries={['/automation-reviews/r1']}>
+      <Routes><Route element={<AppLayout />}><Route path="/automation-reviews/:id" element={<Review profile={profile} />} /></Route></Routes>
+    </MemoryRouter>
+  );
+  const view = render(page());
+  expect(screen.getByRole('link').getAttribute('href')).toBe('/device-profiles');
+  view.rerender(page('pump'));
+  expect(screen.getByRole('link', { name: 'pump' }).getAttribute('href')).toBe('/device-profiles/pump?tab=change-review');
 });

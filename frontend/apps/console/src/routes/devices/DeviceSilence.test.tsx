@@ -6,16 +6,17 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const { credentials, failed, auth } = vi.hoisted(() => ({
-  credentials: vi.fn(), failed: vi.fn(),
+const { credentials, failed, count, auth } = vi.hoisted(() => ({
+  credentials: vi.fn(), failed: vi.fn(), count: vi.fn(),
   auth: { claims: { authorities: ['*'], scopeAnchors: [] as string[] } },
 }));
 vi.mock('@/lib/api/credentials', () => ({ listDeviceCredentials: credentials }));
-vi.mock('@/lib/api/ingest-failures', () => ({ listFailedEvents: failed }));
+vi.mock('@/lib/api/ingest-failures', () => ({ listFailedEvents: failed, getFailedEventCount: count }));
 vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => auth }));
 
 import type { DeviceDetail } from '@/lib/api/device-management';
-import type { DeviceState, DroppedMeasurement } from '@/lib/api/device-state';
+import type { DeviceState, DroppedMeasurement, LatestMeasurements } from '@/lib/api/device-state';
+import type { OverviewQuery } from './device-overview-data';
 import { DeviceSilence } from './DeviceSilence';
 
 const HOUR = 3600_000;
@@ -26,11 +27,29 @@ const state = (over = {}) => ({
   active: false, presenceSource: 'ASSERTED', lastActivityTime: ago(2 * HOUR), lastConnectTime: ago(3 * HOUR), lastDisconnectTime: ago(HOUR), ...over,
 }) as unknown as DeviceState;
 const TOKEN = { credentialType: 'ACCESS_TOKEN', enabled: true, expiresAt: null, certificate: null };
-const refused = (n: number) => failed.mockResolvedValue({ results: n ? [{ reason: 'DECODE_FAILED' }] : [], pagination: { totalRecords: n } });
+// The list holds at most a few records of a repeated failure; the count holds all of them.
+const refused = (n: number) => {
+  count.mockResolvedValue(n);
+  failed.mockResolvedValue({ results: n ? [{ reason: 'DECODE_FAILED' }] : [], pagination: { totalRecords: Math.min(n, 1) } });
+};
+const refetch = vi.fn();
+const read = <T,>(value: T): OverviewQuery<T> => ({ data: { value }, current: { value }, loading: false, error: null, refreshError: null, status: 'success', refetch });
+/** A read that failed, after an earlier answer when one is given. */
+const broken = <T,>(value?: T): OverviewQuery<T> => ({
+  data: value === undefined ? null : { value }, current: undefined, loading: false, error: 'down',
+  refreshError: value === undefined ? null : 'down', status: value === undefined ? 'error' : 'success', refetch,
+});
 
 const openTab = vi.fn();
-const show = (d: DeviceDetail, s: DeviceState | null, dropped: DroppedMeasurement[] | null = []) =>
-  render(<MemoryRouter><DeviceSilence device={d} state={s} dropped={dropped} openTab={openTab} /></MemoryRouter>);
+const LAST = ago(2 * HOUR);
+const lastReading = (time: string | null) => read({ readings: time ? [{ name: 'temp', occurredTime: time }] : [], textServed: true } as unknown as LatestMeasurements);
+interface Reads { deviceQuery?: OverviewQuery<unknown>; presence?: OverviewQuery<DeviceState | null>; readings?: OverviewQuery<LatestMeasurements>; dropped?: OverviewQuery<DroppedMeasurement[]> }
+const page = (d: DeviceDetail, s: DeviceState | null, over: Reads = {}) => (
+  <MemoryRouter>
+    <DeviceSilence device={d} deviceQuery={read(d)} presence={read(s)} readings={lastReading(s && LAST)} dropped={read([])} openTab={openTab} {...over} />
+  </MemoryRouter>
+);
+const show = (...args: Parameters<typeof page>) => render(page(...args));
 const steps = () => screen.getAllByRole('listitem').map((li) => li.querySelector('p')!.textContent);
 
 beforeEach(() => {
@@ -42,12 +61,20 @@ beforeEach(() => {
 afterEach(cleanup);
 
 it('stops at the first problem and offers the place that solves it', async () => {
+  refused(4);
+  show(device(), state({ presenceSource: 'INFERRED' }), { dropped: read([{ lastTime: ago(HOUR) }] as DroppedMeasurement[]) });
+  expect(await screen.findByText(/^4 since the last reading/)).toBeTruthy();
+  expect(steps()).toEqual(['It is enabled', 'It has a valid credential', 'Its connection', 'Its events are rejected', 'Its metric keys']);
+  expect(screen.getAllByText('Not checked: solve the problem above first.')).toHaveLength(1);
+});
+
+it('calls a missing or expired credential a possible reason and goes on with the later checks', async () => {
   credentials.mockResolvedValue([{ ...TOKEN, expiresAt: ago(HOUR) }]);
   refused(4);
-  show(device(), state());
-  expect(await screen.findByText('All of them are disabled or expired.')).toBeTruthy();
-  expect(steps()).toEqual(['It is enabled', 'It has no valid credential', 'Its connection', 'Rejected events', 'Its metric keys']);
-  expect(screen.getAllByText('Not checked: solve the problem above first.')).toHaveLength(3);
+  show(device(), state({ presenceSource: 'INFERRED' }));
+  expect(await screen.findByText('Its events are rejected')).toBeTruthy();
+  expect(steps().slice(1, 4)).toEqual(['Possible reason: it has no valid credential', 'Its connection', 'Its events are rejected']);
+  expect(screen.queryByText(/No problem was found/)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Show the credentials' }));
   expect(openTab).toHaveBeenCalledWith('credentials');
 });
@@ -60,12 +87,10 @@ it('says so when nothing is wrong on this side', async () => {
   expect(screen.getByText(/No problem was found on this side/)).toBeTruthy();
 });
 
-it('shows a connected device only when its events are rejected since its last report', async () => {
-  const lastActivityTime = ago(HOUR);
-  const online = state({ active: true, lastActivityTime });
+it('shows a connected device only when its events are rejected since its last reading', async () => {
+  const online = state({ active: true, lastActivityTime: ago(HOUR) });
   const { unmount } = show(device(), online);
-  await waitFor(() => expect(failed).toHaveBeenCalled());
-  expect(failed.mock.calls[0][0].since).toBe(lastActivityTime);
+  await waitFor(() => expect(count).toHaveBeenCalled());
   expect(screen.queryByText('Why is this device silent?')).toBeNull();
   unmount();
   refused(4);
@@ -74,8 +99,39 @@ it('shows a connected device only when its events are rejected since its last re
   expect(screen.getByRole('link', { name: 'Show the rejected events' }).getAttribute('href')).toBe('/ingest-failures?device=d1');
 });
 
-it('asks nothing about a device that reported just now', () => {
+it('looks for rejections from the last reading, not from a reconnect after it', async () => {
+  refused(4);
+  // It reconnected a second ago: that is activity, but no reading.
   show(device(), state({ active: true, lastActivityTime: ago(1000) }));
+  expect(await screen.findByText('Its events are rejected')).toBeTruthy();
+  expect(count).toHaveBeenCalledWith('d1', LAST);
+});
+
+it('looks back 24 hours when no reading is stored', async () => {
+  refused(4);
+  show(device(), state(), { readings: lastReading(null), presence: read(state({ presenceSource: 'INFERRED' })) });
+  expect(await screen.findByText(/^4 in the last 24 hours/)).toBeTruthy();
+  expect(Math.abs(Date.parse(count.mock.calls[0][1]) - (Date.now() - 24 * HOUR))).toBeLessThan(60_000);
+});
+
+it('counts the repeats the list of rejected events folds into one', async () => {
+  refused(100);
+  show(device(), state({ presenceSource: 'INFERRED' }));
+  expect(await screen.findByText(/^100 since the last reading/)).toBeTruthy();
+});
+
+it('does not blame a key discarded before the last stored reading', async () => {
+  const s = state({ presenceSource: 'INFERRED' });
+  const { rerender } = show(device(), s, { dropped: read([{ lastTime: ago(3 * HOUR) }, { lastTime: LAST }] as DroppedMeasurement[]) });
+  expect(await screen.findByText(/No problem was found/)).toBeTruthy();
+  expect(steps()[4]).toBe('Its metric keys are stored');
+  rerender(page(device(), s, { dropped: read([{ lastTime: ago(3 * HOUR) }, { lastTime: ago(HOUR) }] as DroppedMeasurement[]) }));
+  expect(steps()[4]).toBe('Some of its metric keys are discarded');
+  expect(screen.getByText(/^1 key is not in the profile/)).toBeTruthy();
+});
+
+it('asks nothing about a device that reported just now', () => {
+  show(device(), state({ active: true, lastActivityTime: ago(1000) }), { readings: lastReading(ago(1000)) });
   expect(credentials).not.toHaveBeenCalled();
   expect(failed).not.toHaveBeenCalled();
 });
@@ -83,8 +139,7 @@ it('asks nothing about a device that reported just now', () => {
 it('never counts the refused events of an earlier device with the same ID', async () => {
   const createdAt = ago(HOUR);
   show(device({ createdAt }), null);
-  await waitFor(() => expect(failed).toHaveBeenCalled());
-  expect(failed.mock.calls[0][0].since).toBe(createdAt);
+  await waitFor(() => expect(count).toHaveBeenCalledWith('d1', createdAt));
 });
 
 it('does not blame the credential of a device that sends through a gateway', async () => {
@@ -101,9 +156,29 @@ it('tells a reader what was not checked, without asking for it', () => {
   expect(failed).not.toHaveBeenCalled();
 });
 
-it('does not call a check good when it could not be made', async () => {
+it('names the checks that could not be read, offers Retry, and gives no all-clear', async () => {
   credentials.mockRejectedValue(new Error('down'));
-  failed.mockRejectedValue(new Error('down'));
-  show(device(), state({ presenceSource: 'INFERRED' }), null);
-  await waitFor(() => expect(screen.getAllByText('Not checked: it could not be read.')).toHaveLength(3));
+  count.mockRejectedValue(new Error('down'));
+  show(device(), state({ presenceSource: 'INFERRED' }), { dropped: broken() });
+  expect(await screen.findByText(/Not everything could be checked: Its credential, Rejected events, Its metric keys\./)).toBeTruthy();
+  expect(screen.getAllByText('Not checked: it could not be read.')).toHaveLength(3);
+  expect(screen.queryByText(/No problem was found/)).toBeNull();
+  refused(0);
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(refetch).toHaveBeenCalledTimes(1);
+  expect(await screen.findByText('No event of it was rejected')).toBeTruthy();
+});
+
+it('withdraws an earlier answer when its refresh fails, also while it is read again', async () => {
+  const s = state({ presenceSource: 'INFERRED' });
+  const { rerender } = show(device(), s);
+  expect(await screen.findByText(/No problem was found/)).toBeTruthy();
+  const old = [] as DroppedMeasurement[];
+  rerender(page(device(), s, { dropped: broken(old) }));
+  expect(screen.getByText(/Not everything could be checked: Its metric keys\./)).toBeTruthy();
+  rerender(page(device(), s, { dropped: { ...broken(old), loading: true, error: null, refreshError: null } }));
+  expect(steps()[4]).toBe('Its metric keys');
+  expect(screen.queryByText(/No problem was found/)).toBeNull();
+  rerender(page(device(), s, { presence: broken<DeviceState | null>(s), readings: broken(lastReading(LAST).data!.value), deviceQuery: broken<unknown>(device()) }));
+  expect(screen.getByText(/Whether it is enabled, Its connection, Rejected events, Its metric keys/)).toBeTruthy();
 });

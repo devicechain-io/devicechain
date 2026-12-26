@@ -299,10 +299,10 @@ Mientras un dispositivo está sin conexión o nunca ha informado, **Resumen** em
 1. el dispositivo está habilitado;
 2. tiene una credencial válida;
 3. está conectado;
-4. no se rechazó ninguno de sus eventos desde su último informe, como máximo en las últimas 24 horas;
-5. no se descarta ninguna de sus claves de métrica.
+4. no se rechazó ninguno de sus eventos desde su última lectura guardada, o en las últimas 24 horas si no hay ninguna guardada;
+5. no se descartó ninguna de sus claves de métrica después de su última lectura guardada.
 
-Un dispositivo conectado muestra la sección solo cuando lleva diez minutos sin informar y sus eventos se rechazan. Si la consola no puede hacer una comprobación, dice **Sin comprobar** y el motivo. Por ejemplo, un dispositivo detrás de una pasarela usa la credencial de la pasarela, y una conexión que no avisa de su final no se puede dar por perdida. Las comprobaciones de la credencial y de los eventos rechazados requieren `device:write`. Si no se encuentra ningún problema, mira del lado del dispositivo: su alimentación, su red o la dirección a la que envía.
+Un dispositivo conectado muestra la sección solo cuando lleva diez minutos sin que se guarde una lectura suya y sus eventos se rechazan. Una credencial que falta o ha caducado es solo un posible motivo, porque quizá una integración envía por el dispositivo; por eso las comprobaciones siguientes también se hacen. Si la consola no puede hacer una comprobación, dice **Sin comprobar** y el motivo. Por ejemplo, un dispositivo detrás de una pasarela usa la credencial de la pasarela, y una conexión que no avisa de su final no se puede dar por perdida. Las comprobaciones de la credencial y de los eventos rechazados requieren `device:write`. Si una comprobación no se pudo leer, la sección la nombra y ofrece **Reintentar**. Si no se encuentra ningún problema, mira del lado del dispositivo: su alimentación, su red o la dirección a la que envía.
 
 ### Básico
 

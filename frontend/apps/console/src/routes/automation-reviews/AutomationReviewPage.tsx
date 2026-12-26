@@ -71,7 +71,9 @@ function Detail({ token }: { token: string }) {
     : <ErrorState description={error || t('notFound')} />}</PageShell>;
   const outcomeStyle = review.outcome === 'PASSED' ? 'border-success bg-success/10' : review.outcome === 'FAILED'
     ? 'border-destructive bg-destructive/10' : review.outcome === 'INCONCLUSIVE' ? 'border-warning bg-warning/10' : 'border-border bg-muted';
-  return <PageShell title={t('title')} description={token} titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>}
+  return <PageShell title={t('title')} description={token}
+    parent={review.profileToken ? { to: `/device-profiles/${encodeURIComponent(review.profileToken)}?tab=change-review`, label: review.profileToken } : undefined}
+    titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>}
     action={<><Button variant="outline" onClick={() => void copy()}>{t('copyLink')}</Button>
       {write && approvable(review) && <Button disabled={!current || busy} onClick={() => void act(true)}>{t('approve')}</Button>}
       {write && rejectable(review) && <Button variant="destructive" disabled={!current || busy} onClick={() => setRejecting(true)}>{t('reject')}</Button>}</>}>

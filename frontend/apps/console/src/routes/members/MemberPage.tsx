@@ -57,6 +57,7 @@ export default function MemberPage() {
             // The pickers are filled once, so a change of the stored access starts them again.
             key={JSON.stringify([member.email, member.roles, member.scope])}
             member={member}
+            pending={query.loading}
             onDone={(message) => {
               toast(message);
               reload();

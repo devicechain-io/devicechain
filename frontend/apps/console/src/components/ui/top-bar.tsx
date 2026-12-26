@@ -7,15 +7,19 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { TruncatedText } from './tooltip';
 
-/** Set by a layout; the page's `PageShell` tells it the title, which on a detail page is the record. */
-export const PageTitleContext = createContext<((title?: string) => void) | null>(null);
+/** The way back from a record that belongs to another record, not to a list of the sidebar. */
+export interface PageParent { to: string; label: string }
 
-export function useAnnounceTitle(title: string | undefined) {
+/** Set by a layout; the page's `PageShell` tells it the title, which on a detail page is the record. */
+export const PageTitleContext = createContext<((title?: string, parent?: PageParent) => void) | null>(null);
+
+export function useAnnounceTitle(title: string | undefined, parent?: PageParent) {
   const announce = useContext(PageTitleContext);
+  const { to, label } = parent ?? {};
   useEffect(() => {
-    announce?.(title);
+    announce?.(title, to && label ? { to, label } : undefined);
     return () => announce?.(undefined);
-  }, [announce, title]);
+  }, [announce, title, to, label]);
 }
 
 /**

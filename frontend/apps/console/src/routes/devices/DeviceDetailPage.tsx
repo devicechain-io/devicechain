@@ -118,11 +118,11 @@ export default function DeviceDetailPage() {
     () => canReadESIM ? getDeviceESIM(token) : Promise.resolve(null),
     [version], [token, canReadESIM, canReadESIMIdentifiers],
   );
-  // The keys the platform discards from this device's messages. Read once, for the notice above
+  // The keys the platform discards from this device's messages, for the notice above
   // the tabs and the table in the Connectivity section. A role without state:read, or any failure,
   // yields no notice (see DroppedMeasurementsNotice) rather than breaking the page.
-  const { current: droppedResult } = useOverviewQuery(token, canReadState, () => getDroppedMeasurements(token), 0, version);
-  const dropped = droppedResult?.value;
+  const droppedKeys = useOverviewQuery(token, canReadState, () => getDroppedMeasurements(token), OVERVIEW_REFRESH_MS, version);
+  const dropped = droppedKeys.error ? undefined : droppedKeys.data?.value;
   const presence = useOverviewQuery(token, !!device && canReadState, () => getDeviceState(token), OVERVIEW_REFRESH_MS);
   const assignments = useOverviewQuery(token, !!device && !scoped && (canReadArea || canReadCustomer),
     () => getOverviewAssignments(token, canReadArea, canReadCustomer), 0, version);
@@ -142,6 +142,8 @@ export default function DeviceDetailPage() {
   // The address names a section, as it did when each was a tab of its own; the tab follows from it.
   const requested = searchParams.get('tab') ?? 'overview';
   const section = (Object.keys(visible) as DeviceSectionId[]).find((id) => id === requested && visible[id]) ?? 'overview';
+  const readings = useOverviewQuery(token, !!device && canReadState && section === OVERVIEW,
+    () => getLatestMeasurements(token), OVERVIEW_REFRESH_MS);
   const setTab = (value: DeviceSectionId, nextHash = hash) => {
     const params = new URLSearchParams(searchParams);
     params.set('tab', value);
@@ -215,9 +217,10 @@ export default function DeviceDetailPage() {
           <TabsTrigger value="details">{t('tabDetails')}</TabsTrigger>
         </TabsList>
         <TabsContent value="overview">
-          {presence.data && <DeviceSilence key={device.token} device={device} state={presence.data.value} dropped={dropped} openTab={openTab} />}
+          {presence.data && <DeviceSilence key={device.token} device={device} deviceQuery={query} presence={presence}
+            readings={readings} dropped={droppedKeys} openTab={openTab} />}
           <Suspense fallback={<LoadingState description={t('overviewLoading')} />}>
-            <DeviceOverview key={device.token} token={device.token} areas={assignments.data?.value.areas ?? []}
+            <DeviceOverview key={device.token} token={device.token} readings={readings} areas={assignments.data?.value.areas ?? []}
               canReadUpdates={canReadUpdates} openTab={openTab} />
           </Suspense>
         </TabsContent>
