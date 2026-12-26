@@ -2977,6 +2977,9 @@ export declare class SyntheticDataSource implements WidgetDataSource, WidgetActi
     }>;
     bucketMeasurements(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]>;
     private previewMembers;
+    latestMeasurements(deviceToken: string, measurements: readonly string[], bounds?: {
+        endTime: string;
+    }): Promise<MeasurementSample[]>;
     readMembers(datasource: DatasourceSelector): Promise<MemberRoster>;
     subscribeMembers(datasource: DatasourceSelector, sink: MemberSink): () => void;
     subscribePresence(datasource: DatasourceSelector, sink: PresenceSink): () => void;

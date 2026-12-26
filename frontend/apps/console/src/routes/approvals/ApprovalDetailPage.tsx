@@ -22,6 +22,7 @@ import { ApprovalsGate, ProposalResult, StepUpPrompt, useApprovalAccess } from '
 
 import { useProposalDecision } from './useProposalDecision';
 import { CommandProposalReview, commandSnapshot } from './CommandProposalReview';
+import { useChangeReview } from './ChangeProposalReview';
 
 // useExpired turns true once expiresAt has passed, re-checked every second, so Approve and Reject
 // are disabled the moment the countdown reaches zero rather than on the next reload.
@@ -33,7 +34,7 @@ function useExpired(expiresAt: string | undefined): boolean {
 
 export default function ApprovalDetailPage({ area: selectedArea }: { area?: ProposalArea }) {
   const { token = '', area: routeArea } = useParams();
-  const area = selectedArea ?? (routeArea === 'command-delivery' ? 'command-delivery' : 'device-management');
+  const area = selectedArea ?? (routeArea === 'command-delivery' ? routeArea : 'device-management');
   return <ApprovalsGate><Detail key={JSON.stringify([area, token])} area={area} token={token} /></ApprovalsGate>;
 }
 function Detail({ area, token }: { area: ProposalArea; token: string }) {
@@ -41,22 +42,23 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
   const { claims } = useAuth();
   const command = area === 'command-delivery';
   const [version, reload] = useReload();
-  const { data: proposal, current, loading, error } = useQuery(() => command ? getAgentProposal(area, token) : getAgentProposal(token), [area, token, version], [area, token]);
+  const { data: proposal, current, loading, error } = useQuery(() => area === 'device-management' ? getAgentProposal(token) : getAgentProposal(area, token), [area, token, version], [area, token]);
   const snapshot = proposal?.kind === 'COMMAND_SEND' ? commandSnapshot(proposal) : null;
   const { canApprove } = useApprovalAccess();
+  const change = useChangeReview(proposal, version);
   // Decide only what this person may decide: a command with a verified snapshot and command:write,
-  // an alarm only as an approver. Otherwise the page is read-only, never an offer the server refuses.
-  const decision = command ? (snapshot && hasAuthority(claims, 'command:write') ? current : undefined) : (canApprove ? current : undefined);
+  // an alarm only as an approver, a change only beside its plan. Otherwise the page is read-only, never an offer the server refuses.
+  const decision = command ? (snapshot && hasAuthority(claims, 'command:write') ? current : undefined) : ((change ? change.decidable : canApprove) ? current : undefined);
   // The proposer's own principal may not approve a proposal that is not NORMAL; the server refuses
   // it (SELF_APPROVAL), so the button is disabled here with the reason shown.
   const selfApproval = !!proposal && proposal.proposerPrincipal === claims?.username && proposal.impact !== 'NORMAL';
   const expired = useExpired(proposal?.expiresAt);
-  const { act, busy, canAct: ready, stepUp, rejecting, setRejecting, note, setNote, noteTooLong, info, mutationError } = useProposalDecision(area, token, decision, reload);
+  const { act, busy, canAct: ready, stepUp, rejecting, setRejecting, note, setNote, noteTooLong, info, mutationError } = useProposalDecision(area, token, decision, reload, change?.valuesSeen);
   const canAct = ready && (!command || snapshot !== null) && !expired;
   if (!proposal) return <PageShell title={t('detailTitle')}>{loading ? <LoadingState description={t('loading')} /> : <ErrorState description={error!} />}</PageShell>;
   return <PageShell title={t('detailTitle')} titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>}
     description={token} action={<>
-      <Button disabled={!canAct || selfApproval} disabledReason={selfApproval ? t('selfApprovalNotAllowed') : null} onClick={() => void act(true)}>{t('approve')}</Button>
+      <Button disabled={!canAct || selfApproval || change?.valuesChanged} disabledReason={selfApproval ? t('selfApprovalNotAllowed') : null} onClick={() => void act(true)}>{t('approve')}</Button>
       <Button variant="destructive" disabled={!canAct} onClick={() => setRejecting(true)}>{t('reject')}</Button>
     </>}>
     <div className="space-y-4">
@@ -73,7 +75,7 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
         <Button type="submit" disabled={!canAct || noteTooLong}>{t('submitReject')}</Button>
         <Button variant="outline" disabled={busy} onClick={() => setRejecting(false)}>{t('common:cancel')}</Button>
       </form></SectionPanel>}
-      {command && proposal.kind === 'COMMAND_SEND' ? <CommandProposalReview proposal={proposal} snapshot={snapshot} /> : <SectionPanel title={t('action')}><dl className="space-y-3">
+      {command && proposal.kind === 'COMMAND_SEND' ? <CommandProposalReview proposal={proposal} snapshot={snapshot} /> : change ? change.body : <SectionPanel title={t('action')}><dl className="space-y-3">
         <dt>{t('kind')}</dt><dd>{t(proposal.kind)}</dd>
         <dt>{t('targets')}</dt><dd>{proposal.targetCount}<ul>{proposal.targets.map(target => <li className="font-mono break-all" key={target}>{target}</li>)}</ul></dd>
         <dt>{t('impact')}</dt><dd><Badge variant="outline">{proposal.impact}</Badge></dd>
@@ -92,7 +94,7 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
       <SectionPanel title={t('decision')}><dl className="space-y-3">
         <dt>{t('state')}</dt><dd>{t(proposal.state)}</dd>
         {(proposal.state === 'EXECUTED' || proposal.state === 'REFUSED') && <>
-          <dt>{t('result')}</dt><dd><ProposalResult proposal={proposal} /></dd>
+          <dt>{t('result')}</dt><dd><ProposalResult proposal={change ? { ...proposal, resultRef: change.resultRef } : proposal} /></dd>
         </>}
         <dt>{t('created')}</dt><dd>{formatTime(proposal.createdAt)}</dd>
         <dt>{t('expires')}</dt><dd>{formatTime(proposal.expiresAt)}</dd>

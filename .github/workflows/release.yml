@@ -1944,7 +1944,15 @@ jobs:
           DC_X509_RIG_MIN_FREE_GB: 15
           DC_DEC_RIG_MIN_FREE_GB: 15
           DC_SHARELINK_RIG_MIN_FREE_GB: 15
+          DC_HPRIG_EVIDENCE_DIR: ${{ runner.temp }}/harborpulse-evidence
         run: bash hack/stamped-candidate-rig.sh "$PHASE"
+      # The rig copies a failed day's verdict files here only after checking each for credentials.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: failure() && startsWith(env.PHASE, 'harborpulse')
+        with:
+          name: rc-failure-${{ env.PHASE }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/harborpulse-evidence
+          if-no-files-found: warn
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: env.PHASE == 'provider-console'
         with:

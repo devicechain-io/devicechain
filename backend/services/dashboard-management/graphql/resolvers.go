@@ -131,6 +131,8 @@ type PublishedDashboardResolver struct {
 	V model.DashboardVersion
 }
 
+func (r *PublishedDashboardResolver) Id() gql.ID { return gql.ID(fmt.Sprint(r.D.ID)) }
+
 func (r *PublishedDashboardResolver) Token() string { return r.D.Token }
 
 func (r *PublishedDashboardResolver) Name() *string { return util.NullStr(r.D.Name) }

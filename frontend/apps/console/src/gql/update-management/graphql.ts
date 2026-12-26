@@ -289,14 +289,14 @@ export type DeviceUpdateAssignmentsQueryVariables = Exact<{
 }>;
 
 
-export type DeviceUpdateAssignmentsQuery = { updateAssignments: { results: Array<{ id: string, createdAt: string | null, token: string, deviceToken: string, component: string, actor: string | null, supersededAt: string | null, current: boolean, artifact: { id: string, token: string, kind: ArtifactKind, name: string, version: string, component: string, trustStatus: ArtifactTrustStatus, state: ArtifactState }, attempt: { token: string, state: UpdateState, targetVersion: string, requiresReboot: boolean, lastReportAt: string | null, cancelRequested: boolean, reconciled: boolean, progress: { bytes: string, total: string } | null, failure: { stage: string, code: string, detail: string, platform: boolean } | null } }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+export type DeviceUpdateAssignmentsQuery = { updateAssignments: { results: Array<{ id: string, createdAt: string | null, token: string, deviceToken: string, component: string, actor: string | null, supersededAt: string | null, current: boolean, artifact: { id: string, token: string, kind: ArtifactKind, name: string, version: string, component: string, trustStatus: ArtifactTrustStatus, state: ArtifactState }, installWindow: { timezone: string, opensAt: string, closesAt: string } | null, attempt: { token: string, state: UpdateState, targetVersion: string, requiresReboot: boolean, lastReportAt: string | null, cancelRequested: boolean, reconciled: boolean, progress: { bytes: string, total: string } | null, failure: { stage: string, code: string, detail: string, platform: boolean } | null } }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
 export type DeviceUpdateAssignmentsScopedQueryVariables = Exact<{
   criteria: UpdateAssignmentSearchCriteria;
 }>;
 
 
-export type DeviceUpdateAssignmentsScopedQuery = { updateAssignments: { results: Array<{ id: string, createdAt: string | null, token: string, deviceToken: string, component: string, supersededAt: string | null, current: boolean, artifact: { id: string, token: string, kind: ArtifactKind, name: string, version: string, component: string, trustStatus: ArtifactTrustStatus, state: ArtifactState }, attempt: { token: string, state: UpdateState, targetVersion: string, requiresReboot: boolean, lastReportAt: string | null, cancelRequested: boolean, reconciled: boolean, progress: { bytes: string, total: string } | null, failure: { stage: string, code: string, detail: string, platform: boolean } | null } }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+export type DeviceUpdateAssignmentsScopedQuery = { updateAssignments: { results: Array<{ id: string, createdAt: string | null, token: string, deviceToken: string, component: string, supersededAt: string | null, current: boolean, artifact: { id: string, token: string, kind: ArtifactKind, name: string, version: string, component: string, trustStatus: ArtifactTrustStatus, state: ArtifactState }, installWindow: { timezone: string, opensAt: string, closesAt: string } | null, attempt: { token: string, state: UpdateState, targetVersion: string, requiresReboot: boolean, lastReportAt: string | null, cancelRequested: boolean, reconciled: boolean, progress: { bytes: string, total: string } | null, failure: { stage: string, code: string, detail: string, platform: boolean } | null } }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
 export type AssignmentSignerQueryVariables = Exact<{
   token: string;
@@ -425,16 +425,16 @@ export type UpdateRolloutsQueryVariables = Exact<{
 }>;
 
 
-export type UpdateRolloutsQuery = { updateRollouts: { results: Array<{ id: string, token: string, name: string, groupToken: string, groupVersion: number | null, maxInFlight: number, failureThreshold: number | null, state: UpdateRolloutState, pauseReason: UpdateRolloutPauseReason | null, targetCount: number, currentCohort: number, haltSequence: number, haltFailures: number, haltSamples: number, createdAt: string | null, createdBy: string | null, startedAt: string | null, finishedAt: string | null, stateChangedBy: string | null, stateChangedAt: string | null, cohorts: Array<{ name: string, deviceTokens: Array<string>, percentage: number, manualPromotion: boolean, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, failureRate: { percentage: number, windowSeconds: number, minimumSamples: number } | null, artifact: { token: string, name: string, version: string, component: string, state: ArtifactState, trustStatus: ArtifactTrustStatus }, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+export type UpdateRolloutsQuery = { updateRollouts: { results: Array<{ id: string, token: string, name: string, groupToken: string, groupVersion: number | null, maxInFlight: number, failureThreshold: number | null, state: UpdateRolloutState, pauseReason: UpdateRolloutPauseReason | null, targetCount: number, currentCohort: number, startAt: string | null, waitingUntil: string | null, haltSequence: number, haltFailures: number, haltSamples: number, createdAt: string | null, createdBy: string | null, startedAt: string | null, finishedAt: string | null, stateChangedBy: string | null, stateChangedAt: string | null, cohorts: Array<{ name: string, deviceTokens: Array<string>, percentage: number, manualPromotion: boolean, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, failureRate: { percentage: number, windowSeconds: number, minimumSamples: number } | null, window: { timezone: string, useDeviceTimezone: boolean, holidays: Array<string>, slots: Array<{ day: string, start: string, durationMinutes: number }> } | null, artifact: { token: string, name: string, version: string, component: string, state: ArtifactState, trustStatus: ArtifactTrustStatus }, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
-export type RolloutFieldsFragment = { id: string, token: string, name: string, groupToken: string, groupVersion: number | null, maxInFlight: number, failureThreshold: number | null, state: UpdateRolloutState, pauseReason: UpdateRolloutPauseReason | null, targetCount: number, currentCohort: number, haltSequence: number, haltFailures: number, haltSamples: number, createdAt: string | null, createdBy: string | null, startedAt: string | null, finishedAt: string | null, stateChangedBy: string | null, stateChangedAt: string | null, cohorts: Array<{ name: string, deviceTokens: Array<string>, percentage: number, manualPromotion: boolean, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, failureRate: { percentage: number, windowSeconds: number, minimumSamples: number } | null, artifact: { token: string, name: string, version: string, component: string, state: ArtifactState, trustStatus: ArtifactTrustStatus }, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } };
+export type RolloutFieldsFragment = { id: string, token: string, name: string, groupToken: string, groupVersion: number | null, maxInFlight: number, failureThreshold: number | null, state: UpdateRolloutState, pauseReason: UpdateRolloutPauseReason | null, targetCount: number, currentCohort: number, startAt: string | null, waitingUntil: string | null, haltSequence: number, haltFailures: number, haltSamples: number, createdAt: string | null, createdBy: string | null, startedAt: string | null, finishedAt: string | null, stateChangedBy: string | null, stateChangedAt: string | null, cohorts: Array<{ name: string, deviceTokens: Array<string>, percentage: number, manualPromotion: boolean, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, failureRate: { percentage: number, windowSeconds: number, minimumSamples: number } | null, window: { timezone: string, useDeviceTimezone: boolean, holidays: Array<string>, slots: Array<{ day: string, start: string, durationMinutes: number }> } | null, artifact: { token: string, name: string, version: string, component: string, state: ArtifactState, trustStatus: ArtifactTrustStatus }, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } };
 
 export type UpdateRolloutQueryVariables = Exact<{
   token: string;
 }>;
 
 
-export type UpdateRolloutQuery = { updateRollout: { id: string, token: string, name: string, groupToken: string, groupVersion: number | null, maxInFlight: number, failureThreshold: number | null, state: UpdateRolloutState, pauseReason: UpdateRolloutPauseReason | null, targetCount: number, currentCohort: number, haltSequence: number, haltFailures: number, haltSamples: number, createdAt: string | null, createdBy: string | null, startedAt: string | null, finishedAt: string | null, stateChangedBy: string | null, stateChangedAt: string | null, cohorts: Array<{ name: string, deviceTokens: Array<string>, percentage: number, manualPromotion: boolean, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, failureRate: { percentage: number, windowSeconds: number, minimumSamples: number } | null, artifact: { token: string, name: string, version: string, component: string, state: ArtifactState, trustStatus: ArtifactTrustStatus }, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } } | null };
+export type UpdateRolloutQuery = { updateRollout: { id: string, token: string, name: string, groupToken: string, groupVersion: number | null, maxInFlight: number, failureThreshold: number | null, state: UpdateRolloutState, pauseReason: UpdateRolloutPauseReason | null, targetCount: number, currentCohort: number, startAt: string | null, waitingUntil: string | null, haltSequence: number, haltFailures: number, haltSamples: number, createdAt: string | null, createdBy: string | null, startedAt: string | null, finishedAt: string | null, stateChangedBy: string | null, stateChangedAt: string | null, cohorts: Array<{ name: string, deviceTokens: Array<string>, percentage: number, manualPromotion: boolean, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, failureRate: { percentage: number, windowSeconds: number, minimumSamples: number } | null, window: { timezone: string, useDeviceTimezone: boolean, holidays: Array<string>, slots: Array<{ day: string, start: string, durationMinutes: number }> } | null, artifact: { token: string, name: string, version: string, component: string, state: ArtifactState, trustStatus: ArtifactTrustStatus }, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } } | null };
 
 export type UpdateRolloutTargetsQueryVariables = Exact<{
   token: string;
@@ -442,28 +442,28 @@ export type UpdateRolloutTargetsQueryVariables = Exact<{
 }>;
 
 
-export type UpdateRolloutTargetsQuery = { updateRolloutTargets: { results: Array<{ cohort: number, deviceToken: string, outcome: UpdateRolloutOutcome, assignmentToken: string | null, attemptState: UpdateState | null, skipCode: string | null, skipDetail: string | null, dispatchedAt: string | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } | null };
+export type UpdateRolloutTargetsQuery = { updateRolloutTargets: { results: Array<{ cohort: number, deviceToken: string, outcome: UpdateRolloutOutcome, assignmentToken: string | null, attemptState: UpdateState | null, skipCode: string | null, skipDetail: string | null, dispatchedAt: string | null, notBefore: string | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } | null };
 
 export type CreateUpdateRolloutMutationVariables = Exact<{
   request: UpdateRolloutCreateRequest;
 }>;
 
 
-export type CreateUpdateRolloutMutation = { createUpdateRollout: { id: string, token: string, name: string, groupToken: string, groupVersion: number | null, maxInFlight: number, failureThreshold: number | null, state: UpdateRolloutState, pauseReason: UpdateRolloutPauseReason | null, targetCount: number, currentCohort: number, haltSequence: number, haltFailures: number, haltSamples: number, createdAt: string | null, createdBy: string | null, startedAt: string | null, finishedAt: string | null, stateChangedBy: string | null, stateChangedAt: string | null, cohorts: Array<{ name: string, deviceTokens: Array<string>, percentage: number, manualPromotion: boolean, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, failureRate: { percentage: number, windowSeconds: number, minimumSamples: number } | null, artifact: { token: string, name: string, version: string, component: string, state: ArtifactState, trustStatus: ArtifactTrustStatus }, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } } };
+export type CreateUpdateRolloutMutation = { createUpdateRollout: { id: string, token: string, name: string, groupToken: string, groupVersion: number | null, maxInFlight: number, failureThreshold: number | null, state: UpdateRolloutState, pauseReason: UpdateRolloutPauseReason | null, targetCount: number, currentCohort: number, startAt: string | null, waitingUntil: string | null, haltSequence: number, haltFailures: number, haltSamples: number, createdAt: string | null, createdBy: string | null, startedAt: string | null, finishedAt: string | null, stateChangedBy: string | null, stateChangedAt: string | null, cohorts: Array<{ name: string, deviceTokens: Array<string>, percentage: number, manualPromotion: boolean, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, failureRate: { percentage: number, windowSeconds: number, minimumSamples: number } | null, window: { timezone: string, useDeviceTimezone: boolean, holidays: Array<string>, slots: Array<{ day: string, start: string, durationMinutes: number }> } | null, artifact: { token: string, name: string, version: string, component: string, state: ArtifactState, trustStatus: ArtifactTrustStatus }, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } } };
 
 export type StartUpdateRolloutMutationVariables = Exact<{
   token: string;
 }>;
 
 
-export type StartUpdateRolloutMutation = { startUpdateRollout: { id: string, token: string, name: string, groupToken: string, groupVersion: number | null, maxInFlight: number, failureThreshold: number | null, state: UpdateRolloutState, pauseReason: UpdateRolloutPauseReason | null, targetCount: number, currentCohort: number, haltSequence: number, haltFailures: number, haltSamples: number, createdAt: string | null, createdBy: string | null, startedAt: string | null, finishedAt: string | null, stateChangedBy: string | null, stateChangedAt: string | null, cohorts: Array<{ name: string, deviceTokens: Array<string>, percentage: number, manualPromotion: boolean, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, failureRate: { percentage: number, windowSeconds: number, minimumSamples: number } | null, artifact: { token: string, name: string, version: string, component: string, state: ArtifactState, trustStatus: ArtifactTrustStatus }, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } } };
+export type StartUpdateRolloutMutation = { startUpdateRollout: { id: string, token: string, name: string, groupToken: string, groupVersion: number | null, maxInFlight: number, failureThreshold: number | null, state: UpdateRolloutState, pauseReason: UpdateRolloutPauseReason | null, targetCount: number, currentCohort: number, startAt: string | null, waitingUntil: string | null, haltSequence: number, haltFailures: number, haltSamples: number, createdAt: string | null, createdBy: string | null, startedAt: string | null, finishedAt: string | null, stateChangedBy: string | null, stateChangedAt: string | null, cohorts: Array<{ name: string, deviceTokens: Array<string>, percentage: number, manualPromotion: boolean, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, failureRate: { percentage: number, windowSeconds: number, minimumSamples: number } | null, window: { timezone: string, useDeviceTimezone: boolean, holidays: Array<string>, slots: Array<{ day: string, start: string, durationMinutes: number }> } | null, artifact: { token: string, name: string, version: string, component: string, state: ArtifactState, trustStatus: ArtifactTrustStatus }, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } } };
 
 export type PauseUpdateRolloutMutationVariables = Exact<{
   token: string;
 }>;
 
 
-export type PauseUpdateRolloutMutation = { pauseUpdateRollout: { id: string, token: string, name: string, groupToken: string, groupVersion: number | null, maxInFlight: number, failureThreshold: number | null, state: UpdateRolloutState, pauseReason: UpdateRolloutPauseReason | null, targetCount: number, currentCohort: number, haltSequence: number, haltFailures: number, haltSamples: number, createdAt: string | null, createdBy: string | null, startedAt: string | null, finishedAt: string | null, stateChangedBy: string | null, stateChangedAt: string | null, cohorts: Array<{ name: string, deviceTokens: Array<string>, percentage: number, manualPromotion: boolean, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, failureRate: { percentage: number, windowSeconds: number, minimumSamples: number } | null, artifact: { token: string, name: string, version: string, component: string, state: ArtifactState, trustStatus: ArtifactTrustStatus }, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } } };
+export type PauseUpdateRolloutMutation = { pauseUpdateRollout: { id: string, token: string, name: string, groupToken: string, groupVersion: number | null, maxInFlight: number, failureThreshold: number | null, state: UpdateRolloutState, pauseReason: UpdateRolloutPauseReason | null, targetCount: number, currentCohort: number, startAt: string | null, waitingUntil: string | null, haltSequence: number, haltFailures: number, haltSamples: number, createdAt: string | null, createdBy: string | null, startedAt: string | null, finishedAt: string | null, stateChangedBy: string | null, stateChangedAt: string | null, cohorts: Array<{ name: string, deviceTokens: Array<string>, percentage: number, manualPromotion: boolean, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, failureRate: { percentage: number, windowSeconds: number, minimumSamples: number } | null, window: { timezone: string, useDeviceTimezone: boolean, holidays: Array<string>, slots: Array<{ day: string, start: string, durationMinutes: number }> } | null, artifact: { token: string, name: string, version: string, component: string, state: ArtifactState, trustStatus: ArtifactTrustStatus }, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } } };
 
 export type ResumeUpdateRolloutMutationVariables = Exact<{
   token: string;
@@ -471,7 +471,7 @@ export type ResumeUpdateRolloutMutationVariables = Exact<{
 }>;
 
 
-export type ResumeUpdateRolloutMutation = { resumeUpdateRollout: { id: string, token: string, name: string, groupToken: string, groupVersion: number | null, maxInFlight: number, failureThreshold: number | null, state: UpdateRolloutState, pauseReason: UpdateRolloutPauseReason | null, targetCount: number, currentCohort: number, haltSequence: number, haltFailures: number, haltSamples: number, createdAt: string | null, createdBy: string | null, startedAt: string | null, finishedAt: string | null, stateChangedBy: string | null, stateChangedAt: string | null, cohorts: Array<{ name: string, deviceTokens: Array<string>, percentage: number, manualPromotion: boolean, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, failureRate: { percentage: number, windowSeconds: number, minimumSamples: number } | null, artifact: { token: string, name: string, version: string, component: string, state: ArtifactState, trustStatus: ArtifactTrustStatus }, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } } };
+export type ResumeUpdateRolloutMutation = { resumeUpdateRollout: { id: string, token: string, name: string, groupToken: string, groupVersion: number | null, maxInFlight: number, failureThreshold: number | null, state: UpdateRolloutState, pauseReason: UpdateRolloutPauseReason | null, targetCount: number, currentCohort: number, startAt: string | null, waitingUntil: string | null, haltSequence: number, haltFailures: number, haltSamples: number, createdAt: string | null, createdBy: string | null, startedAt: string | null, finishedAt: string | null, stateChangedBy: string | null, stateChangedAt: string | null, cohorts: Array<{ name: string, deviceTokens: Array<string>, percentage: number, manualPromotion: boolean, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, failureRate: { percentage: number, windowSeconds: number, minimumSamples: number } | null, window: { timezone: string, useDeviceTimezone: boolean, holidays: Array<string>, slots: Array<{ day: string, start: string, durationMinutes: number }> } | null, artifact: { token: string, name: string, version: string, component: string, state: ArtifactState, trustStatus: ArtifactTrustStatus }, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } } };
 
 export type PromoteUpdateRolloutMutationVariables = Exact<{
   token: string;
@@ -480,7 +480,7 @@ export type PromoteUpdateRolloutMutationVariables = Exact<{
 }>;
 
 
-export type PromoteUpdateRolloutMutation = { promoteUpdateRollout: { id: string, token: string, name: string, groupToken: string, groupVersion: number | null, maxInFlight: number, failureThreshold: number | null, state: UpdateRolloutState, pauseReason: UpdateRolloutPauseReason | null, targetCount: number, currentCohort: number, haltSequence: number, haltFailures: number, haltSamples: number, createdAt: string | null, createdBy: string | null, startedAt: string | null, finishedAt: string | null, stateChangedBy: string | null, stateChangedAt: string | null, cohorts: Array<{ name: string, deviceTokens: Array<string>, percentage: number, manualPromotion: boolean, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, failureRate: { percentage: number, windowSeconds: number, minimumSamples: number } | null, artifact: { token: string, name: string, version: string, component: string, state: ArtifactState, trustStatus: ArtifactTrustStatus }, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } } };
+export type PromoteUpdateRolloutMutation = { promoteUpdateRollout: { id: string, token: string, name: string, groupToken: string, groupVersion: number | null, maxInFlight: number, failureThreshold: number | null, state: UpdateRolloutState, pauseReason: UpdateRolloutPauseReason | null, targetCount: number, currentCohort: number, startAt: string | null, waitingUntil: string | null, haltSequence: number, haltFailures: number, haltSamples: number, createdAt: string | null, createdBy: string | null, startedAt: string | null, finishedAt: string | null, stateChangedBy: string | null, stateChangedAt: string | null, cohorts: Array<{ name: string, deviceTokens: Array<string>, percentage: number, manualPromotion: boolean, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, failureRate: { percentage: number, windowSeconds: number, minimumSamples: number } | null, window: { timezone: string, useDeviceTimezone: boolean, holidays: Array<string>, slots: Array<{ day: string, start: string, durationMinutes: number }> } | null, artifact: { token: string, name: string, version: string, component: string, state: ArtifactState, trustStatus: ArtifactTrustStatus }, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } } };
 
 export type ResumeHaltedUpdateRolloutMutationVariables = Exact<{
   token: string;
@@ -489,14 +489,14 @@ export type ResumeHaltedUpdateRolloutMutationVariables = Exact<{
 }>;
 
 
-export type ResumeHaltedUpdateRolloutMutation = { resumeHaltedUpdateRollout: { id: string, token: string, name: string, groupToken: string, groupVersion: number | null, maxInFlight: number, failureThreshold: number | null, state: UpdateRolloutState, pauseReason: UpdateRolloutPauseReason | null, targetCount: number, currentCohort: number, haltSequence: number, haltFailures: number, haltSamples: number, createdAt: string | null, createdBy: string | null, startedAt: string | null, finishedAt: string | null, stateChangedBy: string | null, stateChangedAt: string | null, cohorts: Array<{ name: string, deviceTokens: Array<string>, percentage: number, manualPromotion: boolean, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, failureRate: { percentage: number, windowSeconds: number, minimumSamples: number } | null, artifact: { token: string, name: string, version: string, component: string, state: ArtifactState, trustStatus: ArtifactTrustStatus }, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } } };
+export type ResumeHaltedUpdateRolloutMutation = { resumeHaltedUpdateRollout: { id: string, token: string, name: string, groupToken: string, groupVersion: number | null, maxInFlight: number, failureThreshold: number | null, state: UpdateRolloutState, pauseReason: UpdateRolloutPauseReason | null, targetCount: number, currentCohort: number, startAt: string | null, waitingUntil: string | null, haltSequence: number, haltFailures: number, haltSamples: number, createdAt: string | null, createdBy: string | null, startedAt: string | null, finishedAt: string | null, stateChangedBy: string | null, stateChangedAt: string | null, cohorts: Array<{ name: string, deviceTokens: Array<string>, percentage: number, manualPromotion: boolean, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, failureRate: { percentage: number, windowSeconds: number, minimumSamples: number } | null, window: { timezone: string, useDeviceTimezone: boolean, holidays: Array<string>, slots: Array<{ day: string, start: string, durationMinutes: number }> } | null, artifact: { token: string, name: string, version: string, component: string, state: ArtifactState, trustStatus: ArtifactTrustStatus }, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } } };
 
 export type AbortUpdateRolloutMutationVariables = Exact<{
   token: string;
 }>;
 
 
-export type AbortUpdateRolloutMutation = { abortUpdateRollout: { id: string, token: string, name: string, groupToken: string, groupVersion: number | null, maxInFlight: number, failureThreshold: number | null, state: UpdateRolloutState, pauseReason: UpdateRolloutPauseReason | null, targetCount: number, currentCohort: number, haltSequence: number, haltFailures: number, haltSamples: number, createdAt: string | null, createdBy: string | null, startedAt: string | null, finishedAt: string | null, stateChangedBy: string | null, stateChangedAt: string | null, cohorts: Array<{ name: string, deviceTokens: Array<string>, percentage: number, manualPromotion: boolean, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, failureRate: { percentage: number, windowSeconds: number, minimumSamples: number } | null, artifact: { token: string, name: string, version: string, component: string, state: ArtifactState, trustStatus: ArtifactTrustStatus }, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } } };
+export type AbortUpdateRolloutMutation = { abortUpdateRollout: { id: string, token: string, name: string, groupToken: string, groupVersion: number | null, maxInFlight: number, failureThreshold: number | null, state: UpdateRolloutState, pauseReason: UpdateRolloutPauseReason | null, targetCount: number, currentCohort: number, startAt: string | null, waitingUntil: string | null, haltSequence: number, haltFailures: number, haltSamples: number, createdAt: string | null, createdBy: string | null, startedAt: string | null, finishedAt: string | null, stateChangedBy: string | null, stateChangedAt: string | null, cohorts: Array<{ name: string, deviceTokens: Array<string>, percentage: number, manualPromotion: boolean, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } }>, failureRate: { percentage: number, windowSeconds: number, minimumSamples: number } | null, window: { timezone: string, useDeviceTimezone: boolean, holidays: Array<string>, slots: Array<{ day: string, start: string, durationMinutes: number }> } | null, artifact: { token: string, name: string, version: string, component: string, state: ArtifactState, trustStatus: ArtifactTrustStatus }, progress: { total: number, pending: number, inFlight: number, succeeded: number, failed: number, unknown: number, cancelled: number, skipped: number } } };
 
 export class TypedDocumentString<TResult, TVariables>
   extends String
@@ -550,6 +550,18 @@ export const RolloutFieldsFragmentDoc = new TypedDocumentString(`
     windowSeconds
     minimumSamples
   }
+  startAt
+  window {
+    timezone
+    useDeviceTimezone
+    slots {
+      day
+      start
+      durationMinutes
+    }
+    holidays
+  }
+  waitingUntil
   haltSequence
   haltFailures
   haltSamples
@@ -601,6 +613,11 @@ export const DeviceUpdateAssignmentsDocument = new TypedDocumentString(`
       actor
       supersededAt
       current
+      installWindow {
+        timezone
+        opensAt
+        closesAt
+      }
       attempt {
         token
         state
@@ -650,6 +667,11 @@ export const DeviceUpdateAssignmentsScopedDocument = new TypedDocumentString(`
       }
       supersededAt
       current
+      installWindow {
+        timezone
+        opensAt
+        closesAt
+      }
       attempt {
         token
         state
@@ -1266,6 +1288,18 @@ export const UpdateRolloutsDocument = new TypedDocumentString(`
     windowSeconds
     minimumSamples
   }
+  startAt
+  window {
+    timezone
+    useDeviceTimezone
+    slots {
+      day
+      start
+      durationMinutes
+    }
+    holidays
+  }
+  waitingUntil
   haltSequence
   haltFailures
   haltSamples
@@ -1333,6 +1367,18 @@ export const UpdateRolloutDocument = new TypedDocumentString(`
     windowSeconds
     minimumSamples
   }
+  startAt
+  window {
+    timezone
+    useDeviceTimezone
+    slots {
+      day
+      start
+      durationMinutes
+    }
+    holidays
+  }
+  waitingUntil
   haltSequence
   haltFailures
   haltSamples
@@ -1373,6 +1419,7 @@ export const UpdateRolloutTargetsDocument = new TypedDocumentString(`
       skipCode
       skipDetail
       dispatchedAt
+      notBefore
     }
     pagination {
       pageStart
@@ -1421,6 +1468,18 @@ export const CreateUpdateRolloutDocument = new TypedDocumentString(`
     windowSeconds
     minimumSamples
   }
+  startAt
+  window {
+    timezone
+    useDeviceTimezone
+    slots {
+      day
+      start
+      durationMinutes
+    }
+    holidays
+  }
+  waitingUntil
   haltSequence
   haltFailures
   haltSamples
@@ -1488,6 +1547,18 @@ export const StartUpdateRolloutDocument = new TypedDocumentString(`
     windowSeconds
     minimumSamples
   }
+  startAt
+  window {
+    timezone
+    useDeviceTimezone
+    slots {
+      day
+      start
+      durationMinutes
+    }
+    holidays
+  }
+  waitingUntil
   haltSequence
   haltFailures
   haltSamples
@@ -1555,6 +1626,18 @@ export const PauseUpdateRolloutDocument = new TypedDocumentString(`
     windowSeconds
     minimumSamples
   }
+  startAt
+  window {
+    timezone
+    useDeviceTimezone
+    slots {
+      day
+      start
+      durationMinutes
+    }
+    holidays
+  }
+  waitingUntil
   haltSequence
   haltFailures
   haltSamples
@@ -1622,6 +1705,18 @@ export const ResumeUpdateRolloutDocument = new TypedDocumentString(`
     windowSeconds
     minimumSamples
   }
+  startAt
+  window {
+    timezone
+    useDeviceTimezone
+    slots {
+      day
+      start
+      durationMinutes
+    }
+    holidays
+  }
+  waitingUntil
   haltSequence
   haltFailures
   haltSamples
@@ -1693,6 +1788,18 @@ export const PromoteUpdateRolloutDocument = new TypedDocumentString(`
     windowSeconds
     minimumSamples
   }
+  startAt
+  window {
+    timezone
+    useDeviceTimezone
+    slots {
+      day
+      start
+      durationMinutes
+    }
+    holidays
+  }
+  waitingUntil
   haltSequence
   haltFailures
   haltSamples
@@ -1764,6 +1871,18 @@ export const ResumeHaltedUpdateRolloutDocument = new TypedDocumentString(`
     windowSeconds
     minimumSamples
   }
+  startAt
+  window {
+    timezone
+    useDeviceTimezone
+    slots {
+      day
+      start
+      durationMinutes
+    }
+    holidays
+  }
+  waitingUntil
   haltSequence
   haltFailures
   haltSamples
@@ -1831,6 +1950,18 @@ export const AbortUpdateRolloutDocument = new TypedDocumentString(`
     windowSeconds
     minimumSamples
   }
+  startAt
+  window {
+    timezone
+    useDeviceTimezone
+    slots {
+      day
+      start
+      durationMinutes
+    }
+    holidays
+  }
+  waitingUntil
   haltSequence
   haltFailures
   haltSamples

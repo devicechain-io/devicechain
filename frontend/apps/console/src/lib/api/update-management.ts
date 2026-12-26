@@ -15,6 +15,7 @@
 // Artifact content travels on a separate streaming endpoint
 // (PUT /updates/artifacts/{token}/content), not over GraphQL.
 import { gql } from '@devicechain/client';
+import { gqlWithSchedule } from './rollout-schedule-support';
 import { graphql } from '@/gql/update-management';
 import type {
   UpdateManagementInfoQuery,
@@ -687,6 +688,18 @@ graphql(`
       windowSeconds
       minimumSamples
     }
+    startAt
+    window {
+      timezone
+      useDeviceTimezone
+      slots {
+        day
+        start
+        durationMinutes
+      }
+      holidays
+    }
+    waitingUntil
     haltSequence
     haltFailures
     haltSamples
@@ -737,6 +750,7 @@ const ROLLOUT_TARGETS = graphql(`
         skipCode
         skipDetail
         dispatchedAt
+        notBefore
       }
       pagination {
         pageStart
@@ -898,12 +912,12 @@ export async function abandonUnknownUpdate(opts: {
 }
 
 export async function listRollouts(criteria: UpdateRolloutSearchCriteria): Promise<UpdateRolloutSearchResults> {
-  const data = await gql('update-management', ROLLOUTS, { criteria });
+  const data = await gqlWithSchedule(ROLLOUTS, { criteria });
   return data.updateRollouts;
 }
 
 export async function getRollout(token: string): Promise<UpdateRollout | null> {
-  const data = await gql('update-management', ROLLOUT, { token });
+  const data = await gqlWithSchedule(ROLLOUT, { token });
   return data.updateRollout ?? null;
 }
 
@@ -911,27 +925,27 @@ export async function listRolloutTargets(
   token: string,
   criteria: UpdateRolloutTargetSearchCriteria,
 ): Promise<UpdateRolloutTargetSearchResults | null> {
-  const data = await gql('update-management', ROLLOUT_TARGETS, { token, criteria });
+  const data = await gqlWithSchedule(ROLLOUT_TARGETS, { token, criteria });
   return data.updateRolloutTargets ?? null;
 }
 
 export async function createRollout(request: UpdateRolloutCreateRequest): Promise<UpdateRollout> {
-  const data = await gql('update-management', CREATE_ROLLOUT, { request });
+  const data = await gqlWithSchedule(CREATE_ROLLOUT, { request });
   return data.createUpdateRollout;
 }
 
 export async function startRollout(token: string): Promise<UpdateRollout> {
-  const data = await gql('update-management', START_ROLLOUT, { token });
+  const data = await gqlWithSchedule(START_ROLLOUT, { token });
   return data.startUpdateRollout;
 }
 
 export async function pauseRollout(token: string): Promise<UpdateRollout> {
-  const data = await gql('update-management', PAUSE_ROLLOUT, { token });
+  const data = await gqlWithSchedule(PAUSE_ROLLOUT, { token });
   return data.pauseUpdateRollout;
 }
 
 export async function resumeRollout(opts: { token: string; failureThreshold?: number }): Promise<UpdateRollout> {
-  const data = await gql('update-management', RESUME_ROLLOUT, opts);
+  const data = await gqlWithSchedule(RESUME_ROLLOUT, opts);
   return data.resumeUpdateRollout;
 }
 
@@ -940,7 +954,7 @@ export async function promoteRollout(opts: {
   expectedCohort: number;
   overrideFailure?: boolean;
 }): Promise<UpdateRollout> {
-  const data = await gql('update-management', PROMOTE_ROLLOUT, opts);
+  const data = await gqlWithSchedule(PROMOTE_ROLLOUT, opts);
   return data.promoteUpdateRollout;
 }
 
@@ -949,11 +963,11 @@ export async function resumeHaltedRollout(opts: {
   haltSequence: number;
   failureThreshold?: number;
 }): Promise<UpdateRollout> {
-  const data = await gql('update-management', RESUME_HALTED_ROLLOUT, opts);
+  const data = await gqlWithSchedule(RESUME_HALTED_ROLLOUT, opts);
   return data.resumeHaltedUpdateRollout;
 }
 
 export async function abortRollout(token: string): Promise<UpdateRollout> {
-  const data = await gql('update-management', ABORT_ROLLOUT, { token });
+  const data = await gqlWithSchedule(ABORT_ROLLOUT, { token });
   return data.abortUpdateRollout;
 }

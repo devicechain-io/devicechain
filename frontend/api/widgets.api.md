@@ -21,6 +21,58 @@ export declare const calendarHeatmapWidget: import("@devicechain/widget-sdk").Wi
 }>;
 ```
 
+## `./distribution:correlationChartWidget`
+
+```ts
+export declare const correlationChartWidget: import("@devicechain/widget-sdk").WidgetDefinition<"measurement", {
+    readonly title: {
+        readonly kind: 'string';
+        readonly labelId: 'widgetLabelTitle';
+        readonly doc: 'Optional title shown above the chart.';
+    };
+    readonly xMeasurement: {
+        readonly kind: "string";
+        readonly labelId: "widgetLabelXMeasurement";
+        readonly helpId: "widgetHintCorrelation";
+        readonly doc: "The numeric measurement on the horizontal axis. If omitted, the first of exactly two measurements on the datasource.";
+    };
+    readonly yMeasurement: {
+        readonly kind: "string";
+        readonly labelId: "widgetLabelYMeasurement";
+        readonly helpId: "widgetHintCorrelation";
+        readonly doc: "The numeric measurement on the vertical axis. If omitted, the second of exactly two measurements on the datasource.";
+    };
+    readonly xUnit: {
+        readonly kind: "string";
+        readonly labelId: "widgetLabelXUnit";
+        readonly doc: "Unit of the horizontal axis.";
+    };
+    readonly yUnit: {
+        readonly kind: "string";
+        readonly labelId: "widgetLabelYUnit";
+        readonly doc: "Unit of the vertical axis.";
+    };
+    readonly precision: {
+        readonly kind: "number";
+        readonly integer: true;
+        readonly min: 0;
+        readonly max: 100;
+        readonly labelId: "widgetLabelPrecision";
+        readonly helpId: "widgetHintPrecision";
+        readonly doc: "Decimal places of a value.";
+    };
+    readonly maxDevices: {
+        readonly kind: "number";
+        readonly integer: true;
+        readonly min: 1;
+        readonly max: 100;
+        readonly labelId: "widgetLabelMaxDevices";
+        readonly helpId: "widgetHintMaxDevices";
+        readonly doc: "With several devices, the most shown, by name (default 50, at most 100). Each device costs one read. The widget says how many devices are left out.";
+    };
+}>;
+```
+
 ## `./distribution:fleetHeatmapWidget`
 
 ```ts
