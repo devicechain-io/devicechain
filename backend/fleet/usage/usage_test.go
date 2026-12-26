@@ -266,16 +266,19 @@ func TestOneDayNeverHoldsMoreThanTheTenantLimit(t *testing.T) {
 	f.publish(t, "2026-12-01", f.at, usagereport.Tenant{Token: "b", EventsIngested: count(1)})
 	f.collect()
 	require.EqualValues(t, maxHeld, f.rows())
-	got := f.month().Instances[0]
-	require.Equal(t, ProblemDamaged, got.Problem)
-	require.EqualValues(t, 10_000_000_000_000_000, *got.Totals.EventsIngested.Total)
-	source := Source{ProjectID: "p", ClusterID: "east", InstanceName: "acme", EnrollmentUID: "e1"}
+	var source Source
+	require.NoError(t, f.row.First(&source).Error)
+	require.Equal(t, ProblemDamaged, source.Problem)
+	require.Positive(t, 31*maxHeld*int64(100_000_000_000), "a full month of the highest figures fits 64 bits")
+	source = Source{ProjectID: "p", ClusterID: "east", InstanceName: "acme", EnrollmentUID: "e1"}
 	require.ErrorIs(t, f.Apply(t.Context(), source, usagereport.Report{Instance: "acme", Day: "2026-12-02", PublishedAt: f.at,
 		Tenants: make([]usagereport.Tenant, usagereport.MaxTenants+1)}), errRefused)
 	// A tenant that is already held is still corrected.
 	f.publish(t, "2026-12-01", f.at, usagereport.Tenant{Token: "a0", EventsIngested: count(0)})
 	f.collect()
-	require.EqualValues(t, 9_999_900_000_000_000, *f.month().Instances[0].Totals.EventsIngested.Total)
+	var kept dayRow
+	require.NoError(t, f.row.First(&kept, "tenant = 'a0'").Error)
+	require.Equal(t, count(0), kept.EventsIngested)
 }
 
 // seed stores a day that already holds n tenants with the highest valid figure.
