@@ -132,7 +132,8 @@ Las herramientas MCP de lectura ordinarias siguen en el catálogo no cubierto an
 
 En **v2.1** las [vistas](../concepts/mcp.md#views) de MCP se incorporan al nivel de vista previa: el recurso
 `ui://devicechain/telemetry-chart`, su enlace desde `aggregate_measurements` y los campos de resultado
-`window`, `units` y `unitsUnavailable` de esa herramienta; y la herramienta `get_device_status`. Promoción: la regla predeterminada de dos versiones menores.
+`window`, `units` y `unitsUnavailable` de esa herramienta; y la herramienta `get_device_status` con su
+recurso `ui://devicechain/device-status`. Promoción: la regla predeterminada de dos versiones menores.
 
 La revisión de automatizaciones: `automationReviewPolicy`, `automationReviewBreakGlass`,
 `automationReview`, `automationReviews`, `setAutomationReviewPolicy`,

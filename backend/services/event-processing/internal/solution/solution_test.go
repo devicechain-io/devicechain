@@ -4,11 +4,14 @@
 package solution
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/solutionwire"
 	"github.com/stretchr/testify/require"
@@ -25,6 +28,91 @@ func metricJSON(key, dataType, unit string) string {
 func alarmJSON(key, metric, op string, threshold float64, seconds int) string {
 	return fmt.Sprintf(`{"key":%q,"name":%q,"metric":%q,"op":%q,"threshold":%v,"forSeconds":%d,"severity":"major"}`,
 		key, key, metric, op, threshold, seconds)
+}
+
+// The design's request fixtures: the value on each side of the limit, judged by the engine.
+func TestChecksOnBothSidesOfTheLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, metric, alarm string
+		quiet, raises       float64
+	}{
+		{"cold room", metricJSON("temperature", "DOUBLE", "°C"), alarmJSON("warm", "temperature", "gt", 5, 0), 5, 5.1},
+		{"freezer", metricJSON("temperature", "DOUBLE", "°C"), alarmJSON("warm", "temperature", "ge", -9.9, 0), -10, -9.9},
+		{"pump", metricJSON("pressure", "DOUBLE", "bar"), alarmJSON("high", "pressure", "gt", 8, 30), 8, 8.1},
+		{"tank", metricJSON("level", "INT", "%"), alarmJSON("low", "level", "lt", 20, 0), 20, 19},
+		{"motor", metricJSON("vibration", "DOUBLE", "mm/s"), alarmJSON("shaking", "vibration", "gt", 4, 0), 4, 4.1},
+		{"leak", metricJSON("leak", "BOOLEAN", ""), alarmJSON("leak", "leak", "eq", 1, 0), 0, 1},
+		{"zero", metricJSON("flow", "DOUBLE", "l/s"), alarmJSON("stopped", "flow", "le", 0, 0), 0.1, 0},
+		{"tiny", metricJSON("leakage", "DOUBLE", "mA"), alarmJSON("high", "leakage", "gt", 0.002, 0), 0.002, 0.0022},
+		{"huge", metricJSON("count", "DOUBLE", ""), alarmJSON("high", "count", "gt", 1e11, 0), 1e11, 1.0001e11},
+	} {
+		for _, lateness := range []time.Duration{0, 5 * time.Second} {
+			t.Run(fmt.Sprintf("%s/%s", tc.name, lateness), func(t *testing.T) {
+				c, diags := Compile(recipe(tc.metric, tc.alarm))
+				require.Empty(t, diags)
+				checks, err := c.RunChecks(context.Background(), "acme", lateness)
+				require.NoError(t, err)
+				values := map[string]float64{}
+				for _, ch := range checks {
+					require.True(t, ch.Passed, "%+v", ch)
+					values[ch.Expect] = ch.Value
+				}
+				require.Equal(t, tc.quiet, values[ExpectQuiet])
+				require.Equal(t, tc.raises, values[ExpectRaises])
+				_, waits := values[ExpectWaits]
+				require.Equal(t, strings.Contains(tc.alarm, `"forSeconds":30`), waits)
+			})
+		}
+	}
+}
+
+// The Console's templates, as its own test writes them: each compiles and passes its checks.
+func TestConsoleTemplatesCompile(t *testing.T) {
+	data, err := os.ReadFile("testdata/templates.json")
+	require.NoError(t, err)
+	var recipes []json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &recipes))
+	require.Len(t, recipes, 3)
+	for _, r := range recipes {
+		c, diags := Compile(string(r))
+		require.Empty(t, diags)
+		checks, err := c.RunChecks(context.Background(), "acme", 5*time.Second)
+		require.NoError(t, err)
+		for _, ch := range checks {
+			require.True(t, ch.Passed, "%+v", ch)
+		}
+	}
+}
+
+// The checks are worth nothing unless a wrong rule fails them.
+func TestChecksFailForAWrongRule(t *testing.T) {
+	for name, tc := range map[string]struct {
+		limit   float64
+		seconds int
+		want    []string
+	}{
+		"limit too low":  {4, 30, []string{ExpectQuiet, ExpectClears}},
+		"limit too high": {6, 30, []string{ExpectRaises, ExpectClears}},
+		"too soon":       {5, 10, []string{ExpectWaits, ExpectRaises}},
+		"too late":       {5, 40, []string{ExpectRaises, ExpectClears}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, diags := Compile(recipe(metricJSON("t", "DOUBLE", ""), alarmJSON("a", "t", "gt", 5, 30)))
+			require.Empty(t, diags)
+			wrong := c.Recipe.Alarms[0]
+			wrong.Threshold, wrong.ForSeconds = &tc.limit, tc.seconds
+			c.rules[0] = wrong.rule()
+			checks, err := c.RunChecks(context.Background(), "acme", time.Second)
+			require.NoError(t, err)
+			failed := []string{}
+			for _, ch := range checks {
+				if !ch.Passed {
+					failed = append(failed, ch.Expect)
+				}
+			}
+			require.ElementsMatch(t, tc.want, failed)
+		})
+	}
 }
 
 func TestCompileBuildsWhatDeviceManagementReads(t *testing.T) {

@@ -21,7 +21,7 @@ func depsOf(t *testing.T, tags string) []string {
 	if tags != "" {
 		args = append(args, "-tags", tags)
 	}
-	args = append(args, "./cmd/...")
+	args = append(args, "./cmd/...", "./slotupdate")
 	out, err := exec.Command("go", args...).CombinedOutput()
 	require.NoError(t, err, string(out))
 	return strings.Fields(string(out))
