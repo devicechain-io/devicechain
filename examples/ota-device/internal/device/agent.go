@@ -384,7 +384,7 @@ func (a *Agent) OnConnect(ctx context.Context) error {
 	}); err != nil {
 		return fmt.Errorf("inventory: %w", err)
 	}
-	if err := a.sendFrame(wire.Sync{V: wire.Version, Kind: wire.KindSync, BootID: a.cfg.BootID}); err != nil {
+	if err := a.sendFrame(a.connectSyncLocked()); err != nil {
 		return fmt.Errorf("sync: %w", err)
 	}
 
@@ -797,12 +797,34 @@ func (a *Agent) askToInstallLocked() {
 	if now.Before(a.at.Window.Opens) || now.Before(a.nextAsk) {
 		return
 	}
-	a.askCount++
-	a.askID, a.askedAt = fmt.Sprintf("%s-%d", a.cfg.BootID, a.askCount), now
-	if err := a.sendFrame(wire.Sync{V: wire.Version, Kind: wire.KindSync, BootID: a.cfg.BootID, SyncID: a.askID}); err != nil {
+	if err := a.sendFrame(a.questionLocked(now)); err != nil {
 		a.cfg.Log("sync: %v", err)
 	}
+}
+
+// questionLocked is a sync with a new id, and sets when the next one is due.
+func (a *Agent) questionLocked(now time.Time) wire.Sync {
+	a.askCount++
+	a.askID, a.askedAt = fmt.Sprintf("%s-%d", a.cfg.BootID, a.askCount), now
 	a.scheduleAskLocked()
+	return wire.Sync{V: wire.Version, Kind: wire.KindSync, BootID: a.cfg.BootID, SyncID: a.askID}
+}
+
+// connectSyncLocked is the sync of a (re)connect. The platform answers one sync in five seconds, so if a
+// verified image waits and its window is open, this sync asks whether it may be installed: a question
+// sent right behind a plain sync would be dropped. For the same reason a question just sent is repeated
+// under its own id, because the platform answers only the first of the two.
+func (a *Agent) connectSyncLocked() wire.Sync {
+	at, now := a.at, a.cfg.Now()
+	s := wire.Sync{V: wire.Version, Kind: wire.KindSync, BootID: a.cfg.BootID}
+	if at == nil || at.Stage != wire.StageVerified || at.Window == nil || now.Before(at.Window.Opens) {
+		return s
+	}
+	if a.askID != "" && !a.askedAt.Before(at.Window.Opens) && now.Sub(a.askedAt) < 5*time.Second {
+		s.SyncID = a.askID
+		return s
+	}
+	return a.questionLocked(now)
 }
 
 func (a *Agent) progress(at *attempt, gen uint64, held int64) {

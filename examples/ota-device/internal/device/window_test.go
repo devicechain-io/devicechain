@@ -114,6 +114,51 @@ func TestAnUnansweredDeviceAsksAgain(t *testing.T) {
 	require.False(t, e.didReboot())
 }
 
+// The platform answers one sync in five seconds, so the sync of a reconnect must itself be the question:
+// one sent right behind it is dropped, and the next is due after a one-minute window has closed.
+func TestAReconnectInTheOpenWindowAsksToInstall(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		e, asg, next, set := waiting(t)
+		if restart {
+			e.agent = e.newAgent("a", "1.0.0", "boot-2")
+		}
+		open := scheduled(asg, next, time.Minute)
+		set(next.Add(-time.Second))
+		n := len(e.asked())
+		require.NoError(t, e.agent.OnConnect(context.Background()))
+		require.Len(t, e.asked(), n, "no question before the window opens")
+
+		set(next.Add(10 * time.Second))
+		from := len(e.rec.all())
+		require.NoError(t, e.agent.OnConnect(context.Background()))
+		var first *wire.Sync
+		for _, f := range e.rec.all()[from:] {
+			var s wire.Sync
+			require.NoError(t, json.Unmarshal(f, &s))
+			if s.Kind == wire.KindSync && first == nil {
+				first = &s
+			}
+		}
+		require.NotNil(t, first)
+		open.SyncID = first.SyncID // the platform answers the first sync and drops what follows within 5 s
+		e.deliver(open)
+		require.True(t, e.didReboot(), "restart %v", restart)
+	}
+}
+
+// A connection that drops right after the question: the platform answers the question and drops the
+// reconnect's sync, so that sync must not make the answer an old one.
+func TestAReconnectRightAfterTheQuestionKeepsIt(t *testing.T) {
+	e, asg, next, set := waiting(t)
+	set(next)
+	e.agent.Tick(context.Background())
+	answer := e.permit(scheduled(asg, next, time.Minute))
+	set(next.Add(2 * time.Second))
+	require.NoError(t, e.agent.OnConnect(context.Background()))
+	e.deliver(answer)
+	require.True(t, e.didReboot())
+}
+
 // Two platform replicas may both send an offer. It is the same assignment, so it is one download and one
 // install.
 func TestTheSameOfferTwiceIsOneInstall(t *testing.T) {

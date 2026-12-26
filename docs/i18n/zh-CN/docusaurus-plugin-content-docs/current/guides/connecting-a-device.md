@@ -585,6 +585,7 @@ openssl pkeyutl -sign -rawin -inkey k.pem -in digest | base64 | tr -d '\n'
 2. 只在 `opensAt` 到 `closesAt` 之间开始安装，并且只依据您在该窗口内所提问题的答复。镜像校验完成且窗口已打开时，发送一个带有未曾用过的 `syncId` 的 `sync`：`{"v":1,"kind":"sync","config":{"haveRevision":3},"syncId":"boot-7-1"}`（最多 128 个字母、数字、`-` 和 `_`，以字母或数字开头）。重复您**最近一次** `syncId` 的分配即允许安装。`update.cancel` 表示更新在此期间已被取消。
    - 其他任何分配只告知时间，不允许安装，即使它在窗口打开期间到达：没有 `syncId` 的、带有较早 `syncId` 的，或对您在 `opensAt` 之前所发 `sync` 的答复。它可能在更新被取消之前就已在途中。
    - 每隔几分钟重复提问，每次使用新的 `syncId`，直到得到答复。离线期间请继续等待。
+   - 如果重新连接时镜像已校验且窗口已打开，请把 `syncId` 放在连接时发送的 `sync` 中：平台会忽略五秒内的第二个 `sync`。
    - 同一分配可能到达多次。只要 `assignmentId` 相同，就是同一次更新。
 3. 在第一个无法撤销的步骤之前，再次检查时钟。
 4. `closesAt` 过后，对 `sync` 的答复会带有下一个窗口的时间。
