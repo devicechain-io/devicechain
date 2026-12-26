@@ -1355,7 +1355,7 @@ cmd_up() {
     say "installing the cluster at the PUBLISHED $baseline with its own dcctl"
     "$base_dcctl" install local --yes --cluster "$cluster" --no-monitoring --version "$baseline" 2>&1 | redact
     say "bootstrapping $instance at $baseline (default profile)"
-    baseline_local_dcctl "$base_dcctl" "$baseline" bootstrap "$instance" --yes --no-escrow --cluster "$cluster" --host "$host" 2>&1 | redact
+    baseline_local_dcctl "$base_dcctl" "$baseline" bootstrap "$instance" --yes --no-escrow --values "$(winpath "$repo_root/hack/lib/rig-small-node-values.yaml")" --cluster "$cluster" --host "$host" 2>&1 | redact
   fi
   seed
   say "UP COMPLETE: run '${release:+DC_SHARELINK_RIG_RELEASE=$release }hack/sharelink-rig.sh run'"
@@ -2051,7 +2051,7 @@ s_roll() {
   if [[ "$baseline" == v1.18.* ]]; then
     printf '  user-management:\n    unscopedClientCredentials: enforce\n' >>"$state_dir/sharing.yaml"
   fi
-  baseline_local_dcctl "$base_dcctl" "$baseline" upgrade "$instance" --yes --values "$(winpath "$state_dir/sharing.yaml")" 2>&1 | redact
+  baseline_local_dcctl "$base_dcctl" "$baseline" upgrade "$instance" --yes --values "$(winpath "$repo_root/hack/lib/rig-small-node-values.yaml")" --values "$(winpath "$state_dir/sharing.yaml")" 2>&1 | redact
   if [[ "$baseline" == v1.18.* ]]; then
     k -n "$namespace" rollout status deployment/user-management --timeout=240s
     k -n "$namespace" get pods -l devicechain.io/functional-area=user-management -o json |

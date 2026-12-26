@@ -16,9 +16,8 @@ import "strings"
 // human holds at that moment. That keeps "an agent can do no more than the person it acts for"
 // structural, the same way the read ceilings keep OAuth reads structural.
 //
-// Nothing accepts a proposal authority yet: the proposal mutations and their gate arrive with the
-// first action (S3). Until then a token carrying one can do exactly what its read authorities
-// allow, and every existing mutation refuses it because it holds no raw write.
+// A token carrying one can do exactly what its read authorities allow, plus call the proposal
+// mutation that accepts it; every other mutation refuses it because it holds no raw write.
 const (
 	// AlarmPropose asks for an alarm acknowledge or clear. Derived from alarm:write.
 	AlarmPropose Authority = "alarm:propose"
@@ -34,6 +33,12 @@ const (
 	// operator-level authority: a viewer cannot write tenant-visible text today, and letting a
 	// viewer's agent do it would open a stored-injection channel.
 	AnnotationPropose Authority = "annotation:propose"
+	// BulkChangePropose asks for one bulk change. Derived from fleet:operate held together with
+	// device:write, the two rights a person needs to start one (proposalAlsoNeeds).
+	BulkChangePropose Authority = "bulkchange:propose"
+	// IntentPropose asks for a new intent, published to SHADOW when people approve it. Derived
+	// from intent:write held together with device:read, as publishing one needs.
+	IntentPropose Authority = "intent:propose"
 )
 
 // proposalSources maps each proposal authority to the write authority a subject must hold for it
@@ -44,10 +49,20 @@ var proposalSources = map[Authority]Authority{
 	RulePropose:       DeviceWrite,
 	RolloutPropose:    ArtifactWrite,
 	AnnotationPropose: AlarmWrite,
+	BulkChangePropose: FleetOperate,
+	IntentPropose:     IntentWrite,
+}
+
+// proposalAlsoNeeds lists what a subject must hold BESIDE the source write for an authority to be
+// derived, where the effect itself needs more than one: an agent must never be able to ask for
+// something the person it acts for could not do.
+var proposalAlsoNeeds = map[Authority][]Authority{
+	BulkChangePropose: {DeviceWrite},
+	IntentPropose:     {DeviceRead},
 }
 
 // unscopedOnlyProposals are derived only for a grant with no scope anchors (see RulePropose).
-var unscopedOnlyProposals = map[Authority]bool{RulePropose: true}
+var unscopedOnlyProposals = map[Authority]bool{RulePropose: true, BulkChangePropose: true, IntentPropose: true}
 
 // IsProposalAuthority reports whether a names a proposal authority this build defines.
 func IsProposalAuthority(a string) bool {
@@ -67,7 +82,7 @@ func ProposalSource(p Authority) (Authority, bool) {
 
 // DeriveProposalAuthorities returns the proposal authorities a subject's grant may carry under a
 // ceiling: for each proposal authority P in ceiling, P is emitted only if held contains P's source
-// write authority W, or the super-authority "*". Holding "*" counts as holding W, but "*" itself is
+// write authority W and everything P also needs (proposalAlsoNeeds), or the super-authority "*". Holding "*" counts as holding W, but "*" itself is
 // never copied into the result, and nor is W: the result holds proposal authorities and nothing else.
 //
 // scoped is whether the grant carries scope anchors (a customer or group membership). A scoped
@@ -94,7 +109,12 @@ func DeriveProposalAuthorities(held, ceiling []string, scoped bool) []string {
 		if scoped && unscopedOnlyProposals[Authority(p)] {
 			continue
 		}
-		if _, holds := heldSet[string(src)]; holds || hasAll {
+		holds := true
+		for _, need := range append([]Authority{src}, proposalAlsoNeeds[Authority(p)]...) {
+			_, has := heldSet[string(need)]
+			holds = holds && has
+		}
+		if holds || hasAll {
 			out = append(out, p)
 			seen[p] = true
 		}
