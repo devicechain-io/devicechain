@@ -203,6 +203,30 @@ func TestFleetPGUnknownOutcomeIsClosedByAPerson(t *testing.T) {
 	require.Equal(t, 1, f.kube.creates)
 }
 
+// A run that failed half-way may leave the instance not ready. Asking for the change again is then
+// the way to repair it, so the instance's readiness stands in the way only without such a run.
+func TestFleetPGChangeAfterAFailedRun(t *testing.T) {
+	f := newOperationFixture(t)
+	ctx := t.Context()
+	require.NoError(t, f.delivery.Run(ctx))
+	op := f.approved(t)
+	require.NoError(t, f.delivery.Run(ctx))
+	require.NoError(t, f.db.Exec(`UPDATE provider_instances SET status = jsonb_set(status::jsonb, '{conditions}', '[]')`).Error)
+	problems := func() []Problem {
+		var out Preflight
+		require.NoError(t, json.Unmarshal(previewRequest(t, f.h, http.MethodGet, f.base+"/preflight?action=Upgrade&release=v1.17.0", nil, http.StatusOK), &out))
+		return out.Problems
+	}
+	require.Equal(t, []Problem{{Code: "InstanceNotReady"}, {Code: "OperationActive"}}, problems())
+	f.kube.object.Status = api.InstanceOperationStatus{Phase: api.OperationFailed, Reason: "Interrupted",
+		ObservedGeneration: 1, ExecutorProtocolVersion: api.ExecutorProtocolVersion}
+	require.NoError(t, f.delivery.Run(ctx))
+	require.Equal(t, "FAILED", f.do(t, http.MethodGet, "/operations/"+op.ID, nil, http.StatusOK).State)
+	require.Empty(t, problems())
+	require.NoError(t, f.db.Exec("UPDATE provider_instance_operation_deliveries SET phase = 'Refused'").Error)
+	require.Equal(t, []Problem{{Code: "InstanceNotReady"}}, problems(), "a refused change touched nothing")
+}
+
 // inFlightBeside copies op as another instance's change, which has no dispatch to advance.
 func (f operationFixture) inFlightBeside(t *testing.T, op, id string) {
 	t.Helper()

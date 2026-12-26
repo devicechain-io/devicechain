@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	dcv1 "github.com/devicechain-io/dc-k8s/api/v1"
 	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
 
 	"github.com/devicechain-io/dc-fleet/opjournal"
@@ -32,6 +33,8 @@ func TestPreflight(t *testing.T) {
 		facts   clusterFacts
 		active  bool
 		change  changeRequest
+		// unfinished: the last run failed after it had started
+		unfinished bool
 	}
 	for _, tc := range []struct {
 		name string
@@ -41,6 +44,24 @@ func TestPreflight(t *testing.T) {
 		{"upgrade", func(*input) {}, ""},
 		{"area change", func(i *input) {
 			i.change = disable
+			i.facts.enrollment.Spec.ApprovedReleases[0].Release = "v1.14.0"
+		}, ""},
+		{"disable again what an interrupted run left behind", func(i *input) {
+			i.change = disable
+			i.record.Spec.ExtraFunctionalAreas = nil
+			i.record.Status.Areas = []dcv1.AreaStatus{{Name: "automation", Present: new(true), Enabled: new(false)}}
+			i.facts.enrollment.Spec.ApprovedReleases[0].Release = "v1.14.0"
+		}, ""},
+		{"disable an area that is off", func(i *input) {
+			i.change = disable
+			i.record.Spec.ExtraFunctionalAreas = nil
+			i.record.Status.Areas = []dcv1.AreaStatus{{Name: "automation", Present: new(false), Enabled: new(false)}}
+			i.facts.enrollment.Spec.ApprovedReleases[0].Release = "v1.14.0"
+		}, "AreaNotAvailable"},
+		{"enable again what an interrupted run did not deploy", func(i *input) {
+			i.change = enable("mcp")
+			i.record.Spec.ExtraFunctionalAreas = []string{"mcp"}
+			i.record.Status.Areas = []dcv1.AreaStatus{{Name: "mcp", Present: new(false), Enabled: new(true)}}
 			i.facts.enrollment.Spec.ApprovedReleases[0].Release = "v1.14.0"
 		}, ""},
 		{"enable an area", func(i *input) {
@@ -64,6 +85,7 @@ func TestPreflight(t *testing.T) {
 		{"not observed", func(i *input) { i.record.ObservedAt = i.record.ObservedAt.Add(-time.Hour) }, "StaleObservation"},
 		{"never observed", func(i *input) { i.facts.enrollment = nil }, "StaleObservation"},
 		{"not ready", func(i *input) { i.record.Status.Conditions = nil }, "InstanceNotReady"},
+		{"not ready after a run that failed", func(i *input) { i.record.Status.Conditions, i.unfinished = nil, true }, ""},
 		{"delivery never ran", func(i *input) { i.facts.delivered = nil }, "DeliveryOff"},
 		{"delivery stopped", func(i *input) { at := i.facts.delivered.Add(-time.Hour); i.facts.delivered = &at }, "DeliveryOff"},
 		{"busy", func(i *input) { i.active = true }, "OperationActive"},
@@ -80,10 +102,10 @@ func TestPreflight(t *testing.T) {
 			f.enrollment.Status.Capability.ExecutableActions = []api.OperationAction{api.ActionUpgrade, api.ActionAreaChange}
 			f.target.Adopted = true
 			f.target.Spec.ExtraFunctionalAreas = []string{"automation"}
-			in := input{f.target, Management{State: ManagementActive}, clusterFacts{f.enrollment, &now}, false, upgrade}
+			in := input{f.target, Management{State: ManagementActive}, clusterFacts{f.enrollment, &now}, false, upgrade, false}
 			tc.edit(&in)
 			o := &operations{maxAge: time.Minute, now: func() time.Time { return now }}
-			got, body := o.check(in.record, in.managed, in.facts, in.active, in.change)
+			got, body := o.check(in.record, in.managed, in.facts, in.active, in.unfinished, in.change)
 			var codes []string
 			for _, p := range got.Problems {
 				codes = append(codes, p.Code)
