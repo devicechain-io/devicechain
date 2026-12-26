@@ -912,6 +912,12 @@ func (m *Manager) ListTenantTokens(ctx context.Context) ([]string, error) {
 	return tokens, nil
 }
 
+// TenantAdmissions pages through every tenant's token and creation time, for a service that
+// reports on all of them.
+func (m *Manager) TenantAdmissions(ctx context.Context, after string) ([]iam.Tenant, *string, error) {
+	return m.iam.TenantAdmissions(ctx, after)
+}
+
 // SetTenantLogo writes ONLY the caller's own branding_logo column and returns its
 // PREVIOUS value, so the caller can garbage-collect an orphaned object-store blob
 // when the reference changes (ADR-058). Unlike SetTenantBranding it does not touch

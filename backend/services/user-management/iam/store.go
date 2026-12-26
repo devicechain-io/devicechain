@@ -150,6 +150,24 @@ func (s *Store) ListTenants(ctx context.Context) ([]Tenant, error) {
 	return tenants, err
 }
 
+// DefaultOrder implements rdb.Sortable. The token is unique.
+func (Tenant) DefaultOrder() string { return "iam_tenants.token" }
+
+// TenantAdmissions returns one page of every tenant's token and creation time, in token order,
+// and the cursor of the next page if there is one. Like LiveTenantChoices it reads no more of the
+// row than that. The table has no tenant column, so the caller's context reads all of it.
+func (s *Store) TenantAdmissions(ctx context.Context, after string) ([]Tenant, *string, error) {
+	tenants, page, next, err := rdb.FindKeysetPage(ctx, s.db, &Tenant{},
+		func(db *gorm.DB) *gorm.DB { return db.Select("iam_tenants.token", "iam_tenants.created_at") },
+		rdb.KeysetPage{After: after, Feed: "tenant-admissions", PageSize: rdb.MaxPageSize},
+		func(tenant Tenant) string { return tenant.Token },
+		func(db *gorm.DB, token string) *gorm.DB { return db.Where("iam_tenants.token > ?", token) })
+	if err != nil || !*page.HasMore {
+		next = nil
+	}
+	return tenants, next, err
+}
+
 // LiveTenantChoices returns at most limit enabled, active tenants ordered by token, with
 // only the token, name and live state read: a tenant chooser needs nothing else, and a full row carries
 // the tier, config and an inline branding logo that thousands of tenants would turn into
