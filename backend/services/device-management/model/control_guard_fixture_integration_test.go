@@ -227,6 +227,7 @@ func TestClaimsV20DMOwnerTLS(t *testing.T) {
 	api, ctx, tenant, sys, _ := routeExclusionPG(t)
 	forceClaimsWriter(t, tenant)
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
+	closeJournalAtCleanup(t, api.ControlJournal)
 	op := ownerFixture(ctx, 18, 4, control.ModeEnforce)
 	api.OwnerTransport = ownerqual.WireOwner(t, &op, releasingOwner{api})
 	api.PlacementMirror = api.OwnerTransport.Mirror

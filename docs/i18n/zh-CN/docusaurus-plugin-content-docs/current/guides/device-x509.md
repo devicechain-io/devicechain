@@ -219,9 +219,48 @@ mutation EnableCertificateRenewal($token: String!) {
 
 如果私钥泄露，请撤销续期历史中使用该密钥的最早证书。同一续期链中共享该密钥的所有固定凭据都会被撤销，包括已使用的替换凭据。请使用新密钥签发证书并手动固定。
 
-若要更换密钥或信任锚，或信任锚启用了 OCSP，请[手动固定证书](#pinned)。每台设备最多可以持有三个固定证书。滚动升级期间，v1.11 Pod 可以使用已固定的证书，但会拒绝尚未固定的替换证书。
+若要同时更换密钥，请参见[使用新密钥续期](#renewal-new-key)。若要更换信任锚，或信任锚启用了 OCSP，请[手动固定证书](#pinned)。每台设备最多可以持有三个固定证书。滚动升级期间，v1.11 Pod 可以使用已固定的证书，但会拒绝尚未固定的替换证书。
 
 使用 GraphQL 的 `deviceCredentials` 和 `deviceCertificateRenewals` 或运行 `dcctl device credentials DEVICE_TOKEN` 查看凭据和续期历史。这些查询要求 `device:write` 权限。
+
+### 使用新密钥续期 {#renewal-new-key}
+
+:::note 状态
+预览。
+:::
+
+续期也可以让设备改用新的私钥，这样密钥就不必与设备同寿命。在配置文件中打开**允许续期时更换设备密钥**，或在变更操作的 `input` 中传入 `allowKeyChange: true`。该设置默认关闭，并且必须同时启用就地续期。
+
+仅有证书颁发机构的签发还不够：持有设备**当前**密钥的一方必须为新证书签名。设备在一次连接中完成：
+
+1. 生成新密钥，让 CA 在同一信任锚下签发通用名称相同、到期时间更晚的证书。
+2. 用**当前**私钥对下面的声明签名。
+3. 使用**新**证书和新密钥、相同的客户端 ID 和用户名通过 MQTT 连接，并把签名作为密码。
+
+```bash
+fingerprint() { openssl x509 -in "$1" -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1; }
+
+# 共五行，末尾没有换行：固定的首行、租户、通用名称，
+# 以及当前证书和新证书的 SHA-256。
+printf 'devicechain x509 key change v1\n%s\n%s\n%s\n%s' \
+  "acme" "SN-000123" "$(fingerprint device.crt)" "$(fingerprint device-new.crt)" > statement.txt
+
+# 使用当前密钥签名。Ed25519 密钥请使用：openssl pkeyutl -sign -rawin -inkey device.key -in statement.txt
+signature=$(openssl dgst -sha256 -sign device.key statement.txt | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+
+mosquitto_pub -h mqtt.example.com -p 8883 --cafile instance-ca.crt \
+  --cert device-new.crt --key device-new.key \
+  -i "devicechain:acme:pv-SN-000123-06e08144e3e8" -u "acme:@x509" -P "dc-key-change-v1.$signature" \
+  -t "devicechain/acme/devices/pv-SN-000123-06e08144e3e8/events" \
+  -m '{"device":"pv-SN-000123-06e08144e3e8","eventType":"Measurement","payload":{"entries":[{"measurements":{"temperature":"21.5"}}]}}'
+```
+
+RSA 密钥使用 SHA-256 和 PKCS #1 v1.5 签名，ECDSA 密钥使用 SHA-256 签名，Ed25519 密钥直接对声明签名。密码为 `dc-key-change-v1.` 加上不带填充的 base64url 签名。之后的连接不需要密码；继续发送该证明的设备不会被拒绝。
+
+- **新密钥首次使用时，旧密钥即失效。** 无论 `retireOnFirstUse` 如何设置，旧证书都会在接纳新证书的同一步骤中移除；设备上持有旧密钥的其他固定凭据会在此之前移除。仍使用旧证书的已打开会话由下一次会话清理结束，约在 30 秒之内，随后的一次清理会再检查一遍。在首次使用之前，设备仍可使用旧证书连接，因此中断的更换可以重试。
+- **被盗的旧密钥无法夺回设备。** 更换之后，只有新密钥才能为下一个密钥签名；即使 CA 又为旧密钥签发了更新的证书，也会被拒绝。
+- **缺少签名或签名错误**会被拒绝，并计为 `jit_certificate_key_change_refused`。不会写入任何数据。
+- **之后撤销旧证书也会停用新证书**，因为持有旧密钥的人也可能发起更换。旧证书本来就已不可用，因此只有在要停用该设备时才撤销它。
 
 ## 从 C# SDK 连接 {#csharp-sdk}
 
