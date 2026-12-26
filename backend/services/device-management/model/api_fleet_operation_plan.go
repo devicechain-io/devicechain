@@ -359,10 +359,8 @@ func (api *Api) PlanFleetOperation(ctx context.Context, req *FleetOperationCreat
 	if err != nil {
 		return nil, err
 	}
-	if n.kind == FleetKindOTAAssign {
-		if err := checkFleetOTAWriter(ctx, ""); err != nil {
-			return nil, err
-		}
+	if err := checkFleetHandoffWriter(ctx, n.kind, ""); err != nil {
+		return nil, err
 	}
 	if err := n.validateNewIntent(req); err != nil {
 		return nil, err
@@ -453,7 +451,7 @@ func buildFleetPlanWithDecisions(n *fleetNormalized, ids map[string]uint, refusa
 				taken[id] = struct{}{}
 				v := id
 				line.TargetId = &v
-				if n.kind == FleetKindOTAAssign {
+				if isFleetHandoffKind(n.kind) {
 					line.TargetIncarnation = deviceIncarnationOf(id)
 					if generation, ok := generations[id]; ok {
 						line.UnitGeneration = &generation
@@ -490,7 +488,7 @@ func buildFleetPlanWithDecisions(n *fleetNormalized, ids map[string]uint, refusa
 func sealFleetPlan(plan *FleetPlan, n *fleetNormalized, digestLines []ledger.PlanLine, overrides ledger.Overrides) error {
 	plan.RequestDigest = n.requestDigest
 	var err error
-	if n.kind == FleetKindOTAAssign {
+	if isFleetHandoffKind(n.kind) {
 		// Bind each incarnation independently of the local primary key. All lines
 		// belong to the single implicit wave (zero). Refusals store no identifiers.
 		tuples := make([][]any, len(digestLines))

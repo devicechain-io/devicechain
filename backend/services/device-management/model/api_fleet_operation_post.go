@@ -259,7 +259,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if line.Posting != FleetPostingPlanned || line.RedactedAt.Valid {
 			return abandon(FleetPostLostRace)
 		}
-		if fleetOTAExplicit(&op) {
+		if fleetHandedOver(&op) {
 			outcome, err := api.reserveFleetOTA(tx, &op, &line)
 			result.Outcome = outcome
 			if err != nil {
@@ -880,7 +880,7 @@ func (api *Api) RecordFleetLineRetry(ctx context.Context, lineID uint, code stri
 	var stamp FleetOperationLine
 	drivable := db.Model(&FleetOperation{}).Scopes(api.fleetExecutableScope).Select("id")
 	predicate := fleetPlannedPredicate
-	if api.OTAHandoff != nil {
+	if len(api.fleetWiredHandoffs()) != 0 {
 		predicate += " OR (" + fleetOTAPendingSQL + ")"
 	}
 	record := db.Model(&stamp).Where("id = ? AND ("+predicate+")", lineID).

@@ -6,7 +6,6 @@ package model
 import (
 	"slices"
 
-	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
@@ -22,8 +21,8 @@ const (
 // fleetOperationAudit scopes journal writes to a single known operation kind.
 // Keep the authority on the audit entry even after the operation is erased.
 func fleetOperationAudit(tx *gorm.DB, kind string) *gorm.DB {
-	if kind == FleetKindOTAAssign {
-		return tx.WithContext(rdb.WithAuditReadAuthority(tx.Statement.Context, auth.ArtifactRead))
+	if k, ok := fleetHandoffKinds[kind]; ok {
+		return tx.WithContext(rdb.WithAuditReadAuthority(tx.Statement.Context, k.read))
 	}
 	return tx
 }
@@ -38,14 +37,15 @@ type FleetKindAvailability struct {
 	Available              bool
 }
 
-// FleetOperationKindAvailability includes planned kinds even while their drivers are dormant.
-func FleetOperationKindAvailability(executable []string, otaAvailable bool) []FleetKindAvailability {
+// FleetOperationKindAvailability includes planned kinds even while their drivers are dormant. handoffs
+// answers for the kinds another service carries out; nil means none is available.
+func FleetOperationKindAvailability(executable []string, handoffs func(kind string) bool) []FleetKindAvailability {
 	out := make([]FleetKindAvailability, 0, len(fleetKnownKinds))
 	for _, kind := range fleetKnownKinds {
 		protocol := fleetRequiredProtocol(kind, fleetTargetKindDeviceList)
 		available := fleetCanDrive(kind, protocol, fleetTargetKindDeviceList) && slices.Contains(executable, kind)
-		if kind == FleetKindOTAAssign {
-			available = otaAvailable
+		if isFleetHandoffKind(kind) {
+			available = handoffs != nil && handoffs(kind)
 		}
 		out = append(out, FleetKindAvailability{kind, int32(protocol), available})
 	}
@@ -78,8 +78,4 @@ func registerFleetMembershipPreview() {
 // RegisterFleetOTA opens new admission after the compatible rollout and peer wiring.
 func RegisterFleetOTA() error {
 	return ledger.Register(fleetKind(FleetKindOTAAssign))
-}
-
-func (api *Api) FleetOTAActive() bool {
-	return api.OTAHandoff != nil && fleetKindExecutable(FleetKindOTAAssign)
 }

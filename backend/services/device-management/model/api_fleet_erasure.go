@@ -133,15 +133,19 @@ func redactFleetDeviceLinesOnTx(tx *gorm.DB, deviceID uint, repair bool, counts 
 		if err != nil {
 			return err
 		}
+		// A reservation handed to another service may have been carried out there with its answer lost, so
+		// it ends uncertain, as an unanswered one does, and never as "not sent".
+		const handedOver = "(posting = 'DISPATCHING' AND ota_source_instance IS NOT NULL)"
+		const uncertain = "(" + handedOver + " OR (posting = 'POSTED' AND (settlement IS NULL OR settlement = 'AMBIGUOUS')))"
 		// Every expression uses the locked row's current state. A resolution or
 		// settlement which committed after the hint read must not be overwritten.
 		changes := map[string]any{
 			"target_key": "", "prior": nil, "posted_value": nil, "claim_verdict": nil, "detail": "", "redacted_at": now,
 			"ota_source_instance": nil, "ota_assignment_token": nil, "ota_attempt_token": nil, "ota_tenant_epoch": nil,
-			"posting":    gorm.Expr("CASE WHEN posting = 'PLANNED' OR (posting = 'DISPATCHING' AND ota_source_instance IS NOT NULL) THEN 'SKIPPED' ELSE posting END"),
-			"code":       gorm.Expr("CASE WHEN posting = 'PLANNED' OR (posting = 'DISPATCHING' AND ota_source_instance IS NOT NULL) OR (posting = 'POSTED' AND (settlement IS NULL OR settlement = 'AMBIGUOUS')) THEN 'TARGET_ERASED' ELSE code END"),
-			"settlement": gorm.Expr("CASE WHEN posting = 'POSTED' AND (settlement IS NULL OR settlement = 'AMBIGUOUS') THEN 'AMBIGUOUS' ELSE settlement END"),
-			"settled_at": gorm.Expr("CASE WHEN posting = 'POSTED' AND (settlement IS NULL OR settlement = 'AMBIGUOUS') THEN ? ELSE settled_at END", now),
+			"posting":    gorm.Expr("CASE WHEN posting = 'PLANNED' THEN 'SKIPPED' WHEN " + handedOver + " THEN 'POSTED' ELSE posting END"),
+			"code":       gorm.Expr("CASE WHEN posting = 'PLANNED' OR " + uncertain + " THEN 'TARGET_ERASED' ELSE code END"),
+			"settlement": gorm.Expr("CASE WHEN " + uncertain + " THEN 'AMBIGUOUS' ELSE settlement END"),
+			"settled_at": gorm.Expr("CASE WHEN "+uncertain+" THEN ? ELSE settled_at END", now),
 		}
 		var updated []FleetOperationLine
 		update := tx.Model(&updated).Clauses(clause.Returning{Columns: []clause.Column{
