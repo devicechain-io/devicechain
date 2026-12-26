@@ -285,7 +285,7 @@ func (d *Drafter) Draft(ctx context.Context, tenant string, req Request) (Result
 // id is forced to a placeholder before Compile (Compile requires a non-empty id + name; the real
 // token is assigned at save) and blanked from the returned definition.
 func compileCandidate(candidate string, limits rules.Limits) (definition string, cost int32, warnings []Diagnostic, err error) {
-	rule, err := rules.Decode([]byte(extractJSON(candidate)))
+	rule, err := rules.Decode([]byte(ExtractJSON(candidate)))
 	if err != nil {
 		return "", 0, nil, err
 	}
@@ -316,11 +316,11 @@ func diagnosticsFrom(err error) []Diagnostic {
 	return []Diagnostic{{Message: err.Error()}}
 }
 
-// extractJSON strips a Markdown code fence the model may wrap its output in, even though the
+// ExtractJSON strips a Markdown code fence the model may wrap its output in, even though the
 // prompt forbids one — rules.Decode rejects trailing bytes and unknown fields, so a stray fence
 // would otherwise fail an otherwise-valid rule. It removes a leading ``` (optionally ```json)
 // and a trailing ```; a bare JSON object passes through unchanged.
-func extractJSON(s string) string {
+func ExtractJSON(s string) string {
 	s = strings.TrimSpace(s)
 	if rest, ok := strings.CutPrefix(s, "```"); ok {
 		rest = strings.TrimPrefix(rest, "json")
