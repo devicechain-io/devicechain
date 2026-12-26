@@ -102,7 +102,7 @@ func draftResolution(in *[]previewMetricInput) (*dmmodel.ProfileResolution, []gr
 // the readings, as live detection does: the draft's when there is one, else the published version's.
 // It is nil when there are none.
 func (r *SchemaResolver) windowedRule(ctx context.Context, tenant, version string, draft *dmmodel.ProfileResolution) (*runtime.ScopedRule, error) {
-	var entry *dmmodel.PublishedDetectionRule
+	var entry *dmcontract.PublishedDetectionRule
 	if draft != nil {
 		var err error
 		if entry, err = draft.WindowedRule(); err != nil {
@@ -114,13 +114,13 @@ func (r *SchemaResolver) windowedRule(ctx context.Context, tenant, version strin
 			return nil, err
 		}
 		if found {
-			entry = &dmmodel.PublishedDetectionRule{Token: row.RuleToken, Definition: row.Definition}
+			entry = &dmcontract.PublishedDetectionRule{Token: row.RuleToken, Definition: row.Definition}
 		}
 	}
 	if entry == nil {
 		return nil, nil
 	}
-	scoped, failed := runtime.CompilePublishedRules(tenant, version, []dmmodel.PublishedDetectionRule{*entry})
+	scoped, failed := runtime.CompilePublishedRules(tenant, version, []dmcontract.PublishedDetectionRule{*entry})
 	if failed > 0 {
 		return nil, fmt.Errorf("the calculated metrics that use a time function do not compile")
 	}

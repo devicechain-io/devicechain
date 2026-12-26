@@ -890,6 +890,7 @@ var claimsSinks = map[claimsSinkSite][2]int{
 	{claimsMSG + "ordered.go", "orderedWriter.settle", "nats.PublishMsgAsync"}:                                                 {1, 0},
 	{claimsMSG + "projection_bucket_fence.go", "purgeProjectionBucket", "nats.Publish"}:                                        {1, 0},
 	{claimsMSG + "projection_purge.go", "saveProjectionProof", "nats.Publish"}:                                                 {1, 0},
+	{claimsMSG + "publish_denied.go", "NatsManager.PublishDenied", "nats.PublishMsg"}:                                          {1, 0}, // refused by the stream: asks for the right only
 	{claimsMSG + "recorder.go", "maxDeliveryHandler.enqueue", "nats.Publish"}:                                                  {1, 0},
 	{claimsMSG + "sequence_reader.go", "directGetBatch", "nats.PublishRequest"}:                                                {1, 0},
 	{claimsMSG + "tenant_purge_detect.go", "PurgeTenantDetect", "nats.PublishRequest"}:                                         {1, 0},
