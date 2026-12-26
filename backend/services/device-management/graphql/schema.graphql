@@ -9503,6 +9503,8 @@ type Mutation {
         digest: String!
         """(Preview: may change in a minor release.) How many approvals the person was shown. When this approval would carry the proposal out and that number did not say so, it is refused with CONCURRENT_APPROVAL: reload the proposal and ask the person again. Omitted, it counts as 0 for a bulk change and is not checked for an alarm action."""
         approvalsSeen: Int
+        """(Preview: may change in a minor release.) How many approvals the person was told are needed. Given, both numbers must be the ones that hold when the approval is decided, or it is refused with CONCURRENT_APPROVAL."""
+        requiredSeen: Int
     ): AgentProposal!
     """
     (Preview: may change in a minor release.) A person rejects an agent proposal that is still

@@ -85,13 +85,19 @@ type Approver struct {
 	Claims  *auth.Claims
 	// ApprovalsSeen is how many approvals the review page showed; nil when the caller did not say.
 	ApprovalsSeen *int
+	// RequiredSeen is how many approvals the page said are needed; nil when the caller did not say.
+	RequiredSeen *int
 }
 
-// Shown is a, whose review page showed seen approvals; nil when the caller did not say.
-func (a Approver) Shown(seen *int32) Approver {
+// Shown is a, whose review page showed seen approvals of required; nil when the caller did not say.
+func (a Approver) Shown(seen, required *int32) Approver {
 	if seen != nil {
 		n := int(*seen)
 		a.ApprovalsSeen = &n
+	}
+	if required != nil {
+		n := int(*required)
+		a.RequiredSeen = &n
 	}
 	return a
 }

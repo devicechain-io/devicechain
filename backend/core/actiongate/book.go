@@ -518,18 +518,19 @@ func (b Book[T, P]) approveOnce(ctx context.Context, approver Approver, token, d
 	}
 	next := slices.DeleteFunc(slices.Clone(approvals), func(a Approval) bool { return a.Sub == approver.Principal })
 	next = append(next, Approval{Sub: approver.Principal, Sid: approver.Sid, Amr: approver.Amr, MfaTime: approver.MfaTime, At: now})
-	if Tally(next, dec.ValidApprovers, rec.ProposerSub, dec.RequiredApprovals, dec.AllowSelfConfirm, dec.StepUp, now) >= dec.RequiredApprovals {
-		if !rec.toldFinal(approver.ApprovalsSeen) {
-			// Another approval landed, or the policy asks for fewer, since this person was shown the
-			// proposal. Theirs would carry it out, and the page did not say so.
-			if dec.RequiredApprovals != rec.RequiredApprovals {
-				// The stored number is what a reloaded page shows.
-				if err := RecordApproval(b.DB(ctx), new(T), rec.Token, rec.Revision, approvals, dec.RequiredApprovals, now); err != nil {
-					return nil, landedFirst(err)
-				}
+	final := Tally(next, dec.ValidApprovers, rec.ProposerSub, dec.RequiredApprovals, dec.AllowSelfConfirm, dec.StepUp, now) >= dec.RequiredApprovals
+	if !rec.shown(approver, len(approvals), dec.RequiredApprovals, final) {
+		// Another approval landed, or the policy asks for another number, since this person was shown
+		// the proposal: what they confirmed is not what their approval would now do.
+		if dec.RequiredApprovals != rec.RequiredApprovals {
+			// The stored number is what a reloaded page shows.
+			if err := RecordApproval(b.DB(ctx), new(T), rec.Token, rec.Revision, approvals, dec.RequiredApprovals, now); err != nil {
+				return nil, landedFirst(err)
 			}
-			return nil, ErrConcurrentApproval
 		}
+		return nil, ErrConcurrentApproval
+	}
+	if final {
 		done, err := execute(ctx, p, next, dec.RequiredApprovals, willRetry)
 		return done, landedFirst(err)
 	}
@@ -537,6 +538,15 @@ func (b Book[T, P]) approveOnce(ctx context.Context, approver Approver, token, d
 		return nil, landedFirst(err)
 	}
 	return b.ByToken(ctx, rec.Token, nil)
+}
+
+// shown reports whether a's page showed what holds now. A caller that says how many approvals were
+// needed is held to both numbers; one that does not, only when its approval is final (toldFinal).
+func (r *Record) shown(a Approver, approvals, required int, final bool) bool {
+	if a.RequiredSeen == nil {
+		return !final || r.toldFinal(a.ApprovalsSeen)
+	}
+	return *a.RequiredSeen == required && a.ApprovalsSeen != nil && *a.ApprovalsSeen == approvals
 }
 
 // toldFinal reports whether a page that showed seen approvals told the person that the next one

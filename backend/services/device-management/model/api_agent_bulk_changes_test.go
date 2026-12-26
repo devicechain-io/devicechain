@@ -231,6 +231,30 @@ func TestAnOrdinaryStartReadsNoProposal(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// 🔴 Two people were told that two approvals are needed. The policy drops to one, the first of them is
+// refused and that corrects the stored number: the second, told the same, is refused as well.
+func TestBulkProposalHoldsEveryStalePageToWhatItShowed(t *testing.T) {
+	const raj = "raj@example.invalid"
+	r := newBulkRig(t)
+	r.decider.act.RequiredApprovals, r.decider.exec = 2, execApprove(1, boss, raj)
+	p := r.ask(t, bulkReq("r1", "d1")).Proposal
+	approve := func(who string, seen, required int) (*AgentProposal, error) {
+		a := approver(who, time.Now())
+		a.ApprovalsSeen, a.RequiredSeen = &seen, &required
+		return r.api.ApproveAgentProposal(r.ctx, a, p.Token, p.Digest)
+	}
+	for _, who := range []string{boss, raj} {
+		_, err := approve(who, 0, 2)
+		require.True(t, actiongate.IsCode(err, actiongate.CodeConcurrentApproval), "%s: got %v", who, err)
+		require.Empty(t, r.changes(t))
+	}
+	_, err := approve(raj, 1, 1)
+	require.True(t, actiongate.IsCode(err, actiongate.CodeConcurrentApproval), "a count that never was: %v", err)
+	done, err := approve(raj, 0, 1)
+	require.NoError(t, err)
+	require.Equal(t, string(actiongate.StateExecuted), done.State)
+}
+
 // The digest binds the plan, the name and the limits: a stored row edited after review no longer
 // passes, because the contract it names is not the one the platform plans.
 func TestBulkProposalRefusesAnEditedPayload(t *testing.T) {

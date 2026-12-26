@@ -85,6 +85,7 @@ var numericLabelExemptions = map[string]string{
 	"AgentIntentProposalOutcome.targetCount":        "Size of the proposed group, not a count of configuration state.",
 	"AgentProposal.policyVersion":                   "Agent policy version identifier.",
 	"Mutation.approveAgentProposal(approvalsSeen:)": "How many human approvals the approver was shown.",
+	"Mutation.approveAgentProposal(requiredSeen:)":  "The approval quorum the approver was shown.",
 	"AgentProposal.requiredApprovals":               "Human approval quorum.",
 	"AgentProposal.targetCount":                     "Size of the proposed group, not a count of configuration state.",
 	"AgentProposalSearchCriteria.pageNumber":        "Requested page position.",

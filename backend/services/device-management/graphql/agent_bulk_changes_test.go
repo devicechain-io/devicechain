@@ -58,7 +58,8 @@ func TestBulkProposalDoors(t *testing.T) {
 	args := struct {
 		Token, Digest string
 		ApprovalsSeen *int32
-	}{token, *out.Digest(agent), nil}
+		RequiredSeen  *int32
+	}{token, *out.Digest(agent), nil, nil}
 	for _, one := range []auth.Authority{auth.AlarmWrite, auth.FleetOperate, auth.DeviceWrite} {
 		person.Authorities = []string{string(one)}
 		_, err = r.ApproveAgentProposal(auth.WithClaims(ctx, person), args)
