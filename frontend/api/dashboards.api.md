@@ -688,6 +688,7 @@ export type ChannelBindingPolicy<C extends WidgetChannel, S extends WidgetOption
     presence?: ConstBinding<true>;
     history?: ConstBinding<true>;
     distribution?: ConstBinding<'raw' | 'daily'>;
+    memberHistory?: ConstBinding<true>;
     hostRead?: ConstBinding<true>;
     incidentHistory?: ConstBinding<true>;
 } : C extends 'alarm' ? {
@@ -1002,10 +1003,13 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     onConnectionState(listener: () => void): () => void;
     subscribeWidget(datasource: DatasourceSelector, sink: WidgetStreamSink): () => void;
     subscribeMembers(datasource: DatasourceSelector, sink: MemberSink): () => void;
+    readMembers(datasource: DatasourceSelector): Promise<MemberRoster>;
     private resolveRoster;
     private readonly declared;
     declaredMetrics(deviceType: string): Promise<readonly string[] | null>;
     declaredMetricsForDevice(deviceToken: string): Promise<readonly string[] | null>;
+    private readonly metricNames;
+    metricNamesForDevice(deviceToken: string): Promise<ReadonlyMap<string, string>>;
     private readonly seedLimiter;
     private readonly seedReads;
     readMemberSeeds(deviceTokens: readonly string[], plan: MemberSeedPlan, onSeed: (deviceToken: string, seed: MemberSeed | null, failure?: SeedFailure) => void, cancelled?: () => boolean): Promise<void>;
@@ -1199,7 +1203,12 @@ export interface DeviceResolver {
         members: MemberRef[];
         total: number;
     }>;
+    fleetMembers?(target: FleetTarget): Promise<{
+        members: MemberRef[];
+        total: number;
+    }>;
     declaredMetrics?(deviceType: string): Promise<string[] | null>;
+    metricNames?(deviceType: string): Promise<ReadonlyMap<string, string>>;
     deviceType?(deviceToken: string): Promise<string | null>;
 }
 ```
@@ -2968,6 +2977,7 @@ export declare class SyntheticDataSource implements WidgetDataSource, WidgetActi
     }>;
     bucketMeasurements(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]>;
     private previewMembers;
+    readMembers(datasource: DatasourceSelector): Promise<MemberRoster>;
     subscribeMembers(datasource: DatasourceSelector, sink: MemberSink): () => void;
     subscribePresence(datasource: DatasourceSelector, sink: PresenceSink): () => void;
     readMemberSeeds(deviceTokens: readonly string[], _plan: MemberSeedPlan, onSeed: (deviceToken: string, seed: MemberSeed | null) => void): Promise<void>;
@@ -3298,9 +3308,11 @@ export interface WidgetDataSource {
         subscribe: (listener: () => void) => () => void;
     };
     subscribeMembers?(datasource: DatasourceSelector, sink: MemberSink): () => void;
+    readMembers?(datasource: DatasourceSelector): Promise<MemberRoster>;
     readMemberSeeds?(deviceTokens: readonly string[], plan: MemberSeedPlan, onSeed: (deviceToken: string, seed: MemberSeed | null, failure?: SeedFailure) => void, cancelled?: () => boolean): Promise<void>;
     declaredMetrics?(deviceType: string): Promise<readonly string[] | null>;
     declaredMetricsForDevice?(deviceToken: string): Promise<readonly string[] | null>;
+    metricNamesForDevice?(deviceToken: string): Promise<ReadonlyMap<string, string>>;
     subscribePresence?(datasource: DatasourceSelector, sink: PresenceSink): () => void;
     subscribeDevicePresence?(tokens: readonly string[], sink: Omit<PresenceSink, 'roster'>): () => void;
     readDeviceInfo?(tokens: readonly string[], includeAnchors?: boolean): Promise<DeviceInfo[]>;

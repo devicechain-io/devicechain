@@ -5,6 +5,7 @@ package processor
 
 import (
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -69,4 +70,36 @@ func TestTheRolloutDriverRefusesMissingPassMetrics(t *testing.T) {
 	require.PanicsWithValue(t, "processor.NewRolloutDriver: pass metrics are required", func() {
 		NewRolloutDriver(nil, time.Minute, nil)
 	})
+}
+
+// The rollout loop is stuck in a pass; the offers of open windows go on.
+func TestOffersDoNotWaitForTheRolloutLoop(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	ms := &core.Microservice{InstanceId: "inst", FunctionalArea: "update-management"}
+	ms.UseMetricsRegistry(reg)
+	api := reportsAPI(t, time.Now())
+	require.NoError(t, api.RDB.Database.Migrator().RenameColumn("update_rollouts", "start_at", "gone"))
+	stuck, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	api.OnRolloutListFailed = func(error) { once.Do(func() { close(stuck) }); <-release }
+	rollouts := NewRolloutDriver(api, time.Millisecond, ms.NewPeriodicTaskMetrics("rollout_driver"))
+	offers := NewOfferDriver(api, time.Millisecond, ms.NewPeriodicTaskMetrics("window_offers"))
+	require.NoError(t, rollouts.Start(t.Context()))
+	<-stuck
+	require.NoError(t, offers.Start(t.Context()))
+	require.Eventually(t, func() bool {
+		families, err := reg.Gather()
+		require.NoError(t, err)
+		for _, f := range families {
+			for _, m := range f.GetMetric() {
+				if f.GetName() == "devicechain_updatemanagement_window_offers_passes_total" && m.GetLabel()[0].GetValue() == core.PassComplete && m.GetCounter().GetValue() >= 2 {
+					return true
+				}
+			}
+		}
+		return false
+	}, 20*time.Second, 5*time.Millisecond)
+	close(release)
+	require.NoError(t, offers.Stop(t.Context()))
+	require.NoError(t, rollouts.Stop(t.Context()))
 }

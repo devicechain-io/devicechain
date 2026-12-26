@@ -44,7 +44,10 @@ func loopResults(t *testing.T, reg *prometheus.Registry, loop, result string) fl
 
 // purgedReportsApi answers every call the way a deleted tenant's writes are answered: the
 // erasure fence refuses them, identically on every delivery.
-type purgedReportsApi struct{ calls int }
+type purgedReportsApi struct {
+	ConfigurationReportApi
+	calls int
+}
 
 func (a *purgedReportsApi) ApplyDeviceESIMReport(context.Context, string, model.ESIMInventory) error {
 	a.calls++

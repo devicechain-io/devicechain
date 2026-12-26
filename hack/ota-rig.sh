@@ -22,7 +22,7 @@
 #                           was derived from the ingress host
 #   hack/ota-rig.sh run     provision, build the device images, start the device, then the
 #                           positive update, N1-N7, the four-device rollout and the failure
-#                           matrix M1-M7, then the fleet ledger on a fresh tenant
+#                           matrix M1-M8, then the fleet ledger on a fresh tenant
 #   hack/ota-rig.sh ledger  the fleet ledger stage alone on an instance from 'up'
 #   hack/ota-rig.sh matrix  the failure matrix alone, on a fresh tenant with four devices on
 #                           1.0.0 (DC_OTA_RIG_CASES="m3 m7" narrows it while a case is worked on;
@@ -78,10 +78,11 @@
 #      device's dispatchedAt is no earlier than the previous device's last report, compared as
 #      RFC 3339 instants (a fabricated overlapping timeline must fail it, offline, first). Then
 #      the device-state checker is shown red twice against the new state
-#   8  the FAILURE MATRIX, M1-M7, described above `step8_matrix`: a signature that does not verify,
+#   8  the FAILURE MATRIX, M1-M8, described above `step8_matrix`: a signature that does not verify,
 #      bytes that do not hash, an offline period mid-download and one before the assignment,
-#      cancellation (in flight and queued), a deadline, and a rollout that pauses at its
-#      failure threshold with one device unable to take the image
+#      cancellation (in flight and queued), a deadline, a rollout that pauses at its
+#      failure threshold with one device unable to take the image, and a rollout that works
+#      only inside a maintenance window (about 15 minutes: it waits for the real clock)
 #   9  FLEET LEDGER: bulk-change OTA, with a committed reservation across a device-management
 #      kill, canary-first cap-one delivery, signed evidence, an unknown device that holds its
 #      slot, abort while in flight, and a reader without artifact:read. Evidence is kept under
@@ -327,7 +328,7 @@ cmd_up() {
     *) fail "DC_OTA_RIG_BOOTSTRAP_MODE must be profile-default or enable-area, got '$bootstrap_mode'" ;;
   esac
   # --no-escrow: this instance exists to be torn down.
-  "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster"     --host "$host" "${image_args[@]}" --version "$tag" ${area_args[@]+"${area_args[@]}"} 2>&1 | redact
+  "$dcctl" bootstrap local "$instance" --yes --no-escrow --values "$(winpath "$repo_root/hack/lib/rig-small-node-values.yaml")" --cluster "$cluster"     --host "$host" "${image_args[@]}" --version "$tag" ${area_args[@]+"${area_args[@]}"} 2>&1 | redact
   say "UP COMPLETE: run 'hack/ota-rig.sh run'"
 }
 
@@ -699,9 +700,19 @@ step1_download_base() {
 run_id=""
 member_password=""
 
+# enter_tenant signs the member in and enters the tenant. An access token lives 15 minutes by default,
+# so a case that waits for the clock calls it again.
+enter_tenant() {
+  local ident
+  ident="$(login "$member_email" "$member_password")"
+  tenant_token="$(gql "$um/graphql" - 'mutation($i:String!,$t:String!){selectTenant(identityToken:$i,tenant:$t){accessToken}}' \
+    "$(jq -n --arg i "$ident" --arg t "$tenant" '{i:$i,t:$t}')" | jq -r '.selectTenant.accessToken')"
+  [[ -n "$tenant_token" && "$tenant_token" != null ]] || fail "could not enter tenant $tenant"
+}
+
 step2_provision() {
   say "STEP 2: tenant $tenant, profile, type, device, credential, signers"
-  local pw tier ident
+  local pw tier
   pw="$(k -n "$namespace" get secret "dci-$instance-superuser" -o jsonpath='{.data.password}' | base64 -d)"
   [[ -n "$pw" ]] || fail "Secret $namespace/dci-$instance-superuser holds no superuser password"
   admin_token="$(login "superuser@devicechain.local" "$pw")"
@@ -717,10 +728,7 @@ step2_provision() {
     fail "could not create the tenant member"
   adm 'mutation($e:String!,$t:String!){addMembership(email:$e,tenant:$t,roleTokens:["tenant-admin"]){email}}' \
     "$(jq -n --arg e "$member_email" --arg t "$tenant" '{e:$e,t:$t}')" >/dev/null || fail "could not add the membership"
-  ident="$(login "$member_email" "$member_password")"
-  tenant_token="$(gql "$um/graphql" - 'mutation($i:String!,$t:String!){selectTenant(identityToken:$i,tenant:$t){accessToken}}' \
-    "$(jq -n --arg i "$ident" --arg t "$tenant" '{i:$i,t:$t}')" | jq -r '.selectTenant.accessToken')"
-  [[ -n "$tenant_token" && "$tenant_token" != null ]] || fail "could not enter tenant $tenant"
+  enter_tenant
 
   dmq 'mutation($r:DeviceProfileCreateRequest){createDeviceProfile(request:$r){token}}' \
     "$(jq -n --arg t "$profile" '{r:{token:$t,name:"OTA rig device"}}')" >/dev/null || fail "createDeviceProfile"
@@ -1227,8 +1235,48 @@ OVERLAP_JQ="$RFC3339_JQ"'
     | select(($t[.].dispatchedAt | inst) < ($t[. - 1].lastReportAt | inst))
     | "\($t[.].device) was dispatched at \($t[.].dispatchedAt), before \($t[. - 1].device) last reported at \($t[. - 1].lastReportAt)" ) ]'
 
+# window_problems <openings-json> <targets-json> prints one line per thing that happened while the
+# maintenance window was closed; none means every device was told, and put its image in place, inside
+# an opening. <openings> is [{opens,closes}] and <targets> [{device, dispatchedAt, installedAt}], all
+# RFC 3339 instants; a missing one is a problem of its own, never a pass.
+WINDOW_JQ="$RFC3339_JQ"'
+def inside($t): ($t | inst) as $i | any($openings[]; (.opens | inst) <= $i and $i < (.closes | inst));
+(if ($openings | length) == 0 then "there are no openings to judge against" else empty end),
+(if length == 0 then "there are no targets to judge" else empty end),
+(.[] | . as $d
+  | (if .dispatchedAt == null then "\(.device) has no dispatchedAt"
+     elif inside(.dispatchedAt) then empty
+     else "\(.device) was told to update at \(.dispatchedAt), while the window was closed" end),
+    (if .installedAt == null then "\(.device) has no installedAt"
+     elif inside(.installedAt) then empty
+     else "\(.device) installed at \(.installedAt), while the window was closed" end))'
+window_problems() { jq -r --argjson openings "$1" "$WINDOW_JQ" <<<"$2"; }
+
+# check_window <openings-json> <targets-json>: window_problems as a checker (see CHECKERS); its tags
+# are told and installed, and evidence for anything missing.
+check_window() {
+  local p
+  local -a tags=()
+  p="$(window_problems "$1" "$2")" || { echo "TRANSPORT: the window judge crashed"; return 2; }
+  if [[ -z "$p" ]]; then echo "platform+devices: everything happened inside an opening"; echo GREEN; return 0; fi
+  sed 's/^/  /' <<<"$p"
+  [[ "$p" != *"was told to update at"* ]] || tags+=(told)
+  [[ "$p" != *" installed at "* ]] || tags+=(installed)
+  [[ "$p" != *" has no "* && "$p" != *"there are no "* ]] || tags+=(evidence)
+  echo "RED: ${tags[*]}"
+  return 1
+}
+
 # overlap_problems <targets-json> prints one line per problem; none means the updates were serial.
 overlap_problems() { jq -r "$OVERLAP_JQ | .[]" <<<"$1"; }
+
+# image_tag <image>: its tag. A released dcctl pins each image as <name>:<tag>@sha256:<digest>, so the
+# reference does not end in the tag.
+image_tag() {
+  local i="${1%%@*}"
+  i="${i##*/}"
+  [[ "$i" != *:* ]] || printf '%s' "${i##*:}"
+}
 
 # offline_controls proves, with no cluster, that the overlap check can fail, and fails for the
 # right reason, before its green answer on the real rollout is believed.
@@ -1267,25 +1315,36 @@ offline_controls() {
   [[ "$p" == *"expected 4 targets, got 3"* && "$p" == *"d1 has no dispatchedAt or lastReportAt"* ]] ||
     fail "the overlap check accepted a missing timestamp or a short list (got: '${p:-nothing}')"
   red "overlap check: three targets, one with no lastReportAt -> rejected on both counts"
-  # The matrix's completeness: only all seven cases is FULL, and a narrowing names what did not run.
-  [[ "$(mx_verdict "${MX_CASES[@]}")" == FULL ]] || fail "the matrix verdict refused a run of all seven cases"
-  [[ "$(mx_verdict m7_partial_rollout m6_timeout m5_cancellation m4_offline_before_assign m3_offline_midflight m2_hash_mismatch_at_upload m1_bad_signature)" == FULL ]] ||
+  # The window judge: an opening is closed at its last instant, open at its first.
+  local openings='[{"opens":"2026-10-27T10:00:00Z","closes":"2026-10-27T10:02:00Z"},{"opens":"2026-10-27T10:06:00Z","closes":"2026-10-27T10:12:00Z"}]'
+  expect_green "window check" check_window "$openings" '[{"device":"d1","dispatchedAt":"2026-10-27T10:00:00Z","installedAt":"2026-10-27T10:06:00Z"},
+    {"device":"d2","dispatchedAt":"2026-10-27T12:06:30.5+02:00","installedAt":"2026-10-27T10:11:59.9Z"}]'
+  expect_red "window check: told at the instant it closed" "told" "*" "d1 was told" check_window "$openings" \
+    '[{"device":"d1","dispatchedAt":"2026-10-27T10:02:00Z","installedAt":"2026-10-27T10:06:01Z"}]'
+  expect_red "window check: installed between two openings" "installed" "*" "d1 installed" check_window "$openings" \
+    '[{"device":"d1","dispatchedAt":"2026-10-27T10:00:01Z","installedAt":"2026-10-27T10:05:59Z"}]'
+  expect_red "window check: no evidence" "evidence" "*" "there are no targets" check_window "$openings" '[]'
+  expect_red "window check: no install time" "evidence" "*" "has no installedAt" check_window "$openings" \
+    '[{"device":"d1","dispatchedAt":"2026-10-27T10:00:01Z","installedAt":null}]'
+  # The matrix's completeness: only all eight cases is FULL, and a narrowing names what did not run.
+  [[ "$(mx_verdict "${MX_CASES[@]}")" == FULL ]] || fail "the matrix verdict refused a run of all eight cases"
+  [[ "$(mx_verdict m8_maintenance_window m7_partial_rollout m6_timeout m5_cancellation m4_offline_before_assign m3_offline_midflight m2_hash_mismatch_at_upload m1_bad_signature)" == FULL ]] ||
     fail "the matrix verdict depends on the order the cases ran in"
   p="$(mx_verdict m3_offline_midflight m7_partial_rollout)"
-  [[ "$p" == "PARTIAL not run: m1 m2 m4 m5 m6" ]] || fail "the matrix verdict took a run of m3 and m7 for '$p'"
+  [[ "$p" == "PARTIAL not run: m1 m2 m4 m5 m6 m8" ]] || fail "the matrix verdict took a run of m3 and m7 for '$p'"
   red "matrix verdict: m3 and m7 alone -> $p"
   p="$(mx_verdict)"
-  [[ "$p" == "PARTIAL not run: m1 m2 m3 m4 m5 m6 m7" ]] || fail "the matrix verdict took an empty run for '$p'"
+  [[ "$p" == "PARTIAL not run: m1 m2 m3 m4 m5 m6 m7 m8" ]] || fail "the matrix verdict took an empty run for '$p'"
   red "matrix verdict: no case ran -> PARTIAL"
   mx_check_cases "m3 m7" >/dev/null || fail "the case check refused m3 m7"
   mx_check_cases "" >/dev/null || fail "the case check refused an unset narrowing"
-  if p="$(mx_check_cases "m3 m8")"; then fail "the case check accepted m8, which is no case"; fi
-  [[ "$p" == *" m8 "* ]] || fail "the case check did not name m8: '$p'"
-  red "case check: m8 -> refused"
+  if p="$(mx_check_cases "m3 m9")"; then fail "the case check accepted m9, which is no case"; fi
+  [[ "$p" == *" m9 "* ]] || fail "the case check did not name m9: '$p'"
+  red "case check: m9 -> refused"
   local frc=0
   (mx_ran=(m3_offline_midflight m7_partial_rollout); mx_finish "GREEN") >/dev/null 2>&1 || frc=$?
   [[ "$frc" == 3 ]] || fail "a run of m3 and m7 alone closed with status $frc, not 3 (PARTIAL)"
-  (mx_ran=("${MX_CASES[@]}"); mx_finish "GREEN") >/dev/null 2>&1 || fail "a run of all seven cases did not close green"
+  (mx_ran=("${MX_CASES[@]}"); mx_finish "GREEN") >/dev/null 2>&1 || fail "a run of all eight cases did not close green"
   red "closing banner: a narrowed matrix exits 3, never green"
   local ledger_fixtures="$state_dir/ledger-controls"
   mkdir -p "$ledger_fixtures"
@@ -1376,7 +1435,7 @@ step7_fleet() {
 }
 
 # ---------------------------------------------------------------------------
-# Step 8: the failure matrix (M1-M7)
+# Step 8: the failure matrix (M1-M8)
 # ---------------------------------------------------------------------------
 #
 # The happy path and N1-N7 above show that a planted DEVICE-side defect turns the verdict red. The
@@ -1407,6 +1466,14 @@ step7_fleet() {
 #       the second target unable to take the image: the rollout PAUSES at the threshold with the
 #       remaining targets undispatched and still on their old version; resumed with a higher
 #       threshold it dispatches the rest and COMPLETES, the failed device still reported failed.
+#   M8  MAINTENANCE WINDOW: a two-device rollout with maxInFlight=1 and two openings a few minutes
+#       away. Nobody is told before the first opening. The first device's network goes down in the
+#       middle of its download and comes back after the opening has closed: it finishes the download
+#       and WAITS, verified and on its old version, and the second device is still not told. Both
+#       finish in the second opening. window_problems reads when each device was told (the
+#       platform) and when it put the image in place (the slot file's change time on the device).
+#       The same judge must go red on a rollout WITHOUT a window started while the window is
+#       closed, and on this rollout's own evidence with the second opening taken away.
 #
 # Negative controls: check_attempt and check_rollout are each run against a state that does not
 # match and must go red on exactly the field that differs; the resume arithmetic is shown to
@@ -1584,13 +1651,13 @@ expect_green() {
 }
 
 build_matrix_images() {
-  say "STEP 8: building the matrix images (1.0.5 and 1.0.7 and 1.0.8 padded, 1.0.6 and 1.1.0 small)"
+  say "STEP 8: building the matrix images (1.0.5, 1.0.7, 1.0.8 and 1.2.0 padded, 1.0.6 and 1.1.0 small)"
   local ex="$repo_root/examples/ota-device" bi="devicechain.io/examples/ota-device/internal/buildinfo" v
-  for v in 1.0.5 1.0.6 1.0.7 1.0.8 1.1.0; do
+  for v in 1.0.5 1.0.6 1.0.7 1.0.8 1.1.0 1.2.0; do
     (cd "$ex" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-X $bi.Version=$v" -o "$images/ota-device-$v" ./cmd/ota-device)
   done
   # A different run of random bytes on each padded image: the digests must differ.
-  for v in 1.0.5 1.0.7 1.0.8; do head -c "$((pad_mb * 1024 * 1024))" /dev/urandom >>"$images/ota-device-$v"; done
+  for v in 1.0.5 1.0.7 1.0.8 1.2.0; do head -c "$((pad_mb * 1024 * 1024))" /dev/urandom >>"$images/ota-device-$v"; done
 }
 
 # m_artifact_state <token> prints "<state> <trustStatus>".
@@ -1916,14 +1983,164 @@ m7_partial_rollout() {
   red "M7 -> PAUSED at the threshold with 2 undispatched and unchanged; after the resume COMPLETED 3 succeeded / 1 failed"
 }
 
+# iso <epoch seconds> prints it as RFC 3339; window_slot <opens> <minutes> prints it as a weekly slot
+# read in UTC.
+iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+window_slot() {
+  jq -n -c --arg d "$(LC_ALL=C date -u -d "@$1" +%A | tr '[:lower:]' '[:upper:]')" --arg s "$(date -u -d "@$1" +%H:%M)" --argjson m "$2" \
+    '{day:$d,start:$s,durationMinutes:$m}'
+}
+sleep_until() { local s=$(($1 - $(date +%s))); ((s <= 0)) || sleep "$s"; }
+
+# m8_group <group> <n...>: a static group of those devices, in that order.
+m8_group() {
+  local g="$1" reqs
+  shift
+  dmq 'mutation($r:EntityGroupCreateRequest){createEntityGroup(request:$r){token}}' \
+    "$(jq -n --arg t "$g" '{r:{token:$t,name:$t,memberType:"device",membershipMode:"static"}}')" >/dev/null || fail "createEntityGroup $g"
+  reqs="$(jq -n --arg g "$g" --args '[$ARGS.positional[] | {token:"\($g)-m\(.)",sourceType:"group",source:$g,targetType:"device",target:"ota-dev-\(.)",relationshipType:"member"}]' "$@")"
+  dmq 'mutation($r:[EntityRelationshipCreateRequest!]!){createEntityRelationships(requests:$r){token}}' \
+    "$(jq -n --argjson r "$reqs" '{r:$r}')" >/dev/null || fail "adding devices $* to $g"
+}
+
+# m8_rollout <rollout> <group> <window-json | null>: created and started.
+m8_rollout() {
+  updq 'mutation($r:UpdateRolloutCreateRequest!){createUpdateRollout(request:$r){token}}' \
+    "$(jq -n --arg t "$1" --arg g "$2" --argjson w "$3" '{r:({token:$t,name:$t,artifactToken:"fw-m120",groupToken:$g,maxInFlight:1,failureThreshold:1} + if $w == null then {} else {window:$w} end)}')" >/dev/null ||
+    fail "createUpdateRollout $1"
+  updq 'mutation($t:String!){startUpdateRollout(token:$t){state}}' "$(jq -n --arg t "$1" '{t:$t}')" >/dev/null || fail "startUpdateRollout $1"
+}
+
+m8_rollout_json() {
+  updq 'query($t:String!){updateRollout(token:$t){state waitingUntil progress{pending inFlight succeeded failed}}}' "$(jq -n --arg t "$1" '{t:$t}')" | jq -c .updateRollout
+}
+m8_targets() {
+  updq 'query($t:String!){updateRolloutTargets(token:$t,criteria:{pageNumber:1,pageSize:50}){results{deviceToken assignmentToken outcome dispatchedAt}}}' \
+    "$(jq -n --arg t "$1" '{t:$t}')" | jq -c .updateRolloutTargets.results
+}
+
+# m8_wait_completed <rollout> <until epoch>
+m8_wait_completed() {
+  local st=""
+  while (($(date +%s) < $2)); do
+    st="$(m8_rollout_json "$1" | jq -r .state)" || st=""
+    [[ "$st" == COMPLETED || "$st" == PAUSED ]] && break
+    sleep 3
+  done
+  [[ "$st" == COMPLETED ]] || fail "rollout $1 is '$st', expected COMPLETED: $(m8_rollout_json "$1") $(m8_targets "$1")"
+}
+
+# m8_evidence <rollout> prints [{device, dispatchedAt, installedAt}]. A device puts an image in place by
+# renaming it into the slot, which sets the file's change time; it is read from the slot the device
+# confirmed, and only when that slot holds 1.2.0.
+m8_evidence() {
+  local dev at n slot c out='[]'
+  while read -r dev at; do
+    n="${dev##*-}"
+    slot="$(boot_state "$n" | jq -r .confirmed)"
+    c=null
+    if [[ "$(dx "/dev$n/slots/$slot/ota-device" describe | jq -r .version)" == 1.2.0 ]]; then
+      c="$(iso "$(dx stat -c %Z "/dev$n/slots/$slot/ota-device")")"
+    fi
+    out="$(jq -c --arg d "$dev" --arg a "$at" --arg i "$c" '. + [{device:$d, dispatchedAt:(if $a == "null" then null else $a end), installedAt:(if $i == "null" then null else $i end)}]' <<<"$out")"
+  done < <(m8_targets "$1" | jq -r '.[] | "\(.deviceToken) \(.dispatchedAt // "null")"')
+  printf '%s\n' "$out"
+}
+
+m8_maintenance_window() {
+  say "M8: two devices, maxInFlight=1, a maintenance window with two openings; device 3 loses its network in the first"
+  local file="$images/ota-device-1.2.0" size r=rollout-m120-window c=rollout-m120-anytime j t a st
+  local open1 close1 open2 close2 openings window pid3 version3 version4 evidence
+  enter_tenant
+  size="$(wc -c <"$file" | tr -d ' ')"
+  publish fw-m120 ota-device 1.2.0 "$file" ecdsa
+  m8_group ota-rig-window 3 4
+  m8_group ota-rig-anytime 1
+  for st in 1 3 4; do wait_payload "$st" >/dev/null; done
+  pid3="$(payload_pid 3)"
+  version3="$(describe_running "$pid3" | jq -r .version)"; version4="$(describe_running "$(payload_pid 4)" | jq -r .version)"
+  # Slots start on a whole minute. The first opens two to three minutes from now and stays open two;
+  # the second opens four minutes after it closes and stays open six.
+  open1=$((($(date +%s) / 60 + 3) * 60)); close1=$((open1 + 120))
+  open2=$((close1 + 240)); close2=$((open2 + 360))
+  openings="$(jq -n -c --arg a "$(iso $open1)" --arg b "$(iso $close1)" --arg c "$(iso $open2)" --arg d "$(iso $close2)" '[{opens:$a,closes:$b},{opens:$c,closes:$d}]')"
+  window="$(jq -n -c --argjson a "$(window_slot $open1 2)" --argjson b "$(window_slot $open2 6)" '{timezone:"UTC",slots:[$a,$b]}')"
+  note "window: $window"
+  m8_rollout "$r" ota-rig-window "$window"
+
+  # NEGATIVE CONTROL, live: the same image to device 1 in a rollout with no window, now, while it is closed.
+  m8_rollout "$c" ota-rig-anytime null
+  m8_wait_completed "$c" "$open1"
+  evidence="$(m8_evidence "$c")"
+  note "rollout without a window: $evidence"
+  expect_red "M8 negative control (no window)" "told installed" "*" "while the window was closed" check_window "$openings" "$evidence"
+
+  sleep_until $((open1 - 20))
+  j="$(m8_rollout_json "$r")"
+  [[ "$(jq -r '"\(.state) \(.progress.pending) \(.progress.inFlight)"' <<<"$j")" == "RUNNING 2 0" ]] || fail "before the window opened the rollout is $j"
+  [[ "$(jq -r '.waitingUntil | fromdateiso8601' <<<"$j")" == "$open1" ]] || fail "the rollout waits until $(jq -r .waitingUntil <<<"$j"), the window opens at $(iso $open1)"
+  [[ "$(m8_targets "$r" | jq '[.[] | select(.dispatchedAt != null)] | length')" == 0 ]] || fail "a device was told before the window opened: $(m8_targets "$r")"
+  note "platform: 20 s before the opening: $j; no device told"
+
+  arm_outage 3 "$size" 50
+  await_outage "$size"
+  note "device 3: network down at $(iso "$(date +%s)") holding $mx_held of $size bytes"
+  (($(date +%s) < close1)) || fail "the download began too late: the first opening is over, so this run shows nothing about it"
+  expect_offline
+  sleep_until $((close1 + 5))
+  link_up
+  expect_online
+
+  a="$(m8_targets "$r" | jq -r '.[] | select(.deviceToken == "ota-dev-3") | .assignmentToken // empty')"
+  [[ -n "$a" ]] || fail "device 3 has no assignment: $(m8_targets "$r")"
+  st=""
+  while (($(date +%s) < open2 - 40)); do
+    st="$(assignment_json "$a" | jq -r .attempt.state)" || st=""
+    [[ "$st" == VERIFIED ]] && break
+    ! terminal_state "$st" || fail "device 3's update ended $st in the closed window: $(assignment_json "$a")"
+    sleep 3
+  done
+  [[ "$st" == VERIFIED ]] || fail "device 3's update is '$st' 40 s before the second opening, expected VERIFIED"
+  note "platform: device 3 came back at $(iso $((close1 + 5))) and is VERIFIED at $(iso "$(date +%s)"), in the closed window"
+  # It holds the verified image with the window closed, for as long as the window stays closed.
+  while (($(date +%s) < open2 - 6)); do
+    st="$(assignment_json "$a" | jq -r .attempt.state)" || st=""
+    [[ "$st" == VERIFIED ]] || fail "device 3's update went '$st' at $(iso "$(date +%s)"), before the window opened at $(iso $open2)"
+    sleep 3
+  done
+  [[ "$(payload_pid 3)" == "$pid3" ]] || fail "device 3 restarted in the closed window"
+  t="$(m8_targets "$r")"
+  [[ "$(jq -r '.[] | select(.deviceToken == "ota-dev-4") | .dispatchedAt' <<<"$t")" == null ]] || fail "device 4 was told while device 3 waited: $t"
+  j="$(updq 'query($t:String!){updateAssignment(token:$t){installWindow{opensAt closesAt}}}' "$(jq -n --arg t "$a" '{t:$t}')" | jq -c .updateAssignment.installWindow)"
+  [[ "$(jq -r '"\(.opensAt | fromdateiso8601) \(.closesAt | fromdateiso8601)"' <<<"$j")" == "$open2 $close2" ]] || fail "device 3's opening is $j, expected $(iso $open2) to $(iso $close2)"
+  note "device 3 waits on $version3 (PID $pid3) for $j; device 4 not told"
+
+  sleep_until "$open2"
+  enter_tenant
+  m8_wait_completed "$r" "$close2"
+  expect_green "M8 completed" check_rollout "$r" COMPLETED 2 0 0 -
+  for st in 3 4; do
+    j="$(describe_running "$(wait_payload "$st")")"
+    [[ "$(jq -r .version <<<"$j")" == 1.2.0 ]] || fail "device $st runs $j after the rollout"
+  done
+  evidence="$(m8_evidence "$r")"
+  jq -r '.[] | "    \(.device): told \(.dispatchedAt), installed \(.installedAt)"' <<<"$evidence"
+  expect_green "M8 window" check_window "$openings" "$evidence"
+  # The same evidence with the second opening taken away: device 4's times and device 3's install fall outside.
+  expect_red "M8 checker negative control (second opening removed)" "told installed" "*" "ota-dev-3 installed" check_window "$(jq -c '.[:1]' <<<"$openings")" "$evidence"
+  # And device 3 was told in the FIRST opening: with only the second, its dispatch is outside.
+  expect_red "M8 checker negative control (first opening removed)" "told" "*" "ota-dev-3 was told" check_window "$(jq -c '.[1:]' <<<"$openings")" "$evidence"
+  red "M8 -> nobody told before the window; device 3 (from $version3) waited verified through the closed window and installed in the next; device 4 (from $version4) told and updated there"
+}
+
 # mx_want <case>: DC_OTA_RIG_CASES ("m3 m7") narrows a run to those cases while one is being
 # worked on; unset, every case runs, and the evidence for a release is always a full run.
 mx_want() { [[ -z "${DC_OTA_RIG_CASES:-}" || " $DC_OTA_RIG_CASES " == *" $1 "* ]]; }
 
 # 🔴 A NARROWED MATRIX IS NEVER A GREEN RUN. The cases, every one of which a full run executes, and the
-# record of which ran: the closing banner names all seven as held, so it is printed only when all seven
+# record of which ran: the closing banner names all eight as held, so it is printed only when all eight
 # ran, and a run narrowed by DC_OTA_RIG_CASES ends PARTIAL with a non-zero status instead.
-MX_CASES=(m1_bad_signature m2_hash_mismatch_at_upload m3_offline_midflight m4_offline_before_assign m5_cancellation m6_timeout m7_partial_rollout)
+MX_CASES=(m1_bad_signature m2_hash_mismatch_at_upload m3_offline_midflight m4_offline_before_assign m5_cancellation m6_timeout m7_partial_rollout m8_maintenance_window)
 mx_ran=()
 
 # mx_check_cases <DC_OTA_RIG_CASES>: every named case exists (a typo would run nothing and say so only by
@@ -1935,7 +2152,7 @@ mx_check_cases() {
     for c in "${MX_CASES[@]}"; do [[ "${c%%_*}" == "$want" ]] && known=1; done
     ((known)) || bad+=" $want"
   done
-  [[ -z "$bad" ]] || { echo "DC_OTA_RIG_CASES names unknown case(s):$bad (known: m1-m7)"; return 1; }
+  [[ -z "$bad" ]] || { echo "DC_OTA_RIG_CASES names unknown case(s):$bad (known: m1-m8)"; return 1; }
 }
 
 # mx_verdict <ran cases...>: prints FULL when every case in MX_CASES ran (in any order), otherwise
@@ -1997,7 +2214,7 @@ cmd_matrix() {
   for n in 1 2 3 4; do wait_payload "$n" >/dev/null; done
   wait_heard "$r0" 4
   step8_matrix
-  mx_finish "MATRIX GREEN: M1-M7 each showed the platform's state and the device's, and each checker was shown red against a state it must refuse."
+  mx_finish "MATRIX GREEN: M1-M8 each showed the platform's state and the device's, and each checker was shown red against a state it must refuse."
 }
 
 # cmd_noobject checks what an operator who evaluates the product on an instance built with
@@ -2050,8 +2267,8 @@ cmd_run() {
   note "update-management image: $image"
   [[ -f "$state_dir/image-tag" ]] || fail "$state_dir/image-tag is missing: this instance was not brought up by this rig's 'up'"
   want_tag="$(tr -d '\r\n' <"$state_dir/image-tag")"
-  [[ "${image##*:}" == "$want_tag" ]] ||
-    fail "update-management runs tag '${image##*:}', but 'up' built '$want_tag': this is not the build under test"
+  [[ "$(image_tag "$image")" == "$want_tag" ]] ||
+    fail "update-management runs tag '$(image_tag "$image")', but 'up' built '$want_tag': this is not the build under test"
   offline_controls
   discover
   step1_download_base
@@ -2074,8 +2291,9 @@ proved by three discriminating sources (the platform's UPDATED, the confirmed sl
 running binary's describe) and three liveness signals (PID, bootId, applied reports). Every
 planted defect (N1-N7) turned its verdict red for the reason it was planted, while the device
 kept running what it ran before; the four-device rollout completed 4/4 and was serial by its
-own timestamps; and the failure matrix (M1-M7: bad signature, bad hash, offline mid-update and
-before assignment, cancellation, timeout, a rollout paused by one failed device) held.
+own timestamps; and the failure matrix (M1-M8: bad signature, bad hash, offline mid-update and
+before assignment, cancellation, timeout, a rollout paused by one failed device, a rollout kept
+inside its maintenance window) held.
 The fleet ledger passed L1-L7."
 }
 

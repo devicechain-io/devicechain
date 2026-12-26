@@ -114,9 +114,16 @@ type Agent struct {
 	log    *slog.Logger
 	uplink *Uplink
 
+	// Version is the build the agent reports about itself. Set before Run.
+	Version   string
+	startedAt time.Time
+
 	srv *natsserver.Server
 	nc  *nats.Conn
 	js  nats.JetStreamContext
+
+	// updateHTTP replaces the client the update downloads with. Tests only.
+	updateHTTP *http.Client
 
 	// installId + streamEpoch are the stable, collision-free prefix of every minted
 	// altId (edge:<installId>:<streamEpoch>:<streamSeq>). Both are tokens we persist in
@@ -269,14 +276,14 @@ func New(cfg config.Configuration, log *slog.Logger) (*Agent, error) {
 	}
 
 	a := &Agent{
-		cfg: cfg, log: log, uplink: up, localPassword: localPassword, ready: make(chan struct{}),
+		cfg: cfg, log: log, uplink: up, Version: "dev", startedAt: time.Now().UTC(), localPassword: localPassword, ready: make(chan struct{}),
 		sent: newRecentSent(), dead: newDeadLetters(cfg.Local.StoreDir),
 		pending: newPendingAccepts(), classes: newClassifier(cfg.Local.Priority.Rules),
 	}
 	up.onNotice = a.handleNotice
 	if cfg.Commands.Enabled {
 		a.cmd = newCommandPlane(cfg.Commands)
-		up.onCommand = a.acceptCommand
+		up.onCommand, up.onLost, up.report = a.acceptCommand, a.cmd.linkLost, a.statusBody
 	}
 	up.onAccept = a.handleAccept
 	return a, nil
@@ -292,7 +299,16 @@ func New(cfg config.Configuration, log *slog.Logger) (*Agent, error) {
 // (now persisted) stream during EnableJetStream, which runs BEFORE it starts the MQTT
 // accept loop, so the durability floor holds from the very first accepted publish.
 // On every subsequent boot phase 1 simply adopts the existing stream.
+//
+// It returns ErrRestart when a new version of the agent has been installed and must be started.
 func (a *Agent) Run(ctx context.Context) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	upd, err := a.newUpdater(stop)
+	if err != nil {
+		return fmt.Errorf("remote upgrade: %w", err)
+	}
+
 	installId, err := loadOrCreateInstallId(a.cfg.Local.StoreDir)
 	if err != nil {
 		return fmt.Errorf("resolve install id: %w", err)
@@ -394,6 +410,9 @@ func (a *Agent) Run(ctx context.Context) error {
 
 	go a.sampleLoop(ctx)
 	go a.shedLoop(ctx)
+	if !a.cfg.Status.Disabled {
+		go a.statusLoop(ctx)
+	}
 
 	// Announce the local-auth posture loudly so an unintentionally open listener is
 	// visible in the log at every boot (and continuously in metrics via
@@ -409,6 +428,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 
 	close(a.ready) // substrate is up; a device publish is now guaranteed captured
+	if upd != nil {
+		go upd.loop(ctx) // only now: reaching the platform from here is what confirms a new version
+	}
 
 	a.log.Info("dc-edge-agent up",
 		"instance_id", a.cfg.InstanceId,
@@ -425,6 +447,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	// is exact (the sample tick persists it periodically; this closes the last window).
 	if err := persistAckedCount(a.cfg.Local.StoreDir, a.ackedCount.Load()); err != nil {
 		a.log.Warn("could not persist final acked-count", "err", err)
+	}
+	if upd != nil && upd.restart.Load() {
+		return ErrRestart
 	}
 	return nil
 }

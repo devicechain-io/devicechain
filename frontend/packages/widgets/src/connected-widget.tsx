@@ -43,7 +43,7 @@ import {
 import { isForbiddenError } from '@devicechain/client';
 import { useCallback, useContext, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
 
-import { alarmSubscription, commandSubscription, distributionMode, groupsAlarmsByDeviceType, historyMode, hostReadsDatasource, incidentHistoryMode, measurementSpan, measurementIsMembersOnly, measurementWindow, membersMode, presenceMode, wantsEventMarkers } from './binding-policy';
+import { alarmSubscription, commandSubscription, distributionMode, groupsAlarmsByDeviceType, historyMode, hostReadsDatasource, incidentHistoryMode, measurementSpan, measurementIsMembersOnly, measurementWindow, memberHistoryMode, membersMode, presenceMode, wantsEventMarkers } from './binding-policy';
 import { useHeld } from './use-held';
 import { accessStrings } from './access-strings';
 import { defaultWidgetRegistry } from './default-registry';
@@ -217,7 +217,7 @@ function showsCurrentStateOnly(descriptor: WidgetDescriptor): boolean {
 
 // A fleet total is the latest reading of each device now: it has no figure for a past window.
 function readsFleetTotal(descriptor: WidgetDescriptor): boolean {
-  return (descriptor.datasource as { selectors?: readonly string[] }).selectors?.includes('fleet') === true;
+  return descriptor.channel === 'aggregate' && (descriptor.datasource as { selectors?: readonly string[] }).selectors?.includes('fleet') === true;
 }
 
 function CurrentStateBadge({ children }: { children: ReactNode }) {
@@ -384,18 +384,20 @@ const PresenceFeed = lazyChunk<typeof import('./widgets/presence-widgets')>(() =
 const HistoryFeed = lazyChunk<typeof import('./widgets/history-widgets')>(() => import('./widgets/history-widgets')).component<never, HistoryFeedProps>('HistoryFeed');
 
 const EMPTY_READINGS: MeasurementStreamState = { latest: {}, samples: [], error: null };
-function DistributionConnectedWidget({ hub, widget, Component, mode }: ChannelProps & { mode: 'raw' | 'daily' }) {
+function DistributionConnectedWidget({ hub, widget, Component, mode }: ChannelProps & { mode?: 'raw' | 'daily' }) {
   const source = useMemo(() => ({
     now: hub.now?.bind(hub),
     rawMeasurementValues: hub.rawMeasurementValues?.bind(hub),
     bucketMeasurements: hub.bucketMeasurements?.bind(hub),
+    readMembers: hub.readMembers?.bind(hub),
+    boardRefresh: hub.boardRefresh,
   }), [hub]);
   return <Component widget={widget} data={{ latest: {}, samples: [], error: null }} source={source} mode={mode} />;
 }
 
 function MeasurementConnectedWidget(props: ChannelProps) {
   const distribution = distributionMode(props.descriptor);
-  if (distribution) {
+  if (distribution || memberHistoryMode(props.descriptor)) {
     return <DistributionConnectedWidget {...props} mode={distribution} />;
   }
   if (hostReadsDatasource(props.descriptor)) {

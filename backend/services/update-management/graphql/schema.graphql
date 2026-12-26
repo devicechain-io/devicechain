@@ -357,6 +357,8 @@ type UpdateAssignment {
     attempt: UpdateAttempt!
     """The signer whose signature the assignment is pinned to, and so the one the device is told to verify against. Null when the assignment pins no signature (it was made under updates.allowUnverifiedArtifacts with no active signer). The pin does not move when the signer is later revoked: an update already in flight keeps the signature it was assigned under."""
     signedBy: AssignmentSigner
+    """Preview. The maintenance window the device is in or waits for. Null when the update has none, and once the device began to install or the update ended."""
+    installWindow: UpdateInstallWindow
 }
 
 """The signer an update assignment is pinned to."""
@@ -513,6 +515,74 @@ type UpdateRollout {
     stateChangedAt: String
     """The targets counted by outcome."""
     progress: UpdateRolloutProgress!
+    """Preview. No device is told to update before this time, an RFC 3339 timestamp; null when the rollout begins as soon as it is started."""
+    startAt: String
+    """Preview. The weekly window the rollout works in; null when it may work at any time."""
+    window: UpdateRolloutWindow
+    """
+    Preview. When the next device can be told to update, as an RFC 3339 timestamp, while a RUNNING
+    rollout waits for its start time or its window. Null when it is not waiting, and when each device
+    is judged in its own time zone.
+    """
+    waitingUntil: String
+}
+
+"""
+Preview. A weekly maintenance window. A device is told to update, and may begin to install, only
+while it is open. A device that is still downloading when it closes finishes the download and
+installs in the next opening; an install that has begun is never interrupted.
+"""
+type UpdateRolloutWindow {
+    """The IANA time zone the slots and holidays are read in."""
+    timezone: String!
+    """Read them in each device's own time zone instead: its timezone attribute, else that of its area, else timezone."""
+    useDeviceTimezone: Boolean!
+    """The weekly openings."""
+    slots: [UpdateWindowSlot!]!
+    """Local dates (YYYY-MM-DD) on which no opening starts."""
+    holidays: [String!]!
+}
+
+"""Preview. One weekly opening."""
+type UpdateWindowSlot {
+    """The day it starts on, MONDAY to SUNDAY."""
+    day: String!
+    """The local start time, HH:MM on a 24-hour clock."""
+    start: String!
+    """How long it stays open, in elapsed minutes."""
+    durationMinutes: Int!
+}
+
+"""Preview. A weekly maintenance window for a new rollout."""
+input UpdateRolloutWindowInput {
+    """An IANA time zone name such as Europe/Berlin."""
+    timezone: String!
+    """Judge each device in its own time zone: its timezone attribute (SERVER, then SHARED), else that of its area, else timezone. A device whose attribute is not an IANA zone name is skipped with INVALID_TIMEZONE."""
+    useDeviceTimezone: Boolean
+    """The weekly openings, 1 to 56."""
+    slots: [UpdateWindowSlotInput!]!
+    """Local dates (YYYY-MM-DD) on which no opening starts, at most 400."""
+    holidays: [String!]
+}
+
+"""Preview. One weekly opening."""
+input UpdateWindowSlotInput {
+    """The day it starts on, MONDAY to SUNDAY."""
+    day: String!
+    """The local start time, HH:MM on a 24-hour clock."""
+    start: String!
+    """How long it stays open, in elapsed minutes, 1 to 10080."""
+    durationMinutes: Int!
+}
+
+"""Preview. The opening a device is in or waits for before it begins to install an update."""
+type UpdateInstallWindow {
+    """The IANA time zone the opening was computed in."""
+    timezone: String!
+    """When it opens, as an RFC 3339 timestamp; in the past while it is open."""
+    opensAt: String!
+    """When it closes, as an RFC 3339 timestamp."""
+    closesAt: String!
 }
 
 """One device of a rollout's target set."""
@@ -533,6 +603,8 @@ type UpdateRolloutTarget {
     skipDetail: String
     """When the device was dispatched, as an RFC 3339 timestamp."""
     dispatchedAt: String
+    """Preview. While PENDING, when the device's own maintenance window opens, as an RFC 3339 timestamp; null otherwise."""
+    notBefore: String
 }
 
 """A rollout to declare. It is created DRAFT and does nothing until it is started."""
@@ -553,6 +625,10 @@ input UpdateRolloutCreateRequest {
     maxInFlight: Int!
     """Pause the rollout once this many devices failed or have an unknown outcome. Omit for no absolute failure-count limit; cohort and failure-rate gates still apply."""
     failureThreshold: Int
+    """Preview. Tell no device before this time, an RFC 3339 timestamp. The group is still frozen when the rollout is started. A time already past has no effect."""
+    startAt: String
+    """Preview. Work only inside this weekly maintenance window. Omit to work at any time."""
+    window: UpdateRolloutWindowInput
 }
 
 """A named cohort in an immutable rollout plan."""
@@ -575,10 +651,16 @@ input UpdateRolloutCohortInput {
     name: String!
     """Explicit members of the frozen fleet, without duplicates across cohorts."""
     deviceTokens: [String!]! = []
-    """Cumulative fleet percentage from 1 to 100; zero selects explicit devices."""
+    """Cumulative fleet percentage from 1 to 100; zero selects explicit devices or a group."""
     percentage: Int! = 0
     """Require explicit promotion after targets succeed or are skipped/cancelled."""
     manualPromotion: Boolean! = false
+    """
+    Select the devices of this group instead of naming them. The group's published version is read once, when the
+    rollout is created, and the answer's deviceTokens show which devices that was. Refused when the group is empty or
+    has a device outside the rollout's own group.
+    """
+    groupToken: String
 }
 
 """A trailing-window safety gate using server receipt times. FAILED, TIMED_OUT and UNKNOWN are bad; UPDATED is good. Other outcomes do not enter the denominator."""
@@ -1082,7 +1164,8 @@ type Mutation {
         failureThreshold: Int
     ): UpdateRollout!
     """
-    Abort a rollout for good. Requires artifact:write. Devices not yet dispatched are cancelled. Devices already
+    Abort a rollout for good. Requires artifact:write. Devices not yet dispatched are cancelled, and so is an update
+    that waits for a maintenance window and that its device has not answered. Devices already
     working on the update are left to finish and keep being reported in the progress; cancel any of them with
     cancelUpdate. Aborting an aborted rollout changes nothing; a completed one cannot be aborted.
     """

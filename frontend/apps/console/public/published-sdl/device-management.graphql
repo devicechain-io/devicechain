@@ -1271,6 +1271,58 @@ type CommandPullUnit {
     """Replacement journal ID in decimal, or zero for the original unit.""" generation: String!
 }
 
+"""Paging for the edge agents list."""
+input EdgeAgentSearchCriteria {
+    """1-based page number."""
+    pageNumber: Int!
+    """Rows per page."""
+    pageSize: Int!
+}
+
+"""A page of edge agents."""
+type EdgeAgentSearchResults {
+    """The edge agents on this page."""
+    results: [EdgeAgent!]!
+    """Where this page sits in the full result set."""
+    pagination: SearchResultsPagination!
+}
+
+"""Preview. A gateway device, and the edge agent that signs in as it."""
+type EdgeAgent {
+    """The gateway device the agent signs in as."""
+    gateway: Device!
+    """How many devices are behind the gateway."""
+    deviceCount: Int!
+    """What the agent last reported. Null when it has never reported: an agent older than v2.1, one with reports turned off, or another kind of gateway."""
+    status: EdgeAgentStatus
+}
+
+"""Preview. What an edge agent last reported about itself."""
+type EdgeAgentStatus {
+    """The agent's version."""
+    version: String!
+    """The operating system the agent runs on, such as linux."""
+    os: String!
+    """The processor architecture the agent runs on, such as arm64."""
+    arch: String!
+    """When the agent started (RFC 3339)."""
+    startedAt: String!
+    """When this report reached the platform (RFC 3339): the last contact."""
+    reportedAt: String!
+    """True when the agent has missed three reports in a row."""
+    overdue: Boolean!
+    """Events stored on the box that the platform has not taken yet."""
+    backlogEvents: Float!
+    """Size in bytes of the store that holds those events."""
+    backlogBytes: Float!
+    """Events lost because the store was full, since the store was created."""
+    droppedEvents: Float!
+    """Whether the agent takes commands for the devices behind it."""
+    commandsEnabled: Boolean!
+    """Commands the agent holds for devices that have not taken them yet."""
+    waitingCommands: Float!
+}
+
 """
 The maintenance-window part of an enqueue decision for one or many devices: which commands
 must wait, and which are refused because the window opens only after they expire.
@@ -6531,6 +6583,8 @@ enum AgentProposalKind {
     ALARM_ACK
     """(Preview: may change in a minor release.) Clear alarms."""
     ALARM_CLEAR
+    """(Preview: may change in a minor release.) Create and start one bulk change."""
+    BULK_CHANGE
 }
 
 """(Preview: may change in a minor release.) Where an agent proposal is in its life."""
@@ -6590,6 +6644,11 @@ input AgentAlarmProposalInput {
     rationale: String
     """(Preview: may change in a minor release.) When true, decide and check the request but store nothing."""
     dryRun: Boolean
+    """
+    (Preview: may change in a minor release.) The digest a dry run answered. When what this request would store has another
+    digest, it is refused with DEPENDENCY_CHANGED and nothing is stored.
+    """
+    expectedDigest: String
 }
 
 """(Preview: may change in a minor release.) What the platform found about one alarm a proposal names, now."""
@@ -6649,11 +6708,11 @@ type AgentProposal {
     state: AgentProposalState!
     """(Preview: may change in a minor release.) The action, as canonical JSON written by the platform."""
     payload: String!
-    """(Preview: may change in a minor release.) The targets, frozen when it was proposed: alarm tokens."""
+    """(Preview: may change in a minor release.) The targets, frozen when it was proposed: alarm tokens, or device tokens for BULK_CHANGE."""
     targets: [String!]!
-    """(Preview: may change in a minor release.) The digest of the action and its targets."""
+    """(Preview: may change in a minor release.) The digest of the action and its targets. Empty for a BULK_CHANGE read without device:read."""
     digest: String!
-    """(Preview: may change in a minor release.) How much the action changes: NORMAL for alarms."""
+    """(Preview: may change in a minor release.) How much the action changes: NORMAL, or DISRUPTIVE for a bulk change that disables devices."""
     impact: String!
     """(Preview: may change in a minor release.) How many targets."""
     targetCount: Int!
@@ -6683,6 +6742,52 @@ type AgentProposal {
     decidedBy: String
     """(Preview: may change in a minor release.) The note left with a rejection, or null."""
     note: String
+    """(Preview: may change in a minor release.) What an executed proposal produced: the bulk change's token for BULK_CHANGE. Null until it is executed."""
+    resultRef: String
+    """(Preview: may change in a minor release.) The proposed bulk change, for BULK_CHANGE. Null for other kinds."""
+    bulkChange: AgentBulkChange
+}
+
+"""(Preview: may change in a minor release.) A bulk change an agent proposed, as the platform planned it. An approval binds to this plan: when the change or its devices no longer produce the same contract digest, or for config.set a device holds another value for the key, the proposal is refused instead of carried out."""
+type AgentBulkChange {
+    """(Preview: may change in a minor release.) The name the bulk change will have."""
+    name: String!
+    """(Preview: may change in a minor release.) The kind of bulk change: config.set, facets.set, devices.setEnabled or groups.membership."""
+    kind: String!
+    """(Preview: may change in a minor release.) The change, as canonical JSON written by the platform."""
+    change: String!
+    """(Preview: may change in a minor release.) The digest of the plan: the change, the devices it resolved to and the limits."""
+    contractDigest: String!
+    """(Preview: may change in a minor release.) The most devices changed per second."""
+    maxPostsPerSecond: Int
+    """(Preview: may change in a minor release.) Failed devices that pause the change, or null for no limit."""
+    failureThreshold: Int
+    """(Preview: may change in a minor release.) Devices without a clear answer that pause the change, or null for no limit."""
+    ambiguityThreshold: Int
+    """(Preview: may change in a minor release.) How long a device has to answer, in seconds."""
+    settleDeadlineSeconds: Int!
+    """(Preview: may change in a minor release.) For config.set, what the devices hold for the key now. Null for other kinds. Needs device:read."""
+    currentValues: AgentBulkChangeCurrentValues
+}
+
+"""(Preview: may change in a minor release.) What a proposal's devices hold now for the key it sets, read at one moment."""
+type AgentBulkChangeCurrentValues {
+    """(Preview: may change in a minor release.) The values, most common first, at most 20 distinct ones."""
+    values: [AgentBulkChangeCurrentValue!]!
+    """(Preview: may change in a minor release.) The digest of what every device holds. An approval sends it back as valuesSeen."""
+    digest: String!
+    """(Preview: may change in a minor release.) Whether the devices hold other values than when the change was proposed. Such a proposal cannot be approved."""
+    changed: Boolean!
+}
+
+"""(Preview: may change in a minor release.) How many of a proposal's devices hold one value now."""
+type AgentBulkChangeCurrentValue {
+    """(Preview: may change in a minor release.) The value as text, or null for devices that hold none."""
+    value: String
+    """(Preview: may change in a minor release.) The value's type, or null for devices that hold none."""
+    valueType: String
+    """(Preview: may change in a minor release.) How many devices."""
+    deviceCount: Int!
 }
 
 """(Preview: may change in a minor release.) Filters for listing agent proposals."""
@@ -7209,6 +7314,52 @@ type AutomationReviewPolicy {
     updatedAt: String
     """(Preview: may change in a minor release.) The pending loosening proposal, if any."""
     pendingChange: AutomationReviewPolicyChange
+}
+
+"""(Preview: may change in a minor release.) Automation changes that wait for the caller's own approval."""
+type AutomationApprovalsWaiting {
+    """(Preview: may change in a minor release.) Change reviews the caller may approve, newest first. Empty for a caller without event:read, who cannot approve one."""
+    reviews: [AutomationReviewWaiting!]!
+    """(Preview: may change in a minor release.) Changes to automation protection the caller may approve, newest first."""
+    policyChanges: [AutomationPolicyChangeWaiting!]!
+    """(Preview: may change in a minor release.) True when only the newest pending changes were looked at, so more may wait."""
+    limited: Boolean!
+}
+
+"""(Preview: may change in a minor release.) A change review that waits for the caller's approval. Read automationReview for its evidence."""
+type AutomationReviewWaiting {
+    """(Preview: may change in a minor release.) The review token."""
+    token: String!
+    """(Preview: may change in a minor release.) The profile whose draft was reviewed."""
+    profileToken: String!
+    """(Preview: may change in a minor release.) The changed rule token, when one rule was compared."""
+    ruleToken: String
+    """(Preview: may change in a minor release.) How the draft changes automation."""
+    kind: AutomationReviewKind!
+    """(Preview: may change in a minor release.) The frozen comparison outcome."""
+    outcome: AutomationReviewOutcome!
+    """(Preview: may change in a minor release.) The person who ran the review."""
+    createdBy: String!
+    """(Preview: may change in a minor release.) When the review was created, as an RFC 3339 timestamp."""
+    createdAt: String!
+    """(Preview: may change in a minor release.) How many people have approved it so far."""
+    approvals: Int!
+    """(Preview: may change in a minor release.) How many people must approve it under the profile's current protection."""
+    requiredApprovals: Int!
+}
+
+"""(Preview: may change in a minor release.) A change to automation protection that waits for the caller's approval. Read automationReviewPolicy for its settings."""
+type AutomationPolicyChangeWaiting {
+    """(Preview: may change in a minor release.) The policy change token."""
+    token: String!
+    """(Preview: may change in a minor release.) The protected profile token."""
+    profileToken: String!
+    """(Preview: may change in a minor release.) The person proposing the change."""
+    proposedBy: String!
+    """(Preview: may change in a minor release.) When proposed, as an RFC 3339 timestamp."""
+    proposedAt: String!
+    """(Preview: may change in a minor release.) When the change takes effect without a second person, as an RFC 3339 timestamp, or null when it waits for one."""
+    effectiveAt: String
 }
 
 """(Preview: may change in a minor release.) Requested automation protection settings; omitted optional fields use their defaults."""
@@ -7794,6 +7945,9 @@ type Query {
         """(Preview: may change in a minor release.) The profile token."""
         profileToken: String!
     ): [AutomationReviewBreakGlass!]
+
+    """(Preview: may change in a minor release.) List the change reviews and protection changes that wait for the caller's own approval, across every profile. Leaves out what the caller could not approve: their own changes, reviews they already approved, and reviews the draft or the active version has moved past. Requires device:read and device:write and a person's own unscoped session."""
+    automationApprovalsWaiting: AutomationApprovalsWaiting!
 
     """(Preview: may change in a minor release.) Read frozen automation evidence. Requires device:read and event:read and an unscoped caller."""
     automationReview(
@@ -9068,6 +9222,15 @@ type Query {
         deviceTokens: [String!]!
     ): [String!]!
     """
+    Preview. The gateway devices, each with what the edge agent signed in as it last reported.
+    A device is listed when an agent has reported as it or when another device is behind it.
+    Requires device:read.
+    """
+    edgeAgents(
+        """Paging."""
+        criteria: EdgeAgentSearchCriteria!
+    ): EdgeAgentSearchResults!
+    """
     Service plane. Proves a device's access token for the HTTP command endpoints and says which
     device it belongs to. Null when the token is unknown, revoked or expired, or the device is
     disabled: one answer for all of them. Reads the database on every call, so a revocation
@@ -9171,8 +9334,9 @@ type Query {
     ): AreaSearchResults!
     """
     (Preview: may change in a minor release.) The tenant's agent proposals, newest first. A person
-    needs alarm:read; an AI agent's token (one holding alarm:propose) sees only its own client's
-    proposals for the person it acts for. A member limited to part of the tenant is refused.
+    sees alarm proposals with alarm:read and bulk changes with device:read; an AI agent's token
+    (one holding alarm:propose or bulkchange:propose) sees only its own client's proposals for
+    the person it acts for. A member limited to part of the tenant is refused.
     """
     agentProposals(
         """(Preview: may change in a minor release.) The filters, and the page to return."""
@@ -9299,12 +9463,36 @@ type FacetValueImportRowResult {
     message: String
 }
 
+"""(Preview: may change in a minor release.) What a solution setup created in device management."""
+type SolutionDeviceDraft {
+    """(Preview: may change in a minor release.) Token of the draft device profile."""
+    profileToken: String!
+    """(Preview: may change in a minor release.) Token of the device type that adopts the profile."""
+    deviceTypeToken: String!
+    """(Preview: may change in a minor release.) True when an earlier call with the same requestId had already created them."""
+    replayed: Boolean!
+}
+
 # Contains mutations executed against model.
 """
 The writes of the tenant data plane. A field's description names the authority it needs; a write
 applies to the caller's tenant only.
 """
 type Mutation {
+    """
+    (Preview: may change in a minor release.) Creates the device side of a solution setup as drafts,
+    all of it or none: a device profile with its metrics and detection rules, and a device type that
+    adopts it. Sending the same requestId with the same bundle again returns what the first call
+    created, with replayed true. The same requestId with another bundle, a token already in use, or
+    a setup whose profile or type was since renamed or deleted is refused with CONFLICT. Nothing is
+    published. Requires device:write, plus the authority each action in a rule's definition needs.
+    """
+    stageSolutionDevices(
+        """(Preview: may change in a minor release.) A unique id for this setup, at most 128 characters. Reuse it only to send the same setup again."""
+        requestId: ID!
+        """(Preview: may change in a minor release.) The device bundle exactly as compileSolution on the event-processing service returned it."""
+        deviceBundleJson: String!
+    ): SolutionDeviceDraft!
     """
     (Preview: may change in a minor release.) Submit for review without changing alarms. Requires
     alarm:read and alarm:propose-delegated-ack. An identical retry returns the same receipt.
@@ -9460,12 +9648,25 @@ type Mutation {
         input: AgentAlarmProposalInput!
     ): AgentProposalOutcome!
     """
+    (Preview: may change in a minor release.) An AI agent asks for one bulk change
+    over a list of devices. Only an agent's token holding bulkchange:propose may call it. The
+    platform plans the change now and changes nothing. The final approval plans it again: the
+    same plan is created and started as the approving person, and any other plan, or for
+    config.set another value held by a device, ends the proposal REFUSED (DEPENDENCY_CHANGED). Refused unless the tenant's agent policy names
+    tools.bulkChanges.
+    """
+    proposeBulkChange(
+        """(Preview: may change in a minor release.) The request."""
+        input: AgentBulkChangeProposalInput!
+    ): AgentBulkChangeProposalOutcome!
+    """
     (Preview: may change in a minor release.) A person approves an agent proposal. The digest
     must be the one shown for the proposal. The approver must be a person (never an agent), hold
     the write the action needs, be in an approver role of the agent policy, and have verified a
     second factor recently enough (STEP_UP_REQUIRED otherwise). The final approval carries out
-    the action as that person, in one transaction after asking the policy again. If an alarm
-    was raised again or policy now refuses, the proposal ends REFUSED and nothing is done.
+    the action as that person, after asking the policy again. If an alarm was raised again, a
+    bulk change plans differently or policy now refuses, the proposal ends REFUSED and nothing
+    is done.
     Earlier approvals are recorded. This preview is off by default and never automatic.
     """
     approveAgentProposal(
@@ -9473,6 +9674,12 @@ type Mutation {
         token: String!
         """(Preview: may change in a minor release.) The digest shown for the proposal."""
         digest: String!
+        """(Preview: may change in a minor release.) How many approvals the person was shown. When this approval would carry the proposal out and that number did not say so, it is refused with CONCURRENT_APPROVAL: reload the proposal and ask the person again. Omitted, it counts as 0 for a bulk change and is not checked for an alarm action."""
+        approvalsSeen: Int
+        """(Preview: may change in a minor release.) How many approvals the person was told are needed. Given, both numbers must be the ones that hold when the approval is decided, or it is refused with CONCURRENT_APPROVAL."""
+        requiredSeen: Int
+        """(Preview: may change in a minor release.) The digest of the current values the person was shown (bulkChange.currentValues.digest). Required for a config.set bulk change: an approval over other values than it was proposed with is refused with DIGEST_MISMATCH."""
+        valuesSeen: String
     ): AgentProposal!
     """
     (Preview: may change in a minor release.) A person rejects an agent proposal that is still
@@ -12114,4 +12321,57 @@ type IntentBulkChangeReadiness {
   refused with SEAM_TIMEOUT or SEAM_BUSY instead.
   """
   ready: Boolean
+}
+
+"""(Preview: may change in a minor release.) An AI agent's request for a bulk change. Give the one change its kind takes."""
+input AgentBulkChangeProposalInput {
+    """(Preview: may change in a minor release.) Name shown to people, 1 to 128 characters."""
+    name: String!
+    """(Preview: may change in a minor release.) config.set, facets.set, devices.setEnabled or groups.membership."""
+    kind: String!
+    """(Preview: may change in a minor release.) The change, for config.set."""
+    configSet: BulkChangeConfigSetInput
+    """(Preview: may change in a minor release.) The change, for facets.set."""
+    facetsSet: BulkChangeFacetsSetInput
+    """(Preview: may change in a minor release.) The change, for devices.setEnabled."""
+    devicesSetEnabled: BulkChangeDevicesSetEnabledInput
+    """(Preview: may change in a minor release.) The change, for groups.membership."""
+    groupsMembership: BulkChangeGroupsMembershipInput
+    """(Preview: may change in a minor release.) The devices, by token: 1 to 1000. Duplicates count once. A device that cannot be changed refuses the whole proposal."""
+    deviceTokens: [String!]!
+    """(Preview: may change in a minor release.) The limits to run under."""
+    safety: BulkChangeCreateSafety
+    """(Preview: may change in a minor release.) The agent's own key for this request, as for proposeAlarmAction."""
+    requestId: String!
+    """(Preview: may change in a minor release.) Why the agent asks, at most 2048 bytes. Stored and shown to approvers as untrusted text."""
+    rationale: String
+    """(Preview: may change in a minor release.) When true, plan and decide but store nothing."""
+    dryRun: Boolean
+    """
+    (Preview: may change in a minor release.) The digest a dry run answered. When what this request would store has another
+    digest, it is refused with DEPENDENCY_CHANGED and nothing is stored.
+    """
+    expectedDigest: String
+}
+
+"""(Preview: may change in a minor release.) The answer to an agent's bulk-change request."""
+type AgentBulkChangeProposalOutcome {
+    """(Preview: may change in a minor release.) What happened to the request."""
+    status: AgentProposalStatus!
+    """(Preview: may change in a minor release.) The stored proposal, or null when nothing was stored (a dry run, or a refusal at the rate limits)."""
+    proposal: AgentProposal
+    """(Preview: may change in a minor release.) The tenant's verdict."""
+    verdict: AgentProposalVerdict!
+    """(Preview: may change in a minor release.) How many distinct people must approve: 0 when refused, otherwise 1 or 2."""
+    requiredApprovals: Int!
+    """(Preview: may change in a minor release.) Platform-defined codes saying why, including the plan's own refusals such as TARGET_NOT_FOUND."""
+    reasons: [String!]!
+    """(Preview: may change in a minor release.) The digest an approval must name. It covers the plan and, for config.set, what the devices hold for the key, so it is null for a caller without device:read."""
+    digest: String
+    """(Preview: may change in a minor release.) When the proposal stops waiting for approval, as an RFC 3339 timestamp, or null when it is not waiting."""
+    expiresAt: String
+    """(Preview: may change in a minor release.) How many devices the proposal names."""
+    targetCount: Int!
+    """(Preview: may change in a minor release.) The plan the platform computed. Null for a repeated request and for a refusal that is not the plan's own: a policy that refuses is asked before anything is planned."""
+    plan: BulkChangePlan
 }

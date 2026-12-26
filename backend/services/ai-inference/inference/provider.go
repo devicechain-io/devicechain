@@ -77,6 +77,16 @@ type Input struct {
 	// Prompt is the user prompt. Required (the resolver validates it non-empty and
 	// size-bounded before a Provider is built).
 	Prompt string
+	// MaxOutputTokens lowers the configured output cap for this call. 0 keeps the configured one.
+	MaxOutputTokens int
+}
+
+// outputCap is the output limit of one call: the configured cap, or less when the call asks for less.
+func (in Input) outputCap(configured int) int {
+	if in.MaxOutputTokens > 0 {
+		return min(configured, in.MaxOutputTokens)
+	}
+	return configured
 }
 
 // Output is a single inference result: the raw completion text and the model that

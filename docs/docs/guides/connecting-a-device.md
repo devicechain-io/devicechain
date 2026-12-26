@@ -590,6 +590,21 @@ That is how an update the platform marked `UNKNOWN`, because the device went qui
 
 The `sync` a device sends on every connect (see [Configuration delivery topics](#reserved-device-topics)) also makes the platform resend each update the device should still be working on, and a cancel for any whose cancellation the device has not confirmed. Assignments are not retained, so subscribe to `device-desired` before you sync.
 
+#### An assignment with a maintenance window {#update-window}
+
+An update that has a [maintenance window](../concepts/over-the-air-updates.md#rollout-windows) carries two more fields in its `update.assignment`, always both: `{"v":1,"kind":"update.assignment",…,"opensAt":"2026-11-07T22:00:00Z","closesAt":"2026-11-08T02:00:00Z"}`. They limit when you **begin to install**, and nothing else:
+
+1. Keep both times with the update. Download and verify at any time, then report `VERIFIED`.
+2. Begin to install only from `opensAt` until `closesAt`, and only on the answer to a question you asked in that window. When the image is verified and the window is open, send a `sync` with a `syncId` you have not used before: `{"v":1,"kind":"sync","config":{"haveRevision":3},"syncId":"boot-7-1"}` (at most 128 letters, digits, `-` and `_`, starting with a letter or digit). The assignment that repeats your **latest** `syncId` permits the installation. An `update.cancel` means the update was cancelled meanwhile.
+   - Any other assignment gives you the times and permits nothing, even if it arrives while the window is open: one without a `syncId`, one with an older `syncId`, or the answer to a `sync` you sent before `opensAt`. It may have been on its way since before the update was cancelled.
+   - Repeat the question every few minutes, each time with a new `syncId`, until you are answered. While you are offline, keep waiting.
+   - If you reconnect with a verified image while the window is open, put the `syncId` in the `sync` you send on connect: the platform ignores a second `sync` within five seconds.
+   - The same assignment can arrive more than once. It is the same update as long as its `assignmentId` is the same.
+3. Check the clock again directly before the first step you cannot undo.
+4. When `closesAt` has passed, the answer to a `sync` carries the times of the next window.
+
+An assignment without the two fields has no window, but it does not remove one you already hold for the same update. An installation that has begun is finished, whatever the time.
+
 ## What happens next
 
 1. **event-sources** decodes the raw message.

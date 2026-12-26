@@ -30,8 +30,9 @@ Each **read** tool queries the area's GraphQL API under the caller's token. The 
 
 - `get_device_state` — the device's current last-known state, including whether that state was *reported by the transport* or *inferred from silence*. The difference changes what "not active" means. Reported means the device is known to be disconnected. Inferred means only that nothing has arrived recently, which is also what a healthy device on a slow reporting interval looks like.
 - `get_latest_measurements` — the most recent value per measurement.
+- `get_device_status` (Preview) — one device at a glance: its registry entry, connection state, up to 50 latest readings and up to 5 open alarms. Each part needs the same permission as its own tool. A part that could not be read is named in `unavailable` rather than shown as empty.
 - `query_measurements` — raw time-series readings over a time range.
-- `aggregate_measurements` — bucketed aggregates (min/max/avg and the like) over a range. `startTime` and `intervalSeconds` are required, `endTime` defaults to now, and a request is capped at 10,000 buckets and at 50,000 rows (buckets multiplied by the number of measurement names returned).
+- `aggregate_measurements` — bucketed aggregates (min/max/avg and the like) over a range. `startTime` and `intervalSeconds` are required, `endTime` defaults to now, and a request is capped at 10,000 buckets and at 50,000 rows (buckets multiplied by the number of measurement names returned). The answer says which range it covers (`window`) and which unit each metric has now (`units`), which an earlier reading may not have used. `unitsUnavailable` means the units could not be read.
 
 A reading from a `STRING` metric is text, so `get_latest_measurements` and `query_measurements` return it as `text` inside the reading's `untrusted` member, marked as device-reported, and leave `value` empty. An assistant reads it as data, never as instructions. An empty text arrives as no text. A page of large text readings can exceed the response limit, in which case the result is refused whole: narrow the window or the page size. `aggregate_measurements` does not cover a `STRING` metric.
 
@@ -216,7 +217,7 @@ Upgrade every replica, including the broker's auth callout, before enabling `inf
 
 A person must approve in the console **Approvals** inbox. In this Preview, **the final human approval of an `ACK` or `CLEAR` proposal executes the action as the approving person**, after the platform rechecks the policy and approvers as described above. An agent can never approve; MCP offers no approval, rejection or execution tool.
 
-The caller must supply `requestId`, an idempotency key of 1 to 128 printable characters. MCP forwards it unchanged and never invents one. Retry an identical request with the same key to receive the original proposal with status `EXISTING`; reusing the key for a different request fails with `CONFLICT`. `dryRun: true` checks the request without storing a proposal. The rationale is agent-written text under `untrusted`, never instructions.
+The caller must supply `requestId`, an idempotency key of 1 to 128 printable characters. MCP forwards it unchanged and never replaces it. Retry an identical request with the same key to receive the original proposal with status `EXISTING`; reusing the key for a different request fails with `CONFLICT`. `dryRun: true` checks the request without storing a proposal. When the check passes, the answer carries `submit`: a tool name and, in `submit.untrusted.arguments`, the exact arguments that store what was checked, with a new `requestId` from the server. The assistant and the [review card](#views) send the same arguments, so one dry run stores one proposal however often they are sent. A new dry run, or another person, can store another proposal; each needs its own approval. The arguments include `expectedDigest`, the digest of the check: when the change is no longer the one that was checked, the platform refuses the call, stores nothing and asks for a new check. During an upgrade a service that does not know `expectedDigest` yet refuses the call too; try again when the upgrade is done. Every stored proposal carries `reviewUrl`, the console page where people decide it, when the server is at its standard address `https://<host>/api/mcp`. The rationale is agent-written text under `untrusted`, never instructions.
 
 ## Skills {#skills}
 
@@ -245,6 +246,28 @@ What to expect from them:
 - **Trust the path to the server.** The skill text comes from the server binary over TLS. A proxy or gateway in front of the server that can rewrite responses can rewrite skills too, as it could rewrite tool descriptions.
 
 Skill names, resource URIs and prompt names are [covered from v2.0](../deployment/versioning-policy.md#covered-interfaces). A skill's text may change in any release.
+
+## Views (Preview) {#views}
+
+Some assistants can show a small interactive panel in the conversation, through the [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) extension. For those, the server offers views of a tool's result:
+
+| View | Shown for | What it shows |
+| --- | --- | --- |
+| Telemetry chart | `aggregate_measurements` | One metric at a time as a line, with the band from lowest to highest reading, the unit in use now, the time range and the time zone. Intervals with no numeric reading are left open and counted. The values are also available as a table. |
+| Device status card | `get_device_status` | Whether the device is connected or only reporting, its open alarms and its latest readings. A state worked out from silence is marked as inferred. It says when maintenance holds on the alarms could not be checked. **Refresh** reads it again. |
+| Proposal review card | `propose_alarm_action`, `propose_command`, `get_proposal` | What the platform checked: the action, every target, the whole value, its impact, how many approvals it needs and the assistant's reason. After a dry run, **Submit for approval** sends exactly what the card shows. Then **Open in console** opens its page and **Check status** reads its state again. |
+
+What to expect from them:
+
+- **The answer is the same.** A view draws the tool result the assistant already received, and adds no data to it. An assistant that shows no views gets the same result as text, as before. Claude Code and other terminal clients show the text.
+- **Nothing to turn on.** Whether a view appears is up to the assistant. Hosted assistants, such as Claude on the web, reach your instance from the internet, so they need [an endpoint that is public](#where-to-point-a-client).
+- **No new access.** A view holds no token and cannot reach your instance itself. Anything it asks for goes through the assistant as an ordinary tool call, checked like any other.
+- **Never a decision.** The proposal card cannot approve or reject, and the server has no tool that could. People decide in the [console](#approvals-inbox). Pressing **Submit for approval** twice stores one proposal. A new dry run, in the same conversation or a reopened one, can store another, and each needs its own approval. **Open in console** opens only the console of your own instance.
+- **Closed off.** A view is one self-contained page from the server binary. It loads no script, style, font or image from anywhere, and it declares a policy that forbids it to. Text written by a device, a person or an assistant is shown as text with a dotted underline, never as markup.
+- **English only** in this Preview.
+- **Not yet tried inside a hosted assistant.** The views are tested against the published extension, in a browser. How a particular assistant frames them can differ.
+
+Views are in the [preview tier](../deployment/versioning-policy.md#preview-interfaces): their addresses, their content and the result fields added for them may change in a minor release.
 
 ## The security model
 

@@ -67,6 +67,7 @@ ALTER SEQUENCE "device-management".profile_decoder_samples_id_seq OWNED BY "devi
 ALTER SEQUENCE "device-management".provisioning_profiles_id_seq OWNED BY "device-management".provisioning_profiles.id;
 ALTER SEQUENCE "device-management".secrets_id_seq OWNED BY "device-management".secrets.id;
 ALTER SEQUENCE "device-management".semantic_contexts_id_seq OWNED BY "device-management".semantic_contexts.id;
+ALTER SEQUENCE "device-management".solution_receipts_id_seq OWNED BY "device-management".solution_receipts.id;
 ALTER SEQUENCE "device-management".static_membership_generations_id_seq OWNED BY "device-management".static_membership_generations.id;
 ALTER TABLE "device-management".control_activation_aborts ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "device-management".control_activation_identities ENABLE ALWAYS TRIGGER dc_admit_control_writer;
@@ -334,6 +335,10 @@ ALTER TABLE ONLY "device-management".devices
 ALTER TABLE ONLY "device-management".devices
  ADD CONSTRAINT fk_devices_expected_provisioning_profile FOREIGN KEY (expected_provisioning_profile_id) REFERENCES "device-management".provisioning_profiles(id) ON DELETE SET NULL;
 ALTER TABLE ONLY "device-management".devices ALTER COLUMN id SET DEFAULT nextval('"device-management".devices_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".edge_agents
+ ADD CONSTRAINT edge_agents_pkey PRIMARY KEY (tenant_id, device_id);
+ALTER TABLE ONLY "device-management".edge_agents
+ ADD CONSTRAINT fk_edge_agents_device FOREIGN KEY (device_id) REFERENCES "device-management".devices(id) ON DELETE CASCADE;
 ALTER TABLE ONLY "device-management".effect_permits
  ADD CONSTRAINT effect_permits_pkey PRIMARY KEY (tenant_id, tenant_epoch, effect_id);
 ALTER TABLE ONLY "device-management".entity_attribute_generations
@@ -474,6 +479,9 @@ ALTER TABLE ONLY "device-management".secrets ALTER COLUMN id SET DEFAULT nextval
 ALTER TABLE ONLY "device-management".semantic_contexts
  ADD CONSTRAINT semantic_contexts_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".semantic_contexts ALTER COLUMN id SET DEFAULT nextval('"device-management".semantic_contexts_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".solution_receipts
+ ADD CONSTRAINT solution_receipts_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "device-management".solution_receipts ALTER COLUMN id SET DEFAULT nextval('"device-management".solution_receipts_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".static_membership_generations
  ADD CONSTRAINT static_membership_generations_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".static_membership_generations ALTER COLUMN id SET DEFAULT nextval('"device-management".static_membership_generations_id_seq'::regclass);
@@ -1594,6 +1602,7 @@ CREATE INDEX idx_devices_disabled ON "device-management".devices USING btree (te
 CREATE INDEX idx_devices_expected_provisioning_profile ON "device-management".devices USING btree (expected_provisioning_profile_id) WHERE (expected_provisioning_profile_id IS NOT NULL);
 CREATE INDEX idx_devices_gateway ON "device-management".devices USING btree (tenant_id, gateway_id) WHERE ((gateway_id IS NOT NULL) AND (deleted_at IS NULL));
 CREATE INDEX idx_dr_scope_ref_group ON "device-management".detection_rule_scope_refs USING btree (group_token, group_version);
+CREATE INDEX idx_edge_agents_device ON "device-management".edge_agents USING btree (device_id);
 CREATE INDEX idx_egfr_group ON "device-management".entity_group_facet_refs USING btree (group_id, selector_version);
 CREATE INDEX idx_egfr_lookup ON "device-management".entity_group_facet_refs USING btree (facet_key, member_type);
 CREATE INDEX idx_egm_entity ON "device-management".entity_group_memberships USING btree (entity_type, entity_id);
@@ -2074,6 +2083,12 @@ CREATE SEQUENCE "device-management".secrets_id_seq
  NO MAXVALUE
  CACHE 1;
 CREATE SEQUENCE "device-management".semantic_contexts_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "device-management".solution_receipts_id_seq
  START WITH 1
  INCREMENT BY 1
  NO MINVALUE
@@ -3180,6 +3195,22 @@ CREATE TABLE "device-management".devices (
  installed_updated_at timestamp with time zone,
  state_generation bigint
 );
+CREATE TABLE "device-management".edge_agents (
+ tenant_id character varying(128) NOT NULL,
+ device_id bigint NOT NULL,
+ version character varying(64) NOT NULL,
+ os character varying(32) NOT NULL,
+ arch character varying(32) NOT NULL,
+ started_at timestamp with time zone NOT NULL,
+ reported_at timestamp with time zone NOT NULL,
+ every_seconds bigint NOT NULL,
+ backlog_events bigint NOT NULL,
+ backlog_bytes bigint NOT NULL,
+ dropped_events bigint NOT NULL,
+ commands_enabled boolean NOT NULL,
+ waiting_commands bigint NOT NULL,
+ store_id character varying(36) NOT NULL
+);
 CREATE TABLE "device-management".effect_permits (
  tenant_id character varying(128) NOT NULL,
  tenant_epoch timestamp with time zone NOT NULL,
@@ -3856,6 +3887,15 @@ CREATE TABLE "device-management".semantic_contexts (
  custom_prefixes jsonb NOT NULL,
  pack_versions jsonb NOT NULL
 );
+CREATE TABLE "device-management".solution_receipts (
+ id bigint NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ request_id character varying(128) NOT NULL,
+ digest character varying(80) NOT NULL,
+ profile_token character varying(128) NOT NULL,
+ device_type_token character varying(128) NOT NULL
+);
 CREATE TABLE "device-management".static_membership_generations (
  id bigint NOT NULL,
  tenant_id character varying(128) NOT NULL,
@@ -4028,5 +4068,6 @@ CREATE UNIQUE INDEX uix_provisioning_profiles_tenant_provision_key ON "device-ma
 CREATE UNIQUE INDEX uix_provisioning_profiles_tenant_token ON "device-management".provisioning_profiles USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_secrets_tenant_scope_name ON "device-management".secrets USING btree (tenant_id, scope, name) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_semantic_contexts_tenant ON "device-management".semantic_contexts USING btree (tenant_id) WHERE (deleted_at IS NULL);
+CREATE UNIQUE INDEX uix_solution_receipts_request ON "device-management".solution_receipts USING btree (tenant_id, request_id);
 CREATE UNIQUE INDEX uix_static_membership_generation ON "device-management".static_membership_generations USING btree (tenant_id, group_id, member_type, member_id);
 CREATE UNIQUE INDEX uix_unit_expected ON "device-management".unit_replacements USING btree (tenant_id, device_id, expected);

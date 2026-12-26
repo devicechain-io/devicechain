@@ -117,6 +117,32 @@ export type RuleStatus =
    */
   | 'COMPILE_ERROR';
 
+/** (Preview: may change in a minor release.) What an alarm must do in one test. */
+export type SolutionCheckExpectation =
+  /** (Preview: may change in a minor release.) A reading back inside the limit clears the alarm. */
+  | 'CLEARS'
+  /** (Preview: may change in a minor release.) A reading past the limit raises the alarm once. */
+  | 'RAISES'
+  /** (Preview: may change in a minor release.) A reading inside the limit raises nothing. */
+  | 'STAYS_QUIET'
+  /** (Preview: may change in a minor release.) One second before the required time has passed, nothing is raised. */
+  | 'WAITS';
+
+/** (Preview: may change in a minor release.) The outcome of a solution draft. */
+export type SolutionDraftStatus =
+  /** (Preview: may change in a minor release.) The recipe is ready to review. */
+  | 'DRAFTED'
+  /** (Preview: may change in a minor release.) The description lacks something, such as an alarm limit. Add it and try again. */
+  | 'NEEDS_DETAIL'
+  /** (Preview: may change in a minor release.) The tenant is over its AI request limit. Wait a moment and try again. */
+  | 'RATE_LIMITED'
+  /** (Preview: may change in a minor release.) No acceptable recipe came back within the allowed attempts, or the description is empty or too long. */
+  | 'REJECTED'
+  /** (Preview: may change in a minor release.) The model did not answer in time. */
+  | 'TIMED_OUT'
+  /** (Preview: may change in a minor release.) AI is not set up on this installation, or the tenant has not opted in to it. */
+  | 'UNAVAILABLE';
+
 export type ValidateDetectionRulesQueryVariables = Exact<{
   rules: Array<DetectionRuleInput> | DetectionRuleInput;
 }>;
@@ -167,6 +193,20 @@ export type DetectionStreamSubscriptionVariables = Exact<{
 
 
 export type DetectionStreamSubscription = { detectionStream: { ruleId: string, ruleToken: string, kind: string, edge: string, series: string, occurredTime: string, severity: string | null, value: number | null } };
+
+export type CompileSolutionQueryVariables = Exact<{
+  recipeJson: string;
+}>;
+
+
+export type CompileSolutionQuery = { compileSolution: { deviceBundleJson: string | null, checks: Array<{ alarmKey: string, expect: SolutionCheckExpectation, value: number, seconds: number, passed: boolean }>, diagnostics: Array<{ path: string, code: string }> } };
+
+export type DraftSolutionFromTextMutationVariables = Exact<{
+  text: string;
+}>;
+
+
+export type DraftSolutionFromTextMutation = { draftSolutionFromText: { status: SolutionDraftStatus, recipeJson: string | null, question: string | null, diagnostics: Array<{ path: string, code: string }> } };
 
 export class TypedDocumentString<TResult, TVariables>
   extends String
@@ -325,3 +365,34 @@ export const DetectionStreamDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<DetectionStreamSubscription, DetectionStreamSubscriptionVariables>;
+export const CompileSolutionDocument = new TypedDocumentString(`
+    query CompileSolution($recipeJson: String!) {
+  compileSolution(recipeJson: $recipeJson) {
+    deviceBundleJson
+    checks {
+      alarmKey
+      expect
+      value
+      seconds
+      passed
+    }
+    diagnostics {
+      path
+      code
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<CompileSolutionQuery, CompileSolutionQueryVariables>;
+export const DraftSolutionFromTextDocument = new TypedDocumentString(`
+    mutation DraftSolutionFromText($text: String!) {
+  draftSolutionFromText(text: $text) {
+    status
+    recipeJson
+    question
+    diagnostics {
+      path
+      code
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<DraftSolutionFromTextMutation, DraftSolutionFromTextMutationVariables>;

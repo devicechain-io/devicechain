@@ -529,7 +529,7 @@ type TenantGovernance {
     The most calculated metrics (metrics computed from a formula over the other metrics of
     a reading) that one of the tenant's device profiles may publish. Set on the tenant's
     tier; there is no per-tenant override. When null, the platform default applies, which
-    is 0: calculated metrics are off unless the tier turns them on.
+    is 8. 0 turns calculated metrics off for the tier.
     """
     # Read by device-management when a profile carrying a calculated metric is published.
     calculatedMetricsPerProfile: Int
@@ -980,6 +980,8 @@ type AgentApprovalAccess {
     instanceEnabled: Boolean!
     """(Preview: may change in a minor release.) Whether the caller currently has approver standing for this release's alarm proposals."""
     canApprove: Boolean!
+    """(Preview: may change in a minor release.) Every kind of agent proposal the caller currently has approver standing for."""
+    canApproveKinds: [AgentActionKind!]!
 }
 
 """(Preview: may change in a minor release.) Live authority to propose an alarm acknowledgement for one customer."""
@@ -1091,6 +1093,10 @@ enum AgentActionKind {
     ROLLOUT_CREATE
     """(Preview: may change in a minor release.) Add a note to a device, asset or alarm."""
     ANNOTATION
+    """(Preview: may change in a minor release.) Create and start one bulk change over a list of devices."""
+    BULK_CHANGE
+    """(Preview: may change in a minor release.) Create one intent and publish it to observe only."""
+    INTENT_PUBLISH
 }
 
 """(Preview: may change in a minor release.) How much an action changes the physical or logical world, as its command definition declares."""

@@ -3,8 +3,11 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  DAYS,
   MAX_SLOTS,
+  nextSlot,
   parseSlots,
+  repeatsSlot,
   serializeSlots,
   slotCoverageProblem,
   slotProblems,
@@ -137,5 +140,21 @@ describe('slotCoverageProblem', () => {
 
   it('ignores a half-typed row instead of guessing', () => {
     expect(slotCoverageProblem([row({ duration: '' }), row({ start: '2:0' })])).toBeNull();
+  });
+});
+
+describe('nextSlot', () => {
+  it('starts on the next day that has no such slot yet, and keeps the time', () => {
+    const sunday = row({ day: 'SUNDAY', start: '03:00' });
+    expect(nextSlot([])).toEqual(row());
+    expect(nextSlot([sunday])).toEqual({ ...sunday, day: 'MONDAY' });
+    expect(nextSlot([{ ...sunday, day: 'MONDAY' }, sunday])).toEqual({ ...sunday, day: 'TUESDAY' });
+    const week = DAYS.map((day) => row({ day }));
+    expect(week).toContainEqual(nextSlot(week)); // every day is taken: it repeats one, and is flagged
+  });
+
+  it('flags the later of two equal slots', () => {
+    const slots = [row(), row({ duration: '60' }), row({ duration: '0120' })];
+    expect(slots.map((_, i) => repeatsSlot(slots, i))).toEqual([false, false, true]);
   });
 });

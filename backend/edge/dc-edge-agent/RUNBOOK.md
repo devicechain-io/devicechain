@@ -200,7 +200,7 @@ Metrics + health are on `http://127.0.0.1:<metricsPort>` (default `9090`; set
 | `…_body_credentials_stripped_total` | Credentials removed from event bodies before forwarding; the device should stop sending them. |
 | `…_uplink_inflight` | Publishes awaiting a PUBACK (window of 64). Pinned at 64 while draining a backlog is normal. |
 | `…_commands_received_total` / `…_commands_delivered_total` / `…_commands_expired_total` | With `commands.enabled`: commands taken from the platform, handed to a device, and expired before delivery (the cloud was told `UNSENT`). |
-| `…_commands_refused_total{reason}` | **Alert on `inbox_full`.** The command inbox is full and new commands are being refused durably; clear the cause (a device that never takes commands) or raise `commands.inboxMaxBytes`. |
+| `…_commands_refused_total{reason}` | **Alert on `inbox_full`.** The command inbox is full and new commands are being refused durably; clear the cause (a device that never takes commands) or raise `commands.inboxMaxBytes`. `another_store`: the platform sent a command that belongs to another box's store (a replaced box). |
 | `…_command_responses_refused_total{reason}` / `…_command_responses_dropped_total` | Answers the agent would not forward (not the device's command, wrong nonce, duplicate) / answers evicted from the bounded response stream. Alert on `dropped`. |
 | `…_command_inbox_depth` | Commands durable on the box and not yet delivered or expired. |
 
@@ -253,5 +253,11 @@ the uplink.
   evicts them, and until then they hold `spool_oldest_age_seconds` up.
 - **Do not downgrade to a pre-E3 (E2) binary over a bounded store** — the older binary sends
   `MaxBytes=0` and silently strips the spool's size bound.
+- **Upgrading from the platform.** With `update.enabled` the installed program starts the version
+  in use from `storeDir/agent-update/slots/` as its child, and gives a newly installed version one
+  try. `journalctl` shows it under `launcher:` and `agent upgrade:`. Installing another program by
+  hand and restarting always wins over what the platform sent. The box needs a `storeDir` that
+  allows programs to run (no `noexec`). Setup and outcomes: the edge services page of the docs,
+  "Upgrade the agent from the platform".
 - **Version:** `dc-edge-agent version` reports the build (the container image tag is the
   authoritative version; a `go build`/image without release ldflags reports `dev`).
