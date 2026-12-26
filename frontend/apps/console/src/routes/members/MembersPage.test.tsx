@@ -7,7 +7,7 @@
 
 import '@/i18n/config';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GraphQLRequestError } from '@devicechain/client';
 
@@ -18,7 +18,10 @@ const h = vi.hoisted(() => ({
   setScope: vi.fn(),
   setRoles: vi.fn(),
   setAccess: vi.fn(),
+  setEnabled: vi.fn(),
+  remove: vi.fn(),
   toast: vi.fn(),
+  criteria: null as unknown,
 }));
 
 vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: h.claims }) }));
@@ -44,6 +47,14 @@ vi.mock('@/lib/api/device-management', async (orig) => ({
     Object.fromEntries(tokens.filter((t) => t === 'north').map((t) => [t, 'North wing'])),
   ),
 }));
+vi.mock('@devicechain/client', async (orig) => ({
+  ...(await orig<typeof import('@devicechain/client')>()),
+  // Only the read of one member goes through the real module here.
+  gql: vi.fn(async (_area: string, _doc: unknown, vars: { criteria: unknown }) => {
+    h.criteria = vars.criteria;
+    return { members: { results: h.members, pagination: { pageStart: 1, pageEnd: h.members.length, totalRecords: h.members.length } } };
+  }),
+}));
 vi.mock('@/lib/api/members', async (orig) => ({
   ...(await orig<typeof import('@/lib/api/members')>()),
   listMembers: vi.fn(async () => ({
@@ -59,8 +70,11 @@ vi.mock('@/lib/api/members', async (orig) => ({
   setMemberScope: h.setScope,
   setMemberRoles: h.setRoles,
   setMemberAccess: h.setAccess,
+  setMemberEnabled: h.setEnabled,
+  removeMember: h.remove,
 }));
 
+import MemberPage from './MemberPage';
 import MembersPage from './MembersPage';
 
 const member = (over: Record<string, unknown>) => ({
@@ -76,10 +90,13 @@ const member = (over: Record<string, unknown>) => ({
   ...over,
 });
 
-function renderPage() {
+function renderPage(entry = '/members') {
   return render(
-    <MemoryRouter>
-      <MembersPage />
+    <MemoryRouter initialEntries={[entry]}>
+      <Routes>
+        <Route path="/members" element={<MembersPage />} />
+        <Route path="/members/:email" element={<MemberPage />} />
+      </Routes>
     </MemoryRouter>,
   );
 }
@@ -91,6 +108,8 @@ beforeEach(() => {
   h.setRoles.mockReset();
   h.setAccess.mockReset();
   h.toast.mockReset();
+  h.setEnabled.mockReset();
+  h.remove.mockReset();
 });
 afterEach(cleanup);
 
@@ -246,7 +265,7 @@ describe('inviting a member', () => {
       pointerType: 'mouse',
     });
     fireEvent.click(await screen.findByText('Edit access'));
-    // The sheet opens LIMITED with the group still picked, though no access scope offers it:
+    // The page opens LIMITED with the group still picked, though no access scope offers it:
     // dropping it here would narrow the member's scope on the next save, or show the member
     // as seeing the whole tenant.
     const groupsField = await screen.findByLabelText('Groups of devices');
@@ -299,5 +318,74 @@ describe('inviting a member', () => {
     fireEvent.click(await screen.findByText('Viewer'));
     fireEvent.click(screen.getByRole('button', { name: 'Invite member', hidden: false }));
     expect(await screen.findByText('That person is already a member of this tenant.')).toBeTruthy();
+  });
+});
+
+describe('the page of a member', () => {
+  const heading = (name: string) => screen.findByRole('heading', { level: 1, name });
+
+  it('opens from the list by its address, and the list by its name with the email under it', async () => {
+    h.members = [member({ email: 'ann+1@acme.example', firstName: 'Ann', lastName: 'Lee', mfaEnabled: true })];
+    renderPage();
+    const link = await screen.findByRole('link', { name: 'Ann Lee ann+1@acme.example' });
+    expect(link.getAttribute('href')).toBe('/members/ann%2B1%40acme.example');
+    fireEvent.click(link);
+    expect(await heading('Ann Lee')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeTruthy();
+  });
+
+  it('shows exactly the member the address names, whatever else starts with the same text', async () => {
+    h.members = [member({ email: 'ann@acme.example.org' }), member({ email: 'ann@acme.example', enabled: false })];
+    renderPage('/members/Ann@acme.example');
+    expect(await heading('ann@acme.example')).toBeTruthy();
+    expect(h.criteria).toMatchObject({ emailPrefix: 'Ann@acme.example' });
+    expect(screen.getByRole('button', { name: 'Enable' })).toBeTruthy();
+  });
+
+  it('says when there is no such member', async () => {
+    h.members = [member({ email: 'ann@acme.example.org' })];
+    renderPage('/members/ann@acme.example');
+    expect(await screen.findByRole('link', { name: 'Back to the list' })).toBeTruthy();
+  });
+
+  it.each([
+    ['your own membership', { username: 'ann@acme.example', authorities: ['*'], scopeAnchors: [] as string[] }, {}, /cannot change your own membership/],
+    ['a membership the identity provider manages', null, { managedByIdentityProvider: true }, /managed by the tenant's identity provider/],
+    ['a reader', { username: 'r@oem.example', authorities: ['member:read'], scopeAnchors: [] as string[] }, {}, null],
+  ])('shows the access without any change for %s', async (_, claims, over, reason) => {
+    if (claims) h.claims = claims;
+    h.members = [member({ email: 'ann@acme.example', scope: [{ kind: 'CUSTOMER', token: 'acme' }], ...over })];
+    renderPage('/members/ann@acme.example');
+    expect(await screen.findByText('Viewer')).toBeTruthy();
+    expect(await screen.findByText('Acme Corp')).toBeTruthy();
+    for (const name of ['Save changes', 'Disable', 'Remove']) expect(screen.queryByRole('button', { name })).toBeNull();
+    if (reason) expect(screen.getAllByText(reason).length).toBeGreaterThan(0);
+  });
+
+  it('goes back to the list after the member is removed', async () => {
+    h.members = [member({ email: 'ann@acme.example' })];
+    h.remove.mockResolvedValue(undefined);
+    renderPage('/members/ann@acme.example');
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+    expect(await heading('Members')).toBeTruthy();
+    expect(h.remove).toHaveBeenCalledWith('ann@acme.example');
+  });
+
+  it('offers no second change while one is running', async () => {
+    h.members = [member({ email: 'ann@acme.example' })];
+    h.setEnabled.mockReturnValue(new Promise(() => {}));
+    renderPage('/members/ann@acme.example');
+    fireEvent.click(await screen.findByRole('button', { name: 'Disable' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Remove' }) as HTMLButtonElement).disabled).toBe(true));
+  });
+
+  it('stays on the list when an action is chosen in the menu of a row', async () => {
+    h.members = [member({ email: 'ann@acme.example' })];
+    h.setEnabled.mockResolvedValue(undefined);
+    renderPage();
+    fireEvent.pointerDown(await screen.findByRole('button', { name: 'Actions for ann@acme.example' }), { button: 0, ctrlKey: false, pointerType: 'mouse' });
+    fireEvent.click(await screen.findByText('Disable'));
+    await waitFor(() => expect(h.setEnabled).toHaveBeenCalledWith('ann@acme.example', false));
+    expect(await heading('Members')).toBeTruthy();
   });
 });

@@ -110,9 +110,10 @@ end at their next refresh. To stop requiring it, use the same control.
 
 ### Changing a member's access {#changing-access}
 
-From a row's menu:
+Select a member to open their page. It has an address of its own, so you can send another administrator a link to
+it. There, or from the menu of a row in the list:
 
-- **Edit access** changes the member's **Roles** and what they **Can see**. When you change both
+- **Edit access**, on the page the **Access** panel, changes the member's **Roles** and what they **Can see**. When you change both
   in one save, they are saved together: if either is refused, neither changes.
 - **Disable** keeps the member out of this tenant without removing them, and **Enable** lets them
   back in.

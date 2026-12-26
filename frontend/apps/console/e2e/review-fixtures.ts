@@ -36,7 +36,7 @@ export function reviewPath(route: string, state: ReviewState) {
   if (route === '/invitation' && state !== 'empty') return `${route}#code=review-invite`;
   if (route === '/login/sso/complete' && state === 'populated') return `${route}?linked=1`;
   if (route === '/login/sso/complete' && state === 'refused') return `${route}?code=review-sso`;
-  return route.replace(':scope', 'tenant').replace(':email', 'mira%40example.test')
+  return route.replace(':scope', 'tenant').replace(':email', route === '/members/:email' ? 'observer%40example.test' : 'mira%40example.test')
     .replace(':token', detailTokens[route.replace(/\/(?::scope\/)?\:token$/, '')] ?? 'north-harbor');
 }
 

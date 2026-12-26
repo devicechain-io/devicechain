@@ -6,7 +6,6 @@
   "inviteButton": "Invitar miembro",
   "inviteTitle": "Invitar a un miembro",
   "inviteDescription": "Recibe un enlace de un solo uso para unirse. Hasta que acepte, su membresía sigue deshabilitada.",
-  "editAccessTitle": "Acceso de {{email}}",
   "editAccessDescription": "Los cambios surten efecto la próxima vez que se renueve la sesión del miembro, en pocos minutos.",
   "editAccess": "Editar acceso",
   "accessSavedToast": "Acceso de {{email}} guardado.",
@@ -193,5 +192,6 @@
   "twoFactorOn": "Activa",
   "twoFactorOff": "Desactivada",
   "twoFactorNone": "—",
-  "invitationCopyLink": "Copiar el enlace"
+  "invitationCopyLink": "Copiar el enlace",
+  "accessTitle": "Acceso"
 }

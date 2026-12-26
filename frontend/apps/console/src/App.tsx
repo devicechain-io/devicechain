@@ -82,6 +82,7 @@ const AdminSettingsPage = lazy(() => import('@/routes/admin/settings/SettingsPag
 const AdminIdentityProvidersPage = lazy(() => import('@/routes/admin/identity-providers/IdentityProvidersPage'));
 const AdminIdentityProviderDetailPage = lazy(() => import('@/routes/admin/identity-providers/IdentityProviderDetailPage'));
 const MembersPage = lazy(() => import('@/routes/members/MembersPage'));
+const MemberPage = lazy(() => import('@/routes/members/MemberPage'));
 const ServiceAccountsPage = lazy(() => import('@/routes/service-accounts/ServiceAccountsPage'));
 const RolesPage = lazy(() => import('@/routes/roles/RolesPage'));
 const RoleDetailPage = lazy(() => import('@/routes/roles/RoleDetailPage'));
@@ -191,6 +192,7 @@ export default function App() {
           <Route path="locale" element={<LocalePage />} />
           <Route path="tenant-security" element={<TenantSecurityPage />} />
           <Route path="members" element={<MembersPage />} />
+          <Route path="members/:email" element={<MemberPage />} />
           <Route path="service-accounts" element={<ServiceAccountsPage />} />
           <Route path="roles" element={<RolesPage />} />
           <Route path="roles/new" element={<RoleDetailPage />} />

@@ -6,7 +6,6 @@
   "inviteButton": "Invite member",
   "inviteTitle": "Invite a member",
   "inviteDescription": "They get a one-time link to join. Until they accept, their membership stays disabled.",
-  "editAccessTitle": "Access for {{email}}",
   "editAccessDescription": "Changes take effect the next time the member's session refreshes, within a few minutes.",
   "editAccess": "Edit access",
   "accessSavedToast": "Access for {{email}} saved.",
@@ -193,5 +192,6 @@
   "twoFactorOn": "On",
   "twoFactorOff": "Off",
   "twoFactorNone": "—",
-  "invitationCopyLink": "Copy the link"
+  "invitationCopyLink": "Copy the link",
+  "accessTitle": "Access"
 }

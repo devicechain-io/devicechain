@@ -14,7 +14,7 @@ import { useQuery } from '@/lib/hooks/use-query';
 import { mayWrite } from '@/lib/scope';
 import { useReload } from '@/routes/common';
 import { customerAnchor, listAllMembers } from '@/lib/api/members';
-import { MemberAccessSheet, editMode, inviteMode, type MemberAccessMode } from '@/routes/members/MemberAccessSheet';
+import { MemberInviteSheet } from '@/routes/members/MemberAccessSheet';
 import { MemberTable } from '@/routes/members/MembersPage';
 import { scopeRefs, useScopeNames } from '@/routes/members/ScopeBadges';
 
@@ -30,7 +30,7 @@ export function CustomerUsersPanel({ customerToken }: { customerToken: string })
   const canWrite = mayWrite(claims, 'member:write');
   const { toast } = useToast();
   const [version, reload] = useReload();
-  const [sheet, setSheet] = useState<MemberAccessMode | null>(null);
+  const [inviting, setInviting] = useState(false);
   const { data, loading, error, refetch } = useQuery(
     () => listAllMembers({ scopeAnchor: customerAnchor(customerToken) }),
     [version, customerToken],
@@ -40,14 +40,13 @@ export function CustomerUsersPanel({ customerToken }: { customerToken: string })
 
   return (
     <div className="space-y-4">
-      {sheet && (
-        <MemberAccessSheet
-          open
-          onOpenChange={(open) => !open && setSheet(null)}
-          mode={sheet}
+      {inviting && (
+        <MemberInviteSheet
+          presetCustomers={[customerToken]}
+          onClose={() => setInviting(false)}
           onDone={(message) => {
             toast(message);
-            setSheet(null);
+            setInviting(false);
             reload();
           }}
         />
@@ -55,7 +54,7 @@ export function CustomerUsersPanel({ customerToken }: { customerToken: string })
       <div className="flex items-start justify-between gap-4">
         <p className="text-sm text-muted-foreground">{t('customerUsersDescription')}</p>
         {canWrite && (
-          <Button size="sm" onClick={() => setSheet(inviteMode([customerToken]))}>
+          <Button size="sm" onClick={() => setInviting(true)}>
             <Plus size={14} /> {t('inviteCustomerUser')}
           </Button>
         )}
@@ -78,7 +77,6 @@ export function CustomerUsersPanel({ customerToken }: { customerToken: string })
             names={names}
             canWrite={canWrite}
             self={claims?.username ?? ''}
-            onEdit={(m) => setSheet(editMode(m))}
             onChanged={reload}
           />
         </>

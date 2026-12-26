@@ -112,9 +112,10 @@ control.
 
 ### Cambiar el acceso de un miembro {#changing-access}
 
-Desde el menú de una fila:
+Selecciona un miembro para abrir su página. Tiene su propia dirección, así que puedes enviar un enlace a otro
+administrador. Allí, o desde el menú de una fila de la lista:
 
-- **Editar acceso** cambia los **Roles** del miembro y lo que **Puede ver**. Si cambias ambos en un
+- **Editar acceso**, en la página el panel **Acceso**, cambia los **Roles** del miembro y lo que **Puede ver**. Si cambias ambos en un
   mismo guardado, se guardan juntos: si se rechaza uno, no cambia ninguno.
 - **Deshabilitar** deja al miembro fuera de este inquilino sin quitarlo, y **Habilitar** le vuelve a
   dar entrada.

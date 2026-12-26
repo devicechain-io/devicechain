@@ -6,7 +6,6 @@
   "inviteButton": "邀请成员",
   "inviteTitle": "邀请成员",
   "inviteDescription": "对方会收到一个一次性加入链接。在其接受之前，其成员资格保持禁用。",
-  "editAccessTitle": "{{email}} 的访问权限",
   "editAccessDescription": "更改会在该成员的会话下次刷新时生效，通常在几分钟内。",
   "editAccess": "编辑访问权限",
   "accessSavedToast": "已保存 {{email}} 的访问权限。",
@@ -193,5 +192,6 @@
   "twoFactorOn": "开启",
   "twoFactorOff": "关闭",
   "twoFactorNone": "—",
-  "invitationCopyLink": "复制链接"
+  "invitationCopyLink": "复制链接",
+  "accessTitle": "访问权限"
 }

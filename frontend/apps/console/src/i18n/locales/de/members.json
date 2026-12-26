@@ -6,7 +6,6 @@
   "inviteButton": "Mitglied einladen",
   "inviteTitle": "Mitglied einladen",
   "inviteDescription": "Die Person erhält einen einmaligen Link zum Beitreten. Bis sie ihn annimmt, bleibt ihre Mitgliedschaft deaktiviert.",
-  "editAccessTitle": "Zugriff für {{email}}",
   "editAccessDescription": "Änderungen werden wirksam, sobald die Sitzung des Mitglieds das nächste Mal aktualisiert wird, innerhalb weniger Minuten.",
   "editAccess": "Zugriff bearbeiten",
   "accessSavedToast": "Zugriff für {{email}} gespeichert.",
@@ -193,5 +192,6 @@
   "twoFactorOn": "Ein",
   "twoFactorOff": "Aus",
   "twoFactorNone": "—",
-  "invitationCopyLink": "Link kopieren"
+  "invitationCopyLink": "Link kopieren",
+  "accessTitle": "Zugriff"
 }

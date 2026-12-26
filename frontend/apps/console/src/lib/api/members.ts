@@ -121,6 +121,15 @@ export async function listAllMembers(filter: MemberFilter = {}): Promise<AllMemb
   return { members: out, truncated: true };
 }
 
+/** The member with this email, or null. The server matches a prefix, so the exact one is picked here. */
+export async function getMember(email: string): Promise<Member | null> {
+  const { members } = await listAllMembers({ emailPrefix: email });
+  return members.find((m) => m.email.toLowerCase() === email.toLowerCase()) ?? null;
+}
+
+/** The address of a member's page. */
+export const memberPath = (email: string) => `/members/${encodeURIComponent(email)}`;
+
 const INVITATIONS = graphql(`
   query Invitations($criteria: InvitationSearchCriteria!) {
     invitations(criteria: $criteria) {
