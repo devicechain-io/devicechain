@@ -43,6 +43,33 @@ func newProposalResolver(m model.AgentProposal, s *SchemaResolver) *AgentProposa
 	return r
 }
 
+// readsValues reports whether the caller may learn what the devices hold. A bulk change's digest and
+// payload move with it, so whoever may not is shown neither: an agent sees its own proposals
+// without device:read.
+func (r *AgentProposalResolver) readsValues(ctx context.Context) bool {
+	return r.M.Kind != string(actiongate.KindBulkChange) || auth.Authorize(ctx, auth.DeviceRead) == nil
+}
+
+func (r *AgentProposalResolver) Digest(ctx context.Context) string {
+	if !r.readsValues(ctx) {
+		return ""
+	}
+	return r.View.Digest()
+}
+
+func (r *AgentProposalResolver) Payload(ctx context.Context) (string, error) {
+	if r.readsValues(ctx) {
+		return r.View.Payload(), nil
+	}
+	stored, err := model.ProposedBulkChangeOf(&r.M)
+	if err != nil {
+		return "", err
+	}
+	stored.ValuesDigest = ""
+	raw, err := actiongate.Canonical(stored)
+	return string(raw), err
+}
+
 func (r *AgentProposalResolver) BulkChange() (*AgentBulkChangeResolver, error) {
 	stored, err := model.ProposedBulkChangeOf(&r.M)
 	if err != nil || stored == nil {

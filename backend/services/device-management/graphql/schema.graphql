@@ -6629,7 +6629,7 @@ type AgentProposal {
     payload: String!
     """(Preview: may change in a minor release.) The targets, frozen when it was proposed: alarm tokens, or device tokens for BULK_CHANGE."""
     targets: [String!]!
-    """(Preview: may change in a minor release.) The digest of the action and its targets."""
+    """(Preview: may change in a minor release.) The digest of the action and its targets. Empty for a BULK_CHANGE read without device:read."""
     digest: String!
     """(Preview: may change in a minor release.) How much the action changes: NORMAL, or DISRUPTIVE for a bulk change that disables devices."""
     impact: String!
@@ -12182,8 +12182,8 @@ type AgentBulkChangeProposalOutcome {
     requiredApprovals: Int!
     """(Preview: may change in a minor release.) Platform-defined codes saying why, including the plan's own refusals such as TARGET_NOT_FOUND."""
     reasons: [String!]!
-    """(Preview: may change in a minor release.) The digest an approval must name. It covers the plan."""
-    digest: String!
+    """(Preview: may change in a minor release.) The digest an approval must name. It covers the plan and, for config.set, what the devices hold for the key, so it is null for a caller without device:read."""
+    digest: String
     """(Preview: may change in a minor release.) When the proposal stops waiting for approval, as an RFC 3339 timestamp, or null when it is not waiting."""
     expiresAt: String
     """(Preview: may change in a minor release.) How many devices the proposal names."""

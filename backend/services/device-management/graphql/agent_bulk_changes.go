@@ -54,6 +54,15 @@ type AgentBulkChangeProposalOutcomeResolver struct {
 	plan *model.FleetPlan
 }
 
+// Digest moves with what the devices hold, so it takes device:read.
+func (r *AgentBulkChangeProposalOutcomeResolver) Digest(ctx context.Context) *string {
+	if auth.Authorize(ctx, auth.DeviceRead) != nil {
+		return nil
+	}
+	digest := r.OutcomeView.Digest()
+	return &digest
+}
+
 func (r *AgentBulkChangeProposalOutcomeResolver) Plan() *FleetOperationPlanResolver {
 	if r.plan == nil {
 		return nil

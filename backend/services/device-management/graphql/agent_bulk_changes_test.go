@@ -58,7 +58,7 @@ func TestBulkProposalDoors(t *testing.T) {
 	args := struct {
 		Token, Digest string
 		ApprovalsSeen *int32
-	}{token, out.Digest(), nil}
+	}{token, *out.Digest(agent), nil}
 	for _, one := range []auth.Authority{auth.AlarmWrite, auth.FleetOperate, auth.DeviceWrite} {
 		person.Authorities = []string{string(one)}
 		_, err = r.ApproveAgentProposal(auth.WithClaims(ctx, person), args)
@@ -115,7 +115,18 @@ func TestAProposalOnlyAgentReadsNothingThroughItsProposal(t *testing.T) {
 	require.NoError(t, err)
 	_, err = change.CurrentValues(agent)
 	require.ErrorIs(t, err, auth.ErrForbidden)
+	// Every digest moves when a held value does, so it would tell the agent when one changed.
+	require.Nil(t, out.Digest(agent))
+	require.Empty(t, out.Proposal().Digest(agent))
+	payload, err := out.Proposal().Payload(agent)
+	require.NoError(t, err)
+	require.NotContains(t, payload, "valuesDigest")
 	claims.Authorities = append(claims.Authorities, string(auth.DeviceRead))
+	require.Equal(t, out.Proposal().Digest(agent), *out.Digest(agent), "control: device:read is what it takes")
+	require.NotEmpty(t, *out.Digest(agent))
+	payload, err = out.Proposal().Payload(agent)
+	require.NoError(t, err)
+	require.Contains(t, payload, "valuesDigest")
 	held, err := change.CurrentValues(agent)
 	require.NoError(t, err, "control: device:read is what reading them takes")
 	require.Len(t, held, 1)

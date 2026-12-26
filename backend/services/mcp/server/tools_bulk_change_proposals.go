@@ -50,7 +50,7 @@ type BulkChangeProposalOutcome struct {
 	Verdict           string          `json:"verdict" prov:"platform"`
 	RequiredApprovals int             `json:"requiredApprovals"`
 	Reasons           []string        `json:"reasons" prov:"platform"`
-	Digest            string          `json:"digest" prov:"platform"`
+	Digest            string          `json:"digest,omitempty" prov:"platform"`
 	ExpiresAt         *string         `json:"expiresAt,omitempty" prov:"platform"`
 	TargetCount       int             `json:"targetCount"`
 	Plan              *BulkChangePlan `json:"plan,omitempty"`
