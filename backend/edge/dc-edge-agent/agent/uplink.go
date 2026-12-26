@@ -74,6 +74,9 @@ type Uplink struct {
 	onAccept       func([]string)
 	retireOnAccept bool
 
+	// connected has a value after a connect that the status report has not answered yet.
+	connected chan struct{}
+
 	// desired, when set (remote upgrade is on), receives each message the platform sends the
 	// gateway device itself; listening has a value after a connect that can hear them.
 	desired   chan []byte
@@ -141,6 +144,7 @@ func NewUplink(cfg config.UplinkConfiguration, instanceId string, log *slog.Logg
 		backoffMin:     time.Duration(cfg.BackoffMinSeconds) * time.Second,
 		backoffMax:     time.Duration(cfg.BackoffMaxSeconds) * time.Second,
 		log:            log,
+		connected:      make(chan struct{}, 1),
 		noticesTopic:   messaging.SubjectToMqttTopic(messaging.GatewayNoticesSubject(instanceId, cfg.Tenant, cfg.GatewayToken)),
 		acceptsTopic:   messaging.SubjectToMqttTopic(messaging.GatewayAcceptsSubject(instanceId, cfg.Tenant, cfg.GatewayToken)),
 		retireOnAccept: cfg.RetireOn == config.RetireOnAccept,
@@ -317,6 +321,7 @@ func (up *Uplink) connectOnce(ctx context.Context) error {
 	up.mu.Lock()
 	up.client = client
 	up.mu.Unlock()
+	signalOne(up.connected)
 	if listening {
 		signalOne(up.listening)
 	}

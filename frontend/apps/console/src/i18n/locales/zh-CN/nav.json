@@ -45,6 +45,7 @@
   "provisioningProfiles": "预配配置文件",
   "trustAnchors": "信任锚",
   "integrations": "集成",
+  "edgeAgents": "边缘代理",
   "security": "登录安全",
   "monitor": "监控",
   "connect": "连接",

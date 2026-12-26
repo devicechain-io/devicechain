@@ -45,6 +45,7 @@
   "provisioningProfiles": "Bereitstellungsprofile",
   "trustAnchors": "Vertrauensanker",
   "integrations": "Integrationen",
+  "edgeAgents": "Edge-Agenten",
   "security": "Anmeldesicherheit",
   "monitor": "Überwachen",
   "connect": "Verbinden",

@@ -45,6 +45,7 @@
   "provisioningProfiles": "Perfiles de aprovisionamiento",
   "trustAnchors": "Anclas de confianza",
   "integrations": "Integraciones",
+  "edgeAgents": "Agentes de borde",
   "security": "Seguridad de inicio de sesión",
   "monitor": "Supervisión",
   "connect": "Conectar",

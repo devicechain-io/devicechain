@@ -173,6 +173,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "REPLACE_DEVICE_REFUSALS",
 		Why:    "An older pod refuses the new sessionsEnded field before running anything, so the console resends the previous shape. That pod failed the whole mutation when sessions could not be ended, so its result means they were.",
 	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#EdgeAgents": {
+		Probe:  "frontend/apps/console/src/lib/api/edge-agents.ts",
+		Symbol: "listEdgeAgents",
+		Why:    "An older pod refuses the whole document because it does not serve edgeAgents. listEdgeAgents recognises that refusal and answers null, and the page says the platform is still being upgraded and asks again every 30 seconds.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#SeedDeviceEsim": {
 		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
 		Symbol: "SEED_ESIM_REFUSALS",
@@ -244,6 +249,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol:         "createBulkChange",
 		Why:            otaAssignSkew,
 		OnlyInputField: "BulkChangeCreateRequest.otaAssign",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#AgentProposals": {
+		Probe:  "frontend/apps/console/src/lib/api/agent-proposals.ts",
+		Symbol: "listAgentProposals",
+		Why:    "AgentProposalKind gained BULK_CHANGE, which this document could only carry as a filter. listAgentProposals refuses that filter and the inbox asks with none, so an older pod is never sent the value.",
 	},
 }
 
