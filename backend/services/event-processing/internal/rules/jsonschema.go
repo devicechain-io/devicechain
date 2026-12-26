@@ -13,8 +13,9 @@ import (
 // for type-dependent fields, durations, expressions, and action semantics.
 func JSONSchema() (map[string]any, error) {
 	s, err := wirecontract.Generate(reflect.TypeFor[Rule](), map[reflect.Type]map[string]any{
-		reflect.TypeFor[Duration](): {"type": "string", "description": "Go duration string; validated by the rule compiler."},
-		reflect.TypeFor[RuleType](): {"type": "string", "enum": []RuleType{TypeThreshold, TypeDeltaRate, TypeRepeating, TypeDuration, TypeAbsence, TypeAggregate, TypeCorrelation, TypeConnectivity}},
+		reflect.TypeFor[Duration]():  {"type": "string", "description": "Go duration string; validated by the rule compiler."},
+		reflect.TypeFor[RuleType]():  {"type": "string", "enum": []RuleType{TypeThreshold, TypeDeltaRate, TypeRepeating, TypeDuration, TypeAbsence, TypeAggregate, TypeCorrelation, TypeConnectivity, TypeCrossing}},
+		reflect.TypeFor[Direction](): {"type": "string", "enum": []Direction{DirectionAny, DirectionForward, DirectionReverse}},
 	})
 	if err != nil {
 		return nil, err

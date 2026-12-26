@@ -235,6 +235,7 @@ backend/sims/dc-simulator/sim/customeruser_ownership_test.go
 backend/sims/dc-simulator/sim/dash_sample_test.go
 backend/sims/dc-simulator/sim/dashboard_fixture_test.go
 backend/sims/dc-simulator/sim/documents_test.go
+backend/sims/dc-simulator/sim/drone_race_fixture_test.go
 backend/sims/dc-simulator/sim/handshake_mirror_test.go
 backend/sims/dc-simulator/sim/harborpulse_replacement_test.go
 backend/sims/dc-simulator/sim/harborpulse_retry_test.go

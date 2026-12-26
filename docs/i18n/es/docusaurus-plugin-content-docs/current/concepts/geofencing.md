@@ -7,7 +7,7 @@ title: Geocercas
 Una **geocerca** es un contorno con nombre sobre la superficie de la Tierra. Los dispositivos reportan dónde están, y las reglas de detección preguntan si una posición reportada está dentro de una geocerca. Las dos mitades cambian con el tiempo — *dónde estaba el dispositivo* y *cuál era la geocerca* —, así que una respuesta honesta depende de comparar la versión correcta de cada una.
 
 :::note Estado
-Disponible: la autoría de geocercas en la consola (dibujar, editar, eliminar) o a través de GraphQL, contornos `POLYGON_2D` con huecos, contención esférica en las reglas de detección, y un archivo congelado de cada conjunto de geocercas con un historial navegable. Vista previa: [geocercas con un rango de altura](#height-range) (`POLYGON_2_5D`) y [cajas en un marco local](#boxes) (`BOX_3D`), que activa un operador. Planeado: `VOXEL_3D`, un nombre reservado que hoy se rechaza en la escritura.
+Disponible: la autoría de geocercas en la consola (dibujar, editar, eliminar) o a través de GraphQL, contornos `POLYGON_2D` con huecos, contención esférica en las reglas de detección, y un archivo congelado de cada conjunto de geocercas con un historial navegable. Vista previa: [geocercas con un rango de altura](#height-range) (`POLYGON_2_5D`), [cajas en un marco local](#boxes) (`BOX_3D`) y [pasos por una puerta](#gate-crossings), que activa un operador. Planeado: `VOXEL_3D`, un nombre reservado que hoy se rechaza en la escritura.
 :::
 
 ## Dibujar una geocerca {#drawing-a-fence}
@@ -248,6 +248,24 @@ query Path {
 ```
 
 Copia los números del marco local o de una de sus revisiones. `z` es null cuando el dispositivo no informó su elevación. Para leer la página siguiente, pasa `endCursor` como `after`. La consulta requiere `location:read`.
+
+## Pasos por una puerta (vista previa) {#gate-crossings}
+
+`geo.inFence` dice si una posición está dentro de una geocerca. Un dron a velocidad de carrera puede enviar una posición antes de una puerta y la siguiente después, y ninguna dentro. Una regla de **paso por una puerta** mira el trayecto entre dos posiciones, así que encuentra ese paso, su momento y su sentido.
+
+La puerta es una [caja](#boxes) en vigor. Su rumbo es el sentido directo. En la consola, crea una regla de detección del tipo **Paso por una puerta**, o escribe la definición mediante GraphQL:
+
+```json
+{ "name": "Lap", "type": "crossing", "gate": "start", "direction": "forward", "gap": "300ms" }
+```
+
+- **direction** es `forward` (directo), `reverse` (inverso) o `any` (cualquiera). Si se omite, vale cualquiera.
+- **gap** es el tiempo máximo entre dos posiciones que aún se unen, como mucho 10 segundos. Tres veces el intervalo de envío del dispositivo es un buen comienzo, y si lo omites se usan 300 ms. Dos posiciones más separadas no se unen, así que un paso mientras el dispositivo callaba no se adivina ni se registra.
+- Las dos posiciones necesitan una `elevation`, y ambas deben evaluarse con la misma ubicación de la puerta. Una posición sin elevación, o que llega cuando la puerta no existe o no es una caja, termina el trayecto: las posiciones anterior y posterior no se unen. Un trayecto que pasa al lado, por encima o por debajo de la abertura no es un paso.
+
+Las acciones de la regla se ejecutan una vez por cada paso. Una alarma que genere se retira en la siguiente posición del dispositivo, porque un paso es un instante y no un estado. Publicar una regla así requiere el [mismo ajuste](#height-range-turn-on) que guardar una caja.
+
+Publicar una nueva versión del perfil descarta los resultados que aún esperan posiciones tardías, como ocurre con todos los tipos de regla: es posible que no se registre un paso de los últimos segundos antes de publicar.
 
 ## Permisos {#permissions}
 

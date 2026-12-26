@@ -175,7 +175,14 @@ func TestAnEdgeWithNoVerdictIsClassifiedAtOnce(t *testing.T) {
 	edge("fence", "tracker/fence", 0, nil)
 	edge("temp", "tracker/temp", 0, nil)
 	edge("retired", "retired/fence", 0, nil)
-	for key, w := range map[string]bool{"fence": true, "temp": false, "retired": true} {
+	// A crossing rule reads positions; a rule that only has the word in its name does not.
+	for token, def := range map[string]string{"gate": `{"name":"Lap","type":"crossing","gate":"start","gap":"300ms"}`,
+		"named": `{"name":"crossing","type":"threshold","when":{"metric":"t","op":">","threshold":1}}`} {
+		require.NoError(t, db.Exec(`INSERT INTO "device-management".detection_rules (tenant_id, token, device_profile_id, definition)
+			SELECT tenant_id, ?, id, ?::jsonb FROM "device-management".device_profiles WHERE tenant_id = ? AND token = 'tracker'`, token, def, tenant).Error)
+		edge(token, "tracker/"+token, 0, nil)
+	}
+	for key, w := range map[string]bool{"fence": true, "temp": false, "retired": true, "gate": true, "named": false} {
 		got := positionOf(t, db, tenant, key)
 		require.True(t, got != nil && *got == w, "%s: position_derived = %v, want %v", key, got, w)
 	}

@@ -79,6 +79,8 @@ const base: BuildArgs = {
   aggThreshold: '',
   anchorType: '',
   memberCapStr: '',
+  gate: '',
+  direction: '',
   actions: [],
 };
 

@@ -69,6 +69,9 @@ import (
 // The published snapshot's keys are what ProfileSnapshot marshals to: the rule list under
 // "rules" (its json tag) and each rule's "Token" and "Definition" (DetectionRule carries no json
 // tags, so the stored key is the Go field name). TestProfileSnapshotStoredKeysArePinned pins them.
+//
+// A rule that reads a position has inFence in its text, or is of type crossing, which names a gate and
+// has no condition. The migrations carry the first alone, as crossing rules are newer than they are.
 const classifyAlarmsSQL = `
 UPDATE alarms AS a
    SET position_derived = (
@@ -77,16 +80,16 @@ UPDATE alarms AS a
            SELECT 1
              FROM jsonb_object_keys(a.contributors) AS k(key)
              CROSS JOIN LATERAL (
-                 SELECT count(*) AS found, coalesce(bool_or(d.def LIKE '%inFence%'), false) AS fence
+                 SELECT count(*) AS found, coalesce(bool_or(d.def LIKE '%inFence%' OR d.type = 'crossing'), false) AS fence
                    FROM (
-                       SELECT r.definition::text AS def
+                       SELECT r.definition::text AS def, r.definition ->> 'type' AS type
                          FROM device_profiles AS p
                          JOIN detection_rules AS r ON r.device_profile_id = p.id
                         WHERE p.tenant_id = a.tenant_id
                           AND p.token = split_part(k.key, '/', 1)
                           AND r.token = split_part(k.key, '/', 2)
                        UNION ALL
-                       SELECT (e.rule -> 'Definition')::text AS def
+                       SELECT (e.rule -> 'Definition')::text AS def, e.rule -> 'Definition' ->> 'type' AS type
                          FROM device_profiles AS p
                          JOIN device_profile_versions AS v ON v.device_profile_id = p.id
                         CROSS JOIN LATERAL jsonb_array_elements(

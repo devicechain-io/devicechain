@@ -23,7 +23,7 @@ func TestJSONSchemaAuthoringContract(t *testing.T) {
 	if !reflect.DeepEqual(s["required"], []string{"name", "type"}) {
 		t.Fatal("leafless rules must be authorable", s["required"])
 	}
-	if len(p["type"].(map[string]any)["enum"].([]RuleType)) != 8 {
+	if len(p["type"].(map[string]any)["enum"].([]RuleType)) != 9 {
 		t.Fatal("missing rule taxonomy")
 	}
 	actions := p["actions"].(map[string]any)

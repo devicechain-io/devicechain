@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"slices"
 	"time"
 
@@ -720,6 +721,11 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// to enforce the same ceiling. ApplyDefaults has already floored an unset value to the
 	// platform default, so this is never a zero that would silently mean "unlimited".
 	rules.SetPlatformMaxRuleDuration(time.Duration(Configuration.MaxRuleDurationSeconds) * time.Second)
+	areas3D, err := config.Areas3DPreview(os.Getenv)
+	if err != nil {
+		return err
+	}
+	rules.SetCrossings(areas3D)
 
 	// Auth degrades instead of failing startup (ADR-022 decision 3): fetch the
 	// validator in the background and gate the data plane on readiness.

@@ -9,10 +9,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-event-processing/internal/detect/core"
+	"github.com/devicechain-io/dc-event-processing/internal/rules"
 	dccore "github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/rs/zerolog/log"
@@ -90,6 +92,8 @@ type DerivedEvent struct {
 	// distinct from "value is 0.0", and omitted from the wire when absent. Like Severity it is an
 	// informational payload, NOT part of the dedup identity below.
 	Value *float64 `json:"value,omitempty"`
+	// Crossing is the passage a crossing rule found, on its raised edge. NOT part of the dedup identity.
+	Crossing *GateCrossing `json:"crossing,omitempty"`
 	// TriggeredAt is the PLATFORM time of the input that caused this detection to be emitted: the
 	// lesser of the triggering resolved event's ProcessedTime (when the platform received it) and the broker time its message was
 	// stored at — for a watermark-fired detection (Absence, Duration, Session, Aggregate) the message
@@ -125,6 +129,35 @@ type DerivedEvent struct {
 	// time — its (RuleID, Series, Kind, OccurredTime) has no prior counterpart downstream, so it is NOT
 	// collapsed. This is the accepted, device/rule-scoped divergence the upstream-embedded-bound fix
 	// (deferred) closes; static-threshold rules are unaffected.
+}
+
+// GateCrossing is one passage of a device through a gate (rules.TypeCrossing).
+type GateCrossing struct {
+	Gate      string          `json:"gate"` // the box geofence's token
+	Direction rules.Direction `json:"direction"`
+	// At is the interpolated instant of the passage.
+	At time.Time `json:"at"`
+	// Side and Up are where in the opening the device passed: 0 is the centre, 1 the edge to the
+	// right of the gate's heading or the top edge, -1 the other.
+	Side float64 `json:"side"`
+	Up   float64 `json:"up"`
+	// GapMillis is the time between the two positions the passage lies between.
+	GapMillis float64 `json:"gapMillis"`
+	// Speed is metres per second through the gate, never negative.
+	Speed float64 `json:"speed"`
+}
+
+func gateCrossing(gate string, det core.Detection) *GateCrossing {
+	c := det.Crossing
+	if c == nil || det.Edge != core.EdgeRaised {
+		return nil
+	}
+	direction := rules.DirectionForward
+	if c.Direction == core.DirectionReverse {
+		direction = rules.DirectionReverse
+	}
+	return &GateCrossing{Gate: gate, Direction: direction, At: c.At, Side: c.Side, Up: c.Up,
+		GapMillis: float64(c.Gap) / float64(time.Millisecond), Speed: math.Abs(det.Value)}
 }
 
 // DedupID is the derived event's broker dedup id (its Nats-Msg-Id): "de." + hex(sha256(RuleID,
@@ -319,6 +352,7 @@ func (p *Publisher) Prepare(det core.Detection, triggeredAt time.Time, replayed 
 		Severity:     string(sr.Compiled.Severity),
 		Edge:         wireEdge(det.Edge),
 		TriggeredAt:  triggeredAt,
+		Crossing:     gateCrossing(sr.Compiled.Gate, det),
 	}
 	// A value rides only on a RAISED edge: a Resolved reports the condition ceased, not a reading. The
 	// core never stamps a value on a falling edge today (resolve() emits none), but pinning it here

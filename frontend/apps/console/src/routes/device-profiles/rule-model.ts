@@ -41,6 +41,8 @@ export const RULE_TYPES = [
   // compiler forbids every authorable field for it. It is therefore the SIMPLEST kind in the
   // taxonomy, not a complicated one — the reason it was missing is that nothing checked.
   'connectivity',
+  // A device passes through a box geofence. It names its gate and has no condition.
+  'crossing',
 ] as const;
 
 export type RuleType = (typeof RULE_TYPES)[number];
@@ -153,7 +155,7 @@ export const conditionRequired = (t: RuleType) => t === 'threshold' || t === 'du
 // absence is timer-driven off the roster; connectivity reads the typed presence edge and
 // never evaluates a leaf at all (compileConnectivity forbids every authorable field). A leaf
 // offered for either would be authored, saved, and silently do nothing.
-export const conditionForbidden = (t: RuleType) => t === 'absence' || t === 'connectivity';
+export const conditionForbidden = (t: RuleType) => t === 'absence' || t === 'connectivity' || t === 'crossing';
 export const actionsForbidden = (t: RuleType) => t === 'correlation'; // its series is an area anchor, not a device
 
 // Whether a group scope cannot apply to this kind. Absence is timer-driven off the roster
@@ -205,6 +207,8 @@ export interface BuildArgs {
   aggThreshold: string;
   anchorType: string;
   memberCapStr: string;
+  gate: string;
+  direction: string;
   actions: ActionRow[];
 }
 
@@ -258,6 +262,11 @@ export function buildDefinition(a: BuildArgs): string {
       def.count = intOrZero(a.countStr);
       def.window = a.windowStr.trim();
       if (a.memberCapStr.trim()) def.memberCap = intOrZero(a.memberCapStr);
+      break;
+    case 'crossing':
+      def.gate = a.gate.trim();
+      if (a.direction) def.direction = a.direction;
+      if (a.gapStr.trim()) def.gap = a.gapStr.trim();
       break;
   }
 
@@ -353,6 +362,8 @@ export interface ParsedDefinition {
   aggThreshold: string;
   anchorType: string;
   memberCap: string;
+  gate: string;
+  direction: string;
   actions: ActionRow[];
 }
 
@@ -390,6 +401,8 @@ export function rebuildFrom(p: ParsedDefinition): string {
     aggThreshold: p.aggThreshold,
     anchorType: p.anchorType,
     memberCapStr: p.memberCap,
+    gate: p.gate,
+    direction: p.direction,
     actions: p.actions,
   });
 }
@@ -523,6 +536,8 @@ export function parseDefinition(raw: string): ParsedDefinition | null {
     aggThreshold: numStr(d.threshold),
     anchorType: str(d.anchorType),
     memberCap: numStr(d.memberCap),
+    gate: str(d.gate),
+    direction: str(d.direction),
     actions,
   };
 }
