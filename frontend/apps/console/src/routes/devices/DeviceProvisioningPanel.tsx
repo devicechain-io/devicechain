@@ -11,6 +11,7 @@
 // panel does not mount it for one, and the read lives in its own document rather than on the
 // shared device query that a scoped member also issues.
 
+import '@/i18n/lazy/devices';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { RotateCcw } from 'lucide-react';
