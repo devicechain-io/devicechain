@@ -994,7 +994,7 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 		// This does not use the writer's socket, so nothing can prove later that a failed send
 		// ended: an unconfirmed one stays on record until the process stops.
 		barrier = messaging.PublishBarrier{}
-		err = cproc.sendThroughGateway(tenantCtx, cmd, route.gateway, msg.Value)
+		err = cproc.sendThroughGateway(tenantCtx, cmd, route.gateway, nonce, msg.Value)
 	} else {
 		barrier, notSent, err = messaging.WriteTracked(tenantCtx, writer, cmd.DeviceToken, msg)
 	}
@@ -1017,7 +1017,7 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 			return err
 		}
 		if route.gateway != "" {
-			// The gateway may have it. The command stays sent;
+			// The gateway may have it. The command stays sent and is repeated under the same nonce;
 			// without an answer it ends with its outcome unknown.
 			return err
 		}
@@ -1424,6 +1424,7 @@ func (cproc *CommandDeliveryProcessor) sweepLocked(ctx context.Context) error {
 		}
 		cproc.failUnacknowledgedPulls(ctx)
 		delivered := cproc.deliverPendingCommands(ctx)
+		cproc.repeatGatewayCommands(ctx, time.Now())
 		// After delivery, so a row whose window just opened is claimed this tick and a row
 		// whose window just closed is rolled on, not the other way round.
 		if err := cproc.restampWindows(ctx); err != nil {

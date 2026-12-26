@@ -279,6 +279,7 @@ var claimsPaths = []claimsPath{
 	{claimsED + "agent/uplink.go", "Uplink.childTopic", "GatewayDeviceSubject", "", &claimsException{1, "Builds the agent's own uplink topics."}},
 	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverCommand", "sendThroughGateway", "CheckDispatchHandoff", nil},
 	{claimsCD + "processor/gateway_commands.go", "CommandDeliveryProcessor.sendThroughGateway", "PublishGatewayCommand", "", nil},
+	{claimsCD + "processor/gateway_commands.go", "CommandDeliveryProcessor.repeatGatewayCommand", "PublishGatewayCommand", "BrokerDispatchEnforced", nil},
 	{claimsMSG + "gateway_command.go", "GatewayCommandPublisher.PublishGatewayCommand", "GatewayDeviceSubject", "", nil},
 	{claimsMSG + "gateway_command.go", "GatewayCommandsWildcard", "GatewayDeviceSubject", "", &claimsException{1, "Builds a wildcard for grants. Nothing can publish on it."}},
 	{claimsMSG + "gateway_command.go", "GatewayResponsesWildcard", "GatewayDeviceSubject", "", &claimsException{1, "Builds a wildcard for grants and subscriptions. Nothing can publish on it."}},

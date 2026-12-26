@@ -765,7 +765,47 @@ Finish the platform upgrade first: every `event-sources` and `device-management`
 
 **What a gateway is trusted for.** A gateway speaks for its assigned devices. A compromised gateway can forge events only for devices assigned to it, and only until it is disabled or its credential is revoked. Its word about *which local client* sent an event is only as strong as the site's local authentication.
 
-Commands to devices behind a gateway are not routed yet, and the agent forwards events only.
+### Commands to devices behind the agent {#agent-commands}
+
+:::note Preview
+Commands through an edge agent are a [Preview](./versioning-policy.md) in this release.
+:::
+
+You send a command to a device behind the agent as you do to any other device. The platform finds the gateway the device is assigned to and sends the command there; the agent hands it to the device on the device's ordinary command topic, and the device's answer comes back the same way. The device needs no change.
+
+Turn it on in the agent's configuration with `commands.enabled`, after every `command-delivery` and `device-management` replica and the broker's permissions have been upgraded. Assign the device to the gateway first.
+
+The platform uses a gateway only after its agent has reported that it takes commands. If `commands.enabled` is off, or the agent is older than v2.1, nothing goes through the gateway, and commands are handled as if the device had none. An agent with `commands.enabled` does not start when its [status report](#agent-status) is turned off. When you turn commands off, leave the report on, so that the platform learns of it. The **Edge agents** page shows which agents take commands.
+
+A device that has a live session of its own with the platform's broker keeps receiving its commands there. While it is offline, its commands go through the gateway it is assigned to.
+
+What happens to a command:
+
+| Situation | What you see |
+| --- | --- |
+| The agent is offline | The command waits, and goes out when the agent is back. If it expires first, it ends `EXPIRED` and never reached the device. |
+| The agent has it, but the device is not listening yet | The agent holds it on disk until the command's expiry or `commands.maxAgeSeconds`, whichever is earlier. After that it is not delivered. The agent reports it, and the command ends `FAILED` with the outcome `NOT_DELIVERED`. If the command itself expired first, it ends `TIMEOUT`. |
+| The device answers while the uplink is down | The agent keeps the answer on disk and sends it on reconnection. |
+| The device got it and never answers | The command ends `TIMEOUT`: the device may have acted. |
+| The link fails while the command is being sent | The platform cannot know whether the agent has it. The command stays `SENT` and is sent again. If no answer comes by its deadline, it ends `TIMEOUT` with the outcome `UNKNOWN`. It is never shown as not delivered. |
+| The box restarts or loses its link while it holds the command | The agent waits until the platform has sent the command again before it hands it over. If the site is offline, that is when the link returns. If the deadline passes first, the command is not delivered. |
+| The device behind the token was replaced meanwhile | The new device does not get the old device's command. |
+
+Each command ends once, and the agent hands it to the device at most once. When no answer has reached the platform after two minutes, or when the agent connects again, the platform sends the same command to the agent again, for up to 7 days. An agent that already handed it over does not do so again; it repeats the answer it stored. The agent remembers commands for 14 days.
+
+:::warning Replacing the box
+A command belongs to the store of the box it was sent to. A new box, or one whose store was lost, has a new store and is not given the commands of the old one. They end `TIMEOUT` with the outcome `UNKNOWN`, because the old box may have delivered them. Check the device, then send the command again if it is still needed.
+
+Run one agent per gateway identity. Before you turn commands on, upgrade or remove every other agent that uses the same gateway: an agent older than v2.1 does not check which store a command is for, and can hand over a command that another box already delivered. Never run a copy of a box's disk beside the original. Both have the same store, and each can hand over the same command.
+:::
+
+**Moving or reusing a device.** Moving a device to another gateway does not recall a command that the old gateway has already accepted. If the device can still be reached there, the old agent may hand it over. The platform does not send that command through the new gateway.
+
+Before you use a device's token again for another device, make sure that the old device's session with the agent has ended, and that the old device cannot connect again. The agent delivers to whoever listens on that token's command topic.
+
+**When the outcome is `UNKNOWN`.** The device may have acted. Check the device before you send the command again.
+
+**Control claims.** A command that goes through an agent is not covered by control claims, because the agent delivers it later. A tenant that enforces claims cannot send commands this way: they stay undelivered until they expire. A tenant that has sent commands through an agent cannot turn enforcement on.
 
 ### The agents in the Console {#agent-status}
 
@@ -935,6 +975,10 @@ impossible. Size the spool for the safety traffic of your longest outage.
 | `uplink.backoffMinSeconds` / `uplink.backoffMaxSeconds` | `1` / `60` | Reconnection backoff bounds while the link is down. |
 | `uplink.retireOn` | `puback` | What removes an event from the spool: `puback` (the broker acknowledged the publish) or `accept` (the platform said it durably holds the event). See [retiring events on the platform's acceptance](#retire-on-accept). |
 | `uplink.acceptTimeoutSeconds` | `120` | With `retireOn: accept`, how long to wait for the platform's answer before offering the event again. Set it above the link's round trip plus the platform's ingest time. |
+| `commands.enabled` | `false` | Takes commands for the devices behind this agent. See [commands to devices behind the agent](#agent-commands). |
+| `commands.maxAgeSeconds` | `3600` | The longest a command waits on the box for its device. A command that expires earlier is held to its own expiry. At most 604800 (7 days). |
+| `commands.inboxMaxBytes` / `commands.responsesMaxBytes` | `64 MiB` each | Disk budgets for waiting commands and for answers. A full inbox refuses new commands; it never drops one it holds. The floor is 1 MiB. |
+| `commands.retryDelaySeconds` | `5` | The wait before a failed local delivery is tried again. Keep it well below 30 seconds: the agent hands a command over only within 30 seconds of receiving it from the platform. With a longer wait the retry comes too late, and the command waits for the platform to send it again or expires without being delivered. |
 | `status.disabled` | `false` | Turns off the agent's [report about itself](#agent-status). |
 | `status.intervalSeconds` | `60` | How often the agent reports, from 10 to 3600. |
 | `update.enabled` | `false` | Lets the platform [upgrade this agent](#agent-upgrade). |

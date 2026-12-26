@@ -73,6 +73,8 @@ var sanctionedSystemContexts = map[string][]string{
 		"CommandDeliveryProcessor.deliverPendingCommands", "CommandDeliveryProcessor.sweepLocked",
 		"CommandDeliveryProcessor.failUnacknowledgedPulls",
 	},
+	// One bounded read of the gateway dispatches of every tenant that are due to be sent again;
+	// each is then claimed, sent and rescheduled under that row's own core.WithTenant.
 	// The downlink acknowledgement sweep lists overdue pending downlinks across tenants (one read), then
 	// answers, claims and deletes each under that row's own core.WithTenant.
 	"backend/services/outbound-connectors/lpwan/pending.go":    {"DBPending.Expired"},
