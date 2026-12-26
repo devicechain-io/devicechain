@@ -74,6 +74,137 @@ esac
 	}
 }
 
+// Each refusal changes one thing in the accepted case and names the reason it must be refused for.
+func TestFinalOnTheFailedCandidate(t *testing.T) {
+	dir, repo := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(`#!/usr/bin/env bash
+case "$*" in
+  "api --paginate --slurp repos/{owner}/{repo}/actions/workflows/release.yml/runs?per_page=100&head_sha="*) echo "$FINAL_RUNS" ;;
+  "api --paginate --slurp repos/{owner}/{repo}/actions/runs/51958123029/attempts/1") echo "$RUN" ;;
+  "api --paginate --slurp repos/{owner}/{repo}/actions/runs/51958123029/attempts/1/jobs?per_page=100") echo "$JOBS" ;;
+  *) exit 1 ;;
+esac
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	in := func(where string, args ...string) string {
+		t.Helper()
+		out, err := git(append([]string{"-C", where, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...)
+		if err != nil {
+			t.Fatalf("git %q: %v", args, err)
+		}
+		return strings.TrimSpace(out)
+	}
+	commit := func(paths ...string) string {
+		t.Helper()
+		for _, path := range paths {
+			file := filepath.Join(repo, filepath.FromSlash(path))
+			if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+				t.Fatal(err)
+			}
+			old, _ := os.ReadFile(file)
+			if err := os.WriteFile(file, append(old, "changed\n"...), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		in(repo, "add", "-A")
+		in(repo, "commit", "-q", "--allow-empty", "-m", "c")
+		return in(repo, "rev-parse", "HEAD")
+	}
+	const product = "backend/core/product.go"
+	in(repo, "init", "-q")
+	before := commit(product)
+	candidate := commit(rc4.paths[:3]...) // the fourth is new in the final commit
+	final := commit(rc4.paths...)
+	in(repo, "checkout", "-q", candidate)
+	beside := commit(append([]string{product}, rc4.paths...)...)
+	in(repo, "checkout", "-q", candidate)
+	in(repo, "rm", "-q", "--cached", product)
+	in(repo, "commit", "-q", "-m", "removed")
+	removed := in(repo, "rev-parse", "HEAD")
+	in(repo, "checkout", "-q", "-f", candidate)
+	in(repo, "mv", product, rc4.paths[3])
+	in(repo, "commit", "-q", "-m", "moved")
+	moved := in(repo, "rev-parse", "HEAD")
+	// The same files as the final commit, on a history without the candidate.
+	unrelated := in(repo, "commit-tree", final+"^{tree}", "-p", before, "-m", "unrelated")
+	in(repo, "checkout", "-q", "-B", "final", final)
+	shallow := filepath.Join(t.TempDir(), "shallow")
+	in(repo, "clone", "-q", "--depth=1", "--branch=final", "file://"+filepath.ToSlash(repo), shallow)
+
+	pinned := rc4
+	t.Cleanup(func() { rc4 = pinned })
+	rc4.sha = candidate
+
+	record := `[{"id":51958123029,"run_attempt":1,"head_sha":"` + candidate + `","head_branch":"v2.0.0-rc.4","path":".github/workflows/release.yml","event":"push","status":"completed","conclusion":"failure"}]`
+	const jobs = `[{"total_count":6,"jobs":[
+{"name":"guard","status":"completed","conclusion":"success"},
+{"name":"candidate-verdict","status":"completed","conclusion":"failure"},
+{"name":"candidate-rigs (harborpulse)","status":"completed","conclusion":"failure"}]},
+{"total_count":6,"jobs":[
+{"name":"candidate-rigs (dr-automation)","status":"completed","conclusion":"failure"},
+{"name":"candidate-rigs (harborpulse-2)","status":"completed","conclusion":"success"},
+{"name":"cli","status":"completed","conclusion":"skipped"}]}]`
+	type inputs struct{ tag, sha, dir, finalRuns, run, jobs string }
+	good := inputs{"v2.0.0", final, repo, "[]", record, jobs}
+	swap := func(s *string, old, new string) {
+		if !strings.Contains(*s, old) {
+			t.Fatalf("fixture has no %q", old)
+		}
+		*s = strings.Replace(*s, old, new, 1)
+	}
+	const jobSet = "the jobs that failed"
+	const notTheRun = "is not the completed v2.0.0-rc.4 release run"
+	for _, tc := range []struct {
+		name string
+		edit func(*inputs)
+		want string // empty: accepted
+	}{
+		{"accepted", func(*inputs) {}, ""},
+		{"another tag", func(i *inputs) { i.tag = "v2.0.1" }, "it is for the tag v2.0.0"},
+		{"no tag", func(i *inputs) { i.tag = "" }, "it is for the tag v2.0.0"},
+		{"not a descendant", func(i *inputs) { i.sha = unrelated }, "is not shown to be an ancestor"},
+		{"shallow clone", func(i *inputs) { i.dir = shallow }, "is not shown to be an ancestor"},
+		{"unknown commit", func(i *inputs) { i.sha = strings.Repeat("b", 40) }, "is not shown to be an ancestor"},
+		{"product file changed", func(i *inputs) { i.sha = beside }, `"` + product + `" changed`},
+		{"product file removed", func(i *inputs) { i.sha = removed }, `"` + product + `" changed`},
+		{"product file moved to a listed path", func(i *inputs) { i.sha = moved }, `"` + product + `" changed`},
+		{"another run", func(i *inputs) { swap(&i.run, `"id":51958123029`, `"id":1`) }, notTheRun},
+		{"another attempt", func(i *inputs) { swap(&i.run, `"run_attempt":1`, `"run_attempt":2`) }, notTheRun},
+		{"another run commit", func(i *inputs) { swap(&i.run, candidate, before) }, notTheRun},
+		{"another candidate", func(i *inputs) { swap(&i.run, "rc.4", "rc.3") }, notTheRun},
+		{"another workflow", func(i *inputs) { swap(&i.run, "release.yml", "ci.yml") }, notTheRun},
+		{"another event", func(i *inputs) { swap(&i.run, "push", "workflow_dispatch") }, notTheRun},
+		{"still running", func(i *inputs) { swap(&i.run, "completed", "in_progress") }, notTheRun},
+		{"no run", func(i *inputs) { i.run = "[]" }, "0 records of run"},
+		{"run unreadable", func(i *inputs) { i.run = "invalid" }, "invalid character"},
+		{"a fourth failure", func(i *inputs) { swap(&i.jobs, `"conclusion":"success"`, `"conclusion":"failure"`) }, jobSet},
+		{"a cancelled job", func(i *inputs) { swap(&i.jobs, `"conclusion":"success"`, `"conclusion":"cancelled"`) }, jobSet},
+		{"an unfinished job", func(i *inputs) { swap(&i.jobs, `"status":"completed"`, `"status":"in_progress"`) }, jobSet},
+		{"a different failure", func(i *inputs) { swap(&i.jobs, "dr-automation", "dr") }, jobSet},
+		{"a failure missing", func(i *inputs) { swap(&i.jobs, `"conclusion":"failure"`, `"conclusion":"success"`) }, jobSet},
+		{"a job not listed", func(i *inputs) { i.jobs = strings.ReplaceAll(i.jobs, `"total_count":6`, `"total_count":7`) }, "lists 6 of its 7 jobs"},
+		{"jobs unreadable", func(i *inputs) { i.jobs = "invalid" }, "invalid character"},
+		// An error on the ordinary path is not "no candidate passed".
+		{"candidate lookup unreadable", func(i *inputs) { i.finalRuns = "invalid" }, "invalid character"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := good
+			tc.edit(&i)
+			t.Setenv("GITHUB_REF_NAME", i.tag)
+			t.Setenv("FINAL_RUNS", i.finalRuns)
+			t.Setenv("RUN", i.run)
+			t.Setenv("JOBS", i.jobs)
+			t.Chdir(i.dir)
+			err := run([]string{"final", i.sha})
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
 func TestDuplicateUpgradeReceipt(t *testing.T) {
 	dir := t.TempDir()
 	for _, job := range []string{"drill", "claims"} {
