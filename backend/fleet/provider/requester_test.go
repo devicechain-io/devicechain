@@ -285,7 +285,6 @@ func TestDeliveryNotExecutable(t *testing.T) {
 		want   error
 	}{
 		{"Teardown", errTeardownDisabled},
-		{"AreaChange", errUnsupportedAction},
 		{"Restore", errUnsupportedAction},
 	} {
 		t.Run(tc.action, func(t *testing.T) {
@@ -327,7 +326,6 @@ func TestDeliveryNotExecutableAfterRestart(t *testing.T) {
 }
 
 func TestDeliveryPreflight(t *testing.T) {
-	require.Empty(t, executor.ExecutableActions())
 	for _, tc := range []struct {
 		name string
 		edit func(*deliveryFixture)
@@ -347,7 +345,7 @@ func TestDeliveryPreflight(t *testing.T) {
 			f.kube.enrollment.Status.Capability.ExecutableActions = []api.OperationAction{api.ActionBootstrap}
 		}},
 		{"empty registry", func(f *deliveryFixture) {
-			f.kube.enrollment.Status.Capability.ExecutableActions = executor.ExecutableActions()
+			f.kube.enrollment.Status.Capability.ExecutableActions = nil
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -383,7 +381,7 @@ func TestDeliveryRecoversAfterSuccessfulCreateCheckpointFailure(t *testing.T) {
 	require.Empty(t, f.events)
 
 	f.saveErr, f.kube.beforeCreate = nil, nil
-	f.kube.decide(executor.Registry{api.ActionUpgrade: nil})
+	f.kube.decide(executor.Registry{api.ActionUpgrade: {Release: "v1.17.0"}})
 	f.kube.object.Status.Phase = api.OperationSucceeded
 	f.now = f.d.RetryAt.Add(time.Second)
 	reads := f.kube.reads
@@ -424,8 +422,8 @@ func TestDeliveryLostResponseAndVerdicts(t *testing.T) {
 			if tc.phase == api.OperationRefused {
 				f.kube.decide(nil)
 			} else {
-				f.kube.decide(executor.Registry{obj.Spec.Action: nil})
-				require.Equal(t, api.OperationRunning, obj.Status.Phase)
+				f.kube.decide(executor.Registry{obj.Spec.Action: {Release: "v1.17.0"}})
+				require.Equal(t, api.OperationPending, obj.Status.Phase)
 				require.NoError(t, f.reconcile(ctx))
 				obj.Status.Phase, obj.Status.Reason = tc.phase, tc.reason
 				if tc.action == "Bootstrap" {
@@ -521,7 +519,7 @@ func TestDeliveryQuarantine(t *testing.T) {
 			f := newDelivery(t, "Bootstrap")
 			ctx := t.Context()
 			require.NoError(t, f.reconcile(ctx))
-			f.kube.decide(executor.Registry{api.ActionBootstrap: nil})
+			f.kube.decide(executor.Registry{api.ActionBootstrap: {Release: "v1.17.0"}})
 			f.kube.object.Status.Phase = api.OperationSucceeded
 			tc.edit(f)
 			require.ErrorIs(t, f.reconcile(ctx), errQuarantined)
