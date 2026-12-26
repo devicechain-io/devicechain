@@ -384,34 +384,44 @@ func (s *Seam) digest(ctx context.Context, db *gorm.DB, t Target, key string, bo
 
 // oversizeSQL is SHA-256 over the members' values the digest reports by length alone, each hashed
 // whole, in ascending id order; NULL when there are none. It is kept out of digestSQL, which every
-// evaluation runs.
-func oversizeSQL(tenant, key string, t *frozenTarget) (string, []any) {
-	from, args := memberPredicate(tenant, t)
-	return `WITH m AS MATERIALIZED (SELECT devices.id ` + from + `)
-SELECT 'sha256:' || encode(sha256(convert_to(string_agg(ea.entity_id::text || E'\t' || ea.value_type || E'\t' || encode(sha256(convert_to(ea.value, 'UTF8')), 'hex') || E'\n', '' ORDER BY ea.entity_id) FILTER (WHERE octet_length(ea.value) > ` + fmt.Sprint(intent.MaxIntentValueBytes) + `), 'UTF8')), 'hex') AS digest
+// evaluation runs. The members are bounded as digestSQL's are.
+func oversizeSQL(tenant, key string, t *frozenTarget, maxMembers int) (string, []any) {
+	members, args := membersSQL(tenant, t, 0, maxMembers+1, false)
+	return `WITH m AS MATERIALIZED (` + members + `)
+SELECT (SELECT count(*) FROM m) AS member_count, 'sha256:' || encode(sha256(convert_to(string_agg(ea.entity_id::text || E'\t' || ea.value_type || E'\t' || encode(sha256(convert_to(ea.value, 'UTF8')), 'hex') || E'\n', '' ORDER BY ea.entity_id) FILTER (WHERE octet_length(ea.value) > ` + fmt.Sprint(intent.MaxIntentValueBytes) + `), 'UTF8')), 'hex') AS digest
 FROM m LEFT JOIN entity_attributes ea ON ea.tenant_id = ? AND ea.deleted_at IS NULL AND ea.entity_type = ? AND ea.entity_id = m.id AND ea.scope = ? AND ea.attr_key = ?`, append(args, tenant, deviceMemberType, sharedScope, key)
 }
 
 // OversizeDigest answers the digest of a target's oversize values, "" when it has none or cannot
-// be observed (Digest says why).
-func (s *Seam) OversizeDigest(ctx context.Context, db *gorm.DB, t Target, key string) (string, error) {
+// be observed (Digest says why). bound is the one Digest was asked with, 0 for its default; a target
+// that has grown past it is an error.
+func (s *Seam) OversizeDigest(ctx context.Context, db *gorm.DB, t Target, key string, bound int) (string, error) {
+	if bound == 0 {
+		bound = s.maxMembers
+	}
 	tenant, err := tenantOf(ctx, db)
 	if err != nil {
 		return "", err
 	}
-	var digest *string
+	var row struct {
+		MemberCount int64
+		Digest      *string
+	}
 	err = s.Run(ctx, db, OpDigest, func(tx *gorm.DB) (bool, error) {
 		frozen, rej, err := resolveTarget(tx, tenant, t)
 		if err != nil || rej.Rejected {
 			return rej.Rejected, err
 		}
-		q, args := oversizeSQL(tenant, key, frozen)
-		return false, tx.Raw(q, args...).Scan(&digest).Error
+		q, args := oversizeSQL(tenant, key, frozen, bound)
+		return false, tx.Raw(q, args...).Scan(&row).Error
 	})
-	if err != nil || digest == nil {
+	if err == nil && row.MemberCount > int64(bound) {
+		err = fmt.Errorf("entity group %q version %d has more than %d members", t.GroupToken, t.Version, bound)
+	}
+	if err != nil || row.Digest == nil {
 		return "", err
 	}
-	return *digest, nil
+	return *row.Digest, nil
 }
 
 // parseDeclarations decodes the statement's declaration counts, the undeclared count first and

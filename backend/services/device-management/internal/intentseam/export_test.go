@@ -64,7 +64,7 @@ func OversizeSQL(tenant, key, source string) (string, []any, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	q, args := oversizeSQL(tenant, key, t)
+	q, args := oversizeSQL(tenant, key, t, implicitDigestBound)
 	return q, args, nil
 }
 

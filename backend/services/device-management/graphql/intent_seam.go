@@ -176,16 +176,18 @@ func (r *SchemaResolver) ConfigurationKeyStateDigest(ctx context.Context, args s
 	api, target := r.GetApi(ctx), args.Target.toModel()
 	var out *intentseam.DigestAnswer
 	var err error
+	bound := 0
 	if args.ObservationBound == nil {
 		out, err = api.ConfigurationKeyStateDigest(ctx, target, args.Key)
 	} else {
-		out, err = api.IntentSeam.DigestBounded(ctx, api.RDB.DB(ctx), target, args.Key, int(*args.ObservationBound))
+		bound = int(*args.ObservationBound)
+		out, err = api.IntentSeam.DigestBounded(ctx, api.RDB.DB(ctx), target, args.Key, bound)
 	}
 	if err != nil {
 		return nil, err
 	}
 	return &ConfigurationKeyStateDigestResolver{M: *out, oversize: func(ctx context.Context) (string, error) {
-		return api.IntentSeam.OversizeDigest(ctx, api.RDB.DB(ctx), target, args.Key)
+		return api.IntentSeam.OversizeDigest(ctx, api.RDB.DB(ctx), target, args.Key, bound)
 	}}, nil
 }
 

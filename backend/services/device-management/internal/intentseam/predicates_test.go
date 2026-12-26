@@ -6,6 +6,7 @@ package intentseam_test
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -132,6 +133,9 @@ func TestSeamSQLNamesItsTenantOnEveryTable(t *testing.T) {
 				t.Errorf("%s over %s: the outer devices row is not scoped before the fragment", name, sel)
 			}
 		}
+	}
+	if q, args, err := intentseam.OversizeSQL(tenant, "dim", seamSelectors[0]); err != nil || !strings.Contains(q, "LIMIT ?") || !slices.Contains(args, any(10_001)) {
+		t.Errorf("the oversize digest does not bound its members: %v %v %s", err, args, q)
 	}
 	for name, q := range map[string]string{"group": intentseam.GroupSQL, "group version": intentseam.GroupVersionSQL} {
 		args := []any{tenant, "x"}

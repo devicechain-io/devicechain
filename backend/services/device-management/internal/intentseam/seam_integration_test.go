@@ -552,13 +552,17 @@ func TestOversizeValuesAreReportedByLengthNotHashed(t *testing.T) {
 	// The oversize digest is what tells the two apart, and it covers the oversize values alone.
 	oversize := func(key string) string {
 		t.Helper()
-		out, err := api.IntentSeam.OversizeDigest(f.ctx, api.RDB.DB(f.ctx), model.IntentSeamTarget{GroupToken: "g", Version: v}, key)
+		out, err := api.IntentSeam.OversizeDigest(f.ctx, api.RDB.DB(f.ctx), model.IntentSeamTarget{GroupToken: "g", Version: v}, key, 3)
 		f.must(err, "oversize digest")
 		return out
 	}
 	was := oversize("doc")
 	if was == "" || oversize("zone") != "" {
 		t.Fatalf("oversize digests: %q for the large values, %q for a key without any", was, oversize("zone"))
+	}
+	// The group outgrew the bound of the first read: refused, never hashed whole.
+	if got, err := api.IntentSeam.OversizeDigest(f.ctx, api.RDB.DB(f.ctx), model.IntentSeamTarget{GroupToken: "g", Version: v}, "doc", 2); err == nil || got != "" {
+		t.Fatalf("three members under a bound of two: %q, %v", got, err)
 	}
 	f.attr("at", "doc", "STRING", strings.Repeat("z", intent.MaxIntentValueBytes))
 	if oversize("doc") != was {
