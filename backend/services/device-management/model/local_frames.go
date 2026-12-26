@@ -31,7 +31,7 @@ func (p LocalFramePlacement) Geo() geo.Frame {
 }
 
 // LocalFrame is a named local coordinate frame of a tenant. The row holds the current placement;
-// every placement it has had is a LocalFrameRevision.
+// its newest placements are each a LocalFrameRevision.
 type LocalFrame struct {
 	gorm.Model
 	rdb.TenantScoped
@@ -168,6 +168,10 @@ func (api *Api) UpdateLocalFrame(ctx context.Context, token string, request *Loc
 			if err := tx.Create(frame.revisionRow()).Error; err != nil {
 				return err
 			}
+			if err := tx.Where("local_frame_id = ? AND revision <= ?", frame.ID, frame.Revision-maxLocalFrameRevisions).
+				Delete(&LocalFrameRevision{}).Error; err != nil {
+				return err
+			}
 		}
 		if err := rdb.UpdateLoaded(tx, &frame, frame.UpdatedAt, cols); err != nil {
 			return err
@@ -218,7 +222,8 @@ func (api *Api) LocalFrames(ctx context.Context, criteria LocalFrameSearchCriter
 	return &LocalFrameSearchResults{Results: results, Pagination: pag}, nil
 }
 
-// maxLocalFrameRevisions bounds one read of a frame's history.
+// maxLocalFrameRevisions is how many placements of a frame are kept, the newest ones. A stored box
+// holds its own copy of the placement, so it needs no revision.
 const maxLocalFrameRevisions = 200
 
 // LocalFrameRevisions lists the placements of a frame, newest first, up to 200. An unknown frame

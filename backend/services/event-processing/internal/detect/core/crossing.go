@@ -20,6 +20,7 @@ const (
 // GatePoint is one position as the gate of a Crossing rule sees it.
 type GatePoint struct {
 	// Gate identifies the gate's exact placement. Positions against two placements are never paired.
+	// It is empty for a position the gate could not judge, which is paired with none.
 	Gate string `json:"gate"`
 	// Depth is the metres past the gate's centre plane, along its heading.
 	Depth float64 `json:"depth"`

@@ -56,20 +56,18 @@ func (cr *CompiledRule) BuildEvent(seq uint64, series, member string, in predica
 }
 
 // buildCrossing builds the event of a crossing rule: the position as the gate of the event's own
-// fence set sees it.
+// fence set sees it. A position the gate cannot judge gives an error AND an event with an empty view,
+// which no gate matches: fed to the engine, it keeps the positions on either side from being joined.
 func (cr *CompiledRule) buildCrossing(seq uint64, series string, in predicate.Input) (core.Event, error) {
 	if in.Position == nil {
 		return core.Event{}, geofence.ErrNoPosition
 	}
-	v, err := in.Fences.Gate(cr.Gate, *in.Position)
-	if err != nil {
-		return core.Event{}, err
-	}
+	v, err := in.Fences.Gate(cr.Gate, *in.Position) // the zero view on an error
 	return core.Event{
 		Seq:   seq,
 		Key:   core.SeriesKey{Rule: cr.ID, Series: series},
 		Time:  in.Occurred,
 		Match: true,
 		Gate:  &core.GatePoint{Gate: v.Gate, Depth: v.Depth, Side: v.Side, Up: v.Up},
-	}, nil
+	}, err
 }

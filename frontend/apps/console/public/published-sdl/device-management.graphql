@@ -1257,7 +1257,7 @@ type LocalFrame implements Model & TokenReference & NamedEntity {
     yawDegrees: Float!
 }
 
-"""Preview. One placement a local frame has had. Revisions never change."""
+"""Preview. One placement a local frame has had. Revisions never change; the newest 200 are kept."""
 type LocalFrameRevision {
     """The number of this placement, from 1."""
     revision: Int!
@@ -9128,8 +9128,8 @@ type Query {
         tokens: [String!]!
     ): [LocalFrame!]!
     """
-    Preview. The placements a local frame has had, newest first, at most 200. Empty when no frame has
-    the token. Requires device:read.
+    Preview. The placements a local frame has had, newest first. The newest 200 are kept. Empty when no
+    frame has the token. Requires device:read.
     """
     localFrameRevisions(
         """Token of the frame."""

@@ -126,3 +126,20 @@ func TestBoxDocumentIsStrict(t *testing.T) {
 		require.Error(t, err, bad)
 	}
 }
+
+// The newest 200 placements are kept, as many as the history query returns.
+func TestLocalFrameRevisionsAreBounded(t *testing.T) {
+	api, ctx := newFrameApi(t)
+	_, err := api.CreateLocalFrame(ctx, &LocalFrameCreateRequest{Token: "other", Latitude: 1, Longitude: 1})
+	require.NoError(t, err)
+	_, err = api.CreateLocalFrame(ctx, &LocalFrameCreateRequest{Token: "hall", Latitude: 47, Longitude: 8})
+	require.NoError(t, err)
+	for i := range maxLocalFrameRevisions + 1 {
+		_, err = api.UpdateLocalFrame(ctx, "hall", &LocalFrameUpdateRequest{YawDegrees: setTo(float64(i%2 + 1))})
+		require.NoError(t, err)
+	}
+	var kept []int32
+	require.NoError(t, api.RDB.DB(ctx).Model(&LocalFrameRevision{}).Order("local_frame_id, revision").Pluck("revision", &kept).Error)
+	require.Len(t, kept, maxLocalFrameRevisions+1, "and the other frame's one")
+	require.Equal(t, []int32{1, 3, maxLocalFrameRevisions + 2}, []int32{kept[0], kept[1], kept[len(kept)-1]})
+}

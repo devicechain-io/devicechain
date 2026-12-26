@@ -108,12 +108,6 @@ func (r *SchemaResolver) ValidateDetectionRules(ctx context.Context, args valida
 			errs = append(errs, rejection)
 			continue
 		}
-		if rule.Type == rules.TypeCrossing && !r.Areas3D {
-			rejection := newValidationErrorMsg(i, in.Token, "gate crossings need 3D areas, which are not enabled on this instance")
-			rejection.field = "type"
-			errs = append(errs, rejection)
-			continue
-		}
 		// The stored blob carries no runtime id (that is composed at fact-emit time), so
 		// force the token as the compile-time id: Compile requires a non-empty id and uses
 		// it only to anchor its error messages, so this yields token-named errors without

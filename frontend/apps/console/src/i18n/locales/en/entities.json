@@ -152,7 +152,7 @@
   "localFrameRevision": "Revision",
   "localFrameSaved": "Saved",
   "localFrameRevisionsTab": "Revisions",
-  "localFrameRevisionsHelp": "Every placement this frame has had, newest first.",
+  "localFrameRevisionsHelp": "The newest 200 placements of this frame, newest first.",
   "geofenceShape": "How to describe the fence",
   "geofenceShapeDrawn": "Draw on the map",
   "geofenceShapeBox": "Box in a local frame (Preview)",

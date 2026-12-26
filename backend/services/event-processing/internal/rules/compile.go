@@ -4,6 +4,7 @@
 package rules
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -45,6 +46,8 @@ type Limits struct {
 	// is a promise about how long a silent device's state is held, and the same bound keeps one
 	// vocabulary for every duration a rule carries.
 	MaxRuleDuration time.Duration
+	// Crossings admits crossing rules (SetCrossings).
+	Crossings bool
 }
 
 const (
@@ -80,7 +83,7 @@ const _ uint64 = runtimeCostBackstop - predicate.CostCeiling
 // consumes it (or the reverse). A zero MaxRuleDuration floors to a day inside Compile, so
 // this is never uncapped (ADR-023 never-unlimited).
 func DefaultLimits() Limits {
-	return Limits{MaxRuleDuration: time.Duration(platformMaxRuleDuration.Load())}
+	return Limits{MaxRuleDuration: time.Duration(platformMaxRuleDuration.Load()), Crossings: platformCrossings.Load()}
 }
 
 // platformMaxRuleDuration is the operator-configured MaxRuleDuration DefaultLimits hands to
@@ -100,6 +103,14 @@ var platformMaxRuleDuration atomic.Int64
 // served or the fact consumer binds, so every compile in the process sees the same ceiling.
 // A non-positive value leaves the built-in day in force (ADR-023: never unlimited).
 func SetPlatformMaxRuleDuration(d time.Duration) { platformMaxRuleDuration.Store(int64(d)) }
+
+// platformCrossings is process-global for the reason platformMaxRuleDuration is: the publish gate and
+// the runtime must refuse the same rules.
+var platformCrossings atomic.Bool
+
+// SetCrossings says whether this instance runs crossing rules: whether 3D areas are on
+// (config.Areas3DPreview). main calls it once during startup, before anything can compile a rule.
+func SetCrossings(on bool) { platformCrossings.Store(on) }
 
 func (l Limits) withDefaults() Limits {
 	if l.MaxRuleDuration <= 0 {
@@ -277,6 +288,9 @@ func Compile(r Rule, limits Limits) (*CompiledRule, error) {
 	case TypeConnectivity:
 		leafSrc, err = compileConnectivity(r, cr)
 	case TypeCrossing:
+		if !limits.Crossings {
+			return nil, invalid(r.ID, "type", "gate crossings need 3D areas, which are not enabled on this instance")
+		}
 		leafSrc, err = compileCrossing(r, cr)
 	default:
 		return nil, invalid(r.ID, "type", "unknown rule type %q", r.Type)
@@ -856,6 +870,9 @@ func compileConnectivity(r Rule, cr *CompiledRule) (string, error) {
 // says little about where a device went, or when.
 const maxCrossingGap = 10 * time.Second
 
+// defaultCrossingGap joins positions reported ten times a second across two lost ones.
+const defaultCrossingGap = 300 * time.Millisecond
+
 func compileCrossing(r Rule, cr *CompiledRule) (string, error) {
 	if err := forbid(r, "crossing", forbidden{leaf: true, value: true, window: true, hold: true, timeout: true, count: true, rate: true, mode: true, agg: true, op: true, threshold: true, anchor: true, memberCap: true}); err != nil {
 		return "", err
@@ -863,8 +880,9 @@ func compileCrossing(r Rule, cr *CompiledRule) (string, error) {
 	if err := validateMetric(r.Gate); err != nil {
 		return "", invalid(r.ID, "gate", "a crossing needs the token of a box geofence: %v", err)
 	}
-	if gap := r.Gap.D(); gap <= 0 || gap > maxCrossingGap {
-		return "", invalid(r.ID, "gap", "a crossing needs the longest time between two positions, above 0 and at most %s", maxCrossingGap)
+	gap := cmp.Or(r.Gap.D(), defaultCrossingGap)
+	if gap < 0 || gap > maxCrossingGap {
+		return "", invalid(r.ID, "gap", "the longest time between two positions of a crossing is above 0 and at most %s", maxCrossingGap)
 	}
 	switch r.Direction {
 	case "", DirectionAny:
@@ -877,7 +895,7 @@ func compileCrossing(r Rule, cr *CompiledRule) (string, error) {
 		return "", invalid(r.ID, "direction", "unknown direction %q: use any, forward or reverse", r.Direction)
 	}
 	cr.Core.Kind = core.Crossing
-	cr.Core.Gap = r.Gap.D()
+	cr.Core.Gap = gap
 	cr.Gate = r.Gate
 	return matchAll, nil // BuildEvent asks the gate, not a leaf
 }

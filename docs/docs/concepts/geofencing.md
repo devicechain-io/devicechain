@@ -115,7 +115,7 @@ Some places are easier to describe in metres than in degrees: a gate on a race c
 
 A local frame is an origin (latitude, longitude and height above the WGS84 ellipsoid) and a heading. The y axis points along the heading, the x axis to its right, and z up. With heading 0, x is east and y is north. All three are in metres. Create one in the console under **Organization → Areas → Local frames**, or with `createLocalFrame`.
 
-Every change to the origin or the heading adds a **revision**, and earlier revisions stay readable. A box keeps the revision it was saved with, so moving or deleting a frame never moves a fence that is in force. To move a box to the frame's current placement, change one of its numbers in the console, or send its document again over GraphQL.
+Every change to the origin or the heading adds a **revision**, and the newest 200 revisions stay readable. A box keeps the revision it was saved with, so moving or deleting a frame never moves a fence that is in force. To move a box to the frame's current placement, change one of its numbers in the console, or send its document again over GraphQL.
 
 ### Drawing a box {#box-fence}
 
@@ -260,10 +260,12 @@ The gate is a [box](#boxes) in force. Its heading is the forward direction. In t
 ```
 
 - **direction** is `forward`, `reverse` or `any`. Left out, it means any.
-- **gap** is the longest time between two positions that are still joined, at most 10 seconds. Three times the device's reporting interval is a good start. Two positions further apart are not joined, so a passage while the device was silent is not guessed and not recorded.
-- Both positions need an `elevation`, and both must be judged against the same placement of the gate. A path that goes beside, over or under the opening is not a passage.
+- **gap** is the longest time between two positions that are still joined, at most 10 seconds. Three times the device's reporting interval is a good start, and 300 ms is used when you leave it out. Two positions further apart are not joined, so a passage while the device was silent is not guessed and not recorded.
+- Both positions need an `elevation`, and both must be judged against the same placement of the gate. A position without one, or one that arrives while the gate is missing or is not a box, ends the path: the positions before and after it are not joined. A path that goes beside, over or under the opening is not a passage.
 
 The rule's actions run once for each passage. An alarm it raises is lowered again at the device's next position, because a passage is a moment and not a state. Publishing such a rule needs the [same setting](#height-range-turn-on) as saving a box.
+
+Publishing a new version of the profile drops the results that are still waiting for late positions, as it does for every rule type: a passage in the last few seconds before you publish may not be recorded.
 
 ### Lap times {#lap-times}
 

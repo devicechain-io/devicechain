@@ -10,6 +10,8 @@ import (
 )
 
 func TestCompileCrossing(t *testing.T) {
+	SetCrossings(true)
+	t.Cleanup(func() { SetCrossings(false) })
 	rule := func(edit func(*Rule)) Rule {
 		r := Rule{ID: "acme/p@1/lap", Name: "Lap", Type: TypeCrossing, Gate: "start", Direction: DirectionForward, Gap: Duration(300 * time.Millisecond)}
 		edit(&r)
@@ -25,9 +27,12 @@ func TestCompileCrossing(t *testing.T) {
 	if _, err := Compile(rule(func(r *Rule) { r.Direction = "" }), DefaultLimits()); err != nil {
 		t.Fatalf("no direction means any: %v", err)
 	}
+	if cr, err := Compile(rule(func(r *Rule) { r.Gap = 0 }), DefaultLimits()); err != nil || cr.Core.Gap != 300*time.Millisecond {
+		t.Fatalf("no gap means 300 ms: (%+v, %v)", cr, err)
+	}
 	for field, edit := range map[string]func(*Rule){
 		"gate":      func(r *Rule) { r.Gate = "" },
-		"gap":       func(r *Rule) { r.Gap = 0 },
+		"gap":       func(r *Rule) { r.Gap = Duration(-time.Second) },
 		"direction": func(r *Rule) { r.Direction = "sideways" },
 		"when":      func(r *Rule) { r.When = Condition{CEL: "true"} },
 		"window":    func(r *Rule) { r.Window = Duration(time.Second) },
@@ -50,5 +55,15 @@ func TestCompileCrossing(t *testing.T) {
 		if _, err := Compile(r, DefaultLimits()); !errors.As(err, &invalid) || invalid.Field != field {
 			t.Errorf("%s on a threshold: got %v", field, err)
 		}
+	}
+}
+
+// While 3D areas are off nothing in the process compiles a crossing rule, so one that reached the
+// runtime without the publish check does not run.
+func TestCrossingsAreOffByDefault(t *testing.T) {
+	r := Rule{ID: "acme/p@1/lap", Name: "Lap", Type: TypeCrossing, Gate: "start"}
+	var invalid *ValidationError
+	if _, err := Compile(r, DefaultLimits()); !errors.As(err, &invalid) || invalid.Field != "type" {
+		t.Fatalf("got %v", err)
 	}
 }

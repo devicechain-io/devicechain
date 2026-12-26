@@ -101,8 +101,6 @@ var (
 	// ones past their retention.
 	GateCrossingStore *model.GateCrossingStore
 	GateCrossingSweep *core.PeriodicTask
-	// areas3D is whether 3D areas are switched on (config.EnvAreas3DPreview).
-	areas3D bool
 
 	// The Prometheus instruments this service exports — roughly thirty-five collectors
 	// between them. Both are built ONCE, in the initialize phase, and shared by every
@@ -728,6 +726,11 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// to enforce the same ceiling. ApplyDefaults has already floored an unset value to the
 	// platform default, so this is never a zero that would silently mean "unlimited".
 	rules.SetPlatformMaxRuleDuration(time.Duration(Configuration.MaxRuleDurationSeconds) * time.Second)
+	areas3D, err := config.Areas3DPreview(os.Getenv)
+	if err != nil {
+		return err
+	}
+	rules.SetCrossings(areas3D)
 
 	// Auth degrades instead of failing startup (ADR-022 decision 3): fetch the
 	// validator in the background and gate the data plane on readiness.
@@ -768,10 +771,6 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// The hourly sweep of the stat rows a re-publish strands. Started with the processor.
 			RuleStatSweep = processor.NewRuleStatSweep(Microservice, RuleStatStore)
 			if err := RuleStatSweep.Initialize(ctx); err != nil {
-				return err
-			}
-			var err error
-			if areas3D, err = config.Areas3DPreview(os.Getenv); err != nil {
 				return err
 			}
 			GateCrossingStore = model.NewGateCrossingStore(RdbManager)
@@ -834,7 +833,6 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 					DetectRules: DetectRuleStore,
 					RuleStats:   RuleStatStore,
 					Crossings:   GateCrossingStore,
-					Areas3D:     areas3D,
 					Profiles:    ProfileActiveStore,
 					Drafter:     Drafter,
 					// The replay preview resolves each replayed event's STAMPED fence-set version through

@@ -152,7 +152,7 @@
   "localFrameRevision": "修订版",
   "localFrameSaved": "保存时间",
   "localFrameRevisionsTab": "修订版",
-  "localFrameRevisionsHelp": "此坐标系的所有历史位置，最新的在前。",
+  "localFrameRevisionsHelp": "此坐标系最近的 200 个位置，最新的在前。",
   "geofenceShape": "围栏的描述方式",
   "geofenceShapeDrawn": "在地图上绘制",
   "geofenceShapeBox": "局部坐标系中的长方体（预览）",

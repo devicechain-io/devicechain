@@ -500,7 +500,7 @@ type Rule struct {
 	Window Duration   `json:"window,omitempty"`     // repeating · aggregate(time modes) · correlation
 	Hold   Duration   `json:"hold,omitempty"`       // duration
 	Ttl    Duration   `json:"timeout,omitempty"`    // absence
-	Gap    Duration   `json:"gap,omitempty"`        // aggregate(session) · crossing
+	Gap    Duration   `json:"gap,omitempty"`        // aggregate(session) · crossing (default 300ms)
 	Count  int        `json:"count,omitempty"`      // repeating(N) · aggregate(count mode N) · correlation(distinct N)
 	Rate   bool       `json:"rate,omitempty"`       // deltaRate
 	Mode   WindowMode `json:"windowMode,omitempty"` // aggregate

@@ -1526,7 +1526,6 @@ function validationHint(a: HintArgs): string | null {
       break;
     case 'crossing':
       if (!a.gate.trim()) return t('ruleHintCrossingGate');
-      if (!a.gapStr.trim()) return t('ruleHintCrossingGap');
       break;
   }
 

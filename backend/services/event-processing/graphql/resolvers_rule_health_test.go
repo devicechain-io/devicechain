@@ -5,9 +5,11 @@ package graphql
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-event-processing/internal/rules"
 	"github.com/devicechain-io/dc-event-processing/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	dccore "github.com/devicechain-io/dc-microservice/core"
@@ -95,5 +97,46 @@ func TestRuleHealthReportsAVersionWhoseHistoryWasRemoved(t *testing.T) {
 	got, err = r.RuleHealth(ctx, struct{ ProfileToken string }{"boiler"})
 	if err != nil || len(got) != 1 || got[0].HistoryRemovedAt() != nil {
 		t.Fatalf("boiler@2: %d rows, %v; want one row with no removal (and no other tenant's)", len(got), err)
+	}
+}
+
+// When a rule that reads a position fired is when a device was somewhere, so ruleHealth withholds it
+// from a caller without location:read, as detectionStream does, and says so.
+func TestRuleHealthWithholdsWhenAPositionRuleFired(t *testing.T) {
+	rules.SetCrossings(true)
+	t.Cleanup(func() { rules.SetCrossings(false) })
+	rs, ps, stats, _ := healthStores(t)
+	evPublish(t, rs, ps, "acme", "boiler", "1",
+		model.DetectRule{RuleToken: "hot", Definition: hotDefinition},
+		model.DetectRule{RuleToken: "lap", Definition: `{"name":"Lap","type":"crossing","gate":"start"}`},
+		model.DetectRule{RuleToken: "yard", Definition: `{"name":"Yard","type":"threshold","when":{"cel":"geo.inFence(\"yard\")"}}`},
+		model.DetectRule{RuleToken: "broken", Definition: `{"name":"Broken","type":"nonsense"}`})
+	tctx := dccore.WithTenant(context.Background(), "acme")
+	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	for _, token := range []string{"hot", "lap", "yard", "broken"} {
+		if err := stats.RecordFire(tctx, "acme/boiler@1/"+token, "acme", at, "raised"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &SchemaResolver{DetectRules: rs, Profiles: ps, RuleStats: stats}
+	for _, locate := range []bool{false, true} {
+		ctx := previewCtx(auth.DeviceRead)
+		if locate {
+			ctx = previewCtx(auth.DeviceRead, auth.LocationRead)
+		}
+		got, err := r.RuleHealth(ctx, struct{ ProfileToken string }{"boiler"})
+		if err != nil || len(got) != 4 {
+			t.Fatalf("RuleHealth = %d rows, %v", len(got), err)
+		}
+		for _, h := range got {
+			shown := h.FireCount() == 1 && h.LastFiredAt() != nil && h.LastSignal() != nil
+			hidden := h.FireCount() == 0 && h.LastFiredAt() == nil && h.LastSignal() == nil
+			if want := locate || h.RuleToken() == "hot"; shown != want || hidden == want {
+				t.Errorf("location:read=%v, %s: shown %v, want %v", locate, h.RuleToken(), shown, want)
+			}
+			if said := h.Message() != nil && strings.Contains(*h.Message(), "location:read"); said == shown {
+				t.Errorf("location:read=%v, %s: a withheld answer, and only one, must say so: %v", locate, h.RuleToken(), h.Message())
+			}
+		}
 	}
 }

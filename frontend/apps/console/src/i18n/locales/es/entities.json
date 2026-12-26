@@ -152,7 +152,7 @@
   "localFrameRevision": "Revisión",
   "localFrameSaved": "Guardado",
   "localFrameRevisionsTab": "Revisiones",
-  "localFrameRevisionsHelp": "Todas las ubicaciones que ha tenido este marco, de la más reciente a la más antigua.",
+  "localFrameRevisionsHelp": "Las 200 ubicaciones más recientes de este marco, de la más reciente a la más antigua.",
   "geofenceShape": "Cómo describir la geocerca",
   "geofenceShapeDrawn": "Dibujar en el mapa",
   "geofenceShapeBox": "Caja en un marco local (vista previa)",

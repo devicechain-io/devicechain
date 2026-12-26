@@ -115,7 +115,7 @@ Algunos lugares son más fáciles de describir en metros que en grados: una puer
 
 Un marco local es un origen (latitud, longitud y altura sobre el elipsoide WGS84) y un rumbo. El eje y apunta en la dirección del rumbo, el eje x a su derecha y z hacia arriba. Con rumbo 0, x es el este e y es el norte. Los tres están en metros. Crea uno en la consola en **Organización → Áreas → Marcos locales**, o con `createLocalFrame`.
 
-Cada cambio del origen o del rumbo añade una **revisión**, y las anteriores siguen siendo legibles. Una caja conserva la revisión con la que se guardó, así que mover o eliminar un marco nunca mueve una geocerca en vigor. Para llevar una caja a la posición actual del marco, cambia uno de sus números en la consola o vuelve a enviar su documento a través de GraphQL.
+Cada cambio del origen o del rumbo añade una **revisión**, y las 200 más recientes siguen siendo legibles. Una caja conserva la revisión con la que se guardó, así que mover o eliminar un marco nunca mueve una geocerca en vigor. Para llevar una caja a la posición actual del marco, cambia uno de sus números en la consola o vuelve a enviar su documento a través de GraphQL.
 
 ### Dibujar una caja {#box-fence}
 
@@ -260,10 +260,12 @@ La puerta es una [caja](#boxes) en vigor. Su rumbo es el sentido directo. En la 
 ```
 
 - **direction** es `forward` (directo), `reverse` (inverso) o `any` (cualquiera). Si se omite, vale cualquiera.
-- **gap** es el tiempo máximo entre dos posiciones que aún se unen, como mucho 10 segundos. Tres veces el intervalo de envío del dispositivo es un buen comienzo. Dos posiciones más separadas no se unen, así que un paso mientras el dispositivo callaba no se adivina ni se registra.
-- Las dos posiciones necesitan una `elevation`, y ambas deben evaluarse con la misma ubicación de la puerta. Un trayecto que pasa al lado, por encima o por debajo de la abertura no es un paso.
+- **gap** es el tiempo máximo entre dos posiciones que aún se unen, como mucho 10 segundos. Tres veces el intervalo de envío del dispositivo es un buen comienzo, y si lo omites se usan 300 ms. Dos posiciones más separadas no se unen, así que un paso mientras el dispositivo callaba no se adivina ni se registra.
+- Las dos posiciones necesitan una `elevation`, y ambas deben evaluarse con la misma ubicación de la puerta. Una posición sin elevación, o que llega cuando la puerta no existe o no es una caja, termina el trayecto: las posiciones anterior y posterior no se unen. Un trayecto que pasa al lado, por encima o por debajo de la abertura no es un paso.
 
 Las acciones de la regla se ejecutan una vez por cada paso. Una alarma que genere se retira en la siguiente posición del dispositivo, porque un paso es un instante y no un estado. Publicar una regla así requiere el [mismo ajuste](#height-range-turn-on) que guardar una caja.
+
+Publicar una nueva versión del perfil descarta los resultados que aún esperan posiciones tardías, como ocurre con todos los tipos de regla: es posible que no se registre un paso de los últimos segundos antes de publicar.
 
 ### Tiempos de vuelta {#lap-times}
 

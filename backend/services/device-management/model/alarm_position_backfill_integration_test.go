@@ -177,7 +177,7 @@ func TestAnEdgeWithNoVerdictIsClassifiedAtOnce(t *testing.T) {
 	edge("retired", "retired/fence", 0, nil)
 	// A crossing rule reads positions; a rule that only has the word in its name does not.
 	for token, def := range map[string]string{"gate": `{"name":"Lap","type":"crossing","gate":"start","gap":"300ms"}`,
-		"named": `{"name":"Hot at the crossing","type":"threshold","when":{"metric":"t","op":">","threshold":1}}`} {
+		"named": `{"name":"crossing","type":"threshold","when":{"metric":"t","op":">","threshold":1}}`} {
 		require.NoError(t, db.Exec(`INSERT INTO "device-management".detection_rules (tenant_id, token, device_profile_id, definition)
 			SELECT tenant_id, ?, id, ?::jsonb FROM "device-management".device_profiles WHERE tenant_id = ? AND token = 'tracker'`, token, def, tenant).Error)
 		edge(token, "tracker/"+token, 0, nil)

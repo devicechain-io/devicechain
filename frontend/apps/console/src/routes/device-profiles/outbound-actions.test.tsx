@@ -275,6 +275,11 @@ describe('canvas and form agree on outbound actions', () => {
     expect(sameLogicalRule(canvasDefinition, rebuildFrom(parsed))).toBe(true);
   });
 
+  it('keeps a gate crossing without a gap as it is, so the default applies', () => {
+    const def = JSON.stringify({ name: 'Lap', type: 'crossing', gate: 'start', direction: 'forward' });
+    expect(sameLogicalRule(def, rebuildFrom(parseDefinition(def)!))).toBe(true);
+  });
+
   it('opens a form-authored rule on the canvas with every field on the action node', () => {
     const args: BuildArgs = {
       definitionName: 'A rule', description: '', severity: '', ruleType: 'threshold', condMode: 'structured',

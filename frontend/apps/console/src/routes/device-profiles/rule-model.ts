@@ -266,7 +266,7 @@ export function buildDefinition(a: BuildArgs): string {
     case 'crossing':
       def.gate = a.gate.trim();
       if (a.direction) def.direction = a.direction;
-      def.gap = a.gapStr.trim();
+      if (a.gapStr.trim()) def.gap = a.gapStr.trim();
       break;
   }
 

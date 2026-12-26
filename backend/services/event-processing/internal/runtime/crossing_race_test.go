@@ -59,6 +59,8 @@ const raceTenant, raceProfile = "acme", "racer@1"
 
 func loadRace(t *testing.T) (raceRecording, *geofence.FenceSet, *RuleRegistry) {
 	t.Helper()
+	rules.SetCrossings(true)
+	t.Cleanup(func() { rules.SetCrossings(false) })
 	file, err := os.Open("testdata/drone-race.json.gz")
 	require.NoError(t, err)
 	defer file.Close()

@@ -93,3 +93,13 @@ func TestFrameValidate(t *testing.T) {
 		}
 	}
 }
+
+// The two spellings of the 180 degree meridian are one place.
+func TestToLocalAtTheAntimeridian(t *testing.T) {
+	for _, origin := range []float64{180, -180, 179.9} {
+		f := Frame{OriginLat: 5, OriginLon: origin}
+		if east, west := f.ToLocal(5, 180, 3), f.ToLocal(5, -180, 3); east != west {
+			t.Errorf("origin %v: %+v and %+v", origin, east, west)
+		}
+	}
+}

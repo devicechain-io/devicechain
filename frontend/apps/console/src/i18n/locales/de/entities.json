@@ -152,7 +152,7 @@
   "localFrameRevision": "Revision",
   "localFrameSaved": "Gespeichert",
   "localFrameRevisionsTab": "Revisionen",
-  "localFrameRevisionsHelp": "Jede bisherige Lage dieses Bezugssystems, die neueste zuerst.",
+  "localFrameRevisionsHelp": "Die letzten 200 Lagen dieses Bezugssystems, die neueste zuerst.",
   "geofenceShape": "Art der Beschreibung",
   "geofenceShapeDrawn": "Auf der Karte zeichnen",
   "geofenceShapeBox": "Quader in einem lokalen Bezugssystem (Vorschau)",

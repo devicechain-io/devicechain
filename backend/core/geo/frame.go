@@ -42,6 +42,9 @@ func (f Frame) Validate() error {
 }
 
 func ecef(lat, lon, h float64) (x, y, z float64) {
+	if lon == -180 {
+		lon = 180 // one meridian, whose two spellings have sines that differ in the last bit
+	}
 	sinLat, cosLat := math.Sincos(lat * math.Pi / 180)
 	sinLon, cosLon := math.Sincos(lon * math.Pi / 180)
 	n := wgs84A / math.Sqrt(1-wgs84E2*sinLat*sinLat)
