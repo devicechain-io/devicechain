@@ -227,7 +227,6 @@ func (api *Api) CreateRollout(ctx context.Context, req RolloutCreateRequest) (*U
 	}
 	if req.StartAt != nil {
 		r.StartAt = sql.NullTime{Time: req.StartAt.UTC(), Valid: true}
-		r.MaxInFlight = -req.MaxInFlight
 	}
 	if err := api.RDB.DB(ctx).Create(&r).Error; err != nil {
 		if again, qerr := api.rolloutByToken(api.RDB.DB(ctx), req.Token); qerr == nil && again != nil {
@@ -961,7 +960,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 	}
 	// The free slots and a few spare, so a run of refusals still fills them; none when there are none.
 	want := 0
-	if free := pre[0].InFlightLimit() - p.Occupied(); free > 0 {
+	if free := pre[0].MaxInFlight - p.Occupied(); free > 0 {
 		want = min(free+rolloutLookupSpare, rolloutDispatchPerStep)
 	}
 	var cands []candidate
@@ -1066,7 +1065,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 			if err != nil {
 				return err
 			}
-			if cohort.Unknown > 0 && cohort.InFlight == 0 && p.Occupied() >= r.InFlightLimit() {
+			if cohort.Unknown > 0 && cohort.InFlight == 0 && p.Occupied() >= r.MaxInFlight {
 				return pause(PauseCohortFailed)
 			}
 			if cohort.Total > 0 && cohort.Pending == 0 && cohort.InFlight == 0 {
@@ -1078,7 +1077,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 				}
 				r.CurrentCohort++
 				if err := tx.Model(&UpdateRollout{ID: r.ID, Token: r.Token}).Where("id = ?", r.ID).
-					Updates(map[string]any{"current_cohort": r.CurrentCohort, "state_changed_by": "", "state_changed_at": api.now()}).Error; err != nil {
+					Updates(map[string]any{"current_cohort": r.storedCohort(r.CurrentCohort), "state_changed_by": "", "state_changed_at": api.now()}).Error; err != nil {
 					return err
 				}
 			}
@@ -1089,7 +1088,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 				Updates(map[string]any{"state": RolloutCompleted, "finished_at": api.now(), "updated_at": api.now(),
 					"state_changed_by": "", "state_changed_at": api.now()}).Error
 		}
-		slots := r.InFlightLimit() - p.Occupied()
+		slots := r.MaxInFlight - p.Occupied()
 		if api.beforeDispatch != nil {
 			api.beforeDispatch()
 		}
