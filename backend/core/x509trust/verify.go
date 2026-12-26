@@ -299,3 +299,13 @@ func classify(err error, at time.Time) Reason {
 	}
 	return ReasonUntrusted
 }
+
+// PresentedInBounds says whether a chain, as DER, is worth asking about: at least one certificate
+// and within VerifyClientChain's bounds. A listener checks it before it spends anything on the chain.
+func PresentedInBounds(chain [][]byte) bool {
+	size := 0
+	for _, der := range chain {
+		size += len(der)
+	}
+	return len(chain) > 0 && len(chain) <= MaxPresentedCerts && size <= MaxPresentedDERBytes
+}

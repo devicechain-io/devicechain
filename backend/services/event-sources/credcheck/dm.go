@@ -6,6 +6,7 @@ package credcheck
 import (
 	"context"
 	"errors"
+	"strings"
 )
 
 // ErrNoVerdict is a peer answer that carried no verdict at all. It is an error, never a
@@ -29,14 +30,33 @@ const checkQuery = `query($device: String!, $type: String!, $id: String!, $secre
 type DM struct {
 	client GraphQLClient
 	url    string
+	// query is checkQuery, or certificateQuery for the client certificate check.
+	query string
 }
 
 // NewDM binds a backend to a service-token client and device-management's GraphQL URL.
-func NewDM(client GraphQLClient, graphqlURL string) *DM { return &DM{client: client, url: graphqlURL} }
+func NewDM(client GraphQLClient, graphqlURL string) *DM {
+	return &DM{client: client, url: graphqlURL, query: checkQuery}
+}
+
+// certificateQuery is device-management's checkDeviceCertificate, answered under the same field
+// name. A device-management from before it refuses the field, which is an error and so UNKNOWN.
+const certificateQuery = `query($device: String!, $certificates: [String!]!) {
+  checkDeviceCredential: checkDeviceCertificate(device: $device, certificates: $certificates)
+}`
+
+// NewCertificateDM is NewDM for a client certificate. The presented Id is the chain, PEM.
+func NewCertificateDM(client GraphQLClient, graphqlURL string) *DM {
+	return &DM{client: client, url: graphqlURL, query: certificateQuery}
+}
 
 // Check asks whether the credential would authenticate.
 func (d *DM) Check(ctx context.Context, tenant string, p Presented) (bool, error) {
 	vars := map[string]any{"device": p.Device, "type": p.Type, "id": p.Id}
+	if d.query == certificateQuery {
+		certs := strings.SplitAfter(p.Id, "-----END CERTIFICATE-----\n")
+		vars = map[string]any{"device": p.Device, "certificates": certs[:len(certs)-1]}
+	}
 	if p.Secret != "" {
 		vars["secret"] = p.Secret
 	}
@@ -45,7 +65,7 @@ func (d *DM) Check(ctx context.Context, tenant string, p Presented) (bool, error
 	var out struct {
 		Accepted *bool `json:"checkDeviceCredential"`
 	}
-	if err := d.client.Query(ctx, d.url, tenant, checkQuery, vars, &out); err != nil {
+	if err := d.client.Query(ctx, d.url, tenant, d.query, vars, &out); err != nil {
 		return false, err
 	}
 	if out.Accepted == nil {

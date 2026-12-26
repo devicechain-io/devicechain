@@ -592,3 +592,42 @@ func TestVerify_AnAnswerAfterTheDeadlineIsNotARefusal(t *testing.T) {
 	assert.Empty(t, v.failures, "a late answer is not a failure of the credential")
 	assert.Empty(t, v.verdicts, "and is not remembered")
 }
+
+// Attack: strangers fill the shared tables with credentials of their own, or name another device
+// with a valid one, so that a valid credential gets UNKNOWN. A caller that sets Proven refuses on it.
+func TestVerify_ProvenIsNeverHeldOffAndEvictsWhenFull(t *testing.T) {
+	b := &fakeBackend{accept: func(p Presented) bool { return p.Device == "mine" && p.Id == "my-cert" }}
+	v, clk := newVerifier(t, b, func(c *Config) {
+		c.Proven, c.Entries, c.FailureEntries = true, 4, 2
+		c.OnSkip = func(r string) { t.Errorf("not asked: %s", r) }
+	})
+	ctx := context.Background()
+	for i := 0; i < 20; i++ {
+		clk.advance(time.Second)
+		assert.Equal(t, Rejected, v.Verify(ctx, "acme", Presented{Device: "mine", Id: fmt.Sprintf("stranger-%d", i)}))
+		assert.Equal(t, Rejected, v.Verify(ctx, "acme", Presented{Device: fmt.Sprintf("other-%d", i), Id: "my-cert"}))
+		assert.Equal(t, Accepted, v.Verify(ctx, "acme", Presented{Device: "mine", Id: "my-cert"}))
+		assert.LessOrEqual(t, len(v.verdicts), 4)
+	}
+	assert.Empty(t, v.failures)
+}
+
+// Attack: whoever holds one valid certificate keeps a question about it and a wrong device in
+// flight, so that the right device's question is not asked.
+func TestVerify_ProvenAsksAboutTwoDevicesAtOnce(t *testing.T) {
+	arrived, release := make(chan struct{}), make(chan struct{})
+	b := backendFunc(func(_ context.Context, _ string, p Presented) (bool, error) {
+		if p.Device != "mine" {
+			close(arrived)
+			<-release
+		}
+		return p.Device == "mine", nil
+	})
+	v, _ := newVerifier(t, b, func(c *Config) { c.Proven = true })
+	done := make(chan Verdict, 1)
+	go func() { done <- v.Verify(context.Background(), "acme", Presented{Device: "other", Id: "my-cert"}) }()
+	<-arrived
+	assert.Equal(t, Accepted, v.Verify(context.Background(), "acme", Presented{Device: "mine", Id: "my-cert"}))
+	close(release)
+	assert.Equal(t, Rejected, <-done)
+}

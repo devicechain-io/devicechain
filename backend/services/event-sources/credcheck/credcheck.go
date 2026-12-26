@@ -82,6 +82,13 @@ type Config struct {
 	// MaxInFlight bounds concurrent calls to the backend; a request over it is UNKNOWN.
 	// Default 32.
 	MaxInFlight int
+	// TenantInFlight bounds one tenant's share of MaxInFlight. Default: all of it.
+	TenantInFlight int
+	// Proven says that a presented Id is public and its holder already proved it is theirs, as the
+	// TLS handshake proves a client certificate. There is no secret to guess, so failures are
+	// neither counted nor held off: for a caller that refuses on UNKNOWN, a stranger could use
+	// either to have valid credentials refused.
+	Proven bool
 	// Timeout bounds one call. Default 400ms: the door's tail latency is not worth a slow
 	// dependency.
 	Timeout time.Duration
@@ -117,6 +124,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.MaxInFlight <= 0 {
 		c.MaxInFlight = 32
+	}
+	if c.TenantInFlight <= 0 {
+		c.TenantInFlight = c.MaxInFlight
 	}
 	if c.Timeout <= 0 {
 		c.Timeout = 400 * time.Millisecond
@@ -155,6 +165,8 @@ type Verifier struct {
 	failures map[key]failureEntry
 	// probing holds the credentials with a call in flight (see ask). Bounded by MaxInFlight.
 	probing map[key]struct{}
+	// asking counts the calls in flight per tenant. Bounded by MaxInFlight.
+	asking map[string]int
 }
 
 // New builds a verifier over backend.
@@ -172,6 +184,7 @@ func New(backend Backend, cfg Config) (*Verifier, error) {
 		verdicts: make(map[key]verdictEntry),
 		failures: make(map[key]failureEntry),
 		probing:  make(map[key]struct{}),
+		asking:   make(map[string]int),
 	}
 	v.scratch.New = func() any { return &scratch{buf: make([]byte, 0, 256), mac: hmac.New(sha256.New, salt)} }
 	return v, nil
@@ -211,7 +224,10 @@ func (v *Verifier) Verify(ctx context.Context, tenant string, p Presented) Verdi
 		return verdictOf(e.accepted)
 	}
 	// The failure key leaves the secret out: it is the CREDENTIAL that is being guessed at.
-	who := v.digest(tenant, p.Type, p.Id)
+	who := full
+	if !v.cfg.Proven {
+		who = v.digest(tenant, p.Type, p.Id)
+	}
 	if v.held(who, now) {
 		v.skip("held")
 		return Unknown
@@ -244,6 +260,11 @@ func (v *Verifier) ask(ctx context.Context, tenant string, p Presented, full, wh
 		v.skip("held")
 		return Unknown
 	}
+	if !v.enter(tenant) {
+		v.skip("busy")
+		return Unknown
+	}
+	defer v.leave(tenant)
 	select {
 	case v.sem <- struct{}{}:
 	default:
@@ -279,7 +300,7 @@ func (v *Verifier) ask(ctx context.Context, tenant string, p Presented, full, wh
 		v.remember(full, verdictEntry{accepted: true, at: end}, who, true)
 		return Accepted
 	}
-	if !v.recordFailure(who, end) {
+	if !v.cfg.Proven && !v.recordFailure(who, end) {
 		// The failure table is full, so this credential cannot be counted, and a credential that
 		// cannot be counted cannot be throttled. It is not answered.
 		v.skip("table_full")
@@ -302,6 +323,24 @@ func (v *Verifier) beginProbe(who key) bool {
 func (v *Verifier) endProbe(who key) {
 	v.mu.Lock()
 	delete(v.probing, who)
+	v.mu.Unlock()
+}
+
+func (v *Verifier) enter(tenant string) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.asking[tenant] >= v.cfg.TenantInFlight {
+		return false
+	}
+	v.asking[tenant]++
+	return true
+}
+
+func (v *Verifier) leave(tenant string) {
+	v.mu.Lock()
+	if v.asking[tenant]--; v.asking[tenant] <= 0 {
+		delete(v.asking, tenant)
+	}
 	v.mu.Unlock()
 }
 
@@ -346,8 +385,12 @@ func (v *Verifier) remember(k key, e verdictEntry, who key, success bool) {
 	defer v.mu.Unlock()
 	if _, ok := v.verdicts[k]; !ok && len(v.verdicts) >= v.cfg.Entries {
 		// Expired entries first; if that frees nothing, drop arbitrary ones. The cache is a
-		// saving, never a correctness path, so any entry may go.
+		// saving, never a correctness path, so any entry may go. Without a hold-off a stranger can
+		// add entries as fast as it can ask, so there the whole cache is not read for each one.
 		for old, oe := range v.verdicts {
+			if v.cfg.Proven {
+				break
+			}
 			if e.at.Sub(oe.at) >= v.ttl(oe.accepted) {
 				delete(v.verdicts, old)
 			}
