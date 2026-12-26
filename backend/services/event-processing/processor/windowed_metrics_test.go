@@ -109,13 +109,20 @@ type windowedRig struct {
 	asked     int
 }
 
-func windowedRegistry(t *testing.T, defs map[string]string) *runtime.RuleRegistry {
+// riseEntry is a version's windowed metrics: how far a metric is above its average.
+func riseEntry(t *testing.T, metric string) dmcontract.PublishedDetectionRule {
 	t.Helper()
 	entry, err := dmcontract.WindowedMetrics{
-		Inputs:  []dmcontract.WindowedMetricInput{{Key: "temp", DataType: "DOUBLE"}},
-		Metrics: []dmcontract.WindowedMetric{{Key: "rise", Expression: `temp - window.avg(temp, "10m")`, DataType: "DOUBLE"}},
+		Inputs:  []dmcontract.WindowedMetricInput{{Key: metric, DataType: "DOUBLE"}},
+		Metrics: []dmcontract.WindowedMetric{{Key: "rise", Expression: metric + ` - window.avg(` + metric + `, "10m")`, DataType: "DOUBLE"}},
 	}.PublishedRule()
 	require.NoError(t, err)
+	return entry
+}
+
+func windowedRegistry(t *testing.T, defs map[string]string) *runtime.RuleRegistry {
+	t.Helper()
+	entry := riseEntry(t, "temp")
 	published := []dmcontract.PublishedDetectionRule{entry}
 	for token, def := range defs {
 		published = append(published, dmcontract.PublishedDetectionRule{Token: token, Definition: def})
@@ -293,6 +300,67 @@ func TestATakeoverKeepsTheWindowsOfAVersionItHasNotReadYet(t *testing.T) {
 	r.feed(windowedReading("d1", time.Minute, "temp", "30"))
 	r.settle()
 	assert.Equal(t, "10", riseOf(r.resolved.events(t)[1]), "30 less the average of 10 and 30")
+}
+
+// A version published while nothing ran is installed before the readings that came in meanwhile are
+// replayed: they get their values.
+func TestAVersionPublishedWhileDownComputesTheBacklog(t *testing.T) {
+	r := newWindowedRig(t, 1, nil)
+	r.feed(windowedReading("d1", 0, "temp", "10"))
+	r.settle()
+	r.restart()
+	ctx, cancel := context.WithCancel(context.Background())
+	r.rp.procCtx = ctx
+	r.rp.cfg.IdleAdvanceGuard = 0
+	r.rp.ResolvedEventsReader = &fakeReader{}
+	r.rp.RuleStore = newTestRuleStore(t)
+	r.rp.RuleUpdatesReader = &fakeReader{drainable: true, results: []readResult{
+		{msg: factMsg(t, 1, "acme", "p@1", &fakeAck{}, riseEntry(t, "temp"))},
+		{msg: factMsg(t, 2, "acme", "p@2", &fakeAck{}, riseEntry(t, "temp"))}}}
+	var backlog []messaging.Message
+	for i, value := range []string{"10", "30"} {
+		ev := windowedReading("d1", time.Duration(i+1)*time.Minute, "temp", value)
+		ev.ProfileVersionToken = "p@2"
+		b, err := resolvedevent.MarshalResolvedEvent(ev)
+		require.NoError(t, err)
+		m := messaging.NewConsumedMessage("dc.acme.resolved-events", b, 0, nil, &fakeAck{})
+		m.StreamSeq, m.AppendTime = r.seq+uint64(i)+1, ev.ProcessedTime
+		backlog = append(backlog, m)
+	}
+	r.rp.Replay = &fakeReplayOpener{msgs: backlog, head: r.seq + 2}
+	err := r.rp.buildTerm(ctx)
+	cancel()
+	r.rp.readerWG.Wait()
+	require.NoError(t, err)
+	stored := r.resolved.events(t)
+	require.Len(t, stored, 3)
+	assert.Equal(t, "10", riseOf(stored[2]), "30 less the average of 10 and 30")
+}
+
+// A profile deleted and made again reaches the same version number. The windows saved for the
+// first one are not the second one's, whose formulas may read something else.
+func TestAProfileMadeAgainDoesNotInheritSavedWindows(t *testing.T) {
+	r := newWindowedRig(t, 1, nil)
+	r.feed(windowedReading("d1", 0, "temp", "100"))
+	r.settle()
+	r.restart()
+	scoped, failed := runtime.CompilePublishedRules("acme", "p@1", []dmcontract.PublishedDetectionRule{riseEntry(t, "hum")})
+	require.Zero(t, failed)
+	r.rp.registry.Upsert(scoped[0]) // as it is when the new rules were read before the start
+	r.feed(windowedReading("d1", time.Minute, "hum", "10"))
+	r.settle()
+	assert.Equal(t, "0", riseOf(r.resolved.events(t)[1]))
+
+	// The same formulas, however the store wrote them, are the same.
+	same := riseEntry(t, "hum")
+	same.Definition = strings.ReplaceAll(same.Definition, `":`, `": `)
+	scoped, failed = runtime.CompilePublishedRules("acme", "p@1", []dmcontract.PublishedDetectionRule{same})
+	require.Zero(t, failed)
+	r.restart()
+	r.rp.registry.Upsert(scoped[0])
+	r.feed(windowedReading("d1", 2*time.Minute, "hum", "30"))
+	r.settle()
+	assert.Equal(t, "10", riseOf(r.resolved.events(t)[2]))
 }
 
 // A stream that refuses a value holds back neither the checkpoint nor an alarm: the value is
@@ -489,6 +557,26 @@ func TestWrittenBackValuesTakeNoRoomInTheDuplicateGuard(t *testing.T) {
 	r.rp.Replay = &fakeReplayOpener{msgs: r.sent, head: r.seq}
 	require.NoError(t, r.rp.primeApplied())
 	assert.Equal(t, 1, r.rp.applied.Len())
+}
+
+// The guard's room is a number of readings. The values written back between them do not make a
+// restart remember fewer.
+func TestARestartRemembersAsManyReadingsAsBefore(t *testing.T) {
+	r := newWindowedRig(t, 1, nil)
+	r.guard = true
+	r.restart()
+	for i := range 800 {
+		r.feed(windowedReading("d1", time.Duration(i)*time.Second, "temp", "10"))
+		r.settle()
+		r.feed(r.resolved.events(t)[i])
+	}
+	r.settle()
+	require.Equal(t, 800, r.rp.applied.Len(), "of the 1,000 it may hold")
+	r.restart()
+	r.rp.Replay = &fakeReplayOpener{msgs: r.sent, head: r.seq}
+	require.NoError(t, r.rp.primeApplied())
+	assert.Equal(t, 800, r.rp.applied.Len())
+	assert.True(t, r.rp.duplicateEvent(testBase.Add(800*time.Second), "acme", windowedReading("d1", 0, "temp", "10")))
 }
 
 // Without the right to publish, a write looks like an outage. The values are then switched off,

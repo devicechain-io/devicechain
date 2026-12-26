@@ -950,30 +950,6 @@ func (rp *ResolvedEventsProcessor) buildTerm(ctx context.Context) error {
 	if err := rp.restore(ctx); err != nil {
 		return err
 	}
-	// 🔴 RECONCILE THE REGISTRY HERE, BEFORE CATCH-UP AND REPLAY, AND AGAIN AFTER.
-	//
-	// The registry is loaded once at process start, and a standby's rule consumer is
-	// gated for the whole of its standby, so on a term after the first it is as stale
-	// as the standby was long. restore builds the engine from it, and replay evaluates
-	// against it — so without this the term's whole replay window would be judged by a
-	// rule set that predates the term.
-	//
-	// It CANNOT run before restore (the engine is nil and this drives UpsertRule /
-	// RemoveRule on it), and it must not be a swap of the registry POINTER: the
-	// registry is shared with the publisher and with main's global, so a fresh one
-	// would leave the publisher reading the old. reconcileRegistry is a diff in place,
-	// which is why this is a REORDER rather than a reload.
-	//
-	// detectcore.Restore keys state by rule id regardless of which rules are in the
-	// set, so restoring against a stale registry loses no state and this binds what it
-	// missed. That makes the term's contract STRICTER than the process's used to be,
-	// which explicitly accepted that a rule added mid-window missed its share of
-	// replay.
-	if rp.leadershipEnabled() {
-		if err := rp.reconcileRegistry(ctx); err != nil {
-			return err
-		}
-	}
 	// Catch the MEMBERSHIP fact projections (roster, entity-deleted, published-rule) up to head FIRST,
 	// before the views build and replay runs, so the absence gate reads CURRENT membership. A device
 	// deleted / re-typed / superseded (or created) while this deployment was DOWN has its fact still
@@ -989,6 +965,24 @@ func (rp *ResolvedEventsProcessor) buildTerm(ctx context.Context) error {
 		if err := rp.catchUpFactProjections(); err != nil {
 			return err
 		}
+	}
+	// 🔴 RECONCILE THE REGISTRY HERE, BEFORE REPLAY, AND AGAIN AFTER.
+	//
+	// Install what the rule projection holds now that its facts are caught up, BEFORE replay. The
+	// registry is loaded once at process start: a version published while this deployment was down
+	// was not in it, nor what a standby missed. Replay would judge the readings of that version by
+	// rules that predate it, and lose the values of its calculated metrics with a time function.
+	//
+	// It CANNOT run before restore (the engine is nil and this drives UpsertRule /
+	// RemoveRule on it), and it must not be a swap of the registry POINTER: the
+	// registry is shared with the publisher and with main's global, so a fresh one
+	// would leave the publisher reading the old. reconcileRegistry is a diff in place.
+	//
+	// detectcore.Restore keys state by rule id regardless of which rules are in the
+	// set, so restoring against a stale registry loses no state and this binds what it
+	// missed.
+	if err := rp.reconcileRegistry(ctx); err != nil {
+		return err
 	}
 	// Build the dynamic-threshold view BEFORE replay (ADR-051 slice 4c-3b-2): replayToHead re-feeds
 	// events through applyResolved, which reads attrView to resolve a rule's dynamic bound. If the
@@ -1342,8 +1336,8 @@ func (rp *ResolvedEventsProcessor) reconcileDeadmanArming(ctx context.Context) e
 }
 
 // reconcileRegistry re-reads the whole durable rule projection and diff-applies it into the live
-// registry + engine on the startup goroutine (single-writer), AFTER replay and BEFORE the dead-man
-// armer reconciles. It closes the rolling-update overlap in which a peer pod acked a published-rule
+// registry + engine on the startup goroutine (single-writer): once BEFORE replay, over the caught-up
+// facts, and again AFTER it, BEFORE the dead-man armer reconciles. The second closes the rolling-update overlap in which a peer pod acked a published-rule
 // fact this pod never received (the fact readers are shared durables — exactly-once across pods — and
 // the registry was loaded once at Initialize, so a fact in that window never reaches this registry).
 // It uses the SAME projection + compile path as the boot load and the live consumer (StoreRuleSource
@@ -1358,9 +1352,8 @@ func (rp *ResolvedEventsProcessor) reconcileDeadmanArming(ctx context.Context) e
 // projection, so the def then matches / the id is already gone and the branch no-ops while the old
 // snapshot state would resurrect — so, exactly as applyRuleUpdate does on the live path, a GC here
 // marks the loop dirty (below) to force the first natural checkpoint to persist the drop (finding E; the
-// def-change-durability hardening, now closed on both paths). A rule ADDED here missed its share of the
-// replay window (replay ran under the pre-reconcile registry), which is acceptable: it starts fresh from
-// live consumption, the same current-value posture the attribute view accepts. No-op on the scaffold/
+// def-change-durability hardening, now closed on both paths). A rule ADDED by the second call missed its
+// share of the replay window, which is acceptable: it starts fresh from live consumption, the same current-value posture the attribute view accepts. No-op on the scaffold/
 // test path (no RuleStore).
 func (rp *ResolvedEventsProcessor) reconcileRegistry(ctx context.Context) error {
 	if rp.RuleStore == nil {
@@ -1368,7 +1361,7 @@ func (rp *ResolvedEventsProcessor) reconcileRegistry(ctx context.Context) error 
 	}
 	scoped, err := NewStoreRuleSource(rp.RuleStore).Load(ctx)
 	if err != nil {
-		return fmt.Errorf("reload rule projection for post-replay registry reconcile: %w", err)
+		return fmt.Errorf("reload rule projection for the registry reconcile: %w", err)
 	}
 	scoped, err = rp.ownedRules(scoped)
 	if err != nil {
@@ -1415,7 +1408,7 @@ func (rp *ResolvedEventsProcessor) reconcileRegistry(ctx context.Context) error 
 	}
 	rp.metrics.setRulesActive(rp.registry.Count())
 	log.Info().Int("upserted", upserted).Int("changed", changed).Int("removed", removed).Int("active", rp.registry.Count()).
-		Msg("Reconciled DETECT rule registry from the durable rule projection (post-replay).")
+		Msg("Reconciled DETECT rule registry from the durable rule projection.")
 	return nil
 }
 

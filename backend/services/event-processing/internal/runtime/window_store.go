@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	dmcontract "github.com/devicechain-io/dc-device-management/contract"
 	"github.com/devicechain-io/dc-microservice/calcfield"
 	"github.com/devicechain-io/dc-microservice/eventtype"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
@@ -71,7 +72,8 @@ type windowKey struct{ tenant, device string }
 
 // deviceWindows is one device's windows, as they are held and as they are saved.
 type deviceWindows struct {
-	Rule        string `json:"rule"` // the version's entry
+	Rule        string `json:"rule"`               // the version's entry
+	Formulas    string `json:"formulas,omitempty"` // Windowed.digest; none while the version has no time function
 	Device      string `json:"device"`
 	Incarnation uint64 `json:"incarnation"`
 	Unit        uint64 `json:"unit,omitempty"` // the physical unit's generation
@@ -102,20 +104,26 @@ type ComputedOutput struct {
 // Apply adds to each measurement sample of ev the values of its profile version's metrics with a
 // time function. It returns those values as the event they are stored as, or nil when there are
 // none. appended is the broker's time of the message.
+//
+// An event no formula reads still says which unit and version the device has now, so a device that
+// has windows is looked up for it.
 func (s *WindowStore) Apply(tenant string, ev *resolvedevent.ResolvedEvent, appended time.Time) *ComputedOutput {
 	if s == nil {
 		return nil
 	}
 	sr := s.reg.windowedFor(tenant, ev.ProfileVersionToken)
-	if sr == nil {
+	if sr == nil && s.byTenant[tenant] == 0 {
 		return nil
 	}
 	p, ok := ev.Payload.(*resolvedevent.ResolvedMeasurementsPayload)
-	if !ok || !slices.ContainsFunc(p.Entries, sr.Windowed.reads) {
+	if sr == nil || !ok || !slices.ContainsFunc(p.Entries, sr.Windowed.reads) {
+		if s.devices[windowKey{tenant, ev.SourceDeviceToken}] != nil {
+			s.device(tenant, ev, sr, appended)
+		}
 		return nil
 	}
 	w := sr.Windowed
-	d, state, none := s.device(ev, sr, appended)
+	d, state, none := s.device(tenant, ev, sr, appended)
 	if d == nil {
 		for range w.metas {
 			s.record(none)
@@ -221,8 +229,9 @@ func computedOutput(sr *ScopedRule, ev *resolvedevent.ResolvedEvent, computed []
 }
 
 // device finds the device's windows, or makes room for them, and reads them. Without them it says
-// why. A device already held always keeps its place.
-func (s *WindowStore) device(ev *resolvedevent.ResolvedEvent, sr *ScopedRule, appended time.Time) (*deviceWindows, []calcfield.WindowState, string) {
+// why. A device already held always keeps its place. sr is nil when the version has no time
+// function: the entry then only remembers the unit and the version.
+func (s *WindowStore) device(tenant string, ev *resolvedevent.ResolvedEvent, sr *ScopedRule, appended time.Time) (*deviceWindows, []calcfield.WindowState, string) {
 	now := appended.UnixNano()
 	if appended.IsZero() {
 		now = 0
@@ -233,11 +242,17 @@ func (s *WindowStore) device(ev *resolvedevent.ResolvedEvent, sr *ScopedRule, ap
 	for e := s.order.Front(); e != nil && e.Value.(*deviceWindows).Seen < now-int64(windowIdle); e = s.order.Front() {
 		s.remove(e)
 	}
-	next := &deviceWindows{Rule: sr.id(), Device: ev.SourceDeviceToken, Incarnation: ev.DeviceIncarnation, Seen: now, tenant: sr.Tenant}
+	next := &deviceWindows{Rule: PublishedRuleID(tenant, ev.ProfileVersionToken, dmcontract.WindowedMetricsToken),
+		Device: ev.SourceDeviceToken, Incarnation: ev.DeviceIncarnation, Seen: now, tenant: tenant}
+	var w *Windowed
+	if sr != nil {
+		w, next.Formulas = sr.Windowed, sr.Windowed.digest
+	}
 	if ev.UnitGeneration != nil {
 		next.Unit = *ev.UnitGeneration
 	}
-	if e := s.devices[next.key()]; e != nil {
+	e := s.devices[next.key()]
+	if e != nil {
 		d := e.Value.(*deviceWindows)
 		if ev.UnitGeneration == nil && d.Incarnation == next.Incarnation {
 			next.Unit = d.Unit // the reading does not say
@@ -246,7 +261,7 @@ func (s *WindowStore) device(ev *resolvedevent.ResolvedEvent, sr *ScopedRule, ap
 		case -1:
 			return nil, nil, WindowOutdated
 		case 0:
-			if state, err := s.decode(sr.Windowed, d.Kept); err == nil {
+			if state, err := s.decode(w, d.Kept); err == nil {
 				d.Seen = now
 				s.order.MoveToBack(e)
 				return d, state, ""
@@ -254,20 +269,31 @@ func (s *WindowStore) device(ev *resolvedevent.ResolvedEvent, sr *ScopedRule, ap
 		}
 		s.remove(e)
 	}
-	next.reserve(sr)
-	if s.size+next.Size > WindowBytesPerPartition || s.byTenant[sr.Tenant]+next.Size > s.tenantLimit {
+	next.reserve(w)
+	if s.size+next.Size > WindowBytesPerPartition || s.byTenant[tenant]+next.Size > s.tenantLimit {
+		if e != nil { // no room for the newer version's windows: only remember that it is the newer one
+			next.Formulas = ""
+			next.reserve(nil)
+			s.insert(next)
+		}
 		return nil, nil, WindowOverLimit
 	}
 	s.insert(next)
-	state, _ := s.decode(sr.Windowed, nil)
+	state, _ := s.decode(w, nil)
 	return next, state, ""
 }
 
 // against says whether a reading belongs to what is kept (0), begins it again (1), or comes from
 // before it (-1), as one still on its way does when a unit is replaced or a version published.
 func (d *deviceWindows) against(next *deviceWindows) int {
-	if c := cmp.Or(cmp.Compare(next.Incarnation, d.Incarnation), cmp.Compare(next.Unit, d.Unit)); c != 0 || next.Rule == d.Rule {
+	if c := cmp.Or(cmp.Compare(next.Incarnation, d.Incarnation), cmp.Compare(next.Unit, d.Unit)); c != 0 {
 		return c
+	}
+	if next.Rule == d.Rule {
+		if next.Formulas != "" && next.Formulas != d.Formulas {
+			return 1 // the profile was deleted and made again, and has reached the same version
+		}
+		return 0
 	}
 	profile, version := profileVersion(d.Rule)
 	nextProfile, nextVersion := profileVersion(next.Rule)
@@ -286,11 +312,14 @@ func profileVersion(rule string) (profile string, version int) {
 }
 
 // reserve sets the size: the most the device can add to the snapshot.
-func (d *deviceWindows) reserve(sr *ScopedRule) {
+func (d *deviceWindows) reserve(w *Windowed) {
 	largest := *d
 	largest.Seen, largest.Size, largest.Kept = math.MinInt64, math.MaxInt32, []byte{}
 	empty, _ := json.Marshal(largest)
-	d.Size = len(empty) + len(",") + base64.StdEncoding.EncodedLen(sr.Windowed.windows.MaxSize())
+	d.Size = len(empty) + len(",")
+	if w != nil {
+		d.Size += base64.StdEncoding.EncodedLen(w.windows.MaxSize())
+	}
 }
 
 func (s *WindowStore) insert(d *deviceWindows) {
@@ -310,6 +339,9 @@ func (s *WindowStore) remove(e *list.Element) {
 
 // decode reads a device's windows into memory the store keeps for it, valid until the next call.
 func (s *WindowStore) decode(w *Windowed, kept []byte) ([]calcfield.WindowState, error) {
+	if w == nil {
+		return nil, nil
+	}
 	n := len(w.windows.New())
 	for len(s.scratch) < n {
 		s.scratch = append(s.scratch, nil)

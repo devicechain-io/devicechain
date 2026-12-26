@@ -4,6 +4,9 @@
 package runtime
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 
 	dmcontract "github.com/devicechain-io/dc-device-management/contract"
@@ -25,6 +28,9 @@ type Windowed struct {
 	windows *calcfield.Windows
 	// inputs is every metric the formulas read, within the reading or through a window.
 	inputs map[string]struct{}
+	// digest identifies the definition, however its JSON was written: windows kept for another
+	// definition are not these.
+	digest string
 }
 
 // compileWindowed compiles the version's windowed metrics.
@@ -66,6 +72,12 @@ func compileWindowed(tenant, versionToken, id, definition string) (ScopedRule, e
 		reads = append(reads, f.Windows()...)
 	}
 	w.windows = calcfield.NewWindows(reads)
+	canonical, err := json.Marshal(def)
+	if err != nil {
+		return ScopedRule{}, err
+	}
+	sum := sha256.Sum256(canonical)
+	w.digest = base64.RawStdEncoding.EncodeToString(sum[:9])
 	return ScopedRule{Tenant: tenant, ProfileVersionToken: versionToken, Definition: definition, Windowed: w,
 		Compiled: &rules.CompiledRule{ID: id, Type: windowedType}}, nil
 }

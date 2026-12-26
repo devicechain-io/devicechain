@@ -225,6 +225,52 @@ func TestAReplacementUnitStartsAgain(t *testing.T) {
 	assert.Equal(t, 1, r.store.order.Len())
 }
 
+// A version without a time function is a version the device has reported under, too.
+func TestAVersionWithoutTimeFunctionsEndsTheWindows(t *testing.T) {
+	r := newStoreRig(t, 0)
+	r.apply(reading(0, "temp", "100"))
+	assert.Nil(t, r.apply(under("p@3", reading(time.Minute, "temp", "50"))))
+	assert.Nil(t, r.apply(reading(2*time.Minute, "temp", "10")), "still on its way")
+	assert.Nil(t, r.apply(under("p@3", reading(4*time.Minute, "battery", "3"))))
+	assert.Nil(t, r.apply(reading(8*time.Minute, "temp", "10")), "p@3 was heard four minutes before")
+	assert.Equal(t, "0", r.apply(reading(9*time.Minute+time.Second, "temp", "10"))["rise"], "a rollback starts again")
+	assert.Nil(t, r.apply(under("p@3", from("dev-2", 0, "temp", "10"))))
+	assert.Equal(t, 1, r.store.order.Len(), "a device that never had windows is not remembered")
+}
+
+// The new unit's first reading may carry nothing a formula reads. The old unit's readings are over
+// all the same.
+func TestAReplacementUnitIsSeenInAnyReading(t *testing.T) {
+	r := newStoreRig(t, 0)
+	of := func(unit uint64, ev *resolvedevent.ResolvedEvent) *resolvedevent.ResolvedEvent {
+		ev.UnitGeneration = &unit
+		return ev
+	}
+	r.apply(of(1, reading(0, "temp", "100")))
+	assert.Nil(t, r.apply(of(2, reading(time.Minute, "battery", "3"))))
+	assert.Nil(t, r.apply(of(1, reading(time.Minute, "temp", "100"))))
+	assert.Equal(t, "0", r.apply(of(2, reading(2*time.Minute, "temp", "10")))["rise"])
+}
+
+// A newer version whose windows do not fit still ends the older one's.
+func TestAVersionWithoutRoomEndsTheOlderWindows(t *testing.T) {
+	r := newStoreRig(t, 0)
+	entry, err := dmcontract.WindowedMetrics{Inputs: []dmcontract.WindowedMetricInput{{Key: "temp", DataType: "DOUBLE"}},
+		Metrics: []dmcontract.WindowedMetric{{Key: "low", Expression: `window.min(temp, "10m")`, DataType: "DOUBLE"}}}.PublishedRule()
+	require.NoError(t, err)
+	small, failed := CompilePublishedRules("acme", "p@0", []dmcontract.PublishedDetectionRule{entry})
+	require.Zero(t, failed)
+	r.reg.Upsert(small[0])
+	assert.Equal(t, "10", r.apply(under("p@0", reading(0, "temp", "10")))["low"])
+	r.store.tenantLimit = r.store.size
+	assert.Nil(t, r.apply(reading(time.Minute, "temp", "20")))
+	assert.Equal(t, 3, r.outcomes[WindowOverLimit])
+	assert.Nil(t, r.apply(under("p@0", reading(time.Minute, "temp", "30"))), "an older version's, still on its way")
+	assert.LessOrEqual(t, r.store.size, r.store.tenantLimit)
+	r.store.tenantLimit = DefaultWindowBytesPerTenant
+	assert.Equal(t, "0", r.apply(reading(2*time.Minute, "temp", "20"))["rise"], "it begins as soon as there is room")
+}
+
 // Over a limit a new device gets no value, and one already held keeps its windows.
 func TestTheLimitsAdmitNoNewDevice(t *testing.T) {
 	r := newStoreRig(t, 3*newStoreRig(t, 0).reservedFor("dev-1")+1)
@@ -250,8 +296,8 @@ func TestTheLimitsAdmitNoNewDevice(t *testing.T) {
 
 func (r *storeRig) reservedFor(device string) int {
 	sr := r.reg.windowedFor("acme", windowedVersion)
-	d := deviceWindows{Rule: sr.id(), Device: device, Incarnation: 42}
-	d.reserve(sr)
+	d := deviceWindows{Rule: sr.id(), Device: device, Incarnation: 42, Formulas: sr.Windowed.digest}
+	d.reserve(sr.Windowed)
 	return d.Size
 }
 

@@ -89,6 +89,9 @@ func (rp *ResolvedEventsProcessor) appendTimeAtOrBefore(seq uint64) (time.Time, 
 // which needs only the reader the replay already uses. When the guard's entry cap would bind, the
 // start is moved up to the cap boundary (the newest MaxEntries messages hold at least as many
 // events as the cap keeps), so a busy stream is not read in full for entries the cap would evict.
+// That holds only while every message is a source event. The first computed one it meets there
+// (values this service wrote, which the guard does not remember) sends it back to the start of the
+// retention: the cap is a number of source events, and the guard itself keeps the newest.
 //
 // 🔴 A STREAM THAT NO LONGER REACHES BACK THE WHOLE RETENTION IS SAID, NOT HIDDEN. When the oldest
 // message the stream still holds is newer than the retention before LastSeq (and is not the
@@ -128,23 +131,50 @@ func (rp *ResolvedEventsProcessor) primeApplied() error {
 			lo = mid + 1
 		}
 	}
-	capBound := false
+	start, capBound := lo, false
 	if boundary := last + 1 - min(last+1, uint64(rp.applied.MaxEntries())); lo < boundary {
-		lo, capBound = boundary, true
+		start, capBound = boundary, true
 	}
+	events, partial, computed, err := rp.primeFrom(start, last, tLast.Add(-retention), capBound)
+	if err == nil && computed {
+		start, capBound = lo, false
+		rp.applied = rp.newAppliedGuard()
+		events, partial, _, err = rp.primeFrom(start, last, tLast.Add(-retention), false)
+	}
+	if err != nil {
+		return err
+	}
+	rp.primedPartial = partial
+	took := rp.clock.Now().Sub(began)
+	rp.metrics.recordGuardPrimed(took.Seconds(), events, partial)
+	ev := log.Info().Uint64("fromSeq", start).Uint64("lastSeq", last).Int("events", events).
+		Int("remembered", rp.applied.Len()).Dur("took", took).Bool("capBound", capBound)
+	if partial {
+		log.Warn().Uint64("fromSeq", start).Uint64("lastSeq", last).Dur("retention", retention).
+			Msg("The resolved-events stream no longer reaches back the duplicate guard's whole retention; " +
+				"a duplicate of an event older than the stream's oldest message will be applied twice.")
+	}
+	ev.Msg("Primed the DETECT duplicate-event guard from the stream.")
+	return nil
+}
+
+// primeFrom feeds the guard the source events from lo to last and counts them. partial says that
+// the stream's oldest message is newer than oldest. When capBound it stops at the first computed
+// event and says so.
+func (rp *ResolvedEventsProcessor) primeFrom(lo, last uint64, oldest time.Time, capBound bool) (events int, partial, computed bool, err error) {
 	reader, _, err := rp.openReplay(max(lo, 1))
 	if err != nil {
-		return fmt.Errorf("open the duplicate-guard priming read from seq %d: %w", lo, err)
+		return 0, false, false, fmt.Errorf("open the duplicate-guard priming read from seq %d: %w", lo, err)
 	}
 	defer func() { _ = reader.Close() }()
-	events, first, partial := 0, true, false
+	first := true
 	for {
 		msg, err := reader.Read(rp.pctx())
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("duplicate-guard priming read: %w", err)
+			return 0, false, false, fmt.Errorf("duplicate-guard priming read: %w", err)
 		}
 		if msg.StreamSeq > last {
 			break
@@ -153,7 +183,7 @@ func (rp *ResolvedEventsProcessor) primeApplied() error {
 			first = false
 			// The oldest message the stream holds is newer than the retention before LastSeq, and
 			// is not the first ever written: history this guard should remember was removed.
-			partial = !capBound && msg.StreamSeq > 1 && msg.AppendTime.After(tLast.Add(-retention))
+			partial = !capBound && msg.StreamSeq > 1 && msg.AppendTime.After(oldest)
 		}
 		_, tenant, ok := messaging.TenantContextFromSubject(rp.pctx(), msg.Subject)
 		if !ok {
@@ -171,22 +201,19 @@ func (rp *ResolvedEventsProcessor) primeApplied() error {
 			}
 		}
 		for _, v := range values {
-			if event, derr := rp.decode(v); derr == nil && !event.Computed {
-				rp.duplicateEvent(msg.AppendTime, tenant, event)
-				events++
+			event, derr := rp.decode(v)
+			if derr != nil {
+				continue
 			}
+			if event.Computed {
+				if capBound {
+					return events, false, true, nil
+				}
+				continue
+			}
+			rp.duplicateEvent(msg.AppendTime, tenant, event)
+			events++
 		}
 	}
-	rp.primedPartial = partial
-	took := rp.clock.Now().Sub(began)
-	rp.metrics.recordGuardPrimed(took.Seconds(), events, partial)
-	ev := log.Info().Uint64("fromSeq", lo).Uint64("lastSeq", last).Int("events", events).
-		Int("remembered", rp.applied.Len()).Dur("took", took).Bool("capBound", capBound)
-	if partial {
-		log.Warn().Uint64("fromSeq", lo).Uint64("lastSeq", last).Dur("retention", retention).
-			Msg("The resolved-events stream no longer reaches back the duplicate guard's whole retention; " +
-				"a duplicate of an event older than the stream's oldest message will be applied twice.")
-	}
-	ev.Msg("Primed the DETECT duplicate-event guard from the stream.")
-	return nil
+	return events, partial, false, nil
 }
