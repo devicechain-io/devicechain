@@ -151,7 +151,7 @@
 #   hack/harborpulse-rig.sh run       the offline controls, then the clean day and every control, in batches
 #   hack/harborpulse-rig.sh all       up + run
 #   hack/harborpulse-rig.sh controls  the offline controls only (no cluster)
-#   hack/harborpulse-rig.sh selftest  the shell judges only (no Go or cluster)
+#   hack/harborpulse-rig.sh selftest  the shell judges and the hold judge on planted evidence (Go, no cluster)
 #   hack/harborpulse-rig.sh down      delete the cluster and dcctl's local state for it
 #
 # USING AN INSTANCE YOU ALREADY HAVE. Set DC_HPRIG_KUBECONFIG and DC_HPRIG_KUBE_CONTEXT (and
@@ -392,8 +392,8 @@ judge() {
       case "$want" in
         charger-mqtt-stored|charger-x509-admitted|connectivity-alarm|config-applied|pull-commands-complete|tenant-isolation|mcp-fleet-qa|intent-shadow-observes|intent-no-effect|east-quay-hold)
           local other
-          other="$(jq -r --arg n "$want" '[.invariants[] | select(.passed == false and .name != $n) | .name] | join(",")' "$report")"
-          [[ -z "$other" ]] || { echo "control also turned $other red"; return 1; }
+          other="$(jq -r --arg n "$want" '[.invariants[] | select(.passed == false and .name != $n) | "\(.name) red: \(.detail // "no detail")"] | join(" | ")' "$report")"
+          [[ -z "$other" ]] || { echo "control also turned $other"; return 1; }
           ;;
       esac
       return 0 ;;
@@ -465,6 +465,20 @@ offline_controls() {
   pass "the verifier: a clean day passes, each planted defect turns exactly its invariant red"
   pass "the sink: what real MQTT, SMTP and HTTP clients deliver is recorded exactly"
   shell_selftest
+}
+
+# The hold judge itself on planted evidence: an unread decision is a gap; a wrong decision, a missing
+# one and a pre-queued command that did not end SUCCESSFUL are red.
+hold_selftest() {
+  local out
+  out="$(cd "$repo_root/backend/sims/dc-simulator" && go test -count=1 -timeout 15m -v -run 'TestHarborpulseHold' ./scenarioverify/ ./sim/ 2>&1)" ||
+    { printf '%s\n' "$out" | tail -40 >&2; fail "the hold judge's planted evidence failed"; }
+  local case
+  for case in the_held_bulk_line_unread:_TIMEOUT the_held_bulk_line_with_another_UNKNOWN_reason_is_a_failure:_GENERATION_RACED \
+    the_pre-queued_command_ending_FAILED_is_a_failure ADMITTED_under_a_hold_is_a_failure; do
+    grep -q -- "--- PASS: TestHarborpulseHoldEvidenceGap/$case" <<<"$out" || fail "hold: the case $case did not run"
+    pass "hold: ${case//_/ }"
+  done
 }
 
 # A planted follower that dies after one record, as the real one did after four hours. Without the
@@ -548,6 +562,17 @@ shell_selftest() {
   if judge "" 3 "$d/gap.json" >/dev/null; then fail "gap: a clean day that stayed a gap was accepted"; fi
   if judge east-quay-hold 3 "$d/gap.json" >/dev/null; then fail "gap: a control that stayed a gap was accepted"; fi
   judge east-quay-hold 1 "$d/hold-red.json" >/dev/null || fail "gap: a plain red hold was not accepted for claim-stage-missing"
+  # The shape of the v2.0.0-rc.4 red: a control red on its own invariant, and the hold check beside it.
+  printf '%s\n' '{"invariants":[{"name":"intent-no-effect","passed":false,"detail":"y"},{"name":"east-quay-hold","passed":false,"inconclusive":true,"detail":"evidence gap: held bulk line UNKNOWN/TIMEOUT"}]}' >"$d/no-effect-gap.json"
+  gap_retry "$d/no-effect-gap.json" 1 2 || fail "gap: a gap beside a control's own red was not rerun"
+  if gap_retry "$d/no-effect-gap.json" 2 2; then fail "gap: a gap beside a control's own red is rerun without end"; fi
+  if out="$(judge intent-no-effect 1 "$d/no-effect-gap.json")"; then fail "gap: a gap that outlived its reruns was accepted beside a control's own red"; fi
+  [[ "$out" == *"east-quay-hold red: evidence gap: held bulk line UNKNOWN/TIMEOUT"* ]] || fail "judge: an unexpected red was named without its detail: $out"
+  red "gap: a gap that outlived its reruns -> $out"
+  jq '.invariants[1] |= (del(.inconclusive) | .detail="pre-queued command FAILED")' "$d/no-effect-gap.json" >"$d/no-effect-red.json"
+  if gap_retry "$d/no-effect-red.json" 0 2; then fail "gap: a plain red beside a control's own red was rerun"; fi
+  if out="$(judge intent-no-effect 1 "$d/no-effect-red.json")"; then fail "judge: a plain red beside a control's own red was accepted"; fi
+  red "judge: an unexpected red names its detail -> $out"
   pass "gap: an unread decision is rerun a bounded number of times and never passes"
 
   jwt() { printf 'h.%s.s' "$(printf '%s' "$1" | base64 | tr -d '=\n' | tr '/+' '_-')"; }
@@ -1475,7 +1500,7 @@ case "$rig_cmd" in
   run) cmd_run ;;
   all) cmd_up; cmd_run ;;
   controls) offline_controls ;;
-  selftest) shell_selftest ;;
+  selftest) hold_selftest; shell_selftest ;;
   down) cmd_down ;;
   *) fail "usage: hack/harborpulse-rig.sh up | run | all | controls | selftest | down" ;;
 esac
