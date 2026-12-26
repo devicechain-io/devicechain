@@ -108,6 +108,20 @@ def workflow_controls(tmp):
     planted["steps"][0]["with"] = {"fetch-depth": 0}
     assert not shallow_checkout(planted)
 
+    # The load test's shallow checkout has no bridge tag until the handoff action fetches it.
+    handoff = yaml.safe_load(Path(".github/actions/stamped-candidate-cli/action.yml").read_text(encoding="utf-8"))
+    fetch, = [step["run"] for step in handoff["runs"]["steps"] if "git fetch" in step.get("run", "")]
+    commit = "git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m"
+    setup = f"""set -e
+git init -q "$T/origin"; cd "$T/origin"
+{commit} bridge; git tag v1.18.0; {commit} candidate; git tag {CANDIDATE}
+git clone -q --depth=1 --branch {CANDIDATE} "file://$T/origin" "$T/shallow"; cd "$T/shallow"
+"""
+    peel = '\ngit rev-parse --verify "refs/tags/v1.18.0^{commit}"'
+    tag_env = dict(os.environ, T=tmp.as_posix(), BRIDGE="v1.18.0")
+    shell(setup + peel, env=tag_env, status=128)
+    shell('set -e\ncd "$T/shallow"\n' + fetch + peel, env=tag_env)
+
     bulk = yaml.safe_load((WORKFLOWS / "bulk-change-nightly.yml").read_text(encoding="utf-8"))["jobs"]["measure"]
     measure, = [s["run"] for s in bulk["steps"] if s.get("name", "").startswith("Measure")]
     assert 'bash hack/f6l-candidate-fixture.sh check "$GITHUB_SHA" "$PLATFORM" "$f6l_dir"' in measure
