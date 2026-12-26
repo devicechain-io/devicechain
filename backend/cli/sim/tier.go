@@ -24,8 +24,8 @@ type TierSpec struct {
 
 // TowerpulseShowcaseTier is the tier the Towerpulse showcase gets unless --tier names another.
 //
-// A platform tier may have calculated metrics off, and none allows this scenario's ingest. Rather
-// than loosen a default tier, the sim provisions this one tier for its own tenant and says so.
+// A platform tier may have calculated metrics off, or allow less ingest than this scenario sends.
+// Rather than loosen a default tier, the sim provisions this one tier for its own tenant and says so.
 //
 // The values are literals: dcctl does not import the simulator, so
 // TestTowerpulseTierCoversTheScenario in dc-simulator parses this file and holds
