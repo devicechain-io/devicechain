@@ -87,6 +87,8 @@ ALTER TABLE ONLY fleet.provider_instances
  ADD CONSTRAINT provider_instances_project_cluster_id_key UNIQUE (project_id, cluster_id, id);
 ALTER TABLE ONLY fleet.provider_instances
  ADD CONSTRAINT provider_instances_project_id_cluster_id_fkey FOREIGN KEY (project_id, cluster_id) REFERENCES fleet.provider_clusters(project_id, id);
+ALTER TABLE ONLY fleet.provider_management_approvals
+ ADD CONSTRAINT provider_management_approvals_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY fleet.provider_management_authorizations
  ADD CONSTRAINT fk_provider_management_authorizations_adoption FOREIGN KEY (plan_digest) REFERENCES fleet.provider_adoptions(plan_digest) ON DELETE CASCADE;
 ALTER TABLE ONLY fleet.provider_management_authorizations
@@ -136,6 +138,13 @@ ALTER TABLE ONLY fleet.writer_slots
  ADD CONSTRAINT fk_writer_slots_cluster_uid FOREIGN KEY (cluster_uid) REFERENCES fleet.cloud_identities(cluster_uid);
 ALTER TABLE ONLY fleet.writer_slots
  ADD CONSTRAINT writer_slots_pkey PRIMARY KEY (cluster_uid);
+ALTER TABLE fleet.provider_instance_operation_approvals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE fleet.provider_instance_operation_deliveries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE fleet.provider_instance_operation_dispatches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE fleet.provider_instance_operation_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE fleet.provider_instance_operations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE fleet.provider_management_approvals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE fleet.provider_management_authorizations ENABLE ROW LEVEL SECURITY;
 CREATE CONSTRAINT TRIGGER tr_provider_instance_operations_dispatched AFTER UPDATE ON fleet.provider_instance_operations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operations_dispatched();
 CREATE CONSTRAINT TRIGGER tr_provider_instance_operations_journalled AFTER INSERT OR UPDATE ON fleet.provider_instance_operations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operations_journalled();
 CREATE FUNCTION fleet.cloud_identities_immutable() RETURNS trigger
@@ -303,6 +312,19 @@ CREATE FUNCTION fleet.provider_instance_operations_journalled() RETURNS trigger
  RETURN NULL;
  END
  $_$;
+CREATE FUNCTION fleet.provider_management_approvals_guard() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+ BEGIN
+ IF TG_OP = 'UPDATE' AND OLD.revoked_at IS NULL
+ AND (NEW.id, NEW.project_id, NEW.plan_digest, NEW.instance_uid, NEW.enrollment_uid)
+ = (OLD.id, OLD.project_id, OLD.plan_digest, OLD.instance_uid, OLD.enrollment_uid)
+ AND (OLD.consumed_at IS NULL OR NEW.consumed_at IS NOT DISTINCT FROM OLD.consumed_at) THEN
+ RETURN NEW;
+ END IF;
+ RAISE EXCEPTION 'management approval cannot be removed, rebound or reused' USING ERRCODE = 'restrict_violation';
+ END
+ $$;
 CREATE FUNCTION fleet.writer_slot_transitions_append_only() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -327,6 +349,37 @@ CREATE POLICY adoption_project ON fleet.provider_adoption_plans USING ((project_
 CREATE POLICY adoption_project ON fleet.provider_adoptions USING ((project_id = ( SELECT k.project_id
  FROM fleet.provider_adoption_keys k
  WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))));
+CREATE POLICY adoption_project ON fleet.provider_instance_operation_approvals USING ((operation_id IN ( SELECT o.id
+ FROM fleet.provider_instance_operations o
+ WHERE (o.project_id = ( SELECT k.project_id
+ FROM fleet.provider_adoption_keys k
+ WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))))));
+CREATE POLICY adoption_project ON fleet.provider_instance_operation_deliveries USING ((operation_id IN ( SELECT o.id
+ FROM fleet.provider_instance_operations o
+ WHERE (o.project_id = ( SELECT k.project_id
+ FROM fleet.provider_adoption_keys k
+ WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))))));
+CREATE POLICY adoption_project ON fleet.provider_instance_operation_dispatches USING ((operation_id IN ( SELECT o.id
+ FROM fleet.provider_instance_operations o
+ WHERE (o.project_id = ( SELECT k.project_id
+ FROM fleet.provider_adoption_keys k
+ WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))))));
+CREATE POLICY adoption_project ON fleet.provider_instance_operation_events USING ((operation_id IN ( SELECT o.id
+ FROM fleet.provider_instance_operations o
+ WHERE (o.project_id = ( SELECT k.project_id
+ FROM fleet.provider_adoption_keys k
+ WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))))));
+CREATE POLICY adoption_project ON fleet.provider_instance_operations USING ((project_id = ( SELECT k.project_id
+ FROM fleet.provider_adoption_keys k
+ WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))));
+CREATE POLICY adoption_project ON fleet.provider_management_approvals USING ((project_id = ( SELECT k.project_id
+ FROM fleet.provider_adoption_keys k
+ WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))));
+CREATE POLICY adoption_project ON fleet.provider_management_authorizations USING ((plan_digest IN ( SELECT a.plan_digest
+ FROM fleet.provider_adoptions a
+ WHERE (a.project_id = ( SELECT k.project_id
+ FROM fleet.provider_adoption_keys k
+ WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))))));
 CREATE SCHEMA fleet;
 CREATE SEQUENCE fleet.audit_events_id_seq
  START WITH 1
@@ -530,7 +583,9 @@ CREATE TABLE fleet.provider_clusters (
  enrollment_verified boolean DEFAULT false NOT NULL,
  connected boolean DEFAULT false NOT NULL,
  checked_at timestamp with time zone,
- adoption_lock boolean GENERATED ALWAYS AS (true) STORED
+ adoption_lock boolean GENERATED ALWAYS AS (true) STORED,
+ executor jsonb,
+ delivery_at timestamp with time zone
 );
 CREATE TABLE fleet.provider_grant_actions (
  request text NOT NULL,
@@ -566,7 +621,11 @@ CREATE TABLE fleet.provider_instance_operation_deliveries (
  observed_uid text NOT NULL,
  failures bigint NOT NULL,
  retry_at timestamp with time zone,
- quarantine text NOT NULL
+ quarantine text NOT NULL,
+ phase text,
+ step text,
+ message text,
+ reported_at timestamp with time zone
 );
 CREATE TABLE fleet.provider_instance_operation_dispatches (
  operation_id text NOT NULL,
@@ -635,13 +694,24 @@ CREATE TABLE fleet.provider_instances (
  spec jsonb,
  status jsonb
 );
+CREATE TABLE fleet.provider_management_approvals (
+ id text NOT NULL,
+ project_id text NOT NULL,
+ plan_digest text NOT NULL,
+ instance_uid text NOT NULL,
+ enrollment_uid text NOT NULL,
+ approved_at timestamp with time zone,
+ consumed_at timestamp with time zone,
+ revoked_at timestamp with time zone
+);
 CREATE TABLE fleet.provider_management_authorizations (
  plan_digest text NOT NULL,
  actor_issuer text NOT NULL,
  actor_subject text NOT NULL,
  actor_incarnation text NOT NULL,
  actor_sid text NOT NULL,
- authorized_at timestamp with time zone NOT NULL
+ authorized_at timestamp with time zone NOT NULL,
+ approval_id text
 );
 CREATE TABLE fleet.provider_project_grants (
  project_id text NOT NULL,
@@ -812,11 +882,14 @@ CREATE TRIGGER tr_provider_instance_operation_events_guard BEFORE INSERT OR DELE
 CREATE TRIGGER tr_provider_instance_operation_events_no_truncate BEFORE TRUNCATE ON fleet.provider_instance_operation_events FOR EACH STATEMENT EXECUTE FUNCTION fleet.provider_instance_operation_events_guard();
 CREATE TRIGGER tr_provider_instance_operations_guard BEFORE INSERT OR DELETE OR UPDATE ON fleet.provider_instance_operations FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operations_guard();
 CREATE TRIGGER tr_provider_instance_operations_no_truncate BEFORE TRUNCATE ON fleet.provider_instance_operations FOR EACH STATEMENT EXECUTE FUNCTION fleet.provider_instance_operations_guard();
+CREATE TRIGGER tr_provider_management_approvals_guard BEFORE DELETE OR UPDATE ON fleet.provider_management_approvals FOR EACH ROW EXECUTE FUNCTION fleet.provider_management_approvals_guard();
+CREATE TRIGGER tr_provider_management_approvals_no_truncate BEFORE TRUNCATE ON fleet.provider_management_approvals FOR EACH STATEMENT EXECUTE FUNCTION fleet.provider_management_approvals_guard();
 CREATE TRIGGER tr_writer_slot_transitions_append_only BEFORE DELETE OR UPDATE ON fleet.writer_slot_transitions FOR EACH ROW EXECUTE FUNCTION fleet.writer_slot_transitions_append_only();
 CREATE TRIGGER tr_writer_slot_transitions_no_truncate BEFORE TRUNCATE ON fleet.writer_slot_transitions FOR EACH STATEMENT EXECUTE FUNCTION fleet.writer_slot_transitions_append_only();
 CREATE UNIQUE INDEX uix_provider_instance_operation_events_operation_type ON fleet.provider_instance_operation_events USING btree (operation_id, type);
 CREATE UNIQUE INDEX uix_provider_instance_operations_one_active ON fleet.provider_instance_operations USING btree (instance_id) WHERE (state = ANY (ARRAY['REQUESTED'::text, 'APPROVED'::text, 'DISPATCHED'::text]));
 CREATE UNIQUE INDEX uix_provider_instance_operations_request_id ON fleet.provider_instance_operations USING btree (project_id, request_id);
+CREATE UNIQUE INDEX uix_provider_management_approvals_live ON fleet.provider_management_approvals USING btree (plan_digest, instance_uid, enrollment_uid) WHERE (revoked_at IS NULL);
 CREATE UNIQUE INDEX ux_cloud_identities_cluster_uid ON fleet.cloud_identities USING btree (cluster_uid);
 CREATE UNIQUE INDEX ux_cloud_identities_live_cloud_name ON fleet.cloud_identities USING btree (cloud, project_id, location, cloud_name) WHERE (lifecycle <> 'DESTROYED'::text);
 CREATE UNIQUE INDEX ux_cloud_identities_ownership_nonce ON fleet.cloud_identities USING btree (ownership_nonce) WHERE (ownership_nonce IS NOT NULL);

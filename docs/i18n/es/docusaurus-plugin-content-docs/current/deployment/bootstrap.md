@@ -220,7 +220,7 @@ datos, dimensionado a partir de las áreas que habilita. `dcctl bootstrap` recha
 instancia cuya reserva no cabe en lo que queda.
 
 El perfil por defecto ejecuta ocho servicios que usan la base de datos, así que una instancia
-con el perfil por defecto reserva 327 conexiones y `700` admite dos. Un clúster instalado con un
+con el perfil por defecto reserva 339 conexiones y `700` admite dos. Un clúster instalado con un
 valor por defecto anterior (`600`) conserva su presupuesto en una nueva ejecución, por lo que una
 segunda instancia con el perfil por defecto, o una actualización que aumente la reserva de una
 instancia, puede rechazarse: sube antes el presupuesto volviendo a ejecutar el `dcctl install` con el que se instaló el clúster, añadiendo `--max-connections 700` (por ejemplo `dcctl install local --max-connections 700`).
@@ -2052,7 +2052,7 @@ el hardware real; consulta
 
 Todos los comandos que hablan con la API de plataforma de una instancia (`sim`, `events failed`, `dead-letters`, `attr`, `presence`, `product`, `tenant-deletion`, `test` y `device register`) aceptan los mismos indicadores de selección. `--server` (`-s`) indica el host. `--instance` (`-i`) indica la instancia: en `sim` es el id de instancia en la ruta de ingreso de eventos y, en los demás, cuando no se indica `--server`, usa el host (y la configuración de TLS, salvo que se indique `--tls`) con el que se declaró la instancia. Por ejemplo, `dcctl events failed -i my-instance -t acme ...`.
 
-Dos manifiestos integrados ejercitan distintos paneles y tipos de telemetría. Usa `--manifest officepulse` para una oficina inteligente con dos plantas, ocho salas y medidores de electricidad y agua en un día comprimido de 24 minutos. Usa `--manifest drone-race` para una carrera reproducible de ocho dispositivos con datos de altitud y tiempos de referencia por puerta y vuelta. Ejecuta `dc-simulator --handshake <file>` con el archivo indicado por `dcctl sim create`. Crear la simulación requiere el superusuario de la plataforma. `dcctl` puede leer su contraseña del Secret de la instancia si tienes acceso a ese Secret en Kubernetes.
+Tres manifiestos integrados ejercitan distintos paneles y tipos de telemetría. Usa `--manifest officepulse` para una oficina inteligente con dos plantas, ocho salas y medidores de electricidad y agua en un día comprimido de 24 minutos. Usa `--manifest campuspulse` para un campus de ocho edificios con el mismo día de 24 minutos, con paneles de electricidad y de agua y una pantalla de pared que pasa a un edificio cuando se activa una alarma. Usa `--manifest drone-race` para una carrera reproducible de ocho dispositivos con datos de altitud y tiempos de referencia por puerta y vuelta. Ejecuta `dc-simulator --handshake <file>` con el archivo indicado por `dcctl sim create`. Crear la simulación requiere el superusuario de la plataforma. `dcctl` puede leer su contraseña del Secret de la instancia si tienes acceso a ese Secret en Kubernetes.
 
 ### Añadir un área funcional más adelante {#enable-area}
 

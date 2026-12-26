@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/devices';
 import { Progress } from '@/components/ui/progress';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, FileUp } from 'lucide-react';

@@ -107,8 +107,17 @@ values file; add `ca.crt` to its database Secret first.
    GRANT INSERT (plan_digest, project_id, cluster_id, enrollment_uid, instance_id, instance_name,
        instance_uid, generation, actor_issuer, actor_subject, actor_incarnation, actor_sid, accepted_at)
        ON fleet.provider_adoptions TO fleet_provider;
+   GRANT SELECT ON fleet.provider_adoptions, fleet.provider_management_approvals,
+       fleet.provider_management_authorizations TO fleet_provider;
+   GRANT UPDATE (consumed_at) ON fleet.provider_management_approvals TO fleet_provider;
+   GRANT INSERT ON fleet.provider_management_authorizations TO fleet_provider;
    GRANT UPDATE (adopted) ON fleet.provider_instances TO fleet_provider;
    GRANT SELECT, INSERT, UPDATE, DELETE ON fleet.provider_browser_states TO fleet_provider;
+   GRANT SELECT, INSERT ON fleet.provider_instance_operations, fleet.provider_instance_operation_events,
+       fleet.provider_instance_operation_approvals, fleet.provider_instance_operation_dispatches TO fleet_provider;
+   GRANT UPDATE (state, state_reason, last_progress_at, expires_at) ON fleet.provider_instance_operations TO fleet_provider;
+   GRANT UPDATE (consumed_at) ON fleet.provider_instance_operation_approvals TO fleet_provider;
+   GRANT SELECT ON fleet.provider_instance_operation_deliveries TO fleet_provider;
    ```
 
    PostgreSQL requires an UPDATE privilege for row locks. The two `adoption_lock`
@@ -219,14 +228,18 @@ values file; add `ca.crt` to its database Secret first.
    COMMIT;
    ```
 
+   The management and operation tables have the same policies, enabled by their
+   migration. Managing an Instance therefore needs the project's key from the start.
+
 The API pod runs without a mounted Kubernetes API token or target cluster
 credentials. Use the private Service from the management cluster, or port-forward
 it for local access and verify TLS against the certificate's hostname. The OpenAPI
 contract is at `/provider/v1/openapi.yaml`. Project requests need a console identity
 token with a session epoch and sign-in ID, and a grant for the requested action.
-Adoption records a review and keeps the Instance observe-only. Capabilities list
-zero executable actions, and authorized instance-creation and operation requests
-return HTTP 501. Prerelease images serve
+Adoption records a review and keeps the Instance observe-only. Without the console,
+authorized instance-creation and operation requests return HTTP 501. With it, a managed
+Instance can be changed through an observer that is allowed to
+[operate its cluster](https://github.com/devicechain-io/devicechain/tree/main/backend/fleet/provider#changes). Prerelease images serve
 inventory with release catalog resolution unavailable. Restart the provider pods
 after replacing the DSN, verification key, adoption keys or serving certificate.
 

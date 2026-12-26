@@ -81,12 +81,14 @@ func (r *SchemaResolver) AgentExecutionDecision(ctx context.Context, args struct
 	}
 	in := args.Input
 	kind := agentpolicy.Kind(in.Kind)
-	w, known := identity.KindWriteAuthority(kind)
+	need, known := identity.KindWriteAuthorities(kind)
 	if !known {
 		return nil, fmt.Errorf("unknown kind %q", in.Kind)
 	}
-	if err := auth.Authorize(ctx, w); err != nil {
-		return nil, err
+	for _, w := range need {
+		if err := auth.Authorize(ctx, w); err != nil {
+			return nil, err
+		}
 	}
 	if len(in.Approvers) > identity.MaxExecutionApprovers {
 		return nil, fmt.Errorf("approvers may name at most %d principals", identity.MaxExecutionApprovers)

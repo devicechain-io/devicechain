@@ -9,7 +9,9 @@ export type AgentProposalKind =
   /** (Preview: may change in a minor release.) Acknowledge alarms. */
   | 'ALARM_ACK'
   /** (Preview: may change in a minor release.) Clear alarms. */
-  | 'ALARM_CLEAR';
+  | 'ALARM_CLEAR'
+  /** (Preview: may change in a minor release.) Create and start one bulk change. */
+  | 'BULK_CHANGE';
 
 /** (Preview: may change in a minor release.) Filters for listing agent proposals. */
 export type AgentProposalSearchCriteria = {
@@ -1261,7 +1263,7 @@ export type DeviceReplaceConfirmation = {
    * The tickets of the firmware messages accepted as still open, exactly as a refusal lists them.
    * Every one that is still open must be named. Firmware meant for the old device may still be
    * offered to the new one, without a time limit while the process of the listed pod could be
-   * running, so stop its node first.
+   * running, so stop its node first. A ticket is not accepted while its pod still exists.
    */
   openUpdates?: Array<string> | null | undefined;
   /** Why the replacement goes ahead. Not blank, at most 1024 characters. */
@@ -1598,6 +1600,14 @@ export type EsimInventorySource =
   | 'DEVICE_REPORT'
   /** Inventory seeded by an operator. */
   | 'OPERATOR_SEED';
+
+/** Paging for the edge agents list. */
+export type EdgeAgentSearchCriteria = {
+  /** 1-based page number. */
+  pageNumber: number;
+  /** Rows per page. */
+  pageSize: number;
+};
 
 /** Criteria for listing entity attributes. Every facet is optional and they AND together. */
 export type EntityAttributeSearchCriteria = {
@@ -2318,6 +2328,11 @@ export type UnregisteredIntegrationDeviceSearchCriteria = {
  * their stored values. Explicit nulls are refused.
  */
 export type X509RenewalPolicyInput = {
+  /**
+   * Preview. Allow a renewal to change the device's key, when the current key signed for it. The old
+   * certificate is then always retired on first use, whatever retireOnFirstUse says. Defaults to false.
+   */
+  allowKeyChange?: boolean | null | undefined;
   /** Enable or disable in-place certificate renewal. New profiles default to disabled. */
   enabled?: boolean | null | undefined;
   /** Seconds after expiry during which renewal is allowed, from 0 to 604800. Defaults to zero. */
@@ -2347,6 +2362,17 @@ export type ApproveAgentProposalMutationVariables = Exact<{
 
 
 export type ApproveAgentProposalMutation = { approveAgentProposal: { token: string, state: AgentProposalState, reasons: Array<string> } };
+
+export type ApproveShownAgentProposalMutationVariables = Exact<{
+  token: string;
+  digest: string;
+  approvalsSeen?: number | null | undefined;
+  requiredSeen?: number | null | undefined;
+  valuesSeen?: string | null | undefined;
+}>;
+
+
+export type ApproveShownAgentProposalMutation = { approveAgentProposal: { token: string, state: AgentProposalState, reasons: Array<string> } };
 
 export type RejectAgentProposalMutationVariables = Exact<{
   token: string;
@@ -2726,6 +2752,13 @@ export type GroupMembersQueryVariables = Exact<{
 
 
 export type GroupMembersQuery = { entityGroupsByToken: Array<{ token: string, members: { results: Array<{ id: string, token: string }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } }> };
+
+export type BulkChangeProposalQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type BulkChangeProposalQuery = { agentProposal: { resultRef: string | null, bulkChange: { name: string, kind: string, change: string, contractDigest: string, maxPostsPerSecond: number | null, failureThreshold: number | null, ambiguityThreshold: number | null, settleDeadlineSeconds: number, currentValues: { digest: string, changed: boolean, values: Array<{ value: string | null, valueType: string | null, deviceCount: number }> } | null } | null } };
 
 export type DeviceCredentialsQueryVariables = Exact<{
   criteria: DeviceCredentialSearchCriteria;
@@ -3369,6 +3402,13 @@ export type CalculatedMetricPlanQueryVariables = Exact<{
 
 export type CalculatedMetricPlanQuery = { calculatedMetricPlan: { version: number, activeSince: string | null, calculated: Array<{ key: string, unit: string | null, expression: string, dataType: string, minValue: number | null, maxValue: number | null, newInVersion: boolean, changedSinceEarlier: boolean, nameSharedWithOtherProfiles: boolean, inputs: Array<string> | null, measuredInputs: Array<string> | null, constants: Array<string> | null }>, measured: Array<{ key: string, dataType: string }> } };
 
+export type EdgeAgentsQueryVariables = Exact<{
+  criteria: EdgeAgentSearchCriteria;
+}>;
+
+
+export type EdgeAgentsQuery = { edgeAgents: { results: Array<{ deviceCount: number, gateway: { id: string, token: string, name: string | null, enabled: boolean }, status: { version: string, os: string, arch: string, reportedAt: string, overdue: boolean, backlogEvents: number, backlogBytes: number, droppedEvents: number, commandsEnabled: boolean, waitingCommands: number } | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+
 export type EntityAttributesQueryVariables = Exact<{
   criteria: EntityAttributeSearchCriteria;
 }>;
@@ -3635,6 +3675,13 @@ export type ProvisioningProfileByTokenQueryVariables = Exact<{
 
 
 export type ProvisioningProfileByTokenQuery = { provisioningProfilesByToken: Array<{ id: string, token: string, name: string | null, description: string | null, provisionKey: string, strategy: string, credentialType: string, enabled: boolean, expiresAt: string | null, maxDevices: number | null, provisionedDeviceCount: number, secretIssued: boolean, x509RenewalEnabled: boolean, x509RenewalGraceSeconds: number, x509RetireOnFirstUse: boolean, createdAt: string | null, updatedAt: string | null, deviceType: { id: string, token: string, name: string | null }, trustAnchor: { token: string, name: string | null } | null }> };
+
+export type ProvisioningProfileRenewalKeyChangeQueryVariables = Exact<{
+  tokens: Array<string> | string;
+}>;
+
+
+export type ProvisioningProfileRenewalKeyChangeQuery = { provisioningProfilesByToken: Array<{ x509RenewalKeyChange: boolean }> };
 
 export type SetProvisioningProfileRenewalMutationVariables = Exact<{
   token: string;
@@ -3916,6 +3963,21 @@ export const ApproveAgentProposalDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<ApproveAgentProposalMutation, ApproveAgentProposalMutationVariables>;
+export const ApproveShownAgentProposalDocument = new TypedDocumentString(`
+    mutation ApproveShownAgentProposal($token: String!, $digest: String!, $approvalsSeen: Int, $requiredSeen: Int, $valuesSeen: String) {
+  approveAgentProposal(
+    token: $token
+    digest: $digest
+    approvalsSeen: $approvalsSeen
+    requiredSeen: $requiredSeen
+    valuesSeen: $valuesSeen
+  ) {
+    token
+    state
+    reasons
+  }
+}
+    `) as unknown as TypedDocumentString<ApproveShownAgentProposalMutation, ApproveShownAgentProposalMutationVariables>;
 export const RejectAgentProposalDocument = new TypedDocumentString(`
     mutation RejectAgentProposal($token: String!, $note: String) {
   rejectAgentProposal(token: $token, note: $note) {
@@ -4934,6 +4996,32 @@ export const GroupMembersDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<GroupMembersQuery, GroupMembersQueryVariables>;
+export const BulkChangeProposalDocument = new TypedDocumentString(`
+    query BulkChangeProposal($token: String!) {
+  agentProposal(token: $token) {
+    resultRef
+    bulkChange {
+      name
+      kind
+      change
+      contractDigest
+      maxPostsPerSecond
+      failureThreshold
+      ambiguityThreshold
+      settleDeadlineSeconds
+      currentValues {
+        digest
+        changed
+        values {
+          value
+          valueType
+          deviceCount
+        }
+      }
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<BulkChangeProposalQuery, BulkChangeProposalQueryVariables>;
 export const DeviceCredentialsDocument = new TypedDocumentString(`
     query DeviceCredentials($criteria: DeviceCredentialSearchCriteria!) {
   deviceCredentials(criteria: $criteria) {
@@ -6266,6 +6354,38 @@ export const CalculatedMetricPlanDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<CalculatedMetricPlanQuery, CalculatedMetricPlanQueryVariables>;
+export const EdgeAgentsDocument = new TypedDocumentString(`
+    query EdgeAgents($criteria: EdgeAgentSearchCriteria!) {
+  edgeAgents(criteria: $criteria) {
+    results {
+      gateway {
+        id
+        token
+        name
+        enabled
+      }
+      deviceCount
+      status {
+        version
+        os
+        arch
+        reportedAt
+        overdue
+        backlogEvents
+        backlogBytes
+        droppedEvents
+        commandsEnabled
+        waitingCommands
+      }
+    }
+    pagination {
+      pageStart
+      pageEnd
+      totalRecords
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<EdgeAgentsQuery, EdgeAgentsQueryVariables>;
 export const EntityAttributesDocument = new TypedDocumentString(`
     query EntityAttributes($criteria: EntityAttributeSearchCriteria!) {
   entityAttributes(criteria: $criteria) {
@@ -6878,6 +6998,13 @@ export const ProvisioningProfileByTokenDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<ProvisioningProfileByTokenQuery, ProvisioningProfileByTokenQueryVariables>;
+export const ProvisioningProfileRenewalKeyChangeDocument = new TypedDocumentString(`
+    query ProvisioningProfileRenewalKeyChange($tokens: [String!]!) {
+  provisioningProfilesByToken(tokens: $tokens) {
+    x509RenewalKeyChange
+  }
+}
+    `) as unknown as TypedDocumentString<ProvisioningProfileRenewalKeyChangeQuery, ProvisioningProfileRenewalKeyChangeQueryVariables>;
 export const SetProvisioningProfileRenewalDocument = new TypedDocumentString(`
     mutation SetProvisioningProfileRenewal($token: String!, $input: X509RenewalPolicyInput!) {
   setProvisioningProfileRenewal(token: $token, input: $input) {

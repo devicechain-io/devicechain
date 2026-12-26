@@ -187,7 +187,7 @@ READERS = [
     ("backend/cli", "bulkchange", ["backend/services/device-management/graphql/**"], [], "bulkchange/documents_test.go:16"),
     ("backend/cli", "product", [
         SDL,
-        "backend/core/graphql/testdata/previous-release/dashboard-management/schema.graphql",
+        "backend/core/graphql/testdata/v1.18/dashboard-management/schema.graphql",
     ], [], "product/documents_test.go: served schemas and dashboard clear retry"),
     # internal/apitest/capabilities.go:44-48 serves the real SDL from every service's graphql dir; the cmd and
     # sim tests (cmd/product_rotate_test.go, sim/*_test.go) call it through their fixtures.
@@ -229,13 +229,13 @@ READERS = [
         ".github/workflows/release.yml",
         ".github/workflows/upgrade-gate.yml",
         ".github/workflows/loadtest-gate.yml",
-        ".github/workflows/bulk-change-nightly.yml",
         "hack/stamped-candidate-rig.sh",
     ], [], "internal/candidateverdict/main_test.go"),
     ("backend/cli", "failedevents", ["backend/services/event-management/graphql/**"], [], "failedevents/*_test.go"),
     ("backend/cli", "intent", ["backend/services/automation/graphql/**"], [], "intent/client_test.go, preview_test.go, read_test.go, watch_test.go, write_test.go: the served automation SDL"),
     ("backend/cli", "sim", ["backend/sims/dc-simulator/sim/handshake.go"], [], "sim/handshake_lockstep_test.go:30"),
     ("backend/cli", "internal/prepr", ["hack/pre-pr.sh"], [], "internal/prepr/main_test.go:25"),
+    ("backend/cli", "releasemanifest/cmd/releasemanifest", ["hack/approved-bridge-release.txt"], [], "releasemanifest/cmd/releasemanifest/main_test.go"),
     # core/test walks every .go file in the repository (logsink, defaultorder, sharedcache, ...).
     ("backend/core", "test", ["**/*.go", "go.work"], [], "test/*_repo_test.go"),
     # The fence's live-suite gate and its no-consumer guard: the CI script and allow-list it
@@ -365,7 +365,7 @@ READERS = [
     ("backend/services/event-sources", "integration", ["backend/services/device-management/graphql/**"], [], "integration/backend_test.go:32"),
     ("backend/services/mcp", "server", [
         SDL,
-        "backend/core/graphql/testdata/previous-release/device-management/schema.graphql",
+        "backend/core/graphql/testdata/v1.18/device-management/schema.graphql",
     ], [], "server/documents_test.go:35, alarm_suppression_test.go:27, command_cause_test.go:25, tools_device_rolling_test.go:27, tools_device_esim_test.go:21"),
     ("backend/services/notification-management", "processor", ["backend/services/device-management/graphql/**"], [], "processor/alarm_lookup_wire_test.go:25"),
     # Each peer client's recorded documents, validated against the SDL its target serves
@@ -402,7 +402,7 @@ READERS = [
     ], [], "downlink/documents_test.go"),
     # lpwan: also "../etc/passwd" and "../x" as refused-id fixtures (chirpstack_test.go, tts_test.go).
     ("backend/services/outbound-connectors", "lpwan", ["backend/services/device-management/graphql/**"], [], "lpwan/documents_test.go"),
-    ("backend/services/update-management", "profilecheck", ["backend/services/device-management/graphql/**"], [], "profilecheck/documents_test.go"),
+    ("backend/services/update-management", "profilecheck", ["backend/services/device-management/graphql/**"], [], "profilecheck/documents_test.go, timezone_test.go"),
     ("backend/services/sparkplug-ingest", "downlink", ["frontend/apps/console/src/routes/devices/sparkplugCommands.ts"], [], "downlink/reasons_test.go:89"),
     ("backend/services/update-management", "model", ["deploy/opentofu/modules/traefik/**"], [], "model/edge_lockstep_test.go:31"),
     ("backend/services/user-management", ".", ["deploy/helm/devicechain-fleet/files/identity-nats.conf"], [], "provider_test.go"),
@@ -420,6 +420,7 @@ READERS = [
         "frontend/packages/dashboards/src/types.ts",
         "frontend/testdata/**",
         "backend/cli/sim/*.go",
+        "backend/services/device-management/model/replacement_claims.go",
         "backend/services/event-processing/internal/review/testdata/**",
         "demos/**",
     ], [], "sim/*_test.go"),
@@ -827,6 +828,7 @@ class Selection:
 FRONTEND_INPUTS = [
     "frontend/**",
     "backend/services/*/graphql/**",
+    "backend/services/mcp/server/testdata/views/**",     # mcp-views/host.ts loads the served views
     # The published-SDL generator, which the console mirrors into src/gql/published-sdl for its
     # API explorer (apps/console/scripts/published-sdl.mjs); a sanitizer change moves that copy.
     "docs/scripts/generate-schema.mjs",

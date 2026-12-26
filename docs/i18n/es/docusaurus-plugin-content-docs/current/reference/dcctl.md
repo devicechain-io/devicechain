@@ -2214,7 +2214,7 @@ Manage the in-cluster executor (Preview)
 
 ### Synopsis
 
-Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
+Preview. El ejecutor acepta solicitudes solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y solo para las instancias y versiones que aprobaste.
 
 ### Options
 
@@ -2227,9 +2227,12 @@ Preview. En esta versión se instala y verifica el ejecutor. La ejecución de op
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
 * [dcctl executor enroll](#dcctl-executor-enroll)	 - Install and verify the executor (Preview)
+* [dcctl executor manage](#dcctl-executor-manage)	 - Permitir que el proveedor inscrito solicite cambios en una instancia (Preview)
 * [dcctl executor releases](#dcctl-executor-releases)	 - Manage the releases the executor may deploy (Preview)
+* [dcctl executor run](#dcctl-executor-run)	 - Ejecutar en esta máquina las solicitudes que acepta el ejecutor (Preview)
 * [dcctl executor status](#dcctl-executor-status)	 - Show enrollment, capability and pending operations
 * [dcctl executor unenroll](#dcctl-executor-unenroll)	 - Remove the executor, leaving instances and resource definitions
+* [dcctl executor unmanage](#dcctl-executor-unmanage)	 - Retirar la aprobación concedida con `executor manage` (Preview)
 
 ## dcctl executor enroll {#dcctl-executor-enroll}
 
@@ -2237,7 +2240,7 @@ Install and verify the executor (Preview)
 
 ### Synopsis
 
-Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
+Preview. El ejecutor acepta solicitudes solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y solo para las instancias y versiones que aprobaste.
 
 Enrollment requires an escrow artifact whose fingerprint matches the deployed root key for every instance (OwnerOffline).
 
@@ -2265,13 +2268,53 @@ dcctl executor enroll [flags]
 
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
 
+## dcctl executor manage {#dcctl-executor-manage}
+
+Permitir que el proveedor inscrito solicite cambios en una instancia (Preview)
+
+### Synopsis
+
+Preview. El ejecutor acepta solicitudes solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y solo para las instancias y versiones que aprobaste.
+
+Records your approval, as the owner of this cluster, that the enrolled provider may
+request upgrades and area changes of this one instance. The provider console shows the
+plan digest to approve. You are asked to type the instance's name; there is no flag
+that skips it.
+
+It approves no change by itself. Each request still needs an approval in the provider
+console, a release approved here (dcctl executor releases allow), and a runner started
+here (dcctl executor run). An instance that is destroyed and created again under the
+same name is another instance and needs its own approval.
+
+```
+dcctl executor manage <instance> [flags]
+```
+
+### Options
+
+```
+      --dry-run[=true|false]   print the approval that would be recorded, without recording it
+  -h, --help[=true|false]      help for manage
+      --plan string            digest of the adoption plan to approve (sha256:...), as the provider console shows it
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context to target (default: current context)
+```
+
+### SEE ALSO
+
+* [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
+
 ## dcctl executor releases {#dcctl-executor-releases}
 
 Manage the releases the executor may deploy (Preview)
 
 ### Synopsis
 
-Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
+Preview. El ejecutor acepta solicitudes solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y solo para las instancias y versiones que aprobaste.
 
 ### Options
 
@@ -2296,7 +2339,7 @@ Aprobar la versión de este dcctl para Bootstrap y Upgrade (Preview)
 
 ### Synopsis
 
-Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
+Preview. El ejecutor acepta solicitudes solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y solo para las instancias y versiones que aprobaste.
 
 Aprueba la versión con la que se compiló este `dcctl` e identifica su chart y cada imagen mediante el resumen criptográfico publicado con la versión. El ejecutor rechaza las solicitudes `Bootstrap` o `Upgrade` de versiones sin aprobar. Para aprobar otra versión, ejecuta el `dcctl` de esa versión. Las aprobaciones son permanentes dentro de la inscripción. Para empezar de nuevo, da de baja el ejecutor y vuelve a inscribirlo.
 
@@ -2321,13 +2364,65 @@ dcctl executor releases allow [flags]
 
 * [dcctl executor releases](#dcctl-executor-releases)	 - Manage the releases the executor may deploy (Preview)
 
+## dcctl executor run {#dcctl-executor-run}
+
+Ejecutar en esta máquina las solicitudes que acepta el ejecutor (Preview)
+
+### Synopsis
+
+Preview. El ejecutor acepta solicitudes solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y solo para las instancias y versiones que aprobaste.
+
+Runs until you stop it. While it runs, the executor accepts requests for the instances
+you approved (dcctl executor manage), and this command performs them one at a time,
+exactly as 'dcctl upgrade', 'dcctl enable-area' or 'dcctl disable-area' would: the same checks, the same cluster lock, the same
+output here. It rehearses each request first, so one that would be refused changes
+nothing. The provider sees each step and the result.
+
+Run it on the machine that upgrades these instances today, because it needs their
+infrastructure state and their root-key escrow. Neither leaves this machine. It
+deploys only the release of this dcctl, so before an upgrade to a new release run
+'dcctl install', 'dcctl executor enroll' and 'dcctl executor releases allow' from that
+release's dcctl, and then start the runner from it.
+
+A cluster has one runner. Stopping it with Ctrl+C stops the run in progress the way
+stopping 'dcctl upgrade' does, and reports that. If it is killed, the next runner
+reports how the run ended from what the instance records.
+
+```
+dcctl executor run <provider> [flags]
+```
+
+### Examples
+
+```
+  dcctl executor run local --kube-context prod
+```
+
+### Options
+
+```
+      --escrow-dir string   directory containing the instances' root-key escrow artifacts (default: the dcctl escrow directory)
+  -h, --help[=true|false]   help for run
+      --once[=true|false]   perform what is waiting and exit, instead of waiting for more
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context to target (default: current context)
+```
+
+### SEE ALSO
+
+* [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
+
 ## dcctl executor status {#dcctl-executor-status}
 
 Show enrollment, capability and pending operations
 
 ### Synopsis
 
-Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
+Preview. El ejecutor acepta solicitudes solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y solo para las instancias y versiones que aprobaste.
 
 ```
 dcctl executor status [flags]
@@ -2355,7 +2450,7 @@ Remove the executor, leaving instances and resource definitions
 
 ### Synopsis
 
-Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
+Preview. El ejecutor acepta solicitudes solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y solo para las instancias y versiones que aprobaste.
 
 Stop dispatch and revoke requester access first. --force can refuse only unstarted
 protocol 1 or 2 requests. Wait for active work to finish. For newer protocols use
@@ -2386,6 +2481,39 @@ dcctl executor unenroll [flags]
 ```
       --force[=true|false]   mark unstarted protocol 1 or 2 requests Refused/Unenrolled even without enrollment, then remove any enrolled executor
   -h, --help[=true|false]    help for unenroll
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context to target (default: current context)
+```
+
+### SEE ALSO
+
+* [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
+
+## dcctl executor unmanage {#dcctl-executor-unmanage}
+
+Retirar la aprobación concedida con `executor manage` (Preview)
+
+### Synopsis
+
+Preview. El ejecutor acepta solicitudes solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y solo para las instancias y versiones que aprobaste.
+
+Withdraws the approval for this instance. Later requests are refused, and so is an
+accepted one that no runner has taken yet. A run already in progress finishes. To let
+the provider back in, approve again; that is a new approval.
+
+```
+dcctl executor unmanage <instance> [flags]
+```
+
+### Options
+
+```
+      --dry-run[=true|false]   print what would be withdrawn, without withdrawing it
+  -h, --help[=true|false]      help for unmanage
 ```
 
 ### Options inherited from parent commands
@@ -2701,7 +2829,7 @@ dcctl fleet-manager provider grant [flags]
       --incarnation string       Preview. Exact built-in incarnation from resolve
       --issuer string            Preview. Exact configured issuer
       --passphrase-file string   Preview. Escrow passphrase file
-      --permission string        Preview. inventory:read, usage:read, adoption:plan or adoption:accept
+      --permission string        Preview. inventory:read, usage:read, adoption:plan, adoption:accept, management:authorize, operations:request or operations:approve
       --plan string              Preview. Path to the public provider JSON plan
       --request string           Preview. Unique operation ID, reused only for a retry
       --subject string           Preview. Exact principal or external subject
@@ -2853,7 +2981,7 @@ dcctl fleet-manager provider regrant [flags]
   -h, --help[=true|false]        help for regrant
       --issuer string            Preview. Exact configured issuer
       --passphrase-file string   Preview. Escrow passphrase file
-      --permission string        Preview. inventory:read, usage:read, adoption:plan or adoption:accept
+      --permission string        Preview. inventory:read, usage:read, adoption:plan, adoption:accept, management:authorize, operations:request or operations:approve
       --plan string              Preview. Path to the public provider JSON plan
       --request string           Preview. Unique operation ID, reused only for a retry
       --subject string           Preview. Exact principal or external subject
@@ -3014,7 +3142,7 @@ dcctl fleet-manager provider revoke [flags]
       --incarnation string       Preview. Exact built-in incarnation from resolve
       --issuer string            Preview. Exact configured issuer
       --passphrase-file string   Preview. Escrow passphrase file
-      --permission string        Preview. inventory:read, usage:read, adoption:plan or adoption:accept
+      --permission string        Preview. inventory:read, usage:read, adoption:plan, adoption:accept, management:authorize, operations:request or operations:approve
       --plan string              Preview. Path to the public provider JSON plan
       --request string           Preview. Unique operation ID, reused only for a retry
       --subject string           Preview. Exact principal or external subject
@@ -5473,7 +5601,7 @@ Idempotent: re-running create against an existing sim reconciles it (and keeps t
 stored password in sync with the identity).
 
 A scenario that needs more than the default tier allows gets its own. towerpulse and
-harborpulse publish calculated metrics, which are off in every platform tier, so create
+harborpulse publish calculated metrics, which a tier may turn off, so create
 ensures a tier of the scenario's own (tp-showcase: calculated metrics on, ingest sized
 for the scenario; hp-governed: calculated metrics on, 40 readings/s and burst 256,
 so ordinary ticks fit and the restore burst is rate limited) before creating the tenant. It is

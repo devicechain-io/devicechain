@@ -197,6 +197,12 @@ type entity struct {
 	// the table sweep no longer has, and its exemption says so.
 	Withheld string
 
+	// WithheldSince is the TYPE.FIELD a release declares from the one that began refusing
+	// this write. A baseline that declares it refuses the seed too, so the row is skipped by
+	// name there as well. Required with Withheld: without it the first drill from a release
+	// that already refuses fails on that refusal instead of upgrading anything.
+	WithheldSince string
+
 	// After, when set, runs once after the create succeeded, with the authenticated
 	// tenant session. It is for the one step a GraphQL mutation cannot express: an
 	// artifact is declared over GraphQL and its bytes go over an HTTP PUT. A failure
@@ -864,10 +870,13 @@ var entities = []entity{
 		// as part of one device's history — so the receipt keys on the device, as the
 		// device-claim entry does for the same reason.
 		TokenFrom: func(s *state) string { return s.tokens["device"] },
-		// Physical replacement is refused while its boundary lands in slices: the services
-		// cannot yet prove that work for the outgoing unit has stopped. Written against
-		// the v1.18 baseline; skipped by name against the build under test.
-		Withheld: "replaceDevice is refused until physical replacement can close and drain the outgoing unit's work",
+		// The probe's tenant does not enforce claims, so the build under test refuses this
+		// request without a confirmation, a field the v1.18 baseline does not have. Written
+		// against a baseline without it; skipped by name against the build under test and any
+		// baseline that has it. Sending a confirmation would not help: a default install also
+		// refuses until an operator turns claimReadinessCensus on.
+		Withheld:      "replaceDevice needs a confirmation in a tenant that does not enforce claims, and the probe sends none",
+		WithheldSince: "DeviceReplaceRequest.confirmation",
 	},
 	{
 		// Depends on: device. credentialValue is NOT selected: it is write-only

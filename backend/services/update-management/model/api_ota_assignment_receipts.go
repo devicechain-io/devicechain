@@ -224,7 +224,7 @@ func (api *Api) AssignWithOTAReceipt(ctx context.Context, req OTAAssignmentReque
 			return unitErr
 		}
 		if api.PhysicalUnits && facts.Unit != nil {
-			return admitResolvedUnit(tx, *facts.Unit)
+			return unitswap.AdmitResolved(tx, *facts.Unit)
 		}
 		return nil
 	}
@@ -331,7 +331,7 @@ func (api *Api) admitOTAReceiptUnit(ctx context.Context, tx *gorm.DB, req OTAAss
 	if err != nil || facts.Unit == nil {
 		return facts, err
 	}
-	return facts, admitResolvedUnit(tx, *facts.Unit)
+	return facts, unitswap.AdmitResolved(tx, *facts.Unit)
 }
 
 func (api *Api) resolveOTAReceiptUnit(ctx context.Context, req OTAAssignmentRequest) (DeviceFacts, error) {
@@ -412,7 +412,7 @@ func (api *Api) assignOTAInTx(ctx context.Context, tx *gorm.DB, req OTAAssignmen
 	if req.MinimumTrust == TrustSigned {
 		mode = assignmentCreateSigned
 	}
-	return api.assignInTx(ctx, tx, req.DeviceToken, artifact, facts, mode, req.SignerToken)
+	return api.assignInTx(ctx, tx, req.DeviceToken, artifact, facts, mode, nil, req.SignerToken)
 }
 
 // OTAAssignmentEligibility reads the artifact contract and compatible profiles for preview.

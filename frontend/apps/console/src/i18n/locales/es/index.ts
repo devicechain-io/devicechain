@@ -21,11 +21,13 @@ import esAutomationReview from './automationReview.json';
 import esAlarms from './alarms.json';
 import esDashboards from './dashboards.json';
 import esDeviceProfiles from './deviceProfiles.json';
+import esSolutionSetup from './solutionSetup.json';
 import esTenants from './tenants.json';
 import esTiers from './tiers.json';
 import esConnectors from './connectors.json';
 import esProvisioning from './provisioning.json';
 import esTrustAnchors from './trustAnchors.json';
+import esEdgeAgents from './edgeAgents.json';
 import esIntegrations from './integrations.json';
 import esCommandBatches from './commandBatches.json';
 import esBulkChanges from './bulkChanges.json';
@@ -68,11 +70,13 @@ const es = {
     automationReview: esAutomationReview,
     dashboards: esDashboards,
     deviceProfiles: esDeviceProfiles,
+    solutionSetup: esSolutionSetup,
     tenants: esTenants,
     tiers: esTiers,
     connectors: esConnectors,
     provisioning: esProvisioning,
     trustAnchors: esTrustAnchors,
+    edgeAgents: esEdgeAgents,
     integrations: esIntegrations,
     commandBatches: esCommandBatches,
     bulkChanges: esBulkChanges,

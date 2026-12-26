@@ -258,7 +258,7 @@ chart's Prometheus does not scrape that namespace, so scrape it yourself if you 
   definition.
 
 - **`ExecutorEnrollment`** (`executorenrollments.core.devicechain.io`, `dce`) — the singleton executor owner, pinned image and capability observation.
-- **`InstanceOperation`** (`instanceoperations.core.devicechain.io`, `dcop`) — an immutable operation request and its verdict; this Preview executes no operations.
+- **`InstanceOperation`** (`instanceoperations.core.devicechain.io`, `dcop`) — an immutable operation request and its verdict. This Preview accepts a request only while a runner is connected (`dcctl executor run`), for an instance and a release the owner approved.
 
 Two fields of an `Instance` declaration are **deprecated**, and a later major release removes them.
 Nothing changes for an instance carrying them:

@@ -120,6 +120,26 @@ export const DEVICE_NAMES = `
   }
 ` as unknown as TypedDocument<DeviceNamesResult, DevicesByTokenVariables>;
 
+// -- device-management: the devices of a group or of a device type ------------
+// One page each. A group answers member tokens only, so its names are the DEVICE_NAMES read above.
+
+export interface GroupDevicesResult {
+  entityGroupsByToken: Array<{
+    memberType: string;
+    members: { results: Array<{ token: string }>; pagination: { totalRecords: number | null } };
+  }>;
+}
+
+export const GROUP_DEVICES =
+  'query DashboardGroupDevices($tokens:[String!]!,$page:PaginationInput!){entityGroupsByToken(tokens:$tokens){memberType members(pagination:$page){results{token}pagination{totalRecords}}}}' as unknown as TypedDocument<GroupDevicesResult, { tokens: string[]; page: { pageNumber: number; pageSize: number } }>;
+
+export interface TypeDevicesResult {
+  devices: AnchorDevicesResult['anchorDevices'];
+}
+
+export const TYPE_DEVICES =
+  'query DashboardTypeDevices($criteria:DeviceSearchCriteria!){devices(criteria:$criteria){results{token name deviceType{token}}pagination{totalRecords}}}' as unknown as TypedDocument<TypeDevicesResult, EntityListVariables>;
+
 // -- device-management: what a device type's ACTIVE profile version declares ---
 // The names a fleet widget reads to tell "does not report this" (the device's profile never
 // declares the measurement) from "not reporting" (it declares it and the device is silent). A
@@ -151,6 +171,30 @@ export const DECLARED_METRICS = `
     }
   }
 ` as unknown as TypedDocument<DeclaredMetricsResult, DeclaredMetricsVariables>;
+
+// -- device-management: what people call a device type's metrics ---------------
+// Read for one device type, by a chart that names its metrics in a legend. A published version
+// carries no names, so these are the profile's own: a rename shows before the next publish.
+export interface MetricNamesResult {
+  deviceTypesByToken: Array<{
+    token: string;
+    profile: { metricDefinitions: Array<{ metricKey: string; name: string | null }> } | null;
+  }>;
+}
+
+export const METRIC_NAMES = `
+  query DashboardMetricNames($tokens: [String!]!) {
+    deviceTypesByToken(tokens: $tokens) {
+      token
+      profile {
+        metricDefinitions {
+          metricKey
+          name
+        }
+      }
+    }
+  }
+` as unknown as TypedDocument<MetricNamesResult, DeclaredMetricsVariables>;
 
 // ── device-management: list entities of one kind (root context-selector candidates) ─
 // Each anchor target type (customer/area/asset) plus bare devices exposes a

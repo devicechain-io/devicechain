@@ -342,7 +342,7 @@ func TestApprovalDigestMismatchRefused(t *testing.T) {
 	r.decider.exec = execApprove(2, "boss")
 	_, err := r.api.ApproveAgentProposal(tenantCtx(rigTenant), approver("boss", time.Now()), out.Proposal.Token,
 		actiongate.Digest(actiongate.KindAlarmClear, []byte(`{"action":"CLEAR","alarms":["a2"]}`), []byte(`["a2"]`)))
-	require.ErrorIs(t, err, ErrProposalDigestMismatch)
+	require.ErrorIs(t, err, actiongate.ErrDigestMismatch)
 	require.Empty(t, r.decider.execReqs, "nothing is asked for a proposal the approver was not shown")
 }
 
@@ -509,10 +509,10 @@ func TestCrossTenantProposalReadRefused(t *testing.T) {
 
 	_, err = r.api.AgentProposalByToken(tenantCtx(rigTenant), out.Proposal.Token, &rigOther)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound, "another client of the same person does not see it")
-	mine, err := r.api.AgentProposals(tenantCtx(rigTenant), AgentProposalSearchCriteria{Pagination: rdb.Pagination{PageNumber: 1, PageSize: 10}}, &rigAgent)
+	mine, err := r.api.AgentProposals(tenantCtx(rigTenant), AgentProposalSearchCriteria{Search: actiongate.Search{Kinds: []string{string(actiongate.KindAlarmAck), string(actiongate.KindAlarmClear)}}, Pagination: rdb.Pagination{PageNumber: 1, PageSize: 10}}, &rigAgent)
 	require.NoError(t, err)
 	require.Len(t, mine.Results, 1)
-	theirs, err := r.api.AgentProposals(tenantCtx(rigTenant), AgentProposalSearchCriteria{Pagination: rdb.Pagination{PageNumber: 1, PageSize: 10}}, &rigOther)
+	theirs, err := r.api.AgentProposals(tenantCtx(rigTenant), AgentProposalSearchCriteria{Search: actiongate.Search{Kinds: []string{string(actiongate.KindAlarmAck), string(actiongate.KindAlarmClear)}}, Pagination: rdb.Pagination{PageNumber: 1, PageSize: 10}}, &rigOther)
 	require.NoError(t, err)
 	require.Empty(t, theirs.Results)
 }
@@ -649,4 +649,27 @@ func TestProposedDecisionReasonsAreCoarsenedBeforeStorage(t *testing.T) {
 	out := r.propose(t, rigAgent, clearReq("r1", "a1"))
 	require.Equal(t, []string{"FIRST", actiongate.ReasonProposerNotInStanding, "LAST"}, out.Reasons)
 	require.JSONEq(t, `["FIRST","PROPOSER_NOT_IN_STANDING","LAST"]`, string(r.stored(t, out.Proposal.Token).Reasons))
+}
+
+// What is stored is what the dry run showed, or nothing is stored.
+func TestExpectedDigestBindsTheSubmissionToTheDryRun(t *testing.T) {
+	r := newProposalRig(t)
+	r.alarm(t, "al-1", AlarmStateActive)
+	r.alarm(t, "al-2", AlarmStateActive)
+	dry := clearReq("dry", "al-1")
+	dry.DryRun = true
+	digest := r.propose(t, rigAgent, dry).Digest
+
+	swapped := clearReq("offered", "al-2")
+	swapped.ExpectedDigest = &digest
+	_, err := r.api.ProposeAlarmAction(tenantCtx(rigTenant), rigAgent, swapped)
+	require.True(t, actiongate.IsCode(err, actiongate.ReasonDependencyChanged), "%v", err)
+	var rows int64
+	require.NoError(t, r.api.RDB.DB(tenantCtx(rigTenant)).Model(&AgentProposal{}).Count(&rows).Error)
+	require.Zero(t, rows)
+
+	same := clearReq("offered", "al-1")
+	same.ExpectedDigest = &digest
+	require.Equal(t, ProposalStatusPending, r.propose(t, rigAgent, same).Status)
+	require.Equal(t, ProposalStatusExisting, r.propose(t, rigAgent, same).Status)
 }

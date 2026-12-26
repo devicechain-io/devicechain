@@ -1391,10 +1391,9 @@ func wireGeoFenceCapsResolver(peers *svcclient.Peers) {
 }
 
 // wireCalculatedMetricsCeilingResolver injects the per-tenant calculated-metrics ceiling
-// (ADR-082, packaged per ADR-065): the tenant's tier setting, else the platform default of
-// zero. Left nil — every tenant at zero, so no profile publishes a calculated metric — when
-// the service secret or the user-management coordinate is unset, for the reasons
-// wireGeoFenceCapsResolver gives. It reads tenantGovernance, so tenant:read.
+// (ADR-082, packaged per ADR-065): the tenant's tier setting, else the platform default.
+// Left nil — every tenant at the platform default — when the service secret or the
+// user-management coordinate is unset, for the reasons wireGeoFenceCapsResolver gives. It reads tenantGovernance, so tenant:read.
 func wireCalculatedMetricsCeilingResolver(peers *svcclient.Peers) {
 	seam, err := peers.UserManagement(auth.TenantRead)
 	if err != nil {
@@ -1609,10 +1608,16 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err = wireFleetOTA(Api, Microservice.InstanceConfiguration.Infrastructure, os.Getenv); err != nil {
 				return err
 			}
+			if control.Enforced {
+				Api.Replacement = newReplacementBoundary(Api, ownerProcess)
+			}
 			if err = initFleetExpirySweep(); err != nil {
 				return err
 			}
 			if err = initControlClaimSweep(); err != nil {
+				return err
+			}
+			if err = initReplacementRecovery(); err != nil {
 				return err
 			}
 			if err = initFleetTargetSnapshotSweep(); err != nil {
@@ -1796,6 +1801,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	if err = ControlClaimSweep.Start(ctx); err != nil {
 		return err
 	}
+	if err = ReplacementRecovery.Start(ctx); err != nil {
+		return err
+	}
 	if FleetTargetSnapshotSweep != nil {
 		if err = FleetTargetSnapshotSweep.Start(ctx); err != nil {
 			return err
@@ -1889,6 +1897,7 @@ func afterMicroserviceStarted(ctx context.Context) error {
 			return err
 		}
 		if IssuerPin != nil {
+			replacementBrokers.Store(IssuerPin)
 			CalloutResponder.WithRenewalBroker(IssuerPin.conn)
 			Api.CertificateSessionKicker = processor.NewCertificateSessionKicker(IssuerPin.conn, Microservice.InstanceId,
 				processor.NewCompleteSystemGather(IssuerPin.conn, Configuration.Callout.IssuerPinGatherWindowDuration()))
@@ -2039,6 +2048,9 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 		return err
 	}
 	if err := ControlClaimSweep.Stop(ctx); err != nil {
+		return err
+	}
+	if err := ReplacementRecovery.Stop(ctx); err != nil {
 		return err
 	}
 	if FleetTargetSnapshotSweep != nil {
@@ -2201,6 +2213,9 @@ func beforeMicroserviceTerminated(ctx context.Context) error {
 		return err
 	}
 	if err := ControlClaimSweep.Terminate(ctx); err != nil {
+		return err
+	}
+	if err := ReplacementRecovery.Terminate(ctx); err != nil {
 		return err
 	}
 	if FleetTargetSnapshotSweep != nil {

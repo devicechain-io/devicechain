@@ -30,7 +30,9 @@ exist), then `npx docusaurus docs:version 1.1`. That copies `current` into
 `versioned_docs/version-1.1` and `versioned_sidebars`, and copies each locale's `current`
 into `version-1.1` and prepends `1.1` to `versions.json`. `docusaurus.config.ts` derives
 `lastVersion` and the per-version labels from that file, so there is no config edit; commit
-the result. Add the `version-1.1/reference/dcctl.md` entries to the structure-parity
+the result. The copy of each locale's `current.json` still names the version "Next" in that language:
+set `version.label` to `1.1` in `i18n/<locale>/docusaurus-plugin-content-docs/version-1.1.json`.
+Add the `version-1.1/reference/dcctl.md` entries to the structure-parity
 allowlist, and check that every locale got its copy (the locale-parity guard fails
 otherwise).
 

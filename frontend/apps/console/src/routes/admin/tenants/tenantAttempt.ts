@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { AdminTenantCreateRequest } from '@/lib/api/admin';
+import { newUuid } from '@/lib/uuid';
 
 export type TenantCreateValues = Omit<Required<AdminTenantCreateRequest>, 'token'>;
 
@@ -9,17 +10,6 @@ export interface TenantAttempt {
   token: string;
   /** The first submission for this ID, kept in this tab through retries and reloads. */
   firstSent?: TenantCreateValues;
-}
-
-function newUuid(): string {
-  const c = globalThis.crypto;
-  if (typeof c.randomUUID === 'function') return c.randomUUID();
-  // randomUUID exists only in secure contexts; the console may be served over plain http.
-  const b = c.getRandomValues(new Uint8Array(16));
-  b[6] = (b[6] & 0x0f) | 0x40;
-  b[8] = (b[8] & 0x3f) | 0x80;
-  const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
 /** The operator is the identity token's subject; the origin stands for the instance. */

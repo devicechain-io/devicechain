@@ -112,6 +112,13 @@ func (oneInstanceStore) AcceptPlan(context.Context, string, Actor, string, Resol
 	return ErrNotFound
 }
 
+func (oneInstanceStore) Management(context.Context, string, string) (Management, error) {
+	return Management{State: ManagementNotAdopted}, nil
+}
+
+func (oneInstanceStore) AuthorizeManagement(context.Context, string, string, string, Actor) error {
+	return ErrStaleBinding
+}
 func (oneInstanceStore) Usage() UsageReader { return &fakeUsage{} }
 
 func previewRequest(t *testing.T, h http.Handler, method, path string, body any, status int) []byte {

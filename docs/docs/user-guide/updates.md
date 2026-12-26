@@ -244,6 +244,43 @@ is too slow and every device at once is too risky.
 a **Device group**, **Devices updating at once** and an optional **Failure threshold**. The rollout is
 created as a draft and nothing is sent to any device yet.
 
+### Rolling out in stages {#rollout-stages}
+
+Turn on **Roll out in stages** to update a few devices first and the rest later:
+
+- **Add canary group** adds a stage made of a device group's current members. Every one of them must
+  also be in the rollout's device group.
+- **Add percentage** adds a stage that reaches a share of all the rollout's devices, counting the stages
+  before it.
+- **Wait for approval before the next stage** makes the rollout pause when the stage has finished, until
+  someone chooses **Continue to the next stage**. Without it the next stage starts by itself.
+
+The last stage is always **All remaining devices**. The next stage never starts by itself while a device in the
+current one has failed or has an unknown outcome.
+
+**Pause when the failure rate gets too high** adds a limit on the share of recent results that failed, as
+well as or instead of a fixed **Failure threshold**.
+
+The rollout's page then shows **Stages and safety gates**: each stage, where the rollout stands, and the
+button to continue. In the API a stage is a [cohort](../concepts/over-the-air-updates.md#stages).
+
+### Setting when a rollout may work {#rollout-schedule}
+
+- **Start no earlier than** is a date and time in your local time. The rollout waits for it after you choose **Start**.
+- **Update only in a maintenance window** opens the rest: the **Time zone**, the weekly openings (a day, a start time
+  and a duration in minutes) and **Closed dates**, on which no opening starts.
+- **Use each device's own time zone** reads the openings in the zone named by the `timezone` attribute of each device, or of
+  its area. The zone you chose is used for a device that has neither.
+
+Outside the window no device is told to update and none begins to install. A device that is downloading when the window
+closes finishes the download and waits for the next opening. The schedule cannot be changed after the rollout is created.
+See [A start time and a maintenance window](../concepts/over-the-air-updates.md#rollout-windows) for the details, and for what a device must support.
+
+The rollout's page shows the **Schedule** and, while it waits, **Waiting until** beside its state. With device time zones, that wait
+is shown for each device in the **Devices** table instead. A device's own [Updates tab](#assigning-an-update-to-a-device) says when its window opens or closes.
+
+### Controlling a rollout {#controlling-a-rollout}
+
 On the rollout's page:
 
 - **Start** freezes the group's current members as the rollout's devices and tells the first ones to

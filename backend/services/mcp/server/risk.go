@@ -127,6 +127,8 @@ type Catalog struct {
 	// outputs is the Go type each tool returns, recorded by register so the provenance ratchet
 	// walks the types the server actually serves rather than a list kept beside them.
 	outputs map[string]reflect.Type
+	// console is the console's origin, for the links registerAction puts on proposals.
+	console string
 }
 
 // NewCatalog builds an empty catalog.
@@ -217,6 +219,9 @@ func register[In, Out any](s *mcp.Server, c *Catalog, tool *mcp.Tool, risk ToolR
 
 func finishRegistration[In, Out any](s *mcp.Server, c *Catalog, tool *mcp.Tool, h mcp.ToolHandlerFor[In, Out]) {
 	c.outputs[tool.Name] = reflect.TypeFor[Out]()
+	if view := viewMeta(tool.Name); view != nil {
+		tool.Meta[uiMetaKey] = view
+	}
 	// Keep the listing as declared, so AlteredTools can compare it against what the
 	// server ends up serving. Schemas are deliberately not kept: mcp.AddTool derives
 	// them from the handler's types, so a declared copy would differ from the served

@@ -127,10 +127,13 @@ func TestServedSkillsAreTheEmbeddedFilesAndNothingElse(t *testing.T) {
 	}
 	served := map[string]bool{}
 	for _, r := range resources.Resources {
+		if strings.HasPrefix(r.URI, "ui://") {
+			continue // TestServedViewsAreTheAssembledFilesAndNothingElse holds these
+		}
 		served[r.URI] = true
 		want, ok := wantFiles[r.URI]
 		if !ok {
-			t.Errorf("resources/list serves %s, which is not a skill file: every resource goes through registerSkills", r.URI)
+			t.Errorf("resources/list serves %s, which is not a skill file: every resource goes through registerSkills or registerViews", r.URI)
 			continue
 		}
 		if r.MIMEType != skillMIMEType || r.Size != int64(len(want.Body)) {
@@ -199,7 +202,7 @@ func TestServedSkillsAreTheEmbeddedFilesAndNothingElse(t *testing.T) {
 // tools switched on, read identical instructions, listings, prompts and files.
 func TestSkillCatalogIsTheSameForEveryCaller(t *testing.T) {
 	readOnly, _ := skillSession(t, "acme", coreauth.ScopeReadOnly, false)
-	actor, _ := skillSession(t, "globex", "read-only act:alarms act:commands location", true)
+	actor, _ := skillSession(t, "globex", "read-only act:alarms act:commands act:bulk-changes location", true)
 	a, b := servedSkillCatalog(t, readOnly), servedSkillCatalog(t, actor)
 	if a != b {
 		t.Fatalf("two callers were served different skill catalogs:\n--- acme read-only ---\n%s\n--- globex with action scopes ---\n%s", a, b)
@@ -572,7 +575,7 @@ func servedToolArgs(t *testing.T, cs *mcp.ClientSession) map[string]map[string]b
 // every action scope sees when the proposal tools are switched on.
 func TestSkillsNameOnlyServedToolsAndArguments(t *testing.T) {
 	plain, _ := skillSession(t, "acme", coreauth.ScopeReadOnly, false)
-	full, _ := skillSession(t, "acme", "read-only act:alarms act:commands location", true)
+	full, _ := skillSession(t, "acme", "read-only act:alarms act:commands act:bulk-changes location", true)
 	alwaysOn := map[string]bool{}
 	for name := range servedToolArgs(t, plain) {
 		alwaysOn[name] = true

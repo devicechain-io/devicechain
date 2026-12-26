@@ -20,6 +20,13 @@ const (
 	CodeRateLimited = "INFERENCE_RATE_LIMITED"
 )
 
+// The most one solution-drafting call may send and get back. A token is at least one byte, so the
+// prompt bound is also a bound on input tokens.
+const (
+	SolutionPromptBytes  = 4096
+	SolutionOutputTokens = 2048
+)
+
 // Error is an ai-inference refusal served with an extensions.code. Declared as a
 // pointer-identity sentinel (var ErrX = aiwire.New(...)), so errors.Is matches it
 // through any wrapping on the server side.

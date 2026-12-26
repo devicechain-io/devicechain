@@ -210,7 +210,7 @@ the areas it enables. `dcctl bootstrap` refuses an instance whose reservation do
 what is left.
 
 The default profile runs eight services that use the database, so one default-profile instance
-reserves 327 connections and `700` admits two of them. A cluster installed with an earlier
+reserves 339 connections and `700` admits two of them. A cluster installed with an earlier
 default (`600`) keeps its budget on a re-run, so a second default-profile instance, or an
 upgrade that grows an instance's reservation, can be refused: raise the budget first by re-running the `dcctl install` the cluster was installed with, adding `--max-connections 700` (for example `dcctl install local --max-connections 700`).
 
@@ -1910,7 +1910,7 @@ uses — see [Trying it with simulated data](../intro.md#trying-it-with-simulate
 
 Every command that talks to an instance's platform API (`sim`, `events failed`, `dead-letters`, `attr`, `presence`, `product`, `tenant-deletion`, `test` and `device register`) takes the same selector flags. `--server` (`-s`) names the host. `--instance` (`-i`) names the instance: on `sim` it is the instance id in the event-ingress path, and on the others, when `--server` is not given, it uses the host (and TLS setting, unless `--tls` is given) the instance was declared with. For example, `dcctl events failed -i my-instance -t acme ...`.
 
-Two built-in manifests exercise different dashboards and telemetry. Use `--manifest officepulse` for a smart office with two floors, eight rooms, and electricity and water meters on a compressed 24-minute day. Use `--manifest drone-race` for a seeded eight-device race with elevation data and reference gate and lap times. Run `dc-simulator --handshake <file>` with the file printed by `dcctl sim create`. Creating the simulation requires the platform superuser. `dcctl` can read its password from the instance Secret if you have Kubernetes access to that Secret.
+Three built-in manifests exercise different dashboards and telemetry. Use `--manifest officepulse` for a smart office with two floors, eight rooms, and electricity and water meters on a compressed 24-minute day. Use `--manifest campuspulse` for a campus of eight buildings on the same 24-minute day, with boards for its electricity and its water and a wall screen that turns to a building when an alarm is raised. Use `--manifest drone-race` for a seeded eight-device race with elevation data and reference gate and lap times. Run `dc-simulator --handshake <file>` with the file printed by `dcctl sim create`. Creating the simulation requires the platform superuser. `dcctl` can read its password from the instance Secret if you have Kubernetes access to that Secret.
 
 ### Adding a functional area later {#enable-area}
 

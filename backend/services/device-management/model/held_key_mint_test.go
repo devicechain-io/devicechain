@@ -46,7 +46,7 @@ func TestWriteDoesNotSendAnotherHeldKey(t *testing.T) {
 	for _, path := range heldKeyPaths {
 		t.Run(path, func(t *testing.T) {
 			api, ctx := configTestApi(t)
-			require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&FacetKey{}, &FleetOperation{}, &FleetOperationRuntime{},
+			require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&FacetKey{}, &AgentProposal{}, &FleetOperation{}, &FleetOperationRuntime{},
 				&FleetOperationContract{}, &controlProjection{}, &controlOwner{}, &controlRelease{},
 				&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &controljournal.ActivationStage{},
 				&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &holdIntent{}))
@@ -71,7 +71,7 @@ func TestHeldManualKeySideEffect(t *testing.T) {
 					author = auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "acme", Username: "zoe"})
 				}
 				db := api.RDB.DB(core.WithSystemContext(ctx))
-				require.NoError(t, db.AutoMigrate(&FacetKey{}, &FleetOperation{}, &FleetOperationRuntime{}, &FleetOperationContract{},
+				require.NoError(t, db.AutoMigrate(&FacetKey{}, &AgentProposal{}, &FleetOperation{}, &FleetOperationRuntime{}, &FleetOperationContract{},
 					&controlProjection{}, &controlOwner{}, &controlRelease{},
 					&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &controljournal.ActivationStage{},
 					&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &holdIntent{}))
@@ -447,7 +447,7 @@ func TestHeldKeyCheckAllowsAnEmptyFirstDocument(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			armed(t)
 			api, ctx := configTestApi(t)
-			require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&FleetOperation{}, &FleetOperationRuntime{},
+			require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&AgentProposal{}, &FleetOperation{}, &FleetOperationRuntime{},
 				&FleetOperationContract{}, &controlProjection{}, &controlOwner{}, &controlRelease{},
 				&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &controljournal.ActivationStage{},
 				&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &holdIntent{}))
@@ -487,7 +487,7 @@ func TestDormantWritesSkipConfigurationAdmission(t *testing.T) {
 			api, ctx := configTestApi(t)
 			db := api.RDB.DB(core.WithSystemContext(ctx))
 			// The control tables do not exist here, so a read of one would also fail the write.
-			require.NoError(t, db.AutoMigrate(&FacetKey{}, &FleetOperation{}, &FleetOperationRuntime{}, &FleetOperationContract{}, &PendingAttributeRepair{}))
+			require.NoError(t, db.AutoMigrate(&FacetKey{}, &AgentProposal{}, &FleetOperation{}, &FleetOperationRuntime{}, &FleetOperationContract{}, &PendingAttributeRepair{}))
 			dev := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "k", ValueType: "STRING"}, {Key: "new", ValueType: "STRING"}, {Key: "f1", ValueType: "STRING"}})
 			setConfigAttr(t, api, ctx, AttributeScopeShared, "new", AttributeValueString, "new")
 			setConfigAttr(t, api, ctx, AttributeScopeShared, "k", AttributeValueString, "v0")

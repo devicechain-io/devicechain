@@ -102,14 +102,16 @@ hack/                         license headers, dev scripts, and the VALIDATION R
                               the kubernetes provider pin moves — needs kind, no DeviceChain images),
                               `ota-rig.sh` (the reference device in examples/ota-device takes a
                               signed update from a dcctl-built instance on its own kind cluster, seven
-                              planted defects N1-N7, then a maxInFlight=1 rollout; run it on every
+                              planted defects N1-N7, a maxInFlight=1 rollout, then the failure matrix M1-M8,
+                              whose last case is a rollout inside a maintenance window; run it on every
                               release candidate)
                               and `x509-rig.sh` (certificate devices, pinned and registered on first
                               connect, connect through the DeviceChain broker image of a default
                               instance on its own kind cluster and have their telemetry stored; nine
                               planted defects N1-N9, each judged by the callout's own counters, the
-                              device's refusal and the store; run it whenever the broker image, the
-                              auth callout or core/x509trust changes)
+                              device's refusal and the store; then OCSP against a live responder
+                              (N11-N17) and a renewal onto a new key (N18-N23); run it whenever the
+                              broker image, the auth callout or core/x509trust changes)
                               and `decoder-rig.sh` (a codec-less LoRaWAN network server posts raw frames
                               through the ingress; a tenant payload decoder turns them into stored
                               readings, a paired broken decoder records DECODE_FAILED and shows in the
@@ -166,17 +168,15 @@ hack/                         license headers, dev scripts, and the VALIDATION R
                               a rig stand-in, is BLOCKED, never passed; `selftest` with no cluster. Run it
                               whenever the replacement, its owners or the unit checks change).
                               `claims-release-qualification-rig.sh` (#4363: the release-candidate gate for
-                              claims enforcement, manual on the Linux/amd64 drill VM: one fresh install of the
+                              claims enforcement, run by the release workflow's `candidate-claims` job and by hand on
+                              the Linux/amd64 drill VM: one fresh install of the
                               exact candidate on its own kind cluster, two tenants; one uses the SHADOW paths
                               readiness asks for and is activated, the same held command batch is refused there
                               and accepted in the other tenant, succeeds after the hold is released, and the
                               tenant returns to SHADOW; ten judges, each with planted defects that turn only it
-                              red, all offline in `selftest`. Only `run` writes the receipt and its companion,
-                              which the release workflow's `claims-qualification` phase reads from
-                              DC_CLAIMS_QUALIFICATION_DIR; `rehearse` takes the same steps on an installed
-                              instance up to an activation request the build refuses as compiled off, and
-                              while it is compiled off no receipt exists, so the gate stays blocked, never
-                              passing. Run it on every release candidate and whenever claims enforcement, its
+                              red, all offline in `selftest`. Only `run` writes the receipt and its companion;
+                              `rehearse` takes the same steps on an installed
+                              instance and writes none. Run it on every release candidate and whenever claims enforcement, its
                               judges or the stamped verdict change).
                               `provider-console-rig.sh` checks the stamped private rollout, enrollment,
                               publication, both sign-ins, project isolation, revocation, databases and

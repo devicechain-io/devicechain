@@ -28,6 +28,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/go-gormigrate/gormigrate/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -428,6 +429,11 @@ func TestFleetPGMigrationFence(t *testing.T) {
 
 func (f installFixture) migrate(t *testing.T, check func(context.Context) error) error {
 	t.Helper()
+	return f.migrateTo(t, schema.Migrations, RuntimeGrants(), check)
+}
+
+func (f installFixture) migrateTo(t *testing.T, chain []*gormigrate.Migration, grants []rdb.Grant, check func(context.Context) error) error {
+	t.Helper()
 	owner := f.Fleet.Database
 	require.NoError(t, f.um.Gorm.Exec("COMMENT ON DATABASE "+f.Identity.Database+" IS '"+f.Identity.Marker+"'").Error)
 	require.NoError(t, f.fleet.Gorm.Exec("COMMENT ON DATABASE "+owner+" IS '"+f.Fleet.Marker+"'").Error)
@@ -442,8 +448,8 @@ func (f installFixture) migrate(t *testing.T, check func(context.Context) error)
 		"hostname": u.Hostname(), "port": port, "username": owner, "password": f.Fleet.OwnerPassword, "sslMode": "disable"}}
 	ms.InstanceConfiguration.Persistence.Rdb = cfg
 	ms.InstanceConfiguration.ApplyDefaults()
-	manager := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), schema.Migrations, cfg, config.MicroserviceDatastoreConfiguration{})
-	manager.RuntimeGrants = RuntimeGrants()
+	manager := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), chain, cfg, config.MicroserviceDatastoreConfiguration{})
+	manager.RuntimeGrants = grants
 	manager.BeforeMigrationCommit = check
 	return manager.RunMigrate(t.Context())
 }
@@ -737,7 +743,7 @@ func TestFleetPGInstallRefusesPolicyBypass(t *testing.T) {
 	for _, tc := range []struct{ name, apply, undo, problem string }{
 		{"write keys", "GRANT INSERT ON fleet.provider_adoption_keys TO " + role, "REVOKE INSERT ON fleet.provider_adoption_keys FROM " + role, grants},
 		{"truncate", "GRANT TRUNCATE ON fleet.provider_adoption_plans TO " + role, "REVOKE TRUNCATE ON fleet.provider_adoption_plans FROM " + role, grants},
-		{"read adoptions", "GRANT SELECT ON fleet.provider_adoptions TO PUBLIC", "REVOKE SELECT ON fleet.provider_adoptions FROM PUBLIC", grants},
+		{"edit adoptions", "GRANT UPDATE ON fleet.provider_adoptions TO PUBLIC", "REVOKE UPDATE ON fleet.provider_adoptions FROM PUBLIC", grants},
 		{"view in the area", "CREATE VIEW fleet.every_plan AS SELECT * FROM fleet.provider_adoption_plans; GRANT SELECT ON fleet.every_plan TO " + role, "DROP VIEW fleet.every_plan", grants},
 		{"owner-run function", "CREATE FUNCTION public.every_plan() RETURNS bigint LANGUAGE sql SECURITY DEFINER AS 'SELECT count(*) FROM fleet.provider_adoption_plans'", "DROP FUNCTION public.every_plan()", grants},
 		{"missing grant", "REVOKE DELETE ON fleet.provider_adoption_plans FROM " + role, "GRANT DELETE ON fleet.provider_adoption_plans TO " + role, grants},

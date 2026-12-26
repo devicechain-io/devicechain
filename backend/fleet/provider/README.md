@@ -11,7 +11,7 @@ Released v2.0 Preview images can be installed through the [fleet chart](../../..
 
 - Run the fleet [migration chain](../schema/migrations.go). Set `DC_PROVIDER_DB_DSN` to a connection with `search_path=fleet`. The process reads project grants and stores cluster observations.
 - Register projects in `provider_projects`, grant principals `inventory:read`, `usage:read` or `adoption:plan` through `provider_project_grants`, and register clusters in `provider_clusters`. Each grant names the issuer, the subject and the identity incarnation of a verified token. The incarnation is `auth.IdentityIncarnation` of the token's session epoch (`sep`), so a deleted and re-created identity with the same sign-in name holds none of the grants of the one it replaced. A password or second-factor reset, a disable and a sign-out-everywhere start a new incarnation too, and a token without an epoch or a sign-in id (`sid`) is refused. The actor carries the sign-in id too, so an approval can name the sign-in it was given under. As on the admin plane, the provider verifies the signature only, so a token already issued keeps its incarnation until it expires (the access-token lifetime). Set `registered_enrollment_uid` to the UID verified during registration. A new enrollment requires a new verification.
-- Set `DC_PROVIDER_CLUSTER_READERS` to a JSON file containing an array of read-only client entries with exactly the fields `project`, `clusterId`, and `kubeconfig`. Use nonblank strings and supply each field once. All clients must load before any reader starts. Each client needs `get` on the cluster-scoped `ExecutorEnrollment` named `cluster` and `list` on `Instance`. The kubeconfigs stay on the provider host. To collect usage, each client also needs `get` on the usage ConfigMaps of the instances that publish them. The owner of each instance grants it by binding the instance's `dc-<instance>-usage-reader` Role.
+- Set `DC_PROVIDER_CLUSTER_READERS` to a JSON file containing an array of read-only client entries with the fields `project`, `clusterId`, and `kubeconfig`, and optionally `"operate": true` ([Changes](#changes)). Use nonblank strings and supply each field once. All clients must load before any reader starts. Each client needs `get` on the cluster-scoped `ExecutorEnrollment` named `cluster` and `list` on `Instance`. The kubeconfigs stay on the provider host. To collect usage, each client also needs `get` on the usage ConfigMaps of the instances that publish them. The owner of each instance grants it by binding the instance's `dc-<instance>-usage-reader` Role.
 - A separate observer with its own non-owner database login needs these grants to keep collected usage:
 
   ```sql
@@ -37,9 +37,55 @@ Repeated acceptance returns 409 `StaleBinding` while the plan's receipt is store
 in the project after the receipt expires removes it, and repeated acceptance then returns 404 `NotFound`,
 the same answer as for a digest that was never issued or belongs to another project.
 
-Management authorization is separate and has no HTTP endpoint.
+## Management
 
-Fetch the contract at `/provider/v1/openapi.yaml`. Capabilities report an empty executable action list, and execution requests return `NotExecutableInThisBuild`.
+Adoption is observe-only. An instance can be changed only after two separate decisions:
+
+1. The instance's owner runs `dcctl executor manage <instance> --plan sha256:<plan digest>` on the
+   instance's own cluster. The provider's role there cannot write the enrollment that holds it.
+2. An identity with `management:authorize` posts `{"digest":"<plan digest>"}` to
+   `/instances/{id}/management` from the console's built-in sign-in. A bearer token and an
+   external sign-in are refused here and on every change below: their standing cannot be checked.
+
+`GET /instances/{id}/management` shows where both stand. Neither a release allowlist nor an
+operation approval grants management.
+
+The observer copies the owner's entries from the verified enrollment into
+`provider_management_approvals`, only for an instance that cluster listed under that enrollment.
+The provider's decision spends an approval once. When the owner withdraws an entry
+(`dcctl executor unmanage`) or replaces it, the next observation revokes the approval and deletes
+the authorization in one transaction. The approval row stays, so its ID can never restore access:
+the owner approves again, which is a new ID, and the provider confirms again. The instance's executor
+checks the owner's entry itself, so a withdrawal holds even while the provider is not observing.
+
+## Changes
+
+With the console's own sign-in, a person can upgrade a managed instance or change its areas.
+`/instances/{id}/preflight` says what stands in the way. `POST /instances/{id}/operations`
+(`operations:request`) journals the request. `POST .../approvals` (`operations:approve`) needs a
+sign-in with a one-time code from the last minutes. A recovery code signs in and approves nothing. A requester may be the only approver, after a wait and by typing a
+phrase. Nobody receives these permissions automatically: grant them with
+`dcctl fleet-manager provider grant`.
+
+The API process has no cluster credential. An observer started with `"operate": true` for a cluster
+sends its approved changes as `InstanceOperation` objects. That entry's kubeconfig also needs the
+`dc-executor-requester` ClusterRole, and the process needs `DC_PROVIDER_ADOPTION_KEYS` and a
+database login that, beside the inventory, can write the operation tables and lock (`UPDATE`)
+`provider_adoptions` and the two management tables. Use another login than the API's. Row security is on for the management and
+operation tables from their migration: a login that does not own them sees and writes only the
+project whose adoption key it holds, and an observer without that key records no approval and sends no change: its log names the project,
+and preflight answers `DeliveryOff`. Removing the entry, or the field, stops new
+changes. A change is written once: the reservation is in the database before the write.
+
+- A change that could not be sent within 15 minutes fails as `NotSubmitted`. Nothing ran.
+- A change that was sent is followed until the instance's executor reports its end, however long
+  that takes. A crash of the console, the observer or the runner never makes it a success or a failure.
+- When the provider cannot learn the outcome, `progress.attention` says why. After looking at the
+  instance, a person ends the tracking with `POST .../close`. That stops nothing on the cluster.
+
+Fetch the contract at `/provider/v1/openapi.yaml`. Launch, and changes on a provider without the
+console, return `NotExecutableInThisBuild`. Capabilities keep reporting an empty action list: use the
+preflight.
 
 ## Browser sessions
 

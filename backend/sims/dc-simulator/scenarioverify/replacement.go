@@ -58,7 +58,7 @@ func replacementIdentity(o Observations) error {
 		return withheldReplacementIdentity(o)
 	}
 	if w := o.S5.Ledger.ReplacementWithheld; w != nil {
-		return fmt.Errorf("replaceDevice was refused (%q) although this build expects replacement to be available", w.Refusal)
+		return fmt.Errorf("replaceDevice was refused (%q) although the scenario expects replacement to be available", w.Refusal)
 	}
 	if o.S5.Ledger.Replacement == nil {
 		return fmt.Errorf("no replacement declaration")
@@ -160,12 +160,12 @@ func replacementCredential(o Observations) error {
 	return fmt.Errorf("no stored readings after replacement")
 }
 
-// withheldDeclaration is the refusal the run recorded, or why it does not stand for one: a build
-// that withholds replaceDevice must refuse the scheduled replacement with exactly its message.
+// withheldDeclaration is the refusal the run recorded, or why it does not stand for one: a
+// replacement sent without the confirmation it needs must be refused for exactly that.
 func withheldDeclaration(o Observations) (*sim.ScenarioReplacementWithheld, error) {
 	l := o.S5.Ledger
 	if l.Replacement != nil {
-		return nil, fmt.Errorf("a replacement of %s was declared although replaceDevice is withheld in this build", l.Replacement.Device)
+		return nil, fmt.Errorf("a replacement of %s was declared although it is withheld: it needs a confirmation the scenario does not send", l.Replacement.Device)
 	}
 	w := l.ReplacementWithheld
 	if w == nil {
@@ -189,7 +189,7 @@ func withheldReplacementIdentity(o Observations) error {
 		return fmt.Errorf("logical gauge identity differs")
 	}
 	if len(s.Records) != 0 {
-		return fmt.Errorf("replacement records for this run=%d although replaceDevice is withheld", len(s.Records))
+		return fmt.Errorf("replacement records for this run=%d although the replacement is withheld", len(s.Records))
 	}
 	at, err := time.Parse(time.RFC3339Nano, w.At)
 	if err != nil {
@@ -248,6 +248,17 @@ func withheldReplacementCredential(o Observations) error {
 	}
 	return fmt.Errorf("no stored readings after the refused replacement")
 }
+
+// refusedOriginalDisabled reports that the replacement was refused and the gauge's original
+// credential reads back disabled, which withheldReplacementCredential turns red.
+func refusedOriginalDisabled(seed int64, o *Observations) bool {
+	original, _ := sim.DeriveDeviceCredential(seed, sim.HarborpulseReplacementDevice)
+	c, ok := o.S5.Replacement.Credentials[original]
+	return o.S5.Ledger.ReplacementWithheld != nil && ok && !c.Enabled
+}
+
+// replacementProbeWait is the pause between reads for a probe's stored reading.
+var replacementProbeWait = time.Second
 
 func classifyReplacementProbe(status int) error {
 	if status == http.StatusUnauthorized || status == http.StatusAccepted {
@@ -392,11 +403,13 @@ func readReplacement(ctx context.Context, r *Reader, o *Observations) error {
 			if stored {
 				break
 			}
-			if e := sleepUntil(ctx, time.Now().Add(time.Second)); e != nil {
+			if e := sleepUntil(ctx, time.Now().Add(replacementProbeWait)); e != nil {
 				return e
 			}
 		}
-		if !stored {
+		// Ingress stops answering 401 for a credential that keeps failing and queues its events,
+		// which are never stored. After a refusal a disabled original is red without the probe.
+		if !stored && !refusedOriginalDisabled(r.seed, o) {
 			return fmt.Errorf("accepted old credential probe not yet stored: no verdict")
 		}
 	}

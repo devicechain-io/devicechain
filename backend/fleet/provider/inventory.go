@@ -37,7 +37,8 @@ type InventoryRecord struct {
 	Spec                             dcv1.InstanceSpec
 	Status                           dcv1.InstanceStatus
 	// Populated only by the requester's joined read.
-	managementDigest string
+	managementDigest, approvalID string
+	unfinished                   bool // see unfinishedRun
 }
 
 type Instance struct {

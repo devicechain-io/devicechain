@@ -25,8 +25,8 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"probe's tenant administrator signs in with a password only, so these actions are refused with " +
 			"SECOND_FACTOR_REQUIRED by design, exactly like an agent-policy loosening. The table's tenant " +
 			"column is proved by the purge coverage gate, and its reads are swept through automationReviewBreakGlass.",
-		"device-management.agent_proposals": "the agent-proposal ledger, written only by proposeAlarmAction, " +
-			"which accepts nothing but an AI agent's access token carrying alarm:propose; a person's console " +
+		"device-management.agent_proposals": "the agent-proposal ledger, written only by proposeAlarmAction and proposeBulkChange, " +
+			"which accept nothing but an AI agent's access token carrying the matching proposal authority; a person's console " +
 			"token, like the tenant administrator this probe runs as, is refused with AGENT_ONLY by design. Such " +
 			"a token exists only through an act:* OAuth grant behind three switches that are off on the drill " +
 			"instance. The table's tenant column is proved by the purge coverage gate, and its reads are swept " +
@@ -88,6 +88,9 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 		"device-management.device_credential_chain_links": "the path a certificate credential was created " +
 			"through, written alongside the credential. The drill's seed pins no X.509 credential (it registers " +
 			"no CA), so there is no credential to hang a link off.",
+		"device-management.edge_agents": "what an edge agent last reported about itself. The only writer is the consumer of the " +
+			"device-reports channel, which needs a device session this drill does not open; no GraphQL mutation reaches " +
+			"the table. Its tenant column is proved by the purge coverage gate and its reads by the edgeAgents query.",
 		"device-management.device_configuration_states": "the configuration state a device last REPORTED or synced. " +
 			"The only writer is device-management's consumer of the device-reports channel, which acts on " +
 			"messages published by a device under its own broker grant; no GraphQL mutation reaches the " +
@@ -201,9 +204,9 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"first agent execution of a tenant seeds it or when a kill event for the tenant is applied. Agent " +
 			"actuation is off by default and the seed neither executes an agent proposal nor kills one, so no " +
 			"row is expected; an absent row means \"never killed\".",
-		"device-management.device_replacements": "The sweep tenant seeds against the build under test, which refuses replaceDevice until physical " +
-			"replacement can close and drain the outgoing unit's work (the device-replacement row is Withheld). The upgrade drill still " +
-			"writes one against the baseline and reads it back. Remove this entry with the Withheld.",
+		"device-management.device_replacements": "The sweep tenant seeds against the build under test, which refuses replaceDevice without " +
+			"a confirmation, and the probe sends none (the device-replacement row is Withheld). The upgrade drill " +
+			"writes one only against a baseline older than v2.0, which does not refuse it. Remove this entry with the Withheld.",
 		"device-management.unit_replacements":             "Only a qualified replacement can prepare a unit transition. The baseline journal is historical and cannot establish owner acknowledgements. The purge drill covers the outbox.",
 		"device-management.control_budget_scopes":         "Bulk line reservations are dormant. Only isolated fixtures supply an interlock policy.",
 		"device-management.control_writer_admission":      "the instance-wide writer floor singleton, with an enforced NULL tenant marker. The purge drill checks that it survives.",
@@ -236,6 +239,10 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"instance sentinel. Nothing in device-management writes a tenant-scoped secret, so no tenant " +
 			"can own a row here. The table carries tenant_id only because it is core's shared " +
 			"secret-store table.",
+		"device-management.solution_receipts": "one row per solution setup, written only by stageSolutionDevices " +
+			"with the profile and device type it creates. The seed creates its profiles and types through their own " +
+			"mutations and sets up no solution. The model tests prove the write, the replay and the rollback, and " +
+			"the purge coverage gate proves the table's tenant column.",
 		"device-management.tenant_usage_inventory": "one row per tenant per SEALED UTC day: the registry " +
 			"balance at day-end, written only by sealUsageInventory " +
 			"(backend/services/device-management/internal/usageinventory/usage_inventory.go), and only by a " +

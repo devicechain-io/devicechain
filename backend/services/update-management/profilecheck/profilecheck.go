@@ -6,15 +6,18 @@
 package profilecheck
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/devicechain-io/dc-update-management/model"
@@ -75,6 +78,28 @@ const deviceFacts = `query($tokens: [String!]!) {
 var physicalDeviceFacts = strings.Replace(deviceFacts, "deviceTokens: $tokens) { deviceToken anchors }",
 	"deviceTokens: $tokens, physicalUnit: true) { deviceToken anchors unit { tenant deviceId generation } }", 1)
 
+// scopeAnchors is one deviceScopeAnchors row, with its unit when the query asked for it.
+type scopeAnchors struct {
+	DeviceToken string   `json:"deviceToken"`
+	Anchors     []string `json:"anchors"`
+	Unit        *struct {
+		Tenant, DeviceID string
+		Generation       *string
+	}
+}
+
+func (a scopeAnchors) unit(tenant string) (unitswap.ResolvedUnit, error) {
+	if a.Unit == nil || a.Unit.Generation == nil || a.Anchors == nil || a.Unit.Tenant != tenant {
+		return unitswap.ResolvedUnit{}, unitswap.ErrUnavailable
+	}
+	id, idErr := deviceIncarnation(a.Unit.DeviceID)
+	generation, genErr := strconv.ParseUint(*a.Unit.Generation, 10, min(63, strconv.IntSize))
+	if idErr != nil || genErr != nil || uint64(uint(id)) != id {
+		return unitswap.ResolvedUnit{}, unitswap.ErrUnavailable
+	}
+	return unitswap.ResolvedUnit{Tenant: tenant, DeviceID: uint(id), Generation: uint(generation), Anchors: a.Anchors}, nil
+}
+
 // DeviceOf implements model.DeviceLookup: the token of the device-profile a device resolves
 // through (empty for a device whose type has none), whether an operator has disabled it, and
 // found=false for a device the tenant does not have, and its scope anchors. An error means the
@@ -102,14 +127,7 @@ func (c *Checker) deviceOf(ctx context.Context, tenant, deviceToken string, phys
 				} `json:"profile"`
 			} `json:"deviceType"`
 		} `json:"devicesByToken"`
-		DeviceScopeAnchors *[]struct {
-			DeviceToken string   `json:"deviceToken"`
-			Anchors     []string `json:"anchors"`
-			Unit        *struct {
-				Tenant, DeviceID string
-				Generation       *string
-			}
-		} `json:"deviceScopeAnchors"`
+		DeviceScopeAnchors *[]scopeAnchors `json:"deviceScopeAnchors"`
 	}
 	query := deviceFacts
 	if physical {
@@ -147,15 +165,11 @@ func (c *Checker) deviceOf(ctx context.Context, tenant, deviceToken string, phys
 			if a.DeviceToken == deviceToken {
 				facts.Anchors = append(facts.Anchors, a.Anchors...)
 				if physical {
-					if facts.Unit != nil || a.Unit == nil || a.Unit.Generation == nil || a.Anchors == nil {
+					unit, err := a.unit(tenant)
+					if err != nil || facts.Unit != nil || uint64(unit.DeviceID) != facts.Incarnation {
 						return model.DeviceFacts{}, false, unitswap.ErrUnavailable
 					}
-					id, idErr := deviceIncarnation(a.Unit.DeviceID)
-					generation, genErr := strconv.ParseUint(*a.Unit.Generation, 10, min(63, strconv.IntSize))
-					if idErr != nil || genErr != nil || id != facts.Incarnation || uint64(uint(id)) != id || a.Unit.Tenant != tenant {
-						return model.DeviceFacts{}, false, unitswap.ErrUnavailable
-					}
-					facts.Unit = &unitswap.ResolvedUnit{Tenant: tenant, DeviceID: uint(id), Generation: uint(generation), Anchors: facts.Anchors}
+					facts.Unit = &unit
 				}
 			}
 		}
@@ -284,6 +298,36 @@ func (c *Checker) DeviceIncarnations(ctx context.Context, tenant string, tokens 
 	return found, nil
 }
 
+const deviceUnits = `query($tokens: [String!]!) {
+  deviceScopeAnchors(deviceTokens: $tokens, physicalUnit: true) { deviceToken anchors unit { tenant deviceId generation } }
+}`
+
+var _ model.DeviceUnitsLookup = (*Checker)(nil)
+
+// DeviceUnitsOf resolves physical units with one query per chunk, as DeviceIncarnations does.
+func (c *Checker) DeviceUnitsOf(ctx context.Context, tenant string, tokens []string) (map[string]unitswap.ResolvedUnit, error) {
+	units := make(map[string]unitswap.ResolvedUnit, len(tokens))
+	for chunk := range slices.Chunk(tokens, incarnationChunk) {
+		var out struct {
+			DeviceScopeAnchors *[]scopeAnchors `json:"deviceScopeAnchors"`
+		}
+		if err := c.client.Query(ctx, c.url, tenant, deviceUnits, map[string]any{"tokens": chunk}, &out); err != nil {
+			return nil, fmt.Errorf("device-management unit lookup: %w", err)
+		}
+		if out.DeviceScopeAnchors == nil {
+			return nil, errors.New("device-management unit lookup: the answer carries no units")
+		}
+		for _, a := range *out.DeviceScopeAnchors {
+			unit, err := a.unit(tenant)
+			if _, twice := units[a.DeviceToken]; err != nil || twice || !slices.Contains(chunk, a.DeviceToken) {
+				return nil, unitswap.ErrUnavailable
+			}
+			units[a.DeviceToken] = unit
+		}
+	}
+	return units, nil
+}
+
 const tokenIncarnation = `query($tokens: [String!]!) { devicesByToken(tokens: $tokens) { id token tokenIncarnationOpenedAt } }`
 
 var _ model.TokenIncarnationLookup = (*Checker)(nil)
@@ -323,4 +367,110 @@ func (c *Checker) TokenIncarnationOpened(ctx context.Context, tenant, deviceToke
 		return id, &opened, true, nil
 	}
 	return 0, nil, false, nil
+}
+
+// timezoneAttribute is the attribute that names a device's or an area's IANA time zone.
+const timezoneAttribute = "timezone"
+
+// timezoneBatch is how many entities one request names: each is an alias of one root field, and the
+// server refuses a query over either limit.
+const timezoneBatch = min(graphql.DefaultGraphQLMaxFieldAliases, graphql.DefaultGraphQLMaxQueryRootFields)
+
+var _ model.TimezoneLookup = (*Checker)(nil)
+
+// DeviceTimezones implements model.TimezoneLookup: the timezone attribute of each device, else of the
+// first of its areas (by token) that has one. Only values the platform sets count, SERVER before
+// SHARED; one the device reports about itself does not decide when it is updated.
+func (c *Checker) DeviceTimezones(ctx context.Context, tenant string, deviceTokens []string) (map[string]string, error) {
+	zones, err := c.timezonesOf(ctx, tenant, "device", deviceTokens)
+	if err != nil {
+		return nil, err
+	}
+	rest := slices.DeleteFunc(slices.Clone(deviceTokens), func(d string) bool { return zones[d] != "" })
+	if len(rest) == 0 {
+		return zones, nil
+	}
+	var out struct {
+		DeviceScopeAnchors *[]struct {
+			DeviceToken string   `json:"deviceToken"`
+			Anchors     []string `json:"anchors"`
+		} `json:"deviceScopeAnchors"`
+	}
+	if err := c.client.Query(ctx, c.url, tenant, deviceAnchors, map[string]any{"tokens": rest}, &out); err != nil {
+		return nil, fmt.Errorf("device-management area lookup: %w", err)
+	}
+	if out.DeviceScopeAnchors == nil {
+		return nil, errors.New("device-management area lookup: the answer carries no anchors")
+	}
+	areas := map[string][]string{}
+	var all []string
+	for _, a := range *out.DeviceScopeAnchors {
+		for _, anchor := range slices.Sorted(slices.Values(a.Anchors)) {
+			if area, ok := strings.CutPrefix(anchor, "area:"); ok {
+				areas[a.DeviceToken] = append(areas[a.DeviceToken], area)
+				all = append(all, area)
+			}
+		}
+	}
+	slices.Sort(all)
+	areaZones, err := c.timezonesOf(ctx, tenant, "area", slices.Compact(all))
+	if err != nil {
+		return nil, err
+	}
+	for device, own := range areas {
+		for _, area := range own {
+			if zones[device] == "" && areaZones[area] != "" {
+				zones[device] = areaZones[area]
+			}
+		}
+	}
+	return zones, nil
+}
+
+const deviceAnchors = `query($tokens: [String!]!) { deviceScopeAnchors(deviceTokens: $tokens) { deviceToken anchors } }`
+
+// timezoneQuery reads one entity per alias: e0 for the variable $e0, and so on. entityAttributes takes
+// a single entity, and without one it answers with every entity of the tenant.
+func timezoneQuery(n int) string {
+	var vars, fields strings.Builder
+	for i := range n {
+		fmt.Fprintf(&vars, ", $e%d: String!", i)
+		fmt.Fprintf(&fields, "\n  e%d: entityAttributes(criteria: {pageNumber: 1, pageSize: 10, entityType: $type, entity: $e%d, attrKeys: $keys}) { results { scope value } }", i, i)
+	}
+	return "query($type: String!, $keys: [String!]!" + vars.String() + ") {" + fields.String() + "\n}"
+}
+
+func (c *Checker) timezonesOf(ctx context.Context, tenant, entityType string, entities []string) (map[string]string, error) {
+	zones := map[string]string{}
+	for chunk := range slices.Chunk(entities, timezoneBatch) {
+		vars := map[string]any{"type": entityType, "keys": []string{timezoneAttribute}}
+		for i, entity := range chunk {
+			vars[fmt.Sprintf("e%d", i)] = entity
+		}
+		out := map[string]*struct {
+			Results []struct {
+				Scope string  `json:"scope"`
+				Value *string `json:"value"`
+			} `json:"results"`
+		}{}
+		if err := c.client.Query(ctx, c.url, tenant, timezoneQuery(len(chunk)), vars, &out); err != nil {
+			return nil, fmt.Errorf("device-management time zone lookup: %w", err)
+		}
+		for i, entity := range chunk {
+			answer := out[fmt.Sprintf("e%d", i)]
+			if answer == nil {
+				return nil, errors.New("device-management time zone lookup: the answer carries no attributes")
+			}
+			byScope := map[string]string{}
+			for _, a := range answer.Results {
+				if a.Value != nil {
+					byScope[a.Scope] = strings.TrimSpace(*a.Value)
+				}
+			}
+			if zone := cmp.Or(byScope["SERVER"], byScope["SHARED"]); zone != "" {
+				zones[entity] = zone
+			}
+		}
+	}
+	return zones, nil
 }

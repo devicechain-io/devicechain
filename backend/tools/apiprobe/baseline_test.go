@@ -428,6 +428,39 @@ func TestWithNoBaselineEverythingIsWritten(t *testing.T) {
 		if e.Withheld != "" && !withheld[e.Name] {
 			t.Errorf("%s is withheld but not in this test's set", e.Name)
 		}
+		if (e.Withheld != "") != (e.WithheldSince != "") {
+			t.Errorf("%s: Withheld and WithheldSince must be set together", e.Name)
+		}
+	}
+}
+
+// A drill from v1.18 still writes the replacement; one from a release that already asks
+// for a confirmation skips it by name, because that release refuses the seed too.
+func TestAWithheldRowIsWrittenOnlyBeforeTheReleaseThatRefusesIt(t *testing.T) {
+	e, ok := entityNamed("device-replacement")
+	if !ok {
+		t.Fatal("no device-replacement entity")
+	}
+	old := `
+type Mutation { replaceDevice(request: DeviceReplaceRequest!): DeviceReplaceResult! }
+type Query { deviceReplacements(criteria: DeviceReplacementSearchCriteria!): DeviceReplaceResult! }
+type DeviceReplaceResult { replacement: String }
+input DeviceReplacementSearchCriteria { device: String }
+input DeviceReplaceRequest { deviceToken: String! }
+`
+	current := strings.Replace(old, "deviceToken: String!", "deviceToken: String! confirmation: String", 1)
+	for _, c := range []struct {
+		name, sdl string
+		write     bool
+	}{{"v1.18", old, true}, {"v2.0", current, false}} {
+		b, err := loadBaseline(writeBaseline(t, map[string]string{"device-management": c.sdl}))
+		if err != nil {
+			t.Fatalf("%s: load: %v", c.name, err)
+		}
+		write, why, err := plan(e, b)
+		if err != nil || write != c.write || (!c.write && !strings.Contains(why, e.Withheld)) {
+			t.Errorf("%s: plan = %v, %q, %v; want write=%v", c.name, write, why, err, c.write)
+		}
 	}
 }
 
@@ -783,7 +816,7 @@ func TestAReleaseWithoutTheSignerRegistrySkipsTheSignerGroupTogether(t *testing.
 			}
 			continue
 		}
-		if err != nil || !write {
+		if err != nil || (!write && !b.withholds(e)) {
 			t.Errorf("%q is not written by a release that only lacks the signer registry: write=%v err=%v", e.Name, write, err)
 		}
 	}
@@ -892,7 +925,7 @@ func TestAReleaseWithoutDashboardSharingSkipsExactlyTheShareRow(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil || !write {
+		if err != nil || (!write && !b.withholds(e)) {
 			t.Errorf("%q is not written by a release that only lacks dashboard sharing: write=%v err=%v", e.Name, write, err)
 		}
 	}

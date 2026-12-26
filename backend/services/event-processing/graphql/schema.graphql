@@ -165,6 +165,62 @@ type Query {
         """(Preview: may change in a minor release.) The profile, rules, recorded windows and expectations to compare."""
         input: CompareRuleVersionsInput!
     ): CompareRuleVersionsResult
+
+    """
+    (Preview: may change in a minor release.) Turns a solution recipe into the exact device bundle to approve,
+    and tests every alarm in it with values on both sides of its limit. A recipe names what a device
+    measures, which readings raise an alarm, and a dashboard layout. Problems are returned as
+    diagnostics with no bundle. Nothing is saved or sent: stageSolutionDevices on the
+    device-management service creates the bundle. Requires device:read.
+    """
+    compileSolution(
+        """(Preview: may change in a minor release.) The recipe, as a JSON document serialized to a string, at most 32 KiB."""
+        recipeJson: String!
+    ): SolutionPlan!
+}
+
+"""(Preview: may change in a minor release.) A recipe made ready to approve, or the reasons it was refused."""
+type SolutionPlan {
+    """(Preview: may change in a minor release.) The device bundle, as a JSON document serialized to a string; null when there are diagnostics."""
+    deviceBundleJson: String
+    """(Preview: may change in a minor release.) What each alarm did when it was tested. Do not create a solution with a failed check."""
+    checks: [SolutionCheck!]!
+    """(Preview: may change in a minor release.) Why the recipe was refused; empty when it was accepted."""
+    diagnostics: [SolutionDiagnostic!]!
+}
+
+"""(Preview: may change in a minor release.) One tested expectation of one alarm."""
+type SolutionCheck {
+    """(Preview: may change in a minor release.) Key of the alarm in the recipe."""
+    alarmKey: String!
+    """(Preview: may change in a minor release.) The outcome that was expected."""
+    expect: SolutionCheckExpectation!
+    """(Preview: may change in a minor release.) The reading that was sent."""
+    value: Float!
+    """(Preview: may change in a minor release.) How long the reading was held, in seconds; 0 for a single reading."""
+    seconds: Int!
+    """(Preview: may change in a minor release.) True when the alarm did what was expected."""
+    passed: Boolean!
+}
+
+"""(Preview: may change in a minor release.) What an alarm must do in one test."""
+enum SolutionCheckExpectation {
+    """(Preview: may change in a minor release.) A reading inside the limit raises nothing."""
+    STAYS_QUIET
+    """(Preview: may change in a minor release.) One second before the required time has passed, nothing is raised."""
+    WAITS
+    """(Preview: may change in a minor release.) A reading past the limit raises the alarm once."""
+    RAISES
+    """(Preview: may change in a minor release.) A reading back inside the limit clears the alarm."""
+    CLEARS
+}
+
+"""(Preview: may change in a minor release.) One reason a recipe was refused."""
+type SolutionDiagnostic {
+    """(Preview: may change in a minor release.) Where in the recipe, for example alarms[0].threshold; empty for the whole document."""
+    path: String!
+    """(Preview: may change in a minor release.) A stable reason code, for example REQUIRED, UNKNOWN_METRIC or, when too many tests are running, BUSY."""
+    code: String!
 }
 
 type Mutation {
@@ -196,6 +252,53 @@ type Mutation {
         """The description to draft from, the target profile, and optional metric hints."""
         input: DraftRuleFromTextInput!
     ): DraftRuleResult!
+    """
+    (Preview: may change in a minor release.) Asks the tenant's AI model to fill in a solution recipe
+    from a plain-language description. The draft is checked like any recipe and nothing is saved:
+    pass it to compileSolution, review it, and create it with stageSolutionDevices on the
+    device-management service. At most three calls to the model are made within 45 seconds. Only the
+    description is sent. An alarm limit that the description does not state is asked for, never
+    guessed. When AI is not set up or the tenant has not opted in, the status is UNAVAILABLE, not an
+    error. Requires device:write.
+    """
+    draftSolutionFromText(
+        """(Preview: may change in a minor release.) What the devices measure and when to raise an alarm, at most 1200 bytes."""
+        text: String!
+    ): SolutionDraft!
+}
+
+"""(Preview: may change in a minor release.) What became of a description."""
+type SolutionDraft {
+    """(Preview: may change in a minor release.) The outcome."""
+    status: SolutionDraftStatus!
+    """(Preview: may change in a minor release.) The drafted recipe, as a JSON document serialized to a string, with an empty token for the person to fill in. Null unless the status is DRAFTED."""
+    recipeJson: String
+    """(Preview: may change in a minor release.) What the model asked, when the status is NEEDS_DETAIL and it asked something."""
+    question: String
+    """(Preview: may change in a minor release.) Why the last answer was refused, or which alarm limits the description does not state."""
+    diagnostics: [SolutionDiagnostic!]!
+    """(Preview: may change in a minor release.) How many calls to the model were made."""
+    attempts: Int!
+    """(Preview: may change in a minor release.) Identifier of the model that answered; null when none did."""
+    model: String
+    """(Preview: may change in a minor release.) Token of the registered provider that answered; null when none did."""
+    provider: String
+}
+
+"""(Preview: may change in a minor release.) The outcome of a solution draft."""
+enum SolutionDraftStatus {
+    """(Preview: may change in a minor release.) The recipe is ready to review."""
+    DRAFTED
+    """(Preview: may change in a minor release.) The description lacks something, such as an alarm limit. Add it and try again."""
+    NEEDS_DETAIL
+    """(Preview: may change in a minor release.) No acceptable recipe came back within the allowed attempts, or the description is empty or too long."""
+    REJECTED
+    """(Preview: may change in a minor release.) The tenant is over its AI request limit. Wait a moment and try again."""
+    RATE_LIMITED
+    """(Preview: may change in a minor release.) The model did not answer in time."""
+    TIMED_OUT
+    """(Preview: may change in a minor release.) AI is not set up on this installation, or the tenant has not opted in to it."""
+    UNAVAILABLE
 }
 
 """Input to draftDetectionRuleFromText."""
@@ -841,23 +944,29 @@ type RuleHealth {
     status: RuleStatus!
     """
     When the rule last fired, as an RFC 3339 timestamp of the event time; null if it has never
-    fired.
+    fired, or when this is withheld (message then says so).
     """
     # RFC3339 logical time of the most recent fire, or null if the rule has never fired.
     lastFiredAt: String
     """
-    How many times the rule has fired over its lifetime; 0 if never. Approximate, since a replay
-    can count a firing again, and capped at 2147483647.
+    How many times the rule has fired over its lifetime; 0 if never, or when this is withheld
+    (message then says so). Approximate, since a replay can count a firing again, and capped at
+    2147483647.
     """
     # Lifetime fire count (approximate — a replay may re-count; see RuleStat). Zero if never fired.
     fireCount: Int!
     """
-    The edge of the most recent fire, "raised" or "resolved"; null if the rule has never fired.
+    The edge of the most recent fire, "raised" or "resolved"; null if the rule has never fired, or
+    when this is withheld (message then says so).
     """
     # The edge of the most recent fire ("raised"/"resolved"), or null if never fired.
     lastSignal: String
-    """Why the rule does not compile when status is COMPILE_ERROR; null otherwise."""
-    # A human-readable diagnostic when status is COMPILE_ERROR, else null.
+    """
+    Why the rule does not compile when status is COMPILE_ERROR, and that when and how often the
+    rule fired is withheld when it is; null otherwise. It is withheld from a caller without
+    location:read when the rule reads a position or does not compile.
+    """
+    # A human-readable diagnostic when status is COMPILE_ERROR, or that the firing fields are withheld; else null.
     message: String
     """
     When the rule's firing history was removed, as an RFC 3339 timestamp; null if it never was.

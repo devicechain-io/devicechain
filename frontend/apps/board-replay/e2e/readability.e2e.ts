@@ -13,7 +13,7 @@
 
 import { STACK_BELOW_WIDTH } from '@devicechain/dashboards';
 import { expect, test, type Page } from '@playwright/test';
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { layoutSignature, measureReadability, type Finding } from './readability';
@@ -23,6 +23,16 @@ const BOARDS = readdirSync(SIM_DIR)
   .filter((f) => f.endsWith('.json'))
   .map((f) => f.slice(0, -'.json'.length))
   .sort();
+
+// A board's pages (its detail states) are gated like boards, as `<board>&state=<id>`.
+const PAGES = BOARDS.flatMap((board) => {
+  const { states = [] } = JSON.parse(readFileSync(path.join(SIM_DIR, `${board}.json`), 'utf8')) as { states?: { id: string }[] };
+  return states.map((state) => `${board}&state=${state.id}`);
+});
+
+// Boards whose only charts draw one line per device: those wait for the device list, so none is
+// on the first frame.
+const CHARTS_AFTER_DEVICES: ReadonlySet<string> = new Set(['sim/cp-water']);
 
 const WIDTHS = [390, 960, 1920] as const;
 const HEIGHT = 1080;
@@ -59,9 +69,9 @@ async function measure(page: Page, board: string, width: number, theme: string, 
   const state = await page.evaluate(() => ({ ...document.documentElement.dataset }));
   expect(state.gate, `the gate page could not draw ${board}: ${state.gateError}`).toBe('ready');
   // No empty first frame: the chart engine loads on demand, so a board whose charts mounted
-  // before it arrived would show empty chart boxes that fill in later. Every sim board (and the
+  // before it arrived would show empty chart boxes that fill in later. Nearly every sim board (and the
   // negative control) holds a chart, so the count is also the reach control.
-  expect(Number(state.gateCharts), `${board}: no chart was on the first frame, so the check below saw nothing`).toBeGreaterThan(0);
+  if (!CHARTS_AFTER_DEVICES.has(board)) expect(Number(state.gateCharts), `${board}: no chart was on the first frame, so the check below saw nothing`).toBeGreaterThan(0);
   expect(state.gateChartsEmpty, `${board}: charts on the first frame that had not drawn`).toBe('0');
 
   // A widget whose code arrives after the first frame (its feed is a chunk of its own) is waited for
@@ -143,18 +153,19 @@ test.beforeEach(async ({ page, baseURL }) => {
 test('the gate covers every committed sim board', () => {
   // A board added to testdata/sim-dashboards is gated without a change here; this pins that
   // the directory was read at all (a wrong path would gate nothing and pass).
-  expect(BOARDS).toEqual(['ap-dashboard', 'bp-dashboard', 'cp-dashboard', 'hp-dashboard', 'hp-lofts-dashboard', 'op-dashboard', 'sp-dashboard', 'tp-annex-dashboard', 'tp-dashboard', 'wl-gallery', 'wl-stress']);
+  expect(BOARDS).toEqual(['ap-dashboard', 'bp-dashboard', 'cp-dashboard', 'cp-night-desk', 'cp-water', 'hp-dashboard', 'hp-lofts-dashboard', 'op-dashboard', 'sp-dashboard', 'tp-annex-dashboard', 'tp-dashboard', 'wl-gallery', 'wl-stress']);
+  expect(PAGES).toEqual(['cp-water&state=building']);
 });
 
 test('every known failure names a gated board and width', () => {
   for (const k of KNOWN_FAILURES) {
     const [board, , , width] = k.split('|');
-    expect(BOARDS, k).toContain(board);
+    expect([...BOARDS, ...PAGES], k).toContain(board);
     expect(WIDTHS.map(String), k).toContain(width);
   }
 });
 
-for (const board of BOARDS) {
+for (const board of [...BOARDS, ...PAGES]) {
   for (const width of WIDTHS) {
     test(`${board} at ${width} px reads cleanly in light and dark`, async ({ page }) => {
       // key -> description -> the themes it was seen in

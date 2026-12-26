@@ -129,7 +129,7 @@ kind 对 `~/.devicechain/clusters/` 一无所知，因此用这种方式删除�
 
 关系数据库有固定连接数，由 `--max-connections` 设置，默认 `700`。各实例按启用领域，为自己的数据库登录预留连接上限。预留超过剩余量时，bootstrap 拒绝。
 
-`default` 配置档运行八个使用数据库的服务，因此一个 `default` 实例预留 327 个连接，`700` 可容纳两个。以较早默认值（`600`）安装的集群在重跑时保留原预算，所以第二个 `default` 实例，或使实例预留增加的升级，可能被拒绝：请先重新运行安装该集群时使用的 `dcctl install` 并加上 `--max-connections 700`（例如 `dcctl install local --max-connections 700`）来提高预算。
+`default` 配置档运行八个使用数据库的服务，因此一个 `default` 实例预留 339 个连接，`700` 可容纳两个。以较早默认值（`600`）安装的集群在重跑时保留原预算，所以第二个 `default` 实例，或使实例预留增加的升级，可能被拒绝：请先重新运行安装该集群时使用的 `dcctl install` 并加上 `--max-connections 700`（例如 `dcctl install local --max-connections 700`）来提高预算。
 
 检查在**写入任何实例内容之前**执行，不创建命名空间、数据库或登录，因此被拒绝后无需清理。承载多个实例或大量领域的集群需更大预算。
 
@@ -885,7 +885,7 @@ dcctl sim create demo --instance my-instance --server localhost
 
 所有与实例平台 API 通信的命令（`sim`、`events failed`、`dead-letters`、`attr`、`presence`、`product`、`tenant-deletion`、`test` 和 `device register`）都接受相同的选择器参数。`--server`（`-s`）指定主机；`--instance`（`-i`）指定实例：在 `sim` 中它是事件接入路径中的实例 id，在其他命令中，未给出 `--server` 时，它会使用该实例声明时的主机（以及 TLS 设置，除非给出了 `--tls`）。例如 `dcctl events failed -i my-instance -t acme ...`。
 
-两个内置清单可用于体验不同的仪表板和遥测。使用 `--manifest officepulse` 可模拟两层楼、八个房间以及电表和水表组成的智能办公室，一天压缩为 24 分钟。使用 `--manifest drone-race` 可运行由种子确定的八设备竞赛，包含高度数据以及过门和单圈参考时间。使用 `dcctl sim create` 输出的文件运行 `dc-simulator --handshake <file>`。创建模拟需要平台超级用户身份。如果你能访问实例的 Kubernetes Secret，`dcctl` 可以从该 Secret 读取超级用户密码。
+三个内置清单可用于体验不同的仪表板和遥测。使用 `--manifest officepulse` 可模拟两层楼、八个房间以及电表和水表组成的智能办公室，一天压缩为 24 分钟。使用 `--manifest campuspulse` 可模拟八栋楼的校园，一天同样为 24 分钟，提供用电和用水看板，以及在触发告警时自动切换到相应楼宇的大屏。使用 `--manifest drone-race` 可运行由种子确定的八设备竞赛，包含高度数据以及过门和单圈参考时间。使用 `dcctl sim create` 输出的文件运行 `dc-simulator --handshake <file>`。创建模拟需要平台超级用户身份。如果你能访问实例的 Kubernetes Secret，`dcctl` 可以从该 Secret 读取超级用户密码。
 
 ### 稍后添加功能领域 {#enable-area}
 

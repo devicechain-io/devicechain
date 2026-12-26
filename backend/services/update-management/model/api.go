@@ -107,9 +107,6 @@ type Api struct {
 	// refuses unverified artifacts). Each one is also logged.
 	Undelivered atomic.Int64
 
-	// RolloutSafety is fixed instance opt-in, enabled only after all replicas upgrade.
-	RolloutSafety bool
-
 	RDB    *rdb.RdbManager
 	Blobs  blob.Store
 	Limits Limits
@@ -130,7 +127,7 @@ type Api struct {
 	// Devices resolves a device's profile in device-management; Desired puts messages on a
 	// device's desired-state channel; Secrets holds each tenant's capability key.
 	Devices DeviceLookup
-	// PhysicalUnits stays off until the replacement boundary and issuer drain are qualified.
+	// PhysicalUnits is on in a build that enforces claims.
 	PhysicalUnits bool
 	Desired       DesiredPublisher
 	Secrets       secrets.SecretStore
@@ -169,6 +166,8 @@ type Api struct {
 	Groups GroupResolver
 	// Incarnations freezes device identity before a rollout writes any targets. Nil refuses start.
 	Incarnations DeviceIncarnationLookup
+	// Timezones reads a device's own time zone for a rollout window that asks for it.
+	Timezones TimezoneLookup
 	// OnRolloutStep observes every rollout step (the driver's and the inline one after a start or
 	// resume): the service records its metrics through it. Nil observes nothing.
 	OnRolloutStep func(res RolloutStepResult, err error)

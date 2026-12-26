@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/devices';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { RefreshCw } from 'lucide-react';
@@ -287,6 +288,7 @@ function CurrentAssignment({
   const { attempt } = a;
   const progress = progressText(attempt.progress);
   const canCancel = CANCELLABLE.includes(attempt.state) && !attempt.cancelRequested;
+  const opening = a.installWindow;
   const beyondRecall = attempt.state === 'UPDATING' || attempt.state === 'REBOOTING';
 
   const cancel = async () => {
@@ -364,6 +366,13 @@ function CurrentAssignment({
         <div role="status" className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
           {t('updUnknownExplain')}
         </div>
+      )}
+      {opening && (
+        <p className="text-xs text-muted-foreground">
+          {new Date(opening.opensAt) > new Date()
+            ? t('updWindowClosed', { opens: formatTime(opening.opensAt) })
+            : t('updWindowOpen', { closes: formatTime(opening.closesAt) })}
+        </p>
       )}
       {beyondRecall && <p className="text-xs text-muted-foreground">{t('updBeyondRecall')}</p>}
 

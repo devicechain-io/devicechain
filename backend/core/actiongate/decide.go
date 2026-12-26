@@ -27,7 +27,8 @@ const (
 	VerdictApprove Verdict = "APPROVE"
 )
 
-// ReasonDependencyChanged means the stored alarm cycle no longer matches.
+// ReasonDependencyChanged means what the action depends on is no longer what was approved: an
+// alarm cycle, or a plan.
 const ReasonDependencyChanged = "DEPENDENCY_CHANGED"
 
 // ReasonAutoNotAvailable is the reason an AUTO verdict is read as a refusal by this release.

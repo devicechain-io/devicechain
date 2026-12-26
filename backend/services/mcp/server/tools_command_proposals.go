@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	coreauth "github.com/devicechain-io/dc-microservice/auth"
@@ -29,6 +28,8 @@ type ProposeCommandInput struct {
 	Rationale   *string `json:"rationale,omitempty"`
 	ExpiresAt   *string `json:"expiresAt,omitempty"`
 	DryRun      *bool   `json:"dryRun,omitempty"`
+	// ExpectedDigest is the digest of the dry run this submits.
+	ExpectedDigest *string `json:"expectedDigest,omitempty"`
 }
 
 type ProposalOwner struct {
@@ -88,6 +89,7 @@ type CommandProposalOutcome struct {
 	Preview           *CommandProposalPreview `json:"preview,omitempty"`
 	Proposal          *Proposal               `json:"proposal,omitempty"`
 	Owner             *ProposalOwner          `json:"owner,omitempty"`
+	Submit            *ProposalSubmit         `json:"submit,omitempty"`
 }
 
 const commandProposalFields = proposalFields + ` payload deviceToken command commandCutoff resultRef`
@@ -114,19 +116,11 @@ func (t *Tools) ProposeCommand(ctx context.Context, req *mcp.CallToolRequest, in
 	if !utf8.ValidString(in.Name) || len(in.Name) < 1 || len(in.Name) > 128 {
 		return nil, out, invalidProposalInput("name must be 1 to 128 bytes of valid text")
 	}
-	if len(in.RequestID) < 1 || len(in.RequestID) > 128 || !utf8.ValidString(in.RequestID) {
-		return nil, out, invalidProposalInput("requestId must contain 1 to 128 printable characters")
-	}
-	for _, r := range in.RequestID {
-		if !unicode.IsPrint(r) {
-			return nil, out, invalidProposalInput("requestId must contain 1 to 128 printable characters")
-		}
+	if err := checkProposalRequest(in.RequestID, in.Rationale); err != nil {
+		return nil, out, err
 	}
 	if in.Payload != nil && (len(*in.Payload) > 65536 || !json.Valid([]byte(*in.Payload))) {
 		return nil, out, invalidProposalInput("payload must be a JSON document serialized as a string, at most 65536 bytes")
-	}
-	if in.Rationale != nil && (!utf8.ValidString(*in.Rationale) || len(*in.Rationale) > 2048) {
-		return nil, out, invalidProposalInput("rationale must be valid text of at most 2048 bytes")
 	}
 	if in.ExpiresAt != nil {
 		if _, err := time.Parse(time.RFC3339, *in.ExpiresAt); err != nil {
@@ -147,6 +141,9 @@ func (t *Tools) ProposeCommand(ctx context.Context, req *mcp.CallToolRequest, in
 	if in.DryRun != nil {
 		input["dryRun"] = *in.DryRun
 	}
+	if in.ExpectedDigest != nil {
+		input["expectedDigest"] = *in.ExpectedDigest
+	}
 	var resp struct {
 		Outcome *struct {
 			CommandProposalOutcome
@@ -156,16 +153,13 @@ func (t *Tools) ProposeCommand(ctx context.Context, req *mcp.CallToolRequest, in
 	}
 	if err = t.gql.Query(ctx, proposeCommandMutation, token, map[string]any{"input": input}, &resp); err != nil {
 		recordProposalError(ctx, err)
-		return nil, out, err
+		return nil, out, olderProposalService(err)
 	}
-	if resp.Outcome == nil || resp.Outcome.Status == "" || resp.Outcome.Verdict == "" {
-		return nil, out, invalidProposalInput("command proposal response is unavailable or incomplete")
-	}
-	if (resp.Outcome.Status == "PENDING_APPROVAL" || resp.Outcome.Status == "EXISTING") &&
-		(resp.Outcome.Stored == nil || resp.Outcome.Stored.Token == "") {
+	if resp.Outcome == nil || !completeOutcome(resp.Outcome.Status, resp.Outcome.Verdict, resp.Outcome.Stored) {
 		return nil, out, invalidProposalInput("command proposal response is unavailable or incomplete")
 	}
 	out = resp.Outcome.CommandProposalOutcome
+	out.Submit = resp.Outcome.Preview.submission(out, in)
 	recordProposalDecision(ctx, resp.Outcome.Stored, resp.Outcome.Verdict, resp.Outcome.Reasons)
 	if resp.Outcome.Preview != nil {
 		out.Preview = resp.Outcome.Preview.output()
@@ -178,26 +172,9 @@ func (t *Tools) ProposeCommand(ctx context.Context, req *mcp.CallToolRequest, in
 	return provenanceResult(out), out, nil
 }
 
-func proposalArea(area string) (bool, error) {
-	switch area {
-	case "", "device-management":
-		return false, nil
-	case "command-delivery":
-		return true, nil
-	default:
-		return false, invalidProposalInput("area must be device-management or command-delivery")
-	}
-}
-func proposalReadCaller(req *mcp.CallToolRequest, command bool) (string, error) {
-	if command {
-		return proposalCaller(req, []string{coreauth.ScopeActCommands})
-	}
-	return proposalCaller(req, nil)
-}
 func (p proposalResponse) commandOutput() Proposal {
 	out := p.output()
 	out.Owner = &ProposalOwner{Area: "command-delivery", Token: p.Token}
-	out.ResultRef = p.ResultRef
 	out.CommandCutoff = p.CommandCutoff
 	out.Untrusted.Command = mark(SourceAgent, p.Command)
 	out.Untrusted.Payload = mark(SourceAgent, p.Payload)
@@ -230,12 +207,13 @@ func proposalAreaSchema() map[string]any {
 }
 func commandProposalInputSchema() map[string]any {
 	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"deviceToken", "name", "requestId"}, "properties": map[string]any{
-		"deviceToken": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$", "minLength": 1, "maxLength": 128},
-		"name":        map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Published command name, at most 128 bytes."},
-		"payload":     map[string]any{"type": "string", "maxLength": 65536, "description": "Optional JSON document serialized as a string, at most 65536 bytes."},
-		"requestId":   map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Caller supplied printable idempotency key, at most 128 bytes; forwarded unchanged on retries."},
-		"rationale":   map[string]any{"type": "string", "maxLength": 2048, "description": "Optional untrusted agent rationale, at most 2048 bytes."},
-		"expiresAt":   map[string]any{"type": "string", "format": "date-time", "description": "RFC3339 command delivery cutoff; defaults to one hour, at most 24 hours. Fixed on retries."},
-		"dryRun":      map[string]any{"type": "boolean"},
+		"deviceToken":    map[string]any{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$", "minLength": 1, "maxLength": 128},
+		"name":           map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Published command name, at most 128 bytes."},
+		"payload":        map[string]any{"type": "string", "maxLength": 65536, "description": "Optional JSON document serialized as a string, at most 65536 bytes."},
+		"requestId":      map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Caller supplied printable idempotency key, at most 128 bytes; forwarded unchanged on retries."},
+		"rationale":      map[string]any{"type": "string", "maxLength": 2048, "description": "Optional untrusted agent rationale, at most 2048 bytes."},
+		"expiresAt":      map[string]any{"type": "string", "format": "date-time", "description": "RFC3339 command delivery cutoff; defaults to one hour, at most 24 hours. Fixed on retries."},
+		"dryRun":         map[string]any{"type": "boolean"},
+		"expectedDigest": map[string]any{"type": "string", "maxLength": 128, "description": "Optional digest of the dry run that was checked. When the change is no longer the same, the call is refused and nothing is stored."},
 	}}
 }

@@ -53,6 +53,8 @@ type CommandProposalRequest struct {
 	Rationale, ExpiresAt, DeliveryMode *string
 	MaxAttempts                        *int32
 	DryRun                             bool
+	// ExpectedDigest is what the caller's dry run answered; nil asks for no comparison.
+	ExpectedDigest *string
 }
 type CommandProposalPreview struct {
 	DeviceToken        string

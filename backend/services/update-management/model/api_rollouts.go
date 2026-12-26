@@ -17,6 +17,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/conflict"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/maintwindow"
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/unitswap"
@@ -27,7 +28,6 @@ import (
 
 // Refusal codes of the rollout plane.
 const (
-	CodeRolloutSafetyDisabled       = "ROLLOUT_SAFETY_DISABLED"
 	CodeRolloutNotFound             = "ROLLOUT_NOT_FOUND"
 	CodeRolloutExists               = "ROLLOUT_ALREADY_EXISTS"
 	CodeRolloutStateConflict        = "ROLLOUT_STATE_CONFLICT"
@@ -90,6 +90,12 @@ type GroupResolver interface {
 // Omitted tokens are absent devices; an unknown or invalid identity must return an error.
 type DeviceIncarnationLookup interface {
 	DeviceIncarnations(ctx context.Context, tenant string, tokens []string) (map[string]uint64, error)
+}
+
+// DeviceUnitsLookup resolves bounded token sets to their physical units in batches. Omitted
+// tokens are absent devices.
+type DeviceUnitsLookup interface {
+	DeviceUnitsOf(ctx context.Context, tenant string, tokens []string) (map[string]unitswap.ResolvedUnit, error)
 }
 
 // RolloutStepResult is what one step of one rollout did.
@@ -159,17 +165,20 @@ func (api *Api) artifactAssignable(a *Artifact) error {
 
 // CreateRollout declares a rollout in DRAFT. Nothing is resolved or dispatched until it starts.
 func (api *Api) CreateRollout(ctx context.Context, req RolloutCreateRequest) (*UpdateRolloutView, error) {
-	if err := api.requireRolloutSafety(len(req.Cohorts) > 0 || req.FailureRate != nil); err != nil {
-		return nil, err
-	}
-	if err := validateSafety(req); err != nil {
-		return nil, err
-	}
 	if err := api.RefuseDeletedTenant(ctx); err != nil {
 		return nil, err
 	}
 	if _, ok := core.TenantFromContext(ctx); !ok {
 		return nil, errors.New("creating a rollout requires a tenant")
+	}
+	if err := api.resolveCanaries(ctx, &req); err != nil {
+		return nil, err
+	}
+	if err := validateSafety(req); err != nil {
+		return nil, err
+	}
+	if err := api.validateSchedule(req); err != nil {
+		return nil, err
 	}
 	if err := core.ValidateToken(req.Token); err != nil {
 		return nil, refuse(CodeInvalidRollout, "token: %v", err)
@@ -219,6 +228,12 @@ func (api *Api) CreateRollout(ctx context.Context, req RolloutCreateRequest) (*U
 	}
 	if req.FailureRate != nil {
 		r.FailureRatePlan = safetyJSON(req.FailureRate)
+	}
+	if req.StartAt != nil {
+		r.StartAt = sql.NullTime{Time: req.StartAt.UTC(), Valid: true}
+	}
+	if req.Window != nil {
+		r.WindowPlan = safetyJSON(req.Window)
 	}
 	if err := api.RDB.DB(ctx).Create(&r).Error; err != nil {
 		if again, qerr := api.rolloutByToken(api.RDB.DB(ctx), req.Token); qerr == nil && again != nil {
@@ -318,9 +333,6 @@ func (api *Api) StartRollout(ctx context.Context, token string) (*UpdateRolloutV
 	if r == nil {
 		return nil, refuse(CodeRolloutNotFound, "no rollout with token %q", token)
 	}
-	if err := api.requireRolloutSafety(r.CohortPlan.Valid || r.FailureRatePlan.Valid); err != nil {
-		return nil, err
-	}
 	if r.State != RolloutDraft {
 		return nil, refuse(CodeRolloutStateConflict, "rollout %q is %s; only a %s rollout can be started", token, r.State, RolloutDraft)
 	}
@@ -384,15 +396,23 @@ func (api *Api) StartRollout(ctx context.Context, token string) (*UpdateRolloutV
 	generations := make(map[string]sql.NullInt64)
 	units := make(map[uint]unitswap.ResolvedUnit)
 	if api.PhysicalUnits {
+		lookup, ok := api.Devices.(DeviceUnitsLookup)
+		if !ok {
+			return nil, unitswap.ErrUnavailable
+		}
+		resolved, err := lookup.DeviceUnitsOf(ctx, tenant, devices)
+		if err != nil {
+			return nil, refuse(CodeRolloutGroupUnavailable, "could not freeze the physical units of group %q", r.GroupToken)
+		}
 		for _, device := range devices {
 			id, known := identities[device]
-			facts, found, err := api.deviceOf(ctx, tenant, device)
-			if err != nil || known != found || found && facts.Incarnation != id {
+			unit, found := resolved[device]
+			if known != found || found && uint64(unit.DeviceID) != id {
 				return nil, refuse(CodeRolloutGroupUnavailable, "could not freeze the physical unit of %q", device)
 			}
 			if found {
-				generations[device] = facts.unitGeneration()
-				units[facts.Unit.DeviceID] = *facts.Unit
+				generations[device] = sql.NullInt64{Int64: int64(unit.Generation), Valid: true}
+				units[unit.DeviceID] = unit
 			}
 		}
 	}
@@ -632,7 +652,8 @@ func (api *Api) resumeRollout(ctx context.Context, token string, failureThreshol
 	return api.RolloutByToken(ctx, token)
 }
 
-// AbortRollout ends a rollout for good. Devices not yet dispatched are CANCELLED; devices already
+// AbortRollout ends a rollout for good. Devices not yet dispatched are CANCELLED, and so is an update
+// that waits for a maintenance window and that its device has not answered; devices already
 // working on the update are LEFT TO FINISH, and the progress keeps reporting them, because the
 // platform cannot claim to have stopped an installer it did not stop. Cancel any one of them with
 // cancelUpdate. Aborting an ABORTED rollout is a no-op; a COMPLETED one cannot be aborted.
@@ -647,6 +668,9 @@ func (api *Api) AbortRollout(ctx context.Context, token string) (*UpdateRolloutV
 		}
 		if err := tx.Model(&UpdateRolloutTarget{}).Where("rollout_id = ? AND status = ?", r.ID, TargetPending).
 			Updates(map[string]any{"status": TargetCancelled, "updated_at": api.now()}).Error; err != nil {
+			return nil, err
+		}
+		if err := api.cancelUnanswered(tx, r.ID); err != nil {
 			return nil, err
 		}
 		api.rolloutTargetAfter.Delete(r.ID)
@@ -876,6 +900,11 @@ type candidate struct {
 	target UpdateRolloutTarget
 	facts  DeviceFacts
 	found  bool
+	// The rollout's window in the zone settled for this device, nil without one; badTimezone names
+	// a zone the device carries that does not exist.
+	window      *RolloutWindow
+	schedule    *maintwindow.Schedule
+	badTimezone string
 }
 
 // errTargetTaken: another writer moved the target out of PENDING first.
@@ -886,12 +915,15 @@ var errTargetHeld = errors.New("the rollout target identity is not yet known")
 
 // Acquire all admission gates before any rollout row, in the same order on every replica.
 func admitRolloutUnits(tx *gorm.DB, units map[uint]unitswap.ResolvedUnit) (map[uint]bool, error) {
+	set := slices.Collect(maps.Values(units))
+	admitted, err := unitswap.AdmitResolvedSet(tx, set)
+	if err != nil {
+		return nil, err
+	}
 	blocked := make(map[uint]bool)
-	for _, id := range slices.Sorted(maps.Keys(units)) {
-		if err := unitswap.AdmitResolved(tx, units[id]); errors.Is(err, unitswap.ErrBlocked) {
-			blocked[id] = true
-		} else if err != nil {
-			return nil, err
+	for i, ok := range admitted {
+		if !ok {
+			blocked[set[i].DeviceID] = true
 		}
 	}
 	return blocked, nil
@@ -935,6 +967,13 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 		api.rolloutTargetAfter.Delete(id)
 		return res, nil
 	}
+	if pre[0].StartAt.Valid && api.now().Before(pre[0].StartAt.Time) {
+		return res, nil
+	}
+	window, err := pre[0].Window()
+	if err != nil {
+		return res, err
+	}
 	p, err := api.progressIn(api.RDB.DB(ctx), id)
 	if err != nil {
 		return res, err
@@ -943,6 +982,21 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 	want := 0
 	if free := pre[0].MaxInFlight - p.Occupied(); free > 0 {
 		want = min(free+rolloutLookupSpare, rolloutDispatchPerStep)
+	}
+	look := want
+	switch {
+	case want == 0 || window == nil:
+	case window.UseDeviceTimezone:
+		// Devices whose own window is closed take no slot, so look past them quickly.
+		look = rolloutDispatchPerStep
+	default:
+		s, err := window.schedule(window.Timezone)
+		if err != nil {
+			return res, err
+		}
+		if !s.OpenAt(api.now()) {
+			want, look = 0, 0 // the step still pauses and completes the rollout below
+		}
 	}
 	var cands []candidate
 	units := make(map[uint]unitswap.ResolvedUnit)
@@ -957,15 +1011,16 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 		if v, ok := api.rolloutTargetAfter.Load(id); ok {
 			after = v.(rolloutCursor).after
 		}
-		// Rotate even when the window holds or fails lookup. At most want <= 50 lookups per
+		// Rotate even when the window holds or fails lookup. At most look <= 50 targets per
 		// step, and at most MaxRolloutTargets rows per circuit; a held prefix cannot starve
 		// later targets. A replica restart merely starts a new circuit from the oldest row.
 		for {
-			q := api.RDB.DB(ctx).Where("rollout_id = ? AND status = ? AND id > ?", id, TargetPending, after)
+			q := api.RDB.DB(ctx).Where("rollout_id = ? AND status = ? AND id > ? AND (not_before IS NULL OR not_before <= ?)",
+				id, TargetPending, after, api.now())
 			if pre[0].CohortPlan.Valid {
 				q = q.Where("cohort = ?", pre[0].CurrentCohort)
 			}
-			if err := q.Order("id ASC").Limit(want).Find(&pending).Error; err != nil {
+			if err := q.Order("id ASC").Limit(look).Find(&pending).Error; err != nil {
 				return res, err
 			}
 			if len(pending) != 0 || after == 0 {
@@ -973,11 +1028,34 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 			}
 			after = 0
 		}
+		open := make([]candidate, 0, len(pending))
+		var lastErr error
+		if window != nil && window.UseDeviceTimezone && len(pending) > 0 {
+			var held map[time.Time][]uint
+			open, held, lastErr = api.openTargets(ctx, tenant, window, pending)
+			for at, ids := range held {
+				if err := holdTargets(api.RDB.DB(ctx), ids, at); err != nil {
+					return res, err
+				}
+			}
+		} else {
+			for _, t := range pending {
+				c := candidate{target: t}
+				if window != nil {
+					c.settleWindow(window, "")
+				}
+				open = append(open, c)
+			}
+		}
+		// The rest of the open ones are looked at again when these have been dealt with.
+		if len(open) > want {
+			open, pending = open[:want], slices.DeleteFunc(pending, func(t UpdateRolloutTarget) bool { return t.ID > open[want-1].target.ID })
+		}
 		if len(pending) > 0 {
 			api.rolloutTargetAfter.Store(id, rolloutCursor{tenant: tenant, after: pending[len(pending)-1].ID})
 		}
-		var lastErr error
-		for _, t := range pending {
+		for _, c := range open {
+			t := c.target
 			facts, found, err := api.deviceOf(ctx, tenant, t.DeviceToken)
 			if err != nil {
 				lastErr = err
@@ -989,7 +1067,8 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 				t.DeviceIncarnation.Valid && uint64(t.DeviceIncarnation.Int64) == facts.Incarnation {
 				units[facts.Unit.DeviceID] = *facts.Unit
 			}
-			cands = append(cands, candidate{target: t, facts: facts, found: found})
+			c.facts, c.found = facts, found
+			cands = append(cands, c)
 		}
 		if len(pending) > 0 && len(cands) == 0 && lastErr != nil {
 			lookupErr = fmt.Errorf("none of the %d rollout targets looked up this step could be read from device-management: %w",
@@ -1058,7 +1137,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 				}
 				r.CurrentCohort++
 				if err := tx.Model(&UpdateRollout{ID: r.ID, Token: r.Token}).Where("id = ?", r.ID).
-					Updates(map[string]any{"current_cohort": r.CurrentCohort, "state_changed_by": "", "state_changed_at": api.now()}).Error; err != nil {
+					Updates(map[string]any{"current_cohort": r.storedCohort(r.CurrentCohort), "state_changed_by": "", "state_changed_at": api.now()}).Error; err != nil {
 					return err
 				}
 			}
@@ -1097,6 +1176,17 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 			if slots == 0 {
 				break
 			}
+			// Asked again under the lock: the window may have closed during the lookups.
+			if c.schedule != nil {
+				if now := api.now(); !c.schedule.OpenAt(now) {
+					if window.UseDeviceTimezone {
+						if err := holdTargets(tx, []uint{c.target.ID}, c.schedule.Next(now).Start); err != nil {
+							return err
+						}
+					}
+					continue
+				}
+			}
 			v, skipCode, _, err := api.dispatchOne(ctx, tx, artifact, compatible, c, r.StartedAt)
 			switch {
 			case errors.Is(err, errTargetTaken), errors.Is(err, errTargetHeld):
@@ -1114,7 +1204,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 			default:
 				res.Dispatched++
 				slots--
-				if v != nil {
+				if v != nil && !v.Assignment.WindowDueAt.Valid {
 					toPublish = append(toPublish, v)
 				}
 			}
@@ -1138,7 +1228,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 		api.rolloutTargetAfter.Delete(id)
 	}
 	for _, v := range toPublish {
-		api.publishCurrentAssignment(ctx, v, scope)
+		_ = api.publishCurrentAssignment(ctx, v, scope) // logged; a device not told asks when it connects
 	}
 	if lookupErr != nil {
 		return res, lookupErr
@@ -1194,6 +1284,9 @@ func (api *Api) dispatchOne(ctx context.Context, tx *gorm.DB, artifact *Artifact
 	case c.facts.Profile == "" || !slices.Contains(compatible, c.facts.Profile):
 		return skip(CodeIncompatibleProfile, fmt.Sprintf("device %q (profile %q) is not on artifact %q's compatible profile list",
 			c.target.DeviceToken, c.facts.Profile, artifact.Token))
+	case c.badTimezone != "":
+		return skip(CodeInvalidTimezone, fmt.Sprintf("device %q has the time zone %q, which is not an IANA zone name",
+			c.target.DeviceToken, c.badTimezone))
 	}
 	now := api.now()
 	var view *UpdateAssignmentView
@@ -1216,7 +1309,7 @@ func (api *Api) dispatchOne(ctx context.Context, tx *gorm.DB, artifact *Artifact
 			return err
 		}
 		if assignmentID == 0 {
-			v, err := api.assignInTx(ctx, sp, c.target.DeviceToken, artifact, c.facts, assignmentReuseCurrent)
+			v, err := api.assignInTx(ctx, sp, c.target.DeviceToken, artifact, c.facts, assignmentReuseCurrent, c.window)
 			if err != nil {
 				return err
 			}
@@ -1337,7 +1430,7 @@ func (api *Api) AdvanceRollouts(ctx context.Context) (AdvanceResult, error) {
 	var running []UpdateRollout
 	for {
 		if err := api.RDB.DB(core.WithSystemContext(ctx)).Select("id", "tenant_id").
-			Where("state = ? AND id > ?", RolloutRunning, after).
+			Where("state = ? AND id > ? AND (start_at IS NULL OR start_at <= ?)", RolloutRunning, after, api.now()).
 			Order("id ASC").Limit(limit).Find(&running).Error; err != nil {
 			if api.OnRolloutListFailed != nil {
 				api.OnRolloutListFailed(err)

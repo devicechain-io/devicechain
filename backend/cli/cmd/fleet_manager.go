@@ -153,7 +153,7 @@ func providerCommand(kubeContext, namespace *string) *cobra.Command {
 		switch op {
 		case "grant", "regrant", "revoke":
 			flags.StringVar(&o.Issuer, "issuer", "", "Preview. Exact configured issuer")
-			flags.StringVar(&o.Permission, "permission", "", "Preview. inventory:read, usage:read, adoption:plan or adoption:accept")
+			flags.StringVar(&o.Permission, "permission", "", "Preview. inventory:read, usage:read, adoption:plan, adoption:accept, management:authorize, operations:request or operations:approve")
 		case "bootstrap", "resume", "create", "reset", "recover":
 			addProviderTemporaryFlag(flags, &o)
 		case "revoke-session":

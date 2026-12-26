@@ -35,5 +35,9 @@ type Settled struct {
 	Updates         []OpenUpdate `json:",omitempty"`
 }
 
-// OpenUpdate is a firmware publication to the outgoing unit whose end is not proven.
-type OpenUpdate struct{ Ticket, PodUID string }
+// OpenUpdate is a firmware publication to the outgoing unit whose end is not proven. Live means that
+// nothing shows that the process which holds it has ended, so it can still send.
+type OpenUpdate struct {
+	Ticket, PodUID string
+	Live           bool `json:",omitempty"`
+}

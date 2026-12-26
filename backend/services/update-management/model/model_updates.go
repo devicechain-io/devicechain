@@ -53,6 +53,11 @@ type UpdateAssignment struct {
 	// legacy assignments and permits writes from older pods during rolling upgrades.
 	DeviceIncarnation sql.NullInt64 `gorm:"type:bigint"`
 	UnitGeneration    sql.NullInt64 `gorm:"type:bigint;<-:create"`
+
+	// InstallWindow is the RolloutWindow the device may begin to install in, NULL for any time.
+	InstallWindow sql.NullString `gorm:"type:text"`
+	// WindowDueAt is when the update is offered next, while its device has not answered (AdvanceWindows).
+	WindowDueAt sql.NullTime
 }
 
 // ScopedBy admits members limited to part of the tenant (ADR-081) to READ the assignments
@@ -112,6 +117,9 @@ type UpdateAttempt struct {
 	// that write with it. NULL on attempts that have not completed, and on those an earlier release
 	// completed.
 	UpdatedObservedAt sql.NullTime
+
+	// WindowHoldUntil keeps the deadline sweep off an attempt that waits for its window.
+	WindowHoldUntil sql.NullTime
 }
 
 // AuditLabel names the row in the audit journal.
@@ -193,7 +201,9 @@ type UpdateAssignmentView struct {
 	// Pin is the signature the assignment is pinned to and the signer that made it. It is nil when
 	// the assignment pins none, and ALSO nil when it pins one that could not be read: the two are
 	// told apart by Assignment.SignatureId, and only the first may be sent as UNVERIFIED.
-	Pin         *SignaturePin
+	Pin *SignaturePin
+	// SyncID is the syncId of the sync this view answers, repeated to the device while its window is open.
+	SyncID      string
 	issuerScope issuerScope
 }
 
