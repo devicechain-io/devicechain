@@ -28,6 +28,7 @@
 // Hiding on the declaration alone would therefore hide REAL, STORED DATA behind an
 // unedited profile — the exact failure the platform refuses to make at ingest, and
 // it must not be reintroduced one layer up in the UI. Hence the rule below.
+import '@/i18n/lazy/devices';
 import { useTranslation } from 'react-i18next';
 import { Lock } from 'lucide-react';
 import { hasAuthority } from '@devicechain/client';
