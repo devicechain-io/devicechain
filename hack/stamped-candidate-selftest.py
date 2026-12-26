@@ -108,6 +108,20 @@ def workflow_controls(tmp):
     planted["steps"][0]["with"] = {"fetch-depth": 0}
     assert not shallow_checkout(planted)
 
+    # The load test's shallow checkout has no bridge tag until the handoff action fetches it.
+    handoff = yaml.safe_load(Path(".github/actions/stamped-candidate-cli/action.yml").read_text(encoding="utf-8"))
+    fetch, = [step["run"] for step in handoff["runs"]["steps"] if "git fetch" in step.get("run", "")]
+    commit = "git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m"
+    setup = f"""set -e
+git init -q "$T/origin"; cd "$T/origin"
+{commit} bridge; git tag v1.18.0; {commit} candidate; git tag {CANDIDATE}
+git clone -q --depth=1 --branch {CANDIDATE} "file://$T/origin" "$T/shallow"; cd "$T/shallow"
+"""
+    peel = '\ngit rev-parse --verify "refs/tags/v1.18.0^{commit}"'
+    tag_env = dict(os.environ, T=tmp.as_posix(), BRIDGE="v1.18.0")
+    shell(setup + peel, env=tag_env, status=128)
+    shell('set -e\ncd "$T/shallow"\n' + fetch + peel, env=tag_env)
+
     bulk = yaml.safe_load((WORKFLOWS / "bulk-change-nightly.yml").read_text(encoding="utf-8"))["jobs"]["measure"]
     measure, = [s["run"] for s in bulk["steps"] if s.get("name", "").startswith("Measure")]
     assert 'bash hack/f6l-candidate-fixture.sh check "$GITHUB_SHA" "$PLATFORM" "$f6l_dir"' in measure
@@ -319,6 +333,34 @@ say() { :; }
                   f"\nset -- upgrade {phase} {phase}\n" + wrapper, env=env)
             receipt = tmp / "rc-receipts" / f"upgrade-{phase}.receipt"
             assert receipt.read_text() == f"1234.2 {CANDIDATE} {sha} upgrade-{phase} skipped{detail}\n"
+
+
+def small_node_controls():
+    """A default-size install does not schedule on a 4-CPU runner. Every such candidate rig passes the small
+    requests, and passes them again on each upgrade --values, which replaces the recorded overlay."""
+    small = "/hack/lib/rig-small-node-values.yaml"
+
+    def missing(source):
+        lines = re.sub(r"\\\n\s*", " ", source).splitlines()
+        calls = [line for line in lines if not line.lstrip().startswith("#") and (
+            re.search(r'dcctl" (?:"\$baseline" )?bootstrap ', line) or
+            re.search(r"\bupgrade (?:local )?\"\$instance\" .*--values", line))]
+        assert calls
+        return [line for line in calls if small not in line], len(calls)
+
+    for rig, count in (("intent", 1), ("sharelink", 2), ("ota", 1), ("x509", 3), ("decoder", 2), ("tokceil", 1)):
+        source = Path(f"hack/{rig}-rig.sh").read_text(encoding="utf-8")
+        assert missing(source) == ([], count), (rig, missing(source))
+        assert len(missing(source.replace(small, "/other.yaml"))[0]) == count
+
+    # A released dcctl pins images by digest; the rig compares the tag before it.
+    source = Path("hack/ota-rig.sh").read_text(encoding="utf-8")
+    assert '"$(image_tag "$image")" == "$want_tag"' in source
+    ledger = Path("hack/lib/ota-ledger.sh").read_text(encoding="utf-8")
+    assert '"$(image_tag "$image")" == "$tag"' in ledger and "image##*:" not in source + ledger
+    for image, tag in ((f"ghcr.io/x/update-management:{CANDIDATE}@{DIGEST}", CANDIDATE),
+                       ("localhost:5000/update-management:ota-1", "ota-1"), (f"localhost:5000/x@{DIGEST}", "")):
+        assert shell(function(source, "image_tag") + f"\nimage_tag {image}").stdout == tag
 
 
 RECEIPT_CALL = '-es -L hack/lib --arg session "$current" -f hack/lib/provider-console-receipt.jq'
@@ -575,6 +617,7 @@ def main():
         replay_dryrun_controls(tmp)
         fixture_controls(tmp)
         upgrade_controls()
+        small_node_controls()
         jq_controls(tmp, intake)
         provider_receipt_controls(tmp)
         claims_controls(tmp)
