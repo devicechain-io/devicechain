@@ -514,14 +514,14 @@ topic write spBv1.0/plant-a/DCMD/+/+
 **升级一个代理：**
 
 1. 下载适合该主机的发布归档，核对后解压出 `dc-edge-agent`。升级内容是这个文件，不是归档。
-2. 把它添加为固件制品。组件为 `edge-agent/linux-arm64` 或 `edge-agent/linux-amd64`，版本为发布版本去掉开头的 `v`（例如 `2.1.1`），兼容配置文件为网关设备所用的配置文件。标记为需要重启。上传文件并[签名](../guides/signing-updates.md)。
+2. 把它添加为固件制品。组件为 `edge-agent/linux-arm64` 或 `edge-agent/linux-amd64`，版本为发布版本去掉开头的 `v`（例如 `2.1.1`），兼容配置文件为网关设备所用的配置文件。上传文件并[签名](../guides/signing-updates.md)。
 3. 从**连接 → 边缘代理**打开网关，在其**更新**选项卡分配该制品。现场较多时，对一组网关使用[发布](../concepts/over-the-air-updates.md#rollouts)。
 
 代理重启期间，现场的设备会断开几秒钟。之前发布的内容保留在存储中。
 
 | 情况 | 你会看到 |
 | --- | --- |
-| 新版本连接到平台 | 升级以 `RUNNING` 结束，代理列表显示新版本。 |
+| 新版本连接到平台 | 升级以 `UPDATED` 结束，代理列表显示新版本。 |
 | 新版本停止，或在 `update.confirmSeconds` 内没有连接 | 之前的版本重新启动，升级以 `FAILED` 和 `ROLLED_BACK` 结束。如果新版本连接之前主机或代理重启，结果相同。 |
 | 文件损坏，或由代理没有的密钥签名 | 不会运行。升级以 `FAILED` 结束，代码为 `VERIFICATION_FAILED`、`SIGNATURE_INVALID` 或 `UNKNOWN_SIGNER`。 |
 | 版本相同或更旧 | 升级以 `FAILED` 和 `DOWNGRADE_REFUSED` 结束。 |
