@@ -77,6 +77,8 @@ func TestARolloutTellsNobodyBeforeItsStartTime(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, until.Equal(at))
 	require.Empty(t, e.desired.sent)
+	require.Equal(t, -5, r.Rollout.MaxInFlight, "a pod that does not know the start time must find no free slot")
+	require.Equal(t, 5, r.Rollout.InFlightLimit())
 
 	e.advance(3 * time.Hour)
 	e.pass(t)
@@ -92,6 +94,7 @@ func TestAWindowedRolloutWorksOnlyWhileTheWindowIsOpen(t *testing.T) {
 	until, err := e.api.RolloutWaitingUntil(e.rollout(t, "r1").Rollout)
 	require.NoError(t, err)
 	require.True(t, until.Equal(opens))
+	require.Negative(t, e.rollout(t, "r1").Rollout.MaxInFlight, "a pod that does not know windows must find no free slot")
 
 	e.clock = opens
 	e.pass(t)

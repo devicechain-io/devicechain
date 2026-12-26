@@ -1225,3 +1225,36 @@ func TestPublicShareKeepsTheLinkDebitWhenTheTenantRefuses(t *testing.T) {
 	require.NoError(t, e.db.Where("bucket = ?", "link:"+link.ID).Take(&again).Error)
 	require.Equal(t, 2*publicCost(sharedDashboardOp, 0), again.Spent)
 }
+
+// A link opens on the narrowest public window that covers the board's own range, and on the widest
+// one when the range is wider than any.
+func TestCompileSharePayloadOpensOnTheBoardsRange(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want sharelink.Preset
+	}{
+		{"", ""},
+		{`null`, ""},
+		{`{}`, ""},
+		{`{"defaultSeconds":0}`, ""},
+		{`{"defaultSeconds":"86400"}`, ""},
+		{`{"defaultSeconds":1440}`, sharelink.Hour},
+		{`{"defaultSeconds":3600}`, sharelink.Hour},
+		{`{"defaultSeconds":3601}`, sharelink.SixHours},
+		{`{"defaultSeconds":21600}`, sharelink.SixHours},
+		{`{"defaultSeconds":86400}`, sharelink.Day},
+		{`{"defaultSeconds":604800}`, sharelink.Day},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			def := shareDefinition
+			if tc.raw != "" {
+				def = strings.Replace(def, `"canvas": {`, `"timeRange": `+tc.raw+`, "canvas": {`, 1)
+			}
+			body, _, err := compileSharePayload([]byte(def))
+			require.NoError(t, err)
+			var payload struct{ Preset sharelink.Preset }
+			require.NoError(t, json.Unmarshal(body, &payload))
+			require.Equal(t, tc.want, payload.Preset)
+		})
+	}
+}
