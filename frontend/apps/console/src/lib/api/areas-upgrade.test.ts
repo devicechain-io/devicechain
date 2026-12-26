@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Geofences and local frames against a pod of the previous release, which serves
+// Geofences, local frames and gate crossings against a pod of the previous release, which serves
 // geofences alone.
 import '@/i18n/config';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +13,7 @@ vi.mock('@devicechain/client', async (original) => ({
 }));
 import { GraphQLRequestError, SchemaSkewError } from '@devicechain/client';
 import { readSearchLists } from '@/components/console-search/searchSources';
+import { listGateCrossings } from './event-processing';
 import { getGeoFenceKinds } from './geofences';
 import * as frames from './local-frames';
 
@@ -29,6 +30,7 @@ const operations: [string, string, () => Promise<unknown>][] = [
   ['Mutation', 'createLocalFrame', () => frames.createLocalFrame({} as never)],
   ['Mutation', 'updateLocalFrame', () => frames.updateLocalFrame('a', {})],
   ['Mutation', 'deleteLocalFrame', () => frames.deleteLocalFrame('a')],
+  ['Query', 'gateCrossings', () => listGateCrossings({ gateToken: 'g', startTime: '', endTime: '', after: null })],
 ];
 
 // Braces: a hook that returns the mock would have vitest call it as cleanup.

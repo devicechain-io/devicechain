@@ -267,6 +267,28 @@ Las acciones de la regla se ejecutan una vez por cada paso. Una alarma que gener
 
 Publicar una nueva versión del perfil descarta los resultados que aún esperan posiciones tardías, como ocurre con todos los tipos de regla: es posible que no se registre un paso de los últimos segundos antes de publicar.
 
+### Tiempos de vuelta {#lap-times}
+
+Cada paso que encuentra una regla publicada se registra una sola vez, por muchas reglas que vigilen la puerta, y se conserva 90 días. La pestaña **Pasos** de la puerta en la consola los muestra, empezando por el más reciente, con el tiempo desde que el mismo dispositivo pasó por última vez en el mismo sentido: en una puerta de salida, el tiempo de vuelta. `gateCrossings`, en event-processing, devuelve la misma lista y requiere `location:read`:
+
+```graphql
+query Laps {
+  gateCrossings(
+    gateToken: "start"
+    startTime: "2027-05-01T14:00:00Z"
+    endTime: "2027-05-01T14:05:00Z"
+    pageSize: 100
+  ) {
+    crossings { deviceToken crossedAt direction speed }
+    hasMore
+    endCursor
+  }
+}
+```
+
+- El tiempo se calcula a partir de las dos posiciones a cada lado de la puerta, como si el dispositivo volara recto y a velocidad constante entre ellas. **Es para demostración, no un cronometraje certificado.** En nuestro simulador de carreras, con diez posiciones por segundo a unos 34 m/s, cada paso quedó a menos de un milisegundo del registrado por el propio simulador. Un receptor real añade su error de posición.
+- Un paso aparece unos segundos después de ocurrir, normalmente antes de 15. El motor espera primero las posiciones que llegan tarde, así que la respuesta es definitiva: un reinicio del motor, o posiciones enviadas dos veces o desordenadas dentro de esa espera, dan los mismos pasos en los mismos momentos.
+
 ## Permisos {#permissions}
 
 Leer las geocercas y su historial requiere `device:read`, y eliminar una requiere `device:write` — las mismas autoridades que gobiernan el resto del registro de dispositivos.

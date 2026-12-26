@@ -267,6 +267,28 @@ The rule's actions run once for each passage. An alarm it raises is lowered agai
 
 Publishing a new version of the profile drops the results that are still waiting for late positions, as it does for every rule type: a passage in the last few seconds before you publish may not be recorded.
 
+### Lap times {#lap-times}
+
+Every passage a published rule finds is recorded once, however many rules watch the gate, and kept for 90 days. The gate's **Crossings** tab in the console lists them, newest first, with the time since the same device last passed the same way: on a start gate, the lap time. `gateCrossings` on event-processing returns the same list and requires `location:read`:
+
+```graphql
+query Laps {
+  gateCrossings(
+    gateToken: "start"
+    startTime: "2027-05-01T14:00:00Z"
+    endTime: "2027-05-01T14:05:00Z"
+    pageSize: 100
+  ) {
+    crossings { deviceToken crossedAt direction speed }
+    hasMore
+    endCursor
+  }
+}
+```
+
+- The time is worked out from the two positions around the gate, as if the device flew straight and at constant speed between them. **It is for demonstration, not certified timing.** In our race simulator, with ten positions a second at about 34 m/s, every passage was within a millisecond of the simulator's own. A real receiver adds its position error on top.
+- A passage appears a few seconds after it happened, usually within 15. The engine waits first for positions that arrive late, so the answer is final: a restart of the engine, or positions sent twice or out of order within that wait, give the same passages at the same times.
+
 ## Permissions {#permissions}
 
 Reading geofences and their history requires `device:read`, and deleting one requires `device:write` — the same authorities that govern the rest of the device registry.
