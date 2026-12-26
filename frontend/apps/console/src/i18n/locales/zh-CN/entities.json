@@ -313,6 +313,7 @@
   "maintenanceWindowHintStart": "请使用 24 小时制时间，例如 02:00。",
   "maintenanceWindowHintDuration": "请使用 1 到 {{max}} 之间的整数分钟数。",
   "maintenanceWindowHintTooFew": "窗口至少需要一个时段。",
+  "maintenanceWindowHintDuplicate": "另一个时段的日期、开始时间和时长与此相同。",
   "maintenanceWindowHintTooMany": "窗口最多可以有 {{max}} 个时段。",
   "maintenanceWindowUnreadableSlots": "此窗口的时间表采用了本编辑器无法读取的形式。它被完整保存，仍会生效，只是无法在此编辑。",
   "maintenanceWindowOpeningTitle": "此刻，据服务器所示",
