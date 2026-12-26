@@ -31,6 +31,7 @@ type ProposeBulkChangeInput struct {
 	RequestID         string         `json:"requestId"`
 	Rationale         *string        `json:"rationale,omitempty"`
 	DryRun            *bool          `json:"dryRun,omitempty"`
+	ExpectedDigest    *string        `json:"expectedDigest,omitempty"`
 }
 
 type BulkChangePlanRefusal struct {
@@ -55,6 +56,7 @@ type BulkChangeProposalOutcome struct {
 	TargetCount       int             `json:"targetCount"`
 	Plan              *BulkChangePlan `json:"plan,omitempty"`
 	Proposal          *Proposal       `json:"proposal,omitempty"`
+	Submit            *ProposalSubmit `json:"submit,omitempty"`
 }
 
 // ProposedBulkChange is what the platform stored for a bulk-change proposal. Its name and the
@@ -122,6 +124,9 @@ func (t *Tools) ProposeBulkChange(ctx context.Context, req *mcp.CallToolRequest,
 	if in.DryRun != nil {
 		input["dryRun"] = *in.DryRun
 	}
+	if in.ExpectedDigest != nil {
+		input["expectedDigest"] = *in.ExpectedDigest
+	}
 	var resp struct {
 		Outcome *struct {
 			BulkChangeProposalOutcome
@@ -130,13 +135,14 @@ func (t *Tools) ProposeBulkChange(ctx context.Context, req *mcp.CallToolRequest,
 	}
 	if err = t.gql.Query(ctx, proposeBulkChangeMutation, token, map[string]any{"input": input}, &resp); err != nil {
 		recordProposalError(ctx, err)
-		return nil, out, err
+		return nil, out, olderProposalService(err)
 	}
 	if resp.Outcome == nil || !completeOutcome(resp.Outcome.Status, resp.Outcome.Verdict, resp.Outcome.Stored) {
 		return nil, out, invalidProposalInput("bulk change proposal response is unavailable or incomplete")
 	}
 	recordProposalDecision(ctx, resp.Outcome.Stored, resp.Outcome.Verdict, resp.Outcome.Reasons)
 	out = resp.Outcome.BulkChangeProposalOutcome
+	out.Submit = out.submission(in)
 	if resp.Outcome.Stored != nil {
 		p := resp.Outcome.Stored.output()
 		out.Proposal = &p
@@ -165,5 +171,6 @@ func bulkChangeProposalSchema() map[string]any {
 		"requestId":         map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Caller supplied idempotency key; use the same key for retries."},
 		"rationale":         map[string]any{"type": "string", "maxLength": 2048, "description": "Why you ask, shown to the approvers as untrusted text."},
 		"dryRun":            map[string]any{"type": "boolean"},
+		"expectedDigest":    map[string]any{"type": "string", "maxLength": 128, "description": "Optional digest of the dry run that was checked. When the change is no longer the same, the call is refused and nothing is stored."},
 	})
 }

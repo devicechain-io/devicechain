@@ -84,8 +84,8 @@ func TestDataPlaneExposesNothingButTheTenantCall(t *testing.T) {
 
 	assert.Equal(t, []string{"aiInferenceInfo"}, fieldNames(t, schema, "queryType"),
 		"the tenant data plane must expose only the service identity — provider administration belongs on /admin/graphql (ADR-065)")
-	assert.Equal(t, []string{"inferRuleCandidate"}, fieldNames(t, schema, "mutationType"),
-		"the tenant data plane must expose only the inference call — provider administration belongs on /admin/graphql (ADR-065)")
+	assert.Equal(t, []string{"inferRuleCandidate", "inferSolutionCandidate"}, fieldNames(t, schema, "mutationType"),
+		"the tenant data plane must expose only the inference calls — provider administration belongs on /admin/graphql (ADR-065)")
 }
 
 // TestAdminPlaneCarriesTheWholeProviderSurface is the mirror: everything the data
