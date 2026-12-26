@@ -29,6 +29,12 @@ describe('device status view', () => {
     expect(badge(await open(status({ state: undefined })))).toBe('Never reported');
   });
 
+  it.each([[1, '1 second'], [60, '1 minute'], [3600, '1 hour'], [86400, '1 day'], [90, '90 seconds'], [7200, '2 hours']])(
+    'says a timeout of %i seconds as "within %s"', async (inactivityTimeout, words) => {
+      const view = await open(status({ state: { ...state(false, 'INFERRED'), lastActivityTime: '2020-01-01T00:00:00Z', inactivityTimeout } }));
+      expect(view.text()).toContain(`no data arrived within ${words}.`);
+    });
+
   it('judges an inferred state by the times it shows, not by a flag that can lag', async () => {
     const stale = await open(status({ state: { ...state(true, 'INFERRED'), lastActivityTime: EARLIER } }));
     expect(badge(stale)).toBe('Not reporting');
