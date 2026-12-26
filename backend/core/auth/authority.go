@@ -128,6 +128,9 @@ const (
 	ReportToken Authority = "report:token"
 	// OTAFleetHandoff authorizes the fleet receipt operations and exact-attempt reads.
 	OTAFleetHandoff Authority = "ota:fleet-handoff"
+	// CommandFleetHandoff is reserved for device-management's bulk command changes: handing one
+	// approved line to command-delivery and reading what became of it.
+	CommandFleetHandoff Authority = "command:fleet-handoff"
 
 	// Tenant control plane (user-management admin API, ADR-033).
 	TenantRead  Authority = "tenant:read"
@@ -662,7 +665,7 @@ func ValidAuthority(s string) bool {
 
 // reservedServiceAuthorities are known only to service tokens: no role grants them, and the
 // mint ceiling limits which caller may name each one.
-var reservedServiceAuthorities = []Authority{MemberVerify, ShareLinkRead, IdentitySessionStanding, CommandReconcile, OTAEligibilityRead, OTAFleetHandoff, ReportToken}
+var reservedServiceAuthorities = []Authority{MemberVerify, ShareLinkRead, IdentitySessionStanding, CommandReconcile, OTAEligibilityRead, OTAFleetHandoff, ReportToken, CommandFleetHandoff}
 
 // ReservedServiceAuthorities returns the authorities reserved to service tokens.
 func ReservedServiceAuthorities() []string {

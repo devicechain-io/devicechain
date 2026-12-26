@@ -323,7 +323,7 @@ func (c *Client) QueryWithServiceToken(ctx context.Context, baseURL, tenant, que
 // query is the call itself, with the scoped-caller decision already made by the caller.
 func (c *Client) query(ctx context.Context, baseURL, tenant, query string, variables map[string]any, out any, token string) (err error) {
 	defer observeQuery(time.Now(), &err)
-	if auth.IsBoundServiceCaller(c.subject) && c.subject != auth.FleetOTACaller && c.subject != auth.BoardReportCaller {
+	if auth.IsBoundServiceCaller(c.subject) && !auth.IsFleetPeer(c.subject) && c.subject != auth.BoardReportCaller {
 		return fmt.Errorf("%w: %s", ErrNoTenantPlane, c.subject)
 	}
 	if strings.TrimSpace(tenant) == "" {

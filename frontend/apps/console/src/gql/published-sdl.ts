@@ -23,7 +23,7 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
     plane: 'identity',
   },
   'command-delivery': {
-    path: 'published-sdl/command-delivery.graphql?v=6b16d9b5bb2d',
+    path: 'published-sdl/command-delivery.graphql?v=f0afe0a652a5',
     plane: 'tenant',
   },
   'dashboard-management': {
