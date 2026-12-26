@@ -151,6 +151,33 @@ func TestARejectionIsReadAsOne(t *testing.T) {
 	require.Nil(t, i.Intersects, "a null intersects stays nil, never false")
 }
 
+// The digest of large values is one more document, and an answer that says there are some without
+// it is no answer.
+func TestTheOversizeDigestIsAskedApart(t *testing.T) {
+	const head = `{"rejected":false,"resolvedVersion":3,"memberCount":5,"digest":"sha256:0","declarations":[],"presentCount":2,"oversizeCount":`
+	for rest, want := range map[string]string{
+		`2,"oversizeDigest":"sha256:1"}`: "sha256:1",
+		`0,"oversizeDigest":null}`:       "",
+		`2,"oversizeDigest":null}`:       "malformed",
+	} {
+		dm := seamtest.NewDeviceManagement(t, byField(seamtest.Data("configurationKeyStateDigest", head+rest), seamtest.Intersects(false)))
+		got, err := newClient(t, dm).DigestOversize(tenantCtx(t), self, "dim", 700)
+		require.Equal(t, seamclient.Documents()[7].Text, dm.Requests()[0].Query)
+		require.EqualValues(t, 700, dm.Requests()[0].Variables["observationBound"], "the bound of the first read")
+		if want == "malformed" {
+			require.Error(t, err, rest)
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, "sha256:0", *got.Digest)
+		if want == "" {
+			require.Nil(t, got.OversizeDigest)
+			continue
+		}
+		require.Equal(t, want, *got.OversizeDigest)
+	}
+}
+
 // An answer missing what the schema says is never null is no answer: a count read as zero, or
 // a rejection read as false, would be a plausible value.
 func TestAMissingFieldIsNoAnswer(t *testing.T) {
