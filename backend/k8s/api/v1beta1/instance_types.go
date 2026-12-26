@@ -22,6 +22,12 @@ const (
 	// AnnotationLastAppliedAt records when it did.
 	AnnotationLastAppliedAt = "core.devicechain.io/last-applied-at"
 
+	// AnnotationLastOperation is the UID of the InstanceOperation a runner's upgrade or area
+	// change last began for. It is written in the same update that moves the declaration, so a
+	// runner that finds a request without a verdict can tell whether its run ever changed
+	// anything here. A run an operator starts by hand leaves it alone.
+	AnnotationLastOperation = "core.devicechain.io/last-operation"
+
 	// AnnotationPhase records what the last dcctl run was TRYING to do:
 	// Bootstrapping, Upgrading, Ready, Failed or Destroying.
 	//

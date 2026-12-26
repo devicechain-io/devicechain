@@ -1391,10 +1391,9 @@ func wireGeoFenceCapsResolver(peers *svcclient.Peers) {
 }
 
 // wireCalculatedMetricsCeilingResolver injects the per-tenant calculated-metrics ceiling
-// (ADR-082, packaged per ADR-065): the tenant's tier setting, else the platform default of
-// zero. Left nil — every tenant at zero, so no profile publishes a calculated metric — when
-// the service secret or the user-management coordinate is unset, for the reasons
-// wireGeoFenceCapsResolver gives. It reads tenantGovernance, so tenant:read.
+// (ADR-082, packaged per ADR-065): the tenant's tier setting, else the platform default.
+// Left nil — every tenant at the platform default — when the service secret or the
+// user-management coordinate is unset, for the reasons wireGeoFenceCapsResolver gives. It reads tenantGovernance, so tenant:read.
 func wireCalculatedMetricsCeilingResolver(peers *svcclient.Peers) {
 	seam, err := peers.UserManagement(auth.TenantRead)
 	if err != nil {

@@ -177,7 +177,7 @@ El almacén de eventos crece con el tráfico; dimensiona su volumen según estas
   que se aplica a un perfil añade una fila de medición por lectura, no otro evento completo.
   Mide los bytes incrementales por fila de medición para tus datos y añade ese coste por separado;
   la cifra de 756 B no determina ese incremento. El techo del nivel `calculatedMetricsPerProfile`
-  es 0 (desactivado) por defecto y como máximo 32; el coste real depende de las fórmulas usadas.
+  es 8 por defecto y como máximo 32 (0 las desactiva); el coste real depende de las fórmulas usadas.
 - **Retención.** `lifecycle.retentionDays` es 0 por defecto y conserva los datos para siempre.
   Fija una ventana de retención para un funcionamiento indefinido y cuenta por separado el
   historial comprimido y la ventana sin comprimir dentro de ese período.

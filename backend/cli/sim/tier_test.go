@@ -132,7 +132,7 @@ func TestEnsureTierRaisesOnlyWhatIsBelowItsFloor(t *testing.T) {
 
 // 🔴 A KEY THE TIER OMITS IS INHERITED, AND DCCTL CANNOT SEE THE VALUE. Writing the floor could
 // LOWER the limit for every tenant on the tier; leaving it could leave it BELOW the floor (a missing
-// calculatedMetricsPerProfile inherits 0). So the tier is refused, naming the key, and nothing is
+// key inherits a default dcctl does not know). So the tier is refused, naming the key, and nothing is
 // written. A key that is null counts as unstated.
 //
 // Negative control: with the earlier rule (an unstated key is skipped silently) err is nil for every
