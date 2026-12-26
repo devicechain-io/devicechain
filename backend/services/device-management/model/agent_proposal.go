@@ -10,7 +10,7 @@ import (
 )
 
 // AgentProposal is one action an AI agent asked for in this area: the ledger row (agentic
-// actions). In this release the actions are alarm acknowledge and clear.
+// actions). The actions are alarm acknowledge and clear, and a bulk change.
 //
 // 🔴 IT DECLARES NO SCOPE RULE, ON PURPOSE. A model that does not implement rdb.ScopedModel is
 // refused to every scoped caller, so a member limited to part of the tenant (or an agent acting for
