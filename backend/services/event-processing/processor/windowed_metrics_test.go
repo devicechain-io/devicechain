@@ -363,6 +363,21 @@ func TestWhatPassesInTimeIsNotARefusal(t *testing.T) {
 	assert.Len(t, r.resolved.events(t), 1)
 }
 
+// countingReader tells when message number at is asked for. The pump holds one message the loop has
+// not taken, so the loop has then taken number at-1.
+type countingReader struct {
+	fakeReader
+	at    int
+	asked chan struct{}
+}
+
+func (r *countingReader) ReadMessage(ctx context.Context) (messaging.Message, error) {
+	if r.idx == r.at-1 {
+		close(r.asked)
+	}
+	return r.fakeReader.ReadMessage(ctx)
+}
+
 // Values that cannot be written stop the loop at a fixed number of them, on the live path and in a
 // replay, and none is lost.
 func TestUnwrittenValuesHaveALimit(t *testing.T) {
@@ -383,7 +398,7 @@ func TestUnwrittenValuesHaveALimit(t *testing.T) {
 	}
 	t.Run("live", func(t *testing.T) {
 		r := newWindowedRig(t, 1, nil)
-		reader := &fakeReader{}
+		reader := &countingReader{at: computedLimit + 2, asked: make(chan struct{})}
 		for _, m := range feed(r) {
 			reader.results = append(reader.results, readResult{msg: m})
 		}
@@ -396,7 +411,11 @@ func TestUnwrittenValuesHaveALimit(t *testing.T) {
 		go r.rp.run()
 		stop := func() { r.rp.pcancel(); r.rp.readerWG.Wait() }
 		waitFor(t, "the first write", func() bool { tries, _ := r.resolved.count(); return tries > 0 })
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-reader.asked:
+			t.Error("the loop took a reading over the limit")
+		case <-time.After(100 * time.Millisecond):
+		}
 		stop()
 		assert.EqualValues(t, computedLimit, r.rp.engine.LastSeq(), "the loop took no more")
 		assert.Len(t, r.rp.computed, computedLimit)

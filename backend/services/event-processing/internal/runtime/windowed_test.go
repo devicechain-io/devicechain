@@ -333,21 +333,17 @@ func TestWindowsAreDroppedByDeviceAndByEntry(t *testing.T) {
 	assert.Empty(t, r.store.byTenant)
 }
 
-// A term start asks this of every device held, live ones included. A scan of all for each takes
-// minutes at a partition's limit; a lookup, milliseconds.
+// A term start asks this of every device held, live ones included: a scan of all for each takes
+// minutes at a partition's limit. The entry planted here is of another type, so a scan panics on it.
 func TestDroppingADeviceDoesNotScanTheOthers(t *testing.T) {
-	const devices = 100_000
 	r := newStoreRig(t, 0)
-	for i := range devices {
-		r.store.insert(&deviceWindows{Rule: "acme/p@1/x", Device: strconv.Itoa(i), tenant: "acme"})
-	}
-	began := time.Now()
-	for i := range devices {
-		r.store.DropSeries("acme", strconv.Itoa(i), func(string, time.Time, bool) bool { return false })
-		if i%100 == 0 && time.Since(began) > 5*time.Second {
-			t.Fatalf("%d of %d devices took %s", i, devices, time.Since(began))
-		}
-	}
+	r.apply(from("a", 0, "temp", "10"))
+	r.store.order.PushFront("not a device")
+	r.store.order.PushBack("not a device")
+	live := func(string, time.Time, bool) bool { return false }
+	assert.Zero(t, r.store.DropSeries("acme", "a", live))
+	assert.Zero(t, r.store.DropSeries("acme", "b", live))
+	assert.Equal(t, 1, r.store.DropSeries("acme", "a", func(string, time.Time, bool) bool { return true }))
 }
 
 func TestABrokenWindowedEntryLeavesTheRulesRunning(t *testing.T) {
