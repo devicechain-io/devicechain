@@ -54,7 +54,7 @@ type inventoryRow struct {
 	Generation                                          int64
 	ObservedAt                                          time.Time
 	Spec, Status                                        datatypes.JSON
-	ManagementDigest                                    string
+	ManagementDigest, ApprovalID                        string
 }
 
 const inventorySelect = `provider_instances.id, provider_instances.project_id AS project,
@@ -138,7 +138,7 @@ func (r inventoryRow) record() (InventoryRecord, error) {
 		CurrentEnrollmentUID: r.CurrentEnrollmentUID, EnrollmentVerified: r.EnrollmentVerified,
 		Connected: r.Connected, Adopted: r.Adopted, PendingLaunch: r.PendingLaunch, Deleting: r.Deleting,
 		Generation: r.Generation, ObservedAt: r.ObservedAt,
-		managementDigest: r.ManagementDigest,
+		managementDigest: r.ManagementDigest, approvalID: r.ApprovalID,
 	}
 	if len(r.Spec) > 0 {
 		if err := json.Unmarshal(r.Spec, &out.Spec); err != nil {
@@ -162,11 +162,16 @@ func (s *PostgresStore) Observe(ctx context.Context, project, cluster string, st
 		return errors.New("observation start time is required")
 	}
 	uid, verified := enrollmentIdentity(enrollment)
+	executor, err := executorFacts(enrollment)
+	if err != nil {
+		return err
+	}
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Exec(`UPDATE provider_clusters
-			SET current_enrollment_uid = ?, enrollment_verified = ?, connected = ?, checked_at = ?
+			SET current_enrollment_uid = ?, enrollment_verified = ?, connected = ?, checked_at = ?,
+				executor = ?::jsonb
 			WHERE project_id = ? AND id = ? AND (checked_at IS NULL OR checked_at < ?)`,
-			uid, verified, instances != nil, startedAt, project, cluster, startedAt)
+			uid, verified, instances != nil, startedAt, executor, project, cluster, startedAt)
 		if result.Error != nil {
 			return result.Error
 		}
@@ -191,8 +196,21 @@ func (s *PostgresStore) Observe(ctx context.Context, project, cluster string, st
 				return err
 			}
 		}
-		return nil
+		return s.storeManagedInstances(tx, project, cluster, uid, enrollment.Spec.ManagedInstances)
 	})
+}
+
+// executorFacts is the enrollment as preflight reads it, in a process with no cluster credential.
+func executorFacts(e *dcv1beta1.ExecutorEnrollment) (*string, error) {
+	if e == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(dcv1beta1.ExecutorEnrollment{
+		ObjectMeta: metav1.ObjectMeta{Name: e.Name, UID: e.UID, Generation: e.Generation, DeletionTimestamp: e.DeletionTimestamp},
+		Spec:       e.Spec, Status: e.Status,
+	})
+	facts := string(raw)
+	return &facts, err
 }
 
 func enrollmentIdentity(e *dcv1beta1.ExecutorEnrollment) (string, bool) {

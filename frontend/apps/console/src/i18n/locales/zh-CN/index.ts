@@ -40,6 +40,7 @@ import nav from './nav.json';
 import provisioning from './provisioning.json';
 import roles from './roles.json';
 import security from './security.json';
+import solutionSetup from './solutionSetup.json';
 import tenants from './tenants.json';
 import theme from './theme.json';
 import tiers from './tiers.json';
@@ -87,6 +88,7 @@ export default {
   provisioning,
   roles,
   security,
+  solutionSetup,
   tenants,
   theme,
   tiers,
