@@ -216,16 +216,18 @@ func (o *ProposalOutcome) status() string {
 	return o.Status
 }
 
-// kindWrite is the raw write an approver of each kind must hold.
-var kindWrite = map[actiongate.Kind]auth.Authority{
-	actiongate.KindAlarmAck:   auth.AlarmWrite,
-	actiongate.KindAlarmClear: auth.AlarmWrite,
+// proposalRights are what a person needs to read and to decide a proposal of each kind this area
+// holds. The first write is also the structural check made before the proposal is read.
+type proposalRights struct {
+	Read    auth.Authority
+	Write   []auth.Authority
+	Propose auth.Authority
 }
 
-// ProposalWriteAuthority is the raw write an approver of a proposal of kind must hold.
-func ProposalWriteAuthority(kind string) (auth.Authority, bool) {
-	w, ok := kindWrite[actiongate.Kind(kind)]
-	return w, ok
+// ProposalRights is this area's vocabulary; command proposals belong to command-delivery.
+var ProposalRights = map[actiongate.Kind]proposalRights{
+	actiongate.KindAlarmAck:   {auth.AlarmRead, []auth.Authority{auth.AlarmWrite}, auth.AlarmPropose},
+	actiongate.KindAlarmClear: {auth.AlarmRead, []auth.Authority{auth.AlarmWrite}, auth.AlarmPropose},
 }
 
 // AgentProposalByToken reads one proposal of the tenant. viewer, when non-nil, restricts it to
@@ -250,7 +252,7 @@ type AgentProposalSearchResults struct {
 // agent's own proposals.
 func (api *Api) AgentProposals(ctx context.Context, criteria AgentProposalSearchCriteria, viewer *actiongate.Proposer) (*AgentProposalSearchResults, error) {
 	if criteria.Kind != nil {
-		if _, ok := ProposalWriteAuthority(*criteria.Kind); !ok {
+		if _, ok := ProposalRights[actiongate.Kind(*criteria.Kind)]; !ok {
 			return nil, fmt.Errorf("unknown proposal kind %q", *criteria.Kind)
 		}
 	}
