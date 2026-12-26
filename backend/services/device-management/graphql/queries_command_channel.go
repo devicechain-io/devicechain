@@ -68,3 +68,37 @@ func (r *SchemaResolver) CommandPullDevices(ctx context.Context, args struct {
 	}
 	return r.GetApi(ctx).PullDevices(ctx, args.DeviceTokens)
 }
+
+// CommandGatewayResolver exposes one device's gateway.
+type CommandGatewayResolver struct{ M model.CommandGateway }
+
+func (r *CommandGatewayResolver) DeviceToken() string  { return r.M.DeviceToken }
+func (r *CommandGatewayResolver) GatewayToken() string { return r.M.GatewayToken }
+func (r *CommandGatewayResolver) DeviceId() string {
+	return strconv.FormatUint(uint64(r.M.DeviceID), 10)
+}
+func (r *CommandGatewayResolver) StoreId() *string {
+	if r.M.StoreID == "" {
+		return nil
+	}
+	return &r.M.StoreID
+}
+func (r *CommandGatewayResolver) Enabled() bool { return r.M.Enabled }
+
+// CommandGateways names the gateway of each given device that is behind one.
+func (r *SchemaResolver) CommandGateways(ctx context.Context, args struct {
+	DeviceTokens []string
+}) ([]*CommandGatewayResolver, error) {
+	if err := auth.Authorize(ctx, auth.DeviceRead); err != nil {
+		return nil, err
+	}
+	found, err := r.GetApi(ctx).CommandGateways(ctx, args.DeviceTokens)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*CommandGatewayResolver, len(found))
+	for i := range found {
+		out[i] = &CommandGatewayResolver{M: found[i]}
+	}
+	return out, nil
+}
