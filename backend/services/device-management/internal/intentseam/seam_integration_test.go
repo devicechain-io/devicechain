@@ -552,18 +552,28 @@ func TestOversizeValuesAreReportedByLengthNotHashed(t *testing.T) {
 	// The oversize digest is what tells the two apart, and it covers the oversize values alone.
 	oversize := func(key string) string {
 		t.Helper()
-		out, err := api.IntentSeam.OversizeDigest(f.ctx, api.RDB.DB(f.ctx), model.IntentSeamTarget{GroupToken: "g", Version: v}, key, 3)
+		out, err := api.IntentSeam.DigestOversize(f.ctx, api.RDB.DB(f.ctx), model.IntentSeamTarget{GroupToken: "g", Version: v}, key, 3)
 		f.must(err, "oversize digest")
-		return out
+		if out.Digest != f.digest("g", v, key).Digest {
+			t.Fatalf("asking for the large values moved the digest of %s", key)
+		}
+		return out.OversizeDigest
 	}
 	was := oversize("doc")
 	if was == "" || oversize("zone") != "" {
 		t.Fatalf("oversize digests: %q for the large values, %q for a key without any", was, oversize("zone"))
 	}
 	// The group outgrew the bound of the first read: refused, never hashed whole.
-	if got, err := api.IntentSeam.OversizeDigest(f.ctx, api.RDB.DB(f.ctx), model.IntentSeamTarget{GroupToken: "g", Version: v}, "doc", 2); err == nil || got != "" {
-		t.Fatalf("three members under a bound of two: %q, %v", got, err)
+	if got, err := api.IntentSeam.DigestOversize(f.ctx, api.RDB.DB(f.ctx), model.IntentSeamTarget{GroupToken: "g", Version: v}, "doc", 2); err != nil || !got.Rejected || got.OversizeDigest != "" {
+		t.Fatalf("three members under a bound of two: %+v, %v", got, err)
 	}
+	// One of two large values shrinks: the other still has a digest, and the state digest beside it
+	// says that it is not the state read before.
+	f.attr("over-1", "doc", "STRING", "short")
+	if got, err := api.IntentSeam.DigestOversize(f.ctx, api.RDB.DB(f.ctx), model.IntentSeamTarget{GroupToken: "g", Version: v}, "doc", 3); err != nil || got.OversizeDigest == "" || got.Digest == d.Digest {
+		t.Fatalf("one large value left of two: %+v, %v", got, err)
+	}
+	f.attr("over-1", "doc", "STRING", at+"x")
 	f.attr("at", "doc", "STRING", strings.Repeat("z", intent.MaxIntentValueBytes))
 	if oversize("doc") != was {
 		t.Error("a value within the bound moved the oversize digest")

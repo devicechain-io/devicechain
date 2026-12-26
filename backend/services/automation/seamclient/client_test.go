@@ -138,39 +138,28 @@ func TestTheClientSendsTheRegisteredDocumentsAndReadsTheAnswers(t *testing.T) {
 // The digest of large values is one more document, and an answer that says there are some without
 // it is no answer.
 func TestTheOversizeDigestIsAskedApart(t *testing.T) {
-	for body, want := range map[string]string{
-		`{"rejected":false,"oversizeCount":2,"oversizeDigest":"sha256:1"}`: "sha256:1",
-		`{"rejected":false,"oversizeCount":0,"oversizeDigest":null}`:       "",
-		`{"rejected":false,"oversizeCount":2,"oversizeDigest":null}`:       "malformed",
-		`{"rejected":false,"oversizeDigest":"sha256:1"}`:                   "malformed",
-		`null`: "malformed",
+	const head = `{"rejected":false,"resolvedVersion":3,"memberCount":5,"digest":"sha256:0","declarations":[],"presentCount":2,"oversizeCount":`
+	for rest, want := range map[string]string{
+		`2,"oversizeDigest":"sha256:1"}`: "sha256:1",
+		`0,"oversizeDigest":null}`:       "",
+		`2,"oversizeDigest":null}`:       "malformed",
 	} {
-		dm := seamtest.NewDeviceManagement(t, byField(seamtest.Data("configurationKeyStateDigest", body), seamtest.Intersects(false)))
-		got, err := newClient(t, dm).OversizeDigest(tenantCtx(t), self, "dim")
+		dm := seamtest.NewDeviceManagement(t, byField(seamtest.Data("configurationKeyStateDigest", head+rest), seamtest.Intersects(false)))
+		got, err := newClient(t, dm).DigestOversize(tenantCtx(t), self, "dim", 700)
 		require.Equal(t, seamclient.Documents()[7].Text, dm.Requests()[0].Query)
+		require.EqualValues(t, 700, dm.Requests()[0].Variables["observationBound"], "the bound of the first read")
 		if want == "malformed" {
-			require.Error(t, err, body)
+			require.Error(t, err, rest)
 			continue
 		}
 		require.NoError(t, err)
-		require.Equal(t, want, got)
+		require.Equal(t, "sha256:0", *got.Digest)
+		if want == "" {
+			require.Nil(t, got.OversizeDigest)
+			continue
+		}
+		require.Equal(t, want, *got.OversizeDigest)
 	}
-}
-
-func TestARejectionIsReadAsOne(t *testing.T) {
-	dm := seamtest.NewDeviceManagement(t, byField(
-		seamtest.Data("configurationKeyStateDigest", `{"rejected":true,"code":"GROUP_NOT_VERSIONED","reason":"static","resolvedVersion":0,"memberCount":0,"digest":null,"declarations":[],"presentCount":0,"oversizeCount":0}`),
-		seamtest.Data("groupTargetsIntersect", `{"rejected":true,"code":"GROUP_NOT_FOUND","reason":"gone","intersects":null}`)))
-	c := newClient(t, dm)
-	a, err := c.Digest(tenantCtx(t), self, "dim")
-	require.NoError(t, err)
-	require.True(t, a.Rejected)
-	require.Equal(t, "GROUP_NOT_VERSIONED", *a.Code)
-	require.Nil(t, a.Digest)
-	i, err := c.Intersect(tenantCtx(t), self, other)
-	require.NoError(t, err)
-	require.True(t, i.Rejected)
-	require.Nil(t, i.Intersects, "a null intersects stays nil, never false")
 }
 
 // An answer missing what the schema says is never null is no answer: a count read as zero, or

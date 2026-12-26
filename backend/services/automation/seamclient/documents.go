@@ -52,6 +52,12 @@ const (
   configurationKeyStateDigest(target: $target, key: $key, observationBound: $observationBound) {
     rejected
     code
+    reason
+    resolvedVersion
+    memberCount
+    digest
+    declarations { declaredValueType count }
+    presentCount
     oversizeCount
     oversizeDigest
   }

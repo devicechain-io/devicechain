@@ -48,19 +48,27 @@ type storeSeam struct {
 	// state changes the digest every target answers.
 	state int
 	// large, when set, is what one member of every target holds: a value the digest reports by its
-	// length alone, and OversizeDigest reads.
+	// length alone, and DigestOversize reads.
 	large string
-	// shrunk: the large value is gone by the time OversizeDigest reads.
-	shrunk bool
+	// between, when set, runs before DigestOversize reads: what changed since Digest did.
+	between func(*storeSeam)
 }
 
-func (s *storeSeam) OversizeDigest(context.Context, Target, string) (string, error) {
+func (s *storeSeam) DigestOversize(ctx context.Context, t Target, key string, bound int64) (DigestAnswer, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.shrunk {
-		return "", s.fail
+	if s.between != nil {
+		s.between(s)
 	}
-	return "sha256:" + s.large, s.fail
+	large := "sha256:" + s.large
+	s.mu.Unlock()
+	a, err := s.Digest(ctx, t, key)
+	if a.MemberCount > bound {
+		return DigestAnswer{Rejected: true, Code: ptr("TARGET_TOO_LARGE")}, err
+	}
+	if a.OversizeCount > 0 {
+		a.OversizeDigest = &large
+	}
+	return a, err
 }
 
 func newStoreSeam() *storeSeam {

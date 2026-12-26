@@ -137,24 +137,37 @@ func agentIntents(t *testing.T, st storage) {
 	// says how long it is.
 	large := func(v string) { seam.mu.Lock(); defer seam.mu.Unlock(); seam.large = v }
 	large("aaaa")
-	// A value that was large in one read and not in the next was not observed: nothing is stored or
-	// ended, and asking again may succeed.
-	shrunk := func(v bool) { seam.mu.Lock(); defer seam.mu.Unlock(); seam.shrunk = v }
-	incomplete := func(err error) {
-		t.Helper()
-		var refusal *Error
-		require.ErrorAs(t, err, &refusal)
-		require.Equal(t, CodeDependencyUnavailable, refusal.Code)
+	// What moves between the two reads was not observed: nothing is stored or ended, and asking
+	// again may succeed. B of two large values shrinks and A stays; the last one shrinks; the group
+	// outgrows the limit of the first read.
+	between := func(f func(*storeSeam)) { seam.mu.Lock(); defer seam.mu.Unlock(); seam.between = f }
+	restore := func() {
+		seam.mu.Lock()
+		defer seam.mu.Unlock()
+		seam.between, seam.state, seam.large, seam.members = nil, 1, "aaaa", map[string]int64{}
 	}
-	shrunk(true)
-	_, err = api.ProposeIntent(ctx, askingAgent, ask("p2s", "r3s"))
-	incomplete(err)
-	shrunk(false)
-	waits := propose(ask("p2s", "r3s"))
-	shrunk(true)
-	_, err = api.ApproveAgentProposal(ctx, jane, waits.Proposal.Token, waits.Proposal.Digest)
-	incomplete(err)
-	shrunk(false)
+	for name, change := range map[string]func(*storeSeam){
+		"one of two shrinks": func(s *storeSeam) { s.state = 2 },
+		"the last shrinks":   func(s *storeSeam) { s.large = "" },
+		"the group outgrows": func(s *storeSeam) { s.members["p2s"] = 50_000 },
+	} {
+		incomplete := func(err error) {
+			t.Helper()
+			var refusal *Error
+			require.ErrorAs(t, err, &refusal, name)
+			require.Equal(t, CodeDependencyUnavailable, refusal.Code, name)
+		}
+		between(change)
+		_, err = api.ProposeIntent(ctx, askingAgent, ask("p2s", "r3s"+name))
+		incomplete(err)
+		restore()
+		waits := propose(ask("p2s", "r3s"+name))
+		require.Equal(t, actiongate.StatusPending, waits.Status, name)
+		between(change)
+		_, err = api.ApproveAgentProposal(ctx, jane, waits.Proposal.Token, waits.Proposal.Digest)
+		incomplete(err)
+		restore()
+	}
 	kept, swapped := propose(ask("p2k", "r3k")), propose(ask("p2l", "r3l"))
 	require.Equal(t, actiongate.StatusPending, swapped.Status)
 	ended, err = api.ApproveAgentProposal(ctx, jane, kept.Proposal.Token, kept.Proposal.Digest)

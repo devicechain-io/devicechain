@@ -84,6 +84,8 @@ type DigestAnswer struct {
 	Declarations    []Declaration
 	PresentCount    int64
 	OversizeCount   int64
+	// OversizeDigest is what DigestOversize adds.
+	OversizeDigest *string
 }
 
 // IntersectAnswer is groupTargetsIntersect's answer. Intersects is nil when the served field is
@@ -121,27 +123,27 @@ func digestAtBound(ctx context.Context, seam Seam, target Target, key string, bo
 }
 
 type oversizeDigester interface {
-	OversizeDigest(ctx context.Context, target Target, key string) (string, error)
+	DigestOversize(ctx context.Context, target Target, key string, bound int64) (DigestAnswer, error)
 }
 
-// oversizeDigest is the digest of the values DigestAnswer.Digest reports by length alone. Only a
-// proposal asks: its approval covers the values themselves.
-func (api *Api) oversizeDigest(ctx context.Context, s intent.Spec) (string, error) {
+// oversizeDigest is the digest of the values that state, the target's digest, reports by length
+// alone. Only a proposal asks: its approval covers the values themselves. It is read again under the
+// bound state was read with, and refused when that second answer is not about the same state.
+func (api *Api) oversizeDigest(ctx context.Context, s intent.Spec, state string, bound int64) (string, error) {
 	seam, ok := api.Seam.(oversizeDigester)
 	if !ok {
 		return "", unavailable(ctx, "the large values", ErrSeamUnserved)
 	}
-	digest, err := callSeam(ctx, api.Rulings.SeamBusyRetries, func() (string, error) {
-		return seam.OversizeDigest(ctx, Target{s.Target.GroupToken, s.Target.GroupVersion}, s.Point.ConfigKey)
+	a, err := callSeam(ctx, api.Rulings.SeamBusyRetries, func() (DigestAnswer, error) {
+		return seam.DigestOversize(ctx, Target{s.Target.GroupToken, s.Target.GroupVersion}, s.Point.ConfigKey, bound)
 	})
-	if err == nil && digest == "" {
-		// The caller was told of a large value, so an answer without one read a later state.
-		err = errors.New("the values changed while they were read")
+	if err == nil && (a.Rejected || a.Digest == nil || *a.Digest != state || a.OversizeDigest == nil) {
+		err = errors.New("the devices or their values changed while they were read")
 	}
 	if err != nil {
 		return "", unavailable(ctx, "the large values", err)
 	}
-	return digest, nil
+	return *a.OversizeDigest, nil
 }
 
 // callSeam runs one seam call, retrying it while it answers SEAM_BUSY, at most busyRetries more

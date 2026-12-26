@@ -12098,7 +12098,7 @@ type ConfigurationKeyStateDigest {
   presentCount: Int!
   """Members whose stored value is longer than 1024 bytes; such a value is reported by its length and not read."""
   oversizeCount: Int!
-  """The digest of those longer values, each read whole, in ascending device id order; null when there are none. The digest field covers only their lengths."""
+  """The digest of those longer values, each read whole, in ascending device id order; null when there are none, and when observationBound is not given. Read together with digest, which covers only their lengths."""
   oversizeDigest: String
 }
 

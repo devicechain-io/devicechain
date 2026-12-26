@@ -64,7 +64,7 @@ func OversizeSQL(tenant, key, source string) (string, []any, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	q, args := oversizeSQL(tenant, key, t, implicitDigestBound)
+	q, args := digestSQL(tenant, key, t, implicitDigestBound, true)
 	return q, args, nil
 }
 
@@ -75,7 +75,7 @@ func DigestSQLBounded(tenant, key, source string, maxMembers int) (string, []any
 	if err != nil {
 		return "", nil, err
 	}
-	q, args := digestSQL(tenant, key, t, maxMembers)
+	q, args := digestSQL(tenant, key, t, maxMembers, false)
 	return q, args, nil
 }
 

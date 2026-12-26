@@ -26,7 +26,6 @@ import (
 
 	"github.com/devicechain-io/dc-automation/model"
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 )
 
@@ -70,6 +69,7 @@ type digestWire struct {
 	Declarations    *[]declarationWire `json:"declarations"`
 	PresentCount    *int64             `json:"presentCount"`
 	OversizeCount   *int64             `json:"oversizeCount"`
+	OversizeDigest  *string            `json:"oversizeDigest"`
 }
 
 type intersectWire struct {
@@ -113,6 +113,8 @@ func (c *Client) digest(ctx context.Context, doc Document, vars map[string]any) 
 				return false, malformed(doc, "a count is missing")
 			case w.Declarations == nil:
 				return false, malformed(doc, "declarations is missing")
+			case doc.Text == oversizeDigestQuery && *w.OversizeCount > 0 && w.OversizeDigest == nil:
+				return false, malformed(doc, "oversizeDigest is missing")
 			}
 			for _, d := range *w.Declarations {
 				if d.Count == nil {
@@ -126,6 +128,7 @@ func (c *Client) digest(ctx context.Context, doc Document, vars map[string]any) 
 	a := model.DigestAnswer{
 		Rejected: *w.Rejected, Code: w.Code, Reason: w.Reason, ResolvedVersion: *w.ResolvedVersion,
 		MemberCount: *w.MemberCount, Digest: w.Digest, PresentCount: *w.PresentCount, OversizeCount: *w.OversizeCount,
+		OversizeDigest: w.OversizeDigest,
 	}
 	for _, d := range *w.Declarations {
 		a.Declarations = append(a.Declarations, model.Declaration{DeclaredValueType: d.DeclaredValueType, Count: *d.Count})
@@ -133,29 +136,9 @@ func (c *Client) digest(ctx context.Context, doc Document, vars map[string]any) 
 	return a, nil
 }
 
-// OversizeDigest asks for the digest of the values the target digest reports by length alone, ""
-// when no member holds one any more.
-func (c *Client) OversizeDigest(ctx context.Context, target model.Target, key string) (string, error) {
-	var w struct {
-		Rejected       *bool   `json:"rejected"`
-		OversizeCount  *int64  `json:"oversizeCount"`
-		OversizeDigest *string `json:"oversizeDigest"`
-	}
-	doc := oversizeDigestDocument
-	err := c.query(ctx, doc, map[string]any{"target": targetVar(target), "key": key, "observationBound": intent.MaxCompatibleDevicesPerIntent}, &w,
-		func(present bool) (bool, error) {
-			switch {
-			case !present, w.Rejected == nil, w.OversizeCount == nil:
-				return false, malformed(doc, "a field is null or absent")
-			case *w.OversizeCount > 0 && w.OversizeDigest == nil:
-				return false, malformed(doc, "oversizeDigest is missing")
-			}
-			return *w.Rejected, nil
-		})
-	if err != nil || w.OversizeDigest == nil {
-		return "", err
-	}
-	return *w.OversizeDigest, nil
+// DigestOversize is DigestBounded with the digest of the oversize values, of the same moment.
+func (c *Client) DigestOversize(ctx context.Context, target model.Target, key string, bound int64) (model.DigestAnswer, error) {
+	return c.digest(ctx, oversizeDigestDocument, map[string]any{"target": targetVar(target), "key": key, "observationBound": bound})
 }
 
 // Intersect asks groupTargetsIntersect about a and b. Intersects stays nil when the served field

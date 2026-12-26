@@ -160,7 +160,7 @@ func (api *Api) ProposeIntent(ctx context.Context, proposer actiongate.Proposer,
 			if o.OversizeCount > 0 && len(ask.Refusals) == 0 {
 				octx, cancel := WithPublishDeadline(ctx)
 				defer cancel()
-				if stored.OversizeDigest, err = api.oversizeDigest(octx, spec); err != nil {
+				if stored.OversizeDigest, err = api.oversizeDigest(octx, spec, stored.StateDigest, preview.bound); err != nil {
 					return err
 				}
 			}
@@ -328,7 +328,7 @@ func (api *Api) publishProposed(ctx context.Context, stored *ProposedIntent, pro
 		return errProposalMoved
 	}
 	if stored.OversizeDigest != "" {
-		if large, err := api.oversizeDigest(ctx, spec); err != nil {
+		if large, err := api.oversizeDigest(ctx, spec, prep.StateDigest, policy.ceiling()); err != nil {
 			return err
 		} else if large != stored.OversizeDigest {
 			return errProposalMoved
