@@ -30,6 +30,7 @@ Each **read** tool queries the area's GraphQL API under the caller's token. The 
 
 - `get_device_state` — the device's current last-known state, including whether that state was *reported by the transport* or *inferred from silence*. The difference changes what "not active" means. Reported means the device is known to be disconnected. Inferred means only that nothing has arrived recently, which is also what a healthy device on a slow reporting interval looks like.
 - `get_latest_measurements` — the most recent value per measurement.
+- `get_device_status` (Preview) — one device at a glance: its registry entry, connection state, up to 50 latest readings and up to 5 open alarms. Each part needs the same permission as its own tool. A part that could not be read is named in `unavailable` rather than shown as empty.
 - `query_measurements` — raw time-series readings over a time range.
 - `aggregate_measurements` — bucketed aggregates (min/max/avg and the like) over a range. `startTime` and `intervalSeconds` are required, `endTime` defaults to now, and a request is capped at 10,000 buckets and at 50,000 rows (buckets multiplied by the number of measurement names returned). The answer says which range it covers (`window`) and which unit each metric has now (`units`), which an earlier reading may not have used. `unitsUnavailable` means the units could not be read.
 
@@ -259,6 +260,25 @@ What to expect from them:
 - **Trust the path to the server.** The skill text comes from the server binary over TLS. A proxy or gateway in front of the server that can rewrite responses can rewrite skills too, as it could rewrite tool descriptions.
 
 Skill names, resource URIs and prompt names are [covered from v2.0](../deployment/versioning-policy.md#covered-interfaces). A skill's text may change in any release.
+
+## Views (Preview) {#views}
+
+Some assistants can show a small interactive panel in the conversation, through the [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) extension. For those, the server offers views of a tool's result:
+
+| View | Shown for | What it shows |
+| --- | --- | --- |
+| Telemetry chart | `aggregate_measurements` | One metric at a time as a line, with the band from lowest to highest reading, the unit in use now, the time range and the time zone. Intervals with no numeric reading are left open and counted. The values are also available as a table. |
+
+What to expect from them:
+
+- **The answer is the same.** A view draws the tool result the assistant already received, and adds no data to it. An assistant that shows no views gets the same result as text, as before. Claude Code and other terminal clients show the text.
+- **Nothing to turn on.** Whether a view appears is up to the assistant. Hosted assistants, such as Claude on the web, reach your instance from the internet, so they need [an endpoint that is public](#where-to-point-a-client).
+- **No new access.** A view holds no token and cannot reach your instance itself. Anything it asks for goes through the assistant as an ordinary tool call, checked like any other.
+- **Closed off.** A view is one self-contained page from the server binary. It loads no script, style, font or image from anywhere, and it declares a policy that forbids it to. Text written by a device, a person or an assistant is shown as text with a dotted underline, never as markup.
+- **English only** in this Preview.
+- **Not yet tried inside a hosted assistant.** The views are tested against the published extension, in a browser. How a particular assistant frames them can differ.
+
+Views are in the [preview tier](../deployment/versioning-policy.md#preview-interfaces): their addresses, their content and the result fields added for them may change in a minor release.
 
 ## The security model
 
