@@ -6,6 +6,7 @@
 package provider
 
 import (
+	"context"
 	"encoding/json"
 	"net/url"
 	"slices"
@@ -111,6 +112,37 @@ func TestFleetPGUpgradeLedgerCatalogChecks(t *testing.T) {
 	require.ErrorIs(t, exact(target), rdb.ErrChainNotApplied)
 	require.ErrorIs(t, exact(older), rdb.ErrChainNotApplied, "a ledger with a hole must not pass for the source either")
 	require.False(t, ExactRelease(ctx, runtime, "fleet", target, RuntimeGrants()))
+}
+
+// A v2.0 database is recognised, proves its adoption isolation, and becomes exactly this release.
+func TestFleetPGUpgradeFromV20(t *testing.T) {
+	f := newInstallFixture(t)
+	ctx := t.Context()
+	i := slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == "20270407000001" })
+	source, proceed := schema.Migrations[:i+1], func(context.Context) error { return nil }
+	require.NoError(t, f.migrateTo(t, source, RuntimeGrantsV20(), proceed))
+	f.addProject(t, "a", installKey)
+	u, err := url.Parse(f.fleet.DSN)
+	require.NoError(t, err)
+	u.User = url.UserPassword(rdb.AreaRoleName(f.Fleet.Database, "fleet"), f.Fleet.RuntimePassword)
+	exact := func(chain []*gormigrate.Migration, grants []rdb.Grant) bool {
+		runtime, err := gorm.Open(postgres.Open(u.String()), &gorm.Config{Logger: logger.Discard})
+		require.NoError(t, err)
+		db, err := runtime.DB()
+		require.NoError(t, err)
+		defer db.Close()
+		return ExactRelease(ctx, runtime, "fleet", chain, grants)
+	}
+	require.True(t, exact(source, RuntimeGrantsV20()))
+	require.False(t, exact(source, RuntimeGrants()), "v2.0 never stamped this release's grants")
+	// Activation as v2.0 ran it: with its own manifest.
+	activated := f.run(ctx, Prepared, &adoptionCheck{project: "a", key: installKey, activate: true, offline: alwaysOffline, grants: RuntimeGrantsV20()})
+	require.Empty(t, activated.Problems)
+	require.Empty(t, f.VerifyUpgradeAdoption(ctx, "a", installKey, RuntimeGrantsV20()).Problems)
+
+	require.NoError(t, f.migrate(t, proceed))
+	require.True(t, exact(schema.Migrations, RuntimeGrants()))
+	require.Empty(t, f.VerifyAdoption(ctx, "a", installKey).Problems)
 }
 
 // An upgrade proves adoption isolation against the qualified source's grant

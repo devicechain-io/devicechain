@@ -32,22 +32,17 @@ PIECES = {
 WIRING = {
     "drain, broker roster and qualification": (DM + "main.go", "Api.Replacement = "),
     "command unit check": (CD + "main.go", "Api.Replacement = "),
-    "firmware unit check": (OTA + "main.go", "PhysicalUnits = true"),
+    "firmware unit check": (OTA + "main.go", "api.PhysicalUnits = control.Enforced"),
 }
-STANDIN = "hack/testdata/unit-swap/standin.go.txt"
 SWAP = ["resume", "command exchange", "firmware exchange"]
 
 SUPPLY = {
-    "drain, broker roster and qualification": (DM + "main.go", "\townerTransport.Start(ctx, NatsManager)\n",
-        "\townerTransport.Start(ctx, NatsManager)\n\tinstallSwapRigBoundary()\n"),
-    "command unit check": (CD + "main.go", "\tApi.EnqueueValidator = verify.NewEnqueueValidator(client, url)\n",
-        "\tApi.EnqueueValidator = verify.NewEnqueueValidator(client, url)\n\tApi.Replacement = verify.NewEnqueueValidator(client, url)\n"),
-    "firmware unit check": (OTA + "main.go", "\tapi.Policy = Configuration.Policy()\n",
-        "\tapi.Policy = Configuration.Policy()\n\tapi.PhysicalUnits = true\n"),
 }
 GATE = "backend/core/unitswap/gate.go"
 PLANTS = {
     "close-commands": (CD + "model/unit_closure.go", "\t\treturn closeReplacedCommands(tx, b, \"\")\n", "\t\treturn nil\n"),
+    # Without enforcement the settle step closes them a second time.
+    "settle-commands": (CD + "model/unit_closure.go", "\t\t\tif err := closeReplacedCommands(tx, b, in.DeviceToken); err != nil {\n", "\t\t\tif err := error(nil); err != nil {\n"),
     "campaign-unit": (CD + "model/api_campaign.go", "\tif api.Replacement != nil {\n\t\topts.expected = make",
         "\tif false && api.Replacement != nil {\n\t\topts.expected = make"),
     "source-unit": (CD + "model/api.go", "\t\tif automation && (err == nil || isVerdict && unit.DeviceID != 0) {",
@@ -62,7 +57,7 @@ PLANTS = {
 }
 # A planted swap: its defects, the images they need, and the reason each named judge must give.
 CONTROLS = {
-    "P1": (["close-commands", "campaign-unit", "source-unit", "close-firmware", "repeat-close"], ["command-delivery", "update-management"],
+    "P1": (["close-commands", "settle-commands", "campaign-unit", "source-unit", "close-firmware", "repeat-close"], ["command-delivery", "update-management"],
            {"queued": "ROW_OPEN", "sent": "ROW_OPEN", "campaign": "NOT_SKIPPED", "firmware": "ROW_OPEN",
             "absence": "LATE_QUEUED", "late answer": "CREDITED", "retry": "GATE_CHANGED"}),
     "P2": (["release", "slot", "route"], ["command-delivery", "device-management"],
@@ -94,8 +89,6 @@ def patch(root, plants):
     supplied = missing(root, WIRING)
     for item in [SUPPLY[name] for name in supplied if name in SUPPLY] + [PLANTS[p] for p in plants]:
         edit(root, *item)
-    if "drain, broker roster and qualification" in supplied:
-        shutil.copyfile(ROOT / STANDIN, pathlib.Path(root, DM, "unit_swap_standin.go"))
     return supplied
 
 
@@ -690,10 +683,10 @@ class Rig:
                         f"WHERE tenant_id = '{self.tenant}' AND originator_id = {self.ids[dev]} AND alarm_key = '{key}'")
         return rows[0]["at"] if rows else None
 
-    def replace(self, dev, operation=None):
+    def replace(self, dev, operation=None, confirm=True):
         """The mutation outlives an ingress timeout, so its rows are what the rig reads, not its answer."""
         r = {"deviceToken": dev, "credentialType": "MQTT_BASIC", "credentialId": dev + "-b", "credentialValue": self.password[dev, "b"], "credentialToken": dev + "-b"}
-        if "two guarantee levels" not in missing(ROOT, PIECES):
+        if confirm and "two guarantee levels" not in missing(ROOT, PIECES):
             r["confirmation"] = {"reason": "unit swap rig"}  # this tenant does not enforce claims
         if operation:
             return self.gql("device-management", "mutation($o:String!,$r:DeviceReplaceRequest!){resumeDeviceReplacement(operation:$o,request:$r){__typename}}", errors=True, o=operation, r=r)
@@ -761,7 +754,7 @@ class Rig:
             op = self.operation(dev)
             if op["generation"] is None and not any("error" not in b for b in tries):
                 if tries and tries[-1]["error"]:
-                    print(f"      not yet: {tries[-1]['error'][:160]}")
+                    print(f"      not yet: {tries[-1]['error']}")
                 tries.append(self.in_background(dev, op["operation"]))
             return op["generation"]
         tries = []
@@ -808,19 +801,9 @@ class Rig:
         dm = "device-management"
         self.gql(dm, "mutation($r:DeviceTypeCreateRequest){createDeviceType(request:$r){token}}", r={"token": "pull", "name": "Pull", "profileToken": "swap", "commandChannel": "HTTP_PULL"})
         self.device("swap-pull", "pull")
-        ev["route_error"] = self.replace("swap-pull")
+        ev["route_error"] = self.replace("swap-pull", confirm=False)  # the refusal names what a confirmation covers
         self.ids = {"swap-pull": self.sql(dm, f"SELECT id FROM devices WHERE tenant_id = '{self.tenant}' AND token = 'swap-pull'")[0]["id"]}
         ev["route_gates"] = len(self.gates("swap-pull"))
-
-    def roster(self):
-        """The broker roster the stand-in is told, read from the cluster."""
-        ss, ordinals = self.k_json("get", "statefulset", "dc-nats"), []
-        for i in range(ss["spec"]["replicas"]):
-            p = self.k_json("get", "pod", f"dc-nats-{i}")
-            c = [c for c in p["status"]["containerStatuses"] if c["name"] == "nats"][0]
-            ordinals.append({"PodUID": p["metadata"]["uid"], "ContainerID": c["containerID"], "ServerID": "", "ContainerStartedAt": c["state"]["running"]["startedAt"]})
-        print(json.dumps({"StatefulSetUID": ss["metadata"]["uid"], "Generation": ss["metadata"]["generation"],
-                          "Revision": ss["status"]["updateRevision"], "Ordinals": ordinals}))
 
 
 def live(name, commit):
@@ -910,8 +893,6 @@ def main(args):
             catalogue(refs, registry, tag, names)
         case ["forget"]:
             forget(os.environ["RIG_CONTEXT"])
-        case ["roster"]:
-            Rig().roster()
         case ["live", name, commit]:
             live(name, commit)
         case ["verdict", marks, commit]:
@@ -920,7 +901,7 @@ def main(args):
             print("\n".join(lines))
             return rc
         case _:
-            raise SystemExit("usage: unit_swap.py selftest|ready|patch|images|catalogue|forget|roster|live|verdict")
+            raise SystemExit("usage: unit_swap.py selftest|ready|patch|images|catalogue|forget|live|verdict")
     return 0
 
 

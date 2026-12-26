@@ -28,6 +28,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/go-gormigrate/gormigrate/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -428,6 +429,11 @@ func TestFleetPGMigrationFence(t *testing.T) {
 
 func (f installFixture) migrate(t *testing.T, check func(context.Context) error) error {
 	t.Helper()
+	return f.migrateTo(t, schema.Migrations, RuntimeGrants(), check)
+}
+
+func (f installFixture) migrateTo(t *testing.T, chain []*gormigrate.Migration, grants []rdb.Grant, check func(context.Context) error) error {
+	t.Helper()
 	owner := f.Fleet.Database
 	require.NoError(t, f.um.Gorm.Exec("COMMENT ON DATABASE "+f.Identity.Database+" IS '"+f.Identity.Marker+"'").Error)
 	require.NoError(t, f.fleet.Gorm.Exec("COMMENT ON DATABASE "+owner+" IS '"+f.Fleet.Marker+"'").Error)
@@ -442,8 +448,8 @@ func (f installFixture) migrate(t *testing.T, check func(context.Context) error)
 		"hostname": u.Hostname(), "port": port, "username": owner, "password": f.Fleet.OwnerPassword, "sslMode": "disable"}}
 	ms.InstanceConfiguration.Persistence.Rdb = cfg
 	ms.InstanceConfiguration.ApplyDefaults()
-	manager := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), schema.Migrations, cfg, config.MicroserviceDatastoreConfiguration{})
-	manager.RuntimeGrants = RuntimeGrants()
+	manager := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), chain, cfg, config.MicroserviceDatastoreConfiguration{})
+	manager.RuntimeGrants = grants
 	manager.BeforeMigrationCommit = check
 	return manager.RunMigrate(t.Context())
 }

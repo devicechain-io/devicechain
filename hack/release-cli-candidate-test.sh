@@ -13,7 +13,7 @@ export GITHUB_REPOSITORY=fixture/repo GITHUB_REF_NAME=v2.0.0-rc.3
 export GITHUB_RUN_ATTEMPT=1
 export GITHUB_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 export BRIDGE=v1.18.10 BRIDGE_COMMIT=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-export APPROVED_BRIDGE="$BRIDGE:YWJj" DC_APPROVED_BRIDGE_RELEASE="$BRIDGE:YWJj"
+export DC_APPROVED_BRIDGE_RELEASE="$BRIDGE:YWJj"
 export DC_RELEASE_MANIFEST_DIGEST
 DC_RELEASE_MANIFEST_DIGEST="sha256:$(printf manifest | sha256sum | cut -d' ' -f1)"
 export DC_BROKER_IMAGE_DIGEST="$DC_RELEASE_MANIFEST_DIGEST" DC_AUTOMATION_IMAGE_DIGEST="$DC_RELEASE_MANIFEST_DIGEST"
@@ -22,7 +22,8 @@ export PACKAGE_ID=17 BUNDLE_ID=18 PAIR_ID=19
 export GH_TOKEN=fixture-token
 export base=dcctl_1.18.10_linux_amd64.tar.gz target=dcctl_2.0.0-rc.3_linux_amd64.tar.gz
 dist=backend/cli/dist
-mkdir -p "$dist" backend/core/config bundle published
+mkdir -p "$dist" backend/core/config bundle published hack
+echo "$DC_APPROVED_BRIDGE_RELEASE" > hack/approved-bridge-release.txt
 echo schema > backend/core/config/instance-config.schema.json
 echo header > release-header.md
 printf 'header\n\nchanges\n' > "$dist/CHANGELOG.md"
@@ -147,8 +148,10 @@ echo modified >> candidate/meta/CHANGELOG.md
 reject publish
 cp "$dist/CHANGELOG.md" candidate/meta/
 # An approval that changed after staging is refused by the consistency check...
-APPROVED_BRIDGE=v1.18.9:YWJj reject check
+echo v1.18.9:YWJj > hack/approved-bridge-release.txt
+reject check
 grep -q 'approval changed' failure
+echo "$DC_APPROVED_BRIDGE_RELEASE" > hack/approved-bridge-release.txt
 # ...and a consistent approval of a bridge that is no longer the latest published v1.18
 # patch is refused by the latest-bridge comparison, which this case alone reaches.
 DEFECT=newer reject check

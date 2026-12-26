@@ -75,15 +75,17 @@ func (c *ReplacementConfirmation) record(r *DeviceReplacement, op UnitReplacemen
 	}
 	var unnamed []string
 	for _, u := range open {
-		if c == nil || c.OpenUpdates == nil || !slices.Contains(*c.OpenUpdates, u.Ticket) {
+		if u.Live {
+			unnamed = append(unnamed, fmt.Sprintf("ticket %s in pod %s, which still exists or cannot be checked now", u.Ticket, u.PodUID))
+		} else if c == nil || c.OpenUpdates == nil || !slices.Contains(*c.OpenUpdates, u.Ticket) {
 			unnamed = append(unnamed, fmt.Sprintf("ticket %s in pod %s", u.Ticket, u.PodUID))
 		}
 	}
 	if len(unnamed) > 0 {
 		return fmt.Errorf("%w: replacement %s remains pending: firmware messages to the old device have not ended (%s). Wait, then resume this "+
-			"operation. If you cannot wait, first stop the node of each pod, then resume with a confirmation that names every ticket. Firmware meant "+
-			"for the old device may still be offered to the new one, without a time limit while that pod's process could be running",
-			unitswap.ErrBlocked, op.Operation, strings.Join(unnamed, ", "))
+			"operation. If you cannot wait, first stop the node of each pod and delete the pod, then resume with a confirmation that names every "+
+			"ticket. A ticket whose pod still exists is not accepted. Firmware meant for the old device may still be offered to the new one, "+
+			"without a time limit while that pod's process could be running", unitswap.ErrBlocked, op.Operation, strings.Join(unnamed, ", "))
 	}
 	if op.activation != (control.PolicyStamp{}) && len(open) == 0 {
 		r.Guarantee = rdb.NullStrOf(new(string(ReplacementFull)))
@@ -101,6 +103,7 @@ func (c *ReplacementConfirmation) record(r *DeviceReplacement, op UnitReplacemen
 type unitOwners interface {
 	Exchange(context.Context, string, unitswap.Binding, uint) (unitswap.Receipt, error)
 	Settle(ctx context.Context, owner string, b unitswap.Binding, device string, active control.PolicyStamp) (unitswap.Settled, error)
+	StillLive(context.Context, []unitswap.OpenUpdate) []unitswap.OpenUpdate
 }
 
 var _ unitOwners = (*unitclient.Client)(nil)
@@ -188,7 +191,7 @@ func (r ClaimsReplacement) Drain(ctx context.Context, b unitswap.Binding, device
 			return nil, fmt.Errorf("replacement %s remains pending: %w", b.Operation, err)
 		}
 		if commands.Open == 0 && (updates.Open == 0 || try == settleTries) {
-			return updates.Updates, nil
+			return r.StillLive(ctx, updates.Updates), nil
 		}
 		if try == settleTries {
 			return nil, fmt.Errorf("%w: replacement %s remains pending: %d command sends to the old device have not ended (command-delivery pod UIDs: %s). "+
