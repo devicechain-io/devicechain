@@ -810,6 +810,20 @@ Termina primero la actualización de la plataforma: todas las réplicas de `even
 
 Los comandos a dispositivos tras una pasarela aún no se enrutan, y el agente solo reenvía eventos.
 
+### Los agentes en la Consola {#agent-status}
+
+:::note Vista previa
+La página **Agentes de borde** y la consulta `edgeAgents` son una [vista previa](./versioning-policy.md) en esta versión.
+:::
+
+**Conectar → Agentes de borde** muestra cada pasarela: la versión del agente, cuándo informó por última vez, cuántos dispositivos tiene detrás, los eventos que aún guarda, los que perdió porque su almacén estaba lleno y los comandos que esperan en el equipo. Un agente que falta a tres informes seguidos aparece como **Sin contacto**. Una pasarela cuyo agente nunca informó aparece como **Sin informe**.
+
+El agente informa en cada conexión y después cada `status.intervalSeconds`, en el topic de informes de su propio dispositivo pasarela. No hay que activar nada. Los informes no se guardan mientras el enlace ascendente está caído; el siguiente lleva el estado actual.
+
+:::warning Actualiza primero la plataforma
+Una plataforma anterior a v2.1 no conoce este informe y registra cada uno como mensaje fallido. Actualiza la plataforma antes que los agentes, o define `status.disabled` hasta que lo hayas hecho.
+:::
+
 ### Actualizar el agente desde la plataforma {#agent-upgrade}
 
 :::note Vista previa
@@ -827,13 +841,13 @@ El agente recibe una versión nueva como una [actualización inalámbrica](../co
 
 1. Descarga el archivo de la versión para el equipo, compruébalo y extrae `dc-edge-agent`. La actualización es ese fichero, no el archivo comprimido.
 2. Añádelo como artefacto de firmware. El componente es `edge-agent/linux-arm64` o `edge-agent/linux-amd64`, la versión es la de la publicación sin la `v` inicial (por ejemplo `2.1.1`) y el perfil compatible es el que usan tus dispositivos pasarela. Márcalo como que requiere reinicio. Sube el fichero y [fírmalo](../guides/signing-updates.md).
-3. Abre el dispositivo pasarela y asigna el artefacto en su pestaña **Actualizaciones**. Para muchas plantas, usa un [despliegue](../concepts/over-the-air-updates.md#rollouts) sobre un grupo de pasarelas.
+3. Abre la pasarela desde **Conectar → Agentes de borde** y asigna el artefacto en su pestaña **Actualizaciones**. Para muchas plantas, usa un [despliegue](../concepts/over-the-air-updates.md#rollouts) sobre un grupo de pasarelas.
 
 Los dispositivos de la planta se desconectan unos segundos mientras el agente se reinicia. Lo que publicaron antes permanece en el almacén.
 
 | Situación | Qué ves |
 | --- | --- |
-| La versión nueva se conecta a la plataforma | La actualización termina `RUNNING`. |
+| La versión nueva se conecta a la plataforma | La actualización termina `RUNNING` y la lista de agentes muestra la versión nueva. |
 | Se detiene o no se conecta dentro de `update.confirmSeconds` | Vuelve a arrancar la versión anterior y la actualización termina `FAILED` con `ROLLED_BACK`. Ocurre lo mismo si el equipo o el agente se reinicia antes de que la versión nueva se haya conectado. |
 | El fichero está dañado o firmado con una clave que el agente no tiene | No se ejecuta. La actualización termina `FAILED` con `VERIFICATION_FAILED`, `SIGNATURE_INVALID` o `UNKNOWN_SIGNER`. |
 | La versión es la misma o más antigua | La actualización termina `FAILED` con `DOWNGRADE_REFUSED`. |
@@ -972,6 +986,8 @@ caída más larga.
 | `uplink.backoffMinSeconds` / `uplink.backoffMaxSeconds` | `1` / `60` | Cotas de la espera creciente de reconexión mientras el enlace está caído. |
 | `uplink.retireOn` | `puback` | Qué quita un evento del spool: `puback` (el broker confirmó la publicación) o `accept` (la plataforma dijo que almacena el evento de forma duradera). Consulta [retirar eventos con la aceptación de la plataforma](#retire-on-accept). |
 | `uplink.acceptTimeoutSeconds` | `120` | Con `retireOn: accept`, cuánto esperar la respuesta de la plataforma antes de ofrecer el evento de nuevo. Ponlo por encima del viaje de ida y vuelta del enlace más el tiempo de ingesta de la plataforma. |
+| `status.disabled` | `false` | Desactiva el [informe del agente sobre sí mismo](#agent-status). |
+| `status.intervalSeconds` | `60` | Cada cuánto informa el agente, de 10 a 3600. |
 | `update.enabled` | `false` | Permite que la plataforma [actualice este agente](#agent-upgrade). |
 | `update.trustedKeysFile` | ninguno | Archivo PEM con las claves públicas cuyas firmas acepta el agente. Obligatorio con `update.enabled`. |
 | `update.downloadOrigin` | ninguno | El origen `https` de la plataforma, el único del que descarga el agente. Obligatorio con `update.enabled`. |

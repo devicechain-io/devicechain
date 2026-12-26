@@ -484,6 +484,20 @@ topic write spBv1.0/plant-a/DCMD/+/+
 
 目前尚不路由发往网关后设备的命令，代理只转发事件。
 
+### 控制台中的代理 {#agent-status}
+
+:::note 预览
+**边缘代理**页面和 `edgeAgents` 查询在此版本中为[预览](./versioning-policy.md)功能。
+:::
+
+**连接 → 边缘代理**列出每个网关：代理版本、最近一次报告的时间、其后的设备数量、仍保存的事件、因存储已满而丢失的事件，以及在主机上等待的命令。连续错过三次报告的代理显示为**失去联系**。代理从未报告过的网关显示为**无报告**。
+
+代理在每次连接时报告，之后每隔 `status.intervalSeconds` 报告一次，使用其网关设备自己的报告主题。无需开启任何设置。上行断开期间不会保存报告，下一次报告携带当前状态。
+
+:::warning 先升级平台
+早于 v2.1 的平台不认识此报告，会把每一条记录为失败消息。请先升级平台再升级代理，或在此之前设置 `status.disabled`。
+:::
+
 ### 从平台升级代理 {#agent-upgrade}
 
 :::note 预览
@@ -501,13 +515,13 @@ topic write spBv1.0/plant-a/DCMD/+/+
 
 1. 下载适合该主机的发布归档，核对后解压出 `dc-edge-agent`。升级内容是这个文件，不是归档。
 2. 把它添加为固件制品。组件为 `edge-agent/linux-arm64` 或 `edge-agent/linux-amd64`，版本为发布版本去掉开头的 `v`（例如 `2.1.1`），兼容配置文件为网关设备所用的配置文件。标记为需要重启。上传文件并[签名](../guides/signing-updates.md)。
-3. 打开网关设备，在其**更新**选项卡分配该制品。现场较多时，对一组网关使用[发布](../concepts/over-the-air-updates.md#rollouts)。
+3. 从**连接 → 边缘代理**打开网关，在其**更新**选项卡分配该制品。现场较多时，对一组网关使用[发布](../concepts/over-the-air-updates.md#rollouts)。
 
 代理重启期间，现场的设备会断开几秒钟。之前发布的内容保留在存储中。
 
 | 情况 | 你会看到 |
 | --- | --- |
-| 新版本连接到平台 | 升级以 `RUNNING` 结束。 |
+| 新版本连接到平台 | 升级以 `RUNNING` 结束，代理列表显示新版本。 |
 | 新版本停止，或在 `update.confirmSeconds` 内没有连接 | 之前的版本重新启动，升级以 `FAILED` 和 `ROLLED_BACK` 结束。如果新版本连接之前主机或代理重启，结果相同。 |
 | 文件损坏，或由代理没有的密钥签名 | 不会运行。升级以 `FAILED` 结束，代码为 `VERIFICATION_FAILED`、`SIGNATURE_INVALID` 或 `UNKNOWN_SIGNER`。 |
 | 版本相同或更旧 | 升级以 `FAILED` 和 `DOWNGRADE_REFUSED` 结束。 |
@@ -590,6 +604,8 @@ topic write spBv1.0/plant-a/DCMD/+/+
 | `uplink.backoffMinSeconds` / `uplink.backoffMaxSeconds` | `1` / `60` | 链路中断期间重连退避边界。 |
 | `uplink.retireOn` | `puback` | 什么会把事件从 spool 中移除：`puback`（消息代理确认了发布）或 `accept`（平台表示已持久持有该事件）。参见[以平台的接受确认来清除事件](#retire-on-accept)。 |
 | `uplink.acceptTimeoutSeconds` | `120` | 使用 `retireOn: accept` 时，等待平台答复多久后再次提供该事件。请设为大于链路往返时间加平台摄取时间。 |
+| `status.disabled` | `false` | 关闭代理[关于自身的报告](#agent-status)。 |
+| `status.intervalSeconds` | `60` | 代理的报告间隔，10 到 3600。 |
 | `update.enabled` | `false` | 允许平台[升级此代理](#agent-upgrade)。 |
 | `update.trustedKeysFile` | 无 | 代理接受其签名的公钥的 PEM 文件。开启 `update.enabled` 时必填。 |
 | `update.downloadOrigin` | 无 | 平台的 `https` 源，代理只从这里下载。开启 `update.enabled` 时必填。 |

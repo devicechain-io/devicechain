@@ -26,6 +26,7 @@ import esTiers from './tiers.json';
 import esConnectors from './connectors.json';
 import esProvisioning from './provisioning.json';
 import esTrustAnchors from './trustAnchors.json';
+import esEdgeAgents from './edgeAgents.json';
 import esIntegrations from './integrations.json';
 import esCommandBatches from './commandBatches.json';
 import esBulkChanges from './bulkChanges.json';
@@ -73,6 +74,7 @@ const es = {
     connectors: esConnectors,
     provisioning: esProvisioning,
     trustAnchors: esTrustAnchors,
+    edgeAgents: esEdgeAgents,
     integrations: esIntegrations,
     commandBatches: esCommandBatches,
     bulkChanges: esBulkChanges,
