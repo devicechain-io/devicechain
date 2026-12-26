@@ -183,6 +183,8 @@
 # for every run at once, which a --compact instance cannot carry: see "Batches" below);
 # DC_HPRIG_PART=K/N runs only every Nth batch from the Kth on, so N clusters can share one plan
 # (the clean day is in part 1; all N parts together are one full run);
+# DC_HPRIG_EVIDENCE_DIR keeps a failed run's verify log, report and SHADOW evidence there, each only
+# after a check for credentials (see keep_evidence); unset keeps them in the state directory alone;
 # DC_HPRIG_KEEP=1 keeps the sims' tenants afterwards; DC_HPRIG_SIM_PORT is the first sim's control
 # port (the rest of a batch follow); DC_HPRIG_SINK_PORT is the loopback port-forward to the sink.
 #
@@ -208,6 +210,7 @@ version="${DC_HPRIG_VERSION:-}"
 controls="${DC_HPRIG_CONTROLS:-all}"
 batch_size="${DC_HPRIG_BATCH:-12}"
 part="${DC_HPRIG_PART:-1/1}"
+evidence_dir="${DC_HPRIG_EVIDENCE_DIR:-}"
 min_free_gb="${DC_HPRIG_MIN_FREE_GB:-60}"
 exe=""
 case "${1:-}" in up|run|all|down) exe="$(go env GOEXE 2>/dev/null || true)" ;; esac
@@ -403,6 +406,27 @@ judge() {
   return 1
 }
 
+# keep_evidence <dir> <handshake> <file...>: copy a failed run's verdict files to <dir>, which a release
+# job uploads to a public run. A file goes only if it holds neither the sim's password nor anything shaped
+# like a credential: a JWT, a bearer or basic header, a private key, or a password, secret or token field.
+# A refused file is named, never copied and never quoted. An unreadable handshake keeps nothing.
+keep_evidence() {
+  local dir="$1" hs="$2" f password
+  shift 2
+  password="$(jq -er '.simPassword | select(length > 0)' "$hs" 2>/dev/null)" ||
+    { echo "evidence: no password to check against in the handshake, so nothing was kept"; return 0; }
+  mkdir -p "$dir"
+  for f in "$@"; do
+    [[ -s "$f" ]] || continue
+    if grep -qF -f <(printf '%s\n' "$password") -- "$f" ||
+      grep -qiE 'eyJ[a-z0-9_-]{8,}\.eyJ|(bearer|basic) +[a-z0-9+/_.=-]{12,}|PRIVATE KEY|"?(sim)?(password|secret|api_?key|access_?token|refresh_?token|id_?token)"? *[:=]' -- "$f"; then
+      echo "evidence: ${f##*/} was NOT kept: it holds something shaped like a credential"
+      continue
+    fi
+    cp -- "$f" "$dir/" && echo "evidence: kept ${f##*/}"
+  done
+}
+
 # run_want <run name>: the invariant that run's control must turn red (empty for the clean day).
 run_want() {
   local r name flags want
@@ -562,6 +586,21 @@ shell_selftest() {
   if judge "" 3 "$d/gap.json" >/dev/null; then fail "gap: a clean day that stayed a gap was accepted"; fi
   if judge east-quay-hold 3 "$d/gap.json" >/dev/null; then fail "gap: a control that stayed a gap was accepted"; fi
   judge east-quay-hold 1 "$d/hold-red.json" >/dev/null || fail "gap: a plain red hold was not accepted for claim-stage-missing"
+  # Evidence for a public run: clean files are kept, and one planted credential of each shape is refused.
+  local ev="$d/evidence" secret
+  printf '{"simPassword":"planted-sim-pw"}\n' >"$d/hs.json"
+  printf 'east-quay-hold red: claim=own token dcb4-000000\n' >"$d/ok.verify.log"
+  out="$(keep_evidence "$ev" "$d/hs.json" "$d/ok.verify.log" "$d/absent.log")"
+  [[ "$out" == "evidence: kept ok.verify.log" && -s "$ev/ok.verify.log" ]] || fail "evidence: a clean log was not kept: $out"
+  for secret in 'login planted-sim-pw' 'x eyJhbGciOiJub25l.eyJzdWIiOiJ4' 'Authorization: Bearer abcdefghijklmnop' \
+    '-----BEGIN PRIVATE KEY-----' '"password": "x"' 'access_token=abc'; do
+    printf 'line\n%s\n' "$secret" >"$d/bad.report.json"
+    out="$(keep_evidence "$ev" "$d/hs.json" "$d/bad.report.json")"
+    [[ "$out" == *"was NOT kept"* && ! -e "$ev/bad.report.json" ]] || fail "evidence: a planted credential was kept"
+  done
+  out="$(keep_evidence "$d/none" "$d/absent.json" "$d/ok.verify.log")"
+  [[ "$out" == *"nothing was kept"* && ! -e "$d/none" ]] || fail "evidence: files were kept with no password to check against: $out"
+  red "evidence: a file with a planted credential, or no handshake to check against, is not kept"
   # The shape of the v2.0.0-rc.4 red: a control red on its own invariant, and the hold check beside it.
   printf '%s\n' '{"invariants":[{"name":"intent-no-effect","passed":false,"detail":"y"},{"name":"east-quay-hold","passed":false,"inconclusive":true,"detail":"evidence gap: held bulk line UNKNOWN/TIMEOUT"}]}' >"$d/no-effect-gap.json"
   gap_retry "$d/no-effect-gap.json" 1 2 || fail "gap: a gap beside a control's own red was not rerun"
@@ -1417,6 +1456,10 @@ run_batch() {
     else
       printf '    FAIL %s: %s (see %s)\n' "$sname" "$why" "$state_dir/$sname.verify.log" >&2
       bad=1
+      if [[ -n "$evidence_dir" ]]; then
+        while IFS= read -r why; do note "$why"; done < <(keep_evidence "$evidence_dir" "$hsp" \
+          "$state_dir/$sname.verify.log" "$state_dir/$sname.report.json" "$state_dir/$sname.shadow.json")
+      fi
       stale="$(callout_log_stale "$auth_log" "$(date +%s)" "${DC_HPRIG_CALLOUT_STALE:-300}")"
       [[ -z "$stale" ]] || printf '    NOTE %s\n' "$stale" >&2
     fi
