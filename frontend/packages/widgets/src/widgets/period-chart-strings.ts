@@ -18,7 +18,7 @@ const STRINGS = {
     noReading: 'No reading', values: 'Bucket values', bucket: 'Bucket',
     levels: { normal: 'Normal', warning: 'Warning', minor: 'Minor', major: 'Major', critical: 'Critical' },
     oneDevice: 'Choose one device and group by measurement to use bars, area or period comparison.',
-    historyOnly: 'Alarm markers, command markers, the time brush and exact readings are unavailable in this chart mode.',
+    historyOnly: 'Alarm, command and note markers, the time brush and exact readings are unavailable in this chart mode.',
   },
   es: {
     current: 'Período actual', earlier: 'Período anterior',
@@ -34,7 +34,7 @@ const STRINGS = {
     noReading: 'Sin lectura', values: 'Valores por intervalo', bucket: 'Intervalo',
     levels: { normal: 'Normal', warning: 'Advertencia', minor: 'Menor', major: 'Mayor', critical: 'Crítica' },
     oneDevice: 'Elija un dispositivo y agrupe por medición para usar barras, áreas o la comparación de períodos.',
-    historyOnly: 'Los marcadores de alarmas y comandos, la selección en el gráfico y las lecturas exactas no están disponibles en este modo.',
+    historyOnly: 'Los marcadores de alarmas, comandos y notas, la selección en el gráfico y las lecturas exactas no están disponibles en este modo.',
   },
   zh: {
     current: '当前时段', earlier: '较早时段',
@@ -50,7 +50,7 @@ const STRINGS = {
     noReading: '无读数', values: '时间桶数值', bucket: '时间桶',
     levels: { normal: '正常', warning: '警告', minor: '次要', major: '严重', critical: '危急' },
     oneDevice: '请选择一台设备并按测量项分组，以使用柱形图、面积图或时段对比。',
-    historyOnly: '此图表模式不支持告警标记、命令标记、图内时间范围选择或精确读数。',
+    historyOnly: '此图表模式不支持告警、命令和备注标记、图内时间范围选择或精确读数。',
   },
   de: {
     current: 'Aktueller Zeitraum', earlier: 'Früherer Zeitraum',
@@ -66,7 +66,7 @@ const STRINGS = {
     noReading: 'Kein Messwert', values: 'Intervallwerte', bucket: 'Intervall',
     levels: { normal: 'Normal', warning: 'Warnung', minor: 'Gering', major: 'Schwer', critical: 'Kritisch' },
     oneDevice: 'Wählen Sie ein Gerät und gruppieren Sie nach Messgröße, um Balken, Flächen oder Zeitraumvergleiche zu verwenden.',
-    historyOnly: 'Alarm- und Befehlsmarkierungen, die Zeitauswahl im Diagramm und exakte Messwerte sind in diesem Modus nicht verfügbar.',
+    historyOnly: 'Alarm-, Befehls- und Notizmarkierungen, die Zeitauswahl im Diagramm und exakte Messwerte sind in diesem Modus nicht verfügbar.',
   },
 };
 

@@ -377,6 +377,8 @@
   "widgetHintTimeBrush": "Selecciona un intervalo fijo del panel desde un gráfico de un solo dispositivo que siga el intervalo del panel.",
   "widgetTypeEventLog": "Registro de eventos",
   "widgetHintMarkCommands": "Dibuja una línea donde se envió cada comando a este dispositivo, con el nombre del comando y su resultado.",
+  "widgetLabelMarkNotes": "Marcar notas",
+  "widgetHintMarkNotes": "Dibuja las notas fijadas a este panel, o a este dispositivo en el panel: una línea discontinua en un momento o una banda tenue sobre un intervalo de tiempo. Se muestran al ver el panel, no al editarlo.",
   "widgetHintChartAxisMin": "El extremo inferior del eje de valores. Déjalo vacío y el gráfico elige uno. Una lectura o un umbral por debajo sigue viéndose: el eje se amplía para incluirlo.",
   "widgetHintChartAxisMax": "El extremo superior del eje de valores, por encima de Mín. Déjalo vacío y el gráfico elige uno. Una lectura o un umbral por encima sigue viéndose: el eje se amplía para incluirlo.",
   "widgetLabelStaleAfter": "Obsoleto tras (segundos)",

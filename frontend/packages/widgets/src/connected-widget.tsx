@@ -515,7 +515,7 @@ function StreamConnectedWidget({ widget, hub, descriptor, Component, actions, in
   );
 }
 
-// The event-marker feed (alarms and commands on a chart) is its own chunk, like the feeds below: a
+// The event-marker feed (alarms, commands and notes on a chart) is its own chunk, like the feeds below: a
 // board whose charts have the markers off never downloads it.
 const EventMarkersFeed = lazyChunk<typeof import('./event-markers-feed')>(() => import('./event-markers-feed')).component<never, EventMarkersFeedProps>('default');
 

@@ -172,6 +172,7 @@ const SHARED_KEY_TYPES: Record<string, readonly WidgetType[]> = {
   markAlarms: ['timeseries-chart'],
   markAlarmsScope: ['timeseries-chart'],
   markCommands: ['timeseries-chart'],
+  markNotes: ['timeseries-chart'],
   // compare-feed.tsx: the most lines the one-line-per-device chart draws.
   maxSeries: ['timeseries-chart'],
   // compare-feed.tsx draws the same line chart with the same axis and number options.

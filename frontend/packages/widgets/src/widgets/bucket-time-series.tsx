@@ -84,7 +84,7 @@ function DevicePeriods({ widget, hub, ds }: {
   const series = grouped?.flatMap((entry) => entry.series) ?? [];
   const current = grouped?.[0];
   const canPlot = current?.period.read.status === 'ready' && series.some((s) => s.samples.length > 0);
-  const ignored = optBoolean(widget.options, 'markAlarms') || optBoolean(widget.options, 'markCommands') ||
+  const ignored = optBoolean(widget.options, 'markAlarms') || optBoolean(widget.options, 'markCommands') || optBoolean(widget.options, 'markNotes') ||
     optBoolean(widget.options, 'timeBrush') || optBoolean(widget.options, 'exactSeed');
   const value = (n: number) => `${formatValue(n, precision)}${unit ? ` ${unit}` : ''}`;
   const bucketValue = (n: number) => {

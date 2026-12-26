@@ -106,6 +106,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Why:            "CommandCreateRequest gained the optional sourceUnit and CommandCauseInput the optional triggeredAt, which only a platform service sends; the console never sets either, so an older pod is never sent them and this document is refused by the check only because the input types grew fields.",
 		OnlyInputField: "CommandCauseInput.triggeredAt CommandCreateRequest.sourceUnit",
 	},
+	"frontend/packages/dashboards/src/chart-notes.ts#DashboardChartNotes": {
+		Probe:  "frontend/packages/dashboards/src/chart-notes.ts",
+		Symbol: "NOTES_UNSERVED",
+		Why:    "An older pod refuses the whole document because it does not serve dashboardNotes. createChartNotes recognises that refusal and answers null, and the chart draws everything else and says that notes are not available until the server is updated.",
+	},
 	"frontend/packages/dashboards/src/internal/command-doc.ts#DashboardCreateCommand": {
 		Probe:          "frontend/packages/dashboards/src/internal/command-doc.ts",
 		Symbol:         "CREATE_COMMAND",
