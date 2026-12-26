@@ -20,6 +20,7 @@ import { Combobox } from '@/components/ui/combobox';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { createWindow, updateWindow, type MaintenanceWindow, type AlarmSuppressionWindowUpdateRequest } from '@/lib/api/alarm-maintenance';
 import type { AlarmSuppressionKind } from '@/gql/alarm-maintenance/graphql';
+import { isCreateAddress } from '@/lib/create-address';
 import { errMessage } from '@/routes/common';
 import { SlotEditor } from '@/routes/maintenance-windows/SlotEditor';
 import { newSlot, parseSlots, serializeSlots, slotProblems, slotsEqual, timeZoneChoices } from '@/routes/maintenance-windows/slots';
@@ -114,7 +115,7 @@ export function WindowForm({ entity, onDone }: { entity?: MaintenanceWindow; onD
       {!entity.openings.length && <p>{t('noOpenings')}</p>}
     </div> : <p className="text-sm text-muted-foreground">{t('previewAfterSave')}</p>}
     <TextField id="am-name" label={t('name')} value={name} onChange={setName} />
-    <IdField id="am-token" entityType="alarm-maintenance" value={token} onChange={setToken} seed={name} locked={!!entity} />
+    <IdField id="am-token" entityType="alarm-maintenance" value={token} onChange={setToken} seed={name} locked={!!entity} besideCreatePage />
     <TextField id="am-reason" label={t('reason')} value={reason} onChange={setReason} />
     <FormField label={t('description')} htmlFor="am-description"><Textarea id="am-description" value={description} onChange={e => setDescription(e.target.value)} /></FormField>
     <fieldset className="space-y-2"><legend className="text-sm font-medium">{t('targets')}</legend>
@@ -123,7 +124,7 @@ export function WindowForm({ entity, onDone }: { entity?: MaintenanceWindow; onD
           options={TARGET_TYPES.map(type => ({ value: type, label: t(`target${type}`) }))}
           onChange={type => setTargets(targets.map((row, i) => i === index ? { type, token: type === 'TENANT' ? undefined : '' } : row))} />
         {target.type !== 'TENANT' && <div className="min-w-48 flex-1">{canPick
-          ? <EntityPicker kind={PICKER_KIND[target.type]} ariaLabel={t('targetRecord')} value={target.token ?? ''} onChange={token => setTarget(index, token)} />
+          ? <EntityPicker kind={PICKER_KIND[target.type]} ariaLabel={t('targetRecord')} value={target.token ?? ''} onChange={token => setTarget(index, token)} typedLabel={t('targetToken')} />
           : <Input aria-label={t('targetToken')} value={target.token ?? ''} onChange={e => setTarget(index, e.target.value)} />}</div>}
         <Button variant="ghost" onClick={() => setTargets(targets.filter((_, i) => i !== index))}>{t('removeTarget')}</Button>
       </div>)}
@@ -145,7 +146,7 @@ export function WindowForm({ entity, onDone }: { entity?: MaintenanceWindow; onD
       {dateField(DATE_FIELDS.end, t('endTime'), end, setEnd)}
     </FormRow>}
     {!allowed && <Notice tone="warning" role="status">{t(needsBroad ? 'missingBroad' : 'missingAuthority')}</Notice>}
-    <div className="flex items-center gap-2"><Button loading={busy} disabled={!valid || !allowed || (!entity && !token.trim()) || (!!entity && Object.keys(changes).length === 0) || numbers.unreadable} disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null} onClick={submit}>{t(entity ? 'save' : 'create')}</Button>
+    <div className="flex items-center gap-2"><Button loading={busy} disabled={!valid || !allowed || (!entity && (!token.trim() || isCreateAddress(token))) || (!!entity && Object.keys(changes).length === 0) || numbers.unreadable} disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null} onClick={submit}>{t(entity ? 'save' : 'create')}</Button>
     {!entity && <Button variant="ghost" asChild><Link to="/alarm-maintenance">{t('common:cancel')}</Link></Button>}</div>
   </div></NumberValidityScope>;
 }

@@ -22,7 +22,7 @@ const show = () => render(<MemoryRouter><AssignedDevices type="asset" token="a" 
 it('shows the devices by name, with the ID under a name', async () => {
   getDeviceNames.mockResolvedValue([{ token: 'd-1', name: 'Pump' }, { token: 'd-2', name: null }]);
   show();
-  expect((await screen.findByRole('link', { name: 'Pump' })).getAttribute('href')).toBe('/devices/d-1');
+  expect((await screen.findByRole('link', { name: 'Pump d-1' })).getAttribute('href')).toBe('/devices/d-1');
   expect(screen.getByText('d-1')).toBeTruthy();
   expect(screen.getByRole('link', { name: 'd-2' })).toBeTruthy();
 });

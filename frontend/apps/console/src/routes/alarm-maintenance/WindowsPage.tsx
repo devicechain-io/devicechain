@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import '@/i18n/lazy/alarmMaintenance';
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
 import { hasAuthority } from '@devicechain/client';
@@ -16,7 +16,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { RecordCell } from '@/components/ui/record-cell';
 import { SegmentedControl } from '@/components/ui/segmented-control';
-import { DataTable, DataTableHead, DataTableHeaderCell, DataTableBody, DataTableRow, DataTableCell } from '@/components/ui/data-table';
+import { DataTable, DataTableHead, DataTableHeaderCell, DataTableBody, DataTableRow, DataTableCell, dataTableLinkedRow } from '@/components/ui/data-table';
 import { useQuery } from '@/lib/hooks/use-query';
 import { formatTime } from '@/lib/utils';
 import { listWindows, type MaintenanceWindow } from '@/lib/api/alarm-maintenance';
@@ -27,7 +27,6 @@ const opening = (w: MaintenanceWindow) =>
 
 export default function WindowsPage() {
   const { t } = useTranslation('alarmMaintenance');
-  const navigate = useNavigate();
   const { claims } = useAuth();
   const read = hasAuthority(claims, 'alarm:read');
   const write = hasAuthority(claims, 'alarm:write');
@@ -57,7 +56,7 @@ export default function WindowsPage() {
                 const to = `/alarm-maintenance/${encodeURIComponent(w.token)}`;
                 const time = opening(w);
                 return (
-                  <DataTableRow key={w.token} onClick={() => navigate(to)}>
+                  <DataTableRow key={w.token} {...dataTableLinkedRow}>
                     <DataTableCell><RecordCell record={w} to={to} /></DataTableCell>
                     <DataTableCell className="text-muted-foreground">
                       {time ? t('opening', { start: formatTime(time.start), end: formatTime(time.end) }) : '—'}

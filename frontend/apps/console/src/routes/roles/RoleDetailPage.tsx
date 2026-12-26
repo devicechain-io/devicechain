@@ -17,6 +17,7 @@ import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { AuthorityChecklist } from '@/components/AuthorityChecklist';
 import { useAuth } from '@/auth/AuthProvider';
+import { isCreateAddress } from '@/lib/create-address';
 import { useQuery } from '@/lib/hooks/use-query';
 import { mayWrite } from '@/lib/scope';
 import {
@@ -129,7 +130,7 @@ function RoleForm({ role, vocabulary }: { role: TenantRole | null; vocabulary: s
           <FormField label={t('common:colName')} htmlFor="tr-name">
             <Input id="tr-name" value={name} disabled={!editable} onChange={(e) => setName(e.target.value)} />
           </FormField>
-          <IdField id="tr-token" entityType="role" value={token} onChange={setToken} seed={name} locked={!!role} />
+          <IdField id="tr-token" entityType="role" value={token} onChange={setToken} seed={name} locked={!!role} besideCreatePage />
           <FormField label={t('common:colDescription')} htmlFor="tr-desc">
             <Input
               id="tr-desc"
@@ -151,7 +152,7 @@ function RoleForm({ role, vocabulary }: { role: TenantRole | null; vocabulary: s
       </SectionPanel>
       {editable && (
         <div className="flex gap-2">
-          <Button onClick={submit} loading={busy} disabled={busy || (!role && !token.trim())}>
+          <Button onClick={submit} loading={busy} disabled={busy || (!role && (!token.trim() || isCreateAddress(token)))}>
             {role ? t('common:saveChanges') : t('createRole')}
           </Button>
           {!role && (

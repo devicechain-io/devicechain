@@ -103,6 +103,7 @@ function TenantDetail() {
 
   return (
     <PageShell
+      query={query}
       title={name}
       titleAdornment={<CopyToken value={tenant.token} />}
       description={

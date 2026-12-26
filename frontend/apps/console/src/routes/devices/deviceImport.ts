@@ -63,8 +63,8 @@ export function normalizeHeader(header: string): string {
 // exported list is importable as it is. The export's "Type" column holds the type NAME, not its
 // token, and is deliberately not an alias of deviceTypeToken.
 const ALIASES: Record<ImportField, string[]> = {
-  token: ['token', 'devicetoken', 'id', 'deviceid'],
-  deviceTypeToken: ['devicetypetoken', 'typetoken', 'tokendeltipo', 'devicetypeid', 'typeid', 'iddeltipo', 'typid'],
+  token: ['token', 'devicetoken'],
+  deviceTypeToken: ['devicetypetoken', 'typetoken', 'tokendeltipo'],
   externalId: ['externalid', 'externaldeviceid'],
   name: ['name', 'devicename', 'nombre'],
   description: ['description', 'descripcion'],
@@ -82,13 +82,22 @@ const ALIASES: Record<ImportField, string[]> = {
   credentialValue: ['credentialvalue', 'credentialsecret'],
 };
 
+// Read only when the file has none of the names above: next to a "Token" column, "ID" is the
+// number of some other system.
+const ID_ALIASES: Partial<Record<ImportField, string[]>> = {
+  token: ['id', 'deviceid'],
+  deviceTypeToken: ['devicetypeid', 'typeid', 'iddeltipo', 'typid'],
+};
+
 /** Maps each field to the first file column whose header names it. Unmatched fields are left out. */
 export function autoMap(header: string[], mode: DeviceImportMode): ColumnMapping {
   const normalized = header.map(normalizeHeader);
   const mapping: ColumnMapping = {};
   const taken = new Set<number>();
   for (const field of fieldsForMode(mode)) {
-    const idx = normalized.findIndex((h, i) => !taken.has(i) && ALIASES[field].includes(h));
+    const find = (names: string[] = []) => normalized.findIndex((h, i) => !taken.has(i) && names.includes(h));
+    const known = find(ALIASES[field]);
+    const idx = known >= 0 ? known : find(ID_ALIASES[field]);
     if (idx >= 0) {
       mapping[field] = idx;
       taken.add(idx);

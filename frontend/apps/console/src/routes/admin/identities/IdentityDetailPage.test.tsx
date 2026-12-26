@@ -9,7 +9,7 @@
 
 import '@/i18n/config';
 import { GraphQLRequestError } from '@devicechain/client';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -19,6 +19,7 @@ import { ToastProvider } from '@/components/ui/toast';
 
 const h = vi.hoisted(() => ({
   identities: [] as unknown[],
+  fails: false,
   setRoles: vi.fn(),
   setEnabled: vi.fn(),
   remove: vi.fn(),
@@ -29,7 +30,7 @@ vi.mock('@/auth/AuthProvider', () => ({
 }));
 
 vi.mock('@/lib/api/admin', () => ({
-  listIdentities: () => Promise.resolve(h.identities),
+  listIdentities: () => h.fails ? Promise.reject(new Error('down')) : Promise.resolve(h.identities),
   listTenants: () => Promise.resolve([]),
   listRoles: () => Promise.resolve([]),
   setIdentityEnabled: vi.fn(),
@@ -94,6 +95,30 @@ beforeEach(async () => {
   await i18n.changeLanguage('en');
 });
 afterEach(cleanup);
+
+describe('a refresh that fails', () => {
+  afterEach(() => { h.fails = false; });
+
+  it('says so and accepts no change until the identity is read again', async () => {
+    h.identities = [identity('ann@example.com', [{ tenant: 'acme', enabled: true, roles: ['viewer'] }])];
+    h.setEnabled.mockResolvedValue({});
+    renderAt('ann@example.com');
+    await screen.findByRole('group', { name: 'acme' });
+    h.fails = true;
+    fireEvent.click(button('Disable'));
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    const off = () => screen.getAllByRole('button', { name: /^(Save|Save roles|Disable|Delete)$/ }).map((b) => b.matches(':disabled'));
+    expect(off()).toEqual([true, true, true, true, true]);
+    expect(retry.matches(':disabled')).toBe(false);
+    h.fails = false;
+    h.identities = [identity('ann@example.com', [{ tenant: 'acme', enabled: true, roles: ['editor'] }])];
+    fireEvent.click(retry);
+    await waitFor(() => expect(off()).toEqual([false, false, false, false, false]));
+    fireEvent.click(button('Save roles'));
+    // The roles that are stored now, not the ones the page first showed.
+    await waitFor(() => expect(h.setRoles).toHaveBeenCalledWith('ann@example.com', 'acme', ['editor']));
+  });
+});
 
 describe('the email in the address', () => {
   it.each([

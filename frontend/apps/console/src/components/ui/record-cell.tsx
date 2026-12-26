@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import type { ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { DataTableLink } from '@/components/ui/data-table';
 import { recordName, type NamedRecord } from '@/lib/record-name';
@@ -25,20 +25,23 @@ export function RecordCell({
   children?: ReactNode;
 }) {
   const name = recordName(record);
+  const id = useId();
+  // Two records may share a name: a list of links then still tells them apart.
+  const link = name === record.token ? {} : { id: `${id}n`, 'aria-labelledby': `${id}n ${id}t` };
   return (
     <span className="flex min-w-36 flex-col">
       <span className="inline-flex flex-wrap items-center gap-x-2 font-medium text-foreground">
         {to ? (
-          <DataTableLink to={to}>{name}</DataTableLink>
+          <DataTableLink to={to} {...link}>{name}</DataTableLink>
         ) : onOpen ? (
-          <Button variant="link" className="h-auto p-0 font-medium text-foreground" onClick={onOpen}>{name}</Button>
+          <Button variant="link" className="h-auto p-0 font-medium text-foreground" onClick={onOpen} {...link}>{name}</Button>
         ) : (
           name
         )}
         {children}
       </span>
       {name !== record.token && (
-        <span className="break-all font-mono text-xs font-normal text-muted-foreground">{record.token}</span>
+        <span id={`${id}t`} className="break-all font-mono text-xs font-normal text-muted-foreground">{record.token}</span>
       )}
     </span>
   );

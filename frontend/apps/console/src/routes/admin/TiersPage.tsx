@@ -9,6 +9,7 @@
 // containing the other (ADR-065 rejected a tier ordinal for exactly that reason). It is a
 // shelf, not a ladder.
 
+import '@/i18n/lazy/tiers';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Plus, GripVertical } from 'lucide-react';

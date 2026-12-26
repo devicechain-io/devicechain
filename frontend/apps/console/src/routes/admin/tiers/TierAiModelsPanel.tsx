@@ -14,6 +14,7 @@
 // tier" branch buildPackagingTiers has for orphan grants is never reachable here (a tier
 // whose own detail page you are on is, by definition, known).
 
+import '@/i18n/lazy/tiers';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SectionPanel } from '@/components/ui/section-panel';

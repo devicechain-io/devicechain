@@ -182,5 +182,6 @@
   "clearFilters": "Quitar filtros",
   "idFixed": "Se fijó al crear este elemento. No se puede cambiar.",
   "idHint": "Se rellena a partir del nombre. Puedes cambiarlo ahora, pero no después.",
-  "quoted": "“{{name}}”"
+  "quoted": "“{{name}}”",
+  "idReserved": "La dirección de la página de creación usa este ID. Elige otro."
 }

@@ -169,6 +169,22 @@ describe('device search and type filter', () => {
 });
 
 describe('eSIM search and CSV export', () => {
+  it('clears an eSIM filter that matched nothing', async () => {
+    const reply = h.gql.getMockImplementation()!;
+    h.gql.mockImplementation(async (service, doc, variables) => {
+      const data = await reply(service, doc, variables);
+      if (data.devices && variables.criteria.esimProvider) data.devices.results = [];
+      return data;
+    });
+    renderPage();
+    await screen.findByText('Device pump-1');
+    fireEvent.change(screen.getByLabelText('Connectivity provider'), { target: { value: 'Nobody' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply eSIM filters' }));
+    expect(await screen.findByText('Nothing matches these filters.')).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Clear filters' })[1]);
+    expect(await screen.findByText('Device pump-1')).toBeTruthy();
+  });
+
   it('keeps the exact filters permission-gated and excludes identifiers from the CSV', async () => {
     h.authorities = ['device:read'];
     const reply = h.gql.getMockImplementation()!;

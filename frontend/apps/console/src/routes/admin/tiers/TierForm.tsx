@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/tiers';
 import { NumberField } from '@/components/ui/number-field';
 import { useState, type ReactNode } from 'react';
 import { Check } from 'lucide-react';
@@ -19,6 +20,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { TierPill, tierSwatch } from '@/components/tiers/TierPill';
 import { isEditConflict, useEditFields } from '../useEditFields';
+import { isCreateAddress } from '@/lib/create-address';
 import { cn } from '@/lib/utils';
 import { useQuery } from '@/lib/hooks/use-query';
 import {
@@ -170,6 +172,7 @@ export function TierForm({
         onChange={setToken}
         seed={name}
         locked={editing}
+        besideCreatePage
       />
       <FormField
         label={t('common:colDescription')}
@@ -292,7 +295,7 @@ export function TierForm({
   // One handler, so the button is the same act wherever it is rendered (both edit tabs).
   const saveButton = (
     <div className="flex gap-2">
-      <Button onClick={submit} loading={busy} disabled={busy || (!editing && !token.trim()) || numbers.unreadable}
+      <Button onClick={submit} loading={busy} disabled={busy || (!editing && (!token.trim() || isCreateAddress(token))) || numbers.unreadable}
         disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
         {editing ? t('common:saveChanges') : t('createTierButton')}
       </Button>

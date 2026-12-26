@@ -119,6 +119,7 @@ export default function IdentityDetailPage() {
 
   return (
     <PageShell
+      query={query}
       // The full name is the title, with the email as the copyable id chip beside it. An
       // identity may have no name entered, in which case the email IS the title and no chip
       // is shown (the chip carries the id only when the title is a human name).
@@ -138,7 +139,8 @@ export default function IdentityDetailPage() {
       }
     >
       <IdentityDetail
-        key={identity.email}
+        // The role pickers are filled once, so a change of the stored roles starts them again.
+        key={JSON.stringify([identity.email, identity.systemRoles])}
         identity={identity}
         tenants={tenants ?? []}
         systemRoleOptions={systemRoleOptions}
@@ -240,7 +242,7 @@ function IdentityDetail({
           <div className="space-y-2">
             {identity.memberships.map((m) => (
               <MembershipRow
-                key={m.tenant}
+                key={JSON.stringify([m.tenant, m.roles])}
                 email={identity.email}
                 membership={m}
                 tenantName={tenants.find((tenant) => tenant.token === m.tenant)?.name}

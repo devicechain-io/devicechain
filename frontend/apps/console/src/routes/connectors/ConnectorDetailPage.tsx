@@ -20,6 +20,7 @@ import { ErrorBanner } from '@/components/ui/error-banner';
 import { errMessage } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/components/ui/toast';
+import { recordName } from '@/lib/record-name';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useRemoveConnector } from './useRemoveConnector';
 import { useAuth } from '@/auth/AuthProvider';
@@ -160,13 +161,15 @@ function ConnectorEditor({ loaded }: { loaded: Connector }) {
     setBaseline((b) => ({ ...b, config: editorConfigJSON(next), updatedAt: draft.updatedAt }));
   };
 
+  // As saved last, not as it was when the page opened.
+  const saved = { token: loaded.token, name: baseline.name || null };
   return (
     <PageShell
-      title={loaded.name || loaded.token}
-      titleAdornment={loaded.name ? <CopyToken value={loaded.token} /> : undefined}
+      title={recordName(saved)}
+      titleAdornment={saved.name ? <CopyToken value={loaded.token} /> : undefined}
       banner="dashboard"
       action={canWrite && (
-        <Button variant="destructive" size="sm" onClick={() => remove(loaded, () => navigate('/connectors'))}>
+        <Button variant="destructive" size="sm" onClick={() => remove(saved, () => navigate('/connectors'))}>
           <Trash2 size={14} /> {t('common:delete')}
         </Button>
       )}

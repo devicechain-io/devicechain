@@ -48,6 +48,8 @@ import {
   DataTableRow,
 } from '@/components/ui/data-table';
 import { FormDrawer } from '@/components/registry';
+import { useAuth } from '@/auth/AuthProvider';
+import { mayWrite } from '@/lib/scope';
 import { useToast } from '@/components/ui/toast';
 import { TargetKindBadge } from './TargetKindBadge';
 import { CreateBatchForm } from './CreateBatchForm';
@@ -67,6 +69,8 @@ export default function CommandBatchesPage() {
   const { t } = useTranslation('commandBatches');
   const navigate = useNavigate();
   const { toast } = useToast();
+  const { claims } = useAuth();
+  const canCreate = mayWrite(claims, 'command:write');
   const [creating, setCreating] = useState(false);
   const [pageNumber, setPageNumber] = useState(1);
   const [name, setName] = useState('');
@@ -128,11 +132,11 @@ export default function CommandBatchesPage() {
           </ListFilters>
         </>
       }
-      action={
+      action={canCreate && (
         <Button onClick={() => setCreating(true)} data-shot="new-button">
           <Plus size={16} /> {t('newBatch')}
         </Button>
-      }
+      )}
     >
       <FormDrawer
         shot="command-batch-new"
@@ -157,7 +161,7 @@ export default function CommandBatchesPage() {
       ) : error && !data ? (
         <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('empty')} create={{ label: t('newBatch'), onClick: () => setCreating(true) }} onClearFilters={debouncedName || debouncedGroup || targetKind ? () => { setName(''); setGroupToken(''); setTargetKind(''); } : undefined} />
+        <EmptyState description={t('empty')} create={canCreate ? { label: t('newBatch'), onClick: () => setCreating(true) } : undefined} onClearFilters={debouncedName || debouncedGroup || targetKind ? () => { setName(''); setGroupToken(''); setTargetKind(''); } : undefined} />
       ) : (
         <>
           <DataTable>

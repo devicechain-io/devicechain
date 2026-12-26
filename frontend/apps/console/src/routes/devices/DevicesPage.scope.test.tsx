@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   claims: { username: "ann", authorities: ["*"], scopeAnchors: [] as string[] },
+  empty: false,
 }));
 
 vi.mock("@/auth/AuthProvider", () => ({
@@ -26,7 +27,7 @@ vi.mock("@devicechain/client", async (importOriginal) => {
         /query\s+Devices\b/.test(String(doc))
           ? {
               devices: {
-                results: [
+                results: h.empty ? [] : [
                   {
                     id: "d1",
                     token: "pump-1",
@@ -88,6 +89,23 @@ describe("the device list write actions", () => {
         screen.queryByRole("button", { name: new RegExp(name) }),
         name,
       ).toBeNull();
+  });
+
+  it("offers New device in an empty list only to who may create one", async () => {
+    h.empty = true;
+    try {
+      h.claims = { ...h.claims, authorities: ["device:read"] };
+      renderPage();
+      await screen.findByText(/No devices/);
+      expect(screen.queryByRole("button", { name: "New device" })).toBeNull();
+      cleanup();
+      h.claims = { ...h.claims, authorities: ["*"] };
+      renderPage();
+      await screen.findByText(/No devices/);
+      expect(screen.getAllByRole("button", { name: "New device" })).toHaveLength(2);
+    } finally {
+      h.empty = false;
+    }
   });
 
   it("offers none of them to an unscoped member without device:write", async () => {

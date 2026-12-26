@@ -9,9 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
 import type { FacetKey } from '@/lib/api/facet-keys';
 
-const transport = vi.hoisted(() => ({ gql: vi.fn(), setFacetKey: vi.fn() }));
+const transport = vi.hoisted(() => ({ gql: vi.fn(), setFacetKey: vi.fn(), authorities: ['*'] }));
 vi.mock('@/auth/AuthProvider', () => ({
-  useAuth: () => ({ claims: { username: 'ann', authorities: ['*'], scopeAnchors: [] } }),
+  useAuth: () => ({ claims: { username: 'ann', authorities: transport.authorities, scopeAnchors: [] } }),
 }));
 vi.mock('@devicechain/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@devicechain/client')>();
@@ -156,4 +156,15 @@ describe('Facet value import entry point', () => {
     expect(await screen.findByText('Import facet values from CSV')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Choose a CSV file' })).toBeTruthy();
   });
+});
+
+it('offers no New facet in an empty list to a reader', async () => {
+  transport.authorities = ['device:read'];
+  try {
+    render(<MemoryRouter><ConfirmProvider><FacetKeysPage /></ConfirmProvider></MemoryRouter>);
+    await waitFor(() => expect(document.querySelector('[data-shot="empty"]')).not.toBeNull());
+    expect(screen.queryByRole('button', { name: 'New facet' })).toBeNull();
+  } finally {
+    transport.authorities = ['*'];
+  }
 });

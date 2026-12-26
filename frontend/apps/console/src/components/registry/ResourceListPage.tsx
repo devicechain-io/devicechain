@@ -22,6 +22,8 @@ import {
   DataTableRow,
   dataTableLinkedRow,
 } from '@/components/ui/data-table';
+import { useAuth } from '@/auth/AuthProvider';
+import { mayWrite } from '@/lib/scope';
 import type { RegistryResource } from '@/components/registry/types';
 
 const pageSize = 20;
@@ -44,17 +46,19 @@ export function ResourceListPage<T>({ resource }: { resource: RegistryResource<T
   const { data, refetch: reload } = query;
 
   const results = data?.results ?? [];
+  const { claims } = useAuth();
+  const canCreate = mayWrite(claims, resource.createRequires ?? 'device:write');
 
   return (
     <PageShell
       title={e('TitlePlural')}
       description={e('ListDescription')}
       banner={resource.banner}
-      action={
+      action={canCreate && (
         <Button onClick={() => setCreating(true)} data-shot="new-button">
           <Plus size={16} /> {e('New')}
         </Button>
-      }
+      )}
     >
       <FormDrawer open={creating} onOpenChange={setCreating} title={e('New')} shot={`${resource.i18nKey}-new`}>
         {resource.renderForm(undefined, (m) => {
@@ -65,7 +69,7 @@ export function ResourceListPage<T>({ resource }: { resource: RegistryResource<T
       </FormDrawer>
       <QueryBoundary query={query}>
       {results.length === 0 ? (
-        <EmptyState description={e('ListEmpty')} create={{ label: e('New'), onClick: () => setCreating(true) }} />
+        <EmptyState description={e('ListEmpty')} create={canCreate ? { label: e('New'), onClick: () => setCreating(true) } : undefined} />
       ) : data && (
         <>
           <DataTable>

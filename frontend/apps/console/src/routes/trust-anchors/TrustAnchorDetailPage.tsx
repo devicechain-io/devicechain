@@ -25,7 +25,7 @@ import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { Notice } from '@/components/ui/notice';
 import { Detail, DetailList } from '@/components/ui/detail-list';
-import { useQuery } from '@/lib/hooks/use-query';
+import { useQuery, type QueryState } from '@/lib/hooks/use-query';
 import { useAuth } from '@/auth/AuthProvider';
 import { mayWrite } from '@/lib/scope';
 import { formatTime } from '@/lib/utils';
@@ -50,10 +50,10 @@ export default function TrustAnchorDetailPage() {
   const { data: anchor } = query;
 
   if (!anchor) return <PendingPage id={token} query={query} banner="devices" />;
-  return <AnchorDetail key={token} anchor={anchor} reload={reload} />;
+  return <AnchorDetail key={token} anchor={anchor} reload={reload} query={query} />;
 }
 
-function AnchorDetail({ anchor, reload }: { anchor: TrustAnchor; reload: () => void }) {
+function AnchorDetail({ anchor, query, reload }: { anchor: TrustAnchor; query: QueryState<unknown>; reload: () => void }) {
   const { t } = useTranslation('trustAnchors');
   const navigate = useNavigate();
   const { toast } = useToast();
@@ -127,6 +127,7 @@ function AnchorDetail({ anchor, reload }: { anchor: TrustAnchor; reload: () => v
 
   return (
     <PageShell
+      query={query}
       title={anchor.name || anchor.token}
       titleAdornment={anchor.name ? <CopyToken value={anchor.token} /> : undefined}
       banner="devices"

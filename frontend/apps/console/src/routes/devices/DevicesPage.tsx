@@ -149,6 +149,13 @@ export default function DevicesPage() {
   const presence = canReadState ? PRESENCE_VALUES.find((v) => v === presenceParam) ?? '' : '';
   const filtered = presence !== '' || esimFiltered ||
     provisioningProfile !== '' || expectedProvisioningProfile !== '' || nameContains.trim() !== '' || deviceType !== '';
+  const clearFilters = () => {
+    setParams(new URLSearchParams(), { replace: true });
+    setESIMCriteria({});
+    resetESIMForm();
+    bumpESIMRevision();
+    setPageNumber(1);
+  };
   // The box types freely; the URL (and so the query) follows after a pause.
   const [searchText, setSearchText] = useState(nameContains);
   const latestParams = useRef(params);
@@ -428,17 +435,7 @@ export default function DevicesPage() {
               setPageNumber(1);
             }} />}
           {filtered && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setParams(new URLSearchParams(), { replace: true });
-                setESIMCriteria({});
-                resetESIMForm();
-                bumpESIMRevision();
-                setPageNumber(1);
-              }}
-            >
+            <Button variant="ghost" size="sm" onClick={clearFilters}>
               <X size={14} /> {t('filterClear')}
             </Button>
           )}
@@ -449,7 +446,7 @@ export default function DevicesPage() {
       ) : error ? (
         <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('empty')} onClearFilters={filtered ? () => setParams({}, { replace: true }) : undefined} create={{ label: t('newDevice'), onClick: () => setCreating(true) }} />
+        <EmptyState description={t('empty')} onClearFilters={filtered ? clearFilters : undefined} create={canWrite ? { label: t('newDevice'), onClick: () => setCreating(true) } : undefined} />
       ) : (
         <>
           <DataTable>

@@ -61,4 +61,22 @@ describe('saved maintenance actions', () => {
     await waitFor(() => expect(h.gql).toHaveBeenCalled());
     expect(end.disabled).toBe(true);
   });
+  it.each([['End now', 'mutation AlarmMaintenanceEnd'], ['Delete', 'mutation AlarmMaintenanceDelete']])(
+    'offers neither action while %s runs', async (name, mutation) => {
+      let finish = (_: unknown) => {};
+      h.gql.mockImplementation((_service, doc) => String(doc).includes(mutation)
+        ? new Promise(resolve => { finish = resolve; })
+        : Promise.resolve({ alarmSuppressionWindowsByToken: [stored] }));
+      renderPage();
+      const end = await screen.findByRole('button', { name: 'End now' }) as HTMLButtonElement;
+      const remove = screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement;
+      await waitFor(() => expect(end.disabled).toBe(false));
+      fireEvent.click(name === 'Delete' ? remove : end);
+      if (name === 'Delete') fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name }));
+      await waitFor(() => expect(h.gql.mock.calls.some(call => String(call[1]).includes(mutation))).toBe(true));
+      await waitFor(() => expect([end.disabled, remove.disabled]).toEqual([true, true]));
+      finish({ endAlarmSuppressionWindow: { token: 'service' }, deleteAlarmSuppressionWindow: true });
+      if (name === 'Delete') expect(await screen.findByTestId('list')).toBeTruthy();
+      else await waitFor(() => expect([end.disabled, remove.disabled]).toEqual([false, false]));
+    });
 });

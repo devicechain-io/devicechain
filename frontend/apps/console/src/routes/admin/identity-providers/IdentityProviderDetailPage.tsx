@@ -23,7 +23,7 @@ import {
   updateIdpConnection,
   type IdpConnection,
 } from '@/lib/api/identity-providers';
-import { useQuery } from '@/lib/hooks/use-query';
+import { useQuery, type QueryState } from '@/lib/hooks/use-query';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/confirm-dialog';
@@ -54,16 +54,18 @@ export default function IdentityProviderDetailPage() {
   const data = loaded?.token === token ? loaded : null;
 
   if (!data) return <PendingPage id={token} query={query} banner="dashboard" />;
-  return <Editor key={token} connection={data} reading={query.loading} onChanged={reload} />;
+  return <Editor key={token} connection={data} reading={query.loading} onChanged={reload} query={query} />;
 }
 
 function Editor({
   connection: c,
   reading,
+  query,
   onChanged,
 }: {
   connection: IdpConnection;
   reading: boolean;
+  query: QueryState<unknown>;
   onChanged: () => void;
 }) {
   const { t } = useTranslation('identityProviders');
@@ -126,6 +128,7 @@ function Editor({
 
   return (
     <PageShell
+      query={query}
       title={c.name || c.token}
       titleAdornment={c.name ? <CopyToken value={c.token} /> : undefined}
       description={
