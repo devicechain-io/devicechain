@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -297,18 +298,16 @@ func TestAnAbortThatRacesTheCleanupStopsTheIntentOnPostgres(t *testing.T) {
 	require.NoError(t, db.Model(&IntentPermit{ID: permit.ID}).Update("last_wave_at", gorm.Expr("clock_timestamp() - interval '1 hour'")).Error)
 
 	const hook = "test:read-last-wave"
-	var once sync.Once
+	var raced atomic.Bool // not a sync.Once: the abort reads the same row through this callback
 	callbacks := e.api.RDB.Database.Callback().Query()
 	require.NoError(t, callbacks.After("gorm:query").Register(hook, func(tx *gorm.DB) {
 		op, ok := tx.Statement.Dest.(*FleetOperation)
-		if !ok || op.Token != "lost" {
+		if !ok || op.Token != "lost" || !raced.CompareAndSwap(false, true) {
 			return
 		}
-		once.Do(func() {
-			require.Equal(t, FleetDispatchReady, op.Dispatch, "the pass read it before the abort")
-			_, err := e.api.AbortFleetOperation(e.ctx, "lost", "bob")
-			require.NoError(t, err)
-		})
+		require.Equal(t, FleetDispatchReady, op.Dispatch, "the pass read it before the abort")
+		_, err := e.api.AbortFleetOperation(e.ctx, "lost", "bob")
+		require.NoError(t, err)
 	}))
 	t.Cleanup(func() { require.NoError(t, callbacks.Remove(hook)) })
 	e.run(t, IntentExecutionNotActive)
