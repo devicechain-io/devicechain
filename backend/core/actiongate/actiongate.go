@@ -48,10 +48,14 @@ const (
 	KindAlarmAck    Kind = "ALARM_ACK"
 	KindAlarmClear  Kind = "ALARM_CLEAR"
 	KindCommandSend Kind = "COMMAND_SEND"
+	// KindBulkChange creates and starts one bulk change over a frozen device list.
+	KindBulkChange Kind = "BULK_CHANGE"
+	// KindIntentPublish creates one intent and publishes it to observe only.
+	KindIntentPublish Kind = "INTENT_PUBLISH"
 )
 
 // Kinds is the shared proposal vocabulary. Each owning area restricts its supported kinds.
-var Kinds = []Kind{KindAlarmAck, KindAlarmClear, KindCommandSend}
+var Kinds = []Kind{KindAlarmAck, KindAlarmClear, KindCommandSend, KindBulkChange, KindIntentPublish}
 
 // Valid reports whether k is a recognized proposal kind.
 func (k Kind) Valid() bool { return slices.Contains(Kinds, k) }
