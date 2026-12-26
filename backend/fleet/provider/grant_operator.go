@@ -217,7 +217,7 @@ VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING`, g.Project, a.Issuer, a.Subject, a.In
 
 // grantable are the permissions an operator may grant. Finalize gives the first administrator
 // only the first three: acting on an instance is always an explicit grant.
-var grantable = []string{PermissionRead, PermissionPlan, PermissionAccept, PermissionManage}
+var grantable = []string{PermissionRead, PermissionPlan, PermissionAccept, PermissionManage, PermissionRequest, PermissionApprove}
 
 // Change accepts only a pinned built-in incarnation, or an exact external
 // subject in the configured client namespace. Revoke may name a past epoch.

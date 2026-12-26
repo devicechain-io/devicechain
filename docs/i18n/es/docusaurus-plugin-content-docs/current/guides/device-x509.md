@@ -223,9 +223,48 @@ La credencial anterior caduca en la fecha prevista de forma predeterminada. Pasa
 
 Si se compromete una clave privada, revoca su certificado más antiguo en el historial de renovaciones. Esto revoca todas las credenciales fijadas de esa cadena de renovaciones que comparten la clave, incluidas las que ya se usaron. Emite un certificado con una clave nueva y fíjalo manualmente.
 
-[Fija un certificado manualmente](#pinned) para cambiar la clave o el ancla, o si el ancla usa OCSP. Cada dispositivo puede tener hasta tres certificados fijados. Durante una actualización gradual, un pod v1.11 puede usar un certificado ya fijado y rechaza los reemplazos que aún no se hayan fijado.
+Para cambiar también la clave, consulta [renovar con una clave nueva](#renewal-new-key). [Fija un certificado manualmente](#pinned) para cambiar el ancla, o si el ancla usa OCSP. Cada dispositivo puede tener hasta tres certificados fijados. Durante una actualización gradual, un pod v1.11 puede usar un certificado ya fijado y rechaza los reemplazos que aún no se hayan fijado.
 
 Usa `deviceCredentials` y `deviceCertificateRenewals` en GraphQL, o `dcctl device credentials DEVICE_TOKEN`, para consultar las credenciales y el historial de renovaciones. Estas consultas requieren `device:write`.
+
+### Renovar con una clave nueva {#renewal-new-key}
+
+:::note Estado
+Vista previa.
+:::
+
+Una renovación también puede pasar el dispositivo a una clave privada nueva, de modo que la clave no tenga que durar tanto como el dispositivo. Actívalo con **Permitir que una renovación cambie la clave del dispositivo** en el perfil, o pasa `allowKeyChange: true` en el `input` de la mutación. Está desactivado de forma predeterminada, y la renovación en el dispositivo también debe estar activada.
+
+La palabra de la autoridad de certificación no basta: quien tenga la clave **actual** del dispositivo debe firmar el nuevo certificado. El dispositivo lo hace en una sola conexión:
+
+1. Crea una clave nueva y pide a tu CA un certificado con el mismo nombre común, bajo la misma ancla de confianza y con una caducidad posterior.
+2. Firma la declaración siguiente con la clave privada **actual**.
+3. Conéctate por MQTT con el certificado y la clave **nuevos**, el mismo ID de cliente y el mismo nombre de usuario, y la firma como contraseña.
+
+```bash
+fingerprint() { openssl x509 -in "$1" -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1; }
+
+# Cinco líneas, sin salto de línea al final: una primera línea fija, el tenant, el nombre común
+# y el SHA-256 del certificado actual y del nuevo.
+printf 'devicechain x509 key change v1\n%s\n%s\n%s\n%s' \
+  "acme" "SN-000123" "$(fingerprint device.crt)" "$(fingerprint device-new.crt)" > statement.txt
+
+# Firmado con la clave ACTUAL. Con una clave Ed25519: openssl pkeyutl -sign -rawin -inkey device.key -in statement.txt
+signature=$(openssl dgst -sha256 -sign device.key statement.txt | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+
+mosquitto_pub -h mqtt.example.com -p 8883 --cafile instance-ca.crt \
+  --cert device-new.crt --key device-new.key \
+  -i "devicechain:acme:pv-SN-000123-06e08144e3e8" -u "acme:@x509" -P "dc-key-change-v1.$signature" \
+  -t "devicechain/acme/devices/pv-SN-000123-06e08144e3e8/events" \
+  -m '{"device":"pv-SN-000123-06e08144e3e8","eventType":"Measurement","payload":{"entries":[{"measurements":{"temperature":"21.5"}}]}}'
+```
+
+Las claves RSA firman con SHA-256 y PKCS #1 v1.5, las ECDSA con SHA-256, y las Ed25519 firman la propia declaración. La contraseña es `dc-key-change-v1.` seguido de la firma en base64url sin relleno. Las conexiones posteriores no necesitan contraseña; un dispositivo que siga enviando la prueba no se rechaza.
+
+- **La clave anterior deja de servir cuando se usa la nueva por primera vez.** El certificado anterior se elimina en el mismo paso que admite el nuevo, diga lo que diga `retireOnFirstUse`, y antes se eliminan las demás credenciales fijadas del dispositivo que tengan la clave anterior. Una sesión que siga abierta con un certificado anterior la termina el siguiente barrido de sesiones, en unos 30 segundos, y el barrido siguiente lo comprueba otra vez. Hasta el primer uso, el dispositivo aún puede conectarse con el certificado anterior, así que un cambio interrumpido se puede reintentar.
+- **Una clave anterior robada no puede recuperar el dispositivo.** Tras el cambio, solo la clave nueva puede firmar otra, y un certificado de la clave anterior se rechaza aunque tu CA emita uno más reciente.
+- **Una firma ausente o incorrecta** se rechaza y se cuenta como `jit_certificate_key_change_refused`. No se escribe nada.
+- **Revocar después el certificado anterior también retira el nuevo**, porque quien tuviera la clave anterior podría haber pedido el cambio. El certificado anterior ya no sirve, así que revócalo solo si quieres detener el dispositivo.
 
 ## Conectar desde el SDK de C# {#csharp-sdk}
 
