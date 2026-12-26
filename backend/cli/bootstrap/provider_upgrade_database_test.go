@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-user-management/providerdb"
 	"github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/release"
@@ -83,4 +84,25 @@ func TestProviderUpgradeLedger(t *testing.T) {
 		_, err := r.upgradeLedger(target, 0, holds([]string{"a", "b"}, oldGrants))
 		require.ErrorIs(t, err, errProviderDB)
 	})
+}
+
+// What v2.0 left in each database, by its last migration and their number: a migration added
+// since and not recorded would refuse every upgrade from v2.0.
+func TestProviderSchemasFromV20(t *testing.T) {
+	for i, c := range []struct {
+		area  string
+		last  string
+		count int
+	}{{providerdb.Area, "20270406000000", 51}, {"fleet", "20270407000001", 10}} {
+		m := (&providerConnection{area: c.area}).migrationManager(providerSecrets{})
+		var ids []string
+		for _, step := range m.Migrations {
+			if !slices.Contains(providerSchemasFromV20[i].added, step.ID) {
+				ids = append(ids, step.ID)
+			}
+		}
+		require.Len(t, ids, c.count, c.area)
+		require.Equal(t, c.last, ids[len(ids)-1], c.area)
+		require.Len(t, m.Migrations, c.count+len(providerSchemasFromV20[i].added), c.area)
+	}
 }
