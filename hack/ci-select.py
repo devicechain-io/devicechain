@@ -229,7 +229,6 @@ READERS = [
         ".github/workflows/release.yml",
         ".github/workflows/upgrade-gate.yml",
         ".github/workflows/loadtest-gate.yml",
-        ".github/workflows/bulk-change-nightly.yml",
         "hack/stamped-candidate-rig.sh",
     ], [], "internal/candidateverdict/main_test.go"),
     ("backend/cli", "failedevents", ["backend/services/event-management/graphql/**"], [], "failedevents/*_test.go"),

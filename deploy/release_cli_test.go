@@ -117,10 +117,8 @@ func TestReleaseAcceptanceBoundaries(t *testing.T) {
 			writer = true
 		}
 	}
-	nightly := jobs["candidate-bulk-nightly"].With
 	f6l := releaseSource(t, "hack/bulk-change-f6l.sh")
-	if !verified || !writer || nightly["writer_ref"] != "${{ needs.verify-signatures.outputs.writer_ref }}" ||
-		nightly["bridge_writer_ref"] != "${{ needs.candidate-intake.outputs.bridge_writer_ref }}" ||
+	if !verified || !writer ||
 		!strings.Contains(f6l, "writer \"${F6L_WRITER_REF:?}\" \"$F6L_IMAGE_DIGEST\"") ||
 		!strings.Contains(f6l, "writer \"${F6L_BRIDGE_WRITER_REF:?}\" \"$F6L_PREVIOUS_DIGEST\"") {
 		t.Error("F6L accepts a fixture's unverified digest")

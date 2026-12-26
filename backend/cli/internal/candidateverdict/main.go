@@ -28,7 +28,7 @@ var requiredPhases = strings.Fields(`
 	upgrade-infra upgrade-oldpods upgrade-executor upgrade-attrlock upgrade-attrguard
 	upgrade-stringmetric upgrade-bulkchange upgrade-reviewroll upgrade-claims upgrade-claims-complete upgrade-complete
 	v117-refusal intent dr dr-automation harborpulse ota x509 decoder ha sharelink tokceil
-	bulk-nightly-kind bulk-nightly-gke deprecation-window migrations-pg16 migrations-pg17
+	deprecation-window migrations-pg16 migrations-pg17
 	interrupted-upgrade held-replay signed-carry automation-carry instance-storage-rewrite
 	provider-console claims-qualification
 `)

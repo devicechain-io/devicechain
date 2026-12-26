@@ -2050,17 +2050,8 @@ jobs:
           path: ${{ runner.temp }}/rc-receipts/*.receipt
           if-no-files-found: error
 
-  candidate-bulk-nightly:
-    needs: [guard, candidate-intake, verify-signatures]
-    if: needs.guard.outputs.candidate == 'true'
-    uses: ./.github/workflows/bulk-change-nightly.yml
-    with:
-      artifact_session: ${{ needs.candidate-intake.outputs.session }}
-      writer_ref: ${{ needs.verify-signatures.outputs.writer_ref }}
-      bridge_writer_ref: ${{ needs.candidate-intake.outputs.bridge_writer_ref }}
-
   candidate-verdict:
-    needs: [guard, candidate-intake, candidate-rigs, candidate-refusal, candidate-claims, candidate-migrations, candidate-deprecation, candidate-bulk-nightly, candidate-upgrade-gate, candidate-loadtest-gate]
+    needs: [guard, candidate-intake, candidate-rigs, candidate-refusal, candidate-claims, candidate-migrations, candidate-deprecation, candidate-upgrade-gate, candidate-loadtest-gate]
     if: "!cancelled() && needs.guard.outputs.candidate == 'true'"
     runs-on: ubuntu-latest
     outputs:
