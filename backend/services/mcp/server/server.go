@@ -193,12 +193,13 @@ func newServer(gql *GraphQLClient, opts ...Option) (*mcp.Server, *Catalog) {
 		opt(&o)
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: serverName, Version: serverVersion},
-		&mcp.ServerOptions{Instructions: serverInstructions})
+		&mcp.ServerOptions{Instructions: serverInstructions, Capabilities: serverCapabilities()})
 	t := NewTools(gql)
 	c := registerTools(s, t)
 	// Platform skills (skills.go): the same static catalog for every caller, served as
 	// prompts and skill:// resources from the embedded files. No downstream call.
 	registerSkills(s, platformSkills, o.skillReads)
+	registerViews(s, platformViews)
 	registerProposals(s, c, t, o.actuation)
 	registerBulkChangeProposals(s, c, t, o.actuation)
 	registerCommandProposals(s, c, t, o.actuation && o.commandProposals)
@@ -256,6 +257,13 @@ func registerTools(s *mcp.Server, t *Tools) *Catalog {
 		Exposure: ExposureTelemetry, Scale: ScaleAddressed,
 		Discloses: "the current value of every metric a named device reports — the tenant's live product data for that device, though only its present state and not its history",
 	}, t.GetLatestMeasurements)
+	register(s, c, &mcp.Tool{
+		Name:        "get_device_status",
+		Description: "Preview. One answer to \"how is this device?\": its registry entry, connection state, latest readings (up to 50) and open alarms (up to 5), read together. Use it for one device; use the separate tools for several devices, for history or for all alarms. A part that could not be read is named in `unavailable`: say it is unknown, never that it is empty. `suppressionUnavailable` means maintenance holds on the alarms are unknown. `state` is absent when the device has never reported. Its `presenceSource` means what it means in get_device_state: unless it is exactly ASSERTED, `active` false means not reporting, never offline.",
+	}, ToolRisk{
+		Exposure: ExposureTelemetry, Scale: ScaleAddressed,
+		Discloses: "for one named device: its registry entry, whether it is connected, its current readings and its open alarms, each only when the caller may read it",
+	}, t.GetDeviceStatus)
 	register(s, c, &mcp.Tool{
 		Name:        "get_device_capabilities",
 		Description: "Report what a device can measure and what it can be told to do. `commands` is the device's PUBLISHED command vocabulary — the platform accepts exactly these, with `parameterSchema` (under `untrusted`, with the key, name and description) describing each one's arguments. `commandsConstrained` says whether the vocabulary is enforced at all: when it is false the platform accepts ANY command key and `commands` is empty, so an empty list means the vocabulary is OPEN, not that the device takes no commands. `metrics` are the profile's DRAFT metric definitions (data type, with the key, name and unit under `untrusted`) and may name metrics the device does not yet report; `activeVersion` is the published profile version the device resolves, and when it is null the profile has never been published, so treat the listed metrics as not yet active.",

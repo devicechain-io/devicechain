@@ -1006,6 +1006,8 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     private readonly declared;
     declaredMetrics(deviceType: string): Promise<readonly string[] | null>;
     declaredMetricsForDevice(deviceToken: string): Promise<readonly string[] | null>;
+    private readonly metricNames;
+    metricNamesForDevice(deviceToken: string): Promise<ReadonlyMap<string, string>>;
     private readonly seedLimiter;
     private readonly seedReads;
     readMemberSeeds(deviceTokens: readonly string[], plan: MemberSeedPlan, onSeed: (deviceToken: string, seed: MemberSeed | null, failure?: SeedFailure) => void, cancelled?: () => boolean): Promise<void>;
@@ -1200,6 +1202,7 @@ export interface DeviceResolver {
         total: number;
     }>;
     declaredMetrics?(deviceType: string): Promise<string[] | null>;
+    metricNames?(deviceType: string): Promise<ReadonlyMap<string, string>>;
     deviceType?(deviceToken: string): Promise<string | null>;
 }
 ```
@@ -3301,6 +3304,7 @@ export interface WidgetDataSource {
     readMemberSeeds?(deviceTokens: readonly string[], plan: MemberSeedPlan, onSeed: (deviceToken: string, seed: MemberSeed | null, failure?: SeedFailure) => void, cancelled?: () => boolean): Promise<void>;
     declaredMetrics?(deviceType: string): Promise<readonly string[] | null>;
     declaredMetricsForDevice?(deviceToken: string): Promise<readonly string[] | null>;
+    metricNamesForDevice?(deviceToken: string): Promise<ReadonlyMap<string, string>>;
     subscribePresence?(datasource: DatasourceSelector, sink: PresenceSink): () => void;
     subscribeDevicePresence?(tokens: readonly string[], sink: Omit<PresenceSink, 'roster'>): () => void;
     readDeviceInfo?(tokens: readonly string[], includeAnchors?: boolean): Promise<DeviceInfo[]>;
