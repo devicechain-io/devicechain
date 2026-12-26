@@ -76,7 +76,7 @@ type UpdateRollout struct {
 	ArtifactId          uint   `gorm:"not null;index"`
 	GroupToken          string `gorm:"not null;size:128"`
 	GroupVersion        sql.NullInt32
-	MaxInFlight         int `gorm:"not null"`
+	MaxInFlight         int `gorm:"not null"` // read InFlightLimit: negative with a schedule
 	FailureThreshold    sql.NullInt32
 	State               string `gorm:"not null;size:16"`
 	PauseReason         string `gorm:"not null;size:32"`

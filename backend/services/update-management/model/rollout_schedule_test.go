@@ -43,6 +43,8 @@ func TestARolloutTellsNobodyBeforeItsStartTime(t *testing.T) {
 	require.Equal(t, 2, r.Progress.Pending, "the group was frozen at the start, not at the start time")
 	require.True(t, e.api.RolloutWaitingUntil(r.Rollout).Equal(at))
 	require.Empty(t, e.desired.sent)
+	require.Equal(t, -5, r.Rollout.MaxInFlight, "a pod that does not know the start time must find no free slot")
+	require.Equal(t, 5, r.Rollout.InFlightLimit())
 
 	e.advance(3 * time.Hour)
 	e.pass(t)
