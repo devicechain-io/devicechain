@@ -279,6 +279,8 @@ eventSources:
 
 这会创建 `event-sources-device-https` Service，即端口 443 上的负载均衡器。`sourceRanges` 为空时允许任何来源地址。Secret 续期后无需重启即可生效。必须等该版本完成滚动部署后，设备才能使用此地址。
 
+这需要能够提供 `LoadBalancer` Service 的云，或集群中能为此类 Service 分配地址的其他控制器。否则该 Service 永远得不到地址，`dcctl upgrade` 会等待 10 分钟，然后因超时而失败。
+
 ```bash
 curl --cert device.crt --key device.key \
   -H 'Content-Type: application/json' \

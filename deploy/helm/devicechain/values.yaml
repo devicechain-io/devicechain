@@ -1201,6 +1201,8 @@ eventSources:
   ingestMetering: legacy
   # deviceHttps (Preview) opens an HTTPS address on which a device authenticates with its client
   # certificate. Off while secretName is empty. It renders a LoadBalancer Service, port 443.
+  # The cluster must give LoadBalancer Services an address: without one, an upgrade waits for it and
+  # times out.
   deviceHttps:
     # A kubernetes.io/tls Secret in the instance's namespace, holding the certificate devices
     # verify this address by. You create it (cert-manager, for example); a renewal is picked up
