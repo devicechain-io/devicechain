@@ -64,6 +64,8 @@ func TestDesiredUpdateFixturesAreWhatTheEncodersProduce(t *testing.T) {
 	// has a SIGNED fixture beside it.
 	for name, trust := range map[string]string{
 		"update-assignment.json":                TrustUnverified,
+		"update-assignment-scheduled.json":      TrustUnverified,
+		"update-assignment-permitted.json":      TrustUnverified,
 		"update-assignment-signed-ecdsa.json":   TrustSigned,
 		"update-assignment-signed-ed25519.json": TrustSigned,
 	} {
@@ -76,7 +78,10 @@ func TestDesiredUpdateFixturesAreWhatTheEncodersProduce(t *testing.T) {
 		if trust == TrustSigned {
 			sig = &AssignmentSignature{Signature: m.Assignment.Signature, KeyID: m.Assignment.KeyID, Algorithm: m.Assignment.Algorithm}
 		}
-		got, err := EncodeUpdateAssignment(m.Assignment.AttemptID, m.Assignment.AssignmentID, m.Assignment.Component, trust, sig, m.Assignment.Artifact)
+		window, err := m.Assignment.Window()
+		require.NoError(t, err, name)
+		require.Equal(t, name == "update-assignment-scheduled.json" || name == "update-assignment-permitted.json", window != nil, name)
+		got, err := EncodeUpdateAssignment(m.Assignment.AttemptID, m.Assignment.AssignmentID, m.Assignment.Component, trust, sig, m.Assignment.Artifact, window)
 		require.NoError(t, err, name)
 		assert.Equal(t, string(want), string(got), name)
 	}
@@ -98,24 +103,25 @@ func TestDesiredUpdateFixturesAreWhatTheEncodersProduce(t *testing.T) {
 	got, err = EncodeUpdateCancel(m.Cancel.AttemptID, m.Cancel.AssignmentID)
 	require.NoError(t, err)
 	assert.Equal(t, string(want), string(got))
+
 }
 
 func TestEncodersRefuseWhatADeviceCouldNotTrust(t *testing.T) {
 	art := AssignmentArtifact{Version: "1", Digest: "sha256:" + strings.Repeat("a", 64), Size: 10}
-	_, err := EncodeUpdateAssignment("att-1", "asg-1", "firmware", TrustUnverified, nil, art)
+	_, err := EncodeUpdateAssignment("att-1", "asg-1", "firmware", TrustUnverified, nil, art, nil)
 	require.NoError(t, err)
 
 	bad := art
 	bad.Digest = "sha256:xyz"
-	_, err = EncodeUpdateAssignment("att-1", "asg-1", "firmware", TrustUnverified, nil, bad)
+	_, err = EncodeUpdateAssignment("att-1", "asg-1", "firmware", TrustUnverified, nil, bad, nil)
 	assert.Error(t, err)
 	bad = art
 	bad.Size = 0
-	_, err = EncodeUpdateAssignment("att-1", "asg-1", "firmware", TrustUnverified, nil, bad)
+	_, err = EncodeUpdateAssignment("att-1", "asg-1", "firmware", TrustUnverified, nil, bad, nil)
 	assert.ErrorContains(t, err, "size")
-	_, err = EncodeUpdateAssignment("att 1", "asg-1", "firmware", TrustUnverified, nil, art)
+	_, err = EncodeUpdateAssignment("att 1", "asg-1", "firmware", TrustUnverified, nil, art, nil)
 	assert.Error(t, err)
-	_, err = EncodeUpdateAssignment("att-1", "asg-1", "Firmware", TrustUnverified, nil, art)
+	_, err = EncodeUpdateAssignment("att-1", "asg-1", "Firmware", TrustUnverified, nil, art, nil)
 	assert.Error(t, err)
 
 	exp := time.Date(2026, 10, 11, 12, 0, 0, 0, time.UTC)
@@ -133,6 +139,30 @@ func TestEncodersRefuseWhatADeviceCouldNotTrust(t *testing.T) {
 	assert.NoError(t, err, "a cancel for an assignment the platform does not hold names no attempt")
 	_, err = EncodeUpdateCancel("", "")
 	assert.Error(t, err)
+	_, err = EncodeUpdateAssignment("att-1", "asg-1", "firmware", TrustUnverified, nil, art, &InstallWindow{Opens: exp, Closes: exp})
+	assert.ErrorContains(t, err, "closesAt", "a window with no length never opens")
+}
+
+// One bound alone is not read as "no window": the device would install at any time.
+func TestAnAssignmentWithHalfAWindowIsRefused(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "update", "desired", "update-assignment-scheduled.json"))
+	require.NoError(t, err)
+	for name, drop := range map[string]string{
+		"no closesAt": `,"closesAt":"2026-11-08T02:00:00Z"`, "no opensAt": `,"opensAt":"2026-11-07T22:00:00Z"`,
+	} {
+		half := strings.Replace(string(b), drop, "", 1)
+		require.NotEqual(t, string(b), half, name)
+		_, err := DecodeDesiredUpdate([]byte(half))
+		assert.ErrorContains(t, err, strings.TrimPrefix(name, "no "), name)
+	}
+}
+
+// syncId permits an install in a window, so it means nothing without one.
+func TestASyncIdNeedsAWindow(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "update", "desired", "update-assignment.json"))
+	require.NoError(t, err)
+	_, err = DecodeDesiredUpdate([]byte(strings.Replace(string(b), `"v":1,`, `"v":1,"syncId":"boot-1-7",`, 1)))
+	assert.ErrorContains(t, err, "syncId requires")
 }
 
 func TestSignedAssignmentGrammar(t *testing.T) {
@@ -140,7 +170,7 @@ func TestSignedAssignmentGrammar(t *testing.T) {
 	sig64 := base64.StdEncoding.EncodeToString(make([]byte, 64))
 	good := AssignmentSignature{Signature: sig64, KeyID: strings.Repeat("a", 64), Algorithm: AlgorithmEd25519}
 	enc := func(trust string, s *AssignmentSignature) error {
-		_, err := EncodeUpdateAssignment("att-1", "asg-1", "firmware", trust, s, art)
+		_, err := EncodeUpdateAssignment("att-1", "asg-1", "firmware", trust, s, art, nil)
 		return err
 	}
 	require.NoError(t, enc(TrustSigned, &good))

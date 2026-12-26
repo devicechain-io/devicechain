@@ -107,13 +107,12 @@ const (
 // calculated metrics one of a tenant's device profiles may publish (ADR-082, packaged per
 // ADR-065). Registered outside the dimension loop like the scalars above.
 //
-// 🔴 IT IS THE ONE TIER CEILING WHERE ZERO IS A LEGAL VALUE, AND ZERO IS ALSO THE
-// PLATFORM DEFAULT. Every other ceiling refuses zero because zero would admit nothing — an
-// outage for the tier. Here admitting nothing is the point: calculated metrics are off on
-// every tier until an operator turns them on, and an operator may write 0 to say so
-// explicitly. Omitting the key inherits that same default (governance's
-// DefaultCalculatedMetricsPerProfile). It carries a semantic maximum, like the geofence
-// caps, because each calculated metric is one more stored row per reading.
+// 🔴 ZERO IS A LEGAL VALUE AND IS NOT THE SAME AS OMITTING THE KEY. Most ceilings refuse
+// zero because zero would admit nothing, an outage for the tier. Here admitting nothing is
+// a choice: 0 turns calculated metrics off for the tier, while omitting the key inherits
+// the platform default (governance's DefaultCalculatedMetricsPerProfile). It carries a
+// semantic maximum, like the geofence caps, because each calculated metric is one more
+// stored row per reading.
 //
 // It has NO per-tenant override column: the count is packaging, set on the tier.
 const CalculatedMetricsPerProfileConfigKey = governance.CalculatedMetricsPerProfileField
