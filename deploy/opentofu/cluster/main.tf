@@ -601,8 +601,8 @@ module "cnpg_rdb" {
   #
   # 🔴 THAT IS ONE INSTANCE'S DEMAND, AND THE STORE IS SHARED BY EVERY INSTANCE ON THE
   # CLUSTER. Each instance's login carries a CONNECTION LIMIT sized the same way (its
-  # relational areas x 20 x 2), and dcctl admits a new instance only while the limits
-  # already granted plus its own fit under this value — so the default (700 = 2 x 320 + 20) admits two
+  # services' pools x 2), and dcctl admits a new instance only while the limits
+  # already granted plus its own fit under this value — so the default (700 >= 2 x 339 + 20) admits two
   # default-profile instances, and `dcctl install --max-connections` is the knob.
   #
   # 🔑 RAISE THIS BEFORE RAISING `replicas` OR THE POOL CAP, and note that changing

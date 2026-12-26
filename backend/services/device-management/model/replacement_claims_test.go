@@ -42,15 +42,24 @@ type swapOwners struct {
 	swap *claimsSwap
 }
 
-func (o swapOwners) Exchange(ctx context.Context, owner string, b unitswap.Binding, g uint) (unitswap.Receipt, error) {
-	if owner == unitswap.Updates {
-		return unitswap.NewReceipt(b, owner, g), nil
+// updateManagement gives the receipt the real handler gives. That handler itself is asked by
+// update-management's TestReplacementDrainAsksForOpenPublications.
+func updateManagement(_ context.Context, _, query string, vars map[string]any, out any) error {
+	generation := any("0")
+	if strings.Contains(query, "otaFleetUnitRelease") {
+		generation = vars["next"]
 	}
-	return o.Client.Exchange(ctx, owner, b, g)
+	raw, err := json.Marshal(map[string]any{"receipt": map[string]any{"tenant": vars["tenant"], "tenantEpoch": vars["tenantEpoch"],
+		"deviceId": vars["deviceId"], "expected": vars["expected"], "next": vars["next"], "operation": vars["operation"],
+		"owner": unitswap.Updates, "generation": generation, "routes": unitswap.PhysicalRoutes()}})
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, out)
 }
 
 func (o swapOwners) Settle(ctx context.Context, owner string, b unitswap.Binding, device string, active control.PolicyStamp) (unitswap.Settled, error) {
-	if owner == unitswap.Updates {
+	if owner == unitswap.Updates && len(o.swap.updates) > 0 {
 		return unitswap.Settled{Binding: b, Open: len(o.swap.updates), Updates: o.swap.updates}, nil
 	}
 	return o.Client.Settle(ctx, owner, b, device, active)
@@ -105,7 +114,7 @@ func newClaimsSwap(t *testing.T, api *Api) *claimsSwap {
 	api.DeviceAuthMode = "required"
 	s := &claimsSwap{}
 	s.ClaimsReplacement = ClaimsReplacement{Api: api, wait: time.Millisecond, unitOwners: swapOwners{swap: s, Client: &unitclient.Client{
-		Resolve: func(context.Context) ([]string, error) { return []string{"127.0.0.1"}, nil }, Call: s.call}}}
+		Resolve: func(context.Context) ([]string, error) { return []string{"127.0.0.1"}, nil }, Call: s.call, Mutate: updateManagement}}}
 	api.Replacement = s
 	return s
 }
@@ -113,9 +122,11 @@ func newClaimsSwap(t *testing.T, api *Api) *claimsSwap {
 func claimsSwapFixture(t *testing.T) (*Api, context.Context, *claimsSwap, func(*unitswap.Binding, ...*ReplacementConfirmation) error) {
 	t.Helper()
 	api, ctx := replacementTestApi(t)
-	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&DeviceProfile{}, &DeviceProfileVersion{}, &Integration{}, &IntegrationDeviceType{},
-		&holdIntent{}, &controlProjection{}, &controlOwner{}, &controlRelease{},
-		&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &controljournal.ActivationStage{}, &ControlClaimHead{}))
+	if replacementStore == nil {
+		require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&DeviceProfile{}, &DeviceProfileVersion{}, &Integration{}, &IntegrationDeviceType{},
+			&holdIntent{}, &controlProjection{}, &controlOwner{}, &controlRelease{},
+			&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &controljournal.ActivationStage{}, &ControlClaimHead{}))
+	}
 	d := seedReplacementDevice(t, api, ctx, "dozer")
 	seedCredential(t, api, ctx, d.Token, "old", "old-unit-0123456789abcdefghij", true, nil)
 	return api, ctx, newClaimsSwap(t, api), func(resume *unitswap.Binding, confirm ...*ReplacementConfirmation) error {
@@ -258,7 +269,13 @@ func TestReplacementConfirmationCoversTheRoutesOfTheDevice(t *testing.T) {
 			require.ErrorIs(t, err, unitswap.ErrBlocked)
 			require.ErrorContains(t, err, "outside its own MQTT session: "+route+". ")
 			require.Empty(t, owner.steps)
+			if route == RouteHTTPPull { // A tenant with an open pull cannot start to enforce.
+				require.NoError(t, api.RDB.DB(ctx).Model(&DeviceType{}).Where("token = ?", "dozer-type").Update("command_channel", CommandChannelPublish).Error)
+			}
 			activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+			if route == RouteHTTPPull {
+				open(t, api, ctx, owner, route)
+			}
 			require.ErrorContains(t, swap(nil), route)
 			require.Empty(t, owner.steps)
 			activateFixture(t, api, ctx, 18, 4, control.ModeShadow)
@@ -381,6 +398,31 @@ func TestReplacementConfirmsOnlyNamedOpenUpdates(t *testing.T) {
 	}
 }
 
+// A ticket in a pod that can still send is not the operator's to accept.
+func TestReplacementRefusesATicketOfALivePod(t *testing.T) {
+	api, ctx, owner, swap := claimsSwapFixture(t)
+	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+	confirm := &ReplacementConfirmation{Reason: "node is off", OpenUpdates: &[]string{"unit:0:x"}}
+	owner.updates = []unitswap.OpenUpdate{{Ticket: "unit:0:x", PodUID: "pod-1", Live: true}}
+	err := swap(nil, confirm)
+	require.ErrorIs(t, err, unitswap.ErrBlocked)
+	require.ErrorContains(t, err, "ticket unit:0:x in pod pod-1, which still exists or cannot be checked now")
+	b := owner.asked[0].Binding
+	require.ErrorIs(t, swap(&b, confirm), unitswap.ErrBlocked)
+	require.Zero(t, rowsOf(t, api, ctx, &DeviceReplacement{}))
+	require.EqualValues(t, 1, oldCredentials(t, api, ctx))
+	owner.updates[0].Live = false
+	require.NoError(t, swap(&b, confirm))
+	require.JSONEq(t, `[{"Ticket":"unit:0:x","PodUID":"pod-1"}]`, string(lastSwap(t, api, ctx).OpenUpdates))
+
+	// The ticket names no device, so it is still open for the next device's swap.
+	seedReplacementDevice(t, api, ctx, "crane")
+	seedCredential(t, api, ctx, "crane", "crane-old", "crane-unit-0123456789abcdefghi", true, nil)
+	_, err = api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: "crane"}, "tech", time.Now())
+	require.ErrorContains(t, err, "ticket unit:0:x in pod pod-1")
+	require.EqualValues(t, 1, rowsOf(t, api, ctx, &DeviceReplacement{}))
+}
+
 // A ticket that ended after the operator named it leaves nothing to accept.
 func TestReplacementConfirmationReadsTheUpdatesAgain(t *testing.T) {
 	api, ctx, owner, swap := claimsSwapFixture(t)
@@ -444,7 +486,8 @@ func TestClaimsReplacementWaitsForAPullAfterTheTypeChange(t *testing.T) {
 func TestClaimsReplacementRefusesAnotherActivationAtTheSwap(t *testing.T) {
 	for name, change := range map[string]func(*testing.T, *Api, context.Context){
 		"another epoch": func(t *testing.T, api *Api, ctx context.Context) {
-			activateFixture(t, api, ctx, 18, 4, control.ModeEnforce)
+			activateFixture(t, api, ctx, 18, 4, control.ModeShadow)
+			activateFixture(t, api, ctx, 19, 5, control.ModeEnforce)
 		},
 		"back to shadow": func(t *testing.T, api *Api, ctx context.Context) {
 			activateFixture(t, api, ctx, 18, 4, control.ModeShadow)
@@ -467,7 +510,7 @@ func TestClaimsReplacementRefusesAnotherActivationAtTheSwap(t *testing.T) {
 			require.NotEmpty(t, owner.asked)
 			b := owner.asked[0].Binding
 			require.NoError(t, swap(&b))
-			require.EqualValues(t, 18, owner.asked[len(owner.asked)-2].Epoch, "the resume drained under the old activation")
+			require.EqualValues(t, 19, owner.asked[len(owner.asked)-2].Epoch, "the resume drained under the old activation")
 		})
 	}
 }

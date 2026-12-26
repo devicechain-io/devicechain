@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -20,7 +21,8 @@ import (
 func init() { logger.Default = logger.Default.LogMode(logger.Silent) }
 
 func newPlanState() *campaignPlanState {
-	return &campaignPlanState{targets: map[string]*batchTargets{}, sites: map[string]map[string]Site{}}
+	return &campaignPlanState{targets: map[string]*batchTargets{}, sites: map[string]map[string]Site{},
+		units: map[string]map[string]unitswap.ResolvedUnit{}}
 }
 
 func TestCampaignPlanningRowBudgetAndCompletedPrefix(t *testing.T) {
@@ -303,5 +305,70 @@ func TestCampaignCycleInsertOutlastingThePlanBudgetCompletes(t *testing.T) {
 	var elements int64
 	if err := api.RDB.DB(tenantCtx()).Model(&CampaignElement{}).Where("campaign_id = ?", c.ID).Count(&elements).Error; err != nil || elements == 0 {
 		t.Fatalf("elements = %d, err = %v", elements, err)
+	}
+}
+
+// campaignUnits is device-management's answer with the physical units. It counts the reads and,
+// when slow, never answers.
+type campaignUnits struct {
+	resolvedTarget
+	reads int
+	slow  bool
+}
+
+func (v *campaignUnits) ValidateUnitEnqueueBatch(ctx context.Context, tokens []string, _ string, _ []byte) ([]BatchDeviceRefusal, map[string]unitswap.ResolvedUnit, error) {
+	v.reads++
+	if v.slow {
+		<-ctx.Done()
+		return nil, nil, ctx.Err()
+	}
+	units := make(map[string]unitswap.ResolvedUnit, len(tokens))
+	for _, token := range tokens {
+		units[token] = unitswap.ResolvedUnit{Tenant: "acme", DeviceID: 7, Generation: 3}
+	}
+	return nil, units, nil
+}
+
+// One pass reads the units of a group once, however many cycles and campaigns it plans, and a
+// read that runs out of time defers the plan instead of failing the campaign.
+func TestCampaignPlanningReadsTheUnitsOfAGroupOnce(t *testing.T) {
+	api := newCampaignTestApi(t)
+	api.GroupTargetResolver = &pagingResolver{members: []string{"a", "b"}}
+	units := &campaignUnits{slow: true}
+	api.Replacement = units
+	c, err := api.CreateCampaign(tenantCtx(), cronRequest("hourly", "0 * * * *"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.CreateCampaign(tenantCtx(), cronRequest("hourly-too", "30 * * * *")); err != nil {
+		t.Fatal(err)
+	}
+	saved := campaignUnitBudget
+	campaignUnitBudget = 20 * time.Millisecond
+	defer func() { campaignUnitBudget = saved }()
+	now := at("2026-06-21T12:00:30Z")
+	if err := api.tickTenant(tenantCtx(), now, "slow-units"); !errors.Is(err, errCampaignResolutionTimeout) {
+		t.Fatalf("timed-out unit read = %v, want it reported", err)
+	}
+	if err := api.RDB.DB(tenantCtx()).First(c, c.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if units.reads != 1 || c.PlannedThrough.Valid || c.LastError.Valid {
+		t.Fatalf("reads = %d, deferred planning marked complete or failed: %+v", units.reads, c)
+	}
+
+	campaignUnitBudget = saved
+	units.reads, units.slow = 0, false
+	if err := api.tickTenant(tenantCtx(), now, "units"); err != nil {
+		t.Fatal(err)
+	}
+	var cycles, bound, elements int64
+	db := api.RDB.DB(tenantCtx())
+	if err := errors.Join(db.Model(&CampaignCycle{}).Count(&cycles).Error, db.Model(&CampaignElement{}).Count(&elements).Error,
+		db.Model(&CampaignElement{}).Where("planned_device_id = 7 AND planned_unit_generation = 3").Count(&bound).Error); err != nil {
+		t.Fatal(err)
+	}
+	if units.reads != 1 || cycles < 3 || bound != elements {
+		t.Fatalf("reads = %d for %d cycles; %d of %d elements name their unit", units.reads, cycles, bound, elements)
 	}
 }

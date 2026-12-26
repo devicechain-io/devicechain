@@ -168,7 +168,9 @@ func AdmitResolvedSet(tx *gorm.DB, units []ResolvedUnit) ([]bool, error) {
 	ctx := tx.Statement.Context
 	tenant, ok := core.TenantFromContext(ctx)
 	claims, authenticated := auth.ClaimsFromContext(ctx)
-	if !ok || core.IsSystemContext(ctx) || authenticated && claims.Tenant != tenant {
+	// A service token names no tenant. The data plane has authenticated the one its request names.
+	service := authenticated && claims.TokenType == auth.TokenTypeService && claims.Tenant == ""
+	if !ok || core.IsSystemContext(ctx) || authenticated && !service && claims.Tenant != tenant {
 		return nil, ErrBlocked
 	}
 	scope, scoped := auth.ScopeFromContext(ctx)
