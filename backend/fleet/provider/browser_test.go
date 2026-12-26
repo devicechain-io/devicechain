@@ -374,7 +374,16 @@ func TestBrowserClaims(t *testing.T) {
 	x = c.start("builtin")
 	x.claims["amr"] = auth.AmrPasswordRecovery()
 	x.claims["exp"] = time.Now().Unix() + 50
-	x.complete("")
+	recovery, _ := x.complete("")
+	// A recovery code signs in, and is no evidence for an approval.
+	code, _ := c.start("builtin").complete("")
+	for cookie, proves := range map[*http.Cookie]bool{recovery: false, code: true} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.AddCookie(cookie)
+		var s browserSession
+		require.NoError(t, c.browser.open(r, sessionCookie, &s))
+		require.Equal(t, proves, s.StepUp != 0)
+	}
 }
 
 // Only a built-in console session, which is asked about on every request, manages an instance or
@@ -384,7 +393,7 @@ func TestChangesNeedTheConsoleSignIn(t *testing.T) {
 	c := newConsoleTest(t, f, true)
 	c.store.all = true
 	const instance = projectPath + "instances/instance-1/"
-	routes := []string{"management"}
+	routes := []string{"management", "operations", "operations/op/approvals", "operations/op/cancel", "operations/op/close"}
 	const refused = `{"code":"BuiltinSignInRequired"}` + "\n"
 	session, binding := c.start("builtin").complete("")
 	for _, route := range routes {
@@ -536,9 +545,8 @@ func TestProviderBrowser(t *testing.T) {
 	c.store.record.CurrentEnrollmentUID = "replacement"
 	require.Equal(t, 409, plan().Code)
 	require.Equal(t, 404, c.request("POST", projectPath+"instance-adoptions", session, binding).Code)
-	for _, path := range []string{list, list + "/instance-1/operations"} {
-		require.Equal(t, 501, c.request("POST", path, session, binding).Code)
-	}
+	require.Equal(t, 501, c.request("POST", list, session, binding).Code)
+	require.Equal(t, 404, c.request("POST", list+"/instance-1/operations", session, binding).Code, "planning does not allow a change")
 
 	r := httptest.NewRequest("GET", "/", nil)
 	r.AddCookie(session)
