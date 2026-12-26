@@ -261,6 +261,7 @@ Algunos asistentes pueden mostrar un pequeño panel interactivo en la conversaci
 | Vista | Aparece con | Qué muestra |
 | --- | --- | --- |
 | Gráfico de telemetría | `aggregate_measurements` | Una métrica cada vez, como línea, con la banda entre la lectura más baja y la más alta, la unidad que se usa ahora, el intervalo de tiempo y la zona horaria. Los intervalos sin lecturas numéricas quedan abiertos y se cuentan. Los valores también están disponibles como tabla. |
+| Tarjeta de estado del dispositivo | `get_device_status` | Si el dispositivo está conectado o solo envía datos, sus alarmas abiertas y sus últimas lecturas. Un estado deducido del silencio se marca como inferido. Avisa cuando no se pudo comprobar si las alarmas están retenidas por mantenimiento. **Refresh** vuelve a leerlo. |
 
 Qué esperar de ellas:
 
