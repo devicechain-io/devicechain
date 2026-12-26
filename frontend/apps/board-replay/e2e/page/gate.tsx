@@ -7,6 +7,7 @@
 //   gate.html?board=sim/<name>        a board in frontend/testdata/sim-dashboards
 //   gate.html?board=fixture/<name>    a board in e2e/fixtures (the negative control)
 //   &theme=dark                       sets `.dark` on <html>; anything else is light
+//   &state=<id>                      draws that page of the board (a detail state) as the board
 //   &palette=operator                 draws the board in the operator palette (its canvas.palette)
 //   &embed=WxH                        draws the board through the replay's embed (EmbedStage):
 //                                     a fixed WxH canvas scaled to fit the viewport
@@ -148,10 +149,13 @@ interface Prepared {
   lister: EntityCandidateLister;
 }
 
-async function prepare(boardParam: string | null, recordingParam: string | null): Promise<Prepared> {
+async function prepare(boardParam: string | null, recordingParam: string | null, stateParam: string | null): Promise<Prepared> {
   const load = loaderFor(boardParam);
   const registry = hostWidgetRegistry();
-  const definition = migrateToSlots(parseDashboardDefinition(JSON.parse(await load()), { catalog: registry.catalog }));
+  const board = migrateToSlots(parseDashboardDefinition(JSON.parse(await load()), { catalog: registry.catalog }));
+  const page = board.states?.find((state) => state.id === stateParam);
+  if (stateParam && !page) throw new Error(`${boardParam} has no page '${stateParam}'`);
+  const definition = page ? { ...board, widgets: page.widgets } : board;
   // As the replay's loadReplay does: the board's lazily loaded code (widget chunks, the chart
   // engine) arrives before the first render, which is what makes the first frame whole.
   await preloadWidgets(registry, definition.widgets.map((w) => w.type));
@@ -301,7 +305,7 @@ async function main() {
     // fallback face and then reflowed.
     await Promise.all(['400', '500', '600', '700'].map((w) => document.fonts.load(`${w} 16px "Inter Variable"`)));
     if (params.has('fleet')) return await drawFleetCard(params.get('fleet'));
-    let prepared = params.has('depth') ? await prepareDepth(params) : await prepare(params.get('board'), params.get('recording'));
+    let prepared = params.has('depth') ? await prepareDepth(params) : await prepare(params.get('board'), params.get('recording'), params.get('state'));
     if (params.get('palette') === 'operator') {
       const { definition } = prepared;
       prepared = { ...prepared, definition: { ...definition, canvas: { ...definition.canvas, palette: 'operator' } } };

@@ -115,6 +115,15 @@ func Loosenings(prev, next *Document) []string {
 	capUp(add, "tools.rollouts.maxInFlight", pro.MaxInFlight, nro.MaxInFlight)
 	modeUp(add, "tools.rollouts.mode", pro.Mode, nro.Mode, ModeApprove)
 
+	pb, nb := bulkChanges(pt), bulkChanges(nt)
+	modeUp(add, "tools.bulkChanges.mode", pb.Mode, nb.Mode, ModeRefuse)
+	capUp(add, "tools.bulkChanges.maxDevices", pb.MaxDevices, nb.MaxDevices)
+	if min(intOr(nb.TwoPersonOverDevices, RolloutTwoPersonOver), RolloutTwoPersonOver) >
+		min(intOr(pb.TwoPersonOverDevices, RolloutTwoPersonOver), RolloutTwoPersonOver) {
+		add("tools.bulkChanges.twoPersonOverDevices raised")
+	}
+	modeUp(add, "tools.intents.mode", intents(pt).Mode, intents(nt).Mode, ModeRefuse)
+
 	modeUp(add, "tools.annotate", pt.Annotate, nt.Annotate, ModeAuto)
 	return out
 }
@@ -227,6 +236,20 @@ func rules(t Tools) RuleTools {
 		return RuleTools{}
 	}
 	return *t.Rules
+}
+
+func bulkChanges(t Tools) BulkChangeTools {
+	if t.BulkChanges == nil {
+		return BulkChangeTools{}
+	}
+	return *t.BulkChanges
+}
+
+func intents(t Tools) IntentTools {
+	if t.Intents == nil {
+		return IntentTools{}
+	}
+	return *t.Intents
 }
 
 func rollouts(t Tools) RolloutTools {
