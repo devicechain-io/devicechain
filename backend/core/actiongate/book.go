@@ -79,7 +79,9 @@ type Ask[T any] struct {
 	// Payload, Targets and Dependencies are canonical (Canonical); Digest covers the first two.
 	Payload, Targets, Dependencies []byte
 	Digest                         string
-	TargetCount                    int
+	// ExpectedDigest is what the caller's dry run answered; nil asks for no comparison.
+	ExpectedDigest *string
+	TargetCount    int
 	// Refusals are the area's own reasons to refuse what the policy would allow.
 	Refusals []string
 	// Prepare works out what the ask would do (its plan, its preview) and completes the fields above.
@@ -137,6 +139,9 @@ func (b Book[T, P]) Propose(ctx context.Context, proposer Proposer, ask Ask[T]) 
 		} else if prior != nil {
 			return existing[T, P](prior, ask)
 		}
+	}
+	if err := CheckExpectedDigest(ask.ExpectedDigest, ask.Digest); err != nil {
+		return nil, err
 	}
 	if b.Decider == nil {
 		return nil, ErrPolicyUnavailable
