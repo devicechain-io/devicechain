@@ -404,6 +404,9 @@ Do not use "Re-run all jobs". Packaging a chart records the time, so packaging i
 different bytes. A published chart version is never replaced, and `hack/push-chart.sh` refuses them with
 `already names sha256:...; refusing to replace it`.
 
+A v2.0.0 release candidate is the exception: use "Re-run all jobs" there. Its checks must all belong
+to one attempt, and that workflow restores the kept chart packages itself.
+
 If the run's kept package is gone, that version cannot be finished: tag a new one, the next release
 candidate, or the next patch for a stable tag. Do not delete or move the published tag to get around
 the refusal.

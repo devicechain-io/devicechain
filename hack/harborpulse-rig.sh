@@ -37,7 +37,7 @@
 #   burst-caught-up             refused entries are retried and stored exactly with original values
 #   replacement-identity       one physical replacement preserves logical identity and readings
 #   replacement-credential     retired credentials disabled and refused by ingress; new one enabled
-#                              (while replaceDevice is withheld, sim.HarborpulseReplacementWithheld,
+#                              (while the replacement is refused, sim.HarborpulseReplacementWithheld,
 #                              both instead hold that the refusal changed nothing: same gauge, no
 #                              record, original credential enabled and accepted, readings throughout)
 #   charger-mqtt-stored         token MQTT chargers store readings and have asserted ONLINE presence
@@ -110,7 +110,7 @@
 #   replacement-new-device --scenario-defect replacement-new-device replacement-identity
 #   replacement-old-credential-left-live --scenario-defect replacement-old-credential-left-live replacement-credential
 #   replacement-requested-credential-created --scenario-defect replacement-requested-credential-created replacement-credential
-#     (withheld build: new-device declares a replacement the build refused; left-live retires the
+#     (replacement refused: new-device declares one although it was refused; left-live retires the
 #     original credential after the refusal; requested-credential-created writes the incoming
 #     credential the refused request named; each turns its invariant red)
 #   attribute-not-updated --scenario-defect attribute-not-updated attribute-threshold-moves
@@ -181,6 +181,8 @@
 # Knobs: DC_HPRIG_CONTROLS=none runs the clean day alone, or a comma list of control names runs
 # those; DC_HPRIG_BATCH is how many runs share the instance at once (default 12; at least 4, or 0
 # for every run at once, which a --compact instance cannot carry: see "Batches" below);
+# DC_HPRIG_PART=K/N runs only every Nth batch from the Kth on, so N clusters can share one plan
+# (the clean day is in part 1; all N parts together are one full run);
 # DC_HPRIG_KEEP=1 keeps the sims' tenants afterwards; DC_HPRIG_SIM_PORT is the first sim's control
 # port (the rest of a batch follow); DC_HPRIG_SINK_PORT is the loopback port-forward to the sink.
 #
@@ -205,6 +207,7 @@ sink_ns=harborpulse-sinks
 version="${DC_HPRIG_VERSION:-}"
 controls="${DC_HPRIG_CONTROLS:-all}"
 batch_size="${DC_HPRIG_BATCH:-12}"
+part="${DC_HPRIG_PART:-1/1}"
 min_free_gb="${DC_HPRIG_MIN_FREE_GB:-60}"
 exe=""
 case "${1:-}" in up|run|all|down) exe="$(go env GOEXE 2>/dev/null || true)" ;; esac
@@ -614,6 +617,19 @@ shell_selftest() {
   if plan_batches 3 clean witness >/dev/null 2>&1; then fail "batches: a batch size below $batch_min was planned"; fi
   if out="$(check_plan 3 "clean witness" clean witness)"; then fail "batches: a batch size below $batch_min was accepted"; fi
   red "batches: batch size 3 -> $out"
+
+  # The two parts of the release candidate's plan are that plan, whole and without a repeat.
+  plan="$(plan_batches 4 "${all_runs[@]}")"
+  [[ "$(plan_part 1/1 "$plan")" == "$plan" ]] || fail "batches: part 1/1 is not the whole plan"
+  why="$(check_plan 4 "$(plan_part 1/2 "$plan"; plan_part 2/2 "$plan")" "${all_runs[@]}")" || fail "batches: parts 1/2 and 2/2 are not the plan: $why"
+  pass "batches: parts 1/2 and 2/2 together run every batch once"
+  if out="$(check_plan 4 "$(plan_part 1/2 "$plan")" "${all_runs[@]}")"; then fail "batches: half the plan passed for all of it"; fi
+  red "batches: part 1/2 alone -> $out"
+  for c in 0/2 3/2 2 a/b ""; do
+    if plan_part "$c" "$plan" >/dev/null 2>&1; then fail "batches: part '$c' was accepted"; fi
+  done
+  if plan_part 2/2 "clean witness" >/dev/null 2>&1; then fail "batches: a part with no batch was accepted"; fi
+  red "batches: a part that names no batch is refused"
 }
 
 require_s6_broker() {
@@ -1058,6 +1074,15 @@ plan_batches() {
   [[ -z "$line" ]] || printf '%s\n' "$line"
 }
 
+# plan_part <K/N> <plan>: every Nth batch of the plan, from the Kth on.
+plan_part() {
+  local k n
+  [[ "$1" =~ ^([1-9])/([1-9])$ ]] || { echo "part '$1' is not K/N" >&2; return 1; }
+  k="${BASH_REMATCH[1]}" n="${BASH_REMATCH[2]}"
+  ((k <= n && n <= $(wc -l <<<"$2"))) || { echo "part '$1' of a plan of $(wc -l <<<"$2") batches would run nothing" >&2; return 1; }
+  awk -v k="$k" -v n="$n" '(NR - k) % n == 0 && NR >= k' <<<"$2"
+}
+
 check_plan() {
   local size="$1" plan="$2" line r b=0 count first="" seen=" "
   shift 2
@@ -1408,6 +1433,7 @@ cmd_run() {
   done
   plan="$(plan_batches "$batch_size" "${selected_runs[@]}")" || fail "DC_HPRIG_BATCH: batch size '$batch_size' is neither 0 (one batch) nor at least $batch_min"
   why="$(check_plan "$batch_size" "$plan" "${selected_runs[@]}")" || fail "the batch plan is wrong: $why"
+  plan="$(plan_part "$part" "$plan")" || fail "DC_HPRIG_PART: '$part' selects no batch"
   # Read whole before any batch runs: a batch must not run with the plan on its stdin.
   mapfile -t batches <<<"$plan"
   rig_bad=0

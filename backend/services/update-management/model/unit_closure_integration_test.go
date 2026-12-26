@@ -32,6 +32,18 @@ func (d *rolloutUnitLookup) DeviceUnitOf(ctx context.Context, tenant, token stri
 	return facts, found, err
 }
 
+func (d *rolloutUnitLookup) DeviceUnitsOf(ctx context.Context, tenant string, tokens []string) (map[string]unitswap.ResolvedUnit, error) {
+	units := make(map[string]unitswap.ResolvedUnit, len(tokens))
+	for _, token := range tokens {
+		if facts, found, err := d.DeviceUnitOf(ctx, tenant, token); err != nil {
+			return nil, err
+		} else if found {
+			units[token] = *facts.Unit
+		}
+	}
+	return units, nil
+}
+
 func TestPhysicalUnitClosePostgres(t *testing.T) {
 	e := newPGRollouts(t, 2)
 	ctx, cancel := context.WithTimeout(e.ctx(), 30*time.Second)
