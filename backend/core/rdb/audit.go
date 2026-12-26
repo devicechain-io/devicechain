@@ -77,6 +77,10 @@ const (
 	// (auth.ServiceAccountSubject), the tenant its tenant. A refused attempt writes no row,
 	// so a spray of wrong secrets cannot drive database writes.
 	AuditOpServiceAccountToken = "service_account_token"
+	// AuditOpReportToken records a read-only token issued for a scheduled board report. The actor
+	// is the token's own subject, which names the report permission, and the label is the report
+	// owner's address. It is never recorded as that person's login: nobody signed in.
+	AuditOpReportToken = "report_token"
 	// The second-factor events. A sign-in that reaches its second factor writes
 	// AuditOpMfaChallenged when the password is right; AuditOpLogin is then written when the
 	// sign-in COMPLETES, labelled "pwd", "pwd+otp" or "pwd+recovery". The label of the rows

@@ -12,7 +12,7 @@ import (
 // reconciler is listed before the deployment that will mount its credential, so that the shared
 // secret can never mint it.
 func TestBoundServiceCallersAreExactlyTheListed(t *testing.T) {
-	want := []string{DispatchReconcilerCaller, FleetManagerCaller, FleetOTACaller}
+	want := []string{BoardReportCaller, DispatchReconcilerCaller, FleetManagerCaller, FleetOTACaller}
 	if got := BoundServiceCallerNames(); !slices.Equal(got, want) {
 		t.Fatalf("BoundServiceCallerNames() = %v, want %v", got, want)
 	}
@@ -97,6 +97,22 @@ func TestBoundServiceCeilingsHoldOnlyReservedServiceAuthorities(t *testing.T) {
 	}
 	if c, _ := ServiceCeiling(FleetManagerCaller); !slices.Equal(c, []Authority{IdentitySessionStanding}) {
 		t.Fatalf("fleet-manager ceiling = %v, want [%s]", c, IdentitySessionStanding)
+	}
+}
+
+// Reading as a report's owner belongs to the board-report caller alone: no other ceiling holds it,
+// notification-management's own included, and no role can name it.
+func TestOnlyTheBoardReportCallerMayAskForReportTokens(t *testing.T) {
+	if c, _ := ServiceCeiling(BoardReportCaller); !slices.Equal(c, []Authority{ReportToken}) {
+		t.Fatalf("board-report ceiling = %v, want [%s]", c, ReportToken)
+	}
+	for _, name := range ServiceCallerNames() {
+		if c, _ := ServiceCeiling(name); name != BoardReportCaller && slices.Contains(c, ReportToken) {
+			t.Errorf("%s may request %s", name, ReportToken)
+		}
+	}
+	if ValidAuthority(string(ReportToken)) || !ValidServiceAuthority(string(ReportToken)) {
+		t.Fatal("report:token must be reserved to service tokens, never grantable to a role")
 	}
 }
 

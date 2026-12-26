@@ -261,6 +261,10 @@ func TestServiceTokenHandlerRefusesBoundServiceCallers(t *testing.T) {
 			{"lwm2m-ingest", []string{string(auth.CommandReconcile)}},
 			{"lwm2m-ingest", []string{string(auth.CommandClaim), "Command:Reconcile"}},
 			{"command-delivery", []string{string(auth.DeviceRead), strings.ToUpper(standing)}},
+			{auth.BoardReportCaller, []string{string(auth.ReportToken)}},
+			{"Board-Report", []string{string(auth.TenantRead)}},
+			{"notification-management", []string{string(auth.ReportToken)}},
+			{"notification-management", []string{string(auth.TenantRead), "Report:Token"}},
 		} {
 			if code := do(tc.subject, tc.authorities...); code != http.StatusForbidden {
 				t.Errorf("mode %v, subject %q with %v: code %d, want %d", mode, tc.subject, tc.authorities, code, http.StatusForbidden)
@@ -272,6 +276,10 @@ func TestServiceTokenHandlerRefusesBoundServiceCallers(t *testing.T) {
 		before := issued
 		if code := do("command-delivery", string(auth.DeviceRead)); code != http.StatusOK || issued != before+1 {
 			t.Fatalf("mode %v: the control failed: code %d (issued %d)", mode, code, issued)
+		}
+		// Notification-management hosts the board-report caller and keeps its own two grants.
+		if code := do("notification-management", string(auth.TenantRead), string(auth.AlarmRead)); code != http.StatusOK || issued != before+2 {
+			t.Fatalf("mode %v: notification-management's own token: code %d (issued %d)", mode, code, issued)
 		}
 	}
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/blob"
+	"github.com/devicechain-io/dc-microservice/boardreport"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
@@ -420,6 +421,11 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 
 	// Serve the share-link issuer check to dashboard-management (Preview).
 	registerShareIssuerHandler()
+
+	// Serve the board-report operations (Preview), only when the operator names tenants for them.
+	if err := registerBoardReportHandlers(os.Getenv(boardreport.TenantsEnv), IdentityManager); err != nil {
+		return err
+	}
 
 	// Serve the OAuth 2.1 Authorization-Server Metadata (RFC 8414) when an issuer
 	// URL is configured (ADR-047). Absent an issuer the OAuth surface stays off,
