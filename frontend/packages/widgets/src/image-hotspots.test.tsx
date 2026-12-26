@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { DatasourceSelector, MeasurementSample, ResolvedWidgetInstance, TimeRangeState, WidgetDataSource, WidgetStreamSink } from '@devicechain/dashboards';
-import { css, SEVERITY_TOKENS, WidgetTimeRangeProvider } from '@devicechain/widget-sdk';
+import { css, formatAge, SEVERITY_TOKENS, WidgetTimeRangeProvider } from '@devicechain/widget-sdk';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -267,6 +267,133 @@ describe('floor-plan hotspots', () => {
     rerender(board({ spanSeconds: 900, paused: false, absolute: { fromMs: 1000, toMs: 2000 } }));
     expect(streams[0].stop).toHaveBeenCalledOnce();
     expect(screen.getByRole('img', { name: 'Air handler · No data' })).toBeTruthy();
+  });
+
+  describe('stored reading', () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 9, 14, 6, minute)).toISOString();
+    const stored = (value: number, minute: number, deviceToken = 'hvac-1'): MeasurementSample => ({
+      id: `s-${value}`, eventType: 2, occurredTime: at(minute), classifier: null, deviceToken, name: 'temp', value,
+    });
+    const settle = () => act(async () => {});
+    const shows = (value: string) => expect(screen.getByRole('img', { name: (label) => `${label} · `.startsWith(`Air handler · ${value} · `) })).toBeTruthy();
+    const plan = (deviceToken = 'hvac-1') => widget({ hotspots: [{ ...hotspot, deviceToken }] });
+    const board = (hub: WidgetDataSource, range: TimeRangeState, token?: string) => (
+      <WidgetTimeRangeProvider range={range}><ConnectedWidget widget={plan(token)} hub={hub} /></WidgetTimeRangeProvider>
+    );
+    const live = { spanSeconds: 900, paused: false };
+
+    it('is shown at once, gives way to a newer live reading and never to an older one', async () => {
+      const { hub, streams } = source();
+      const read = vi.fn(async () => [stored(21, 10)]);
+      hub.latestMeasurements = read;
+      render(<ConnectedWidget widget={plan()} hub={hub} />);
+      load();
+      await settle();
+      expect(read.mock.calls).toEqual([['hvac-1', ['temp'], undefined]]);
+      shows('21');
+      send(streams[0].sink, { value: 19, occurredTime: at(5) });
+      shows('21');
+      send(streams[0].sink, { value: 24, occurredTime: at(12) });
+      shows('24');
+      send(streams[0].sink, { value: 23, occurredTime: at(11) });
+      shows('24');
+    });
+
+    it('says how old the reading is in the tooltip and the label', async () => {
+      const { hub, streams } = source();
+      hub.latestMeasurements = async () => [{ ...stored(21, 0), occurredTime: new Date(Date.now() - 3 * 3600_000).toISOString() }];
+      render(<ConnectedWidget widget={plan()} hub={hub} />);
+      load();
+      await settle();
+      const marker = screen.getByRole('img', { name: `Air handler · 21 · ${formatAge(3 * 3600)}` });
+      expect(marker.title).toBe(marker.getAttribute('aria-label'));
+      send(streams[0].sink, { value: 22, occurredTime: new Date().toISOString() });
+      expect(screen.getByRole('img', { name: /^Air handler · 22 · / }).title).not.toContain(formatAge(3 * 3600));
+    });
+
+    it('does not replace a newer live reading that arrived while it was read', async () => {
+      const { hub, streams } = source();
+      let answer: (samples: MeasurementSample[]) => void = () => {};
+      hub.latestMeasurements = () => new Promise((resolve) => { answer = resolve; });
+      render(<ConnectedWidget widget={plan()} hub={hub} />);
+      load();
+      send(streams[0].sink, { value: 24, occurredTime: at(12) });
+      await act(async () => answer([stored(21, 10)]));
+      shows('24');
+    });
+
+    it('leaves the marker to the live feed when it cannot be read', async () => {
+      const { hub, streams } = source();
+      hub.latestMeasurements = async () => { throw new Error('down'); };
+      render(<ConnectedWidget widget={plan()} hub={hub} />);
+      load();
+      await settle();
+      shows('No data');
+      send(streams[0].sink, { value: 24, occurredTime: at(12) });
+      shows('24');
+    });
+
+    it('belongs to one device: a new device starts without the old reading', async () => {
+      const { hub } = source();
+      const answers: Record<string, (samples: MeasurementSample[]) => void> = {};
+      hub.latestMeasurements = (token) => new Promise((resolve) => { answers[token] = resolve; });
+      const { rerender } = render(<ConnectedWidget widget={plan()} hub={hub} />);
+      load();
+      await act(async () => answers['hvac-1']([stored(21, 10)]));
+      shows('21');
+      rerender(<ConnectedWidget widget={plan('hvac-2')} hub={hub} />);
+      shows('No data');
+      await act(async () => answers['hvac-2']([stored(30, 1, 'hvac-2')]));
+      shows('30');
+    });
+
+    it('stays on a pause, is the one of that moment on a board opened paused, and is not read for a fixed window', async () => {
+      const { hub, streams } = source();
+      const pausedAt = Date.parse(at(11));
+      const reads: { bounds: unknown; answer: (samples: MeasurementSample[]) => void }[] = [];
+      hub.latestMeasurements = (_token, _names, bounds) => new Promise((answer) => { reads.push({ bounds, answer }); });
+      const { rerender, unmount } = render(board(hub, live));
+      load();
+      await act(async () => reads[0].answer([stored(21, 10)]));
+      rerender(board(hub, { ...live, paused: true, pausedAt }));
+      shows('21');
+      expect(reads[1].bounds).toEqual({ startTime: expect.any(String), endTime: new Date(pausedAt).toISOString() });
+      await act(async () => reads[1].answer([]));
+      send(streams[0].sink, { value: 40, occurredTime: at(12) });
+      shows('21');
+      rerender(board(hub, live));
+      shows('40');
+      await act(async () => reads[2].answer([stored(40, 12)]));
+      // Paused at a moment before the newest reading: that reading had not been sent yet.
+      rerender(board(hub, { ...live, paused: true, pausedAt }));
+      await act(async () => reads[3].answer([stored(21, 10)]));
+      shows('21');
+      rerender(board(hub, live));
+      await act(async () => reads[4].answer([stored(40, 12)]));
+      rerender(board(hub, { ...live, absolute: { fromMs: 1000, toMs: 2000 } }));
+      shows('No data');
+      expect(reads).toHaveLength(5);
+      unmount();
+
+      render(board(hub, { ...live, paused: true, pausedAt }));
+      load();
+      await act(async () => reads[5].answer([stored(18, 9)]));
+      shows('18');
+    });
+
+    it('is read again when the live feed resumes', async () => {
+      const { hub, streams } = source();
+      let value = 21;
+      hub.latestMeasurements = async () => [stored(value, value)];
+      render(<ConnectedWidget widget={plan()} hub={hub} />);
+      load();
+      await settle();
+      value = 22;
+      await act(async () => streams[0].sink.reconnected?.());
+      shows('22');
+      act(() => streams[0].sink.error?.(new Error('no access')));
+      shows('No data');
+    });
   });
 
   it('dispatches only complete actions to the optional host handler through native buttons', () => {
