@@ -154,6 +154,8 @@ export type UpdateRolloutCreateRequest = {
   startAt?: string | null | undefined;
   /** The rollout's token, unique in the tenant. */
   token: string;
+  /** Preview. Work only inside this weekly maintenance window. Omit to work at any time. */
+  window?: UpdateRolloutWindowInput | null | undefined;
 };
 
 /** Opt-in trailing-window safety policy. UNKNOWN also continues to occupy a concurrency slot. */
@@ -233,6 +235,18 @@ export type UpdateRolloutTargetSearchCriteria = {
   pageSize: number;
 };
 
+/** Preview. A weekly maintenance window for a new rollout. */
+export type UpdateRolloutWindowInput = {
+  /** Local dates (YYYY-MM-DD) on which no opening starts, at most 400. */
+  holidays?: Array<string> | null | undefined;
+  /** The weekly openings, 1 to 56. */
+  slots: Array<UpdateWindowSlotInput>;
+  /** An IANA time zone name such as Europe/Berlin. */
+  timezone: string;
+  /** Judge each device in its own time zone: its timezone attribute (SERVER, then SHARED), else that of its area, else timezone. A device whose attribute is not an IANA zone name is skipped with INVALID_TIMEZONE. */
+  useDeviceTimezone?: boolean | null | undefined;
+};
+
 /** Where one update attempt is. The platform maps what the device reports to these states. */
 export type UpdateState =
   /** The update was cancelled before installation began. */
@@ -259,6 +273,16 @@ export type UpdateState =
   | 'UPDATING'
   /** The bytes the device holds hash to the artifact's digest. This is integrity only: it does not say who produced them. */
   | 'VERIFIED';
+
+/** Preview. One weekly opening. */
+export type UpdateWindowSlotInput = {
+  /** The day it starts on, MONDAY to SUNDAY. */
+  day: string;
+  /** How long it stays open, in elapsed minutes, 1 to 10080. */
+  durationMinutes: number;
+  /** The local start time, HH:MM on a 24-hour clock. */
+  start: string;
+};
 
 export type DeviceUpdateAssignmentsQueryVariables = Exact<{
   criteria: UpdateAssignmentSearchCriteria;
