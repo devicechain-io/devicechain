@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	dcv1 "github.com/devicechain-io/dc-k8s/api/v1"
 	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
 
 	"github.com/devicechain-io/dc-fleet/opjournal"
@@ -41,6 +42,24 @@ func TestPreflight(t *testing.T) {
 		{"upgrade", func(*input) {}, ""},
 		{"area change", func(i *input) {
 			i.change = disable
+			i.facts.enrollment.Spec.ApprovedReleases[0].Release = "v1.14.0"
+		}, ""},
+		{"disable again what an interrupted run left behind", func(i *input) {
+			i.change = disable
+			i.record.Spec.ExtraFunctionalAreas = nil
+			i.record.Status.Areas = []dcv1.AreaStatus{{Name: "automation", Present: new(true), Enabled: new(false)}}
+			i.facts.enrollment.Spec.ApprovedReleases[0].Release = "v1.14.0"
+		}, ""},
+		{"disable an area that is off", func(i *input) {
+			i.change = disable
+			i.record.Spec.ExtraFunctionalAreas = nil
+			i.record.Status.Areas = []dcv1.AreaStatus{{Name: "automation", Present: new(false), Enabled: new(false)}}
+			i.facts.enrollment.Spec.ApprovedReleases[0].Release = "v1.14.0"
+		}, "AreaNotAvailable"},
+		{"enable again what an interrupted run did not deploy", func(i *input) {
+			i.change = enable("mcp")
+			i.record.Spec.ExtraFunctionalAreas = []string{"mcp"}
+			i.record.Status.Areas = []dcv1.AreaStatus{{Name: "mcp", Present: new(false), Enabled: new(true)}}
 			i.facts.enrollment.Spec.ApprovedReleases[0].Release = "v1.14.0"
 		}, ""},
 		{"enable an area", func(i *input) {

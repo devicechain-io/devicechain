@@ -284,20 +284,34 @@ func (o *operations) check(record InventoryRecord, managed Management, facts clu
 
 // areaChoices are the areas that could be enabled, which the approved release has an image for, and
 // those that could be disabled: areas added to the profile that keep their data by themselves.
+// A run writes the declaration first, so one that was interrupted leaves it ahead of what is
+// deployed. Both directions then stay available, so the same change can be requested again.
 func areaChoices(record InventoryRecord, approved []api.ApprovedRelease) (enable, disable []string) {
 	enable, disable = []string{}, []string{}
-	for _, area := range record.Spec.ExtraFunctionalAreas {
-		if auth.IsAreaBoundCaller(area) {
+	declared := record.Spec.ExtraFunctionalAreas
+	present := map[string]bool{} // only the areas the status reports on
+	for _, area := range record.Status.Areas {
+		if area.Present != nil {
+			present[area.Name] = *area.Present
+		}
+		if auth.IsAreaBoundCaller(area.Name) && present[area.Name] && area.Enabled != nil && !*area.Enabled {
+			disable = append(disable, area.Name)
+		}
+	}
+	for _, area := range declared {
+		if auth.IsAreaBoundCaller(area) && !slices.Contains(disable, area) {
 			disable = append(disable, area)
 		}
 	}
-	on, err := functionalarea.ResolveProfileAreas(record.Spec.Profile, record.Spec.ExtraFunctionalAreas)
+	on, err := functionalarea.ResolveProfileAreas(record.Spec.Profile, declared)
 	i := slices.IndexFunc(approved, func(r api.ApprovedRelease) bool { return r.Release == record.Spec.ImageVersion })
 	if err != nil || i < 0 {
 		return enable, disable
 	}
 	for _, image := range approved[i].Images {
-		if functionalarea.Known(functionalarea.FunctionalArea(image.Name)) && !slices.Contains(on, image.Name) {
+		there, reported := present[image.Name]
+		missing := reported && !there && slices.Contains(declared, image.Name)
+		if functionalarea.Known(functionalarea.FunctionalArea(image.Name)) && (missing || !slices.Contains(on, image.Name)) {
 			enable = append(enable, image.Name)
 		}
 	}
