@@ -14,10 +14,10 @@ func (r *UpdateRolloutResolver) StartAt() *string {
 	return gqlcore.FormatTime(r.M.Rollout.StartAt.Time)
 }
 
-func (r *UpdateRolloutResolver) WaitingUntil() *string {
-	at := r.api.RolloutWaitingUntil(r.M.Rollout)
-	if at == nil {
-		return nil
+func (r *UpdateRolloutResolver) WaitingUntil() (*string, error) {
+	at, err := r.api.RolloutWaitingUntil(r.M.Rollout)
+	if err != nil || at == nil {
+		return nil, err
 	}
-	return gqlcore.FormatTime(*at)
+	return gqlcore.FormatTime(*at), nil
 }

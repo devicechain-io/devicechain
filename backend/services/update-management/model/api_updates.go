@@ -620,7 +620,7 @@ func (api *Api) AssignArtifact(ctx context.Context, deviceToken, artifactToken s
 		if !available {
 			return refuse(CodeArtifactNotAvailable, "artifact %q is no longer available", artifact.Token)
 		}
-		v, err := api.assignInTx(ctx, tx, deviceToken, artifact, facts, assignmentReuseCurrent)
+		v, err := api.assignInTx(ctx, tx, deviceToken, artifact, facts, assignmentReuseCurrent, nil)
 		view = v
 		return err
 	})
@@ -675,8 +675,10 @@ const (
 	assignmentCreateSigned
 )
 
+// window limits when the device may begin to install a NEW assignment; one that is reused keeps the
+// terms it was made under.
 func (api *Api) assignInTx(ctx context.Context, tx *gorm.DB, deviceToken string, artifact *Artifact,
-	facts DeviceFacts, mode assignmentMode, approvedSigner ...string) (*UpdateAssignmentView, error) {
+	facts DeviceFacts, mode assignmentMode, window *RolloutWindow, approvedSigner ...string) (*UpdateAssignmentView, error) {
 	// Without an identity we cannot prove this writer may replace any current assignment.
 	if facts.Incarnation == 0 {
 		return nil, refuse(CodeDeviceLookupUnavailable, "device %q has no known incarnation", deviceToken)
@@ -777,6 +779,9 @@ func (api *Api) assignInTx(ctx context.Context, tx *gorm.DB, deviceToken string,
 	if pin != nil {
 		asg.SignatureId = sql.NullInt64{Int64: int64(pin.Signature.ID), Valid: true}
 	}
+	if window != nil {
+		asg.InstallWindow = safetyJSON(window)
+	}
 	asg.UnitGeneration = facts.unitGeneration()
 	insert := tx
 	if !asg.UnitGeneration.Valid {
@@ -843,6 +848,7 @@ func (api *Api) saveAttempt(db *gorm.DB, row UpdateAttempt, next ota.Attempt, gu
 		cols["updated_observed_at"] = api.observedAt(db.Statement.Context)
 	}
 	cols["version"] = row.Version + 1
+	cols["window_hold_until"] = sql.NullTime{}
 	cols["updated_at"] = api.now()
 	res := db.Model(&UpdateAttempt{ID: row.ID, Token: row.Token}).Clauses(guards...).
 		Where("id = ? AND version = ?", row.ID, row.Version).Updates(cols)
@@ -1046,9 +1052,20 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, 
 			KeyID:     v.Pin.Signer.KeyId, Algorithm: alg,
 		}
 	}
+	opening, err := v.InstallOpening(api.now())
+	if err != nil {
+		return err
+	}
+	var w *ota.InstallWindow
+	if opening != nil {
+		w = &ota.InstallWindow{Opens: opening.Start, Closes: opening.End}
+		if !opening.Start.After(api.now()) {
+			w.SyncID = v.SyncID
+		}
+	}
 	body, err := ota.EncodeUpdateAssignment(v.Attempt.Token, v.Assignment.Token, v.Assignment.Component, trust, sig, ota.AssignmentArtifact{
 		Version: v.Artifact.Version, Digest: v.Artifact.Digest, Size: v.Artifact.SizeBytes, RequiresReboot: v.Attempt.RequiresReboot,
-	}, nil)
+	}, w)
 	if err != nil {
 		log.Error().Err(err).Str("assignment", v.Assignment.Token).Msg("An update assignment could not be framed; it is not delivered.")
 		return nil
@@ -1663,7 +1680,8 @@ func (api *Api) SweepDeadlines(ctx context.Context, limit int) (SweepResult, err
 		clauses = append(clauses, "(state IN ? AND last_report_at < ?)")
 		args = append(args, g.states, now.Add(-g.after))
 	}
-	due := "(" + strings.Join(clauses, " OR ") + ")"
+	due := "(" + strings.Join(clauses, " OR ") + ") AND (window_hold_until IS NULL OR window_hold_until <= ?)"
+	args = append(args, now)
 	if api.PhysicalUnits {
 		due += " AND NOT (failure_platform AND failure_code = ?)"
 		args = append(args, CodeDeviceReplaced)
@@ -1779,6 +1797,9 @@ func (api *Api) tickOne(ctx context.Context, attemptID uint, now time.Time) (ota
 		}
 		if !moved {
 			return "", nil
+		}
+		if held, err := api.holdForWindow(ctx, asg[0], row, now); err != nil || held {
+			return "", err
 		}
 		won, err := api.saveIssuerAttempt(ctx, scope, row, next)
 		if err != nil {

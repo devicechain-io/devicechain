@@ -96,6 +96,8 @@ type UpdateRollout struct {
 	HaltFailureEvidence sql.NullString `gorm:"type:text"`
 	// StartAt: no device is told anything before it. NULL starts dispatching at once.
 	StartAt sql.NullTime
+	// WindowPlan is the RolloutWindow, NULL for a rollout that may work at any time.
+	WindowPlan sql.NullString `gorm:"type:text"`
 }
 
 // AuditLabel names the row in the audit journal.
@@ -124,6 +126,8 @@ type UpdateRolloutTarget struct {
 	DeviceIncarnation sql.NullInt64 `gorm:"type:bigint"`
 	Cohort            int           `gorm:"not null;default:0"`
 	UnitGeneration    sql.NullInt64 `gorm:"type:bigint;<-:create"`
+	// NotBefore keeps a PENDING target out of the steps until its own window opens.
+	NotBefore sql.NullTime
 }
 
 // AuditLabel names the row in the audit journal.
@@ -221,6 +225,7 @@ type RolloutCreateRequest struct {
 	Cohorts          []RolloutCohort
 	FailureRate      *RolloutFailureRate
 	StartAt          *time.Time
+	Window           *RolloutWindow
 }
 
 // RolloutSearchCriteria filters and paginates a rollout search.

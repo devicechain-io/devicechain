@@ -25,8 +25,8 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"probe's tenant administrator signs in with a password only, so these actions are refused with " +
 			"SECOND_FACTOR_REQUIRED by design, exactly like an agent-policy loosening. The table's tenant " +
 			"column is proved by the purge coverage gate, and its reads are swept through automationReviewBreakGlass.",
-		"device-management.agent_proposals": "the agent-proposal ledger, written only by proposeAlarmAction, " +
-			"which accepts nothing but an AI agent's access token carrying alarm:propose; a person's console " +
+		"device-management.agent_proposals": "the agent-proposal ledger, written only by proposeAlarmAction and proposeBulkChange, " +
+			"which accept nothing but an AI agent's access token carrying the matching proposal authority; a person's console " +
 			"token, like the tenant administrator this probe runs as, is refused with AGENT_ONLY by design. Such " +
 			"a token exists only through an act:* OAuth grant behind three switches that are off on the drill " +
 			"instance. The table's tenant column is proved by the purge coverage gate, and its reads are swept " +

@@ -105,8 +105,17 @@ values file; add `ca.crt` to its database Secret first.
    GRANT INSERT (plan_digest, project_id, cluster_id, enrollment_uid, instance_id, instance_name,
        instance_uid, generation, actor_issuer, actor_subject, actor_incarnation, actor_sid, accepted_at)
        ON fleet.provider_adoptions TO fleet_provider;
+   GRANT SELECT ON fleet.provider_adoptions, fleet.provider_management_approvals,
+       fleet.provider_management_authorizations TO fleet_provider;
+   GRANT UPDATE (consumed_at) ON fleet.provider_management_approvals TO fleet_provider;
+   GRANT INSERT ON fleet.provider_management_authorizations TO fleet_provider;
    GRANT UPDATE (adopted) ON fleet.provider_instances TO fleet_provider;
    GRANT SELECT, INSERT, UPDATE, DELETE ON fleet.provider_browser_states TO fleet_provider;
+   GRANT SELECT, INSERT ON fleet.provider_instance_operations, fleet.provider_instance_operation_events,
+       fleet.provider_instance_operation_approvals, fleet.provider_instance_operation_dispatches TO fleet_provider;
+   GRANT UPDATE (state, state_reason, last_progress_at, expires_at) ON fleet.provider_instance_operations TO fleet_provider;
+   GRANT UPDATE (consumed_at) ON fleet.provider_instance_operation_approvals TO fleet_provider;
+   GRANT SELECT ON fleet.provider_instance_operation_deliveries TO fleet_provider;
    ```
 
    PostgreSQL requires an UPDATE privilege for row locks. The two `adoption_lock`
@@ -216,6 +225,9 @@ values file; add `ca.crt` to its database Secret first.
    ALTER TABLE fleet.provider_adoptions ENABLE ROW LEVEL SECURITY;
    COMMIT;
    ```
+
+   The management and operation tables have the same policies, enabled by their
+   migration. Managing an Instance therefore needs the project's key from the start.
 
 The API pod runs without a mounted Kubernetes API token or target cluster
 credentials. Use the private Service from the management cluster, or port-forward
