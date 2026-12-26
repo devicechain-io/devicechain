@@ -402,6 +402,12 @@ func TestProvisionADerivedTokenCollisionOnPostgres(t *testing.T) {
 // transaction over. It is retried in a FRESH transaction, where it re-reads the winner and is
 // refused as a device that is not its own: the one answer that can only come from a re-read.
 func TestProvisionAUniqueViolationIsRetriedInAFreshTransaction(t *testing.T) {
+	// B has to still be waiting on A's row when A commits. The product's bound on that wait is
+	// shorter than a slow runner can take to see the wait and release A, and B would then be
+	// refused as busy without ever meeting the violation.
+	was := unitWaitLimit
+	t.Cleanup(func() { unitWaitLimit = was })
+	unitWaitLimit = "20s"
 	f := newPgFixture(t)
 	f.profile("pp-a", ProvisionAllowNew)
 	f.profile("pp-b", ProvisionAllowNew)

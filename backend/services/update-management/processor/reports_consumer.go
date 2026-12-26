@@ -352,6 +352,9 @@ func (rc *ReportsConsumer) handle(ctx context.Context, msg messaging.Message) {
 				i := start % len(views)
 				views = append(views[i:len(views):len(views)], views[:i]...)
 			}
+			for i := range views {
+				views[i].SyncID = rep.Sync.SyncID
+			}
 			err = withSyncProgress(msg, func() error {
 				return rc.Api.PublishSyncAnswer(msgctx, token, views)
 			})
