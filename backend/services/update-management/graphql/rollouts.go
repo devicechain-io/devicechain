@@ -207,7 +207,7 @@ func (r *UpdateRolloutResolver) GroupVersion() *int32 {
 	v := r.M.Rollout.GroupVersion.Int32
 	return &v
 }
-func (r *UpdateRolloutResolver) MaxInFlight() int32 { return int32(r.M.Rollout.InFlightLimit()) }
+func (r *UpdateRolloutResolver) MaxInFlight() int32 { return int32(r.M.Rollout.MaxInFlight) }
 func (r *UpdateRolloutResolver) FailureThreshold() *int32 {
 	if !r.M.Rollout.FailureThreshold.Valid {
 		return nil
