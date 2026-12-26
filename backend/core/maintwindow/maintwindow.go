@@ -48,6 +48,8 @@ import (
 const (
 	// MaxSlots is the most weekly slots one schedule may carry.
 	MaxSlots = 56
+	// MaxHolidays is the most holiday dates one schedule may carry.
+	MaxHolidays = 400
 	// MinDurationMinutes / MaxDurationMinutes bound one slot's length. The maximum is one
 	// week, which is also what bounds how far back the calculator must look for a slot that
 	// began before the instant asked about and is still open.
@@ -78,8 +80,9 @@ var weekdayOf = map[string]time.Weekday{
 
 // Schedule is a validated weekly schedule. Build it with New; the zero value is not usable.
 type Schedule struct {
-	zone  *time.Location
-	slots []parsedSlot
+	zone     *time.Location
+	slots    []parsedSlot
+	holidays map[string]bool // local dates, YYYY-MM-DD
 }
 
 type parsedSlot struct {
@@ -147,6 +150,36 @@ func New(timezone string, slots []Slot) (*Schedule, error) {
 	return &Schedule{zone: zone, slots: parsed}, nil
 }
 
+// WithHolidays returns the schedule without the openings that START on one of the given local
+// dates (YYYY-MM-DD in the schedule's zone). An opening that began the day before still runs into a
+// holiday, as a slot that wraps the week does. A holiday suppresses; it never moves an opening.
+func (s *Schedule) WithHolidays(dates []string) (*Schedule, error) {
+	if len(dates) > MaxHolidays {
+		return nil, invalidf("%d holidays is more than the %d allowed", len(dates), MaxHolidays)
+	}
+	out := *s
+	out.holidays = make(map[string]bool, len(dates))
+	for _, d := range dates {
+		if _, err := ParseDate(d); err != nil {
+			return nil, invalidf("holiday: %v", err)
+		}
+		out.holidays[d] = true
+	}
+	return &out, nil
+}
+
+// ParseDate reads a civil date written YYYY-MM-DD, at midnight UTC.
+func ParseDate(s string) (time.Time, error) {
+	if len(s) != 10 {
+		return time.Time{}, fmt.Errorf("date %q is not YYYY-MM-DD", s)
+	}
+	t, err := time.Parse(time.DateOnly, s)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("date %q is not a real YYYY-MM-DD date", s)
+	}
+	return t, nil
+}
+
 // parseClock reads a strict 24-hour "HH:MM". Two digits each, so "2:00" and "24:00" are
 // refused rather than guessed at.
 func parseClock(s string) (int, int, error) {
@@ -179,37 +212,39 @@ type Interval struct {
 //
 // The interval is never empty: a schedule always has a slot, and slots recur weekly.
 func (s *Schedule) Next(at time.Time) Interval {
-	var best Interval
-	found := false
+	best, found := s.scan(at, at)
+	// Only holidays can leave a week without an opening. Look a week further each time, then
+	// scan around what was found, so everything that overlaps it is merged. MaxHolidays bounds
+	// the walk.
+	for base := at; !found; {
+		base = base.AddDate(0, 0, 7)
+		if best, found = s.scan(base, at); found {
+			best, _ = s.scan(best.Start, at)
+		}
+	}
+	return best
+}
+
+// scan returns the earliest opening not closed at `at` among the slots starting within about a
+// week of base, merged with those it overlaps or touches.
+func (s *Schedule) scan(base, at time.Time) (best Interval, found bool) {
 	var all []Interval
-	consider := func(iv Interval) {
+	// A slot can start up to MaxDuration before the instant and still be open, and the soonest
+	// future occurrence of any slot is within a week; one extra day each side absorbs the
+	// zone's offset against the date arithmetic below.
+	for _, iv := range s.occurrences(base, 7+1+7+1) {
 		all = append(all, iv)
 		if !iv.End.After(at) {
-			return // already closed
+			continue // already closed
 		}
 		if !found || iv.Start.Before(best.Start) ||
 			(iv.Start.Equal(best.Start) && iv.End.After(best.End)) {
 			best, found = iv, true
 		}
 	}
-	// A slot can start up to MaxDuration before `at` and still be open, and the soonest
-	// future occurrence of any slot is within a week; one extra day each side absorbs the
-	// zone's offset against the date arithmetic below.
-	local := at.In(s.zone)
-	first := time.Date(local.Year(), local.Month(), local.Day()-7-1, 0, 0, 0, 0, s.zone)
-	for d := 0; d <= 7+1+7+1; d++ {
-		day := first.AddDate(0, 0, d)
-		for _, sl := range s.slots {
-			if day.Weekday() != sl.day {
-				continue
-			}
-			start := resolveLocal(s.zone, day.Year(), day.Month(), day.Day(), sl.hour, sl.minute)
-			consider(Interval{Start: start, End: start.Add(sl.duration)})
-		}
-	}
 	// Extend the opening through every interval that overlaps or touches it. Bounded by the
 	// scan: a schedule open all week long ends at the scan's horizon, at least a week out.
-	for extended := true; extended; {
+	for extended := found; extended; {
 		extended = false
 		for _, iv := range all {
 			if !iv.Start.After(best.End) && iv.End.After(best.End) {
@@ -217,7 +252,29 @@ func (s *Schedule) Next(at time.Time) Interval {
 			}
 		}
 	}
-	return best
+	return best, found
+}
+
+// occurrences lists every slot occurrence starting from eight local days before base through
+// `days` days after that, holidays left out.
+func (s *Schedule) occurrences(base time.Time, days int) []Interval {
+	var out []Interval
+	local := base.In(s.zone)
+	first := time.Date(local.Year(), local.Month(), local.Day()-7-1, 0, 0, 0, 0, s.zone)
+	for d := 0; d <= days; d++ {
+		day := first.AddDate(0, 0, d)
+		if s.holidays[day.Format(time.DateOnly)] {
+			continue
+		}
+		for _, sl := range s.slots {
+			if day.Weekday() != sl.day {
+				continue
+			}
+			start := resolveLocal(s.zone, day.Year(), day.Month(), day.Day(), sl.hour, sl.minute)
+			out = append(out, Interval{Start: start, End: start.Add(sl.duration)})
+		}
+	}
+	return out
 }
 
 // OpenAt reports whether `at` falls inside any interval.
@@ -241,20 +298,9 @@ func (s *Schedule) DispatchAfter(at time.Time) time.Time {
 // needs Next.
 func (s *Schedule) Intervals(at time.Time, n int) []Interval {
 	var all []Interval
-	local := at.In(s.zone)
-	first := time.Date(local.Year(), local.Month(), local.Day()-7-1, 0, 0, 0, 0, s.zone)
-	horizon := 7 + 1 + 7*(n/len(s.slots)+2)
-	for d := 0; d <= horizon; d++ {
-		day := first.AddDate(0, 0, d)
-		for _, sl := range s.slots {
-			if day.Weekday() != sl.day {
-				continue
-			}
-			start := resolveLocal(s.zone, day.Year(), day.Month(), day.Day(), sl.hour, sl.minute)
-			iv := Interval{Start: start, End: start.Add(sl.duration)}
-			if iv.End.After(at) {
-				all = append(all, iv)
-			}
+	for _, iv := range s.occurrences(at, 7+1+7*(n/len(s.slots)+2+len(s.holidays))) {
+		if iv.End.After(at) {
+			all = append(all, iv)
 		}
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].Start.Before(all[j].Start) })

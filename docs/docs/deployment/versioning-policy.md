@@ -129,6 +129,13 @@ Their promotion condition is **targeted for v2.1, after approvals move to a comm
 console; MCP offers no approval, rejection or execution tool. The ordinary MCP read tools remain
 in the not-covered catalog above.
 
+In **v2.1** the MCP [views](../concepts/mcp.md#views) join the preview tier: the `ui://devicechain/telemetry-chart`
+resource, its link from `aggregate_measurements`, and that tool's `window`, `units` and
+`unitsUnavailable` result fields; and the `get_device_status` tool with its
+`ui://devicechain/device-status` resource; and the `submit` and `reviewUrl`
+result fields of the proposal tools, and their `expectedDigest` argument with the GraphQL input fields of the
+same name on `AgentAlarmProposalInput` and `AgentCommandProposalInput`. Promotion: the default two-minor rule.
+
 Automation review: device-management's `automationReviewPolicy`, `automationReviewBreakGlass`,
 `automationReview`, `automationReviews`, `setAutomationReviewPolicy`,
 `approveAutomationReviewPolicyChange`, `cancelAutomationReviewPolicyChange`, `runAutomationReview`,

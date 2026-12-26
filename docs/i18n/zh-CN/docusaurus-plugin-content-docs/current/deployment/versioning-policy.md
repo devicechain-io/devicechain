@@ -94,6 +94,8 @@ v2.0 不会移除 `spec.grafanaSSO`、`spec.compact` 和 `InstanceConfiguration`
 启用后，MCP 提供预览提议工具 `propose_alarm_action` 和 `propose_command`（调用 `proposeCommand`），以及读取提议的 `get_proposal` 和 `list_my_proposals`。
 它们的提升条件为**目标 v2.1，须待审批采用通用审批模型之后**。由人在控制台批准；MCP 不提供批准、拒绝或执行工具。普通 MCP 读取工具仍属于上述不受保障的工具目录。
 
+在 **v2.1** 中，MCP [视图](../concepts/mcp.md#views)进入预览层级：`ui://devicechain/telemetry-chart` 资源、`aggregate_measurements` 指向它的链接，以及该工具的 `window`、`units` 和 `unitsUnavailable` 结果字段；还有 `get_device_status` 工具及其 `ui://devicechain/device-status` 资源；以及提议工具的 `submit`、`reviewUrl` 结果字段，以及它们的 `expectedDigest` 参数和 `AgentAlarmProposalInput`、`AgentCommandProposalInput` 上同名的 GraphQL 输入字段。提升条件：默认的两个次版本规则。
+
 自动化审查：device-management 的 `automationReviewPolicy`、`automationReviewBreakGlass`、`automationReview`、`automationReviews`、`setAutomationReviewPolicy`、`approveAutomationReviewPolicyChange`、`cancelAutomationReviewPolicyChange`、`runAutomationReview`、`approveAutomationReview`、`rejectAutomationReview`，以及 event-processing 的 `compareRuleVersions`（仅限服务身份；参见[自动化变更审查](../concepts/automation-change-review.md)）；提升条件：**目标为 v2.1，须待审批采用通用审批模型之后**。
 
 **委派告警确认（Preview）。** user-management 的 `delegatedAlarmAckProposalAuthority` 和 `delegatedAlarmAckReviewAuthority` 查询在未启用时返回 null。在 device-management 中，提案人通过 `previewDelegatedAlarmAck` 和 `submitDelegatedAlarmAck` 预览并提交提案，通过 `delegatedAlarmAckReceipt` 或 `delegatedAlarmAckReceipts` 查看自己的回执。审核人使用 `delegatedAlarmAckForReview`、`approveDelegatedAlarmAck` 和 `rejectDelegatedAlarmAck`。整个流程**目标为 v2.1，须待审批采用通用审批模型之后**。

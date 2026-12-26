@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-fOb5wUVCZ0PuuYZRNgs86YfthJ3c76351fLhjOtbEYw='; style-src 'sha256-SYhlGw/nEJ1HC1NyYuKPtBM/yx7e1unDMbNbiWRNhs8='; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+<title>DeviceChain: Telemetry chart</title>
+<style>/* Copyright The DeviceChain Authors */
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The console's own colours (frontend/apps/console/src/index.css), light and dark. */
+:root {
+  color-scheme: light;
+  --card: hsl(0 0% 100%);
+  --ink: hsl(240 10% 3.9%);
+  --muted: hsl(240 3.8% 41%);
+  --soft: hsl(240 4.8% 95.9%);
+  --border: hsl(240 5.9% 90%);
+  --control: hsl(240 5.9% 59%);
+  --brand: hsl(197 71% 34%);
+  --good: hsl(142 71% 29%);
+  --warn: hsl(38 92% 31%);
+  --bad: hsl(0 72.2% 43%);
+  --series: hsl(220 70% 50%);
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --card: hsl(210 24% 11%);
+  --ink: hsl(210 16% 96%);
+  --muted: hsl(210 12% 66%);
+  --soft: hsl(210 20% 16%);
+  --border: hsl(210 20% 22%);
+  --control: hsl(210 22% 42%);
+  --good: hsl(142 71% 45%);
+  --warn: hsl(38 92% 55%);
+  --bad: hsl(0 72.2% 65%);
+  --series: hsl(220 80% 65%);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  background: var(--card);
+  color: var(--ink);
+  font: 14px/1.45 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+main { padding: 16px; min-width: 288px; }
+h1 { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+h2 { margin: 16px 0 4px; font-size: 13px; font-weight: 600; }
+p { margin: 4px 0; overflow-wrap: anywhere; }
+.head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.tag { flex: none; padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: 12px; }
+.muted { color: var(--muted); font-size: 13px; }
+.error { color: var(--bad); white-space: pre-wrap; }
+/* Text a device, a person or an assistant wrote. */
+.said { text-decoration: underline dotted var(--control); text-underline-offset: 3px; overflow-wrap: anywhere; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+button {
+  min-height: 44px;
+  max-width: 100%;
+  padding: 0 14px;
+  border: 1px solid var(--control);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+button:hover { background: var(--soft); }
+button:focus-visible, svg:focus-visible, pre:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+button:disabled { opacity: 0.6; cursor: default; }
+button[aria-pressed='true'] { border-color: var(--series); box-shadow: inset 0 0 0 1px var(--series); font-weight: 600; }
+button.primary { border-color: var(--brand); background: hsl(197 71% 34%); color: hsl(0 0% 100%); font-weight: 600; }
+button.primary:hover { background: hsl(197 71% 29%); }
+table { width: 100%; margin-top: 12px; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { padding: 5px 6px; border-bottom: 1px solid var(--border); text-align: right; }
+th { color: var(--muted); font-weight: 500; }
+th:first-child, td:first-child { padding-left: 0; text-align: left; }
+/* Chart */
+svg { display: block; width: 100%; margin-top: 4px; touch-action: pan-y; }
+svg text { fill: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.grid { stroke: var(--border); stroke-width: 1; }
+.cross { stroke: var(--control); stroke-width: 1; }
+.line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.band { fill: var(--series); fill-opacity: 0.18; }
+.dot { fill: var(--series); stroke: var(--card); stroke-width: 2; }
+.readout { min-height: 21px; margin-top: 10px; font-variant-numeric: tabular-nums; }
+.key { display: inline-block; width: 16px; margin-right: 6px; vertical-align: middle; background: var(--series); }
+.key.avg { height: 2px; }
+.key.range { height: 10px; opacity: 0.3; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+/* Cards */
+.badge { display: inline-block; padding: 2px 10px; border: 1px solid; border-radius: 999px; font-weight: 600; }
+.badge.inferred { border-style: dashed; }
+.badge.unknown { color: var(--muted); }
+.good { color: var(--good); }
+.warn { color: var(--warn); }
+.bad { color: var(--bad); }
+.when { color: var(--muted); white-space: nowrap; }
+ul { margin: 4px 0; padding: 0; list-style: none; }
+li { padding: 4px 0; overflow-wrap: anywhere; }
+[aria-disabled='true'] { opacity: 0.6; cursor: default; }
+</style>
+</head>
+<body>
+<main id="view"></main>
+<script>// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+'use strict';
+
+// The host connection every view shares: JSON-RPC over postMessage, MCP Apps 2026-01-26. It
+// speaks only to the window that embeds it, and has no other way out.
+const root = document.getElementById('view');
+const host = { capabilities: {}, context: {} };
+const pending = new Map();
+let lastId = 0;
+
+const post = (message) => window.parent.postMessage({ jsonrpc: '2.0', ...message }, '*');
+const request = (method, params) => new Promise((resolve, reject) => {
+  const id = ++lastId;
+  pending.set(id, { resolve, reject });
+  post({ id, method, params });
+});
+
+const callTool = async (name, args) => {
+  const result = await request('tools/call', { name, arguments: args });
+  if (result.isError) throw new Error(refusal(result) || 'The request was refused.');
+  return result;
+};
+
+const resultText = (result) => (Array.isArray(result.content) ? result.content : [])
+  .filter((c) => c && c.type === 'text' && typeof c.text === 'string').map((c) => c.text).join('\n');
+
+// A refusal from the platform is an envelope with the sentence inside it.
+const refusal = (result) => {
+  const text = resultText(result);
+  try { return JSON.parse(text.slice(text.indexOf('{"untrusted"'))).untrusted.message.value || text; } catch { return text; }
+};
+
+// A host may pass on only the text, which holds the same JSON.
+const resultData = (result) => {
+  if (result.structuredContent) return result.structuredContent;
+  try { return JSON.parse(resultText(result)); } catch { return null; }
+};
+
+const setContext = (context) => {
+  Object.assign(host.context, context);
+  const dark = host.context.theme ? host.context.theme === 'dark'
+    : !!window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+};
+
+// start connects a view. draw(data) gets a successful result; every other end is words. What
+// the assistant asked for (tool-input) is not listened to: a view shows what the server answered.
+const start = (draw) => {
+  const handlers = {
+    'ui/notifications/tool-cancelled': () => say('The request was cancelled.'),
+    'ui/notifications/tool-result': (p) => {
+      const data = p.isError ? null : resultData(p);
+      if (!data) return say(refusal(p) || 'The answer cannot be shown here.', 'error');
+      return draw(data);
+    },
+    'ui/notifications/host-context-changed': setContext,
+  };
+  window.addEventListener('message', (event) => {
+    const m = event.data;
+    if (event.source !== window.parent || !m || m.jsonrpc !== '2.0') return;
+    if (m.method) {
+      if (Object.hasOwn(handlers, m.method)) handlers[m.method](m.params || {});
+      if (m.id !== undefined) post({ id: m.id, result: {} });
+      return;
+    }
+    const waiting = pending.get(m.id);
+    if (!waiting) return;
+    pending.delete(m.id);
+    if (m.error) waiting.reject(new Error(String(m.error.message || 'The assistant refused the request.')));
+    else waiting.resolve(m.result || {});
+  });
+  setContext({});
+  say('Waiting for the answer…');
+  let height = 0;
+  new ResizeObserver(() => {
+    const now = Math.ceil(document.documentElement.getBoundingClientRect().height);
+    if (now === height) return;
+    height = now;
+    post({ method: 'ui/notifications/size-changed', params: { height } });
+  }).observe(document.documentElement);
+  request('ui/initialize', {
+    protocolVersion: '2026-01-26',
+    appInfo: { name: 'devicechain', version: '1' },
+    clientInfo: { name: 'devicechain', version: '1' },
+    appCapabilities: { availableDisplayModes: ['inline'] },
+  }).then((result) => {
+    host.capabilities = result.hostCapabilities || {};
+    setContext(result.hostContext || {});
+    post({ method: 'ui/notifications/initialized', params: {} });
+  }, (error) => say(error.message, 'error'));
+};
+
+// Nodes. Children are nodes or strings, and a string is only ever a text node.
+const SVG = 'http://www.w3.org/2000/svg';
+const fill = (node, attrs, children) => {
+  for (const [name, value] of Object.entries(attrs || {})) node.setAttribute(name, value);
+  node.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false && c !== ''));
+  return node;
+};
+const el = (tag, attrs, ...children) => fill(document.createElement(tag), attrs, children);
+const svg = (tag, attrs, ...children) => fill(document.createElementNS(SVG, tag), attrs, children);
+const button = (label, onClick, attrs) => {
+  const node = el('button', { type: 'button', ...attrs }, label);
+  node.addEventListener('click', onClick);
+  return node;
+};
+const say = (text, kind) => root.replaceChildren(el('p', { class: kind || 'muted', role: 'status' }, clean(text, 2000)));
+
+// Control and direction-override characters are shown as a mark, so text cannot hide or reorder.
+const clean = (value, limit = 200) => {
+  const text = String(value).replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '\ufffd');
+  return text.length > limit ? text.slice(0, limit) + '…' : text;
+};
+// said draws a value from an `untrusted` member, in the style the note below explains.
+const said = (marked, limit) => (marked && marked.value ? el('bdi', { class: 'said' }, clean(marked.value, limit)) : '');
+const saidNote = () => el('p', { class: 'muted' }, 'Dotted text was written by a device, a person or an assistant.');
+const heading = (...title) => el('div', { class: 'head' }, el('h1', null, ...title), el('span', { class: 'tag' }, 'Preview'));
+
+// Numbers and times. English in this Preview; the time zone is the host's.
+const number = (value) => {
+  if (typeof value !== 'number') return '–';
+  const size = Math.abs(value);
+  return size !== 0 && (size < 0.001 || size >= 1e9) ? value.toExponential(2)
+    : value.toLocaleString('en-US', size < 1 ? { maximumSignificantDigits: 3 } : { maximumFractionDigits: size < 1000 ? 2 : 1 });
+};
+const timeZone = () => {
+  try { return new Intl.DateTimeFormat('en-GB', { timeZone: host.context.timeZone }).resolvedOptions().timeZone; } catch { return 'UTC'; }
+};
+const time = (value, options) => {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 'unknown time' : new Intl.DateTimeFormat('en-GB', {
+    ...(options || { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }), timeZone: timeZone(),
+  }).format(date);
+};
+const duration = (seconds) => {
+  for (const [size, name] of [[86400, 'day'], [3600, 'hour'], [60, 'minute'], [1, 'second']]) {
+    if (seconds >= size && seconds % size === 0) return seconds === size ? `1 ${name}` : `${seconds / size} ${name}s`;
+  }
+  return `${seconds} seconds`;
+};
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+
+// The chart of one aggregate_measurements result: one metric at a time, because metrics have
+// their own units and a chart has one axis.
+const MAX_POINTS = 1000; // the tool's own limit
+const MAX_TABLE = 100;
+const MAX_METRICS = 12;
+const DAY = 86400000;
+const STEPS = [60000, 300000, 900000, 1800000, 3600000, 7200000, 10800000, 21600000, 43200000, DAY, 2 * DAY, 7 * DAY, 14 * DAY, 30 * DAY, 90 * DAY, 365 * DAY];
+
+const metricsOf = (data) => {
+  const metrics = new Map();
+  for (const b of data.buckets) {
+    const name = b.untrusted && b.untrusted.name;
+    const key = name ? name.value : '';
+    if (!metrics.has(key)) metrics.set(key, { name, unit: null, buckets: [] });
+    metrics.get(key).buckets.push({ ...b, start: Date.parse(b.bucketStart) });
+  }
+  for (const u of data.units || []) {
+    const metric = u.untrusted && u.untrusted.name && metrics.get(u.untrusted.name.value);
+    if (metric) metric.unit = u.untrusted.unit;
+  }
+  const list = [...metrics.values()];
+  for (const m of list) m.buckets.sort((a, b) => a.start - b.start);
+  return list;
+};
+
+const niceTicks = (low, high, count) => {
+  const raw = (high - low) / count;
+  // By index and bounded: adding a step to a large number can leave it where it was.
+  const power = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((f) => f * power).find((s) => s >= raw * 0.999);
+  if (!Number.isFinite(step)) return [];
+  const first = Math.floor(low / step);
+  const steps = Math.min(Math.ceil(high / step) - first, 2 * count);
+  return Array.from({ length: steps + 1 }, (_, i) => Number(((first + i) * step).toPrecision(15)));
+};
+
+const timeTicks = (from, to, count) => {
+  const longest = STEPS[STEPS.length - 1];
+  const step = STEPS.find((s) => (to - from) / s <= count) || longest * Math.ceil((to - from) / longest / count);
+  // Ticks sit on round times of the zone that is shown, not of UTC.
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: timeZone(), hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' })
+    .formatToParts(from).map((p) => [p.type, Number(p.value)]));
+  const offset = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute) - Math.floor(from / 60000) * 60000;
+  const first = Math.ceil((from + offset) / step);
+  return { step, ticks: Array.from({ length: count + 1 }, (_, i) => (first + i) * step - offset).filter((t) => t <= to) };
+};
+
+start((data) => {
+  const w = data.window;
+  if (!Array.isArray(data.buckets) || !w) return say('This view does not know this answer. Read the text instead.', 'error');
+  const interval = w.intervalSeconds * 1000;
+  const metrics = metricsOf(data);
+  const title = () => el('p', { class: 'muted' }, `Device ${clean(w.deviceToken)} · one point per ${duration(w.intervalSeconds).replace(/^1 /, '')}`);
+  const range = () => el('p', { class: 'muted' }, `${time(w.startTime)} to ${time(w.endTime)} (${timeZone()})`);
+  if (!metrics.length) {
+    root.replaceChildren(heading('No numeric readings'), title(), range(), el('p', null, 'No numeric readings match this request in this time range. The device may have sent other data.'));
+    return undefined;
+  }
+  if (data.buckets.length > MAX_POINTS) {
+    return say(`This answer has ${data.buckets.length} rows, too many to draw. Ask for a shorter time range, wider intervals or one metric.`, 'error');
+  }
+
+  let metric = metrics[0];
+  let table = false;
+  const from = Math.min(Date.parse(w.startTime), ...data.buckets.map((b) => Date.parse(b.bucketStart)));
+  const to = Math.max(Date.parse(w.endTime), from + 1);
+  const plot = el('div');
+  const readout = el('p', { class: 'readout', role: 'status' });
+
+  const describe = (b, latest) => {
+    readout.replaceChildren(...[latest ? 'Latest: ' : '', el('strong', null, number(b.avg)),
+      ` average, ${number(b.min)} to ${number(b.max)}, ${b.count} readings · ${time(b.start)}`].filter(Boolean));
+  };
+
+  const drawPlot = () => {
+    const points = metric.buckets.filter((b) => typeof b.avg === 'number');
+    if (!points.length) {
+      readout.replaceChildren('This metric has no numeric values in this time range.');
+      plot.replaceChildren();
+      return;
+    }
+    const latest = points[points.length - 1];
+    describe(latest, true);
+    const width = Math.max(plot.clientWidth, 256);
+    const height = 230;
+    let low = Math.min(...points.map((p) => p.min ?? p.avg));
+    let high = Math.max(...points.map((p) => p.max ?? p.avg));
+    // Nearer than a number can tell apart is one value.
+    if (high - low <= Math.max(Math.abs(low), Math.abs(high)) * 1e-12) { const pad = Math.abs(low) * 0.05 || 1; low -= pad; high += pad; }
+    const ticks = niceTicks(low, high, 4);
+    if (!ticks.length) {
+      plot.replaceChildren(el('p', null, 'These values are too far apart and cannot be drawn. Show values lists them.'));
+      return;
+    }
+    [low, high] = [ticks[0], ticks[ticks.length - 1]];
+    const left = Math.max(...ticks.map((t) => number(t).length)) * 7 + 10;
+    const [right, top, bottom] = [width - 10, 10, height - 26];
+    const x = (t) => left + ((t - from) / (to - from)) * (right - left);
+    const y = (v) => bottom - ((v - low) / (high - low)) * (bottom - top);
+    // An interval's average belongs to its middle. The last interval may not be over yet.
+    const middle = (p) => x(Math.min(p.start + interval / 2, to));
+
+    // Neighbours are joined only when no interval between them is missing.
+    const runs = [];
+    points.forEach((p, i) => {
+      if (i && p.start - points[i - 1].start < interval * 1.5) runs[runs.length - 1].push(p);
+      else runs.push([p]);
+    });
+    const path = (list, value) => list.map((p, i) => `${i ? 'L' : 'M'}${middle(p).toFixed(1)} ${y(value(p)).toFixed(1)}`).join('');
+    const { step, ticks: times } = timeTicks(from, to, Math.max(2, Math.floor((right - left) / 80)));
+    const chart = svg('svg', { viewBox: `0 0 ${width} ${height}`, height, role: 'img', tabindex: '0',
+      'aria-label': `Line chart of ${points.length} intervals, from ${number(low)} to ${number(high)}. Arrow keys read each interval; the values table lists them.` },
+    ticks.map((t) => [svg('line', { class: 'grid', x1: left, x2: right, y1: y(t), y2: y(t) }), svg('text', { x: left - 8, y: y(t) + 4, 'text-anchor': 'end' }, number(t))]),
+    times.map((t, i) => {
+      const clock = time(t, { hour: '2-digit', minute: '2-digit' });
+      const day = step >= DAY || clock === '00:00' || clock === '24:00';
+      const at = x(t);
+      return svg('text', { x: at, y: height - 6, 'text-anchor': i === 0 && at < left + 20 ? 'start' : at > right - 20 ? 'end' : 'middle' },
+        day ? time(t, { day: 'numeric', month: 'short', ...(step >= 90 * DAY ? { year: 'numeric' } : {}) }) : clock);
+    }),
+    runs.map((run) => (run.length === 1
+      ? [svg('line', { class: 'line', 'stroke-opacity': 0.3, x1: middle(run[0]), x2: middle(run[0]), y1: y(run[0].min ?? run[0].avg), y2: y(run[0].max ?? run[0].avg) }),
+        svg('circle', { class: 'dot', cx: middle(run[0]), cy: y(run[0].avg), r: 4 })]
+      : [svg('path', { class: 'band', d: `${path(run, (p) => p.max ?? p.avg)}${path([...run].reverse(), (p) => p.min ?? p.avg).replace('M', 'L')}Z` }),
+        svg('path', { class: 'line', d: path(run, (p) => p.avg) })])));
+    const cross = svg('line', { class: 'cross', y1: top, y2: bottom });
+    const dot = svg('circle', { class: 'dot', r: 5 });
+    let at = points.length - 1;
+    const point = (i) => {
+      at = Math.max(0, Math.min(points.length - 1, i));
+      const px = middle(points[at]);
+      fill(cross, { x1: px, x2: px }, []);
+      fill(dot, { cx: px, cy: y(points[at].avg) }, []);
+      if (!cross.parentNode) chart.append(cross, dot);
+      describe(points[at]);
+    };
+    const leave = () => { cross.remove(); dot.remove(); at = points.length - 1; describe(latest, true); };
+    chart.addEventListener('pointermove', (event) => {
+      const px = event.clientX - chart.getBoundingClientRect().left;
+      let best = 0;
+      points.forEach((p, i) => { if (Math.abs(middle(p) - px) < Math.abs(middle(points[best]) - px)) best = i; });
+      point(best);
+    });
+    chart.addEventListener('pointerleave', leave);
+    chart.addEventListener('blur', leave);
+    chart.addEventListener('keydown', (event) => {
+      const move = { ArrowLeft: -1, ArrowRight: 1, Home: -Infinity, End: Infinity }[event.key];
+      if (move === undefined) return;
+      event.preventDefault();
+      point(at + move);
+    });
+    plot.replaceChildren(chart);
+  };
+
+  // How many intervals the range holds, counted on the grid the answer's own intervals sit on.
+  const gaps = () => {
+    const first = metric.buckets[0].start;
+    const start = first - Math.floor((first - Date.parse(w.startTime)) / interval + 1e-9) * interval;
+    const total = Math.max(Math.ceil((to - start) / interval), metric.buckets.length);
+    const missing = total - metric.buckets.filter((b) => b.count > 0).length;
+    return missing > 0 ? `${missing} of ${total} intervals have no numeric reading and are left open.` : '';
+  };
+
+  const valuesTable = () => {
+    const rows = metric.buckets.slice(-MAX_TABLE).reverse();
+    return [el('table', null,
+      el('thead', null, el('tr', null, ['Interval start', 'Average', 'Min', 'Max', 'Readings'].map((h) => el('th', { scope: 'col' }, h)))),
+      el('tbody', null, rows.map((b) => el('tr', null, el('td', null, time(b.start, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })),
+        [b.avg, b.min, b.max].map((v) => el('td', null, number(v))), el('td', null, String(b.count)))))),
+    metric.buckets.length > MAX_TABLE && el('p', { class: 'muted' }, `The newest ${MAX_TABLE} of ${metric.buckets.length} intervals.`)];
+  };
+
+  const render = (focus) => {
+    const gapText = gaps();
+    root.replaceChildren();
+    fill(root, null, [
+      heading(said(metric.name) || 'Unnamed metric', metric.unit ? [' (unit now: ', said(metric.unit, 24), ')'] : ''), title(), range(),
+      metrics.length > 1 && el('div', { class: 'row', role: 'group', 'aria-label': 'Metric' }, metrics.slice(0, MAX_METRICS).map((m) =>
+        button(said(m.name, 40) || 'Unnamed metric', () => { metric = m; render('[aria-pressed=true]'); }, { 'aria-pressed': String(m === metric) }))),
+      metrics.length > MAX_METRICS && el('p', { class: 'muted' }, `The first ${MAX_METRICS} of ${metrics.length} metrics.`),
+      readout, plot,
+      el('p', { class: 'muted legend' }, el('span', null, el('span', { class: 'key avg' }), 'Average'), el('span', null, el('span', { class: 'key range' }), 'Lowest to highest')),
+      gapText && el('p', { class: 'muted' }, gapText),
+      !metric.unit && el('p', { class: 'muted' }, data.unitsUnavailable ? 'The unit could not be read.' : 'No unit is recorded for this metric.'),
+      saidNote(),
+      el('div', { class: 'row' }, button(table ? 'Hide values' : 'Show values', () => { table = !table; render('[aria-expanded]'); }, { 'aria-expanded': String(table) })),
+      table && valuesTable()]);
+    drawPlot();
+    if (focus) root.querySelector(focus).focus();
+  };
+  render();
+  let drawn = plot.clientWidth;
+  new ResizeObserver(() => { if (plot.clientWidth !== drawn) { drawn = plot.clientWidth; drawPlot(); } }).observe(plot);
+  return undefined;
+});
+</script>
+</body>
+</html>

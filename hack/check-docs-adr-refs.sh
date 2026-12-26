@@ -19,6 +19,8 @@
 #                            page by hack/assemble-release-notes.py)    -> NO ADR refs
 #   MCP platform skills      backend/services/mcp/server/skills (served verbatim
 #                            to MCP clients and their models)           -> NO ADR refs
+#   MCP views                backend/services/mcp/server/views (served whole
+#                            to MCP clients and shown to people)       -> NO ADR refs
 #   Draft feature docs       docs-drafts/**/*.md, body only            -> NO ADR refs
 #   npm registry metadata    frontend/packages/*/package.json          -> NO ADR refs
 #   npm package readme       frontend/packages/*/README.md, scanned whole -> NO ADR refs
@@ -85,7 +87,7 @@ cd "$ROOT"
 # read by people and models who cannot follow an ADR citation, so they are published prose.
 # The service also refuses a skill that cites one at startup; this keeps the PR that writes
 # it from getting that far.
-TARGETS=(docs/docs docs/versioned_docs docs/versioned_sidebars docs/i18n docs/blog docs/src docs/release-notes backend/services/mcp/server/skills)
+TARGETS=(docs/docs docs/versioned_docs docs/versioned_sidebars docs/i18n docs/blog docs/src docs/release-notes backend/services/mcp/server/skills backend/services/mcp/server/views)
 PATTERN='ADR-[0-9]{3}'
 
 scan() {

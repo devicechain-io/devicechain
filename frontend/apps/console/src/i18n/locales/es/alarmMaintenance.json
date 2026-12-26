@@ -78,6 +78,7 @@
   "maintenanceWindowSlotCount_one": "{{count}} franja (hasta {{max}})",
   "maintenanceWindowSlotCount_other": "{{count}} franjas (hasta {{max}})",
   "maintenanceWindowHintTooFew": "Añade al menos una franja.",
+  "maintenanceWindowHintDuplicate": "Otra franja tiene el mismo día, inicio y duración.",
   "maintenanceWindowHintTooMany": "Usa como máximo {{max}} franjas.",
   "maintenanceWindowSlotsHelp": "El servidor valida las franjas semanales.",
   "maintenanceWindowDay.MONDAY": "Lunes",
