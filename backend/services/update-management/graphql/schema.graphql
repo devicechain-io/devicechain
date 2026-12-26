@@ -513,6 +513,10 @@ type UpdateRollout {
     stateChangedAt: String
     """The targets counted by outcome."""
     progress: UpdateRolloutProgress!
+    """Preview. No device is told to update before this time, an RFC 3339 timestamp; null when the rollout begins as soon as it is started."""
+    startAt: String
+    """Preview. When the next device can be told to update, as an RFC 3339 timestamp, while a RUNNING rollout waits for its start time. Null when it is not waiting."""
+    waitingUntil: String
 }
 
 """One device of a rollout's target set."""
@@ -553,6 +557,8 @@ input UpdateRolloutCreateRequest {
     maxInFlight: Int!
     """Pause the rollout once this many devices failed or have an unknown outcome. Omit for no absolute failure-count limit; cohort and failure-rate gates still apply."""
     failureThreshold: Int
+    """Preview. Tell no device before this time, an RFC 3339 timestamp. The group is still frozen when the rollout is started. A time already past has no effect."""
+    startAt: String
 }
 
 """A named cohort in an immutable rollout plan."""

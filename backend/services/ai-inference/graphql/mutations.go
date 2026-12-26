@@ -11,6 +11,7 @@ import (
 
 	"github.com/devicechain-io/dc-ai-inference/inference"
 	"github.com/devicechain-io/dc-ai-inference/model"
+	"github.com/devicechain-io/dc-microservice/aiwire"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/rs/zerolog/log"
@@ -38,12 +39,13 @@ func (in InferenceRequestInput) systemPrompt() string {
 // is a free function taking what it needs rather than a method on either resolver
 // root. The caller has already resolved the provider through the fail-closed
 // cascade.
-func runInference(ctx context.Context, res *inference.Resolver, metrics *Metrics, resolved *inference.Resolved, req InferenceRequestInput) (*InferenceResultResolver, error) {
+func runInference(ctx context.Context, res *inference.Resolver, metrics *Metrics, resolved *inference.Resolved, req InferenceRequestInput, maxOutputTokens int) (*InferenceResultResolver, error) {
 	inferCtx, cancel := context.WithTimeout(ctx, res.InferenceTimeout())
 	defer cancel()
 	out, err := resolved.Provider.Infer(inferCtx, inference.Input{
-		System: req.systemPrompt(),
-		Prompt: req.Prompt,
+		System:          req.systemPrompt(),
+		Prompt:          req.Prompt,
+		MaxOutputTokens: maxOutputTokens,
 	})
 	if err != nil {
 		// Classified by which deadline fired, not by the error's shape: only THIS
@@ -87,10 +89,10 @@ func tenantSafeError(err error) error {
 	case errors.Is(err, inference.ErrTimedOut):
 		// Actionable by the caller (retry) and topology-free; the detail — which
 		// provider, how long — stays in the server log.
-		log.Info().Err(err).Msg("inferRuleCandidate inference timed out")
+		log.Info().Err(err).Msg("Tenant inference timed out")
 		return inference.ErrTimedOut
 	}
-	log.Warn().Err(err).Msg("inferRuleCandidate inference failed")
+	log.Warn().Err(err).Msg("Tenant inference failed")
 	return inference.ErrUnavailable
 }
 
@@ -102,7 +104,7 @@ func tenantSafeError(err error) error {
 // without it. The returned candidate is validated downstream by rules.Compile; it is
 // not trusted or persisted here.
 //
-// This is the WHOLE tenant-facing surface of the service. ai:infer is a tenant-tier
+// Together with InferSolutionCandidate this is the WHOLE tenant-facing surface of the service. ai:infer is a tenant-tier
 // authority and is deliberately far narrower than ai:admin: a holder can run a
 // prompt through the model its tier offers; it cannot read, list, or change the provider
 // config (that is ai:admin, system-tier, on the admin plane).
@@ -119,6 +121,38 @@ func (r *SchemaResolver) InferRuleCandidate(ctx context.Context, args struct {
 	if err := auth.Authorize(ctx, auth.AIInfer); err != nil {
 		return nil, err
 	}
+	return r.infer(ctx, model.FunctionRuleDrafting, args.Request, 0)
+}
+
+// solutionCaller is the one service that may ask for a solution draft: it owns the recipe's checks.
+const solutionCaller = "event-processing"
+
+// InferSolutionCandidate runs a solution-drafting prompt through the tenant's model for that
+// function. Unlike the rule door it is restricted to event-processing's own login, so its size
+// limits and its attempt budget cannot be walked around by calling it directly.
+func (r *SchemaResolver) InferSolutionCandidate(ctx context.Context, args struct {
+	Request InferenceRequestInput
+}) (*InferenceResultResolver, error) {
+	if err := auth.AuthorizeService(ctx, auth.AIInfer); err != nil {
+		return nil, auth.ErrForbidden
+	}
+	claims, ok := auth.ClaimsFromContext(ctx)
+	if !ok || claims.Subject != solutionCaller || auth.IsAgentOrigin(claims) {
+		return nil, auth.ErrForbidden
+	}
+	if n := len(args.Request.systemPrompt()) + len(args.Request.Prompt); n > aiwire.SolutionPromptBytes {
+		return nil, fmt.Errorf("solution prompt exceeds the maximum size (%d > %d bytes)", n, aiwire.SolutionPromptBytes)
+	}
+	return r.infer(ctx, model.FunctionSolutionDrafting, args.Request, aiwire.SolutionOutputTokens)
+}
+
+// infer is one authorized call for one function: the gates, the usage receipt, the provider and
+// exactly one recorded outcome.
+//
+// function is decided by WHICH RESOLVER calls this, never read from the request: a caller-supplied
+// function token would be a client-settable entitlement surface, letting a caller shop across
+// functions for whichever one its tenant pointed at the most capable model.
+func (r *SchemaResolver) infer(ctx context.Context, function string, req InferenceRequestInput, maxOutputTokens int) (*InferenceResultResolver, error) {
 	if r.Inference == nil {
 		return nil, fmt.Errorf("inference is not configured")
 	}
@@ -126,17 +160,12 @@ func (r *SchemaResolver) InferRuleCandidate(ctx context.Context, args struct {
 	if !ok {
 		return nil, fmt.Errorf("inference requires a tenant context")
 	}
-	if err := r.Inference.ValidatePrompt(args.Request.systemPrompt(), args.Request.Prompt); err != nil {
+	if err := r.Inference.ValidatePrompt(req.systemPrompt(), req.Prompt); err != nil {
 		return nil, err
 	}
 	// Every exit past this point records exactly one outcome, so the served + shed +
 	// denied counts reconcile against the requests that reached the cascade.
-	// The function is decided HERE, by which resolver this is — never read from the
-	// request. inferRuleCandidate drafts detection rules, so it asks for the model the
-	// tenant assigned to rule-drafting. A caller-supplied function token would be a
-	// client-settable entitlement surface: it would let a caller shop across functions
-	// for whichever one its tenant pointed at the most capable model.
-	resolved, err := r.Inference.ResolveForFunction(ctx, tenant, model.FunctionRuleDrafting)
+	resolved, err := r.Inference.ResolveForFunction(ctx, tenant, function)
 	if err != nil {
 		r.Metrics.recordCall(outcomeFor(err))
 		return nil, tenantSafeError(err)
@@ -144,7 +173,7 @@ func (r *SchemaResolver) InferRuleCandidate(ctx context.Context, args struct {
 	// The usage receipt: an in-memory admission, written later off this path and counted as
 	// lost if it cannot be (usagereceipt.Batcher). It can never delay or fail the call.
 	r.Receipts.Admit(tenant, rand.Text())
-	result, err := runInference(ctx, r.Inference, r.Metrics, resolved, args.Request)
+	result, err := runInference(ctx, r.Inference, r.Metrics, resolved, req, maxOutputTokens)
 	if err != nil {
 		r.Metrics.recordCall(outcomeFor(err))
 		return nil, tenantSafeError(err)

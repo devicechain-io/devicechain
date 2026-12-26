@@ -46,7 +46,7 @@ El [**nivel de inquilino (tenant tier)**](./tenant-tiers.md) determina qué mode
 - El servidor **nunca infiere** un valor predeterminado. Una concesión no es un predeterminado, y no existe un indicador de "hacer predeterminado". Si un nivel no empaqueta ningún modelo, el inquilino **no tiene modelo**: sin menú, no hay modelo.
 - Una asignación que apunta **fuera** del menú vigente se resuelve en **NINGUNO**, nunca en una sustitución silenciosa.
 
-Los usuarios **no** eligen un modelo por tarea. La elección de modelo es configuración del operador, establecida una vez por función en la configuración del inquilino, no un parámetro de ninguna solicitud. La única función de IA en el vocabulario de disponibilidad general (GA) es la **redacción de reglas**; el mecanismo se generaliza a futuras funciones sin cambiar el contrato.
+Los usuarios **no** eligen un modelo por tarea. La elección de modelo es configuración del operador, establecida una vez por función en la configuración del inquilino, no un parámetro de ninguna solicitud. Hay dos funciones de IA: la **redacción de reglas** y la **redacción de soluciones** (Preview), que rellena la configuración de una solución a partir de una descripción. Un inquilino sin asignación para una función usa la predeterminada de su nivel. El mecanismo se generaliza a futuras funciones sin cambiar el contrato.
 
 ## En la consola {#where-it-lives-in-the-console}
 
@@ -79,7 +79,7 @@ Esto es una decisión, no una carencia. Un cliente que necesite ejecutarse con s
   - La entidad de proveedor está diseñada para admitir otros tipos, pero estos se rechazan al escribir hasta que llegue su implementación, en lugar de aceptarse y quedar inertes.
 - **El ciclo de reparación está acotado.** Una candidata que el compilador rechaza se le devuelve al modelo, con el propio error del compilador, un número fijo y pequeño de veces. Si para entonces ninguna candidata compila, el borrador vuelve sin éxito, con los motivos del compilador y el último intento del modelo para que veas qué probó. El ciclo nunca relaja el compilador para que un borrador encaje.
 - **Cada llamada de inquilino está limitada del lado del servidor**: tamaño del prompt, longitud de la salida, tiempo de espera y una tasa de peticiones por inquilino. Ninguno de estos valores lo aporta quien llama, y ninguno es ilimitado.
-- **Una sola función.** El vocabulario de GA tiene exactamente una función de IA, la redacción de reglas, y es el servicio que llama quien la nombra. Quien llama no puede elegir su propia función, porque elegir una función sería elegir un derecho de uso.
+- **Una lista fija de funciones.** La redacción de reglas y la redacción de soluciones (Preview) son las dos únicas, y el servidor decide cuál usa cada llamada. Quien llama no puede elegir su propia función, porque elegir una función sería elegir un derecho de uso.
 
 ### Excepción: pruebas de conectividad de proveedores {#one-deliberate-exception-to-the-consent-gate}
 
