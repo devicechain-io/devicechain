@@ -104,6 +104,26 @@ type Query {
     ): [RuleHealth!]!
 
     """
+    Preview. The passages through a gate over a span of time, newest first. A passage is recorded
+    when a published crossing rule that names the gate finds it, once however many rules do, and is
+    kept for 90 days. Requires location:read.
+    """
+    gateCrossings(
+        """Token of the box geofence that is the gate."""
+        gateToken: String!
+        """Return only this device's passages."""
+        deviceToken: String
+        """Start of the span, an RFC 3339 timestamp, included."""
+        startTime: String!
+        """End of the span, an RFC 3339 timestamp, included."""
+        endTime: String!
+        """Passages per page."""
+        pageSize: Int
+        """The endCursor of the previous page."""
+        after: String
+    ): GateCrossingPage!
+
+    """
     Runs a draft detection rule against replayed history and reports the raise and resolve edges
     it would have produced: what the rule would have done. The draft is named by exactly one of
     graph and ruleDefinition. Nothing is saved or published and live detection is not affected.
@@ -884,6 +904,47 @@ type RuleHealth {
     # Set when the stranded rule-stat sweep removed this version's history (see
     # model.RuleStatSweepRecord); the firing fields then count only from this time.
     historyRemovedAt: String
+}
+
+"""Preview. One page of passages through a gate, newest first."""
+type GateCrossingPage {
+    """The passages."""
+    crossings: [GateCrossing!]!
+    """Whether another page follows."""
+    hasMore: Boolean!
+    """The cursor to pass as after for the next page; null when the page is empty."""
+    endCursor: String
+}
+
+"""
+Preview. One passage of a device through a gate, worked out from the two positions either side of
+it. The time and place are interpolated: demonstration timing, not certified.
+"""
+type GateCrossing {
+    """Token of the gate."""
+    gateToken: String!
+    """Token of the device."""
+    deviceToken: String!
+    """When the device passed the middle of the gate, an RFC 3339 timestamp."""
+    crossedAt: String!
+    """Which way it passed: along the gate's heading or against it."""
+    direction: GateDirection!
+    """Where across the opening: 0 is the middle, 1 the edge to the right of the heading, -1 the left."""
+    side: Float!
+    """Where up the opening: 0 is the middle, 1 the top edge, -1 the bottom."""
+    up: Float!
+    """Speed through the gate, in metres per second."""
+    speed: Float!
+    """Milliseconds between the two positions the passage lies between."""
+    gapMillis: Float!
+}
+
+"""Preview. Which way a device passed a gate."""
+enum GateDirection {
+    """Along the gate's heading."""
+    FORWARD
+    """Against the gate's heading."""
+    REVERSE
 }
 
 type Subscription {

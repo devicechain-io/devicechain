@@ -77,6 +77,8 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionHistory, "Day-stamped tenant_usage_devices entries deduplicate active-device billing counts within a UTC day. Keeping a deleted device's usage is intentional; this is tenant accounting, not device state."},
 	"backend/services/event-management/model/usage_coverage.go:tenantUsageCoverageReceipt": {
 		deletionHistory, "The receipt keeps a stored event's device token to deduplicate historical device counts within its UTC day. Device deletion and raw-event expiry leave the evidence readable. The tenant purge erases the receipts."},
+	"backend/services/event-processing/model/gate_crossing_store.go:GateCrossing": {
+		deletionHistory, "A passage records CrossedAt and what happened there, not live device state, so deleting the device or the gate must not erase it. The hourly sweep deletes rows older than 90 days (GateCrossingRetention). A query by a reused device or gate token can include the earlier holder's passages until then; the tenant purge erases the rows."},
 	"backend/services/event-processing/model/model.go:DeviceAttribute": {
 		deletionPurge, "handleEntityDeletedFact calls DeviceAttributeStore.PurgeDevice, deleting attributes through DeletedTime and retaining a separate fence against stale facts."},
 	"backend/services/event-processing/model/model.go:DeviceAttributeDeletion": {

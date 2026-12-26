@@ -494,6 +494,8 @@ type Dispatcher struct {
 	// definition (a profile deleted and created again) can never be answered from the old one. Same
 	// publish-gated, monotonic growth as the caches above.
 	positions sync.Map // encoded rule → bool
+	// crossings stores passages through gates; nil records none.
+	crossings CrossingSink
 }
 
 // NewDispatcher builds a REACT dispatcher over a rule resolver and its action sinks. Any sink may be
@@ -520,6 +522,16 @@ type Option func(*Dispatcher)
 func WithCommandRateGate(gate ConnectorRateGate) Option {
 	return func(d *Dispatcher) { d.commandRate = gate }
 }
+
+// CrossingSink stores a passage through a gate. It must store one however often it is told of it: an
+// event redelivers whenever one of its actions fails.
+type CrossingSink interface {
+	RecordCrossing(ctx context.Context, tenant, device string, crossing runtime.GateCrossing) error
+}
+
+// WithCrossings records every passage a crossing rule finds, whatever the rule's actions are. Without
+// it passages are not recorded, which is what the rule evaluator needs.
+func WithCrossings(sink CrossingSink) Option { return func(d *Dispatcher) { d.crossings = sink } }
 
 // WithClock replaces the clock for command expiry and the loop window (time.Now by default). It exists
 // for the one caller that dispatches into recording sinks in VIRTUAL time, the rule evaluator
@@ -576,31 +588,43 @@ func (d *Dispatcher) dropped(reason string) {
 //     send-command path, slice 5b). This is the load-bearing correctness point of enabling Resolved on
 //     the wire.
 func (d *Dispatcher) Dispatch(ctx context.Context, ev runtime.DerivedEvent) Result {
+	var res Result
+	// Before the rule is read: a passage happened, whether or not the rule that found it still exists.
+	if ev.Crossing != nil && d.crossings != nil {
+		if err := d.crossings.RecordCrossing(ctx, ev.Tenant, ev.Series, *ev.Crossing); err != nil {
+			d.log.Warn().Err(err).Str("rule", ev.RuleID).Str("gate", ev.Crossing.Gate).
+				Msg("REACT: could not record a gate crossing; the event is retried.")
+			res.Failed = append(res.Failed, FailedAction{Kind: "recordCrossing", Token: ev.DedupID()})
+		}
+	}
 	rule, found, err := d.resolver.Resolve(ctx, ev.RuleID)
 	if err != nil {
 		// Transient store failure — retry. Dropping the actions here would silently lose every
 		// side effect for a detection whenever the rule store hiccups.
-		return Result{Outcome: Retry}
+		res.Outcome = Retry
+		return res
 	}
 	if !found {
 		// The rule was removed after the detection fired and before REACT resolved it. There is
 		// nothing to dispatch and a retry cannot bring it back — drop (count) and ack.
 		d.metrics.RecordOrphan()
-		return Result{Outcome: Done}
+		return res.settled()
 	}
-	var res Result
 	for i, a := range rule.Actions {
 		actx, cancel := actionContext(ctx, len(rule.Actions)-i)
 		d.dispatchAction(actx, ev, rule, a, &res)
 		cancel()
 	}
-	// The outcome is a function of the recorded failures, not a second channel that could
-	// disagree with them.
-	res.Outcome = Done
-	if len(res.Failed) > 0 {
-		res.Outcome = Retry
+	return res.settled()
+}
+
+// settled sets the outcome from the recorded failures, so the two cannot disagree.
+func (r Result) settled() Result {
+	r.Outcome = Done
+	if len(r.Failed) > 0 {
+		r.Outcome = Retry
 	}
-	return res
+	return r
 }
 
 // actionContext bounds one action's sink call to its share of ctx's deadline: the time left divided

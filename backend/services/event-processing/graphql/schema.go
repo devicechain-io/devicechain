@@ -64,6 +64,8 @@ type SchemaResolver struct {
 	// engine's frontier the same distance behind the newest event, so an out-of-order reading is
 	// used or declined in a test exactly as live uses or declines it.
 	EvaluationLateness time.Duration
+	// Crossings reads recorded passages through gates.
+	Crossings *model.GateCrossingStore
 }
 
 // EventProcessingInfo resolves the scaffold identity query.
