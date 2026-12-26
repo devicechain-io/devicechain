@@ -170,10 +170,10 @@ func errStrings(errs []*gqlerrors.QueryError) []string {
 	return out
 }
 
-// The previous-release fixture supplies the real old validation behavior. The fake
+// The frozen v1.18 schema supplies the real old validation behavior. The fake
 // dispatches accepted mutations, including the publish using the saved timestamp.
 func TestProductApplyClearsDashboardSettingsAcrossReleases(t *testing.T) {
-	previous, err := os.ReadFile(filepath.Join("..", "..", "core", "graphql", "testdata", "previous-release", "dashboard-management", "schema.graphql"))
+	previous, err := os.ReadFile(filepath.Join("..", "..", "core", "graphql", "testdata", "v1.18", "dashboard-management", "schema.graphql"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func TestProductApplyClearsDashboardSettingsAcrossReleases(t *testing.T) {
 }
 
 func TestProductApplyRefusesToPublishAnotherWritersDashboardAfterFallback(t *testing.T) {
-	previous, err := os.ReadFile(filepath.Join("..", "..", "core", "graphql", "testdata", "previous-release", "dashboard-management", "schema.graphql"))
+	previous, err := os.ReadFile(filepath.Join("..", "..", "core", "graphql", "testdata", "v1.18", "dashboard-management", "schema.graphql"))
 	if err != nil {
 		t.Fatal(err)
 	}
