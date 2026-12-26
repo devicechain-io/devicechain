@@ -10,7 +10,7 @@ Bulk changes are served from v1.10, on the device-management GraphQL API (`creat
 
 Snapshot capability discovery through `bulkChangeSnapshotCapabilities` is covered from v1.18.
 
-**Preview features.** Running `config.set` against a snapshot remains an opt-in Preview feature. The `facets.set`, `devices.setEnabled` and `groups.membership` kinds also remain in Preview. These designations do not change the compatibility guarantees for existing operations and flags.
+**Preview features.** Running `config.set` against a snapshot remains an opt-in Preview feature. The `facets.set`, `devices.setEnabled`, `groups.membership` and `commands.send` kinds are also in Preview. These designations do not change the compatibility guarantees for existing operations and flags.
 
 A change runs only once the instance is activated for it: `dcctl bulk-change readiness` lists `config.set` among the executable kinds when the database enforces the device attribute writer protocol and your tenant has no orphaned attribute rows. Start and resume check the same two facts.
 
@@ -61,6 +61,36 @@ query Lines($token: String!) { bulkChangeLines(token: $token, criteria: {pageNum
 ```
 
 Compare both digests after creation. Use `bulkChange` to read the current state, `pauseBulkChange` or `abortBulkChange` to stop, and `previewBulkChangeResume` followed by `resumeBulkChange` with the preview's contract digest to resume. OTA lines require `artifact:read`. The signed evidence check `bulkChangeEvidenceExport` and download also require `artifact:read` in addition to the usual export grants.
+
+## Send a command to many devices (Preview) {#commands}
+
+A bulk change of kind `commands.send` sends one command, with the same parameters, to up to 10,000 listed devices, and records the result for each device. **A command that was sent cannot be reversed**, so this kind has no reversal.
+
+1. In **Devices → Bulk changes**, choose **Start a change → Send a command**. Use a whole-tenant personal account with `device:read`, `device:write`, `fleet:operate`, `command:read` and `command:write`.
+2. Enter the devices, choose the command and fill in its parameters. The form follows the first device in the list. The preview checks every device: a disabled device, or one whose published profile does not accept the command or its parameters, is refused with a reason.
+3. Set the rate, the pause thresholds and the response deadline. The deadline is also how long a command waits for its device.
+4. Create the change, review the sealed contract and start it.
+
+Each device's command is an ordinary command: maintenance windows, [control holds](./control-holds.md), device replacement and your tenant's command limits apply exactly as they do when you send one command to that device. If one of them refuses the command, the line shows the same reason. It appears in the device's command history, and the change's line shows its command token.
+
+| Line | Meaning |
+| --- | --- |
+| `CONFIRMED` | The device reported that the command succeeded. |
+| `FAILED` | The device rejected the command, or the command ended without being delivered. |
+| `AMBIGUOUS` | The result is unknown. The command may have run. |
+| `REFUSED` | The command was never sent to this device. The code says why. |
+
+An ambiguous line is never sent again, not even when you resume the change. If the device answers later, the line takes that answer. Otherwise check the device and [record your verdict](#resolve), which for this kind also needs `command:write`. A line also becomes `AMBIGUOUS` if the command service gives no answer about it for 7 days. A command that is still waiting for its device is not ambiguous: its line stays open until the command itself expires. If you delete a device whose command may already have been sent, its line stays `AMBIGUOUS`, with the code `TARGET_ERASED`.
+
+**Pause** stops new commands. **Abort** stops them permanently. A send that is already under way when you pause or abort can still complete for up to about 30 seconds. The change also pauses, and sends nothing more, if the person who approved it loses the permission. Commands already sent cannot be recalled, and their results still arrive. The signed evidence export is not available for this kind.
+
+In the GraphQL API, check for an available `commands.send` entry with protocol 5 in `bulkChangeReadiness.kindAvailability`, then use the same operations as any other change. Read `commandToken` on each line:
+
+```json
+{"request":{"token":"dim-lamps-1","name":"Dim lamps","kind":"commands.send","deviceTokens":["lamp-001","lamp-002"],"commandsSend":{"command":"dim","payload":"{\"level\":40}"},"safety":{"maxPostsPerSecond":10,"failureThreshold":5,"settleDeadlineSeconds":3600}}}
+```
+
+To send a command to a group, or without a bulk change's preview and pause thresholds, use a [command batch](./commanding-a-fleet.md).
 
 ## Plan and create {#plan-and-create}
 

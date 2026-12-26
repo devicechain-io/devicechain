@@ -10,7 +10,7 @@ title: 设备批量变更
 
 通过 `bulkChangeSnapshotCapabilities` 发现快照能力的功能自 v1.18 起受兼容性保障。
 
-**预览功能。**针对快照执行 `config.set` 仍是需要显式启用的预览功能。`facets.set`、`devices.setEnabled` 和 `groups.membership` 也仍处于预览阶段。这些功能的分级说明不会改变现有操作和命令行选项的兼容性保障。
+**预览功能。**针对快照执行 `config.set` 仍是需要显式启用的预览功能。`facets.set`、`devices.setEnabled`、`groups.membership` 和 `commands.send` 也处于预览阶段。这些功能的分级说明不会改变现有操作和命令行选项的兼容性保障。
 
 只有实例已为其启用时变更才会执行：当数据库强制执行设备属性写入协议、且你的租户没有孤立属性行时，`dcctl bulk-change readiness` 会在可执行类型中列出 `config.set`。启动和恢复检查的正是这两项。
 
@@ -61,6 +61,36 @@ query Lines($token: String!) { bulkChangeLines(token: $token, criteria: {pageNum
 ```
 
 创建后请比较两个摘要。使用 `bulkChange` 查询当前状态，使用 `pauseBulkChange` 或 `abortBulkChange` 停止下发。恢复时先调用 `previewBulkChangeResume`，再使用预览合约摘要调用 `resumeBulkChange`。查看 OTA 明细需要 `artifact:read`。调用 `bulkChangeEvidenceExport` 检查签名证据或下载证据，还需要同时具备常规导出权限和 `artifact:read`。
+
+## 向多台设备发送命令（预览） {#commands}
+
+`commands.send` 类型的批量变更会向列表中的设备（最多 10,000 台）发送同一条命令及相同参数，并记录每台设备的结果。**已发送的命令无法撤销**，因此该类型不支持撤销变更。
+
+1. 在**设备 → 批量变更**中，选择**发起变更 → 发送命令**。使用覆盖整个租户的个人账户，并具备 `device:read`、`device:write`、`fleet:operate`、`command:read` 和 `command:write`。
+2. 输入设备，选择命令并填写参数。表单以列表中的第一台设备为准。预览会检查每台设备：已禁用的设备，或其已发布配置文件不接受该命令或参数的设备，会被拒绝并给出原因。
+3. 设置下发速率、暂停阈值和响应期限。该期限也是命令等待设备的最长时间。
+4. 创建变更，审核封存的合约，然后启动。
+
+发给每台设备的都是普通命令：维护窗口、[控制保持](./control-holds.md)、设备更换和租户的命令上限，与向该设备单独发送一条命令时完全相同。如果其中任何一项拒绝了命令，明细会显示相同的原因。命令会出现在设备的命令历史中，变更明细会显示其命令令牌。
+
+| 明细 | 含义 |
+| --- | --- |
+| `CONFIRMED` | 设备报告命令执行成功。 |
+| `FAILED` | 设备拒绝了命令，或命令未送达即已结束。 |
+| `AMBIGUOUS` | 结果未知。命令可能已经执行。 |
+| `REFUSED` | 从未向该设备发送命令。代码说明原因。 |
+
+结果不明确的明细绝不会再次发送，恢复变更时也不会。如果设备稍后作出应答，明细会采用该应答。否则，请检查设备并[记录你的裁定](#resolve)，该类型还需要 `command:write`。如果命令服务连续 7 天未就某条明细作出应答，该明细也会变为 `AMBIGUOUS`。仍在等待设备的命令不属于结果不明确：其明细会保持未结状态，直到命令本身过期。如果删除的设备其命令可能已经发送，该明细会保留为 `AMBIGUOUS`，代码为 `TARGET_ERASED`。
+
+**暂停**会停止发送新命令。**中止**会永久停止发送。暂停或中止时已在进行的发送，在大约 30 秒内仍可能完成。如果批准变更的人失去权限，变更也会暂停，不再发送任何命令。已发送的命令无法撤回，其结果仍会陆续到达。该类型不支持导出签名证据。
+
+在 GraphQL API 中，请先确认 `bulkChangeReadiness.kindAvailability` 中的 `commands.send` 可用且协议为 5，然后使用与其他变更相同的操作。在每条明细上读取 `commandToken`：
+
+```json
+{"request":{"token":"dim-lamps-1","name":"Dim lamps","kind":"commands.send","deviceTokens":["lamp-001","lamp-002"],"commandsSend":{"command":"dim","payload":"{\"level\":40}"},"safety":{"maxPostsPerSecond":10,"failureThreshold":5,"settleDeadlineSeconds":3600}}}
+```
+
+要向设备组发送命令，或不需要批量变更的预览和暂停阈值，请使用[命令批次](./commanding-a-fleet.md)。
 
 ## 规划与创建 {#plan-and-create}
 

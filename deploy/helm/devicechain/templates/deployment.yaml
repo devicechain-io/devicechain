@@ -24,6 +24,7 @@ ADR-022 review hardening:
 {{- $enabledAreas := splitList "," (include "devicechain.enabledAreas" .) }}
 {{- $areaBound := splitList "," (include "devicechain.areaBoundAreas" .) }}
 {{- $otaPeer := has "update-management" $enabledAreas }}
+{{- $commandsPeer := has "command-delivery" $enabledAreas }}
 {{- $mintStamps := .Values.instance.areaMintCredentialStamps | default dict }}
 {{- $rootKeyAreas := splitList "," (include "devicechain.areasUsingRootKey" .) }}
 {{- $dbLoginAreas := splitList "," (include "devicechain.areaDatabaseLoginAreas" .) }}
@@ -52,6 +53,9 @@ Deployment mounts any. */}}
 {{- end }}
 {{- if and $otaPeer (get $mintStamps "fleet-ota") (has $area (list "device-management" "user-management")) }}
 {{- $mintAreas = append $mintAreas "fleet-ota" }}
+{{- end }}
+{{- if and $commandsPeer (get $mintStamps "fleet-commands") (has $area (list "device-management" "user-management")) }}
+{{- $mintAreas = append $mintAreas "fleet-commands" }}
 {{- end }}
 {{- $areaCfg := get ($root.Values.functionalAreas | default dict) $area | default dict }}
 {{/*
@@ -369,6 +373,10 @@ spec:
               value: "4"
             {{- end }}
             {{- end }}
+            {{- if and $commandsPeer (eq $area "device-management") }}
+            - name: DC_FLEET_COMMANDS_PEER_URL
+              value: {{ printf "http://command-delivery:%v/graphql" $root.Values.service.port | quote }}
+            {{- end }}
             {{- if $snapshotScale }}
             - name: DC_FLEET_SNAPSHOT_SCALE_PREVIEW
               value: "true"
@@ -610,8 +618,8 @@ spec:
             duplicate name later in the list wins, so an entry here would replace that login. Refused
             for every area, literal or valueFrom alike. */}}
             {{- range $e := get $areaCfg "extraEnv" | default list }}
-            {{- if and (eq $area "device-management") (has (get $e "name") (list "DC_FLEET_OTA_ADMISSION" "DC_FLEET_OTA_PEER_URL")) }}
-            {{- fail "device-management extraEnv cannot replace the fleet OTA rollout wiring" }}
+            {{- if and (eq $area "device-management") (has (get $e "name") (list "DC_FLEET_OTA_ADMISSION" "DC_FLEET_OTA_PEER_URL" "DC_FLEET_COMMANDS_PEER_URL")) }}
+            {{- fail "device-management extraEnv cannot replace the bulk change peer wiring" }}
             {{- end }}
             {{- if hasPrefix "DC_RDB_" (toString (get $e "name")) }}
             {{- fail (printf "functionalAreas.%s.extraEnv sets %s. Variables named DC_RDB_* carry an area's own database login, which the chart projects from that area's own Secret; an extraEnv entry of the same name would replace it. Remove the entry: to change an area's database login, change the Secret named by instance.areaDatabaseSecrets.%s." $area (toString (get $e "name")) $area) }}
@@ -909,12 +917,12 @@ spec:
         {{- /* OPTIONAL in user-management, which must start whether or not an area-bound area's
         credential exists yet (with none it mints nothing for that area); REQUIRED in the area
         itself, which can do nothing without it and must not start as if it could.
-        The OTA peer is optional in device-management too: its absence only withholds OTA. */}}
+        The bulk change peers are optional in device-management too: an absent one only withholds its kind. */}}
         {{- range $b := $mintAreas }}
         - name: mint-{{ $b }}
           secret:
             secretName: {{ include "devicechain.areaMintSecret" (dict "root" $root "area" $b) | quote }}
-            optional: {{ or (eq $area "user-management") (eq $b "fleet-ota") }}
+            optional: {{ or (eq $area "user-management") (has $b (list "fleet-ota" "fleet-commands")) }}
             items:
               - key: credential
                 path: credential

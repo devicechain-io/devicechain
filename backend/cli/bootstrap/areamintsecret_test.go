@@ -75,11 +75,12 @@ func TestAreaMintSecretIsMintedOnceAndNeverReplaced(t *testing.T) {
 		}
 	}
 
-	// Only the two installed mint subjects get a Secret.
+	// Only the three installed mint subjects get a Secret.
 	list, _ := c.CoreV1().Secrets("").List(ctx, metav1.ListOptions{})
 	for _, s := range list.Items {
 		if strings.Contains(s.Name, "-mint-") && s.Name != areaMintSecretName(st.Instance, "automation") &&
-			s.Name != areaMintSecretName(st.Instance, auth.FleetOTACaller) {
+			s.Name != areaMintSecretName(st.Instance, auth.FleetOTACaller) &&
+			s.Name != areaMintSecretName(st.Instance, auth.FleetCommandsCaller) {
 			t.Errorf("a mint Secret was written for an unexpected caller: %s", s.Name)
 		}
 	}
@@ -149,9 +150,9 @@ func TestAreaMintSecretFailsClosed(t *testing.T) {
 func TestMintSecretsFollowInstalledAreas(t *testing.T) {
 	ctx := context.Background()
 	for profile, want := range map[string][]string{
-		"default":   {areaMintSecretName("acme", auth.FleetOTACaller)},
+		"default":   {areaMintSecretName("acme", auth.FleetCommandsCaller), areaMintSecretName("acme", auth.FleetOTACaller)},
 		"telemetry": nil, "ingest-only": nil,
-		"full": {areaMintSecretName("acme", "automation"), areaMintSecretName("acme", auth.FleetOTACaller)},
+		"full": {areaMintSecretName("acme", "automation"), areaMintSecretName("acme", auth.FleetCommandsCaller), areaMintSecretName("acme", auth.FleetOTACaller)},
 	} {
 		st := mintState(t)
 		st.Profile = profile
@@ -181,9 +182,18 @@ func TestMintSecretsFollowInstalledAreas(t *testing.T) {
 	}
 }
 
-func TestFleetOTACredentialRendersOnlyForItsTwoRecipients(t *testing.T) {
+func TestFleetPeerCredentialRendersOnlyForItsTwoRecipients(t *testing.T) {
+	t.Run(auth.FleetOTACaller, func(t *testing.T) {
+		checkFleetPeerRender(t, auth.FleetOTACaller, "DC_FLEET_OTA_PEER_URL", "http://update-management:8091/graphql")
+	})
+	t.Run(auth.FleetCommandsCaller, func(t *testing.T) {
+		checkFleetPeerRender(t, auth.FleetCommandsCaller, "DC_FLEET_COMMANDS_PEER_URL", "http://command-delivery:8091/graphql")
+	})
+}
+
+func checkFleetPeerRender(t *testing.T, subject, urlEnv, url string) {
+	t.Helper()
 	st := withComposeBasics(mintState(t))
-	const subject = auth.FleetOTACaller
 	const stamp = "credential-revision"
 	for _, profile := range []string{"default", "telemetry"} {
 		t.Run(profile, func(t *testing.T) {
@@ -219,13 +229,13 @@ func TestFleetOTACredentialRendersOnlyForItsTwoRecipients(t *testing.T) {
 				var endpoints []string
 				for _, c := range d.Spec.Template.Spec.Containers {
 					for _, env := range c.Env {
-						if env.Name == "DC_FLEET_OTA_PEER_URL" {
+						if env.Name == urlEnv {
 							endpoints = append(endpoints, env.Value)
 						}
 					}
 				}
 				if profile == "default" && d.Name == "device-management" {
-					require.Equal(t, []string{"http://update-management:8091/graphql"}, endpoints)
+					require.Equal(t, []string{url}, endpoints)
 				} else {
 					require.Empty(t, endpoints, d.Name)
 				}

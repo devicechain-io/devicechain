@@ -390,7 +390,7 @@ device-management
 
 {{/*
 The Secret holding a bound mint credential (key `credential`), mounted into the caller's
-Deployment and user-management at /etc/dci-mint/<subject>. Device-management hosts fleet-ota.
+Deployment and user-management at /etc/dci-mint/<subject>. Device-management hosts fleet-ota and fleet-commands.
 dcctl writes it under dci-<id>-mint-<subject>; instance.areaMintSecrets can name a Secret for
 an install that manages its own credentials.
 

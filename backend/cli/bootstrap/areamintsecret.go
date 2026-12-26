@@ -58,8 +58,18 @@ func areaMintAreas(st *State) ([]string, error) {
 	return mintCredentialSubjects(st, false)
 }
 
-// mintCredentialSubjects also includes the OTA peer for credential provisioning.
-func mintCredentialSubjects(st *State, includeOTA bool) ([]string, error) {
+// fleetMintPeers are the callers device-management signs in as to hand a bulk change's lines to
+// another area, and the area whose presence gives each its credential.
+var fleetMintPeers = []struct {
+	caller string
+	area   functionalarea.FunctionalArea
+}{
+	{auth.FleetOTACaller, functionalarea.UpdateMgmt},
+	{auth.FleetCommandsCaller, functionalarea.CommandDelivery},
+}
+
+// mintCredentialSubjects also includes, on request, device-management's bulk change peers.
+func mintCredentialSubjects(st *State, includePeers bool) ([]string, error) {
 	areas, err := instanceAreas(st)
 	if err != nil {
 		return nil, err
@@ -70,8 +80,10 @@ func mintCredentialSubjects(st *State, includeOTA bool) ([]string, error) {
 			out = append(out, string(a))
 		}
 	}
-	if includeOTA && slices.Contains(areas, functionalarea.UpdateMgmt) {
-		out = append(out, auth.FleetOTACaller)
+	for _, peer := range fleetMintPeers {
+		if includePeers && slices.Contains(areas, peer.area) {
+			out = append(out, peer.caller)
+		}
 	}
 	return out, nil
 }
@@ -276,10 +288,12 @@ func awaitAreaMintRollouts(ctx context.Context, typed kubernetes.Interface, st *
 	}
 	deployments := []string{"user-management"}
 	for _, area := range areas {
-		if area == auth.FleetOTACaller {
+		if auth.IsFleetPeer(area) {
 			area = string(functionalarea.DeviceManagement)
 		}
-		deployments = append(deployments, area)
+		if !slices.Contains(deployments, area) {
+			deployments = append(deployments, area)
+		}
 	}
 	return awaitCredentialRollouts(ctx, typed, st, deployments,
 		"the mint credential of "+strings.Join(areas, ", "), deadline)

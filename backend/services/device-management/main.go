@@ -1609,6 +1609,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err = wireFleetOTA(Api, Microservice.InstanceConfiguration.Infrastructure, os.Getenv); err != nil {
 				return err
 			}
+			if err = wireFleetCommands(Api, Microservice.InstanceConfiguration.Infrastructure, os.Getenv); err != nil {
+				return err
+			}
 			if control.Enforced {
 				Api.Replacement = newReplacementBoundary(Api, ownerProcess)
 			}
