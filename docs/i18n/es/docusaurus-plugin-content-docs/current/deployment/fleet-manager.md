@@ -109,7 +109,7 @@ Espera a que las cargas privadas estén listas y verifica cada punto de acceso a
 después, la consola. El observador continúa activo. El inventario puede retrasarse. Las instancias administradas no cambian.
 
 Puedes reconciliar la misma versión. Un parche posterior o el paso a la siguiente versión menor requiere
-una combinación validada por la versión de destino. No hay versiones de origen anteriores compatibles con v2.0.0.
+una combinación validada por la versión de destino. v2.1.0 acepta v2.0.0. No hay versiones de origen anteriores compatibles con v2.0.0.
 Se rechazan las compilaciones desconocidas, los retrocesos y los saltos de versiones menores antes de escribir.
 El código 0 indica que la operación terminó tras verificar HTTPS en el Gateway. Tras una interrupción o el código 1,
 comprueba el registro y las rutas. Repite con **el mismo identificador y los mismos datos**.

@@ -123,7 +123,22 @@ func TestValidateRejects(t *testing.T) {
 		{"cid negative", func(c *Lwm2mConfiguration) { n := -1; c.Security.ConnectionIdLength = &n }, "out of range"},
 		{"idle negative", func(c *Lwm2mConfiguration) { c.Security.IdleTimeoutSeconds = -1 }, "must be >= 0"},
 		{"identity missing name", func(c *Lwm2mConfiguration) { c.Security.Identities[0].Identity = "" }, "identity is required"},
-		{"identity missing pskEnv", func(c *Lwm2mConfiguration) { c.Security.Identities[0].PskEnv = "" }, "pskEnv is required"},
+		{"identity missing pskEnv", func(c *Lwm2mConfiguration) { c.Security.Identities[0].PskEnv = "" }, "exactly one of pskEnv"},
+		{"both a key and a certificate", func(c *Lwm2mConfiguration) {
+			c.Security.Identities[0].CertificateSha256 = strings.Repeat("a", 64)
+		}, "exactly one of pskEnv"},
+		{"certificate not a fingerprint", func(c *Lwm2mConfiguration) {
+			c.Security.Identities[0].PskEnv, c.Security.Identities[0].CertificateSha256 = "", strings.Repeat("A", 64)
+		}, "64 lower-case hex digits"},
+		{"one certificate for two devices", func(c *Lwm2mConfiguration) {
+			c.Security.Identities = []PskIdentity{
+				{Identity: "a", CertificateSha256: strings.Repeat("a", 64), Tenant: "acme", ExternalId: "1"},
+				{Identity: "b", CertificateSha256: strings.Repeat("a", 64), Tenant: "beta", ExternalId: "2"}}
+		}, "listed twice"},
+		{"autoRegister with a certificate", func(c *Lwm2mConfiguration) {
+			c.Security.Identities[0] = PskIdentity{Identity: "a", CertificateSha256: strings.Repeat("a", 64),
+				Tenant: "acme", ExternalId: "1", DeviceTypeToken: "sensor", AutoRegister: true}
+		}, "autoRegister does not apply"},
 		{"duplicate identity", func(c *Lwm2mConfiguration) {
 			c.Security.Identities = append(c.Security.Identities, PskIdentity{Identity: "dev-1", PskEnv: "DC_LWM2M_PSK_DEV1B"})
 		}, "duplicate PSK identity"},
@@ -228,6 +243,19 @@ func TestResolveCredentialsDecodesBase64(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, creds, 1)
 	assert.Equal(t, key, creds["dev-1"])
+}
+
+// A certificate identity has no key to resolve, and its fingerprint leads to its own binding.
+func TestACertificateIdentityNeedsNoKey(t *testing.T) {
+	c := validConfig()
+	c.Security.Identities = []PskIdentity{{Identity: "cert-1", CertificateSha256: strings.Repeat("a", 64), Tenant: "acme", ExternalId: "e"}}
+	require.NoError(t, loaded(c))
+	creds, err := c.ResolveCredentials()
+	require.NoError(t, err)
+	assert.Empty(t, creds)
+	assert.Equal(t, map[string]string{strings.Repeat("a", 64): "cert-1"}, c.Certificates())
+	assert.True(t, c.Bindings()["cert-1"].Certificate)
+	assert.False(t, func() bool { v := validConfig(); return v.Bindings()["dev-1"].Certificate }())
 }
 
 func TestResolveCredentialsFailsClosed(t *testing.T) {

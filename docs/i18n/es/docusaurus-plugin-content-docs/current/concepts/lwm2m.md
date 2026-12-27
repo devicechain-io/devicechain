@@ -9,7 +9,7 @@ Las flotas restringidas y celulares suelen hablar [**OMA LwM2M**](https://lwm2m.
 La ingesta Sparkplug se conecta hacia *tu* broker. LwM2M funciona al revés: los dispositivos se conectan **hacia dentro**, al endpoint CoAP asegurado de DeviceChain, con la misma forma que la ruta MQTT estándar.
 
 :::note Estado
-La ingesta LwM2M está disponible como servicio opcional (opt-in) sobre CoAP/UDP con DTLS-PSK. Impulsa la [presencia de dispositivo](./device-presence.md) autoritativa, ingiere los objetos de sensor observados como mediciones y envía comandos Read/Write/Execute en sentido descendente (downlink), con retención y drenaje durables para dispositivos dormidos. Reiniciar y leer la información del dispositivo están disponibles [por nombre](#named-operations-and-device-information), y el fabricante, el modelo, el número de serie, la versión de firmware y el nivel de batería de cada dispositivo se leen cuando se registra y se guardan como atributos. La decodificación de Notify es **solo SenML-JSON**, así que un cliente solo LwM2M 1.0 obtiene presencia y comandos, pero ninguna medición hasta que llegue la decodificación TLV. El alcance de la disponibilidad general (GA) son las credenciales PSK; X.509 / clave pública sin procesar y un servidor Bootstrap están planeados.
+La ingesta LwM2M está disponible como servicio opcional (opt-in) sobre CoAP/UDP con DTLS, con claves precompartidas o, en vista previa, [certificados de cliente](../deployment/edge-services.md#lwm2m-certificates). Impulsa la [presencia de dispositivo](./device-presence.md) autoritativa, ingiere los objetos de sensor observados como mediciones y envía comandos Read/Write/Execute en sentido descendente (downlink), con retención y drenaje durables para dispositivos dormidos. Reiniciar y leer la información del dispositivo están disponibles [por nombre](#named-operations-and-device-information), y el fabricante, el modelo, el número de serie, la versión de firmware y el nivel de batería de cada dispositivo se leen cuando se registra y se guardan como atributos. La decodificación de Notify es **solo SenML-JSON**, así que un cliente solo LwM2M 1.0 obtiene presencia y comandos, pero ninguna medición hasta que llegue la decodificación TLV. El alcance de la disponibilidad general (GA) son las credenciales PSK; la clave pública sin procesar y un servidor Bootstrap están planeados.
 :::
 
 ## Qué hace
@@ -17,6 +17,8 @@ La ingesta LwM2M está disponible como servicio opcional (opt-in) sobre CoAP/UDP
 ### Autenticación en el handshake
 
 Un dispositivo presenta una **identidad de clave precompartida (PSK) DTLS**. DeviceChain resuelve esa identidad a un inquilino y un dispositivo antes de que fluya cualquier tráfico de aplicación. Una identidad desconocida o malformada hace fallar el handshake y nunca llega al registro. La pertenencia a un inquilino (tenancy) proviene de la identidad *autenticada*, nunca de nada que el dispositivo declare en un payload.
+
+Un dispositivo puede presentar su [certificado de cliente](../deployment/edge-services.md#lwm2m-certificates) en lugar de una clave precompartida (vista previa). El certificado es entonces lo que se resuelve al inquilino y al dispositivo.
 
 Con el autorregistro habilitado para una credencial, la fila del dispositivo se crea la primera vez que se registra una identidad aprovisionada.
 

@@ -714,6 +714,8 @@ var sweepExemptions = map[string]string{
 	"notification-management.boardReport": "takes a report's token, and the seeded tenant has none: " +
 		"board reports are off unless the deployment lists the tenant in DC_BOARD_REPORT_TENANTS. " +
 		"boardReports reaches the same rows and is swept",
+	"notification-management.boardReportRuns": "takes a report's token, for the reason boardReport is " +
+		"exempt",
 	"device-management.geoFenceSetManifest": "takes a fence-set VERSION, for the reason " +
 		"geoFenceSetSnapshot is exempt; currentGeoFenceSetManifest covers the same path",
 

@@ -9,7 +9,7 @@ Constrained and cellular fleets often speak [**OMA LwM2M**](https://lwm2m.openmo
 Sparkplug ingestion connects out to *your* broker. LwM2M works the other way: devices connect **in** to DeviceChain's secured CoAP endpoint, the same shape as the standard MQTT path.
 
 :::note Status
-LwM2M ingestion is available as an opt-in service over CoAP/UDP with DTLS-PSK. It drives authoritative [device presence](./device-presence.md), ingests observed sensor objects as measurements, and sends Read/Write/Execute commands downlink, with durable hold-and-drain for sleeping devices. Reboot and a device-information read are available [by name](#named-operations-and-device-information), and each device's manufacturer, model, serial number, firmware version and battery level are read when it registers and kept as attributes. Notify decoding is **SenML-JSON only**, so an LwM2M 1.0-only client gets presence and commands but no measurements until TLV decoding lands. GA scope is PSK credentials; X.509 / raw-public-key and a Bootstrap server are planned.
+LwM2M ingestion is available as an opt-in service over CoAP/UDP with DTLS, using pre-shared keys or, in Preview, [client certificates](../deployment/edge-services.md#lwm2m-certificates). It drives authoritative [device presence](./device-presence.md), ingests observed sensor objects as measurements, and sends Read/Write/Execute commands downlink, with durable hold-and-drain for sleeping devices. Reboot and a device-information read are available [by name](#named-operations-and-device-information), and each device's manufacturer, model, serial number, firmware version and battery level are read when it registers and kept as attributes. Notify decoding is **SenML-JSON only**, so an LwM2M 1.0-only client gets presence and commands but no measurements until TLV decoding lands. GA scope is PSK credentials; raw public keys and a Bootstrap server are planned.
 :::
 
 ## What it does
@@ -17,6 +17,8 @@ LwM2M ingestion is available as an opt-in service over CoAP/UDP with DTLS-PSK. I
 ### Authentication at the handshake
 
 A device presents a **DTLS pre-shared-key (PSK) identity**. DeviceChain resolves that identity to a tenant and a device before any application traffic flows. An unknown or malformed identity fails the handshake and never reaches registration. Tenancy comes from the *authenticated* identity, never from anything the device asserts in a payload.
+
+A device can present its [client certificate](../deployment/edge-services.md#lwm2m-certificates) instead of a pre-shared key (Preview). The certificate is then what resolves to the tenant and the device.
 
 With auto-registration enabled for a credential, the device row is created the first time a provisioned identity registers.
 

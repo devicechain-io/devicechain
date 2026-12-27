@@ -115,7 +115,7 @@ Some places are easier to describe in metres than in degrees: a gate on a race c
 
 A local frame is an origin (latitude, longitude and height above the WGS84 ellipsoid) and a heading. The y axis points along the heading, the x axis to its right, and z is the height in metres above the frame's origin. With heading 0, x is east and y is north. All three are in metres. Create one in the console under **Organization → Areas → Local frames**, or with `createLocalFrame`.
 
-Every change to the origin or the heading adds a **revision**, and the newest 200 revisions stay readable. A box keeps the revision it was saved with, so moving or deleting a frame never moves a fence that is in force. Deleting a frame may be refused while something uses it. To move a box to the frame's current placement, change one of its numbers in the console, or send its document again over GraphQL.
+Every change to the origin or the heading adds a **revision**, and the newest 200 revisions stay readable. A box keeps the revision it was saved with, so moving or deleting a frame never moves a fence that is in force. Deleting a frame deletes its revisions too, and is not refused because a box was drawn in it. A later release may refuse it while something else uses the frame. To move a box to the frame's current placement, change one of its numbers in the console, or send its document again over GraphQL.
 
 ### Drawing a box {#box-fence}
 

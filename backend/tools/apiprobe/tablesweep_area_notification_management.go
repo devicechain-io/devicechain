@@ -23,6 +23,10 @@ var tableSweepExemptionsNotificationManagement = tableSweepArea{
 			"purge coverage gate.",
 		"notification-management.board_report_recipients": "the people a board report is sent to, written " +
 			"only with the report (see board_reports).",
+		"notification-management.board_report_runs": "one firing of a board report's schedule, written " +
+			"only for a report (see board_reports).",
+		"notification-management.board_report_deliveries": "one person's mail of a board report's run " +
+			"(see board_report_runs).",
 
 		// ---- runtime state of a delivery mechanism -------------------------------
 		"notification-management.notification_states": "escalation state for a notification the policy has " +
