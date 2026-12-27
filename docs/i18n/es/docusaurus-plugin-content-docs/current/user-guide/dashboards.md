@@ -263,6 +263,30 @@ Dos widgets responden a la primera pregunta sobre una flota: si está conectada.
 
 Una tabla de historial lista el historial almacenado de un dispositivo como filas: una fila por intervalo de tiempo dentro del intervalo de tiempo del tablero y una columna por medición. Cada cifra es el **promedio** de las lecturas de ese intervalo, no una lectura, y la tabla lo dice bajo las filas (*prom. por 5m*); la hora es el inicio del intervalo. Úsela para leer los números que hay detrás de un gráfico. Su configuración se describe en [Configurar un widget](#configurar-un-widget).
 
+Un **diagrama de flujo** muestra a dónde fue un total durante el intervalo de tiempo del panel: la acometida de
+agua de un recinto y los edificios que alimenta, o una línea eléctrica y sus máquinas. Los medidores se
+enumeran en la configuración del widget, hasta 24 en 4 niveles como máximo. Cada entrada tiene un nombre, un
+token de dispositivo, una medición y, en **Parte de**, el nombre de la entrada a la que pertenece; una entrada
+sin nada ahí es un origen. Todas las entradas deben compartir una unidad. Indica qué son las lecturas de cada una:
+
+- **Cantidades que se suman**: cada lectura es lo usado desde la anterior, y el diagrama las suma.
+- **Una tasa por hora**, como L/h o kW: cada promedio cuenta hasta la lectura siguiente. Como unidad, indica la
+  de la cantidad, L o kWh.
+- **Un total acumulado**, un contador que solo sube: el último valor menos el primero. Si el contador
+  baja dentro del intervalo, se reinició o se sustituyó, y el diagrama indica que su total no se conoce.
+
+El grosor de un flujo es su cantidad, con una sola escala para todo el diagrama. **Lo que las partes no explican
+es un flujo propio**, rayado y llamado *Sin explicar*, con su cantidad y su proporción. Cuando una parte no tiene
+lecturas o solo algunas, ese flujo se llama *Sin explicar o sin medir*, la parte lleva un contorno discontinuo y
+el texto bajo el diagrama indica qué parte del intervalo cubren sus lecturas. Un silencio de más del doble del
+intervalo habitual del medidor cuenta como tiempo sin lecturas, y no se suma nada por él. Si las partes suman más de
+lo que midió su origen, el diagrama indica cuánto; nunca ajusta una cifra para que encajen.
+
+**Mostrar como tabla** enumera cada entrada con su cantidad, su proporción y el tiempo que cubren sus lecturas.
+Cada entrada requiere una lectura del historial. Las entradas nombran sus dispositivos, así que un slot no las
+redirige. Un enlace público no puede mostrar un diagrama de flujo, y un visor de una versión anterior lo muestra
+como widget no compatible.
+
 Un mapa puede reproducir el recorrido de un dispositivo. Activa **Reproducción del recorrido** en un mapa
 vinculado a un solo dispositivo y el mapa dibuja el camino que siguió durante el intervalo de tiempo del
 panel, hasta 31 días. Un control bajo el mapa lo reproduce de principio a fin en unos 30 segundos, o cuatro

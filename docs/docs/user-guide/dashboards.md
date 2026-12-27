@@ -281,6 +281,29 @@ not a reading, and the table says so under the rows (*avg per 5m*); the time is 
 bucket. Use it to read the numbers behind a chart. Its settings are described under
 [Configuring a widget](#configuring-a-widget).
 
+A **flow diagram** shows where a total went over the board's time range: a site's water main and the buildings
+behind it, or a feeder and its machines. You list the meters in the widget's settings, up to 24 of them in at
+most 4 levels. Each entry has a name, a device token, a measurement and, under **Part of**, the name of the
+entry it belongs to; an entry with nothing there is a source. All entries must share one unit. Say for each
+entry what its readings are:
+
+- **Amounts to add up**: every reading is an amount used since the one before, and the diagram adds them.
+- **A rate per hour**, such as L/h or kW: each average counts until the next reading. Set the unit to
+  the amount, L or kWh.
+- **A running total**, a counter that only rises: the last value less the first. If the counter goes
+  down in the range, it was reset or replaced, and the diagram says its total is not known.
+
+The thickness of a flow is its amount, at one scale for the whole diagram. **What the parts do not explain is a
+flow of its own**, hatched and called *Unaccounted*, with its amount and share. When a part has no readings or
+only some, that flow is called *Unaccounted or not measured*, the part has a dashed outline, and the text under
+the diagram says how much of the time range its readings cover. A silence of more than twice the meter's usual
+interval counts as time without readings, and nothing is added for it. If the parts add up to more than their
+parent measured, the diagram says by how much; it never scales a figure to make them fit.
+
+**Show as table** lists every entry with its amount, its share of its parent and the time its readings cover.
+Each entry costs one history read. The entries name their devices, so a slot does not re-point them. A public
+link cannot show a flow diagram, and a viewer on an older release shows it as an unsupported widget.
+
 A map can play back the trip of one device. Turn on **Trip playback** for a map that is bound to one
 device, and the map draws the path that device took over the board's time range, up to 31 days. A control
 under the map plays the path from start to end in about 30 seconds, or four times as fast, and the slider
