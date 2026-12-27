@@ -20,3 +20,26 @@ const AUTOMATION = graphql(`
 export async function getAutomationApprovalsWaiting() {
   return (await gql('device-management', AUTOMATION)).automationApprovalsWaiting;
 }
+
+const BULK_CHANGES = graphql(`
+  query BulkChangesWaiting($criteria: BulkChangeSearchCriteria!) {
+    bulkChanges(criteria: $criteria) {
+      results { token name kind dispatch targetKind targetCount initiator createdAt expiresAt }
+      pagination { totalRecords }
+    }
+  }
+`);
+/** Planned bulk changes that a person has yet to start. */
+export async function getBulkChangesWaiting(page: { pageNumber: number; pageSize: number }) {
+  return (await gql('device-management', BULK_CHANGES, { criteria: { ...page, dispatch: 'READY' } })).bulkChanges;
+}
+
+const BULK_CHANGE = graphql(`
+  query BulkChangeWaiting($token: String!) {
+    bulkChange(token: $token) { token name kind dispatch targetKind targetCount initiator createdAt expiresAt }
+  }
+`);
+/** One bulk change, for an item that a cut-short list no longer shows. */
+export async function getBulkChangeWaiting(token: string) {
+  return (await gql('device-management', BULK_CHANGE, { token })).bulkChange;
+}

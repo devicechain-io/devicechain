@@ -64,6 +64,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "getAutomationApprovalsWaiting",
 		Why:    "Only the approvals inbox sends it, each area on its own. An older pod's refusal reads there as that area not having answered, never as nothing waiting; the other areas are listed as usual and the next poll asks again.",
 	},
+	"frontend/apps/console/src/gql/automation/graphql.ts#IntentApprovalsWaiting": {
+		Probe:  "frontend/apps/console/src/lib/api/intent-approvals.ts",
+		Symbol: "getIntentApprovalsWaiting",
+		Why:    "Only the approvals inbox sends it, each area on its own. An older pod's refusal reads there as that area not having answered, never as nothing waiting; the other areas are listed as usual and the next poll asks again.",
+	},
 	"frontend/apps/console/src/gql/approval-standing/graphql.ts#ApprovalStanding": {
 		Probe:  "frontend/apps/console/src/lib/api/approval-standing.ts",
 		Symbol: "getApprovalStanding",
@@ -73,6 +78,36 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Probe:  "frontend/apps/console/src/lib/api/geofences.ts",
 		Symbol: "GEO_FENCE_KINDS_REFUSAL",
 		Why:    "An older pod does not serve geoFenceKinds. getGeoFenceKinds recognises exactly that refusal and answers the flat polygon, the only kind that pod stores, so the ordinary fence form works as before.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#LocalFrames": {
+		Probe:  "frontend/apps/console/src/lib/api/local-frames.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Local frames are new in this release and an older pod serves none of their operations. servedAfterUpgrade recognises that refusal and the page says local frames are available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#LocalFrameByToken": {
+		Probe:  "frontend/apps/console/src/lib/api/local-frames.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Local frames are new in this release and an older pod serves none of their operations. servedAfterUpgrade recognises that refusal and the page says local frames are available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#LocalFrameRevisions": {
+		Probe:  "frontend/apps/console/src/lib/api/local-frames.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Local frames are new in this release and an older pod serves none of their operations. servedAfterUpgrade recognises that refusal and the page says local frames are available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#CreateLocalFrame": {
+		Probe:  "frontend/apps/console/src/lib/api/local-frames.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Local frames are new in this release and an older pod serves none of their operations. servedAfterUpgrade recognises that refusal and the page says local frames are available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#UpdateLocalFrame": {
+		Probe:  "frontend/apps/console/src/lib/api/local-frames.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Local frames are new in this release and an older pod serves none of their operations. servedAfterUpgrade recognises that refusal and the page says local frames are available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#DeleteLocalFrame": {
+		Probe:  "frontend/apps/console/src/lib/api/local-frames.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Local frames are new in this release and an older pod serves none of their operations. servedAfterUpgrade recognises that refusal and the page says local frames are available after the upgrade; nothing ran on the older pod.",
 	},
 	"frontend/apps/console/src/gql/update-management/graphql.ts#UpdateRollouts": {
 		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",

@@ -28,7 +28,7 @@ const change: BulkChange = {
   kind: 'config.set',
   dispatch: 'DISPATCHED',
   evidence: 'OPEN',
-  createdAt: '2026-12-15T12:00:00Z',
+  createdAt: '2026-12-15T12:00:00Z', expiresAt: null,
   initiator: 'operator',
   targetKind: 'SNAPSHOT',
   targetCount: 300,

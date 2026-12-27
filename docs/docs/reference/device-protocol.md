@@ -173,6 +173,8 @@ Every location field is a JSON **string**, including the numeric ones. Each must
 | `entries[].heading` | string | no | Degrees clockwise from true north | 0 up to but not including 360; 359.99995 and above is refused |
 | `entries[].occurredTime` | string, RFC 3339 | no | This fix's instant | |
 
+The name `local` is reserved in a location entry for a position in a [local frame](../concepts/geofencing.md#local-frames). It is ignored today, like any unknown member; do not use it for your own data.
+
 #### Alert {#alert-payload}
 
 | Field | Type | Required | Meaning | Example |

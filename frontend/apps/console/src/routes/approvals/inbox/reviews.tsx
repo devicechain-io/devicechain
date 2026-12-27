@@ -40,4 +40,19 @@ export const REVIEWS: Record<ApprovalKind, Review> = {
     }),
     path: id => `/device-profiles/${encodeURIComponent(parseChangeId(id)?.profileToken ?? id)}?tab=change-review`,
   },
+  'bulk-change': {
+    Component: lazy(async () => {
+      const { BulkChangeReview } = await import('@/routes/bulk-changes/BulkChangeDetailPage');
+      return { default: ({ id }: { id: string }) => <BulkChangeReview token={id} /> };
+    }),
+    path: id => `/bulk-changes/${encodeURIComponent(id)}`,
+  },
+  'rollout-stage': {
+    Component: lazy(async () => {
+      const { RolloutReview } = await import('@/routes/updates/RolloutDetailPage');
+      return { default: ({ id }: { id: string }) => <RolloutReview token={id} /> };
+    }),
+    path: id => `/updates/rollouts/${encodeURIComponent(id)}`,
+  },
+  'intent-review': { Component: lazy(() => import('./IntentReview')) },
 };

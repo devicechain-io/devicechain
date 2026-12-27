@@ -46,6 +46,7 @@ export const ENTITY_TYPES = [
   'geofence',
   'group',
   'integration',
+  'local-frame',
   'maintenance-window',
   'metric-definition',
   'notification-channel',
