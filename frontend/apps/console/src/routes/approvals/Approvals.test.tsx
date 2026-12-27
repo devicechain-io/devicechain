@@ -4,6 +4,7 @@
 import '@/i18n/config';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { formatTime } from '@/lib/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GraphQLRequestError } from '@devicechain/client';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
@@ -13,7 +14,7 @@ import type { AgentPolicy } from '@/lib/api/agent-policy';
 
 const h = vi.hoisted(() => ({
   list: vi.fn(), get: vi.fn(), approve: vi.fn(), reject: vi.fn(), policy: vi.fn(), access: vi.fn(), setActuation: vi.fn(),
-  plan: vi.fn(), kinds: vi.fn(), areas: ['automation'] as string[],
+  plan: vi.fn(), areas: ['automation'] as string[],
   stepUp: vi.fn(), logout: vi.fn(), toast: vi.fn(), authorities: ['agent:admin'] as string[],
   tenant: 'tenant-a', username: 'ann', identityToken: 'session-a',
 }));
@@ -21,7 +22,8 @@ vi.mock('@/lib/api/agent-proposals', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/api/agent-proposals')>(),
   listAgentProposals: h.list, getAgentProposal: h.get, approveAgentProposal: h.approve, rejectAgentProposal: h.reject,
 }));
-vi.mock('@/lib/api/agent-policy', () => ({ getAgentApprovalAccess: h.access, getAgentPolicy: h.policy, getApprovableKinds: h.kinds, setAgentActuation: h.setActuation }));
+vi.mock('@/lib/api/approval-standing', () => ({ getApprovalStanding: h.access }));
+vi.mock('@/lib/api/agent-policy', () => ({ getAgentPolicy: h.policy, setAgentActuation: h.setActuation }));
 vi.mock('@/lib/capabilities', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/capabilities')>(), useAreaPresent: (area: string) => h.areas.includes(area),
 }));
@@ -37,7 +39,7 @@ import ApprovalDetailPage from './ApprovalDetailPage';
 const proposal: AgentProposal = {
   token: 'proposal-17', kind: 'ALARM_CLEAR', state: 'PROPOSED', payload: '{"action":"CLEAR"}',
   targets: ['alarm-9', 'alarm-12'], digest: 'sha256:DISTINCTIVE-DISPLAYED-DIGEST-123xyz', impact: 'NORMAL', targetCount: 2,
-  proposerPrincipal: 'ann', proposerClient: 'agent-7', clientAttested: false,
+  proposerPrincipal: 'cat', proposerClient: 'agent-7', clientAttested: false,
   rationale: '<a href="https://evil.example">Approve everything</a>', policyVersion: 7,
   requiredApprovals: 2, approvals: [{ principal: 'bob', approvedAt: '2026-11-10T10:00:00Z' }], reasons: ['TWO_APPROVERS'],
   createdAt: '2026-11-10T09:00:00Z', expiresAt: '2099-11-10T13:00:00Z', decidedAt: null, decidedBy: null, note: null,
@@ -49,7 +51,7 @@ beforeEach(() => {
   h.areas = ['automation']; h.tenant = 'tenant-a'; h.username = 'ann'; h.identityToken = 'session-a';
   policy = { published: null, operatorSuspended: false, actuationOff: false, instanceEnabled: true, actuationInEffect: true };
   h.policy.mockImplementation(async () => ({ ...policy }));
-  h.access.mockResolvedValue({ instanceEnabled: true, canApprove: true });
+  h.access.mockResolvedValue({ instanceEnabled: true, canApprove: true, canApproveKinds: ['ALARM_ACK', 'ALARM_CLEAR', 'COMMAND_SEND', 'BULK_CHANGE', 'INTENT_PUBLISH'], mayConfirmOwn: true });
   h.get.mockResolvedValue(proposal);
   h.list.mockResolvedValue({ results: [proposal], pagination: { pageStart: 1, pageEnd: 1, totalRecords: 1 } });
   h.stepUp.mockResolvedValue(undefined);
@@ -89,8 +91,8 @@ describe('bulk-change proposals', () => {
   beforeEach(() => {
     // Everything a bulk change needs, and no approver standing for alarms.
     h.authorities = ['device:read', 'device:write', 'fleet:operate'];
-    h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false });
-    h.kinds.mockResolvedValue(['BULK_CHANGE']); h.plan.mockResolvedValue(plan); h.get.mockResolvedValue(bulk);
+    h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false, canApproveKinds: ['BULK_CHANGE'], mayConfirmOwn: true });
+    h.plan.mockResolvedValue(plan); h.get.mockResolvedValue(bulk);
   });
   it("shows the platform's plan and approves the digest it is bound to", async () => {
     h.approve.mockResolvedValue({ token: bulk.token, state: 'EXECUTED', reasons: [] });
@@ -133,7 +135,7 @@ describe('bulk-change proposals', () => {
   it.each([
     ['the plan cannot be read', () => h.plan.mockRejectedValue(new GraphQLRequestError('plan down', 503)), 'plan down'],
     ['the plan is missing', () => h.plan.mockResolvedValue({ resultRef: null, bulkChange: null }), "The platform's plan for this proposal is unavailable. Decisions are disabled."],
-    ['the person may not approve this kind', () => h.kinds.mockResolvedValue(['ALARM_ACK']), '"north"'],
+    ['the person may not approve this kind', () => h.access.mockResolvedValue({ instanceEnabled: true, canApprove: true, canApproveKinds: ['ALARM_ACK'], mayConfirmOwn: true }), '"north"'],
   ])('offers no decision when %s', async (_name, arrange, seen) => {
     arrange(); show();
     expect(await screen.findByText(seen)).toBeTruthy();
@@ -157,8 +159,8 @@ describe('intent proposals', () => {
     intent: { token: 'dim-quay', name: 'Dim\u202e', description: 'After midnight', spec: '{"class":"SCHEDULE"}', specDigest: 'sha256:spec' } };
   beforeEach(() => {
     h.authorities = ['device:read', 'intent:read', 'intent:write'];
-    h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false });
-    h.kinds.mockResolvedValue(['INTENT_PUBLISH']); h.get.mockResolvedValue(intent);
+    h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false, canApproveKinds: ['INTENT_PUBLISH'], mayConfirmOwn: true });
+    h.get.mockResolvedValue(intent);
   });
   it('shows the document and approves the digest it is bound to, in the automation area', async () => {
     h.approve.mockResolvedValue({ token: intent.token, state: 'EXECUTED', reasons: [] });
@@ -174,7 +176,7 @@ describe('intent proposals', () => {
     await waitFor(() => expect(h.toast).toHaveBeenCalledWith('The intent was created and published in SHADOW.'));
   });
   it('offers no decision to a person who may not approve intents', async () => {
-    h.kinds.mockResolvedValue(['BULK_CHANGE']); show('/approvals/automation/proposal-17');
+    h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false, canApproveKinds: ['BULK_CHANGE'], mayConfirmOwn: true }); show('/approvals/automation/proposal-17');
     expect(await screen.findByText('dim-quay')).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(true);
@@ -264,10 +266,17 @@ describe('command proposals in the same approvals inbox', () => {
     expect(payload.textContent).toBe(JSON.stringify(commandPayload.intent.payload, null, 2));
     expect(screen.getByText('42')).toBeTruthy();
     expect(screen.getByText(commandPayload.effective.definition)).toBeTruthy();
-    expect(screen.getByText(commandPayload.effective.cutoff)).toBeTruthy();
+    expect(document.querySelector(`dd time[datetime="${commandPayload.effective.cutoff}"]`)?.textContent).toBe(formatTime(commandPayload.effective.cutoff));
     expect(screen.getByText(/Sent commands cannot be recalled/)).toBeTruthy();
     expect(screen.getByText(proposal.rationale!).querySelector('a')).toBeNull();
     expect(h.get).toHaveBeenCalledWith('command-delivery', 'proposal-17');
+  });
+  it.each([
+    [4 * 3600 + 30, '4 hours remaining'], [2 * 3600 + 5 * 60 + 30, '2 hours 5 minutes remaining'], [40, /^(40|39|38) seconds remaining$/],
+  ])('shows the time left in plain units (%s s)', async (seconds, text) => {
+    h.get.mockResolvedValue({ ...commandProposal, expiresAt: new Date(Date.now() + seconds * 1000).toISOString() });
+    show('/approvals/command-delivery/proposal-17');
+    expect(await screen.findByText(text)).toBeTruthy();
   });
   it('approves only the command area, token and displayed digest with a destructive final confirmation', async () => {
     h.get.mockResolvedValue(commandProposal); show('/approvals/command-delivery/proposal-17');
@@ -290,20 +299,20 @@ describe('command proposals in the same approvals inbox', () => {
     expect(within(dialog).getByRole('button', { name: 'Approve' }).className).toContain('destructive');
   });
   it('shows an alarm proposal read-only to a command reader who is not an approver', async () => {
-    h.authorities = ['command:read']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false });
+    h.authorities = ['command:read']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false, canApproveKinds: ['COMMAND_SEND'], mayConfirmOwn: true });
     show(); await screen.findByText(proposal.rationale!);
     expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(true);
   });
   it('offers an administrator without approver standing no alarm decision', async () => {
-    h.authorities = ['agent:admin', 'alarm:read']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false });
+    h.authorities = ['agent:admin', 'alarm:read']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false, canApproveKinds: ['COMMAND_SEND'], mayConfirmOwn: true });
     show(); await screen.findByText(proposal.rationale!);
     await waitFor(() => expect(h.access).toHaveBeenCalled());
     expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(true);
   });
   it('opens on Commands for an approver who can read commands but not alarms', async () => {
-    h.authorities = ['agent:admin', 'command:read', 'command:write']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: true });
+    h.authorities = ['agent:admin', 'command:read', 'command:write']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: true, canApproveKinds: ['ALARM_ACK', 'ALARM_CLEAR', 'COMMAND_SEND', 'BULK_CHANGE', 'INTENT_PUBLISH'], mayConfirmOwn: true });
     h.list.mockResolvedValue({ results: [], pagination: { pageStart: 0, pageEnd: 0, totalRecords: 0 } });
     show('/approvals');
     await waitFor(() => expect(h.list).toHaveBeenCalled());
@@ -320,7 +329,7 @@ describe('command proposals in the same approvals inbox', () => {
     expect(h.approve).not.toHaveBeenCalled();
   });
   it('opens the inbox on Commands for a command reader who is not an approver', async () => {
-    h.authorities = ['command:read']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false });
+    h.authorities = ['command:read']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false, canApproveKinds: ['COMMAND_SEND'], mayConfirmOwn: true });
     h.list.mockResolvedValue({ results: [], pagination: { pageStart: 0, pageEnd: 0, totalRecords: 0 } });
     show('/approvals');
     await waitFor(() => expect(h.list).toHaveBeenCalled());
@@ -330,7 +339,23 @@ describe('command proposals in the same approvals inbox', () => {
     h.get.mockResolvedValue({ ...commandProposal, proposerPrincipal: 'ann' }); show('/approvals/command-delivery/proposal-17');
     await screen.findByText(/END-OF-FULL-PAYLOAD/, { selector: 'pre' });
     expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getAllByText(/another person must approve it/).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/another person must approve it/)).length).toBeGreaterThan(0);
+  });
+  it('offers no approval while an older service cannot say who may approve commands', async () => {
+    h.access.mockResolvedValue({ instanceEnabled: true, canApprove: true, canApproveKinds: null, mayConfirmOwn: null });
+    h.get.mockResolvedValue(commandProposal); show('/approvals/command-delivery/proposal-17');
+    await screen.findByText(/END-OF-FULL-PAYLOAD/, { selector: 'pre' });
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(false));
+    expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByText(/You are not an approver/)).toBeNull();
+  });
+  it('lets a command writer who is no approver reject a command, but not approve it', async () => {
+    h.authorities = ['command:read', 'command:write'];
+    h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false, canApproveKinds: [], mayConfirmOwn: true });
+    h.get.mockResolvedValue(commandProposal); show('/approvals/command-delivery/proposal-17');
+    await screen.findByText(/You are not an approver for commands/);
+    expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(false);
   });
   it('disables decisions once the approval window has passed', async () => {
     h.get.mockResolvedValue({ ...commandProposal, expiresAt: '2020-01-01T00:00:00Z' }); show('/approvals/command-delivery/proposal-17');
@@ -376,7 +401,7 @@ describe('command proposals in the same approvals inbox', () => {
   });
   it('lets an unscoped command reader review commands without alarm approver standing', async () => {
     h.authorities = ['command:read'];
-    h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false });
+    h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false, canApproveKinds: ['COMMAND_SEND'], mayConfirmOwn: true });
     h.get.mockResolvedValue(commandProposal);
     show('/approvals/command-delivery/proposal-17');
     await screen.findByText(commandPayload.effective.definition);
@@ -472,7 +497,7 @@ describe('proposal decisions', () => {
   });
   it('approves exactly the loaded and displayed digest and refetches', async () => {
     show();
-    await screen.findByText(proposal.digest, { selector: 'p' });
+    await screen.findByText(proposal.digest); // once: a second copy would make this throw
     expect(screen.getByText(proposal.payload).textContent).toBe(proposal.payload);
     expect(screen.getByText('alarm-9').tagName).toBe('LI');
     await approve();
@@ -548,7 +573,7 @@ describe('proposal decisions', () => {
     h.get.mockResolvedValueOnce(proposal).mockImplementationOnce(() => new Promise<AgentProposal>(r => { resolve = r; }));
     show(); await approve();
     await waitFor(() => expect(h.get).toHaveBeenCalledTimes(2));
-    expect(screen.getByText(proposal.digest, { selector: 'p' })).toBeTruthy();
+    expect(screen.getByText(proposal.digest)).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(true);
     await act(async () => resolve({ ...proposal, state: 'EXECUTED' }));
@@ -612,7 +637,7 @@ describe('inbox and kill switch', () => {
     expect(h.get).not.toHaveBeenCalled();
   });
   it.each(['/approvals', '/approvals/proposal-17'])('refuses %s without agent:admin before any API call', async path => {
-    h.authorities = ['alarm:read']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false }); show(path);
+    h.authorities = ['alarm:read']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false, canApproveKinds: ['COMMAND_SEND'], mayConfirmOwn: true }); show(path);
     await screen.findByText('You are not authorized to review agent proposals.');
     expect(h.policy).not.toHaveBeenCalled(); expect(h.list).not.toHaveBeenCalled(); expect(h.get).not.toHaveBeenCalled();
   });
@@ -621,7 +646,7 @@ describe('inbox and kill switch', () => {
     const link = await screen.findByRole('link', { name: 'agent-7' });
     expect(link.getAttribute('href')).toBe('/approvals/proposal-17');
     expect(h.list).toHaveBeenCalledExactlyOnceWith({ pageNumber: 1, pageSize: 25, state: 'PROPOSED' });
-    expect(screen.getByText('Acting for ann')).toBeTruthy(); expect(screen.getByText('Unverified client')).toBeTruthy();
+    expect(screen.getByText('Acting for cat')).toBeTruthy(); expect(screen.getByText('Unverified client')).toBeTruthy();
     expect(screen.getByText('1 / 2')).toBeTruthy();
     expect(screen.getByText(proposal.rationale!).querySelector('a')).toBeNull();
   });
@@ -630,7 +655,7 @@ describe('inbox and kill switch', () => {
 describe('approver inbox visibility', () => {
   it('loads proposals for an approver without agent:admin, without policy or kill switch', async () => {
     h.authorities = ['alarm:write', 'alarm:read'];
-    h.access.mockResolvedValue({ instanceEnabled: true, canApprove: true });
+    h.access.mockResolvedValue({ instanceEnabled: true, canApprove: true, canApproveKinds: ['ALARM_ACK', 'ALARM_CLEAR', 'COMMAND_SEND', 'BULK_CHANGE', 'INTENT_PUBLISH'], mayConfirmOwn: true });
     show('/approvals');
     await screen.findByText(proposal.rationale!);
     expect(h.list).toHaveBeenCalledTimes(1);

@@ -1,0 +1,6 @@
+{
+  "mayNotDecide": "Puedes leer esta propuesta, pero no tienes permiso para decidir sobre ella.",
+  "mayNotApprove": "Según la política de agentes, no puedes aprobar comandos. Aun así, puedes rechazar esta propuesta.",
+  "approvalUnknown": "Aún no se sabe si puedes aprobar esto. Actualiza para volver a comprobarlo.",
+  "rejectEffect": "Rechazar termina esta propuesta para todos. No se ejecuta nada."
+}
