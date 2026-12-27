@@ -1826,8 +1826,8 @@ export type GeoFenceCreateRequest = {
   /** Free-text description, up to 1024 characters. */
   description?: string | null | undefined;
   /**
-   * The geometry document, as described on GeoFence.geometry. Must declare kind POLYGON_2D; reserved
-   * kinds are refused.
+   * The geometry document, as described on GeoFence.geometry. Must declare a kind geoFenceKinds
+   * lists.
    */
   geometry: string;
   /** Caller-defined metadata. Must be valid JSON; an empty string means none. */
@@ -3469,6 +3469,11 @@ export type GeoFencesQueryVariables = Exact<{
 
 
 export type GeoFencesQuery = { geoFences: { results: Array<{ id: string, token: string, name: string | null, description: string | null, geometry: string, kind: string, metadata: string | null, createdAt: string | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+
+export type GeoFenceKindsQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type GeoFenceKindsQuery = { geoFenceKinds: Array<string> };
 
 export type GeoFenceByTokenQueryVariables = Exact<{
   tokens: Array<string> | string;
@@ -6492,6 +6497,11 @@ export const GeoFencesDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<GeoFencesQuery, GeoFencesQueryVariables>;
+export const GeoFenceKindsDocument = new TypedDocumentString(`
+    query GeoFenceKinds {
+  geoFenceKinds
+}
+    `) as unknown as TypedDocumentString<GeoFenceKindsQuery, GeoFenceKindsQueryVariables>;
 export const GeoFenceByTokenDocument = new TypedDocumentString(`
     query GeoFenceByToken($tokens: [String!]!) {
   geoFencesByToken(tokens: $tokens) {

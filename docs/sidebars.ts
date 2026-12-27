@@ -137,6 +137,7 @@ const sidebars: SidebarsConfig = {
         // Monitor
         'user-guide/dashboards',
         'user-guide/viewing-dashboards-in-dash',
+        'user-guide/board-reports',
         'user-guide/alarms',
         'user-guide/ingest-failures',
         'user-guide/notification-policies',
