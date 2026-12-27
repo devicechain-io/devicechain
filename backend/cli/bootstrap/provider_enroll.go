@@ -24,7 +24,7 @@ import (
 	"unicode/utf8"
 
 	cred "github.com/devicechain-io/dc-microservice/credential"
-	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/devicechain-io/dc-microservice/emailaddr"
 	"github.com/devicechain-io/dc-user-management/identity"
 	"github.com/devicechain-io/dc-user-management/providerdb"
 	"golang.org/x/term"
@@ -59,7 +59,7 @@ func (o ProviderEnrollment) Run(ctx context.Context) (err error) {
 	if err != nil {
 		return errTarget
 	}
-	if subject, err := iam.CanonicalEmail(o.Subject); err != nil || subject != o.Subject {
+	if subject, err := emailaddr.Canonical(o.Subject); err != nil || subject != o.Subject {
 		return errors.New("provide the exact canonical email with --subject")
 	}
 	issuer, _ := url.Parse(p.Issuer)

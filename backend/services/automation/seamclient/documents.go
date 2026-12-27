@@ -46,6 +46,23 @@ const (
   }
 }`
 
+	// Sent only for a proposal whose target holds oversize values, so an older device-management
+	// refuses nothing else for lacking the field.
+	oversizeDigestQuery = `query IntentSeamOversizeDigest($target: IntentSeamTargetInput!, $key: String!, $observationBound: Int!) {
+  configurationKeyStateDigest(target: $target, key: $key, observationBound: $observationBound) {
+    rejected
+    code
+    reason
+    resolvedVersion
+    memberCount
+    digest
+    declarations { declaredValueType count }
+    presentCount
+    oversizeCount
+    oversizeDigest
+  }
+}`
+
 	intersectQuery = `query IntentSeamIntersect($a: IntentSeamTargetInput!, $b: IntentSeamTargetInput!) {
   groupTargetsIntersect(a: $a, b: $b) {
     rejected
@@ -106,6 +123,7 @@ const (
 var (
 	digestDocument          = Document{Op: OpDigest, Field: "configurationKeyStateDigest", Text: digestQuery}
 	boundedDigestDocument   = Document{Op: OpDigest, Field: "configurationKeyStateDigest", Text: boundedDigestQuery}
+	oversizeDigestDocument  = Document{Op: OpDigest, Field: "configurationKeyStateDigest", Text: oversizeDigestQuery}
 	intersectDocument       = Document{Op: OpIntersect, Field: "groupTargetsIntersect", Text: intersectQuery}
 	legacyIntersectDocument = Document{Op: OpIntersect, Field: "groupTargetsIntersect", Text: legacyIntersectQuery}
 	pageDocument            = Document{Op: OpPage, Field: "configurationKeyState", Text: pageQuery}
@@ -119,5 +137,5 @@ var (
 // query without the overlap size) that Intersect falls back to when an older device-management does
 // not serve the size fields.
 func Documents() []Document {
-	return []Document{digestDocument, intersectDocument, pageDocument, previewDocument, standingDocument, readinessDocument, boundedDigestDocument, legacyIntersectDocument, countsDocument}
+	return []Document{digestDocument, intersectDocument, pageDocument, previewDocument, standingDocument, readinessDocument, boundedDigestDocument, oversizeDigestDocument, legacyIntersectDocument, countsDocument}
 }

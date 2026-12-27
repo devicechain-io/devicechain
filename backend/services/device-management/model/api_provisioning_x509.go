@@ -49,6 +49,9 @@ type X509Registration struct {
 	// the registration with nothing written; and its Chain is what the credential's chain links
 	// record. Required: a registration without it is refused, never waved through.
 	Verified *x509trust.Verified
+	// KeyChangeProof is the current key's signature for a renewal onto a new key
+	// (x509trust.KeyChangeStatement), or nil when the device sent none.
+	KeyChangeProof []byte
 }
 
 // X509ProfileAnchor is one X.509 provisioning profile with the trust anchor it authenticates by.
@@ -277,6 +280,6 @@ func ProvisioningCodes() []string {
 		ProvisioningCodeDeviceDisabled, ProvisioningCodeTypeMismatch, ProvisioningCodeTokenCollision,
 		ProvisioningCodeAlreadyProvisioned, ProvisioningCodeLimitExceeded, ProvisioningCodeUnavailable,
 		ProvisioningCodeMisconfigured, ProvisioningCodeCredentialTypeUnsup,
-		ProvisioningCodeRenewalOCSP, TokenQuarantinedCode,
+		ProvisioningCodeRenewalOCSP, ProvisioningCodeKeyChangeRefused, TokenQuarantinedCode,
 	}
 }

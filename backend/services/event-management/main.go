@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-event-management/processor"
 	"github.com/devicechain-io/dc-event-management/processor/backfill"
+	"github.com/devicechain-io/dc-event-management/usagepublish"
 	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -98,6 +100,8 @@ var (
 	RollupHour *backfill.HourlyBackfiller
 	// UsageRollup keeps the per-tenant daily usage record current (see model.TenantEventUsageDay).
 	UsageRollup *processor.UsageRollupSweep
+	// UsagePublish is nil unless the instance publishes its sealed days (usagepublish.EnvEnabled).
+	UsagePublish *usagepublish.Publisher
 )
 
 func main() {
@@ -446,7 +450,21 @@ func wireUsage(ctx context.Context, peers *svcclient.Peers) error {
 		gqlcore.ContextApiKey: Api,
 	}, Microservice.Readiness)
 	Microservice.Mux().Handle("/admin/graphql", admin)
-	return nil
+	return wireUsagePublish(ctx, peers)
+}
+
+// wireUsagePublish builds the usage report publisher when the instance opted in.
+func wireUsagePublish(ctx context.Context, peers *svcclient.Peers) error {
+	enabled, err := usagepublish.Enabled(os.Getenv)
+	if err != nil || !enabled {
+		return err
+	}
+	um, err := peers.UserManagement(auth.TenantRead)
+	if err != nil {
+		return fmt.Errorf("usage reports need user-management: %w", err)
+	}
+	UsagePublish = usagepublish.New(Microservice, RdbManager, Api, um)
+	return UsagePublish.Initialize(ctx)
 }
 
 func usageSchema(api *model.Api, peers *svcclient.Peers, infra mscfg.InfrastructureConfiguration) *gqlcore.Schema {
@@ -807,6 +825,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 			return err
 		}
 	}
+	if UsagePublish != nil {
+		if err := UsagePublish.Start(ctx); err != nil {
+			return err
+		}
+	}
 
 	if err := startReadingQuota(); err != nil {
 		return err
@@ -856,6 +879,11 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 		}
 	}
 
+	if UsagePublish != nil {
+		if err := UsagePublish.Stop(ctx); err != nil {
+			return err
+		}
+	}
 	if UsageRollup != nil {
 		if err := UsageRollup.Stop(ctx); err != nil {
 			return err

@@ -15,12 +15,11 @@ import { errorCode } from '@devicechain/client';
 
 import { aggregateStrings } from '../aggregate-strings';
 import { chartHistory, chartInterval, chartPresentation } from '../reading-options';
-import { PERIOD_TIMEOUT, useChartPeriods, type ChartPeriod } from '../chart-period-feed';
+import { PERIOD_TIMEOUT, useChartPeriods, useMetricNames, type ChartPeriod } from '../chart-period-feed';
 import { WidgetDataSourceContext } from '../widget-data-source';
 import { periodChartStrings } from './period-chart-strings';
+import { DAY_MS, pastDaysBand, usePastDays, type PastBand } from '../past-days-feed';
 import { isPartialBucket, PeriodPlot, periodSeries } from './period-plot';
-
-const DAY_MS = 86_400_000;
 
 export function BucketTimeSeries({ widget }: { widget: WidgetInstance }) {
   const hub = useContext(WidgetDataSourceContext);
@@ -43,7 +42,7 @@ function DevicePeriods({ widget, hub, ds }: {
   const boardSpan = range?.spanSeconds ?? DEFAULT_TIME_RANGE_SECONDS;
   const pinned = optNumber(widget.options, 'windowSeconds');
   const span = isValidSpanSeconds(pinned) ? pinned : boardSpan;
-  const { type, compare } = chartPresentation(widget);
+  const { type, compare, pastDays } = chartPresentation(widget);
   const spec = chartHistory(widget);
   const interval = chartInterval(span, spec.interval);
   const wanted = compare === 'previousPeriod' ? boardSpan * 1000
@@ -55,6 +54,10 @@ function DevicePeriods({ widget, hub, ds }: {
   const overlaps = wanted !== undefined && wanted < span * 1000;
   const shift = misaligned || overlaps ? undefined : wanted;
   const periods = useChartPeriods(hub, ds, span, range?.paused ? range.pausedAt : undefined, interval, spec.stat, shift);
+  // A longer range would hold some of the days it is compared with.
+  const pastRefused = pastDays === undefined ? undefined : span * 1000 > DAY_MS ? 'pastSpan' : ds.measurements.length !== 1 ? 'pastOne' : undefined;
+  const past = usePastDays(hub, ds, periods?.[0], interval, spec.stat, pastRefused ? undefined : pastDays);
+  const metricNames = useMetricNames(hub, ds.deviceToken);
   const title = optString(widget.options, 'title');
   const unit = spec.stat === 'count' ? undefined : optString(widget.options, 'unit');
   const precision = spec.stat === 'count' ? 0 : optNumber(widget.options, 'precision');
@@ -66,7 +69,7 @@ function DevicePeriods({ widget, hub, ds }: {
   const statistic = `${aggregate.stats[spec.stat]} · ${spanLabel(interval)}`;
   const names = ds.measurements.length ? ds.measurements : [...new Set(periods?.flatMap(({ read }) =>
     read.status === 'ready' ? read.samples.map((sample) => sample.name) : []))];
-  const displayNames = new Map<string, string>();
+  const displayNames = new Map(metricNames);
   for (const period of periods ?? []) {
     if (period.read.status !== 'ready') continue;
     for (const sample of period.read.samples) {
@@ -82,8 +85,14 @@ function DevicePeriods({ widget, hub, ds }: {
   });
   const series = grouped?.flatMap((entry) => entry.series) ?? [];
   const current = grouped?.[0];
+  const [currentSeries] = series;
+  const band = past && currentSeries && pastDaysBand(currentSeries, past);
   const canPlot = current?.period.read.status === 'ready' && series.some((s) => s.samples.length > 0);
-  const ignored = optBoolean(widget.options, 'markAlarms') || optBoolean(widget.options, 'markCommands') ||
+  const pastNotes = pastDays === undefined || (current && !canPlot) ? [] : pastRefused ? [words[pastRefused]] : !band ? [words.pastLoading] : [
+    band.used < 2 ? words.pastShort(pastDays) : words.pastRange(band.used, pastDays),
+    ...(band.failed ? [words.pastFailed(band.failed)] : []),
+  ];
+  const ignored = optBoolean(widget.options, 'markAlarms') || optBoolean(widget.options, 'markCommands') || optBoolean(widget.options, 'markNotes') ||
     optBoolean(widget.options, 'timeBrush') || optBoolean(widget.options, 'exactSeed');
   const value = (n: number) => `${formatValue(n, precision)}${unit ? ` ${unit}` : ''}`;
   const bucketValue = (n: number) => {
@@ -100,14 +109,16 @@ function DevicePeriods({ widget, hub, ds }: {
       samples: canPlot ? series.flatMap((s) => s.samples.map((sample) => ({
         ...sample,
         name: `${sample.name} · ${name(s.label, s.period)}${isPartialBucket(s, Date.parse(sample.occurredTime!)) ? ` · ${words.clipped}` : ''}`,
-      }))) : [],
+      }))).concat([...(band?.buckets.values() ?? [])].flatMap(({ start, low, high }) => ([['low', low], ['high', high]] as const).map(([edge, at]) => ({
+        ...currentSeries!.samples[0]!, id: `${edge}-${start}`, occurredTime: iso(start), value: at, name: `${currentSeries!.metric} · ${words.pastDays} · ${words[edge]}`,
+      })))) : [],
       unit, precision, statistic: spec.stat, seriesIs: 'measurement',
       spanSeconds: current ? (current.period.to - current.period.from) / 1000 : undefined,
     });
     const notices = grouped?.flatMap(({ period, label, status }) =>
       status ? [[iso(period.from), name(label, period), null, status]] : []) ??
       [[null, words.current, null, aggregate.loading]];
-    return { ...table, rows: [...table.rows, ...notices] };
+    return { ...table, rows: [...table.rows, ...notices, ...pastNotes.map((note) => [null, words.pastDays, null, note])] };
   });
 
   return (
@@ -115,7 +126,7 @@ function DevicePeriods({ widget, hub, ds }: {
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
         {canPlot && (
           <div style={{ flex: 1, minHeight: 0 }}>
-            <PeriodPlot series={series} current={current.period} type={type} interval={interval}
+            <PeriodPlot series={series} band={band} current={current.period} type={type} interval={interval}
               date={date} value={value} unit={unit} precision={precision} thresholds={thresholds}
               min={optNumber(widget.options, 'min')} max={optNumber(widget.options, 'max')} />
           </div>
@@ -127,6 +138,7 @@ function DevicePeriods({ widget, hub, ds }: {
           <PeriodSummary statistic={statistic} grouped={grouped} interval={interval} zone={zone} />
           <div>{words.wholeMinutes}</div>
           {ignored && <div role="status">{words.historyOnly}</div>}
+          {pastNotes.map((note) => <div role="status" key={note}>{note}</div>)}
           {misaligned && <div role="status">{words.misaligned}</div>}
           {overlaps && <div role="status">{words.overlaps}</div>}
           {canPlot && series.some((s) => s.samples.some((x) => isPartialBucket(s, Date.parse(x.occurredTime!)))) &&
@@ -135,7 +147,7 @@ function DevicePeriods({ widget, hub, ds }: {
           {grouped?.map(({ label, status }) => status && (
             <div role="status" key={label}><strong>{label}</strong>{' · '}<span>{status}</span></div>
           ))}
-          {canPlot && <BucketValues key={JSON.stringify([ds, interval, names, compare])} series={series} date={date} value={bucketValue} />}
+          {canPlot && <BucketValues key={JSON.stringify([ds, interval, names, compare])} series={series} band={band} date={date} value={bucketValue} />}
         </div>
       </div>
     </WidgetFrame>
@@ -191,21 +203,23 @@ function periodStatus(
   return undefined;
 }
 
-function BucketValues({ series, date, value }: {
+function BucketValues({ series, band, date, value }: {
   series: ReturnType<typeof periodSeries>;
+  band?: PastBand;
   date: (at: number) => string;
   value: (n: number) => string;
 }) {
   const words = periodChartStrings();
   return (
     <Disclosure label={words.values}>
-      {series.map((s) => <SeriesValues key={s.name} entry={s} date={date} value={value} />)}
+      {series.map((s, i) => <SeriesValues key={s.name} entry={s} band={i === 0 ? band : undefined} date={date} value={value} />)}
     </Disclosure>
   );
 }
 
-function SeriesValues({ entry, date, value }: {
+function SeriesValues({ entry, band, date, value }: {
   entry: ReturnType<typeof periodSeries>[number];
+  band?: PastBand;
   date: (at: number) => string;
   value: (n: number) => string;
 }) {
@@ -214,8 +228,9 @@ function SeriesValues({ entry, date, value }: {
   const position = Math.min(index, entry.count - 1);
   const at = entry.first + position * entry.width;
   const sample = entry.samples.find((s) => Date.parse(s.occurredTime ?? '') === at);
+  const past = band?.buckets.get(at);
   const detail = `${date(at)} · ${sample?.value == null ? words.noReading : value(sample.value)}${
-    sample?.value != null && isPartialBucket(entry, at) ? ` · ${words.clipped}` : ''}`;
+    sample?.value != null && isPartialBucket(entry, at) ? ` · ${words.clipped}` : ''}${past ? ` · ${words.pastDays} ${value(past.low)} – ${value(past.high)}` : ''}`;
   return (
     <Disclosure label={`${entry.label} · ${entry.displayName ?? entry.metric}`} tip={entry.metric}>
       <label style={{ display: 'flex', flexWrap: 'wrap', gap: spaceVar(1) }}>

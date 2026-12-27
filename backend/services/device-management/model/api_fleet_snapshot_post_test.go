@@ -27,7 +27,7 @@ func snapshotPostFixture(t *testing.T, enforce bool, second FleetConfigSetIntent
 func snapshotPostPlanner(t *testing.T, n int) snapshotPlannerFixture {
 	t.Helper()
 	api, ctx := configTestApi(t)
-	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&FleetOperation{}, &FleetOperationRuntime{},
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&AgentProposal{}, &FleetOperation{}, &FleetOperationRuntime{},
 		&FleetOperationContract{}, &FleetTargetSnapshot{}, &FleetTargetSnapshotMember{}))
 	return seedSnapshotPlanner(t, api, ctx, n, true)
 }

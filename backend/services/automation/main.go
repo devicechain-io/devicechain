@@ -29,6 +29,7 @@ import (
 	"github.com/devicechain-io/dc-automation/model"
 	"github.com/devicechain-io/dc-automation/schema"
 	"github.com/devicechain-io/dc-automation/seamclient"
+	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/brokerprobe"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
@@ -410,6 +411,11 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			DeviceManagement = w.device
 			store := intentStore(m.Rdb, w)
 			store.PromotionInstallation = promotionInstallation
+			// Agent proposals are decided by user-management UNDER THE CALLER'S OWN TOKEN, never one
+			// this area mints. Without its address every proposal and approval is refused.
+			if um := infra.UserManagement; um.Hostname != "" && um.Port != 0 {
+				store.AgentDecider = actiongate.NewCallerDecider(um.Endpoint().GraphQLURL())
+			}
 			resolver = newResolver(w, Boundary, store)
 			// The SHADOW reconciler evaluates the same store the plane serves, behind the same
 			// boundary. With no device-management client it still runs, and every evaluation

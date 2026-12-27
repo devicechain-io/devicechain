@@ -291,7 +291,7 @@ step9_ledger() {
   tag="$(tr -d '\r\n' <"$state_dir/image-tag")"
   for area in device-management user-management update-management; do
     image="$(k -n "$namespace" get deploy "$area" -o jsonpath='{.spec.template.spec.containers[0].image}')"
-    [[ -n "$tag" && "${image##*:}" == "$tag" ]] || fail "$area image $image is not the rig build $tag"
+    [[ -n "$tag" && "$(image_tag "$image")" == "$tag" ]] || fail "$area image $image is not the rig build $tag"
     note "$area image: $image"
   done
   tenant="ledger-$(date -u +%Y%m%d%H%M%S)-$RANDOM"

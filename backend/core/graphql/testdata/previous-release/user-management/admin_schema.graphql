@@ -262,17 +262,9 @@ type AdminTenant {
     enabled: Boolean!
     """
     Where the tenant is in its deletion lifecycle: `active` normally, or `purging` once
-    deleteTenant has been called. A purging tenant stays in the registry, and keeps its token
-    reserved, until the deletion completes: its data erased everywhere and the settling and
-    token-hold periods over; the entry then disappears.
+    deleteTenant has been called. Completion removes the registry entry after erasure and
+    both waits. The deletion record keeps the token permanently reserved.
     """
-    # Where the tenant sits in the deletion lifecycle (ADR-077): "active" or
-    # "purging". There is deliberately no "purged" — it would have to live on a row
-    # that cannot survive its own purge, so the durable deletion record carries that
-    # fact instead. Deleting a tenant does not remove it immediately: the row survives
-    # WHILE THE PURGE RUNS, holding its token reserved, because every functional area
-    # keys its rows on that token and a tenant recreated at a used token would inherit
-    # the old one's data. Completion removes the row and releases the token.
     purgeState: String!
     """
     When deletion of the tenant was requested, as an RFC 3339 timestamp. Null while the
@@ -656,10 +648,12 @@ input AdminRoleUpdateRequest {
 input AdminTenantCreateRequest {
     """
     Unique identifier for the tenant: letters, digits, hyphens and underscores, starting
-    with a letter or digit, at most 128 characters. It cannot be changed. A token that
-    belongs to a tenant being deleted is reserved and is refused until that deletion finishes.
+    with a letter or digit, at most 128 characters. It cannot be changed. Choose a token
+    never used on this instance, even with different capitalization. Omit it or send null
+    to generate a UUIDv4. A generated token offers no retry guarantee. Callers that may
+    retry should supply their own UUID.
     """
-    token: String!
+    token: String
     """Human-readable name."""
     name: String
     """Token of the tier to package the tenant at. The tier must exist."""
@@ -1328,12 +1322,7 @@ enum DeletionWait {
     """Every storage system is clean but has not yet stayed clean for the required settling period."""
     # Everything is clean, and has not been clean for long enough yet.
     SETTLE
-    """
-    Everything is clean and settled, but the deletion is not yet old enough to release the
-    tenant's token for reuse.
-    """
-    # Everything is clean and settled; the deletion is not yet old enough to release its
-    # token for reuse.
+    """The stores are clean and settled. The coordinator is waiting for old device credentials to expire."""
     TOKEN_HOLD
     """Nothing is outstanding."""
     # Nothing outstanding.
@@ -1345,22 +1334,10 @@ The durable record of one tenant deletion. It outlives the tenant: once the dele
 completes the tenant is gone, and this record is the evidence that its data was erased.
 It deliberately holds no tenant name.
 """
-# The durable record of one tenant deletion (ADR-077).
-#
-# 🔴 IT OUTLIVES THE TENANT, BY DESIGN. Completing a deletion removes the tenant row — that
-# removal IS the token release — so a finished deletion has no tenant to hang off, and this
-# record is the only surviving evidence that the erasure happened.
-#
-# A record is identified by (token, epoch) and NEVER by token alone: the token is released on
-# completion and can be taken by a new tenant, so a lookup by token alone would attribute a
-# predecessor's record to whoever holds that name now.
-#
-# It deliberately carries no tenant NAME. A record retaining "Acme Manufacturing GmbH" would
-# leave the erasure's own evidence as the last place the customer's details lived.
+# Older instances allowed reuse, so historical lookups still need the epoch.
 type TenantDeletion {
     """
-    Token of the deleted tenant. A token can be reused after a deletion finishes, so it
-    identifies a deletion only together with epoch.
+    Permanently retired tenant token. Include the epoch to distinguish historical deletions.
     """
     # The deleted tenant's token. Not unique on its own — see the type comment.
     token: String!
@@ -1373,19 +1350,15 @@ type TenantDeletion {
     """
     The tenant value the deleted tenant's audit journal entries are kept under: the token and
     the epoch joined by `~`. The entries are kept as evidence of the deletion, with the names
-    in them removed, and are moved off the token so that a new tenant created later with the
-    same token does not see them. Pass this as the `tenant` filter of `auditEvents` to read
-    them.
+    in them removed. Pass this value as the tenant filter of auditEvents to read them.
     """
     # tenantpurge.RetainedTenant(token, epoch): what the purge re-keys every area's retained
     # audit_events rows to. One value per deletion, so two deletions of one token stay apart.
     retainedAuditTenant: String!
     """
-    When every storage system had reported clean and the token was released, as an RFC 3339
+    When the deletion completed and the tenant row was removed, as an RFC 3339
     timestamp. Null while the deletion is in progress.
     """
-    # When every storage system had reported clean and the token was released (RFC3339).
-    # Null while the deletion is still in flight.
     completedAt: String
     """
     When the deletion's data was first established as erased, as an RFC 3339 timestamp: every
@@ -1775,11 +1748,35 @@ type Query {
         """The tenant whose policy to read."""
         tenant: String!
     ): ControlAdmissionPolicy!
-    """Read the tenant's current evidence for future claims enforcement. Requires tenant:read."""
+    """Read the tenant's current evidence for claims enforcement. Requires tenant:read."""
     tenantControlAdmissionReadiness(
         """The tenant whose admission readiness to examine."""
         tenant: String!
     ): TenantControlAdmissionReadiness!
+    """Latest durable activation for this tenant, if any. Requires tenant:read."""
+    tenantControlActivation(
+        """Tenant token."""
+        tenant: String!
+    ): ControlActivationStatus
+    """
+    Command-delivery processes that stopped without a confirmed end, or are still being reviewed, and the command
+    sends each one holds open. Requires tenant:read, and a build that enforces claims.
+    """
+    blockedCommandPublishers(
+        """Cursor from the previous page."""
+        after: String
+    ): BlockedCommandPublisherPage!
+    """
+    (Preview: may change in a minor release.) The live claims that hold commands back in this
+    tenant, up to 50 at a time, read from device management. Read every page before you confirm
+    a return to SHADOW. Requires tenant:read.
+    """
+    tenantControlClaims(
+        """(Preview: may change in a minor release.) Tenant token."""
+        tenant: String!
+        """(Preview: may change in a minor release.) The nextAfter of the previous page."""
+        after: String
+    ): TenantControlClaims!
     """Read the instance default for control admission. Requires settings:read."""
     instanceControlAdmissionPolicy: ControlAdmissionInstancePolicy!
     """
@@ -1860,9 +1857,7 @@ type Query {
     # One tenant deletion record with its per-store ledger (requires tenant:read).
     #
     # Omit epoch to ask for the token's IN-FLIGHT deletion, which is unambiguous because at
-    # most one can be in flight at a time. A historical one must name its epoch: the token is
-    # reusable, so token alone does not identify a deletion. Null when there is no such
-    # record.
+    # most one can be in flight at a time. Historical records require the epoch.
     tenantDeletion(
         """Token of the deleted tenant."""
         token: String!
@@ -1908,6 +1903,215 @@ type Query {
     ssoLinkRequests: [SsoLinkRequest!]!
 }
 
+"""An operator request bound to a single tenant and policy revision."""
+input ControlActivationRequest {
+    """Tenant token."""
+    tenant: String!
+    """Current decimal tenant policy revision."""
+    expectedRevision: String!
+    """Current decimal combined policy revision."""
+    expectedEffectiveRevision: String!
+    """Unique retry key for this tenant and request."""
+    requestId: String!
+    """Reason to include in the audit journal."""
+    reason: String!
+    """
+    True to close the command routes the CONFIRM_ROUTE_CLOSURES answer named. Without it
+    nothing is closed. Ignored by a return to SHADOW.
+    """
+    confirmRouteClosures: Boolean
+}
+
+"""Cancel an uncommitted activation by its original identity."""
+input ControlActivationAbortRequest {
+    """Tenant token."""
+    tenant: String!
+    """Original activation request ID."""
+    requestId: String!
+    """Positive decimal tenant incarnation from the original activation."""
+    expectedIncarnation: String!
+    """Positive decimal epoch of that activation."""
+    expectedEpoch: String!
+    """Reason for cancellation recorded in the signed decision."""
+    reason: String!
+}
+
+"""A page of blocked command-delivery processes. A page can be empty and still have a next cursor."""
+type BlockedCommandPublisherPage {
+    """The blocked processes on this page."""
+    publishers: [BlockedCommandPublisher!]!
+    """Cursor for the next page, null after the last."""
+    nextCursor: String
+}
+
+"""One command-delivery process whose end is not confirmed."""
+type BlockedCommandPublisher {
+    """Identity of this one run of the process."""
+    bootId: String!
+    """Pod it ran in."""
+    podName: String!
+    """UID of that pod."""
+    podUid: String!
+    """Node it ran on."""
+    nodeName: String!
+    """
+    POD_GONE, NODE_GONE or BROKERS_CHANGED: no automatic review can confirm its end, so an operator can decide with
+    assumeCommandPublisherSends. UNDER_REVIEW: the review may still
+    do so. DECISION_PENDING: a recorded decision has not ended every send yet.
+    """
+    cause: String!
+    """Hash of everything this process holds. A decision must repeat it."""
+    scopeHash: String!
+    """Total sends without a known outcome."""
+    openSends: Int!
+    """Open sends for each tenant, for the first 200 entries. openSends covers all of them."""
+    tenants: [BlockedCommandPublisherTenant!]!
+}
+
+"""The open sends of one process in one tenant."""
+type BlockedCommandPublisherTenant {
+    """Tenant token."""
+    tenant: String!
+    """Decimal incarnation recorded with the sends."""
+    incarnation: String!
+    """The kind of sender. One process can have two kinds in one tenant."""
+    sender: String!
+    """Sends without a known outcome."""
+    openSends: Int!
+}
+
+"""A platform operator's decision about one stopped command-delivery process."""
+input CommandPublisherDecisionRequest {
+    """Unique ID for this decision. Repeat it unchanged to continue or retry."""
+    decisionId: String!
+    """The process to decide about."""
+    bootId: String!
+    """UID of the pod it ran in."""
+    podUid: String!
+    """The scopeHash that was read with the process."""
+    scopeHash: String!
+    """
+    Your statement that the pod or its node was stopped, or cut off from the network for good. A pod that is no longer
+    listed can still run on a node that lost its connection. Must be true.
+    """
+    podOrNodeStoppedOrIsolated: Boolean!
+    """Why the sends are ended by decision."""
+    reason: String!
+    """Incident or change reference."""
+    incident: String!
+    """What you checked, and how."""
+    evidenceChecked: String!
+}
+
+"""Result of a decision."""
+type CommandPublisherDecisionResult {
+    """
+    OPERATOR_ASSUMED: every open send is recorded as possibly delivered, by the operator's assumption. PENDING: the
+    decision is recorded and some sends are still open. REFUSED: nothing was recorded or changed.
+    """
+    state: String!
+    """The tenant that reason is about, if it is about one."""
+    tenant: String
+    """Why the decision was refused or is pending, and what to do next."""
+    reason: String
+}
+
+"""
+(Preview: may change in a minor release.) Confirms that a return to SHADOW ends the effect of the
+claims that were read. It holds for this return and this claim generation only.
+"""
+input ControlClaimsConfirmationRequest {
+    """(Preview: may change in a minor release.) Tenant token."""
+    tenant: String!
+    """(Preview: may change in a minor release.) Request ID of the open return."""
+    requestId: String!
+    """(Preview: may change in a minor release.) Positive decimal tenant incarnation of the return."""
+    expectedIncarnation: String!
+    """(Preview: may change in a minor release.) Positive decimal epoch of the return."""
+    expectedEpoch: String!
+    """(Preview: may change in a minor release.) Decimal claim generation that was read."""
+    claimGeneration: String!
+    """(Preview: may change in a minor release.) Why the claims may stop holding commands back, 1 to 1024 bytes."""
+    reason: String!
+    """(Preview: may change in a minor release.) Incident or change reference, 1 to 256 bytes."""
+    incident: String!
+}
+
+"""(Preview: may change in a minor release.) One page of a tenant's live claims, and the return that would end them."""
+type TenantControlClaims {
+    """(Preview: may change in a minor release.) Decimal generation, moved by every change of a claim. 0 when there never was one."""
+    generation: String!
+    """(Preview: may change in a minor release.) Decimal number of live claims."""
+    live: String!
+    """(Preview: may change in a minor release.) Decimal tenant incarnation."""
+    incarnation: String!
+    """(Preview: may change in a minor release.) Request ID of the return that waits for a confirmation or has not committed yet."""
+    requestId: String
+    """(Preview: may change in a minor release.) Decimal epoch of that return."""
+    epoch: String
+    """(Preview: may change in a minor release.) Whether that return is confirmed for exactly this generation."""
+    confirmed: Boolean!
+    """(Preview: may change in a minor release.) The claims, oldest first."""
+    claims: [TenantControlClaim!]!
+    """(Preview: may change in a minor release.) Pass it as after to read the next page. Absent on the last page."""
+    nextAfter: String
+}
+
+"""(Preview: may change in a minor release.) A claim that holds commands back."""
+type TenantControlClaim {
+    """(Preview: may change in a minor release.) Claim token."""
+    token: String!
+    """(Preview: may change in a minor release.) Who holds it."""
+    holder: String!
+    """(Preview: may change in a minor release.) DEVICE or GROUP_VERSION."""
+    scopeKind: String!
+    """(Preview: may change in a minor release.) Device token, or group token and version."""
+    scope: String!
+    """(Preview: may change in a minor release.) The reason its holder gave."""
+    reason: String!
+    """(Preview: may change in a minor release.) When it ends unless renewed, in RFC 3339."""
+    expiresAt: String!
+}
+
+"""Progress of one operator request. A blocked preflight allocates no epoch."""
+type ControlActivationStatus {
+    """Tenant token."""
+    tenant: String!
+    """Operator's retry key."""
+    requestId: String!
+    """
+    Current barrier, QUEUED, ABORTING, ABORTED, COMPLETE, BLOCKED or RECOVERY_REQUIRED. RECOVERY_REQUIRED means the tenant holds
+    enforcement state that this build cannot finish or undo. A request answered with it changed nothing.
+    CONFIRM_ROUTE_CLOSURES names the routes enforcement would close and what each costs; repeat the request with
+    confirmRouteClosures to close them. CLOSING_ROUTES means closing has begun and is not finished: repeat the
+    request to finish it, or return to SHADOW to reopen. ROUTES_CLOSED means routes are still closed although no
+    request is running; returnTenantControlToShadow reopens them.
+    """
+    phase: String!
+    """Mode requested by this operation."""
+    requestedMode: String!
+    """Last verified mode. Check fenced before relying on it."""
+    effectiveMode: String!
+    """Decimal tenant incarnation for a recorded request. Preserve it for cancellation retries."""
+    incarnation: String
+    """Decimal operation epoch, absent when none was allocated."""
+    epoch: String
+    """Decimal effective revision for the operation. A queued estimate can change."""
+    revision: String!
+    """Whether the revision depends on an earlier decision and is still an estimate."""
+    revisionProvisional: Boolean!
+    """Whether enforcement is verified and released."""
+    active: Boolean!
+    """Whether the operation still requires recovery or more evidence."""
+    fenced: Boolean!
+    """Whether device management acknowledged this epoch."""
+    deviceAcknowledged: Boolean!
+    """Whether command delivery acknowledged this epoch."""
+    commandAcknowledged: Boolean!
+    """Admission failures, owners whose signed abort readback is pending, a placement route the operation lost, or claims an operator has yet to confirm."""
+    blockers: [ControlAdmissionReadinessBlocker!]!
+}
+
 """A read-only assessment of a tenant's claims admission prerequisites."""
 type TenantControlAdmissionReadiness {
     """The tenant examined."""
@@ -1918,10 +2122,29 @@ type TenantControlAdmissionReadiness {
     ready: Boolean!
     """Whether all prerequisites were verified. Like ready, this is advisory only."""
     prepared: Boolean!
-    """Whether enforcement is active for the tenant. Always false in this preview."""
+    """Whether enforcement is active for the tenant."""
     active: Boolean!
     """Unsatisfied or unverified prerequisites."""
     blockers: [ControlAdmissionReadinessBlocker!]!
+    """
+    Routes of the tenant that are not open, asked of their owners when selected.
+    Empty in a build that cannot enforce; an error when an owner cannot be asked.
+    """
+    closedRoutes: [ControlClosedRoute!]!
+}
+
+"""A command route that is not open for the tenant."""
+type ControlClosedRoute {
+    """The service that owns the route."""
+    area: String!
+    """The route."""
+    route: String!
+    """CLOSING while it drains, CLOSED once settled."""
+    state: String!
+    """What the tenant cannot do while it is closed."""
+    cost: String!
+    """When it began closing, RFC 3339."""
+    since: String
 }
 
 """One prerequisite that was unsatisfied or could not be verified."""
@@ -2221,8 +2444,8 @@ type Mutation {
     """
     Creates a tenant at the given tier and returns it. The tenant starts enabled. Fails if
     the tier does not exist, a limit is out of range, the token is already used by an active
-    tenant (error code CONFLICT), or the token is reserved by a tenant that is still being
-    deleted. Requires tenant:write.
+    tenant (error code CONFLICT), or a deleted tenant used the token (TENANT_DELETED).
+    For a retired token, choose another token. The display name can stay the same. Requires tenant:write.
     """
     # Create a tenant, enabled by default, at the requested tier (requires tenant:write).
     createTenant(
@@ -2261,7 +2484,7 @@ type Mutation {
     refreshes for the tenant are refused at once for its members (a superuser can still enter,
     to operate the deletion), and its data is then erased from every storage system in the
     background; track that with tenantDeletion. Returning true means the deletion has started, not that the data
-    is already gone. The tenant's token stays reserved until the deletion completes (see tenantDeletion). Returns
+    is already gone. The tenant's token stays reserved permanently. Returns
     false, changing nothing, if there is no such tenant or it is already being deleted. Fails
     (error code REFERENCE_VIOLATION) while any identity still has a membership in the
     tenant: remove the memberships first. Requires tenant:write.
@@ -2269,7 +2492,7 @@ type Mutation {
     # Begin deleting a tenant by token; returns whether the delete was accepted.
     # It does NOT remove the row: the tenant moves to `purging` with its access cut
     # immediately, and its data is reclaimed afterwards by the purge coordinator,
-    # which removes the row and releases the token once every store reports clean.
+    # which removes the row after both waits.
     # Idempotent in both directions — an unknown or already-purging tenant returns
     # false. Rejected while the tenant still has memberships (requires tenant:write).
     deleteTenant(
@@ -2626,6 +2849,40 @@ type Mutation {
         """(Preview: may change in a minor release.) True to suspend agent actions in the tenant; false to restore its own policy."""
         suspended: Boolean!
     ): AdminTenantAgentActuation!
+    """Check prerequisites and request enforcement. Requires tenant:write."""
+    requestTenantControlEnforcement(
+        """Audited request with the current policy revisions."""
+        request: ControlActivationRequest!
+    ): ControlActivationStatus!
+    """Abort an uncommitted activation. Requires tenant:write and support at both owners."""
+    abortTenantControlActivation(
+        """Activation identity and audit reason."""
+        request: ControlActivationAbortRequest!
+    ): ControlActivationStatus!
+    """Explicitly return to SHADOW without an activation preflight. Requires tenant:write."""
+    returnTenantControlToShadow(
+        """Audited request with the current policy revisions."""
+        request: ControlActivationRequest!
+    ): ControlActivationStatus!
+    """
+    Decide that every open send of a stopped command-delivery process may have been delivered. The commands are never
+    sent again and end by their own timeout, with an unknown outcome. Refused while the automatic review can still
+    confirm the process's end, or while the process still answers. The operator, reason and time are kept. Requires
+    tenant:write, and a build that enforces claims.
+    """
+    assumeCommandPublisherSends(
+        """The decision."""
+        request: CommandPublisherDecisionRequest!
+    ): CommandPublisherDecisionResult!
+    """
+    (Preview: may change in a minor release.) Confirm that an open return to SHADOW ends the effect
+    of the claims read with tenantControlClaims. Repeating it changes nothing. A claim changed since
+    is refused and must be read and confirmed again. Requires tenant:write.
+    """
+    confirmTenantControlClaims(
+        """(Preview: may change in a minor release.) The return, the claim generation and the audit reason."""
+        request: ControlClaimsConfirmationRequest!
+    ): ControlActivationStatus!
     """Request INHERIT or SHADOW using the current decimal revision. Requires tenant:write."""
     setTenantControlAdmissionPolicy(
         """The tenant whose policy to update."""

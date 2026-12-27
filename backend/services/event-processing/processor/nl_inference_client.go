@@ -30,12 +30,19 @@ const inferRuleCandidateMutation = `mutation($request: InferenceRequest!) {
   inferRuleCandidate(request: $request) { candidate model provider }
 }`
 
+// inferSolutionCandidateMutation is the same call for the solution-drafting function.
+const inferSolutionCandidateMutation = `mutation($request: InferenceRequest!) {
+  inferSolutionCandidate(request: $request) { candidate model provider }
+}`
+
 // inferenceClient is the drafter's seam to ai-inference: it calls inferRuleCandidate over the
 // ADR-044 service-token client (least-privilege ai:infer). It is dependency-inverted behind
 // nldraft.Inferer so the drafter never depends on the transport.
 type inferenceClient struct {
-	client *svcclient.Client
-	url    string
+	client   *svcclient.Client
+	url      string
+	mutation string
+	field    string // the mutation's one root field
 }
 
 // NewInferenceSeam builds an isolated ai:infer service-token client aimed at url.
@@ -50,7 +57,12 @@ func NewInferenceSeam(peers *svcclient.Peers, url string) svcclient.Seam {
 // NewInferenceClient wraps the drafter's inference seam built by NewInferenceSeam.
 // It returns the drafter's interface so the concrete adapter stays package-private.
 func NewInferenceClient(seam svcclient.Seam) nldraft.Inferer {
-	return &inferenceClient{client: seam.Client, url: seam.URL}
+	return &inferenceClient{client: seam.Client, url: seam.URL, mutation: inferRuleCandidateMutation, field: "inferRuleCandidate"}
+}
+
+// NewSolutionInferenceClient is NewInferenceClient for the solution-drafting function.
+func NewSolutionInferenceClient(seam svcclient.Seam) nldraft.Inferer {
+	return &inferenceClient{client: seam.Client, url: seam.URL, mutation: inferSolutionCandidateMutation, field: "inferSolutionCandidate"}
 }
 
 // Infer carries one prompt to the active provider under the given tenant and returns the raw
@@ -74,14 +86,12 @@ func (c *inferenceClient) Infer(ctx context.Context, tenant, prompt, system stri
 	}
 	vars := map[string]any{"request": request}
 
-	var out struct {
-		InferRuleCandidate struct {
-			Candidate string `json:"candidate"`
-			Model     string `json:"model"`
-			Provider  string `json:"provider"`
-		} `json:"inferRuleCandidate"`
+	var out map[string]struct {
+		Candidate string `json:"candidate"`
+		Model     string `json:"model"`
+		Provider  string `json:"provider"`
 	}
-	if err := c.client.Query(ctx, c.url, tenant, inferRuleCandidateMutation, vars, &out); err != nil {
+	if err := c.client.Query(ctx, c.url, tenant, c.mutation, vars, &out); err != nil {
 		// Wrapped, not replaced, in every arm: the drafter matches the sentinel while the
 		// underlying detail still reaches the server-side log.
 		switch {
@@ -94,11 +104,8 @@ func (c *inferenceClient) Infer(ctx context.Context, tenant, prompt, system stri
 		}
 		return nldraft.InferOutput{}, fmt.Errorf("ai-inference: %w", err)
 	}
-	return nldraft.InferOutput{
-		Candidate: out.InferRuleCandidate.Candidate,
-		Model:     out.InferRuleCandidate.Model,
-		Provider:  out.InferRuleCandidate.Provider,
-	}, nil
+	answer := out[c.field]
+	return nldraft.InferOutput{Candidate: answer.Candidate, Model: answer.Model, Provider: answer.Provider}, nil
 }
 
 // hasCode reports whether ai-inference answered with a GraphQL error carrying code.

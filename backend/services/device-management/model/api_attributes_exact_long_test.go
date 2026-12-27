@@ -81,7 +81,7 @@ func TestAFacetImportRefusesARoundedLong(t *testing.T) {
 func TestANewConfigSetBulkChangeRefusesARoundedLong(t *testing.T) {
 	armed(t)
 	api, ctx := configTestApi(t)
-	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&FleetOperation{}, &FleetOperationRuntime{}, &FleetOperationContract{},
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&AgentProposal{}, &FleetOperation{}, &FleetOperationRuntime{}, &FleetOperationContract{},
 		&FleetOperationLine{}, &FleetOperationEvent{}))
 	dev := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "k", ValueType: "LONG"}})
 	request := func(token, value string) *FleetOperationCreateRequest {

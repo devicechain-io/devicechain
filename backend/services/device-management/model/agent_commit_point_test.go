@@ -165,7 +165,7 @@ func TestRevocationAfterEffectsBeforeDecisionRefuses(t *testing.T) {
 	r, p, ctx, person := executionSetup(t, AlarmProposalAck, "a1")
 	afterCommitPointAlarmEffect(t, r, func() { r.decider.exec = execApprove(1) })
 	_, err := r.api.ApproveAgentProposal(ctx, person, p.Token, p.Digest)
-	require.ErrorIs(t, err, errNotAnApprover)
+	require.ErrorIs(t, err, actiongate.ErrNotAnApprover)
 	requireUnexecuted(t, r, p, ctx)
 	require.Zero(t, r.stored(t, p.Token).Revision)
 }
