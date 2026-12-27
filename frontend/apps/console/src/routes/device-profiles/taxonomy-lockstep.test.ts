@@ -142,6 +142,7 @@ const CORPUS: Record<string, string> = {
   // The kind that was missing. Leaf-less and config-less: the compiler forbids every
   // authorable field, so the whole rule is its header plus its actions.
   connectivity: JSON.stringify({ name: 'r', type: 'connectivity', severity: 'critical', actions: [{ type: 'raiseAlarm', raiseAlarm: { alarmKey: 'offline' } }] }),
+  crossing: JSON.stringify({ name: 'r', type: 'crossing', gate: 'start', direction: 'forward', gap: '300ms' }),
 };
 
 describe('the round-trip corpus', () => {
@@ -316,7 +317,7 @@ describe('the rule type picker', () => {
 // added to the compiler and to the form passes every check above while the canvas silently
 // cannot express it.
 //
-// Today the canvas offers every kind the compiler lowers. Where it cannot show a stored rule in
+// Today the canvas offers every kind the compiler lowers but one. Where it cannot show a stored rule in
 // full — a kind from a later release, a field or action it does not model — it opens it with a
 // notice and Save turned off (canvas/fidelity.ts). It refuses; it does not rewrite. (It used to
 // compute that refusal and then discard it, opening such a rule as a blank canvas that could be
@@ -326,12 +327,14 @@ describe('the rule type picker', () => {
 // The canvas is allowed to offer FEWER kinds than the compiler accepts. What it is not allowed
 // to do is drift without anyone deciding: each omission is named here with its reason, and the
 // omission is ASSERTED to still be real. A gap list that is not checked against reality is how
-// a fixed gap turns into a free slot for the next one. The list is empty now; it stays, so the
-// next deliberate gap has a reasoned, checked home.
+// a fixed gap turns into a free slot for the next one. The list is short; each
+// deliberate gap has its reason here.
 
 describe('the canvas condition vocabulary', () => {
   // Kinds the compiler accepts that the canvas deliberately does not offer as a node.
-  const DECLARED_GAPS: Record<string, string> = {};
+  const DECLARED_GAPS: Record<string, string> = {
+    crossing: 'a Preview authored in the form; the canvas opens one with its notice and Save turned off',
+  };
 
   it('offers no kind the compiler would refuse', () => {
     const backend = ruleTypesTheCompilerAccepts();

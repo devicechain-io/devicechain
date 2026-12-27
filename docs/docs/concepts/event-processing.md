@@ -34,7 +34,7 @@ Group membership is recorded on each event **as it is resolved**. The engine the
 
 ## Condition types {#condition-types}
 
-Detection covers threshold, held-for-duration, repeating-occurrence, rate-of-change, silence/absence, connectivity, windowed-aggregate, and area/group correlation conditions.
+Detection covers threshold, held-for-duration, repeating-occurrence, rate-of-change, silence/absence, connectivity, windowed-aggregate, area/group correlation, and gate-crossing (Preview) conditions.
 
 | Condition | Fires when | Parameters |
 |---|---|---|
@@ -46,6 +46,7 @@ Detection covers threshold, held-for-duration, repeating-occurrence, rate-of-cha
 | **Connectivity** | a device reports an authoritative disconnect (raise) and reconnects (resolve) — for presence-asserting transports like [Sparkplug-B](./sparkplug.md) and [LwM2M](./lwm2m.md). *Authored in the console's form builder, on the automation canvas, or through the API.* | none — the [presence](./device-presence.md) edge is the whole signal |
 | **Windowed aggregate** | an aggregate over a window crosses a comparison (e.g. `average > 50 over 10 minutes`) | the function (count/sum/avg/min/max), a window (tumbling, sliding, session, or a count window of N events), the comparison + value |
 | **Area correlation** | enough distinct devices in an area meet the condition together (e.g. `≥ 3 devices in a zone report a fault within 5 minutes`) | the area/anchor type, a distinct-device count + window |
+| **Gate crossing** (Preview) | a device passes through a gate, a box geofence, between two positions (e.g. a drone crossing the start line) | the gate, a direction, and the longest time between two positions. See [Gate crossings](./geofencing.md#gate-crossings) |
 
 Each condition's comparison can be a structured `metric · operator · value` leaf or an advanced **CEL expression** over the event. Both are statically type-checked and cost-limited when the profile is published, so a malformed or runaway rule is rejected before it can run.
 

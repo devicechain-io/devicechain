@@ -227,7 +227,9 @@ func (reg *RuleRegistry) Plan(seq uint64, tenant string, ev *resolvedevent.Resol
 			e, err := cr.BuildEvent(seq, in.Device, "", in)
 			if err != nil {
 				res.evalFailed(err)
-				continue
+				if e.Gate == nil { // a crossing's failed position still breaks its path
+					continue
+				}
 			}
 			e.Unit = unit
 			res.Events = append(res.Events, e)

@@ -60,7 +60,7 @@ func reviewReadsRuleInput(v any, anchors bool) bool {
 				}
 			} else {
 				switch key {
-				case "geofence", "fence", "fenceToken", "inFence":
+				case "geofence", "fence", "fenceToken", "inFence", "gate":
 					return true
 				}
 			}

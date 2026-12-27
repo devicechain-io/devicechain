@@ -3325,7 +3325,7 @@ func earlyPublishableKind(kind detectcore.RuleKind, readsAttributes bool) bool {
 		return !readsAttributes
 	case detectcore.Absence, // gated at publish on the roster (dropSupersededDetections)
 		detectcore.Duration, detectcore.Session, detectcore.Aggregate, // frontier kinds, gated on the active version
-		detectcore.DeltaRate, detectcore.CountWindow, detectcore.SlidingAgg,
+		detectcore.DeltaRate, detectcore.CountWindow, detectcore.SlidingAgg, detectcore.Crossing,
 		detectcore.Correlation,  // not gated, but not yet shown to replay identically across a membership change
 		detectcore.Connectivity: // presence edges, likewise
 		return false
@@ -3778,7 +3778,7 @@ func (rp *ResolvedEventsProcessor) dropSupersededDetections() {
 // AbsenceLive membership gate).
 func frontierTriggeredKind(k detectcore.RuleKind) bool {
 	switch k {
-	case detectcore.Duration, detectcore.Session, detectcore.Aggregate, detectcore.DeltaRate, detectcore.CountWindow, detectcore.SlidingAgg:
+	case detectcore.Duration, detectcore.Session, detectcore.Aggregate, detectcore.DeltaRate, detectcore.CountWindow, detectcore.SlidingAgg, detectcore.Crossing:
 		return true
 	default:
 		return false

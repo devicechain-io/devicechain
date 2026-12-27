@@ -1315,9 +1315,10 @@ claimReadinessCensus:
 fleetSnapshotScalePreview:
   enabled: false
 
-# Preview. Accept geofences with a height range and boxes in a local frame. Turn it on in an upgrade of its own, after every
+# Preview. Accept geofences with a height range and boxes in a local frame, and gate crossing rules. Turn it on in an upgrade of its own, after every
 # service runs v2.1 or later: an earlier event-processing pod cannot evaluate such a fence and
-# skips the check. Turning it off again refuses new ones; the stored ones keep working.
+# skips the check. Turning it off again refuses new ones; stored fences keep working, and gate
+# crossing rules stop.
 areas3dPreview:
   enabled: false
 

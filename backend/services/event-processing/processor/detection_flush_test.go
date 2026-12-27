@@ -131,6 +131,13 @@ func TestAGatedDetectionWaitsForTheCheckpoint(t *testing.T) {
 	}
 }
 
+// A crossing can fire off the watermark with no event, so its firings need the version gate at publish.
+func TestCrossingIsFrontierTriggered(t *testing.T) {
+	if !frontierTriggeredKind(detectcore.Crossing) || frontierTriggeredKind(detectcore.Threshold) {
+		t.Error("want Crossing frontier-triggered and Threshold not")
+	}
+}
+
 // Every kind is decided on purpose, and one nobody has decided is held for the checkpoint.
 func TestOnlyDecidedKindsArePublishedEarly(t *testing.T) {
 	for _, tc := range []struct {
@@ -149,6 +156,7 @@ func TestOnlyDecidedKindsArePublishedEarly(t *testing.T) {
 		{detectcore.DeltaRate, false, false},
 		{detectcore.CountWindow, false, false},
 		{detectcore.SlidingAgg, false, false},
+		{detectcore.Crossing, false, false},
 		{detectcore.Correlation, false, false},
 		{detectcore.Connectivity, false, false},
 		{detectcore.RuleKind(1000), false, false}, // a kind added after this was written
