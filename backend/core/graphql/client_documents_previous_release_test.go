@@ -64,6 +64,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "getApprovalStanding",
 		Why:    "An older pod refuses the document because it does not serve canApproveKinds and mayConfirmOwn. getApprovalStanding recognises that refusal and asks for the two fields it does serve; the other two stay unknown, and unknown offers no approval.",
 	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#GeoFenceKinds": {
+		Probe:  "frontend/apps/console/src/lib/api/geofences.ts",
+		Symbol: "GEO_FENCE_KINDS_REFUSAL",
+		Why:    "An older pod does not serve geoFenceKinds. getGeoFenceKinds recognises exactly that refusal and answers the flat polygon, the only kind that pod stores, so the ordinary fence form works as before.",
+	},
 	"frontend/apps/console/src/gql/update-management/graphql.ts#UpdateRollouts": {
 		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
 		Symbol: "gqlWithSchedule",
@@ -210,6 +215,41 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "listAgentProposals",
 		Why:    "AgentProposalKind gained BULK_CHANGE, which this document could only carry as a filter. listAgentProposals refuses that filter and the inbox asks with none, so an older pod is never sent the value.",
 	},
+	"frontend/apps/console/src/gql/board-reports/graphql.ts#BoardReports": {
+		Probe:  "frontend/apps/console/src/lib/api/board-reports.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "An older pod refuses the whole document because it does not serve boardReports. listBoardReports recognises that refusal and answers null, and the page says the platform is still being upgraded.",
+	},
+	"frontend/apps/console/src/gql/board-reports/graphql.ts#BoardReportRuns": {
+		Probe:  "frontend/apps/console/src/lib/api/board-reports.ts",
+		Symbol: "listBoardReports",
+		Why:    boardReportSkew,
+	},
+	"frontend/apps/console/src/gql/board-reports/graphql.ts#SaveBoardReport": {
+		Probe:  "frontend/apps/console/src/lib/api/board-reports.ts",
+		Symbol: "listBoardReports",
+		Why:    boardReportSkew,
+	},
+	"frontend/apps/console/src/gql/board-reports/graphql.ts#PauseBoardReport": {
+		Probe:  "frontend/apps/console/src/lib/api/board-reports.ts",
+		Symbol: "listBoardReports",
+		Why:    boardReportSkew,
+	},
+	"frontend/apps/console/src/gql/board-reports/graphql.ts#DeleteBoardReport": {
+		Probe:  "frontend/apps/console/src/lib/api/board-reports.ts",
+		Symbol: "listBoardReports",
+		Why:    boardReportSkew,
+	},
+	"frontend/apps/console/src/gql/board-reports/graphql.ts#SetBoardReportDelivery": {
+		Probe:  "frontend/apps/console/src/lib/api/board-reports.ts",
+		Symbol: "listBoardReports",
+		Why:    boardReportSkew,
+	},
+	"frontend/apps/console/src/gql/board-reports/graphql.ts#TestBoardReport": {
+		Probe:  "frontend/apps/console/src/lib/api/board-reports.ts",
+		Symbol: "listBoardReports",
+		Why:    boardReportSkew,
+	},
 }
 
 // undefinedInputFields is what the check reports for a release that lacks exactly fields.
@@ -220,6 +260,8 @@ func undefinedInputFields(fields string) []string {
 	}
 	return out
 }
+
+const boardReportSkew = "The page offers this only after listBoardReports was answered by a service that serves board reports; the answer of an older pod is null and offers nothing. notification-management stops its old pod before it starts the new one, so no older pod can answer after that."
 
 const rolloutScheduleSkew = "gqlWithSchedule (lib/api/rollout-schedule-support.ts) recognises an older pod's refusal of the start time and maintenance window fields, which executed nothing, and sends the same operation without them: the pages then show no schedule. A new rollout that has a schedule is still refused by that pod, because its request carries input fields the pod does not define, so none is created without its window."
 

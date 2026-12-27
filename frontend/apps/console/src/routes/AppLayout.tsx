@@ -45,6 +45,7 @@ export const NAV_SECTION_KEY: Record<string, string> = {
   'bulk-changes': 'bulkChanges',
   'maintenance-windows': 'maintenanceWindows',
   dashboards: 'dashboards',
+  'board-reports': 'boardReports',
   alarms: 'alarms',
   'alarm-maintenance': 'alarmMaintenance',
   approvals: 'approvals',

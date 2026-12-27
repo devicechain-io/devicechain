@@ -10,6 +10,7 @@ vi.mock('@devicechain/client', async (original) => ({
   gql: h.gql,
 }));
 import { GraphQLRequestError } from '@devicechain/client';
+import { getApprovalStanding } from './approval-standing';
 import { getBulkChangeProposal } from './change-proposals';
 import { approveIntentProposal, getIntentProposal, listIntentProposals, rejectIntentProposal } from './intent-proposals';
 
@@ -34,5 +35,14 @@ describe('intent proposals on an older pod', () => {
     const other = refused(`permission denied for ${field}`);
     h.gql.mockRejectedValueOnce(other);
     await expect(call()).rejects.toBe(other);
+  });
+
+  it.each(['canApproveKinds', 'mayConfirmOwn'])('leaves unknown what the person may approve when %s is not served, and only then', async (field) => {
+    h.gql.mockRejectedValueOnce(refused(`Cannot query field "${field}" on type "AgentApprovalAccess". Did you mean "canApprove"?`));
+    h.gql.mockResolvedValueOnce({ agentApprovalAccess: { instanceEnabled: true, canApprove: true } });
+    await expect(getApprovalStanding()).resolves.toEqual({ instanceEnabled: true, canApprove: true, canApproveKinds: null, mayConfirmOwn: null });
+    const other = refused(`permission denied for ${field}`);
+    h.gql.mockRejectedValueOnce(other);
+    await expect(getApprovalStanding()).rejects.toBe(other);
   });
 });
