@@ -39,31 +39,13 @@ const (
 	eventManagementHost = "event-management"
 )
 
-// parseShareLinkTenants reads the tenant list, refusing anything that is not a list of tenant
-// tokens so a typo fails the start rather than silently enabling nothing.
-func parseShareLinkTenants(raw string) (map[string]bool, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil, nil
-	}
-	tenants := map[string]bool{}
-	for _, t := range strings.Split(raw, ",") {
-		t = strings.TrimSpace(t)
-		if core.ValidateToken(t) != nil {
-			return nil, fmt.Errorf("%s must be a comma-separated list of tenant tokens, got %q", envShareLinkTenants, raw)
-		}
-		tenants[t] = true
-	}
-	return tenants, nil
-}
-
 // The reader adds its own port. Accept a bare IP or DNS name, including a final root dot.
 var sharePeerDNS = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$`)
 
 // wireShareLinks enables share links for the configured tenants and serves the public endpoint.
 // With no tenant configured it registers nothing: the path then answers 404 like any other.
 func wireShareLinks(infra mscfg.InfrastructureConfiguration) error {
-	tenants, err := parseShareLinkTenants(os.Getenv(envShareLinkTenants))
+	tenants, err := core.ParseTenantList(envShareLinkTenants, os.Getenv(envShareLinkTenants))
 	if err != nil {
 		return err
 	}
