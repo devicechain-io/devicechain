@@ -840,7 +840,9 @@ var claimsSinks = map[claimsSinkSite][2]int{
 	// rotates that nonce before writing directly to the pinned session.
 	{claimsLW + "downlink/route_fence.go", "Dispatcher.sendFenced", "coap.WriteMessage"}: {1, 0},
 	{claimsLW + "downlink/deviceinfo.go", "ReadDeviceInfo", "coap.Get"}:                  {1, 0},
-	{claimsLW + "observe/manager.go", "Manager.observeOne", "coap.DoObserve"}:            {1, 0},
+	// The certificate rig's own device: it posts its registration to the service.
+	{claimsLW + "interop/certdevice/main.go", "post", "coap.Post"}:            {1, 0},
+	{claimsLW + "observe/manager.go", "Manager.observeOne", "coap.DoObserve"}: {1, 0},
 	// The LoRaWAN POST is shared by legacy confirmations, rotated confirmations
 	// and the draft reservation. Only that last route uses SendOnce.
 	{claimsOC + "lpwan/enqueue.go", "preparedEnqueue.send", "http.Do"}:           {1, 0},

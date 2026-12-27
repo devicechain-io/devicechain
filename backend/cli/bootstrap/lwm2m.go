@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -56,6 +57,9 @@ type Lwm2mIdentity struct {
 	// Secret dcctl writes; the service base64-decodes it at load, so the
 	// value that reaches the env var must stay the base64 STRING.
 	PSK string `json:"psk"`
+	// CertificateSha256 makes this a certificate credential instead: the hex SHA-256 of the client
+	// certificate the device authenticates with. Exactly one of the two is set.
+	CertificateSha256 string `json:"certificateSha256"`
 	// Tenant and ExternalID are the required tenancy binding.
 	Tenant     string `json:"tenant"`
 	ExternalID string `json:"externalId"`
@@ -65,6 +69,8 @@ type Lwm2mIdentity struct {
 	// AutoRegister creates the device row on first registration (ALLOW_NEW).
 	AutoRegister bool `json:"autoRegister"`
 }
+
+var lwm2mCertificateSha256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // ParseLwm2mIdentities reads and validates the --lwm2m-identities file. It validates
 // up front — before any cluster exists — so a short PSK, a missing tenancy field, or
@@ -84,7 +90,7 @@ func ParseLwm2mIdentities(path string) ([]Lwm2mIdentity, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&ids); err != nil {
-		return nil, fmt.Errorf("parsing identities file (expected a JSON array of {identity, psk, tenant, externalId, deviceTypeToken, autoRegister}): %w", err)
+		return nil, fmt.Errorf("parsing identities file (expected a JSON array of {identity, psk or certificateSha256, tenant, externalId, deviceTypeToken, autoRegister}): %w", err)
 	}
 	// Reject trailing content after the array: a concatenated or mangled file would
 	// otherwise silently provision only the first array and drop the rest (the service's
@@ -103,6 +109,7 @@ func ParseLwm2mIdentities(path string) ([]Lwm2mIdentity, error) {
 	blank := func(s string) bool { return strings.TrimSpace(s) == "" }
 
 	seenIdentity := make(map[string]bool, len(ids))
+	seenCertificate := map[string]bool{}
 	for i, id := range ids {
 		where := fmt.Sprintf("identity[%d]", i)
 		if blank(id.Identity) {
@@ -130,6 +137,20 @@ func ParseLwm2mIdentities(path string) ([]Lwm2mIdentity, error) {
 				return nil, fmt.Errorf("%s (%q): deviceTypeToken: %w", where, id.Identity, err)
 			}
 		}
+		if id.CertificateSha256 != "" {
+			switch {
+			case id.PSK != "":
+				return nil, fmt.Errorf("%s (%q): give psk or certificateSha256, not both", where, id.Identity)
+			case !lwm2mCertificateSha256.MatchString(id.CertificateSha256):
+				return nil, fmt.Errorf("%s (%q): certificateSha256 must be 64 lower-case hex digits, the SHA-256 of the client certificate", where, id.Identity)
+			case seenCertificate[id.CertificateSha256]:
+				return nil, fmt.Errorf("%s (%q): certificateSha256 is listed twice: a certificate is one device's", where, id.Identity)
+			case id.AutoRegister:
+				return nil, fmt.Errorf("%s (%q): autoRegister does not apply to a certificate, which must already be registered to its device", where, id.Identity)
+			}
+			seenCertificate[id.CertificateSha256] = true
+			continue
+		}
 		key, err := base64.StdEncoding.DecodeString(id.PSK)
 		if err != nil {
 			return nil, fmt.Errorf("%s (%q): psk is not valid base64: %w", where, id.Identity, err)
@@ -141,11 +162,14 @@ func ParseLwm2mIdentities(path string) ([]Lwm2mIdentity, error) {
 	return ids, nil
 }
 
-// lwm2mSecretData is what dcctl writes into the identities Secret: one key per identity.
+// lwm2mSecretData is what dcctl writes into the identities Secret: one key per pre-shared key
+// identity. A certificate's fingerprint is no secret and stays in the configuration.
 func lwm2mSecretData(ids []Lwm2mIdentity) map[string]string {
 	data := make(map[string]string, len(ids))
 	for _, id := range ids {
-		data[lwm2mPSKEnv(id)] = id.PSK
+		if id.CertificateSha256 == "" {
+			data[lwm2mPSKEnv(id)] = id.PSK
+		}
 	}
 	return data
 }
@@ -164,7 +188,6 @@ func lwm2mProvisioning(instance string, ids []Lwm2mIdentity) (areaConfig map[str
 
 		ident := map[string]interface{}{
 			"identity":   id.Identity,
-			"pskEnv":     env,
 			"tenant":     id.Tenant,
 			"externalId": id.ExternalID,
 		}
@@ -175,6 +198,11 @@ func lwm2mProvisioning(instance string, ids []Lwm2mIdentity) (areaConfig map[str
 			ident["autoRegister"] = true
 		}
 		identities = append(identities, ident)
+		if id.CertificateSha256 != "" {
+			ident["certificateSha256"] = id.CertificateSha256
+			continue
+		}
+		ident["pskEnv"] = env
 
 		extraEnv = append(extraEnv, map[string]interface{}{
 			"name": env,
