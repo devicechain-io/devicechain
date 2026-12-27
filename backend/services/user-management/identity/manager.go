@@ -22,6 +22,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
+	"github.com/devicechain-io/dc-microservice/emailaddr"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/kv"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -912,6 +913,12 @@ func (m *Manager) ListTenantTokens(ctx context.Context) ([]string, error) {
 	return tokens, nil
 }
 
+// TenantAdmissions pages through every tenant's token and creation time, for a service that
+// reports on all of them.
+func (m *Manager) TenantAdmissions(ctx context.Context, after string) ([]iam.Tenant, *string, error) {
+	return m.iam.TenantAdmissions(ctx, after)
+}
+
 // SetTenantLogo writes ONLY the caller's own branding_logo column and returns its
 // PREVIOUS value, so the caller can garbage-collect an orphaned object-store blob
 // when the reference changes (ADR-058). Unlike SetTenantBranding it does not touch
@@ -1504,14 +1511,14 @@ func stringSlicesEqual(a, b []string) bool {
 }
 
 // ErrEmailInvalid refuses an email that is not a well-formed address (including one whose
-// domain is not valid IDNA). It is iam.ErrEmailInvalid, the error the one canonical form
+// domain is not valid IDNA). It is emailaddr.ErrInvalid, the error the one canonical form
 // returns.
-var ErrEmailInvalid = iam.ErrEmailInvalid
+var ErrEmailInvalid = emailaddr.ErrInvalid
 
-// normalizeEmail returns the canonical form of an email (iam.CanonicalEmail) so lookups,
+// normalizeEmail returns the canonical form of an email (emailaddr.Canonical) so lookups,
 // uniqueness and the per-identity session index all agree across spellings. The auth and
 // admin paths share that one definition.
-func normalizeEmail(e string) (string, error) { return iam.CanonicalEmail(e) }
+func normalizeEmail(e string) (string, error) { return emailaddr.Canonical(e) }
 
 // roleTokens projects roles to their token strings.
 func roleTokens(roles []iam.Role) []string {

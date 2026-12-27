@@ -36,6 +36,8 @@ var Pruner *intentPruner
 type intentPruner struct {
 	pruner *model.Pruner
 	task   *core.PeriodicTask
+	// reaper marks agent proposals nobody decided in time EXPIRED, over the same store.
+	reaper *core.PeriodicTask
 	// pruned is devicechain_automation_intent_plans_pruned_total. It is a plain counter, so its
 	// one series exists at zero from the moment it is registered, before any pass has run.
 	pruned prometheus.Counter
@@ -65,6 +67,11 @@ func buildIntentPruner(ms *core.Microservice, store *model.Api, interval time.Du
 	if err := p.task.Initialize(context.Background()); err != nil {
 		return nil, fmt.Errorf("automation: initializing the plan prune: %w", err)
 	}
+	p.reaper = core.NewPeriodicTask(area, "agent-proposal-reaper", time.Minute, store.ExpireAgentProposals,
+		core.NewNoOpLifecycleCallbacks(), ms.NewPeriodicTaskMetrics("agent_proposal_reaper"))
+	if err := p.reaper.Initialize(context.Background()); err != nil {
+		return nil, fmt.Errorf("automation: initializing the agent proposal reaper: %w", err)
+	}
 	return p, nil
 }
 
@@ -77,7 +84,10 @@ func (p *intentPruner) Start(ctx context.Context) error {
 	if p == nil {
 		return errNoPruner
 	}
-	return p.task.Start(ctx)
+	if err := p.task.Start(ctx); err != nil {
+		return err
+	}
+	return p.reaper.Start(ctx)
 }
 
 // Stop ends the passes. It runs before the managers stop: the task's stop cancels the pass in
@@ -87,7 +97,7 @@ func (p *intentPruner) Stop(ctx context.Context) error {
 	if p == nil {
 		return nil
 	}
-	return p.task.Stop(ctx)
+	return errors.Join(p.task.Stop(ctx), p.reaper.Stop(ctx))
 }
 
 // terminate releases the task.
@@ -95,5 +105,5 @@ func (p *intentPruner) terminate(ctx context.Context) error {
 	if p == nil {
 		return nil
 	}
-	return p.task.Terminate(ctx)
+	return errors.Join(p.task.Terminate(ctx), p.reaper.Terminate(ctx))
 }

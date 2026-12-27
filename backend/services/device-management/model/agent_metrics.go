@@ -34,7 +34,7 @@ func NewAgentMetrics(proposals, approvals, executions *prometheus.CounterVec, du
 		duration:   duration,
 		expired:    expired,
 	}
-	for _, kind := range []string{string(actiongate.KindAlarmAck), string(actiongate.KindAlarmClear), "unknown"} {
+	for _, kind := range []string{string(actiongate.KindAlarmAck), string(actiongate.KindAlarmClear), string(actiongate.KindBulkChange), "unknown"} {
 		for _, outcome := range []string{"created", "existing", "refused"} {
 			m.proposals.WithLabelValues(kind, outcome)
 		}
@@ -50,20 +50,20 @@ func NewAgentMetrics(proposals, approvals, executions *prometheus.CounterVec, du
 
 func agentMetricKind(kind actiongate.Kind) string {
 	switch kind {
-	case actiongate.KindAlarmAck, actiongate.KindAlarmClear:
+	case actiongate.KindAlarmAck, actiongate.KindAlarmClear, actiongate.KindBulkChange:
 		return string(kind)
 	default:
 		return "unknown"
 	}
 }
 
-func (m *AgentMetrics) proposal(kind actiongate.Kind, out *ProposalOutcome, err error) {
+func (m *AgentMetrics) proposal(kind actiongate.Kind, status string, err error) {
 	if m == nil {
 		return
 	}
 	outcome := "refused"
-	if err == nil && out != nil {
-		switch out.Status {
+	if err == nil {
+		switch status {
 		case ProposalStatusPending:
 			outcome = "created"
 		case ProposalStatusExisting:
@@ -126,8 +126,7 @@ func executionResult(p *AgentProposal, err error) string {
 	if actiongate.IsCode(err, actiongate.CodePolicyUnavailable) || actiongate.IsCode(err, actiongate.CodeFenceUnavailable) {
 		return "failed"
 	}
-	// errNotAnApprover, errSelfApproval, errConcurrentApproval, errProposalExpired and
-	// actiongate.ErrNotPending are all *actiongate.Error. A decision refused for the caller's
+	// The refusals of a person's decision are all *actiongate.Error. A decision refused for the caller's
 	// standing (auth.ErrForbidden) is a refusal too, not a failure to complete.
 	var refusal *actiongate.Error
 	if errors.As(err, &refusal) || errors.Is(err, auth.ErrForbidden) {

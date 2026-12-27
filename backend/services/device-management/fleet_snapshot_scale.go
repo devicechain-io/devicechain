@@ -5,21 +5,17 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
-	"strings"
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/incluster"
 )
 
 // SnapshotScaleCensus is nil unless this replica opted in (model.EnvSnapshotScalePreview).
@@ -152,28 +148,12 @@ func scaleContainer(p scalePod, running []scaleContainerSpec, statuses []scaleCo
 
 func inClusterSnapshotScaleInventory(getenv func(string) string, mount string) model.SnapshotScaleInventory {
 	return func(ctx context.Context) ([]model.SnapshotScalePod, error) {
-		host, port := getenv("KUBERNETES_SERVICE_HOST"), getenv("KUBERNETES_SERVICE_PORT")
-		if host == "" || port == "" {
-			return nil, errors.New("snapshot scale census: not running in a cluster")
+		cluster, err := incluster.Open(getenv, mount)
+		if err != nil {
+			return nil, fmt.Errorf("snapshot scale census: %w", err)
 		}
-		namespace, nsErr := os.ReadFile(filepath.Join(mount, "namespace"))
-		token, tokenErr := os.ReadFile(filepath.Join(mount, "token"))
-		cert, caErr := os.ReadFile(filepath.Join(mount, "ca.crt"))
-		if err := errors.Join(nsErr, tokenErr, caErr); err != nil {
-			return nil, err
-		}
-		roots := x509.NewCertPool()
-		if len(namespace) == 0 || len(token) == 0 || !roots.AppendCertsFromPEM(cert) {
-			return nil, errors.New("snapshot scale census: invalid inventory credential")
-		}
-		transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
-		defer transport.CloseIdleConnections()
-		client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		}}
-		endpoint := "https://" + net.JoinHostPort(host, port) + "/api/v1/namespaces/" +
-			url.PathEscape(strings.TrimSpace(string(namespace))) + "/pods"
-		pods, err := listScalePods(ctx, client, endpoint, strings.TrimSpace(string(token)))
+		defer cluster.Close()
+		pods, err := listScalePods(ctx, cluster)
 		if err != nil {
 			return nil, err
 		}
@@ -182,7 +162,7 @@ func inClusterSnapshotScaleInventory(getenv func(string) string, mount string) m
 }
 
 // listScalePods reads every page. A partial list is an error, never a smaller census.
-func listScalePods(ctx context.Context, client *http.Client, endpoint, token string) ([]scalePod, error) {
+func listScalePods(ctx context.Context, cluster *incluster.Cluster) ([]scalePod, error) {
 	var pods []scalePod
 	var next string
 	for {
@@ -190,12 +170,7 @@ func listScalePods(ctx context.Context, client *http.Client, endpoint, token str
 		if next != "" {
 			query.Set("continue", next)
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+query.Encode(), nil)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		resp, err := client.Do(req)
+		resp, err := cluster.Do(ctx, http.MethodGet, "pods?"+query.Encode(), "", nil)
 		if err != nil {
 			return nil, err
 		}

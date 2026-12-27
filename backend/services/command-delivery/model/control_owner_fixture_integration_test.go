@@ -385,6 +385,7 @@ func TestClaimsV20CDOwnerTLS(t *testing.T) {
 	api := newPostgresApiOn(t, "dcclaimsownertls")
 	enableRouteExclusion(t, true)
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	closeJournalAtCleanup(t, api.ControlJournal)
 	api.commandBoundary = func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action {
 		return control.ActionDefer
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/approval"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
 
@@ -103,19 +104,57 @@ func TestFleetPGRequesterDelivery(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, store.AcceptPlan(ctx, op.Project, actor, plan.Digest, areas, time.Minute))
 	require.ErrorIs(t, r.Reconcile(ctx, op.Project, op.ID), ErrStaleBinding, "adoption alone")
+	require.Zero(t, f.kube.reads)
 	require.Zero(t, f.kube.creates)
+	require.ErrorIs(t, store.AuthorizeManagement(ctx, op.Project, op.Instance, plan.Digest, actor), ErrStaleBinding)
+	seedManagementApproval(t, db, "first", plan.Digest)
+	// An overlapping older writer cannot associate its authorization with an approval.
+	require.NoError(t, db.Exec(`INSERT INTO provider_management_authorizations
+		(plan_digest, actor_issuer, actor_subject, actor_incarnation, actor_sid, authorized_at)
+		VALUES (?, 'issuer', 'actor', 'inc1.test', 'sid-1', clock_timestamp())`, plan.Digest).Error)
+	require.ErrorIs(t, r.Reconcile(ctx, op.Project, op.ID), ErrStaleBinding)
+	require.NoError(t, db.Exec("DELETE FROM provider_management_authorizations").Error)
+	require.NoError(t, store.AuthorizeManagement(ctx, op.Project, op.Instance, plan.Digest, actor))
+
+	// Make an otherwise valid decision unreadable. The database error must
+	// reach the caller before even the live enrollment read.
+	for _, table := range []string{"provider_management_authorizations", "provider_management_approvals"} {
+		tx := db.Begin()
+		require.NoError(t, tx.Exec("ALTER TABLE "+table+" RENAME TO unavailable").Error)
+		r.store = deliveryStore{NewPostgresStore(tx)}
+		err := r.Reconcile(ctx, op.Project, op.ID)
+		require.NoError(t, tx.Rollback().Error)
+		require.Equal(t, "42P01", rdb.SQLState(err), table)
+		require.Zero(t, f.kube.reads)
+		require.Zero(t, f.kube.creates)
+	}
+	r.store = store
+	require.NoError(t, db.Exec("UPDATE provider_management_approvals SET revoked_at = clock_timestamp()").Error)
+	require.ErrorIs(t, r.Reconcile(ctx, op.Project, op.ID), ErrStaleBinding)
+	require.Zero(t, f.kube.reads)
+	require.Zero(t, f.kube.creates)
+	require.NoError(t, db.Exec("DELETE FROM provider_management_authorizations").Error)
+	require.ErrorIs(t, store.AuthorizeManagement(ctx, op.Project, op.Instance, plan.Digest, actor), ErrStaleBinding)
+	seedManagementApproval(t, db, "second", plan.Digest)
 	require.NoError(t, store.AuthorizeManagement(ctx, op.Project, op.Instance, plan.Digest, actor))
 
 	// Change the locked decision after preflight. No race may leave a reservation.
+	const replace = "UPDATE provider_management_approvals SET revoked_at = clock_timestamp() WHERE revoked_at IS NULL"
 	for _, change := range []string{
 		"UPDATE provider_instances SET deleting = true",
 		"UPDATE provider_instances SET adopted = false",
+		replace,
 		"DELETE FROM provider_management_authorizations",
 		"DELETE FROM provider_adoptions",
 	} {
 		ran := false
 		r.store = racingInventory{deliveryStore: store, afterGet: func() {
 			require.NoError(t, db.Exec(change).Error)
+			if change == replace {
+				require.NoError(t, db.Exec("DELETE FROM provider_management_authorizations").Error)
+				seedManagementApproval(t, db, "third", plan.Digest)
+				require.NoError(t, store.AuthorizeManagement(ctx, op.Project, op.Instance, plan.Digest, actor))
+			}
 			ran = true
 		}}
 		require.ErrorIs(t, r.Reconcile(ctx, op.Project, op.ID), ErrStaleBinding)
@@ -132,6 +171,14 @@ func TestFleetPGRequesterDelivery(t *testing.T) {
 			plan, err = store.RecordPlan(ctx, record, actor, areas)
 			require.NoError(t, err)
 			require.NoError(t, store.AcceptPlan(ctx, op.Project, actor, plan.Digest, areas, time.Minute))
+		}
+		if change == "DELETE FROM provider_management_authorizations" {
+			require.ErrorIs(t, store.AuthorizeManagement(ctx, op.Project, op.Instance, plan.Digest, actor), ErrStaleBinding)
+			require.NoError(t, db.Exec(replace).Error)
+			seedManagementApproval(t, db, "fourth", plan.Digest)
+		}
+		if change == "DELETE FROM provider_adoptions" {
+			seedManagementApproval(t, db, "new-plan", plan.Digest)
 		}
 		if change == "DELETE FROM provider_management_authorizations" || change == "DELETE FROM provider_adoptions" {
 			require.NoError(t, store.AuthorizeManagement(ctx, op.Project, op.Instance, plan.Digest, actor))

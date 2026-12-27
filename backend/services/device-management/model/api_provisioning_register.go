@@ -47,6 +47,7 @@ const (
 	ProvisioningCodeMisconfigured       = "PROVISIONING_MISCONFIGURED"
 	ProvisioningCodeCredentialTypeUnsup = "CREDENTIAL_TYPE_UNSUPPORTED"
 	ProvisioningCodeRenewalOCSP         = "CERTIFICATE_RENEWAL_OCSP_UNSUPPORTED"
+	ProvisioningCodeKeyChangeRefused    = "CERTIFICATE_KEY_CHANGE_REFUSED"
 )
 
 // ProvisioningRefusal is one refusal of a registration. Its Code and Reason are what the
@@ -125,6 +126,10 @@ var (
 		msg: "the provisioning profile mints a credential type this build does not support"}
 	ErrProvisioningRenewalOCSP = &ProvisioningRefusal{Code: ProvisioningCodeRenewalOCSP, HTTPStatus: 409,
 		msg: "certificate renewal is unavailable for an OCSP-enabled trust anchor"}
+	// ErrProvisioningKeyChangeRefused is a renewal onto a new key that the device's current key
+	// did not sign for, on a profile that allows key changes.
+	ErrProvisioningKeyChangeRefused = &ProvisioningRefusal{Code: ProvisioningCodeKeyChangeRefused, HTTPStatus: 409,
+		msg: "the certificate has a new key and the device's current key did not authorize it"}
 )
 
 // invalidProvisioning is INVALID_VALUE naming the field that is wrong (never its value: the

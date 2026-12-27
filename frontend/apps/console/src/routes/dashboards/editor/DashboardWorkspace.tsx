@@ -60,6 +60,7 @@ import {
   updateWidget,
   widgetSlotName,
   withoutConversionMark,
+  createChartNotes,
   gridLengthPx,
   DEFAULT_TIME_RANGE_SECONDS,
   presetIdOf,
@@ -695,6 +696,7 @@ export function DashboardWorkspace({
   // (alarm ack/clear) can gate their controls; the server enforces alarm:write regardless.
   const liveHub = useDashboardHub(resolver, claims?.authorities);
   const dataHub = preview ? synthetic : liveHub;
+  const chartNotes = useMemo(() => createChartNotes(token), [token]);
 
   const dirty = isDirty(board, saved);
   // A number box holding text that is not a number leaves the board on its previous value, so
@@ -1415,6 +1417,7 @@ export function DashboardWorkspace({
             timeRange={timeRange}
             setAbsoluteTimeRange={viewportWidth === undefined && mode === 'view' ? timeRangeControls.setAbsolute : undefined}
             readEventPage={!preview && viewportWidth === undefined && mode === 'view' ? readDeviceEventPage : undefined}
+            chartNotes={!preview && viewportWidth === undefined && mode === 'view' ? chartNotes : undefined}
             bindings={mode === 'edit' ? editBindings : bindings}
             // No drill in preview: synthetic alarm rows carry fabricated originator
             // tokens, and a drill would poison the live selection overlay with a token

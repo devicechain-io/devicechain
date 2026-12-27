@@ -215,6 +215,7 @@ func TestCommandsRejectsOutOfRangeSettings(t *testing.T) {
 		"inbox above the ceiling":   func(c *Configuration) { c.Commands.InboxMaxBytes = MaxCommandStreamBytes + 1 },
 		"responses below the floor": func(c *Configuration) { c.Commands.ResponsesMaxBytes = 1 },
 		"negative retry delay":      func(c *Configuration) { c.Commands.RetryDelaySeconds = -1 },
+		"no status report":          func(c *Configuration) { c.Status.Disabled = true },
 	}
 	for name, mutate := range cases {
 		c := validConfig()
@@ -223,6 +224,32 @@ func TestCommandsRejectsOutOfRangeSettings(t *testing.T) {
 		mutate(&c)
 		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "commands.") {
 			t.Errorf("%s: Validate = %v, want a commands.* error", name, err)
+		}
+	}
+}
+
+func TestUpdateSettings(t *testing.T) {
+	c := validConfig()
+	if err := loaded(c); err != nil || c.Update.Enabled {
+		t.Fatalf("the remote upgrade must be off by default: %v", err)
+	}
+	good := UpdateConfiguration{Enabled: true, TrustedKeysFile: "/etc/dc-edge-agent/keys.pem", DownloadOrigin: "https://dc.example.com"}
+	for name, tc := range map[string]struct {
+		change func(*UpdateConfiguration)
+		ok     bool
+	}{
+		"complete":         {func(*UpdateConfiguration) {}, true},
+		"no keys":          {func(u *UpdateConfiguration) { u.TrustedKeysFile = "" }, false},
+		"no origin":        {func(u *UpdateConfiguration) { u.DownloadOrigin = "" }, false},
+		"plain http":       {func(u *UpdateConfiguration) { u.DownloadOrigin = "http://dc.example.com" }, false},
+		"with a path":      {func(u *UpdateConfiguration) { u.DownloadOrigin = "https://dc.example.com/x" }, false},
+		"confirm too soon": {func(u *UpdateConfiguration) { u.ConfirmSeconds = 5 }, false},
+	} {
+		c := validConfig()
+		c.Update = good
+		tc.change(&c.Update)
+		if err := loaded(c); (err == nil) != tc.ok {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
