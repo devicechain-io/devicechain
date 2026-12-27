@@ -43,6 +43,7 @@ import {
   PlugZap,
   WandSparkles,
   Router,
+  Mails,
 } from 'lucide-react';
 import { TextTooltip } from '@/components/ui/tooltip';
 import { Badge } from '@/components/ui/badge';
@@ -125,6 +126,8 @@ export const NAV: NavNode[] = [
     icon: LayoutDashboard,
     items: [
       { labelKey: 'dashboards', href: '/dashboards', icon: LayoutDashboard, requires: 'dashboard:read', scoped: true },
+      // The scheduled emails of dashboards: the ones the member set up and the ones they receive.
+      { labelKey: 'boardReports', href: '/board-reports', icon: Mails, requires: 'dashboard:read' },
       { labelKey: 'approvals', href: '/approvals', icon: ShieldCheck, requires: 'agent:admin' },
       { labelKey: 'alarms', href: '/alarms', icon: AlertTriangle, requires: 'alarm:read', scoped: true },
       // Stored events, searchable by time, type, device and what they were recorded against. The
