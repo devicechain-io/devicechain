@@ -260,38 +260,10 @@ func (c *CalloutResponder) grantX509(ctx context.Context, req jwt.AuthorizationR
 		log.Error().Str("tenant", tenant).Msg("Auth-callout resolved a certificate credential to no device token.")
 		return c.refuseX509(obs, x509ResultError)
 	}
-	if found.Anchor == nil || !found.Anchor.Enabled {
-		log.Debug().Str("tenant", tenant).Str("device", device.Token).Str("host", req.ClientInformation.Host).
-			Msg("Auth-callout refused a certificate connect: its trust anchor is disabled.")
-		return c.refuseX509(obs, x509ResultAnchorDisabled)
-	}
-	anchorCert, err := found.Anchor.Certificate()
-	if err != nil {
-		log.Warn().Err(err).Str("tenant", tenant).Msg("Auth-callout could not read a stored trust anchor.")
-		return c.refuseX509(obs, x509ResultMisconfigured)
-	}
-	verified, err := x509trust.VerifyClientChain(anchorCert, chain, c.now())
-	if err != nil {
-		log.Debug().Err(err).Str("tenant", tenant).Str("device", device.Token).Str("host", req.ClientInformation.Host).
-			Msg("Auth-callout refused a certificate connect: the chain does not verify to the credential's trust anchor.")
-		return c.refuseX509(obs, x509ResultChainInvalid)
-	}
-	// 🔴 THE REVOCATION CHECK, uncached, on the paths that verified and before the session is
-	// clamped, so the clamp follows the path that SURVIVED.
-	allPaths := verified
-	verified, refusal := c.applyRevocation(ctx, tenant, found.Anchor, verified)
+	verified, refusal := c.verifyX509(ctx, tenant, chain, found)
 	if refusal != "" {
 		log.Debug().Str("tenant", tenant).Str("device", device.Token).Str("host", req.ClientInformation.Host).Str("result", refusal).
-			Msg("Auth-callout refused a certificate connect on revocation.")
-		return c.refuseX509(obs, refusal)
-	}
-	// 🔴 THE OCSP CHECK, after every cheap local check (chain, expiry, CRL, manual) so a certificate
-	// already refused never costs a fetch, and only for an anchor that asked for it. An OFF anchor
-	// (every anchor that predates OCSP) returns from applyOcsp before any OCSP code runs.
-	verified, refusal = c.applyOcsp(ctx, tenant, found.Anchor, allPaths, verified, true)
-	if refusal != "" {
-		log.Debug().Str("tenant", tenant).Str("device", device.Token).Str("host", req.ClientInformation.Host).Str("result", refusal).
-			Msg("Auth-callout refused a certificate connect on OCSP.")
+			Msg("Auth-callout refused a certificate connect: its trust anchor, chain or revocation state.")
 		return c.refuseX509(obs, refusal)
 	}
 	// The device is a copy carrying the credential's expiry (withConnectExpiry); the session is
@@ -335,6 +307,36 @@ func (c *CalloutResponder) grantX509(ctx context.Context, req jwt.AuthorizationR
 	default:
 		return c.refuseX509(obs, x509ResultError)
 	}
+}
+
+// verifyX509 is every check of the presented CHAIN against the credential its leaf pins: the trust
+// anchor, the path to it, and revocation. It returns the paths that survive, or the result that
+// counts the refusal. MQTT connects and HTTPS requests (callout_x509_https.go) share it.
+func (c *CalloutResponder) verifyX509(ctx context.Context, tenant string, chain []*x509.Certificate,
+	found *model.X509Connect) (*x509trust.Verified, string) {
+	if found.Anchor == nil || !found.Anchor.Enabled {
+		return nil, x509ResultAnchorDisabled
+	}
+	anchorCert, err := found.Anchor.Certificate()
+	if err != nil {
+		log.Warn().Err(err).Str("tenant", tenant).Msg("Auth-callout could not read a stored trust anchor.")
+		return nil, x509ResultMisconfigured
+	}
+	allPaths, err := x509trust.VerifyClientChain(anchorCert, chain, c.now())
+	if err != nil {
+		log.Debug().Err(err).Str("tenant", tenant).Msg("A presented chain does not verify to its credential's trust anchor.")
+		return nil, x509ResultChainInvalid
+	}
+	// 🔴 THE REVOCATION CHECK, uncached, on the paths that verified and before the session is
+	// clamped, so the clamp follows the path that SURVIVED.
+	verified, refusal := c.applyRevocation(ctx, tenant, found.Anchor, allPaths)
+	if refusal != "" {
+		return nil, refusal
+	}
+	// 🔴 THE OCSP CHECK, after every cheap local check (chain, expiry, CRL, manual) so a certificate
+	// already refused never costs a fetch, and only for an anchor that asked for it. An OFF anchor
+	// (every anchor that predates OCSP) returns from applyOcsp before any OCSP code runs.
+	return c.applyOcsp(ctx, tenant, found.Anchor, allPaths, verified, true)
 }
 
 // applyRevocation is the revocation check of a connect whose chain has verified: it reads the
