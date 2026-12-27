@@ -114,10 +114,6 @@ checksum:
 snapshot:
   version_template: "{{ incpatch .Version }}-snapshot"
 
-changelog:
-  use: github
-  sort: asc
-
 release:
   github:
     owner: devicechain-io
@@ -129,14 +125,6 @@ release:
   # Mark the GitHub Release as a prerelease automatically when the tag carries
   # a prerelease segment (e.g. v1.2.3-rc.1). Stable tags publish a full release.
   prerelease: auto
-  # 🔴 NO `header:` HERE ON PURPOSE. The release workflow passes
-  # --release-header, which OVERRIDES this key entirely -- so a header written
-  # here would look load-bearing, never be emitted, and drift away from the one
-  # that is. The standing pre-1.0 notice and the per-release highlights are both
-  # emitted by hack/build-release-notes-header.sh, which builds them from
-  # .github/release-highlights.json: the same file the website manifest reads, so
-  # the release notes and the website cannot disagree about what shipped.
-  #
-  # Running goreleaser BY HAND without that flag therefore produces a release body
-  # with no pre-1.0 notice. That is the trade for having one source instead of two
-  # that must agree, and releases are cut by the workflow, never by hand.
+  # The release body is not configured here: the release workflow builds all of it with
+  # hack/build-release-notes.sh and passes it as --release-notes, which also replaces the
+  # generated changelog. A `header:` or `footer:` here would still be added around it.

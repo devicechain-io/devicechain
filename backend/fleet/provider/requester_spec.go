@@ -29,13 +29,21 @@ var (
 	requestRelease       = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
 )
 
+// clusterRefusal is what the instance's executor would answer, found before asking it.
+type clusterRefusal struct{ reason, message string }
+
+func (r clusterRefusal) Error() string      { return "requester: " + r.reason + ": " + r.message }
+func (clusterRefusal) Is(target error) bool { return target == errInvalidRequest }
+
 func requesterAction(action stepapproval.Action) (api.OperationAction, error) {
 	switch action {
 	case stepapproval.ActionBootstrap:
 		return api.ActionBootstrap, nil
 	case stepapproval.ActionUpgrade:
 		return api.ActionUpgrade, nil
-	case stepapproval.ActionAreaChange, stepapproval.ActionRestore:
+	case stepapproval.ActionAreaChange:
+		return api.ActionAreaChange, nil
+	case stepapproval.ActionRestore:
 		return "", fmt.Errorf("%w: %s", errUnsupportedAction, action)
 	case stepapproval.ActionTeardown:
 		return "", errTeardownDisabled
@@ -64,7 +72,7 @@ func buildRequesterSpec(op opjournal.Operation, target InventoryRecord, enrollme
 }
 
 func (requested requestTranslation) build(op opjournal.Operation, target InventoryRecord, enrollment *api.ExecutorEnrollment, instance *api.Instance) (requesterSpec, error) {
-	action, body, canonical, digest := requested.spec.Action, requested.body, requested.canonical, requested.digest
+	action, body := requested.spec.Action, requested.body
 	b := body.Binding
 	uid, verified := enrollmentIdentity(enrollment)
 	if !target.belongsTo(op.Project) || op.Instance == "" || target.ID != op.Instance ||
@@ -86,15 +94,15 @@ func (requested requestTranslation) build(op opjournal.Operation, target Invento
 	// Decide sees the body's own (optional) digest assertion, exactly as submitted.
 	asserted := requested.spec
 	asserted.BootstrapDigest = body.BootstrapDigest
-	// Decide is pure. A local membership marker lets us reuse the executor's release,
-	// incarnation and Bootstrap checks without installing a runner in either process.
+	// Decide is pure. Assuming a runner of the requested release lets us reuse the executor's
+	// release, incarnation, approval and Bootstrap checks without one in either process.
 	verdict := executor.Decide(executor.DecideInput{
 		Enrollment: enrollment, Verification: executor.Verification{Ready: verified},
 		Instance: instance, Operation: &api.InstanceOperation{Spec: asserted},
-		Registry: executor.Registry{action: nil},
+		Registry: executor.Registry{action: {Release: body.Release}},
 	})
-	if verdict.Phase != api.OperationRunning {
-		return requesterSpec{}, fmt.Errorf("%w: %s", errInvalidRequest, verdict.Reason)
+	if verdict.Phase != api.OperationPending {
+		return requesterSpec{}, clusterRefusal{verdict.Reason, verdict.Message}
 	}
 	// Decide computes BootstrapInput.Digest() even when the body omitted its optional assertion.
 	// Settlement rebuilds the spec without Decide, so the two must agree.
@@ -102,15 +110,17 @@ func (requested requestTranslation) build(op opjournal.Operation, target Invento
 	if verdict.InputDigest != spec.BootstrapDigest {
 		return requesterSpec{}, fmt.Errorf("%w: bootstrap digest", errInvalidRequest)
 	}
-	return requesterSpec{
-		Request: canonical, Spec: spec,
-		Step: stepapproval.Step{
-			Project: op.Project, Token: op.ID, Version: 1, Operation: op.ID, Ordinal: 1,
-			Action: stepapproval.Action(op.Action), Instance: op.Instance,
-			PlanDigest: op.RequestDigest, ShownDigest: digest,
-			Requester: op.Requester.Subject, RequestedAt: op.CreatedAt,
-		},
-	}, nil
+	return requesterSpec{Request: requested.canonical, Spec: spec, Step: requested.step(op)}, nil
+}
+
+// step is what an approver approves: the whole request, by digest, for one instance.
+func (requested requestTranslation) step(op opjournal.Operation) stepapproval.Step {
+	return stepapproval.Step{
+		Project: op.Project, Token: op.ID, Version: 1, Operation: op.ID, Ordinal: 1,
+		Action: stepapproval.Action(op.Action), Instance: op.Instance,
+		PlanDigest: op.RequestDigest, ShownDigest: requested.digest,
+		Requester: op.Requester.Subject, RequestedAt: op.CreatedAt,
+	}
 }
 
 // requestTranslation is a journal entry's request and the protocol-2 spec it translates to.
@@ -149,7 +159,7 @@ func requestedOperation(op opjournal.Operation) (requestTranslation, error) {
 	spec := api.InstanceOperationSpec{
 		Action: action, ProtocolVersion: body.ProtocolVersion, Release: body.Release, ImageVersion: body.ImageVersion,
 		EnrollmentUID: b.EnrollmentUID, Instance: b.InstanceName, InstanceUID: b.InstanceUID,
-		Bootstrap: body.Bootstrap,
+		Bootstrap: body.Bootstrap, AreaChange: body.AreaChange,
 	}
 	if action == api.ActionBootstrap && body.Bootstrap != nil {
 		// What the executor's Decide records whether or not the body asserted it.
@@ -161,23 +171,24 @@ func requestedOperation(op opjournal.Operation) (requestTranslation, error) {
 // requesterBody is the versioned journal input. Its version is independent of the
 // executor protocol. The optional Bootstrap digest asserts previously reviewed choices.
 type requesterBody struct {
-	Version         int                 `json:"version"`
-	ProtocolVersion int32               `json:"protocolVersion"`
-	Action          string              `json:"action"`
-	Binding         Binding             `json:"binding"`
-	Release         string              `json:"release"`
-	ImageVersion    string              `json:"imageVersion,omitempty"`
-	Bootstrap       *api.BootstrapInput `json:"bootstrap,omitempty"`
-	BootstrapDigest string              `json:"bootstrapDigest,omitempty"`
+	Version         int                  `json:"version"`
+	ProtocolVersion int32                `json:"protocolVersion"`
+	Action          string               `json:"action"`
+	Binding         Binding              `json:"binding"`
+	Release         string               `json:"release"`
+	ImageVersion    string               `json:"imageVersion,omitempty"`
+	Bootstrap       *api.BootstrapInput  `json:"bootstrap,omitempty"`
+	BootstrapDigest string               `json:"bootstrapDigest,omitempty"`
+	AreaChange      *api.AreaChangeInput `json:"areaChange,omitempty"`
 }
 
 func decodeRequesterBody(raw json.RawMessage) (requesterBody, error) {
 	var body requesterBody
-	var binding, bootstrap json.RawMessage
+	var binding, bootstrap, areaChange json.RawMessage
 	if err := requestFields(raw, map[string]any{
 		"version": &body.Version, "protocolVersion": &body.ProtocolVersion, "action": &body.Action,
 		"binding": &binding, "release": &body.Release, "imageVersion": &body.ImageVersion,
-		"bootstrap": &bootstrap, "bootstrapDigest": &body.BootstrapDigest,
+		"bootstrap": &bootstrap, "bootstrapDigest": &body.BootstrapDigest, "areaChange": &areaChange,
 	}); err != nil {
 		return body, err
 	}
@@ -192,6 +203,14 @@ func decodeRequesterBody(raw json.RawMessage) (requesterBody, error) {
 		body.Bootstrap = &api.BootstrapInput{}
 		if err := requestFields(bootstrap, map[string]any{
 			"profile": &body.Bootstrap.Profile, "size": &body.Bootstrap.Size, "extraAreas": &body.Bootstrap.ExtraAreas,
+		}); err != nil {
+			return body, err
+		}
+	}
+	if areaChange != nil {
+		body.AreaChange = &api.AreaChangeInput{}
+		if err := requestFields(areaChange, map[string]any{
+			"enable": &body.AreaChange.Enable, "disable": &body.AreaChange.Disable,
 		}); err != nil {
 			return body, err
 		}

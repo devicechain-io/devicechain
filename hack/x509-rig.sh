@@ -118,7 +118,8 @@
 #        N19 no signature
 #        N20 a signature made by the NEW key, not the current one
 #        N21 the current key's signature for a different certificate
-#        N22 the old certificate, once the new one has been used
+#        N22 the old certificate, once the new one has been used: its pin is gone, so it is
+#            refused as a retired certificate at registration (jit_revoked)
 #        N23 a stolen old key: a still later certificate for it, signed for by it, does not take
 #            the device back
 #      N18-N21 come first, and the old certificate still connects after them: a refused change
@@ -460,7 +461,7 @@ cmd_up() {
     say "installing the cluster prerequisites from the PUBLISHED release $release"
     "$dcctl" install local --yes --cluster "$cluster" --no-monitoring --version "$release" 2>&1 | redact
     say "bootstrapping $instance on the DEFAULT profile from the published $release images"
-    "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host "$host" --version "$release" 2>&1 | redact
+    "$dcctl" bootstrap local "$instance" --yes --no-escrow --values "$(winpath "$repo_root/hack/lib/rig-small-node-values.yaml")" --cluster "$cluster" --host "$host" --version "$release" 2>&1 | redact
     say "UP COMPLETE: run 'DC_X509_RIG_RELEASE=$release hack/x509-rig.sh run'"
     return
   fi
@@ -477,7 +478,7 @@ cmd_up() {
   "$dcctl" install local --yes --cluster "$cluster" --no-monitoring --build --version "$tag" 2>&1 | redact
   say "bootstrapping $instance on the DEFAULT profile (no flag turns X.509 on: it comes with the default)"
   # --no-escrow: this instance exists to be torn down.
-  "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host "$host" --build --version "$tag" 2>&1 | redact
+  "$dcctl" bootstrap local "$instance" --yes --no-escrow --values "$(winpath "$repo_root/hack/lib/rig-small-node-values.yaml")" --cluster "$cluster" --host "$host" --build --version "$tag" 2>&1 | redact
   say "UP COMPLETE: run 'hack/x509-rig.sh run'"
 }
 
@@ -1726,8 +1727,9 @@ ocsp_switch_state() {
 }
 
 # upgrade_with <values file> [dcctl flags...]: an operator's upgrade onto one more tuning file. dcctl
-# replaces the recorded overlay as a whole, so every file this run applied is given again.
-overlays=()
+# replaces the recorded overlay as a whole, so every file this run applied is given again, the one
+# the instance was bootstrapped with first.
+overlays=("$repo_root/hack/lib/rig-small-node-values.yaml")
 upgrade_with() {
   local f
   overlays+=("$1")
@@ -2020,7 +2022,7 @@ step8_newkey() {
   attempt "the new key, signed for by the current one" jit_renewed admit $W/new.pem $W/new.key "$cid" "$tok" yes
   x509_proof=()
   attempt "the new certificate alone, from then on" ok admit $W/new.pem $W/new.key "$cid" "$tok" no
-  attempt "N22 the old certificate, after the new one was used" revoked deny $W/old.pem $W/old.key "$cid" "$tok" no
+  attempt "N22 the old certificate, after the new one was used" jit_revoked deny $W/old.pem $W/old.key "$cid" "$tok" no
   prove_key_change "$cn" "$d/new.pem" "$d/stolen.pem" "$d/old.key"
   attempt "N23 a later certificate for the old key, signed for by the old key" jit_certificate_key_change_refused deny $W/stolen.pem $W/old.key "$cid" "$tok" no
   x509_proof=()

@@ -143,6 +143,7 @@ func fleetPGTotal(outputs map[string]string) (uint64, error) {
 		"writerslot":  "replay-fleet-count",
 		"opjournal":   "replay-fleet-count",
 		"commitpoint": "replay-fleet-count",
+		"usage":       "replay-fleet-count",
 	}
 	var total uint64
 	for _, key := range []string{"replay-count", "replay-fleet-count"} {

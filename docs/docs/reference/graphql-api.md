@@ -103,7 +103,8 @@ authorities do not line up with intuition:
   `location:read`: its raise and clear times are the device entering and leaving the fence. Without it, the
   alarm queries, the alarm counts, `alarmDispositions` and `alarmStream` leave the alarm out, and
   `acknowledgeAlarm`, `clearAlarm` and `setAlarmDisposition` answer as for an unknown token. The same rule's
-  detections are left out of `detectionStream` on the same terms.
+  detections are left out of `detectionStream` on the same terms, and `ruleHealth` leaves out when and how
+  often it fired and says so in `message`.
 - A fixed asset's installed position (`Device.installedPosition`, `Asset.installedPosition`) requires
   `location:installed:read`, which `location:read` includes. It is installation data and never falls back to
   a position the device reported. A caller without either authority reads `positionWithheld: true` on every

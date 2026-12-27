@@ -143,6 +143,9 @@ var tunableValues = []string{
 	// under a ServiceAccount that may only list the instance namespace's pods, and lifts its
 	// planner cap only while every device-management pod runs one image digest.
 	"fleetSnapshotScalePreview",
+	// Preview: publish sealed daily usage for a provider. Off by default. On, event-management
+	// runs under a ServiceAccount that may only get and patch the usage ConfigMaps.
+	"usageReports",
 	// Alerting rules and dashboards.
 	"metrics.alerts",
 	"metrics.grafanaDashboards",
@@ -182,6 +185,7 @@ var tunableValues = []string{
 	// Preview: the Secret with the certificate lwm2m-ingest presents to devices that authenticate
 	// with one. The operator makes it, so it is not a dcctl flag's.
 	"functionalAreas.lwm2m-ingest.serverCertificateSecret",
+	"functionalAreas.notification-management.boardReports.tenants",
 	// Whether user-management only counts a shared-secret mint that asks for more than its
 	// caller's ceiling (observe) or refuses it (enforce). It is user-management's alone, so
 	// the key is not tunable on any other area.

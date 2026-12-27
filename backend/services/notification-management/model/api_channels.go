@@ -447,6 +447,13 @@ func (api *Api) DeleteNotificationChannel(ctx context.Context, token string) (bo
 		if refs > 0 {
 			return ErrChannelInUse
 		}
+		// A save of a report locks this row FOR SHARE, so none can be added after the count.
+		if err := tx.Model(&BoardReport{}).Where("channel_id = ?", id).Count(&refs).Error; err != nil {
+			return err
+		}
+		if refs > 0 {
+			return ErrChannelInUseByReport
+		}
 		result := tx.Unscoped().Delete(channel)
 		deleted = result.RowsAffected > 0
 		return result.Error

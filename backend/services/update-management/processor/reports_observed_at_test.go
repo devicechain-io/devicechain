@@ -142,7 +142,7 @@ func TestAReportCarriesItsBrokerAppendTimeIntoTheModel(t *testing.T) {
 
 type offerPublisher func([]byte) error
 
-func (p offerPublisher) PublishDesired(_ context.Context, _ string, body []byte) error {
+func (p offerPublisher) PublishDesired(_ context.Context, _ string, body []byte, _ func() error) error {
 	return p(body)
 }
 

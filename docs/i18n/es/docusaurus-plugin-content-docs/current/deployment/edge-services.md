@@ -848,7 +848,93 @@ Termina primero la actualización de la plataforma: todas las réplicas de `even
 
 **De qué es de fiar una pasarela.** Una pasarela habla por los dispositivos que tiene asignados. Una pasarela comprometida puede falsificar eventos solo de los dispositivos que tiene asignados, y solo hasta que se la deshabilita o se revoca su credencial. Lo que afirma sobre *qué cliente local* envió un evento es tan fiable como la autenticación local de la planta.
 
-Los comandos a dispositivos tras una pasarela aún no se enrutan, y el agente solo reenvía eventos.
+### Comandos a dispositivos tras el agente {#agent-commands}
+
+:::note Vista previa
+Los comandos a través de un agente de borde son una [vista previa](./versioning-policy.md) en esta versión.
+:::
+
+Envías un comando a un dispositivo tras el agente igual que a cualquier otro. La plataforma encuentra la pasarela a la que está asignado el dispositivo y envía allí el comando; el agente se lo entrega al dispositivo en su topic de comandos habitual, y la respuesta vuelve por el mismo camino. El dispositivo no necesita ningún cambio.
+
+Actívalo en la configuración del agente con `commands.enabled` y asigna el dispositivo a la pasarela. Los comandos empiezan cuando la plataforma está actualizada: con una plataforma anterior, el agente registra que no puede escuchar comandos, sigue enviando eventos y vuelve a pedirlo la próxima vez que se conecta.
+
+La plataforma usa una pasarela solo después de que su agente haya informado de que acepta comandos. Si `commands.enabled` está desactivado o si el agente es anterior a v2.1, nada pasa por la pasarela y los comandos se tratan como si el dispositivo no tuviera ninguna. Un agente con `commands.enabled` no arranca si su [informe de estado](#agent-status) está desactivado. Cuando desactives los comandos, deja activo el informe para que la plataforma lo sepa. La página **Agentes de borde** muestra qué agentes aceptan comandos.
+
+Un dispositivo que tiene su propia sesión activa con el broker de la plataforma sigue recibiendo ahí sus comandos. Mientras está desconectado, sus comandos pasan por la pasarela a la que está asignado.
+
+Qué ocurre con un comando:
+
+| Situación | Lo que ves |
+| --- | --- |
+| El agente está desconectado | El comando espera y sale cuando el agente vuelve. Si caduca antes, termina en `EXPIRED` y nunca llegó al dispositivo. |
+| El agente lo tiene, pero el dispositivo aún no escucha | El agente lo guarda en disco hasta la caducidad del comando o `commands.maxAgeSeconds`, lo que llegue antes. Después no se entrega. El agente lo comunica, y el comando termina en `FAILED` con el resultado `NOT_DELIVERED`. Si antes caducó el propio comando, termina en `TIMEOUT`. Cuando el dispositivo se suscribe a su tema de comandos, lo recibe en unos dos minutos. Un dispositivo ausente que tiene una sesión persistente con el agente cuenta como si escuchara. |
+| El dispositivo responde mientras el enlace ascendente está caído | El agente guarda la respuesta en disco y la envía al reconectar. |
+| El dispositivo lo recibió y nunca responde | El comando termina en `TIMEOUT`: puede que el dispositivo haya actuado. |
+| El enlace falla mientras se envía el comando | La plataforma no puede saber si el agente lo tiene. El comando sigue en `SENT` y se envía de nuevo. Si no llega respuesta antes de su plazo, termina en `TIMEOUT` con el resultado `UNKNOWN`. Nunca se muestra como no entregado. |
+| El equipo se reinicia o pierde el enlace mientras guarda el comando | El agente espera a que la plataforma lo haya enviado de nuevo antes de entregarlo. Si la planta está sin conexión, eso ocurre cuando vuelve el enlace. Si antes vence el plazo, el comando no se entrega. |
+| Entretanto se sustituyó el dispositivo de ese token | El dispositivo nuevo no recibe el comando del anterior. |
+
+Cada comando termina una sola vez, y el agente se lo entrega al dispositivo como máximo una vez. Si a los dos minutos no ha llegado ninguna respuesta a la plataforma, o cuando el agente vuelve a conectarse, la plataforma envía de nuevo el mismo comando al agente, durante un máximo de 7 días. Un agente que ya lo entregó no lo entrega otra vez; repite la respuesta que guardó. El agente recuerda los comandos durante 14 días.
+
+:::warning Sustituir el equipo
+Un comando pertenece al almacén del equipo al que se envió. Un equipo nuevo, o uno que perdió su almacén, tiene un almacén nuevo y no recibe los comandos del anterior. Terminan en `TIMEOUT` con el resultado `UNKNOWN`, porque el equipo anterior puede haberlos entregado. Comprueba el dispositivo y envía el comando de nuevo si aún hace falta.
+
+Usa un solo agente por identidad de pasarela. A un agente anterior a v2.1 nunca se le envían comandos, ni siquiera cuando ocupa el lugar de uno más nuevo; esperan hasta que vuelva un agente más nuevo. Nunca pongas en marcha una copia del disco de un equipo junto al original. Ambos tienen el mismo almacén, y cada uno puede entregar el mismo comando.
+:::
+
+**Mover un dispositivo o reutilizar su token.** Mover un dispositivo a otra pasarela no retira un comando que la pasarela anterior ya aceptó. Si el dispositivo aún es accesible desde allí, el agente anterior puede entregárselo. La plataforma no envía ese comando por la pasarela nueva.
+
+Antes de volver a usar el token de un dispositivo para otro, asegúrate de que la sesión del dispositivo anterior con el agente ha terminado y de que ese dispositivo no puede volver a conectarse. El agente entrega a quien escuche en el topic de comandos de ese token.
+
+**Cuando el resultado es `UNKNOWN`.** Puede que el dispositivo haya actuado. Comprueba el dispositivo antes de enviar el comando de nuevo.
+
+**Reclamaciones de control.** Un comando que pasa por un agente no queda cubierto por las reclamaciones de control, porque el agente lo entrega más tarde. Un inquilino que las hace cumplir no puede enviar comandos por esta vía: quedan sin entregar hasta que caducan. Un inquilino que ha enviado comandos a través de un agente no puede activar ese cumplimiento.
+
+### Los agentes en la Consola {#agent-status}
+
+:::note Vista previa
+La página **Agentes de borde** y la consulta `edgeAgents` son una [vista previa](./versioning-policy.md) en esta versión.
+:::
+
+**Conectar → Agentes de borde** muestra cada pasarela: la versión del agente, cuándo informó por última vez, cuántos dispositivos tiene detrás, los eventos que aún guarda, los que perdió porque su almacén estaba lleno y los comandos que esperan en el equipo. Un agente que falta a tres informes seguidos aparece como **Sin contacto**. Una pasarela cuyo agente nunca informó aparece como **Sin informe**.
+
+El agente informa en cada conexión y después cada `status.intervalSeconds`, en el topic de informes de su propio dispositivo pasarela. No hay que activar nada. Los informes no se guardan mientras el enlace ascendente está caído; el siguiente lleva el estado actual.
+
+:::warning Actualiza primero la plataforma
+Una plataforma anterior a v2.1 no conoce este informe y registra cada uno como mensaje fallido. Actualiza la plataforma antes que los agentes, o define `status.disabled` hasta que lo hayas hecho.
+:::
+
+### Actualizar el agente desde la plataforma {#agent-upgrade}
+
+:::note Vista previa
+La actualización remota del agente de borde es una [vista previa](./versioning-policy.md) en esta versión.
+:::
+
+El agente recibe una versión nueva como una [actualización inalámbrica](../concepts/over-the-air-updates.md) firmada normal de su dispositivo pasarela. Solo instala una versión firmada con una clave que él tiene y más nueva que la que ejecuta. Si la versión nueva no se conecta a la plataforma a tiempo, el agente vuelve a arrancar la anterior.
+
+**Prepara la planta una vez**, con una versión del agente que incluya esta función:
+
+1. Copia al equipo la clave pública de tu [firmante](../concepts/over-the-air-updates.md#signers), como archivo PEM.
+2. Define `update.enabled`, `update.trustedKeysFile` y `update.downloadOrigin` en la configuración del agente y reinícialo. El directorio del almacén debe estar en un sistema de archivos que permita ejecutar programas, con espacio para dos copias más del agente.
+
+**Actualiza un agente:**
+
+1. Descarga el archivo de la versión para el equipo, compruébalo y extrae `dc-edge-agent`. La actualización es ese fichero, no el archivo comprimido.
+2. Añádelo como artefacto de firmware. El componente es `edge-agent/linux-arm64` o `edge-agent/linux-amd64`, la versión es la de la publicación sin la `v` inicial (por ejemplo `2.1.1`) y el perfil compatible es el que usan tus dispositivos pasarela. Sube el fichero y [fírmalo](../guides/signing-updates.md).
+3. Abre la pasarela desde **Conectar → Agentes de borde** y asigna el artefacto en su pestaña **Actualizaciones**. Para muchas plantas, usa un [despliegue](../concepts/over-the-air-updates.md#rollouts) sobre un grupo de pasarelas.
+
+Los dispositivos de la planta se desconectan unos segundos mientras el agente se reinicia. Lo que publicaron antes permanece en el almacén.
+
+| Situación | Qué ves |
+| --- | --- |
+| La versión nueva se conecta a la plataforma | La actualización termina `UPDATED` y la lista de agentes muestra la versión nueva. |
+| Se detiene o no se conecta dentro de `update.confirmSeconds` | Vuelve a arrancar la versión anterior y la actualización termina `FAILED` con `ROLLED_BACK`. Ocurre lo mismo si el equipo o el agente se reinicia antes de que la versión nueva se haya conectado. |
+| El fichero está dañado o firmado con una clave que el agente no tiene | No se ejecuta. La actualización termina `FAILED` con `VERIFICATION_FAILED`, `SIGNATURE_INVALID` o `UNKNOWN_SIGNER`. |
+| La versión es la misma o más antigua | La actualización termina `FAILED` con `DOWNGRADE_REFUSED`. |
+| El enlace se corta durante la descarga | La descarga continúa donde se detuvo. |
+| `update.enabled` está desactivado | La asignación espera. Cancélala o activa el ajuste. Una versión ya confirmada sigue en marcha. |
+
+El programa que instalaste tú permanece en su sitio y arranca la versión en uso. Para volver atrás a mano, o pasar a otra versión sin la plataforma, instala ese programa y reinicia el agente: sustituye a cualquier versión que haya enviado la plataforma. En un contenedor, eso es una imagen nueva.
 
 ### El almacén local {#the-spool}
 
@@ -980,6 +1066,16 @@ caída más larga.
 | `uplink.backoffMinSeconds` / `uplink.backoffMaxSeconds` | `1` / `60` | Cotas de la espera creciente de reconexión mientras el enlace está caído. |
 | `uplink.retireOn` | `puback` | Qué quita un evento del spool: `puback` (el broker confirmó la publicación) o `accept` (la plataforma dijo que almacena el evento de forma duradera). Consulta [retirar eventos con la aceptación de la plataforma](#retire-on-accept). |
 | `uplink.acceptTimeoutSeconds` | `120` | Con `retireOn: accept`, cuánto esperar la respuesta de la plataforma antes de ofrecer el evento de nuevo. Ponlo por encima del viaje de ida y vuelta del enlace más el tiempo de ingesta de la plataforma. |
+| `commands.enabled` | `false` | Acepta comandos para los dispositivos tras este agente. Consulta [comandos a dispositivos tras el agente](#agent-commands). |
+| `commands.maxAgeSeconds` | `3600` | Lo máximo que un comando espera a su dispositivo en el equipo. Un comando que caduca antes se atiene a su propia caducidad. Como máximo 604800 (7 días). |
+| `commands.inboxMaxBytes` / `commands.responsesMaxBytes` | `64 MiB` cada uno | Presupuestos de disco para los comandos en espera y para las respuestas. Una bandeja llena rechaza comandos nuevos; nunca descarta uno que ya guarda. El mínimo es 1 MiB. |
+| `commands.retryDelaySeconds` | `5` | La espera antes de reintentar una entrega local fallida. Mantenla muy por debajo de 30 segundos: el agente solo entrega un comando en los 30 segundos siguientes a recibirlo de la plataforma. Con una espera mayor, el reintento llega tarde y el comando espera a que la plataforma lo envíe de nuevo o caduca sin entregarse. |
+| `status.disabled` | `false` | Desactiva el [informe del agente sobre sí mismo](#agent-status). |
+| `status.intervalSeconds` | `60` | Cada cuánto informa el agente, de 10 a 3600. |
+| `update.enabled` | `false` | Permite que la plataforma [actualice este agente](#agent-upgrade). |
+| `update.trustedKeysFile` | ninguno | Archivo PEM con las claves públicas cuyas firmas acepta el agente. Obligatorio con `update.enabled`. |
+| `update.downloadOrigin` | ninguno | El origen `https` de la plataforma, el único del que descarga el agente. Obligatorio con `update.enabled`. |
+| `update.confirmSeconds` | `600` | Cuánto tiempo tiene una versión nueva para conectarse antes de que arranque de nuevo la anterior, de 60 a 86400. |
 | `local.priority.rules` | ninguna | Clases de prioridad por glob de token de dispositivo: `safety`, `standard`, `bulk`. Consulta [descarte por clase de prioridad](#priority-classes). |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | El llenado del spool en el que empieza el descarte y el llenado en el que se detiene. |
 

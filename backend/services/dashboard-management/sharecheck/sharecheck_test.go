@@ -94,3 +94,22 @@ func TestMalformedResponseTokensFailClosed(t *testing.T) {
 		}
 	}
 }
+
+// A note's device is named by the id device-management answers now; a token it leaves out names no
+// device, and an answer without the list is an error, never "no such device".
+func TestDeviceID(t *testing.T) {
+	q := &fakeQuerier{answer: `{"devicesByToken":[{"token":"pump-1","id":"42"}]}`}
+	id, found, err := New(q, "u").DeviceID(context.Background(), "t1", "pump-1")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, int64(42), id)
+	require.Equal(t, "t1", q.tenant)
+
+	_, found, err = New(&fakeQuerier{answer: `{"devicesByToken":[]}`}, "u").DeviceID(context.Background(), "t1", "ghost")
+	require.NoError(t, err)
+	require.False(t, found)
+	for _, q := range []*fakeQuerier{{answer: `{}`}, {err: errors.New("connection refused")}} {
+		_, _, err = New(q, "u").DeviceID(context.Background(), "t1", "pump-1")
+		require.Error(t, err)
+	}
+}

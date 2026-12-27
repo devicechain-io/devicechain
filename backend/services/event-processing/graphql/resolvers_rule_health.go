@@ -6,9 +6,9 @@ package graphql
 import (
 	"context"
 	"fmt"
-	"time"
-
 	"math"
+	"strings"
+	"time"
 
 	"github.com/devicechain-io/dc-event-processing/internal/rules"
 	"github.com/devicechain-io/dc-event-processing/model"
@@ -21,6 +21,9 @@ const (
 	statusActive       = "ACTIVE"
 	statusCompileError = "COMPILE_ERROR"
 )
+
+// firingsWithheld is what a caller without location:read is told about a rule that reads a position.
+const firingsWithheld = "When and how often this rule fired is withheld: it needs location:read."
 
 // RuleHealth resolves the per-rule health of a device profile's ACTIVE published version
 // (ADR-051 slice 7b): for each live DETECT rule it composes a status from a re-compile check
@@ -77,10 +80,11 @@ func (r *SchemaResolver) RuleHealth(ctx context.Context, args struct {
 	// Share the same platform compile limits the publish gate + runtime use, so the recompile
 	// check agrees with what the engine would accept.
 	limits := rules.DefaultLimits()
+	canLocate := auth.Authorize(ctx, auth.LocationRead) == nil
 	out := make([]*RuleHealthResolver, 0, len(rulesRows))
 	for _, rr := range rulesRows {
 		stat, hasStat := stats[rr.RuleId]
-		rh := buildRuleHealth(rr, stat, hasStat, limits)
+		rh := buildRuleHealth(rr, stat, hasStat, limits, canLocate)
 		if swept {
 			rh.historyRemovedAt = sweptAt
 			rh.historyRemoved = true
@@ -94,13 +98,18 @@ func (r *SchemaResolver) RuleHealth(ctx context.Context, args struct {
 // status from re-decoding+compiling the stored definition under current limits, and the joined
 // firing stats. A projected rule compiled at publish (publish fails closed otherwise), so
 // COMPILE_ERROR here means it stopped compiling AFTER publish — e.g. a lowered maxRuleDurationSeconds.
-func buildRuleHealth(rr model.DetectRule, stat model.RuleStat, hasStat bool, limits rules.Limits) *RuleHealthResolver {
+//
+// When a rule that reads a position fired says where a device was. A caller without location:read gets
+// no firing stats for one, nor for a rule that does not compile and so cannot be judged, which is what
+// detectionStream leaves out (positionFilter). The message says they are withheld.
+func buildRuleHealth(rr model.DetectRule, stat model.RuleStat, hasStat bool, limits rules.Limits, canLocate bool) *RuleHealthResolver {
 	rh := &RuleHealthResolver{
 		ruleID:    rr.RuleId,
 		ruleToken: rr.RuleToken,
 		name:      rr.RuleToken,
 		status:    statusActive,
 	}
+	readsPosition := true
 	decoded, derr := rules.Decode([]byte(rr.Definition))
 	if derr != nil {
 		rh.status = statusCompileError
@@ -110,10 +119,16 @@ func buildRuleHealth(rr model.DetectRule, stat model.RuleStat, hasStat bool, lim
 			rh.name = decoded.Name
 		}
 		decoded.ID = rr.RuleId // Compile requires a non-empty id (anchors its messages)
-		if _, cerr := rules.Compile(decoded, limits); cerr != nil {
+		if compiled, cerr := rules.Compile(decoded, limits); cerr != nil {
 			rh.status = statusCompileError
 			rh.message = cerr.Error()
+		} else {
+			readsPosition = compiled.RequiresPosition
 		}
+	}
+	if readsPosition && !canLocate {
+		rh.message = strings.TrimSpace(rh.message + " " + firingsWithheld)
+		return rh
 	}
 	if hasStat {
 		rh.fireCount = stat.FireCount
@@ -183,7 +198,8 @@ func (r *RuleHealthResolver) LastSignal() *string {
 	return &s
 }
 
-// Message returns the compile diagnostic when status is COMPILE_ERROR, else null.
+// Message returns the compile diagnostic when status is COMPILE_ERROR, and that the firing stats are
+// withheld when they are; else null.
 func (r *RuleHealthResolver) Message() *string {
 	if r.message == "" {
 		return nil

@@ -44,6 +44,12 @@ func TestX509KeyChangeOnTheWire(t *testing.T) {
 		r.moved(before, result)
 		require.EqualValues(t, 1, r.rows().credentials)
 	}
+	// A connect with a certificate from a renewal is answered before it is counted, so the client
+	// can be connected while the callout has still to count it.
+	settled := func() {
+		t.Helper()
+		require.Eventually(t, func() bool { return r.resp.InFlight() == 0 }, 10*time.Second, 10*time.Millisecond)
+	}
 	refused("jit_certificate_key_change_refused", "")
 	refused("jit_certificate_key_change_refused", proof(next))
 	refused(x509ResultPasswordPresented, "not-a-proof")
@@ -52,7 +58,7 @@ func TestX509KeyChangeOnTheWire(t *testing.T) {
 	session, err := r.connect(id, r.user(), proof(first), *presenting(next))
 	require.NoError(t, err)
 	require.True(t, session.IsConnectionOpen())
-	require.Eventually(t, func() bool { return r.resp.InFlight() == 0 }, time.Second, 10*time.Millisecond)
+	settled()
 	r.moved(before, x509ResultJitRenewed)
 	require.EqualValues(t, 1, r.rows().credentials, "the old certificate goes when the new key is first used")
 	r.refuses(x509ResultJitRevoked, id, first)
@@ -61,5 +67,6 @@ func TestX509KeyChangeOnTheWire(t *testing.T) {
 	before = r.counts()
 	_, err = r.connect(id, r.user(), proof(first), *presenting(next))
 	require.NoError(t, err)
+	settled()
 	r.moved(before, x509ResultOK)
 }

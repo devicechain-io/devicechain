@@ -31,6 +31,9 @@ import { formatDateTime } from '@/lib/format';
 
 const Dash = () => <span className="text-muted-foreground">—</span>;
 
+// A rule that runs carries a message only when its firing fields are withheld from this caller.
+const firingsWithheld = (r: { status: string; message?: string | null }) => r.status === 'ACTIVE' && !!r.message;
+
 // Cap the live feed so a long-lived tab can't grow unbounded; the durable counts live in
 // the table, the feed is only a recent tail.
 const FEED_CAP = 50;
@@ -122,6 +125,9 @@ export function RuleHealthPanel({ profileToken }: { profileToken: string }) {
                     {r.status === 'COMPILE_ERROR' && r.message && (
                       <span className="mt-0.5 block text-xs text-destructive">{r.message}</span>
                     )}
+                    {firingsWithheld(r) && (
+                      <span className="mt-0.5 block text-xs text-muted-foreground">{t('healthFiringsWithheld')}</span>
+                    )}
                   </DataTableCell>
                   <DataTableCell>
                     <StatusBadge status={r.status} />
@@ -137,7 +143,7 @@ export function RuleHealthPanel({ profileToken }: { profileToken: string }) {
                     )}
                   </DataTableCell>
                   <DataTableCell className="text-right tabular-nums">
-                    {r.fireCount}
+                    {firingsWithheld(r) ? <Dash /> : r.fireCount}
                     {r.historyRemovedAt && (
                       <span className="ml-1 text-xs text-muted-foreground">{t('healthFiresSinceRemoved')}</span>
                     )}

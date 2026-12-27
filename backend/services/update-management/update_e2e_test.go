@@ -837,3 +837,11 @@ func TestARevokeMidFlightLeavesTheInFlightUpdateAloneAndRefusesNewAssignments(t 
 	f.run(client, func() bool { return f.attemptState("acme", view.Assignment.Token) == ota.StateUpdated })
 	require.Equal(t, "2.0.0", client.Updater().Snapshot().RunningVersion)
 }
+
+// The service's own publisher hands the check to the broker client, which runs it before the send.
+func TestTheDeviceChannelSendsNothingItsCheckRefuses(t *testing.T) {
+	startE2E(t)
+	refusal := errors.New("the rollout was paused")
+	require.ErrorIs(t, Api.Desired.PublishDesired(ctxOf("acme"), "dev-1", []byte("{}"), func() error { return refusal }), refusal)
+	require.NoError(t, Api.Desired.PublishDesired(ctxOf("acme"), "dev-1", []byte("{}"), nil))
+}

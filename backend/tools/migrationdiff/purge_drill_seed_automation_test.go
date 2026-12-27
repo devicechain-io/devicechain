@@ -36,4 +36,9 @@ func seedTenantAutomation(t *testing.T, db *gorm.DB, tenant string, base int) {
 	             VALUES (?, true, 1, 'drill', now(), 'policy@example.test')`, tenant)
 	mustExec(t, db, `INSERT INTO "automation".intent_promotions (tenant_id, digest, evidence, reviews)
 	             VALUES (?, 'sha256:promotion-drill', '{}', '[]')`, tenant)
+	mustExec(t, db, `INSERT INTO "automation".agent_proposals
+	               (tenant_id, token, request_id, effect_token, kind, state, payload, target_set, dependencies, digest, impact,
+	                target_count, proposer_sub, proposer_client, client_attested, policy_version, required_approvals, approvals, revision, reasons, expires_at)
+	             VALUES (?, 'agp_drill', 'r1', 'agp_effect', 'INTENT_PUBLISH', 'REJECTED', '{}', '[]', '{}', 'sha256:drill', 'NORMAL',
+	                0, 'person@example.test', 'drill-agent', true, 1, 1, '[]', 0, '[]', now())`, tenant)
 }
