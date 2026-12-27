@@ -80,6 +80,11 @@ func (m Message) WithLiveReadingDebit(debit func() error) Message {
 	return m
 }
 
+// WithSendCheck attaches a check that decides, once the message's turn has come and directly before the
+// first send, whether it still goes out. When check fails nothing is sent and its error is returned.
+// It uses the one hook a message has, so it excludes a live reading credit.
+func (m Message) WithSendCheck(check func() error) Message { return m.WithLiveReadingDebit(check) }
+
 // HoldForLiveReadingCredit lets an ordered adapter publisher briefly wait for credit.
 func (m Message) HoldForLiveReadingCredit() Message {
 	m.holdLiveReadingCredit = true

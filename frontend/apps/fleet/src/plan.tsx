@@ -53,7 +53,7 @@ export function PlanReview() {
   const areas = (values?: string[]) => values ? values.join(', ') || t('none') : t('health.unknown');
   return (
     <>
-      <Link className="link text-sm" to={`/projects/${segment(plan.project)}/instances/${segment(id)}`}>
+      <Link className="link block w-fit text-sm" to={`/projects/${segment(plan.project)}/instances/${segment(id)}`}>
         {plan.binding.instanceName}
       </Link>
       <h1>{t('plan')}</h1>

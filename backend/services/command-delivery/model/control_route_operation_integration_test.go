@@ -72,6 +72,7 @@ func TestClaimsV20CDRouteOperationPostgres(t *testing.T) {
 	require.ErrorIs(t, step(round, j.ReceiptStaged), errControlDeferred, "a build that cannot enforce qualifies no transport")
 	buildCapability = qualified
 	api.ControlJournal = j.New(nil, api.RDB, j.StageCommandEnqueue, nil)
+	closeJournalAtCleanup(t, api.ControlJournal)
 	full, err := api.ControlReadiness(ctx, op.TenantId)
 	bound := op
 	require.NoError(t, api.CheckRelease(o.Bind(t, ctx, &bound)), "a release is renewed on the same capability")
@@ -243,6 +244,7 @@ func TestClaimsV20CDReleaseOutlivesAnotherTenantsMovePostgres(t *testing.T) {
 	t.Cleanup(func() { buildCapability = shipped })
 	buildCapability = adapterEvidence(key, true)
 	api.ControlJournal = j.New(nil, api.RDB, j.StageCommandEnqueue, nil)
+	closeJournalAtCleanup(t, api.ControlJournal)
 	op := commandOwnerFixture(control.ModeEnforce, time.Now().UTC().Truncate(time.Microsecond))
 	op.PlacementEpoch = 1
 	o := ownerqual.New(t, op.Boot)

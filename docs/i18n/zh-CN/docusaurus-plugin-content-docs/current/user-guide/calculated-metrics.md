@@ -7,7 +7,7 @@ sidebar_position: 5
 
 **计算指标**是设备配置文件上的一种指标，它的值由公式计算得出，而不是由设备上报。上报 `voltage` 和 `current` 的电表，可以有一个计算指标 `power_kw`，公式为 `voltage * current / 1000`。此后 `power_kw` 会像设备自己上报的测量值一样被存储、绘制成图表、触发告警并显示在设备上。本章面向编写设备配置文件的人员，介绍什么是计算指标、如何编写、公式语言，以及公式无法产生值时会发生什么。
 
-计算指标**默认关闭**。实例运维人员需要为你所在租户的套餐等级设置一个大于零的上限才能启用。参见[启用计算指标](#turning-calculated-metrics-on)。
+计算指标**默认开启**：一个配置文件最多可发布 8 个。实例运维人员可以为你所在租户的套餐等级更改该数量，或将其关闭。参见[一个配置文件可以发布多少个](#turning-calculated-metrics-on)。
 
 ## 什么是计算指标 {#what-a-calculated-metric-is}
 
@@ -254,10 +254,12 @@ sidebar_position: 5
 - 单位不会被换算或检查。公式把输入当作普通数字读取，结果只带你在计算指标上声明的单位。
 - 计算值由其读数、指标名称和时刻来标识，而不是由值本身标识。如果同一条消息为同一时刻携带了两个样本，则每个指标名称只会产生一行计算值，并保留最先写入的值。
 
-## 启用计算指标 {#turning-calculated-metrics-on}
+## 一个配置文件可以发布多少个 {#turning-calculated-metrics-on}
 
-单个配置文件可以发布多少个计算指标，由实例运维人员按**套餐等级**设置，位置是 **Admin console → Tenants → Tiers** 下该套餐等级的 **Settings**（设置）选项卡中的 **Calculated metrics per profile**。平台默认值为 `0`，表示计算指标处于关闭状态：你可以编写并测试公式，但发布含有计算指标的配置文件会被拒绝，并提示：
+单个配置文件可以发布多少个计算指标，由实例运维人员按**套餐等级**设置，位置是 **Admin console → Tenants → Tiers** 下该套餐等级的 **Settings**（设置）选项卡中的 **Calculated metrics per profile**。留空的套餐等级使用平台默认值 `8`。设为 `0` 的套餐等级关闭计算指标：你可以编写并测试公式，但发布含有计算指标的配置文件会被拒绝，并提示：
 
 > cannot publish device profile: it has N calculated metric(s), and calculated metrics are not enabled for this tenant's tier
 
-当上限大于零但小于配置文件中的数量时，提示会说明该套餐等级每个配置文件允许的数量。任何套餐等级最多只能授予 32 个。如果你需要计算指标，请让运维人员提高上限。
+降低该数量只影响之后的发布；已发布的版本会继续计算。
+
+当上限大于零但小于配置文件中的数量时，提示会说明该套餐等级每个配置文件允许的数量。任何套餐等级最多只能授予 32 个。如果你需要更多，请让运维人员提高上限。每个计算指标都会为其适用的每次上报多存储一项测量值，参见[事件存储容量规划](../deployment/tuning-an-instance.md#event-store-sizing)。

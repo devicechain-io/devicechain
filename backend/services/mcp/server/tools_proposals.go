@@ -7,16 +7,19 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
+	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	coreauth "github.com/devicechain-io/dc-microservice/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// alarmTokenPattern bounds what an agent may put in a target. A refused proposal is stored with
-// its targets even when no such alarm exists, so a free-form string here would come back to the
+// targetTokenPattern bounds what an agent may put in a target. A refused proposal is stored with
+// its targets even when no such alarm or device exists, so a free-form string here would come back to the
 // model, unmarked, as an identifier.
-var alarmTokenPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+var targetTokenPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 
 const proposalNotice = "Preview. A person must approve in the console Approvals inbox; NOTHING happens until a person approves it in the console. An agent can never approve."
 
@@ -32,6 +35,8 @@ type ProposeAlarmActionInput struct {
 	RequestID   string   `json:"requestId" jsonschema:"caller supplied idempotency key; 1 to 128 printable characters; never changed"`
 	Rationale   *string  `json:"rationale,omitempty"`
 	DryRun      *bool    `json:"dryRun,omitempty"`
+	// ExpectedDigest is the digest of the dry run this submits.
+	ExpectedDigest *string `json:"expectedDigest,omitempty"`
 }
 type AlarmProposalPreview struct {
 	AlarmToken         string `json:"alarmToken" prov:"id"`
@@ -45,6 +50,8 @@ type ProposalUntrusted struct {
 	DeviceToken  *Marked   `json:"deviceToken,omitempty" prov:"device-reported"`
 	Rationale    *Marked   `json:"rationale,omitempty" prov:"agent"`
 	Note         *Marked   `json:"note,omitempty" prov:"operator"`
+	Name         *Marked   `json:"name,omitempty" prov:"agent"`
+	Change       *Marked   `json:"change,omitempty" prov:"agent"`
 	OtherTargets []*Marked `json:"otherTargets,omitempty" prov:"device-reported"`
 }
 type ProposalApproval struct {
@@ -52,48 +59,57 @@ type ProposalApproval struct {
 	ApprovedAt string `json:"approvedAt" prov:"platform"`
 }
 type Proposal struct {
-	Owner             *ProposalOwner     `json:"owner,omitempty"`
-	DeviceToken       string             `json:"deviceToken,omitempty" prov:"id"`
-	CommandCutoff     *string            `json:"commandCutoff,omitempty" prov:"platform"`
-	ResultRef         *string            `json:"resultRef,omitempty" prov:"id"`
-	Token             string             `json:"token" prov:"id"`
-	Kind              string             `json:"kind" prov:"platform"`
-	State             string             `json:"state" prov:"platform"`
-	Targets           []string           `json:"targets" prov:"id"`
-	TargetsNote       string             `json:"targetsNote,omitempty" prov:"platform"`
-	Digest            string             `json:"digest" prov:"platform"`
-	Impact            string             `json:"impact" prov:"platform"`
-	TargetCount       int                `json:"targetCount"`
-	ProposerPrincipal string             `json:"proposerPrincipal" prov:"id"`
-	ProposerClient    string             `json:"proposerClient" prov:"id"`
-	ClientAttested    bool               `json:"clientAttested"`
-	PolicyVersion     int                `json:"policyVersion"`
-	RequiredApprovals int                `json:"requiredApprovals"`
-	Approvals         []ProposalApproval `json:"approvals"`
-	Reasons           []string           `json:"reasons" prov:"platform"`
-	CreatedAt         string             `json:"createdAt" prov:"platform"`
-	ExpiresAt         string             `json:"expiresAt" prov:"platform"`
-	DecidedAt         *string            `json:"decidedAt,omitempty" prov:"platform"`
-	DecidedBy         *string            `json:"decidedBy,omitempty" prov:"id"`
-	Untrusted         *ProposalUntrusted `json:"untrusted,omitempty"`
+	Owner             *ProposalOwner      `json:"owner,omitempty"`
+	DeviceToken       string              `json:"deviceToken,omitempty" prov:"id"`
+	CommandCutoff     *string             `json:"commandCutoff,omitempty" prov:"platform"`
+	ResultRef         *string             `json:"resultRef,omitempty" prov:"id"`
+	Token             string              `json:"token" prov:"id"`
+	Kind              string              `json:"kind" prov:"platform"`
+	State             string              `json:"state" prov:"platform"`
+	Targets           []string            `json:"targets" prov:"id"`
+	TargetsNote       string              `json:"targetsNote,omitempty" prov:"platform"`
+	Digest            string              `json:"digest" prov:"platform"`
+	Impact            string              `json:"impact" prov:"platform"`
+	TargetCount       int                 `json:"targetCount"`
+	ProposerPrincipal string              `json:"proposerPrincipal" prov:"id"`
+	ProposerClient    string              `json:"proposerClient" prov:"id"`
+	ClientAttested    bool                `json:"clientAttested"`
+	PolicyVersion     int                 `json:"policyVersion"`
+	RequiredApprovals int                 `json:"requiredApprovals"`
+	Approvals         []ProposalApproval  `json:"approvals"`
+	Reasons           []string            `json:"reasons" prov:"platform"`
+	CreatedAt         string              `json:"createdAt" prov:"platform"`
+	ExpiresAt         string              `json:"expiresAt" prov:"platform"`
+	DecidedAt         *string             `json:"decidedAt,omitempty" prov:"platform"`
+	DecidedBy         *string             `json:"decidedBy,omitempty" prov:"id"`
+	BulkChange        *ProposedBulkChange `json:"bulkChange,omitempty"`
+	ReviewURL         string              `json:"reviewUrl,omitempty" prov:"platform" jsonschema:"the console page where people decide this proposal"`
+	Untrusted         *ProposalUntrusted  `json:"untrusted,omitempty"`
 }
 type proposalResponse struct {
 	Proposal
-	DeviceToken   string  `json:"deviceToken"`
-	Command       string  `json:"command"`
-	Payload       string  `json:"payload"`
-	CommandCutoff *string `json:"commandCutoff"`
-	ResultRef     *string `json:"resultRef"`
-	Rationale     string  `json:"rationale"`
-	Note          string  `json:"note"`
+	DeviceToken   string              `json:"deviceToken"`
+	Command       string              `json:"command"`
+	Payload       string              `json:"payload"`
+	CommandCutoff *string             `json:"commandCutoff"`
+	ResultRef     *string             `json:"resultRef"`
+	Rationale     string              `json:"rationale"`
+	Note          string              `json:"note"`
+	Bulk          *bulkChangeResponse `json:"bulkChange"`
 }
 
 func (p proposalResponse) output() Proposal {
 	out := p.Proposal
 	out.Untrusted = &ProposalUntrusted{Rationale: mark(SourceAgent, p.Rationale), Note: mark(SourceOperator, p.Note)}
+	out.ResultRef = p.ResultRef
+	if p.Bulk != nil {
+		change := p.Bulk.ProposedBulkChange
+		out.BulkChange = &change
+		out.Untrusted.Name, out.Untrusted.Change = mark(SourceAgent, p.Bulk.Name), mark(SourceAgent, p.Bulk.Change)
+	}
 	out.Targets = make([]string, 0, len(p.Targets))
 	for _, target := range p.Targets {
-		if alarmTokenPattern.MatchString(target) {
+		if targetTokenPattern.MatchString(target) {
 			out.Targets = append(out.Targets, target)
 			continue
 		}
@@ -102,7 +118,7 @@ func (p proposalResponse) output() Proposal {
 		out.Untrusted.OtherTargets = append(out.Untrusted.OtherTargets, &Marked{Value: target, Source: SourceDevice})
 	}
 	if len(out.Untrusted.OtherTargets) > 0 {
-		out.TargetsNote = "some stored targets are not alarm tokens and are shown as untrusted text"
+		out.TargetsNote = "some stored targets are not alarm or device tokens and are shown as untrusted text"
 	}
 	return out
 }
@@ -117,6 +133,7 @@ type ProposalOutcome struct {
 	TargetCount       int                    `json:"targetCount"`
 	Preview           []AlarmProposalPreview `json:"preview"`
 	Proposal          *Proposal              `json:"proposal,omitempty"`
+	Submit            *ProposalSubmit        `json:"submit,omitempty"`
 }
 
 const proposalFields = `token kind state targets digest impact targetCount proposerPrincipal proposerClient clientAttested rationale policyVersion requiredApprovals approvals { principal approvedAt } reasons createdAt expiresAt decidedAt decidedBy note`
@@ -134,6 +151,25 @@ func proposalCaller(req *mcp.CallToolRequest, required []string) (string, error)
 	token, _, err := callerToken(req)
 	return token, err
 }
+
+// checkProposalRequest checks the two fields every proposal carries.
+func checkProposalRequest(requestID string, rationale *string) error {
+	if len(requestID) < 1 || len(requestID) > 128 || !utf8.ValidString(requestID) ||
+		strings.ContainsFunc(requestID, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return invalidProposalInput("requestId must contain 1 to 128 printable characters")
+	}
+	if rationale != nil && (!utf8.ValidString(*rationale) || len(*rationale) > 2048) {
+		return invalidProposalInput("rationale must be valid text of at most 2048 bytes")
+	}
+	return nil
+}
+
+// completeOutcome reports whether an area answered a proposal request in full. A stored proposal
+// must be named.
+func completeOutcome(status, verdict string, stored *proposalResponse) bool {
+	named := stored != nil && stored.Token != ""
+	return status != "" && verdict != "" && (named || status != "PENDING_APPROVAL" && status != "EXISTING")
+}
 func invalidProposalInput(message string) error { return fmt.Errorf("%s", markedErrorText(message)) }
 func (t *Tools) ProposeAlarmAction(ctx context.Context, req *mcp.CallToolRequest, in ProposeAlarmActionInput) (*mcp.CallToolResult, ProposalOutcome, error) {
 	var out ProposalOutcome
@@ -150,26 +186,16 @@ func (t *Tools) ProposeAlarmAction(ctx context.Context, req *mcp.CallToolRequest
 	default:
 		return nil, out, invalidProposalInput("action must be ack or clear")
 	}
-	n := 0
-	for _, r := range in.RequestID {
-		if !unicode.IsPrint(r) {
-			return nil, out, invalidProposalInput("requestId must contain 1 to 128 printable characters")
-		}
-		n++
-	}
-	if n < 1 || n > 128 {
-		return nil, out, invalidProposalInput("requestId must contain 1 to 128 printable characters")
+	if err := checkProposalRequest(in.RequestID, in.Rationale); err != nil {
+		return nil, out, err
 	}
 	if len(in.AlarmTokens) < 1 || len(in.AlarmTokens) > 100 {
 		return nil, out, invalidProposalInput("alarmTokens must contain 1 to 100 tokens")
 	}
 	for _, tok := range in.AlarmTokens {
-		if !alarmTokenPattern.MatchString(tok) {
+		if !targetTokenPattern.MatchString(tok) {
 			return nil, out, invalidProposalInput("alarmTokens must be alarm tokens (letters, digits and . _ : - only, at most 128 characters)")
 		}
-	}
-	if in.Rationale != nil && len(*in.Rationale) > 2048 {
-		return nil, out, invalidProposalInput("rationale must be at most 2048 bytes")
 	}
 	input := map[string]any{"action": action, "alarmTokens": in.AlarmTokens, "requestId": in.RequestID}
 	if in.Rationale != nil {
@@ -177,6 +203,9 @@ func (t *Tools) ProposeAlarmAction(ctx context.Context, req *mcp.CallToolRequest
 	}
 	if in.DryRun != nil {
 		input["dryRun"] = *in.DryRun
+	}
+	if in.ExpectedDigest != nil {
+		input["expectedDigest"] = *in.ExpectedDigest
 	}
 	var resp struct {
 		Outcome *struct {
@@ -186,22 +215,50 @@ func (t *Tools) ProposeAlarmAction(ctx context.Context, req *mcp.CallToolRequest
 	}
 	if err = t.gql.Query(ctx, proposeAlarmActionMutation, token, map[string]any{"input": input}, &resp); err != nil {
 		recordProposalError(ctx, err)
-		return nil, out, err
+		return nil, out, olderProposalService(err)
 	}
-	if resp.Outcome == nil || resp.Outcome.Status == "" || resp.Outcome.Verdict == "" {
-		return nil, out, invalidProposalInput("alarm proposal response is unavailable or incomplete")
-	}
-	if (resp.Outcome.Status == "PENDING_APPROVAL" || resp.Outcome.Status == "EXISTING") &&
-		(resp.Outcome.Stored == nil || resp.Outcome.Stored.Token == "") {
+	if resp.Outcome == nil || !completeOutcome(resp.Outcome.Status, resp.Outcome.Verdict, resp.Outcome.Stored) {
 		return nil, out, invalidProposalInput("alarm proposal response is unavailable or incomplete")
 	}
 	recordProposalDecision(ctx, resp.Outcome.Stored, resp.Outcome.Verdict, resp.Outcome.Reasons)
 	out = resp.Outcome.ProposalOutcome
+	out.Submit = out.submission(in)
 	if resp.Outcome.Stored != nil {
 		p := resp.Outcome.Stored.output()
 		out.Proposal = &p
 	}
 	return provenanceResult(out), out, nil
+}
+
+// proposalLedger is one area's ledger, as the two proposal reads use it.
+type proposalLedger struct {
+	area      string
+	get, list document
+	kinds     []string
+	output    func(proposalResponse) Proposal
+}
+
+// proposalLedgerFor chooses the ledger of area and returns the caller's token for it. Only
+// device-management's is readable with any act scope: the others need their own.
+func proposalLedgerFor(req *mcp.CallToolRequest, area string) (proposalLedger, string, error) {
+	var ledger proposalLedger
+	var scopes []string
+	switch area {
+	case "", "device-management":
+		ledger = proposalLedger{area: "device-management", get: getProposalQuery, list: listMyProposalsQuery,
+			kinds: []string{"ALARM_ACK", "ALARM_CLEAR", "BULK_CHANGE"}, output: proposalResponse.output}
+		if carriesActScope(req.Extra, []string{coreauth.ScopeActBulkChanges}) {
+			ledger.get, ledger.list = getBulkProposalQuery, listMyBulkProposalsQuery
+		}
+	case "command-delivery":
+		scopes = []string{coreauth.ScopeActCommands}
+		ledger = proposalLedger{area: area, get: getCommandProposalQuery, list: listMyCommandProposalsQuery,
+			kinds: []string{"COMMAND_SEND"}, output: proposalResponse.commandOutput}
+	default:
+		return ledger, "", invalidProposalInput("area must be device-management or command-delivery")
+	}
+	token, err := proposalCaller(req, scopes)
+	return ledger, token, err
 }
 
 type GetProposalInput struct {
@@ -211,31 +268,20 @@ type GetProposalInput struct {
 
 func (t *Tools) GetProposal(ctx context.Context, req *mcp.CallToolRequest, in GetProposalInput) (*mcp.CallToolResult, Proposal, error) {
 	var out Proposal
-	command, err := proposalArea(in.Area)
-	if err != nil {
-		return nil, out, err
-	}
-	token, err := proposalReadCaller(req, command)
+	ledger, token, err := proposalLedgerFor(req, in.Area)
 	if err != nil {
 		return nil, out, err
 	}
 	var resp struct {
 		Proposal proposalResponse `json:"agentProposal"`
 	}
-	doc := getProposalQuery
-	if command {
-		doc = getCommandProposalQuery
-	}
-	if err = t.gql.Query(ctx, doc, token, map[string]any{"token": in.Token}, &resp); err != nil {
+	if err = t.gql.Query(ctx, ledger.get, token, map[string]any{"token": in.Token}, &resp); err != nil {
 		return nil, out, err
 	}
 	if resp.Proposal.Token == "" || resp.Proposal.Token != in.Token {
 		return nil, out, invalidProposalInput("proposal response is unavailable or incomplete")
 	}
-	out = resp.Proposal.output()
-	if command {
-		out = resp.Proposal.commandOutput()
-	}
+	out = ledger.output(resp.Proposal)
 	return provenanceResult(out), out, nil
 }
 
@@ -253,11 +299,7 @@ type ListMyProposalsOutput struct {
 
 func (t *Tools) ListMyProposals(ctx context.Context, req *mcp.CallToolRequest, in ListMyProposalsInput) (*mcp.CallToolResult, ListMyProposalsOutput, error) {
 	out := ListMyProposalsOutput{Proposals: []Proposal{}}
-	command, err := proposalArea(in.Area)
-	if err != nil {
-		return nil, out, err
-	}
-	token, err := proposalReadCaller(req, command)
+	ledger, token, err := proposalLedgerFor(req, in.Area)
 	if err != nil {
 		return nil, out, err
 	}
@@ -271,7 +313,7 @@ func (t *Tools) ListMyProposals(ctx context.Context, req *mcp.CallToolRequest, i
 		}
 	}
 	if in.Kind != "" {
-		if command && in.Kind != "COMMAND_SEND" || !command && in.Kind != "ALARM_ACK" && in.Kind != "ALARM_CLEAR" {
+		if !slices.Contains(ledger.kinds, in.Kind) {
 			return nil, out, invalidProposalInput("invalid proposal kind")
 		}
 		criteria["kind"] = in.Kind
@@ -284,11 +326,7 @@ func (t *Tools) ListMyProposals(ctx context.Context, req *mcp.CallToolRequest, i
 			} `json:"pagination"`
 		} `json:"agentProposals"`
 	}
-	doc := listMyProposalsQuery
-	if command {
-		doc = listMyCommandProposalsQuery
-	}
-	if err = t.gql.Query(ctx, doc, token, map[string]any{"criteria": criteria}, &resp); err != nil {
+	if err = t.gql.Query(ctx, ledger.list, token, map[string]any{"criteria": criteria}, &resp); err != nil {
 		return nil, out, err
 	}
 	// Only an explicit array and count distinguish an empty page from a missing answer.
@@ -297,22 +335,19 @@ func (t *Tools) ListMyProposals(ctx context.Context, req *mcp.CallToolRequest, i
 	}
 	out.TotalRecords = *resp.Proposals.Pagination.TotalRecords
 	for _, p := range resp.Proposals.Results {
-		if command {
-			out.Proposals = append(out.Proposals, p.commandOutput())
-		} else {
-			out.Proposals = append(out.Proposals, p.output())
-		}
+		out.Proposals = append(out.Proposals, ledger.output(p))
 	}
 	return provenanceResult(out), out, nil
 }
 
 func proposalInputSchema() map[string]any {
 	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"action", "alarmTokens", "requestId"}, "properties": map[string]any{
-		"action":      map[string]any{"type": "string", "enum": []string{"ack", "clear"}},
-		"alarmTokens": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "items": map[string]any{"type": "string"}},
-		"requestId":   map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Caller supplied idempotency key; forwarded unchanged. Use the same key for retries."},
-		"rationale":   map[string]any{"type": "string", "description": "Optional agent rationale, at most 2048 bytes."},
-		"dryRun":      map[string]any{"type": "boolean"},
+		"action":         map[string]any{"type": "string", "enum": []string{"ack", "clear"}},
+		"alarmTokens":    map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "items": map[string]any{"type": "string"}},
+		"requestId":      map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Caller supplied idempotency key; forwarded unchanged. Use the same key for retries."},
+		"rationale":      map[string]any{"type": "string", "description": "Optional agent rationale, at most 2048 bytes."},
+		"dryRun":         map[string]any{"type": "boolean"},
+		"expectedDigest": map[string]any{"type": "string", "maxLength": 128, "description": "Optional digest of the dry run that was checked. When the change is no longer the same, the call is refused and nothing is stored."},
 	}}
 }
 func proposalListSchema() map[string]any {
@@ -320,6 +355,6 @@ func proposalListSchema() map[string]any {
 		"area":       proposalAreaSchema(),
 		"pageNumber": map[string]any{"type": "integer"}, "pageSize": map[string]any{"type": "integer"},
 		"state": map[string]any{"type": "string", "enum": []string{"PROPOSED", "EXECUTED", "REJECTED", "EXPIRED", "REFUSED", "CANCELLED", "KILLED"}},
-		"kind":  map[string]any{"type": "string", "enum": []string{"ALARM_ACK", "ALARM_CLEAR", "COMMAND_SEND"}},
+		"kind":  map[string]any{"type": "string", "enum": []string{"ALARM_ACK", "ALARM_CLEAR", "BULK_CHANGE", "COMMAND_SEND"}},
 	}}
 }

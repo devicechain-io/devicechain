@@ -18,10 +18,15 @@ const (
 	KindRuleChangeset Kind = "RULE_CHANGESET"
 	KindRolloutCreate Kind = "ROLLOUT_CREATE"
 	KindAnnotation    Kind = "ANNOTATION"
+	// KindBulkChange creates and starts one bulk change over a frozen device list.
+	KindBulkChange Kind = "BULK_CHANGE"
+	// KindIntentPublish creates one intent and publishes it to SHADOW, where it only observes.
+	KindIntentPublish Kind = "INTENT_PUBLISH"
 )
 
 // Kinds is every kind, for exhaustive tests.
-var Kinds = []Kind{KindAlarmAck, KindAlarmClear, KindCommandSend, KindCommandBatch, KindRuleChangeset, KindRolloutCreate, KindAnnotation}
+var Kinds = []Kind{KindAlarmAck, KindAlarmClear, KindCommandSend, KindCommandBatch, KindRuleChangeset, KindRolloutCreate, KindAnnotation,
+	KindBulkChange, KindIntentPublish}
 
 // Verdict is a decision's outcome.
 type Verdict string
@@ -48,6 +53,7 @@ const (
 	ReasonGroupNotAllowed    = "GROUP_NOT_ALLOWED"
 	ReasonOverPerActionCap   = "OVER_PER_ACTION_CAP"
 	ReasonOverRolloutSize    = "OVER_ROLLOUT_GROUP_SIZE"
+	ReasonOverBulkChangeSize = "OVER_BULK_CHANGE_SIZE"
 	ReasonFloorNoAuto        = "FLOOR_NEVER_AUTO"
 	ReasonFloorTwoPerson     = "FLOOR_TWO_PERSON"
 	ReasonPolicyTwoPerson    = "POLICY_TWO_PERSON"
@@ -110,8 +116,12 @@ func refuse(version int, reasons ...string) Decision {
 // every input it does not recognise refuses, and the code floors apply whatever the policy says.
 //
 // The floors (D-14), which no policy can loosen:
-//   - AUTO is never available for a DESTRUCTIVE command, a rule changeset or a rollout;
-//   - a DESTRUCTIVE command, and a rollout over RolloutTwoPersonOver devices, need two approvers;
+//   - AUTO is never available for a DESTRUCTIVE command, a rule changeset, a rollout, a bulk change
+//     or an intent;
+//   - a DESTRUCTIVE command or bulk change, and a rollout or bulk change over RolloutTwoPersonOver
+//     devices, need two approvers;
+//   - a bulk change and an intent are refused unless the policy names them: a policy published
+//     before they existed never said yes to them;
 //   - a two-approver verdict with fewer than two eligible approvers is a refusal, never a quiet
 //     downgrade to one.
 func Decide(st State, req Request) Decision {
@@ -198,6 +208,21 @@ func Decide(st State, req Request) Decision {
 			approvals = 2
 			d.Reasons = append(d.Reasons, ReasonFloorTwoPerson)
 		}
+	case KindBulkChange:
+		b := bulkChanges(t)
+		mode = modeOr(b.Mode, ModeRefuse)
+		if mode != ModeRefuse && b.MaxDevices != nil && req.TargetCount > *b.MaxDevices {
+			return refuse(v, ReasonOverBulkChangeSize)
+		}
+		if req.TargetCount > RolloutTwoPersonOver || impact == ImpactDestructive {
+			approvals = 2
+			d.Reasons = append(d.Reasons, ReasonFloorTwoPerson)
+		} else if req.TargetCount > intOr(b.TwoPersonOverDevices, RolloutTwoPersonOver) {
+			approvals = 2
+			d.Reasons = append(d.Reasons, ReasonPolicyTwoPerson)
+		}
+	case KindIntentPublish:
+		mode = modeOr(intents(t).Mode, ModeRefuse)
 	case KindAnnotation:
 		mode = modeOr(t.Annotate, ModeAuto)
 		auto = mode == ModeAuto

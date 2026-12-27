@@ -8,6 +8,7 @@ package model
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/url"
 	"sync"
 	"sync/atomic"
@@ -86,6 +87,22 @@ func downloadRecoveryFixture(t *testing.T, s issuerStore, tenant string, window 
 	}}
 }
 
+// decide makes a join whose answer a test depends on. The store ends each join two seconds
+// past its window, and a stalled disk can outlast that, so a join that ran out of time is
+// made again: each step it commits stands, and the next one goes on from there.
+func (s issuerStore) decide(t *testing.T, ctx context.Context, p cj.ActivationProof, g int64, reports []issuerIdle, window time.Duration) error {
+	t.Helper()
+	hang, stop := context.WithTimeout(ctx, 30*time.Second)
+	defer stop()
+	for {
+		_, err := s.joinAndRecordIdle(hang, p, g, reports, window)
+		if !errors.Is(err, context.DeadlineExceeded) || hang.Err() != nil {
+			return err
+		}
+		t.Logf("joining again: %v", err)
+	}
+}
+
 func TestClaimsV20OTADeadDownloadPostgres(t *testing.T) {
 	e, api, s := assignmentIssuerPG(t)
 	ctx, p := e.ctx(), issuerProof(e.tenant)
@@ -154,7 +171,8 @@ func TestClaimsV20OTADeadDownloadPostgres(t *testing.T) {
 	// publish ticket still blocks idle for the retired boot.
 	expired := reports[0].ObservedAt
 	reports[0].ValidUntil = &expired
-	require.ErrorIs(t, shortCall(), errUpdateDeferred)
+	// shortCall only has to fail while the window runs. These two calls have to decide.
+	require.ErrorIs(t, s.decide(t, ctx, p, g, reports, window), errUpdateDeferred)
 	rows := tickets()
 	require.Len(t, rows, 1)
 	require.Equal(t, work.WorkID, rows[0].WorkID)
@@ -165,7 +183,7 @@ func TestClaimsV20OTADeadDownloadPostgres(t *testing.T) {
 	require.Len(t, tickets(), 1, "the successor's identity alone is not completion evidence")
 	require.NoError(t, s.finish(ctx, work), "the exact definitively completed ticket can still settle")
 	reports[0] = s.report(t, ctx, p, g, replacement)
-	require.NoError(t, shortCall())
+	require.NoError(t, s.decide(t, ctx, p, g, reports, window))
 	var f issuerFence
 	require.NoError(t, db.Where("tenant_id = ?", p.TenantId).Take(&f).Error)
 	require.Equal(t, cj.OwnerQuiesced, f.State)
@@ -188,7 +206,7 @@ func TestClaimsV20OTADeadDownloadKeepsOtherWorkPostgres(t *testing.T) {
 	g, err := s.close(ctx, p, []issuerBoot{firstIssuer})
 	require.NoError(t, err)
 	reports := []issuerIdle{s.report(t, ctx, p, g, firstIssuer)}
-	_, err = s.joinAndRecordIdle(ctx, p, g, reports, 25*time.Millisecond)
+	err = s.decide(t, ctx, p, g, reports, 25*time.Millisecond)
 	require.ErrorIs(t, err, errUpdateDeferred, "uncertain non-download work still blocks quiescence")
 	var rows []issuerWork
 	require.NoError(t, s.db.DB(ctx).Where("tenant_id = ?", p.TenantId).Find(&rows).Error)
@@ -265,7 +283,7 @@ func TestClaimsV20OTARestoredDownloadBeforeCurrentEpochPostgres(t *testing.T) {
 	require.NoError(t, db.Find(&rows).Error)
 	require.Equal(t, []issuerWork{old}, rows, "an earlier epoch alone cannot pay for the download window")
 
-	_, err = s.joinAndRecordIdle(ctx, p, g, reports, window)
+	err = s.decide(t, ctx, p, g, reports, window)
 	require.NoError(t, err, "the fence must drain the same download tickets that it counts")
 	require.NoError(t, db.Find(&rows).Error)
 	require.Empty(t, rows)

@@ -37,6 +37,7 @@ var purgeCoverageUserManagement = purgeCoverageArea{
 		"user-management.iam_mfa_source_failures":                indirectTable,
 		"user-management.iam_oauth_clients":                      indirectTable,
 		"user-management.iam_partition_config":                   indirectTable,
+		"user-management.iam_report_permissions":                 representedTenantPredicate,
 		"user-management.iam_roles":                              separateDrillAssertion,
 		"user-management.iam_service_account_roles":              indirectTable,
 		"user-management.iam_service_account_secrets":            indirectTable,

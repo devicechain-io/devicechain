@@ -24,7 +24,7 @@ type Frame struct {
 	YawDegrees      float64
 }
 
-// Local is a point in a Frame, in metres.
+// Local is a point in a Frame, in metres. Z is the height above the frame's origin.
 type Local struct{ X, Y, Z float64 }
 
 // Validate refuses a frame whose origin or turn is not a usable number.

@@ -504,3 +504,33 @@ func TestCommandSoftDeletedAdmissionIsAlreadyAdmitted(t *testing.T) {
 	require.NoError(t, r.api.RDB.DB(r.ctx).Unscoped().Model(&Command{}).Count(&all).Error)
 	require.EqualValues(t, 1, all)
 }
+
+// A dry run without a cutoff answers a digest that its own fixed cutoff reproduces later, and a
+// device replaced in between is a different proposal: refused, with nothing stored.
+func TestExpectedDigestBindsTheCommandToTheDryRun(t *testing.T) {
+	r := newCommandRig(t)
+	now := time.Now().UTC().Truncate(time.Second).Add(123456789) // a cutoff is sent in whole seconds
+	r.api.proposalNow = func() time.Time { return now }
+	values := `{"b": 1, "a": "x"}`
+	dry := commandReq("dry")
+	dry.Payload, dry.DryRun = &values, true
+	shown := r.propose(t, dry)
+
+	now = now.Add(10 * time.Minute)
+	cutoff, checked := shown.Preview.Cutoff.UTC().Format(time.RFC3339), string(shown.Preview.Payload)
+	submit := commandReq("offered")
+	submit.Payload, submit.ExpiresAt, submit.ExpectedDigest = &checked, &cutoff, &shown.Digest
+
+	r.targets.target.Incarnation = 43
+	_, err := r.api.ProposeCommand(r.ctx, rigAgent, submit)
+	require.True(t, actiongate.IsCode(err, actiongate.ReasonDependencyChanged), "%v", err)
+	var rows int64
+	require.NoError(t, r.api.RDB.DB(r.ctx).Model(&AgentProposal{}).Count(&rows).Error)
+	require.Zero(t, rows)
+
+	r.targets.target.Incarnation = 42
+	first := r.propose(t, submit)
+	require.Equal(t, ProposalStatusPending, first.Status)
+	require.Equal(t, shown.Digest, first.Digest)
+	require.Equal(t, ProposalStatusExisting, r.propose(t, submit).Status)
+}

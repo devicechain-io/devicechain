@@ -8,8 +8,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ledger/waves"
 	"github.com/devicechain-io/dc-microservice/ota"
 	"gorm.io/gorm"
@@ -22,6 +24,61 @@ type RolloutCohort struct {
 	DeviceTokens    []string
 	Percentage      int32
 	ManualPromotion bool
+	// GroupToken selects the devices of a group. It is replaced by DeviceTokens at creation.
+	GroupToken *string `json:"-"`
+}
+
+// resolveCanaries replaces each cohort's group by the devices of its published version, so the
+// canaries that go first are the ones the group had when the rollout was created. A device outside
+// the rollout's own group would only be refused at the start, when the draft can no longer be
+// changed, so it is refused here.
+func (api *Api) resolveCanaries(ctx context.Context, req *RolloutCreateRequest) error {
+	var fleet map[string]bool
+	cohorts := slices.Clone(req.Cohorts)
+	members := func(group string) ([]string, error) {
+		if err := core.ValidateToken(group); err != nil {
+			return nil, refuse(CodeInvalidRollout, "groupToken: %v", err)
+		}
+		if api.Groups == nil {
+			return nil, refuse(CodeRolloutGroupUnavailable, "groups cannot be resolved: device-management is not configured")
+		}
+		devices, _, err := api.resolveRolloutGroup(ctx, group, nil)
+		if err == nil && len(devices) == 0 {
+			return nil, refuse(CodeInvalidRollout, "group %q has no devices", group)
+		}
+		return devices, err
+	}
+	for i := range cohorts {
+		c := &cohorts[i]
+		if c.GroupToken == nil {
+			continue
+		}
+		if len(cohorts) > waves.MaxCohorts || len(c.DeviceTokens) != 0 || c.Percentage != 0 {
+			return refuse(CodeInvalidRollout, "cohort %q: give a group, devices or a percentage, in at most %d cohorts", c.Name, waves.MaxCohorts)
+		}
+		if fleet == nil {
+			all, err := members(req.GroupToken)
+			if err != nil {
+				return err
+			}
+			fleet = make(map[string]bool, len(all))
+			for _, d := range all {
+				fleet[d] = true
+			}
+		}
+		devices, err := members(*c.GroupToken)
+		if err != nil {
+			return err
+		}
+		for _, d := range devices {
+			if !fleet[d] {
+				return refuse(CodeInvalidRollout, "device %q of group %q is not in the rollout's group %q", d, *c.GroupToken, req.GroupToken)
+			}
+		}
+		c.DeviceTokens, c.GroupToken = devices, nil
+	}
+	req.Cohorts = cohorts
+	return nil
 }
 
 // RolloutFailureRate counts UPDATED, FAILED, TIMED_OUT and UNKNOWN attempts whose
@@ -142,7 +199,7 @@ func (api *Api) PromoteRollout(ctx context.Context, token string, expected int, 
 			return nil, refuse(CodeRolloutStateConflict, "failed or unknown cohort outcomes require overrideFailure")
 		}
 		advanced = r.ID
-		return map[string]any{"current_cohort": expected + 1, "state": RolloutRunning, "pause_reason": ""}, nil
+		return map[string]any{"current_cohort": r.storedCohort(expected + 1), "state": RolloutRunning, "pause_reason": ""}, nil
 	})
 	if err != nil {
 		return nil, err
@@ -206,13 +263,4 @@ func (api *Api) rateHalt(tx *gorm.DB, r *UpdateRollout) (bool, error) {
 		Updates(map[string]any{"halt_sequence": r.HaltSequence + 1, "halt_failures": failures, "halt_samples": samples,
 			"halt_failure_evidence": safetyJSON(evidence)}).Error
 	return err == nil, err
-}
-
-// requireRolloutSafety fails closed during mixed-version upgrades. This setting
-// comes only from the mounted instance configuration, never a request or tenant.
-func (api *Api) requireRolloutSafety(needed bool) error {
-	if needed && !api.RolloutSafety {
-		return refuse(CodeRolloutSafetyDisabled, "cohorts and failureRate require infrastructure.updateManagement.rolloutSafety; enable only after all update-management replicas have upgraded")
-	}
-	return nil
 }

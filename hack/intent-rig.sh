@@ -1296,7 +1296,7 @@ cmd_up() {
     say "installing the cluster prerequisites (operator image $tag built from this tree)"
     "$dcctl" install local --yes --cluster "$cluster" --no-monitoring "${image_args[@]}" --version "$tag" 2>&1 | redact
     say "bootstrapping $instance on the DEFAULT profile (automation is NOT in it: S1 enables it)"
-    "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host "$host" "${image_args[@]}" --version "$tag" 2>&1 | redact
+    "$dcctl" bootstrap local "$instance" --yes --no-escrow --values "$(winpath "$repo_root/hack/lib/rig-small-node-values.yaml")" --cluster "$cluster" --host "$host" "${image_args[@]}" --version "$tag" 2>&1 | redact
   fi
   rm -rf "${marks:?}"
   setup_tenants

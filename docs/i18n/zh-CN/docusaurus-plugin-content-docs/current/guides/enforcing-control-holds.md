@@ -41,14 +41,14 @@ title: 强制执行控制保持
 
 ## 1. 开启写入者普查 {#census}
 
-只有在知道哪些进程可以写入该租户时，强制执行才是安全的。普查让 user-management 可以查看实例的 Pod。把以下内容加入值文件，并使用 `dcctl upgrade <provider> <instance> --values <file>` 应用，不要带 `--skip-infrastructure`：
+只有在知道哪些进程可以写入该租户时，强制执行才是安全的。普查让 user-management 可以查看实例的 Pod。[更换设备](../user-guide/devices.md)也需要普查，并且对开启之前创建的租户同样有效。把以下内容加入值文件，并使用 `dcctl upgrade <provider> <instance> --values <file>` 应用，不要带 `--skip-infrastructure`：
 
 ```yaml
 claimReadinessCensus:
   enabled: true
 ```
 
-`dcctl` 会先检查 Kubernetes 版本，并自行提供镜像列表。请等 user-management、device-management 和 command-delivery 全部滚动完成，然后再创建租户。
+`dcctl` 会先检查 Kubernetes 版本，并自行提供镜像列表。请等 user-management、device-management 和 command-delivery 全部滚动完成。如需强制执行，请在此之后创建租户。
 
 如果普查已开启但尚未就绪，创建租户会被拒绝。请排除原因，然后使用相同的 ID 重新创建。
 
