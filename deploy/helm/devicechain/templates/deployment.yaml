@@ -482,6 +482,10 @@ spec:
             {{- if eq $area "event-sources" }}
             - name: EVENT_SOURCES_INGEST_METERING
               value: {{ (($root.Values.eventSources).ingestMetering) | default "legacy" | quote }}
+            {{- if (($root.Values.eventSources).deviceHttps).secretName }}
+            - name: EVENT_SOURCES_DEVICE_HTTPS_DIR
+              value: /etc/dc-device-https
+            {{- end }}
             {{- end }}
             {{- /* user-management's superuser SEED password, from the instance's own
             Secret (devicechain.superuserSecret) — never from a config document, and
@@ -719,6 +723,11 @@ spec:
               containerPort: {{ include "devicechain.ownerRPCPort" $root }}
               protocol: TCP
             {{- end }}
+            {{- if and (eq $area "event-sources") (($root.Values.eventSources).deviceHttps).secretName }}
+            - name: device-https
+              containerPort: 8443 # deviceHTTPSPort
+              protocol: TCP
+            {{- end }}
             {{- if eq $area "user-management" }}
             {{- if $issuer }}
             - name: owner-tls
@@ -806,6 +815,11 @@ spec:
             - name: microservice-config
               mountPath: /etc/dct-config
               readOnly: true
+            {{- if and (eq $area "event-sources") (($root.Values.eventSources).deviceHttps).secretName }}
+            - name: device-https
+              mountPath: /etc/dc-device-https
+              readOnly: true
+            {{- end }}
             {{- if $mountBlob }}
             - name: blob-store
               mountPath: {{ $blobPath | quote }}
@@ -830,6 +844,11 @@ spec:
           terminationMessagePolicy: File
           {{- end }}
       volumes:
+        {{- if and (eq $area "event-sources") (($root.Values.eventSources).deviceHttps).secretName }}
+        - name: device-https
+          secret:
+            secretName: {{ $root.Values.eventSources.deviceHttps.secretName }}
+        {{- end }}
         {{- if and $owner (eq $area "command-delivery") }}
         - name: publisher-key
           emptyDir:

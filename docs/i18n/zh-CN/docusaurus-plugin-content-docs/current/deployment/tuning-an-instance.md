@@ -101,6 +101,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 | `instance.config.infrastructure.tokenAudience.enforcement`、`.unscopedClientCredentials`、`.externalResources` | 令牌受众始终强制执行。enforcement 应未设置或为 `enforce`；`v1.4` 拒绝 `observe`。`externalResources` 列出平台外的资源服务器，另外两个键由 chart 派生和控制。 |
 | `instance.config.infrastructure.mcp.commandProposals` | 固定设置，默认关闭。启用代理命令提案（Preview）。请在版本滚动部署全部完成后，通过单独的一次升级启用：较早版本的 Pod 会拒绝此配置键。关闭时，command-delivery 拒绝命令提案和批准；拒绝提案、读取、过期清理及代理终止路径仍正常工作，且 MCP 仅在此设置开启时提供 `propose_command`。 |
 | `eventSources.ingestMetering` | 可选的带延迟补偿额度的摄取计量；参见 [Ingest metering](#ingest-metering)。默认值为 `legacy` |
+| `eventSources.deviceHttps` | 供[带客户端证书的设备](../guides/device-x509.md#https)使用的 HTTPS 地址（预览）：开启它的 TLS Secret，以及其负载均衡器的注解和允许的来源范围。默认关闭 |
 | `brokerAdmin.allowCeilingShrink` | 允许一次升级把某个流的上限降到其现有内容以下。仅在该次升级时设置，之后移除 |
 
 `functionalAreas.event-management.replicas` 虽然属于可调优区域，但它本身不可调：它由 `--ha` 设置，事件存储的连接预留量正是按它来确定的。
