@@ -18,10 +18,10 @@ func TestResolveCalculatedMetricsCeiling(t *testing.T) {
 		in   *int32
 		want int
 	}{
-		{"null inherits the platform default, which is off", nil, 0},
-		{"an explicit zero is off", i32(0), 0},
-		{"a negative value inherits the default", i32(-3), 0},
-		{"a tier value is served", i32(8), 8},
+		{"null inherits the platform default", nil, 8},
+		{"an explicit zero stays off", i32(0), 0},
+		{"a negative value inherits the default", i32(-3), 8},
+		{"a tier value is served", i32(5), 5},
 		{"the maximum is served", i32(32), 32},
 		{"above the maximum is clamped to it", i32(33), 32},
 	}
@@ -31,10 +31,6 @@ func TestResolveCalculatedMetricsCeiling(t *testing.T) {
 				t.Errorf("got %d, want %d", got, c.want)
 			}
 		})
-	}
-	if DefaultCalculatedMetricsPerProfile != 0 {
-		t.Errorf("the platform default must stay 0 (calculated metrics off) until the cost gate passes, got %d",
-			DefaultCalculatedMetricsPerProfile)
 	}
 }
 

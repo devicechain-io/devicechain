@@ -24,6 +24,7 @@ import (
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	dctest "github.com/devicechain-io/dc-microservice/test"
+	"github.com/devicechain-io/dc-microservice/test/writeradmission"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -41,6 +42,17 @@ func (p *routeTestPublisher) PublishDesiredConfiguration(_ context.Context, toke
 	}
 	p.sent <- token
 	return DesiredSentAndFlushed
+}
+
+// closeJournalAtCleanup stops a journal with its test. An open one prunes its table every minute, on
+// a connection of its own, for the rest of the binary: enough to refuse a later writer floor raise.
+func closeJournalAtCleanup(t *testing.T, j *controljournal.Journal) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = j.Close(ctx)
+	})
 }
 
 func routeExclusionPG(t *testing.T) (*Api, context.Context, string, *gorm.DB, *routeTestPublisher) {
@@ -300,6 +312,7 @@ func TestClaimsV20DMRouteExclusionPostgres(t *testing.T) {
 
 	// The served readiness passes the same binding.
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
+	closeJournalAtCleanup(t, api.ControlJournal)
 	served, err := api.ControlReadiness(ctx, tenant)
 	require.NoError(t, err)
 	excluded := map[string]bool{}
@@ -1684,6 +1697,7 @@ func TestClaimsV20DMRouteSettleAgreesWithReadinessPostgres(t *testing.T) {
 func TestReleaseCheckReadsTheDeviceClosuresPostgres(t *testing.T) {
 	api, ctx, tenant, sys, _ := routeExclusionPG(t)
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
+	closeJournalAtCleanup(t, api.ControlJournal)
 	open := func(want string) {
 		t.Helper()
 		err := api.CheckRelease(ctx)
@@ -1757,7 +1771,9 @@ func TestClaimsV20DMRouteComponentsPostgres(t *testing.T) {
 	require.NoError(t, tx.Exec(`INSERT INTO "device-management".control_writer_generations (role_name, principal, protocol)
  SELECT rolname, oid, ? FROM pg_roles WHERE rolname = session_user`, controljournal.WriterProtocol).Error)
 	require.NoError(t, tx.Exec(`LOCK TABLE "device-management".control_writer_admission IN ACCESS EXCLUSIVE MODE`).Error)
-	require.NoError(t, tx.Exec(`UPDATE "device-management".control_writer_admission SET minimum_protocol = 2 WHERE singleton`).Error)
+	writeradmission.Raise(t, tx, func(sp *gorm.DB) error {
+		return sp.Exec(`UPDATE "device-management".control_writer_admission SET minimum_protocol = 2 WHERE singleton`).Error
+	})
 	require.Empty(t, parts(tx, tenant), "a floor below this protocol")
 	require.NoError(t, tx.Exec(`UPDATE "device-management".control_writer_admission SET minimum_protocol = ? WHERE singleton`, controljournal.WriterProtocol).Error)
 	var admission int64

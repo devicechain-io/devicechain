@@ -5,11 +5,13 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ArrowRight, ChevronRight, Globe, LockKeyhole, Moon, Network, Sun } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
-  Link, Outlet, useLocation, useNavigate, useNavigation, useParams, type RouteObject,
+  Link, Outlet, useLocation, useMatches, useNavigate, useNavigation, useParams, type RouteObject,
 } from 'react-router-dom';
 import { locales, setLocale } from './i18n/config';
 import { browserSession, type ProviderSession, segment } from './provider';
 import { inventoryRoutes } from './inventory';
+import { usageRoutes } from './usage';
+import type { AdoptionPlan, Instance } from './contract.generated';
 import { Button } from './components/ui/button';
 import { HiddenField, TextField } from './components/ui/fields';
 import { Select } from './components/ui/select';
@@ -21,6 +23,7 @@ export function routes(session: ProviderSession): RouteObject[] {
     children: signedIn ? [
       { index: true, element: <ProjectPicker /> },
       ...inventoryRoutes(session),
+      ...usageRoutes(session),
       { path: '*', element: <ProjectPicker /> },
     ] : [{ path: '*', element: <SignedOut external={session.external} error={session.error} issuerError={session.issuerError} /> }],
   }];
@@ -53,7 +56,11 @@ const noSubscription = () => () => {};
 function Shell({ session }: { session: ProviderSession }) {
   const { t } = useTranslation();
   const { project, id } = useParams();
+  const loaded = useMatches().at(-1)?.loaderData as { instance?: Instance; plan?: AdoptionPlan } | undefined;
+  const name = (loaded?.instance ?? loaded?.plan)?.binding.instanceName || id;
   const navigation = useNavigation();
+  const home = `/projects/${encodeURIComponent(project ?? '')}/`;
+  const usage = useLocation().pathname.startsWith(home + 'usage');
   const expiryError: ProviderSession['error'] = 'unauthorized';
   const error = useSyncExternalStore(session.subscribe ?? noSubscription, () => session.error);
   const [expired, setExpired] = useState(false);
@@ -107,14 +114,17 @@ function Shell({ session }: { session: ProviderSession }) {
       <main className="app-gradient flex-1">
         <div className="mx-auto max-w-6xl space-y-6 px-5 py-8">
           {project && !expired && !error && (session.binding || session.identityToken()) && (
-            <nav className="flex flex-wrap items-center gap-2 text-sm wrap-anywhere">
-              <Link className="link" to="/">{t('projects')}</Link>
-              <ChevronRight size={14} />
-              <Link className="link" to={`/projects/${encodeURIComponent(project)}/instances`}>{project}</Link>
-              <ChevronRight size={14} />
-              {t('instances')}
-              {id && <><ChevronRight size={14} />{id}</>}
-            </nav>
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <nav className="flex flex-wrap items-center gap-2 wrap-anywhere">
+                <Link className="link" to="/">{t('projects')}</Link>
+                <ChevronRight size={14} />
+                <Link className="link" to={home + 'instances'}>{project}</Link>
+                <ChevronRight size={14} />
+                {t(usage ? 'usage.title' : 'instances')}
+                {id && <><ChevronRight size={14} />{name}</>}
+              </nav>
+              <Link className="link ml-auto" to={home + (usage ? 'instances' : 'usage')}>{t(usage ? 'usage.toInstances' : 'usage.open')}</Link>
+            </div>
           )}
           {expired || error === 'unauthorized' ? <SignedOut external={session.external} error={expiryError} /> :
             error === 'unavailable' ? (

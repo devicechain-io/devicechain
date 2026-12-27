@@ -82,12 +82,18 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"anchor from a CA the tool mints and signs for; that belongs with the rig's simulator, which gains " +
 			"CRL and intermediate minting for exactly this (the x509 rig's revocation steps). The upload itself " +
 			"is proved end to end by device-management's own wire, REST and Postgres tests.",
+		"device-management.device_revocation_list_sources": "the addresses revocation lists are fetched from, " +
+			"written by setDeviceRevocationListSource only after a list fetched from the address was accepted. " +
+			"Empty for the same reason as device_revocation_lists: no list can be signed for the drill's keyless anchor.",
 		"device-management.device_revocation_issuers": "one row per issuer a list was ever stored for, carrying " +
 			"its CRL-number high-water mark. Written with the first list upload, so it is empty for the same " +
 			"reason as device_revocation_lists: the drill cannot sign a list for its keyless anchor.",
 		"device-management.device_credential_chain_links": "the path a certificate credential was created " +
 			"through, written alongside the credential. The drill's seed pins no X.509 credential (it registers " +
 			"no CA), so there is no credential to hang a link off.",
+		"device-management.edge_agents": "what an edge agent last reported about itself. The only writer is the consumer of the " +
+			"device-reports channel, which needs a device session this drill does not open; no GraphQL mutation reaches " +
+			"the table. Its tenant column is proved by the purge coverage gate and its reads by the edgeAgents query.",
 		"device-management.device_configuration_states": "the configuration state a device last REPORTED or synced. " +
 			"The only writer is device-management's consumer of the device-reports channel, which acts on " +
 			"messages published by a device under its own broker grant; no GraphQL mutation reaches the " +
@@ -202,8 +208,8 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"actuation is off by default and the seed neither executes an agent proposal nor kills one, so no " +
 			"row is expected; an absent row means \"never killed\".",
 		"device-management.device_replacements": "The sweep tenant seeds against the build under test, which refuses replaceDevice without " +
-			"a confirmation, and the probe sends none (the device-replacement row is Withheld). The upgrade drill still " +
-			"writes one against the baseline and reads it back. Remove this entry with the Withheld.",
+			"a confirmation, and the probe sends none (the device-replacement row is Withheld). The upgrade drill " +
+			"writes one only against a baseline older than v2.0, which does not refuse it. Remove this entry with the Withheld.",
 		"device-management.unit_replacements":             "Only a qualified replacement can prepare a unit transition. The baseline journal is historical and cannot establish owner acknowledgements. The purge drill covers the outbox.",
 		"device-management.control_budget_scopes":         "Bulk line reservations are dormant. Only isolated fixtures supply an interlock policy.",
 		"device-management.control_writer_admission":      "the instance-wide writer floor singleton, with an enforced NULL tenant marker. The purge drill checks that it survives.",
@@ -236,6 +242,10 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"instance sentinel. Nothing in device-management writes a tenant-scoped secret, so no tenant " +
 			"can own a row here. The table carries tenant_id only because it is core's shared " +
 			"secret-store table.",
+		"device-management.solution_receipts": "one row per solution setup, written only by stageSolutionDevices " +
+			"with the profile and device type it creates. The seed creates its profiles and types through their own " +
+			"mutations and sets up no solution. The model tests prove the write, the replay and the rollback, and " +
+			"the purge coverage gate proves the table's tenant column.",
 		"device-management.tenant_usage_inventory": "one row per tenant per SEALED UTC day: the registry " +
 			"balance at day-end, written only by sealUsageInventory " +
 			"(backend/services/device-management/internal/usageinventory/usage_inventory.go), and only by a " +

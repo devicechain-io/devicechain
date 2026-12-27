@@ -72,6 +72,9 @@
   .app-gradient {
     background-image: radial-gradient(900px 600px at 50% -10%, hsl(var(--primary) / .09), transparent 65%);
   }
+  .usage-gap {
+    background-image: repeating-linear-gradient(135deg, hsl(var(--muted-foreground) / .35) 0 1px, transparent 1px 5px);
+  }
   .grid-art {
     background-image: radial-gradient(hsl(var(--primary) / .32) 1px, transparent 1px);
     background-size: 16px 16px;

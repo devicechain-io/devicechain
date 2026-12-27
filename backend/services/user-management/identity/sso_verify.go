@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/devicechain-io/dc-microservice/emailaddr"
 	"github.com/devicechain-io/dc-user-management/iam"
 )
 
@@ -45,7 +46,7 @@ const maxIdpResponseBytes = 512 << 10
 // ssoClaims is what a verified ID token vouches for.
 type ssoClaims struct {
 	Subject string
-	// Email is canonical (iam.CanonicalEmail) and Domain is its normalised domain.
+	// Email is canonical (emailaddr.Canonical) and Domain is its normalised domain.
 	Email  string
 	Domain string
 	// Verified is whether the PROVIDER vouches that the person controls Email: the
@@ -183,11 +184,11 @@ func bindEmail(conn *iam.IdpConnection, c *ssoClaims) error {
 		name = "email"
 	}
 	raw, _ := c.Raw[name].(string)
-	email, err := iam.CanonicalEmail(raw)
+	email, err := emailaddr.Canonical(raw)
 	if err != nil {
 		return fmt.Errorf("%w: no usable %s claim", errSsoToken, name)
 	}
-	domain, err := NormalizeDomain(iam.EmailDomain(email))
+	domain, err := NormalizeDomain(emailaddr.Domain(email))
 	if err != nil {
 		return fmt.Errorf("%w: the %s claim has no usable domain", errSsoToken, name)
 	}

@@ -27,6 +27,8 @@ type ProposeIntentInput struct {
 	RequestID   string          `json:"requestId"`
 	Rationale   *string         `json:"rationale,omitempty"`
 	DryRun      *bool           `json:"dryRun,omitempty"`
+
+	ExpectedDigest *string `json:"expectedDigest,omitempty"`
 }
 
 type IntentProposalDeclaration struct {
@@ -55,6 +57,7 @@ type IntentProposalOutcome struct {
 	TargetCount       int                    `json:"targetCount"`
 	Preview           *IntentProposalPreview `json:"preview,omitempty"`
 	Proposal          *Proposal              `json:"proposal,omitempty"`
+	Submit            *ProposalSubmit        `json:"submit,omitempty"`
 }
 
 // ProposedIntent is what the platform stored for an intent proposal. Its name, description and
@@ -114,6 +117,9 @@ func (t *Tools) ProposeIntent(ctx context.Context, req *mcp.CallToolRequest, in 
 	if in.DryRun != nil {
 		input["dryRun"] = *in.DryRun
 	}
+	if in.ExpectedDigest != nil {
+		input["expectedDigest"] = *in.ExpectedDigest
+	}
 	var resp struct {
 		Outcome *struct {
 			IntentProposalOutcome
@@ -122,13 +128,14 @@ func (t *Tools) ProposeIntent(ctx context.Context, req *mcp.CallToolRequest, in 
 	}
 	if err = t.queryAutomation(ctx, proposeIntentMutation, token, map[string]any{"input": input}, &resp); err != nil {
 		recordProposalError(ctx, err)
-		return nil, out, err
+		return nil, out, olderProposalService(err)
 	}
 	if resp.Outcome == nil || !completeOutcome(resp.Outcome.Status, resp.Outcome.Verdict, resp.Outcome.Stored) {
 		return nil, out, invalidProposalInput("intent proposal response is unavailable or incomplete")
 	}
 	recordProposalDecision(ctx, resp.Outcome.Stored, resp.Outcome.Verdict, resp.Outcome.Reasons)
 	out = resp.Outcome.IntentProposalOutcome
+	out.Submit = out.submission(in)
 	if resp.Outcome.Stored != nil {
 		p := resp.Outcome.Stored.intentOutput()
 		out.Proposal = &p
@@ -161,8 +168,9 @@ func intentProposalSchema() map[string]any {
 				"maxActuationsPerDevicePerDay": number("Most changes to one device in a day."),
 				"manualDwellSeconds":           map[string]any{"type": "integer", "minimum": 0, "description": "Seconds to leave a device alone after a person changed it."}}),
 		}),
-		"requestId": map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Caller supplied idempotency key; use the same key for retries."},
-		"rationale": map[string]any{"type": "string", "maxLength": 2048, "description": "Why you ask, shown to the approvers as untrusted text."},
-		"dryRun":    map[string]any{"type": "boolean"},
+		"requestId":      map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Caller supplied idempotency key; use the same key for retries."},
+		"rationale":      map[string]any{"type": "string", "maxLength": 2048, "description": "Why you ask, shown to the approvers as untrusted text."},
+		"dryRun":         map[string]any{"type": "boolean"},
+		"expectedDigest": map[string]any{"type": "string", "maxLength": 128, "description": "Optional digest of the dry run that was checked. When the intent or its devices are no longer the same, the call is refused and nothing is stored."},
 	})
 }

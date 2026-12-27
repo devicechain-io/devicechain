@@ -62,6 +62,6 @@ describe('the fleet selector in a widget descriptor', () => {
 
   it('is accepted only by an aggregate widget', () => {
     expect(problems('aggregate')).toEqual([]);
-    expect(problems('measurement').map((p) => p.message).join()).toContain('only an aggregate-channel widget accepts a fleet selector');
+    expect(problems('measurement').map((p) => p.message).join()).toContain('only an aggregate-channel widget, or one whose binding.memberHistory is');
   });
 });

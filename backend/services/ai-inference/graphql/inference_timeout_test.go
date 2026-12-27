@@ -33,7 +33,7 @@ func resolvedSlow() *inference.Resolved {
 // send the author to an operator over a model that was merely slow.
 func TestInferenceTimeoutIsReportedAsTimedOut(t *testing.T) {
 	res := inference.NewResolver(nil, nil, nil, inference.Bounds{Timeout: 20 * time.Millisecond}, nil)
-	_, err := runInference(context.Background(), res, nil, resolvedSlow(), InferenceRequestInput{Prompt: "p"})
+	_, err := runInference(context.Background(), res, nil, resolvedSlow(), InferenceRequestInput{Prompt: "p"}, 0)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, inference.ErrTimedOut)
 	assert.Equal(t, outcomeTimedOut, outcomeFor(err))
@@ -49,7 +49,7 @@ func TestCallerCancellationIsNotATimeout(t *testing.T) {
 	res := inference.NewResolver(nil, nil, nil, inference.Bounds{Timeout: time.Minute}, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	_, err := runInference(ctx, res, nil, resolvedSlow(), InferenceRequestInput{Prompt: "p"})
+	_, err := runInference(ctx, res, nil, resolvedSlow(), InferenceRequestInput{Prompt: "p"}, 0)
 	require.Error(t, err)
 	assert.False(t, errors.Is(err, inference.ErrTimedOut), "caller deadline misread as a provider timeout: %v", err)
 }

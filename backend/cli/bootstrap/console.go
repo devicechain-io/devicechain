@@ -38,6 +38,10 @@ type console struct {
 	err io.Writer // nil: os.Stderr, resolved at write time
 
 	children func() (io.Writer, io.Writer)
+
+	// step, when set, is told each step as it starts: how a runner reports what a run is doing
+	// (see startReporting).
+	step func(string)
 }
 
 // stdConsole is the process's own streams.
@@ -85,9 +89,17 @@ func (c console) stderr() io.Writer {
 func (c console) println(a ...any)               { fmt.Fprintln(c.stdout(), a...) }
 func (c console) printf(format string, a ...any) { fmt.Fprintf(c.stdout(), format, a...) }
 func (c console) print(a ...any)                 { fmt.Fprint(c.stdout(), a...) }
-func (c console) doing(msg string)               { c.print(color.WhiteString("%s... ", msg)) }
-func (c console) done()                          { c.println(color.GreenString("done.")) }
-func (c console) wouldDo(msg string)             { c.println(color.YellowString("[dry-run] would %s", msg)) }
+func (c console) doing(msg string) {
+	c.began(msg)
+	c.print(color.WhiteString("%s... ", msg))
+}
+func (c console) began(msg string) {
+	if c.step != nil {
+		c.step(msg)
+	}
+}
+func (c console) done()              { c.println(color.GreenString("done.")) }
+func (c console) wouldDo(msg string) { c.println(color.YellowString("[dry-run] would %s", msg)) }
 func (c console) fail(what string, err error) error {
 	c.println(color.RedString("failed."))
 	return fmt.Errorf("%s: %w", what, err)
@@ -96,12 +108,13 @@ func (c console) fail(what string, err error) error {
 // runStreamed frames a step whose tool streams its own progress: a heading, the
 // work, then an indented status line.
 func (c console) runStreamed(heading, label string, work func() error) error {
+	c.began(heading)
 	c.println(color.WhiteString("%s:", heading))
 	if err := work(); err != nil {
 		return c.fail(label, err)
 	}
 	c.print("  ")
-	c.doing(label)
+	c.print(color.WhiteString("%s... ", label))
 	c.done()
 	return nil
 }
