@@ -14,11 +14,14 @@
 //     rest (another measurement's, or none known) are not drawn but are LISTED, so nothing is hidden.
 //   - A COMMAND is a dotted neutral line at the time it was sent (queued, when it never was), named
 //     by the command, with its delivery outcome where it has one.
+//   - A NOTE is a dashed line at its moment, or a faint neutral band between two dashed lines for a
+//     time range. It is a person's text, so it is shown as text only (tipText escapes it) and in full
+//     in the list; the tooltip breaks it into short lines and cuts a long one.
 //   - At most MAX_EVENT_MARKERS events are drawn, the newest ones; the rest are COUNTED, never
 //     dropped in silence (the feed prints the count).
 //   - The markers sit on a helper series of their own, so the reading series are untouched.
 
-import type { AlarmRow, CommandRow } from '@devicechain/dashboards';
+import type { AlarmRow, ChartNote, CommandRow } from '@devicechain/dashboards';
 import { levelColor, plainTooltipText, strictCspEnabled, type AlarmLevel } from '@devicechain/widget-sdk';
 import { severityFill, type ChartTheme, type EChartOption } from '@devicechain/widget-sdk/echarts';
 
@@ -33,6 +36,12 @@ const SPAN_ALPHA = 0.05;
 // strip is what reads as the alarm's severity.
 const STRIP_PX = 3;
 const STRIP_ALPHA = 0.85;
+// A note's time range: neutral, so its opacity is not a severity's.
+const NOTE_SPAN_OPACITY = 0.12;
+// How much of a note the plot carries, and how its tooltip is laid out, in characters.
+const NOTE_LABEL_CHARS = 24;
+const TIP_LINE_CHARS = 48;
+const TIP_LINES = 4;
 // Labels are written on the canvas only on a roomy chart with few lines; the tooltip and the list
 // carry the same text everywhere.
 const LABEL_MIN_WIDTH = 480;
@@ -46,12 +55,13 @@ export interface EventRange {
 export interface EventItem {
   id: string;
   kind: EventKind;
-  // The raise time of an alarm; the send time of a command.
+  // The raise time of an alarm; the send time of a command; the start of a note.
   at: number;
-  // An alarm's clear time; null while it is active (and always null for a command).
+  // An alarm's clear time, null while it is active; the end of a note's time range, null for a
+  // moment; always null for a command.
   end: number | null;
   level: AlarmLevel | undefined;
-  // The command's name, or the alarm's key.
+  // The command's name, the alarm's key, or the note's text.
   name: string;
   title: string;
   detail: string;
@@ -152,6 +162,52 @@ export function commandEvents(
   return out;
 }
 
+// The notes that touch the range, as events.
+export function noteEvents(
+  rows: readonly ChartNote[],
+  range: EventRange,
+  words: EventMarkerStrings,
+  fmt: (at: number) => string,
+): EventItem[] {
+  const out: EventItem[] = [];
+  for (const r of rows) {
+    const at = ms(r.startsAt);
+    const end = ms(r.endsAt);
+    if (at === null || at > range.to || (end ?? at) < range.from) continue;
+    out.push({
+      id: `note:${r.id}`,
+      kind: 'note',
+      at,
+      end,
+      level: undefined,
+      name: r.text,
+      title: `${words.note}: ${r.text}`,
+      detail: [
+        end === null ? fmt(at) : `${fmt(at)} – ${fmt(end)}`,
+        ...(r.deviceToken === null ? [] : [r.deviceToken]),
+        ...(r.author === null ? [] : [words.by(r.author)]),
+      ].join(' · '),
+    });
+  }
+  return out;
+}
+
+const cut = (chars: readonly string[], max: number): string =>
+  chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : chars.join('');
+
+// Short lines for a tooltip, which wraps nothing itself: broken at a space where there is one near.
+function tipLines(text: string): string[] {
+  const lines: string[] = [];
+  let rest = [...text];
+  while (rest.length > TIP_LINE_CHARS && lines.length < TIP_LINES - 1) {
+    const space = rest.lastIndexOf(' ', TIP_LINE_CHARS);
+    const at = space > TIP_LINE_CHARS / 2 ? space : TIP_LINE_CHARS;
+    lines.push(rest.slice(0, at).join(''));
+    rest = rest.slice(rest[at] === ' ' ? at + 1 : at);
+  }
+  return [...lines, cut(rest, TIP_LINE_CHARS)];
+}
+
 const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const escapeHtml = (s: string): string => s.replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
 
@@ -161,9 +217,10 @@ const escapeHtml = (s: string): string => s.replace(/[&<>"']/g, (c) => HTML_ESCA
 // text goes in as written, with the rich-text delimiters neutralized. The mode is read when the
 // tooltip is shown, so the safety of each form rests on this function, not on a default elsewhere.
 function tipText(title: string, detail: string): string {
+  const lines = tipLines(title);
   return strictCspEnabled()
-    ? `${plainTooltipText(title)}\n${plainTooltipText(detail)}`
-    : `<b>${escapeHtml(title)}</b><br/>${escapeHtml(detail)}`;
+    ? [...lines, detail].map(plainTooltipText).join('\n')
+    : `<b>${lines.map(escapeHtml).join('<br/>')}</b><br/>${escapeHtml(detail)}`;
 }
 
 export interface MarkerPlan {
@@ -191,6 +248,23 @@ export function planMarkers(items: readonly EventItem[], range: EventRange, them
     if (e.kind === 'command') {
       tips[e.id] = tip;
       lines.push({ name: e.id, xAxis: e.at, lineStyle: { color: neutral, type: 'dotted', width: 2 }, labelText: e.name });
+      continue;
+    }
+    if (e.kind === 'note') {
+      const line = (name: string, xAxis: number, labelText?: string) => {
+        if (xAxis < range.from || xAxis > range.to) return;
+        tips[name] = tip;
+        lines.push({ name, xAxis, lineStyle: { color: theme.foreground, type: 'dashed', width: 2 }, labelText });
+      };
+      line(e.id, e.at, cut([...e.name], NOTE_LABEL_CHARS));
+      if (e.end !== null) {
+        line(`${e.id}:end`, e.end);
+        tips[`${e.id}:span`] = tip;
+        areas.push([
+          { name: `${e.id}:span`, xAxis: Math.max(e.at, range.from), itemStyle: { color: neutral, opacity: NOTE_SPAN_OPACITY } },
+          { xAxis: Math.min(e.end, range.to) },
+        ]);
+      }
       continue;
     }
     const ink = levelColor(theme.severity, e.level) ?? neutral;
@@ -233,7 +307,7 @@ export function planMarkers(items: readonly EventItem[], range: EventRange, them
     const fontSize = base.textStyle?.fontSize ?? 10;
     const lineData = lines.map(({ labelText, ...line }) =>
       labelled && typeof labelText === 'string'
-        ? { ...line, label: { show: true, position: 'insideEndTop', rotate: 90, color: neutral, fontSize, formatter: labelText } }
+        ? { ...line, label: { show: true, position: 'insideEndTop', rotate: 90, color: neutral, fontSize, formatter: () => labelText } }
         : { ...line, label: { show: false } },
     );
     return {

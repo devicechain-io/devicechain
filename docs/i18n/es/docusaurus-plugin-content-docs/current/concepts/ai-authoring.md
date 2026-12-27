@@ -46,7 +46,7 @@ El [**nivel de inquilino (tenant tier)**](./tenant-tiers.md) determina qué mode
 - El servidor **nunca infiere** un valor predeterminado. Una concesión no es un predeterminado, y no existe un indicador de "hacer predeterminado". Si un nivel no empaqueta ningún modelo, el inquilino **no tiene modelo**: sin menú, no hay modelo.
 - Una asignación que apunta **fuera** del menú vigente se resuelve en **NINGUNO**, nunca en una sustitución silenciosa.
 
-Los usuarios **no** eligen un modelo por tarea. La elección de modelo es configuración del operador, establecida una vez por función en la configuración del inquilino, no un parámetro de ninguna solicitud. Hay dos funciones de IA: la **redacción de reglas** y la **redacción de soluciones** (Preview), que rellena la configuración de una solución a partir de una descripción. Un inquilino sin asignación para una función usa la predeterminada de su nivel. El mecanismo se generaliza a futuras funciones sin cambiar el contrato.
+Los usuarios **no** eligen un modelo por tarea. La elección de modelo es configuración del operador, establecida una vez por función en la configuración del inquilino, no un parámetro de ninguna solicitud. Hay dos funciones de IA: la **redacción de reglas** y la **redacción de soluciones** (Preview), que rellena [Configurar una solución](../user-guide/setting-up-a-solution.md#describe) a partir de una descripción. Un inquilino sin asignación para una función usa la predeterminada de su nivel. El mecanismo se generaliza a futuras funciones sin cambiar el contrato.
 
 ## En la consola {#where-it-lives-in-the-console}
 

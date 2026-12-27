@@ -168,7 +168,7 @@ func newShareEnv(t *testing.T) *shareEnv {
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
 	require.NoError(t, db.AutoMigrate(&Dashboard{}, &DashboardVersion{}, &DashboardShare{},
-		&DashboardShareLink{}, &DashboardShareLinkAudit{}, &DashboardShareBudget{}))
+		&DashboardShareLink{}, &DashboardShareLinkAudit{}, &DashboardNote{}, &DashboardShareBudget{}))
 	return shareEnvOn(t, db)
 }
 
@@ -491,6 +491,7 @@ func TestShareLinkIssuingRefusesAFleetTotalAndSaysWhy(t *testing.T) {
 	for name, tc := range map[string]struct{ widget, reason string }{
 		"fleet total":   {`{"id":"total","type":"fleet-total",` + box + `,` + fleet + `,"options":{"stat":"sum"}}`, `widget "total" is a fleet total, which totals what a signed-in viewer may see`},
 		"stat card":     {`{"id":"total","type":"stat-card",` + box + `,"datasource":{"kind":"device","deviceToken":"pump-1","measurements":["fuel"]},"options":{"stat":"sum"}}`, `widget "total" is a "stat-card", which a public link cannot show`},
+		"heat map":      {`{"id":"total","type":"devicechain/fleet-heatmap",` + box + `,` + fleet + `,"options":{"measurement":"fuel"}}`, `widget "total" is a "devicechain/fleet-heatmap", which a public link cannot show`},
 		"carried gauge": {`{"id":"total","type":"gauge",` + box + `,` + fleet + `}`, `widget "total" totals a group of devices, which a public link cannot show`},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -731,7 +732,7 @@ func TestCreateShareLinkRechecksStateAfterEligibility(t *testing.T) {
 			require.Error(t, err)
 			require.Nil(t, link)
 			require.Empty(t, credential)
-			for _, row := range []any{&DashboardShareLink{}, &DashboardShareLinkAudit{}} {
+			for _, row := range []any{&DashboardShareLink{}, &DashboardShareLinkAudit{}, &DashboardNote{}} {
 				var n int64
 				require.NoError(t, e.api.RDB.DB(ctx).Model(row).Count(&n).Error)
 				require.Zero(t, n)

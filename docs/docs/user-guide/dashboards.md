@@ -218,6 +218,39 @@ release shows it as an unsupported widget, and a board holding one cannot be pub
 
 A viewer needs `state:read` and `device:read` to load a fleet total. See [Fleet latest readings](../reference/graphql-api.md#fleet-latest-readings) for the API fields and refusal codes.
 
+A **fleet heat map** shows how one measurement moved across many devices: one row per device, one
+column per time bucket, and a stronger color for a higher value. Choose a device, an anchor, or a
+device group, device type or customer, then set the measurement and the bucket statistic. The columns
+cover the board's time range, up to 31 days, and the text above the map names the bucket width. The
+colors run from the lowest to the highest value shown, or between the **Min** and **Max** you set, and
+the ends are printed beside the scale. An outlined cell means the device sent no reading in that
+bucket. Point at a cell, tap it, or use the arrow keys to read its device, time and value.
+
+The map shows 20 devices in name order unless you change **Max rows** (at most 50), and says how many
+there are when it leaves some out. Each row is a separate history read, so more rows load more slowly.
+A device whose history cannot be read says so in its own row. If a refresh fails, the map keeps the
+last values and says when they were read. A viewer needs `event:read` and `device:read`. A member
+limited to some customers cannot read a device group, so the map tells them they have no access;
+use an anchor or a customer for them. A public link cannot show a fleet heat map, and a viewer on an older release shows it as an
+unsupported widget.
+
+A **correlation chart** plots one measurement against another, such as flow against pressure. Set the
+two measurements in the widget's settings, or select exactly two on the data source: the first is
+horizontal, the second vertical. The text under the chart always says how the two values of a point
+belong together:
+
+- With one device, each point is a time bucket within the board's time range, and its two values are
+  the averages of both measurements in that bucket. A bucket with only one of the two has no point,
+  and the chart counts them.
+- With an anchor, a device group, a device type or a customer, each point is a device and its values
+  are the latest reading of each measurement within the time range. The chart states the longest time
+  between the two readings of a device, and counts the devices that lack one. It shows 50 devices in name
+  order unless you change **Max devices** (at most 100).
+
+Point at a dot, tap it, or use the arrow keys to read it, or choose **Show as table**. The chart draws
+no trend line and calculates no correlation figure. The access rules, public links and older viewers work
+as for the fleet heat map; for several devices the viewer also needs `state:read`.
+
 <GuideShot id="dashboard-bar-pie" alt="Two bar charts of wl-sensor-01's latest temperature, humidity and battery: Latest readings with vertical bars in the data source's order, and Largest first with horizontal bars sorted largest first. Below them, two pie charts of the same readings." />
 
 Bar and pie charts compare a device's latest readings. A bar chart can instead compare one
@@ -248,13 +281,62 @@ not a reading, and the table says so under the rows (*avg per 5m*); the time is 
 bucket. Use it to read the numbers behind a chart. Its settings are described under
 [Configuring a widget](#configuring-a-widget).
 
+A **flow diagram** shows where a total went over the board's time range: a site's water main and the buildings
+behind it, or a feeder and its machines. You list the meters in the widget's settings, up to 24 of them in at
+most 4 levels. Each entry has a name, a device token, a measurement and, under **Part of**, the name of the
+entry it belongs to; an entry with nothing there is a source. All entries must share one unit. Say for each
+entry what its readings are:
+
+- **Amounts to add up**: every reading is an amount used since the one before, and the diagram adds them.
+- **A rate per hour**, such as L/h or kW: each average counts until the next reading. Set the unit to
+  the amount, L or kWh.
+- **A running total**, a counter that only rises: the last value less the first. If the counter goes
+  down in the range, it was reset or replaced, and the diagram says its total is not known.
+
+The thickness of a flow is its amount, at one scale for the whole diagram. **What the parts do not explain is a
+flow of its own**, hatched and called *Unaccounted*, with its amount and share. When a part has no readings or
+only some, that flow is called *Unaccounted or not measured*, the part has a dashed outline, and the text under
+the diagram says how much of the time range its readings cover. A silence of more than twice the meter's usual
+interval counts as time without readings, and nothing is added for it. If the parts add up to more than their
+parent measured, the diagram says by how much; it never scales a figure to make them fit.
+
+**Show as table** lists every entry with its amount, its share of its parent and the time its readings cover.
+Each entry costs one history read. The entries name their devices, so a slot does not re-point them. A public
+link cannot show a flow diagram, and a viewer on an older release shows it as an unsupported widget.
+
+A map can play back the trip of one device. Turn on **Trip playback** for a map that is bound to one
+device, and the map draws the path that device took over the board's time range, up to 31 days. A control
+under the map plays the path from start to end in about 30 seconds, or four times as fast, and the slider
+moves to any moment of it. The marker stands only on positions the device reported, never between two, and
+the text beside the slider gives the time of that position and the speed when the device sent one. The
+line is broken where the device was silent for longer than ten minutes and for much longer than its
+usual interval. The map shows up to 5,000 positions, the newest ones, and says from when the path is shown
+when there are more. On a live board the marker stays at the current position until you move along the path;
+drag the slider or press **Play** to look back. A marker in the past has no status colour and no measurement
+label, because those describe the present. A map bound to several devices says that playback needs one
+device and shows their current positions. A viewer on an older release shows the map without the path, and a
+public link cannot show a map.
+
 ### Time-series styles and comparisons {#time-series-styles}
 
 With dashboard edit access, set the time-series **Chart style** to **Bar** or **Area** to plot stored buckets for one device grouped by measurement. **Compare with** overlays the same bucket statistic from **Previous period**, **24 hours earlier** or **168 hours earlier**. Chart history requires `event:read`. Buckets and CSV use whole-minute boundaries. The earlier values keep their original timestamps in the tooltip and CSV. The chart marks gaps and partial buckets. Overlapping windows or a shift that is not a whole number of buckets show only the current period.
 
-These modes support threshold bands and CSV. They omit alarm and command markers, the time brush, exact readings and PNG export. To issue a public link, publish a board with time-series charts set to Line, no comparison, grouped by measurement, using Average and Automatic bucket resolution.
+These modes support threshold bands and CSV. They omit alarm, command and note markers, the time brush, exact readings and PNG export. To issue a public link, publish a board with time-series charts set to Line, no comparison, grouped by measurement, using Average and Automatic bucket resolution.
 
 Latest-value cards, gauges and stat cards can show the active threshold band label. When the editor reports a clipped label, give the widget more room or shorten its text. If you close widget settings with an invalid number, the editor reports that it kept the previous value.
+
+**Compare with past days** shades, behind the line, the range from the lowest to the highest value at the
+same time on the past days: 7 of them unless you set **Past days** (2 to 7). It needs one device, one
+measurement and a chart range of up to 24 hours, and like the other comparisons it draws stored time buckets.
+Each earlier day uses the same bucket width and the same statistic as the line. The text under the chart
+says how many days the range comes from. A bucket for which fewer than two days have a value has no shading,
+and a day that cannot be read is left out and counted. The past days are read again once an hour, one
+history read for each day.
+
+The shading tells where the values were on those days, and nothing more. It is not a forecast and not a
+limit: a value outside it raises no alarm. "The same time" is exactly 24 hours, 48 hours and so on earlier, so on
+the days after a clock change the earlier values come from one hour earlier or later on the clock. A public link shows
+the chart as a plain line without the shading, and so does a viewer on an older release.
 
 ### Downloading a widget's data {#downloading-a-widgets-data}
 
@@ -408,6 +490,12 @@ The settings depend on the widget. Common ones:
   not drawn; it is listed under the chart as **Other alarms on this device**. *Every alarm on the
   device* draws them all, as charts saved before this option existed do. On a replayed recording the markers come from the recording if it holds alarms or
   commands, and the chart says "not in this recording" for a channel it does not.
+- **Mark notes** (timeseries chart): off by default. Draws the [notes](../concepts/dashboards.md#chart-notes)
+  people pinned to this dashboard or to the chart's device: a dashed line at a moment, or a faint
+  band between two dashed lines for a time range. The full text, the time and the author are in
+  **Events in this range** under the chart, and notes share its limit of 30 drawn events. The chart
+  looks for new notes every minute. Notes show when the board is viewed in the console or in
+  `/dash`, not while it is edited, and never on a public link.
 - **Statistic** (stat card): which figure of the span to show: average (the default), minimum,
   maximum, sum, number of readings, or the latest reading. The card prints the statistic and the
   span it covers under the figure, for example "Maximum · 1h". The same **Time span** setting
@@ -438,7 +526,7 @@ The settings depend on the widget. Common ones:
   point per bucket, and the chart labels it (for example "avg per 6m"); readings that arrive live
   after it are drawn as they came. Threshold lines are reference values drawn on the chart: a
   plotted history point is a bucket average, not a single reading, and the chart says so beside the
-  lines. Alarm and command markers are not drawn in this mode.
+  lines. Alarm, command and note markers are not drawn in this mode.
 - **Most lines** (timeseries chart, one line per device): the most devices drawn, 5 by default and
   at most 12; the chart's colors repeat after five. Each line costs one stored-history read, and
   the platform reads one device at a time, so keep it small. A group larger than the limit shows
@@ -649,6 +737,7 @@ Add an **Image** widget with a floor plan, then add rows under **Hotspots**. Pos
 fractions from 0 at the upper left to 1 at the lower right. Enter the equipment name, device token
 and measurement key for a live reading. **Label beside marker** can show the name, the reading,
 or both. Add a **Unit** for numeric readings. The default keeps the reading in the tooltip.
+A marker starts with the device's last stored reading and changes when a newer one arrives; its tooltip says how old the reading is.
 
 Under **Thresholds**, enter the measurement key, the value where the band starts, and its severity.
 You can give each band a name, such as *Too hot*. The active band's name is available in the tooltip

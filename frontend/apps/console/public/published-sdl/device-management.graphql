@@ -1271,6 +1271,72 @@ type CommandPullUnit {
     """Replacement journal ID in decimal, or zero for the original unit.""" generation: String!
 }
 
+"""Paging for the edge agents list."""
+input EdgeAgentSearchCriteria {
+    """1-based page number."""
+    pageNumber: Int!
+    """Rows per page."""
+    pageSize: Int!
+}
+
+"""A page of edge agents."""
+type EdgeAgentSearchResults {
+    """The edge agents on this page."""
+    results: [EdgeAgent!]!
+    """Where this page sits in the full result set."""
+    pagination: SearchResultsPagination!
+}
+
+"""Preview. A gateway device, and the edge agent that signs in as it."""
+type EdgeAgent {
+    """The gateway device the agent signs in as."""
+    gateway: Device!
+    """How many devices are behind the gateway."""
+    deviceCount: Int!
+    """What the agent last reported. Null when it has never reported: an agent older than v2.1, one with reports turned off, or another kind of gateway."""
+    status: EdgeAgentStatus
+}
+
+"""Preview. What an edge agent last reported about itself."""
+type EdgeAgentStatus {
+    """The agent's version."""
+    version: String!
+    """The operating system the agent runs on, such as linux."""
+    os: String!
+    """The processor architecture the agent runs on, such as arm64."""
+    arch: String!
+    """When the agent started (RFC 3339)."""
+    startedAt: String!
+    """When this report reached the platform (RFC 3339): the last contact."""
+    reportedAt: String!
+    """True when the agent has missed three reports in a row."""
+    overdue: Boolean!
+    """Events stored on the box that the platform has not taken yet."""
+    backlogEvents: Float!
+    """Size in bytes of the store that holds those events."""
+    backlogBytes: Float!
+    """Events lost because the store was full, since the store was created."""
+    droppedEvents: Float!
+    """Whether the agent takes commands for the devices behind it."""
+    commandsEnabled: Boolean!
+    """Commands the agent holds for devices that have not taken them yet."""
+    waitingCommands: Float!
+}
+
+"""Preview. The gateway a device is behind, and what sending a command through it needs."""
+type CommandGateway {
+    """Token of the device behind the gateway."""
+    deviceToken: String!
+    """Token of the gateway device."""
+    gatewayToken: String!
+    """Identity of the device, in decimal. A device deleted and created again under the same token has another."""
+    deviceId: String!
+    """The command store of the edge agent signed in as the gateway. Null when that agent has not reported that it takes commands: the device is then commanded as if it were behind no gateway."""
+    storeId: String
+    """False while the gateway is disabled: nothing is sent through it."""
+    enabled: Boolean!
+}
+
 """
 The maintenance-window part of an enqueue decision for one or many devices: which commands
 must wait, and which are refused because the window opens only after they expire.
@@ -4120,6 +4186,8 @@ type DeviceCertificateRenewal {
     retiredAt: String
     """When this unused replacement was removed."""
     supersededAt: String
+    """Preview. Whether the replacement has a different key from the predecessor."""
+    keyChanged: Boolean!
 }
 
 """What the server knew, at a replacement, about work meant for the old device."""
@@ -4522,6 +4590,11 @@ type ProvisioningProfile implements Model & TokenReference & NamedEntity & Metad
     x509RenewalGraceSeconds: Int!
     """Whether the first successful grant retires the predecessor before its expiry."""
     x509RetireOnFirstUse: Boolean!
+    """
+    Preview. Whether a renewal may bring a certificate with a new key. The device must send a
+    proof signed by its current key, and the old certificate is retired when the new one first connects.
+    """
+    x509RenewalKeyChange: Boolean!
 }
 
 """
@@ -4653,6 +4726,11 @@ input X509RenewalPolicyInput {
     graceSeconds: Int
     """Retire the predecessor on the replacement's first successful grant. Defaults to false."""
     retireOnFirstUse: Boolean
+    """
+    Preview. Allow a renewal to change the device's key, when the current key signed for it. The old
+    certificate is then always retired on first use, whatever retireOnFirstUse says. Defaults to false.
+    """
+    allowKeyChange: Boolean
 }
 
 """Criteria for listing provisioning profiles. Every facet is optional and they AND together."""
@@ -9157,6 +9235,24 @@ type Query {
         """Tokens of the devices to ask about, at most 2000."""
         deviceTokens: [String!]!
     ): [String!]!
+    """
+    Preview. The gateway devices, each with what the edge agent signed in as it last reported.
+    A device is listed when an agent has reported as it or when another device is behind it.
+    Requires device:read.
+    """
+    edgeAgents(
+        """Paging."""
+        criteria: EdgeAgentSearchCriteria!
+    ): EdgeAgentSearchResults!
+    """
+    Preview. Which of the named devices are behind a gateway, and which gateway carries their
+    commands. A device that does not exist or is behind no gateway is absent from the answer.
+    Requires device:read.
+    """
+    commandGateways(
+        """Tokens of the devices to ask about, at most 2000."""
+        deviceTokens: [String!]!
+    ): [CommandGateway!]!
     """
     Service plane. Proves a device's access token for the HTTP command endpoints and says which
     device it belongs to. Null when the token is unknown, revoked or expired, or the device is
