@@ -54,6 +54,18 @@ function Harness({ onChange }: { onChange: (w: ResolvedWidgetInstance) => void }
 }
 
 describe('the event-marker options of a timeseries chart', () => {
+  it('has a third checkbox for the notes, off until asked, worded in the viewer’s language', async () => {
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} />);
+    const field = () => screen.getByTestId('widget-option-field-markNotes');
+    expect(field().textContent).toContain('Mark notes');
+    expect(within(field()).getByRole('checkbox').getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(within(field()).getByRole('checkbox'));
+    expect(last(onChange).options).toMatchObject({ markNotes: true });
+    await i18n.changeLanguage('es');
+    expect(field().textContent).toContain('Marcar notas');
+  });
+
   it('are two checkboxes, off until asked, that write markAlarms and markCommands', () => {
     const onChange = vi.fn();
     render(<Harness onChange={onChange} />);
@@ -76,7 +88,7 @@ describe('the event-marker options of a timeseries chart', () => {
   });
 
   it('each read their own key: with one set, the other shows unchecked', () => {
-    for (const [set, other] of [['markAlarms', 'markCommands'], ['markCommands', 'markAlarms']] as const) {
+    for (const [set, other] of [['markAlarms', 'markCommands'], ['markCommands', 'markNotes'], ['markNotes', 'markAlarms']] as const) {
       const { unmount } = render(
         <WidgetConfigPanel widget={chart({ [set]: true })} datasource={undefined} onChange={vi.fn()} onDatasource={vi.fn()} onScope={vi.fn()} onClose={vi.fn()} />,
       );
@@ -117,7 +129,7 @@ describe('the alarm-scope option of a timeseries chart', () => {
     'disables unsupported chart controls for %j and explains the export limits',
     (options) => {
       panel(options);
-      for (const key of ['markAlarms', 'markAlarmsScope', 'markCommands', 'timeBrush', 'exactSeed']) {
+      for (const key of ['markAlarms', 'markAlarmsScope', 'markCommands', 'markNotes', 'timeBrush', 'exactSeed']) {
         expect(screen.getByTestId(`widget-option-field-${key}`).querySelector('fieldset')?.disabled).toBe(true);
       }
       const styleHelp = screen.getByTestId('widget-option-field-seriesType');
