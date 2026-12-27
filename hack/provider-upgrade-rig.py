@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+"""Upgrade a provider console from the published v2.0.0 to a v2.1.0 built from this tree.
+
+  provider-upgrade-rig.py up | run | down
+
+`up` creates its own kind cluster and registry, installs a console with the published v2.0.0 dcctl
+and signs in. `run` upgrades it: first with a dcctl whose pair omits a migration (the planted
+defect, which must turn the verdict red and change nothing), then with the real one, killed part
+way and run again. `down` removes the cluster, the registry and the work directory.
+
+Linux only. Needs docker, kind, kubectl, tofu, jq, openssl, go and ko. Set DC_PROVUP_WORK to a
+private directory that does not exist yet, and DC_PROVUP_SOURCE to the published linux/amd64
+v2.0.0 dcctl. The work directory holds credentials: never publish it.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess as sp
+import sys
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+EDGE = os.environ.setdefault("DC_PROVIDER_EDGE", "127.0.0.20")
+sys.path.insert(0, str(ROOT/"hack/lib"))
+import provider_console as pc  # noqa: E402
+
+CLUSTER, REGISTRY_NAME, PORT = "dc-provup", "dc-provup-registry", 5077
+SOURCE, TARGET = "v2.0.0", "v2.1.0"
+REGISTRY, PUBLISHED = f"localhost:{PORT}", "ghcr.io/devicechain-io"
+LAST = "20270601000111"  # the migration the planted pair omits
+ADDED = {"rig-provider-identity": ("user_management_migrations", ["20270601000151"]),
+         "rig-provider-fleet": ("fleet_migrations", ["20270601000101", "20270601000102", "20270601000103", LAST])}
+MODULES = {"operator": ("backend/k8s", "./", {}), "user-management": ("backend/services/user-management", "./", {}),
+           "fleet-provider": ("backend/fleet", "./provider/cmd/fleet-provider", {}),
+           "dc-nats-server": ("backend/broker/dc-nats-server", "./", dict(GOWORK="off", GOFLAGS="-buildvcs=false"))}
+WORKLOADS = {"deployment/"+pc.IDENTITY: ["user-management"], "deployment/"+pc.PROVIDER: ["fleet-provider", "frontend"],
+             "statefulset/"+pc.IDENTITY+"-nats": ["dc-nats-server"], "deployment/"+pc.OBSERVER: ["operator"]}
+work = Path(os.environ["DC_PROVUP_WORK"])
+results = []
+
+
+def say(text):
+    print(time.strftime("%H:%M:%S"), text, flush=True)
+
+
+def check(name, ok, detail=""):
+    results.append((name, bool(ok)))
+    say(("PASS " if ok else "FAIL ")+name+(" | "+str(detail)[:400] if detail else ""))
+
+
+def sh(*args, cwd=None, data=None, **env):
+    p = sp.run(args, cwd=cwd, input=data, text=True, stdout=sp.PIPE, stderr=sp.PIPE, env={**os.environ, **env})
+    if p.returncode:
+        raise SystemExit(f"{args[0]} {args[1] if len(args) > 1 else ''} failed: {(p.stdout+p.stderr)[-1500:]}")
+    return p.stdout
+
+
+def fixture(script):
+    """Run the provider console rig's shell fixtures against this cluster."""
+    return sh("bash", "-euc", f'''say() {{ echo "$*" >&2; }}; fail() {{ say "$1"; exit 1; }}
+k() {{ kubectl --kubeconfig "$KUBECONFIG" --context kind-{CLUSTER} "$@"; }}
+rig_tmp="$PWD"; source "{ROOT}/hack/lib/provider-console-fixtures.sh"; {script}''')
+
+
+def free_disk():
+    pc.require(shutil.disk_usage("/").free > 60 << 30)
+
+
+def build():
+    digests = {}
+    for repo, (module, package, env) in MODULES.items():
+        free_disk()
+        ref = sh(str(ROOT/"hack/ko-build.sh"), "--bare", "--tags", TARGET, "--platform", "linux/amd64", package,
+                 cwd=ROOT/module, KO_DOCKER_REPO=f"{REGISTRY}/{repo}", **env)
+        digests[repo] = pc.digest(ref.strip().split("@")[-1])
+    free_disk()
+    image = f"{REGISTRY}/frontend:{TARGET}"
+    sh("docker", "build", "--network", "host", "-t", image, str(ROOT/"frontend"))
+    digests["frontend"] = pc.digest(re.search(r"digest: (sha256:[0-9a-f]{64})", sh("docker", "push", image))[1])
+    Path("target.json").write_text(json.dumps(digests))
+    cli, dcctl = ROOT/"backend/cli", "github.com/devicechain-io/dcctl"
+    sign = [dict(artifact=r, path=r, kind="image") for r in digests]+[dict(artifact="chart", path="charts/devicechain", kind="chart")]
+    for r, d in {**digests, "chart": "sha256:"+"1"*64}.items():
+        Path(f"refs/ref-{r}").mkdir(parents=True)
+        Path(f"refs/ref-{r}/ref.txt").write_text(f"{REGISTRY}/{'charts/devicechain' if r == 'chart' else r}@{d}\n")
+    stamp = re.search("DC_RELEASE_MANIFEST=(.*)", sh("go", "run", "./releasemanifest/cmd/releasemanifest", "generate",
+        "--release", TARGET, "--registry", REGISTRY, "--sign", json.dumps(sign), "--refs", str(work/"refs"), cwd=cli))[1]
+    source = cli/"bootstrap/provider_upgrade_database.go"
+    planted = source.read_text().replace(f', "{LAST}"', "")
+    pc.require(planted != source.read_text())
+    Path("planted.go").write_text(planted)
+    Path("overlay.json").write_text(json.dumps(dict(Replace={str(source): str(work/"planted.go")})))
+    flags = f"-X {dcctl}/cmd.Version={TARGET[1:]} -X {dcctl}/bootstrap.DefaultImageVersion={TARGET} -X {dcctl}/bootstrap.DefaultReleaseManifest={stamp}"
+    for name, extra in (("dcctl-target", []), ("dcctl-planted", ["-overlay", str(work/"overlay.json")])):
+        sh("go", "build", *extra, "-o", str(work/name), "-ldflags", flags, ".", cwd=cli, CGO_ENABLED="0")
+    sh("go", "build", "-o", str(work/"check"), "./internal/providerrig", cwd=cli, CGO_ENABLED="0")
+
+
+def up():
+    source = Path(os.environ["DC_PROVUP_SOURCE"])
+    pc.require(CLUSTER not in sh("kind", "get", "clusters").split())
+    pc.require(f"images: {SOURCE}" in re.sub(" +", " ", sh(str(source), "version")))
+    work.mkdir(mode=0o700)
+    os.chdir(work)
+    shutil.copy(source, "dcctl")
+    say("target images and dcctl")
+    sh("docker", "run", "-d", "--name", REGISTRY_NAME, "-p", f"127.0.0.1:{PORT}:5000", "registry:3.1.2")
+    build()
+    home()
+    say("cluster, with the published dcctl")
+    free_disk()
+    sh("kind", "create", "cluster", "--name", CLUSTER, "--kubeconfig", os.environ["KUBECONFIG"], "--wait", "180s", "--config", "-", data=f'''
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".registry.mirrors."{REGISTRY}"]
+      endpoint = ["http://{REGISTRY_NAME}:5000"]
+nodes:
+  - role: control-plane
+    labels: {{ingress-ready: "true"}}
+    extraPortMappings: [{{containerPort: 443, hostPort: 443, listenAddress: "{EDGE}", protocol: TCP}}]
+''')
+    sh("docker", "network", "connect", "kind", REGISTRY_NAME)
+    sh("./dcctl", "install", "local", "--cluster", CLUSTER, "--compact", "--no-tls=false", "--yes")
+    sh("./dcctl", "fleet-manager", "install", "--kube-context", "kind-"+CLUSTER, "--namespace", pc.NS)
+    connect()
+    pc.k("-n", pc.NS, "rollout", "status", "deployment/"+pc.OBSERVER, "--timeout=300s")
+    fixture(f"provider_private_pki {pc.NS}; provider_gateway_manifest {pc.NS} >gateway.yaml")
+    sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=unused", "-keyout", "unused.key", "-out", "ca.crt")
+    host = "dc-rdb-rw.dc-system.svc.cluster.local"
+    plan = dict(ClusterUID=pc.get("namespace", "kube-system")["metadata"]["uid"], Namespace=pc.NS, Project="a",
+                First="alice@provider.test", Managed=[], Issuer="https://"+pc.LOGIN, Client="fleet",
+                Callback="https://"+pc.CONSOLE+"/auth/callback/builtin",
+                Identity=dict(Host=host, Port=5432, Database="rig-provider-identity"),
+                Fleet=dict(Host=host, Port=5432, Database="rig-provider-fleet"))
+    Path("clean.json").write_text(json.dumps(plan))
+    Path("clean.plan").write_text(sh("./dcctl", *pc.provider, "plan", "--plan", "clean.json"))
+    fixture("provider_db_fixture clean "+re.search("Realm ([0-9a-f]{64})", Path("clean.plan").read_text())[1])
+    connect()
+    pc.gateway()
+    pc.enforce()
+    finalizer = pc.credentials()
+    say("console install")
+    pc.dc("install", "initial", *TRUST, "--temporary-file", "temporary", stop=True)
+    pc.enroll(False)
+    Path("temporary").unlink()
+    pc.k("-n", pc.NS, "create", "secret", "generic", "fleet-provider-finalizer", *finalizer)
+    pc.dc("finalize", "finalize")
+    pc.wait_for(pc.policy_accepted)
+    pc.require("Provider sign-in: https://"+pc.CONSOLE in pc.dc("install", "initial", *TRUST))
+    pc.sql("""SET search_path=fleet;
+      INSERT INTO provider_clusters(id,project_id,registered_enrollment_uid,current_enrollment_uid,connected,enrollment_verified)
+        VALUES ('managed','a','one','one',true,true);
+      INSERT INTO provider_instances(id,project_id,cluster_id,enrollment_uid,instance_name,instance_uid,generation,observed_at,spec,status)
+        VALUES ('kept','a','managed','one','rig','uid',1,now(),'{}','{}');""")
+    say(f"up: console {SOURCE} published")
+
+
+TRUST = ["--builtin-ca", pc.CA, "--console-ca", pc.CA]
+
+
+def home():
+    """Keep dcctl's own files in the work directory."""
+    os.environ.setdefault("DOCKER_CONFIG", str(Path.home()/".docker"))
+    os.environ["HOME"] = str(work)
+
+
+def connect():
+    """Give the shared collectors their cluster, plan and commands."""
+    pc.cluster, context = CLUSTER, "kind-"+CLUSTER
+    pc.kubectl = ["kubectl", "--kubeconfig", os.environ["KUBECONFIG"], "--context", context]
+    pc.provider = ["fleet-manager", "--kube-context", context, "--namespace", pc.NS, "provider"]
+    pc.image, os.environ["playwright_version"] = sh("bash", "-c", f'source "{ROOT}/hack/lib/rig-browser.sh"; echo "$browser_image $playwright_version"').split()
+    if Path("clean.json").exists():
+        pc.plan = json.loads(Path("clean.json").read_text())
+        pc.private = ["docker", "run", "--rm", "--name", CLUSTER+"-dcctl", "--network", "host", "--user", f"{os.getuid()}:{os.getgid()}",
+                      "--add-host", pc.plan["Identity"]["Host"]+":127.0.0.2", "-e", "PGSSLROOTCERT=/work/db-clean/ca.crt",
+                      "-e", "KUBECONFIG=/work/kubeconfig", "-e", "HOME=/work", "-v", f"{work}:/work", "-w", "/work", pc.image]
+
+
+def upgrade(binary):
+    """One `provider upgrade` with the same request each time. Returns its exit status and output."""
+    with pc.redial("127.0.0.2", "dc-system", "svc/dc-rdb-rw", 5432):
+        p = sp.run([*pc.private, "./"+binary, *pc.provider, "upgrade", "--plan", "clean.json", "--request", "to-v21", "--escrow",
+                    "provider.escrow", "--passphrase-file", "passphrase", *TRUST], stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
+    with open("upgrade.log", "a") as log:
+        log.write(f"\n== {binary}: exit {p.returncode}\n{p.stdout}")
+    return p.returncode, p.stdout
+
+
+def receipt():
+    return json.loads(pc.get("configmap", "fleet-provider-lifecycle")["data"]["receipt.json"])
+
+
+def state():
+    """What the cluster and the databases hold now, whatever dcctl said."""
+    images, ready = {}, []
+    for name in WORKLOADS:
+        obj = json.loads(pc.k("-n", pc.NS, "get", name, "-o", "json"))
+        spec, status = obj["spec"], obj["status"]
+        images[name] = [c["image"] for k in ("containers", "initContainers") for c in spec["template"]["spec"].get(k, [])]
+        ready.append(status.get("readyReplicas") == status.get("updatedReplicas", 1) == status.get("replicas") == 1)
+    ledger = {db: pc.sql(f'SELECT id FROM "{"fleet" if "fleet" in db else "user-management"}".{table} ORDER BY id', db).split()
+              for db, (table, _) in ADDED.items()}
+    return dict(version=receipt()["Version"], images=images, ready=all(ready), ledger=ledger,
+                public=[pc.probe(pc.CONSOLE, "/auth/session", EDGE)["status"], pc.probe(pc.LOGIN, pc.PATHS[0], EDGE)["status"]])
+
+
+def judge(exit_status, s, before):
+    """The verdict on an upgrade: the names of what is wrong, none when it is complete."""
+    target = json.loads(Path("target.json").read_text())
+    def expect(repo):
+        return f"{REGISTRY}/{repo}:{TARGET}@{target[repo]}"
+    bad = [] if exit_status == 0 else ["dcctl exit status"]
+    if s["version"] != TARGET:
+        bad.append("receipt version")
+    for name, repos in WORKLOADS.items():
+        # The observer keeps the image it was installed with.
+        want = before["images"][name] if name.endswith(pc.OBSERVER) else [expect(r) for r in repos]
+        if sorted(s["images"][name]) != sorted(want):
+            bad.append("image of "+name)
+    for db, (_, added) in ADDED.items():
+        if s["ledger"][db] != sorted(before["ledger"][db]+added):
+            bad.append("migrations of "+db)
+    if not s["ready"]:
+        bad.append("workloads ready")
+    if s["public"] != [204, 200]:
+        bad.append("public sign-in address")
+    return bad
+
+
+class Overlap:
+    """Watch the identity and console pods during the roll, and ask each of them directly.
+
+    Both serve when the API server's own event order shows an old and a new pod Ready together, and
+    the old pod still answered over verified TLS after the new one first did.
+    """
+
+    def __init__(self):
+        self.pods, self.answers, self.together, self.stop = {}, {}, {}, threading.Event()
+        self.watch = sp.Popen([*pc.kubectl, "-n", pc.NS, "get", "pods", "-w", "-o", "json", "-l",
+                               f"{pc.LABEL} in ({pc.IDENTITY},{pc.PROVIDER})"], stdout=sp.PIPE, text=True)
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        decoder, text = json.JSONDecoder(), ""
+        for line in self.watch.stdout:
+            text += line
+            if line.rstrip() != "}":
+                continue
+            pod, _ = decoder.raw_decode(text)
+            text = ""
+            self.event(pod)
+
+    def event(self, pod):
+        meta, uid = pod["metadata"], pod["metadata"]["uid"]
+        main = pod["spec"]["containers"][0]["image"]
+        self.pods[uid] = dict(app=meta["labels"][pc.LABEL], new=main.startswith(REGISTRY), name=meta["name"],
+            going=bool(meta.get("deletionTimestamp")),
+            ready=not meta.get("deletionTimestamp") and any(c["type"] == "Ready" and c["status"] == "True" for c in pod["status"].get("conditions", [])))
+        for app in (pc.IDENTITY, pc.PROVIDER):
+            if {p["new"] for p in self.pods.values() if p["app"] == app and p["ready"]} == {True, False}:
+                self.together[app] = True
+        if pod["status"].get("phase") == "Running" and uid not in self.answers:
+            self.answers[uid] = []
+            threading.Thread(target=self.ask, args=(uid, self.pods[uid]), daemon=True).start()
+
+    def ask(self, uid, pod):
+        host, path, want = (pc.CONSOLE, "/auth/session", 204) if pod["app"] == pc.PROVIDER else (pc.LOGIN, pc.PATHS[0], 200)
+        while not self.stop.is_set():
+            try:
+                with pc.forward(pc.NS, "pod/"+pod["name"], 9443, watch=False) as port:
+                    while not self.stop.is_set():
+                        with pc.tls(port, host) as sock:
+                            sock.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+                            if sock.recv(64).split(b" ")[1:2] == [str(want).encode()]:
+                                self.answers[uid].append(time.monotonic())
+                        time.sleep(0.1)
+            except (OSError, ValueError):
+                if self.pods[uid]["going"]:
+                    return
+                time.sleep(0.2)
+
+    def finish(self):
+        self.stop.set()
+        self.watch.terminate()
+        out = {}
+        for app in (pc.IDENTITY, pc.PROVIDER):
+            old, new = ([t for u, p in self.pods.items() if p["app"] == app and p["new"] == n for t in self.answers.get(u, [])] for n in (False, True))
+            out[app] = dict(together=self.together.get(app, False), seconds=round(max(old)-min(new), 2) if old and new else None)
+        return out
+
+
+def overlapped(evidence):
+    return all(e["together"] and e["seconds"] is not None and e["seconds"] > 0 for e in evidence.values())
+
+
+def sign_in():
+    """The account enrolled on v2.0.0 signs in with a browser and reads its project."""
+    found = {}
+    def flow(_, ask):
+        time.sleep(31-time.time() % 30)
+        ask(actor="a", subject=pc.plan["First"], password=Path("password").read_text(), code=pc.run("./check", "totp"))
+        found.update(ask(actor="a", project="a"))
+    pc.browser_tests = flow
+    pc.browser(None)
+    return found
+
+
+def run():
+    connect()
+    before = state()
+    pc.require(before["version"] == SOURCE and before["ready"] and before["public"] == [204, 200])
+    first = sign_in()
+    check("P1 the v2.0.0 console works before the upgrade", first["markers"] == ["kept"])
+
+    code, said = upgrade("dcctl-planted")
+    after = state()
+    bad = judge(code, after, before)
+    check("N1 a pair that omits a migration turns the verdict red", bool(bad), bad)
+    check("N2 and it changed nothing", after == before, said.strip().splitlines()[-1:])
+    idle = Overlap()
+    time.sleep(5)
+    check("N3 with no upgrade running, the overlap check is red", not overlapped(idle.finish()))
+
+    say("the upgrade, killed after the migrations")
+    overlap = Overlap()
+    killed = threading.Thread(target=lambda: results_of.append(upgrade("dcctl-target")))
+    results_of = []
+    killed.start()
+    def migrated():
+        return not killed.is_alive() or ((receipt()["Operation"].get("Upgrade") or {}).get("Migrated") == 2
+                                         and any(p["new"] for p in list(overlap.pods.values())))
+    pc.wait_for(migrated, 600)
+    sp.run(["docker", "kill", "-s", "KILL", CLUSTER+"-dcctl"], stdout=sp.DEVNULL)
+    killed.join()
+    middle = state()
+    check("I1 it was killed part way", results_of[0][0] == 137 and middle["version"] == SOURCE, dict(exit=results_of[0][0], phase=receipt()["Operation"]["Phase"]))
+    check("I2 the verdict is red until it is finished", judge(results_of[0][0], middle, before), judge(results_of[0][0], middle, before))
+    check("I3 sign-in is closed meanwhile", 204 not in middle["public"] and 200 not in middle["public"], middle["public"])
+
+    say("the same command again")
+    end = time.monotonic()+240
+    while True:
+        code, said = upgrade("dcctl-target")
+        if code == 0 or "lease" not in said or time.monotonic() > end:
+            break
+        time.sleep(10)  # the killed run's lease runs out by itself
+    evidence, after = overlap.finish(), state()
+    bad = judge(code, after, before)
+    check("U1 the upgrade completed", not bad, bad or said.strip().splitlines()[-1:])
+    check("U2 old and new pods served together", overlapped(evidence), evidence)
+    code, said = upgrade("dcctl-target")
+    check("U3 once more is a no-op", code == 0 and "already completed" in said and state() == after)
+    last = sign_in()
+    check("U4 the same account signs in and reads the same project", last["markers"] == ["kept"] and last["subject"] == first["subject"])
+    failed = [n for n, ok in results if not ok]
+    say(f"VERDICT {len(results)-len(failed)} of {len(results)} passed; failed: {failed}")
+    sys.exit(bool(failed))
+
+
+def down():
+    sh("kind", "delete", "cluster", "--name", CLUSTER, "--kubeconfig", os.environ["KUBECONFIG"])
+    sp.run(["docker", "rm", "-fv", REGISTRY_NAME], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+    sp.run(["docker", "image", "rm", f"{REGISTRY}/frontend:{TARGET}"], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+    shutil.rmtree(work, ignore_errors=True)
+    say("down")
+
+
+if __name__ == "__main__":
+    pc.require(sys.platform == "linux" and work.is_absolute())
+    os.umask(0o077)
+    os.environ["KUBECONFIG"] = str(work/"kubeconfig")
+    command = dict(up=up, run=run, down=down)[sys.argv[1]]
+    if command is run:
+        os.chdir(work)
+        home()
+    command()
