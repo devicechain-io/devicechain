@@ -694,6 +694,17 @@ type Query {
         """Filters and paging."""
         criteria: BoardReportSearchCriteria!
     ): BoardReportSearchResults!
+    """
+    (Preview: may change in a minor release.) Searches what became of one board report each time it
+    was due, newest first. Records are kept for 90 days, and deleted with the report. It names
+    everybody the report is sent to, so it is for the report's owner and for a holder of both
+    member:write and report:write; for anybody else there is no such report. Requires
+    dashboard:read; a member limited to a customer or group is refused.
+    """
+    boardReportRuns(
+        """The report, and paging."""
+        criteria: BoardReportRunSearchCriteria!
+    ): BoardReportRunSearchResults!
 }
 
 """
@@ -1052,6 +1063,11 @@ type BoardReport {
     timeZone: String!
     """How many days of readings the report covers: 1, 7 or 31."""
     windowDays: Int!
+    """
+    When the report is sent next, as an RFC 3339 timestamp. Null while it is paused, if the operator
+    switched board reports off for the tenant, or if the schedule does not fire within about a year.
+    """
+    nextSendAt: String
     """When the report was paused, as an RFC 3339 timestamp, or null if it is not."""
     pausedAt: String
     """
@@ -1081,6 +1097,72 @@ type BoardReportTest {
     if the caller lacks member:read.
     """
     withheld: [String!]
+}
+
+"""(Preview: may change in a minor release.) One time a board report was due."""
+type BoardReportRun {
+    """When the report was due, as an RFC 3339 timestamp. The period it covers ends then."""
+    scheduledFor: String!
+    """
+    What became of it: PENDING (waiting for its next attempt), SENT, PARTIAL (some people did not get
+    it because of a fault), FAILED, SKIPPED (nobody was to get it) or MISSED (it was more than 12
+    hours late). New values may be added.
+    """
+    status: String!
+    """
+    Why it was not simply sent, or null. OWNER_NOT_ALLOWED: the owner may no longer own a report.
+    AGREEMENT_ENDED: the owner has to save the report again. REPORTS_DISABLED: the operator switched
+    board reports off. DASHBOARD_UNAVAILABLE: the dashboard is gone, is not published, or its owner
+    may not open it. NOT_READABLE_NOW: another service did not answer. MAIL_NOT_ACCEPTED: the channel
+    or its mail server refused. MAIL_NOT_CONFIRMED: the connection ended before the server answered,
+    and the mail is not sent again. NOT_A_MEMBER: not a current member who can see the whole tenant
+    (null instead if the caller lacks member:read). STOPPED: the person stopped the report or was
+    taken off its list. PAUSED: the report was paused or changed meanwhile. TOO_LATE. New values may
+    be added.
+    """
+    reason: String
+    """How many attempts were made, at most 4."""
+    attempts: Int!
+    """When it is tried again, as an RFC 3339 timestamp, or null if it is finished."""
+    nextAttemptAt: String
+    """When it was finished, as an RFC 3339 timestamp, or null if it is not."""
+    finishedAt: String
+    """One entry for each person who was on the list when it was due and had not stopped it."""
+    deliveries: [BoardReportDelivery!]!
+}
+
+"""(Preview: may change in a minor release.) One person's mail of a board report."""
+type BoardReportDelivery {
+    """The person's sign-in address."""
+    email: String!
+    """
+    What became of it: PENDING, SENDING, SENT (the mail server accepted it; a later bounce goes to
+    the channel's From address), FAILED, UNKNOWN (the server did not confirm it, so it may have
+    arrived), SKIPPED or MISSED. New values may be added.
+    """
+    status: String!
+    """Why, or null. The values are those of BoardReportRun.reason."""
+    reason: String
+    """When it was last handed to the mail server, as an RFC 3339 timestamp, or null."""
+    attemptedAt: String
+}
+
+"""(Preview: may change in a minor release.) One board report, and paging for its runs."""
+input BoardReportRunSearchCriteria {
+    """Page to return, starting at 1. A value below 1 is treated as 1."""
+    pageNumber: Int!
+    """Records per page. A value below 1 is treated as 100; a value above 1000 is capped at 1000."""
+    pageSize: Int!
+    """Token of the report."""
+    reportToken: String!
+}
+
+"""(Preview: may change in a minor release.) A page of a board report's runs."""
+type BoardReportRunSearchResults {
+    """The runs on this page, newest first."""
+    results: [BoardReportRun!]!
+    """Position of this page within the full result set."""
+    pagination: SearchResultsPagination!
 }
 
 """(Preview: may change in a minor release.) A board report's whole definition."""

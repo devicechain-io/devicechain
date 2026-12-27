@@ -38,7 +38,7 @@ func (reportPeers) Published(context.Context, string, string) (*model.PublishedB
 }
 
 const reportFields = `{ token name createdAt updatedAt dashboardToken channelToken owner permissionExpiresAt
-	recipients { email stopped } cron timeZone windowDays pausedAt pauseReason canManage }`
+	recipients { email stopped } cron timeZone windowDays nextSendAt pausedAt pauseReason canManage }`
 
 func reportWire(t *testing.T) (context.Context, *model.Api) {
 	t.Helper()
@@ -72,7 +72,7 @@ func reportVariables() map[string]any {
 }
 
 func TestBoardReportOnTheWire(t *testing.T) {
-	ctx, _ := reportWire(t)
+	ctx, api := reportWire(t)
 	ana := as(ctx, "ana@x.io", auth.ReportWrite, auth.DashboardRead, auth.MemberRead)
 	ben := as(ctx, "ben@x.io", auth.DashboardRead)
 
@@ -85,6 +85,32 @@ func TestBoardReportOnTheWire(t *testing.T) {
 	require.Equal(t, true, owner.Report["canManage"])
 	require.Len(t, owner.Report["recipients"], 2)
 	require.Nil(t, owner.Report["pausedAt"])
+	require.NotNil(t, owner.Report["nextSendAt"])
+	tenants := api.BoardReports.Tenants
+	api.BoardReports.Tenants = nil
+	off := execReport(ana, `{ boardReport(token: "weekly") { nextSendAt } }`, nil)
+	requireNoErrors(t, off)
+	require.JSONEq(t, `{"boardReport":{"nextSendAt":null}}`, string(off.Data))
+	api.BoardReports.Tenants = tenants
+
+	due := time.Date(2026, 12, 21, 6, 0, 0, 0, time.UTC)
+	why := model.ReportReasonMember
+	run := &model.BoardReportRun{ReportID: 1, ScheduledFor: due, Status: model.ReportSent, Attempts: 1, FinishedAt: &due}
+	require.NoError(t, api.RDB.DB(ctx).Create(run).Error)
+	for _, mail := range []*model.BoardReportDelivery{{Email: "ana@x.io", Status: model.ReportSent, AttemptedAt: &due}, {Email: "ben@x.io", Status: model.ReportSkipped, Reason: &why}} {
+		mail.RunID, mail.MessageID = run.ID, "the-message-id"
+		require.NoError(t, api.RDB.DB(ctx).Create(mail).Error)
+	}
+	const runsDoc = `{ boardReportRuns(criteria: {pageNumber: 1, pageSize: 10, reportToken: "weekly"}) {
+		results { scheduledFor status reason attempts nextAttemptAt finishedAt deliveries { email status reason attemptedAt } } pagination { totalRecords } } }`
+	history := execReport(ana, runsDoc, nil)
+	requireNoErrors(t, history)
+	require.JSONEq(t, `{"boardReportRuns":{"results":[{"scheduledFor":"2026-12-21T06:00:00Z","status":"SENT","reason":null,"attempts":1,"nextAttemptAt":null,
+		"finishedAt":"2026-12-21T06:00:00Z","deliveries":[{"email":"ana@x.io","status":"SENT","reason":null,"attemptedAt":"2026-12-21T06:00:00Z"},
+		{"email":"ben@x.io","status":"SKIPPED","reason":"NOT_A_MEMBER","attemptedAt":null}]}],"pagination":{"totalRecords":1}}}`, string(history.Data))
+	hidden := execReport(ben, runsDoc, nil)
+	require.Len(t, hidden.Errors, 1)
+	require.NotContains(t, string(hidden.Data), "ana@x.io")
 
 	stopped := execReport(ben, `mutation { report: setBoardReportDelivery(token: "weekly", receive: false) `+reportFields+` }`, nil)
 	requireNoErrors(t, stopped)
@@ -107,6 +133,7 @@ func TestBoardReportOnTheWire(t *testing.T) {
 	paused := execReport(ana, `mutation { report: pauseBoardReport(token: "weekly") `+reportFields+` }`, nil)
 	requireNoErrors(t, paused)
 	require.Contains(t, string(paused.Data), `"pauseReason":"OWNER"`)
+	require.Contains(t, string(paused.Data), `"nextSendAt":null`)
 	deleted := execReport(ana, `mutation { deleteBoardReport(token: "weekly") }`, nil)
 	requireNoErrors(t, deleted)
 	require.JSONEq(t, `{"deleteBoardReport":true}`, string(deleted.Data))
@@ -147,12 +174,13 @@ func TestBoardReportAuthorities(t *testing.T) {
 	}
 	for document, variables := range map[string]map[string]any{
 		saveReportDoc: reportVariables(),
-		`{ boardReport(token: "weekly") { token } }`:                                      nil,
-		`{ boardReports(criteria: {pageNumber: 1, pageSize: 10}) { results { token } } }`: nil,
-		`mutation { pauseBoardReport(token: "weekly") { token } }`:                        nil,
-		`mutation { deleteBoardReport(token: "weekly") }`:                                 nil,
-		`mutation { testBoardReport(token: "weekly") { sentTo } }`:                        nil,
-		`mutation { setBoardReportDelivery(token: "weekly", receive: false) { token } }`:  nil,
+		`{ boardReport(token: "weekly") { token } }`:                                                                 nil,
+		`{ boardReports(criteria: {pageNumber: 1, pageSize: 10}) { results { token } } }`:                            nil,
+		`{ boardReportRuns(criteria: {pageNumber: 1, pageSize: 10, reportToken: "weekly"}) { results { status } } }`: nil,
+		`mutation { pauseBoardReport(token: "weekly") { token } }`:                                                   nil,
+		`mutation { deleteBoardReport(token: "weekly") }`:                                                            nil,
+		`mutation { testBoardReport(token: "weekly") { sentTo } }`:                                                   nil,
+		`mutation { setBoardReportDelivery(token: "weekly", receive: false) { token } }`:                             nil,
 	} {
 		for name, caller := range map[string]context.Context{
 			"without the authority": as(ctx, "ana@x.io", auth.NotificationWrite),

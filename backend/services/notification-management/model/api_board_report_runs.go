@@ -65,6 +65,61 @@ func nextFire(report *BoardReport, after time.Time) (time.Time, error) {
 	return cycles[0].At, nil
 }
 
+// NextBoardReport is when report is sent next, or nil if it is paused or not known: its schedule
+// has not been looked at yet, or does not fire for more than a year.
+func NextBoardReport(report *BoardReport) *time.Time {
+	if report.PausedAt != nil || report.NextFireAt == nil {
+		return nil
+	}
+	fires, err := firings(report, *report.NextFireAt, *report.NextFireAt)
+	if err != nil || len(fires) == 0 {
+		return nil
+	}
+	return report.NextFireAt
+}
+
+// BoardReportRuns pages what became of a report's firings, newest first, for whoever may pause and
+// delete it. It names everybody on the list, so a mere recipient is told there is no such report.
+// That somebody is not a member is left out for a caller who may not see who is.
+func (api *Api) BoardReportRuns(ctx context.Context, criteria BoardReportRunSearchCriteria) (*BoardReportRunSearchResults, error) {
+	caller, claims, err := callerOf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	report, err := api.findBoardReport(ctx, criteria.ReportToken)
+	if err != nil {
+		return nil, err
+	}
+	if report == nil || !caller.manages(report) {
+		return nil, gorm.ErrRecordNotFound
+	}
+	var out BoardReportRunSearchResults
+	out.Pagination, err = api.RDB.FindPage(ctx, &BoardReportRun{}, func(db *gorm.DB) *gorm.DB {
+		return db.Where("report_id = ?", report.ID).
+			Preload("Deliveries", func(db *gorm.DB) *gorm.DB { return db.Order("email") })
+	}, criteria.Pagination, &out.Results)
+	if err != nil {
+		return nil, err
+	}
+	if !claims.HasAuthority(auth.MemberRead) {
+		for i := range out.Results {
+			run := &out.Results[i]
+			run.Reason = withoutMembership(run.Reason)
+			for j := range run.Deliveries {
+				run.Deliveries[j].Reason = withoutMembership(run.Deliveries[j].Reason)
+			}
+		}
+	}
+	return &out, nil
+}
+
+func withoutMembership(reason *string) *string {
+	if reason != nil && *reason == ReportReasonMember {
+		return nil
+	}
+	return reason
+}
+
 // BoardReportRunner sends the reports that are due. Two may run at once without a mail being sent
 // twice: a firing is one row, and so is each person's mail of it, claimed before it is sent.
 type BoardReportRunner struct {
