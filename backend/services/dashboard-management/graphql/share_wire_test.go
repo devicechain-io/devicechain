@@ -367,6 +367,7 @@ var scopedRefusals = map[string]string{
 	"createDashboardShareLink":  `mutation { createDashboardShareLink(input: {dashboardToken: "d1", customerToken: "acme", version: 1}) { credential } }`,
 	"revokeDashboardShareLink":  `mutation { revokeDashboardShareLink(id: "00000000-0000-0000-0000-000000000000") { id } }`,
 	"createDashboardNote":       `mutation { createDashboardNote(request: {dashboardToken: "d1", startsAt: "2027-01-01T00:00:00Z", text: "x"}) { id } }`,
+	"updateDashboardNote":       `mutation { updateDashboardNote(id: "n1", request: {text: "x"}) { id } }`,
 	"deleteDashboardNote":       `mutation { deleteDashboardNote(id: "n1") }`,
 	"revokeDashboardShareLinks": `mutation { revokeDashboardShareLinks(token: "d1") }`,
 }

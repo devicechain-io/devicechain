@@ -43,6 +43,7 @@ var knownRefusalCodes = map[string]bool{
 	"BATCH_TARGET_AMBIGUOUS":                           true,
 	"BATCH_TOO_LARGE":                                  true,
 	"BELOW_FLOOR":                                      true,
+	"BOARD_REPORTS_DISABLED":                           true,
 	"BOUNDARY_NOT_HELD":                                true,
 	"BULK_CHANGES_NOT_ACTIVATED":                       true,
 	"CAMPAIGN_FIELD_INVALID":                           true,
