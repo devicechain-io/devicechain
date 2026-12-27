@@ -33,6 +33,8 @@ var authorityExemptions = []authorityExemption{
 		Reason: "reserved to dashboard-management's service token; sharelink.Peer reads it"},
 	{Authority: string(auth.ShareLinkRead), Kind: "issued-only",
 		Reason: "reserved to dashboard-management's service token; sharelink.Peer reads it"},
+	{Authority: string(auth.ReportToken), Kind: "issued-only",
+		Reason: "reserved to the bound board-report caller's service token; boardreport.Admits reads it"},
 	{Authority: string(auth.AnnotationPropose), Kind: "future",
 		Reason: "derived under act:annotate; the assistant-annotation proposal mutation is not in this release"},
 	// The scope of this one is not grantable yet either, so no token carries it.

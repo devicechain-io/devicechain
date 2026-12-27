@@ -15,10 +15,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestStockCatalogV118(t *testing.T) {
+func TestStockCatalogMatchesTheReleasedTables(t *testing.T) {
+	for release, build := range map[string]string{"v1.18.0": "v2.0.0", "v2.0.0": "v2.1.0"} {
+		t.Run(release, func(t *testing.T) { matchesTheReleasedTables(t, release, build) })
+	}
+}
+
+func matchesTheReleasedTables(t *testing.T, release, build string) {
 	// The fixture records the tables from git show
-	// v1.18.0:backend/k8s/functionalarea/functionalarea.go so CI needs no tags.
-	raw, err := os.ReadFile("testdata/catalog-v1.18.0.json")
+	// <release>:backend/k8s/functionalarea/functionalarea.go so CI needs no tags.
+	raw, err := os.ReadFile("testdata/catalog-" + release + ".json")
 	require.NoError(t, err)
 	var snapshot struct {
 		Profiles         map[string][]string
@@ -28,14 +34,13 @@ func TestStockCatalogV118(t *testing.T) {
 	released := priorCatalog{profiles: snapshot.Profiles, deps: snapshot.HardDependencies}
 	require.Equal(t, released, priorCatalogs["v1.14.0"])
 
-	const release = "v1.18.0"
 	additions := []string{"event-processing", "outbound-connectors"}
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	record := observedInstance(now)
 	record.Spec.ImageVersion = release
 	record.Spec.Profile = "telemetry"
 	record.Spec.ExtraFunctionalAreas = additions
-	current := mustStock(t, "v2.0.0")
+	current := mustStock(t, build)
 
 	t.Run("new plan", func(t *testing.T) {
 		h, err := NewHandler(oneInstanceStore{record}, previewActor, current, time.Minute)
@@ -49,8 +54,8 @@ func TestStockCatalogV118(t *testing.T) {
 	})
 
 	t.Run("outstanding plan", func(t *testing.T) {
-		// Issue against the v1.18.0 build's catalog so the issuing side stays at
-		// v1.18.0 even when the current build's catalog changes.
+		// Issue against the earlier build's catalog so the issuing side stays at
+		// that release even when the current build's catalog changes.
 		actor, err := previewActor(t.Context(), "test")
 		require.NoError(t, err)
 		plan, err := buildPlan(record, actor, now.Add(planLifetime), func(_, profile string, extra []string) ([]string, error) {
@@ -71,6 +76,7 @@ func TestStockCatalogRollingUpgradePreservesPreviousRelease(t *testing.T) {
 		{"v1.16.0", "v1.17.0"},
 		{"v1.17.0", "v1.18.0"},
 		{"v1.17.0", "v2.0.0"},
+		{"v2.0.0", "v2.1.0"},
 	} {
 		t.Run(pair.current, func(t *testing.T) {
 			record := observedInstance(time.Now())

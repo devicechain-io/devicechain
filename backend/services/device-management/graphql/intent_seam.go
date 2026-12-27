@@ -11,6 +11,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
+	gql "github.com/graph-gophers/graphql-go"
 )
 
 // intentSeamCaller is the guard every observation-seam query passes before any model call, as
@@ -55,6 +56,9 @@ func (r *ConfigurationKeyDeclarationCountResolver) Count() int32 { return int32(
 
 type ConfigurationKeyStateDigestResolver struct{ M intentseam.DigestAnswer }
 
+func (r *ConfigurationKeyStateDigestResolver) OversizeDigest() *string {
+	return optional(r.M.OversizeDigest)
+}
 func (r *ConfigurationKeyStateDigestResolver) Rejected() bool  { return r.M.Rejected }
 func (r *ConfigurationKeyStateDigestResolver) Code() *string   { return optional(r.M.Code) }
 func (r *ConfigurationKeyStateDigestResolver) Reason() *string { return optional(r.M.Reason) }
@@ -163,9 +167,13 @@ func (r *SchemaResolver) ConfigurationKeyStateDigest(ctx context.Context, args s
 	api, target := r.GetApi(ctx), args.Target.toModel()
 	var out *intentseam.DigestAnswer
 	var err error
-	if args.ObservationBound == nil {
+	switch {
+	case args.ObservationBound == nil:
 		out, err = api.ConfigurationKeyStateDigest(ctx, target, args.Key)
-	} else {
+	case gql.HasSelectedField(ctx, "oversizeDigest"):
+		// It reads every oversize value whole, so only a document that selects it pays for it.
+		out, err = api.IntentSeam.DigestOversize(ctx, api.RDB.DB(ctx), target, args.Key, int(*args.ObservationBound))
+	default:
 		out, err = api.IntentSeam.DigestBounded(ctx, api.RDB.DB(ctx), target, args.Key, int(*args.ObservationBound))
 	}
 	if err != nil {
