@@ -152,6 +152,9 @@ const SYNTHETIC_LOCATIONS: ReadonlyArray<
   { deviceToken: 'sp-truck-04', latitude: 33.7481, longitude: -84.3841, elevation: 315.9, accuracy: 2.5, speed: 8.3, heading: 12.25 },
 ];
 
+const previewHome = (deviceToken: string) =>
+  SYNTHETIC_LOCATIONS.find((l) => l.deviceToken === deviceToken) ?? SYNTHETIC_LOCATIONS[0]!;
+
 // Deterministic small hash of a name → a stable phase offset, so multiple series on
 // one dashboard are visibly out of phase rather than overlapping identically.
 function hashName(name: string): number {
@@ -349,7 +352,8 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
 
   // subscribeLocations emits a synthetic position snapshot for preview so a map shows a
   // populated, representative fleet before any device has reported one. Scope
-  // (datasource) is ignored — preview never resolves a device — but the LOCATION SERIES
+  // (datasource) is ignored — preview never resolves a device — except that one device is one
+  // marker, where readLocationHistory's path ends. The LOCATION SERIES
   // is honored: a selector that names none gets the empty snapshot, exactly as the live
   // hub gives it, so an author who has not bound the map sees preview agree with
   // production rather than paper over the omission with fake markers.
@@ -363,9 +367,12 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
       return () => {};
     }
 
+    const { datasource } = subscription;
+    const shown = datasource.kind === 'device'
+      ? [{ ...previewHome(datasource.deviceToken), deviceToken: datasource.deviceToken }] : SYNTHETIC_LOCATIONS;
     const emit = (): void => {
       const now = Date.now();
-      const locations: LocationSample[] = SYNTHETIC_LOCATIONS.map((l, i) => ({
+      const locations: LocationSample[] = shown.map((l, i) => ({
         id: `syn-location-${i}`,
         deviceToken: l.deviceToken,
         latitude: l.latitude,
@@ -389,6 +396,25 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
     return () => {
       if (this.timers.delete(timer)) clearInterval(timer);
     };
+  }
+
+  // A loop around the previewed device's position over the range, with one stretch of silence in it, so
+  // an author sees what a break in the path looks like.
+  async readLocationHistory(deviceToken: string, bounds: { startTime: string; endTime: string }) {
+    const home = previewHome(deviceToken);
+    const from = Date.parse(bounds.startTime);
+    const step = (Date.parse(bounds.endTime) - from) / 120;
+    const locations: LocationSample[] = [];
+    for (let i = 0; i <= 120; i++) {
+      if (i > 70 && i < 100) continue;
+      const angle = (2 * Math.PI * i) / 120;
+      locations.push({
+        ...home, id: `syn-trip-${i}`, deviceToken, occurredTime: new Date(from + i * step).toISOString(),
+        latitude: home.latitude! + 0.01 * Math.sin(angle), longitude: home.longitude! + 0.015 * (Math.cos(angle) - 1),
+        speed: 9, heading: (360 - (angle * 180) / Math.PI) % 360,
+      });
+    }
+    return { locations, truncated: false };
   }
 
   // isDatasourceAvailable — preview always resolves data (it generates it), so every
