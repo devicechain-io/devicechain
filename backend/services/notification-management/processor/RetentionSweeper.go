@@ -11,6 +11,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-notification-management/model"
 	"github.com/rs/zerolog/log"
+	"gorm.io/gorm"
 )
 
 // RetentionSweeper periodically prunes RESOLVED per-alarm NotificationState rows
@@ -41,6 +42,9 @@ type RetentionSweeper struct {
 	// attemptRetention is how long a delivery-ledger row is kept. Zero leaves the ledger
 	// unpruned (a sweeper built by the older constructor).
 	attemptRetention time.Duration
+
+	// ReportRetention is how long the history of board reports is kept. Zero leaves it alone.
+	ReportRetention time.Duration
 }
 
 // NewRetentionSweeper builds the sweep. retention is how long a cleared row is kept;
@@ -104,7 +108,30 @@ func (s *RetentionSweeper) runOnce(ctx context.Context) error {
 			lastErr = err
 		}
 	}
+	if s.ReportRetention > 0 {
+		reports, err := s.pruneReports(ctx)
+		sweep.Visited += reports.Visited
+		sweep.Failed += reports.Failed
+		if err != nil {
+			lastErr = err
+		}
+	}
 	return core.PassResult(sweep.Visited, sweep.Failed, lastErr)
+}
+
+// pruneReports deletes the board-report runs older than ReportRetention, also of tenants reports
+// are switched off for.
+func (s *RetentionSweeper) pruneReports(ctx context.Context) (core.TenantSweep, error) {
+	before := time.Now().Add(-s.ReportRetention).UTC()
+	tenants, err := s.Api.RDB.TenantsWithMatching(ctx, &model.BoardReportRun{}, func(db *gorm.DB) *gorm.DB {
+		return db.Where("created_at < ?", before)
+	})
+	if err != nil {
+		return core.TenantSweep{Visited: 1, Failed: 1}, fmt.Errorf("listing tenants with old board-report runs: %w", err)
+	}
+	return core.ForEachTenant(ctx, tenants, func(tctx context.Context, _ string) error {
+		return s.Api.PruneBoardReportRuns(tctx, before)
+	})
 }
 
 // pruneAttempts deletes every tenant's delivery-ledger rows older than the ledger's
