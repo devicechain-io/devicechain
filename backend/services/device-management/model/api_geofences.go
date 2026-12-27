@@ -159,7 +159,11 @@ func (api *Api) CreateGeoFence(ctx context.Context, request *GeoFenceCreateReque
 	// The CANONICAL document is what gets stored, never request.Geometry. Storing the
 	// authored text would put a document in the column that the size bound was never
 	// applied to — see validateGeoFenceGeometry.
-	canonicalGeometry, incoming, err := validateGeoFenceGeometry(request.Geometry)
+	placed, err := api.placeGeoFenceBox(ctx, request.Geometry)
+	if err != nil {
+		return nil, err
+	}
+	canonicalGeometry, incoming, err := validateGeoFenceGeometry(placed)
 	if err != nil {
 		return nil, err
 	}
@@ -302,6 +306,9 @@ func (api *Api) UpdateGeoFence(ctx context.Context, token string,
 	canonicalGeometry := ""
 	incoming := 0
 	if replaceGeometry {
+		if geometry, err = api.placeGeoFenceBox(ctx, geometry); err != nil {
+			return nil, err
+		}
 		canonicalGeometry, incoming, err = validateGeoFenceGeometry(geometry)
 		if err != nil {
 			return nil, err

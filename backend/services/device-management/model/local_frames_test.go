@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -70,6 +71,63 @@ func TestLocalFrameRevisions(t *testing.T) {
 	require.False(t, deleted)
 }
 
+const gateGeometry = `{"kind":"BOX_3D","box":{"frame":{"token":"hall"},"center":{"x":10,"y":-5,"z":3},` +
+	`"headingDegrees":90,"size":{"depth":1.4,"width":9,"height":6}}}`
+
+// A box keeps the placement of the frame it was saved with. The frame can then move or be deleted.
+func TestBoxFenceFreezesItsFrame(t *testing.T) {
+	api, ctx := newFrameApi(t)
+	_, err := api.CreateGeoFence(ctx, &GeoFenceCreateRequest{Token: "gate", Geometry: gateGeometry})
+	require.ErrorContains(t, err, "does not exist")
+	_, err = api.CreateLocalFrame(ctx, &LocalFrameCreateRequest{Token: "hall", Latitude: 47, Longitude: 8, ElevationMeters: 400})
+	require.NoError(t, err)
+	created, err := api.CreateGeoFence(ctx, &GeoFenceCreateRequest{Token: "gate", Geometry: gateGeometry})
+	require.NoError(t, err)
+	require.Equal(t, GeoFenceKindBox3D, created.Kind())
+
+	placement := func(raw []byte) (revision int32, latitude float64) {
+		var doc GeoFenceGeometry
+		require.NoError(t, json.Unmarshal(raw, &doc))
+		box, err := doc.Box.Box()
+		require.NoError(t, err)
+		return doc.Box.Frame.Revision, box.Frame.OriginLat
+	}
+	revision, latitude := placement(created.Geometry)
+	require.EqualValues(t, 1, revision)
+	require.Equal(t, 47.0, latitude)
+	positions, err := geoFencePositionsIn(created.Geometry)
+	require.NoError(t, err)
+	require.Equal(t, 5, positions)
+
+	_, err = api.UpdateLocalFrame(ctx, "hall", &LocalFrameUpdateRequest{Latitude: setTo(48)})
+	require.NoError(t, err)
+	stored, err := api.GeoFencesByToken(ctx, []string{"gate"})
+	require.NoError(t, err)
+	revision, _ = placement(stored[0].Geometry)
+	require.EqualValues(t, 1, revision, "moving a frame must not move a fence")
+
+	// Saving the document that was read back takes the frame's current placement.
+	readBack := string(stored[0].Geometry)
+	resaved, err := api.UpdateGeoFence(ctx, "gate", &GeoFenceUpdateRequest{Geometry: dcgraphql.OptionalString{Set: true, Value: &readBack}})
+	require.NoError(t, err)
+	revision, latitude = placement(resaved.Geometry)
+	require.EqualValues(t, 2, revision)
+	require.Equal(t, 48.0, latitude)
+}
+
+func TestBoxDocumentIsStrict(t *testing.T) {
+	for _, bad := range []string{
+		`{"kind":"BOX_3D"}`,
+		`{"kind":"BOX_3D","box":null}`,
+		`{"kind":"BOX_3D","box":{"frame":{"token":"hall"}}}`,
+		`{"kind":"POLYGON_2D","geometry":{"type":"Polygon","coordinates":[]},"box":{}}`,
+	} {
+		_, _, err := validateGeoFenceGeometry(bad)
+		require.Error(t, err, bad)
+	}
+}
+
+// The newest 200 placements are kept, as many as the history query returns.
 func TestLocalFrameRevisionsAreBounded(t *testing.T) {
 	api, ctx := newFrameApi(t)
 	_, err := api.CreateLocalFrame(ctx, &LocalFrameCreateRequest{Token: "other", Latitude: 1, Longitude: 1})
