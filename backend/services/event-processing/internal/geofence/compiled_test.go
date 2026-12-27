@@ -71,11 +71,11 @@ func (g countedGeometry) prebuildIndex() {
 func registerCountedKind(t *testing.T) *countedKindRecorder {
 	t.Helper()
 	rec := &countedKindRecorder{}
-	containment[countedKind] = func(raw json.RawMessage) (geometry, error) {
+	containment[countedKind] = func(env geometryEnvelope) (geometry, error) {
 		var body struct {
 			Vertices int `json:"vertices"`
 		}
-		if err := json.Unmarshal(raw, &body); err != nil {
+		if err := json.Unmarshal(env.Geometry, &body); err != nil {
 			return nil, err
 		}
 		return countedGeometry{vertices: body.Vertices, rec: rec}, nil
@@ -193,7 +193,8 @@ func TestVerticesComeFromTheGeometryItself(t *testing.T) {
 // cheaper than the alternative.
 func TestEveryRegisteredKindIsCountable(t *testing.T) {
 	samples := map[string][]byte{
-		KindPolygon2D: polygonDocument(square(0, 0, 1, 1)),
+		KindPolygon2D:  polygonDocument(square(0, 0, 1, 1)),
+		KindPolygon25D: []byte(`{"kind":"POLYGON_2_5D","altitude":{"minMeters":0,"maxMeters":10},"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,1],[0,0]]]}}`),
 	}
 	for kind := range containment {
 		doc, ok := samples[kind]
