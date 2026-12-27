@@ -14,8 +14,8 @@ import (
 	"codeberg.org/go-pdf/fpdf"
 )
 
-// ErrNotDrawable means the report has text the PDF's font has no characters for.
-var ErrNotDrawable = errors.New("the report has text its font cannot draw")
+// ErrNotDrawable means the report has text that no one of the PDF's fonts has all characters for.
+var ErrNotDrawable = errors.New("the report has text its fonts cannot draw")
 
 // Millimetres on an A4 page.
 const (
@@ -39,19 +39,29 @@ var (
 
 type drawing struct {
 	*fpdf.Fpdf
+	font    *font
 	missing bool // some text could not be drawn
 }
 
 // PDF draws the report on A4 pages: the figures of each series and its course over the period. The
 // same content gives the same bytes. It fails with ErrNotDrawable rather than leave a character out.
-func PDF(content *Content, letter Letter) (pdf []byte, err error) {
+func PDF(content *Content, letter Letter) ([]byte, error) {
+	for _, f := range fonts {
+		if pdf, err := f.draw(content, letter); !errors.Is(err, ErrNotDrawable) {
+			return pdf, err
+		}
+	}
+	return nil, ErrNotDrawable
+}
+
+func (f *font) draw(content *Content, letter Letter) (pdf []byte, err error) {
 	// The library panics on some input. This service also delivers alarms, so it must not end here.
 	defer func() {
 		if p := recover(); p != nil {
 			pdf, err = nil, fmt.Errorf("drawing a board report: panic: %v", p)
 		}
 	}()
-	d := &drawing{Fpdf: fpdf.New("P", "mm", "A4", "")}
+	d := &drawing{Fpdf: fpdf.New("P", "mm", "A4", ""), font: f}
 	d.SetCatalogSort(true)
 	d.SetCreationDate(content.Window.To)
 	d.SetModificationDate(content.Window.To)
@@ -59,7 +69,7 @@ func PDF(content *Content, letter Letter) (pdf []byte, err error) {
 	d.SetLang("en")
 	d.SetMargins(margin, margin, margin)
 	d.SetAutoPageBreak(false, 0)
-	d.AddUTF8FontFromBytes("body", "", notoSans)
+	d.AddUTF8FontFromBytes("body", "", f.data)
 	d.AliasNbPages("{pages}")
 	d.SetFooterFunc(func() {
 		d.SetXY(margin, pageHeight-12)
@@ -110,7 +120,7 @@ func (d *drawing) style(size float64, c colour) {
 
 // text is s as it can be drawn, or nothing once the report is known to be undrawable.
 func (d *drawing) text(s string) string {
-	if s = clean(s); !canDraw(s) {
+	if s = clean(s); !d.font.canDraw(s) {
 		d.missing = true
 		return ""
 	}

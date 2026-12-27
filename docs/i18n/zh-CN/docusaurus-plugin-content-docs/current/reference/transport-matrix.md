@@ -353,7 +353,7 @@ Kafka 有真正的 `tls` 开关；MQTT 连接器配置则**没有任何 TLS 字�
 | --- | --- |
 | WebSocket 设备接入 | 尚不可用。[简介](../intro.md) 中列为计划能力。 |
 | LwM2M 之外的 CoAP | 尚不可用。CoAP 只能通过 [LwM2M](../concepts/lwm2m.md) 接入平台。 |
-| LwM2M 上的客户端证书 | 尚不可用。LwM2M 使用预共享密钥。 |
+| 通过 LwM2M 注册或续期客户端证书 | 尚不可用。LwM2M 设备可以使用已注册的证书认证：参见[使用客户端证书的 LwM2M 设备](../deployment/edge-services.md#lwm2m-certificates)。 |
 | HTTP 上的客户端证书 | 仅限事件，使用默认关闭的[独立 HTTPS 地址](../guides/device-x509.md#https)（预览）。HTTP 上的其他一切仍使用令牌或基本凭据。 |
 | 使用原始 NATS 作为设备传输 | 尚不可用。设备凭据授权的是 MQTT 连接，没有 NATS 原生设备客户端。 |
 | Sparkplug 命令出口（`DCMD`） | 来源启用后可用，以节点上报该值而非应答来确认，因为 Sparkplug 没有应答机制；参见[上文](#sparkplug-b)。 |

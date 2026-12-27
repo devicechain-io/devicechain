@@ -16,13 +16,34 @@ import (
 //go:embed fonts/NotoSans-Regular.ttf
 var notoSans []byte
 
-// drawable are the characters the font has a glyph for.
-var drawable = sync.OnceValue(func() map[rune]bool { return glyphs(notoSans) })
+// notoSansSC is Noto Sans SC 2.004 (SIL Open Font License 1.1, fonts/OFL-NotoSansSC.txt), which draws
+// Chinese. It is published only as a variable font, which the PDF library would draw in its thinnest
+// weight, so this is its Regular: ofl/notosanssc/NotoSansSC[wght].ttf of
+// https://github.com/google/fonts at a85815a42757, through fontTools 4.68.0
+// (instancer.instantiateVariableFont at wght 400, updateFontNames), without the tables a PDF does not
+// use: GSUB, GPOS, GDEF, BASE, STAT, gasp, vhea and vmtx.
+//
+//go:embed fonts/NotoSansSC-Regular.ttf
+var notoSansSC []byte
+
+// font is one the PDF can be drawn in, with the characters it has a glyph for.
+type font struct {
+	data     []byte
+	drawable func() map[rune]bool
+}
+
+func newFont(data []byte) *font {
+	return &font{data: data, drawable: sync.OnceValue(func() map[rune]bool { return glyphs(data) })}
+}
+
+// fonts in the order they are tried. A report is drawn in the first that has all its characters; the
+// second is many times larger and is not read before a report needs it.
+var fonts = []*font{newFont(notoSans), newFont(notoSansSC)}
 
 // canDraw reports whether the font has every character of s. A missing one would be drawn as an
 // empty box, and one outside the 16-bit range makes the PDF library panic.
-func canDraw(s string) bool {
-	have := drawable()
+func (f *font) canDraw(s string) bool {
+	have := f.drawable()
 	for _, r := range s {
 		if !have[r] {
 			return false

@@ -48,6 +48,13 @@ vi.mock('@/routes/AppLayout', async (importOriginal) => {
   };
 });
 vi.mock('@/routes/Home', () => ({ default: () => <div>home page</div> }));
+// The approval pages say which of them opened, and for which proposal.
+vi.mock('@/routes/approvals/inbox/InboxPage', () => ({ default: () => <div>inbox</div> }));
+vi.mock('@/routes/approvals/ApprovalsPage', () => ({ default: () => <div>all proposals</div> }));
+vi.mock('@/routes/approvals/ApprovalDetailPage', async () => {
+  const { useParams } = await import('react-router-dom');
+  return { default: ({ area = 'device-management' }: { area?: string }) => <div>{`proposal ${useParams().token} of ${area}`}</div> };
+});
 // No page under the layout gets an answer: a route that renders is caught by its loading
 // state, and a route the guard refuses never asks.
 vi.mock('@devicechain/client', async (importOriginal) => {
@@ -56,6 +63,7 @@ vi.mock('@devicechain/client', async (importOriginal) => {
 });
 
 import App from '@/App';
+import { PROPOSAL_AREAS, proposalPath } from '@/lib/api/agent-proposals';
 
 // Load the lazy module graphs before asserting route access. On a cold start the
 // chunk can otherwise still be loading when findBy times out.
@@ -123,5 +131,26 @@ describe('the Bulk changes route grant', () => {
     visit(path, [], ['device:read']);
     expect(await screen.findByText(loading)).toBeTruthy();
     expect(screen.getByTestId('where').textContent).toBe(path);
+  });
+});
+
+// Links to one proposal are kept outside the console: an assistant's answer names one of these
+// addresses (mcp server, proposal_handoff.go), and people bookmark them.
+describe('links to an approval', () => {
+  it.each([
+    ['/approvals/agp_1', 'proposal agp_1 of device-management'],
+    ['/approvals/command-delivery/agp_1', 'proposal agp_1 of command-delivery'],
+    ['/approvals/automation/agp_1', 'proposal agp_1 of automation'],
+    ['/approvals/a%2Fb', 'proposal a/b of device-management'],
+    ['/approvals', 'inbox'],
+    ['/approvals/proposals', 'all proposals'],
+  ])('%s opens %s', async (path, page) => {
+    visit(path, []);
+    expect(await screen.findByText(page)).toBeTruthy();
+  });
+
+  it.each(PROPOSAL_AREAS)('the console\'s own link to a proposal of %s opens it', async (area) => {
+    visit(proposalPath(area, 'agp_1'), []);
+    expect(await screen.findByText(`proposal agp_1 of ${area}`)).toBeTruthy();
   });
 });
