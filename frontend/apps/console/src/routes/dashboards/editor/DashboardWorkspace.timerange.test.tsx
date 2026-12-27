@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   timeRange: undefined as undefined | { spanSeconds: number; paused: boolean; pausedAt?: number },
+  chartNotes: undefined as unknown,
 }));
 
 vi.mock('@devicechain/widget-sdk', async (importOriginal) => ({
@@ -22,8 +23,9 @@ vi.mock('@devicechain/widget-sdk', async (importOriginal) => ({
 }));
 vi.mock('@devicechain/widgets', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  DashboardRenderer: (props: { timeRange?: { spanSeconds: number; paused: boolean; pausedAt?: number } }) => {
+  DashboardRenderer: (props: { timeRange?: { spanSeconds: number; paused: boolean; pausedAt?: number }; chartNotes?: unknown }) => {
     h.timeRange = props.timeRange;
+    h.chartNotes = props.chartNotes;
     return null;
   },
 }));
@@ -68,6 +70,13 @@ function mount(extra: Record<string, unknown> = {}) {
 
 const range = (id: string) => document.querySelector(`[data-range="${id}"]`) as HTMLButtonElement;
 const pause = () => document.querySelector('[data-time-range-pause]') as HTMLButtonElement;
+
+it('hands the renderer the notes of the board it shows, and none while it draws example data', () => {
+  mount();
+  expect(h.chartNotes).toMatchObject({ read: expect.any(Function) });
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('dashboards:workspacePreview') }));
+  expect(h.chartNotes).toBeUndefined();
+});
 
 describe('the console viewer time range', () => {
   it('hands the renderer the board default span, live', () => {
