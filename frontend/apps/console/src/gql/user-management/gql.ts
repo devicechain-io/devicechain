@@ -16,7 +16,6 @@ import * as types from './graphql';
  */
 type Documents = {
     "\n  query AgentApprovalAccess {\n    agentApprovalAccess { instanceEnabled canApprove }\n  }\n": typeof types.AgentApprovalAccessDocument,
-    "\n  query AgentApprovalKinds { agentApprovalAccess { canApproveKinds } }\n": typeof types.AgentApprovalKindsDocument,
     "\n  query AgentPolicy {\n    agentPolicy {\n      published { version document origin publishedBy publishedAt }\n      operatorSuspended actuationOff instanceEnabled actuationInEffect\n    }\n  }\n": typeof types.AgentPolicyDocument,
     "\n  mutation SetAgentActuation($enabled: Boolean!) {\n    setAgentActuation(enabled: $enabled) {\n      published { version document origin publishedBy publishedAt }\n      operatorSuspended actuationOff instanceEnabled actuationInEffect\n    }\n  }\n": typeof types.SetAgentActuationDocument,
     "\n  query Members($criteria: MemberSearchCriteria!) {\n    members(criteria: $criteria) {\n      results {\n        email\n        firstName\n        lastName\n        enabled\n        roles {\n          token\n          name\n          owner\n        }\n        scope {\n          kind\n          token\n        }\n        managedByIdentityProvider\n        invitationPending\n        mfaEnabled\n      }\n      pagination {\n        pageStart\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": typeof types.MembersDocument,
@@ -73,7 +72,6 @@ type Documents = {
 };
 const documents: Documents = {
     "\n  query AgentApprovalAccess {\n    agentApprovalAccess { instanceEnabled canApprove }\n  }\n": types.AgentApprovalAccessDocument,
-    "\n  query AgentApprovalKinds { agentApprovalAccess { canApproveKinds } }\n": types.AgentApprovalKindsDocument,
     "\n  query AgentPolicy {\n    agentPolicy {\n      published { version document origin publishedBy publishedAt }\n      operatorSuspended actuationOff instanceEnabled actuationInEffect\n    }\n  }\n": types.AgentPolicyDocument,
     "\n  mutation SetAgentActuation($enabled: Boolean!) {\n    setAgentActuation(enabled: $enabled) {\n      published { version document origin publishedBy publishedAt }\n      operatorSuspended actuationOff instanceEnabled actuationInEffect\n    }\n  }\n": types.SetAgentActuationDocument,
     "\n  query Members($criteria: MemberSearchCriteria!) {\n    members(criteria: $criteria) {\n      results {\n        email\n        firstName\n        lastName\n        enabled\n        roles {\n          token\n          name\n          owner\n        }\n        scope {\n          kind\n          token\n        }\n        managedByIdentityProvider\n        invitationPending\n        mfaEnabled\n      }\n      pagination {\n        pageStart\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": types.MembersDocument,
@@ -133,10 +131,6 @@ const documents: Documents = {
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
 export function graphql(source: "\n  query AgentApprovalAccess {\n    agentApprovalAccess { instanceEnabled canApprove }\n  }\n"): typeof import('./graphql').AgentApprovalAccessDocument;
-/**
- * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
- */
-export function graphql(source: "\n  query AgentApprovalKinds { agentApprovalAccess { canApproveKinds } }\n"): typeof import('./graphql').AgentApprovalKindsDocument;
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */

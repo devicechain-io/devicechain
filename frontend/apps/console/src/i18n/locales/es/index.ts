@@ -17,6 +17,7 @@ import esTheme from './theme.json';
 import deviceEsim from './deviceEsim.json';
 import esDevices from './devices.json';
 import esApprovals from './approvals.json';
+import approvalsInbox from './approvalsInbox.json';
 import esAutomationReview from './automationReview.json';
 import esAlarms from './alarms.json';
 import esDashboards from './dashboards.json';
@@ -27,6 +28,7 @@ import esTiers from './tiers.json';
 import esConnectors from './connectors.json';
 import esProvisioning from './provisioning.json';
 import esTrustAnchors from './trustAnchors.json';
+import esBoardReports from './boardReports.json';
 import esEdgeAgents from './edgeAgents.json';
 import esIntegrations from './integrations.json';
 import esCommandBatches from './commandBatches.json';
@@ -67,6 +69,7 @@ const es = {
     devices: esDevices,
     alarms: esAlarms,
     approvals: esApprovals,
+    approvalsInbox,
     automationReview: esAutomationReview,
     dashboards: esDashboards,
     deviceProfiles: esDeviceProfiles,
@@ -76,6 +79,7 @@ const es = {
     connectors: esConnectors,
     provisioning: esProvisioning,
     trustAnchors: esTrustAnchors,
+    boardReports: esBoardReports,
     edgeAgents: esEdgeAgents,
     integrations: esIntegrations,
     commandBatches: esCommandBatches,

@@ -451,7 +451,8 @@ These are named explicitly because, from outside the platform, "absent from the 
 | --- | --- |
 | WebSocket device ingest | Not available. Named as planned in the [introduction](../intro.md). |
 | CoAP outside LwM2M | Not available. CoAP reaches the platform through [LwM2M](../concepts/lwm2m.md) and not otherwise. |
-| Client certificates over HTTP or LwM2M | Not available. Only the platform's MQTT broker authenticates a device by client certificate. HTTP uses a token or basic credential, and LwM2M uses pre-shared keys. |
+| Registering or renewing a client certificate over LwM2M | Not available. An LwM2M device can authenticate with a certificate that is already registered: see [LwM2M devices with a client certificate](../deployment/edge-services.md#lwm2m-certificates). |
+| Client certificates over HTTP | Events only, on an [HTTPS address of its own](../guides/device-x509.md#https) that is off by default (Preview). Everything else over HTTP uses a token or basic credential. |
 | Raw NATS as a device transport | Not available. A device credential authorizes an MQTT connection, and there is no NATS-native device client. |
 | Sparkplug command egress (`DCMD`) | Available when a source enables it, confirmed by the node reporting the value rather than by an acknowledgement, which Sparkplug does not have — see [above](#sparkplug-b). |
 | Industrial fieldbus protocols — OPC-UA, Modbus, BACnet | Not available as platform transports, and **nothing the project ships speaks them.** The supported shape is a local gateway that speaks the fieldbus on the plant network and forwards over MQTT or HTTP; you supply the protocol translation. The project does ship `dc-edge-agent`, which does the *other* half of that job: it terminates the device MQTT path locally, spools durably across a WAN outage, and forwards **over MQTT only**. It speaks no fieldbus itself. |

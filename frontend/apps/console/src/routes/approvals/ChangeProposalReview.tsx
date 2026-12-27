@@ -4,7 +4,6 @@
 import '@/i18n/lazy/bulkChanges';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { getApprovableKinds } from '@/lib/api/agent-policy';
 import type { IntentAgentProposal } from '@/lib/api/intent-proposals';
 import { getBulkChangeProposal, type BulkChangeProposal } from '@/lib/api/change-proposals';
 import type { AgentProposal } from '@/lib/api/agent-proposals';
@@ -14,11 +13,12 @@ import { CopyToken } from '@/components/ui/copy-token';
 import { ErrorState } from '@/components/ui/error-state';
 import { LoadingState } from '@/components/ui/loading-state';
 import { SectionPanel } from '@/components/ui/section-panel';
+import { FACTS } from './ReviewFrame';
 import { Revealed } from './UntrustedText';
 
 interface ChangeReview {
-  /** The platform's plan is on screen and this person may approve its kind. */
-  decidable: boolean;
+  /** The platform's plan is on screen, so there is something to decide about. */
+  planShown: boolean;
   /** The devices hold other values than the plan was made over: it can only be rejected. */
   valuesChanged?: boolean;
   /** The digest of the present values on screen, which the approval sends back. */
@@ -34,12 +34,11 @@ export function useChangeReview(proposal: AgentProposal | null, version: number)
   const intent = proposal && 'intent' in proposal ? proposal : null;
   const token = proposal?.token;
   const { data, current, error } = useQuery(() => bulk ? getBulkChangeProposal(token!) : Promise.resolve(null), [bulk, token, proposal?.state, version], [bulk, token]);
-  const { current: kinds } = useQuery(() => bulk || intent ? getApprovableKinds() : Promise.resolve([]), [bulk || !!intent]);
-  if (intent) return { decidable: !!kinds?.includes(intent.kind), resultRef: intent.resultRef, body: <IntentReview proposal={intent} /> };
+  if (intent) return { planShown: true, resultRef: intent.resultRef, body: <IntentReview proposal={intent} /> };
   if (!proposal || !bulk) return null;
   const change = data?.bulkChange;
   return {
-    decidable: !!current?.bulkChange && !!kinds?.includes(proposal.kind),
+    planShown: !!current?.bulkChange,
     valuesChanged: current?.bulkChange?.currentValues?.changed,
     valuesSeen: current?.bulkChange?.currentValues?.digest,
     resultRef: data?.resultRef,
@@ -62,7 +61,7 @@ function BulkChangeReview({ proposal, change }: { proposal: AgentProposal; chang
   const held = change.currentValues;
   const limit = (value: number | null | undefined) => value ?? t('noLimit');
   return <>
-    <SectionPanel title={t('action')}><dl className="space-y-3">
+    <SectionPanel title={t('action')}><dl className={FACTS}>
       <dt>{t('kind')}</dt><dd>{t(`bulkChanges:kind_${change.kind}`)}</dd>
       <dt>{t('changeName')}</dt><dd><Revealed value={change.name} /></dd>
       <dt>{t('change')}</dt><dd><ul>{changeFields(change.change).map(([key, value]) =>
@@ -74,7 +73,7 @@ function BulkChangeReview({ proposal, change }: { proposal: AgentProposal; chang
       <dt>{t('changeDevices')}</dt><dd>{proposal.targetCount}
         <ul className="max-h-64 overflow-y-auto">{proposal.targets.map(target => <li className="font-mono break-all" key={target}>{target}</li>)}</ul></dd>
     </dl></SectionPanel>
-    <SectionPanel title={t('changeLimits')}><dl className="space-y-3">
+    <SectionPanel title={t('changeLimits')}><dl className={FACTS}>
       <dt>{t('devicesPerSecond')}</dt><dd>{limit(change.maxPostsPerSecond)}</dd>
       <dt>{t('failedDevicesPause')}</dt><dd>{limit(change.failureThreshold)}</dd>
       <dt>{t('unclearDevicesPause')}</dt><dd>{limit(change.ambiguityThreshold)}</dd>
@@ -87,7 +86,7 @@ function BulkChangeReview({ proposal, change }: { proposal: AgentProposal; chang
 /** What the approval is bound to: the proposal's own digest, and the digest of what it carries. */
 function Binding({ proposal, label, value }: { proposal: AgentProposal; label: string; value: string }) {
   const { t } = useTranslation('approvals');
-  return <SectionPanel title={t('approvalBinds')}><dl className="space-y-3">
+  return <SectionPanel title={t('approvalBinds')}><dl className={FACTS}>
     <dt>{t('digest')}</dt><dd><p className="font-mono break-all">{proposal.digest}</p><CopyToken value={proposal.digest} /></dd>
     <dt>{label}</dt><dd className="font-mono break-all">{value}</dd>
     <dt>{t('policyVersion')}</dt><dd>{proposal.policyVersion}</dd>
@@ -99,7 +98,7 @@ function IntentReview({ proposal }: { proposal: IntentAgentProposal }) {
   const { t } = useTranslation('approvals');
   const { token, name, description, spec, specDigest } = proposal.intent;
   return <>
-    <SectionPanel title={t('action')}><dl className="space-y-3">
+    <SectionPanel title={t('action')}><dl className={FACTS}>
       <dt>{t('kind')}</dt><dd>{t(proposal.kind)}<p>{t('intentNotice')}</p></dd>
       <dt>{t('intentToken')}</dt><dd className="font-mono break-all">{token}</dd>
       <dt>{t('changeName')}</dt><dd><Revealed value={name} /></dd>
