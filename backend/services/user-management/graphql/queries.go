@@ -389,6 +389,44 @@ func (r *SchemaResolver) TenantTokens(ctx context.Context) ([]string, error) {
 	return r.getIdentityManager(ctx).ListTenantTokens(ctx)
 }
 
+// TenantAdmissionResolver resolves the TenantAdmission GraphQL type.
+type TenantAdmissionResolver struct{ tenant iam.Tenant }
+
+func (r *TenantAdmissionResolver) Token() string { return r.tenant.Token }
+func (r *TenantAdmissionResolver) CreatedAt() string {
+	return r.tenant.CreatedAt.UTC().Format(time.RFC3339Nano)
+}
+
+// TenantAdmissionPageResolver resolves the TenantAdmissionPage GraphQL type.
+type TenantAdmissionPageResolver struct {
+	entries []*TenantAdmissionResolver
+	next    *string
+}
+
+func (r *TenantAdmissionPageResolver) Entries() []*TenantAdmissionResolver { return r.entries }
+func (r *TenantAdmissionPageResolver) NextCursor() *string                 { return r.next }
+
+// TenantAdmissions pages through every tenant with its creation time. Services only: like
+// TenantTokens it names tenants other than the caller's.
+func (r *SchemaResolver) TenantAdmissions(ctx context.Context, args struct{ After *string }) (*TenantAdmissionPageResolver, error) {
+	if err := auth.AuthorizeService(ctx, auth.TenantRead); err != nil {
+		return nil, err
+	}
+	var after string
+	if args.After != nil {
+		after = *args.After
+	}
+	tenants, next, err := r.getIdentityManager(ctx).TenantAdmissions(ctx, after)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*TenantAdmissionResolver, 0, len(tenants))
+	for _, tenant := range tenants {
+		out = append(out, &TenantAdmissionResolver{tenant: tenant})
+	}
+	return &TenantAdmissionPageResolver{entries: out, next: next}, nil
+}
+
 // CurrentIdentityResolver resolves the CurrentIdentity GraphQL type: the global
 // identity the caller is signed in as, for display in the console (name, falling
 // back to email).
