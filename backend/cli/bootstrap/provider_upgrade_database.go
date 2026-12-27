@@ -53,8 +53,8 @@ type providerUpgradeSchema struct {
 }
 
 // providerSchemasFromV20 is what this release changed in the two databases since v2.0: identity,
-// then fleet. The v2.0.0 entry of qualifiedProviderPairs takes it when that pair is qualified, and
-// a migration added before then joins it.
+// then fleet. The v2.0.0 to v2.1.0 entry of qualifiedProviderPairs uses it. Until v2.1.0 is
+// released, a migration added to either database joins it.
 var providerSchemasFromV20 = [2]providerUpgradeSchema{{added: []string{"20270601000151"}}, {
 	added:  []string{"20270601000101", "20270601000102", "20270601000103", "20270601000111"},
 	grants: provider.RuntimeGrantsV20(),
