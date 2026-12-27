@@ -81,7 +81,7 @@ beforeEach(() => {
     return data;
   });
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.useRealTimers(); cleanup(); vi.unstubAllGlobals(); });
 
 function visit(list = false) {
   return render(<MemoryRouter initialEntries={[list ? '/bulk-changes' : '/bulk-changes/meters']}>
@@ -149,11 +149,15 @@ it('preserves empty strings, omits unset values and replans edits under a new to
 });
 
 it('does not start a change that expired, also when it expires while it is open', async () => {
-  server.bulkChange.mockReturnValue({ ...sealed, expiresAt: new Date(Date.now() + 1500).toISOString() });
+  // The test owns the clock, so the change expires only when it says so, however long the page takes.
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-01-01T12:00:00Z') });
+  server.bulkChange.mockReturnValue({ ...sealed, expiresAt: '2026-01-01T13:00:00Z' });
   visit();
   fireEvent.click(await screen.findByRole('checkbox'));
   const start = screen.getByText('Start change').closest('button')!;
   expect(start.disabled).toBe(false);
+  expect(screen.queryByText(/expired before it was started/)).toBeNull();
+  vi.setSystemTime(Date.parse('2026-01-01T13:00:00Z'));
   await screen.findByText(/expired before it was started/, undefined, { timeout: 5000 });
   expect(start.disabled).toBe(true);
   expect(server.startBulkChange).not.toHaveBeenCalled();
