@@ -27,7 +27,7 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
     plane: 'tenant',
   },
   'dashboard-management': {
-    path: 'published-sdl/dashboard-management.graphql?v=db929b0aee8b',
+    path: 'published-sdl/dashboard-management.graphql?v=6ec2038a794a',
     plane: 'tenant',
   },
   'device-management': {
@@ -67,7 +67,7 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
     plane: 'identity',
   },
   'user-management': {
-    path: 'published-sdl/user-management.graphql?v=685fcbfc5f90',
+    path: 'published-sdl/user-management.graphql?v=6d353db438da',
     plane: 'tenant',
   },
   'user-management/admin': {
