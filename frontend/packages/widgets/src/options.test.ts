@@ -162,6 +162,8 @@ const SHARED_KEY_TYPES: Record<string, readonly WidgetType[]> = {
   bucketStatistic: ['timeseries-chart'],
   seriesType: ['timeseries-chart'],
   compareTo: ['timeseries-chart'],
+  pastDaysBand: ['timeseries-chart'],
+  pastDays: ['timeseries-chart'],
   groupBy: ['timeseries-chart'],
   windowSeconds: ['timeseries-chart'],
   bucketResolution: ['timeseries-chart', 'stat-card'],

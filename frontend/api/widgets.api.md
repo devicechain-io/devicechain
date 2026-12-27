@@ -960,6 +960,19 @@ export declare const WIDGET_OPTIONS: {
                 readonly weekAgo: "widgetCompareWeekAgo";
             };
         };
+        readonly pastDaysBand: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelPastDaysBand";
+            readonly helpId: "widgetHintPastDaysBand";
+        };
+        readonly pastDays: {
+            readonly kind: "number";
+            readonly integer: true;
+            readonly min: 2;
+            readonly max: 7;
+            readonly labelId: "widgetLabelPastDays";
+            readonly helpId: "widgetHintPastDays";
+        };
         readonly timeBrush: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelTimeBrush";
@@ -3935,6 +3948,19 @@ export declare const builtinWidgetDefinitions: readonly [
                 readonly weekAgo: "widgetCompareWeekAgo";
             };
         };
+        readonly pastDaysBand: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelPastDaysBand";
+            readonly helpId: "widgetHintPastDaysBand";
+        };
+        readonly pastDays: {
+            readonly kind: "number";
+            readonly integer: true;
+            readonly min: 2;
+            readonly max: 7;
+            readonly labelId: "widgetLabelPastDays";
+            readonly helpId: "widgetHintPastDays";
+        };
         readonly timeBrush: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelTimeBrush";
@@ -6863,6 +6889,19 @@ export declare const builtinWidgetDefinitions: readonly [
                 readonly weekAgo: "widgetCompareWeekAgo";
             };
         };
+        readonly pastDaysBand: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelPastDaysBand";
+            readonly helpId: "widgetHintPastDaysBand";
+        };
+        readonly pastDays: {
+            readonly kind: "number";
+            readonly integer: true;
+            readonly min: 2;
+            readonly max: 7;
+            readonly labelId: "widgetLabelPastDays";
+            readonly helpId: "widgetHintPastDays";
+        };
         readonly timeBrush: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelTimeBrush";
@@ -9789,6 +9828,19 @@ export declare const builtinWidgetDescriptors: {
                 readonly dayAgo: "widgetCompareDayAgo";
                 readonly weekAgo: "widgetCompareWeekAgo";
             };
+        };
+        readonly pastDaysBand: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelPastDaysBand";
+            readonly helpId: "widgetHintPastDaysBand";
+        };
+        readonly pastDays: {
+            readonly kind: "number";
+            readonly integer: true;
+            readonly min: 2;
+            readonly max: 7;
+            readonly labelId: "widgetLabelPastDays";
+            readonly helpId: "widgetHintPastDays";
         };
         readonly timeBrush: {
             readonly kind: "boolean";
@@ -13113,6 +13165,19 @@ export declare const builtinWidgetDescriptors: {
                 readonly dayAgo: "widgetCompareDayAgo";
                 readonly weekAgo: "widgetCompareWeekAgo";
             };
+        };
+        readonly pastDaysBand: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelPastDaysBand";
+            readonly helpId: "widgetHintPastDaysBand";
+        };
+        readonly pastDays: {
+            readonly kind: "number";
+            readonly integer: true;
+            readonly min: 2;
+            readonly max: 7;
+            readonly labelId: "widgetLabelPastDays";
+            readonly helpId: "widgetHintPastDays";
         };
         readonly timeBrush: {
             readonly kind: "boolean";
