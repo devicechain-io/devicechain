@@ -471,7 +471,7 @@ Se nombran explícitamente porque, desde fuera de la plataforma, «ausente de la
 | --- | --- |
 | Ingesta de dispositivo por WebSocket | No disponible. Figura como planeada en la [introducción](../intro.md). |
 | CoAP fuera de LwM2M | No disponible. CoAP llega a la plataforma a través de [LwM2M](../concepts/lwm2m.md) y no de otro modo. |
-| Certificados de cliente por LwM2M | No disponible. LwM2M usa claves precompartidas. |
+| Registrar o renovar un certificado de cliente por LwM2M | No disponible. Un dispositivo LwM2M puede autenticarse con un certificado ya registrado: consulta [Dispositivos LwM2M con certificado de cliente](../deployment/edge-services.md#lwm2m-certificates). |
 | Certificados de cliente por HTTP | Solo eventos, en una [dirección HTTPS propia](../guides/device-x509.md#https) desactivada por defecto (vista previa). Todo lo demás por HTTP usa un token o una credencial básica. |
 | NATS en bruto como transporte de dispositivo | No disponible. Una credencial de dispositivo autoriza una conexión MQTT, y no existe un cliente de dispositivo nativo de NATS. |
 | Salida de comandos Sparkplug (`DCMD`) | Disponible cuando una fuente la habilita, confirmada porque el nodo informa del valor y no por una confirmación, que Sparkplug no tiene; consulta [más arriba](#sparkplug-b). |

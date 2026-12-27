@@ -6,11 +6,13 @@ package processor
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"mime"
 	"mime/multipart"
 	"mime/quotedprintable"
 	"net/textproto"
+	"slices"
 	"strings"
 	"time"
 
@@ -83,6 +85,13 @@ func buildReportEmail(from, to string, email model.ReportEmail) ([]byte, error) 
 	if err := parts.Close(); err != nil {
 		return nil, err
 	}
+	kind := "multipart/alternative; boundary=" + parts.Boundary()
+	if len(email.PDF) > 0 {
+		var err error
+		if kind, body, err = attachPDF(kind, body.Bytes(), email); err != nil {
+			return nil, err
+		}
+	}
 	id := email.MessageID
 	if id == "" {
 		id = newMessageID()
@@ -97,7 +106,32 @@ func buildReportEmail(from, to string, email model.ReportEmail) ([]byte, error) 
 	fmt.Fprintf(&out, "Message-ID: <%s@%s>\r\n", id, from[strings.LastIndex(from, "@")+1:])
 	// An out-of-office reply to a report would go to the channel's sender.
 	out.WriteString("Auto-Submitted: auto-generated\r\nMIME-Version: 1.0\r\n")
-	fmt.Fprintf(&out, "Content-Type: multipart/alternative; boundary=%s\r\n\r\n", parts.Boundary())
+	fmt.Fprintf(&out, "Content-Type: %s\r\n\r\n", kind)
 	out.Write(body.Bytes())
 	return out.Bytes(), nil
+}
+
+// attachPDF puts the message body of the given kind and the report's PDF side by side.
+func attachPDF(kind string, message []byte, email model.ReportEmail) (string, bytes.Buffer, error) {
+	var body bytes.Buffer
+	parts := multipart.NewWriter(&body)
+	w, err := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {kind}})
+	if err != nil {
+		return "", body, err
+	}
+	if _, err := w.Write(message); err != nil {
+		return "", body, err
+	}
+	w, err = parts.CreatePart(textproto.MIMEHeader{"Content-Type": {"application/pdf"}, "Content-Transfer-Encoding": {"base64"},
+		"Content-Disposition": {mime.FormatMediaType("attachment", map[string]string{"filename": email.PDFName})}})
+	if err != nil {
+		return "", body, err
+	}
+	const perLine = 57 // bytes, which make 76 characters
+	for chunk := range slices.Chunk(email.PDF, perLine) {
+		if _, err := fmt.Fprintf(w, "%s\r\n", base64.StdEncoding.EncodeToString(chunk)); err != nil {
+			return "", body, err
+		}
+	}
+	return "multipart/mixed; boundary=" + parts.Boundary(), body, parts.Close()
 }

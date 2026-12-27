@@ -44,7 +44,13 @@ type drawing struct {
 
 // PDF draws the report on A4 pages: the figures of each series and its course over the period. The
 // same content gives the same bytes. It fails with ErrNotDrawable rather than leave a character out.
-func PDF(content *Content, letter Letter) ([]byte, error) {
+func PDF(content *Content, letter Letter) (pdf []byte, err error) {
+	// The library panics on some input. This service also delivers alarms, so it must not end here.
+	defer func() {
+		if p := recover(); p != nil {
+			pdf, err = nil, fmt.Errorf("drawing a board report: panic: %v", p)
+		}
+	}()
 	d := &drawing{Fpdf: fpdf.New("P", "mm", "A4", "")}
 	d.SetCatalogSort(true)
 	d.SetCreationDate(content.Window.To)
