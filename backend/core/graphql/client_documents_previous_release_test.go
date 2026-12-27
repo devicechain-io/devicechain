@@ -149,6 +149,26 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "gqlWithSchedule",
 		Why:    rolloutScheduleSkew,
 	},
+	"frontend/packages/dashboards/src/chart-notes.ts#DashboardChartNotes": {
+		Probe:  "frontend/packages/dashboards/src/chart-notes.ts",
+		Symbol: "NOTES_UNSERVED",
+		Why:    "An older pod refuses the whole document because it does not serve dashboardNotes. createChartNotes recognises that refusal and answers null, and the chart draws everything else and says that notes are not available until the server is updated.",
+	},
+	"frontend/packages/dashboards/src/chart-notes.ts#CreateDashboardChartNote": {
+		Probe:  "frontend/packages/dashboards/src/chart-notes.ts",
+		Symbol: "canCreate",
+		Why:    "An older pod does not serve createDashboardNote. CreateDashboardChartNote is sent only from the dialog behind Add note, which is offered only when dashboardNotes answered canCreate true, a field an older pod cannot answer. A pod that is still old when the write arrives refuses it, and the dialog keeps the text and says the change was not confirmed.",
+	},
+	"frontend/packages/dashboards/src/chart-notes.ts#UpdateDashboardChartNote": {
+		Probe:  "frontend/packages/dashboards/src/chart-notes.ts",
+		Symbol: "canEdit",
+		Why:    "An older pod does not serve updateDashboardNote. UpdateDashboardChartNote is sent only from the dialog behind a note whose canEdit was true, which an older pod cannot answer.",
+	},
+	"frontend/packages/dashboards/src/chart-notes.ts#DeleteDashboardChartNote": {
+		Probe:  "frontend/packages/dashboards/src/chart-notes.ts",
+		Symbol: "canDelete",
+		Why:    "An older pod does not serve deleteDashboardNote. DeleteDashboardChartNote is sent only from the dialog behind a note whose canDelete was true, which an older pod cannot answer.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#ProvisioningProfileRenewalKeyChange": {
 		Probe:  "frontend/apps/console/src/lib/api/provisioning.ts",
 		Symbol: "getRenewalKeyChange",

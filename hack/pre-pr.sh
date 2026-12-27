@@ -85,7 +85,7 @@ published-sdl|frontend: codegen drift (published-sdl.mjs --check)|node|\.(graphq
 ci-select|discover: leg selection self-tests and tables|python3 go git|^backend/.*\.go$|/go\.mod$|^go\.work$|^hack/(ci-select\.py|go-leg\.sh|lib/claims-fixture\.sh|claims-fixture-tests\.txt)$|^\.github/workflows/
 release-notes|docs: release-notes fragments|python3|^docs/release-notes/|^hack/(assemble-release-notes\.py|test_assemble_release_notes\.py)$
 docs-adr-refs|docs: no ADR references in published docs|go|^docs/|^deploy/helm/|^sdks/|^frontend/|(^|/)README\.md$|^hack/check-docs-adr-refs\.sh$
-release-highlights|docs: no ADR references in the published release highlights|jq|^\.github/release-highlights\.json$|^hack/check-release-highlights\.sh$
+release-highlights|docs: no ADR references in the published release highlights; release page self-test|jq git|^\.github/release-(highlights\.json|page\.md)$|^hack/(check-release-highlights|build-release-notes|changelog-base)\.sh$
 docs-locale-parity|docs: locale parity + structure parity|node|^docs/|^hack/check-docs-locale-parity\.sh$
 alert-runbooks|docs: every shipped alert links to its runbook entry|helm yaml|^deploy/helm/|^docs/|^hack/check-alert-runbooks\.sh$
 dashboards|helm: dashboards parse and name real series|helm yaml|^deploy/helm/|^backend/.*\.go$|^hack/check-dashboards\.sh$
@@ -467,7 +467,7 @@ run_docs_adr_refs() {
   hack/check-docs-adr-refs.sh
 }
 
-run_release_highlights() { hack/check-release-highlights.sh --publish-safety; }
+run_release_highlights() { hack/check-release-highlights.sh --publish-safety && hack/build-release-notes.sh --self-test; }
 
 run_docs_locale_parity() {
   selftest_if_changed '^hack/check-docs-locale-parity\.sh$' hack/check-docs-locale-parity.sh --self-test
