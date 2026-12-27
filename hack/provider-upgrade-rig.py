@@ -204,6 +204,12 @@ def upgrade(binary):
     return p.returncode, p.stdout
 
 
+def reclaim():
+    """Free the lock of a run this rig killed, as its message says: name the holder that is gone."""
+    lease = pc.get("lease", "dcctl", "dc-k8s-system")
+    print(sh("./dcctl-target", "instances", "reclaim", "--kube-context", "kind-"+CLUSTER, data=lease["spec"]["holderIdentity"]+"\n"))
+
+
 def receipt():
     return json.loads(pc.get("configmap", "fleet-provider-lifecycle")["data"]["receipt.json"])
 
@@ -253,7 +259,8 @@ class Overlap:
     """
 
     def __init__(self):
-        self.pods, self.answers, self.together, self.stop = {}, {}, {}, threading.Event()
+        self.pods, self.answers, self.together, self.asking = {}, {}, {}, []
+        sh("docker", "cp", pc.CA, CLUSTER+"-control-plane:/provup-ca.crt")
         self.watch = sp.Popen([*pc.kubectl, "-n", pc.NS, "get", "pods", "-w", "-o", "json", "-l",
                                f"{pc.LABEL} in ({pc.IDENTITY},{pc.PROVIDER})"], stdout=sp.PIPE, text=True)
         threading.Thread(target=self.read, daemon=True).start()
@@ -271,35 +278,27 @@ class Overlap:
     def event(self, pod):
         meta, uid = pod["metadata"], pod["metadata"]["uid"]
         main = pod["spec"]["containers"][0]["image"]
-        self.pods[uid] = dict(app=meta["labels"][pc.LABEL], new=main.startswith(REGISTRY), name=meta["name"],
-            going=bool(meta.get("deletionTimestamp")),
+        self.pods[uid] = dict(app=meta["labels"][pc.LABEL], new=main.startswith(REGISTRY),
             ready=not meta.get("deletionTimestamp") and any(c["type"] == "Ready" and c["status"] == "True" for c in pod["status"].get("conditions", [])))
         for app in (pc.IDENTITY, pc.PROVIDER):
             if {p["new"] for p in self.pods.values() if p["app"] == app and p["ready"]} == {True, False}:
                 self.together[app] = True
-        if pod["status"].get("phase") == "Running" and uid not in self.answers:
+        if pod["status"].get("phase") == "Running" and pod["status"].get("podIP") and uid not in self.answers:
             self.answers[uid] = []
-            threading.Thread(target=self.ask, args=(uid, self.pods[uid]), daemon=True).start()
+            threading.Thread(target=self.ask, args=(uid, self.pods[uid], pod["status"]["podIP"]), daemon=True).start()
 
-    def ask(self, uid, pod):
+    def ask(self, uid, pod, address):
+        # From the node, as the kubelet does, so that no port-forward has to start first.
         host, path, want = (pc.CONSOLE, "/auth/session", 204) if pod["app"] == pc.PROVIDER else (pc.LOGIN, pc.PATHS[0], 200)
-        while not self.stop.is_set():
-            try:
-                with pc.forward(pc.NS, "pod/"+pod["name"], 9443, watch=False) as port:
-                    while not self.stop.is_set():
-                        with pc.tls(port, host) as sock:
-                            sock.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
-                            if sock.recv(64).split(b" ")[1:2] == [str(want).encode()]:
-                                self.answers[uid].append(time.monotonic())
-                        time.sleep(0.1)
-            except (OSError, ValueError):
-                if self.pods[uid]["going"]:
-                    return
-                time.sleep(0.2)
+        loop = f"""while :; do c=$(curl -s --max-time 2 --cacert /provup-ca.crt --resolve {host}:9443:{address} -o /dev/null \\
+          -w '%{{http_code}}' https://{host}:9443{path}); [ "$c" = {want} ] && date +%s.%N; sleep 0.05; done"""
+        self.asking.append(sp.Popen(["docker", "exec", CLUSTER+"-control-plane", "timeout", "900", "bash", "-c", loop], stdout=sp.PIPE, text=True))
+        for line in self.asking[-1].stdout:
+            self.answers[uid].append(float(line))
 
     def finish(self):
-        self.stop.set()
-        self.watch.terminate()
+        for proc in [self.watch, *self.asking]:
+            proc.terminate()
         out = {}
         for app in (pc.IDENTITY, pc.PROVIDER):
             old, new = ([t for u, p in self.pods.items() if p["app"] == app and p["new"] == n for t in self.answers.get(u, [])] for n in (False, True))
@@ -356,12 +355,10 @@ def run():
     check("I3 sign-in is closed meanwhile", 204 not in middle["public"] and 200 not in middle["public"], middle["public"])
 
     say("the same command again")
-    end = time.monotonic()+240
-    while True:
-        code, said = upgrade("dcctl-target")
-        if code == 0 or "lease" not in said or time.monotonic() > end:
-            break
-        time.sleep(10)  # the killed run's lease runs out by itself
+    code, said = upgrade("dcctl-target")
+    check("I4 the killed run's lock is named, not taken", code == 1 and "dcctl cluster lease unavailable" in said, said.strip().splitlines()[-1:])
+    reclaim()
+    code, said = upgrade("dcctl-target")
     evidence, after = overlap.finish(), state()
     bad = judge(code, after, before)
     check("U1 the upgrade completed", not bad, bad or said.strip().splitlines()[-1:])
