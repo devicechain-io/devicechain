@@ -23,7 +23,7 @@ import {
   type WidgetOptions,
 } from './options';
 import { builtinWidgetCatalog, builtinWidgetDescriptors } from './builtin-descriptors';
-import { calendarHeatmapWidget, correlationChartWidget, fleetHeatmapWidget, histogramWidget } from './widgets/distribution-registration';
+import { calendarHeatmapWidget, correlationChartWidget, fleetHeatmapWidget, flowDiagramWidget, histogramWidget } from './widgets/distribution-registration';
 import { markdownWidget } from './widgets/markdown-registration';
 import { entityInfoWidget } from './widgets/entity-info-registration';
 import { eventLogWidget } from './widgets/event-log-registration';
@@ -152,6 +152,8 @@ const SHARED_KEY_TYPES: Record<string, readonly WidgetType[]> = {
   measurement: ['latest-card', 'gauge', 'linear-gauge', 'level-gauge', 'battery', 'status-light', 'signal-bars', 'compass', 'progress-ring', 'scada-symbol', 'stat-card', 'bar-chart', 'fleet-count', 'status-grid', 'timeseries-chart'],
   // Device and originator drills and the entity selector can re-point a slot. The slot walker
   // keeps the reference alive and the editor clipboard carries it across a paste.
+  // connected-widget.tsx: a map playing one device's path answers a past range, so it has no badge.
+  tripPlayback: ['map'],
   selectionTarget: [...DEVICE_DRILL_WIDGETS, 'alarm-table', 'entity-selector'],
   // aggregate-feed.tsx asks for the trend's buckets when the stat card is set to draw one.
   sparkline: ['stat-card'],
@@ -160,6 +162,8 @@ const SHARED_KEY_TYPES: Record<string, readonly WidgetType[]> = {
   bucketStatistic: ['timeseries-chart'],
   seriesType: ['timeseries-chart'],
   compareTo: ['timeseries-chart'],
+  pastDaysBand: ['timeseries-chart'],
+  pastDays: ['timeseries-chart'],
   groupBy: ['timeseries-chart'],
   windowSeconds: ['timeseries-chart'],
   bucketResolution: ['timeseries-chart', 'stat-card'],
@@ -286,6 +290,7 @@ describe('the option-read scan', () => {
       ...distributionOptionSources,
       'widgets/fleet-heatmap.tsx',
       'widgets/correlation-chart.tsx',
+      'widgets/flow-diagram.tsx',
       'widgets/event-log.tsx',
       'widgets/incident-widgets.tsx',
     ];
@@ -306,6 +311,11 @@ describe('the option-read scan', () => {
   it('declares the options the fleet heat map reads', () => {
     // The statistic is read by chartHistory, which this heat map shares with the time-series chart.
     expect(sorted([...optionKeysIn('widgets/fleet-heatmap.tsx'), 'bucketStatistic'])).toEqual(sorted(Object.keys(fleetHeatmapWidget.descriptor.options)));
+  });
+
+  it('declares the options the flow diagram reads', () => {
+    // Its list is read whole and checked entry by entry (flow-diagram-model.test.ts).
+    expect(sorted([...new Set([...optionKeysIn('widgets/flow-diagram.tsx'), 'entries'])])).toEqual(sorted(Object.keys(flowDiagramWidget.descriptor.options)));
   });
 
   it('declares the options the correlation chart reads', () => {
