@@ -97,15 +97,15 @@ Desde v1.16, `dcctl install` almacena las nuevas escrituras de Instance como `v1
 
 #### Promoción de la API del ejecutor {#executor-api-promotion}
 
-**`ExecutorEnrollment` e `InstanceOperation` siguen en `core.devicechain.io/v1beta1` hasta v2.0 inclusive.**
-Son una excepción explícita al límite de dos versiones menores en vista previa: se promueven
+**`ExecutorEnrollment` e `InstanceOperation` siguen en `core.devicechain.io/v1beta1` y están cubiertos desde v2.1.**
+Son una excepción explícita al límite de dos versiones menores en vista previa: quedan cubiertos
 cuando se habilite la ejecución de acciones en una versión publicada, una vez que la
 comprobaciones que rechazan las acciones inseguras sobre instancias se hayan publicado y existan privilegios explícitos del proveedor.
 Sus interfaces ofrecidas quedan cubiertas desde esa versión; cualquier promoción posterior de la
 versión de la API debe conservar los objetos persistidos existentes. La promoción de Instance v1
-por sí sola no promueve los tipos del ejecutor. Ninguna acción del ejecutor es ejecutable en la compilación actual:
-las solicitudes que serían válidas se rechazan con `NotExecutableInThisBuild` (consulta
-[Ejecutor en el clúster](./kubernetes-operator.md#in-cluster-executor)).
+por sí sola no promueve los tipos del ejecutor. Las actualizaciones y los cambios de áreas
+se pueden ejecutar desde v2.1 (consulta [Ejecutar las solicitudes aprobadas](./kubernetes-operator.md#executor-runner)).
+Los comandos y la consola del proveedor que los usan están en vista previa desde v2.1.
 
 Las pruebas de reglas y el producto como código están **cubiertos desde v1.10** y dejan de estar en vista previa desde esa versión.
 Las pruebas de reglas incluyen la operación `evaluateRules`
