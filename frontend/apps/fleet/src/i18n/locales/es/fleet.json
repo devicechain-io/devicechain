@@ -91,7 +91,7 @@
       "commandsAccepted": "Comandos aceptados"
     },
     "unknown": "Sin datos",
-    "missingDays": "Días pendientes: {{days}}",
+    "missingDays": "Días que faltan: {{days}}",
     "collected": "Última recopilación",
     "never": "Nunca",
     "problem": {
@@ -104,7 +104,7 @@
     "state": {
       "complete": "Cerrado",
       "partial": "Incompleto, aún puede aumentar",
-      "missing": "Pendiente",
+      "missing": "Falta",
       "absent": "El inquilino no estaba en la instancia"
     },
     "day": "Día",

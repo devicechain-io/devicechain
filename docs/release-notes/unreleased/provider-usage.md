@@ -8,7 +8,7 @@ section: whats-new
 
 ## es
 
-- **Uso de todas las instancias (vista previa).** El proveedor de flota recopila el uso diario cerrado de cada instancia inscrita que lo publica y lo suma por instancia, inquilino y mes, con un gráfico en la consola del proveedor y descarga en CSV. Los días pendientes se indican y nunca cuentan como cero. Leerlo requiere el nuevo permiso de proyecto `usage:read`. Consulta [Uso de todas las instancias](./kubernetes-operator.md#provider-usage).
+- **Uso de todas las instancias (vista previa).** El proveedor de flota recopila el uso diario cerrado de cada instancia inscrita que lo publica y lo suma por instancia, inquilino y mes, con un gráfico en la consola del proveedor y descarga en CSV. Los días que faltan se indican y nunca cuentan como cero. Leerlo requiere el nuevo permiso de proyecto `usage:read`. Consulta [Uso de todas las instancias](./kubernetes-operator.md#provider-usage).
 
 ## zh-CN
 
