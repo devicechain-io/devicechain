@@ -83,8 +83,21 @@ func agentIntents(t *testing.T, st storage) {
 	// A dry run answers and stores nothing; a proposal waits and creates no intent.
 	dry := ask("p1", "r1")
 	dry.DryRun = true
-	require.Nil(t, propose(dry).Proposal)
-	out := propose(ask("p1", "r1"))
+	checked := propose(dry)
+	require.Nil(t, checked.Proposal)
+	// Naming the dry run's digest stores exactly what it showed, or nothing.
+	named := ask("p1", "r1")
+	named.ExpectedDigest = &checked.Digest
+	seam.mu.Lock()
+	seam.state = 7
+	seam.mu.Unlock()
+	_, err := api.ProposeIntent(ctx, askingAgent, named)
+	require.True(t, actiongate.IsCode(err, actiongate.ReasonDependencyChanged), "got %v", err)
+	seam.mu.Lock()
+	seam.state = 0
+	seam.mu.Unlock()
+	out := propose(named)
+	require.Equal(t, checked.Digest, out.Proposal.Digest)
 	require.Equal(t, actiongate.StatusPending, out.Status)
 	require.Equal(t, Eligible, out.Preview.Eligibility)
 	require.Equal(t, 5, out.Proposal.TargetCount)
@@ -95,7 +108,7 @@ func agentIntents(t *testing.T, st storage) {
 	again := propose(ask("p1", "r1"))
 	require.Equal(t, actiongate.StatusExisting, again.Status)
 	require.Equal(t, out.Proposal.Token, again.Proposal.Token)
-	_, err := api.ProposeIntent(ctx, askingAgent, ask("p1x", "r1"))
+	_, err = api.ProposeIntent(ctx, askingAgent, ask("p1x", "r1"))
 	require.Error(t, err)
 
 	// Another digest approves nothing. The shown one creates and publishes the intent, in SHADOW,
@@ -221,6 +234,18 @@ func agentIntents(t *testing.T, st storage) {
 	require.True(t, actiongate.IsCode(err, actiongate.CodeStepUpRequired), "got %v", err)
 	api.betweenPhases = nil
 	noIntent("p4s")
+
+	// Nor does a decision older than its bound when the transaction ends: nothing is published, the
+	// proposal still waits, and a fresh decision carries it out.
+	slow := propose(ask("p4o", "r5o"))
+	api.betweenPhases = func() { time.Sleep(actiongate.CommitPointIdleBound) }
+	_, err = api.ApproveAgentProposal(ctx, jane, slow.Proposal.Token, slow.Proposal.Digest)
+	require.ErrorIs(t, err, actiongate.ErrPolicyUnavailable)
+	api.betweenPhases = nil
+	noIntent("p4o")
+	done, err = api.ApproveAgentProposal(ctx, jane, slow.Proposal.Token, slow.Proposal.Digest)
+	require.NoError(t, err)
+	require.Equal(t, string(actiongate.StateExecuted), done.State)
 
 	// Two people: the first approval changes nothing but the count.
 	d.required = 2

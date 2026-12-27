@@ -120,9 +120,9 @@ validated against the chart's `values.schema.json` at apply time.
 ## In-cluster executor (Preview) {#in-cluster-executor}
 
 `dcctl install` adds the Preview `ExecutorEnrollment` and `InstanceOperation` definitions.
-Deploying the executor requires explicit enrollment. DeviceChain submits no `InstanceOperation`
-requests in this release, and the executor runs no actions. It refuses otherwise valid requests
-as `NotExecutableInThisBuild`. As with every release, an older dcctl refuses a cluster whose
+Deploying the executor requires explicit enrollment. It accepts upgrades and area changes while
+[a runner is connected](#executor-runner), for instances and releases the owner approved. It
+refuses every other valid request as `NotExecutableInThisBuild`. As with every release, an older dcctl refuses a cluster whose
 definitions a 1.9 `dcctl install` has moved.
 
 A provider administrator can enroll an owner and an image pinned by SHA-256 digest. Enrollment
@@ -211,6 +211,30 @@ confirmed the definition is absent, which needs `get` on `customresourcedefiniti
 definition exists but this dcctl's API version is not served, or the confirmation cannot be
 read, the command stops.
 
+### Run approved requests {#executor-runner}
+
+A provider can change your instance only after you allow it, and only while your runner is
+connected. The runner is `dcctl` on a machine that already manages the instance: it uses the
+instance's infrastructure state and escrow there, and neither leaves that machine.
+
+```bash
+dcctl executor manage prod --plan "$PLAN" --kube-context prod
+dcctl executor run local --kube-context prod
+```
+
+- `dcctl executor manage` allows the enrolled provider to request changes to one instance, under
+  the adoption plan whose digest (`sha256:` and 64 characters) the provider gave you, here in `$PLAN`.
+  `dcctl executor unmanage` withdraws it.
+- `dcctl executor run` performs the accepted requests one at a time until you stop it. Each one is
+  rehearsed first and has the same checks as the command you would type. A runner deploys only the
+  release of its own `dcctl`, so before an upgrade to a new release run `dcctl install`,
+  `dcctl executor enroll` and `dcctl executor releases allow` with that release.
+
+A request ends as `Succeeded` or `Failed`, and its reason says whether anything was changed. When a
+runner stops during a change, the next runner reads how the change ended from the instance itself.
+If the change was cut off part way, it ends as `Interrupted`: release the stopped run's lock with
+`dcctl instances reclaim`, then request the change again.
+
 ### Bootstrap requests {#executor-bootstrap-requests}
 
 A Bootstrap request states what it would install in a closed block, `spec.bootstrap`: a
@@ -229,7 +253,7 @@ image in the approved release, or the request is refused as `BootstrapInputInval
 digest of the accepted choices in `status.inputDigest`, which never changes once written. A
 request may state the digest it expects in `spec.bootstrapDigest`; when that is the digest of
 other choices, the executor refuses it as `BootstrapDigestMismatch`; `status.inputDigest` then gives the digest the executor computed for the submitted choices. The order of `extraAreas`
-does not change the digest. As with every action in this Preview, a request whose block is
+does not change the digest. No runner performs a Bootstrap in this Preview, so a request whose block is
 accepted still ends `NotExecutableInThisBuild`.
 
 ### Executor metrics {#executor-metrics}
@@ -240,7 +264,7 @@ chart's Prometheus does not scrape that namespace, so scrape it yourself if you 
 
 | Metric | Means |
 | --- | --- |
-| `dc_executor_decisions_total{verdict,reason}` | Counts `Refused` verdicts written to an `InstanceOperation` in this release. The `reason` label identifies a failed check, such as a stale enrollment or target (`StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget`), a release that fails [approval checks](#executor-approved-releases) (`ReleaseNotAllowed`), or a failed [Bootstrap input check](#executor-bootstrap-requests) (`BootstrapInputInvalid`, `BootstrapDigestMismatch`). Requests that pass validation receive `NotExecutableInThisBuild`. |
+| `dc_executor_decisions_total{verdict,reason}` | Counts `Refused` verdicts written to an `InstanceOperation` in this release. The `reason` label identifies a failed check, such as a stale enrollment or target (`StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget`), a release that fails [approval checks](#executor-approved-releases) (`ReleaseNotAllowed`), or a failed [Bootstrap input check](#executor-bootstrap-requests) (`BootstrapInputInvalid`, `BootstrapDigestMismatch`). Requests that no connected runner can perform receive `NotExecutableInThisBuild`. |
 | `dc_executor_operations_skipped_total{reason}` | Operations the executor left untouched because the request specifies a newer protocol (`protocol`) or an unknown action (`action`). |
 | `dc_executor_status_writes_total{kind,result}` | Attempts to write status on an `InstanceOperation` or `ExecutorEnrollment` (`kind`), by `result`: `success`, `conflict` (another writer got there first; the executor retries at once) or `error`. Occasional conflicts are normal. A sustained `error` rate means the executor cannot write status, so operations stay without a verdict; check the executor's log and its RBAC. |
 
@@ -258,7 +282,7 @@ chart's Prometheus does not scrape that namespace, so scrape it yourself if you 
   definition.
 
 - **`ExecutorEnrollment`** (`executorenrollments.core.devicechain.io`, `dce`) — the singleton executor owner, pinned image and capability observation.
-- **`InstanceOperation`** (`instanceoperations.core.devicechain.io`, `dcop`) — an immutable operation request and its verdict; this Preview executes no operations.
+- **`InstanceOperation`** (`instanceoperations.core.devicechain.io`, `dcop`) — an immutable operation request and its verdict. This Preview accepts a request only while a runner is connected (`dcctl executor run`), for an instance and a release the owner approved.
 
 Two fields of an `Instance` declaration are **deprecated**, and a later major release removes them.
 Nothing changes for an instance carrying them:
@@ -448,13 +472,81 @@ Both versions accept optional `spec.recovery.backupPolicyRef` and `spec.recovery
 
 ### Provider inventory and adoption planning (Preview) {#provider-inventory}
 
-The project-scoped fleet provider serves inventory and observe-only adoption plans. Its contract is at `/provider/v1/openapi.yaml`. Each inventory item reports `desiredGeneration`, `ready`, `stale` and, when an observation exists, `observedAt` and `observationAgeSeconds`. `ready` is `Unknown` when there is no current readiness observation for the declared generation, and the stock provider treats an observation older than 45 seconds as stale. The Preview exposes no executable actions.
+The project-scoped fleet provider serves inventory and adoption plans, and its console can [change an instance](#provider-changes) once both sides agreed. Its contract is at `/provider/v1/openapi.yaml`. Each inventory item reports `desiredGeneration`, `ready`, `stale` and, when an observation exists, `observedAt` and `observationAgeSeconds`. `ready` is `Unknown` when there is no current readiness observation for the declared generation, and the stock provider treats an observation older than 45 seconds as stale.
 
-For adoption planning, the stock provider supports Instances whose recorded release exactly matches the provider's build, including the same release candidate. It also supports these prior releases when they are older than the provider's build: `v1.14.0`, `v1.15.0`, `v1.16.0`, `v1.17.0` and `v1.18.0`. Planning for any other release returns HTTP 422 with `ReleaseCatalogUnavailable`. A candidate build returns that error for another candidate of the same version or for its eventual final release.
+For adoption planning, the stock provider supports Instances whose recorded release exactly matches the provider's build, including the same release candidate. It also supports these prior releases when they are older than the provider's build: `v1.14.0`, `v1.15.0`, `v1.16.0`, `v1.17.0`, `v1.18.0` and `v2.0.0`. Planning for any other release returns HTTP 422 with `ReleaseCatalogUnavailable`. A candidate build returns that error for another candidate of the same version or for its eventual final release.
 
 Starting with v2.0, the Preview ships as the signed `fleet-provider` image. Follow the [fleet chart installation steps](https://github.com/devicechain-io/devicechain/tree/main/deploy/helm/devicechain-fleet#install-the-provider-api) to enable the HTTPS API.
 
 A request carries an identity token from the provider's configured issuer, and the identity needs a project grant such as `inventory:read` or `adoption:plan`. A token without a `sid` claim is refused with HTTP 401, including when a custom verifier's actor omits it. A grant names the identity's current incarnation, so grant access again after the account is deleted and re-created, disabled and re-enabled, signed out everywhere, or has its password or second factor set or reset. A token issued before the change keeps its earlier incarnation and works until it expires.
+
+### Usage across instances (Preview) {#provider-usage}
+
+The provider can collect the sealed daily usage of every enrolled instance and add it up by instance, tenant and month. The owner of each instance has to [publish the figures](./running-as-a-service.md#publishing-usage) and give the provider's Kubernetes identity access to them. The cluster observer then reads them every ten minutes with the kubeconfig it uses for the inventory, and keeps them in the provider's database after the instance has dropped them.
+
+The endpoint in that kubeconfig must always reach the same cluster. Do not put a load balancer or a DNS name in front of several clusters there. The provider notices when the endpoint moves to another cluster, but it cannot notice an endpoint that sends each request to a different one, and could then store the usage of a same-named instance on the wrong cluster.
+
+Reading usage needs the `usage:read` project grant. A new provider gives it to its first administrator. An upgrade gives it to nobody, not even to the administrators a provider already has. To grant it, run `dcctl fleet-manager provider resolve --subject <account>` to print the account's current incarnation. Then run [`dcctl fleet-manager provider grant`](../reference/dcctl.md#dcctl-fleet-manager-provider-grant) with `--permission usage:read`, the issuer, the account and that incarnation. For a user of an external identity provider, leave out `--incarnation`. Both commands also take the plan, request and escrow flags listed in the reference.
+
+In the [provider console](./fleet-manager.md#provider-console), open your project and choose **View usage**. The page shows the month's totals, a chart by day and a table of instances. Select an instance to see its tenants, and a tenant to see its days and corrections. A missing day is hatched in the chart, and a day that some instances have not sealed yet is drawn lighter. Two buttons download the month as CSV.
+
+The console reads the same API that your own tools can use:
+
+| Request under `/provider/v1/projects/{project}` | Returns |
+|---|---|
+| `GET /usage?month=2027-05` | The month by instance and by day |
+| `GET /usage/tenants?month=2027-05&cluster=…&instance=…` | One instance's month by tenant |
+| `GET /usage/tenant?month=2027-05&cluster=…&instance=…&tenant=…` | One tenant's days, with corrections |
+| `GET /usage/export?month=2027-05&rows=month` | CSV, one line per tenant. With `rows=day`, one line per tenant and day |
+
+How to read the figures:
+
+- Only sealed days count. A total comes with its `sealedDays` and `missingDays`. It is `null` when no day is sealed, and never a zero in place of a missing figure. Yesterday stays missing until the instance has sealed and published it.
+- Registered devices are counted at the end of each day. Their monthly sum is `registeredDeviceDays`: one device registered for the whole of June makes 30.
+- A tenant's day is `absent` when the instance reported the day and the tenant was not on it. That is neither missing nor zero.
+- If the instance changes a sealed figure later, the new figure replaces the old one. The tenant's `corrections` keep both.
+- When an instance cannot be read, its last figures stay. `ageSeconds` is the time since the last complete collection and `problem` says what is wrong: `off` (the instance publishes nothing), `denied`, `unreachable`, `unverified` (the cluster answers, but its enrollment is not the registered one or is not verified) or `damaged`.
+- `damaged` means that some reports are missing or were refused. The others were stored. A report is refused if its day is still open, if it is dated in the future by the provider's clock, if it holds more than 10,000 tenants, or if the day would then hold more than 100,000, including deleted ones that the provider still keeps.
+- AI calls, connector dispatches and stored bytes are listed under `notAvailable`, because instances do not seal them.
+
+An instance keeps 62 days. If the provider was away for longer, the days in between stay missing. An instance is identified by its cluster ID and its name, so one that you restore in a cluster registered under another ID counts as a second instance.
+
+Deleting a tenant on its instance does not remove usage that the provider has already collected. The provider keeps the tenant ID with its daily figures and corrections, so past months stay correct.
+
+### Change an instance from the provider console (Preview) {#provider-changes}
+
+The console can upgrade an instance and enable or disable its areas. Adoption alone allows none of
+this. First, once for each instance:
+
+1. In the console, accept the instance's adoption plan. The instance's page then shows a
+   `dcctl executor manage` command.
+2. The instance's owner runs that command on the instance's cluster, and starts
+   [a runner](#executor-runner).
+3. In the console, a person with the `management:authorize` permission confirms management.
+
+The owner can withdraw the approval at any time. The provider then cannot request anything until
+the owner approves again.
+
+For each change:
+
+1. Choose the change and check it. The console names what stands in the way, such as an instance
+   that is not ready, a release the owner has not allowed or a runner that is not connected.
+2. Request it. This needs the `operations:request` permission.
+3. Another person approves it, with the `operations:approve` permission and a sign-in
+   with a one-time code from the last five minutes. A recovery code is not enough. When nobody else can approve, the requester can, after a wait and by typing a phrase.
+4. Follow it. The console shows the current step and how the change ended.
+
+Nobody has these permissions by default. Grant them with `dcctl fleet-manager provider grant`.
+
+A change that cannot be sent within 15 minutes fails, and nothing was changed. A change that was
+sent is followed until the instance's cluster reports its end. If the provider can no longer learn
+the outcome, the console says so and leaves the change open. Look at the instance, then stop tracking
+the change.
+
+The console itself holds no credential for your clusters. Changes are sent by the process that
+observes a cluster, and only when its entry for that cluster sets `"operate": true` and its
+kubeconfig has the `dc-executor-requester` role. See the
+[provider setup notes](https://github.com/devicechain-io/devicechain/tree/main/backend/fleet/provider#changes).
 
 ### Reading the OPERATION column {#phase}
 

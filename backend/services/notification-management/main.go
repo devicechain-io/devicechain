@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/boardreport"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/egress"
@@ -51,6 +52,8 @@ var (
 	// its in-flight rows before the database closes.
 	AttemptLedger       *processor.AttemptLedger
 	EscalationScheduler *processor.EscalationScheduler
+	// ReportScheduler sends board reports; nil when no tenant has them.
+	ReportScheduler *core.PeriodicTask
 
 	// NotifyMetrics is built ONCE, in the initialize phase, and shared by every
 	// NotificationProcessor the NATS manager's oncreate callback builds. See
@@ -252,6 +255,10 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				return err
 			}
 			Api = model.NewApi(RdbManager, secretStore)
+			if Api.BoardReports, err = newBoardReportPolicy(os.Getenv(boardreport.TenantsEnv),
+				Microservice.InstanceConfiguration.Infrastructure.UserManagement); err != nil {
+				return err
+			}
 
 			// The policy-driven channel dispatcher (N.C): evaluate each tenant's notification
 			// policies and deliver matching alarms through the configured SMTP/webhook channels,
@@ -273,6 +280,13 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			egressGuard, err := egress.FromConfig(infra.Egress)
 			if err != nil {
 				return err
+			}
+			if Api.BoardReports != nil {
+				Api.BoardReports.Sender = newReportSender(Api, egressGuard, Configuration.DeliveryTimeout())
+				ReportScheduler = processor.NewReportScheduler(Microservice, Api)
+				if err := ReportScheduler.Initialize(ctx); err != nil {
+					return err
+				}
 			}
 			// Build every Prometheus instrument this service exports, before the notifier (which
 			// counts refused deliveries) and the NATS manager that consume them. This callback
@@ -312,6 +326,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 					Configuration.RetentionSweepInterval(),
 					core.NewNoOpLifecycleCallbacks())
 				RetentionSweeper.Notifier = Notifier
+				RetentionSweeper.ReportRetention = model.BoardReportRetention
 				if err := RetentionSweeper.Initialize(ctx); err != nil {
 					return err
 				}
@@ -369,6 +384,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 			return err
 		}
 	}
+	if ReportScheduler != nil {
+		if err := ReportScheduler.Start(ctx); err != nil {
+			return err
+		}
+	}
 	if EscalationScheduler != nil {
 		return EscalationScheduler.Start(ctx)
 	}
@@ -377,6 +397,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 
 // beforeMicroserviceStopped stops components in reverse dependency order.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if ReportScheduler != nil {
+		if err := ReportScheduler.Stop(ctx); err != nil {
+			return err
+		}
+	}
 	if EscalationScheduler != nil {
 		if err := EscalationScheduler.Stop(ctx); err != nil {
 			return err
@@ -404,6 +429,11 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 
 // beforeMicroserviceTerminated terminates components in reverse dependency order.
 func beforeMicroserviceTerminated(ctx context.Context) error {
+	if ReportScheduler != nil {
+		if err := ReportScheduler.Terminate(ctx); err != nil {
+			return err
+		}
+	}
 	if EscalationScheduler != nil {
 		if err := EscalationScheduler.Terminate(ctx); err != nil {
 			return err

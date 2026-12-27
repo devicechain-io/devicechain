@@ -52,6 +52,7 @@ import {
 } from '@/lib/api/update-management';
 import { ReviewFrame, useReviewChanged } from '@/routes/approvals/ReviewFrame';
 import { CohortPanel } from './CohortPanel';
+import { SchedulePanel } from './SchedulePanel';
 import { Fact } from '@/routes/command-batches/Fact';
 import { RolloutOutcomeBadge, RolloutProgressBar, RolloutStateBadge, pauseReasonText } from './rolloutBadges';
 import '@/i18n/lazy/updates';
@@ -138,6 +139,9 @@ function RolloutDetail({
         <div className="mt-1 flex flex-wrap items-center gap-2">
           <RolloutStateBadge state={rollout.state} />
           {paused && <span className="text-sm text-muted-foreground">{paused}</span>}
+          {rollout.waitingUntil && (
+            <span className="text-sm text-muted-foreground">{t('scheduleWaiting', { time: formatTime(rollout.waitingUntil) })}</span>
+          )}
         </div>
       }
     >
@@ -149,6 +153,7 @@ function RolloutDetail({
         {(rollout.cohorts.length > 0 || (rollout.state === 'PAUSED' && rollout.pauseReason === 'FAILURE_RATE')) && (
           <CohortPanel rollout={rollout} canWrite={canWrite} actionable={actionable} onChanged={onChanged} />
         )}
+        {(rollout.startAt || rollout.window) && <SchedulePanel rollout={rollout} />}
         <SummaryPanel rollout={rollout} />
         {rollout.state !== 'DRAFT' && <TargetsPanel rollout={rollout} reloadKey={reloadKey} />}
       </div>
@@ -187,7 +192,7 @@ function RolloutControls({
   const start = async () => {
     const ok = await confirm({
       title: t('rolloutStartConfirmTitle', { name: rollout.name }),
-      description: t('rolloutStartConfirmBody', { group: rollout.groupToken, cap: rollout.maxInFlight }),
+      description: t(rollout.startAt || rollout.window ? 'scheduleStartConfirmBody' : 'rolloutStartConfirmBody', { group: rollout.groupToken, cap: rollout.maxInFlight }),
       confirmLabel: t('rolloutStart'),
       destructive: false,
     });
@@ -326,7 +331,7 @@ function SummaryPanel({ rollout }: { rollout: UpdateRollout }) {
         </Fact>
       </dl>
       {rollout.state === 'DRAFT' ? (
-        <HintText size="md" className="mt-4">{t('rolloutDraftHint')}</HintText>
+        <HintText size="md" className="mt-4">{t(rollout.startAt || rollout.window ? 'scheduleDraftHint' : 'rolloutDraftHint')}</HintText>
       ) : (
         <>
           <RolloutProgressBar progress={p} className="mt-4" />
@@ -435,6 +440,8 @@ function TargetsPanel({ rollout, reloadKey }: { rollout: UpdateRollout; reloadKe
                       <TextTooltip text={r.skipDetail} showOnTouch>
                         <span tabIndex={r.skipDetail ? 0 : undefined}>{r.skipCode}</span>
                       </TextTooltip>
+                    ) : r.notBefore ? (
+                      t('scheduleWaiting', { time: formatTime(r.notBefore) })
                     ) : '—'}
                   </DataTableCell>
                 </DataTableRow>

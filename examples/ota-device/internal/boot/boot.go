@@ -166,13 +166,14 @@ func Decide(s State) Decision {
 }
 
 // Confirm is called by the payload once it is up and healthy: if it is the pending slot, it
-// becomes the confirmed one. It returns whether anything changed.
+// becomes the confirmed one. It returns whether anything changed. A slot that is neither (the state
+// was unreadable and came back from the last good copy) is confirmed too: it is what runs.
 func Confirm(root, slot string) (bool, error) {
 	s, _, err := Load(root)
 	if err != nil {
 		return false, err
 	}
-	if s.Pending != slot {
+	if s.Confirmed == slot {
 		return false, nil
 	}
 	return true, Save(root, State{Confirmed: slot})

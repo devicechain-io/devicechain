@@ -688,7 +688,7 @@ const (
 // publishes for a child is addressed on the GATEWAY's own namespace,
 //
 //	{instance}.{tenant}.gateways.{gateway}.devices.{child}.{events|responses|reports}   uplink
-//	{instance}.{tenant}.gateways.{gateway}.devices.{child}.{commands|desired}           downlink
+//	{instance}.{tenant}.gateways.{gateway}.devices.{child}.{agent-commands|desired}     downlink
 //	{instance}.{tenant}.gateways.{gateway}.notices                                       downlink
 //
 // because a captured message does not say who published it: the broker's grant confines a
@@ -709,8 +709,12 @@ const (
 	SegmentAccepts   = "accepts"
 	SegmentResponses = "responses"
 	SegmentReports   = "reports"
-	SegmentCommands  = "commands"
-	SegmentDesired   = "desired"
+	// SegmentCommands is where commands for a gateway's children go. The edge agents up to v2.0
+	// listen on SegmentUnusedCommands instead. They do not check which store a command is for, so
+	// they could act twice: nothing is ever published there, whatever an agent reported before.
+	SegmentCommands       = "agent-commands"
+	SegmentUnusedCommands = "commands"
+	SegmentDesired        = "desired"
 )
 
 // maxDeliveriesMaxBytesCap caps the max-delivery capture. An advisory is a few hundred

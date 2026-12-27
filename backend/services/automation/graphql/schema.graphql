@@ -769,6 +769,11 @@ input AgentIntentProposalInput {
     rationale: String
     """(Preview: may change in a minor release.) Check and preview without storing anything."""
     dryRun: Boolean
+    """
+    (Preview: may change in a minor release.) The digest a dry run answered. When what this request would store has another
+    digest, it is refused with DEPENDENCY_CHANGED and nothing is stored.
+    """
+    expectedDigest: String
 }
 
 """(Preview: may change in a minor release.) The answer to an AI agent's request for an intent."""
@@ -820,6 +825,7 @@ type Query {
   Requires a person with tenant-wide intent:read, device:read, device:write and fleet:operate.
   """
   intentApprovalsWaiting: IntentApprovalsWaiting!
+
   """
   (Preview: may change in a minor release.) The intents AI agents have proposed, newest first. A person needs
   intent:read; an AI agent's token (one holding intent:propose) sees only its own client's

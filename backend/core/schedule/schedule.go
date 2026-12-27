@@ -59,7 +59,7 @@ const (
 const (
 	MaxCalendarDates = 400
 	MaxCalendarTimes = 24
-	MaxHolidays      = 400
+	MaxHolidays      = maintwindow.MaxHolidays
 	MaxOffsetMinutes = 12 * 60
 	// MaxRange is the longest span Cycles will enumerate in one call.
 	MaxRange = 400 * 24 * time.Hour
@@ -117,12 +117,9 @@ func (c civil) addDays(n int) civil {
 }
 
 func parseCivil(s string) (civil, error) {
-	if len(s) != 10 {
-		return civil{}, fmt.Errorf("date %q is not YYYY-MM-DD", s)
-	}
-	t, err := time.Parse("2006-01-02", s)
+	t, err := maintwindow.ParseDate(s)
 	if err != nil {
-		return civil{}, fmt.Errorf("date %q is not a real YYYY-MM-DD date", s)
+		return civil{}, err
 	}
 	return civil{t.Year(), t.Month(), t.Day()}, nil
 }
