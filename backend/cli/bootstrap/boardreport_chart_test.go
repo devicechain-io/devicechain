@@ -39,6 +39,7 @@ func TestBoardReportsReachTheirTwoServicesOnly(t *testing.T) {
 				require.NoError(t, json.Unmarshal(raw, &d))
 				if profile == "telemetry" || (d.Name != "notification-management" && d.Name != "user-management") {
 					require.NotContains(t, string(raw), auth.AreaMintCredentialDir+"/"+subject, d.Name)
+					require.NotContains(t, string(raw), boardreport.TenantsEnv, d.Name)
 					continue
 				}
 				seen++

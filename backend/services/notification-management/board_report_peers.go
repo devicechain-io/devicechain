@@ -6,12 +6,15 @@ package main
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/boardreport"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/egress"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/devicechain-io/dc-notification-management/model"
+	"github.com/devicechain-io/dc-notification-management/processor"
 	"github.com/devicechain-io/dc-notification-management/report"
 	"github.com/rs/zerolog/log"
 )
@@ -36,6 +39,28 @@ func newBoardReportPolicy(configured string, um config.UserManagementConfigurati
 		Permissions: newReportPermissionClient(um),
 		Boards:      report.NewReader(dashboardsURL, eventsURL),
 	}, nil
+}
+
+// reportSender composes a report from the owning services and mails it.
+type reportSender struct {
+	*processor.ReportMailer
+	reader *report.Reader
+}
+
+func newReportSender(api *model.Api, guard *egress.Guard, timeout time.Duration) *reportSender {
+	return &reportSender{ReportMailer: processor.NewReportMailer(api, guard, timeout), reader: report.NewReader(dashboardsURL, eventsURL)}
+}
+
+func (s *reportSender) Compose(ctx context.Context, r *model.BoardReport, bearer string, end time.Time, test bool) (model.ReportEmail, error) {
+	zone, err := time.LoadLocation(r.TimeZone)
+	if err != nil {
+		return model.ReportEmail{}, err
+	}
+	content, err := s.reader.Read(ctx, bearer, r.DashboardToken, r.DashboardID, report.WindowEnding(end.In(zone), int(r.WindowDays)))
+	if err != nil {
+		return model.ReportEmail{}, err
+	}
+	return report.Render(content, report.Letter{Report: r.Name, Owner: r.Owner, Test: test})
 }
 
 // reportPermissionClient calls user-management's board-report operations as the bound board-report
@@ -65,6 +90,21 @@ func (c *reportPermissionClient) Create(ctx context.Context, tenant, ownerToken 
 		return boardreport.Permission{}, errors.New("user-management answered neither a permission nor a refusal")
 	}
 	return *out.Permission, nil
+}
+
+func (c *reportPermissionClient) Token(ctx context.Context, tenant, id string, recipients []string) (boardreport.Token, error) {
+	var out struct {
+		Token *boardreport.Token `json:"token"`
+	}
+	err := c.client.Query(ctx, c.base+boardreport.TokenPath, tenant, boardreport.TokenDocument,
+		map[string]any{"input": boardreport.TokenInput{ID: id, Recipients: recipients}}, &out)
+	if err != nil {
+		return boardreport.Token{}, err
+	}
+	if out.Token == nil || (out.Token.Token == "") == (out.Token.Refusal == "") {
+		return boardreport.Token{}, errors.New("user-management answered neither a token nor a refusal")
+	}
+	return *out.Token, nil
 }
 
 func (c *reportPermissionClient) Revoke(ctx context.Context, tenant, id string) error {

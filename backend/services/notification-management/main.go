@@ -279,6 +279,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
+			if Api.BoardReports != nil {
+				Api.BoardReports.Sender = newReportSender(Api, egressGuard, Configuration.DeliveryTimeout())
+			}
 			// Build every Prometheus instrument this service exports, before the notifier (which
 			// counts refused deliveries) and the NATS manager that consume them. This callback
 			// runs once, in the initialize phase, which is what makes it the safe place.

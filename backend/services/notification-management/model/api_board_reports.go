@@ -29,7 +29,20 @@ import (
 type ReportPermissions interface {
 	Create(ctx context.Context, tenant, ownerToken string) (boardreport.Permission, error)
 	Revoke(ctx context.Context, tenant, id string) error
+	// Token asks for a short-lived token carrying what the owner may read now, and which of
+	// recipients may be sent it. A refusal is part of the answer.
+	Token(ctx context.Context, tenant, id string, recipients []string) (boardreport.Token, error)
 }
+
+// ReportSender composes a report and mails it.
+type ReportSender interface {
+	// Compose reads the board with bearer over the period that ends at end. Nothing is sent.
+	Compose(ctx context.Context, report *BoardReport, bearer string, end time.Time, test bool) (ReportEmail, error)
+	Mail(ctx context.Context, channel *NotificationChannel, to string, email ReportEmail) error
+}
+
+// ReportEmail is a composed report, the same content as text and as HTML.
+type ReportEmail struct{ Subject, Text, HTML string }
 
 // PublishedBoards reads a dashboard's published version with a member's own token. A dashboard the
 // member may not see, or that is not published, is nil.
@@ -45,6 +58,7 @@ type BoardReportPolicy struct {
 	Tenants     map[string]bool
 	Permissions ReportPermissions
 	Boards      PublishedBoards
+	Sender      ReportSender
 }
 
 // reportCaller is the member acting on a report.
@@ -267,17 +281,26 @@ func reportChannel(db *gorm.DB, token string) (*NotificationChannel, error) {
 	if err != nil {
 		return nil, err
 	}
-	if channel.ChannelType != ChannelTypeSMTP || !channel.Enabled {
-		return nil, invalidReport("a report is sent through an enabled smtp channel")
+	if err := ReportChannelUsable(&channel); err != nil {
+		return nil, err
+	}
+	return &channel, nil
+}
+
+// ReportChannelUsable refuses a channel a report may not be sent through. Nil is one that was
+// deleted or switched off.
+func ReportChannelUsable(channel *NotificationChannel) error {
+	if channel == nil || channel.ChannelType != ChannelTypeSMTP || !channel.Enabled {
+		return invalidReport("a report is sent through an enabled smtp channel")
 	}
 	config, err := ParseSMTPConfig(channel.Token, dcgraphql.MetadataStr(channel.Config))
 	if err != nil {
-		return nil, invalidReport("%v", err)
+		return invalidReport("%v", err)
 	}
 	if config.Security == smtpSecurityNone {
-		return nil, invalidReport("a report is not sent over an unencrypted connection: set the channel's security to starttls or tls")
+		return invalidReport("a report is not sent over an unencrypted connection: set the channel's security to starttls or tls")
 	}
-	return &channel, nil
+	return nil
 }
 
 // freeReportSlot returns the lowest slot no report of the tenant holds. Two saves that pick the
