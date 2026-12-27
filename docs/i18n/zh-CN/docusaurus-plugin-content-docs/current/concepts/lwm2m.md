@@ -9,7 +9,7 @@ title: LwM2M 接入
 Sparkplug 接入向*你的*消息代理建立出站连接。LwM2M 则相反：设备向 DeviceChain 的安全 CoAP 端点建立**入站**连接，与标准 MQTT 路径的方式相同。
 
 :::note 状态
-LwM2M 接入作为可选服务提供，使用 CoAP/UDP 和 DTLS-PSK。它驱动明确的[设备在线状态](./device-presence.md)，将观测到的传感器对象接入为测量，并下发 Read/Write/Execute 命令，为休眠设备提供持久保留与唤醒后投递。重启和设备信息读取可[按名称](#named-operations-and-device-information)使用，每台设备的制造商、型号、序列号、固件版本和电池电量会在其注册时读取，并保存为属性。Notify 解码**只支持 SenML-JSON**，因此仅支持 LwM2M 1.0 的客户端可以使用在线状态和命令，但在提供 TLV 解码前无法上报测量。GA 范围是 PSK 凭据；X.509 / 原始公钥和 Bootstrap 服务器仍在计划中。
+LwM2M 接入作为可选服务提供，使用 CoAP/UDP 和 DTLS，凭据为预共享密钥，或[客户端证书](../deployment/edge-services.md#lwm2m-certificates)（预览）。它驱动明确的[设备在线状态](./device-presence.md)，将观测到的传感器对象接入为测量，并下发 Read/Write/Execute 命令，为休眠设备提供持久保留与唤醒后投递。重启和设备信息读取可[按名称](#named-operations-and-device-information)使用，每台设备的制造商、型号、序列号、固件版本和电池电量会在其注册时读取，并保存为属性。Notify 解码**只支持 SenML-JSON**，因此仅支持 LwM2M 1.0 的客户端可以使用在线状态和命令，但在提供 TLV 解码前无法上报测量。GA 范围是 PSK 凭据；原始公钥和 Bootstrap 服务器仍在计划中。
 :::
 
 ## 提供的功能 {#what-it-does}
@@ -17,6 +17,8 @@ LwM2M 接入作为可选服务提供，使用 CoAP/UDP 和 DTLS-PSK。它驱动�
 ### 握手时认证 {#authentication-at-the-handshake}
 
 设备提交 **DTLS 预共享密钥（PSK）身份**。在任何应用流量传输前，DeviceChain 将该身份解析为租户和设备。未知或格式错误的身份会导致握手失败，绝不会进入注册阶段。租户来自*经过认证的*身份，绝不来自设备在载荷中的声明。
+
+设备可以出示其[客户端证书](../deployment/edge-services.md#lwm2m-certificates)代替预共享密钥（预览）。此时由证书解析出租户和设备。
 
 为凭据启用自动注册后，已配置身份首次注册时会创建设备数据行。
 

@@ -23,6 +23,10 @@ const (
 	ReplayBeforeAuthentication    ReplayReason = "STAGE_NOT_AFTER_AUTHENTICATION"
 )
 
+// ReplayPresenceRefused is the detail code for a connect or disconnect event. Presence is
+// repaired from the live connection; replaying an old transition would record it out of order.
+const ReplayPresenceRefused = "PRESENCE_NOT_REPLAYABLE"
+
 // ReplayEligible checks recorded authority against the current device in the failure's
 // tenant. The caller supplies that device from the tenant-scoped registry.
 func ReplayEligible(provenance *PFailureProvenance, currentDevice ReplayDevice) (bool, ReplayReason) {

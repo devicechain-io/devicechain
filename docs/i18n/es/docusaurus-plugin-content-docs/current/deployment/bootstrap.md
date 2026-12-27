@@ -2093,7 +2093,7 @@ dcctl enable-area local my-instance outbound-connectors
   antes de escribir nada. (El perfil `default` ya incluye `update-management`; en una instancia así,
   con ese tipo de almacén, se ejecuta sin almacén de objetos y rechaza los artefactos, y el
   bootstrap o la actualización lo avisa.) `lwm2m-ingest` autentica los dispositivos con las claves precompartidas
-  indicadas con `--lwm2m-identities`; si se añade después, se ejecuta y rechaza
+  y los certificados indicados con `--lwm2m-identities`; si se añade después, se ejecuta y rechaza
   todos los handshakes.
 
 ### Quitar un área de nuevo {#disable-area}
