@@ -116,6 +116,7 @@ const LEGACY_LABEL: Record<string, string> = {
   markAlarms: 'widgetLabelMarkAlarms',
   markAlarmsScope: 'widgetLabelMarkAlarmsScope',
   markCommands: 'widgetLabelMarkCommands',
+  markNotes: 'widgetLabelMarkNotes',
   // Appended with the multi-device compare chart.
   maxSeries: 'widgetLabelMaxSeries',
   // Appended with the history table.
@@ -201,6 +202,7 @@ const LEGACY_HINT: Record<string, string | null> = {
   markAlarms: 'widgetHintMarkAlarms',
   markAlarmsScope: 'widgetHintMarkAlarmsScope',
   markCommands: 'widgetHintMarkCommands',
+  markNotes: 'widgetHintMarkNotes',
   maxSeries: 'widgetHintMaxSeries',
   oldestFirst: null,
   symbol: 'widgetHintScadaSymbol',

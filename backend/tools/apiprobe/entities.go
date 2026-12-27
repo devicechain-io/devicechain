@@ -1505,6 +1505,33 @@ var entities = []entity{
 		},
 	},
 
+	{
+		// Depends on: dashboard. The read's criteria are a literal (see ReadVars), so the
+		// dashboard goes by its literal token there. The note names no device, so the row stands
+		// on its dashboard alone.
+		//
+		// canEdit and canDelete are the caller's, not the row's, so they are not selected.
+		// A release from before notes skips the row by its mutation's name; it is a leaf.
+		Name:      "dashboard-note",
+		Area:      "dashboard-management",
+		Mutation:  "createDashboardNote",
+		Input:     "DashboardNoteCreateRequest!",
+		Read:      "dashboardNotes",
+		ReadInput: "DashboardNoteSearchCriteria!",
+		ReadVars:  map[string]any{"pageNumber": 1, "pageSize": 10, "dashboardToken": "apiprobe-dashboard"},
+		MatchBy:   "id",
+		TokenFrom: func(s *state) string { return s.tok("dashboard-note") },
+		Fields:    "id text startsAt endsAt deviceToken author",
+		Vars: func(s *state) map[string]any {
+			return map[string]any{"req": map[string]any{
+				"dashboardToken": s.tok("dashboard"),
+				"startsAt":       "2027-01-01T00:00:00Z",
+				"endsAt":         "2027-01-01T01:00:00Z",
+				"text":           "apiprobe note",
+			}}
+		},
+	},
+
 	// ---- outbound-connectors ----------------------------------------------
 	{
 		// 🔴 Also a nullable single read. The config is validated per type at
@@ -1931,10 +1958,10 @@ func otherWrites() int {
 	return len(seen)
 }
 
-const tenantCreateMutations = 39
+const tenantCreateMutations = 40
 
 // unprobedCreates names the create mutations the table deliberately has NO row for, and why.
-// The count above still includes them, so the coverage message keeps saying "N of 39" and the
+// The count above still includes them, so the coverage message keeps saying "N of 40" and the
 // gap stays visible; this map only lets TestTheTableCoversEveryCreateMutation tell a reasoned
 // gap from a forgotten row. An entry here is a claim that a row CANNOT be seeded, not that it
 // is inconvenient.

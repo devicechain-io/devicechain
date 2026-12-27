@@ -14,7 +14,7 @@ import * as echarts from 'echarts/core';
 import { SVGRenderer } from 'echarts/renderers';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { alarmEvents, commandEvents, planMarkers } from './event-markers-model';
+import { alarmEvents, commandEvents, noteEvents, planMarkers } from './event-markers-model';
 import { EVENT_MARKER_STRINGS } from './event-markers-strings';
 
 echarts.use([LineChart, GridComponent, TooltipComponent, LegendPlainComponent, MarkLineComponent, MarkAreaComponent, SVGRenderer]);
@@ -83,6 +83,15 @@ describe('the decorated chart through a real ECharts', () => {
     expect(svg).toContain('fill="hsla(4, 4%, 4%, 0.85)"'); // the strip along its top edge
     expect(svg).toContain('stroke="#999"'); // neutral: the clear line and the command line
     expect(svg).not.toMatch(/Infinity|NaN/);
+  });
+
+  it('draws a note as a dashed line, and its time range as a faint neutral band', () => {
+    const note = { id: 'n', text: 'heat wave {b}', startsAt: at(5), endsAt: at(15), deviceToken: null, author: null };
+    const size = { width: 600, height: 240 };
+    const svg = draw(planMarkers(noteEvents([note], range, words, String), range, theme).decorate(base, size));
+    expect(svg).toMatch(/stroke="#fff"[^>]*stroke-dasharray|stroke-dasharray[^>]*stroke="#fff"/);
+    expect(svg).toMatch(/fill="#999"[^>]*fill-opacity="0.12"|fill-opacity="0.12"[^>]*fill="#999"|fill="#999"[^>]* opacity="0.12"/);
+    expect(svg).toContain('heat wave {b}');
   });
 
   it('draws nothing of the kind without the markers: the same chart, undecorated', () => {

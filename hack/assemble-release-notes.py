@@ -350,7 +350,7 @@ def vstr(v):
 
 
 def anchor_of(v):
-    """The upgrade anchor for a version, as hack/build-release-notes-header.sh derives it."""
+    """The upgrade anchor for a version, as hack/build-release-notes.sh derives it."""
     return "v%d%d%d-upgrade" % v
 
 
