@@ -305,7 +305,7 @@ func (r *BoardReportRunner) attempt(ctx context.Context, tenant string, run *Boa
 	}
 	// Counted before it starts, and only by one of two runners that read the same row.
 	retry := now.Add(max(reportRetryAfter[run.Attempts], reportRunTimeout))
-	counted := r.api.RDB.DB(ctx).Model(&BoardReportRun{}).
+	counted := r.api.RDB.DB(ctx).Model(&BoardReportRun{ID: run.ID}).
 		Where("id = ? AND status = ? AND attempts = ?", run.ID, ReportPending, run.Attempts).
 		Updates(map[string]any{"attempts": run.Attempts + 1, "next_attempt_at": retry})
 	if counted.Error != nil || counted.RowsAffected == 0 {
@@ -423,7 +423,7 @@ func (r *BoardReportRunner) send(ctx context.Context, tenant string, report *Boa
 // paused, and the person is still on its list and has not stopped it.
 func (r *BoardReportRunner) claim(ctx context.Context, tenant string, report *BoardReport, d *BoardReportDelivery) (bool, error) {
 	fresh := r.api.RDB.DB(ctx).Session(&gorm.Session{NewDB: true})
-	result := r.api.RDB.DB(ctx).Model(&BoardReportDelivery{}).Where("id = ? AND status = ?", d.ID, ReportPending).
+	result := r.api.RDB.DB(ctx).Model(&BoardReportDelivery{ID: d.ID}).Where("id = ? AND status = ?", d.ID, ReportPending).
 		Where("EXISTS (?)", fresh.Model(&BoardReport{}).Select("1").
 			Where("tenant_id = ? AND id = ? AND permission = ? AND paused_at IS NULL", tenant, report.ID, report.Permission)).
 		Where("EXISTS (?)", fresh.Model(&BoardReportRecipient{}).Select("1").
@@ -436,7 +436,7 @@ func (r *BoardReportRunner) claim(ctx context.Context, tenant string, report *Bo
 func (r *BoardReportRunner) mark(ctx context.Context, d *BoardReportDelivery, from, to, reason string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reportStoreTimeout)
 	defer cancel()
-	return r.api.RDB.DB(ctx).Model(&BoardReportDelivery{}).Where("id = ? AND status = ?", d.ID, from).
+	return r.api.RDB.DB(ctx).Model(&BoardReportDelivery{ID: d.ID}).Where("id = ? AND status = ?", d.ID, from).
 		Updates(map[string]any{"status": to, "reason": reasonOf(reason)}).Error
 }
 
@@ -459,7 +459,7 @@ func (r *BoardReportRunner) settle(ctx context.Context, run *BoardReportRun, oth
 		if status != ReportPending {
 			changes["next_attempt_at"], changes["finished_at"] = nil, r.now().UTC()
 		}
-		return tx.Model(&BoardReportRun{}).Where("id = ? AND status = ?", run.ID, ReportPending).Updates(changes).Error
+		return tx.Model(&BoardReportRun{ID: run.ID}).Where("id = ? AND status = ?", run.ID, ReportPending).Updates(changes).Error
 	})
 }
 
