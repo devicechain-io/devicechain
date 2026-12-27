@@ -722,7 +722,15 @@ export interface ChartNote {
     endsAt: string | null;
     deviceToken: string | null;
     author: string | null;
+    canEdit: boolean;
+    canDelete: boolean;
 }
+```
+
+## `.:ChartNoteChange`
+
+```ts
+export type ChartNoteChange = Partial<Pick<ChartNote, 'text' | 'startsAt' | 'endsAt'>>;
 ```
 
 ## `.:ChartNotesPage`
@@ -731,6 +739,7 @@ export interface ChartNote {
 export interface ChartNotesPage {
     notes: readonly ChartNote[];
     total: number;
+    canCreate: boolean;
 }
 ```
 
@@ -750,6 +759,10 @@ export interface ChartNotesQuery {
 ```ts
 export interface ChartNotesSource {
     read: (query: ChartNotesQuery) => Promise<ChartNotesPage | null>;
+    create: (note: NewChartNote) => Promise<void>;
+    update: (id: string, change: ChartNoteChange) => Promise<void>;
+    remove: (id: string) => Promise<void>;
+    subscribe: (changed: () => void) => () => void;
 }
 ```
 
@@ -2188,6 +2201,17 @@ export interface MemberSink {
 
 ```ts
 export type NamespacedWidgetId = `${string}/${string}`;
+```
+
+## `.:NewChartNote`
+
+```ts
+export interface NewChartNote {
+    text: string;
+    startsAt: string;
+    endsAt?: string;
+    deviceToken?: string;
+}
 ```
 
 ## `.:NotInRecordingError`
