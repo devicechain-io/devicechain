@@ -18,7 +18,11 @@ widgets, hacer una vista previa con datos sintéticos, exportarlo y publicar y r
 capturas usan un inquilino de prueba cuyo panel *Widget Lab* contiene un ejemplar de cada widget
 integrado. Para saber cómo funcionan los paneles por dentro, consulta [Paneles](../concepts/dashboards.md).
 
-**¿Prefieres verlo?** El video sigue esta página: construye un panel en el lienzo, enlaza widgets a ranuras y abre el resultado en la aplicación /dash, solo de visualización. Se grabó con la v1.1, tiene audio en inglés, con subtítulos en inglés y subtítulos en español, y capítulos.
+**Mira los paneles en uso.** En poco más de un minuto, un campus descubre qué edificio dejó correr el agua toda la noche: de la vista general a un edificio, a un enlace compartido en un teléfono y a una pantalla que vigila. Se grabó con la v2.0 y datos de ejemplo, con audio y subtítulos en inglés. Los paneles que aparecen se crearon para el video.
+
+<YouTubeLite id="9wvRsSUYx3s" title="¿Adónde se fue el agua? Paneles en DeviceChain 2.0" />
+
+**¿Vas a crear uno?** Este video anterior sigue esta página: construye un panel en el lienzo, enlaza widgets a ranuras y abre el resultado en la aplicación /dash, solo de visualización. Se grabó con la v1.1, tiene audio en inglés, con subtítulos en inglés y subtítulos en español, y capítulos.
 
 <YouTubeLite id="nCxsli5rwzI" title="Crea paneles de IoT en DeviceChain: lienzo, ranuras, widgets y /dash" />
 
