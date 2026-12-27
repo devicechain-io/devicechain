@@ -59,7 +59,7 @@
   "calculatedMetricsPerProfileLabel": "Berechnete Metriken pro Profil",
   "integrationsPerTenantLabel": "Integrationen pro Mandant",
   "integrationsPerTenantDescription": "Wie viele eingehende Integrationen (Network Server und Webhook-Sender, jeweils mit eigenem Bearer-Token) ein Mandant dieser Stufe besitzen darf ({{min}}–{{max}}). 0 bedeutet keine; leer übernimmt den Plattformstandard von 5.",
-  "calculatedMetricsPerProfileDescription": "Wie viele berechnete Metriken (aus einer Formel über die anderen Metriken eines Messwerts berechnet) ein Geräteprofil eines Mandanten dieser Stufe veröffentlichen darf ({{min}}–{{max}}). Jede speichert für jeden Messwert eine weitere Messung. 0 schaltet sie aus; leer übernimmt den Plattformstandard, der ebenfalls aus ist.",
+  "calculatedMetricsPerProfileDescription": "Wie viele berechnete Metriken (aus einer Formel über die anderen Metriken eines Messwerts berechnet) ein Geräteprofil eines Mandanten dieser Stufe veröffentlichen darf ({{min}}–{{max}}). Jede speichert für jeden Messwert eine weitere Messung. 0 schaltet sie aus; leer übernimmt den Plattformstandard, der 8 ist.",
   "scalarInvalid": "{{label}} muss eine ganze Zahl von {{min}} bis {{max}} sein oder leer, um den Plattformstandard zu übernehmen.",
   "mfaRequiredLabel": "Zwei-Faktor-Authentifizierung verlangen",
   "mfaRequiredDescription": "Jeder Mandant dieser Stufe muss für Passwort-Anmeldungen einen zweiten Faktor verwenden. Es ist eine Untergrenze: Ein Mandant kann es nicht ausschalten. Lassen Sie es aus, damit jeder Mandant selbst entscheidet."

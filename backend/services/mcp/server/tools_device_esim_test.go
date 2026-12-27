@@ -18,7 +18,7 @@ import (
 )
 
 func TestDeviceInventoryUsesCallerMaskingAndWorksWithPreviousRelease(t *testing.T) {
-	oldSDL, err := os.ReadFile("../../../core/graphql/testdata/previous-release/device-management/schema.graphql")
+	oldSDL, err := os.ReadFile("../../../core/graphql/testdata/v1.18/device-management/schema.graphql")
 	require.NoError(t, err)
 	currentSDL, served, err := schemaplane.SDLAt("../../device-management/graphql", schemaplane.MountTenant)
 	require.NoError(t, err)

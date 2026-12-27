@@ -44,7 +44,7 @@ func readAreaCredential(path string) (string, error) {
 	return c, nil
 }
 
-// ErrNoTenantPlane is returned by Query for a bound service caller, which calls no tenant's plane.
+// ErrNoTenantPlane is returned by Query for a bound service caller that calls no tenant's plane.
 var ErrNoTenantPlane = errors.New("svcclient: a bound service caller has no tenant plane; use Token")
 
 // ErrNotATokenSource is returned by Token for any caller that is not a bound service caller. A peer

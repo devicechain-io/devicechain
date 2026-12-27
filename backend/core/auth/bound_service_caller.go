@@ -12,6 +12,10 @@ const DispatchReconcilerCaller = "dispatch-reconciler"
 // FleetOTACaller is device-management's bound subject for the tenant OTA peer.
 const FleetOTACaller = "fleet-ota"
 
+// BoardReportCaller is the subject notification-management uses for board reports, and for nothing
+// else (core/boardreport). Its other calls keep that area's own name and the shared secret.
+const BoardReportCaller = "board-report"
+
 // The BOUND SERVICE callers: callers that obtain service tokens only through the bound mint
 // (AreaServiceTokenPath), under the same three rules as an area-bound area (the subject is the
 // caller whose mounted credential matched, the ceiling is enforced, the shared secret is not read),
@@ -33,8 +37,13 @@ const FleetOTACaller = "fleet-ota"
 // are still to be built. Until then nothing can mint as it, which is the point of listing it: the
 // shared secret must never be the way.
 //
+// The OTA peer and the board-report caller belong to an instance too: device-management and
+// notification-management host them. The instance chart mounts each one's credential into its host
+// and user-management alone, once dcctl has written and stamped it.
+//
 // svcclient permits tenant queries for the OTA peer. Other bound callers use explicit tokens.
 var boundServiceCallers = map[string]struct{}{
+	BoardReportCaller:        {},
 	FleetManagerCaller:       {},
 	FleetOTACaller:           {},
 	DispatchReconcilerCaller: {},

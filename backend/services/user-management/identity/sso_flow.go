@@ -20,6 +20,7 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/emailaddr"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-user-management/iam"
@@ -310,11 +311,11 @@ func (m *Manager) connectionForEmail(ctx context.Context, email string) (*iam.Id
 
 // emailDomain returns the normalised domain of an address, or an error.
 func emailDomain(email string) (string, error) {
-	email, err := iam.CanonicalEmail(email)
+	email, err := emailaddr.Canonical(email)
 	if err != nil {
 		return "", ErrSsoInvalidRequest
 	}
-	return NormalizeDomain(iam.EmailDomain(email))
+	return NormalizeDomain(emailaddr.Domain(email))
 }
 
 // usableConnection is whether a connection can begin a sign-in at all: enabled, with a

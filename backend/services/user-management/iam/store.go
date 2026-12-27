@@ -15,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/emailaddr"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/rs/zerolog/log"
@@ -91,7 +92,7 @@ func (s *Store) IdentityByEmail(ctx context.Context, email string) (*Identity, e
 
 // IdentityForAdmin resolves the identity an ADMINISTRATOR names, for the actions that
 // manage it (disable, delete, revoke its sessions, clear its password, unlink it, change
-// its roles and memberships). It looks the address up in canonical form (CanonicalEmail)
+// its roles and memberships). It looks the address up in canonical form (emailaddr.Canonical)
 // and, failing that, by the exact spelling given and by that spelling trimmed and
 // lower-cased -- the form addresses were stored in before the canonical one -- so an
 // identity whose stored email is not canonical can still be found and repaired or removed.
@@ -102,10 +103,10 @@ func (s *Store) IdentityByEmail(ctx context.Context, email string) (*Identity, e
 // beyond an administrator's reach.
 //
 // An address that is not canonicalisable and matches no stored spelling returns the
-// CanonicalEmail error (ErrEmailInvalid); one that is valid and matches nothing returns
+// emailaddr.Canonical error (emailaddr.ErrInvalid); one that is valid and matches nothing returns
 // gorm.ErrRecordNotFound.
 func (s *Store) IdentityForAdmin(ctx context.Context, raw string) (*Identity, error) {
-	canonical, cerr := CanonicalEmail(raw)
+	canonical, cerr := emailaddr.Canonical(raw)
 	if cerr == nil {
 		id, err := s.IdentityByEmail(ctx, canonical)
 		if err == nil || !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -148,6 +149,24 @@ func (s *Store) ListTenants(ctx context.Context) ([]Tenant, error) {
 	var tenants []Tenant
 	err := s.sys(ctx).Joins("Tier").Order("iam_tenants.token").Find(&tenants).Error
 	return tenants, err
+}
+
+// DefaultOrder implements rdb.Sortable. The token is unique.
+func (Tenant) DefaultOrder() string { return "iam_tenants.token" }
+
+// TenantAdmissions returns one page of every tenant's token and creation time, in token order,
+// and the cursor of the next page if there is one. Like LiveTenantChoices it reads no more of the
+// row than that. The table has no tenant column, so the caller's context reads all of it.
+func (s *Store) TenantAdmissions(ctx context.Context, after string) ([]Tenant, *string, error) {
+	tenants, page, next, err := rdb.FindKeysetPage(ctx, s.db, &Tenant{},
+		func(db *gorm.DB) *gorm.DB { return db.Select("iam_tenants.token", "iam_tenants.created_at") },
+		rdb.KeysetPage{After: after, Feed: "tenant-admissions", PageSize: rdb.MaxPageSize},
+		func(tenant Tenant) string { return tenant.Token },
+		func(db *gorm.DB, token string) *gorm.DB { return db.Where("iam_tenants.token > ?", token) })
+	if err != nil || !*page.HasMore {
+		next = nil
+	}
+	return tenants, next, err
 }
 
 // LiveTenantChoices returns at most limit enabled, active tenants ordered by token, with

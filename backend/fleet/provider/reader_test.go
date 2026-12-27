@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	executor "github.com/devicechain-io/dc-k8s/executor"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -49,6 +51,66 @@ func steps(pairs ...string) []struct{ uid, rv string } {
 	}
 	return out
 }
+
+func TestVerifiedReadNamesOnlyAVerifiedEnrollmentThatStayed(t *testing.T) {
+	enrollment := verifiedEnrollment("a")
+	enrollment.ResourceVersion = "1"
+	replace := ""
+	reader := getFunc(func(obj client.Object) error {
+		if enrollment == nil {
+			return errors.New("dial timeout")
+		}
+		enrollment.DeepCopyInto(obj.(*dcv1beta1.ExecutorEnrollment))
+		return nil
+	})
+	read := func() string {
+		return VerifiedRead(t.Context(), reader, func() error {
+			if replace != "" {
+				enrollment.UID, enrollment.ResourceVersion = types.UID(replace), enrollment.ResourceVersion+"1"
+			}
+			return nil
+		})
+	}
+	if got := read(); got != "a" {
+		t.Fatalf("a steady verified enrollment = %q", got)
+	}
+	replace = "b"
+	if got := read(); got != "" {
+		t.Fatalf("an enrollment that keeps moving = %q", got)
+	}
+	replace, enrollment.Generation = "", enrollment.Generation+1
+	if got := read(); got != "" {
+		t.Fatalf("an unverified enrollment = %q", got)
+	}
+	enrollment = nil
+	if got := read(); got != "" {
+		t.Fatalf("an unreadable enrollment = %q", got)
+	}
+}
+
+func verifiedEnrollment(uid types.UID) *dcv1beta1.ExecutorEnrollment {
+	return &dcv1beta1.ExecutorEnrollment{
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster", UID: uid, Generation: 1},
+		Spec: dcv1beta1.ExecutorEnrollmentSpec{
+			ExecutorImage: "executor", ProtocolVersion: executor.CompiledProtocolVersion,
+		},
+		Status: dcv1beta1.ExecutorEnrollmentStatus{
+			ObservedImage: "executor", ObservedImageID: "image-id", ObservedGeneration: 1,
+			Capability: &dcv1beta1.ExecutorCapability{ProtocolVersion: executor.CompiledProtocolVersion},
+			Conditions: []metav1.Condition{{
+				Type: dcv1beta1.ExecutorConditionReady, Status: metav1.ConditionTrue,
+				Reason: dcv1beta1.ExecutorReasonEnrolled, ObservedGeneration: 1,
+			}},
+		},
+	}
+}
+
+type getFunc func(client.Object) error
+
+func (f getFunc) Get(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	return f(obj)
+}
+func (getFunc) List(context.Context, client.ObjectList, ...client.ListOption) error { return nil }
 
 func TestReadClusterBindsInstancesOnlyToAnUnmovedEnrollment(t *testing.T) {
 	for _, tc := range []struct {

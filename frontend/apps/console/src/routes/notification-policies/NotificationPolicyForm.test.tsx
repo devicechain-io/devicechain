@@ -170,10 +170,10 @@ describe('NotificationPolicyForm quiet hours', () => {
   });
 
   it('blocks a save while two slots overlap, and says why', () => {
-    // Saturday 02:00 for two hours; the added row is also Saturday (the editor's default day).
+    // Saturday 02:00 for 26 hours, into Sunday; the added row is on Sunday.
     render(
       <NotificationPolicyForm
-        entity={stored({ quietHoursSlots: '[{"day":"SATURDAY","start":"02:00","durationMinutes":120}]' })}
+        entity={stored({ quietHoursSlots: '[{"day":"SATURDAY","start":"02:00","durationMinutes":1560}]' })}
         onDone={vi.fn()}
       />,
     );

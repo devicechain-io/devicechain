@@ -10,7 +10,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const executorPreviewHelp = "Preview: the executor is installed and verified but executes no operations in this release"
+const executorPreviewHelp = "Preview: the executor accepts requests only while a runner is connected (dcctl executor run), and only for instances and releases you approved"
 
 func newExecutorCommand() *cobra.Command {
 	var kubeContext string
@@ -99,6 +99,8 @@ Then retry.`,
 	allow.Flags().BoolVar(&allowDryRun, "dry-run", false, "check the enrollment and print the approval that would be written, without writing it")
 	releases.AddCommand(allow)
 	group.AddCommand(enroll, status, unenroll, releases)
+	group.AddCommand(newExecutorManageCommands(&kubeContext)...)
+	group.AddCommand(newExecutorRunCommand(&kubeContext))
 	return group
 }
 

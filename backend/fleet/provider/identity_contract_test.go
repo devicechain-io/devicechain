@@ -151,13 +151,14 @@ type contractGrantStore struct {
 	grantee Actor
 	err     error
 	asked   bool
+	all     bool // every permission, not only reading and planning
 }
 
 func (s *contractGrantStore) Authorized(_ context.Context, project string, actor Actor, permission string) (bool, error) {
 	s.asked = true
 	allowed := project == s.record.Project && actor.Issuer == s.grantee.Issuer &&
 		actor.Subject == s.grantee.Subject && actor.Incarnation == s.grantee.Incarnation &&
-		(permission == PermissionRead || permission == PermissionPlan)
+		(s.all || permission == PermissionRead || permission == PermissionPlan)
 	return allowed, s.err
 }
 
@@ -184,7 +185,8 @@ func TestProviderIdentityContractBearerRefusals(t *testing.T) {
 		{"different project", "GET", "/provider/v1/projects/project-b/instances", f.BuiltinBearer, "NotFound", 404, true, false},
 		{"adoption requires accept grant", "POST", "/provider/v1/projects/project-a/instance-adoptions", f.BuiltinBearer, "NotFound", 404, true, false},
 		{"grant lookup unavailable", "GET", instances, f.BuiltinBearer, "InventoryUnavailable", 503, true, true},
-		{"operations disabled", "POST", instances + "/instance-1/operations", f.BuiltinBearer, "NotExecutableInThisBuild", 501, true, false},
+		{"launch disabled", "POST", instances, f.BuiltinBearer, "NotExecutableInThisBuild", 501, true, false},
+		{"change requires request grant", "POST", instances + "/instance-1/operations", f.BuiltinBearer, "NotFound", 404, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store.asked, store.err = false, nil

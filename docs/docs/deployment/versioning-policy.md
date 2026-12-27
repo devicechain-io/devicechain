@@ -96,14 +96,14 @@ deprecation window in [Deprecation](#deprecation). From v1.16, `dcctl install` s
 
 #### Executor API promotion {#executor-api-promotion}
 
-**`ExecutorEnrollment` and `InstanceOperation` remain `core.devicechain.io/v1beta1` through v2.0.**
-They are an explicit exception to the two-minor Preview limit: promotion is triggered
+**`ExecutorEnrollment` and `InstanceOperation` remain `core.devicechain.io/v1beta1`, and are covered from v2.1.**
+They are an explicit exception to the two-minor Preview limit: coverage starts
 when action execution is enabled in a released build, after the checks that refuse unsafe instance actions have shipped and
 explicit provider privileges are in place. Their served interfaces are covered from that release;
 any later API-version promotion must preserve existing persisted objects. Instance v1 promotion
-alone does not promote the executor kinds. No executor action is executable in the current build:
-otherwise-valid requests are refused as `NotExecutableInThisBuild` (see
-[In-cluster executor](./kubernetes-operator.md#in-cluster-executor)).
+alone does not promote the executor kinds. Upgrades and area changes can be executed from v2.1
+(see [Run approved requests](./kubernetes-operator.md#executor-runner)). The commands and the provider
+console that use them are in Preview from v2.1.
 
 Rule testing and product as code are **covered from v1.10** and are no longer Preview from that release.
 Rule testing includes the `evaluateRules` operation of the
@@ -123,11 +123,18 @@ operations (`agentPolicy`, `agentPolicyVersions`, `saveAgentPolicyDraft`, `publi
 `rejectAgentProposal`, `agentProposals`, `agentProposal`) and command-delivery's `proposeCommand`,
 `approveAgentProposal`, `rejectAgentProposal`, `agentProposals` and `agentProposal`
 (see [Agent actions](../concepts/mcp.md#agent-actions)); promotion: **targeted for v2.1, after approvals move to a common approval model**.
-When enabled, MCP serves the Preview proposal tools `propose_alarm_action` and `propose_command`
-(which calls `proposeCommand`), plus `get_proposal` and `list_my_proposals` for reading proposals.
+When enabled, MCP serves the Preview proposal tools `propose_alarm_action`, `propose_command`
+(which calls `proposeCommand`) and `propose_bulk_change` (which calls `proposeBulkChange`), plus `get_proposal` and `list_my_proposals` for reading proposals.
 Their promotion condition is **targeted for v2.1, after approvals move to a common approval model**. People approve in the
 console; MCP offers no approval, rejection or execution tool. The ordinary MCP read tools remain
 in the not-covered catalog above.
+
+In **v2.1** the MCP [views](../concepts/mcp.md#views) join the preview tier: the `ui://devicechain/telemetry-chart`
+resource, its link from `aggregate_measurements`, and that tool's `window`, `units` and
+`unitsUnavailable` result fields; and the `get_device_status` tool with its
+`ui://devicechain/device-status` resource; and `ui://devicechain/proposal-review` with the `submit` and `reviewUrl`
+result fields of the proposal tools, and their `expectedDigest` argument with the GraphQL input fields of the
+same name on `AgentAlarmProposalInput`, `AgentCommandProposalInput` and `AgentBulkChangeProposalInput`. Promotion: the default two-minor rule.
 
 Automation review: device-management's `automationReviewPolicy`, `automationReviewBreakGlass`,
 `automationReview`, `automationReviews`, `setAutomationReviewPolicy`,

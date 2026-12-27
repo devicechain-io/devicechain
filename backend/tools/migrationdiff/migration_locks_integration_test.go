@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+// How long a step may take before a case gives up on it. A migration that waits for a
+// writer the case holds open never returns, so this can be long: it has to cover a slow
+// disk, and shorter limits failed there without proving more.
+const patience = 30 * time.Second
 
 // Each case owns its database so only its own writers can appear in the lock queue.
 func lockFixture(t *testing.T, a area, name string) (*gorm.DB, func(context.Context, int) error) {
@@ -73,7 +79,7 @@ func startBlockedMigration(t *testing.T, db *gorm.DB, area, table, mode string, 
 	name := rdb.QuoteIdentifier(area) + "." + rdb.QuoteIdentifier(table)
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
-	timeout := time.After(10 * time.Second)
+	timeout := time.After(patience)
 	for {
 		select {
 		case err := <-done:
@@ -111,7 +117,17 @@ func beforeGuard(t *testing.T, id string) (*gorm.DB, func(context.Context) error
 			continue
 		}
 		db, run := lockFixture(t, a, "dcbusy"+id)
-		require.NoError(t, run(t.Context(), k))
+		// Setup only. Some released migrations cancel a statement of theirs after one
+		// second, which a slow disk can exceed. A pod then restarts and replays the
+		// chain, and so does this.
+		var err error
+		for range 5 {
+			if err = run(t.Context(), k); !rdb.IsStatementCanceled(err) {
+				break
+			}
+			t.Logf("replaying the predecessor chain of %s: %v", id, err)
+		}
+		require.NoError(t, err)
 		return db, func(ctx context.Context) error { return run(ctx, k+1) }, a.name
 	}
 	t.Fatalf("missing migration %s", id)
@@ -130,7 +146,7 @@ func TestMigrationLockBatchOrder(t *testing.T) {
 				// The gate changes only commands. A batch paused before inserting
 				// commands must not hold it up. The enqueue guard needs batches first.
 				if id == gateID {
-					ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+					ctx, cancel := context.WithTimeout(t.Context(), patience)
 					defer cancel()
 					require.NoError(t, run(ctx))
 				} else {
@@ -181,17 +197,23 @@ func TestMigrationLockResumes(t *testing.T) {
 				t.Helper()
 				require.NoError(t, held.Exec("LOCK TABLE "+prefix+table+" IN ROW EXCLUSIVE MODE").Error)
 			}
-			start := func() error {
-				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			startWithin := func(limit time.Duration) error {
+				ctx, cancel := context.WithTimeout(t.Context(), limit)
 				defer cancel()
 				return run(ctx)
 			}
+			start := func() error { return startWithin(patience) }
 			cut := func(table, proof string) {
 				t.Helper()
 				blocker := db.Begin()
 				defer blocker.Rollback()
 				require.NoError(t, blocker.Exec("LOCK TABLE "+prefix+table+" IN ROW EXCLUSIVE MODE").Error)
-				err := start()
+				// This run ends only at its deadline, so try a short one first. A deadline
+				// that fell before the chain reached the table gets a second, long one.
+				err := startWithin(2 * time.Second)
+				if err != nil && !strings.Contains(err.Error(), table) {
+					err = startWithin(patience)
+				}
 				require.ErrorIs(t, err, context.DeadlineExceeded)
 				require.ErrorContains(t, err, table)
 				var ok bool

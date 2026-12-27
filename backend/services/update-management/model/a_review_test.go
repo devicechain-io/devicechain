@@ -15,7 +15,6 @@ func TestFailedAndUnknownCanariesPauseVisibly(t *testing.T) {
 	for _, state := range []ota.State{ota.StateFailed, ota.StateTimedOut, ota.StateUnknown} {
 		t.Run(string(state), func(t *testing.T) {
 			e := newRolloutEnv(t, 4)
-			e.api.RolloutSafety = true
 			ctx := tenantCtx("acme")
 			req := stagedRequest()
 			req.Cohorts[0].ManualPromotion = false
@@ -49,7 +48,6 @@ func TestSkippedAndCancelledCanariesReleaseLaterCohorts(t *testing.T) {
 	for _, skipped := range []bool{true, false} {
 		t.Run(fmt.Sprint("skipped=", skipped), func(t *testing.T) {
 			e := newRolloutEnv(t, 4)
-			e.api.RolloutSafety = true
 			e.devices.disabled["acme/dev-3"] = skipped
 			req := stagedRequest()
 			req.Cohorts[0].ManualPromotion = false
@@ -78,7 +76,6 @@ func TestSkippedAndCancelledCanariesReleaseLaterCohorts(t *testing.T) {
 
 func TestFailureRateRejectsUnreachableHundredPercentThreshold(t *testing.T) {
 	e := newRolloutEnv(t, 4)
-	e.api.RolloutSafety = true
 	req := stagedRequest()
 	req.FailureRate = &RolloutFailureRate{Percentage: 100, WindowSeconds: 600, MinimumSamples: 1}
 	_, err := e.api.CreateRollout(tenantCtx("acme"), req)
@@ -91,7 +88,6 @@ func TestFailureRateRejectsUnreachableHundredPercentThreshold(t *testing.T) {
 
 func TestAcknowledgedUnknownVersionBumpDoesNotRehalt(t *testing.T) {
 	e := newRolloutEnv(t, 4)
-	e.api.RolloutSafety = true
 	ctx := tenantCtx("acme")
 	req := RolloutCreateRequest{Token: "rate", ArtifactToken: "fw-2", GroupToken: "fleet", MaxInFlight: 2,
 		FailureRate: &RolloutFailureRate{Percentage: 49, WindowSeconds: 600, MinimumSamples: 2}}
@@ -120,44 +116,8 @@ func TestAcknowledgedUnknownVersionBumpDoesNotRehalt(t *testing.T) {
 	require.Equal(t, 2, e.rollout(t, req.Token).Rollout.HaltSequence)
 }
 
-func TestSafetyCreateAndStartFailClosedWithoutInstanceOptIn(t *testing.T) {
-	for _, rateOnly := range []bool{false, true} {
-		t.Run(fmt.Sprint("rateOnly=", rateOnly), func(t *testing.T) {
-			e := newRolloutEnv(t, 4)
-			e.api.RolloutSafety = false
-			ctx := tenantCtx("acme")
-			req := stagedRequest()
-			if rateOnly {
-				req.Cohorts = nil
-				req.FailureRate = &RolloutFailureRate{Percentage: 25, WindowSeconds: 600, MinimumSamples: 1}
-			}
-			_, err := e.api.CreateRollout(ctx, req)
-			require.Error(t, err)
-			require.Contains(t, err.Error(), "infrastructure.updateManagement.rolloutSafety")
-			// A stored draft created on an enabled replica must also be refused here.
-			cohorts, rate := req.Cohorts, req.FailureRate
-			req.Cohorts, req.FailureRate = nil, nil
-			v, err := e.api.CreateRollout(ctx, req)
-			require.NoError(t, err, "ordinary rollouts remain available")
-			cols := map[string]any{}
-			if rateOnly {
-				cols["failure_rate_plan"] = safetyJSON(rate)
-			} else {
-				cols["cohort_plan"] = safetyJSON(cohorts)
-			}
-			require.NoError(t, e.api.RDB.DB(ctx).Model(&UpdateRollout{}).Where("id = ?", v.Rollout.ID).Updates(cols).Error)
-			_, err = e.api.StartRollout(ctx, req.Token)
-			require.Error(t, err)
-			require.Contains(t, err.Error(), "infrastructure.updateManagement.rolloutSafety")
-			require.Equal(t, RolloutDraft, e.rollout(t, req.Token).Rollout.State)
-			require.Empty(t, e.targets(t, req.Token, nil), "refusal freezes and dispatches nothing")
-		})
-	}
-}
-
 func TestUnknownAtCapPausesBeforePendingCanariesStall(t *testing.T) {
 	e := newRolloutEnv(t, 4)
-	e.api.RolloutSafety = true
 	ctx := tenantCtx("acme")
 	req := stagedRequest()
 	req.MaxInFlight = 1
