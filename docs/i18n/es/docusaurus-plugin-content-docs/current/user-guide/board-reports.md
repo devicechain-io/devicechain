@@ -7,7 +7,7 @@ sidebar_position: 18.5
 
 Un **informe de panel** es un panel publicado que se envía por correo electrónico según una programación: cada lunes por la mañana, el primer día del mes, cada día al final de un turno. Este capítulo muestra cómo configurar uno, cómo detener uno que ya no quieres y cómo averiguar por qué alguien no lo recibió. Los informes de paneles son una vista previa y pueden cambiar en una versión menor.
 
-El correo enumera cada medición que muestra el panel, con su valor mínimo, medio y máximo en el periodo y el cambio respecto al periodo anterior. Lleva adjunto un PDF que dibuja la evolución de cada una en el periodo, para imprimir o archivar. El correo nombra los widgets que no pudo incluir.
+El correo enumera cada medición que muestra el panel, con su valor mínimo, medio y máximo en el periodo y el cambio respecto al periodo anterior. Lleva adjunto un PDF que dibuja la evolución de cada una en el periodo, para imprimir o archivar. El correo nombra los widgets que no pudo incluir. Un informe abarca como máximo 50 mediciones; los widgets que superan ese límite están entre los nombrados.
 
 El PDF dibuja letras latinas, griegas y cirílicas. Si un nombre del informe usa otros caracteres, como los chinos o los árabes, el informe se envía sin el PDF y lo indica.
 
