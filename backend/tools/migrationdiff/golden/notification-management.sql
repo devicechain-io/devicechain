@@ -197,7 +197,9 @@ CREATE TABLE "notification-management".board_reports (
  time_zone character varying(64) NOT NULL,
  window_days smallint NOT NULL,
  paused_at timestamp with time zone,
- pause_reason character varying(32)
+ pause_reason character varying(32),
+ test_window timestamp with time zone,
+ test_count smallint DEFAULT 0 NOT NULL
 );
 CREATE TABLE "notification-management".notification_attempts (
  id bigint NOT NULL,

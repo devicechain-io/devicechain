@@ -134,5 +134,16 @@
   "approvalBinds": "What the approval covers",
   "planDigest": "Plan digest",
   "deviceCount": "Devices: {{number}}",
-  "secondsValue": "{{number}} s"
+  "secondsValue": "{{number}} s",
+  "intentsTab": "Intents",
+  "INTENT_PUBLISH": "Publish an intent",
+  "approveFinalConfirm_INTENT_PUBLISH": "This is the final approval. Approving creates this intent and publishes it over {{count}} devices, as you, the approving person. It is evaluated in SHADOW and changes no device. The platform checks the devices again first and refuses it if they differ from what was proposed. Continue?",
+  "changeExecuted_INTENT_PUBLISH": "The intent was created and published in SHADOW.",
+  "changeTokenInUse": "The intent's token was used in the meantime (TOKEN_IN_USE). Ask the agent for a new proposal.",
+  "intentNotice": "A published intent is evaluated in SHADOW: it records what it would do and changes no device. Letting it act is a separate review.",
+  "intentToken": "Intent token",
+  "intentDescription": "Description",
+  "intentGroup": "Device group and version",
+  "intentSpec": "Intent document (JSON)",
+  "intentSpecDigest": "Document digest"
 }

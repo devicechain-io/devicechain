@@ -10,6 +10,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"github.com/devicechain-io/dc-notification-management/model"
 )
 
 // Letter is what surrounds the figures in an email.
@@ -19,8 +21,8 @@ type Letter struct {
 	Test   bool   // sent to its sender by hand, not on its schedule
 }
 
-// Email is a rendered report: the subject, and the same content as text and as HTML.
-type Email struct{ Subject, Text, HTML string }
+// Email is a rendered report.
+type Email = model.ReportEmail
 
 const instant = "2 Jan 2006 15:04 MST"
 
