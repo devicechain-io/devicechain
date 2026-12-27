@@ -18,7 +18,11 @@ on the canvas, configuring widgets, previewing with synthetic data, exporting, a
 rolling back versions. The screenshots use a test tenant whose *Widget Lab* dashboard holds one of
 every built-in widget. For how dashboards work underneath, see [Dashboards](/concepts/dashboards).
 
-**Prefer to watch?** The video follows this page: it builds a dashboard on the canvas, binds widgets to slots, and opens the result in the viewer-only /dash app. It was recorded against v1.1, has English audio, with English and Spanish captions, and has chapters.
+**See dashboards in use.** In just over a minute, a campus finds out which building ran water all night: from the overview, to one building, to a shared link on a phone, to a screen that keeps watch. Recorded on v2.0 with sample data, in English with English captions. The boards in it were made for the video.
+
+<YouTubeLite id="9wvRsSUYx3s" title="Where did the water go? Dashboards in DeviceChain 2.0" />
+
+**Building one?** This older video follows this page: it builds a dashboard on the canvas, binds widgets to slots, and opens the result in the viewer-only /dash app. It was recorded against v1.1, has English audio, with English and Spanish captions, and has chapters.
 
 <YouTubeLite id="nCxsli5rwzI" title="Build IoT dashboards in DeviceChain: canvas, slots, widgets, /dash" />
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/eventtype"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
@@ -307,6 +308,9 @@ func (r *FailedReplay) prepare(ctx context.Context, row model.FailedEventRecord,
 	event, err := resolvedevent.UnmarshalResolvedEvent(envelope.Payload)
 	if err != nil || event.SourceDeviceToken != target.Token || event.DeviceIncarnation != target.Incarnation {
 		return finish(model.ReplayNotReplayable, "ARCHIVE_IDENTITY_MISMATCH")
+	}
+	if event.EventType == eventtype.StateChange {
+		return finish(model.ReplayNotReplayable, resolvedevent.ReplayPresenceRefused)
 	}
 	// Always bind the event to the verified record and the tenant transaction.
 	event.SourceDeviceToken, event.DeviceIncarnation = target.Token, target.Incarnation

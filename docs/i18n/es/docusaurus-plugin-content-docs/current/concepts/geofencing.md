@@ -115,7 +115,7 @@ Algunos lugares son más fáciles de describir en metros que en grados: una puer
 
 Un marco local es un origen (latitud, longitud y altura sobre el elipsoide WGS84) y un rumbo. El eje y apunta en la dirección del rumbo, el eje x a su derecha, y z es la altura en metros sobre el origen del marco. Con rumbo 0, x es el este e y es el norte. Los tres están en metros. Crea uno en la consola en **Organización → Áreas → Marcos locales**, o con `createLocalFrame`.
 
-Cada cambio del origen o del rumbo añade una **revisión**, y las 200 más recientes siguen siendo legibles. Una caja conserva la revisión con la que se guardó, así que mover o eliminar un marco nunca mueve una geocerca en vigor. Eliminar un marco puede rechazarse mientras algo lo use. Para llevar una caja a la posición actual del marco, cambia uno de sus números en la consola o vuelve a enviar su documento a través de GraphQL.
+Cada cambio del origen o del rumbo añade una **revisión**, y las 200 más recientes siguen siendo legibles. Una caja conserva la revisión con la que se guardó, así que mover o eliminar un marco nunca mueve una geocerca en vigor. Al eliminar un marco se eliminan también sus revisiones, y no se rechaza porque haya una caja dibujada en él. Una versión posterior puede rechazarlo mientras otra cosa use el marco. Para llevar una caja a la posición actual del marco, cambia uno de sus números en la consola o vuelve a enviar su documento a través de GraphQL.
 
 ### Dibujar una caja {#box-fence}
 

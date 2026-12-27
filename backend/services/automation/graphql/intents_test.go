@@ -288,3 +288,17 @@ func TestThePromotionPreviewIsGated(t *testing.T) {
 	}
 	require.Equal(t, CodeDependencyUnavailable, code(t, exec(t, r, person("acme", auth.IntentRead, auth.DeviceRead), doc)), "control")
 }
+
+// intentApprovalsWaiting takes the four authorities approving takes.
+func TestTheWaitingReviewsAreGated(t *testing.T) {
+	const doc = `{ intentApprovalsWaiting { limited reviews { token cohortSize requiredApprovals approval { version digest round } } } }`
+	r := &SchemaResolver{Lifecycle: activeLifecycle()}
+	all := []auth.Authority{auth.IntentRead, auth.DeviceRead, auth.DeviceWrite, auth.FleetOperate}
+	for i, missing := range all {
+		held := append(append([]auth.Authority{}, all[:i]...), all[i+1:]...)
+		errs := exec(t, r, person("acme", held...), doc)
+		require.Len(t, errs, 1, "without %s", missing)
+		require.ErrorIs(t, errs[0], auth.ErrForbidden, "without %s", missing)
+	}
+	require.Equal(t, CodeDependencyUnavailable, code(t, exec(t, r, person("acme", all...), doc)), "control")
+}

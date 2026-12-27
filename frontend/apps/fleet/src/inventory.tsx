@@ -8,7 +8,7 @@ import {
   type LoaderFunctionArgs, type RouteObject,
 } from 'react-router-dom';
 import { ProviderClient, ProviderError, type ProviderSession, segment } from './provider';
-import { Age, Feedback, Fields, Readiness, Snapshot } from './ui';
+import { Age, Feedback, Fields, Pager, Readiness, Snapshot } from './ui';
 import { Button } from './components/ui/button';
 import { TextField } from './components/ui/fields';
 import { Select } from './components/ui/select';
@@ -82,10 +82,6 @@ function Inventory() {
   const cluster = params.get('cluster') ?? '';
   const ready = params.get('ready') ?? '';
   const location = useLocation();
-  const previous: string[] = location.state?.previous ?? [];
-  const hasCursor = params.has('after');
-  const next = new URLSearchParams(params);
-  if (page.nextAfter) next.set('after', page.nextAfter);
 
   return (
     <>
@@ -123,16 +119,7 @@ function Inventory() {
         </table>
         {!page.items.length && <p className="p-8 text-center text-muted-foreground">{t('empty')}</p>}
       </div>
-      <nav className="flex justify-between text-sm" aria-label={t('pagination')}>
-        {hasCursor && (
-          <Link className="link" to={{ search: previous.at(-1) ?? '' }}
-            state={{ previous: previous.slice(0, -1) }}>{previous.length ? t('previous') : t('first')}</Link>
-        )}
-        {page.nextAfter && (
-          <Link className="link ml-auto" to={{ search: next.toString() }}
-            state={{ previous: [...previous, location.search] }}>{t('next')}</Link>
-        )}
-      </nav>
+      <Pager nextAfter={page.nextAfter} label={t('pagination')} />
     </>
   );
 }

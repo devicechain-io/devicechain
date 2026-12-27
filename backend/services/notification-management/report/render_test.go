@@ -37,6 +37,14 @@ func TestRenderShowsTheSameInBothForms(t *testing.T) {
 	require.Contains(t, test.Text, "This is a test, sent only to you.")
 	require.Contains(t, test.HTML, "This is a test, sent only to you.")
 
+	late, err := Render(content, Letter{Report: "Plant week", Owner: "ana@x.io", Late: true})
+	require.NoError(t, err)
+	require.Equal(t, got.Subject, late.Subject)
+	for _, form := range []string{late.Text, late.HTML} {
+		require.Contains(t, form, "This report is late. It was due at 7 Jun 2027 07:00 CEST.")
+	}
+	require.NotContains(t, got.Text+got.HTML, "is late")
+
 	empty, err := Render(&Content{Title: "Plant", Window: aWindow(t)}, Letter{Report: "r", Owner: "o"})
 	require.NoError(t, err)
 	require.Contains(t, empty.Text, "no figures a report can show")
@@ -66,4 +74,35 @@ func TestNumbers(t *testing.T) {
 		"1e+16": {1e16, -1}, "0.0": {-0.04, 1}, "3.40": {3.4, 2}, "-3": {-3.2, 0}} {
 		require.Equal(t, want, number(in.v, in.decimals))
 	}
+}
+
+func TestComposeAttachesThePDFOrSaysWhyNot(t *testing.T) {
+	letter := Letter{Report: "Plant week", Owner: "ana@x.io"}
+	got, err := Compose(aReport(t), letter)
+	require.NoError(t, err)
+	require.Equal(t, "board-report-2027-06-07.pdf", got.PDFName)
+	require.Equal(t, "%PDF-", string(got.PDF[:5]))
+	require.NotContains(t, got.Text+got.HTML, "No PDF")
+
+	foreign := aReport(t)
+	foreign.Rows[0].Device = "펌프"
+	got, err = Compose(foreign, letter)
+	require.NoError(t, err)
+	require.Empty(t, got.PDF)
+	require.Empty(t, got.PDFName)
+	for _, form := range []string{got.Text, got.HTML} {
+		require.Contains(t, form, "펌프")
+		require.Contains(t, form, "characters its fonts cannot draw")
+	}
+
+	got, err = Compose(&Content{Title: "Plant", Window: aWindow(t)}, letter)
+	require.NoError(t, err)
+	require.Empty(t, got.PDF, "there is nothing to draw")
+	require.NotContains(t, got.Text, "No PDF")
+}
+
+// The drawing runs in the service that delivers alarms.
+func TestAPanicWhileDrawingIsAnError(t *testing.T) {
+	_, err := PDF(nil, Letter{})
+	require.ErrorContains(t, err, "panic")
 }

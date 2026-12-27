@@ -110,7 +110,8 @@ type ReplayReceipt struct {
 	TenantId    string `gorm:"primaryKey;size:128"`
 	Incarnation uint64 `gorm:"primaryKey;autoIncrement:false"`
 	Source      string `gorm:"primaryKey;size:128"`
-	CreatedAt   time.Time
+	// Always stamped by the claimer: the column-array insert refuses a column gorm would stamp.
+	CreatedAt time.Time `gorm:"autoCreateTime:false"`
 }
 
 func (ReplayReceipt) AuditExempt() bool { return true }
@@ -118,10 +119,47 @@ func (ReplayReceipt) AuditExempt() bool { return true }
 // ClaimReplayReceipt participates in the caller's event write transaction. The source key is
 // independent of the output of the decoder and survives the broker's deduplication window.
 func ClaimReplayReceipt(ctx context.Context, tx *gorm.DB, incarnation uint64, source string, at time.Time) (bool, error) {
-	res := tx.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&ReplayReceipt{
-		Incarnation: incarnation, Source: source, CreatedAt: at,
-	})
-	return res.RowsAffected == 1, res.Error
+	won, err := ClaimReplayReceipts(ctx, tx, []*ReplayReceipt{{Incarnation: incarnation, Source: source, CreatedAt: at}})
+	return won == 1, err
+}
+
+// ClaimReplayReceipts claims one tenant's sources in one statement and returns how many it
+// won. Fewer than were asked for means some were already claimed, without saying which
+// (ReplayReceiptsHeld reads that). Under rdb.WithPlainInsert a held source is a unique
+// violation instead, on Postgres.
+func ClaimReplayReceipts(ctx context.Context, tx *gorm.DB, receipts []*ReplayReceipt) (int64, error) {
+	return replayReceiptColumns.Insert(tx.WithContext(ctx), receipts)
+}
+
+// ReplayReceiptKey is what a receipt claims within its tenant.
+type ReplayReceiptKey struct {
+	Incarnation uint64
+	Source      string
+}
+
+func (r *ReplayReceipt) Key() ReplayReceiptKey {
+	return ReplayReceiptKey{Incarnation: r.Incarnation, Source: r.Source}
+}
+
+// ReplayReceiptsHeld returns which of receipts are already claimed for the tenant in ctx.
+func ReplayReceiptsHeld(ctx context.Context, tx *gorm.DB, receipts []*ReplayReceipt) (map[ReplayReceiptKey]bool, error) {
+	held := make(map[ReplayReceiptKey]bool)
+	if len(receipts) == 0 {
+		return held, nil
+	}
+	pairs := make([][]any, len(receipts))
+	for i, r := range receipts {
+		pairs[i] = []any{r.Incarnation, r.Source}
+	}
+	var found []*ReplayReceipt
+	if err := tx.WithContext(ctx).Select("incarnation", "source").
+		Where("(incarnation, source) IN ?", pairs).Find(&found).Error; err != nil {
+		return nil, err
+	}
+	for _, r := range found {
+		held[r.Key()] = true
+	}
+	return held, nil
 }
 
 // ReplayReceiptRetention keeps source receipts through the latest broker retry
@@ -216,6 +254,31 @@ func (api *Api) ReplayStatus(ctx context.Context, id string) (*ReplayJob, []Repl
 	items := make([]ReplayItem, 0)
 	err := db.Where("job_id = ?", job.ID).Order("position").Find(&items).Error
 	return &job, items, err
+}
+
+// ReplayStatusCount is how many of one job's items are in one status.
+type ReplayStatusCount struct {
+	JobID  string
+	Status string
+	Items  int32
+}
+
+// RecentReplays returns the tenant's newest jobs, newest first, with their items counted by status.
+func (api *Api) RecentReplays(ctx context.Context, limit int) ([]ReplayJob, []ReplayStatusCount, error) {
+	db := api.RDB.DB(ctx)
+	var jobs []ReplayJob
+	if err := db.Select("id", "actor", "created_at").Order("created_at DESC, id").Limit(limit).
+		Find(&jobs).Error; err != nil || len(jobs) == 0 {
+		return nil, nil, err
+	}
+	ids := make([]string, len(jobs))
+	for i, job := range jobs {
+		ids[i] = job.ID
+	}
+	var counts []ReplayStatusCount
+	err := db.Model(&ReplayItem{}).Select("job_id, status, count(*) AS items").
+		Where("job_id IN ?", ids).Group("job_id, status").Scan(&counts).Error
+	return jobs, counts, err
 }
 
 // ReplayStatusByRequest checks the existing idempotency key before new work.

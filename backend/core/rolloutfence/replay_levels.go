@@ -27,9 +27,12 @@ type ReplayLevel struct {
 // Level 1 is the protocol as failed-event replay first defined it. Replay stays locked off
 // (readingquota.RequireReplayActivation) whatever these say: a level is a statement about
 // the build, never an activation.
+//
+// Level 2 of device-management and event-management refuses presence events, each on its own,
+// so an area at level 1 beside it can still take part.
 var replayLevels = map[string]ReplayLevel{
-	"device-management": {Level: 1, Required: 1},
-	"event-management":  {Level: 1, Required: 1},
+	"device-management": {Level: 2, Required: 1},
+	"event-management":  {Level: 2, Required: 1},
 	"event-sources":     {Level: 1, Required: 1},
 	"lwm2m-ingest":      {Level: 1, Required: 1},
 	"sparkplug-ingest":  {Level: 1, Required: 1},

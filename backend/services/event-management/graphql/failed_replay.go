@@ -155,6 +155,51 @@ func (r *SchemaResolver) FailedEventReplay(ctx context.Context, args struct{ ID 
 	return &FailedEventReplayResolver{job: job, items: items}, nil
 }
 
+func (r *SchemaResolver) FailedEventReplayAvailable(ctx context.Context) (bool, error) {
+	if _, err := replayClaims(ctx); err != nil {
+		return false, err
+	}
+	return r.Replay != nil && r.Replay.Unavailable == nil, nil
+}
+
+func (r *SchemaResolver) FailedEventReplays(ctx context.Context, args struct{ Limit int32 }) ([]*FailedEventReplaySummaryResolver, error) {
+	if _, err := replayClaims(ctx); err != nil {
+		return nil, err
+	}
+	if args.Limit < 1 || args.Limit > 50 {
+		return nil, integrity.NewRefusal(integrity.ClassInvalid, "limit must be between 1 and 50")
+	}
+	jobs, counts, err := r.GetApi(ctx).RecentReplays(ctx, int(args.Limit))
+	if err != nil {
+		return nil, err
+	}
+	byJob := make(map[string]map[string]int32, len(jobs))
+	for _, c := range counts {
+		if byJob[c.JobID] == nil {
+			byJob[c.JobID] = make(map[string]int32)
+		}
+		byJob[c.JobID][c.Status] = c.Items
+	}
+	return mapResolvers(jobs, func(job model.ReplayJob) *FailedEventReplaySummaryResolver {
+		return &FailedEventReplaySummaryResolver{job: job, counts: byJob[job.ID]}
+	}), nil
+}
+
+type FailedEventReplaySummaryResolver struct {
+	job    model.ReplayJob
+	counts map[string]int32
+}
+
+func (r *FailedEventReplaySummaryResolver) ID() gql.ID          { return gql.ID(r.job.ID) }
+func (r *FailedEventReplaySummaryResolver) RequestedBy() string { return r.job.Actor }
+func (r *FailedEventReplaySummaryResolver) Complete() bool      { return r.counts[model.ReplayPending] == 0 }
+func (r *FailedEventReplaySummaryResolver) CreatedAt() string {
+	return r.job.CreatedAt.UTC().Format(time.RFC3339Nano)
+}
+func (r *FailedEventReplaySummaryResolver) Counts() []*FailedEventReplayCountResolver {
+	return replayCounts(r.counts)
+}
+
 type FailedEventReplayResolver struct {
 	job    *model.ReplayJob
 	items  []model.ReplayItem
@@ -188,6 +233,10 @@ func (r *FailedEventReplayResolver) Counts() []*FailedEventReplayCountResolver {
 	for _, item := range r.items {
 		counts[item.Status]++
 	}
+	return replayCounts(counts)
+}
+
+func replayCounts(counts map[string]int32) []*FailedEventReplayCountResolver {
 	out := make([]*FailedEventReplayCountResolver, 0, len(counts))
 	for _, status := range []string{model.ReplayReplayed, model.ReplayDuplicate, model.ReplayStillFailing,
 		model.ReplayNotReplayable, model.ReplayPayloadGone, model.ReplayWouldReplay, model.ReplayUnavailable, model.ReplayPending} {
