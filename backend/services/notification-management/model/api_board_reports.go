@@ -15,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/boardreport"
 	"github.com/devicechain-io/dc-microservice/conflict"
+	"github.com/devicechain-io/dc-microservice/emailaddr"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -237,9 +238,9 @@ func reportDefinition(request *BoardReportSaveRequest, self string, mayName bool
 	}
 	var recipients []string
 	for _, raw := range request.Recipients {
-		email := strings.ToLower(strings.TrimSpace(raw))
-		if local, domain, ok := strings.Cut(email, "@"); !ok || local == "" || domain == "" || len(email) > 320 ||
-			strings.ContainsAny(email, "\r\n\t <>,;") || strings.Contains(domain, "@") {
+		// The form user-management keeps a member's address in, so the two can be compared.
+		email, err := emailaddr.Canonical(raw)
+		if err != nil || len(email) > 320 || strings.ContainsAny(email, "\r\n\t <>,;") {
 			return nil, invalidReport("%q is not an email address", raw)
 		}
 		if email != self && !mayName {

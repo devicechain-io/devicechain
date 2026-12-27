@@ -376,7 +376,7 @@ func (s *Store) ReplaceConnectionTenants(ctx context.Context, c *IdpConnection, 
 }
 
 // AddIdpDomain asserts a domain for a connection. The domain must already be the
-// normalised, validated form (identity.NormalizeDomain / ValidateDomain); the store refuses
+// normalised, validated form (emailaddr.NormalizeDomain / ValidateDomain); the store refuses
 // anything that is visibly not, because a domain stored in two spellings is two domains.
 //
 // A domain that is already asserted — for this connection or any other — is ErrDomainTaken.

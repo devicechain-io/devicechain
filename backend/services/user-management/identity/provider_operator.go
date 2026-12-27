@@ -13,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/emailaddr"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-user-management/config"
@@ -57,7 +58,7 @@ var ErrProviderEnrollment = errors.New("provider enrollment requires offline rec
 var ErrProviderLive = errors.New("provider realm already initialized")
 
 func (p ProviderOperator) valid() bool {
-	email, err := iam.CanonicalEmail(p.First)
+	email, err := emailaddr.Canonical(p.First)
 	return err == nil && email == p.First && p.Operator != "" && p.Binding != "" && p.Cluster != "" && p.Fingerprint != "" && config.ValidateProviderLogin(p.Issuer, p.Client, p.Callback) == nil
 }
 
@@ -277,7 +278,7 @@ func sidHash(sid string) string {
 // Account changes are single-use transactions. A replay hits the audit
 // record's primary key before changing credentials, even after a lost reply.
 func (p ProviderOperator) Account(ctx context.Context, request, op, email, incarnation, temporary, sid string) error {
-	canonical, err := iam.CanonicalEmail(email)
+	canonical, err := emailaddr.Canonical(email)
 	if request == "" || err != nil || canonical != email {
 		return errRealm
 	}
