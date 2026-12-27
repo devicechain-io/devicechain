@@ -13,7 +13,7 @@ import {
 } from '@/lib/api/ingest-failures';
 import { formatTime } from '@/lib/utils';
 import { useQuery } from '@/lib/hooks/use-query';
-import { newUuid } from '@/routes/admin/tenants/tenantAttempt';
+import { newUuid } from '@/lib/uuid';
 import '@/i18n/lazy/ingestFailures';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
