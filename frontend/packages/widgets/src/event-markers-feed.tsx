@@ -21,7 +21,7 @@
 //     'series' keeps those about a measurement the chart plots, and the others are listed apart
 //     ("other alarms on this device"), never drawn and never dropped;
 //   - notes (markNotes) come from the host's ChartNotesSource, not the hub: they belong to the board.
-//     They are read again every minute, and are not held by a pause, whose range is fixed anyway. A
+//     They are read again every minute and after each write, and are not held by a pause, whose range is fixed anyway. A
 //     host that supplies no source shows none;
 //   - a source that cannot supply a channel (a recording without alarms or commands) says so in a
 //     note instead of drawing none and implying there were none.
@@ -29,6 +29,7 @@
 import {
   DEFAULT_TIME_RANGE_SECONDS,
   type AlarmSnapshot,
+  type ChartNote,
   type ChartNotesPage,
   type CommandSnapshot,
   type MeasurementStreamState,
@@ -67,7 +68,13 @@ import { eventMarkerStrings, type EventKind } from './event-markers-strings';
 import type { EventMarkersView } from './event-markers-types';
 import { IncidentContext } from './incident-context';
 import { useHeld } from './use-held';
+import type { NoteDialogProps } from './note-dialog';
+import { lazyChunk } from './widgets/lazy-chunk';
+import { Button } from './controls/base';
 import { Disclosure } from './controls/disclosure';
+
+// The dialog that writes a note, fetched when it is first opened.
+const NoteDialog = lazyChunk<typeof import('./note-dialog')>(() => import('./note-dialog')).component<never, NoteDialogProps>('default');
 
 const DAY_MS = 86_400_000;
 // How often a chart looks for notes other people wrote.
@@ -152,9 +159,11 @@ export default function EventMarkersFeed({ hub, widget, descriptor, data, Compon
   const notes = useChannel<ChartNotesPage | null>(
     wantNotes
       ? (sink) => {
-          let open = true;
+          let latest = 0;
           const read = () => {
             const to = pausedAt ?? now();
+            // Only the newest read counts: a slow one from before a write must not undo it.
+            const mine = ++latest;
             chartNotes
               .read({
                 deviceToken,
@@ -162,19 +171,25 @@ export default function EventMarkersFeed({ hub, widget, descriptor, data, Compon
                 endTime: new Date(to).toISOString(),
                 pageSize: MAX_EVENT_MARKERS,
               })
-              .then((page) => open && sink.next(page), (err: unknown) => open && sink.error?.(err));
+              .then((page) => mine === latest && sink.next(page), (err: unknown) => mine === latest && sink.error?.(err));
           };
           read();
           const timer = setInterval(read, NOTES_REFRESH_MS);
+          const unsubscribe = chartNotes.subscribe(read);
           return () => {
-            open = false;
+            latest = -1;
             clearInterval(timer);
+            unsubscribe();
           };
         }
       : null,
     `n${key}`,
     false,
   );
+
+  // The note being written: an existing one, or a new one. It keeps the device it was opened on, so
+  // a chart that moves to another device meanwhile does not move the note.
+  const [editing, setEditing] = useState<{ note?: ChartNote; deviceToken: string; at: number } | null>(null);
 
   const view = useMemo((): EventMarkersView | undefined => {
     if (!wantAlarms && !wantCommands && !wantNotes) return undefined;
@@ -232,12 +247,21 @@ export default function EventMarkersFeed({ hub, widget, descriptor, data, Compon
       ...e,
       detail: `${e.detail} · ${e.metric ? words.aboutMeasurement(e.metric) : words.noMeasurement}`,
     }));
-    return { decorate: plan.decorate, footer: footerOf(plan.shown, listed, remarks, theme.severity) };
+    const controls: NoteControls = {
+      add: deviceToken !== undefined && notes.value?.canCreate ? () => setEditing({ deviceToken, at: pausedAt ?? now() }) : undefined,
+      open: (note) => setEditing({ note, deviceToken: note.deviceToken ?? '', at: 0 }),
+    };
+    return { decorate: plan.decorate, footer: footerOf(plan.shown, listed, remarks, theme.severity, controls) };
     // `ds` is read through the keys (value identity). `alarms`/`commands`/`notes` are the channels' values.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wantAlarms, wantCommands, wantNotes, scope, alarms, commands, notes, data.samples, theme, words, spanSeconds, pausedAt, now, timeZone, key]);
 
-  return <Component widget={widget} data={data} actions={actions} markers={view} />;
+  return (
+    <>
+      <Component widget={widget} data={data} actions={actions} markers={view} />
+      {editing && chartNotes && <NoteDialog {...editing} source={chartNotes} onClose={() => setEditing(null)} />}
+    </>
+  );
 }
 
 const FOOTER_STYLE = {
@@ -247,13 +271,21 @@ const FOOTER_STYLE = {
   padding: `0 ${spaceVar(2)}`,
 } as const;
 
+interface NoteControls {
+  add: (() => void) | undefined;
+  open: (note: ChartNote) => void;
+}
+
+const SMALL_BUTTON = { flex: 'none', padding: `0 ${spaceVar(1)}` } as const;
+
 function footerOf(
   shown: readonly EventItem[],
   other: readonly EventItem[],
   notes: readonly string[],
   severity: Record<string, string>,
+  controls: NoteControls,
 ): ReactNode {
-  if (shown.length === 0 && other.length === 0 && notes.length === 0) return null;
+  if (shown.length === 0 && other.length === 0 && notes.length === 0 && !controls.add) return null;
   const words = eventMarkerStrings();
   return (
     <div data-chart-events="" style={FOOTER_STYLE}>
@@ -262,8 +294,13 @@ function footerOf(
           {note}
         </div>
       ))}
-      {shown.length > 0 && <EventList events={shown} label={words.events(shown.length)} severity={severity} />}
+      {shown.length > 0 && <EventList events={shown} label={words.events(shown.length)} severity={severity} onNote={controls.open} />}
       {other.length > 0 && <EventList events={other} label={words.otherAlarms(other.length)} severity={severity} other />}
+      {controls.add && (
+        <Button data-chart-note-add="" onClick={controls.add} style={SMALL_BUTTON}>
+          {words.addNote}
+        </Button>
+      )}
     </div>
   );
 }
@@ -273,12 +310,15 @@ function EventList({
   label,
   severity,
   other,
+  onNote,
 }: {
   events: readonly EventItem[];
   label: string;
   severity: Record<string, string>;
   other?: boolean;
+  onNote?: (note: ChartNote) => void;
 }) {
+  const words = eventMarkerStrings();
   return (
     <Disclosure data-chart-events-other={other ? '' : undefined} label={label}>
       {/* The list scrolls past a few rows, so it takes focus: a keyboard can only scroll what it can reach. */}
@@ -300,6 +340,15 @@ function EventList({
             <span>
               {e.title} · {e.detail}
             </span>
+            {e.note && onNote && (e.note.canEdit || e.note.canDelete) && (
+              <Button
+                onClick={() => onNote(e.note!)}
+                aria-label={`${e.note.canEdit ? words.edit : words.remove}: ${e.name}`}
+                style={SMALL_BUTTON}
+              >
+                {e.note.canEdit ? words.edit : words.remove}
+              </Button>
+            )}
           </li>
         ))}
       </ul>

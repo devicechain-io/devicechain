@@ -483,6 +483,11 @@ Los ajustes dependen del widget. Los más comunes:
   debajo del gráfico, y las notas comparten su límite de 30 eventos dibujados. El gráfico busca notas
   nuevas cada minuto. Las notas se muestran al ver el panel en la consola o en `/dash`, no al
   editarlo, y nunca en un enlace público.
+  **Añadir nota**, debajo del gráfico, abre un cuadro de diálogo para el texto, la hora o el
+  intervalo de tiempo (en la zona horaria del navegador) y si la nota trata de todo el panel o solo
+  de este dispositivo. Aparece si puedes escribir notas; necesitas `alarm:write` o
+  `dashboard:write`. Tus propias notas tienen **Editar** en la lista de eventos, y quienes pueden
+  editar paneles pueden eliminar cualquier nota.
 - **Estadística** (tarjeta de estadística): qué cifra del intervalo mostrar: promedio (por defecto),
   mínimo, máximo, suma, número de lecturas o la última lectura. La tarjeta escribe bajo la cifra la
   estadística y el intervalo que abarca, por ejemplo «Máximo · 1h». El mismo ajuste **Intervalo de

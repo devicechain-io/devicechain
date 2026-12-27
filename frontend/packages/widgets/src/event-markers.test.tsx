@@ -23,7 +23,7 @@ import {
   type WidgetInstance,
 } from '@devicechain/dashboards';
 import { WidgetTimeRangeProvider } from '@devicechain/widget-sdk';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The chart engine needs a canvas; the option it is handed is what these tests read.
@@ -456,18 +456,22 @@ describe('alarm scope', () => {
 
 describe('notes', () => {
   const note = (over: Partial<ChartNote> = {}): ChartNote => ({
-    id: 'n1', text: 'pump <b>replaced</b>', startsAt: at(15), endsAt: null, deviceToken: null, author: 'op', ...over,
+    id: 'n1', text: 'pump <b>replaced</b>', startsAt: at(15), endsAt: null, deviceToken: null, author: 'op', canEdit: false, canDelete: false, ...over,
   });
   const source = (answer: ChartNotesPage | null | Error) => ({
     read: vi.fn<ChartNotesSource['read']>(async () => {
       if (answer instanceof Error) throw answer;
       return answer;
     }),
+    create: vi.fn<ChartNotesSource['create']>(async () => {}),
+    update: vi.fn<ChartNotesSource['update']>(async () => {}),
+    remove: vi.fn<ChartNotesSource['remove']>(async () => {}),
+    subscribe: vi.fn<ChartNotesSource['subscribe']>(() => () => {}),
   });
 
   it('are read for the chart’s device and range, drawn, and listed as the text they are', async () => {
     const f = fakeHub();
-    const s = source({ notes: [note()], total: 1 });
+    const s = source({ notes: [note()], total: 1, canCreate: false });
     mount(chart({ markNotes: true }), f.hub, live(), s);
     await waitFor(() => expect(listed()).toHaveLength(1));
     expect(s.read.mock.calls).toEqual([[{ deviceToken: 'd-1', startTime: at(60), endTime: at(0), pageSize: MAX_EVENT_MARKERS }]]);
@@ -479,7 +483,7 @@ describe('notes', () => {
   });
 
   it('are not read while the option is off, without a device, or where the host has none', async () => {
-    const s = source({ notes: [note()], total: 1 });
+    const s = source({ notes: [note()], total: 1, canCreate: false });
     const off = mount(chart({ markAlarms: true }), fakeHub({ alarms: { alarms: [], total: 0 } }).hub, live(), s);
     await screen.findByTestId('echart');
     off.unmount();
@@ -502,7 +506,7 @@ describe('notes', () => {
   it('share the cap with the other events, and count what is past the page', async () => {
     const f = fakeHub({ alarms: { alarms: [alarm()], total: 1 } });
     const rows = Array.from({ length: MAX_EVENT_MARKERS }, (_v, i) => note({ id: `n${i}`, startsAt: at(29 - i / 2) }));
-    mount(chart({ markNotes: true, markAlarms: true }), f.hub, live(), source({ notes: rows, total: 40 }));
+    mount(chart({ markNotes: true, markAlarms: true }), f.hub, live(), source({ notes: rows, total: 40, canCreate: false }));
     await waitFor(() => expect(listed()).toHaveLength(MAX_EVENT_MARKERS));
     expect(notes()).toEqual(['11 more not shown']);
   });
@@ -510,10 +514,10 @@ describe('notes', () => {
   it('are read again for another range, and every minute for what others wrote, until the chart is gone', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      const s = source({ notes: [note()], total: 1 });
+      const s = source({ notes: [note()], total: 1, canCreate: false });
       const view = mount(chart({ markNotes: true }), fakeHub().hub, live(), s);
       await waitFor(() => expect(s.read).toHaveBeenCalledTimes(1));
-      s.read.mockResolvedValue({ notes: [note(), note({ id: 'n2' })], total: 2 });
+      s.read.mockResolvedValue({ notes: [note(), note({ id: 'n2' })], total: 2, canCreate: false });
       await act(() => vi.advanceTimersByTimeAsync(60_000));
       expect(listed()).toHaveLength(2);
       view.setRange(live(7200));
@@ -525,5 +529,50 @@ describe('notes', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  const button = (name: string) => screen.getByRole('button', { name });
+
+  it('are offered for writing only where the server says so', async () => {
+    const mine = note({ id: 'mine', text: 'mine', canEdit: true, canDelete: true });
+    const theirs = note({ id: 'theirs', text: 'theirs', canDelete: true });
+    mount(chart({ markNotes: true }), fakeHub().hub, live(), source({ notes: [mine, theirs, note({ text: 'other' })], total: 3, canCreate: false }));
+    await waitFor(() => expect(listed()).toHaveLength(3));
+    expect(listed().map((l) => l.querySelector('button')?.getAttribute('aria-label') ?? null).sort()).toEqual(['Delete: theirs', 'Edit: mine', null]);
+    expect(document.querySelector('[data-chart-note-add]')).toBeNull();
+    cleanup();
+    mount(chart({ markNotes: true }), fakeHub().hub, live(), source({ notes: [], total: 0, canCreate: true }));
+    await waitFor(() => expect(button('Add note')).toBeTruthy());
+  });
+
+  it('open in the dialog, a new one at the end of the range, and take focus back when it closes', async () => {
+    const s = source({ notes: [note({ text: 'mine', canEdit: true })], total: 1, canCreate: true });
+    mount(chart({ markNotes: true }), fakeHub().hub, live(), s);
+    await waitFor(() => expect(listed()).toHaveLength(1));
+    const add = button('Add note');
+    add.focus();
+    fireEvent.click(add);
+    await screen.findByRole('dialog', { name: 'Add a note' });
+    fireEvent.change(screen.getByLabelText('Note'), { target: { value: 'pump replaced' } });
+    fireEvent.click(button('Save'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(s.create.mock.calls).toEqual([[{ text: 'pump replaced', startsAt: new Date(Math.floor(NOW / MIN) * MIN).toISOString() }]]);
+    expect(document.activeElement).toBe(add);
+    fireEvent.click(screen.getByLabelText('Edit: mine'));
+    expect(((await screen.findByLabelText('Note')) as HTMLInputElement).value).toBe('mine');
+  });
+
+  it('are read again after a write, and a slower read from before it is dropped', async () => {
+    const s = source({ notes: [note()], total: 1, canCreate: true });
+    mount(chart({ markNotes: true }), fakeHub().hub, live(), s);
+    await waitFor(() => expect(listed()).toHaveLength(1));
+    const changed = s.subscribe.mock.calls[0][0];
+    let slow = (_page: ChartNotesPage) => {};
+    s.read.mockReturnValueOnce(new Promise((resolve) => (slow = resolve)));
+    s.read.mockResolvedValueOnce({ notes: [note(), note({ id: 'n2' })], total: 2, canCreate: true });
+    await act(async () => { changed(); changed(); });
+    await waitFor(() => expect(listed()).toHaveLength(2));
+    await act(async () => slow({ notes: [], total: 0, canCreate: true }));
+    expect(listed()).toHaveLength(2);
   });
 });

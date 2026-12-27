@@ -67,6 +67,8 @@ export interface EventItem {
   detail: string;
   // An alarm's measurement (its metricKey); empty when none is known. Absent on a command.
   metric?: string;
+  // A note's own row, for its edit button. Absent on the other kinds.
+  note?: ChartNote;
 }
 
 const LEVELS: Record<string, AlarmLevel> = { CRITICAL: 'critical', MAJOR: 'major', MINOR: 'minor', WARNING: 'warning' };
@@ -181,6 +183,7 @@ export function noteEvents(
       end,
       level: undefined,
       name: r.text,
+      note: r,
       title: `${words.note}: ${r.text}`,
       detail: [
         end === null ? fmt(at) : `${fmt(at)} – ${fmt(end)}`,
