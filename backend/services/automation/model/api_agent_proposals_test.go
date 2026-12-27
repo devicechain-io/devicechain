@@ -235,6 +235,18 @@ func agentIntents(t *testing.T, st storage) {
 	api.betweenPhases = nil
 	noIntent("p4s")
 
+	// Nor does a decision older than its bound when the transaction ends: nothing is published, the
+	// proposal still waits, and a fresh decision carries it out.
+	slow := propose(ask("p4o", "r5o"))
+	api.betweenPhases = func() { time.Sleep(actiongate.CommitPointIdleBound) }
+	_, err = api.ApproveAgentProposal(ctx, jane, slow.Proposal.Token, slow.Proposal.Digest)
+	require.ErrorIs(t, err, actiongate.ErrPolicyUnavailable)
+	api.betweenPhases = nil
+	noIntent("p4o")
+	done, err = api.ApproveAgentProposal(ctx, jane, slow.Proposal.Token, slow.Proposal.Digest)
+	require.NoError(t, err)
+	require.Equal(t, string(actiongate.StateExecuted), done.State)
+
 	// Two people: the first approval changes nothing but the count.
 	d.required = 2
 	pair := propose(ask("p5", "r6"))

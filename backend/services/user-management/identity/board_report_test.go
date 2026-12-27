@@ -61,7 +61,7 @@ func (e *reportEnv) permission(t *testing.T) string {
 
 func (e *reportEnv) token(t *testing.T, id string) boardreport.Token {
 	t.Helper()
-	got, err := e.m.IssueReportToken(context.Background(), "acme", id)
+	got, err := e.m.IssueReportToken(context.Background(), "acme", id, nil)
 	require.NoError(t, err)
 	require.NotEqual(t, got.Token == "", got.Refusal == "", "exactly one of token and refusal must be set")
 	return got
@@ -159,6 +159,52 @@ func TestReportTokenCarriesTheOwnersScope(t *testing.T) {
 	require.Equal(t, []string{"customer:north", "customer:south"}, e.owner.ScopeAnchors)
 	id := e.permission(t)
 	require.ElementsMatch(t, []string{"customer:north", "customer:south"}, e.claims(t, id).ScopeAnchors)
+}
+
+// Only an enabled person with an enabled membership of the whole tenant may be sent a report.
+// Every case but the first two is somebody who may not.
+func TestReportRecipientsAreCurrentWholeTenantMembers(t *testing.T) {
+	ctx := context.Background()
+	e := newReportEnv(t)
+	member := func(email string) (*iam.Identity, *iam.Membership) {
+		e.standingMember(t, email, "pw-2", auth.DeviceRead)
+		id, err := e.store.IdentityByEmail(ctx, email)
+		require.NoError(t, err)
+		return id, findMembership(id.Memberships, "acme")
+	}
+	member("eva@xn--bcher-kva.example")
+	off, _ := member("off@example.com")
+	require.NoError(t, e.store.SetIdentityEnabled(ctx, off, false))
+	_, out := member("out@example.com")
+	require.NoError(t, e.store.SetMembershipEnabled(ctx, out, false))
+	_, customer := member("customer@example.com")
+	require.NoError(t, e.store.SetMembershipScope(ctx, customer, []string{"customer:north"}))
+	_, group := member("group@example.com")
+	require.NoError(t, e.store.SetMembershipScope(ctx, group, []string{"group:line-1"}))
+	_, gone := member("gone@example.com")
+	require.NoError(t, e.store.RemoveMembership(ctx, gone))
+	elsewhere, mem := member("elsewhere@example.com")
+	require.NoError(t, e.store.RemoveMembership(ctx, mem))
+	_, err := e.store.AddMembership(ctx, elsewhere.ID, "globex", nil)
+	require.NoError(t, err)
+
+	id := e.permission(t)
+	ask := func(recipients ...string) boardreport.Token {
+		got, err := e.m.IssueReportToken(ctx, "acme", id, recipients)
+		require.NoError(t, err)
+		return got
+	}
+	got := ask(reportOwner, "eva@xn--bcher-kva.example", "off@example.com", "out@example.com", "customer@example.com",
+		"group@example.com", "gone@example.com", "elsewhere@example.com", "stranger@example.com")
+	require.NotEmpty(t, got.Token)
+	require.ElementsMatch(t, []string{reportOwner, "eva@xn--bcher-kva.example"}, got.Recipients)
+	require.Empty(t, ask().Recipients, "nobody asked about, nobody listed")
+	require.Empty(t, ask("Eva@bücher.example").Recipients, "another spelling is not matched: the caller canonicalises")
+
+	// A refused owner's answer says nothing about anybody else.
+	_, err = e.m.RevokeReportPermission(ctx, "acme", id)
+	require.NoError(t, err)
+	require.Equal(t, boardreport.Token{Refusal: boardreport.RefusalRevoked}, ask("eva@xn--bcher-kva.example"))
 }
 
 // Each change happens after a token was issued successfully, so each case carries its control.
@@ -326,7 +372,7 @@ func TestReportPermissionIsPinnedToItsTenantAndRevocable(t *testing.T) {
 	e.seedTenant(t, "globex")
 	id := e.permission(t)
 
-	other, err := e.m.IssueReportToken(ctx, "globex", id)
+	other, err := e.m.IssueReportToken(ctx, "globex", id, nil)
 	require.NoError(t, err)
 	require.Equal(t, boardreport.Token{Refusal: boardreport.RefusalNotFound}, other)
 	require.Equal(t, boardreport.RefusalNotFound, e.token(t, uuid.NewString()).Refusal)
@@ -427,7 +473,7 @@ func TestReportTokenIsWithheldWhenItCannotBeJournaled(t *testing.T) {
 	e := newReportEnv(t)
 	id := e.permission(t)
 	require.NoError(t, e.db().Exec("ALTER TABLE audit_events RENAME TO audit_events_gone").Error)
-	got, err := e.m.IssueReportToken(context.Background(), "acme", id)
+	got, err := e.m.IssueReportToken(context.Background(), "acme", id, nil)
 	require.Error(t, err)
 	require.Empty(t, got)
 }
@@ -437,7 +483,7 @@ func TestReportStoreFailureIsNotARefusal(t *testing.T) {
 	e := newReportEnv(t)
 	id := e.permission(t)
 	repair := e.breakIdentityStore(t)
-	got, err := e.m.IssueReportToken(context.Background(), "acme", id)
+	got, err := e.m.IssueReportToken(context.Background(), "acme", id, nil)
 	require.Error(t, err)
 	require.Empty(t, got)
 	repair()
