@@ -21,6 +21,204 @@ export declare const calendarHeatmapWidget: import("@devicechain/widget-sdk").Wi
 }>;
 ```
 
+## `./distribution:correlationChartWidget`
+
+```ts
+export declare const correlationChartWidget: import("@devicechain/widget-sdk").WidgetDefinition<"measurement", {
+    readonly title: {
+        readonly kind: 'string';
+        readonly labelId: 'widgetLabelTitle';
+        readonly doc: 'Optional title shown above the chart.';
+    };
+    readonly xMeasurement: {
+        readonly kind: "string";
+        readonly labelId: "widgetLabelXMeasurement";
+        readonly helpId: "widgetHintCorrelation";
+        readonly doc: "The numeric measurement on the horizontal axis. If omitted, the first of exactly two measurements on the datasource.";
+    };
+    readonly yMeasurement: {
+        readonly kind: "string";
+        readonly labelId: "widgetLabelYMeasurement";
+        readonly helpId: "widgetHintCorrelation";
+        readonly doc: "The numeric measurement on the vertical axis. If omitted, the second of exactly two measurements on the datasource.";
+    };
+    readonly xUnit: {
+        readonly kind: "string";
+        readonly labelId: "widgetLabelXUnit";
+        readonly doc: "Unit of the horizontal axis.";
+    };
+    readonly yUnit: {
+        readonly kind: "string";
+        readonly labelId: "widgetLabelYUnit";
+        readonly doc: "Unit of the vertical axis.";
+    };
+    readonly precision: {
+        readonly kind: "number";
+        readonly integer: true;
+        readonly min: 0;
+        readonly max: 100;
+        readonly labelId: "widgetLabelPrecision";
+        readonly helpId: "widgetHintPrecision";
+        readonly doc: "Decimal places of a value.";
+    };
+    readonly maxDevices: {
+        readonly kind: "number";
+        readonly integer: true;
+        readonly min: 1;
+        readonly max: 100;
+        readonly labelId: "widgetLabelMaxDevices";
+        readonly helpId: "widgetHintMaxDevices";
+        readonly doc: "With several devices, the most shown, by name (default 50, at most 100). Each device costs one read. The widget says how many devices are left out.";
+    };
+}>;
+```
+
+## `./distribution:fleetHeatmapWidget`
+
+```ts
+export declare const fleetHeatmapWidget: import("@devicechain/widget-sdk").WidgetDefinition<"measurement", {
+    readonly title: {
+        readonly kind: 'string';
+        readonly labelId: 'widgetLabelTitle';
+        readonly doc: 'Optional title shown above the chart.';
+    };
+    readonly measurement: {
+        readonly kind: 'string';
+        readonly labelId: 'widgetLabelMeasurement';
+        readonly helpId: 'widgetHintDistributionMeasurement';
+        readonly doc: 'The name of one numeric measurement. If omitted, uses the sole measurement selected on the datasource.';
+    };
+    readonly bucketStatistic: {
+        readonly kind: "enum";
+        readonly values: readonly [
+            "avg",
+            "min",
+            "max",
+            "sum",
+            "count"
+        ];
+        readonly labelId: "widgetLabelBucketStatistic";
+        readonly placeholderId: "widgetPlaceholderDefault";
+        readonly valueLabelIds: {
+            readonly avg: "widgetStatAvg";
+            readonly min: "widgetStatMin";
+            readonly max: "widgetStatMax";
+            readonly sum: "widgetStatSum";
+            readonly count: "widgetStatCount";
+        };
+        readonly doc: "What each cell shows of the readings in its time bucket. Default avg.";
+    };
+    readonly maxRows: {
+        readonly kind: "number";
+        readonly integer: true;
+        readonly min: 1;
+        readonly max: 50;
+        readonly labelId: "widgetLabelMaxRows";
+        readonly helpId: "widgetHintHeatmapRows";
+        readonly doc: "The most devices shown, by name (default 20, at most 50). Each row costs one history read. The widget says how many devices are left out.";
+    };
+    readonly unit: {
+        readonly kind: "string";
+        readonly labelId: "widgetLabelUnit";
+        readonly doc: "Unit printed after a value.";
+    };
+    readonly precision: {
+        readonly kind: "number";
+        readonly integer: true;
+        readonly min: 0;
+        readonly max: 100;
+        readonly labelId: "widgetLabelPrecision";
+        readonly helpId: "widgetHintPrecision";
+        readonly doc: "Decimal places of a value.";
+    };
+    readonly min: {
+        readonly kind: "number";
+        readonly labelId: "widgetLabelMin";
+        readonly helpId: "widgetHintHeatmapScale";
+        readonly doc: "The value drawn in the lightest colour. If omitted, the lowest value shown.";
+    };
+    readonly max: {
+        readonly kind: "number";
+        readonly labelId: "widgetLabelMax";
+        readonly helpId: "widgetHintHeatmapScale";
+        readonly doc: "The value drawn in the strongest colour. If omitted, the highest value shown.";
+    };
+}>;
+```
+
+## `./distribution:flowDiagramWidget`
+
+```ts
+export declare const flowDiagramWidget: import("@devicechain/widget-sdk").WidgetDefinition<"none", {
+    readonly title: {
+        readonly kind: 'string';
+        readonly labelId: 'widgetLabelTitle';
+        readonly doc: 'Optional title shown above the chart.';
+    };
+    readonly entries: {
+        readonly kind: "list";
+        readonly control: "stacked-list";
+        readonly ordered: true;
+        readonly maxItems: 24;
+        readonly labelId: "widgetLabelFlowEntries";
+        readonly helpId: "widgetHintFlowEntries";
+        readonly doc: "The meters of the diagram, at most 24 in 4 levels. An entry with no parent is a source; every other entry is part of the entry whose name it gives. All entries must measure in, or add up to, the same unit. Each entry costs one history read.";
+        readonly item: {
+            readonly name: {
+                readonly kind: "string";
+                readonly labelId: "widgetFlowName";
+                readonly doc: "What the entry is called. Each name is used once.";
+            };
+            readonly deviceToken: {
+                readonly kind: "string";
+                readonly labelId: "widgetHotspotDeviceToken";
+                readonly doc: "The device that measures this entry.";
+            };
+            readonly measurement: {
+                readonly kind: "string";
+                readonly labelId: "widgetLabelMeasurement";
+                readonly doc: "The numeric measurement of that device.";
+            };
+            readonly parent: {
+                readonly kind: "string";
+                readonly labelId: "widgetFlowParent";
+                readonly doc: "The name of the entry this one is part of. Empty for a source.";
+            };
+            readonly reads: {
+                readonly kind: "enum";
+                readonly values: readonly [
+                    "amount",
+                    "rate",
+                    "total"
+                ];
+                readonly required: true;
+                readonly labelId: "widgetFlowReads";
+                readonly valueLabelIds: {
+                    readonly amount: "widgetFlowReadsAmount";
+                    readonly rate: "widgetFlowReadsRate";
+                    readonly total: "widgetFlowReadsTotal";
+                };
+                readonly doc: "How the readings give an amount: added up (amount), an average rate per hour times the hours it holds (rate), or the last value minus the first (total).";
+            };
+        };
+    };
+    readonly unit: {
+        readonly kind: "string";
+        readonly labelId: "widgetLabelUnit";
+        readonly doc: "Unit of every amount. For a rate per hour this is the unit without the hour: L for L/h, kWh for kW.";
+    };
+    readonly precision: {
+        readonly kind: "number";
+        readonly integer: true;
+        readonly min: 0;
+        readonly max: 100;
+        readonly labelId: "widgetLabelPrecision";
+        readonly helpId: "widgetHintPrecision";
+        readonly doc: "Decimal places of a value.";
+    };
+}>;
+```
+
 ## `./distribution:histogramWidget`
 
 ```ts
@@ -834,6 +1032,19 @@ export declare const WIDGET_OPTIONS: {
                 readonly dayAgo: "widgetCompareDayAgo";
                 readonly weekAgo: "widgetCompareWeekAgo";
             };
+        };
+        readonly pastDaysBand: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelPastDaysBand";
+            readonly helpId: "widgetHintPastDaysBand";
+        };
+        readonly pastDays: {
+            readonly kind: "number";
+            readonly integer: true;
+            readonly min: 2;
+            readonly max: 7;
+            readonly labelId: "widgetLabelPastDays";
+            readonly helpId: "widgetHintPastDays";
         };
         readonly timeBrush: {
             readonly kind: "boolean";
@@ -1741,6 +1952,12 @@ export declare const WIDGET_OPTIONS: {
             readonly label: "Geofence tokens";
             readonly labelId: "widgetMapGeofenceTokens";
             readonly helpId: "widgetMapGeofenceTokensHint";
+        };
+        readonly tripPlayback: {
+            readonly kind: "boolean";
+            readonly label: "Trip playback";
+            readonly labelId: "widgetMapTripPlayback";
+            readonly helpId: "widgetMapTripPlaybackHint";
         };
     }>;
     readonly 'linear-gauge': import("./builtin-descriptors").DocumentedSpecs<{
@@ -3804,6 +4021,19 @@ export declare const builtinWidgetDefinitions: readonly [
                 readonly weekAgo: "widgetCompareWeekAgo";
             };
         };
+        readonly pastDaysBand: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelPastDaysBand";
+            readonly helpId: "widgetHintPastDaysBand";
+        };
+        readonly pastDays: {
+            readonly kind: "number";
+            readonly integer: true;
+            readonly min: 2;
+            readonly max: 7;
+            readonly labelId: "widgetLabelPastDays";
+            readonly helpId: "widgetHintPastDays";
+        };
         readonly timeBrush: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelTimeBrush";
@@ -4710,6 +4940,12 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly label: "Geofence tokens";
             readonly labelId: "widgetMapGeofenceTokens";
             readonly helpId: "widgetMapGeofenceTokensHint";
+        };
+        readonly tripPlayback: {
+            readonly kind: "boolean";
+            readonly label: "Trip playback";
+            readonly labelId: "widgetMapTripPlayback";
+            readonly helpId: "widgetMapTripPlaybackHint";
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -6726,6 +6962,19 @@ export declare const builtinWidgetDefinitions: readonly [
                 readonly weekAgo: "widgetCompareWeekAgo";
             };
         };
+        readonly pastDaysBand: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelPastDaysBand";
+            readonly helpId: "widgetHintPastDaysBand";
+        };
+        readonly pastDays: {
+            readonly kind: "number";
+            readonly integer: true;
+            readonly min: 2;
+            readonly max: 7;
+            readonly labelId: "widgetLabelPastDays";
+            readonly helpId: "widgetHintPastDays";
+        };
         readonly timeBrush: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelTimeBrush";
@@ -7632,6 +7881,12 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly label: "Geofence tokens";
             readonly labelId: "widgetMapGeofenceTokens";
             readonly helpId: "widgetMapGeofenceTokensHint";
+        };
+        readonly tripPlayback: {
+            readonly kind: "boolean";
+            readonly label: "Trip playback";
+            readonly labelId: "widgetMapTripPlayback";
+            readonly helpId: "widgetMapTripPlaybackHint";
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -9647,6 +9902,19 @@ export declare const builtinWidgetDescriptors: {
                 readonly weekAgo: "widgetCompareWeekAgo";
             };
         };
+        readonly pastDaysBand: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelPastDaysBand";
+            readonly helpId: "widgetHintPastDaysBand";
+        };
+        readonly pastDays: {
+            readonly kind: "number";
+            readonly integer: true;
+            readonly min: 2;
+            readonly max: 7;
+            readonly labelId: "widgetLabelPastDays";
+            readonly helpId: "widgetHintPastDays";
+        };
         readonly timeBrush: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelTimeBrush";
@@ -10553,6 +10821,12 @@ export declare const builtinWidgetDescriptors: {
             readonly label: "Geofence tokens";
             readonly labelId: "widgetMapGeofenceTokens";
             readonly helpId: "widgetMapGeofenceTokensHint";
+        };
+        readonly tripPlayback: {
+            readonly kind: "boolean";
+            readonly label: "Trip playback";
+            readonly labelId: "widgetMapTripPlayback";
+            readonly helpId: "widgetMapTripPlaybackHint";
         };
     }>>;
     readonly 'linear-gauge': WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -12965,6 +13239,19 @@ export declare const builtinWidgetDescriptors: {
                 readonly weekAgo: "widgetCompareWeekAgo";
             };
         };
+        readonly pastDaysBand: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelPastDaysBand";
+            readonly helpId: "widgetHintPastDaysBand";
+        };
+        readonly pastDays: {
+            readonly kind: "number";
+            readonly integer: true;
+            readonly min: 2;
+            readonly max: 7;
+            readonly labelId: "widgetLabelPastDays";
+            readonly helpId: "widgetHintPastDays";
+        };
         readonly timeBrush: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelTimeBrush";
@@ -13871,6 +14158,12 @@ export declare const builtinWidgetDescriptors: {
             readonly label: "Geofence tokens";
             readonly labelId: "widgetMapGeofenceTokens";
             readonly helpId: "widgetMapGeofenceTokensHint";
+        };
+        readonly tripPlayback: {
+            readonly kind: "boolean";
+            readonly label: "Trip playback";
+            readonly labelId: "widgetMapTripPlayback";
+            readonly helpId: "widgetMapTripPlaybackHint";
         };
     }>>;
     readonly 'linear-gauge': WidgetDescriptor<"measurement", DocumentedSpecs<{

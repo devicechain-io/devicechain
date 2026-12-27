@@ -164,6 +164,16 @@ func (p Preset) Window() (length, width time.Duration, ok bool) {
 	}
 }
 
+// PresetFor is the narrowest public window that covers span, or the widest one when none does.
+func PresetFor(span time.Duration) Preset {
+	for _, p := range []Preset{Hour, SixHours} {
+		if length, _, _ := p.Window(); span <= length {
+			return p
+		}
+	}
+	return Day
+}
+
 // SeriesRead is one device and measurement, readable from ReadableFrom on.
 type SeriesRead struct {
 	DeviceToken  string    `json:"deviceToken"`

@@ -253,10 +253,11 @@ of the token and prints its epoch. Pass `--epoch` to bind to one particular dele
 
 ## Looking across instances (Preview)
 
-If you look after several DeviceChain instances, the fleet provider Preview serves a read-only
-inventory of them and observe-only adoption plans. It runs nothing on your instances and is not
-packaged with the release. See
-[Provider inventory and adoption planning](./kubernetes-operator.md#provider-inventory).
+If you look after several DeviceChain instances, the fleet provider Preview serves an
+inventory of them. From its console you can also upgrade an instance or change its areas, after the
+instance's owner allows it. See
+[Provider inventory and adoption planning](./kubernetes-operator.md#provider-inventory) and
+[Change an instance from the provider console](./kubernetes-operator.md#provider-changes).
 
 ## Operator checklist
 

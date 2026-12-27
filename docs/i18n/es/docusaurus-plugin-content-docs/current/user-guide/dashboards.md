@@ -205,6 +205,42 @@ El widget **Total de flota** (en el grupo Telemetría) totaliza una flota entera
 
 Para cargar un total de flota, el espectador necesita `state:read` y `device:read`. Consulta [Últimas lecturas de la flota](../reference/graphql-api.md#fleet-latest-readings) para ver los campos de la API y los códigos de rechazo.
 
+Un **mapa de calor de la flota** muestra cómo varió una medición en muchos dispositivos: una fila por
+dispositivo, una columna por intervalo de tiempo y un color más intenso cuanto mayor es el valor. Elige
+un dispositivo, un ancla, o bien un grupo de dispositivos, un tipo de dispositivo o un cliente, y luego la
+medición y la estadística por intervalo. Las columnas cubren el intervalo de tiempo del panel, hasta 31 días, y el
+texto sobre el mapa indica la duración de cada columna. Los colores van del valor más bajo al más alto
+mostrados, o entre el **Mín.** y el **Máx.** que indiques, y los extremos aparecen junto a la escala. Una
+celda con solo el borde significa que el dispositivo no envió lecturas en ese intervalo. Señala una
+celda, tócala o usa las teclas de flecha para leer su dispositivo, hora y valor.
+
+El mapa muestra 20 dispositivos por orden de nombre, salvo que cambies **Filas máximas** (50 como máximo),
+e indica cuántos hay cuando omite alguno. Cada fila es una lectura del historial aparte, así que con más
+filas tarda más en cargar. Un dispositivo cuyo historial no se puede leer lo indica en su propia fila. Si
+falla una actualización, el mapa conserva los últimos valores e indica cuándo se leyeron. Quien lo ve
+necesita `event:read` y `device:read`. Un miembro limitado a algunos clientes no puede leer un grupo de
+dispositivos, así que el mapa le indica que no tiene acceso; para esos miembros usa un ancla o un
+cliente. Un enlace público no puede mostrar un mapa de calor de la flota, y un visor de una versión anterior
+lo muestra como widget no compatible.
+
+Un **gráfico de correlación** representa una medición frente a otra, por ejemplo el caudal frente a la
+presión. Indica las dos mediciones en los ajustes del widget, o selecciona exactamente dos en la fuente de
+datos: la primera es la horizontal y la segunda, la vertical. El texto bajo el gráfico indica siempre qué
+une los dos valores de un punto:
+
+- Con un dispositivo, cada punto es un intervalo dentro del intervalo de tiempo del panel, y sus dos valores
+  son los promedios de ambas mediciones en él. Un intervalo con solo una de las dos no tiene punto, y el
+  gráfico los cuenta.
+- Con un ancla, un grupo de dispositivos, un tipo de dispositivo o un cliente, cada punto es un dispositivo y
+  sus valores son la última lectura de cada medición dentro del intervalo de tiempo. El gráfico indica el
+  mayor tiempo entre las dos lecturas de un dispositivo y cuenta los dispositivos a los que les falta una.
+  Muestra 50 dispositivos por orden de nombre, salvo que cambies **Dispositivos máximos** (100 como máximo).
+
+Señala un punto, tócalo o usa las teclas de flecha para leerlo, o elige **Mostrar como tabla**. El gráfico no
+dibuja ninguna línea de tendencia ni calcula ninguna cifra de correlación. Los permisos, los enlaces públicos
+y los visores anteriores funcionan como en el mapa de calor de la flota; con varios dispositivos, quien lo ve necesita
+además `state:read`.
+
 <GuideShot id="dashboard-bar-pie" alt="Dos gráficos de barras con las últimas lecturas de temperatura, humedad y batería de wl-sensor-01: Latest readings, con barras verticales en el orden de la fuente de datos, y Largest first, con barras horizontales de mayor a menor. Debajo, dos gráficos circulares de las mismas lecturas." />
 
 Los gráficos de barras y circulares comparan las últimas lecturas de un dispositivo. Un gráfico de
@@ -227,6 +263,44 @@ Dos widgets responden a la primera pregunta sobre una flota: si está conectada.
 
 Una tabla de historial lista el historial almacenado de un dispositivo como filas: una fila por intervalo de tiempo dentro del intervalo de tiempo del tablero y una columna por medición. Cada cifra es el **promedio** de las lecturas de ese intervalo, no una lectura, y la tabla lo dice bajo las filas (*prom. por 5m*); la hora es el inicio del intervalo. Úsela para leer los números que hay detrás de un gráfico. Su configuración se describe en [Configurar un widget](#configurar-un-widget).
 
+Un **diagrama de flujo** muestra a dónde fue un total durante el intervalo de tiempo del panel: la acometida de
+agua de un recinto y los edificios que alimenta, o una línea eléctrica y sus máquinas. Los medidores se
+enumeran en la configuración del widget, hasta 24 en 4 niveles como máximo. Cada entrada tiene un nombre, un
+token de dispositivo, una medición y, en **Parte de**, el nombre de la entrada a la que pertenece; una entrada
+sin nada ahí es un origen. Todas las entradas deben compartir una unidad. Indica qué son las lecturas de cada una:
+
+- **Cantidades que se suman**: cada lectura es lo usado desde la anterior, y el diagrama las suma.
+- **Una tasa por hora**, como L/h o kW: cada promedio cuenta hasta la lectura siguiente. Como unidad, indica la
+  de la cantidad, L o kWh.
+- **Un total acumulado**, un contador que solo sube: el último valor menos el primero. Si el contador
+  baja dentro del intervalo, se reinició o se sustituyó, y el diagrama indica que su total no se conoce.
+
+El grosor de un flujo es su cantidad, con una sola escala para todo el diagrama. **Lo que las partes no explican
+es un flujo propio**, rayado y llamado *Sin explicar*, con su cantidad y su proporción. Cuando una parte no tiene
+lecturas o solo algunas, ese flujo se llama *Sin explicar o sin medir*, la parte lleva un contorno discontinuo y
+el texto bajo el diagrama indica qué parte del intervalo cubren sus lecturas. Un silencio de más del doble del
+intervalo habitual del medidor cuenta como tiempo sin lecturas, y no se suma nada por él. Si las partes suman más de
+lo que midió su origen, el diagrama indica cuánto; nunca ajusta una cifra para que encajen.
+
+**Mostrar como tabla** enumera cada entrada con su cantidad, su proporción y el tiempo que cubren sus lecturas.
+Cada entrada requiere una lectura del historial. Las entradas nombran sus dispositivos, así que un slot no las
+redirige. Un enlace público no puede mostrar un diagrama de flujo, y un visor de una versión anterior lo muestra
+como widget no compatible.
+
+Un mapa puede reproducir el recorrido de un dispositivo. Activa **Reproducción del recorrido** en un mapa
+vinculado a un solo dispositivo y el mapa dibuja el camino que siguió durante el intervalo de tiempo del
+panel, hasta 31 días. Un control bajo el mapa lo reproduce de principio a fin en unos 30 segundos, o cuatro
+veces más rápido, y el deslizador lleva a cualquier momento. El marcador se sitúa solo en posiciones que el
+dispositivo comunicó, nunca entre dos, y el texto junto al deslizador da la hora de esa posición y la
+velocidad si el dispositivo la envió. La línea se interrumpe donde el dispositivo estuvo en silencio más de
+diez minutos y mucho más de lo que suele tardar entre envíos. El mapa muestra hasta 5000 posiciones, las más
+recientes, e indica desde cuándo se muestra el recorrido si hay más. En un panel en vivo, el marcador se queda en la
+posición actual hasta que te mueves por el recorrido: arrastra el deslizador o pulsa **Reproducir** para mirar
+atrás. Un marcador en el pasado no lleva color de estado ni etiqueta de medición, porque describen el
+presente. Un mapa vinculado a varios dispositivos indica que la reproducción necesita uno solo y muestra sus
+posiciones actuales. Un visor de una versión anterior muestra el mapa sin el recorrido, y un enlace público
+no puede mostrar un mapa.
+
 ### Estilos y comparaciones de series temporales {#time-series-styles}
 
 Con acceso de edición, configura el **Estilo del gráfico** de la serie temporal como **Barras** o **Área** para mostrar los intervalos almacenados de un dispositivo, agrupados por medición. **Comparar con** superpone la misma estadística por intervalo del **Período anterior**, de **24 horas antes** o de **168 horas antes**. El historial requiere `event:read`. Los intervalos y el CSV usan límites de minuto entero. Los valores anteriores conservan sus marcas de tiempo originales en la ayuda emergente y en el CSV. El gráfico marca los huecos y los intervalos parciales. Si los períodos se solapan o el desplazamiento no es un múltiplo entero del intervalo, solo se muestra el período actual.
@@ -234,6 +308,20 @@ Con acceso de edición, configura el **Estilo del gráfico** de la serie tempora
 Estos modos admiten bandas de umbral y CSV. No incluyen marcadores de alarma y comando, selección de intervalos en el gráfico, lecturas exactas ni exportación PNG. Para emitir un enlace público, publica un panel cuyos gráficos de series temporales sean de línea, sin comparación, agrupados por medición, con el promedio y la resolución automática de intervalos.
 
 Las tarjetas de último valor, los indicadores y las tarjetas de estadísticas pueden mostrar la etiqueta de la banda de umbral activa. Si el editor indica que una etiqueta está recortada, amplía el widget o acorta el texto. Si cierras los ajustes de un widget con un número no válido, el editor indica que conservó el valor anterior.
+
+**Comparar con días anteriores** sombrea, detrás de la línea, el rango del valor más bajo al más alto a la
+misma hora en los días anteriores: 7, salvo que indiques otra cantidad en **Días anteriores** (de 2 a 7).
+Requiere un dispositivo, una medición y un rango del gráfico de hasta 24 horas y, como las demás comparaciones,
+dibuja intervalos de tiempo almacenados. Cada día anterior usa la misma duración de intervalo y la misma
+estadística que la línea. El texto bajo el gráfico indica de cuántos días procede el rango. Un intervalo en el
+que menos de dos días tienen un valor queda sin sombrear, y un día que no se puede leer se omite y se cuenta.
+Los días anteriores se vuelven a leer una vez por hora, con una lectura del historial por día.
+
+El sombreado muestra dónde estuvieron los valores esos días, y nada más. No es un pronóstico ni un límite: un
+valor fuera de él no genera ninguna alarma. «La misma hora» es exactamente 24 horas, 48 horas, etc. antes, así
+que en los días posteriores a un cambio de hora los valores anteriores corresponden a una hora antes o después en el
+reloj. Un enlace público muestra el gráfico como una línea sin el sombreado, igual que un visor de una
+versión anterior.
 
 ### Descargar los datos de un widget {#downloading-a-widgets-data}
 
@@ -492,6 +580,7 @@ fracciones de la imagen, desde 0 arriba a la izquierda hasta 1 abajo a la derech
 nombre del equipo, el token del dispositivo y la clave de medición para ver una lectura en directo.
 **Etiqueta junto al marcador** puede mostrar el nombre, el valor o ambos. Añade una **Unidad** para
 las lecturas numéricas. De forma predeterminada, la lectura aparece en la información emergente.
+Un marcador empieza con la última lectura guardada del dispositivo y cambia cuando llega una más reciente; la información emergente indica su antigüedad.
 
 En **Umbrales**, indica la clave de medición, el valor donde empieza la banda y su severidad. Puedes
 darle un nombre, como *Demasiado caliente*. El nombre de la banda activa aparece en la información

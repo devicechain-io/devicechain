@@ -46,7 +46,7 @@
       "profileToken": "cp-building-meter-profile",
       "enabled": true,
       "alarmSeverityWire": "MAJOR",
-      "definition": "{\"actions\":[{\"raiseAlarm\":{\"alarmKey\":\"demand-limit\"},\"type\":\"raiseAlarm\"}],\"name\":\"Demand above agreed limit\",\"severity\":\"major\",\"type\":\"threshold\",\"when\":{\"metric\":\"above_limit\",\"op\":\"gt\",\"threshold\":0}}"
+      "definition": "{\"actions\":[{\"raiseAlarm\":{\"alarmKey\":\"demand-limit\"},\"type\":\"raiseAlarm\"}],\"name\":\"Extra demand above agreed limit\",\"severity\":\"major\",\"type\":\"threshold\",\"when\":{\"metric\":\"above_limit\",\"op\":\"gt\",\"threshold\":0}}"
     },
     {
       "producer": "campuspulse",

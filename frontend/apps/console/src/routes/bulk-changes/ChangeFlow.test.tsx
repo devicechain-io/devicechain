@@ -24,7 +24,7 @@ vi.mock('@devicechain/client', async (original) => ({
 // Execute the actual documents and variables on the old schema. The new detail
 // query must hit validation errors before the compatible read can succeed.
 const schema = buildSchema(readFileSync(resolve(process.cwd(),
-  '../../../backend/core/graphql/testdata/previous-release/device-management/schema.graphql'), 'utf8'));
+  '../../../backend/core/graphql/testdata/v1.18/device-management/schema.graphql'), 'utf8'));
 const otaSchema = buildSchema(readFileSync(resolve(process.cwd(),
   '../../../backend/services/device-management/graphql/schema.graphql'), 'utf8'));
 let servedSchema = schema;

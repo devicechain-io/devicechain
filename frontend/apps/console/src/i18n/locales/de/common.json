@@ -175,6 +175,6 @@
   "rolloutPauseReason_FAILURE_THRESHOLD": "Fehlerschwelle erreicht",
   "rolloutPauseReason_ARTIFACT_NOT_ASSIGNABLE": "Artefakt kann nicht mehr zugewiesen werden",
   "rolloutPauseReason_FAILURE_RATE": "Schwelle der Fehlerrate erreicht",
-  "rolloutPauseReason_COHORT_READY": "Kohorte abgeschlossen, bereit zur Freigabe",
-  "rolloutPauseReason_COHORT_FAILED": "Kohorte mit Fehlern beendet"
+  "rolloutPauseReason_COHORT_READY": "Stufe abgeschlossen, bereit zum Fortfahren",
+  "rolloutPauseReason_COHORT_FAILED": "Stufe mit Fehlern beendet"
 }

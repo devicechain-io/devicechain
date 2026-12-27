@@ -112,6 +112,7 @@ function kindOptions(t: TFunction): ComboboxOption[] {
   return [
     { value: 'device', label: t('common:familyDevice') },
     { value: 'anchor', label: t('widgetKindAnchor') },
+    { value: 'fleet', label: t('widgetKindFleet') },
   ];
 }
 
@@ -292,7 +293,8 @@ function WidgetConfigPanelBody({
   const isControl = channel === 'control';
   const isLocation = channel === 'location';
   // A widget whose only source is a fleet (the fleet total) has no device or anchor to choose.
-  const fleetOnly = ((policy as { selectors?: readonly string[] }).selectors ?? []).join() === 'fleet';
+  const selectors = (policy as { selectors?: readonly string[] }).selectors ?? [];
+  const fleetOnly = selectors.join() === 'fleet';
 
   // Host CALLBACKS go only to an editor whose descriptor declared the control that needs them.
   // `slots` and `deviceToken` are not callbacks: they are read-only facts about the board and
@@ -456,8 +458,9 @@ function WidgetConfigPanelBody({
                   // anchor offers only the device kind. A fleet total names no device: it has a target
                   // of its own (a group, device type or customer) and no kind to choose.
                   allowAnchor={(policy.selectors as readonly string[]).includes('anchor')}
-                  fleet={fleetOnly ? (widget.datasource?.kind === 'fleet' ? widget.datasource : EMPTY_FLEET) : undefined}
-                  onFleet={fleetOnly ? onFleet : undefined}
+                  fleet={widget.datasource?.kind === 'fleet' ? widget.datasource : fleetOnly ? EMPTY_FLEET : undefined}
+                  fleetOnly={fleetOnly}
+                  onFleet={selectors.includes('fleet') ? onFleet : undefined}
                   onChange={(ds) =>
                     onDatasource(withLocationSeries(ds, isLocation) as ConcreteSelector | undefined)
                   }
@@ -508,6 +511,7 @@ function DatasourceFields({
   showMeasurements = true,
   allowAnchor = true,
   fleet,
+  fleetOnly = false,
   onFleet,
   onChange,
 }: {
@@ -519,8 +523,10 @@ function DatasourceFields({
   // Whether the anchor kind is offered: a widget that shows one device's readings (a command target,
   // a stat card) offers only the device kind.
   allowAnchor?: boolean;
-  // A fleet source in place of a device or anchor, and how to edit it; offered only with `onFleet`.
+  // A fleet source, and how to edit it; offered only with `onFleet`. A `fleetOnly` widget has no
+  // kind to choose.
   fleet?: FleetSelector;
+  fleetOnly?: boolean;
   onFleet?: (next: FleetSelector) => void;
   onChange: (next: DatasourceSelector | undefined) => void;
 }) {
@@ -531,12 +537,14 @@ function DatasourceFields({
   // Only device/anchor are offered (device only when deviceOnly); a stored reserved kind
   // (devices, slot, …) reads as unset here rather than being shown in a form that can't
   // edit it.
-  const kind = datasource?.kind === 'anchor' ? 'anchor' : datasource?.kind === 'device' ? 'device' : '';
-  const options = kindOptions(t).filter((o) => o.value === 'device' || (o.value === 'anchor' && allowAnchor));
+  const kind = fleet && onFleet ? 'fleet' : datasource?.kind === 'anchor' ? 'anchor' : datasource?.kind === 'device' ? 'device' : '';
+  const options = kindOptions(t).filter((o) =>
+    o.value === 'device' || (o.value === 'anchor' && allowAnchor) || (o.value === 'fleet' && onFleet && !fleetOnly));
 
   const onKind = (next: string) => {
     if (next === 'device') onChange(EMPTY_DEVICE);
     else if (next === 'anchor') onChange(EMPTY_ANCHOR);
+    else if (next === 'fleet') onFleet?.(EMPTY_FLEET);
     else onChange(undefined);
   };
 
@@ -545,7 +553,7 @@ function DatasourceFields({
       <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
         {resolvedLabel}
       </div>
-      {!fleet && (
+      {!fleetOnly && (
         <FormField label={t('widgetLabelKind')}>
           <Combobox options={options} value={kind} onChange={onKind} placeholder={t('widgetPlaceholderNone')} />
         </FormField>
@@ -557,18 +565,23 @@ function DatasourceFields({
       {datasource?.kind === 'anchor' && (
         <AnchorFields selector={datasource} showMeasurements={showMeasurements} onChange={onChange} />
       )}
-      {fleet && onFleet && <FleetFields selector={fleet} onChange={onFleet} />}
+      {fleet && onFleet && <FleetFields selector={fleet} total={fleetOnly} onChange={onFleet} />}
     </div>
   );
 }
 
-// The target of a fleet total: a device group, a device type or a customer. The measurement is the
-// card's own `measurement` option, so it is not asked for twice here.
-function FleetFields({ selector, onChange }: { selector: FleetSelector; onChange: (next: FleetSelector) => void }) {
+// The target of a fleet source: a device group, a device type or a customer. The measurement is the
+// widget's own `measurement` option, so it is not asked for twice here.
+function FleetFields({ selector, total, onChange }: {
+  selector: FleetSelector;
+  // Whether the widget shows one total over the target, rather than its devices.
+  total: boolean;
+  onChange: (next: FleetSelector) => void;
+}) {
   const { t } = useTranslation(['dashboards', 'common']);
   return (
     <>
-      <FormField label={t('widgetLabelFleetTargetKind')}>
+      <FormField label={t(total ? 'widgetLabelFleetTargetKind' : 'widgetLabelTargetType')}>
         <Combobox
           options={fleetTargetOptions(t)}
           value={selector.target.kind}

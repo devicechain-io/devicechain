@@ -43,7 +43,7 @@ import {
 import { isForbiddenError } from '@devicechain/client';
 import { useCallback, useContext, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
 
-import { alarmSubscription, commandSubscription, distributionMode, groupsAlarmsByDeviceType, historyMode, hostReadsDatasource, incidentHistoryMode, measurementSpan, measurementIsMembersOnly, measurementWindow, membersMode, presenceMode, wantsEventMarkers } from './binding-policy';
+import { alarmSubscription, commandSubscription, distributionMode, groupsAlarmsByDeviceType, historyMode, hostReadsDatasource, incidentHistoryMode, measurementSpan, measurementIsMembersOnly, measurementWindow, memberHistoryMode, membersMode, presenceMode, wantsEventMarkers } from './binding-policy';
 import { useHeld } from './use-held';
 import { accessStrings } from './access-strings';
 import { defaultWidgetRegistry } from './default-registry';
@@ -198,7 +198,7 @@ function ConnectedWidgetBody({ widget, hub, registry, actions, initialSamples, i
   );
   const content = (
     <DeviceInfoSource.Provider value={hub}>
-      {range?.absolute !== undefined && showsCurrentStateOnly(descriptor) ? <CurrentStateBadge>{body}</CurrentStateBadge> : body}
+      {range?.absolute !== undefined && showsCurrentStateOnly(descriptor, widget) ? <CurrentStateBadge>{body}</CurrentStateBadge> : body}
     </DeviceInfoSource.Provider>
   );
   if (!readsDatasource || !deviceToken) return content;
@@ -211,13 +211,15 @@ function ConnectedWidgetBody({ widget, hub, registry, actions, initialSamples, i
 // rest of the board shows that window, so each of these says, on itself, that it does not --
 // a table of today's active alarms under "Fixed window: yesterday 02:00-04:00" would otherwise
 // read as the alarms that were active then.
-function showsCurrentStateOnly(descriptor: WidgetDescriptor): boolean {
-  return descriptor.channel === 'alarm' || descriptor.channel === 'location' || presenceMode(descriptor) || readsFleetTotal(descriptor);
+function showsCurrentStateOnly(descriptor: WidgetDescriptor, widget: WidgetInstance): boolean {
+  // A map that plays back one device's trip shows the board's window.
+  const trip = widget.options?.tripPlayback === true && widget.datasource?.kind === 'device';
+  return descriptor.channel === 'alarm' || (descriptor.channel === 'location' && !trip) || presenceMode(descriptor) || readsFleetTotal(descriptor);
 }
 
 // A fleet total is the latest reading of each device now: it has no figure for a past window.
 function readsFleetTotal(descriptor: WidgetDescriptor): boolean {
-  return (descriptor.datasource as { selectors?: readonly string[] }).selectors?.includes('fleet') === true;
+  return descriptor.channel === 'aggregate' && (descriptor.datasource as { selectors?: readonly string[] }).selectors?.includes('fleet') === true;
 }
 
 function CurrentStateBadge({ children }: { children: ReactNode }) {
@@ -384,18 +386,21 @@ const PresenceFeed = lazyChunk<typeof import('./widgets/presence-widgets')>(() =
 const HistoryFeed = lazyChunk<typeof import('./widgets/history-widgets')>(() => import('./widgets/history-widgets')).component<never, HistoryFeedProps>('HistoryFeed');
 
 const EMPTY_READINGS: MeasurementStreamState = { latest: {}, samples: [], error: null };
-function DistributionConnectedWidget({ hub, widget, Component, mode }: ChannelProps & { mode: 'raw' | 'daily' }) {
+function DistributionConnectedWidget({ hub, widget, Component, mode }: ChannelProps & { mode?: 'raw' | 'daily' }) {
   const source = useMemo(() => ({
     now: hub.now?.bind(hub),
     rawMeasurementValues: hub.rawMeasurementValues?.bind(hub),
     bucketMeasurements: hub.bucketMeasurements?.bind(hub),
+    latestMeasurements: hub.latestMeasurements?.bind(hub),
+    readMembers: hub.readMembers?.bind(hub),
+    boardRefresh: hub.boardRefresh,
   }), [hub]);
   return <Component widget={widget} data={{ latest: {}, samples: [], error: null }} source={source} mode={mode} />;
 }
 
 function MeasurementConnectedWidget(props: ChannelProps) {
   const distribution = distributionMode(props.descriptor);
-  if (distribution) {
+  if (distribution || memberHistoryMode(props.descriptor)) {
     return <DistributionConnectedWidget {...props} mode={distribution} />;
   }
   if (hostReadsDatasource(props.descriptor)) {
