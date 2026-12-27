@@ -382,7 +382,7 @@ input DashboardNoteSearchCriteria {
 input DashboardNoteCreateRequest {
     """Preview. Token of the dashboard."""
     dashboardToken: String!
-    """Preview. Token of the device the note is about. Omit it for a note about the whole dashboard."""
+    """Preview. Token of the device the note is about. Omit it for a note about the whole dashboard. Requires device:read."""
     deviceToken: String
     """Preview. The moment the note is about, or when its time range starts (RFC 3339)."""
     startsAt: String!

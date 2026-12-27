@@ -190,6 +190,10 @@ func (api *Api) CreateDashboardNote(ctx context.Context, request *DashboardNoteC
 		return nil, err
 	}
 	if request.DeviceToken != nil {
+		// The lookup runs under this service's own token, so it says nothing about the author.
+		if err := auth.Authorize(ctx, auth.DeviceRead); err != nil {
+			return nil, err
+		}
 		id, found, err := api.noteDevice(ctx, *request.DeviceToken)
 		if err != nil {
 			return nil, err
