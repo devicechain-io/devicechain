@@ -1886,14 +1886,14 @@ type GeoFence implements Model & TokenReference & NamedEntity & MetadataEntity {
     """
     geometry: String!
     # The geometry kind, derived from the document above rather than stored separately.
-    # POLYGON_2D and POLYGON_2_5D (polygon + height range); VOXEL_3D is a reserved
-    # name that is rejected on write until the engine can evaluate it. The kind belongs
+    # POLYGON_2D and POLYGON_2_5D (polygon + height range); VOXEL_3D and PRISM_3D are
+    # reserved names that are rejected on write until the engine can evaluate them. The kind belongs
     # to the FENCE, not to the rule language — a rule asks whether a device is inside a
     # fence, and that question does not change when the fence gains a third dimension.
     """
     The geometry kind, read from the geometry document: POLYGON_2D, or POLYGON_2_5D (Preview), a
     polygon with a height range. geoFenceKinds lists the kinds this instance accepts on write.
-    VOXEL_3D is a reserved name that is refused.
+    VOXEL_3D and PRISM_3D are reserved names that are refused.
     """
     kind: String!
     """Caller-defined metadata as a JSON document, or null when none is set."""
