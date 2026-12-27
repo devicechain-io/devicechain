@@ -49,13 +49,16 @@ const (
 
 	// The only documents the operations accept, matched literally and never executed as GraphQL.
 	CreateDocument = "mutation CreateReportPermission($input: CreateReportPermissionInput!) { permission(input: $input) }"
-	TokenDocument  = "query ReportToken($input: ReportPermissionInput!) { token(input: $input) }"
+	TokenDocument  = "query ReportToken($input: ReportTokenInput!) { token(input: $input) }"
 	RevokeDocument = "mutation RevokeReportPermission($input: ReportPermissionInput!) { revoked(input: $input) }"
 
 	// PermissionTTL is how long a permission lasts before its owner must confirm it again. It
 	// bounds the one departure user-management cannot see: a person removed only at an external
 	// identity provider.
 	PermissionTTL = 180 * 24 * time.Hour
+
+	// MaxRecipients is the most people one report is sent to.
+	MaxRecipients = 20
 )
 
 // Refusal is why a permission was not recorded or a token not issued. Empty means it was.
@@ -105,6 +108,18 @@ func (p PermissionInput) Valid() bool {
 	return err == nil && id.String() == p.ID
 }
 
+// TokenInput asks for a token against a permission, and which of the report's recipients may get
+// what is read with it. Recipients may be empty: nobody may then.
+type TokenInput struct {
+	ID         string   `json:"id"`
+	Recipients []string `json:"recipients,omitempty"`
+}
+
+// Valid bounds the list as well as the permission's form.
+func (t TokenInput) Valid() bool {
+	return PermissionInput{ID: t.ID}.Valid() && len(t.Recipients) <= MaxRecipients
+}
+
 // Permission answers CreateInput.
 type Permission struct {
 	ID        string    `json:"id,omitempty"`
@@ -116,7 +131,11 @@ type Permission struct {
 type Token struct {
 	Token     string    `json:"token,omitempty"`
 	ExpiresAt time.Time `json:"expiresAt,omitzero"`
-	Refusal   Refusal   `json:"refusal,omitempty"`
+	// Recipients are those of the request who may receive the report: the address, exactly as it
+	// was asked about, of an enabled member who sees the whole tenant. Judged in the same snapshot
+	// as the owner. 🔴 ANYBODY NOT LISTED GETS NOTHING.
+	Recipients []string `json:"recipients,omitempty"`
+	Refusal    Refusal  `json:"refusal,omitempty"`
 }
 
 // Revoked answers a revocation. Revoking twice, or an unknown permission, is not an error.

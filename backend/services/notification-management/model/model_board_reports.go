@@ -6,6 +6,7 @@ package model
 import (
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/boardreport"
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 )
@@ -14,7 +15,7 @@ const (
 	// MaxBoardReports bounds a tenant's reports. Each holds one slot, 1 to this.
 	MaxBoardReports = 20
 	// MaxBoardReportRecipients bounds the people one report is sent to.
-	MaxBoardReportRecipients = 20
+	MaxBoardReportRecipients = boardreport.MaxRecipients
 )
 
 // Why a report is paused. The set is served as a string and will grow.
