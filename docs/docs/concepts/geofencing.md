@@ -263,7 +263,7 @@ The gate is a [box](#boxes) in force. Its heading is the forward direction. In t
 - **gap** is the longest time between two positions that are still joined, at most 10 seconds. Three times the device's reporting interval is a good start, and 300 ms is used when you leave it out. Two positions further apart are not joined, so a passage while the device was silent is not guessed and not recorded.
 - Both positions need an `elevation`, and both must be judged against the same placement of the gate. A position without one, or one that arrives while the gate is missing or is not a box, ends the path: the positions before and after it are not joined. A path that goes beside, over or under the opening is not a passage.
 
-The rule's actions run once for each passage. An alarm it raises is lowered again at the device's next position, because a passage is a moment and not a state. Publishing such a rule needs the [same setting](#height-range-turn-on) as saving a box.
+The rule's actions run once for each passage. An alarm it raises is lowered again at the device's next position, because a passage is a moment and not a state. Publishing such a rule needs the [same setting](#height-range-turn-on) as saving a box. Turning the setting off also stops the published crossing rules, and turning it on again starts them.
 
 Publishing a new version of the profile drops the results that are still waiting for late positions, as it does for every rule type: a passage in the last few seconds before you publish may not be recorded.
 
