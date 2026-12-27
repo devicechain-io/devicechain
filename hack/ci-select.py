@@ -841,6 +841,10 @@ FRONTEND_INPUTS = [
     "backend/services/user-management/basemap/**",       # basemap/placeholders.test.ts:50
     "backend/services/user-management/iam/tierconfig.go",  # admin/tiers/tierConfig.test.ts:191
     "backend/core/governance/**",                        # admin/tiers/tierConfig.test.ts:190-225
+    # routes/ingest-failures/replayDetails.test.ts reads the replay detail codes
+    "backend/core/resolvedevent/replay.go",
+    "backend/services/*/processor/*replay*.go",
+    "backend/services/event-management/model/failed_replay.go",
     "backend/fleet/provider/openapi.yaml",                # apps/fleet/scripts/generate.mjs reads it
     "docs/src/**",                                       # packages/brand/tools/verify.mjs:107
     "deploy/helm/**",
