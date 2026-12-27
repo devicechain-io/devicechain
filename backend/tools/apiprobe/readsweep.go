@@ -580,6 +580,9 @@ var sweepExemptions = map[string]string{
 		"dashboard-management pods, off by default), so on a drill instance it answers with an error by design, not a " +
 		"row; the drill seeds no link for the same reason (see unprobedCreates), and the door is covered by the " +
 		"dashboard-management model and graphql tests",
+	"dashboard-management.dashboardNotes": "its criteria names the dashboard as a required input FIELD, and the " +
+		"planner supplies tokens to top-level arguments only; the dashboard-note entity reads its row back " +
+		"through the SAME door",
 	"device-management.planBulkChange": "it computes what a bulk change WOULD do from a request the caller " +
 		"supplies and writes nothing, so it holds no stored row to read back; the devices and the published " +
 		"configuration declaration it reads are read back through their own entities, and the change the " +

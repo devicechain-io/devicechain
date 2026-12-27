@@ -475,6 +475,9 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
     // bucket below.
     const width = window.intervalSeconds * 1000;
     const daily = window.intervalSeconds === 86_400;
+    // Each earlier day sits a little higher or lower, so a comparison with past days has something to show.
+    const daysAgo = Math.max(0, Math.round((Date.now() - to) / 86_400_000));
+    const drift = daysAgo === 0 ? 0 : 12 * Math.sin(daysAgo * 2);
     if (daily || (width > 0 && width < to - from)) {
       // Past the cap the OLDEST buckets go: a table lists newest first and a trend ends at now, so the
       // preview keeps the end of the window, as the screen does.
@@ -489,7 +492,7 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
           // Six instants inside the bucket, never the next bucket's start.
           const sampleStart = daily ? Math.max(start, from) : start;
           const sampleEnd = daily ? Math.min(start + width, to) : start + width;
-          const values = Array.from({ length: 6 }, (_v, j) => this.valueFor(seriesOf(name), (sampleStart + (sampleEnd - sampleStart) * j / 6) * pace, walk));
+          const values = Array.from({ length: 6 }, (_v, j) => this.valueFor(seriesOf(name), (sampleStart + (sampleEnd - sampleStart) * j / 6) * pace, walk) + drift);
           const sum = values.reduce((a, v) => a + v, 0);
           return { bucketStart: new Date(start).toISOString(), name, avg: sum / values.length, min: Math.min(...values), max: Math.max(...values), sum, count: values.length };
         });
