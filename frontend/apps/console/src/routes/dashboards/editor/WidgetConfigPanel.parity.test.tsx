@@ -50,6 +50,8 @@ const LEGACY_LABEL: Record<string, string> = {
   bucketStatistic: 'widgetLabelBucketStatistic',
   seriesType: 'widgetLabelTimeSeriesType',
   compareTo: 'widgetLabelCompareTo',
+  pastDaysBand: 'widgetLabelPastDaysBand',
+  pastDays: 'widgetLabelPastDays',
   bucketResolution: 'widgetLabelBucketResolution',
   fleetMaxAgeSeconds: 'widgetLabelFleetMaxAge',
   timeBrush: 'widgetLabelTimeBrush',
@@ -114,6 +116,7 @@ const LEGACY_LABEL: Record<string, string> = {
   markAlarms: 'widgetLabelMarkAlarms',
   markAlarmsScope: 'widgetLabelMarkAlarmsScope',
   markCommands: 'widgetLabelMarkCommands',
+  markNotes: 'widgetLabelMarkNotes',
   // Appended with the multi-device compare chart.
   maxSeries: 'widgetLabelMaxSeries',
   // Appended with the history table.
@@ -141,6 +144,8 @@ const LEGACY_HINT: Record<string, string | null> = {
   bucketStatistic: 'widgetHintBucketStatistic',
   seriesType: 'widgetHintTimeSeriesType',
   compareTo: 'widgetHintCompareTo',
+  pastDaysBand: 'widgetHintPastDaysBand',
+  pastDays: 'widgetHintPastDays',
   bucketResolution: 'widgetHintBucketResolution',
   fleetMaxAgeSeconds: 'widgetHintFleetMaxAge',
   timeBrush: 'widgetHintTimeBrush',
@@ -197,6 +202,7 @@ const LEGACY_HINT: Record<string, string | null> = {
   markAlarms: 'widgetHintMarkAlarms',
   markAlarmsScope: 'widgetHintMarkAlarmsScope',
   markCommands: 'widgetHintMarkCommands',
+  markNotes: 'widgetHintMarkNotes',
   maxSeries: 'widgetHintMaxSeries',
   oldestFirst: null,
   symbol: 'widgetHintScadaSymbol',

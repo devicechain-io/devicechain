@@ -1,8 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The event-marker feed of a time-series chart: the alarms and commands of the chart's device inside
-// the chart's range, drawn as markers (event-markers-model.ts) and listed under the chart. Loaded on
+// The event-marker feed of a time-series chart: the alarms, commands and notes of the chart's device
+// inside the chart's range, drawn as markers (event-markers-model.ts) and listed under the chart. Loaded on
 // first use (connected-widget.tsx imports it dynamically), so a board whose charts have the markers
 // off never downloads it, and the ECharts pieces it draws with load only when a marker is drawn.
 //
@@ -20,12 +20,16 @@
 //   - the alarm scope ('series', or 'device' when unset) picks which of the device's alarms are DRAWN:
 //     'series' keeps those about a measurement the chart plots, and the others are listed apart
 //     ("other alarms on this device"), never drawn and never dropped;
+//   - notes (markNotes) come from the host's ChartNotesSource, not the hub: they belong to the board.
+//     They are read again every minute, and are not held by a pause, whose range is fixed anyway. A
+//     host that supplies no source shows none;
 //   - a source that cannot supply a channel (a recording without alarms or commands) says so in a
 //     note instead of drawing none and implying there were none.
 
 import {
   DEFAULT_TIME_RANGE_SECONDS,
   type AlarmSnapshot,
+  type ChartNotesPage,
   type CommandSnapshot,
   type MeasurementStreamState,
   type WidgetActions,
@@ -45,7 +49,7 @@ import {
   useWidgetTimeZone,
 } from '@devicechain/widget-sdk';
 import { useChartTheme } from '@devicechain/widget-sdk/echarts';
-import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 
 import { measurementSpan } from './binding-policy';
 import {
@@ -53,6 +57,7 @@ import {
   alarmScope,
   commandEvents,
   MAX_EVENT_MARKERS,
+  noteEvents,
   planMarkers,
   splitByScope,
   type EventItem,
@@ -60,10 +65,13 @@ import {
 } from './event-markers-model';
 import { eventMarkerStrings, type EventKind } from './event-markers-strings';
 import type { EventMarkersView } from './event-markers-types';
+import { IncidentContext } from './incident-context';
 import { useHeld } from './use-held';
 import { Disclosure } from './controls/disclosure';
 
 const DAY_MS = 86_400_000;
+// How often a chart looks for notes other people wrote.
+const NOTES_REFRESH_MS = 60_000;
 
 export interface EventMarkersFeedProps {
   hub: WidgetDataSource;
@@ -123,6 +131,10 @@ export default function EventMarkersFeed({ hub, widget, descriptor, data, Compon
   const scope = alarmScope(optString(widget.options, 'markAlarmsScope'));
   const wantCommands = bound && optBoolean(widget.options, 'markCommands') === true;
 
+  const { chartNotes } = useContext(IncidentContext);
+  const deviceToken = ds?.kind === 'device' ? ds.deviceToken : undefined;
+  const wantNotes = chartNotes !== undefined && deviceToken !== undefined && optBoolean(widget.options, 'markNotes') === true;
+
   // The range is part of the key: a new span, or a pause (which fixes the range's end), reads
   // again, and the answer for one range is never shown under another.
   const key = JSON.stringify([ds ?? null, spanSeconds, pausedAt ?? null]);
@@ -137,9 +149,35 @@ export default function EventMarkersFeed({ hub, widget, descriptor, data, Compon
     `c${key}`,
     paused,
   );
+  const notes = useChannel<ChartNotesPage | null>(
+    wantNotes
+      ? (sink) => {
+          let open = true;
+          const read = () => {
+            const to = pausedAt ?? now();
+            chartNotes
+              .read({
+                deviceToken,
+                startTime: new Date(to - spanSeconds * 1000).toISOString(),
+                endTime: new Date(to).toISOString(),
+                pageSize: MAX_EVENT_MARKERS,
+              })
+              .then((page) => open && sink.next(page), (err: unknown) => open && sink.error?.(err));
+          };
+          read();
+          const timer = setInterval(read, NOTES_REFRESH_MS);
+          return () => {
+            open = false;
+            clearInterval(timer);
+          };
+        }
+      : null,
+    `n${key}`,
+    false,
+  );
 
   const view = useMemo((): EventMarkersView | undefined => {
-    if (!wantAlarms && !wantCommands) return undefined;
+    if (!wantAlarms && !wantCommands && !wantNotes) return undefined;
     const to = pausedAt ?? now();
     const span: EventRange = { from: to - spanSeconds * 1000, to };
     const fmt = (at: number): string =>
@@ -151,14 +189,13 @@ export default function EventMarkersFeed({ hub, widget, descriptor, data, Compon
     const named = ds?.measurements ?? [];
     const charted = new Set<string>(named.length > 0 ? named : data.samples.map((s) => s.name));
 
-    const deviceToken = ds?.kind === 'device' ? ds.deviceToken : undefined;
     const found: EventItem[] = [];
-    const notes: string[] = [];
+    const remarks: string[] = [];
     let unloaded = 0;
 
     const channel = (kind: EventKind, c: Channel<unknown>): void => {
       if (c.value === undefined && c.error !== undefined) {
-        notes.push(isNotInRecording(c.error) ? words.notInRecording[kind] : words.failed[kind]);
+        remarks.push(isNotInRecording(c.error) ? words.notInRecording[kind] : words.failed[kind]);
       }
     };
     if (wantAlarms) {
@@ -178,19 +215,27 @@ export default function EventMarkersFeed({ hub, widget, descriptor, data, Compon
         unloaded += Math.max(0, snap.total - snap.commands.length);
       }
     }
+    if (wantNotes) {
+      channel('note', notes);
+      if (notes.value === null) remarks.push(words.notesUnserved);
+      if (notes.value) {
+        found.push(...noteEvents(notes.value.notes, span, words, fmt));
+        unloaded += Math.max(0, notes.value.total - notes.value.notes.length);
+      }
+    }
 
     const { drawn, other } = splitByScope(found, scope, charted);
     const plan = planMarkers(drawn, span, theme);
     const more = plan.hidden + unloaded;
-    if (more > 0) notes.push(words.more(more));
+    if (more > 0) remarks.push(words.more(more));
     const listed = other.map((e) => ({
       ...e,
       detail: `${e.detail} · ${e.metric ? words.aboutMeasurement(e.metric) : words.noMeasurement}`,
     }));
-    return { decorate: plan.decorate, footer: footerOf(plan.shown, listed, notes, theme.severity) };
-    // `ds` is read through the keys (value identity). `alarms`/`commands` are the channels' values.
+    return { decorate: plan.decorate, footer: footerOf(plan.shown, listed, remarks, theme.severity) };
+    // `ds` is read through the keys (value identity). `alarms`/`commands`/`notes` are the channels' values.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wantAlarms, wantCommands, scope, alarms, commands, data.samples, theme, words, spanSeconds, pausedAt, now, timeZone, key]);
+  }, [wantAlarms, wantCommands, wantNotes, scope, alarms, commands, notes, data.samples, theme, words, spanSeconds, pausedAt, now, timeZone, key]);
 
   return <Component widget={widget} data={data} actions={actions} markers={view} />;
 }
@@ -246,7 +291,9 @@ function EventList({
                 flex: 'none',
                 width: 8,
                 height: 8,
-                background: e.level ? severity[e.level] : css('muted-foreground'),
+                ...(e.kind === 'note'
+                  ? { boxSizing: 'border-box', border: `2px dashed ${css('foreground')}` }
+                  : { background: e.level ? severity[e.level] : css('muted-foreground') }),
                 borderRadius: e.kind === 'command' ? 4 : 0,
               }}
             />

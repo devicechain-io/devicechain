@@ -148,8 +148,8 @@ func afterRdb(ctx context.Context, m *service.Managers) error {
 	return nil
 }
 
-// wireShareChecker lets shareDashboard confirm the customers and groups it names, against
-// device-management under a device:read service token. Without the shared secret or the
+// wireShareChecker lets shareDashboard confirm the customers and groups it names, and a note the
+// device it is about, against device-management under a device:read service token. Without the shared secret or the
 // endpoint there is nobody to ask, and every share naming one is refused rather than written
 // unchecked — said once, here, at startup.
 func wireShareChecker(secret string, infra mscfg.InfrastructureConfiguration) {
@@ -157,12 +157,12 @@ func wireShareChecker(secret string, infra mscfg.InfrastructureConfiguration) {
 	peers := svcclient.NewPeers(infra, Microservice.FunctionalArea)
 	url, err := peers.URL(infra.DeviceManagement.Endpoint())
 	if err != nil {
-		log.Warn().Msg("Service secret or device-management endpoint not configured — dashboards cannot be shared with customers or groups.")
+		log.Warn().Msg("Service secret or device-management endpoint not configured — dashboards cannot be shared with customers or groups, and notes cannot name a device.")
 		return
 	}
-	client := peers.Client(auth.DeviceRead)
-	Api.ShareTargets = sharecheck.New(client,
-		url)
+	checker := sharecheck.New(peers.Client(auth.DeviceRead), url)
+	Api.ShareTargets = checker
+	Api.NoteDevices = checker
 }
 
 // createNatsComponents builds the entity-deleted reader and the share reconciler on it. It

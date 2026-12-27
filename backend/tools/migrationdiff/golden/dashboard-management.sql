@@ -7,6 +7,10 @@ ALTER TABLE ONLY "dashboard-management".audit_events
 ALTER TABLE ONLY "dashboard-management".audit_events ALTER COLUMN id SET DEFAULT nextval('"dashboard-management".audit_events_id_seq'::regclass);
 ALTER TABLE ONLY "dashboard-management".dashboard_management_migrations
  ADD CONSTRAINT dashboard_management_migrations_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "dashboard-management".dashboard_notes
+ ADD CONSTRAINT dashboard_notes_dashboard_id_fkey FOREIGN KEY (dashboard_id) REFERENCES "dashboard-management".dashboards(id) ON DELETE CASCADE;
+ALTER TABLE ONLY "dashboard-management".dashboard_notes
+ ADD CONSTRAINT dashboard_notes_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "dashboard-management".dashboard_share_budgets
  ADD CONSTRAINT dashboard_share_budgets_pkey PRIMARY KEY (bucket);
 ALTER TABLE ONLY "dashboard-management".dashboard_share_link_audits
@@ -32,6 +36,7 @@ CREATE INDEX "idx_dashboard-management_dashboards_deleted_at" ON "dashboard-mana
 CREATE INDEX "idx_dashboard-management_dashboards_tenant_id" ON "dashboard-management".dashboards USING btree (tenant_id);
 CREATE INDEX "idx_dashboard-management_dashboards_token" ON "dashboard-management".dashboards USING btree (token);
 CREATE INDEX idx_audit_tenant_time ON "dashboard-management".audit_events USING btree (tenant_id, occurred_time DESC);
+CREATE INDEX idx_dashboard_notes_dashboard ON "dashboard-management".dashboard_notes USING btree (dashboard_id, starts_at DESC);
 CREATE INDEX idx_dashboard_share_link_audits_link ON "dashboard-management".dashboard_share_link_audits USING btree (tenant_id, link_id);
 CREATE INDEX idx_dashboard_share_links_dashboard ON "dashboard-management".dashboard_share_links USING btree (tenant_id, dashboard_id, created_at DESC);
 CREATE INDEX idx_dashboard_shares_anchor ON "dashboard-management".dashboard_shares USING btree (tenant_id, anchor_kind, anchor_token);
@@ -78,6 +83,21 @@ CREATE TABLE "dashboard-management".audit_events (
 );
 CREATE TABLE "dashboard-management".dashboard_management_migrations (
  id character varying(255) NOT NULL
+);
+CREATE TABLE "dashboard-management".dashboard_notes (
+ tenant_id character varying(128) NOT NULL,
+ id character varying(36) NOT NULL,
+ dashboard_id bigint NOT NULL,
+ device_token character varying(128),
+ device_id bigint,
+ starts_at timestamp with time zone NOT NULL,
+ ends_at timestamp with time zone,
+ body character varying(500) NOT NULL,
+ author character varying(256) NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ updated_at timestamp with time zone NOT NULL,
+ CONSTRAINT ck_dashboard_notes_device CHECK (((device_token IS NULL) = (device_id IS NULL))),
+ CONSTRAINT ck_dashboard_notes_range CHECK (((ends_at IS NULL) OR (ends_at > starts_at)))
 );
 CREATE TABLE "dashboard-management".dashboard_share_budgets (
  bucket character varying(160) NOT NULL,

@@ -52,6 +52,11 @@ var tableSweepExemptionsUserManagement = tableSweepArea{
 			"the edge tenant-owned roles added, and no system-role row can point at a tenant's role, so it " +
 			"is empty for every tenant by construction. The tenant-owned role itself is covered: " +
 			"tenant-role writes iam_roles through the real API.",
+		// ---- off unless the operator names the tenant ---------------------------------
+		"user-management.iam_report_permissions": "a member's agreement that a board report is read with " +
+			"their rights. Board reports are off unless the pods list the tenant in DC_BOARD_REPORT_TENANTS, a " +
+			"deployment setting rather than tenant data, so the probe's seeded tenant cannot record one; the " +
+			"table's tenant column is proved by the purge coverage gate.",
 		// ---- single sign-on is NOT here, and it used to be --------------------------
 		//
 		// iam_idp_connection_tenants and iam_idp_role_mappings were exempt while the drill had no
