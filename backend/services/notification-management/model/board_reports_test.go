@@ -33,7 +33,12 @@ type fakeReportPeers struct {
 	refuse  []boardreport.Refusal // the answer to each token request, in order; none left is a token
 	members map[string]bool       // who may receive a report
 	compose func()                // runs while a report is composed
+	readErr error
+	mail    func(to string) error // answers for the mail server, before mailErr
 	mailErr error
+	ids     []string // the message id of each accepted mail
+	late    []bool   // and whether it said that it was late
+	was     ReportOccasion
 	mailed  []string // "channel address subject"
 }
 
@@ -53,15 +58,25 @@ func (f *fakeReportPeers) Token(_ context.Context, _, id string, recipients []st
 	return boardreport.Token{Token: "report-token-of-" + f.live[id], Recipients: may}, nil
 }
 
-func (f *fakeReportPeers) Compose(_ context.Context, r *BoardReport, bearer string, _ time.Time, test bool) (ReportEmail, error) {
+func (f *fakeReportPeers) Compose(_ context.Context, r *BoardReport, bearer string, occasion ReportOccasion) (ReportEmail, error) {
 	if f.compose != nil {
 		f.compose()
 	}
-	return ReportEmail{Subject: fmt.Sprintf("%s read with %s test=%t", r.Name, bearer, test)}, nil
+	f.was = occasion
+	if f.readErr != nil {
+		return ReportEmail{}, f.readErr
+	}
+	return ReportEmail{Subject: fmt.Sprintf("%s read with %s test=%t", r.Name, bearer, occasion.Test)}, nil
 }
 
 func (f *fakeReportPeers) Mail(_ context.Context, channel *NotificationChannel, to string, email ReportEmail) error {
+	if f.mail != nil {
+		if err := f.mail(to); err != nil {
+			return err
+		}
+	}
 	if f.mailErr == nil {
+		f.ids, f.late = append(f.ids, email.MessageID), append(f.late, f.was.Late)
 		f.mailed = append(f.mailed, channel.Token+" "+to+" "+email.Subject)
 	}
 	return f.mailErr

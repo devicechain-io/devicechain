@@ -44,6 +44,7 @@ import {
   PlugZap,
   WandSparkles,
   Router,
+  Mails,
 } from 'lucide-react';
 import { TextTooltip } from '@/components/ui/tooltip';
 import { Badge } from '@/components/ui/badge';
@@ -71,6 +72,7 @@ import { useQuery } from '@/lib/hooks/use-query';
 import { useAuth } from '@/auth/AuthProvider';
 import { useCurrentTenant } from '@/auth/TenantProvider';
 import { useBrandingLogoSrc } from '@/lib/useBrandingLogo';
+import { eligibleSources } from '@/routes/approvals/inbox/eligibility';
 import { bulkAccess } from '@/routes/bulk-changes/access';
 import { hasAuthority, isScoped, type DecodedClaims } from '@devicechain/client';
 import { NavUser } from '@/routes/NavUser';
@@ -126,6 +128,8 @@ export const NAV: NavNode[] = [
     icon: LayoutDashboard,
     items: [
       { labelKey: 'dashboards', href: '/dashboards', icon: LayoutDashboard, requires: 'dashboard:read', scoped: true },
+      // The scheduled emails of dashboards: the ones the member set up and the ones they receive.
+      { labelKey: 'boardReports', href: '/board-reports', icon: Mails, requires: 'dashboard:read' },
       { labelKey: 'approvals', href: '/approvals', icon: ShieldCheck, requires: 'agent:admin' },
       { labelKey: 'alarms', href: '/alarms', icon: AlertTriangle, requires: 'alarm:read', scoped: true },
       // Stored events, searchable by time, type, device and what they were recorded against. The
@@ -368,7 +372,10 @@ export function useVisibleNav() {
   const approvalAccess = useQuery(() => askApprovalAccess ? getAgentApprovalAccess() : Promise.resolve(null),
     [askApprovalAccess, claims?.tenant, claims?.username, identityToken]);
   const updates = useUpdateAccess();
-  return visibleNav(claims, updates.canRead, !!approvalAccess.current?.instanceEnabled && (approvalAccess.current.canApprove || readsWithoutStanding(claims)));
+  // Agent proposals wait on the instance and the policy; everything else in the inbox only on what this person may decide.
+  const decides = eligibleSources(claims, area => area === 'update-management' && !updates.present)
+    .some(source => !['alarms', 'commands', 'intentProposals'].includes(source));
+  return visibleNav(claims, updates.canRead, decides || !!approvalAccess.current?.instanceEnabled && (approvalAccess.current.canApprove || readsWithoutStanding(claims)));
 }
 
 export function AppSidebar({ nav }: { nav: NavNode[] }) {

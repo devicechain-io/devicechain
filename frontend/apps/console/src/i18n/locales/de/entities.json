@@ -143,7 +143,7 @@
   "localFrameDeletedToast": "Lokales Bezugssystem „{{token}}“ gelöscht",
   "localFrameTokenPlaceholder": "rennstrecke",
   "localFrameTokenFixed": "Die ID des lokalen Bezugssystems; sie kann nicht geändert werden.",
-  "localFrameHelp": "Der Ursprung des Bezugssystems. Die x-Achse zeigt rechts der Ausrichtung, die y-Achse in ihre Richtung und z nach oben. Bei Ausrichtung 0 ist x Osten und y Norden. Eine Änderung dieser Zahlen legt eine Revision an; Geofences behalten die Revision, mit der sie gespeichert wurden.",
+  "localFrameHelp": "Der Ursprung des Bezugssystems. Die x-Achse zeigt rechts der Ausrichtung, die y-Achse in ihre Richtung, und z sind die Meter über dem Ursprung. Bei Ausrichtung 0 ist x Osten und y Norden. Eine Änderung dieser Zahlen legt eine Revision an; Geofences behalten die Revision, mit der sie gespeichert wurden.",
   "localFrameLatitude": "Breitengrad",
   "localFrameLongitude": "Längengrad",
   "localFrameElevation": "Höhe über dem Ellipsoid (m)",

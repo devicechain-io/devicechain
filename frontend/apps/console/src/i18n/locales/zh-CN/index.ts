@@ -11,6 +11,7 @@ import aiProviders from './aiProviders.json';
 import alarmMaintenance from './alarmMaintenance.json';
 import alarms from './alarms.json';
 import approvals from './approvals.json';
+import approvalsInbox from './approvalsInbox.json';
 import audit from './audit.json';
 import automationReview from './automationReview.json';
 import basemap from './basemap.json';
@@ -32,6 +33,7 @@ import identities from './identities.json';
 import identityProviders from './identityProviders.json';
 import explorer from './explorer.json';
 import ingestFailures from './ingestFailures.json';
+import boardReports from './boardReports.json';
 import edgeAgents from './edgeAgents.json';
 import integrations from './integrations.json';
 import locale from './locale.json';
@@ -60,6 +62,7 @@ export default {
   alarmMaintenance,
   alarms,
   approvals,
+  approvalsInbox,
   audit,
   automationReview,
   basemap,
@@ -81,6 +84,7 @@ export default {
   identityProviders,
   explorer,
   ingestFailures,
+  boardReports,
   edgeAgents,
   integrations,
   locale,

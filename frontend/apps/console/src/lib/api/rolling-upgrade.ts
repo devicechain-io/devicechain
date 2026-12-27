@@ -69,6 +69,7 @@ export async function servedAfterUpgrade<T>(refusal: RegExp, run: () => Promise<
 
 /** True for the error servedAfterUpgrade raises. */
 export const isAvailableAfterUpgrade = (err: unknown) => err instanceof Error && err.name === AFTER_UPGRADE;
+
 /**
  * The request's answer; or, when an older server refused one of refusals, an error that says the
  * service is still upgrading. The refusal comes before the server runs anything, so a person can
