@@ -335,6 +335,10 @@ ALTER TABLE ONLY "device-management".devices
 ALTER TABLE ONLY "device-management".devices
  ADD CONSTRAINT fk_devices_expected_provisioning_profile FOREIGN KEY (expected_provisioning_profile_id) REFERENCES "device-management".provisioning_profiles(id) ON DELETE SET NULL;
 ALTER TABLE ONLY "device-management".devices ALTER COLUMN id SET DEFAULT nextval('"device-management".devices_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".edge_agents
+ ADD CONSTRAINT edge_agents_pkey PRIMARY KEY (tenant_id, device_id);
+ALTER TABLE ONLY "device-management".edge_agents
+ ADD CONSTRAINT fk_edge_agents_device FOREIGN KEY (device_id) REFERENCES "device-management".devices(id) ON DELETE CASCADE;
 ALTER TABLE ONLY "device-management".effect_permits
  ADD CONSTRAINT effect_permits_pkey PRIMARY KEY (tenant_id, tenant_epoch, effect_id);
 ALTER TABLE ONLY "device-management".entity_attribute_generations
@@ -1598,6 +1602,7 @@ CREATE INDEX idx_devices_disabled ON "device-management".devices USING btree (te
 CREATE INDEX idx_devices_expected_provisioning_profile ON "device-management".devices USING btree (expected_provisioning_profile_id) WHERE (expected_provisioning_profile_id IS NOT NULL);
 CREATE INDEX idx_devices_gateway ON "device-management".devices USING btree (tenant_id, gateway_id) WHERE ((gateway_id IS NOT NULL) AND (deleted_at IS NULL));
 CREATE INDEX idx_dr_scope_ref_group ON "device-management".detection_rule_scope_refs USING btree (group_token, group_version);
+CREATE INDEX idx_edge_agents_device ON "device-management".edge_agents USING btree (device_id);
 CREATE INDEX idx_egfr_group ON "device-management".entity_group_facet_refs USING btree (group_id, selector_version);
 CREATE INDEX idx_egfr_lookup ON "device-management".entity_group_facet_refs USING btree (facet_key, member_type);
 CREATE INDEX idx_egm_entity ON "device-management".entity_group_memberships USING btree (entity_type, entity_id);
@@ -2875,7 +2880,8 @@ CREATE TABLE "device-management".device_certificate_renewals (
  retire_on_first_use boolean NOT NULL,
  first_used_at timestamp with time zone,
  retired_at timestamp with time zone,
- superseded_at timestamp with time zone
+ superseded_at timestamp with time zone,
+ key_changed boolean DEFAULT false NOT NULL
 );
 CREATE TABLE "device-management".device_certificate_resets (
  tenant_id character varying(128) NOT NULL,
@@ -3188,6 +3194,22 @@ CREATE TABLE "device-management".devices (
  installed_source text,
  installed_updated_at timestamp with time zone,
  state_generation bigint
+);
+CREATE TABLE "device-management".edge_agents (
+ tenant_id character varying(128) NOT NULL,
+ device_id bigint NOT NULL,
+ version character varying(64) NOT NULL,
+ os character varying(32) NOT NULL,
+ arch character varying(32) NOT NULL,
+ started_at timestamp with time zone NOT NULL,
+ reported_at timestamp with time zone NOT NULL,
+ every_seconds bigint NOT NULL,
+ backlog_events bigint NOT NULL,
+ backlog_bytes bigint NOT NULL,
+ dropped_events bigint NOT NULL,
+ commands_enabled boolean NOT NULL,
+ waiting_commands bigint NOT NULL,
+ store_id character varying(36) NOT NULL
 );
 CREATE TABLE "device-management".effect_permits (
  tenant_id character varying(128) NOT NULL,
@@ -3832,7 +3854,8 @@ CREATE TABLE "device-management".provisioning_profiles (
  trust_anchor_id bigint,
  x509_renewal_enabled boolean DEFAULT false NOT NULL,
  x509_renewal_grace_seconds integer DEFAULT 0 NOT NULL,
- x509_retire_on_first_use boolean DEFAULT false NOT NULL
+ x509_retire_on_first_use boolean DEFAULT false NOT NULL,
+ x509_renewal_key_change boolean DEFAULT false NOT NULL
 );
 CREATE TABLE "device-management".purged_tenants (
  token character varying(128) NOT NULL,

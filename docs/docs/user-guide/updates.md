@@ -264,6 +264,21 @@ well as or instead of a fixed **Failure threshold**.
 The rollout's page then shows **Stages and safety gates**: each stage, where the rollout stands, and the
 button to continue. In the API a stage is a [cohort](../concepts/over-the-air-updates.md#stages).
 
+### Setting when a rollout may work {#rollout-schedule}
+
+- **Start no earlier than** is a date and time in your local time. The rollout waits for it after you choose **Start**.
+- **Update only in a maintenance window** opens the rest: the **Time zone**, the weekly openings (a day, a start time
+  and a duration in minutes) and **Closed dates**, on which no opening starts.
+- **Use each device's own time zone** reads the openings in the zone named by the `timezone` attribute of each device, or of
+  its area. The zone you chose is used for a device that has neither.
+
+Outside the window no device is told to update and none begins to install. A device that is downloading when the window
+closes finishes the download and waits for the next opening. The schedule cannot be changed after the rollout is created.
+See [A start time and a maintenance window](../concepts/over-the-air-updates.md#rollout-windows) for the details, and for what a device must support.
+
+The rollout's page shows the **Schedule** and, while it waits, **Waiting until** beside its state. With device time zones, that wait
+is shown for each device in the **Devices** table instead. A device's own [Updates tab](#assigning-an-update-to-a-device) says when its window opens or closes.
+
 ### Controlling a rollout {#controlling-a-rollout}
 
 On the rollout's page:

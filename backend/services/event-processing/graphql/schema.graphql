@@ -252,6 +252,53 @@ type Mutation {
         """The description to draft from, the target profile, and optional metric hints."""
         input: DraftRuleFromTextInput!
     ): DraftRuleResult!
+    """
+    (Preview: may change in a minor release.) Asks the tenant's AI model to fill in a solution recipe
+    from a plain-language description. The draft is checked like any recipe and nothing is saved:
+    pass it to compileSolution, review it, and create it with stageSolutionDevices on the
+    device-management service. At most three calls to the model are made within 45 seconds. Only the
+    description is sent. An alarm limit that the description does not state is asked for, never
+    guessed. When AI is not set up or the tenant has not opted in, the status is UNAVAILABLE, not an
+    error. Requires device:write.
+    """
+    draftSolutionFromText(
+        """(Preview: may change in a minor release.) What the devices measure and when to raise an alarm, at most 1200 bytes."""
+        text: String!
+    ): SolutionDraft!
+}
+
+"""(Preview: may change in a minor release.) What became of a description."""
+type SolutionDraft {
+    """(Preview: may change in a minor release.) The outcome."""
+    status: SolutionDraftStatus!
+    """(Preview: may change in a minor release.) The drafted recipe, as a JSON document serialized to a string, with an empty token for the person to fill in. Null unless the status is DRAFTED."""
+    recipeJson: String
+    """(Preview: may change in a minor release.) What the model asked, when the status is NEEDS_DETAIL and it asked something."""
+    question: String
+    """(Preview: may change in a minor release.) Why the last answer was refused, or which alarm limits the description does not state."""
+    diagnostics: [SolutionDiagnostic!]!
+    """(Preview: may change in a minor release.) How many calls to the model were made."""
+    attempts: Int!
+    """(Preview: may change in a minor release.) Identifier of the model that answered; null when none did."""
+    model: String
+    """(Preview: may change in a minor release.) Token of the registered provider that answered; null when none did."""
+    provider: String
+}
+
+"""(Preview: may change in a minor release.) The outcome of a solution draft."""
+enum SolutionDraftStatus {
+    """(Preview: may change in a minor release.) The recipe is ready to review."""
+    DRAFTED
+    """(Preview: may change in a minor release.) The description lacks something, such as an alarm limit. Add it and try again."""
+    NEEDS_DETAIL
+    """(Preview: may change in a minor release.) No acceptable recipe came back within the allowed attempts, or the description is empty or too long."""
+    REJECTED
+    """(Preview: may change in a minor release.) The tenant is over its AI request limit. Wait a moment and try again."""
+    RATE_LIMITED
+    """(Preview: may change in a minor release.) The model did not answer in time."""
+    TIMED_OUT
+    """(Preview: may change in a minor release.) AI is not set up on this installation, or the tenant has not opted in to it."""
+    UNAVAILABLE
 }
 
 """Input to draftDetectionRuleFromText."""

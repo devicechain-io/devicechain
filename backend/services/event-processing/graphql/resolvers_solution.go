@@ -50,6 +50,35 @@ func (r *SchemaResolver) CompileSolution(ctx context.Context, args struct{ Recip
 	return &SolutionPlanResolver{bundle: string(bundle), checks: checks}, nil
 }
 
+// DraftSolutionFromText asks the tenant's model to fill in a recipe from a description. Like the
+// rule draft it persists nothing and needs device:write, because it spends the tenant's allowance.
+func (r *SchemaResolver) DraftSolutionFromText(ctx context.Context, args struct{ Text string }) (*SolutionDraftResolver, error) {
+	if err := auth.Authorize(ctx, auth.DeviceWrite); err != nil {
+		return nil, err
+	}
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" {
+		return nil, core.ErrNoTenant
+	}
+	if r.SolutionDrafter == nil {
+		return &SolutionDraftResolver{solution.Draft{Status: solution.DraftUnavailable}}, nil
+	}
+	return &SolutionDraftResolver{r.SolutionDrafter.Draft(ctx, tenant, args.Text)}, nil
+}
+
+// SolutionDraftResolver resolves the outcome of a draft.
+type SolutionDraftResolver struct{ d solution.Draft }
+
+func (r *SolutionDraftResolver) Status() string      { return string(r.d.Status) }
+func (r *SolutionDraftResolver) RecipeJson() *string { return nilIfEmpty(r.d.RecipeJSON) }
+func (r *SolutionDraftResolver) Question() *string   { return nilIfEmpty(r.d.Question) }
+func (r *SolutionDraftResolver) Attempts() int32     { return int32(r.d.Attempts) }
+func (r *SolutionDraftResolver) Model() *string      { return nilIfEmpty(r.d.Model) }
+func (r *SolutionDraftResolver) Provider() *string   { return nilIfEmpty(r.d.Provider) }
+func (r *SolutionDraftResolver) Diagnostics() []*SolutionDiagnosticResolver {
+	return solutionDiagnostics(r.d.Diagnostics)
+}
+
 // SolutionPlanResolver resolves a compiled recipe, or the reasons it was refused.
 type SolutionPlanResolver struct {
 	bundle string

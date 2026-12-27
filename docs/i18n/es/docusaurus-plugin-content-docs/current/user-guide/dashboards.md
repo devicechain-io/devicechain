@@ -205,6 +205,42 @@ El widget **Total de flota** (en el grupo Telemetría) totaliza una flota entera
 
 Para cargar un total de flota, el espectador necesita `state:read` y `device:read`. Consulta [Últimas lecturas de la flota](../reference/graphql-api.md#fleet-latest-readings) para ver los campos de la API y los códigos de rechazo.
 
+Un **mapa de calor de la flota** muestra cómo varió una medición en muchos dispositivos: una fila por
+dispositivo, una columna por intervalo de tiempo y un color más intenso cuanto mayor es el valor. Elige
+un dispositivo, un ancla, o bien un grupo de dispositivos, un tipo de dispositivo o un cliente, y luego la
+medición y la estadística por intervalo. Las columnas cubren el intervalo de tiempo del panel, hasta 31 días, y el
+texto sobre el mapa indica la duración de cada columna. Los colores van del valor más bajo al más alto
+mostrados, o entre el **Mín.** y el **Máx.** que indiques, y los extremos aparecen junto a la escala. Una
+celda con solo el borde significa que el dispositivo no envió lecturas en ese intervalo. Señala una
+celda, tócala o usa las teclas de flecha para leer su dispositivo, hora y valor.
+
+El mapa muestra 20 dispositivos por orden de nombre, salvo que cambies **Filas máximas** (50 como máximo),
+e indica cuántos hay cuando omite alguno. Cada fila es una lectura del historial aparte, así que con más
+filas tarda más en cargar. Un dispositivo cuyo historial no se puede leer lo indica en su propia fila. Si
+falla una actualización, el mapa conserva los últimos valores e indica cuándo se leyeron. Quien lo ve
+necesita `event:read` y `device:read`. Un miembro limitado a algunos clientes no puede leer un grupo de
+dispositivos, así que el mapa le indica que no tiene acceso; para esos miembros usa un ancla o un
+cliente. Un enlace público no puede mostrar un mapa de calor de la flota, y un visor de una versión anterior
+lo muestra como widget no compatible.
+
+Un **gráfico de correlación** representa una medición frente a otra, por ejemplo el caudal frente a la
+presión. Indica las dos mediciones en los ajustes del widget, o selecciona exactamente dos en la fuente de
+datos: la primera es la horizontal y la segunda, la vertical. El texto bajo el gráfico indica siempre qué
+une los dos valores de un punto:
+
+- Con un dispositivo, cada punto es un intervalo dentro del intervalo de tiempo del panel, y sus dos valores
+  son los promedios de ambas mediciones en él. Un intervalo con solo una de las dos no tiene punto, y el
+  gráfico los cuenta.
+- Con un ancla, un grupo de dispositivos, un tipo de dispositivo o un cliente, cada punto es un dispositivo y
+  sus valores son la última lectura de cada medición dentro del intervalo de tiempo. El gráfico indica el
+  mayor tiempo entre las dos lecturas de un dispositivo y cuenta los dispositivos a los que les falta una.
+  Muestra 50 dispositivos por orden de nombre, salvo que cambies **Dispositivos máximos** (100 como máximo).
+
+Señala un punto, tócalo o usa las teclas de flecha para leerlo, o elige **Mostrar como tabla**. El gráfico no
+dibuja ninguna línea de tendencia ni calcula ninguna cifra de correlación. Los permisos, los enlaces públicos
+y los visores anteriores funcionan como en el mapa de calor de la flota; con varios dispositivos, quien lo ve necesita
+además `state:read`.
+
 <GuideShot id="dashboard-bar-pie" alt="Dos gráficos de barras con las últimas lecturas de temperatura, humedad y batería de wl-sensor-01: Latest readings, con barras verticales en el orden de la fuente de datos, y Largest first, con barras horizontales de mayor a menor. Debajo, dos gráficos circulares de las mismas lecturas." />
 
 Los gráficos de barras y circulares comparan las últimas lecturas de un dispositivo. Un gráfico de

@@ -1601,6 +1601,14 @@ export type EsimInventorySource =
   /** Inventory seeded by an operator. */
   | 'OPERATOR_SEED';
 
+/** Paging for the edge agents list. */
+export type EdgeAgentSearchCriteria = {
+  /** 1-based page number. */
+  pageNumber: number;
+  /** Rows per page. */
+  pageSize: number;
+};
+
 /** Criteria for listing entity attributes. Every facet is optional and they AND together. */
 export type EntityAttributeSearchCriteria = {
   /** Only attributes whose key is one of these, at most 1000 keys. */
@@ -2320,6 +2328,11 @@ export type UnregisteredIntegrationDeviceSearchCriteria = {
  * their stored values. Explicit nulls are refused.
  */
 export type X509RenewalPolicyInput = {
+  /**
+   * Preview. Allow a renewal to change the device's key, when the current key signed for it. The old
+   * certificate is then always retired on first use, whatever retireOnFirstUse says. Defaults to false.
+   */
+  allowKeyChange?: boolean | null | undefined;
   /** Enable or disable in-place certificate renewal. New profiles default to disabled. */
   enabled?: boolean | null | undefined;
   /** Seconds after expiry during which renewal is allowed, from 0 to 604800. Defaults to zero. */
@@ -3389,6 +3402,13 @@ export type CalculatedMetricPlanQueryVariables = Exact<{
 
 export type CalculatedMetricPlanQuery = { calculatedMetricPlan: { version: number, activeSince: string | null, calculated: Array<{ key: string, unit: string | null, expression: string, dataType: string, minValue: number | null, maxValue: number | null, newInVersion: boolean, changedSinceEarlier: boolean, nameSharedWithOtherProfiles: boolean, inputs: Array<string> | null, measuredInputs: Array<string> | null, constants: Array<string> | null }>, measured: Array<{ key: string, dataType: string }> } };
 
+export type EdgeAgentsQueryVariables = Exact<{
+  criteria: EdgeAgentSearchCriteria;
+}>;
+
+
+export type EdgeAgentsQuery = { edgeAgents: { results: Array<{ deviceCount: number, gateway: { id: string, token: string, name: string | null, enabled: boolean }, status: { version: string, os: string, arch: string, reportedAt: string, overdue: boolean, backlogEvents: number, backlogBytes: number, droppedEvents: number, commandsEnabled: boolean, waitingCommands: number } | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+
 export type EntityAttributesQueryVariables = Exact<{
   criteria: EntityAttributeSearchCriteria;
 }>;
@@ -3655,6 +3675,13 @@ export type ProvisioningProfileByTokenQueryVariables = Exact<{
 
 
 export type ProvisioningProfileByTokenQuery = { provisioningProfilesByToken: Array<{ id: string, token: string, name: string | null, description: string | null, provisionKey: string, strategy: string, credentialType: string, enabled: boolean, expiresAt: string | null, maxDevices: number | null, provisionedDeviceCount: number, secretIssued: boolean, x509RenewalEnabled: boolean, x509RenewalGraceSeconds: number, x509RetireOnFirstUse: boolean, createdAt: string | null, updatedAt: string | null, deviceType: { id: string, token: string, name: string | null }, trustAnchor: { token: string, name: string | null } | null }> };
+
+export type ProvisioningProfileRenewalKeyChangeQueryVariables = Exact<{
+  tokens: Array<string> | string;
+}>;
+
+
+export type ProvisioningProfileRenewalKeyChangeQuery = { provisioningProfilesByToken: Array<{ x509RenewalKeyChange: boolean }> };
 
 export type SetProvisioningProfileRenewalMutationVariables = Exact<{
   token: string;
@@ -6327,6 +6354,38 @@ export const CalculatedMetricPlanDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<CalculatedMetricPlanQuery, CalculatedMetricPlanQueryVariables>;
+export const EdgeAgentsDocument = new TypedDocumentString(`
+    query EdgeAgents($criteria: EdgeAgentSearchCriteria!) {
+  edgeAgents(criteria: $criteria) {
+    results {
+      gateway {
+        id
+        token
+        name
+        enabled
+      }
+      deviceCount
+      status {
+        version
+        os
+        arch
+        reportedAt
+        overdue
+        backlogEvents
+        backlogBytes
+        droppedEvents
+        commandsEnabled
+        waitingCommands
+      }
+    }
+    pagination {
+      pageStart
+      pageEnd
+      totalRecords
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<EdgeAgentsQuery, EdgeAgentsQueryVariables>;
 export const EntityAttributesDocument = new TypedDocumentString(`
     query EntityAttributes($criteria: EntityAttributeSearchCriteria!) {
   entityAttributes(criteria: $criteria) {
@@ -6939,6 +6998,13 @@ export const ProvisioningProfileByTokenDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<ProvisioningProfileByTokenQuery, ProvisioningProfileByTokenQueryVariables>;
+export const ProvisioningProfileRenewalKeyChangeDocument = new TypedDocumentString(`
+    query ProvisioningProfileRenewalKeyChange($tokens: [String!]!) {
+  provisioningProfilesByToken(tokens: $tokens) {
+    x509RenewalKeyChange
+  }
+}
+    `) as unknown as TypedDocumentString<ProvisioningProfileRenewalKeyChangeQuery, ProvisioningProfileRenewalKeyChangeQueryVariables>;
 export const SetProvisioningProfileRenewalDocument = new TypedDocumentString(`
     mutation SetProvisioningProfileRenewal($token: String!, $input: X509RenewalPolicyInput!) {
   setProvisioningProfileRenewal(token: $token, input: $input) {

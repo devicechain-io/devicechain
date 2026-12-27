@@ -88,6 +88,9 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 		"device-management.device_credential_chain_links": "the path a certificate credential was created " +
 			"through, written alongside the credential. The drill's seed pins no X.509 credential (it registers " +
 			"no CA), so there is no credential to hang a link off.",
+		"device-management.edge_agents": "what an edge agent last reported about itself. The only writer is the consumer of the " +
+			"device-reports channel, which needs a device session this drill does not open; no GraphQL mutation reaches " +
+			"the table. Its tenant column is proved by the purge coverage gate and its reads by the edgeAgents query.",
 		"device-management.device_configuration_states": "the configuration state a device last REPORTED or synced. " +
 			"The only writer is device-management's consumer of the device-reports channel, which acts on " +
 			"messages published by a device under its own broker grant; no GraphQL mutation reaches the " +
@@ -202,8 +205,8 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"actuation is off by default and the seed neither executes an agent proposal nor kills one, so no " +
 			"row is expected; an absent row means \"never killed\".",
 		"device-management.device_replacements": "The sweep tenant seeds against the build under test, which refuses replaceDevice without " +
-			"a confirmation, and the probe sends none (the device-replacement row is Withheld). The upgrade drill still " +
-			"writes one against the baseline and reads it back. Remove this entry with the Withheld.",
+			"a confirmation, and the probe sends none (the device-replacement row is Withheld). The upgrade drill " +
+			"writes one only against a baseline older than v2.0, which does not refuse it. Remove this entry with the Withheld.",
 		"device-management.unit_replacements":             "Only a qualified replacement can prepare a unit transition. The baseline journal is historical and cannot establish owner acknowledgements. The purge drill covers the outbox.",
 		"device-management.control_budget_scopes":         "Bulk line reservations are dormant. Only isolated fixtures supply an interlock policy.",
 		"device-management.control_writer_admission":      "the instance-wide writer floor singleton, with an enforced NULL tenant marker. The purge drill checks that it survives.",
