@@ -70,7 +70,7 @@ func (api *Api) TestBoardReport(ctx context.Context, token string) (*BoardReport
 	if read.Refusal != "" {
 		return nil, ownerRefused(read.Refusal)
 	}
-	email, err := policy.Sender.Compose(ctx, report, read.Token, time.Now(), true)
+	email, err := policy.Sender.Compose(ctx, report, read.Token, ReportOccasion{End: time.Now(), Test: true})
 	if err != nil {
 		return nil, err
 	}

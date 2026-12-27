@@ -27,7 +27,7 @@ func (reportPeers) Revoke(context.Context, string, string) error { return nil }
 func (reportPeers) Token(_ context.Context, _, _ string, recipients []string) (boardreport.Token, error) {
 	return boardreport.Token{Token: "t", Recipients: recipients[:min(1, len(recipients))]}, nil
 }
-func (reportPeers) Compose(context.Context, *model.BoardReport, string, time.Time, bool) (model.ReportEmail, error) {
+func (reportPeers) Compose(context.Context, *model.BoardReport, string, model.ReportOccasion) (model.ReportEmail, error) {
 	return model.ReportEmail{}, nil
 }
 func (reportPeers) Mail(context.Context, *model.NotificationChannel, string, model.ReportEmail) error {
