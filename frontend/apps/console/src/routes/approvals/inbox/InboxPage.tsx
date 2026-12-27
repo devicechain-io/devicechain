@@ -22,7 +22,7 @@ import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { LoadingState } from '@/components/ui/loading-state';
 import { EmbeddedReview } from '../ReviewFrame';
 import { UntrustedText } from '../UntrustedText';
-import { itemKey, SOURCE_OF, type ApprovalKind, type WaitingItem } from './model';
+import { itemKey, parseChangeId, SOURCE_OF, type ApprovalKind, type WaitingItem } from './model';
 import { REVIEWS } from './reviews';
 import { useWaiting } from './useWaiting';
 
@@ -98,7 +98,7 @@ function Row({ item, target, open, gone, round, onToggle, onChanged }: {
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0 flex-[1_1_18rem] space-y-1 text-sm">
         <h2 id={headingId} className="wrap-anywhere text-base font-semibold">
-          {t(`kind_${target.kind}`)}: {item?.subject ?? target.id}
+          {t(`kind_${target.kind}`)}: {item?.subject ?? parseChangeId(target.id)?.profileToken ?? target.id}
         </h2>
         {item ? <Summary item={item} /> : gone && <p className="text-muted-foreground">{t('notWaiting')}</p>}
       </div>
@@ -134,7 +134,7 @@ function Summary({ item }: { item: WaitingItem }) {
       {proposer.client && !proposer.attested && <Badge variant="warning" className="ms-2">{t('unverified')}</Badge>}</p>
     <p className="text-muted-foreground">
       {item.createdAt && <>{t('since', { when: formatTime(item.createdAt) })} · </>}
-      {item.deadline ? t('expiresAt', { when: formatTime(item.deadline) }) : t('noExpiry')}
+      {item.deadline ? t(item.kind === 'protection-change' ? 'appliesAt' : 'expiresAt', { when: formatTime(item.deadline) }) : t('noExpiry')}
     </p>
   </>;
 }

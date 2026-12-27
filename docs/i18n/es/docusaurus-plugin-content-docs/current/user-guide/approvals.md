@@ -21,6 +21,8 @@ Un elemento aparece solo cuando puedes decidirlo ahora. No se muestra lo que pro
 | **Cambio masivo de un agente** | Un agente pide iniciar un cambio masivo en una lista de dispositivos. | `device:read`, `device:write`, `fleet:operate` y ser aprobador en la política de agentes |
 | **Comando a un dispositivo** | Un agente pide enviar un comando. | `command:read`, `command:write` y ser aprobador en la política de agentes |
 | **Intención de un agente** | Un agente pide publicar una [intención](../guides/intents.md) nueva, que después solo observa. | `intent:read`, `intent:write`, `device:read` y ser aprobador en la política de agentes |
+| **Cambio de automatización** | Una [revisión de cambios](../concepts/automation-change-review.md) de las reglas de un perfil necesita la aprobación de una persona. | `device:read`, `device:write` y `event:read` |
+| **Cambio de protección de publicación** | Alguien propuso relajar la protección de un perfil. | `device:read` y `device:write` |
 
 Todos requieren una membresía para el inquilino completo. Las sesiones de agentes no ven nada aquí. Las partes de la plataforma que no están instaladas se omiten.
 
