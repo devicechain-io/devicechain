@@ -7,7 +7,7 @@ sidebar_position: 7
 
 The **Ingest failures** page lists the events the platform refused or could not store, newest first. Open it when a device says it is sending and nothing appears: the page tells you whether the platform turned the events away, and why. This chapter is for the members who manage devices.
 
-It is a report, not a queue. Nothing is re-sent, and the original events are not kept in your tenant's data. Fix the cause and the device's next events are accepted.
+It is a report, not a queue. Nothing is re-sent unless an operator has switched on [failed-event replay](#replay), and the original events are not kept in your tenant's data. Fix the cause and the device's next events are accepted.
 
 Use `dcctl events failed --provenance` to see the principal kind and target device when that information was recorded. Failures recorded before or during a rolling upgrade may have no provenance. These records show `unknown`.
 
