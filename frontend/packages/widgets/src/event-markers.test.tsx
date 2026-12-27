@@ -10,6 +10,9 @@ import {
   type AlarmRow,
   type AlarmSnapshot,
   type AlarmStreamSink,
+  type ChartNote,
+  type ChartNotesPage,
+  type ChartNotesSource,
   type CommandRow,
   type CommandSnapshot,
   type CommandStreamSink,
@@ -20,7 +23,7 @@ import {
   type WidgetInstance,
 } from '@devicechain/dashboards';
 import { WidgetTimeRangeProvider } from '@devicechain/widget-sdk';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The chart engine needs a canvas; the option it is handed is what these tests read.
@@ -38,6 +41,7 @@ vi.mock('@devicechain/widget-sdk/echarts', async (importOriginal) => {
 
 import { ConnectedWidget } from './connected-widget';
 import { MAX_EVENT_MARKERS } from './event-markers-model';
+import { IncidentContext } from './incident-context';
 
 const NOW = Date.parse('2026-10-20T12:00:00Z');
 const MIN = 60_000;
@@ -135,11 +139,13 @@ const chart = (opts: Record<string, unknown> = {}, datasource: DatasourceSelecto
 const live = (spanSeconds = 3600): TimeRangeState => ({ spanSeconds, paused: false });
 const frozen = (spanSeconds = 3600): TimeRangeState => ({ spanSeconds, paused: true, pausedAt: NOW });
 
-function mount(w: WidgetInstance, hub: DashboardHub, range: TimeRangeState = live()) {
+function mount(w: WidgetInstance, hub: DashboardHub, range: TimeRangeState = live(), chartNotes?: ChartNotesSource) {
   const tree = (r: TimeRangeState) => (
-    <WidgetTimeRangeProvider range={r}>
-      <ConnectedWidget widget={w} hub={hub} />
-    </WidgetTimeRangeProvider>
+    <IncidentContext.Provider value={{ chartNotes }}>
+      <WidgetTimeRangeProvider range={r}>
+        <ConnectedWidget widget={w} hub={hub} />
+      </WidgetTimeRangeProvider>
+    </IncidentContext.Provider>
   );
   const view = render(tree(range));
   return { ...view, setRange: (r: TimeRangeState) => view.rerender(tree(r)) };
@@ -445,5 +451,79 @@ describe('alarm scope', () => {
     await vi.waitFor(() => expect(helper()).toBeDefined());
     expect(bandNames().sort()).toEqual(['engine:span', 'tyre:span', 'unknown:span']);
     expect(document.querySelector('[data-chart-events-other]')).toBeNull();
+  });
+});
+
+describe('notes', () => {
+  const note = (over: Partial<ChartNote> = {}): ChartNote => ({
+    id: 'n1', text: 'pump <b>replaced</b>', startsAt: at(15), endsAt: null, deviceToken: null, author: 'op', ...over,
+  });
+  const source = (answer: ChartNotesPage | null | Error) => ({
+    read: vi.fn<ChartNotesSource['read']>(async () => {
+      if (answer instanceof Error) throw answer;
+      return answer;
+    }),
+  });
+
+  it('are read for the chart’s device and range, drawn, and listed as the text they are', async () => {
+    const f = fakeHub();
+    const s = source({ notes: [note()], total: 1 });
+    mount(chart({ markNotes: true }), f.hub, live(), s);
+    await waitFor(() => expect(listed()).toHaveLength(1));
+    expect(s.read.mock.calls).toEqual([[{ deviceToken: 'd-1', startTime: at(60), endTime: at(0), pageSize: MAX_EVENT_MARKERS }]]);
+    expect(helper()!.markLine!.data).toMatchObject([{ name: 'note:n1', xAxis: NOW - 15 * MIN }]);
+    expect(listed()[0].textContent).toContain('Note: pump <b>replaced</b>');
+    expect(listed()[0].querySelector('b')).toBeNull();
+    expect(f.alarmSubs).not.toHaveBeenCalled();
+    expect(f.commandSubs).not.toHaveBeenCalled();
+  });
+
+  it('are not read while the option is off, without a device, or where the host has none', async () => {
+    const s = source({ notes: [note()], total: 1 });
+    const off = mount(chart({ markAlarms: true }), fakeHub({ alarms: { alarms: [], total: 0 } }).hub, live(), s);
+    await screen.findByTestId('echart');
+    off.unmount();
+    mount(chart({ markNotes: true }, { kind: 'anchor', anchor: { targetType: 'customer', targetToken: 'acme', relationship: 'assigned' } } as never), fakeHub().hub, live(), s);
+    cleanup();
+    mount(chart({ markNotes: true }), fakeHub().hub);
+    await screen.findByTestId('echart');
+    expect(s.read).not.toHaveBeenCalled();
+    expect(footer()).toBeNull();
+  });
+
+  it('say so when the server keeps none yet, or the read failed', async () => {
+    mount(chart({ markNotes: true }), fakeHub().hub, live(), source(null));
+    await waitFor(() => expect(notes()).toEqual(['Notes are not available until the server is updated']));
+    cleanup();
+    mount(chart({ markNotes: true }), fakeHub().hub, live(), source(new Error('no')));
+    await waitFor(() => expect(notes()).toEqual(['Notes could not be loaded']));
+  });
+
+  it('share the cap with the other events, and count what is past the page', async () => {
+    const f = fakeHub({ alarms: { alarms: [alarm()], total: 1 } });
+    const rows = Array.from({ length: MAX_EVENT_MARKERS }, (_v, i) => note({ id: `n${i}`, startsAt: at(29 - i / 2) }));
+    mount(chart({ markNotes: true, markAlarms: true }), f.hub, live(), source({ notes: rows, total: 40 }));
+    await waitFor(() => expect(listed()).toHaveLength(MAX_EVENT_MARKERS));
+    expect(notes()).toEqual(['11 more not shown']);
+  });
+
+  it('are read again for another range, and every minute for what others wrote, until the chart is gone', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const s = source({ notes: [note()], total: 1 });
+      const view = mount(chart({ markNotes: true }), fakeHub().hub, live(), s);
+      await waitFor(() => expect(s.read).toHaveBeenCalledTimes(1));
+      s.read.mockResolvedValue({ notes: [note(), note({ id: 'n2' })], total: 2 });
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(listed()).toHaveLength(2);
+      view.setRange(live(7200));
+      await waitFor(() => expect(s.read.mock.lastCall![0].startTime).toBe(at(120)));
+      const calls = s.read.mock.calls.length;
+      view.unmount();
+      await act(() => vi.advanceTimersByTimeAsync(180_000));
+      expect(s.read).toHaveBeenCalledTimes(calls);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

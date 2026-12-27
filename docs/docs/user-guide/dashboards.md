@@ -321,7 +321,7 @@ public link cannot show a map.
 
 With dashboard edit access, set the time-series **Chart style** to **Bar** or **Area** to plot stored buckets for one device grouped by measurement. **Compare with** overlays the same bucket statistic from **Previous period**, **24 hours earlier** or **168 hours earlier**. Chart history requires `event:read`. Buckets and CSV use whole-minute boundaries. The earlier values keep their original timestamps in the tooltip and CSV. The chart marks gaps and partial buckets. Overlapping windows or a shift that is not a whole number of buckets show only the current period.
 
-These modes support threshold bands and CSV. They omit alarm and command markers, the time brush, exact readings and PNG export. To issue a public link, publish a board with time-series charts set to Line, no comparison, grouped by measurement, using Average and Automatic bucket resolution.
+These modes support threshold bands and CSV. They omit alarm, command and note markers, the time brush, exact readings and PNG export. To issue a public link, publish a board with time-series charts set to Line, no comparison, grouped by measurement, using Average and Automatic bucket resolution.
 
 Latest-value cards, gauges and stat cards can show the active threshold band label. When the editor reports a clipped label, give the widget more room or shorten its text. If you close widget settings with an invalid number, the editor reports that it kept the previous value.
 
@@ -490,6 +490,12 @@ The settings depend on the widget. Common ones:
   not drawn; it is listed under the chart as **Other alarms on this device**. *Every alarm on the
   device* draws them all, as charts saved before this option existed do. On a replayed recording the markers come from the recording if it holds alarms or
   commands, and the chart says "not in this recording" for a channel it does not.
+- **Mark notes** (timeseries chart): off by default. Draws the [notes](../concepts/dashboards.md#chart-notes)
+  people pinned to this dashboard or to the chart's device: a dashed line at a moment, or a faint
+  band between two dashed lines for a time range. The full text, the time and the author are in
+  **Events in this range** under the chart, and notes share its limit of 30 drawn events. The chart
+  looks for new notes every minute. Notes show when the board is viewed in the console or in
+  `/dash`, not while it is edited, and never on a public link.
 - **Statistic** (stat card): which figure of the span to show: average (the default), minimum,
   maximum, sum, number of readings, or the latest reading. The card prints the statistic and the
   span it covers under the figure, for example "Maximum · 1h". The same **Time span** setting
@@ -520,7 +526,7 @@ The settings depend on the widget. Common ones:
   point per bucket, and the chart labels it (for example "avg per 6m"); readings that arrive live
   after it are drawn as they came. Threshold lines are reference values drawn on the chart: a
   plotted history point is a bucket average, not a single reading, and the chart says so beside the
-  lines. Alarm and command markers are not drawn in this mode.
+  lines. Alarm, command and note markers are not drawn in this mode.
 - **Most lines** (timeseries chart, one line per device): the most devices drawn, 5 by default and
   at most 12; the chart's colors repeat after five. Each line costs one stored-history read, and
   the platform reads one device at a time, so keep it small. A group larger than the limit shows
