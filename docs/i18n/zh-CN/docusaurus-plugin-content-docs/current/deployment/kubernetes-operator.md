@@ -368,11 +368,11 @@ Instance `v1beta1` 自 v2.0 起弃用，并在整个 v2.x 系列中继续提供�
 
 ### 跨实例用量（预览）{#provider-usage}
 
-提供方可以采集每个已注册实例的已封存每日用量，并按实例、租户和月份汇总。每个实例的所有者需要[发布用量数据](./running-as-a-service.md#publishing-usage)，并授权提供方的 Kubernetes 身份读取。之后，集群观察程序每十分钟使用读取清单时的同一 kubeconfig 读取数据，并保存在提供方的数据库中；即使实例已不再保留这些数据，提供方仍会保留。
+提供方可以采集每个已注册实例的已封存每日用量，并按实例、租户和月份汇总。每个实例的所有者需要[发布用量数据](./running-as-a-service.md#publishing-usage)，并授权提供方的 Kubernetes 身份读取。之后，集群观察者每十分钟使用读取清单时的同一 kubeconfig 读取数据，并保存在提供方的数据库中；即使实例已不再保留这些数据，提供方仍会保留。
 
 该 kubeconfig 中的端点必须始终指向同一个集群。请勿在此使用指向多个集群的负载均衡器或 DNS 名称。端点切换到另一个集群时，提供方能够发现；但如果端点将每个请求发送到不同的集群，提供方无法发现，可能会把同名实例的用量保存到错误的集群下。
 
-读取用量需要项目授权 `usage:read`。新安装的提供方会将其授予首位管理员。对于现有提供方，请使用 [`dcctl fleet-manager provider grant`](../reference/dcctl.md#dcctl-fleet-manager-provider-grant) 授予。
+读取用量需要项目授权 `usage:read`。新安装的提供方会将其授予首位管理员。升级不会向任何人授予该权限，提供方现有的管理员也不例外。要授予该权限，请先运行 `dcctl fleet-manager provider resolve --subject <account>`，输出该账户的当前化身（incarnation）。然后运行 [`dcctl fleet-manager provider grant`](../reference/dcctl.md#dcctl-fleet-manager-provider-grant)，并指定 `--permission usage:read`、签发者、该账户和该化身。对于外部身份提供商的用户，请省略 `--incarnation`。这两个命令还需要参考文档中列出的计划、请求和托管（escrow）标志。
 
 在[提供方控制台](./fleet-manager.md#provider-console)中打开您的项目，然后选择**查看用量**。页面显示当月总数、每日图表和实例表格。选择某个实例可查看其租户，选择某个租户可查看其每日用量和更正记录。图表中，缺失的日期以斜线填充，部分实例尚未封存的日期颜色较浅。您可以使用两个按钮将当月数据下载为 CSV。
 

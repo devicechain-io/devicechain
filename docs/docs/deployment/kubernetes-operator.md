@@ -486,7 +486,7 @@ The provider can collect the sealed daily usage of every enrolled instance and a
 
 The endpoint in that kubeconfig must always reach the same cluster. Do not put a load balancer or a DNS name in front of several clusters there. The provider notices when the endpoint moves to another cluster, but it cannot notice an endpoint that sends each request to a different one, and could then store the usage of a same-named instance on the wrong cluster.
 
-Reading usage needs the `usage:read` project grant. A new provider gives it to its first administrator. On an existing provider, grant it with [`dcctl fleet-manager provider grant`](../reference/dcctl.md#dcctl-fleet-manager-provider-grant).
+Reading usage needs the `usage:read` project grant. A new provider gives it to its first administrator. An upgrade gives it to nobody, not even to the administrators a provider already has. To grant it, run `dcctl fleet-manager provider resolve --subject <account>` to print the account's current incarnation. Then run [`dcctl fleet-manager provider grant`](../reference/dcctl.md#dcctl-fleet-manager-provider-grant) with `--permission usage:read`, the issuer, the account and that incarnation. For a user of an external identity provider, leave out `--incarnation`. Both commands also take the plan, request and escrow flags listed in the reference.
 
 In the [provider console](./fleet-manager.md#provider-console), open your project and choose **View usage**. The page shows the month's totals, a chart by day and a table of instances. Select an instance to see its tenants, and a tenant to see its days and corrections. A missing day is hatched in the chart, and a day that some instances have not sealed yet is drawn lighter. Two buttons download the month as CSV.
 
