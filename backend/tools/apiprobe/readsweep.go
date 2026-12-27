@@ -706,6 +706,9 @@ var sweepExemptions = map[string]string{
 		"whose published pointer was never set; every dashboard seeded by a release that predates " +
 		"the pointer is exactly that, so the refusal is the platform working. dashboardVersion " +
 		"reaches the same stored snapshots",
+	"notification-management.boardReport": "takes a report's token, and the seeded tenant has none: " +
+		"board reports are off unless the deployment lists the tenant in DC_BOARD_REPORT_TENANTS. " +
+		"boardReports reaches the same rows and is swept",
 	"device-management.geoFenceSetManifest": "takes a fence-set VERSION, for the reason " +
 		"geoFenceSetSnapshot is exempt; currentGeoFenceSetManifest covers the same path",
 
@@ -740,6 +743,8 @@ var sweepExemptions = map[string]string{
 		"administrator's included; the claim heads it reads are read back through the control claims they summarise",
 	"user-management.tenantAgentActuationStates": "requires a service token with the system-tier tenant:read; " +
 		"the owner query is exercised over service claims in user-management's GraphQL tests",
+	"user-management.tenantAdmissions": "requires a service token with the system-tier tenant:read, as " +
+		"tenantTokens does; the query is exercised over service claims in user-management's GraphQL tests",
 	"user-management.tenantTokens": "requires the system-tier tenant:read, for the reason tenantGovernance " +
 		"is exempt: a tenant user, even one with every tenant authority, cannot list tenants",
 	"user-management.agentActuationDecision": "answers only an AI agent's token, one that carries a " +
