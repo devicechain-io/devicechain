@@ -31,6 +31,7 @@ import {
 } from '@devicechain/client';
 import {
   createDeviceResolver,
+  createChartNotes,
   createEntityLister,
   liveDashboardInventory,
   boardSpanFromSearch,
@@ -1154,7 +1155,8 @@ export function View({
   onToggleTheme?: () => void;
 }) {
   const { t } = useTranslation();
-  const { definition, manifest, registry } = loaded;
+  const { definition, manifest, registry, token } = loaded;
+  const chartNotes = useMemo(() => (token ? createChartNotes(token) : undefined), [token]);
 
   // base = definition defaults merged with the pasted manifest override; the cascade
   // (useViewerBindings) resolves scoped slots from their parent + the selection overlay
@@ -1259,7 +1261,7 @@ export function View({
           <Suspense fallback={<p role="status">{t('load:loading')}</p>}>
             <BroadcastView
               show={definition.broadcast}
-              renderer={{ definition, hub, registry, bindings, timeRange, stateNavigation, density: density ?? undefined, palette: palette ?? undefined }}
+              renderer={{ definition, hub, registry, bindings, timeRange, chartNotes, stateNavigation, density: density ?? undefined, palette: palette ?? undefined }}
               chrome={kioskChrome}
               initiallyPaused={paused || Boolean(absolute)}
               onCutChange={onCutChange}
@@ -1404,6 +1406,7 @@ export function View({
                   timeRange={timeRange}
                   setAbsoluteTimeRange={timeRangeControls.setAbsolute}
                   readEventPage={readDeviceEventPage}
+                  chartNotes={chartNotes}
                 />
               </evidence.Provider>
             )}

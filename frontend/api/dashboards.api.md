@@ -712,6 +712,60 @@ export type ChannelBindingPolicy<C extends WidgetChannel, S extends WidgetOption
 export type ChannelSnapshot<C extends WidgetChannel> = C extends 'measurement' ? MeasurementStreamState : C extends 'alarm' ? AlarmStreamState : C extends 'control' ? CommandStreamState : C extends 'location' ? LocationStreamState : C extends 'aggregate' ? AggregateStreamState : null;
 ```
 
+## `.:ChartNote`
+
+```ts
+export interface ChartNote {
+    id: string;
+    text: string;
+    startsAt: string;
+    endsAt: string | null;
+    deviceToken: string | null;
+    author: string | null;
+    canEdit: boolean;
+    canDelete: boolean;
+}
+```
+
+## `.:ChartNoteChange`
+
+```ts
+export type ChartNoteChange = Partial<Pick<ChartNote, 'text' | 'startsAt' | 'endsAt'>>;
+```
+
+## `.:ChartNotesPage`
+
+```ts
+export interface ChartNotesPage {
+    notes: readonly ChartNote[];
+    total: number;
+    canCreate: boolean;
+}
+```
+
+## `.:ChartNotesQuery`
+
+```ts
+export interface ChartNotesQuery {
+    deviceToken: string;
+    startTime: string;
+    endTime: string;
+    pageSize: number;
+}
+```
+
+## `.:ChartNotesSource`
+
+```ts
+export interface ChartNotesSource {
+    read: (query: ChartNotesQuery) => Promise<ChartNotesPage | null>;
+    create: (note: NewChartNote) => Promise<void>;
+    update: (id: string, change: ChartNoteChange) => Promise<void>;
+    remove: (id: string) => Promise<void>;
+    subscribe: (changed: () => void) => () => void;
+}
+```
+
 ## `.:ClipboardOrigin`
 
 ```ts
@@ -2147,6 +2201,17 @@ export interface MemberSink {
 
 ```ts
 export type NamespacedWidgetId = `${string}/${string}`;
+```
+
+## `.:NewChartNote`
+
+```ts
+export interface NewChartNote {
+    text: string;
+    startsAt: string;
+    endsAt?: string;
+    deviceToken?: string;
+}
 ```
 
 ## `.:NotInRecordingError`
@@ -3721,6 +3786,12 @@ export declare function createBroadcastDirector(show: BroadcastShow, clock: () =
     start: () => BroadcastState;
     reduce: (previous: BroadcastState, event: BroadcastEvent) => BroadcastState;
 };
+```
+
+## `.:createChartNotes`
+
+```ts
+export declare function createChartNotes(dashboardToken: string): ChartNotesSource;
 ```
 
 ## `.:createDeviceResolver`

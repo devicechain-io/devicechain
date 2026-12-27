@@ -34,15 +34,15 @@ func TestEveryUpdateTakesADedicatedUpdateRequest(t *testing.T) {
 	putest.AssertEveryUpdateTakesADedicatedRequest(t, putest.UpdateSurface[*Api]{
 		Families: partialUpdateFamilies(),
 
-		// No exemptions and nothing outside the rule. dashboard-management serves ONE
-		// update mutation and it is converted, so both maps are deliberately absent
+		// No exemptions and nothing outside the rule. dashboard-management serves two
+		// update mutations and both are converted, so both maps are deliberately absent
 		// rather than empty-for-symmetry: an entry in either is a residual a reader is
 		// asked to count, and there is none to count here.
 
 		// The anti-vacuity floor. Reflection over a renamed or embedded receiver could
-		// find nothing at all, and a loop over nothing reports success. One is the whole
-		// surface: UpdateDashboard. Publish and rollback are not Update* methods, and
+		// find nothing at all, and a loop over nothing reports success. Two are the whole
+		// surface: UpdateDashboard and UpdateDashboardNote. Publish and rollback are not Update* methods, and
 		// neither takes an input object to convert.
-		MinUpdateMethods: 1,
+		MinUpdateMethods: 2,
 	})
 }
