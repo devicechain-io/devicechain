@@ -85,14 +85,14 @@ func TestComposeAttachesThePDFOrSaysWhyNot(t *testing.T) {
 	require.NotContains(t, got.Text+got.HTML, "No PDF")
 
 	foreign := aReport(t)
-	foreign.Rows[0].Device = "水泵"
+	foreign.Rows[0].Device = "펌프"
 	got, err = Compose(foreign, letter)
 	require.NoError(t, err)
 	require.Empty(t, got.PDF)
 	require.Empty(t, got.PDFName)
 	for _, form := range []string{got.Text, got.HTML} {
-		require.Contains(t, form, "水泵")
-		require.Contains(t, form, "characters its font cannot draw")
+		require.Contains(t, form, "펌프")
+		require.Contains(t, form, "characters its fonts cannot draw")
 	}
 
 	got, err = Compose(&Content{Title: "Plant", Window: aWindow(t)}, letter)
