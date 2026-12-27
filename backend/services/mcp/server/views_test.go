@@ -139,7 +139,7 @@ func TestViewSourcesHoldNoOriginSinkOrDecidingTool(t *testing.T) {
 }
 
 // laterProposalTools are names the review card knows and this server may not serve yet.
-var laterProposalTools = []string{"propose_bulk_change", "propose_intent"}
+var laterProposalTools = []string{"propose_intent"}
 
 // The policy in a document admits its own script and style only. Changing either after the
 // hashes were made must break it, which is what proves the hashes are of the served text.
