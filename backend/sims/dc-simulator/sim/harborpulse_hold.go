@@ -22,6 +22,7 @@ const (
 	placeRigHold     = `mutation($r:ControlHoldPlaceRequest!){placeControlHold(request:$r){token}}`
 	createHeldBulk   = `mutation($r:BulkChangeCreateRequest!){createBulkChange(request:$r){dispatch contractDigest}}`
 	startHeldBulk    = `mutation($t:String!,$d:String!){startBulkChange(token:$t,contractDigest:$d){dispatch}}`
+	readHoldBatch    = `query($c:CommandSearchCriteria!){commands(criteria:$c){results{status}}}`
 	readHeldBulk     = `query($t:String!){bulkChange(token:$t){dispatch contractDigest progress{posted}}}`
 )
 
@@ -81,7 +82,43 @@ func setupHarborpulseHolds(ctx context.Context, rt *Runtime, night *ScenarioShad
 	}
 	night.Heads[HarborpulseIntentLamp] = head
 	night.Hold = hold
-	return nil
+	return awaitHoldBatchHeld(ctx, rt, 2*time.Minute, time.Second)
+}
+
+// awaitHoldBatchHeld keeps the lamp from polling until the delivery sweep has moved its pre-hold
+// command from QUEUED to HELD, where a pull device's command stays until it is pulled. A batch gets
+// no dispatch nudge, so that move comes up to one sweep interval (30s) after the enqueue. A verdict
+// belongs to the status it was read for: a pull between the move and the verdict worker's next tick
+// (1s) is recorded VERDICT_EXPIRED although the hold stands. The first poll is one emit interval (5s)
+// after this returns, which leaves the worker several ticks.
+func awaitHoldBatchHeld(ctx context.Context, rt *Runtime, limit, poll time.Duration) error {
+	deadline, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	criteria := map[string]any{"pageNumber": 1, "pageSize": 2, "batchToken": HarborpulseHoldBatch}
+	for status := "unread"; ; {
+		var got struct {
+			Commands struct{ Results []struct{ Status string } }
+		}
+		if err := rt.Session.Query(deadline, rt.Endpoints.CommandMgmtGraphQL, readHoldBatch, map[string]any{"c": criteria}, &got); err != nil && deadline.Err() == nil {
+			return fmt.Errorf("read the pre-hold command: %w", err)
+		}
+		if n := len(got.Commands.Results); deadline.Err() != nil {
+			return fmt.Errorf("the pre-hold command is still %s after %s, want HELD: %w", status, limit, deadline.Err())
+		} else if n != 1 {
+			return fmt.Errorf("the pre-hold batch has %d commands, want 1", n)
+		}
+		switch status = got.Commands.Results[0].Status; status {
+		case "HELD":
+			return nil
+		case "QUEUED":
+		default:
+			return fmt.Errorf("the pre-hold command is %s before its lamp polled, want HELD", status)
+		}
+		select {
+		case <-deadline.Done(): // reported after the next read
+		case <-time.After(poll):
+		}
+	}
 }
 
 func postHarborpulseHoldBulk(ctx context.Context, rt *Runtime) error {

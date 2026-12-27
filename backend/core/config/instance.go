@@ -822,10 +822,9 @@ type InfrastructureConfiguration struct {
 
 // UpdateManagementConfiguration is FIXED instance configuration, adopted by rolling pods.
 type UpdateManagementConfiguration struct {
-	// RolloutSafety enables cohort plans and failure-rate policies. Default OFF.
-	// Keep it off during the version upgrade: old drivers dispatch across cohorts,
-	// ignore rate halts, and cannot serve the new pause reasons. After ALL
-	// update-management replicas are upgraded, enable it in a separate config roll.
+	// RolloutSafety has no effect. It gated cohort plans and failure-rate policies while pods that
+	// did not know them could still run; every release from v2.0 on runs them. The key stays
+	// accepted, because the document is decoded strictly and installed instances may carry it.
 	RolloutSafety bool
 }
 

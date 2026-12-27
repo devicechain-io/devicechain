@@ -3,6 +3,7 @@ module github.com/devicechain-io/dc-edge-agent
 go 1.27.0
 
 require (
+	devicechain.io/examples/ota-device v0.0.0
 	github.com/devicechain-io/dc-microservice v0.0.1
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/google/uuid v1.6.0
@@ -63,3 +64,5 @@ require (
 )
 
 replace github.com/devicechain-io/dc-microservice => ../../core
+
+replace devicechain.io/examples/ota-device => ../../../examples/ota-device

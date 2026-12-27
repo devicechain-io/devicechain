@@ -29,6 +29,9 @@ func TestHarborpulseShadowDocuments(t *testing.T) {
 			"token": HarborpulseHoldBatch, "name": HarborpulseSetDimKey, "payload": `{"level_pct":35}`,
 			"deviceTokens": []string{HarborpulseHoldPullLamp}, "allowPartial": false, "expiresAt": "2027-01-01T00:00:00Z",
 		}}},
+		{"pre-hold command", "command-delivery", readHoldBatch, map[string]any{"c": map[string]any{
+			"pageNumber": 1, "pageSize": 2, "batchToken": HarborpulseHoldBatch,
+		}}},
 		{"place hold", "device-management", placeRigHold, map[string]any{"r": map[string]any{
 			"scope": map[string]any{"kind": "DEVICE", "token": HarborpulseIntentLamp}, "points": []any{map[string]any{"kind": "ALL"}},
 			"reason": "rehearsal", "expiresAt": "2027-01-01T00:00:00Z",

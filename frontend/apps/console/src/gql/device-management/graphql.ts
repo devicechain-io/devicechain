@@ -9,7 +9,9 @@ export type AgentProposalKind =
   /** (Preview: may change in a minor release.) Acknowledge alarms. */
   | 'ALARM_ACK'
   /** (Preview: may change in a minor release.) Clear alarms. */
-  | 'ALARM_CLEAR';
+  | 'ALARM_CLEAR'
+  /** (Preview: may change in a minor release.) Create and start one bulk change. */
+  | 'BULK_CHANGE';
 
 /** (Preview: may change in a minor release.) Filters for listing agent proposals. */
 export type AgentProposalSearchCriteria = {
@@ -1599,6 +1601,14 @@ export type EsimInventorySource =
   /** Inventory seeded by an operator. */
   | 'OPERATOR_SEED';
 
+/** Paging for the edge agents list. */
+export type EdgeAgentSearchCriteria = {
+  /** 1-based page number. */
+  pageNumber: number;
+  /** Rows per page. */
+  pageSize: number;
+};
+
 /** Criteria for listing entity attributes. Every facet is optional and they AND together. */
 export type EntityAttributeSearchCriteria = {
   /** Only attributes whose key is one of these, at most 1000 keys. */
@@ -2353,6 +2363,17 @@ export type ApproveAgentProposalMutationVariables = Exact<{
 
 export type ApproveAgentProposalMutation = { approveAgentProposal: { token: string, state: AgentProposalState, reasons: Array<string> } };
 
+export type ApproveShownAgentProposalMutationVariables = Exact<{
+  token: string;
+  digest: string;
+  approvalsSeen?: number | null | undefined;
+  requiredSeen?: number | null | undefined;
+  valuesSeen?: string | null | undefined;
+}>;
+
+
+export type ApproveShownAgentProposalMutation = { approveAgentProposal: { token: string, state: AgentProposalState, reasons: Array<string> } };
+
 export type RejectAgentProposalMutationVariables = Exact<{
   token: string;
   note?: string | null | undefined;
@@ -2731,6 +2752,13 @@ export type GroupMembersQueryVariables = Exact<{
 
 
 export type GroupMembersQuery = { entityGroupsByToken: Array<{ token: string, members: { results: Array<{ id: string, token: string }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } }> };
+
+export type BulkChangeProposalQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type BulkChangeProposalQuery = { agentProposal: { resultRef: string | null, bulkChange: { name: string, kind: string, change: string, contractDigest: string, maxPostsPerSecond: number | null, failureThreshold: number | null, ambiguityThreshold: number | null, settleDeadlineSeconds: number, currentValues: { digest: string, changed: boolean, values: Array<{ value: string | null, valueType: string | null, deviceCount: number }> } | null } | null } };
 
 export type DeviceCredentialsQueryVariables = Exact<{
   criteria: DeviceCredentialSearchCriteria;
@@ -3374,6 +3402,13 @@ export type CalculatedMetricPlanQueryVariables = Exact<{
 
 export type CalculatedMetricPlanQuery = { calculatedMetricPlan: { version: number, activeSince: string | null, calculated: Array<{ key: string, unit: string | null, expression: string, dataType: string, minValue: number | null, maxValue: number | null, newInVersion: boolean, changedSinceEarlier: boolean, nameSharedWithOtherProfiles: boolean, inputs: Array<string> | null, measuredInputs: Array<string> | null, constants: Array<string> | null }>, measured: Array<{ key: string, dataType: string }> } };
 
+export type EdgeAgentsQueryVariables = Exact<{
+  criteria: EdgeAgentSearchCriteria;
+}>;
+
+
+export type EdgeAgentsQuery = { edgeAgents: { results: Array<{ deviceCount: number, gateway: { id: string, token: string, name: string | null, enabled: boolean }, status: { version: string, os: string, arch: string, reportedAt: string, overdue: boolean, backlogEvents: number, backlogBytes: number, droppedEvents: number, commandsEnabled: boolean, waitingCommands: number } | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+
 export type EntityAttributesQueryVariables = Exact<{
   criteria: EntityAttributeSearchCriteria;
 }>;
@@ -3928,6 +3963,21 @@ export const ApproveAgentProposalDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<ApproveAgentProposalMutation, ApproveAgentProposalMutationVariables>;
+export const ApproveShownAgentProposalDocument = new TypedDocumentString(`
+    mutation ApproveShownAgentProposal($token: String!, $digest: String!, $approvalsSeen: Int, $requiredSeen: Int, $valuesSeen: String) {
+  approveAgentProposal(
+    token: $token
+    digest: $digest
+    approvalsSeen: $approvalsSeen
+    requiredSeen: $requiredSeen
+    valuesSeen: $valuesSeen
+  ) {
+    token
+    state
+    reasons
+  }
+}
+    `) as unknown as TypedDocumentString<ApproveShownAgentProposalMutation, ApproveShownAgentProposalMutationVariables>;
 export const RejectAgentProposalDocument = new TypedDocumentString(`
     mutation RejectAgentProposal($token: String!, $note: String) {
   rejectAgentProposal(token: $token, note: $note) {
@@ -4946,6 +4996,32 @@ export const GroupMembersDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<GroupMembersQuery, GroupMembersQueryVariables>;
+export const BulkChangeProposalDocument = new TypedDocumentString(`
+    query BulkChangeProposal($token: String!) {
+  agentProposal(token: $token) {
+    resultRef
+    bulkChange {
+      name
+      kind
+      change
+      contractDigest
+      maxPostsPerSecond
+      failureThreshold
+      ambiguityThreshold
+      settleDeadlineSeconds
+      currentValues {
+        digest
+        changed
+        values {
+          value
+          valueType
+          deviceCount
+        }
+      }
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<BulkChangeProposalQuery, BulkChangeProposalQueryVariables>;
 export const DeviceCredentialsDocument = new TypedDocumentString(`
     query DeviceCredentials($criteria: DeviceCredentialSearchCriteria!) {
   deviceCredentials(criteria: $criteria) {
@@ -6278,6 +6354,38 @@ export const CalculatedMetricPlanDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<CalculatedMetricPlanQuery, CalculatedMetricPlanQueryVariables>;
+export const EdgeAgentsDocument = new TypedDocumentString(`
+    query EdgeAgents($criteria: EdgeAgentSearchCriteria!) {
+  edgeAgents(criteria: $criteria) {
+    results {
+      gateway {
+        id
+        token
+        name
+        enabled
+      }
+      deviceCount
+      status {
+        version
+        os
+        arch
+        reportedAt
+        overdue
+        backlogEvents
+        backlogBytes
+        droppedEvents
+        commandsEnabled
+        waitingCommands
+      }
+    }
+    pagination {
+      pageStart
+      pageEnd
+      totalRecords
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<EdgeAgentsQuery, EdgeAgentsQueryVariables>;
 export const EntityAttributesDocument = new TypedDocumentString(`
     query EntityAttributes($criteria: EntityAttributeSearchCriteria!) {
   entityAttributes(criteria: $criteria) {

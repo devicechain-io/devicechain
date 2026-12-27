@@ -102,7 +102,8 @@ hack/                         license headers, dev scripts, and the VALIDATION R
                               the kubernetes provider pin moves — needs kind, no DeviceChain images),
                               `ota-rig.sh` (the reference device in examples/ota-device takes a
                               signed update from a dcctl-built instance on its own kind cluster, seven
-                              planted defects N1-N7, then a maxInFlight=1 rollout; run it on every
+                              planted defects N1-N7, a maxInFlight=1 rollout, then the failure matrix M1-M8,
+                              whose last case is a rollout inside a maintenance window; run it on every
                               release candidate)
                               and `x509-rig.sh` (certificate devices, pinned and registered on first
                               connect, connect through the DeviceChain broker image of a default

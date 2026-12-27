@@ -488,9 +488,12 @@ func TestALostFloorPageCostsNoOtherPage(t *testing.T) {
 func checkVerdictTail(t *testing.T, stalled int, healthy Command, replicas ...*Api) {
 	t.Helper()
 	scans := make([]dispatchScan, len(replicas))
-	// Keep the first claim through the nested pass.
+	// Every pass here ends on the cancel below, never on its budget. The budget only has
+	// to be out of reach: a turn gets a quarter of it, and a turn that a stalled store
+	// uses up moves on without a read, so its tenant would be missing from seen.
+	// It also keeps the first claim through the nested pass.
 	for _, api := range replicas {
-		api.dispatchBudget = 3 * time.Second
+		api.dispatchBudget = 4 * time.Minute
 	}
 	seen := make(map[string]bool)
 	var held string
