@@ -8,10 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
-	"time"
-
-	"github.com/devicechain-io/dc-microservice/core"
 
 	"github.com/devicechain-io/dc-command-delivery/model"
 )
@@ -29,10 +25,7 @@ import (
 type PullChannels struct {
 	client queryClient
 	url    string
-	now    func() time.Time
-
-	mu    sync.Mutex
-	known map[pullKey]pullAnswer
+	deviceAnswers[bool]
 }
 
 // queryClient is the slice of svcclient.Client the resolver needs, so a test needs no HTTP.
@@ -40,26 +33,9 @@ type queryClient interface {
 	Query(ctx context.Context, baseURL, tenant, query string, variables map[string]any, out any) error
 }
 
-type pullKey struct{ tenant, device string }
-
-type pullAnswer struct {
-	pull    bool
-	expires time.Time
-}
-
-const (
-	pullTTL = 15 * time.Second
-	// pullCacheMax bounds the cache. When it is reached it is dropped whole, which costs one
-	// burst of questions and needs no eviction order.
-	pullCacheMax = 20000
-	// pullChunk bounds how many devices one question names; device-management refuses more
-	// than 2000.
-	pullChunk = 500
-)
-
 // NewPullChannels binds a resolver to a service client and device-management's GraphQL URL.
 func NewPullChannels(client queryClient, graphqlURL string) *PullChannels {
-	return &PullChannels{client: client, url: graphqlURL, now: time.Now, known: make(map[pullKey]pullAnswer)}
+	return &PullChannels{client: client, url: graphqlURL, deviceAnswers: newDeviceAnswers[bool]()}
 }
 
 const commandPullDevices = `query($deviceTokens: [String!]!) {
@@ -79,12 +55,17 @@ var ErrPullChannelsUnsupported = errors.New("verify: device-management does not 
 // classifyPullQueryError turns a refusal of the unknown field into ErrPullChannelsUnsupported and
 // leaves every other failure as it was.
 func classifyPullQueryError(err error) error {
-	msg := err.Error()
-	if strings.Contains(msg, "commandPullDevices") &&
-		(strings.Contains(msg, "Cannot query field") || strings.Contains(msg, "unknown field")) {
+	if unknownField(err, "commandPullDevices") {
 		return fmt.Errorf("%w: %w", ErrPullChannelsUnsupported, err)
 	}
 	return err
+}
+
+// unknownField reports whether err is an older server's refusal of a field it does not serve.
+func unknownField(err error, field string) bool {
+	msg := err.Error()
+	return strings.Contains(msg, field) &&
+		(strings.Contains(msg, "Cannot query field") || strings.Contains(msg, "unknown field"))
 }
 
 var _ model.PullChannelResolver = (*PullChannels)(nil)
@@ -95,54 +76,25 @@ var _ model.PullChannelResolver = (*PullChannels)(nil)
 // the healthy answer for almost every tenant, so a response that lost the field would decode to
 // the same thing and read as unanimous permission to publish.
 func (p *PullChannels) PullDevices(ctx context.Context, deviceTokens []string) (map[string]bool, error) {
-	tenant, ok := core.TenantFromContext(ctx)
-	if !ok {
-		return nil, fmt.Errorf("verify: no tenant in context")
-	}
-	out := make(map[string]bool, len(deviceTokens))
-	var ask []string
-	now := p.now()
-	p.mu.Lock()
-	for _, d := range deviceTokens {
-		if a, hit := p.known[pullKey{tenant, d}]; hit && now.Before(a.expires) {
-			out[d] = a.pull
-			continue
-		}
-		ask = append(ask, d)
-	}
-	p.mu.Unlock()
-
-	for start := 0; start < len(ask); start += pullChunk {
-		chunk := ask[start:min(start+pullChunk, len(ask))]
+	out, err := p.lookup(ctx, deviceTokens, func(ctx context.Context, tenant string, chunk []string) (map[string]bool, error) {
 		var resp struct {
 			CommandPullDevices *[]string `json:"commandPullDevices"`
 		}
 		if err := p.client.Query(ctx, p.url, tenant, commandPullDevices,
 			map[string]any{"deviceTokens": chunk}, &resp); err != nil {
-			return out, classifyPullQueryError(err)
+			return nil, classifyPullQueryError(err)
 		}
 		if resp.CommandPullDevices == nil {
-			return out, fmt.Errorf("verify: device-management returned no command channels")
+			return nil, fmt.Errorf("verify: device-management returned no command channels")
 		}
-		asked := make(map[string]bool, len(chunk))
+		told := make(map[string]bool, len(*resp.CommandPullDevices))
 		for _, d := range *resp.CommandPullDevices {
-			asked[d] = true
+			told[d] = true
 		}
-		p.mu.Lock()
-		if len(p.known)+len(chunk) > pullCacheMax {
-			p.known = make(map[pullKey]pullAnswer)
-		}
-		for _, d := range chunk {
-			p.known[pullKey{tenant, d}] = pullAnswer{pull: asked[d], expires: now.Add(pullTTL)}
-			out[d] = asked[d]
-		}
-		p.mu.Unlock()
-	}
-	// Preserve the successful-call contract: only pull devices need to be named.
-	for d, pull := range out {
-		if !pull {
-			delete(out, d)
-		}
+		return told, nil
+	})
+	if err != nil {
+		return out, err
 	}
 	// Successful calls preserve the contract that only pull devices are named.
 	for d, pull := range out {
