@@ -6,6 +6,7 @@ package model
 import (
 	"time"
 
+	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
@@ -13,7 +14,7 @@ import (
 // the dashboard, not to its definition: publishing, rolling back and re-serving a version leave
 // every note as it is.
 //
-// DeviceToken and DeviceID are both set or both nil, and nothing sets them yet: the id pins the device the author meant, so a
+// DeviceToken and DeviceID are both set or both nil. The id pins the device the author meant, so a
 // device created later under a reused token does not inherit the note.
 type DashboardNote struct {
 	rdb.TenantScoped
@@ -43,16 +44,28 @@ func (DashboardNote) ScopedBy() rdb.ScopeRule { return rdb.AnchorTable(shareSet(
 // DashboardNoteCreateRequest is the data required to create a note. Times are RFC 3339.
 type DashboardNoteCreateRequest struct {
 	DashboardToken string
+	DeviceToken    *string
 	StartsAt       string
 	EndsAt         *string
 	Text           string
 }
 
-// DashboardNoteSearchCriteria selects a dashboard's notes. A nil From or To leaves that side open.
+// DashboardNoteUpdateRequest is a partial update: an omitted field is kept. Only endsAt can be
+// cleared, which turns a range into a moment. The dashboard and the device cannot change.
+type DashboardNoteUpdateRequest struct {
+	StartsAt dcgraphql.OptionalString
+	EndsAt   dcgraphql.OptionalString
+	Text     dcgraphql.OptionalString
+}
+
+// DashboardNoteSearchCriteria selects a dashboard's notes. A nil From or To leaves that side open. With a
+// DeviceToken the result is what that device's chart shows: the notes about the whole dashboard
+// and those about the device.
 type DashboardNoteSearchCriteria struct {
 	rdb.Pagination
 	DashboardToken string
 	From, To       *string
+	DeviceToken    *string
 }
 
 // DashboardNoteSearchResults is a page of notes plus its pagination info.

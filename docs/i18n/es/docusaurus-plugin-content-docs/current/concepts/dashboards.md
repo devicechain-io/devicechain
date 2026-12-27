@@ -121,13 +121,14 @@ Abrir un panel requiere `dashboard:read`, que posee todo miembro habilitado de u
 
 ### Notas en los gráficos {#chart-notes}
 
-Una **nota** es un texto breve que una persona fija en un momento de los gráficos de un panel, como "bomba sustituida" o "empieza la ola de calor". Trata de un momento o de un intervalo de tiempo. En v2.1 la API de notas es una versión preliminar:
+Una **nota** es un texto breve que una persona fija en un momento de los gráficos de un panel, como "bomba sustituida" o "empieza la ola de calor". Trata de un momento o de un intervalo de tiempo, y del panel completo o de un solo dispositivo. En v2.1 la API de notas es una versión preliminar:
 
 ```graphql
 mutation {
   createDashboardNote(
     request: {
       dashboardToken: "plant-overview"
+      deviceToken: "pump-7"
       startsAt: "2027-06-01T08:30:00Z"
       text: "Pump replaced"
     }
@@ -137,12 +138,13 @@ mutation {
 }
 ```
 
-- Para escribir una nota hace falta `dashboard:read` junto con `dashboard:write` o `alarm:write`. No pueden escribir notas los miembros con acceso limitado a una parte del tenant, los agentes ni los tokens de servicio.
+- Para escribir una nota hace falta `dashboard:read` junto con `dashboard:write` o `alarm:write`. Una nota sobre un dispositivo requiere además `device:read`. No pueden escribir notas los miembros con acceso limitado a una parte del tenant, los agentes ni los tokens de servicio.
 - El texto es una sola línea de texto sin formato, de 500 caracteres como máximo. Un panel admite 1000 notas como máximo.
-- `deleteDashboardNote` elimina una nota propia, o cualquier nota si tienes `dashboard:write`.
-- `dashboardNotes` enumera las notas de un panel en un intervalo de tiempo.
+- `updateDashboardNote` solo cambia una nota propia. `deleteDashboardNote` elimina una nota propia, o cualquier nota si tienes `dashboard:write`.
+- `dashboardNotes` enumera las notas de un panel en un intervalo de tiempo. Con `deviceToken` devuelve las notas sobre el panel completo y las de ese dispositivo.
 - Las notas pertenecen al panel, no a una versión. Publicar o revertir no las cambia. Al eliminar el panel se eliminan también sus notas.
-- Un miembro limitado a clientes o grupos lee las notas de un panel publicado que se comparte con ellos, sin el nombre del autor. Los enlaces públicos nunca muestran notas.
+- Una nota sobre un dispositivo permanece con ese dispositivo. Un dispositivo creado después con el mismo token no la muestra.
+- Un miembro limitado a clientes o grupos lee las notas de un panel publicado que se comparte con ellos, pero solo las que tratan del panel completo y sin el nombre del autor. Los enlaces públicos nunca muestran notas.
 
 ## Fuentes de datos
 

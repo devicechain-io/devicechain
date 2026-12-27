@@ -412,7 +412,8 @@ func (r *BoardReportRunner) send(ctx context.Context, tenant string, report *Boa
 			log.Warn().Err(err).Str("report", report.Token).Msg("A board report's mail was not accepted.")
 		}
 		if err := r.mark(ctx, d, ReportSending, status, why); err != nil {
-			// It stays SENDING, which the next attempt reads as not known. It is never sent again.
+			// It stays SENDING, which the next attempt, or settle if there is none, turns into not known.
+			// It is never sent again.
 			log.Error().Err(err).Str("report", report.Token).Msg("The outcome of a board report's mail could not be stored.")
 		}
 	}
@@ -441,7 +442,8 @@ func (r *BoardReportRunner) mark(ctx context.Context, d *BoardReportDelivery, fr
 }
 
 // settle ends an attempt. Mails nobody will try again take the run's outcome, given in otherwise;
-// with ReportPending there they wait for the next attempt.
+// with ReportPending there they wait for the next attempt. A run that ends here has no next attempt
+// to say what became of a mail still marked as being sent, so that is said here.
 func (r *BoardReportRunner) settle(ctx context.Context, run *BoardReportRun, otherwise, reason string) error {
 	return r.api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if otherwise != ReportPending {
@@ -453,6 +455,17 @@ func (r *BoardReportRunner) settle(ctx context.Context, run *BoardReportRun, oth
 		var mails []BoardReportDelivery
 		if err := tx.Where("run_id = ?", run.ID).Find(&mails).Error; err != nil {
 			return err
+		}
+		if !slices.ContainsFunc(mails, func(d BoardReportDelivery) bool { return d.Status == ReportPending }) {
+			if err := tx.Model(&BoardReportDelivery{}).Where("run_id = ? AND status = ?", run.ID, ReportSending).
+				Updates(map[string]any{"status": ReportUnknown, "reason": ReportReasonUnconfirmed}).Error; err != nil {
+				return err
+			}
+			for i := range mails {
+				if mails[i].Status == ReportSending {
+					mails[i].Status, mails[i].Reason = ReportUnknown, reasonOf(ReportReasonUnconfirmed)
+				}
+			}
 		}
 		status, why := runOutcome(mails, reason)
 		changes := map[string]any{"status": status, "reason": reasonOf(why)}

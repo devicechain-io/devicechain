@@ -45,6 +45,30 @@ type storeSeam struct {
 	overlaps map[[2]string]bool
 	fail     error
 	calls    int
+	// state changes the digest every target answers.
+	state int
+	// large, when set, is what one member of every target holds: a value the digest reports by its
+	// length alone, and DigestOversize reads.
+	large string
+	// between, when set, runs before DigestOversize reads: what changed since Digest did.
+	between func(*storeSeam)
+}
+
+func (s *storeSeam) DigestOversize(ctx context.Context, t Target, key string, bound int64) (DigestAnswer, error) {
+	s.mu.Lock()
+	if s.between != nil {
+		s.between(s)
+	}
+	large := "sha256:" + s.large
+	s.mu.Unlock()
+	a, err := s.Digest(ctx, t, key)
+	if a.MemberCount > bound {
+		return DigestAnswer{Rejected: true, Code: ptr("TARGET_TOO_LARGE")}, err
+	}
+	if a.OversizeCount > 0 {
+		a.OversizeDigest = &large
+	}
+	return a, err
 }
 
 func newStoreSeam() *storeSeam {
@@ -68,7 +92,10 @@ func (s *storeSeam) Digest(_ context.Context, t Target, _ string) (DigestAnswer,
 	if !ok {
 		n = 5
 	}
-	a := DigestAnswer{ResolvedVersion: t.Version, MemberCount: n, PresentCount: 0, Digest: ptr("sha256:" + fmt.Sprintf("%064d", 0))}
+	a := DigestAnswer{ResolvedVersion: t.Version, MemberCount: n, PresentCount: 0, Digest: ptr("sha256:" + fmt.Sprintf("%064d", s.state))}
+	if s.large != "" {
+		a.PresentCount, a.OversizeCount = 1, 1
+	}
 	if n > 0 {
 		a.Declarations = []Declaration{{DeclaredValueType: ptr(intent.ValueTypeLong), Count: n}}
 	}
@@ -104,6 +131,7 @@ func sqliteStorage(t *testing.T) storage {
 	require.NoError(t, schema.NewIntentStatusEpochSchema().Migrate(db))
 	require.NoError(t, schema.NewShadowStorageSchema().Migrate(db))
 	require.NoError(t, schema.NewIntentPromotionSchema().Migrate(db))
+	require.NoError(t, schema.NewAgentProposalsSchema().Migrate(db))
 	mgr := &rdb.RdbManager{Database: db}
 	return storage{
 		api: func(seam Seam) *Api { return NewApi(mgr, seam) },
@@ -180,6 +208,7 @@ func runStorageSuite(t *testing.T, open storageOpener) {
 	runPruneSuite(t, open)
 	runHistorySuite(t, open)
 	t.Run("reviewed promotion stays in SHADOW", func(t *testing.T) { promotionWorkflow(t, open(t)) })
+	t.Run("an agent proposes an intent and people approve it", func(t *testing.T) { agentIntents(t, open(t)) })
 }
 
 func lifecycleWalk(t *testing.T, st storage) {
