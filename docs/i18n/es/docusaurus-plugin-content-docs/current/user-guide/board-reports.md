@@ -70,7 +70,7 @@ Elige **Historial** en el menú del informe. Muestra cada vez que tocaba enviar 
 | **Enviado en parte** | Algunas personas no lo recibieron por un fallo. Las líneas dicen quién y por qué. |
 | **Fallido** | Fallaron cuatro intentos en aproximadamente una hora. |
 | **Sin confirmar** | La conexión con el servidor de correo terminó antes de que respondiera. El correo puede haber llegado, así que no se vuelve a enviar. |
-| **No enviado** | No había que enviarlo a esa persona, o a nadie. Se indica el motivo. |
+| **No enviado** | No había que enviarlo a esa persona, o a nadie. Se indica el motivo si tu rol puede verlo. |
 | **Omitido por retraso** | El informe no se pudo enviar en las 12 horas siguientes a su hora, por ejemplo durante una interrupción. |
 
 ## Relacionado {#related}

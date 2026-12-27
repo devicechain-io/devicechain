@@ -70,7 +70,7 @@ Choose **History** in the report's menu. It shows each time the report was due i
 | **Partly sent** | Some people did not get it because of a fault. The lines say who and why. |
 | **Failed** | Four attempts in about an hour failed. |
 | **Not confirmed** | The connection to the mail server ended before it answered. The mail may have arrived, so it is not sent again. |
-| **Not sent** | It was not to be sent to this person, or to anybody. The reason is given. |
+| **Not sent** | It was not to be sent to this person, or to anybody. The reason is given where your role may see it. |
 | **Missed** | The report could not be sent within 12 hours of its time, for example during an outage. |
 
 ## Related {#related}

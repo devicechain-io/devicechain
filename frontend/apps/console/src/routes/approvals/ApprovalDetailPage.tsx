@@ -34,7 +34,7 @@ function useExpired(expiresAt: string | undefined): boolean {
 
 export default function ApprovalDetailPage({ area: selectedArea }: { area?: ProposalArea }) {
   const { token = '', area: routeArea } = useParams();
-  const area = selectedArea ?? (routeArea === 'command-delivery' ? routeArea : 'device-management');
+  const area = selectedArea ?? (routeArea === 'command-delivery' || routeArea === 'automation' ? routeArea : 'device-management');
   return <ApprovalsGate><Detail key={JSON.stringify([area, token])} area={area} token={token} /></ApprovalsGate>;
 }
 function Detail({ area, token }: { area: ProposalArea; token: string }) {
