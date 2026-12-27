@@ -113,6 +113,7 @@ An overlay may set only the values below. Anything else is refused.
 | `instance.config.infrastructure.tokenAudience.enforcement`, `.unscopedClientCredentials`, `.externalResources` | Token audiences are always enforced. Leave enforcement unset or set it to `enforce`; `v1.4` refuses `observe`. `externalResources` lists resource servers outside the platform. The chart derives and owns the other two keys. |
 | `instance.config.infrastructure.mcp.commandProposals` | FIXED, default off. Turns on agent command proposals (Preview). Enable it in an upgrade of its own after the release rollout completes: pods from an earlier release refuse this key. While it is off, command-delivery refuses command proposals and approvals; rejecting, reading, expiry and the kill path keep working, and MCP offers `propose_command` only while it is on. |
 | `eventSources.ingestMetering` | Opt-in lag-credited ingest metering; see [Ingest metering](#ingest-metering). Default `legacy` |
+| `eventSources.deviceHttps` | The HTTPS address for [devices with a client certificate](../guides/device-x509.md#https) (Preview): the TLS Secret that opens it, and its load balancer's annotations and allowed source ranges. Off by default |
 | `brokerAdmin.allowCeilingShrink` | Lets one upgrade lower a stream ceiling below what the stream holds. Set it for that upgrade and remove it after |
 
 `functionalAreas.event-management.replicas` is not tunable even though the rest of that area is:
