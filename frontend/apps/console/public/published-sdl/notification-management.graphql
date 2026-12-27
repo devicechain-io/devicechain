@@ -868,8 +868,8 @@ type Mutation {
     (Preview: may change in a minor release.) Creates the board report named by the request's
     token, or replaces its whole definition when expectedUpdatedAt is given. The caller becomes
     the report's owner: it is read with the rights they hold each time it is sent. Saving renews
-    the owner's permission and ends a pause. Replacing somebody else's report also needs
-    member:write.
+    the owner's permission and ends a pause, also one an administrator set. Replacing somebody
+    else's report also needs member:write.
 
     In this release a saved report is not sent yet.
 
@@ -885,8 +885,9 @@ type Mutation {
         request: BoardReportSaveRequest!
     ): BoardReport!
     """
-    (Preview: may change in a minor release.) Pauses a board report for everybody until somebody
-    saves it again. Pausing a paused report changes nothing. The owner needs only dashboard:read,
+    (Preview: may change in a minor release.) Pauses a board report for everybody until it is
+    saved again. Its owner can do that also when an administrator paused it: to end a report for
+    good, delete it with deleteBoardReport. Pausing a paused report changes nothing. The owner needs only dashboard:read,
     so they can stop their report after losing report:write; anybody else needs member:write and
     report:write. Fails if there is no such report the caller may pause. Works also where board
     reports are not enabled. An AI agent or an application acting for a member is refused.
