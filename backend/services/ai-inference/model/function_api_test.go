@@ -867,10 +867,13 @@ func TestAnUnknownFunctionIsRefused(t *testing.T) {
 // time — a restated list is one that silently stops matching.
 func TestTheFunctionVocabulary(t *testing.T) {
 	all := AllFunctions()
-	require.Len(t, all, 1, "exactly one function at GA — deliberate, not a placeholder")
-	assert.Equal(t, FunctionRuleDrafting, all[0].Token)
-	assert.NotEmpty(t, all[0].Name, "a function needs a label for the console picker")
-	assert.NotEmpty(t, all[0].Description)
+	tokens := []string{}
+	for _, f := range all {
+		tokens = append(tokens, f.Token)
+		assert.NotEmpty(t, f.Name, "a function needs a label for the console picker")
+		assert.NotEmpty(t, f.Description)
+	}
+	require.Equal(t, []string{FunctionRuleDrafting, FunctionSolutionDrafting}, tokens)
 
 	f, ok := FunctionByToken(FunctionRuleDrafting)
 	require.True(t, ok)

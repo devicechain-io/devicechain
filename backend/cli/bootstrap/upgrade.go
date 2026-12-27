@@ -216,6 +216,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		return err
 	}
 	st.Evolving = true
+	st.OperationUID = executingOperation(ctx)
 	st.AlertRouting = opts.AlertRouting
 	// 🔴 A RELEASE AN EARLIER RUN LEFT PART-WAY THROUGH A HELM APPLY IS REFUSED FIRST, before any
 	// step that writes: Helm itself refuses only at the submit, after this run had removed areas,
@@ -1230,6 +1231,9 @@ func prepareUpgradeDeclaration(dyn dynamic.Interface, instance string, inst *dcv
 // deployed exactly that: the setting the operator had asked for was gone, on a run that reported
 // success.
 func setUpgradeAnnotations(a map[string]string, st *State) error {
+	if st.OperationUID != "" {
+		a[dcv1beta1.AnnotationLastOperation] = st.OperationUID
+	}
 	// Turning envelopes on must be on record before the move that does it. See envelopedowngrade.go.
 	if overlayEnvelopesOn(st.ValuesOverlay) {
 		setEnvelopesEnabled(a, !st.EnvelopesResolvedOn)

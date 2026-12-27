@@ -6,6 +6,7 @@ package sim
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -49,7 +50,18 @@ func campusBoardProblems(manifest SimManifest, definition string) []string {
 				"%s binds a missing area", name)
 		}
 	}
-	for _, w := range board.Widgets {
+	widgets := board.Widgets
+	states := map[string]bool{}
+	for _, state := range board.States {
+		states[state.Id] = true
+		check(board.Slots[state.DeviceSlot].Type == "device", "page %s opens an undeclared device slot %q", state.Id, state.DeviceSlot)
+		widgets = append(slices.Clone(widgets), state.Widgets...)
+	}
+	ids := map[string]bool{}
+	for _, w := range widgets {
+		check(!ids[w.Id], "two widgets are called %s", w.Id)
+		ids[w.Id] = true
+		check(w.PushState == "" || states[w.PushState], "%s opens a missing page %q", w.Id, w.PushState)
 		if ds := w.Datasource; ds != nil {
 			var profile string
 			if ds.Kind == "fleet" {
@@ -86,6 +98,13 @@ func campusBoardProblems(manifest SimManifest, definition string) []string {
 			check(len(seen) == len(campusBuildings()), "the plan has %d buildings", len(seen))
 		}
 	}
+	if board.Broadcast != nil {
+		for _, scene := range board.Broadcast.Scenes {
+			for _, id := range scene.WidgetIds {
+				check(ids[id], "scene %q shows a missing widget %q", scene.Title, id)
+			}
+		}
+	}
 	return problems
 }
 
@@ -94,15 +113,25 @@ func TestCampuspulseBoardIsConsistentWithItsManifest(t *testing.T) {
 	if err := m.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	definition := m.Dashboards[0].Definition
-	if problems := campusBoardProblems(m, definition); len(problems) != 0 {
-		t.Fatal(problems)
+	boards := map[string]string{}
+	for _, board := range m.Dashboards {
+		boards[board.Token] = board.Definition
+		if problems := campusBoardProblems(m, board.Definition); len(problems) != 0 {
+			t.Fatalf("%s: %v", board.Token, problems)
+		}
 	}
 
-	// The same checker must turn red when a real plan selection targets a missing slot.
-	planted := strings.Replace(definition, `"selectionTarget":"building"`, `"selectionTarget":"missing-building"`, 1)
-	problems := campusBoardProblems(m, planted)
-	if len(problems) != 1 || !strings.Contains(problems[0], "undeclared device slot") {
-		t.Fatalf("planted selection defect produced %v", problems)
+	// The same checker must turn red for each of these planted defects.
+	for _, planted := range []struct{ board, from, to, want string }{
+		{CampusDashboardToken, `"selectionTarget":"building"`, `"selectionTarget":"missing-building"`, "undeclared device slot"},
+		{CampusWaterBoardToken, `"pushState":"building"`, `"pushState":"missing"`, "opens a missing page"},
+		{CampusWaterBoardToken, `"measurements":["water_used"]`, `"measurements":["water_usd"]`, "undeclared measurement"},
+		{CampusNightDeskToken, `"widgetIds":["plan"]`, `"widgetIds":["plam"]`, "missing widget"},
+	} {
+		broken := strings.Replace(boards[planted.board], planted.from, planted.to, 1)
+		problems := campusBoardProblems(m, broken)
+		if len(problems) != 1 || !strings.Contains(problems[0], planted.want) {
+			t.Errorf("planted %s on %s produced %v", planted.to, planted.board, problems)
+		}
 	}
 }

@@ -4,7 +4,7 @@
 // The pure half of the chart's event markers: which alarms and commands count as inside the range,
 // where each one is placed, what colour it takes, and the cap.
 
-import type { AlarmRow, CommandRow } from '@devicechain/dashboards';
+import type { AlarmRow, ChartNote, CommandRow } from '@devicechain/dashboards';
 import { configureStrictCsp } from '@devicechain/widget-sdk';
 import type { ChartTheme } from '@devicechain/widget-sdk/echarts';
 import { describe, expect, it } from 'vitest';
@@ -14,6 +14,7 @@ import {
   alarmLevel,
   alarmScope,
   commandEvents,
+  noteEvents,
   MAX_EVENT_MARKERS,
   planMarkers,
   splitByScope,
@@ -235,6 +236,60 @@ describe('commands', () => {
     expect(helper(decorated(items, { width: 640, height: 240 })).markLine!.data[0].label.show).toBe(true);
     const many = commandEvents(Array.from({ length: 9 }, (_, i) => command({ token: `c${i}`, sentTime: at(i + 1) })), range, words, fmt);
     expect(helper(decorated(many, { width: 640, height: 240 })).markLine!.data.every((l) => !l.label.show)).toBe(true);
+  });
+});
+
+describe('notes', () => {
+  const note = (over: Partial<ChartNote> = {}): ChartNote => ({
+    id: 'n1', text: 'pump replaced', startsAt: at(10), endsAt: null, deviceToken: null, author: null, canEdit: false, canDelete: false, ...over,
+  });
+  const drawn = (...rows: ChartNote[]) => helper(decorated(noteEvents(rows, range, words, fmt)));
+
+  it('a moment is one dashed line, and nothing else', () => {
+    const h = drawn(note());
+    expect(h.markLine!.data).toMatchObject([{ name: 'note:n1', xAxis: Date.parse(at(10)), lineStyle: { color: theme.foreground, type: 'dashed' } }]);
+    expect(h.markArea!.data).toEqual([]);
+  });
+
+  it('a time range is a neutral band between two dashed lines, cut to what the chart shows', () => {
+    const h = drawn(note({ endsAt: at(20) }), note({ id: 'n2', startsAt: at(-30), endsAt: at(600) }));
+    expect(h.markLine!.data.map((l) => l.name)).toEqual(['note:n1', 'note:n1:end']);
+    const bands = h.markArea!.data as unknown as Array<[{ name: string; xAxis: number; itemStyle: object }, { xAxis: number }]>;
+    expect(bands.map(([a, b]) => [a.name, a.xAxis, b.xAxis])).toEqual([
+      ['note:n2:span', range.from, range.to],
+      ['note:n1:span', Date.parse(at(10)), Date.parse(at(20))],
+    ]);
+    expect(bands[0][0].itemStyle).toEqual({ color: theme.mutedForeground, opacity: 0.12 });
+  });
+
+  it('only those that touch the range are kept', () => {
+    const rows = [note({ startsAt: at(-1) }), note({ id: 'in', startsAt: at(-5), endsAt: at(1) }), note({ startsAt: at(6000) }), note({ startsAt: 'soon' })];
+    expect(noteEvents(rows, range, words, fmt).map((e) => e.id)).toEqual(['note:in']);
+  });
+
+  it('say when, about which device and by whom, where known', () => {
+    const [plain, full] = noteEvents([note(), note({ endsAt: at(20), deviceToken: 'pump-1', author: 'op@acme.invalid' })], range, words, fmt);
+    expect(plain).toMatchObject({ title: 'Note: pump replaced', detail: fmt(Date.parse(at(10))) });
+    expect(full.detail).toBe(`${fmt(Date.parse(at(10)))} – ${fmt(Date.parse(at(20)))} · pump-1 · by op@acme.invalid`);
+  });
+
+  it('are text, never markup, in the tooltip', () => {
+    const h = drawn(note({ text: '<img src=x onerror=alert(1)>', author: '<b>x</b>' }));
+    const tip = h.markLine!.tooltip.formatter({ name: 'note:n1' });
+    expect(tip).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(tip).toContain('by &lt;b&gt;x&lt;/b&gt;');
+    expect(tip).not.toContain('<img');
+  });
+
+  it('are broken into short tooltip lines, and a very long one is cut there but not in the list', () => {
+    const text = 'the pump was replaced '.repeat(20).trim();
+    const [e] = noteEvents([note({ text })], range, words, fmt);
+    const tip = helper(decorated([e])).markLine!.tooltip.formatter({ name: 'note:n1' });
+    const lines = tip.split('<br/>');
+    expect(lines).toHaveLength(5);
+    for (const line of lines) expect(line.replace(/<\/?b>/g, '').length).toBeLessThanOrEqual(48);
+    expect(lines[3]).toMatch(/…<\/b>$/);
+    expect(e.title).toBe(`Note: ${text}`);
   });
 });
 

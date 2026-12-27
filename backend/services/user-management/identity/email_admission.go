@@ -9,10 +9,11 @@ import (
 
 	"github.com/rs/zerolog/log"
 
+	"github.com/devicechain-io/dc-microservice/emailaddr"
 	"github.com/devicechain-io/dc-user-management/iam"
 )
 
-// An identity whose STORED email is not in the one canonical form (iam.CanonicalEmail) was
+// An identity whose STORED email is not in the one canonical form (emailaddr.Canonical) was
 // written before that form existed, or around the store's guard. Nothing that looks an
 // address up can reach it any more -- every lookup is by the canonical form -- but a
 // credential minted for it, or a single sign-on link that resolves it by subject, still
@@ -52,7 +53,7 @@ var errEmailNotCanonical = fmt.Errorf("%w: the identity's stored email is not ca
 // existing credential), password sign-in and single sign-on completion. The log names the
 // identity by id, never by its address.
 func admitStoredEmail(id *iam.Identity) error {
-	if c, err := iam.CanonicalEmail(id.Email); err == nil && c == id.Email {
+	if c, err := emailaddr.Canonical(id.Email); err == nil && c == id.Email {
 		return nil
 	}
 	log.Warn().Uint("identity_id", id.ID).

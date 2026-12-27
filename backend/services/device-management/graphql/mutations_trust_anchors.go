@@ -137,3 +137,26 @@ func (r *SchemaResolver) DeleteDeviceRevocationList(ctx context.Context, args st
 	}
 	return r.GetApi(ctx).DeleteDeviceRevocationList(ctx, args.AnchorToken, args.IssuerKey, args.IssuerName)
 }
+
+// Fetch a trust anchor's CRL from an address, now and regularly.
+func (r *SchemaResolver) SetDeviceRevocationListSource(ctx context.Context, args model.DeviceRevocationListSourceSetRequest) (*DeviceRevocationListSourceResolver, error) {
+	if err := auth.Authorize(ctx, auth.DeviceWrite); err != nil {
+		return nil, err
+	}
+	source, err := r.GetApi(ctx).SetDeviceRevocationListSource(ctx, &args)
+	if err != nil {
+		return nil, err
+	}
+	return &DeviceRevocationListSourceResolver{M: *source}, nil
+}
+
+// Stop fetching a trust anchor's CRL from an address.
+func (r *SchemaResolver) DeleteDeviceRevocationListSource(ctx context.Context, args struct {
+	AnchorToken string
+	Url         string
+}) (bool, error) {
+	if err := auth.Authorize(ctx, auth.DeviceWrite); err != nil {
+		return false, err
+	}
+	return r.GetApi(ctx).DeleteDeviceRevocationListSource(ctx, args.AnchorToken, args.Url)
+}

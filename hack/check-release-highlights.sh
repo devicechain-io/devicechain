@@ -32,15 +32,15 @@
 # BASE version must still match exactly, so a forgotten update is caught on the rc, which
 # is the earliest anyone could catch it.
 #
-# THE THEME. `theme` is the phrase that names the release; it leads the GitHub release
-# notes and it reaches the published manifest. It is checked here for the same reason the
+# THE THEME. `theme` is the phrase that names the release; it reaches the published
+# manifest. It is checked here for the same reason the
 # highlights are: it is hand-written, so it is forgettable, and an absent one degrades into
-# a release notes header with an empty title line rather than into an error. The cap is a
+# an empty title rather than into an error. The cap is a
 # character count and nothing more — a guard can tell a phrase from a paragraph, and cannot
 # tell a good phrase from a bad one. That part is a human's job and the file says so.
 #
-# 🔴 NO ADR REFERENCES IN `theme` OR `highlights[]`. Both are PUBLISHED — verbatim into the
-# GitHub release body and into devicechain.io/releases.json — and ADRs live in a private
+# 🔴 NO ADR REFERENCES IN `theme` OR `highlights[]`. Both are PUBLISHED — verbatim into
+# devicechain.io/releases.json — and ADRs live in a private
 # repo, so a citation there is a dead reference dressed as a source for every reader who
 # gets it. hack/check-docs-adr-refs.sh draws that line for the docs site, npm, Artifact Hub
 # and nuget; this file is the same line on a surface that guard was never pointed at, and
@@ -254,7 +254,7 @@ if [ "${1:-}" = "--publish-safety" ]; then
   [ -f "$HL" ] || { echo "::error::highlights file not found: $HL" >&2; exit 1; }
   refs="$(adr_refs "$HL" | paste -sd';' -)"
   if [ -n "$refs" ]; then
-    echo "::error::$HL cites an ADR in text that is published to the release notes and to devicechain.io: $refs. Say the thing itself, or link to a public page." >&2
+    echo "::error::$HL cites an ADR in text that is published to devicechain.io: $refs. Say the thing itself, or link to a public page." >&2
     exit 1
   fi
   echo "ok: nothing published from $(basename "$HL") cites an ADR"

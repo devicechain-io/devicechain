@@ -45,6 +45,7 @@
   "provisioningProfiles": "Provisioning Profiles",
   "trustAnchors": "Trust Anchors",
   "integrations": "Integrations",
+  "edgeAgents": "Edge agents",
   "security": "Sign-in Security",
   "monitor": "Monitor",
   "connect": "Connect",
@@ -54,5 +55,6 @@
   "notificationChannels": "Notification Channels",
   "alarmMaintenance": "Alarm maintenance",
   "eventHistory": "Event history",
-  "apiExplorer": "API Explorer"
+  "apiExplorer": "API Explorer",
+  "solutionSetup": "Set up a solution"
 }

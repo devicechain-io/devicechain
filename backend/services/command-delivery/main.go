@@ -51,6 +51,8 @@ var (
 	NatsManager    *messaging.NatsManager
 
 	Api *model.Api
+	// gatewayResolver says which devices are behind a gateway; nil with no device-management.
+	gatewayResolver presence.GatewayResolver
 
 	CommandResponsesReader   messaging.MessageReader
 	DeviceCommandsWriter     messaging.MessageWriter
@@ -181,7 +183,9 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	CommandDeliveryProcessor = processor.NewCommandDeliveryProcessor(Microservice, CommandResponsesReader,
 		DeviceCommandsWriter, core.NewNoOpLifecycleCallbacks(), Api,
 		tenantLifecycleGate(servicePeers, safetyGates),
-		withPullChannels(presenceGate), deadLetters, DeliveryMetrics)
+		withGateways(withPullChannels(presenceGate)), deadLetters, DeliveryMetrics)
+	CommandDeliveryProcessor.GatewayCommands = messaging.NewGatewayCommandPublisher(nmgr.Conn, Microservice.InstanceId)
+	CommandDeliveryProcessor.Gateways = gatewayResolver
 	if err := wireBrokerDispatch(); err != nil {
 		return err
 	}
@@ -232,6 +236,17 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 
 	err = CommandDeliveryProcessor.Initialize(context.Background())
 	if err != nil {
+		return err
+	}
+
+	// Answers from devices behind a gateway. The connection is closed, and its callbacks end,
+	// before the store is.
+	if err := messaging.SubscribeGatewayResponses(nmgr.Conn(), Microservice.InstanceId, Microservice.FunctionalArea,
+		CommandDeliveryProcessor.HandleGatewayResponse); err != nil {
+		return err
+	}
+	if err := messaging.SubscribeDeviceReports(nmgr.Conn(), Microservice.InstanceId, Microservice.FunctionalArea,
+		CommandDeliveryProcessor.HandleGatewayReport); err != nil {
 		return err
 	}
 
@@ -380,6 +395,15 @@ func withPullChannels(reader presence.Reader) presence.Reader {
 	return presence.WithPullChannels(reader, Api.PullChannels)
 }
 
+// withGateways layers the devices behind a gateway over the reader, so their commands go through
+// it. It wraps the pull channel: a pull device keeps its own.
+func withGateways(reader presence.Reader) presence.Reader {
+	if gatewayResolver == nil {
+		return reader
+	}
+	return presence.WithGateways(reader, gatewayResolver)
+}
+
 // presenceReader builds the presence gate's read side, or nil to run the sweep ungated.
 //
 // 🔴 FAIL-OPEN, AND LOUDLY, which is the opposite of wireEnqueueValidator's neighbours in
@@ -507,6 +531,7 @@ func wireDeviceManagementGates(infra mscfg.InfrastructureConfiguration, peers *s
 	// a device type's channel is never copied here. It layers over the presence reader (see
 	// createNatsComponents) and refuses delivery options for a device that is not on it.
 	Api.PullChannels = verify.NewPullChannels(client, url)
+	gatewayResolver = verify.NewGateways(client, url)
 	// Control-admission evidence: what device-management would say about each command, recorded
 	// on the command row and acted on nowhere. Asked on the same client as the gates above (it
 	// needs device:read and nothing newer), under a deadline of its own, and every failure of it

@@ -27,6 +27,8 @@ vi.mock('@/lib/capabilities', async (importOriginal) => {
 });
 
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
+import { formatDateTime } from '@/components/ui/date-time-value';
+import { formatTime } from '@/lib/utils';
 import RolloutDetailPage from './RolloutDetailPage';
 
 function rollout(over: Record<string, unknown> = {}) {
@@ -140,6 +142,33 @@ function renderPage() {
 const sent = (op: string) => world.calls.filter((c) => c.op === op);
 
 describe('RolloutDetailPage', () => {
+  it('shows the schedule and what the rollout waits for, and says so before it starts', async () => {
+    const schedule = {
+      startAt: '2027-03-05T09:30:00Z',
+      waitingUntil: '2027-03-06T02:00:00Z',
+      window: {
+        timezone: 'Europe/Berlin',
+        useDeviceTimezone: false,
+        slots: [{ day: 'SATURDAY', start: '03:00', durationMinutes: 150 }],
+        holidays: ['2027-12-25'],
+      },
+    };
+    world.rollout = rollout(schedule);
+    renderPage();
+    expect(await screen.findByText('Waiting until ' + formatTime(schedule.waitingUntil))).toBeTruthy();
+    const facts = screen.getByTestId('rollout-schedule').textContent;
+    expect(facts).toContain('Europe/Berlin');
+    expect(facts).toContain('2 h 30 min');
+    expect(facts).toContain(formatDateTime('2027-12-25', 'date', 'en'));
+    cleanup();
+
+    world.rollout = rollout({ ...schedule, waitingUntil: null, state: 'DRAFT' });
+    renderPage();
+    expect(await screen.findByText(/they are told to update only when its schedule allows/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Start' }));
+    expect(await screen.findByText(/only when its schedule allows, up to 5 at once/)).toBeTruthy();
+  });
+
   it('shows the facts, the counts and each device with its outcome or refusal', async () => {
     renderPage();
     expect(await screen.findByText('Spring wave')).toBeTruthy();
@@ -194,9 +223,9 @@ describe('RolloutDetailPage', () => {
   it('lists the cohort plan and marks done, current and upcoming cohorts', async () => {
     world.rollout = rollout({ ...staged, state: 'PAUSED', pauseReason: 'COHORT_READY', currentCohort: 1 });
     renderPage();
-    const panel = (await screen.findByText('Cohorts and safety gates')).closest('section') ?? document.body;
-    expect(screen.getByTestId('cohort-current').textContent).toContain('Cohort 2 of 3: quarter');
-    expect(screen.getByTestId('cohort-current').textContent).toContain('Cohort complete, ready to promote');
+    const panel = (await screen.findByText('Stages and safety gates')).closest('section') ?? document.body;
+    expect(screen.getByTestId('cohort-current').textContent).toContain('Stage 2 of 3: quarter');
+    expect(screen.getByTestId('cohort-current').textContent).toContain('Stage complete, ready to continue');
     expect(within(panel as HTMLElement).getByText('Complete')).toBeTruthy();
     expect(within(panel as HTMLElement).getByText('Current')).toBeTruthy();
     expect(within(panel as HTMLElement).getByText('Upcoming')).toBeTruthy();
@@ -207,7 +236,7 @@ describe('RolloutDetailPage', () => {
   it('shows each cohort its own counts and no longer claims the counts are rollout-wide', async () => {
     world.rollout = rollout({ ...staged, state: 'RUNNING', currentCohort: 1 });
     renderPage();
-    await screen.findByText('Cohorts and safety gates');
+    await screen.findByText('Stages and safety gates');
     const row = (i: number) => screen.getByTestId(`cohort-counts-${i}`).closest('tr') as HTMLElement;
     const cells = (i: number) => within(row(i)).getAllByRole('cell').map((c) => c.textContent);
     // #, name, size, promotion, status, devices, updated, in flight, pending, failed or unknown
@@ -223,7 +252,7 @@ describe('RolloutDetailPage', () => {
     await screen.findByText('dev-1');
     const targetCalls = () => world.calls.filter((c) => c.op === 'UpdateRolloutTargets');
     expect((targetCalls()[targetCalls().length - 1].vars.criteria as Record<string, unknown>).cohort).toBeUndefined();
-    fireEvent.click(screen.getByRole('button', { name: /Filter devices by cohort/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Filter devices by stage/ }));
     fireEvent.click(await screen.findByRole('button', { name: '2 · quarter' }));
     await waitFor(() => expect((targetCalls()[targetCalls().length - 1].vars.criteria as Record<string, unknown>).cohort).toBe(1));
   });
@@ -231,7 +260,7 @@ describe('RolloutDetailPage', () => {
   it('promotes with the cohort on screen as expectedCohort and no override', async () => {
     world.rollout = rollout({ ...staged, state: 'PAUSED', pauseReason: 'COHORT_READY', currentCohort: 1 });
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: /Promote to next cohort/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Continue to the next stage/ }));
     await waitFor(() => expect(sent('PromoteUpdateRollout')).toHaveLength(1));
     expect(sent('PromoteUpdateRollout')[0].vars).toEqual({ token: 'spring', expectedCohort: 1 });
   });
@@ -245,7 +274,7 @@ describe('RolloutDetailPage', () => {
         : base(area, doc, vars),
     );
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: /Promote to next cohort/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Continue to the next stage/ }));
     expect(await screen.findByText(/expected cohort 0/)).toBeTruthy();
   });
 
@@ -258,18 +287,18 @@ describe('RolloutDetailPage', () => {
       progress: { total: 10, pending: 8, inFlight: 0, succeeded: 1, failed: 1, unknown: 0, cancelled: 0, skipped: 0 },
     });
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: /Promote despite failures/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Continue despite failures/ }));
     const dialog = await screen.findByRole('dialog');
-    expect(dialog.textContent).toContain('1 device(s) in this cohort failed');
+    expect(dialog.textContent).toContain('1 device(s) in this stage failed');
     expect(sent('PromoteUpdateRollout')).toHaveLength(0);
     // Dismissing the dialog promotes nothing.
     fireEvent.click(within(dialog).getByRole('button', { name: /Cancel/ }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(sent('PromoteUpdateRollout')).toHaveLength(0);
 
-    fireEvent.click(screen.getByRole('button', { name: /Promote despite failures/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Continue despite failures/ }));
     const again = await screen.findByRole('dialog');
-    fireEvent.click(within(again).getByRole('button', { name: /Promote despite failures/ }));
+    fireEvent.click(within(again).getByRole('button', { name: /Continue despite failures/ }));
     await waitFor(() => expect(sent('PromoteUpdateRollout')).toHaveLength(1));
     expect(sent('PromoteUpdateRollout')[0].vars).toEqual({ token: 'spring', expectedCohort: 0, overrideFailure: true });
   });
@@ -297,15 +326,15 @@ describe('RolloutDetailPage', () => {
     world.rollout = rollout({ ...staged, state: 'PAUSED', pauseReason: 'COHORT_FAILED' });
     renderPage();
     expect(await screen.findByRole('button', { name: /^Resume$/ })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /Promote to next cohort/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Continue to the next stage/ })).toBeNull();
   });
 
   it('gives a reader the cohort plan but no promote or override controls', async () => {
     authorities.value = ['artifact:read'];
     world.rollout = rollout({ ...staged, state: 'PAUSED', pauseReason: 'COHORT_READY' });
     renderPage();
-    expect(await screen.findByText('Cohorts and safety gates')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /Promote/ })).toBeNull();
+    expect(await screen.findByText('Stages and safety gates')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Continue/ })).toBeNull();
   });
 
   it('starts a draft after confirmation and shows no device table before the start', async () => {

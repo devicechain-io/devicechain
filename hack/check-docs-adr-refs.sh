@@ -19,6 +19,8 @@
 #                            page by hack/assemble-release-notes.py)    -> NO ADR refs
 #   MCP platform skills      backend/services/mcp/server/skills (served verbatim
 #                            to MCP clients and their models)           -> NO ADR refs
+#   MCP views                backend/services/mcp/server/views (served whole
+#                            to MCP clients and shown to people)       -> NO ADR refs
 #   Draft feature docs       docs-drafts/**/*.md, body only            -> NO ADR refs
 #   npm registry metadata    frontend/packages/*/package.json          -> NO ADR refs
 #   npm package readme       frontend/packages/*/README.md, scanned whole -> NO ADR refs
@@ -29,6 +31,8 @@
 #   Published GraphQL SDL    the schemas served at /schema/  -> NO ADR refs, CHECKED ELSEWHERE
 #   Release highlights       .github/release-highlights.json, .theme + .highlights[]
 #                            -> NO ADR refs, CHECKED ELSEWHERE
+#   GitHub release page      .github/release-page.md -> NO ADR refs, CHECKED ELSEWHERE
+#                            (hack/build-release-notes.sh)
 #   Source and maintainer    everything else, incl. docusaurus.config.ts -> ADR refs fine
 #
 # The distinguishing question is not "is this file public?" — the whole repo is
@@ -51,8 +55,8 @@
 # precisely how a citation gets back in.
 #
 # 🔴 THE SECOND ONE CHECKED ELSEWHERE, for the same reason stated the same way.
-# .github/release-highlights.json publishes `theme` and `highlights[]` verbatim into the
-# GitHub release body and into devicechain.io/releases.json, which makes them a served
+# .github/release-highlights.json publishes `theme` and `highlights[]` verbatim into
+# devicechain.io/releases.json, which makes them a served
 # surface by the test above — but the file's `_comment` block is maintainer prose that is
 # published nowhere and cites ADRs deliberately, so a scan of the FILE would be wrong and a
 # scan of two FIELDS needs jq and the file's own rules. It lives in
@@ -85,7 +89,7 @@ cd "$ROOT"
 # read by people and models who cannot follow an ADR citation, so they are published prose.
 # The service also refuses a skill that cites one at startup; this keeps the PR that writes
 # it from getting that far.
-TARGETS=(docs/docs docs/versioned_docs docs/versioned_sidebars docs/i18n docs/blog docs/src docs/release-notes backend/services/mcp/server/skills)
+TARGETS=(docs/docs docs/versioned_docs docs/versioned_sidebars docs/i18n docs/blog docs/src docs/release-notes backend/services/mcp/server/skills backend/services/mcp/server/views)
 PATTERN='ADR-[0-9]{3}'
 
 scan() {

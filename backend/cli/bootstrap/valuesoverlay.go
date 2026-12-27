@@ -142,6 +142,9 @@ var tunableValues = []string{
 	// Preview: fences with a height range may be saved. Off by default, because an event-processing
 	// pod before v2.1 cannot evaluate one.
 	"areas3dPreview.enabled",
+	// Preview: publish sealed daily usage for a provider. Off by default. On, event-management
+	// runs under a ServiceAccount that may only get and patch the usage ConfigMaps.
+	"usageReports",
 	// Alerting rules and dashboards.
 	"metrics.alerts",
 	"metrics.grafanaDashboards",
@@ -178,6 +181,7 @@ var tunableValues = []string{
 	// Pod-local settings whose types and bounds are validated by the chart's schema.
 	"functionalAreas.device-management.evidenceSpoolMiB",
 	"functionalAreas.dashboard-management.shareLinks.tenants",
+	"functionalAreas.notification-management.boardReports.tenants",
 	// Whether user-management only counts a shared-secret mint that asks for more than its
 	// caller's ceiling (observe) or refuses it (enforce). It is user-management's alone, so
 	// the key is not tunable on any other area.

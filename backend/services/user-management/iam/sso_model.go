@@ -131,7 +131,7 @@ type IdpConnectionTenant struct {
 func (IdpConnectionTenant) TableName() string { return "iam_idp_connection_tenants" }
 
 // IdpConnectionDomain asserts that a connection speaks for an email domain. Domain is
-// stored in the normalised form identity.NormalizeDomain returns.
+// stored in the normalised form emailaddr.NormalizeDomain returns.
 type IdpConnectionDomain struct {
 	ID uint `gorm:"primarykey"`
 

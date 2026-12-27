@@ -352,8 +352,13 @@ func ptrString(s *string) string {
 // machine can observe distinguishes those two, which is precisely why a reclaim is
 // explicit, typed, and fenced rather than automatic.
 func confirmAbandoned(ctx context.Context, client kubernetes.Interface, ns string, sleep func(context.Context, time.Duration) error) (abandoned bool, l *coordinationv1.Lease, err error) {
+	return leaseAbandoned(ctx, client, ns, claimLeaseName, claimLeaseDuration, sleep)
+}
+
+// leaseAbandoned is confirmAbandoned for any lease: whether nothing wrote it for a whole window.
+func leaseAbandoned(ctx context.Context, client kubernetes.Interface, ns, name string, window time.Duration, sleep func(context.Context, time.Duration) error) (abandoned bool, l *coordinationv1.Lease, err error) {
 	leases := client.CoordinationV1().Leases(ns)
-	first, err := leases.Get(ctx, claimLeaseName, metav1.GetOptions{})
+	first, err := leases.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return false, nil, nil
@@ -361,11 +366,11 @@ func confirmAbandoned(ctx context.Context, client kubernetes.Interface, ns strin
 		return false, nil, err
 	}
 
-	if err := sleep(ctx, claimLeaseDuration); err != nil {
+	if err := sleep(ctx, window); err != nil {
 		return false, first, err
 	}
 
-	second, err := leases.Get(ctx, claimLeaseName, metav1.GetOptions{})
+	second, err := leases.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			// The holder exited while we watched and deleted its own Lease. The
