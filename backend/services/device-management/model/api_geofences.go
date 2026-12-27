@@ -163,6 +163,9 @@ func (api *Api) CreateGeoFence(ctx context.Context, request *GeoFenceCreateReque
 	if err != nil {
 		return nil, err
 	}
+	if err := api.admitGeoFenceKind(canonicalGeometry); err != nil {
+		return nil, err
+	}
 
 	// Resolved BEFORE the transaction opens; see geoFenceCapsAttempt. A create is the one
 	// path that needs a number unconditionally — it adds a fence, and every one of that
@@ -301,6 +304,9 @@ func (api *Api) UpdateGeoFence(ctx context.Context, token string,
 	if replaceGeometry {
 		canonicalGeometry, incoming, err = validateGeoFenceGeometry(geometry)
 		if err != nil {
+			return nil, err
+		}
+		if err := api.admitGeoFenceKind(canonicalGeometry); err != nil {
 			return nil, err
 		}
 	}

@@ -122,6 +122,9 @@ type Stats struct {
 	// otherwise preview as a genuinely-quiet zero-firing rule; the count drives a degraded note so the
 	// author sees the difference.
 	EvalErrors int
+	// NoHeight counts the EvalErrors that are a position without a height inside a fence with a
+	// height range (runtime.PlanResult.NoHeight).
+	NoHeight int
 }
 
 // Result is a completed preview: the firing timeline, coverage stats, and a non-empty Degraded reason
@@ -253,6 +256,7 @@ func Run(ctx context.Context, opener ReplayOpener, suffix string, reg *runtime.R
 		// headline feature.
 		plan := reg.Plan(msg.StreamSeq, tenant, event, occurred, nil, fenceSets.Resolve(ctx, event.FenceSetVersion))
 		res.Stats.EvalErrors += plan.EvalErrors
+		res.Stats.NoHeight += plan.NoHeight
 		if enveloped {
 			engine.ProcessReceivedMember(msg.StreamSeq, occurred, runtime.ReceiptOf(event, msg.AppendTime), plan.Events)
 		} else {
@@ -306,7 +310,11 @@ func Run(ctx context.Context, opener ReplayOpener, suffix string, reg *runtime.R
 
 	// A rule whose leaf errored on in-scope events would otherwise be indistinguishable from a quiet
 	// rule; surface it (M1).
-	if res.Stats.EvalErrors > 0 {
+	if n := res.Stats.NoHeight; n > 0 {
+		addDegraded(&res.Degraded, fmt.Sprintf("%d position check(s) had no height, so a geofence with a height range could not be checked; "+
+			"make the device report elevation in metres above the WGS84 ellipsoid", n))
+	}
+	if res.Stats.EvalErrors > res.Stats.NoHeight {
 		addDegraded(&res.Degraded, "some events could not be evaluated (a rule predicate error); firings may be incomplete")
 	}
 
