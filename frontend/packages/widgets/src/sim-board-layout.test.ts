@@ -67,7 +67,7 @@ const key = (board: string, f: LayoutFinding) =>
 
 describe('the committed sim boards', () => {
   it('include buildingpulse, harborpulse, widgetlab and towerpulse, not only sitepulse', () => {
-    expect(boards()).toEqual(['ap-dashboard', 'bp-dashboard', 'cp-dashboard', 'hp-dashboard', 'hp-lofts-dashboard', 'op-dashboard', 'sp-dashboard', 'tp-annex-dashboard', 'tp-dashboard', 'wl-gallery', 'wl-stress']);
+    expect(boards()).toEqual(['ap-dashboard', 'bp-dashboard', 'cp-dashboard', 'cp-night-desk', 'cp-water', 'hp-dashboard', 'hp-lofts-dashboard', 'op-dashboard', 'sp-dashboard', 'tp-annex-dashboard', 'tp-dashboard', 'wl-gallery', 'wl-stress']);
   });
 
   it('are written in the current format, so nothing about them is converted on load', () => {

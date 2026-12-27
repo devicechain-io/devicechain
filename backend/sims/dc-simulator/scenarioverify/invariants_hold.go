@@ -38,7 +38,17 @@ type holdJournalRow struct {
 	Route         string `json:"baseline_reason"`
 }
 
+// eastQuayHold names the raw rows it read in every failure, so that a command that was not
+// delivered can be told from one whose SHADOW decision was unread or wrong.
 func eastQuayHold(o Observations) error {
+	err := judgeEastQuayHold(o)
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w; read: %s", err, describeHold(o.Shadow))
+}
+
+func judgeEastQuayHold(o Observations) error {
 	s := o.Shadow
 	if s.Ledger == nil || s.Ledger.Hold == nil || s.Storage == nil || s.Storage.Hold == nil || s.Storage.At.Before(s.To) {
 		return fmt.Errorf("missing holds or end-of-watch stage evidence")
@@ -163,16 +173,75 @@ func matchHoldEvidence(s *shadowNight, campaignBatch string) error {
 		evidence.Lines[0].Revision != 2 || evidence.Lines[0].Value != sim.HarborpulseHoldBulkDim || evidence.Lines[0].EffectID == "" {
 		return fmt.Errorf("held bulk change did not post exactly one new desired revision on %s", lamp)
 	}
-	if claims[lamp] == "" || !slices.ContainsFunc(evidence.Rows, func(row holdJournalRow) bool {
-		return row.Stage == attribute && row.EffectID == evidence.Lines[0].EffectID && row.Device == lamp &&
-			row.Point == sim.HarborpulseIntentDim && row.matches("WOULD_REFUSE", "CONTROL_HOLD", claims[lamp], "COMMITTED")
-	}) {
-		return fmt.Errorf("held bulk line has no matching SHADOW %s decision", attribute)
+	posted := stageVerdict{stage: attribute}
+	for _, row := range evidence.Rows {
+		if row.Stage != attribute || row.EffectID != evidence.Lines[0].EffectID || row.Device != lamp || row.Point != sim.HarborpulseIntentDim {
+			continue
+		}
+		posted.ok = posted.ok || (claims[lamp] != "" && row.matches("WOULD_REFUSE", "CONTROL_HOLD", claims[lamp], "COMMITTED"))
+		posted.gap = posted.gap || row.isEvidenceGap()
+		posted.seen = append(posted.seen, row.Result+"/"+row.Reason)
+	}
+	switch {
+	case posted.ok:
+	case posted.gap && claims[lamp] != "":
+		gaps = append(gaps, "held bulk line: "+posted.String())
+	default:
+		return fmt.Errorf("held bulk line has no matching SHADOW decision: %s", posted)
 	}
 	if len(gaps) > 0 {
 		return &evidenceGapError{detail: "the effects succeeded but their SHADOW evidence was not read (" + strings.Join(gaps, "; ") + ")"}
 	}
 	return nil
+}
+
+const holdDetailRows = 40
+
+// describeHold prints the fields the judge compares. It names a dispatch by its command, never by
+// its nonce, and a claim only as this device's own hold, another one or none.
+func describeHold(s *shadowNight) string {
+	if s == nil || s.Storage == nil || s.Storage.Hold == nil {
+		return "no hold evidence"
+	}
+	var claims map[string]string
+	if s.Ledger != nil && s.Ledger.Hold != nil {
+		claims = s.Ledger.Hold.Claims
+	}
+	h := s.Storage.Hold
+	preHold := "absent"
+	var commands, lines, rows []string
+	for _, c := range h.Commands {
+		if c.Batch == sim.HarborpulseHoldBatch {
+			preHold = c.Status
+		}
+		commands = append(commands, fmt.Sprintf("%s %s %s status=%s class=%s cause=%s batch=%s", c.Token, c.Device, c.Name, c.Status, c.Class, c.Cause, c.Batch))
+	}
+	for _, l := range h.Lines {
+		lines = append(lines, fmt.Sprintf("%s %s posting=%s revision=%d value=%s", l.EffectID, l.Target, l.Posting, l.Revision, l.Value))
+	}
+	for _, r := range h.Rows {
+		effect, _, _ := strings.Cut(r.EffectID, "/")
+		if r.Stage == "attribute_observation" {
+			effect = r.EffectID
+		}
+		claim := "other"
+		switch r.ClaimToken {
+		case "":
+			claim = "none"
+		case claims[r.Device]:
+			claim = "own"
+		}
+		rows = append(rows, fmt.Sprintf("%s %s %s effect=%s for=%s %s/%s claim=%s mode=%s action=%s baseline=%s route=%s",
+			r.Stage, r.Device, r.Point, effect, r.RelatedEffect, r.Result, r.Reason, claim, r.Mode, r.Action, r.Baseline, r.Route))
+	}
+	list := func(name string, all []string) string {
+		shown := all
+		if len(all) > holdDetailRows {
+			shown = append(slices.Clone(all[:holdDetailRows]), fmt.Sprintf("and %d more", len(all)-holdDetailRows))
+		}
+		return fmt.Sprintf("%d %s [%s]", len(all), name, strings.Join(shown, "; "))
+	}
+	return fmt.Sprintf("pre-queued command %s; %s; %s; %s", preHold, list("bulk lines", lines), list("commands", commands), list("decisions", rows))
 }
 
 // stageVerdict is what one stage of one successful effect showed.

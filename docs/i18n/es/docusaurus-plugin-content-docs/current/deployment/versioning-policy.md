@@ -97,15 +97,15 @@ Desde v1.16, `dcctl install` almacena las nuevas escrituras de Instance como `v1
 
 #### Promoción de la API del ejecutor {#executor-api-promotion}
 
-**`ExecutorEnrollment` e `InstanceOperation` siguen en `core.devicechain.io/v1beta1` hasta v2.0 inclusive.**
-Son una excepción explícita al límite de dos versiones menores en vista previa: se promueven
+**`ExecutorEnrollment` e `InstanceOperation` siguen en `core.devicechain.io/v1beta1` y están cubiertos desde v2.1.**
+Son una excepción explícita al límite de dos versiones menores en vista previa: quedan cubiertos
 cuando se habilite la ejecución de acciones en una versión publicada, una vez que la
 comprobaciones que rechazan las acciones inseguras sobre instancias se hayan publicado y existan privilegios explícitos del proveedor.
 Sus interfaces ofrecidas quedan cubiertas desde esa versión; cualquier promoción posterior de la
 versión de la API debe conservar los objetos persistidos existentes. La promoción de Instance v1
-por sí sola no promueve los tipos del ejecutor. Ninguna acción del ejecutor es ejecutable en la compilación actual:
-las solicitudes que serían válidas se rechazan con `NotExecutableInThisBuild` (consulta
-[Ejecutor en el clúster](./kubernetes-operator.md#in-cluster-executor)).
+por sí sola no promueve los tipos del ejecutor. Las actualizaciones y los cambios de áreas
+se pueden ejecutar desde v2.1 (consulta [Ejecutar las solicitudes aprobadas](./kubernetes-operator.md#executor-runner)).
+Los comandos y la consola del proveedor que los usan están en vista previa desde v2.1.
 
 Las pruebas de reglas y el producto como código están **cubiertos desde v1.10** y dejan de estar en vista previa desde esa versión.
 Las pruebas de reglas incluyen la operación `evaluateRules`
@@ -129,6 +129,13 @@ Cuando están habilitadas, MCP ofrece las herramientas de propuesta en vista pre
 Su condición de promoción es **previsto para v2.1, después de que las aprobaciones pasen a un modelo común de aprobación**.
 Las personas aprueban en la consola; MCP no ofrece herramientas de aprobación, rechazo ni ejecución.
 Las herramientas MCP de lectura ordinarias siguen en el catálogo no cubierto anterior.
+
+En **v2.1** las [vistas](../concepts/mcp.md#views) de MCP se incorporan al nivel de vista previa: el recurso
+`ui://devicechain/telemetry-chart`, su enlace desde `aggregate_measurements` y los campos de resultado
+`window`, `units` y `unitsUnavailable` de esa herramienta; y la herramienta `get_device_status` con su
+recurso `ui://devicechain/device-status`; y `ui://devicechain/proposal-review` con los campos de resultado
+`submit` y `reviewUrl` de las herramientas de propuesta, y su argumento `expectedDigest` con los campos de entrada GraphQL
+del mismo nombre en `AgentAlarmProposalInput`, `AgentCommandProposalInput`, `AgentBulkChangeProposalInput` y `AgentIntentProposalInput`. Promoción: la regla predeterminada de dos versiones menores.
 
 La revisión de automatizaciones: `automationReviewPolicy`, `automationReviewBreakGlass`,
 `automationReview`, `automationReviews`, `setAutomationReviewPolicy`,

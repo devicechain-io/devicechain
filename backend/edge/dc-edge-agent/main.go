@@ -9,6 +9,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -52,7 +54,7 @@ func rootCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "path to the agent configuration file (JSON)")
 	_ = cmd.MarkFlagRequired("config")
-	cmd.AddCommand(versionCommand())
+	cmd.AddCommand(versionCommand(), describeCommand())
 	return cmd
 }
 
@@ -65,6 +67,19 @@ func versionCommand() *cobra.Command {
 		Args:  cobra.NoArgs,
 		Run: func(cmd *cobra.Command, _ []string) {
 			fmt.Fprintf(cmd.OutOrStdout(), "dc-edge-agent %s (commit %s, built %s)\n", version, gitCommit, buildDate)
+		},
+	}
+}
+
+// describeCommand answers the agent that has just downloaded and verified this program and asks what
+// it is before installing it. Its output is read by older agents: keep it as it is.
+func describeCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:    "describe",
+		Args:   cobra.NoArgs,
+		Hidden: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(agent.Identity(version))
 		},
 	}
 }
@@ -83,16 +98,26 @@ func run(ctx context.Context, configPath string) error {
 		return err // already fail-closed with a specific reason
 	}
 
-	a, err := agent.New(cfg, log)
-	if err != nil {
-		return err
-	}
-
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	return a.Run(ctx)
+	if agent.MustSupervise(cfg) {
+		return agent.Supervise(ctx, cfg, os.Args[1:], log)
+	}
+
+	a, err := agent.New(cfg, log)
+	if err != nil {
+		return err
+	}
+	a.Version = version
+
+	err = a.Run(ctx)
+	if errors.Is(err, agent.ErrRestart) {
+		stop()
+		os.Exit(agent.ExitRestart)
+	}
+	return err
 }

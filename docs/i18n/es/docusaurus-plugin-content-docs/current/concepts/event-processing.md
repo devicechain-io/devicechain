@@ -200,7 +200,7 @@ El botón **Exportar CSV** no es exclusivo de las alarmas. También lo tienen la
 
 Ambos se alimentan de suscripciones en vivo, de modo que los cambios de estado aparecen a medida que ocurren.
 
-El propio editor de un perfil también muestra la **salud de las reglas** (estado por regla, hora del último disparo y conteo de disparos) junto a un **feed en vivo** de detecciones a medida que ocurren. Puedes confirmar que una regla recién publicada se comporta bien antes de que llegue a levantar una alarma.
+El propio editor de un perfil también muestra la **salud de las reglas** (estado por regla, hora del último disparo y conteo de disparos) junto a un **feed en vivo** de detecciones a medida que ocurren. Puedes confirmar que una regla recién publicada se comporta bien antes de que llegue a levantar una alarma. Cuándo y cuántas veces se disparó una regla que lee posiciones solo se muestra a quien además tiene `location:read`.
 
 Cada versión publicada conserva sus propias estadísticas. Las de una versión que fue reemplazada se eliminan cuando sus reglas llevan una semana sin dispararse. Si una reversión vuelve a activar más tarde esa versión, la salud de las reglas indica que su historial se eliminó y cuándo, y la hora del último disparo y los conteos de disparos que muestra solo incluyen los disparos desde entonces.
 

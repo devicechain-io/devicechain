@@ -25,7 +25,7 @@ export const PERIOD_DEADLINE_MS = 30_000;
 export const deadline = { ms: PERIOD_DEADLINE_MS };
 export const PERIOD_TIMEOUT = 'PERIOD_TIMEOUT';
 
-function withDeadline(read: Promise<ChartPeriod>, period: Omit<ChartPeriod, 'read'>): Promise<ChartPeriod> {
+export function withDeadline(read: Promise<ChartPeriod>, period: Omit<ChartPeriod, 'read'>): Promise<ChartPeriod> {
   let timer: ReturnType<typeof setTimeout>;
   const late = new Promise<ChartPeriod>((resolve) => {
     timer = setTimeout(() => resolve({ ...period, read: { status: 'failed', error: new Error(PERIOD_TIMEOUT) } }), deadline.ms);
@@ -43,7 +43,7 @@ function period(span: number, end: number, shift: number): Omit<ChartPeriod, 're
   };
 }
 
-async function readPeriod(
+export async function readPeriod(
   hub: WidgetDataSource, ds: DeviceSelector, period: Omit<ChartPeriod, 'read'>, interval: number, stat: BucketStat,
 ): Promise<ChartPeriod> {
   const { from, to } = period;
@@ -77,6 +77,18 @@ async function readPeriod(
     read = { status: 'failed', error };
   }
   return { ...period, read };
+}
+
+// The display names of the device's metrics. The chart never waits for them: it draws keys until
+// they arrive, and keeps the keys if they do not.
+export function useMetricNames(hub: WidgetDataSource, deviceToken: string): ReadonlyMap<string, string> | undefined {
+  const [got, setGot] = useState<{ hub: WidgetDataSource; deviceToken: string; names: ReadonlyMap<string, string> }>();
+  useEffect(() => {
+    let live = true;
+    void hub.metricNamesForDevice?.(deviceToken).then((names) => live && setGot({ hub, deviceToken, names }), () => undefined);
+    return () => { live = false; };
+  }, [hub, deviceToken]);
+  return got?.hub === hub && got.deviceToken === deviceToken ? got.names : undefined;
 }
 
 // Read both windows from the same clock snapshot, and publish the pair together. An old

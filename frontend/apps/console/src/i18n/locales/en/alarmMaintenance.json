@@ -78,6 +78,7 @@
   "maintenanceWindowSlotCount_one": "{{count}} slot (up to {{max}})",
   "maintenanceWindowSlotCount_other": "{{count}} slots (up to {{max}})",
   "maintenanceWindowHintTooFew": "Add at least one slot.",
+  "maintenanceWindowHintDuplicate": "Another slot has the same day, start and duration.",
   "maintenanceWindowHintTooMany": "Use at most {{max}} slots.",
   "maintenanceWindowSlotsHelp": "The server validates weekly slots.",
   "maintenanceWindowDay.MONDAY": "Monday",

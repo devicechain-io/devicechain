@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-REkqV+AHuwNZw6a7EHf8OHU6LIEey0DWsVjEOFrqqh4='; style-src 'sha256-x2NyOR7/oGQ//0ET//F/Lpy2ZmmmWRhIWiLMitvov68='; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+<title>DeviceChain: Proposal review</title>
+<style>/* Copyright The DeviceChain Authors */
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The console's own colours (frontend/apps/console/src/index.css), light and dark. */
+:root {
+  color-scheme: light;
+  --card: hsl(0 0% 100%);
+  --ink: hsl(240 10% 3.9%);
+  --muted: hsl(240 3.8% 41%);
+  --soft: hsl(240 4.8% 95.9%);
+  --border: hsl(240 5.9% 90%);
+  --control: hsl(240 5.9% 59%);
+  --brand: hsl(197 71% 34%);
+  --good: hsl(142 71% 29%);
+  --warn: hsl(38 92% 31%);
+  --bad: hsl(0 72.2% 43%);
+  --series: hsl(220 70% 50%);
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --card: hsl(210 24% 11%);
+  --ink: hsl(210 16% 96%);
+  --muted: hsl(210 12% 66%);
+  --soft: hsl(210 20% 16%);
+  --border: hsl(210 20% 22%);
+  --control: hsl(210 22% 42%);
+  --good: hsl(142 71% 45%);
+  --warn: hsl(38 92% 55%);
+  --bad: hsl(0 72.2% 65%);
+  --series: hsl(220 80% 65%);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  background: var(--card);
+  color: var(--ink);
+  font: 14px/1.45 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+main { padding: 16px; min-width: 288px; }
+h1 { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+h2 { margin: 16px 0 4px; font-size: 13px; font-weight: 600; }
+p { margin: 4px 0; overflow-wrap: anywhere; }
+.head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.tag { flex: none; padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: 12px; }
+.muted { color: var(--muted); font-size: 13px; }
+.error { color: var(--bad); white-space: pre-wrap; }
+/* Text a device, a person or an assistant wrote. */
+.said { text-decoration: underline dotted var(--control); text-underline-offset: 3px; overflow-wrap: anywhere; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+button {
+  min-height: 44px;
+  max-width: 100%;
+  padding: 0 14px;
+  border: 1px solid var(--control);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+button:hover { background: var(--soft); }
+button:focus-visible, svg:focus-visible, pre:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+button:disabled { opacity: 0.6; cursor: default; }
+button[aria-pressed='true'] { border-color: var(--series); box-shadow: inset 0 0 0 1px var(--series); font-weight: 600; }
+button.primary { border-color: var(--brand); background: hsl(197 71% 34%); color: hsl(0 0% 100%); font-weight: 600; }
+button.primary:hover { background: hsl(197 71% 29%); }
+table { width: 100%; margin-top: 12px; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { padding: 5px 6px; border-bottom: 1px solid var(--border); text-align: right; }
+th { color: var(--muted); font-weight: 500; }
+th:first-child, td:first-child { padding-left: 0; text-align: left; }
+/* Chart */
+svg { display: block; width: 100%; margin-top: 4px; touch-action: pan-y; }
+svg text { fill: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.grid { stroke: var(--border); stroke-width: 1; }
+.cross { stroke: var(--control); stroke-width: 1; }
+.line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.band { fill: var(--series); fill-opacity: 0.18; }
+.dot { fill: var(--series); stroke: var(--card); stroke-width: 2; }
+.readout { min-height: 21px; margin-top: 10px; font-variant-numeric: tabular-nums; }
+.key { display: inline-block; width: 16px; margin-right: 6px; vertical-align: middle; background: var(--series); }
+.key.avg { height: 2px; }
+.key.range { height: 10px; opacity: 0.3; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+/* Cards */
+.badge { display: inline-block; padding: 2px 10px; border: 1px solid; border-radius: 999px; font-weight: 600; }
+.badge.inferred { border-style: dashed; }
+.badge.unknown { color: var(--muted); }
+.good { color: var(--good); }
+.warn { color: var(--warn); }
+.bad { color: var(--bad); }
+.when { color: var(--muted); white-space: nowrap; }
+ul { margin: 4px 0; padding: 0; list-style: none; }
+li { padding: 4px 0; overflow-wrap: anywhere; }
+[aria-disabled='true'] { opacity: 0.6; cursor: default; }
+dl { display: grid; grid-template-columns: minmax(96px, max-content) 1fr; gap: 6px 16px; margin: 12px 0; }
+dt { color: var(--muted); font-size: 13px; }
+dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.whole { white-space: pre-wrap; }
+.edge { background: var(--border); }
+pre { margin: 0; max-height: 180px; overflow: auto; white-space: pre-wrap; font: 12px/1.45 ui-monospace, Consolas, monospace; }
+code { font: 12px/1.45 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+@media (max-width: 480px) { dl { grid-template-columns: 1fr; gap: 0; } dd { margin-bottom: 8px; } }
+</style>
+</head>
+<body>
+<main id="view" data-console="https://iot.example.com"></main>
+<script>// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+'use strict';
+
+// The host connection every view shares: JSON-RPC over postMessage, MCP Apps 2026-01-26. It
+// speaks only to the window that embeds it, and has no other way out.
+const root = document.getElementById('view');
+const host = { capabilities: {}, context: {} };
+const pending = new Map();
+let lastId = 0;
+
+const post = (message) => window.parent.postMessage({ jsonrpc: '2.0', ...message }, '*');
+const request = (method, params) => new Promise((resolve, reject) => {
+  const id = ++lastId;
+  pending.set(id, { resolve, reject });
+  post({ id, method, params });
+});
+
+const callTool = async (name, args) => {
+  const result = await request('tools/call', { name, arguments: args });
+  if (result.isError) throw new Error(refusal(result) || 'The request was refused.');
+  return result;
+};
+
+const resultText = (result) => (Array.isArray(result.content) ? result.content : [])
+  .filter((c) => c && c.type === 'text' && typeof c.text === 'string').map((c) => c.text).join('\n');
+
+// A refusal from the platform is an envelope with the sentence inside it.
+const refusal = (result) => {
+  const text = resultText(result);
+  try { return JSON.parse(text.slice(text.indexOf('{"untrusted"'))).untrusted.message.value || text; } catch { return text; }
+};
+
+// A host may pass on only the text, which holds the same JSON.
+const resultData = (result) => {
+  if (result.structuredContent) return result.structuredContent;
+  try { return JSON.parse(resultText(result)); } catch { return null; }
+};
+
+const setContext = (context) => {
+  Object.assign(host.context, context);
+  const dark = host.context.theme ? host.context.theme === 'dark'
+    : !!window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+};
+
+// start connects a view. draw(data) gets a successful result; every other end is words. What
+// the assistant asked for (tool-input) is not listened to: a view shows what the server answered.
+const start = (draw) => {
+  const handlers = {
+    'ui/notifications/tool-cancelled': () => say('The request was cancelled.'),
+    'ui/notifications/tool-result': (p) => {
+      const data = p.isError ? null : resultData(p);
+      if (!data) return say(refusal(p) || 'The answer cannot be shown here.', 'error');
+      return draw(data);
+    },
+    'ui/notifications/host-context-changed': setContext,
+  };
+  window.addEventListener('message', (event) => {
+    const m = event.data;
+    if (event.source !== window.parent || !m || m.jsonrpc !== '2.0') return;
+    if (m.method) {
+      if (Object.hasOwn(handlers, m.method)) handlers[m.method](m.params || {});
+      if (m.id !== undefined) post({ id: m.id, result: {} });
+      return;
+    }
+    const waiting = pending.get(m.id);
+    if (!waiting) return;
+    pending.delete(m.id);
+    if (m.error) waiting.reject(new Error(String(m.error.message || 'The assistant refused the request.')));
+    else waiting.resolve(m.result || {});
+  });
+  setContext({});
+  say('Waiting for the answer…');
+  let height = 0;
+  new ResizeObserver(() => {
+    const now = Math.ceil(document.documentElement.getBoundingClientRect().height);
+    if (now === height) return;
+    height = now;
+    post({ method: 'ui/notifications/size-changed', params: { height } });
+  }).observe(document.documentElement);
+  request('ui/initialize', {
+    protocolVersion: '2026-01-26',
+    appInfo: { name: 'devicechain', version: '1' },
+    clientInfo: { name: 'devicechain', version: '1' },
+    appCapabilities: { availableDisplayModes: ['inline'] },
+  }).then((result) => {
+    host.capabilities = result.hostCapabilities || {};
+    setContext(result.hostContext || {});
+    post({ method: 'ui/notifications/initialized', params: {} });
+  }, (error) => say(error.message, 'error'));
+};
+
+// Nodes. Children are nodes or strings, and a string is only ever a text node.
+const SVG = 'http://www.w3.org/2000/svg';
+const fill = (node, attrs, children) => {
+  for (const [name, value] of Object.entries(attrs || {})) node.setAttribute(name, value);
+  node.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false && c !== ''));
+  return node;
+};
+const el = (tag, attrs, ...children) => fill(document.createElement(tag), attrs, children);
+const svg = (tag, attrs, ...children) => fill(document.createElementNS(SVG, tag), attrs, children);
+const button = (label, onClick, attrs) => {
+  const node = el('button', { type: 'button', ...attrs }, label);
+  node.addEventListener('click', onClick);
+  return node;
+};
+const say = (text, kind) => root.replaceChildren(el('p', { class: kind || 'muted', role: 'status' }, clean(text, 2000)));
+
+// Control and direction-override characters are shown as a mark, so text cannot hide or reorder.
+const clean = (value, limit = 200) => {
+  const text = String(value).replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '\ufffd');
+  return text.length > limit ? text.slice(0, limit) + '…' : text;
+};
+// said draws a value from an `untrusted` member, in the style the note below explains.
+const said = (marked, limit) => (marked && marked.value ? el('bdi', { class: 'said' }, clean(marked.value, limit)) : '');
+const saidNote = () => el('p', { class: 'muted' }, 'Dotted text was written by a device, a person or an assistant.');
+const heading = (...title) => el('div', { class: 'head' }, el('h1', null, ...title), el('span', { class: 'tag' }, 'Preview'));
+
+// Numbers and times. English in this Preview; the time zone is the host's.
+const number = (value) => {
+  if (typeof value !== 'number') return '–';
+  const size = Math.abs(value);
+  return size !== 0 && (size < 0.001 || size >= 1e9) ? value.toExponential(2)
+    : value.toLocaleString('en-US', size < 1 ? { maximumSignificantDigits: 3 } : { maximumFractionDigits: size < 1000 ? 2 : 1 });
+};
+const timeZone = () => {
+  try { return new Intl.DateTimeFormat('en-GB', { timeZone: host.context.timeZone }).resolvedOptions().timeZone; } catch { return 'UTC'; }
+};
+const time = (value, options) => {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 'unknown time' : new Intl.DateTimeFormat('en-GB', {
+    ...(options || { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }), timeZone: timeZone(),
+  }).format(date);
+};
+const duration = (seconds) => {
+  for (const [size, name] of [[86400, 'day'], [3600, 'hour'], [60, 'minute'], [1, 'second']]) {
+    if (seconds >= size && seconds % size === 0) return seconds === size ? `1 ${name}` : `${seconds / size} ${name}s`;
+  }
+  return `${seconds} seconds`;
+};
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The card of one proposal: a dry run, a stored proposal, or get_proposal's answer. It draws
+// only what the server answered, and Submit sends exactly the arguments it shows, which carry
+// the digest of the check. It cannot approve or reject; the server has no such tool, and people
+// decide in the console.
+const SUBMITS = ['propose_alarm_action', 'propose_command', 'propose_bulk_change', 'propose_intent'];
+const KINDS = {
+  ALARM_ACK: 'Acknowledge alarms', ALARM_CLEAR: 'Clear alarms', COMMAND_SEND: 'Send a command',
+  BULK_CHANGE: 'Change devices', INTENT_PUBLISH: 'Publish an intent that only observes',
+};
+const STATES = {
+  PROPOSED: ['warn', 'Waiting for approval', 'Nothing happens until people approve it in the console.'],
+  EXECUTED: ['good', 'Approved', 'People approved it and the platform acted on it.'],
+  REJECTED: ['bad', 'Rejected', 'People rejected it. Nothing was changed.'],
+  EXPIRED: ['unknown', 'Expired', 'Nobody decided in time. Nothing was changed.'],
+  REFUSED: ['bad', 'Refused', 'The platform did not accept it. Nothing was changed.'],
+  CANCELLED: ['unknown', 'Cancelled', 'Nothing was changed.'],
+  KILLED: ['bad', 'Stopped', 'Agent actions were switched off. Nothing was changed.'],
+};
+const SHOWN_TARGETS = 5;
+const KIND_OF = {
+  propose_alarm_action: (args) => ({ ack: 'ALARM_ACK', clear: 'ALARM_CLEAR' })[args.action],
+  propose_command: () => 'COMMAND_SEND', propose_bulk_change: () => 'BULK_CHANGE', propose_intent: () => 'INTENT_PUBLISH',
+};
+// The arguments this card has a name for, in the order it shows them.
+const LABELS = {
+  name: 'Name', deviceToken: 'Device', alarmTokens: 'Alarms', deviceTokens: 'Devices', payload: 'Values', spec: 'Intent', expiresAt: 'Deliver before',
+  rationale: 'Why, says the assistant', expectedDigest: 'Digest', requestId: 'Request key',
+};
+const LAST = ['rationale', 'expectedDigest', 'requestId'];
+const PLAIN = ['deviceToken', 'expectedDigest', 'requestId'];
+
+const row = (name, ...value) => (value.flat(Infinity).some((v) => v || v === 0) ? [el('dt', null, name), el('dd', null, ...value)] : null);
+// Spaces at the ends of a text are part of it, and are given a ground so that they can be seen.
+const spaced = (text) => {
+  const from = text.length - text.trimStart().length;
+  const to = Math.max(from, text.trimEnd().length);
+  const edge = (part) => part && el('span', { class: 'edge' }, part);
+  return [edge(text.slice(0, from)), text.slice(from, to), edge(text.slice(to))];
+};
+// whole shows all of a text. A long one scrolls, and says so with its length.
+const whole = (value, label, look = 'said') => {
+  if (value === undefined || value === null) return '';
+  const text = clean(typeof value === 'string' ? value : JSON.stringify(value, null, 2), Infinity) || '(empty)';
+  const long = text.length > 200 || text.split('\n').length > 8;
+  if (!long && !text.includes('\n')) return el('bdi', { class: `whole ${look}` }, spaced(text));
+  return [el('pre', { tabindex: '0', role: 'group', 'aria-label': label }, el('bdi', { class: look }, spaced(text))),
+    long && el('p', { class: 'muted' }, `${text.length} characters. Scroll to read all of it.`)];
+};
+const wholeRow = (label, value, look) => row(label, whole(value, label, look));
+const tokens = (label, list, count) => {
+  const name = count === 1 ? label.replace(/s$/, '') : `${label} (${count})`;
+  return list.length > SHOWN_TARGETS ? wholeRow(name, list.join('\n'), 'plain') : row(name, list.map((t) => clean(t, Infinity)).join(', '));
+};
+const deliverBefore = (value) => row(LABELS.expiresAt, value && `${time(value, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' })} (${timeZone()})`);
+
+// sentRows shows every argument that Submit would send, also one this card does not know.
+const sentRows = (args, kind, last) => {
+  const at = (key) => (Object.hasOwn(LABELS, key) ? Object.keys(LABELS).indexOf(key) : 99);
+  const keys = Object.keys(args).filter((k) => LAST.includes(k) === last).sort((a, b) => at(a) - at(b));
+  return keys.map((key) => {
+    const value = args[key];
+    if ((key === 'action' && kind) || key === 'dryRun') return null; // the title, and what Submit means
+    if ((key === 'alarmTokens' || key === 'deviceTokens') && Array.isArray(value)) return tokens(LABELS[key], value, value.length);
+    if (key === 'expiresAt') return deliverBefore(value);
+    const label = key === 'name' && kind === 'COMMAND_SEND' ? 'Command' : Object.hasOwn(LABELS, key) ? LABELS[key] : clean(key);
+    return wholeRow(label, value, PLAIN.includes(key) ? 'plain' : undefined);
+  });
+};
+
+// offered is what a passed check offers to send, or null.
+const offered = (answer) => {
+  try {
+    const args = JSON.parse(answer.submit.untrusted.arguments.value);
+    return SUBMITS.includes(answer.submit.tool) && args && typeof args === 'object' ? args : null;
+  } catch { return null; }
+};
+// The offer must be bound to the check on screen. One that is not could store something else.
+const CHANGED = 'this changed since it was checked; run the check again';
+const bound = (answer, args) => !!args && typeof args.expectedDigest === 'string' && args.expectedDigest !== '' && args.expectedDigest === answer.digest;
+// Without an offer, the server's preview still says what was checked.
+const previewed = ({ preview }) => {
+  if (Array.isArray(preview)) return preview.length ? { alarmTokens: preview.map((a) => a.alarmToken) } : {};
+  const text = (preview && preview.untrusted) || {};
+  const value = (marked) => (marked ? marked.value : undefined);
+  return preview && text.command ? { deviceToken: preview.deviceToken || value(text.deviceToken), name: value(text.command), payload: value(text.payload), expiresAt: preview.cutoff } : {};
+};
+
+// The only address a card opens is the console the server itself named in this document. A link
+// in the answer came through the host, which could have replaced it.
+const safeLink = (value) => {
+  try {
+    const url = new URL(value);
+    return root.dataset.console && url.origin === root.dataset.console && !url.username && !url.password
+      && url.pathname.startsWith('/approvals/') ? url.href : '';
+  } catch { return ''; }
+};
+
+start((first) => {
+  let answer = first.token && first.state ? { proposal: first } : first;
+  let offer = offered(answer);
+  let busy = '';
+  let failed = '';
+  let showLink = false;
+  if (!answer.status && !answer.proposal) return say('This view does not know this answer. Read the text instead.', 'error');
+
+  const act = async (label, focus, work) => {
+    if (busy) return;
+    [busy, failed] = [label, ''];
+    render(focus);
+    try { await work(); } catch (error) { failed = error.message; }
+    busy = '';
+    render(focus);
+  };
+  const submit = () => act('Submitting…', '#next', async () => {
+    const sent = resultData(await callTool(answer.submit.tool, offer));
+    if (!sent || !sent.status) throw new Error('The answer cannot be shown here. Ask the assistant for the proposal.');
+    answer = sent;
+    offer = offered(sent);
+  });
+  const check = () => act('Checking…', '#check', async () => {
+    const { token, owner } = answer.proposal;
+    const fresh = resultData(await callTool('get_proposal', { token, ...(owner ? { area: owner.area } : {}) }));
+    if (!fresh || fresh.token !== token) throw new Error('The answer cannot be shown here.');
+    answer = { proposal: fresh };
+  });
+  const open = (url) => act('Opening…', '#next', async () => {
+    try { if ((await request('ui/open-link', { url })).isError) showLink = true; } catch { showLink = true; }
+  });
+
+  const render = (focus) => {
+    const p = answer.proposal;
+    const text = (p && p.untrusted) || {};
+    const passed = !p && answer.status === 'DRY_RUN' && answer.verdict === 'APPROVE';
+    const changed = passed && offer && !bound(answer, offer);
+    const canSubmit = passed && offer && !changed && host.capabilities.serverTools;
+    const args = offer || previewed(answer);
+    const kind = p ? p.kind : offer ? KIND_OF[answer.submit.tool](offer) : args.name ? 'COMMAND_SEND' : '';
+    const [look, word, why] = p ? STATES[p.state] || ['unknown', clean(p.state), '']
+      : passed ? ['unknown inferred', 'Not sent', 'Checked only. Nobody can see it until you submit it.']
+        : ['bad', 'Not allowed', 'The platform would not accept this proposal. Nothing was stored.'];
+    const reasons = (p ? p.reasons : answer.reasons) || [];
+    const preview = answer.preview || {};
+    const hiding = Array.isArray(preview) ? preview.filter((a) => a.hidesLiveCondition).length : 0;
+    const plan = answer.plan;
+    const approvals = p ? `${p.approvals.length} of ${p.requiredApprovals}` : answer.requiredApprovals ? String(answer.requiredApprovals) : '';
+    const expires = p ? p.expiresAt : answer.expiresAt;
+    const link = p && p.reviewUrl ? safeLink(p.reviewUrl) : '';
+    const linkText = link && (showLink || !host.capabilities.openLinks);
+    root.replaceChildren();
+    fill(root, null, [
+      heading(KINDS[kind] || `Proposal ${clean(kind || '')}`),
+      el('p', null, el('span', { class: `badge ${look}` }, word)), why && el('p', { class: 'muted' }, why),
+      hiding > 0 && el('p', { class: 'warn' }, `The condition is still active on ${hiding} of these alarms. Clearing hides it.`),
+      el('dl', null,
+        p ? [['Name', text.name], ['Device', !p.deviceToken && text.deviceToken], ['Command', text.command], ['Values', text.payload], ['Change', text.change], ['Intent', text.spec]]
+          .map(([label, marked]) => marked && wholeRow(label, marked.value))
+          : sentRows(args, kind, false),
+        p && tokens('Targets', p.targets, p.targetCount || p.targets.length),
+        p && text.otherTargets && wholeRow('Other targets', text.otherTargets.map((t) => t.value).join('\n')),
+        p && deliverBefore(p.commandCutoff),
+        plan && row('Plan', `${plan.admittedCount} can be changed, ${plan.refusedCount} cannot`,
+          plan.refusals.length > 0 && `: ${plan.refusals.map((r) => `${clean(r.token, 128)} ${clean(r.code)}`).join(', ')}`),
+        typeof preview.memberCount === 'number' && row('Devices in the group', String(preview.memberCount)),
+        row('Impact', clean((p && p.impact) || preview.impact || '').toLowerCase()),
+        row(p ? 'Approvals' : 'Approvals needed', approvals),
+        row(p ? 'Decide before' : '', p && p.state === 'PROPOSED' && expires && `${time(expires)} (${timeZone()})`),
+        row('Reasons', reasons.map((r) => clean(r)).join(', ')),
+        text.rationale && wholeRow(LABELS.rationale, text.rationale.value),
+        text.note && wholeRow('Note from the approver', text.note.value),
+        !p && sentRows(args, kind, true),
+        !offer && wholeRow(LABELS.expectedDigest, (p && p.digest) || answer.digest, 'plain')),
+      saidNote(),
+      failed && el('p', { class: 'error', role: 'alert' }, clean(failed, 500)),
+      changed && el('p', { class: 'error', role: 'alert' }, CHANGED),
+      passed && !canSubmit && !changed && el('p', null, 'Ask the assistant to submit it for approval.'),
+      p && !link && el('p', null, 'Open Approvals in the console to see it there.'),
+      linkText && el('p', null, 'In the console: ', el('code', null, link)),
+      el('p', { class: 'muted', role: 'status' }, busy),
+      el('div', { class: 'row' },
+        canSubmit && button('Submit for approval', submit, { class: 'primary', id: 'next', 'aria-disabled': String(!!busy) }),
+        link && !linkText && button('Open in console', () => open(link), { class: 'primary', id: 'next', 'aria-disabled': String(!!busy) }),
+        p && host.capabilities.serverTools && button('Check status', check, { id: 'check', 'aria-disabled': String(!!busy) }))]);
+    if (focus && root.querySelector(focus)) root.querySelector(focus).focus();
+  };
+  return render();
+});
+</script>
+</body>
+</html>

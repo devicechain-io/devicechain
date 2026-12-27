@@ -52,6 +52,9 @@ func (c *Command) AfterDelete(tx *gorm.DB) error {
   AND c.id = command_units.command_id AND c.deleted_at IS NULL)`).Delete(&CommandUnit{}).Error; err != nil {
 		return err
 	}
+	if err := c.deleteGatewayDispatches(tx); err != nil {
+		return err
+	}
 	return c.deleteDispatchAttempts(tx)
 }
 

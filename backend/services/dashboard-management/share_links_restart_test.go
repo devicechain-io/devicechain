@@ -103,7 +103,7 @@ func TestARestartedPodRefusesATenantRemovedFromTheShareLinkList(t *testing.T) {
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
 	require.NoError(t, db.AutoMigrate(&model.Dashboard{}, &model.DashboardVersion{}, &model.DashboardShare{},
-		&model.DashboardShareLink{}, &model.DashboardShareLinkAudit{}, &model.DashboardShareBudget{}))
+		&model.DashboardShareLink{}, &model.DashboardShareLinkAudit{}, &model.DashboardNote{}, &model.DashboardShareBudget{}))
 	mgr := &rdb.RdbManager{Database: db}
 
 	startPod(t, mgr, "tenant-a,tenant-b")
