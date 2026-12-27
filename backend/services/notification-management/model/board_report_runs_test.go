@@ -35,6 +35,13 @@ type scheduled struct {
 func schedule7(t *testing.T) *scheduled {
 	t.Helper()
 	api, peers, base := reportsFixture(t)
+	// The migration's, which AutoMigrate does not make: they are what keeps a firing one run.
+	for _, index := range []string{
+		`CREATE UNIQUE INDEX uix_board_report_runs_firing ON board_report_runs (tenant_id, report_id, scheduled_for)`,
+		`CREATE UNIQUE INDEX uix_board_report_deliveries_run_email ON board_report_deliveries (tenant_id, run_id, email)`,
+	} {
+		require.NoError(t, api.RDB.DB(base).Exec(index).Error)
+	}
 	s := &scheduled{T: t, api: api, peers: peers, base: base, ana: person(base, "acme", "ana@x.io"), runner: NewBoardReportRunner(api)}
 	peers.members = map[string]bool{"ana@x.io": true, "eva@x.io": true, "zoe@x.io": true}
 	report := aReport("daily", "ana@x.io", "eva@x.io", "zoe@x.io")
@@ -241,6 +248,18 @@ func TestNothingIsSentOnAnEarlierAnswer(t *testing.T) {
 			require.Equal(t, tc.outcome, s.only())
 		})
 	}
+}
+
+// A report that is saved while it is being sent can come out due at the same instant again.
+func TestAFiringIsSentOnceAlsoWhenItIsDueAgain(t *testing.T) {
+	s := schedule7(t)
+	s.run()
+	require.Len(t, s.mailedTo(), 3)
+	require.NoError(t, s.api.RDB.DB(s.base).Model(&BoardReport{}).Where("token = ?", "daily").
+		UpdateColumns(map[string]any{"next_fire_at": s.due}).Error)
+	s.run()
+	require.Len(t, s.mailedTo(), 3)
+	require.Equal(t, "SENT: ana SENT, eva SENT, zoe SENT", s.only())
 }
 
 // What the next attempt makes of a report that was changed during the one before.
