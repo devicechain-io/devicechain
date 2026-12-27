@@ -36,13 +36,21 @@ type ReportPermissions interface {
 
 // ReportSender composes a report and mails it.
 type ReportSender interface {
-	// Compose reads the board with bearer over the period that ends at end. Nothing is sent.
-	Compose(ctx context.Context, report *BoardReport, bearer string, end time.Time, test bool) (ReportEmail, error)
+	// Compose reads the board with bearer over the period that ends at occasion.End. Nothing is sent.
+	Compose(ctx context.Context, report *BoardReport, bearer string, occasion ReportOccasion) (ReportEmail, error)
 	Mail(ctx context.Context, channel *NotificationChannel, to string, email ReportEmail) error
 }
 
-// ReportEmail is a composed report, the same content as text and as HTML.
-type ReportEmail struct{ Subject, Text, HTML string }
+// ReportOccasion is why a report is composed.
+type ReportOccasion struct {
+	End  time.Time // of the period it covers
+	Test bool      // sent to its owner by hand
+	Late bool      // sent well after it was due
+}
+
+// ReportEmail is a composed report, the same content as text and as HTML. MessageID is the local
+// part of the mail's id; a mail without one is given a new one.
+type ReportEmail struct{ Subject, Text, HTML, MessageID string }
 
 // PublishedBoards reads a dashboard's published version with a member's own token. A dashboard the
 // member may not see, or that is not published, is nil.
@@ -91,6 +99,12 @@ func changing(ctx context.Context) (reportCaller, *auth.Claims, error) {
 
 func (c reportCaller) manages(r *BoardReport) bool {
 	return c.admin || (c.email != "" && r.Owner == c.email)
+}
+
+// BoardReportsEnabled reports whether the operator enabled reports for the caller's tenant.
+func (api *Api) BoardReportsEnabled(ctx context.Context) bool {
+	caller, _, err := callerOf(ctx)
+	return err == nil && api.BoardReports != nil && api.BoardReports.Tenants[caller.tenant]
 }
 
 // ManagesBoardReport reports whether the caller may pause and delete the report.
@@ -156,6 +170,12 @@ func (api *Api) SaveBoardReport(ctx context.Context, request *BoardReportSaveReq
 		DashboardID: board.ID, DashboardToken: request.DashboardToken, ChannelID: channel.ID,
 		Owner: caller.email, Permission: permission.ID, PermissionExpiresAt: permission.ExpiresAt,
 		Cron: request.Cron, TimeZone: request.TimeZone, WindowDays: int16(request.WindowDays)}
+	// From now on: a firing between an earlier save, or a pause, and this one is not caught up.
+	next, err := nextFire(report, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	report.NextFireAt = &next
 	var replaced string // the agreement the report had, which this save supersedes
 	if existing != nil {
 		replaced = existing.Permission
@@ -181,7 +201,7 @@ func (api *Api) SaveBoardReport(ctx context.Context, request *BoardReportSaveReq
 					"name": report.Name, "dashboard_id": report.DashboardID, "dashboard_token": report.DashboardToken,
 					"channel_id": report.ChannelID, "owner": report.Owner, "permission": report.Permission,
 					"permission_expires_at": report.PermissionExpiresAt, "cron": report.Cron, "time_zone": report.TimeZone,
-					"window_days": report.WindowDays, "paused_at": nil, "pause_reason": nil,
+					"window_days": report.WindowDays, "next_fire_at": next, "paused_at": nil, "pause_reason": nil,
 				}, ErrBoardReportMoved); err != nil {
 					return err
 				}
@@ -500,6 +520,9 @@ func (api *Api) DeleteBoardReport(ctx context.Context, token string) (bool, erro
 			return err
 		}
 		ended = current.Permission
+		if err := deleteReportRuns(tx, tx.Model(&BoardReportRun{}).Select("id").Where("report_id = ?", current.ID)); err != nil {
+			return err
+		}
 		if err := tx.Where("report_id = ?", current.ID).Delete(&BoardReportRecipient{}).Error; err != nil {
 			return err
 		}

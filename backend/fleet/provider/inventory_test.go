@@ -119,6 +119,7 @@ func (oneInstanceStore) Management(context.Context, string, string) (Management,
 func (oneInstanceStore) AuthorizeManagement(context.Context, string, string, string, Actor) error {
 	return ErrStaleBinding
 }
+func (oneInstanceStore) Usage() UsageReader { return &fakeUsage{} }
 
 func previewRequest(t *testing.T, h http.Handler, method, path string, body any, status int) []byte {
 	t.Helper()

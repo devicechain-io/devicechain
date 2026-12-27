@@ -4,6 +4,7 @@ description: Use when someone asks an assistant to write a DeviceChain automatio
 license: Apache-2.0
 metadata:
   tools: list_intents get_intent get_intent_versions
+  optional-tools: propose_intent
 ---
 
 # Draft an intent spec
@@ -49,5 +50,7 @@ Tell the person:
 - to check it first with `dcctl intent preview -f FILE`, which reports how many devices the target holds, how those devices declare the key, and whether publishing would be refused, without storing anything;
 - then `dcctl intent create -f FILE` and `dcctl intent publish TOKEN`, after which the intent is evaluated in `SHADOW` and changes nothing on a device;
 - what in the file is unchecked: the group, its version, the key's value type and the value's spelling.
+
+If `propose_intent` is in your tool list, you may offer one more way: you send the same document as a proposal, and people approve or reject it in the console. Propose only when the person asks for it, and start with `dryRun: true`.
 
 Do not offer to run those commands, and do not suggest another way to make the change.
