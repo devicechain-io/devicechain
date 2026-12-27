@@ -312,10 +312,13 @@ function numberValue(type: WidgetType, key: string): number {
   const spaced = 2 + 3 * schemaOrder(type).indexOf(key);
   // Most numeric options are unbounded or have min ≤ 2 and max ≥ 23, so the spacing above lands
   // inside them. One whose floor is higher (a time span of at least a minute) is lifted onto its
-  // floor, keeping the spacing, so it is still distinct from its neighbours. An option that even
-  // that does not fit fails here, rather than being clamped on commit into a value the
+  // floor, keeping the spacing, so it is still distinct from its neighbours. One with a range too
+  // narrow for that (2 to 7 days) folds into it; "the gate itself" below proves it is still distinct.
+  // An option that even that does not fit fails here, rather than being clamped on commit into a value the
   // assertion then blames the panel for.
-  const value = spec?.min !== undefined && spaced < spec.min ? spec.min + spaced : spaced;
+  const lifted = spec?.min !== undefined && spaced < spec.min ? spec.min + spaced : spaced;
+  const { min, max } = spec ?? {};
+  const value = min !== undefined && max !== undefined && lifted > max ? min + (spaced % (max - min + 1)) : lifted;
   expect(value, `${type}.${key}: the driver's ${value} is below the option's min`).toBeGreaterThanOrEqual(
     spec?.min ?? value,
   );

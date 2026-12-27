@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { bucketSecondsFor, type MeasurementBucket, type WidgetDescriptor, type WidgetInstance } from '@devicechain/dashboards';
-import { optBoolean, optString, primaryMeasurementName } from '@devicechain/widget-sdk';
+import { optBoolean, optNumber, optString, primaryMeasurementName } from '@devicechain/widget-sdk';
 
 export const BUCKET_STATS = ['avg', 'min', 'max', 'sum', 'count'] as const;
 export type BucketStat = (typeof BUCKET_STATS)[number];
@@ -19,10 +19,19 @@ export const TIME_SERIES_TYPES = ['line', 'bar', 'area'] as const;
 export const TIME_SERIES_COMPARISONS = ['previousPeriod', 'dayAgo', 'weekAgo'] as const;
 export type TimeSeriesComparison = (typeof TIME_SERIES_COMPARISONS)[number];
 
+// How many earlier days the past-days band compares with. Each day costs one history read.
+export const MIN_PAST_DAYS = 2;
+export const MAX_PAST_DAYS = 7;
+
 export function chartPresentation(widget: WidgetInstance) {
   const type = TIME_SERIES_TYPES.find((value) => value === optString(widget.options, 'seriesType'));
   const compare = TIME_SERIES_COMPARISONS.find((value) => value === optString(widget.options, 'compareTo'));
-  return { type: type ?? 'line' as const, compare, bucketed: type === 'bar' || type === 'area' || compare !== undefined };
+  const pastDays = optBoolean(widget.options, 'pastDaysBand') === true
+    ? Math.min(MAX_PAST_DAYS, Math.max(MIN_PAST_DAYS, Math.trunc(optNumber(widget.options, 'pastDays') ?? MAX_PAST_DAYS))) : undefined;
+  return {
+    type: type ?? 'line' as const, compare, pastDays,
+    bucketed: type === 'bar' || type === 'area' || compare !== undefined || pastDays !== undefined,
+  };
 }
 
 export function chartInterval(span: number, interval: number | undefined): number {

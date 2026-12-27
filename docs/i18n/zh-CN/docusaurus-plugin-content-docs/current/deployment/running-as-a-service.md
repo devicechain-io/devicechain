@@ -181,7 +181,7 @@ dcctl tenant-deletion status acme \
 
 ## 跨实例查看（预览） {#looking-across-instances-preview}
 
-如果你负责多个 DeviceChain 实例，舰队提供方预览版可提供这些实例的只读清单和仅观察的纳管计划。它不会在你的实例上执行任何操作，也不随版本打包发布。参见[提供方清单与纳管规划](./kubernetes-operator.md#provider-inventory)。
+如果你负责多个 DeviceChain 实例，舰队提供方预览版可提供这些实例的清单。实例所有者允许后，还可以从其控制台升级实例或更改其功能区域。参见[提供方清单与纳管规划](./kubernetes-operator.md#provider-inventory)和[从提供商控制台更改实例](./kubernetes-operator.md#provider-changes)。
 
 ## 操作员检查清单 {#operator-checklist}
 

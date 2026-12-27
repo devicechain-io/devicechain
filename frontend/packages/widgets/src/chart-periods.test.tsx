@@ -12,6 +12,7 @@ import { aggregateStrings } from './aggregate-strings';
 import { deadline, PERIOD_DEADLINE_MS } from './chart-period-feed';
 
 import { DashboardRenderer } from './dashboard-renderer';
+import { periodChartStrings } from './widgets/period-chart-strings';
 
 type Point = [number, number | null, number?, boolean?];
 type PlotOption = {
@@ -357,4 +358,118 @@ it('names a comparison legend from the device profile, and by its key until or u
   mount({ ...sums, compareTo: 'previousPeriod' }, read, timeRange, { metricNamesForDevice: async () => new Map() });
   await screen.findByTestId('chart');
   expect(legend()).toBe('Earlier period · meter');
+});
+
+// ---- The band of past days ---------------------------------------------------
+
+const noon = start + DAY / 2;
+const day = { spanSeconds: 86_400, paused: true, pausedAt: noon };
+const past = { bucketResolution: '3600', pastDaysBand: true };
+// Hour buckets over whatever window is asked for; the value tells the day, counted back from the board's.
+const hourly = (value: (daysAgo: number, at: number) => number | null) => (window: HistoryWindow): MeasurementBucket[] => {
+  const rows: MeasurementBucket[] = [];
+  const daysAgo = Math.round((start - DAY / 2 - Date.parse(window.startTime)) / DAY);
+  for (let at = Date.parse(window.startTime); at < Date.parse(window.endTime); at += 3_600_000) {
+    const avg = value(daysAgo, at);
+    if (avg !== null) rows.push({ name: 'meter', bucketStart: iso(at), avg, min: avg, max: avg, sum: avg, count: 1 });
+  }
+  return rows;
+};
+const bandOf = () => plot().series.slice(1) as Array<PlotOption['series'][number] & { stack?: string; stackStrategy?: string }>;
+
+it('shades the lowest to highest value at the same time on the past days', async () => {
+  const { bucketMeasurements } = mount(past, hourly((daysAgo) => (daysAgo === 0 ? 50 : daysAgo - 4)), day);
+  await screen.findByText('Shaded: lowest to highest value at the same time on 7 of the last 7 days.');
+  expect(bucketMeasurements.mock.calls.map(([, { startTime }]) => startTime)).toEqual(
+    Array.from({ length: 8 }, (_, i) => iso(noon - DAY - i * DAY)));
+  const [low, height] = bandOf();
+  // From -3 to 3: the parts are stacked whatever their sign.
+  expect(low).toMatchObject({ stack: 'past-days', stackStrategy: 'all' });
+  expect(low!.data.every(([, value]) => value === -3)).toBe(true);
+  expect(height!.data.every(([, value]) => value === 6)).toBe(true);
+  expect(height!.areaStyle).toBeDefined();
+  expect(height!.data.map(([at]) => at)).toEqual(plot().series[0]!.data.map(([at]) => at));
+  expect(plot().tooltip.formatter([{ seriesIndex: 1, value: low!.data[0]! }, { seriesIndex: 2, value: height!.data[0]! }])).toBe('Past days · -3 – 3');
+});
+
+it('has no band where fewer than two days have a value, and counts the days it used', async () => {
+  mount({ ...past, pastDays: 3 }, hourly((daysAgo, at) => (daysAgo === 0 || daysAgo === 1 || (daysAgo === 2 && at < noon - 3 * DAY + 3 * 3_600_000) ? daysAgo : null)), day);
+  await screen.findByText(/on 2 of the last 3 days/);
+  expect(bandOf()[0]!.data.map(([, value]) => value)).toEqual([1, 1, 1, ...Array.from({ length: 21 }, () => null)]);
+});
+
+it('draws no band from a single past day, and says so', async () => {
+  mount(past, hourly((daysAgo) => (daysAgo < 2 ? 1 : null)), day);
+  await screen.findByText('No past-days band: fewer than 2 of the last 7 days have readings at these times.');
+  expect(bandOf().every(({ data }) => data.every(([, value]) => value === null))).toBe(true);
+});
+
+it('leaves out a day that cannot be read, and counts it', async () => {
+  mount(past, (window) => {
+    if (window.startTime === iso(noon - 3 * DAY)) throw new Error('down');
+    return hourly((daysAgo) => daysAgo)(window);
+  }, day);
+  await screen.findByText(/on 6 of the last 7 days/);
+  expect(screen.getByText('Past days that could not be read and are left out: 1.')).toBeTruthy();
+});
+
+it.each([
+  [{ ...day, spanSeconds: 2 * 86_400 }, undefined, /up to 24 hours/],
+  [day, ['meter', 'flow'], /single measurement/],
+])('says why there is no band, and still draws the chart', async (range, measurements, words) => {
+  const before = [...ds.measurements];
+  if (measurements) ds.measurements = measurements;
+  try {
+    const { bucketMeasurements } = mount(past, hourly(() => 1), range);
+    await screen.findByTestId('chart');
+    expect(screen.getByText(words)).toBeTruthy();
+    expect(bucketMeasurements).toHaveBeenCalledTimes(1);
+  } finally { ds.measurements = before; }
+});
+
+it('reads the closed days again only when the hour moves', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    let now = noon + 60_000;
+    const { bucketMeasurements } = mount({ pastDaysBand: true, pastDays: 2, bucketResolution: '60' }, () => [], { spanSeconds: 3600, paused: false } as typeof timeRange, { now: () => now });
+    await vi.advanceTimersByTimeAsync(0);
+    const olds = () => bucketMeasurements.mock.calls.filter(([, { startTime }]) => Date.parse(startTime) < noon - DAY / 2).length;
+    await waitFor(() => expect(olds()).toBe(2));
+    for (let i = 0; i < 5; i++) { now += 60_000; await vi.advanceTimersByTimeAsync(60_000); }
+    expect(bucketMeasurements.mock.calls.length).toBeGreaterThan(5);
+    expect(olds()).toBe(2);
+    now += 3_600_000;
+    await vi.advanceTimersByTimeAsync(60_000);
+    await waitFor(() => expect(olds()).toBe(4));
+  } finally { vi.useRealTimers(); }
+});
+
+it('tells the band to the keyboard readout and the CSV', async () => {
+  const { evidence, container } = mount(past, hourly((daysAgo) => (daysAgo === 0 ? 50 : daysAgo)), day);
+  await screen.findByText(/on 7 of the last 7 days/);
+  fireEvent.click(screen.getByText('Bucket values'));
+  fireEvent.click(screen.getByText('Current period · meter'));
+  expect(screen.getByRole('slider', { name: 'Bucket' }).getAttribute('aria-valuetext')).toMatch(/ · 50 · Past days 1 – 7$/);
+  const frame = container.querySelector('[data-widget-body]')!.parentElement!;
+  vi.spyOn(frame, 'getClientRects').mockReturnValue([new DOMRect(0, 0, 100, 100)] as unknown as DOMRectList);
+  const csv = String((await evidence.capture('Meter')).files[0]!.data);
+  expect(csv).toMatch(/meter · Past days · lowest,1(,|\r?\n)/);
+  expect(csv).toMatch(/meter · Past days · highest,7(,|\r?\n)/);
+  expect(csv).toContain('Shaded: lowest to highest');
+});
+
+it('keeps the live chart and reads no past day when the option is off', async () => {
+  const { bucketMeasurements, hub } = mount({ pastDays: 5 }, hourly(() => 1), day);
+  await waitFor(() => expect(hub.subscribeWidget).toHaveBeenCalled());
+  expect(bucketMeasurements.mock.calls.filter(([, { startTime }]) => Date.parse(startTime) < start - DAY)).toEqual([]);
+});
+
+it('speaks of past days in every language the widgets carry', () => {
+  const said = ['en', 'es', 'zh-CN', 'de'].map((language) => {
+    document.documentElement.lang = language;
+    const words = periodChartStrings();
+    return [words.pastDays, words.low, words.high, words.pastLoading, words.pastRange(5, 7), words.pastShort(7), words.pastFailed(1), words.pastSpan, words.pastOne];
+  });
+  document.documentElement.lang = '';
+  for (let i = 0; i < said[0]!.length; i++) expect(new Set(said.map((words) => words[i])).size).toBe(4);
 });

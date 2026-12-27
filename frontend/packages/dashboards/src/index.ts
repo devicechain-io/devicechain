@@ -589,3 +589,5 @@ export {
   type FleetRefusalCode,
   type FleetRetry,
 } from './fleet-latest';
+
+export type { LocationHistory } from './internal/location-history';

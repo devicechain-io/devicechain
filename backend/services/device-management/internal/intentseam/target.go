@@ -79,6 +79,8 @@ type DigestAnswer struct {
 	Declarations    []DeclarationCount
 	PresentCount    int64
 	OversizeCount   int64
+	// OversizeDigest is set by DigestOversize alone, and only when OversizeCount is not zero.
+	OversizeDigest string
 }
 
 // PageAnswer is one keyset page. NextCursor is the last row's device id when the page is full
@@ -265,16 +267,25 @@ LEFT JOIN entity_attributes ea ON ea.tenant_id = ? AND ea.deleted_at IS NULL AND
 // digestSQL projects r to the digest: counts, the declarations, and SHA-256 over the rows in
 // ascending id order in intent.ObservationHasher's line format. The members are bounded at one
 // more than maxMembers, so a larger target is detected without being hashed whole.
-func digestSQL(tenant, key string, t *frozenTarget, maxMembers int) (string, []any) {
+//
+// With oversize it also hashes, whole, the values the rows report by length alone, in ascending id
+// order; NULL when there are none. Only a proposal asks for that: no evaluation reads those values.
+func digestSQL(tenant, key string, t *frozenTarget, maxMembers int, oversize bool) (string, []any) {
 	q, args := observationSQL(tenant, key, t, 0, maxMembers+1, false, false)
 	q += `SELECT count(*) AS member_count,
 count(*) FILTER (WHERE r.broken) AS broken_count,
 count(*) FILTER (WHERE r.present) AS present_count,
 count(*) FILTER (WHERE r.value_digest LIKE 'OVERSIZE:%') AS oversize_count,
 'sha256:' || encode(sha256(convert_to(coalesce(string_agg(r.id::text || E'\t' || coalesce(r.declared_value_type, '') || E'\t' || CASE WHEN r.present THEN '1' ELSE '0' END || E'\t' || r.value_type || E'\t' || r.value_digest || E'\n', '' ORDER BY r.id), ''), 'UTF8')), 'hex') AS digest,
-coalesce((SELECT jsonb_agg(jsonb_build_object('t', x.t, 'n', x.n)) FROM (SELECT r2.declared_value_type AS t, count(*) AS n FROM r r2 GROUP BY r2.declared_value_type) x), '[]'::jsonb)::text AS declarations
-FROM r`
-	return q, args
+coalesce((SELECT jsonb_agg(jsonb_build_object('t', x.t, 'n', x.n)) FROM (SELECT r2.declared_value_type AS t, count(*) AS n FROM r r2 GROUP BY r2.declared_value_type) x), '[]'::jsonb)::text AS declarations`
+	if oversize {
+		q += `,
+(SELECT 'sha256:' || encode(sha256(convert_to(string_agg(ea.entity_id::text || E'\t' || ea.value_type || E'\t' || encode(sha256(convert_to(ea.value, 'UTF8')), 'hex') || E'\n', '' ORDER BY ea.entity_id) FILTER (WHERE octet_length(ea.value) > ` + fmt.Sprint(intent.MaxIntentValueBytes) + `), 'UTF8')), 'hex')
+FROM r r3 LEFT JOIN entity_attributes ea ON ea.tenant_id = ? AND ea.deleted_at IS NULL AND ea.entity_type = ? AND ea.entity_id = r3.id AND ea.scope = ? AND ea.attr_key = ?) AS oversize_digest`
+		args = append(args, tenant, deviceMemberType, sharedScope, key)
+	}
+	return q + `
+FROM r`, args
 }
 
 // pageSQL projects r to one page of rows.
@@ -322,18 +333,33 @@ func tenantOf(ctx context.Context, db *gorm.DB) (string, error) {
 
 // Digest answers configurationKeyStateDigest: one statement, so one snapshot.
 func (s *Seam) Digest(ctx context.Context, db *gorm.DB, t Target, key string) (*DigestAnswer, error) {
-	return s.digest(ctx, db, t, key, s.maxMembers)
+	return s.digest(ctx, db, t, key, s.maxMembers, false)
 }
 
 // DigestBounded answers a digest with an explicit observation bound.
 func (s *Seam) DigestBounded(ctx context.Context, db *gorm.DB, t Target, key string, bound int) (*DigestAnswer, error) {
-	if bound < 1 || bound > intent.MaxCompatibleDevicesPerIntent {
-		return nil, fmt.Errorf("observationBound must be between 1 and %d, got %d", intent.MaxCompatibleDevicesPerIntent, bound)
+	if err := checkBound(bound); err != nil {
+		return nil, err
 	}
-	return s.digest(ctx, db, t, key, bound)
+	return s.digest(ctx, db, t, key, bound, false)
 }
 
-func (s *Seam) digest(ctx context.Context, db *gorm.DB, t Target, key string, bound int) (*DigestAnswer, error) {
+// DigestOversize is DigestBounded with the digest of the oversize values, read in the same statement.
+func (s *Seam) DigestOversize(ctx context.Context, db *gorm.DB, t Target, key string, bound int) (*DigestAnswer, error) {
+	if err := checkBound(bound); err != nil {
+		return nil, err
+	}
+	return s.digest(ctx, db, t, key, bound, true)
+}
+
+func checkBound(bound int) error {
+	if bound < 1 || bound > intent.MaxCompatibleDevicesPerIntent {
+		return fmt.Errorf("observationBound must be between 1 and %d, got %d", intent.MaxCompatibleDevicesPerIntent, bound)
+	}
+	return nil
+}
+
+func (s *Seam) digest(ctx context.Context, db *gorm.DB, t Target, key string, bound int, oversize bool) (*DigestAnswer, error) {
 	tenant, err := tenantOf(ctx, db)
 	if err != nil {
 		return nil, err
@@ -345,14 +371,15 @@ func (s *Seam) digest(ctx context.Context, db *gorm.DB, t Target, key string, bo
 			out.Rejection = rej
 			return rej.Rejected, err
 		}
-		q, args := digestSQL(tenant, key, frozen, bound)
+		q, args := digestSQL(tenant, key, frozen, bound, oversize)
 		var row struct {
-			MemberCount   int64
-			BrokenCount   int64
-			PresentCount  int64
-			OversizeCount int64
-			Digest        string
-			Declarations  string
+			MemberCount    int64
+			BrokenCount    int64
+			PresentCount   int64
+			OversizeCount  int64
+			Digest         string
+			Declarations   string
+			OversizeDigest *string
 		}
 		if err := tx.Raw(q, args...).Scan(&row).Error; err != nil {
 			return false, err
@@ -374,6 +401,9 @@ func (s *Seam) digest(ctx context.Context, db *gorm.DB, t Target, key string, bo
 		}
 		out.MemberCount, out.PresentCount, out.OversizeCount = row.MemberCount, row.PresentCount, row.OversizeCount
 		out.Digest, out.Declarations = row.Digest, decl
+		if row.OversizeDigest != nil {
+			out.OversizeDigest = *row.OversizeDigest
+		}
 		return false, nil
 	})
 	if err != nil {

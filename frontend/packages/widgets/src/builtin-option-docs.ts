@@ -132,6 +132,7 @@ export const OPTION_DOC_OVERRIDES: Readonly<Record<string, Readonly<Record<strin
     clusterLocations: 'Group nearby fixes at the current zoom and show fix age when a device is selected.',
     fixStaleAfterSeconds: 'With clustering enabled, highlight fix age after this many seconds. Defaults to 300 seconds.',
     geofenceTokens: 'Comma-separated tokens of current geofences to overlay. Requires device read access.',
+    tripPlayback: 'For a map bound to one device: draw its path over the dashboard time range (up to 31 days and 5,000 positions), with a control to play it. Off by default.',
   },
   'fleet-table': {
     'thresholds.measurement': 'The measurement or numeric metadata column to colour. Use metadata:<key> for metadata.',
@@ -222,6 +223,8 @@ export const OPTION_DOC_OVERRIDES: Readonly<Record<string, Readonly<Record<strin
   'timeseries-chart': {
     seriesType: 'Bar and area use stored time buckets for one device grouped by measurement. These modes support threshold bands and CSV, including in the wallboard download. Alarm, command and note markers, time brush, exact readings and PNG are unavailable.',
     compareTo: 'Overlay an earlier window for one device grouped by measurement. Previous period shifts by the board span, day ago by 24 hours and week ago by 168 hours. The same export and chart controls apply as in bar and area mode.',
+    pastDaysBand: 'Shade the lowest to highest bucket value at the same time on the past days, for one device and one measurement over a chart range of up to 24 hours. It is a comparison with those days, not a forecast or an alarm limit. The same export and chart controls apply as in bar and area mode. Off by default.',
+    pastDays: 'How many past days the band compares with, from 2 to 7 (default 7). Each day costs one history read.',
     bucketStatistic: 'Statistic applied to readings in each time bucket. For a cumulative counter, a daily sum adds the recorded counter values. Use interval consumption readings to sum daily usage.',
     min: 'Low end of the value axis. Unset, the axis starts where the chart picks. A reading or threshold below it still shows: the axis widens to take it in.',
     max: 'High end of the value axis, above min. Unset, the chart picks. A reading or threshold above it still shows: the axis widens to take it in.',
