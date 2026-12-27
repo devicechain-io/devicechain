@@ -153,7 +153,16 @@ nodes:
     Path("temporary").unlink()
     pc.k("-n", pc.NS, "create", "secret", "generic", "fleet-provider-finalizer", *finalizer)
     pc.dc("finalize", "finalize")
+    publish()
+
+
+def publish():
+    # Traefik reports on the issuer's TLS policy only once a route uses it, and dcctl publishes
+    # only behind an accepted policy.
+    pc.route("early", pc.LOGIN, pc.IDENTITY, 9443, "fleet-issuer", pc.PATHS[0])
     pc.wait_for(pc.policy_accepted)
+    pc.k("-n", pc.NS, "delete", "httproute", "early")
+    pc.wait_for(lambda: pc.probe(pc.LOGIN, pc.PATHS[0], EDGE)["gatewayMiss"])
     pc.require("Provider sign-in: https://"+pc.CONSOLE in pc.dc("install", "initial", *TRUST))
     pc.sql("""SET search_path=fleet;
       INSERT INTO provider_clusters(id,project_id,registered_enrollment_uid,current_enrollment_uid,connected,enrollment_verified)
