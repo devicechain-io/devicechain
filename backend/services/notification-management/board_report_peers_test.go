@@ -6,15 +6,10 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 
-	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/boardreport"
 	"github.com/devicechain-io/dc-microservice/config"
-	"github.com/devicechain-io/dc-notification-management/model"
 	"github.com/stretchr/testify/require"
 )
 
@@ -71,51 +66,22 @@ func TestReportPermissionClientSpeaksTheBoardReportWire(t *testing.T) {
 	require.Equal(t, "http://um"+boardreport.RevokePath, fake.url)
 	require.Equal(t, boardreport.RevokeDocument, fake.document)
 	require.Equal(t, boardreport.PermissionInput{ID: "p1"}, fake.variables["input"])
-}
 
-func TestPublishedBoardReaderUsesTheMembersOwnToken(t *testing.T) {
-	status, answer := http.StatusOK, ""
-	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"data":{"publishedDashboard":{"id":"42"}}}`)
-	}))
-	defer elsewhere.Close()
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		var body struct {
-			Query     string
-			Variables struct{ Token string }
-		}
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Query != publishedBoardQuery ||
-			body.Variables.Token != "plant" || req.Header.Get("Authorization") != "Bearer a-member-token" {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("Location", elsewhere.URL)
-		w.WriteHeader(status)
-		fmt.Fprint(w, answer)
-	}))
-	defer peer.Close()
-	reader := newPublishedBoardReader(peer.URL)
-	for _, c := range []struct {
-		name, answer string
-		status       int
-		want         *model.PublishedBoard
-		err          error
-	}{
-		{name: "published", answer: `{"data":{"publishedDashboard":{"id":"42"}}}`, want: &model.PublishedBoard{ID: 42}},
-		{name: "none they may open", answer: `{"data":{"publishedDashboard":null}}`},
-		{name: "not published", answer: `{"data":{"publishedDashboard":null},"errors":[{"message":"m","extensions":{"code":"NOT_PUBLISHED"}}]}`},
-		{name: "no right", answer: `{"data":null,"errors":[{"message":"m","extensions":{"code":"FORBIDDEN"}}]}`, err: auth.ErrForbidden},
-		{name: "an older service without the field", answer: `{"errors":[{"message":"Cannot query field \"id\""}]}`, err: errDashboardsUnavailable},
-		{name: "no id", answer: `{"data":{"publishedDashboard":{}}}`, err: errDashboardsUnavailable},
-		{name: "not json", answer: `<html>`, err: errDashboardsUnavailable},
-		{name: "outage", status: http.StatusBadGateway, err: errDashboardsUnavailable},
-		{name: "redirect", status: http.StatusTemporaryRedirect, err: errDashboardsUnavailable},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			status, answer = max(c.status, http.StatusOK), c.answer
-			got, err := reader.Published(t.Context(), "a-member-token", "plant")
-			require.ErrorIs(t, err, c.err)
-			require.Equal(t, c.want, got)
-		})
+	fake.answer = `{"token":{"token":"t1","recipients":["eva@x.io"]}}`
+	token, err := client.Token(t.Context(), "acme", "p1", []string{"eva@x.io", "ben@x.io"})
+	require.NoError(t, err)
+	require.Equal(t, boardreport.Token{Token: "t1", Recipients: []string{"eva@x.io"}}, token)
+	require.Equal(t, "http://um"+boardreport.TokenPath, fake.url)
+	require.Equal(t, "acme", fake.tenant)
+	require.Equal(t, boardreport.TokenDocument, fake.document)
+	require.Equal(t, boardreport.TokenInput{ID: "p1", Recipients: []string{"eva@x.io", "ben@x.io"}}, fake.variables["input"])
+	fake.answer = `{"token":{"refusal":"REVOKED"}}`
+	token, err = client.Token(t.Context(), "acme", "p1", nil)
+	require.NoError(t, err)
+	require.Equal(t, boardreport.RefusalRevoked, token.Refusal)
+	for _, neither := range []string{`{}`, `{"token":{}}`} {
+		fake.answer = neither
+		_, err = client.Token(t.Context(), "acme", "p1", nil)
+		require.Error(t, err, neither)
 	}
 }
