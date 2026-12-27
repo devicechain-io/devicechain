@@ -710,6 +710,9 @@ var sweepExemptions = map[string]string{
 		"whose published pointer was never set; every dashboard seeded by a release that predates " +
 		"the pointer is exactly that, so the refusal is the platform working. dashboardVersion " +
 		"reaches the same stored snapshots",
+	"notification-management.boardReport": "takes a report's token, and the seeded tenant has none: " +
+		"board reports are off unless the deployment lists the tenant in DC_BOARD_REPORT_TENANTS. " +
+		"boardReports reaches the same rows and is swept",
 	"device-management.geoFenceSetManifest": "takes a fence-set VERSION, for the reason " +
 		"geoFenceSetSnapshot is exempt; currentGeoFenceSetManifest covers the same path",
 

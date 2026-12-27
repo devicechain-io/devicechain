@@ -149,11 +149,11 @@ func helmLeaseFixture(t *testing.T) (*State, *fake.Clientset) {
 	return st, typed
 }
 
-// rollOTADeployments adds the two Deployments a run waits on to confirm the fleet-ota credential
-// reached its recipients, rolled out and ready.
+// rollOTADeployments adds the Deployments a run waits on to confirm the hosted callers' credentials
+// reached their recipients, rolled out and ready.
 func rollOTADeployments(t *testing.T, typed *fake.Clientset, st *State) {
 	t.Helper()
-	for _, area := range []string{"user-management", "device-management"} {
+	for _, area := range []string{"user-management", "device-management", "notification-management"} {
 		if _, err := typed.AppsV1().Deployments(InstanceNamespace(st.Instance)).Get(t.Context(), area, metav1.GetOptions{}); err == nil {
 			continue
 		}

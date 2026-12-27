@@ -194,3 +194,31 @@ func newCountingTarget(t *testing.T) *countingTarget {
 }
 
 func (c *countingTarget) count() int64 { return c.n.Load() }
+
+// The board-report caller does have a tenant plane: user-management's report operations. It reaches
+// them with its own credential, asks for report:token alone and names the tenant.
+func TestBoardReportCallerQueriesATenant(t *testing.T) {
+	dir := t.TempDir()
+	prev := areaCredentialDir
+	t.Cleanup(func() { areaCredentialDir = prev })
+	areaCredentialDir = dir
+	const credential = "board-report-credential-0123456789abcdefghijkl"
+	if err := os.MkdirAll(filepath.Join(dir, auth.BoardReportCaller), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(auth.AreaMintCredentialFile(dir, auth.BoardReportCaller), []byte(credential), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	um := newRecordingUM(t, func(string) int { return http.StatusOK })
+	target := newCountingTarget(t)
+	if err := NewBoardReportSeam(um.cfg()).Client.Query(context.Background(), target.srv.URL, "tenant-a", "query{x}", nil, nil); err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if target.count() != 1 {
+		t.Fatalf("the target was called %d times, want once", target.count())
+	}
+	got := um.requests()
+	if len(got) != 1 || got[0].Path != auth.AreaServiceTokenPath || got[0].Secret != "" || got[0].Credential != credential {
+		t.Fatalf("minted %d times, or not at the bound endpoint with its own credential alone", len(got))
+	}
+}

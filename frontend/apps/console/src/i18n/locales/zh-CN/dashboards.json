@@ -381,6 +381,8 @@
   "widgetHintTimeBrush": "在跟随仪表板时间范围的单设备图表上，为仪表板选取固定时间范围。",
   "widgetTypeEventLog": "事件日志",
   "widgetHintMarkCommands": "在发送给此设备的每条命令的发送时间绘制一条线，并标注命令名称及执行结果。",
+  "widgetLabelMarkNotes": "标记备注",
+  "widgetHintMarkNotes": "绘制固定在此仪表板或其中此设备上的备注：时刻显示为虚线，时间段显示为淡色区域。备注在查看仪表板时显示，编辑时不显示。",
   "widgetHintChartAxisMin": "数值轴下限。留空时由图表自动选择。低于此值的读数或阈值仍会显示，坐标轴会自动扩展以将其纳入。",
   "widgetHintChartAxisMax": "数值轴上限，必须大于最小值。留空时由图表自动选择。高于此值的读数或阈值仍会显示，坐标轴会自动扩展以将其纳入。",
   "widgetLabelStaleAfter": "过期时长（秒）",

@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/boardreport"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/egress"
@@ -252,6 +253,10 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				return err
 			}
 			Api = model.NewApi(RdbManager, secretStore)
+			if Api.BoardReports, err = newBoardReportPolicy(os.Getenv(boardreport.TenantsEnv),
+				Microservice.InstanceConfiguration.Infrastructure.UserManagement); err != nil {
+				return err
+			}
 
 			// The policy-driven channel dispatcher (N.C): evaluate each tenant's notification
 			// policies and deliver matching alarms through the configured SMTP/webhook channels,

@@ -164,14 +164,15 @@ export function commandSubscription(descriptor: WidgetDescriptor, widget: Widget
   };
 }
 
-// Whether a measurement widget draws alarm or command markers: its descriptor declares the marker
+// Whether a measurement widget draws alarm, command or note markers: its descriptor declares the marker
 // options and one of them is on. The feed that reads them is its own chunk (event-markers-feed.tsx),
 // loaded only when this is true.
 export function wantsEventMarkers(descriptor: WidgetDescriptor, widget: WidgetInstance): boolean {
   const declared = descriptor.options as Record<string, unknown>;
   return (
     (declared.markAlarms !== undefined && optBoolean(widget.options, 'markAlarms') === true) ||
-    (declared.markCommands !== undefined && optBoolean(widget.options, 'markCommands') === true)
+    (declared.markCommands !== undefined && optBoolean(widget.options, 'markCommands') === true) ||
+    (declared.markNotes !== undefined && optBoolean(widget.options, 'markNotes') === true)
   );
 }
 
