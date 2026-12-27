@@ -101,6 +101,12 @@ func (c reportCaller) manages(r *BoardReport) bool {
 	return c.admin || (c.email != "" && r.Owner == c.email)
 }
 
+// BoardReportsEnabled reports whether the operator enabled reports for the caller's tenant.
+func (api *Api) BoardReportsEnabled(ctx context.Context) bool {
+	caller, _, err := callerOf(ctx)
+	return err == nil && api.BoardReports != nil && api.BoardReports.Tenants[caller.tenant]
+}
+
 // ManagesBoardReport reports whether the caller may pause and delete the report.
 func ManagesBoardReport(ctx context.Context, r *BoardReport) bool {
 	caller, _, err := callerOf(ctx)

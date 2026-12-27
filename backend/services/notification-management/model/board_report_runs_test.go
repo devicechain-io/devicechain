@@ -10,10 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/boardreport"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/integrity"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // scheduled is ana's report, due at due, to ana, eva and zoe, who are members. The runner's clock is
@@ -183,6 +186,29 @@ func TestAMailThatMayHaveGoneIsNotSentAgain(t *testing.T) {
 	s.run()
 	require.Equal(t, []string{"zoe"}, s.mailedTo())
 	require.Equal(t, "PARTIAL MAIL_NOT_CONFIRMED: ana UNKNOWN MAIL_NOT_CONFIRMED, eva UNKNOWN MAIL_NOT_CONFIRMED, zoe SENT", s.only())
+}
+
+// The mails went out, but the store refused to say so. With somebody still waiting the run goes on and
+// leaves them to the next attempt. A run that ends has none, and must not look as if nothing was sent.
+func TestAMailWhoseOutcomeWasNotStoredIsNotKnown(t *testing.T) {
+	s := schedule7(t)
+	require.NoError(t, s.api.RDB.DB(s.base).Exec(`CREATE TRIGGER sent_is_not_stored BEFORE UPDATE ON board_report_deliveries
+		WHEN NEW.status = 'SENT' BEGIN SELECT RAISE(ABORT, 'no'); END`).Error)
+	s.peers.mail = func(to string) error {
+		if to == "zoe@x.io" {
+			return errors.New("421 later")
+		}
+		return nil
+	}
+	s.run()
+	require.Equal(t, "PENDING MAIL_NOT_ACCEPTED: ana SENDING, eva SENDING, zoe PENDING MAIL_NOT_ACCEPTED", s.only())
+
+	s.peers.mail = nil
+	s.clock = s.clock.Add(10 * time.Minute)
+	s.run()
+	require.Equal(t, []string{"ana", "eva", "zoe"}, s.mailedTo())
+	require.Equal(t, "FAILED MAIL_NOT_CONFIRMED: ana UNKNOWN MAIL_NOT_CONFIRMED, eva UNKNOWN MAIL_NOT_CONFIRMED, zoe UNKNOWN MAIL_NOT_CONFIRMED", s.only())
+	require.NotNil(t, s.runs()[0].FinishedAt)
 }
 
 // Whatever changes between planning, reading and each mail, the latest answer decides.
@@ -412,4 +438,49 @@ func TestNextFire(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, tc.want, got.UTC().Format(time.RFC3339), tc)
 	}
+}
+
+func TestTheHistoryIsForWhoeverManagesTheReport(t *testing.T) {
+	s := schedule7(t)
+	s.peers.members["eva@x.io"] = false
+	s.run()
+	s.clock = s.due.AddDate(0, 0, 1).Add(2 * time.Hour)
+	s.run()
+	ask := func(ctx context.Context, token string, size int) (*BoardReportRunSearchResults, error) {
+		return s.api.BoardReportRuns(ctx, BoardReportRunSearchCriteria{ReportToken: token, Pagination: rdb.Pagination{PageNumber: 1, PageSize: int32(size)}})
+	}
+	another := &BoardReportRun{ReportID: s.runs()[0].ReportID + 1, ScheduledFor: s.clock.AddDate(1, 0, 0), Status: ReportSent}
+	require.NoError(t, s.api.RDB.DB(s.base).Create(another).Error)
+	page, err := ask(s.ana, "daily", 1)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, page.Pagination.TotalRecords)
+	require.Len(t, page.Results, 1)
+	require.True(t, page.Results[0].ScheduledFor.After(s.due), "newest first")
+	require.Equal(t, "SENT: ana SENT, eva SKIPPED NOT_A_MEMBER, zoe SENT", outcomeOf(page.Results[0]))
+	_, err = ask(person(s.base, "acme", "root@x.io", auth.MemberWrite), "daily", 1)
+	require.NoError(t, err)
+
+	for name, ctx := range map[string]context.Context{
+		"a recipient": person(s.base, "acme", "zoe@x.io"), "a stranger": person(s.base, "acme", "ben@x.io"),
+		"another tenant": person(tenantCtx("globex"), "globex", "ana@x.io")} {
+		_, err := ask(ctx, "daily", 1)
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound, name)
+	}
+	// Who is a member is not shown to an owner who may not see it.
+	claims, _ := auth.ClaimsFromContext(s.ana)
+	claims.Authorities = []string{string(auth.DashboardRead)}
+	page, err = ask(s.ana, "daily", 1)
+	require.NoError(t, err)
+	require.Equal(t, "SENT: ana SENT, eva SKIPPED, zoe SENT", outcomeOf(page.Results[0]))
+}
+
+func TestNextBoardReport(t *testing.T) {
+	due := time.Date(2027, 6, 7, 7, 0, 0, 0, time.UTC)
+	report := &BoardReport{Cron: "0 7 * * *", TimeZone: "Etc/UTC", NextFireAt: &due}
+	require.Equal(t, &due, NextBoardReport(report))
+	report.PausedAt = &due
+	require.Nil(t, NextBoardReport(report))
+	later := due.Add(time.Hour) // where a schedule that does not fire for a year is looked at again
+	require.Nil(t, NextBoardReport(&BoardReport{Cron: "0 7 * * *", TimeZone: "Etc/UTC", NextFireAt: &later}))
+	require.Nil(t, NextBoardReport(&BoardReport{Cron: "0 7 * * *", TimeZone: "Etc/UTC"}))
 }
