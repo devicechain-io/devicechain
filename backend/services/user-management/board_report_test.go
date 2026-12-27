@@ -28,9 +28,9 @@ func (r *recordedReports) CreateReportPermission(_ context.Context, tenant strin
 	return boardreport.Permission{ID: "made"}, nil
 }
 
-func (r *recordedReports) IssueReportToken(_ context.Context, tenant, permission string) (boardreport.Token, error) {
+func (r *recordedReports) IssueReportToken(_ context.Context, tenant, permission string, recipients []string) (boardreport.Token, error) {
 	r.calls = append(r.calls, "token "+tenant+" "+permission)
-	return boardreport.Token{Token: "issued"}, nil
+	return boardreport.Token{Token: "issued", Recipients: recipients}, nil
 }
 
 func (r *recordedReports) RevokeReportPermission(_ context.Context, tenant, permission string) (boardreport.Revoked, error) {
@@ -82,9 +82,10 @@ func (f *boardReportFixture) calls(t *testing.T, id string) map[string]string {
 	owner, err := f.issuer.IssueAccess("tenant-a", "ana@example.com", nil, nil, "jti")
 	require.NoError(t, err)
 	byID := `","variables":{"input":{"id":"` + id + `"}}}`
+	forRecipient := `","variables":{"input":{"id":"` + id + `","recipients":["ben@example.com"]}}}`
 	return map[string]string{
 		boardreport.CreatePath: `{"query":"` + boardreport.CreateDocument + `","variables":{"input":{"ownerToken":"` + owner.Token + `"}}}`,
-		boardreport.TokenPath:  `{"query":"` + boardreport.TokenDocument + byID,
+		boardreport.TokenPath:  `{"query":"` + boardreport.TokenDocument + forRecipient,
 		boardreport.RevokePath: `{"query":"` + boardreport.RevokeDocument + byID,
 	}
 }
@@ -138,7 +139,7 @@ func TestBoardReportsAnswerOnlyTheNamedTenants(t *testing.T) {
 	caller := f.service(t, boardreport.Subject, auth.ReportToken)
 	want := map[string]struct{ refused, served, call string }{
 		boardreport.CreatePath: {`{"data":{"permission":{"refusal":"NOT_ENABLED"}}}`, `{"data":{"permission":{"id":"made"}}}`, "create tenant-a ana@example.com"},
-		boardreport.TokenPath:  {`{"data":{"token":{"refusal":"NOT_ENABLED"}}}`, `{"data":{"token":{"token":"issued"}}}`, "token tenant-a " + id},
+		boardreport.TokenPath:  {`{"data":{"token":{"refusal":"NOT_ENABLED"}}}`, `{"data":{"token":{"token":"issued","recipients":["ben@example.com"]}}}`, "token tenant-a " + id},
 		boardreport.RevokePath: {"", `{"data":{"revoked":{"revoked":true}}}`, "revoke tenant-a " + id},
 	}
 	for path, body := range f.calls(t, id) {

@@ -43,7 +43,7 @@ func pgReport(t *testing.T) (*execEnv, *iam.Membership, string) {
 func TestReportPermissionGoesWithItsMembershipPg(t *testing.T) {
 	ctx := context.Background()
 	x, mem, id := pgReport(t)
-	got, err := x.m.IssueReportToken(ctx, agentTenant, id)
+	got, err := x.m.IssueReportToken(ctx, agentTenant, id, nil)
 	require.NoError(t, err)
 	require.NotEmpty(t, got.Token, "control: %s", got.Refusal)
 
@@ -52,7 +52,7 @@ func TestReportPermissionGoesWithItsMembershipPg(t *testing.T) {
 	var n int64
 	require.NoError(t, x.m.db.Database.Raw(`SELECT count(*) FROM "user-management".iam_report_permissions`).Scan(&n).Error)
 	require.Zero(t, n)
-	got, err = x.m.IssueReportToken(ctx, agentTenant, id)
+	got, err = x.m.IssueReportToken(ctx, agentTenant, id, nil)
 	require.NoError(t, err)
 	require.Equal(t, boardreport.Token{Refusal: boardreport.RefusalNotFound}, got)
 }
@@ -75,11 +75,11 @@ func TestReportTokenReadsOneSnapshotPg(t *testing.T) {
 	}))
 	t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(name)) })
 	armed.Store(true)
-	got, err := x.m.IssueReportToken(ctx, agentTenant, id)
+	got, err := x.m.IssueReportToken(ctx, agentTenant, id, nil)
 	require.NoError(t, err)
 	require.True(t, fired.Load())
 	require.NotEmpty(t, got.Token, "the decision mixed two states: %s", got.Refusal)
-	got, err = x.m.IssueReportToken(ctx, agentTenant, id)
+	got, err = x.m.IssueReportToken(ctx, agentTenant, id, nil)
 	require.NoError(t, err)
 	require.Equal(t, boardreport.RefusalOwner, got.Refusal)
 }
@@ -89,7 +89,7 @@ func TestReportPermissionsMigrationIsRerunnablePg(t *testing.T) {
 	// The migration chain runs under the system context.
 	db := x.m.db.Database.WithContext(core.WithSystemContext(context.Background()))
 	require.NoError(t, schema.NewReportPermissionsMigration().Migrate(db))
-	got, err := x.m.IssueReportToken(context.Background(), agentTenant, id)
+	got, err := x.m.IssueReportToken(context.Background(), agentTenant, id, nil)
 	require.NoError(t, err)
 	require.NotEmpty(t, got.Token)
 }
