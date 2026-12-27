@@ -10,7 +10,6 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
 
 func TestReplayReceiptPruningKeepsCoveredReceipts(t *testing.T) {
@@ -149,24 +148,6 @@ func TestClaimUsesThePersistedTenantBudget(t *testing.T) {
 	item, _, err = replica.ClaimReplayItem(ctx)
 	require.NoError(t, err)
 	require.Nil(t, item)
-}
-
-func TestSharedReplayReadingBudgetHonorsTierOverride(t *testing.T) {
-	api := newFailedEventsTestApi(t)
-	require.NoError(t, api.RDB.Database.AutoMigrate(&ReplayQuotaAccount{}))
-	ctx := core.WithTenant(context.Background(), "reading-tier")
-	replica := NewApi(api.RDB)
-	debit := func(api *Api) bool {
-		var allowed bool
-		require.NoError(t, api.PersistInTx(ctx, func(tx *gorm.DB) error {
-			var err error
-			allowed, err = DebitLiveQuota(ctx, tx, ReplayQuotaCeiling{Version: 1, RatePerSecond: 0.001, Burst: 3}, 3)
-			return err
-		}))
-		return allowed
-	}
-	require.True(t, debit(api))
-	require.False(t, debit(replica))
 }
 
 func TestReplayPendingCapAppliesAcrossRequests(t *testing.T) {

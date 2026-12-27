@@ -204,8 +204,6 @@ test-sleep backend/core/rdb/advisory_lock_integration_test.go advisoryStillWaiti
 test-sleep backend/core/rdb/advisory_lock_session_integration_test.go TestTryAdvisoryLockSessionPostgresReleasesOnCancelAndError 1
 test-sleep backend/core/rdb/pool_metrics_test.go TestPoolMetricsReadABusyPoolAtScrapeTime 1
 test-sleep backend/core/rdb/pool_warm_test.go TestAWarmPoolSurvivesAQuietPeriod 1
-test-sleep backend/core/replaycoverage/transport_admission_test.go TestLimitListenerCloseEndsAWaitingAccept 1
-test-sleep backend/core/replaycoverage/transport_admission_test.go TestListenerBoundsConnections 2
 test-sleep backend/core/service/max_delivery_test.go TestAbandonedFinalDeliveryIsDeadLettered 1
 test-sleep backend/core/storehold/storehold_test.go TestRunHoldsThenRetriesAndNeverReturnsTheOutage 1
 test-sleep backend/core/storehold/storehold_test.go TestRunReleasesOnHalt 1
@@ -328,7 +326,6 @@ test-sleep backend/services/device-state/processor/pass_signals_test.go TestTheI
 test-sleep backend/services/device-state/processor/writers_paced_integration_test.go benchPacedArm 1
 test-sleep backend/services/device-state/processor/writers_paced_integration_test.go slowMergeApi.MergeProjectionBatch 1
 test-sleep backend/services/device-state/processor/writers_test.go TestTheProjectionRunsTheConfiguredNumberOfWriters 1
-test-sleep backend/services/event-management/model/replay_quota_integration_test.go TestIntegrationReplayQuotaEdgeCases 1
 test-sleep backend/services/event-management/processor/persist_hold_test.go TestHeldEventsAreToldTheyAreInProgressAtOnceAndOnCadence 1
 test-sleep backend/services/event-processing/internal/geofence/cache_test.go TestConcurrentMissesOnOneAddressFillExactlyOnce 1
 test-sleep backend/services/event-processing/internal/runtime/derived_test.go slowWriter.WriteMessages 1
@@ -538,7 +535,6 @@ unbounded-in-list backend/services/device-state/model/affinity_mutation.go Api.r
 unbounded-in-list backend/services/event-management/model/api.go Api.EventsExistByAltId 1
 unbounded-in-list backend/services/event-management/model/backfill_api.go Api.ListBackfills 1
 unbounded-in-list backend/services/event-management/model/calculated_events.go Api.CalculatedEvents 1
-unbounded-in-list backend/services/event-management/model/replay_coverage.go liveReplicaDeclares 1
 unbounded-in-list backend/services/update-management/model/api_signers.go Api.SignaturesOf 1
 unbounded-in-list backend/services/update-management/model/api_signers.go Api.fillTrust 1
 unbounded-in-list backend/services/user-management/iam/agent_policy.go Store.ApproverCandidates 1

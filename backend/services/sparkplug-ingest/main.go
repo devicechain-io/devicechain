@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -39,7 +38,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/partition"
-	"github.com/devicechain-io/dc-microservice/readingquota"
 	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/devicechain-io/dc-microservice/shardgroups"
 	"github.com/devicechain-io/dc-microservice/streams"
@@ -69,7 +67,6 @@ var (
 	Manager            *host.Manager
 	NatsManager        *messaging.NatsManager
 	Lease              *messaging.DistributedLease
-	readingPublisher   *readingquota.Publisher
 
 	// PublishWriters are the AsyncWriters the sources publish through, one per source and each
 	// built ONCE for the life of the process (not per leadership term: a writer holds a reply
@@ -153,11 +150,6 @@ func parseConfiguration() error {
 var safetyGates *governance.SafetyGates
 
 func afterMicroserviceInitialized(ctx context.Context) error {
-	if publisher, err := readingquota.LoadActivatedPublisher(Microservice.InstanceId); err != nil {
-		return err
-	} else {
-		readingPublisher = publisher
-	}
 	if err := parseConfiguration(); err != nil {
 		return err
 	}
@@ -660,15 +652,6 @@ func buildIngester(writer messaging.MessageWriter, peers *svcclient.Peers) (*hos
 	commandRegistrar = registrar
 	tenantGate = gate
 	emitter := host.NewEmitter(writer, time.Now)
-	if publisher := readingPublisher; publisher != nil {
-		emitter.WithLiveReadingDebit(func(tenant, source string, readings int) error {
-			hostID, ok := strings.CutPrefix(source, "sparkplug:")
-			if !ok {
-				return readingquota.ErrPermission
-			}
-			return publisher.Debit(tenant, readingquota.SparkplugScope(hostID), readings)
-		})
-	}
 	reconciler := host.NewReconciler(client, deviceStateURL)
 	log.Info().Str("deviceManagement", graphqlURL).Str("deviceState", deviceStateURL).
 		Msg("Sparkplug ingest will resolve + emit telemetry via device-management and reconcile presence via device-state (ADR-044/067).")
@@ -772,9 +755,6 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	// JetStream publish path is live before the first broker message can arrive.
 	if err := Svc.Start(ctx); err != nil {
 		return err
-	}
-	if readingPublisher != nil {
-		go readingPublisher.Run(ctx)
 	}
 
 	// The Sparkplug adapter is a Class-3 single-owner operator (ADR-070): two replicas

@@ -834,12 +834,12 @@ func deleteOrder(order []Table, entries map[Table]*Entry, edges map[Table][]Link
 		return nil
 	}
 
-	// Replay holds the tenant's quota account before writing events and settling
-	// replay items. Take that account first in the sweep too. The catalog walk
+	// Replay locks the tenant's budget row before writing events and settling
+	// replay items. Take that row first in the sweep too. The catalog walk
 	// still honors foreign keys, including on installations without replay tables.
-	quota := Table{Schema: "event-management", Name: "replay_quota_accounts"}
-	if entries[quota] != nil {
-		if err := visit(quota, nil); err != nil {
+	budget := Table{Schema: "event-management", Name: "replay_budgets"}
+	if entries[budget] != nil {
+		if err := visit(budget, nil); err != nil {
 			return nil, err
 		}
 	}
