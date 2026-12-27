@@ -39,26 +39,40 @@ func TestReplayCoverageStartsStrictlyAfterBrokerCutoff(t *testing.T) {
 	api := newFailedEventsTestApi(t)
 	require.NoError(t, api.RDB.Database.AutoMigrate(&ReplayCutoff{}))
 	ctx := context.Background()
-	cutoff := ReplayCutoff{Route: "inbound-events", Generation: 7, LastSequence: 100}
-	require.NoError(t, api.RecordReplayCutoff(ctx, cutoff))
+	const route = "inbound-events"
+	covered := func(activation, generation int64, sequence uint64) bool {
+		t.Helper()
+		ok, err := ReplaySourceCovered(ctx, api.RDB.DB(ctx), activation, route, generation, sequence)
+		require.NoError(t, err)
+		return ok
+	}
+	head := func(generation int64, last uint64) []ReplayCutoff {
+		return []ReplayCutoff{{Route: route, Generation: generation, LastSequence: last}}
+	}
+	require.False(t, covered(1, 7, 101), "nothing is covered before an activation")
+	require.Error(t, api.ActivateReplay(ctx, 0, head(7, 100)))
+	require.NoError(t, api.ActivateReplay(ctx, 1, head(7, 100)))
 	require.ErrorContains(t, api.RDB.Database.Exec(`INSERT INTO replay_cutoffs
 		(route, generation, last_sequence, tenant_id) VALUES ('inbound-events', 8, 100, 'acme')`).Error,
 		"replay_cutoffs_instance_scope")
-	require.NoError(t, api.RecordReplayCutoff(ctx, ReplayCutoff{Route: cutoff.Route, Generation: 7, LastSequence: 90}))
-	for _, tc := range []struct {
-		generation int64
-		sequence   uint64
-		covered    bool
-	}{
-		{7, 99, false},
-		{7, 100, false},
-		{7, 101, true},
-		{8, 101, false},
-	} {
-		covered, err := api.ReplaySourceCovered(ctx, cutoff.Route, tc.generation, tc.sequence)
-		require.NoError(t, err)
-		require.Equal(t, tc.covered, covered)
-	}
+	require.False(t, covered(1, 7, 100))
+	require.True(t, covered(1, 7, 101))
+	require.False(t, covered(1, 8, 101), "a recreated stream has no cutoff yet")
+	require.False(t, covered(2, 7, 101), "another activation covers nothing")
+
+	// A second replica or a restart keeps the cutoff and adds only a stream it has not seen.
+	require.NoError(t, api.ActivateReplay(ctx, 1, append(head(7, 150), head(8, 5)...)))
+	require.True(t, covered(1, 7, 101))
+	require.True(t, covered(1, 8, 6))
+
+	// A pod that ran with replay off ends the activation for good; the next one starts later.
+	require.NoError(t, api.CloseReplayActivations(ctx))
+	require.False(t, covered(1, 7, 151))
+	require.ErrorIs(t, api.ActivateReplay(ctx, 1, head(7, 300)), ErrReplayActivationClosed)
+	require.NoError(t, api.ActivateReplay(ctx, 2, head(7, 200)))
+	require.False(t, covered(2, 7, 151), "an event stored while replay was off is not covered")
+	require.True(t, covered(2, 7, 201))
+	require.False(t, covered(1, 7, 201))
 }
 
 func TestReplaySelectionIsBoundedAndTenantScoped(t *testing.T) {

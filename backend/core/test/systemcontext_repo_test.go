@@ -48,9 +48,6 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/core/secrets/selftest.go":                  {"SelfTest"},
 	"backend/core/secrets/store.go":                     {"gormStore.ctxDB"},
 	"backend/services/ai-inference/model/api.go":        {"Api.AIProviders", "Api.sys"},
-	// Reads one scalar, the device ID sequence's last value, which is instance-wide and holds no
-	// tenant row; the replay fence compares it to bound which device IDs a replay may see.
-	"backend/services/device-management/model/api.go": {"Api.ReplayDeviceIDWatermark"},
 	// Locks and reads one profile row by the id a type of this tenant already names, because a
 	// dangling reference can name another tenant's profile and the review trigger locks it by id.
 	"backend/services/device-management/model/api_automation_review_break_glass.go": {"holdDeadProfile"},

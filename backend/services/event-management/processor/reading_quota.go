@@ -112,3 +112,7 @@ func controlQuotaError(err error) error {
 		return err
 	}
 }
+
+// ReplayCeilingSource reads the tenant's current reading ceiling directly from the
+// tier authority. A zero ceiling leaves admission closed while the authority is unavailable.
+type ReplayCeilingSource func(ctx context.Context, tenant string) model.ReplayQuotaCeiling

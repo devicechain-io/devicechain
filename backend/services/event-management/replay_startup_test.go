@@ -8,38 +8,28 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-event-management/model"
-	"github.com/devicechain-io/dc-event-management/processor"
-	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/stretchr/testify/require"
 )
 
-func TestReplayCoverageWaitsForOldWriters(t *testing.T) {
+// A pod that starts with replay off ends the activation an earlier pod recorded, before it
+// stores its first event without a receipt.
+func TestStartingWithReplayOffEndsTheActivation(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, db.AutoMigrate(&model.ReplayCutoff{}))
-	api := model.NewApi(&rdb.RdbManager{Database: db})
+	savedAPI, savedReplay := Api, failedReplay
+	t.Cleanup(func() { Api, failedReplay = savedAPI, savedReplay })
+	Api, failedReplay = model.NewApi(&rdb.RdbManager{Database: db}), nil
 	ctx := context.Background()
-	headsRead := 0
-	replay := processor.FailedReplay{
-		API:            api,
-		WritersDrained: requireReplayWriterDrain,
-		SourceHeads: func(context.Context) ([]messaging.ReplaySourceHead, error) {
-			headsRead++
-			return []messaging.ReplaySourceHead{{Route: "inbound-events", Generation: 1, LastSequence: 10}}, nil
-		},
-	}
-	t.Setenv("DC_REPLAY_WRITER_ROLLOUT", "RollingUpdate")
-	require.ErrorContains(t, replay.RecordSourceCoverage(ctx), "drain previous event writers")
-	require.Zero(t, headsRead)
-	covered, err := api.ReplaySourceCovered(ctx, "inbound-events", 1, 11)
+	heads := []model.ReplayCutoff{{Route: "inbound-events", Generation: 1, LastSequence: 10}}
+	require.NoError(t, Api.ActivateReplay(ctx, 5, heads))
+	covered, err := model.ReplaySourceCovered(ctx, Api.RDB.DB(ctx), 5, "inbound-events", 1, 11)
 	require.NoError(t, err)
-	require.False(t, covered)
+	require.True(t, covered)
 
-	t.Setenv("DC_REPLAY_WRITER_ROLLOUT", "Recreate")
-	require.ErrorContains(t, replay.RecordSourceCoverage(ctx), "live publisher rollout fence")
-	require.Zero(t, headsRead)
-	covered, err = api.ReplaySourceCovered(ctx, "inbound-events", 1, 11)
+	options, err := openReplay(ctx, nil)
 	require.NoError(t, err)
-	require.False(t, covered)
+	require.Empty(t, options)
+	require.ErrorIs(t, Api.ActivateReplay(ctx, 5, heads), model.ErrReplayActivationClosed)
 }

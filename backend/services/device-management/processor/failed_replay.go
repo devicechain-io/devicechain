@@ -6,7 +6,6 @@ package processor
 import (
 	"context"
 	"encoding/json"
-	"strconv"
 	"time"
 
 	esmodel "github.com/devicechain-io/dc-event-sources/model"
@@ -23,23 +22,17 @@ import (
 // ServeFailedReplay accepts capabilities only on the dedicated broker login's
 // subject. The tenant, source and payload come from the stored broker record.
 func ServeFailedReplay(conn *nats.Conn, instance string, resolver *EventResolver,
-	read func(context.Context, uint64) (messaging.StoredMessage, error), key string,
-	deviceIDWatermark func(context.Context) (uint64, error)) error {
+	read func(context.Context, uint64) (messaging.StoredMessage, error), key string) error {
 	sub, err := messaging.QueueSubscribeSynced(conn, messaging.ReplayResolveSubject(instance), "failed-replay", func(msg *nats.Msg) {
 		if !messaging.ReplayReply(msg.Reply) || len(msg.Data) != 0 {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		if msg.Header.Get(messaging.HeaderReplayWatermark) == "request" && msg.Header.Get(messaging.HeaderReplayMeta) == "" {
-			if deviceIDWatermark != nil {
-				last, err := deviceIDWatermark(ctx)
-				if err == nil {
-					reply := nats.NewMsg(msg.Reply)
-					reply.Header.Set(messaging.HeaderReplayWatermark, strconv.FormatUint(last, 10))
-					_ = conn.PublishMsg(reply)
-				}
-			}
+		if msg.Header.Get(messaging.HeaderReplayProbe) != "" {
+			reply := nats.NewMsg(msg.Reply)
+			reply.Header.Set(messaging.HeaderReplayProbe, "1")
+			_ = conn.PublishMsg(reply)
 			return
 		}
 		var capability messaging.ReplayCapability

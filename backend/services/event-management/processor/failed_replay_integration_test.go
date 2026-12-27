@@ -166,7 +166,7 @@ func TestIntegrationReplayArchiveHoleLegacyAndRecreatedDevice(t *testing.T) {
 	eligible, legacy := appendFailure(p), appendFailure(nil)
 	current := uint64(7)
 	replay := FailedReplay{API: api, Instance: "inst",
-		WritersDrained: func(context.Context) error { return nil },
+		Activation: time.Now().UnixNano(),
 		SourceHeads: func(context.Context) ([]messaging.ReplaySourceHead, error) {
 			return []messaging.ReplaySourceHead{{Route: streams.InboundEvents, Generation: 1, LastSequence: 1}}, nil
 		},
@@ -282,7 +282,7 @@ func TestIntegrationReplayCannotRecoverAcrossUntrackedDelivery(t *testing.T) {
 	indexProvenance(&row, provenance, tenant)
 	replay := FailedReplay{
 		API: api, Instance: "inst",
-		WritersDrained: func(context.Context) error { return nil },
+		Activation: time.Now().UnixNano(),
 		SourceHeads: func(ctx context.Context) ([]messaging.ReplaySourceHead, error) {
 			info, err := js.StreamInfo(stream.Config.Name, nats.Context(ctx))
 			if err != nil {
@@ -335,7 +335,7 @@ func TestIntegrationReplayRechecksDeviceWhileHoldingFence(t *testing.T) {
 	event.SenderPrincipalKind = &direct
 	locked := false
 	replay := FailedReplay{
-		API: api, Instance: "inst", Ceiling: fixedReplayCeiling(1, 10, 10),
+		API: api, Instance: "inst", Activation: 1,
 		DeviceLock: func(ctx context.Context, key string, run func(context.Context) error) error {
 			require.Equal(t, messaging.ReplayDeviceLock(tenant, "dev"), key)
 			locked = true
