@@ -34,6 +34,7 @@ const config: CodegenConfig = {
         'src/lib/api/entity-attributes.ts',
         'src/lib/api/browse.ts',
         'src/lib/api/geofences.ts',
+        'src/lib/api/local-frames.ts',
         'src/lib/api/replacements.ts',
         'src/lib/api/device-configuration.ts',
         'src/lib/api/maintenance-windows.ts',
@@ -70,7 +71,14 @@ const config: CodegenConfig = {
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },
     },
-    // What the policy lets a person approve, read by the approval pages only, for the same reason.
+    // The approvals inbox reads its waiting lists through documents of its own, for the same reason.
+    './src/gql/approvals-inbox/': {
+      schema: '../../../backend/services/device-management/graphql/schema.graphql',
+      documents: ['src/lib/api/approvals-inbox.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
     './src/gql/approval-standing/': {
       schema: '../../../backend/services/user-management/graphql/schema.graphql',
       documents: ['src/lib/api/approval-standing.ts'],
@@ -173,10 +181,10 @@ const config: CodegenConfig = {
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },
     },
-    // The opt-in automation area: the intents AI agents propose and people decide.
+    // The opt-in automation area: the intents AI agents propose, and the reviews of published ones.
     './src/gql/automation/': {
       schema: '../../../backend/services/automation/graphql/schema.graphql',
-      documents: ['src/lib/api/intent-proposals.ts'],
+      documents: ['src/lib/api/intent-proposals.ts', 'src/lib/api/intent-approvals.ts'],
       preset: 'client',
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },

@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { useId, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useId, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -11,6 +11,7 @@ import {
   History,
   BellRing,
   Megaphone,
+  Axis3d,
   Boxes,
   Building2,
   ChevronRight,
@@ -45,6 +46,7 @@ import {
   Router,
   Mails,
 } from 'lucide-react';
+import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { TextTooltip } from '@/components/ui/tooltip';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
@@ -71,6 +73,7 @@ import { useQuery } from '@/lib/hooks/use-query';
 import { useAuth } from '@/auth/AuthProvider';
 import { useCurrentTenant } from '@/auth/TenantProvider';
 import { useBrandingLogoSrc } from '@/lib/useBrandingLogo';
+import { eligibleSources } from '@/routes/approvals/inbox/eligibility';
 import { bulkAccess } from '@/routes/bulk-changes/access';
 import { hasAuthority, isScoped, type DecodedClaims } from '@devicechain/client';
 import { NavUser } from '@/routes/NavUser';
@@ -248,6 +251,7 @@ export const NAV: NavNode[] = [
           // answer the same question this group answers — where — and they are served
           // by device-management under the same authority.
           { labelKey: 'geofences', href: '/geofences', icon: Pentagon, requires: 'device:read' },
+          { labelKey: 'localFrames', href: '/local-frames', icon: Axis3d, requires: 'device:read' },
         ],
       },
       // Facets classify every member family (ADR-061), so they are one cross-cutting
@@ -314,6 +318,9 @@ export function navLeaves(nodes: readonly NavNode[] = NAV): NavLeaf[] {
   return nodes.flatMap((n) => (isLeaf(n) ? [n] : n.items.flatMap((i) => (isLeaf(i) ? [i] : i.children))));
 }
 
+// Its reads and strings stay out of the first download.
+const WaitingCount = lazy(() => import('@/routes/approvals/inbox/WaitingCount'));
+
 function canSee(leaf: NavLeaf, claims: DecodedClaims | null, updatesVisible: boolean, approverVisible: boolean): boolean {
   if (leaf.href === '/bulk-changes') return bulkAccess(claims).read;
   if (isScoped(claims) && !leaf.scoped) return false;
@@ -369,7 +376,10 @@ export function useVisibleNav() {
   const approvalAccess = useQuery(() => askApprovalAccess ? getAgentApprovalAccess() : Promise.resolve(null),
     [askApprovalAccess, claims?.tenant, claims?.username, identityToken]);
   const updates = useUpdateAccess();
-  return visibleNav(claims, updates.canRead, !!approvalAccess.current?.instanceEnabled && (approvalAccess.current.canApprove || readsWithoutStanding(claims)));
+  // Agent proposals wait on the instance and the policy; everything else in the inbox only on what this person may decide.
+  const decides = eligibleSources(claims, area => area === 'update-management' && !updates.present)
+    .some(source => !['alarms', 'commands', 'intentProposals'].includes(source));
+  return visibleNav(claims, updates.canRead, decides || !!approvalAccess.current?.instanceEnabled && (approvalAccess.current.canApprove || readsWithoutStanding(claims)));
 }
 
 export function AppSidebar({ nav }: { nav: NavNode[] }) {
@@ -480,14 +490,17 @@ function NavLeafLink({ leaf, pathname }: { leaf: NavLeaf; pathname: string }) {
   const active = isActive(pathname, leaf.href);
   const hintId = useId();
   const hint = leaf.hintKey ? t(leaf.hintKey) : undefined;
+  const preview = <Badge variant="secondary" className="text-[0.625rem]">{t('approvals:preview')}</Badge>;
   const link = (
     <SidebarMenuSubButton asChild isActive={active} className={subLinkClass(active)}>
       <Link to={leaf.href} aria-describedby={hint ? hintId : undefined}>
         <leaf.icon />
         <span>{t(leaf.labelKey)}</span>
-        {(leaf.labelKey === 'approvals' || leaf.labelKey === 'solutionSetup') && (
-          <Badge variant="secondary" className="text-[0.625rem]">{t('approvals:preview')}</Badge>
+        {leaf.labelKey === 'approvals' && (
+          // The count takes the badge's place: German and Spanish do not fit both on one line.
+          <ErrorBoundary fallback={() => preview}><Suspense fallback={preview}><WaitingCount>{preview}</WaitingCount></Suspense></ErrorBoundary>
         )}
+        {leaf.labelKey === 'solutionSetup' && preview}
       </Link>
     </SidebarMenuSubButton>
   );

@@ -133,5 +133,9 @@ func attachPDF(kind string, message []byte, email model.ReportEmail) (string, by
 			return "", body, err
 		}
 	}
-	return "multipart/mixed; boundary=" + parts.Boundary(), body, parts.Close()
+	// Closed before body is returned: closing writes the last boundary into it.
+	if err := parts.Close(); err != nil {
+		return "", body, err
+	}
+	return "multipart/mixed; boundary=" + parts.Boundary(), body, nil
 }
