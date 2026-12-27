@@ -156,6 +156,38 @@ func (r *DeviceTrustAnchorResolver) RevocationLists(ctx context.Context) ([]*Dev
 	return out, nil
 }
 
+// RevocationListSources are the addresses the anchor's lists are fetched from.
+func (r *DeviceTrustAnchorResolver) RevocationListSources(ctx context.Context) ([]*DeviceRevocationListSourceResolver, error) {
+	sources, err := r.S.GetApi(ctx).DeviceRevocationListSourcesOf(ctx, r.M.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*DeviceRevocationListSourceResolver, 0, len(sources))
+	for _, s := range sources {
+		out = append(out, &DeviceRevocationListSourceResolver{M: s})
+	}
+	return out, nil
+}
+
+// DeviceRevocationListSourceResolver resolves DeviceRevocationListSource.
+type DeviceRevocationListSourceResolver struct {
+	M model.DeviceRevocationListSource
+}
+
+func (r *DeviceRevocationListSourceResolver) Url() string            { return r.M.Url }
+func (r *DeviceRevocationListSourceResolver) IssuerChainPem() string { return r.M.IssuerChainPem }
+func (r *DeviceRevocationListSourceResolver) RefreshSeconds() int32  { return r.M.RefreshSeconds }
+func (r *DeviceRevocationListSourceResolver) NextFetchAt() string {
+	return *util.FormatTime(r.M.NextFetchAt)
+}
+func (r *DeviceRevocationListSourceResolver) LastAttemptAt() *string {
+	return rfc3339Ptr(r.M.LastAttemptAt)
+}
+func (r *DeviceRevocationListSourceResolver) LastSuccessAt() *string {
+	return rfc3339Ptr(r.M.LastSuccessAt)
+}
+func (r *DeviceRevocationListSourceResolver) LastError() *string { return r.M.LastError }
+
 // RevocationStatus is the worst freshness over the anchor's lists.
 func (r *DeviceTrustAnchorResolver) RevocationStatus(ctx context.Context) (string, error) {
 	api := r.S.GetApi(ctx)

@@ -68,7 +68,8 @@ func newWireCtx(t *testing.T) context.Context {
 		t.Fatalf("register token grammar: %v", err)
 	}
 	if err := db.AutoMigrate(&model.NotificationChannel{}, &model.NotificationPolicy{},
-		&model.NotificationRule{}, &model.NotificationState{}, &model.NotificationDeferral{}); err != nil {
+		&model.NotificationRule{}, &model.NotificationState{}, &model.NotificationDeferral{},
+		&model.BoardReport{}, &model.BoardReportRecipient{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	if err := secrets.NewSecretStoreSchema().Migrate(db); err != nil {

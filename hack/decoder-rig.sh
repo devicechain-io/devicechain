@@ -229,7 +229,7 @@ EOF
   printf '%s\n' "$tag" >"$state_dir/image-tag"
   say "installing the cluster prerequisites and bootstrapping $instance with images $tag built from this tree"
   "$dcctl" install local --yes --cluster "$cluster" --no-monitoring "${image_args[@]}" --version "$tag" 2>&1 | redact
-  (cd "$repo_root" && "$dcctl" bootstrap local "$instance" --yes --no-escrow --no-tls --cluster "$cluster" --host "$host" "${image_args[@]}" --version "$tag" 2>&1 | redact)
+  (cd "$repo_root" && "$dcctl" bootstrap local "$instance" --yes --no-escrow --values "$(winpath "$repo_root/hack/lib/rig-small-node-values.yaml")" --no-tls --cluster "$cluster" --host "$host" "${image_args[@]}" --version "$tag" 2>&1 | redact)
   say "UP COMPLETE"
 }
 
@@ -1346,7 +1346,7 @@ set_device_uplinks() {
   printf 'instance:\n  config:\n    infrastructure:\n      nats:\n        mqttDeviceUplinks: %s\n' "$1" >"$f"
   say "dcctl upgrade: instance.config.infrastructure.nats.mqttDeviceUplinks=$1, an upgrade of its own"
   [[ -x "$dcctl" ]] || build_dcctl
-  (cd "$repo_root" && "$dcctl" upgrade local "$instance" --yes --version "$(cat "$state_dir/image-tag")" --values "$(winpath "$f")" 2>&1 | redact |
+  (cd "$repo_root" && "$dcctl" upgrade local "$instance" --yes --version "$(cat "$state_dir/image-tag")" --values "$(winpath "$repo_root/hack/lib/rig-small-node-values.yaml")" --values "$(winpath "$f")" 2>&1 | redact |
     tail -n 4) || fail "the upgrade to mqttDeviceUplinks=$1 failed"
   kn rollout status deploy/device-management --timeout=300s >/dev/null || fail "device-management did not settle"
   kn rollout status deploy/event-sources --timeout=300s >/dev/null || fail "event-sources did not settle"

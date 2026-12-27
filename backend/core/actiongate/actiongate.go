@@ -48,10 +48,14 @@ const (
 	KindAlarmAck    Kind = "ALARM_ACK"
 	KindAlarmClear  Kind = "ALARM_CLEAR"
 	KindCommandSend Kind = "COMMAND_SEND"
+	// KindBulkChange creates and starts one bulk change over a frozen device list.
+	KindBulkChange Kind = "BULK_CHANGE"
+	// KindIntentPublish creates one intent and publishes it to observe only.
+	KindIntentPublish Kind = "INTENT_PUBLISH"
 )
 
 // Kinds is the shared proposal vocabulary. Each owning area restricts its supported kinds.
-var Kinds = []Kind{KindAlarmAck, KindAlarmClear, KindCommandSend}
+var Kinds = []Kind{KindAlarmAck, KindAlarmClear, KindCommandSend, KindBulkChange, KindIntentPublish}
 
 // Valid reports whether k is a recognized proposal kind.
 func (k Kind) Valid() bool { return slices.Contains(Kinds, k) }
@@ -151,6 +155,16 @@ func Refusal(code, msg string, forbidden bool) *Error {
 		wrap = auth.ErrForbidden
 	}
 	return &Error{Code: code, msg: msg, err: wrap}
+}
+
+// CheckExpectedDigest refuses a submission that would store something other than what its dry
+// run showed. expected is the digest that dry run answered; nil asks for no comparison. An area
+// calls it on the form it is about to write, so there is no later read for a change to land in.
+func CheckExpectedDigest(expected *string, digest string) error {
+	if expected == nil || DigestEqual(*expected, digest) {
+		return nil
+	}
+	return Refusal(ReasonDependencyChanged, "this changed since it was checked; run the check again", false)
 }
 
 // ErrExecutionNotAvailable is retained for error-code compatibility.

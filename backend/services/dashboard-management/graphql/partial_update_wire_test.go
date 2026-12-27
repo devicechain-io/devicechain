@@ -70,7 +70,7 @@ func newWireFixture(t *testing.T) (*model.Api, context.Context) {
 	if err := rdb.RegisterTokenGrammar(db); err != nil {
 		t.Fatalf("register token grammar: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Dashboard{}, &model.DashboardVersion{}, &model.DashboardShare{}, &model.DashboardShareLink{}, &model.DashboardShareLinkAudit{}); err != nil {
+	if err := db.AutoMigrate(&model.Dashboard{}, &model.DashboardVersion{}, &model.DashboardShare{}, &model.DashboardShareLink{}, &model.DashboardShareLinkAudit{}, &model.DashboardNote{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	api := model.NewApi(&rdb.RdbManager{Database: db})
@@ -215,13 +215,49 @@ func TestUpdateDashboardRefusesAnExplicitNullDefinition(t *testing.T) {
 	}
 }
 
+// updateDashboardNote is the other update mutation: its input cannot move a note to another
+// dashboard or device, an explicit null on a required field reaches the resolver and is refused
+// by name, and an update naming only the text leaves both times alone.
+func TestUpdateDashboardNoteOverTheWire(t *testing.T) {
+	f := newShareFixture(t)
+	f.dashboard(t, "acme-tenant", "board", true)
+	id := f.note(t, "board", "pump replaced", "")
+	ctx := f.person("op@acme.invalid", auth.AlarmWrite)
+	update := func(request map[string]any) *gql.Response {
+		return exec(ctx, `mutation($id: ID!, $request: DashboardNoteUpdateRequest!) {
+			updateDashboardNote(id: $id, request: $request) { text } }`, map[string]any{"id": id, "request": request})
+	}
+	for _, field := range []string{"dashboardToken", "deviceToken", "author"} {
+		if res := update(map[string]any{field: "other"}); len(res.Errors) == 0 || res.Errors[0].Path != nil {
+			t.Errorf("%s was not refused by the schema: %v", field, res.Errors)
+		}
+	}
+	for _, field := range []string{"text", "startsAt"} {
+		res := update(map[string]any{field: nil})
+		if len(res.Errors) != 1 || res.Errors[0].Path == nil || !strings.Contains(res.Errors[0].Message, field) {
+			t.Errorf("null %s: got %v, want a refusal by the resolver that names it", field, res.Errors)
+		}
+	}
+	if res := update(map[string]any{"endsAt": "2027-01-02T00:00:00Z"}); len(res.Errors) > 0 {
+		t.Fatal(res.Errors)
+	}
+	if res := update(map[string]any{"text": "pump swapped"}); len(res.Errors) > 0 {
+		t.Fatal(res.Errors)
+	}
+	got := readNotes(t, ctx, `dashboardToken: "board"`).Results
+	if len(got) != 1 || got[0].Text != "pump swapped" || got[0].StartsAt != "2027-01-01T00:00:00Z" ||
+		got[0].EndsAt == nil || *got[0].EndsAt != "2027-01-02T00:00:00Z" {
+		t.Errorf("after a text-only update: %+v", got)
+	}
+}
+
 // 🔴 THE SCHEMA'S UPDATE SURFACE IS DERIVED, NOT LISTED. Everything above drives ONE
 // mutation by name, so a second update mutation added to this service tomorrow would be
 // covered by nothing here and the file would stay green. The set is taken from the
 // server's own introspection — the same rule the server enforces rather than an
 // approximation of it — and anything not covered fails on the day it is added.
 func TestEveryUpdateMutationIsCoveredByTheWireTests(t *testing.T) {
-	covered := map[string]bool{"updateDashboard": true}
+	covered := map[string]bool{"updateDashboard": true, "updateDashboardNote": true}
 
 	schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
 	mutationType := schema.Inspect().MutationType()

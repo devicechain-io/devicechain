@@ -29,6 +29,7 @@ vi.mock('@devicechain/client', async (importOriginal) => {
   return { ...actual, gql: (...args: unknown[]) => h.gql(...args) };
 });
 
+import { GraphQLRequestError } from '@devicechain/client';
 import ProvisioningProfilesPage from './ProvisioningProfilesPage';
 import ProvisioningProfileDetailPage from './ProvisioningProfileDetailPage';
 import { ProvisioningProfilePicker } from './ProvisioningProfilePicker';
@@ -50,6 +51,7 @@ const CERT_PROFILE = {
   x509RenewalEnabled: false,
   x509RenewalGraceSeconds: 0,
   x509RetireOnFirstUse: false,
+  x509RenewalKeyChange: false,
   createdAt: '2026-10-01T00:00:00Z',
   updatedAt: '2026-10-01T00:00:00Z',
   deviceType: { id: 'dt-1', token: 'gateway', name: 'Gateway' },
@@ -62,6 +64,7 @@ const ANCHORS = [
 ];
 
 let profiles: unknown[] = [];
+let keyChangeUnserved = false;
 let sent: { op: string; variables: Record<string, unknown> }[] = [];
 
 function install() {
@@ -80,6 +83,12 @@ function install() {
         });
       case 'ProvisioningProfileByToken':
         return Promise.resolve({ provisioningProfilesByToken: profiles.length ? [profiles[0]] : [] });
+      case 'ProvisioningProfileRenewalKeyChange':
+        if (keyChangeUnserved) {
+          const message = 'Cannot query field "x509RenewalKeyChange" on type "ProvisioningProfile".';
+          return Promise.reject(new GraphQLRequestError(message, 200, [{ message }]));
+        }
+        return Promise.resolve({ provisioningProfilesByToken: profiles.slice(0, 1) });
       case 'DeviceTrustAnchors':
         return Promise.resolve({
           deviceTrustAnchors: { results: ANCHORS, pagination: { pageStart: 1, pageEnd: 2, totalRecords: 2 } },
@@ -99,12 +108,13 @@ function install() {
         return Promise.resolve({ createProvisioningProfile: { issuedSecret: null, profile: CERT_PROFILE } });
       case 'SetProvisioningProfileRenewal': {
         const stored = profiles[0] as typeof CERT_PROFILE;
-        const input = variables.input as { enabled?: boolean; graceSeconds?: number; retireOnFirstUse?: boolean };
+        const input = variables.input as { enabled?: boolean; graceSeconds?: number; retireOnFirstUse?: boolean; allowKeyChange?: boolean };
         const updated = {
           ...stored,
           x509RenewalEnabled: input.enabled ?? stored.x509RenewalEnabled,
           x509RenewalGraceSeconds: input.graceSeconds ?? stored.x509RenewalGraceSeconds,
           x509RetireOnFirstUse: input.retireOnFirstUse ?? stored.x509RetireOnFirstUse,
+          x509RenewalKeyChange: input.allowKeyChange ?? stored.x509RenewalKeyChange,
         };
         profiles = [updated];
         return Promise.resolve({ setProvisioningProfileRenewal: updated });
@@ -120,6 +130,7 @@ beforeEach(() => {
   h.toast.mockReset();
   h.confirm.mockReset();
   profiles = [];
+  keyChangeUnserved = false;
   install();
 });
 afterEach(cleanup);
@@ -184,6 +195,7 @@ describe('creating a certificate profile', () => {
 describe('a certificate profile on screen', () => {
   const renewalEnabled = 'Allow in-place certificate renewal';
   const retirement = 'Retire the old certificate when the replacement first connects successfully.';
+  const keyChangeLabel = "Allow a renewal to change the device's key (Preview)";
   const graceLabel = 'Grace period';
   const unitLabel = 'Unit for the grace period';
   const renewalWrites = () => sent.filter(({ op }) => op === 'SetProvisioningProfileRenewal');
@@ -229,6 +241,25 @@ describe('a certificate profile on screen', () => {
     expect(enabled.getAttribute('aria-checked')).toBe('false');
     expect(retire.getAttribute('aria-checked')).toBe('false');
     expect(renewalSave().disabled).toBe(true);
+  });
+
+  it('offers a key change, and not on a server without it', async () => {
+    profiles = [CERT_PROFILE];
+    const { unmount } = renderDetail();
+    const box = await screen.findByRole('checkbox', { name: keyChangeLabel });
+    fireEvent.click(box);
+    fireEvent.click(renewalSave());
+    await waitFor(() => expect(renewalWrites().map(({ variables }) => variables)).toEqual([
+      { token: 'cert-fleet', input: { allowKeyChange: true } },
+    ]));
+    await waitFor(() => expect(renewalSave().disabled).toBe(true));
+    expect(screen.getByRole('checkbox', { name: keyChangeLabel }).getAttribute('aria-checked')).toBe('true');
+    unmount();
+
+    keyChangeUnserved = true;
+    renderDetail();
+    await screen.findByRole('checkbox', { name: renewalEnabled });
+    expect(screen.queryByRole('checkbox', { name: keyChangeLabel })).toBeNull();
   });
 
   it('sends explicit zero when clearing a configured grace period', async () => {

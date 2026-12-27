@@ -546,13 +546,13 @@ the document this scenario publishes.
 **Calculated metrics need a tier that allows them, and the showcase makes its own.**
 `cop = cooling_kw / power_kw` and `kwh_per_m2 = kwh / device.floor_area_m2` (the meters carry
 `floor_area_m2` as a device constant, written into their metadata). A tenant's tier sets
-`calculatedMetricsPerProfile`, and it is **0 in every platform tier**; that stays the default.
-So `dcctl sim create --manifest towerpulse` ensures a tier named `tp-showcase` first, using the
+`calculatedMetricsPerProfile`; a tier that does not set it gets 8, and a tier may set 0. So as not to
+depend on the tier, `dcctl sim create --manifest towerpulse` ensures a tier named `tp-showcase` first, using the
 operator login it already needs: it is created if absent, and if present only RAISED to the
 scenario's floors (`calculatedMetricsPerProfile` 1, which is the most any one Towerpulse profile
 declares, `ingestReadingsPerSecond` 1000, `ingestBurst` 2000), never lowered, so re-running is safe
 and a higher value you set by hand survives. Nothing else is touched: silver, gold and bronze
-keep calculated metrics off, and only the showcase's own tenant has them on. `sim destroy`
+are left as they are. `sim destroy`
 removes the sim's tenant and identities but leaves `tp-showcase` in place, because it is shared
 by every Towerpulse sim on the instance (delete it in the console, Administration, Tiers, when no
 tenant is at it). To use a tier you manage yourself, pass `--tier <token>`; that tier is used as
@@ -842,7 +842,9 @@ gauge loudly. `/status` records credential tokens only, never access tokens or p
 
 **The replacement is refused today** (`sim.HarborpulseReplacementWithheld`). The demo's tenant does
 not enforce claims, so `replaceDevice` needs a confirmation, and the scenario sends none. The scenario records the refusal once in its ledger (`replacementWithheld`)
-and stops retrying, and the gauge keeps reporting on its original credential. The two
+and stops retrying, and the gauge keeps reporting on its original credential. The instance needs the
+writer census (`claimReadinessCensus.enabled: true`) for that answer. Without it the server gives another
+refusal, which the scenario does not accept, and the gauge stays silent. The two
 replacement invariants then hold that the refusal changed nothing:
 - `replacement-identity`: the same logical gauge, no replacement record, refused within its beat,
   readings throughout.

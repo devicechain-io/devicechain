@@ -7,7 +7,7 @@ title: Geofencing
 A **geofence** is a named boundary on the Earth's surface. Devices report where they are, and detection rules ask whether a reported position is inside a fence. Both halves move over time — *where the device was* and *what the fence was* — so an honest answer depends on comparing the right version of each.
 
 :::note Status
-Available: geofence authoring in the console (draw, edit, delete) or over GraphQL, `POLYGON_2D` boundaries with holes, spherical containment in detection rules, and a frozen archive of every fence set with a browsable history. Preview: [fences with a height range](#height-range) (`POLYGON_2_5D`), which an operator turns on. Planned: `VOXEL_3D`, a reserved name that is rejected on write today.
+Available: geofence authoring in the console (draw, edit, delete) or over GraphQL, `POLYGON_2D` boundaries with holes, spherical containment in detection rules, and a frozen archive of every fence set with a browsable history. Preview: [fences with a height range](#height-range) (`POLYGON_2_5D`), which an operator turns on. Planned: `VOXEL_3D` and `PRISM_3D`, reserved names that are rejected on write today.
 :::
 
 ## Drawing a fence {#drawing-a-fence}
@@ -111,9 +111,9 @@ The `geoFenceKinds` query lists the kinds an instance accepts, and the console s
 
 Some places are easier to describe in metres than in degrees: a gate on a race course, a loading bay, a layer of racks. A **local frame** gives a site its own coordinates.
 
-A local frame is an origin (latitude, longitude and height above the WGS84 ellipsoid) and a heading. The y axis points along the heading, the x axis to its right, and z up. With heading 0, x is east and y is north. All three are in metres. Create one in the console under **Organization → Areas → Local frames**, or with `createLocalFrame`.
+A local frame is an origin (latitude, longitude and height above the WGS84 ellipsoid) and a heading. The y axis points along the heading, the x axis to its right, and z is the height in metres above the frame's origin. With heading 0, x is east and y is north. All three are in metres. Create one in the console under **Organization → Areas → Local frames**, or with `createLocalFrame`.
 
-Every change to the origin or the heading adds a **revision**, and the newest 200 revisions stay readable.
+Every change to the origin or the heading adds a **revision**, and the newest 200 revisions stay readable. Deleting a frame may be refused while something uses it.
 
 ## Spherical containment {#the-maths-is-spherical}
 
