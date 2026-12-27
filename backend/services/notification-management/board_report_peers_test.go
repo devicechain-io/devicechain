@@ -66,4 +66,22 @@ func TestReportPermissionClientSpeaksTheBoardReportWire(t *testing.T) {
 	require.Equal(t, "http://um"+boardreport.RevokePath, fake.url)
 	require.Equal(t, boardreport.RevokeDocument, fake.document)
 	require.Equal(t, boardreport.PermissionInput{ID: "p1"}, fake.variables["input"])
+
+	fake.answer = `{"token":{"token":"t1","recipients":["eva@x.io"]}}`
+	token, err := client.Token(t.Context(), "acme", "p1", []string{"eva@x.io", "ben@x.io"})
+	require.NoError(t, err)
+	require.Equal(t, boardreport.Token{Token: "t1", Recipients: []string{"eva@x.io"}}, token)
+	require.Equal(t, "http://um"+boardreport.TokenPath, fake.url)
+	require.Equal(t, "acme", fake.tenant)
+	require.Equal(t, boardreport.TokenDocument, fake.document)
+	require.Equal(t, boardreport.TokenInput{ID: "p1", Recipients: []string{"eva@x.io", "ben@x.io"}}, fake.variables["input"])
+	fake.answer = `{"token":{"refusal":"REVOKED"}}`
+	token, err = client.Token(t.Context(), "acme", "p1", nil)
+	require.NoError(t, err)
+	require.Equal(t, boardreport.RefusalRevoked, token.Refusal)
+	for _, neither := range []string{`{}`, `{"token":{}}`} {
+		fake.answer = neither
+		_, err = client.Token(t.Context(), "acme", "p1", nil)
+		require.Error(t, err, neither)
+	}
 }
