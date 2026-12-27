@@ -548,8 +548,8 @@ Use the same common flags (context, namespace, plan, escrow, passphrase file
 and a unique request ID) for subsequent operations.
 
 - `finalize` requires the finalizer authorization. It grants the first
-  enrolled identity the three Preview permissions once. Repeating it does
-  not repair revoked permissions.
+  enrolled identity `inventory:read`, `usage:read`, `adoption:plan` and
+  `adoption:accept` once. Repeating it does not repair revoked permissions.
 - `create` takes `--subject` and `--temporary-file`. Use `resolve --subject`
   for the current incarnation, including on a disabled account. Pin that
   value with `--incarnation` for `disable`, `revoke-all`, `revoke-session`
@@ -559,7 +559,7 @@ and a unique request ID) for subsequent operations.
   replica to enforce the session record.
 - `grant` and `revoke` take `--issuer`, `--subject`, `--permission` and
   the exact built-in `--incarnation`. Use one of `inventory:read`,
-  `adoption:plan` and `adoption:accept`. For external users omit the
+  `usage:read`, `adoption:plan` and `adoption:accept`. For external users omit the
   incarnation and supply the exact external subject. The configured client
   determines its namespace. A repeated mutation ID is rejected. Check the
   audit records before retrying a lost reply with a new ID.

@@ -35,6 +35,8 @@ type ProposeAlarmActionInput struct {
 	RequestID   string   `json:"requestId" jsonschema:"caller supplied idempotency key; 1 to 128 printable characters; never changed"`
 	Rationale   *string  `json:"rationale,omitempty"`
 	DryRun      *bool    `json:"dryRun,omitempty"`
+	// ExpectedDigest is the digest of the dry run this submits.
+	ExpectedDigest *string `json:"expectedDigest,omitempty"`
 }
 type AlarmProposalPreview struct {
 	AlarmToken         string `json:"alarmToken" prov:"id"`
@@ -84,6 +86,7 @@ type Proposal struct {
 	DecidedBy         *string             `json:"decidedBy,omitempty" prov:"id"`
 	BulkChange        *ProposedBulkChange `json:"bulkChange,omitempty"`
 	Intent            *ProposedIntent     `json:"intent,omitempty"`
+	ReviewURL         string              `json:"reviewUrl,omitempty" prov:"platform" jsonschema:"the console page where people decide this proposal"`
 	Untrusted         *ProposalUntrusted  `json:"untrusted,omitempty"`
 }
 type proposalResponse struct {
@@ -134,6 +137,7 @@ type ProposalOutcome struct {
 	TargetCount       int                    `json:"targetCount"`
 	Preview           []AlarmProposalPreview `json:"preview"`
 	Proposal          *Proposal              `json:"proposal,omitempty"`
+	Submit            *ProposalSubmit        `json:"submit,omitempty"`
 }
 
 const proposalFields = `token kind state targets digest impact targetCount proposerPrincipal proposerClient clientAttested rationale policyVersion requiredApprovals approvals { principal approvedAt } reasons createdAt expiresAt decidedAt decidedBy note`
@@ -204,6 +208,9 @@ func (t *Tools) ProposeAlarmAction(ctx context.Context, req *mcp.CallToolRequest
 	if in.DryRun != nil {
 		input["dryRun"] = *in.DryRun
 	}
+	if in.ExpectedDigest != nil {
+		input["expectedDigest"] = *in.ExpectedDigest
+	}
 	var resp struct {
 		Outcome *struct {
 			ProposalOutcome
@@ -212,13 +219,14 @@ func (t *Tools) ProposeAlarmAction(ctx context.Context, req *mcp.CallToolRequest
 	}
 	if err = t.gql.Query(ctx, proposeAlarmActionMutation, token, map[string]any{"input": input}, &resp); err != nil {
 		recordProposalError(ctx, err)
-		return nil, out, err
+		return nil, out, olderProposalService(err)
 	}
 	if resp.Outcome == nil || !completeOutcome(resp.Outcome.Status, resp.Outcome.Verdict, resp.Outcome.Stored) {
 		return nil, out, invalidProposalInput("alarm proposal response is unavailable or incomplete")
 	}
 	recordProposalDecision(ctx, resp.Outcome.Stored, resp.Outcome.Verdict, resp.Outcome.Reasons)
 	out = resp.Outcome.ProposalOutcome
+	out.Submit = out.submission(in)
 	if resp.Outcome.Stored != nil {
 		p := resp.Outcome.Stored.output()
 		out.Proposal = &p
@@ -349,11 +357,12 @@ func (t *Tools) ListMyProposals(ctx context.Context, req *mcp.CallToolRequest, i
 
 func proposalInputSchema() map[string]any {
 	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"action", "alarmTokens", "requestId"}, "properties": map[string]any{
-		"action":      map[string]any{"type": "string", "enum": []string{"ack", "clear"}},
-		"alarmTokens": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "items": map[string]any{"type": "string"}},
-		"requestId":   map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Caller supplied idempotency key; forwarded unchanged. Use the same key for retries."},
-		"rationale":   map[string]any{"type": "string", "description": "Optional agent rationale, at most 2048 bytes."},
-		"dryRun":      map[string]any{"type": "boolean"},
+		"action":         map[string]any{"type": "string", "enum": []string{"ack", "clear"}},
+		"alarmTokens":    map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "items": map[string]any{"type": "string"}},
+		"requestId":      map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Caller supplied idempotency key; forwarded unchanged. Use the same key for retries."},
+		"rationale":      map[string]any{"type": "string", "description": "Optional agent rationale, at most 2048 bytes."},
+		"dryRun":         map[string]any{"type": "boolean"},
+		"expectedDigest": map[string]any{"type": "string", "maxLength": 128, "description": "Optional digest of the dry run that was checked. When the change is no longer the same, the call is refused and nothing is stored."},
 	}}
 }
 func proposalListSchema() map[string]any {

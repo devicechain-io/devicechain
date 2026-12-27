@@ -507,6 +507,24 @@ Before a release, the release-notes pull request runs `python3 hack/assemble-rel
 which inserts every fragment into the page in all three languages, in file-name order, and deletes
 the fragments.
 
+### The release page
+
+The GitHub Release body is `.github/release-page.md`, written by hand in English and **replaced for
+every release**, in the same pull request as `.github/release-highlights.json`. The page in the
+repository is the last release's, and is the example to follow. In this order:
+
+1. `## DeviceChain X.Y: ...`, then two or three sentences on what the release is for.
+2. One line of links: `[See what is new...]`, `[Install]` and the upgrade notes.
+3. `### ... to try first`: a few things a reader can do right away.
+4. `### Upgrading from ...`: what can hurt, honest and short, then the upgrade notes again. Only a
+   release that breaks nothing may leave it out.
+5. `### Also in this release`: the rest by area, including what is still in Preview.
+
+Write `{{upgrade-notes}}` where the address of the upgrade notes goes. The build fills it in and adds
+the last line, the number of changes with a link to them; do not list commits. The release workflow's
+first job refuses a page that is unfinished or for another version. A candidate uses its release's
+page. Preview the result with `hack/build-release-notes.sh vX.Y.Z`.
+
 ## Reporting security issues
 
 Please do **not** file public issues for security vulnerabilities. Email

@@ -5,7 +5,11 @@ package executor
 
 import (
 	"context"
+	"fmt"
+	"time"
+
 	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -16,6 +20,25 @@ type Verification struct {
 	Reason, Message                string
 	ObservedImage, ObservedImageID string
 	Capability                     *api.ExecutorCapability
+	// Registry is what a live runner executes; RunnerErr that its lease could not be read, which
+	// is not the same as there being none.
+	Registry  Registry
+	RunnerErr error
+}
+
+// liveRunner reads the runner's lease: nil when there is none, it was released, or it expired.
+func liveRunner(ctx context.Context, reader client.Reader, namespace string) (*Runner, error) {
+	var lease coordinationv1.Lease
+	if err := reader.Get(ctx, client.ObjectKey{Name: api.ExecutorRunnerLease, Namespace: namespace}, &lease); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	s := lease.Spec
+	release := lease.Annotations[api.ExecutorRunnerReleaseAnnotation]
+	if s.HolderIdentity == nil || *s.HolderIdentity == "" || s.RenewTime == nil || s.LeaseDurationSeconds == nil || release == "" ||
+		time.Since(s.RenewTime.Time).Seconds() > float64(*s.LeaseDurationSeconds) {
+		return nil, nil
+	}
+	return &Runner{Release: release}, nil
 }
 
 // reader must be the manager's uncached APIReader: get-only Pod authority cannot start an informer.
@@ -62,7 +85,16 @@ func VerifySelf(ctx context.Context, reader client.Reader, enrollment *api.Execu
 	}
 	result.Ready = true
 	result.Reason = api.ExecutorReasonEnrolled
-	result.Message = "Executor image verified; Preview executes no operations."
-	result.Capability = &api.ExecutorCapability{ProtocolVersion: CompiledProtocolVersion, ExecutableActions: ExecutableActions()}
+	result.Message = "Executor image verified; no runner is connected, so requests are refused (Preview)."
+	runner, err := liveRunner(ctx, reader, self.PodNamespace)
+	if err != nil {
+		result.RunnerErr = fmt.Errorf("reading the runner's lease: %w", err)
+		result.Message = "Executor image verified; the runner's lease could not be read (Preview)."
+	}
+	if runner != nil {
+		result.Message = "Executor image verified; a runner of " + runner.Release + " executes accepted requests (Preview)."
+	}
+	result.Registry = registryOf(runner)
+	result.Capability = &api.ExecutorCapability{ProtocolVersion: CompiledProtocolVersion, ExecutableActions: result.Registry.Actions()}
 	return result
 }

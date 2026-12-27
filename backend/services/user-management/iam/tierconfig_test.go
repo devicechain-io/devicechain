@@ -69,8 +69,7 @@ func TestTierConfigKeysMatchTheKnownDimensions(t *testing.T) {
 		"geoFenceCeiling",
 		"geoFencePositionBudget",
 		// The calculated-metrics ceiling — standalone, and the one ceiling where zero is a
-		// legal value (and the platform default): calculated metrics are off until a tier
-		// turns them on.
+		// legal value: it turns calculated metrics off for the tier.
 		"calculatedMetricsPerProfile",
 		// The inbound-integrations ceiling — standalone, zero legal, default 5.
 		"integrationsPerTenant",

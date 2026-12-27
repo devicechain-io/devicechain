@@ -13,6 +13,7 @@ import (
 	"time"
 
 	j "github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/test/writeradmission"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -112,26 +113,25 @@ func RaiseWriterFloor(t testing.TB, db *gorm.DB, area string) {
 	db = db.WithContext(context.WithoutCancel(db.Statement.Context)) // the cleanup outlives t.Context
 	schema := `"` + area + `".`
 	floor, writers := schema+"control_writer_admission", schema+"control_writer_generations"
-	run := func(statements ...string) {
-		t.Helper()
-		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+	all := func(statements ...string) func(*gorm.DB) error {
+		return func(tx *gorm.DB) error {
 			for _, q := range statements {
 				if err := tx.Exec(q).Error; err != nil {
 					return err
 				}
 			}
 			return nil
-		}))
+		}
 	}
 	protocol := strconv.Itoa(int(j.WriterProtocol))
-	run(`INSERT INTO `+writers+` (role_name, principal, protocol) SELECT rolname, oid, `+protocol+` FROM pg_catalog.pg_roles WHERE rolcanlogin`,
+	writeradmission.Raise(t, db, all(`INSERT INTO `+writers+` (role_name, principal, protocol) SELECT rolname, oid, `+protocol+` FROM pg_catalog.pg_roles WHERE rolcanlogin`,
 		`LOCK TABLE `+floor+` IN ACCESS EXCLUSIVE MODE`,
-		`UPDATE `+floor+` SET minimum_protocol = `+protocol+` WHERE singleton`)
+		`UPDATE `+floor+` SET minimum_protocol = `+protocol+` WHERE singleton`))
 	t.Cleanup(func() {
-		run(`ALTER TABLE `+floor+` DISABLE TRIGGER dc_preserve_writer_floor`,
+		require.NoError(t, db.Transaction(all(`ALTER TABLE `+floor+` DISABLE TRIGGER dc_preserve_writer_floor`,
 			`DELETE FROM `+writers,
 			`UPDATE `+floor+` SET minimum_protocol = 0, raised_at = NULL WHERE singleton`,
 			`DROP SEQUENCE `+schema+`control_writer_floor_raised`,
-			`ALTER TABLE `+floor+` ENABLE ALWAYS TRIGGER dc_preserve_writer_floor`)
+			`ALTER TABLE `+floor+` ENABLE ALWAYS TRIGGER dc_preserve_writer_floor`)))
 	})
 }

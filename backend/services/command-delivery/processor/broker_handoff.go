@@ -59,7 +59,8 @@ func (cproc *CommandDeliveryProcessor) deliverReservedCommand(ctx context.Contex
 	// The envelope can reach an adapter after broker acknowledgement. Do
 	// not label a minted adapter route MQTT. An empty header alone does
 	// not establish MQTT either: activation requires tenant-wide exclusions.
-	if route.transport != "" || route.source != "" {
+	// A gateway keeps a command and delivers it later, which no reservation covers.
+	if route.transport != "" || route.source != "" || route.gateway != "" {
 		return errors.New("adapter command route excluded from enforcement")
 	}
 	broker := cproc.BrokerHandoff

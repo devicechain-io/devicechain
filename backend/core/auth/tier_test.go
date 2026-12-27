@@ -146,7 +146,7 @@ func TestEveryAuthorityDeclaresATier(t *testing.T) {
 		DeviceESIMIdentifiersRead,
 		CommandRead, CommandWrite, CommandClaim, CommandWake, CommandPark,
 		DashboardRead, DashboardWrite,
-		NotificationRead, NotificationWrite, AuditRead, SettingsRead, SettingsWrite,
+		NotificationRead, NotificationWrite, ReportWrite, AuditRead, SettingsRead, SettingsWrite,
 		ClientRead, ClientWrite, ConnectorRead, ConnectorWrite, ArtifactRead, ArtifactWrite, ArtifactTrust, BrandingWrite,
 		BasemapWrite, LocaleWrite, AIAdmin, AIInfer, MemberRead, MemberWrite, AgentAdmin, IntentRead, IntentWrite, IntentActuationPolicy,
 	}
