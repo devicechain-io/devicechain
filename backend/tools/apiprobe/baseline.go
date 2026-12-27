@@ -400,6 +400,9 @@ func plan(e entity, base *baseline) (write bool, why string, err error) {
 		return true, "", nil
 	}
 	ok, reason := base.supports(e)
+	if ok && base.withholds(e) {
+		ok, reason = false, "withheld by the baseline too: "+e.Withheld
+	}
 	if ok {
 		return true, "", nil
 	}
@@ -410,6 +413,13 @@ func plan(e entity, base *baseline) (write bool, why string, err error) {
 			e.Name, reason)
 	}
 	return false, reason, nil
+}
+
+// withholds reports whether the baseline is itself a release that refuses this write by
+// design, read from the field that release introduced with the refusal.
+func (b *baseline) withholds(e entity) bool {
+	typeName, field, ok := strings.Cut(e.WithheldSince, ".")
+	return ok && b.schemas[e.Area] != nil && declaresField(b.schemas[e.Area], typeName, field)
 }
 
 // rootField returns the field a root operation type (op is "query" or "mutation")

@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	coreauth "github.com/devicechain-io/dc-microservice/auth"
@@ -117,19 +116,11 @@ func (t *Tools) ProposeCommand(ctx context.Context, req *mcp.CallToolRequest, in
 	if !utf8.ValidString(in.Name) || len(in.Name) < 1 || len(in.Name) > 128 {
 		return nil, out, invalidProposalInput("name must be 1 to 128 bytes of valid text")
 	}
-	if len(in.RequestID) < 1 || len(in.RequestID) > 128 || !utf8.ValidString(in.RequestID) {
-		return nil, out, invalidProposalInput("requestId must contain 1 to 128 printable characters")
-	}
-	for _, r := range in.RequestID {
-		if !unicode.IsPrint(r) {
-			return nil, out, invalidProposalInput("requestId must contain 1 to 128 printable characters")
-		}
+	if err := checkProposalRequest(in.RequestID, in.Rationale); err != nil {
+		return nil, out, err
 	}
 	if in.Payload != nil && (len(*in.Payload) > 65536 || !json.Valid([]byte(*in.Payload))) {
 		return nil, out, invalidProposalInput("payload must be a JSON document serialized as a string, at most 65536 bytes")
-	}
-	if in.Rationale != nil && (!utf8.ValidString(*in.Rationale) || len(*in.Rationale) > 2048) {
-		return nil, out, invalidProposalInput("rationale must be valid text of at most 2048 bytes")
 	}
 	if in.ExpiresAt != nil {
 		if _, err := time.Parse(time.RFC3339, *in.ExpiresAt); err != nil {
@@ -164,11 +155,7 @@ func (t *Tools) ProposeCommand(ctx context.Context, req *mcp.CallToolRequest, in
 		recordProposalError(ctx, err)
 		return nil, out, olderProposalService(err)
 	}
-	if resp.Outcome == nil || resp.Outcome.Status == "" || resp.Outcome.Verdict == "" {
-		return nil, out, invalidProposalInput("command proposal response is unavailable or incomplete")
-	}
-	if (resp.Outcome.Status == "PENDING_APPROVAL" || resp.Outcome.Status == "EXISTING") &&
-		(resp.Outcome.Stored == nil || resp.Outcome.Stored.Token == "") {
+	if resp.Outcome == nil || !completeOutcome(resp.Outcome.Status, resp.Outcome.Verdict, resp.Outcome.Stored) {
 		return nil, out, invalidProposalInput("command proposal response is unavailable or incomplete")
 	}
 	out = resp.Outcome.CommandProposalOutcome
@@ -185,26 +172,9 @@ func (t *Tools) ProposeCommand(ctx context.Context, req *mcp.CallToolRequest, in
 	return provenanceResult(out), out, nil
 }
 
-func proposalArea(area string) (bool, error) {
-	switch area {
-	case "", "device-management":
-		return false, nil
-	case "command-delivery":
-		return true, nil
-	default:
-		return false, invalidProposalInput("area must be device-management or command-delivery")
-	}
-}
-func proposalReadCaller(req *mcp.CallToolRequest, command bool) (string, error) {
-	if command {
-		return proposalCaller(req, []string{coreauth.ScopeActCommands})
-	}
-	return proposalCaller(req, nil)
-}
 func (p proposalResponse) commandOutput() Proposal {
 	out := p.output()
 	out.Owner = &ProposalOwner{Area: "command-delivery", Token: p.Token}
-	out.ResultRef = p.ResultRef
 	out.CommandCutoff = p.CommandCutoff
 	out.Untrusted.Command = mark(SourceAgent, p.Command)
 	out.Untrusted.Payload = mark(SourceAgent, p.Payload)
