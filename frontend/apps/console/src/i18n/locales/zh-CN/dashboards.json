@@ -426,6 +426,8 @@
   "widgetMapFixStaleHint": "启用位置聚合时生效。留空时，超过 300 秒的位置将标记为过时。",
   "widgetMapGeofenceTokens": "地理围栏令牌",
   "widgetMapGeofenceTokensHint": "输入要绘制的当前地理围栏的令牌，以逗号分隔。",
+  "widgetMapTripPlayback": "轨迹回放",
+  "widgetMapTripPlaybackHint": "绘制一台设备在仪表板时间范围内的移动轨迹，并提供播放控件。设备没有上报的时段，轨迹会断开。需要选择单台设备。",
   "widgetTileUrlHint": "栅格瓦片模板，例如 https://tiles.example.com/{z}/{x}/{y}.png。留空则使用租户底图，适用于大多数仪表板。此处设置仅覆盖当前仪表板，并须提供供应商许可证要求的署名。",
   "widgetLabelAttribution": "署名",
   "widgetAttributionHint": "瓦片供应商要求的署名，将显示在地图上。",
