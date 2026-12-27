@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/conflict"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/intent"
@@ -64,6 +65,9 @@ type Api struct {
 	PromotionStanding PromotionStanding
 	// PromotionInstallation identifies this deployment of the automation area.
 	PromotionInstallation func() (string, error)
+	// AgentDecider asks the tenant's agent policy under the caller's own token. Nil refuses every
+	// proposal and approval.
+	AgentDecider actiongate.Decider
 	// Rulings are the publish core's answers to the open questions (DefaultRulings).
 	Rulings Rulings
 	// LockTimeout bounds a transaction's lock waits; zero is DefaultLockTimeout.

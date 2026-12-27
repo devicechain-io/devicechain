@@ -82,6 +82,20 @@ func reportChannelFixture(t *testing.T, api *Api, ctx context.Context, token str
 	require.NoError(t, err)
 }
 
+// A recipient is kept in the form user-management keeps a member's address in, whichever way the
+// owner typed it, so the member finds the report and can stop it.
+func TestRecipientsAreKeptInTheirCanonicalForm(t *testing.T) {
+	api, _, base := reportsFixture(t)
+	const eva = "eva@xn--bcher-kva.example"
+	saved, err := api.SaveBoardReport(person(base, "acme", "ana@x.io"),
+		aReport("weekly", "Eva@BÜCHER.example", "eva@bücher.example.", eva))
+	require.NoError(t, err)
+	require.Equal(t, []string{eva}, emailsOf(saved))
+	stopped, err := api.SetBoardReportDelivery(person(base, "acme", eva), "weekly", false)
+	require.NoError(t, err)
+	require.NotNil(t, stopped.Recipients[0].StoppedAt)
+}
+
 func aReport(token string, recipients ...string) *BoardReportSaveRequest {
 	return &BoardReportSaveRequest{Token: token, Name: "Plant week", DashboardToken: "plant", ChannelToken: "mail",
 		Recipients: recipients, Cron: "0 7 * * 1", TimeZone: "Europe/Madrid", WindowDays: 7}

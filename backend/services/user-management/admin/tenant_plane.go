@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/conflict"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/emailaddr"
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-microservice/limit"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -507,7 +508,7 @@ func (s *Service) memberIn(ctx context.Context, tx *iam.Store, tenant, email str
 // loadTenantMember resolves an identity's membership in a tenant, answering NOT_FOUND —
 // the same answer — for an email that is malformed, unknown, or a member elsewhere only.
 func loadTenantMember(ctx context.Context, tx *iam.Store, tenant, email string, lockIdentity bool) (*iam.Identity, *iam.Membership, error) {
-	canonical, err := iam.CanonicalEmail(email)
+	canonical, err := emailaddr.Canonical(email)
 	if err != nil {
 		return nil, nil, ErrMemberNotFound
 	}
@@ -892,7 +893,7 @@ func (s *Service) InviteMember(ctx context.Context, in InviteInput) (*MemberView
 	if err != nil {
 		return nil, "", err
 	}
-	email, err := iam.CanonicalEmail(in.Email)
+	email, err := emailaddr.Canonical(in.Email)
 	if err != nil {
 		return nil, "", integrity.NewRefusal(integrity.ClassInvalid, err.Error())
 	}
