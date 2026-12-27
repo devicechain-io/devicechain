@@ -228,6 +228,14 @@ def state():
                 public=[pc.probe(pc.CONSOLE, "/auth/session", EDGE)["status"], pc.probe(pc.LOGIN, pc.PATHS[0], EDGE)["status"]])
 
 
+def usage_readable():
+    """The new console does not start unless its login may read every usage table."""
+    rows = pc.sql("""SELECT c.relname, has_table_privilege('rig-provider-fleet_fleet', c.oid, 'SELECT')
+      FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname='fleet' AND c.relkind='r' AND c.relname LIKE 'provider_usage_%' ORDER BY 1""").split()
+    return len(rows) == 4 and all(r.endswith("|t") for r in rows), rows
+
+
 def judge(exit_status, s, before):
     """The verdict on an upgrade: the names of what is wrong, none when it is complete."""
     target = json.loads(Path("target.json").read_text())
@@ -334,6 +342,10 @@ def run():
     bad = judge(code, after, before)
     check("N1 a pair that omits a migration turns the verdict red", bool(bad), bad)
     check("N2 and it changed nothing", after == before, said.strip().splitlines()[-1:])
+    # The old console pod leaves within a tenth of a second of the new one being ready, which is too
+    # short to ask both. Hold it for ten seconds; nothing else about the roll changes.
+    sh(*pc.kubectl, "-n", pc.NS, "patch", "deployment", pc.PROVIDER, "--type", "merge", "-p", '{"spec":{"minReadySeconds":10}}')
+    check("N4 the grants check is red before the upgrade", not usage_readable()[0])
     idle = Overlap()
     time.sleep(5)
     check("N3 with no upgrade running, the overlap check is red", not overlapped(idle.finish()))
@@ -353,6 +365,10 @@ def run():
     check("I1 it was killed part way", results_of[0][0] == 137 and middle["version"] == SOURCE, dict(exit=results_of[0][0], phase=receipt()["Operation"]["Phase"]))
     check("I2 the verdict is red until it is finished", judge(results_of[0][0], middle, before), judge(results_of[0][0], middle, before))
     check("I3 sign-in is closed meanwhile", 204 not in middle["public"] and 200 not in middle["public"], middle["public"])
+
+    old_console = middle["images"]["deployment/"+pc.PROVIDER] == before["images"]["deployment/"+pc.PROVIDER]
+    readable, rows = usage_readable()
+    check("I5 the usage grants are there before a new console pod is", old_console and readable, rows)
 
     say("the same command again")
     code, said = upgrade("dcctl-target")
