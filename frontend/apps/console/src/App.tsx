@@ -36,6 +36,7 @@ const EdgeAgentsPage = lazy(() => import('@/routes/edge-agents/EdgeAgentsPage'))
 const IntegrationsPage = lazy(() => import('@/routes/integrations/IntegrationsPage'));
 const IntegrationDetailPage = lazy(() => import('@/routes/integrations/IntegrationDetailPage'));
 const DashboardsPage = lazy(() => import('@/routes/dashboards/DashboardsPage'));
+const BoardReportsPage = lazy(() => import('@/routes/board-reports/BoardReportsPage'));
 const DashboardDetailPage = lazy(() => import('@/routes/dashboards/DashboardDetailPage'));
 const ApprovalsInboxPage = lazy(() => import('@/routes/approvals/inbox/InboxPage'));
 const ApprovalsPage = lazy(() => import('@/routes/approvals/ApprovalsPage'));
@@ -158,6 +159,7 @@ export default function App() {
           <Route path="integrations/:token" element={<IntegrationDetailPage />} />
           <Route path="dashboards" element={<DashboardsPage />} />
           <Route path="dashboards/:token" element={<DashboardDetailPage />} />
+          <Route path="board-reports" element={<AreaGate area={AREA.notificationManagement}><BoardReportsPage /></AreaGate>} />
           <Route path="alarm-maintenance" element={<AlarmMaintenancePage />} />
           <Route path="alarm-maintenance/new" element={<AlarmMaintenanceWindowPage />} />
           <Route path="alarm-maintenance/:token" element={<AlarmMaintenanceWindowPage />} />

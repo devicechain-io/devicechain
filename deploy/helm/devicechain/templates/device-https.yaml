@@ -1,0 +1,36 @@
+{{/*
+The HTTPS address for devices that authenticate with a client certificate. Off by default
+(eventSources.deviceHttps.secretName empty): an upgrade never opens a new public port. It is a
+balancer of its own and not a route of the ingress, because event-sources has to end the TLS
+itself to see the client prove that it holds the certificate's key.
+*/}}
+{{- $d := (.Values.eventSources | default dict).deviceHttps | default dict -}}
+{{- if and $d.secretName (has "event-sources" (splitList "," (include "devicechain.enabledAreas" .))) }}
+{{- $lb := $d.loadBalancer | default dict }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: event-sources-device-https
+  namespace: {{ include "devicechain.instanceNamespace" . }}
+  labels:
+    {{- include "devicechain.instanceLabels" . | nindent 4 }}
+    app.kubernetes.io/component: device-https
+  {{- with $lb.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: LoadBalancer
+  {{- with $lb.sourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  externalTrafficPolicy: Local
+  selector:
+    {{- include "devicechain.areaLabels" (dict "root" . "area" "event-sources") | nindent 4 }}
+  ports:
+    - name: device-https
+      port: 443
+      targetPort: device-https
+      protocol: TCP
+{{- end }}

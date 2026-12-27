@@ -107,8 +107,8 @@ the issuer and then the console. The observer keeps running. Inventory may lag.
 Managed instances are unchanged.
 
 Use the same release to reconcile. A forward patch or move to the next minor
-requires a pair qualified by the target release. v2.0.0 has no earlier eligible
-source. Unknown builds, downgrades and skipped minors are refused before writes.
+requires a pair qualified by the target release. v2.1.0 accepts v2.0.0. v2.0.0 has
+no earlier eligible source. Unknown builds, downgrades and skipped minors are refused before writes.
 Exit 0 reports completion after Gateway HTTPS checks. After an interruption or
 exit 1, check the receipt and routes. Retry with the **same request ID and inputs**.
 If a route UID is uncertain, block traffic externally and verify ownership in

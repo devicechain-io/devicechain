@@ -61,13 +61,19 @@ export function longitudeNear(longitude: number, reference: number): number {
 const SOURCE = 'dc-map-geofences';
 const MAX_FENCES = 100;
 
+// The heights of a fence that has them, for its label: the map draws only the footprint.
+export function heightLabel(raw: string): string {
+  const { altitude } = JSON.parse(raw) as { altitude?: { minMeters: number; maxMeters: number } };
+  return altitude ? ` (${altitude.minMeters}–${altitude.maxMeters} m)` : '';
+}
+
 // Current fence documents use the same Polygon envelope as area boundaries. Preserve
 // every ring, including holes, and keep date-line edges in the same world copy.
 export function fencePolygon(raw: string) {
   try {
     const envelope = JSON.parse(raw);
     const polygon = envelope?.geometry;
-    if (envelope?.kind !== 'POLYGON_2D' || polygon?.type !== 'Polygon' ||
+    if (!['POLYGON_2D', 'POLYGON_2_5D'].includes(envelope?.kind) || polygon?.type !== 'Polygon' ||
         !Array.isArray(polygon.coordinates) || polygon.coordinates.length === 0) return undefined;
     const coordinates: [number, number][][] = [];
     for (const ring of polygon.coordinates) {
@@ -133,7 +139,7 @@ export function useMapGeofences(configuredTokens: string | undefined) {
   for (const fence of current ?? []) {
     if (!selected.delete(fence.token)) continue;
     const geometry = fencePolygon(fence.geometry);
-    if (geometry) features.push({ type: 'Feature', properties: { name: fence.name || fence.token }, geometry });
+    if (geometry) features.push({ type: 'Feature', properties: { name: (fence.name || fence.token) + heightLabel(fence.geometry) }, geometry });
   }
   return {
     data: { type: 'FeatureCollection', features } satisfies FenceData,
