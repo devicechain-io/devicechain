@@ -15,6 +15,7 @@ private directory that does not exist yet, and DC_PROVUP_SOURCE to the published
 v2.0.0 dcctl. The work directory holds credentials: never publish it.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -143,6 +144,10 @@ nodes:
     Path("clean.json").write_text(json.dumps(plan))
     Path("clean.plan").write_text(sh("./dcctl", *pc.provider, "plan", "--plan", "clean.json"))
     fixture("provider_db_fixture clean "+re.search("Realm ([0-9a-f]{64})", Path("clean.plan").read_text())[1])
+    # The database at the node's own address, so that nothing has to listen on this host's port 5432:
+    # other jobs on a shared machine publish theirs there.
+    pc.k("apply", "-f", "-", data=json.dumps(dict(apiVersion="v1", kind="Service", metadata=dict(name="provup-rdb", namespace="dc-system"),
+        spec=dict(selector={"cnpg.io/cluster": "dc-rdb", "cnpg.io/instanceRole": "primary"}, externalIPs=[node()], ports=[dict(port=5432)]))))
     connect()
     pc.gateway()
     pc.enforce()
@@ -181,6 +186,10 @@ def home():
     os.environ["HOME"] = str(work)
 
 
+def node():
+    return sh("docker", "inspect", "-f", "{{.NetworkSettings.Networks.kind.IPAddress}}", CLUSTER+"-control-plane").strip()
+
+
 def connect():
     """Give the shared collectors their cluster, plan and commands."""
     pc.cluster, context = CLUSTER, "kind-"+CLUSTER
@@ -189,16 +198,16 @@ def connect():
     pc.image, os.environ["playwright_version"] = sh("bash", "-c", f'source "{ROOT}/hack/lib/rig-browser.sh"; echo "$browser_image $playwright_version"').split()
     if Path("clean.json").exists():
         pc.plan = json.loads(Path("clean.json").read_text())
+        pc.redial = lambda *_: contextlib.nullcontext()
         pc.private = ["docker", "run", "--rm", "--name", CLUSTER+"-dcctl", "--network", "host", "--user", f"{os.getuid()}:{os.getgid()}",
-                      "--add-host", pc.plan["Identity"]["Host"]+":127.0.0.2", "-e", "PGSSLROOTCERT=/work/db-clean/ca.crt",
+                      "--add-host", pc.plan["Identity"]["Host"]+":"+node(), "-e", "PGSSLROOTCERT=/work/db-clean/ca.crt",
                       "-e", "KUBECONFIG=/work/kubeconfig", "-e", "HOME=/work", "-v", f"{work}:/work", "-w", "/work", pc.image]
 
 
 def upgrade(binary):
     """One `provider upgrade` with the same request each time. Returns its exit status and output."""
-    with pc.redial("127.0.0.2", "dc-system", "svc/dc-rdb-rw", 5432):
-        p = sp.run([*pc.private, "./"+binary, *pc.provider, "upgrade", "--plan", "clean.json", "--request", "to-v21", "--escrow",
-                    "provider.escrow", "--passphrase-file", "passphrase", *TRUST], stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
+    p = sp.run([*pc.private, "./"+binary, *pc.provider, "upgrade", "--plan", "clean.json", "--request", "to-v21", "--escrow",
+                "provider.escrow", "--passphrase-file", "passphrase", *TRUST], stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
     with open("upgrade.log", "a") as log:
         log.write(f"\n== {binary}: exit {p.returncode}\n{p.stdout}")
     return p.returncode, p.stdout
