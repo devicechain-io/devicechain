@@ -56,7 +56,7 @@ func newShareFixture(t *testing.T) *shareFixture {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.Dashboard{}, &model.DashboardVersion{}, &model.DashboardShare{}, &model.DashboardShareLink{}, &model.DashboardShareLinkAudit{}))
+	require.NoError(t, db.AutoMigrate(&model.Dashboard{}, &model.DashboardVersion{}, &model.DashboardShare{}, &model.DashboardShareLink{}, &model.DashboardShareLinkAudit{}, &model.DashboardNote{}))
 	api := model.NewApi(&rdb.RdbManager{Database: db})
 	// "south" is a group of the tenant that is NOT an access scope: device-management reports
 	// it missing exactly as it reports a group that does not exist.
@@ -350,7 +350,7 @@ func TestDeletingADashboardRemovesItsShares(t *testing.T) {
 
 // Every operation is classified for scoped members, so a new one is decided rather than
 // inherited; the refused ones answer the scope refusal holding `*`.
-var scopedOptIns = []string{"dashboards", "publishedDashboard"}
+var scopedOptIns = []string{"dashboardNotes", "dashboards", "publishedDashboard"}
 
 var scopedRefusals = map[string]string{
 	"dashboard":                 `{ dashboard(token: "d1") { token } }`,
@@ -366,6 +366,8 @@ var scopedRefusals = map[string]string{
 	"dashboardShareLinks":       `{ dashboardShareLinks(token: "d1") { id } }`,
 	"createDashboardShareLink":  `mutation { createDashboardShareLink(input: {dashboardToken: "d1", customerToken: "acme", version: 1}) { credential } }`,
 	"revokeDashboardShareLink":  `mutation { revokeDashboardShareLink(id: "00000000-0000-0000-0000-000000000000") { id } }`,
+	"createDashboardNote":       `mutation { createDashboardNote(request: {dashboardToken: "d1", startsAt: "2027-01-01T00:00:00Z", text: "x"}) { id } }`,
+	"deleteDashboardNote":       `mutation { deleteDashboardNote(id: "n1") }`,
 	"revokeDashboardShareLinks": `mutation { revokeDashboardShareLinks(token: "d1") }`,
 }
 

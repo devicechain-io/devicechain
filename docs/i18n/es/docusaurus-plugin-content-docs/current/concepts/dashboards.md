@@ -119,6 +119,31 @@ Abrir un panel requiere `dashboard:read`, que posee todo miembro habilitado de u
 
 `dashboard:write` controla crear, actualizar, publicar, revertir y eliminar, y sigue concediéndose por rol.
 
+### Notas en los gráficos {#chart-notes}
+
+Una **nota** es un texto breve que una persona fija en un momento de los gráficos de un panel, como "bomba sustituida" o "empieza la ola de calor". Trata de un momento o de un intervalo de tiempo. En v2.1 la API de notas es una versión preliminar:
+
+```graphql
+mutation {
+  createDashboardNote(
+    request: {
+      dashboardToken: "plant-overview"
+      startsAt: "2027-06-01T08:30:00Z"
+      text: "Pump replaced"
+    }
+  ) {
+    id
+  }
+}
+```
+
+- Para escribir una nota hace falta `dashboard:read` junto con `dashboard:write` o `alarm:write`. No pueden escribir notas los miembros con acceso limitado a una parte del tenant, los agentes ni los tokens de servicio.
+- El texto es una sola línea de texto sin formato, de 500 caracteres como máximo. Un panel admite 1000 notas como máximo.
+- `deleteDashboardNote` elimina una nota propia, o cualquier nota si tienes `dashboard:write`.
+- `dashboardNotes` enumera las notas de un panel en un intervalo de tiempo.
+- Las notas pertenecen al panel, no a una versión. Publicar o revertir no las cambia. Al eliminar el panel se eliminan también sus notas.
+- Un miembro limitado a clientes o grupos lee las notas de un panel publicado que se comparte con ellos, sin el nombre del autor. Los enlaces públicos nunca muestran notas.
+
 ## Fuentes de datos
 
 Un widget no embebe una consulta. Embebe un **selector** tipado que el runtime resuelve:

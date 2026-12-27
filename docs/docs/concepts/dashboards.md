@@ -119,6 +119,31 @@ Opening a dashboard requires `dashboard:read`, which every enabled tenant member
 
 `dashboard:write` gates create, update, publish, rollback, and delete, and stays role-granted.
 
+### Chart notes {#chart-notes}
+
+A **note** is a short text a person pins to a time on a dashboard's charts, such as "pump replaced" or "heat wave starts". It is about a moment or a time range. In v2.1 the notes API is a preview:
+
+```graphql
+mutation {
+  createDashboardNote(
+    request: {
+      dashboardToken: "plant-overview"
+      startsAt: "2027-06-01T08:30:00Z"
+      text: "Pump replaced"
+    }
+  ) {
+    id
+  }
+}
+```
+
+- Writing a note requires `dashboard:read` together with `dashboard:write` or `alarm:write`. Members whose access is limited to part of the tenant, agents and service tokens cannot write notes.
+- The text is one line of plain text, at most 500 characters. A dashboard holds at most 1000 notes.
+- `deleteDashboardNote` deletes your own note, or any note if you hold `dashboard:write`.
+- `dashboardNotes` lists a dashboard's notes for a time range.
+- Notes belong to the dashboard, not to a version. Publishing and rolling back leave them alone. Deleting the dashboard deletes them.
+- A member limited to customers or groups reads the notes of a published dashboard shared with them, without the author's name. Public share links never show notes.
+
 ## Datasources
 
 A widget does not embed a query. It embeds a typed **selector** that the runtime resolves:
