@@ -51,16 +51,16 @@ func newReportSender(api *model.Api, guard *egress.Guard, timeout time.Duration)
 	return &reportSender{ReportMailer: processor.NewReportMailer(api, guard, timeout), reader: report.NewReader(dashboardsURL, eventsURL)}
 }
 
-func (s *reportSender) Compose(ctx context.Context, r *model.BoardReport, bearer string, end time.Time, test bool) (model.ReportEmail, error) {
+func (s *reportSender) Compose(ctx context.Context, r *model.BoardReport, bearer string, occasion model.ReportOccasion) (model.ReportEmail, error) {
 	zone, err := time.LoadLocation(r.TimeZone)
 	if err != nil {
 		return model.ReportEmail{}, err
 	}
-	content, err := s.reader.Read(ctx, bearer, r.DashboardToken, r.DashboardID, report.WindowEnding(end.In(zone), int(r.WindowDays)))
+	content, err := s.reader.Read(ctx, bearer, r.DashboardToken, r.DashboardID, report.WindowEnding(occasion.End.In(zone), int(r.WindowDays)))
 	if err != nil {
 		return model.ReportEmail{}, err
 	}
-	return report.Render(content, report.Letter{Report: r.Name, Owner: r.Owner, Test: test})
+	return report.Render(content, report.Letter{Report: r.Name, Owner: r.Owner, Test: occasion.Test, Late: occasion.Late})
 }
 
 // reportPermissionClient calls user-management's board-report operations as the bound board-report

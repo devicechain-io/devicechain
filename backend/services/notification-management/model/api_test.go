@@ -54,7 +54,7 @@ func newTestApiConfigured(t *testing.T, configure func(t *testing.T, db *gorm.DB
 	}
 	if err := db.AutoMigrate(&NotificationChannel{}, &NotificationPolicy{},
 		&NotificationRule{}, &NotificationState{}, &NotificationDeferral{}, &NotificationAttempt{},
-		&BoardReport{}, &BoardReportRecipient{}); err != nil {
+		&BoardReport{}, &BoardReportRecipient{}, &BoardReportRun{}, &BoardReportDelivery{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	if err := secrets.NewSecretStoreSchema().Migrate(db); err != nil {
