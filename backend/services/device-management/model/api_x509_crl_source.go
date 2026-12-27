@@ -5,13 +5,17 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model/identity"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-microservice/x509trust"
 	"github.com/devicechain-io/dc-microservice/x509trust/ocspclient"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
@@ -24,6 +28,10 @@ const (
 	crlFetchTimeout = 10 * time.Second
 	// crlFetchRetry is both the lease a claim takes and the wait after a failure.
 	crlFetchRetry = 5 * time.Minute
+	// A tenant's share of one pass: how long it may hold a worker and how many sources it may read.
+	crlTenantBudget  = 30 * time.Second
+	crlTenantSources = 20
+	crlFetchWorkers  = 4
 )
 
 // CrlFetcher downloads one list, or says in a code why there is none.
@@ -216,4 +224,77 @@ func (api *Api) DeviceRevocationListSourcesOf(ctx context.Context, anchorId uint
 	out := make([]DeviceRevocationListSource, 0)
 	err = api.RDB.DB(ctx).Where("tenant_id = ? AND trust_anchor_id = ?", tenant, anchorId).Order("url").Find(&out).Error
 	return out, err
+}
+
+// FetchDueRevocationLists is one background pass: every source that is due, a few tenants at a
+// time, each within its own budget, so a tenant whose servers never answer delays only itself.
+// A source that fails is recorded on its row and is not a failed pass.
+func (api *Api) FetchDueRevocationLists(ctx context.Context) error {
+	if api.CrlFetcher == nil {
+		return nil
+	}
+	tenants, err := api.RDB.TenantsWithMatching(ctx, &DeviceRevocationListSource{}, func(db *gorm.DB) *gorm.DB {
+		return db.Where("next_fetch_at <= ?", time.Now().UTC())
+	})
+	if err != nil {
+		return err
+	}
+	_, err = core.ForEachTenantN(core.WithoutSystemContext(ctx), tenants, crlFetchWorkers, func(ctx context.Context, tenant string) error {
+		ctx, cancel := context.WithTimeout(ctx, crlTenantBudget)
+		defer cancel()
+		return api.fetchDueRevocationListsOf(ctx, tenant)
+	})
+	return err
+}
+
+func (api *Api) fetchDueRevocationListsOf(ctx context.Context, tenant string) error {
+	var due []DeviceRevocationListSource
+	if err := api.RDB.DB(ctx).Where("tenant_id = ? AND next_fetch_at <= ?", tenant, time.Now().UTC()).
+		Order("next_fetch_at, trust_anchor_id, url").Limit(crlTenantSources).Find(&due).Error; err != nil {
+		return err
+	}
+	for i := range due {
+		if ctx.Err() != nil {
+			return nil // The tenant's budget is spent. What is left is still due on the next pass.
+		}
+		if err := api.fetchDueRevocationList(ctx, tenant, &due[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (api *Api) fetchDueRevocationList(ctx context.Context, tenant string, s *DeviceRevocationListSource) error {
+	now := time.Now().UTC()
+	row := func(ctx context.Context) *gorm.DB {
+		return api.RDB.DB(ctx).Model(&identity.CrlSourceProgress{}).
+			Where("tenant_id = ? AND trust_anchor_id = ? AND url = ?", tenant, s.TrustAnchorId, s.Url)
+	}
+	// The claim: of the replicas that read this source as due, one still finds it due here.
+	claim := row(ctx).Where("next_fetch_at <= ?", now).
+		Updates(map[string]any{"next_fetch_at": now.Add(crlFetchRetry), "last_attempt_at": now})
+	if claim.Error != nil || claim.RowsAffected == 0 {
+		return claim.Error
+	}
+	var anchor DeviceTrustAnchor
+	if err := api.RDB.DB(ctx).Select("token").Where("id = ?", s.TrustAnchorId).First(&anchor).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil // Deleted meanwhile, and its sources with it.
+		}
+		return err
+	}
+	stored, err := api.fetchRevocationList(ctx, "", anchor.Token, s.Url, s.IssuerChainPem)
+	// The outcome is written even when the tenant's budget ran out during the fetch.
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), crlFetchTimeout)
+	defer cancel()
+	if err != nil {
+		reason := "internal error"
+		if class, ok := integrity.Refused(err); ok && class == integrity.ClassInvalid {
+			reason = err.Error()
+		}
+		log.Warn().Err(err).Str("tenant", tenant).Str("anchor", anchor.Token).Msg("A revocation list was not refreshed from its source.")
+		return row(wctx).Update("last_error", strings.ToValidUTF8(reason[:min(len(reason), 512)], "")).Error
+	}
+	return row(wctx).Updates(map[string]any{"last_success_at": now, "last_error": nil,
+		"next_fetch_at": nextCrlFetch(now, s.RefreshSeconds, stored.List.NextUpdate)}).Error
 }

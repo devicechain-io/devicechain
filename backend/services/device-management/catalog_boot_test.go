@@ -101,7 +101,7 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 	prevCycleMaintenance := AlarmCycleMaintenance
 	prevReportMaintenance := ConfigurationReportMaintenance
 	prevOrphanSweep := AttributeOrphanSweep
-	prevFleetExpirySweep := FleetExpirySweep
+	prevFleetExpirySweep, prevCrlFetchSweep := FleetExpirySweep, CrlFetchSweep
 	prevControlClaimSweep := ControlClaimSweep
 	prevReplacementRecovery := ReplacementRecovery
 	prevFloorWriter, prevFloorStop := controlFloorWriter, stopControlFloorRelay
@@ -134,7 +134,7 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 		ConfigurationReportMaintenance = prevReportMaintenance
 		AttributeOrphanSweep = prevOrphanSweep
 		AgentKillConsumer, DecodeAccounting, DecodeAccountant, stopStreamSharding = prevKill, prevAccounting, prevAccountant, prevSharding
-		FleetExpirySweep = prevFleetExpirySweep
+		FleetExpirySweep, CrlFetchSweep = prevFleetExpirySweep, prevCrlFetchSweep
 		ControlClaimSweep = prevControlClaimSweep
 		ReplacementRecovery = prevReplacementRecovery
 		controlFloorWriter, stopControlFloorRelay = prevFloorWriter, prevFloorStop
@@ -240,6 +240,9 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 				return err
 			}
 			if err = initFleetExpirySweep(); err != nil {
+				return err
+			}
+			if err = initCrlFetchSweep(); err != nil {
 				return err
 			}
 			if err = initControlClaimSweep(); err != nil {

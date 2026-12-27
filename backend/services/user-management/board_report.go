@@ -17,7 +17,7 @@ import (
 // reportPermissions is the part of identity.Manager the board-report operations use.
 type reportPermissions interface {
 	CreateReportPermission(ctx context.Context, tenant string, owner *auth.Claims) (boardreport.Permission, error)
-	IssueReportToken(ctx context.Context, tenant, permission string) (boardreport.Token, error)
+	IssueReportToken(ctx context.Context, tenant, permission string, recipients []string) (boardreport.Token, error)
 	RevokeReportPermission(ctx context.Context, tenant, permission string) (boardreport.Revoked, error)
 }
 
@@ -49,10 +49,10 @@ func registerBoardReportHandlers(configured string, reports reportPermissions) e
 			}
 			return reports.CreateReportPermission(ctx, tenant, owner)
 		})
-	serveBoardReport(tenants, boardreport.TokenPath, boardreport.TokenDocument, "token", boardreport.PermissionInput.Valid,
+	serveBoardReport(tenants, boardreport.TokenPath, boardreport.TokenDocument, "token", boardreport.TokenInput.Valid,
 		&boardreport.Token{Refusal: boardreport.RefusalNotEnabled},
-		func(ctx context.Context, tenant string, in boardreport.PermissionInput) (boardreport.Token, error) {
-			return reports.IssueReportToken(ctx, tenant, in.ID)
+		func(ctx context.Context, tenant string, in boardreport.TokenInput) (boardreport.Token, error) {
+			return reports.IssueReportToken(ctx, tenant, in.ID, in.Recipients)
 		})
 	// Taking a right away never depends on the feature being on for the tenant.
 	serveBoardReport(tenants, boardreport.RevokePath, boardreport.RevokeDocument, "revoked", boardreport.PermissionInput.Valid,

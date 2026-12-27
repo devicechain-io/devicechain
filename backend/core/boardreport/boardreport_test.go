@@ -21,3 +21,13 @@ func TestPermissionInputAcceptsOnlyTheCanonicalForm(t *testing.T) {
 		}
 	}
 }
+
+func TestTokenInputBoundsTheRecipients(t *testing.T) {
+	id := uuid.NewString()
+	if !(TokenInput{ID: id, Recipients: make([]string, MaxRecipients)}).Valid() || !(TokenInput{ID: id}).Valid() {
+		t.Fatal("a full or an empty list was refused")
+	}
+	if (TokenInput{ID: id, Recipients: make([]string, MaxRecipients+1)}).Valid() || (TokenInput{ID: "x"}).Valid() {
+		t.Fatal("too many recipients, or a malformed id, were accepted")
+	}
+}
