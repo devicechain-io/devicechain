@@ -25,7 +25,6 @@ const cohortProgressFields = `total pending inFlight succeeded failed unknown ca
 func cohortProgressPlane(t *testing.T) (*plane, string) {
 	t.Helper()
 	p, _ := rolloutPlane(t)
-	p.api.RolloutSafety = true
 	ctx := p.ctx("acme", auth.ArtifactWrite)
 	plan := make([]model.RolloutCohort, 20)
 	for i := range plan {
@@ -197,7 +196,6 @@ func TestCohortTargetFilterOnTheWire(t *testing.T) {
 
 func TestDraftCohortsHaveZeroProgress(t *testing.T) {
 	p, _ := rolloutPlane(t)
-	p.api.RolloutSafety = true
 	resp := p.exec(p.ctx("acme", auth.ArtifactWrite), `mutation { createUpdateRollout(request: {
 	  token: "draft", artifactToken: "fw-1", groupToken: "fleet", maxInFlight: 1,
 	  cohorts: [{name: "all", percentage: 100}]

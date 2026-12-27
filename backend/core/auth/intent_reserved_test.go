@@ -63,10 +63,10 @@ func TestIntentAuthoritiesRequireDedicatedOAuthConsent(t *testing.T) {
 }
 
 // Agents propose intents through the approval path, never by holding intent:write; no
-// proposal authority may be derived from (or be) a reserved name.
-func TestIntentAuthoritiesAreNotProposalSources(t *testing.T) {
+// proposal authority but intent:propose may be derived from a reserved name, and none is one.
+func TestIntentWriteIsTheSourceOfIntentProposalsOnly(t *testing.T) {
 	for proposal, source := range proposalSources {
-		if _, reserved := reservedIntentAuthorities[source]; reserved {
+		if _, reserved := reservedIntentAuthorities[source]; reserved && (proposal != IntentPropose || source != IntentWrite) {
 			t.Errorf("proposal %s is derived from %s", proposal, source)
 		}
 		if _, reserved := reservedIntentAuthorities[proposal]; reserved {

@@ -73,6 +73,8 @@ var sanctionedSystemContexts = map[string][]string{
 		"CommandDeliveryProcessor.deliverPendingCommands", "CommandDeliveryProcessor.sweepLocked",
 		"CommandDeliveryProcessor.failUnacknowledgedPulls",
 	},
+	// One bounded read of the gateway dispatches of every tenant that are due to be sent again;
+	// each is then claimed, sent and rescheduled under that row's own core.WithTenant.
 	// The downlink acknowledgement sweep lists overdue pending downlinks across tenants (one read), then
 	// answers, claims and deletes each under that row's own core.WithTenant.
 	"backend/services/outbound-connectors/lpwan/pending.go":    {"DBPending.Expired"},
@@ -191,6 +193,8 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/services/event-management/model/lifecycle.go":            {"ApplyDataLifecyclePolicies"},
 	"backend/services/event-management/model/usage.go": {"Api.PruneUsageWorkingTables", "Api.RollupUsageHours",
 		"Api.RollupUsagePass"},
+	// The usage report publisher reads the database clock and no table; each tenant's usage and epoch are read under its own core.WithTenant.
+	"backend/services/event-management/usagepublish/publisher.go":    {"New"},
 	"backend/services/event-management/processor/backfill/worker.go": {"Worker.pass"},
 	"backend/services/event-management/processor/backfill/tail.go":   {"TailSweeper.sweep", "TailSweeper.refreshWithLock"},
 	"backend/services/event-management/processor/backfill/hourly.go": {"hourlyDBProgress.scoped"},

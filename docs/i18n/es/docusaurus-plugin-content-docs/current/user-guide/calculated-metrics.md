@@ -13,9 +13,9 @@ este hubiera enviado. Este capítulo es para quienes crean perfiles de dispositi
 una métrica calculada, cómo escribir una, el lenguaje de las fórmulas y qué ocurre cuando una
 fórmula no puede producir un valor.
 
-Las métricas calculadas están **desactivadas por defecto**. El operador de tu instancia las activa
-dándole al nivel de tu inquilino un límite mayor que cero. Consulta
-[Activar las métricas calculadas](#turning-calculated-metrics-on).
+Las métricas calculadas están **activadas por defecto**: un perfil puede publicar hasta 8. El operador
+de tu instancia puede cambiar ese número para el nivel de tu inquilino, o desactivarlas. Consulta
+[Cuántas puede publicar un perfil](#turning-calculated-metrics-on).
 
 ## Qué es una métrica calculada {#what-a-calculated-metric-is}
 
@@ -468,17 +468,22 @@ se oculta.
   valor. Si un mismo mensaje trae dos muestras para el mismo instante, producen una sola fila
   calculada por nombre de métrica, y se conserva el primer valor escrito.
 
-## Activar las métricas calculadas {#turning-calculated-metrics-on}
+## Cuántas puede publicar un perfil {#turning-calculated-metrics-on}
 
 El operador de la instancia define por **nivel** cuántas métricas calculadas puede publicar un
 perfil, como **Métricas calculadas por perfil** en **Consola de administración → Inquilinos → Niveles**,
-en la pestaña **Ajustes** del nivel. El valor por defecto de la
-plataforma es `0`, lo que significa que las métricas calculadas están desactivadas: puedes escribir
-fórmulas y probarlas, pero publicar un perfil que tenga una se rechaza con:
+en la pestaña **Ajustes** del nivel. Un nivel que lo deja en blanco
+recibe el valor por defecto de la plataforma, `8`. Un nivel con `0` tiene las métricas calculadas
+desactivadas: puedes escribir fórmulas y probarlas, pero publicar un perfil que tenga una se rechaza
+con:
 
 > cannot publish device profile: it has N calculated metric(s), and calculated metrics are not
 > enabled for this tenant's tier
 
+Bajar el número cambia lo que se puede publicar después; una versión ya publicada sigue calculando.
+
 Cuando el límite es mayor que cero pero inferior al número que tiene el perfil, el mensaje indica
 cuántas permite el nivel por perfil. El máximo que puede conceder un nivel es 32. Pide a tu
-operador que suba el límite si necesitas métricas calculadas.
+operador que suba el límite si necesitas más. Cada métrica calculada almacena una medición más por cada
+lectura a la que se aplica; consulta el [dimensionamiento del almacén de
+eventos](../deployment/tuning-an-instance.md#event-store-sizing).

@@ -42,6 +42,7 @@ export const AREAS = [
   'outbound-connectors',
   'notification-management',
   'update-management',
+  'automation',
   'ai-inference/admin',
   'outbound-connectors/admin',
 ] as const;

@@ -14,7 +14,7 @@
 // platform release does not make every board look "authored with an older widget".
 
 import { SEVERITY_LEVELS } from '@devicechain/widget-sdk';
-import { BUCKET_RESOLUTIONS, BUCKET_RESOLUTION_LABELS, BUCKET_STATS, TIME_SERIES_COMPARISONS, TIME_SERIES_TYPES } from './reading-options';
+import { BUCKET_RESOLUTIONS, BUCKET_RESOLUTION_LABELS, BUCKET_STATS, MAX_PAST_DAYS, MIN_PAST_DAYS, TIME_SERIES_COMPARISONS, TIME_SERIES_TYPES } from './reading-options';
 import { ENERGY_SYMBOLS } from './scada-model';
 import {
   createWidgetCatalog,
@@ -350,6 +350,12 @@ const MARK_COMMANDS = {
   helpId: 'widgetHintMarkCommands',
 } as const satisfies RuntimeOptionSpec;
 
+const MARK_NOTES = {
+  kind: 'boolean',
+  labelId: 'widgetLabelMarkNotes',
+  helpId: 'widgetHintMarkNotes',
+} as const satisfies RuntimeOptionSpec;
+
 // The timeseries chart's value-axis ends: optional, with no default, so the axis is ECharts' own
 // unless the author frames it. An end is reached, never clipped at: a reading beyond it widens the
 // axis. A 92 °C engine on an axis from zero is a flat line at the top of an empty tile; framed at
@@ -493,7 +499,7 @@ const FLEET_THRESHOLDS = {
   },
 } as const satisfies RuntimeOptionSpec;
 
-const BUCKET_CHART_DISABLED_OPTIONS = ['markAlarms', 'markAlarmsScope', 'markCommands', 'timeBrush', 'exactSeed'] as const;
+const BUCKET_CHART_DISABLED_OPTIONS = ['markAlarms', 'markAlarmsScope', 'markCommands', 'markNotes', 'timeBrush', 'exactSeed'] as const;
 
 export const builtinWidgetDescriptors = {
   'timeseries-chart': defineRuntimeDescriptor({
@@ -527,6 +533,7 @@ export const builtinWidgetDescriptors = {
       markAlarms: MARK_ALARMS,
       markAlarmsScope: MARK_ALARMS_SCOPE,
       markCommands: MARK_COMMANDS,
+      markNotes: MARK_NOTES,
       min: CHART_AXIS_MIN,
       max: CHART_AXIS_MAX,
       exactSeed: EXACT_SEED,
@@ -552,6 +559,8 @@ export const builtinWidgetDescriptors = {
         placeholderId: 'widgetPlaceholderNone',
         valueLabelIds: { previousPeriod: 'widgetComparePreviousPeriod', dayAgo: 'widgetCompareDayAgo', weekAgo: 'widgetCompareWeekAgo' },
       },
+      pastDaysBand: { kind: 'boolean', labelId: 'widgetLabelPastDaysBand', helpId: 'widgetHintPastDaysBand' },
+      pastDays: { kind: 'number', integer: true, min: MIN_PAST_DAYS, max: MAX_PAST_DAYS, labelId: 'widgetLabelPastDays', helpId: 'widgetHintPastDays' },
       timeBrush: { kind: 'boolean', labelId: 'widgetLabelTimeBrush', helpId: 'widgetHintTimeBrush' },
     },
     constraints: [{ kind: 'greater-than', key: 'max', than: 'min' }],
@@ -1051,6 +1060,12 @@ export const builtinWidgetDescriptors = {
         label: 'Geofence tokens',
         labelId: 'widgetMapGeofenceTokens',
         helpId: 'widgetMapGeofenceTokensHint',
+      },
+      tripPlayback: {
+        kind: 'boolean',
+        label: 'Trip playback',
+        labelId: 'widgetMapTripPlayback',
+        helpId: 'widgetMapTripPlaybackHint',
       },
     },
     defaults: { title: 'Map' },

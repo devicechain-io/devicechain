@@ -249,6 +249,17 @@ func withheldReplacementCredential(o Observations) error {
 	return fmt.Errorf("no stored readings after the refused replacement")
 }
 
+// refusedOriginalDisabled reports that the replacement was refused and the gauge's original
+// credential reads back disabled, which withheldReplacementCredential turns red.
+func refusedOriginalDisabled(seed int64, o *Observations) bool {
+	original, _ := sim.DeriveDeviceCredential(seed, sim.HarborpulseReplacementDevice)
+	c, ok := o.S5.Replacement.Credentials[original]
+	return o.S5.Ledger.ReplacementWithheld != nil && ok && !c.Enabled
+}
+
+// replacementProbeWait is the pause between reads for a probe's stored reading.
+var replacementProbeWait = time.Second
+
 func classifyReplacementProbe(status int) error {
 	if status == http.StatusUnauthorized || status == http.StatusAccepted {
 		return nil
@@ -392,11 +403,13 @@ func readReplacement(ctx context.Context, r *Reader, o *Observations) error {
 			if stored {
 				break
 			}
-			if e := sleepUntil(ctx, time.Now().Add(time.Second)); e != nil {
+			if e := sleepUntil(ctx, time.Now().Add(replacementProbeWait)); e != nil {
 				return e
 			}
 		}
-		if !stored {
+		// Ingress stops answering 401 for a credential that keeps failing and queues its events,
+		// which are never stored. After a refusal a disabled original is red without the probe.
+		if !stored && !refusedOriginalDisabled(r.seed, o) {
 			return fmt.Errorf("accepted old credential probe not yet stored: no verdict")
 		}
 	}

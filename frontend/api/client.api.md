@@ -21,6 +21,7 @@ export declare const AREAS: readonly [
     'outbound-connectors',
     'notification-management',
     'update-management',
+    'automation',
     'ai-inference/admin',
     'outbound-connectors/admin'
 ];

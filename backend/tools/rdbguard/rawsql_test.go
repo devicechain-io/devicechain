@@ -517,6 +517,11 @@ func goldenTables(t *testing.T) (direct, transitive map[string]bool) {
 	return direct, transitive
 }
 
+// collectedUsageTables hold the usage a provider collected from the instances it observes. Their
+// tenant is a tenant of another installation, access is by provider project, and backend/fleet is
+// not a root of the raw-SQL checks. migrationdiff's fleet.go names the same two tables.
+var collectedUsageTables = []string{"provider_usage_days", "provider_usage_corrections"}
+
 // TestDerivedSetCoversGoldenSchemas is the cross-check against the catalog the tenant purge
 // classifies from: every golden table with a tenant column, and every table with a foreign
 // key into one, must be in the derived set. Extra derived names are allowed — over-flagging
@@ -532,6 +537,12 @@ func TestDerivedSetCoversGoldenSchemas(t *testing.T) {
 	}
 	if !transitive["iam_membership_tenant_roles"] {
 		t.Fatalf("the golden parser did not find the known transitive join table; transitive=%v", transitive)
+	}
+	for _, name := range collectedUsageTables {
+		if !direct[name] {
+			t.Errorf("%q is exempt but no golden schema has it with a tenant column", name)
+		}
+		delete(direct, name)
 	}
 	for name := range direct {
 		if _, ok := tables[name]; !ok {

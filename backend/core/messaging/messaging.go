@@ -874,7 +874,9 @@ const (
 	SegmentResponses = streams.SegmentResponses
 	SegmentReports   = streams.SegmentReports
 	SegmentCommands  = streams.SegmentCommands
-	SegmentDesired   = streams.SegmentDesired
+	// SegmentUnusedCommands is granted so that an agent up to v2.0 still connects; nothing is sent there.
+	SegmentUnusedCommands = streams.SegmentUnusedCommands
+	SegmentDesired        = streams.SegmentDesired
 
 	// Segment count and the position of each segment within a well-formed gateway subject:
 	// {instance}.{tenant}.gateways.{gateway}.devices.{child}.{leaf}.

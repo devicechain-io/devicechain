@@ -1821,6 +1821,11 @@ input AgentCommandProposalInput {
     maxAttempts: Int
     """(Preview: may change in a minor release.) Check and preview without storing a proposal."""
     dryRun: Boolean
+    """
+    (Preview: may change in a minor release.) The digest a dry run answered. When what this request would store has another
+    digest, it is refused with DEPENDENCY_CHANGED and nothing is stored.
+    """
+    expectedDigest: String
 }
 """(Preview: may change in a minor release.) Snapshot of one addressed command and its current hold."""
 type AgentCommandProposalPreview {

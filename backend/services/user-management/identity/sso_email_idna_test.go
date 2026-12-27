@@ -7,6 +7,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/emailaddr"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/admin"
 	"github.com/devicechain-io/dc-user-management/iam"
@@ -70,11 +71,11 @@ func TestInvalidIdnaEmailIsRefusedEverywhere(t *testing.T) {
 		"ann@-bad-.example", // label edge hyphens
 		"ann@" + string([]byte{0xff}) + ".example", // not UTF-8
 	} {
-		_, err := iam.CanonicalEmail(bad)
-		require.ErrorIsf(t, err, iam.ErrEmailInvalid, "%q", bad)
+		_, err := emailaddr.Canonical(bad)
+		require.ErrorIsf(t, err, emailaddr.ErrInvalid, "%q", bad)
 
 		_, err = e.admin.CreateIdentity(ctx, admin.CreateIdentityInput{Email: bad, Password: "x", Enabled: true})
-		require.ErrorIsf(t, err, iam.ErrEmailInvalid, "create %q", bad)
+		require.ErrorIsf(t, err, emailaddr.ErrInvalid, "create %q", bad)
 
 		_, err = e.m.Login(ctx, bad, "x")
 		require.ErrorIsf(t, err, ErrInvalidCredentials, "login %q", bad)
@@ -209,9 +210,9 @@ func TestVerifiedDomainMatchingUsesTheEmailsCanonicalForm(t *testing.T) {
 		d, err := NormalizeDomain(spelling)
 		require.NoError(t, err)
 		require.Equal(t, idnPunycode, d)
-		c, err := iam.CanonicalEmail("x@" + spelling)
+		c, err := emailaddr.Canonical("x@" + spelling)
 		require.NoError(t, err)
-		require.Equal(t, idnPunycode, iam.EmailDomain(c))
+		require.Equal(t, idnPunycode, emailaddr.Domain(c))
 	}
 
 	// Asserting the other spelling for another connection collides: it is ONE assertion.

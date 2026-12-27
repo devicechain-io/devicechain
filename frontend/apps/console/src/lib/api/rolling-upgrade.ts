@@ -69,3 +69,16 @@ export async function servedAfterUpgrade<T>(refusal: RegExp, run: () => Promise<
 
 /** True for the error servedAfterUpgrade raises. */
 export const isAvailableAfterUpgrade = (err: unknown) => err instanceof Error && err.name === AFTER_UPGRADE;
+/**
+ * The request's answer; or, when an older server refused one of refusals, an error that says the
+ * service is still upgrading. The refusal comes before the server runs anything, so a person can
+ * simply try again once the upgrade is done.
+ */
+export async function orStillUpgrading<T>(request: Promise<T>, refusals: RegExp[]): Promise<T> {
+  try {
+    return await request;
+  } catch (err) {
+    if (!refusedAsUnserved(err, refusals)) throw err;
+    throw new Error('This service is still upgrading and cannot handle these proposals yet. Try again shortly.');
+  }
+}
