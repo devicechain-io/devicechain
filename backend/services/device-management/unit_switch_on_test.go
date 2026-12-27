@@ -21,12 +21,17 @@ func TestReplacementIsRefusedWhereItCouldNotFinish(t *testing.T) {
 	require.ErrorContains(t, err, "update-management is not installed")
 
 	installed := newReplacementBoundary(&model.Api{OTAHandoff: model.NewFleetOTAPeer(mscfg.UserManagementConfiguration{}, "http://update-management/graphql")}, nil)
-	for name, brokers := range map[string]*issuerPinRuntime{"no callout": nil, "no observer": {conn: &nats.Conn{}}} {
-		replacementBrokers.Store(brokers)
-		_, err = installed.Admit(nil)
-		require.ErrorIs(t, err, unitswap.ErrUnavailable, name)
-		require.ErrorContains(t, err, "no system connection to the broker", name)
-	}
+	replacementBrokers.Store(nil)
+	_, err = installed.Admit(nil)
+	require.ErrorIs(t, err, unitswap.ErrUnavailable)
+	require.ErrorContains(t, err, "no system connection to the broker")
+	require.NotContains(t, err.Error(), "census")
+	// The default installation: the callout runs, the writer census does not.
+	replacementBrokers.Store(&issuerPinRuntime{conn: &nats.Conn{}})
+	_, err = installed.Admit(nil)
+	require.ErrorIs(t, err, unitswap.ErrUnavailable)
+	require.ErrorContains(t, err, "claimReadinessCensus.enabled: true in a --values file and dcctl upgrade, on Kubernetes 1.30 or newer")
+	require.NotContains(t, err.Error(), "callout")
 	replacementBrokers.Store(nil)
 	require.ErrorIs(t, installed.ClearMQTT(t.Context(), unitswap.Binding{}, "dozer", nil), unitswap.ErrUnavailable)
 }

@@ -79,20 +79,22 @@ v2.0 不会移除 `spec.grafanaSSO`、`spec.compact` 和 `InstanceConfiguration`
 
 #### 执行器 API 的提升 {#executor-api-promotion}
 
-**`ExecutorEnrollment` 和 `InstanceOperation` 在 v2.0 及之前保持 `core.devicechain.io/v1beta1`。**
-它们是两个次版本预览期限的明确例外：在已发布版本中启用操作执行时触发提升，前提是
+**`ExecutorEnrollment` 和 `InstanceOperation` 保持 `core.devicechain.io/v1beta1`，并从 v2.1 起受兼容性承诺保障。**
+它们是两个次版本预览期限的明确例外：在已发布版本中启用操作执行时开始受保障，前提是
 拒绝不安全实例操作的检查已发布并且已具备明确的提供方权限。它们提供的接口从该版本起受兼容性承诺保障；
 之后任何 API 版本提升都必须保留现有持久化对象。仅提升 Instance v1 不会提升执行器类型。
-当前构建中没有可执行的执行器操作：其他条件均有效的请求会以 `NotExecutableInThisBuild` 被拒绝
-（参见[集群内执行器](./kubernetes-operator.md#in-cluster-executor)）。
+从 v2.1 起可以执行升级和功能区域更改（参见[执行已批准的请求](./kubernetes-operator.md#executor-runner)）。
+使用它们的命令和提供商控制台从 v2.1 起处于预览阶段。
 
 规则测试和产品即代码**从 v1.10 起受兼容性承诺保障**，从该版本起不再属于预览。
 规则测试包括 event-processing API 的 `evaluateRules` 操作、场景文件和测试文件的格式，以及读取它们的 `dcctl test` 命令（参见[测试你的规则](../guides/testing-your-rules.md)）。
 产品即代码包括 `dcctl product export`、`plan` 和 `apply` 命令及其包格式（参见[产品即代码](../guides/product-as-code.md)）；这两类接口均在 v1.3 进入预览。
 
 其他预览接口包括代理操作：`act:*` OAuth 作用域及其派生的提议权限；代理策略操作（`agentPolicy`、`agentPolicyVersions`、`saveAgentPolicyDraft`、`publishAgentPolicy`、`rollbackAgentPolicy`、`setAgentActuation`）及其文档（格式 `v1alpha1`）；`agentActuationDecision` 和 `agentExecutionDecision` 查询；运维人员的按租户控制（`tenantAgentActuation`、`setTenantAgentActuationSuspended`）；代理服务账户的创建（`ServiceAccountCreateRequest.agent`）和 `ServiceAccount.roles` 中描述的代理令牌权限；以及代理提议操作（`proposeAlarmAction`、`approveAgentProposal`、`rejectAgentProposal`、`agentProposals`、`agentProposal`）和 command-delivery 的 `proposeCommand`、`approveAgentProposal`、`rejectAgentProposal`、`agentProposals`、`agentProposal`（参见[代理操作](../concepts/mcp.md#agent-actions)）；提升条件：**目标为 v2.1，须待审批采用通用审批模型之后**。
-启用后，MCP 提供预览提议工具 `propose_alarm_action` 和 `propose_command`（调用 `proposeCommand`），以及读取提议的 `get_proposal` 和 `list_my_proposals`。
+启用后，MCP 提供预览提议工具 `propose_alarm_action`、`propose_command`（调用 `proposeCommand`）、`propose_bulk_change`（调用 `proposeBulkChange`）和 `propose_intent`（调用 `proposeIntent`），以及读取提议的 `get_proposal` 和 `list_my_proposals`。
 它们的提升条件为**目标 v2.1，须待审批采用通用审批模型之后**。由人在控制台批准；MCP 不提供批准、拒绝或执行工具。普通 MCP 读取工具仍属于上述不受保障的工具目录。
+
+在 **v2.1** 中，MCP [视图](../concepts/mcp.md#views)进入预览层级：`ui://devicechain/telemetry-chart` 资源、`aggregate_measurements` 指向它的链接，以及该工具的 `window`、`units` 和 `unitsUnavailable` 结果字段；还有 `get_device_status` 工具及其 `ui://devicechain/device-status` 资源；以及 `ui://devicechain/proposal-review` 和提议工具的 `submit`、`reviewUrl` 结果字段，以及它们的 `expectedDigest` 参数和 `AgentAlarmProposalInput`、`AgentCommandProposalInput`、`AgentBulkChangeProposalInput`、`AgentIntentProposalInput` 上同名的 GraphQL 输入字段。提升条件：默认的两个次版本规则。
 
 自动化审查：device-management 的 `automationReviewPolicy`、`automationReviewBreakGlass`、`automationReview`、`automationReviews`、`setAutomationReviewPolicy`、`approveAutomationReviewPolicyChange`、`cancelAutomationReviewPolicyChange`、`runAutomationReview`、`approveAutomationReview`、`rejectAutomationReview`，以及 event-processing 的 `compareRuleVersions`（仅限服务身份；参见[自动化变更审查](../concepts/automation-change-review.md)）；提升条件：**目标为 v2.1，须待审批采用通用审批模型之后**。
 

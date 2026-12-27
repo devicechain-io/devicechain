@@ -189,7 +189,7 @@ por perfiles supera su propio límite.
 
 ## Crear y publicar con GraphQL {#author-and-publish}
 
-Las intenciones se escriben contra el endpoint GraphQL del área de automatización, `/api/automation/graphql`, como una persona con sesión iniciada: toda mutación se rechaza a un agente o a un token de servicio (`AGENT_NOT_PERMITTED`) y a un miembro limitado a una parte del tenant. `createIntent` requiere `intent:write`; `publishIntent` y `rollbackIntent` requieren además `device:read`. La especificación es un único documento JSON pasado como cadena. Esta pide que los dispositivos de la versión 3 del grupo dinámico publicado `quay-lamps` mantengan el valor de configuración `dim` = `40`:
+Las intenciones se escriben contra el endpoint GraphQL del área de automatización, `/api/automation/graphql`, como una persona con sesión iniciada: toda mutación se rechaza a un agente o a un token de servicio (`AGENT_NOT_PERMITTED`) y a un miembro limitado a una parte del tenant. Un agente solo puede [proponer una intención nueva](../concepts/mcp.md#proposing-an-intent) para que la aprueben personas. `createIntent` requiere `intent:write`; `publishIntent` y `rollbackIntent` requieren además `device:read`. La especificación es un único documento JSON pasado como cadena. Esta pide que los dispositivos de la versión 3 del grupo dinámico publicado `quay-lamps` mantengan el valor de configuración `dim` = `40`:
 
 ```json
 {

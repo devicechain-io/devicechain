@@ -15,6 +15,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/emailaddr"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/x509trust"
@@ -629,7 +630,7 @@ func (m *Manager) LinkIdentity(ctx context.Context, email, connectionToken, subj
 	if subject == "" || len(subject) > 512 {
 		return invalid("a subject of up to 512 characters is required")
 	}
-	email, err = iam.CanonicalEmail(email)
+	email, err = emailaddr.Canonical(email)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrIdpInvalid, err)
 	}
@@ -673,7 +674,7 @@ func (m *Manager) UnlinkIdentity(ctx context.Context, email, connectionToken str
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return false, nil
 		}
-		if errors.Is(err, iam.ErrEmailInvalid) {
+		if errors.Is(err, emailaddr.ErrInvalid) {
 			return false, fmt.Errorf("%w: %v", ErrIdpInvalid, err)
 		}
 		return false, err

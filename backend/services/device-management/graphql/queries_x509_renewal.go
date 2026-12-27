@@ -56,6 +56,10 @@ func (r *certificateRenewalResolver) SupersededAt() *string {
 	return util.FormatTime(r.DeviceCertificateRenewal.SupersededAt.Time)
 }
 
+func (r *certificateRenewalResolver) KeyChanged() bool {
+	return r.DeviceCertificateRenewal.KeyChanged
+}
+
 func (r *SchemaResolver) DeviceCertificateRenewals(ctx context.Context, args struct {
 	DeviceToken string
 	BeforeId    *gql.ID

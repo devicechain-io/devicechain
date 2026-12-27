@@ -580,6 +580,9 @@ var sweepExemptions = map[string]string{
 		"dashboard-management pods, off by default), so on a drill instance it answers with an error by design, not a " +
 		"row; the drill seeds no link for the same reason (see unprobedCreates), and the door is covered by the " +
 		"dashboard-management model and graphql tests",
+	"dashboard-management.dashboardNotes": "its criteria names the dashboard as a required input FIELD, and the " +
+		"planner supplies tokens to top-level arguments only; the dashboard-note entity reads its row back " +
+		"through the SAME door",
 	"device-management.planBulkChange": "it computes what a bulk change WOULD do from a request the caller " +
 		"supplies and writes nothing, so it holds no stored row to read back; the devices and the published " +
 		"configuration declaration it reads are read back through their own entities, and the change the " +
@@ -600,6 +603,10 @@ var sweepExemptions = map[string]string{
 		"the HTTP ingest door, and is served on the service plane only (a user token is refused), so the " +
 		"sweep, which runs as a tenant administrator, has no standing to call it and no credential to " +
 		"present; the credential rows are read back through the device and its credentials",
+	"device-management.checkDeviceCertificate": "it asks whether a client certificate would authenticate a " +
+		"device, for a service that ended the device's TLS connection, and is served on the service plane " +
+		"only (a user token is refused), so the sweep, which runs as a tenant administrator, has no standing " +
+		"to call it; the credential rows are read back through the device and its credentials",
 	"command-delivery.campaignElements": "it pages one CYCLE's elements and requires that cycle's key, and " +
 		"the seeded campaign is created switched off so that a drill never commands a device: it has no " +
 		"cycle, so there is no key to supply; the campaign itself is read back through campaign and its " +
@@ -703,6 +710,11 @@ var sweepExemptions = map[string]string{
 		"whose published pointer was never set; every dashboard seeded by a release that predates " +
 		"the pointer is exactly that, so the refusal is the platform working. dashboardVersion " +
 		"reaches the same stored snapshots",
+	"notification-management.boardReport": "takes a report's token, and the seeded tenant has none: " +
+		"board reports are off unless the deployment lists the tenant in DC_BOARD_REPORT_TENANTS. " +
+		"boardReports reaches the same rows and is swept",
+	"notification-management.boardReportRuns": "takes a report's token, for the reason boardReport is " +
+		"exempt",
 	"device-management.geoFenceSetManifest": "takes a fence-set VERSION, for the reason " +
 		"geoFenceSetSnapshot is exempt; currentGeoFenceSetManifest covers the same path",
 
@@ -737,6 +749,8 @@ var sweepExemptions = map[string]string{
 		"administrator's included; the claim heads it reads are read back through the control claims they summarise",
 	"user-management.tenantAgentActuationStates": "requires a service token with the system-tier tenant:read; " +
 		"the owner query is exercised over service claims in user-management's GraphQL tests",
+	"user-management.tenantAdmissions": "requires a service token with the system-tier tenant:read, as " +
+		"tenantTokens does; the query is exercised over service claims in user-management's GraphQL tests",
 	"user-management.tenantTokens": "requires the system-tier tenant:read, for the reason tenantGovernance " +
 		"is exempt: a tenant user, even one with every tenant authority, cannot list tenants",
 	"user-management.agentActuationDecision": "answers only an AI agent's token, one that carries a " +
@@ -761,6 +775,9 @@ var sweepExemptions = map[string]string{
 	"user-management.agentExecutionDecision": "takes what a stored agent proposal recorded (its proposer, " +
 		"client and grant session) and is asked by device-management when a person approves one; it holds no " +
 		"row of its own, and the policy rows it reads are swept through agentPolicy",
+	"automation.agentProposal": "addressed by a server-generated proposal token, and only an AI " +
+		"agent's token can propose an intent, so the sweep holds no token it can defend; the ledger is swept " +
+		"through agentProposals",
 	"command-delivery.agentProposal": "addressed by a server-generated proposal token, and only an AI " +
 		"agent's token can create a command proposal (and only while infrastructure.mcp.commandProposals is " +
 		"on), so the sweep holds no token it can defend; the ledger is swept through agentProposals",

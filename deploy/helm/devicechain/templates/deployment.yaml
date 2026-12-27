@@ -37,6 +37,7 @@ pods are verify-only as <id>_device-state (devicechain.deviceAffinityOn). Off, t
 {{- range $area := $enabledAreas }}
 {{- $claimReadinessCensus := and (eq $area "user-management") $census.enabled }}
 {{- $snapshotScale := and (eq $area "device-management") (($root.Values.fleetSnapshotScalePreview | default dict).enabled) }}
+{{- $usageReports := and (eq $area "event-management") (($root.Values.usageReports | default dict).enabled) }}
 {{- $enrol := include "devicechain.claimReadinessReleaseName" $root }}
 {{- $owner := and $enrol (has $area (list "device-management" "command-delivery")) }}
 {{- $issuer := and $enrol $claimReadinessCensus }}
@@ -52,6 +53,10 @@ Deployment mounts any. */}}
 {{- end }}
 {{- if and $otaPeer (get $mintStamps "fleet-ota") (has $area (list "device-management" "user-management")) }}
 {{- $mintAreas = append $mintAreas "fleet-ota" }}
+{{- end }}
+{{- /* The board-report caller: notification-management hosts it. */}}
+{{- if and (has "notification-management" $enabledAreas) (get $mintStamps "board-report") (has $area (list "notification-management" "user-management")) }}
+{{- $mintAreas = append $mintAreas "board-report" }}
 {{- end }}
 {{- $areaCfg := get ($root.Values.functionalAreas | default dict) $area | default dict }}
 {{/*
@@ -336,6 +341,9 @@ spec:
       {{- else if $snapshotScale }}
       serviceAccountName: {{ include "devicechain.snapshotScaleCensusName" $root }}
       automountServiceAccountToken: false
+      {{- else if $usageReports }}
+      serviceAccountName: {{ include "devicechain.usageReportsName" $root }}
+      automountServiceAccountToken: false
       {{- else }}
       {{- if $root.Values.serviceAccount.create }}
       serviceAccountName: {{ include "devicechain.serviceAccountName" $root }}
@@ -371,6 +379,10 @@ spec:
             {{- end }}
             {{- if $snapshotScale }}
             - name: DC_FLEET_SNAPSHOT_SCALE_PREVIEW
+              value: "true"
+            {{- end }}
+            {{- if $usageReports }}
+            - name: DC_USAGE_REPORTS
               value: "true"
             {{- end }}
             {{- if $claimReadinessCensus }}
@@ -622,6 +634,9 @@ spec:
             {{- if and $drainNotifications (eq (toString (get $e "name")) "DC_NOTIFICATION_ROLLOUT") }}
             {{- fail "functionalAreas.notification-management.extraEnv sets DC_NOTIFICATION_ROLLOUT. Remove the entry so the service reads its Deployment strategy." }}
             {{- end }}
+            {{- if eq (toString (get $e "name")) "DC_BOARD_REPORT_TENANTS" }}
+            {{- fail (printf "functionalAreas.%s.extraEnv sets DC_BOARD_REPORT_TENANTS, which two services must agree on. Set functionalAreas.notification-management.boardReports.tenants instead, and remove the entry." $area) }}
+            {{- end }}
             {{- if eq (toString (get $e "name")) "DC_PUBLISHER_OBSERVER_PASSWORD" }}
             {{- fail "extraEnv cannot replace the publisher observer credential" }}
             {{- end }}
@@ -653,6 +668,14 @@ spec:
             - name: DC_DASHBOARD_SHARE_LINK_TENANTS
               value: {{ join "," . | quote }}
             {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- /* Both services check the list for themselves, so both get the one value,
+            and neither does in a profile that cannot send a report. */}}
+            {{- if and (has "notification-management" $enabledAreas) (has $area (list "notification-management" "user-management")) }}
+            {{- with (((get ($root.Values.functionalAreas | default dict) "notification-management") | default dict).boardReports | default dict).tenants }}
+            - name: DC_BOARD_REPORT_TENANTS
+              value: {{ join "," . | quote }}
             {{- end }}
             {{- end }}
             {{- /* command-delivery's boot identity is the chart's, set above. An older values file
@@ -758,6 +781,11 @@ spec:
               mountPath: /var/run/devicechain/snapshot-scale
               readOnly: true
             {{- end }}
+            {{- if $usageReports }}
+            - name: usage-reports
+              mountPath: /var/run/devicechain/usage-reports
+              readOnly: true
+            {{- end }}
             - name: instance-config
               mountPath: /etc/dci-config
               readOnly: true
@@ -849,8 +877,8 @@ spec:
                       path: release.json
               {{- end }}
         {{- end }}
-        {{- if $snapshotScale }}
-        - name: snapshot-scale-census
+        {{- if or $snapshotScale $usageReports }}
+        - name: {{ ternary "usage-reports" "snapshot-scale-census" (not $snapshotScale) }}
           projected:
             sources:
               - serviceAccountToken:
@@ -909,12 +937,13 @@ spec:
         {{- /* OPTIONAL in user-management, which must start whether or not an area-bound area's
         credential exists yet (with none it mints nothing for that area); REQUIRED in the area
         itself, which can do nothing without it and must not start as if it could.
-        The OTA peer is optional in device-management too: its absence only withholds OTA. */}}
+        The OTA peer is optional in device-management too, and board-report in
+        notification-management: its absence only withholds OTA, or board reports. */}}
         {{- range $b := $mintAreas }}
         - name: mint-{{ $b }}
           secret:
             secretName: {{ include "devicechain.areaMintSecret" (dict "root" $root "area" $b) | quote }}
-            optional: {{ or (eq $area "user-management") (eq $b "fleet-ota") }}
+            optional: {{ or (eq $area "user-management") (has $b (list "fleet-ota" "board-report")) }}
             items:
               - key: credential
                 path: credential

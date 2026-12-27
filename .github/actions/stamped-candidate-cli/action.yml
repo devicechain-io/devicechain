@@ -25,6 +25,13 @@ runs:
         artifact-ids: ${{ fromJSON(inputs.handoff).pair_id }}
         merge-multiple: true
         path: ${{ runner.temp }}/pair
+    # The handoff compares the bridge tag with its commit. A shallow checkout has only the candidate's tag.
+    - shell: bash
+      env:
+        BRIDGE: ${{ fromJSON(inputs.handoff).bridge }}
+      run: |
+        git rev-parse -q --verify "refs/tags/$BRIDGE" ||
+          git fetch --depth=1 origin "refs/tags/$BRIDGE:refs/tags/$BRIDGE"
     - shell: bash
       env:
         PAIR_ID: ${{ fromJSON(inputs.handoff).pair_id }}

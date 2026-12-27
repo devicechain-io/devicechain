@@ -232,3 +232,67 @@ func TestValidation(t *testing.T) {
 		t.Fatalf("too many slots: err = %v", err)
 	}
 }
+
+func TestHolidaysSuppressTheOpeningsThatStartOnThem(t *testing.T) {
+	s, err := mustSchedule(t, "Europe/Berlin", sundayNight).WithHolidays([]string{"2026-01-18", "2026-01-25", "2026-02-01"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.OpenAt(utc(2026, 1, 18, 3, 30)) {
+		t.Fatal("open on a holiday")
+	}
+	// Three Sundays in a row are holidays: the next opening is four weeks out, past one scan.
+	want := Interval{Start: utc(2026, 2, 8, 1, 0), End: utc(2026, 2, 8, 5, 0)}
+	if got := s.Next(utc(2026, 1, 14, 12, 0)); got != want {
+		t.Fatalf("Next = %v, want %v", got, want)
+	}
+	if got := s.Intervals(utc(2026, 1, 14, 12, 0), 1); len(got) != 1 || got[0] != want {
+		t.Fatalf("Intervals = %v, want %v", got, want)
+	}
+}
+
+func TestAnOpeningThatBeganBeforeAHolidayRunsIntoIt(t *testing.T) {
+	base := mustSchedule(t, "UTC", Slot{Day: "SATURDAY", Start: "22:00", DurationMinutes: 240},
+		Slot{Day: "SUNDAY", Start: "02:00", DurationMinutes: 60}, Slot{Day: "MONDAY", Start: "02:00", DurationMinutes: 60})
+	s, err := base.WithHolidays([]string{"2026-01-18"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := utc(2026, 1, 18, 1, 0)
+	if got := s.Next(at); !got.End.Equal(utc(2026, 1, 18, 2, 0)) {
+		t.Fatalf("End = %v; Saturday's opening ends at 02:00 and Sunday's is a holiday", got.End)
+	}
+	if got := base.Next(at); !got.End.Equal(utc(2026, 1, 18, 3, 0)) {
+		t.Fatalf("WithHolidays changed the schedule it was called on: End = %v", got.End)
+	}
+}
+
+func TestAnOpeningFoundAfterHolidaysIsStillMerged(t *testing.T) {
+	// Daily from midnight for a whole day: one opening without end. Ten holidays hide the scan's
+	// first days, and what follows must be merged well past the day it opens.
+	var slots []Slot
+	for _, d := range Days {
+		slots = append(slots, Slot{Day: d, Start: "00:00", DurationMinutes: 1440})
+	}
+	var off []string
+	for d := 1; d <= 20; d++ {
+		off = append(off, utc(2026, 3, d, 0, 0).Format(time.DateOnly))
+	}
+	s, err := mustSchedule(t, "UTC", slots...).WithHolidays(off)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := s.Next(utc(2026, 3, 1, 12, 0))
+	if !got.Start.Equal(utc(2026, 3, 21, 0, 0)) || got.End.Before(utc(2026, 3, 27, 0, 0)) {
+		t.Fatalf("Next = %v", got)
+	}
+}
+
+func TestHolidaysAreRefusedWhenMalformedOrTooMany(t *testing.T) {
+	s := mustSchedule(t, "UTC", sundayNight)
+	for _, dates := range [][]string{{"2026-02-30"}, {"2026-2-3"}, {""}, make([]string, MaxHolidays+1)} {
+		if _, err := s.WithHolidays(dates); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("WithHolidays(%d dates) = %v, want ErrInvalid", len(dates), err)
+		}
+	}
+}

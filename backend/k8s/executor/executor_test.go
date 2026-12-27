@@ -14,6 +14,7 @@ import (
 
 	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-k8s/functionalarea"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -44,7 +45,7 @@ func withoutImage(name string) func(*DecideInput) {
 }
 
 // bootstrapRunner is a registry that would execute a Bootstrap.
-var bootstrapRunner = Registry{api.ActionBootstrap: func(context.Context, *api.InstanceOperation) error { return nil }}
+var bootstrapRunner = Registry{api.ActionBootstrap: {Release: "v1.16.0"}}
 
 // bootstrapping turns input's request into a Bootstrap of a new instance with a valid block
 // (default profile, base size), then applies edit to its spec.
@@ -68,7 +69,8 @@ func malformed(edit func(*api.ApprovedRelease)) func(*DecideInput) {
 func input() DecideInput {
 	return DecideInput{
 		Enrollment: &api.ExecutorEnrollment{ObjectMeta: metav1.ObjectMeta{UID: "enrollment", Generation: 2},
-			Spec:   api.ExecutorEnrollmentSpec{ApprovedReleases: []api.ApprovedRelease{approval("v1.15.0"), approval("v1.16.0")}},
+			Spec: api.ExecutorEnrollmentSpec{ApprovedReleases: []api.ApprovedRelease{approval("v1.15.0"), approval("v1.16.0")},
+				ManagedInstances: []api.ManagedInstance{{Name: "prod", InstanceUID: "target"}}},
 			Status: api.ExecutorEnrollmentStatus{ObservedGeneration: 2}},
 		Verification: Verification{Ready: true},
 		Operation:    &api.InstanceOperation{Spec: api.InstanceOperationSpec{Instance: "prod", InstanceUID: "target", EnrollmentUID: "enrollment", Action: api.ActionUpgrade, ProtocolVersion: 2, Release: "v1.16.0"}},
@@ -110,7 +112,7 @@ func TestDecide(t *testing.T) {
 		{"stale target before release", func(i *DecideInput) { i.Operation.Spec.InstanceUID = "old"; i.Operation.Spec.Release = "" },
 			api.OperationRefused, "StaleTarget", ""},
 		{"runner unapproved", func(i *DecideInput) {
-			i.Registry = Registry{api.ActionUpgrade: func(context.Context, *api.InstanceOperation) error { return nil }}
+			i.Registry = Registry{api.ActionUpgrade: {Release: "v1.16.0"}}
 			i.Operation.Spec.Release = "v1.17.0"
 		}, api.OperationRefused, "ReleaseNotAllowed", ""},
 		{"unknown action", func(i *DecideInput) { i.Operation.Spec.Action = "Future" }, "", "", "action"},
@@ -137,16 +139,16 @@ func TestDecide(t *testing.T) {
 			api.OperationRefused, "ReleaseNotAllowed", ""},
 		{"bootstrap block refused before the registry", func(i *DecideInput) {
 			bootstrapping(func(o *api.InstanceOperationSpec) { o.Bootstrap.Size = "huge" })(i)
-			i.Registry = Registry{api.ActionBootstrap: func(context.Context, *api.InstanceOperation) error { return nil }}
+			i.Registry = Registry{api.ActionBootstrap: {Release: "v1.16.0"}}
 		}, api.OperationRefused, "BootstrapInputInvalid", ""},
 		{"runner", func(i *DecideInput) {
-			i.Registry = Registry{api.ActionUpgrade: func(context.Context, *api.InstanceOperation) error { return nil }}
-		}, api.OperationRunning, "Executable", ""},
+			i.Registry = Registry{api.ActionUpgrade: {Release: "v1.16.0"}}
+		}, api.OperationPending, "Accepted", ""},
 		// A Bootstrap reaches a runner only with a block it accepted, and records its digest.
 		{"bootstrap runner", func(i *DecideInput) {
 			bootstrapping(func(o *api.InstanceOperationSpec) { o.Bootstrap.ExtraAreas = []api.AreaName{"mcp"} })(i)
 			i.Registry = bootstrapRunner
-		}, api.OperationRunning, "Executable", ""},
+		}, api.OperationPending, "Accepted", ""},
 		{"bootstrap digest mismatch before the runner", func(i *DecideInput) {
 			bootstrapping(func(o *api.InstanceOperationSpec) {
 				o.BootstrapDigest = api.BootstrapInput{Profile: "full", Size: "base"}.Digest()
@@ -208,14 +210,14 @@ func TestDecide(t *testing.T) {
 			i.Operation.Spec.Action = api.ActionTeardown
 			i.Operation.Spec.Release = ""
 			i.Operation.Spec.BootstrapDigest = "sha256:" + strings.Repeat("a", 64)
-			i.Registry = Registry{api.ActionTeardown: func(context.Context, *api.InstanceOperation) error { return nil }}
+			i.Registry = Registry{api.ActionTeardown: {Release: "v1.16.0"}}
 		}, api.OperationRefused, "BootstrapInputInvalid", ""},
 		{"install with a block digest", func(i *DecideInput) {
 			i.Operation.Spec.Action = api.ActionInstall
 			i.Operation.Spec.Instance, i.Operation.Spec.InstanceUID, i.Operation.Spec.Release = "", "", ""
 			i.Instance = nil
 			i.Operation.Spec.BootstrapDigest = "sha256:" + strings.Repeat("a", 64)
-			i.Registry = Registry{api.ActionInstall: func(context.Context, *api.InstanceOperation) error { return nil }}
+			i.Registry = Registry{api.ActionInstall: {Release: "v1.16.0"}}
 		}, api.OperationRefused, "BootstrapInputInvalid", ""},
 	}
 	for _, terminal := range []api.OperationPhase{api.OperationRefused, api.OperationSucceeded, api.OperationFailed} {
@@ -243,7 +245,7 @@ func TestDecide(t *testing.T) {
 			// its stated digest, and never otherwise.
 			wantDigest := ""
 			if b := in.Operation.Spec.Bootstrap; b != nil && in.Operation.Spec.Action == api.ActionBootstrap &&
-				(got.Reason == "NotExecutableInThisBuild" || got.Reason == "Executable" || got.Reason == "BootstrapDigestMismatch") {
+				(got.Reason == "NotExecutableInThisBuild" || got.Reason == "Accepted" || got.Reason == "BootstrapDigestMismatch") {
 				wantDigest = b.Digest()
 			}
 			if got.InputDigest != wantDigest {
@@ -315,6 +317,7 @@ func TestVerifySelf(t *testing.T) {
 	image := "registry/operator@sha256:" + strings.Repeat("a", 64)
 	scheme := runtime.NewScheme()
 	_ = corev1.AddToScheme(scheme)
+	_ = coordinationv1.AddToScheme(scheme)
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "self", Namespace: "executor"}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "manager", Image: image}}}, Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "manager", ImageID: "containerd://different-platform-digest"}}}}
 	cases := []struct {
 		name     string
@@ -359,13 +362,10 @@ func TestVerifySelf(t *testing.T) {
 }
 
 func TestExecutableActionsNeedARolledFoundation(t *testing.T) {
-	if len(executable) == 0 {
-		if got := ExecutableActions(); got == nil || len(got) != 0 {
-			t.Fatalf("empty registry capability=%v", got)
-		}
-		return
+	if got := registryOf(nil).Actions(); got == nil || len(got) != 0 {
+		t.Fatalf("capability without a runner=%v", got)
 	}
-	if err := requireRolledFoundation(executable, os.Getenv("DC_BASELINE_TAG"), os.Getenv("DC_UPGRADE_TAG"), gitOutput); err != nil {
+	if err := requireRolledFoundation(runnable, os.Getenv("DC_BASELINE_TAG"), os.Getenv("DC_UPGRADE_TAG"), gitOutput); err != nil {
 		t.Fatal(err)
 	}
 }
