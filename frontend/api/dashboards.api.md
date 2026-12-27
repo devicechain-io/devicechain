@@ -712,6 +712,47 @@ export type ChannelBindingPolicy<C extends WidgetChannel, S extends WidgetOption
 export type ChannelSnapshot<C extends WidgetChannel> = C extends 'measurement' ? MeasurementStreamState : C extends 'alarm' ? AlarmStreamState : C extends 'control' ? CommandStreamState : C extends 'location' ? LocationStreamState : C extends 'aggregate' ? AggregateStreamState : null;
 ```
 
+## `.:ChartNote`
+
+```ts
+export interface ChartNote {
+    id: string;
+    text: string;
+    startsAt: string;
+    endsAt: string | null;
+    deviceToken: string | null;
+    author: string | null;
+}
+```
+
+## `.:ChartNotesPage`
+
+```ts
+export interface ChartNotesPage {
+    notes: readonly ChartNote[];
+    total: number;
+}
+```
+
+## `.:ChartNotesQuery`
+
+```ts
+export interface ChartNotesQuery {
+    deviceToken: string;
+    startTime: string;
+    endTime: string;
+    pageSize: number;
+}
+```
+
+## `.:ChartNotesSource`
+
+```ts
+export interface ChartNotesSource {
+    read: (query: ChartNotesQuery) => Promise<ChartNotesPage | null>;
+}
+```
+
 ## `.:ClipboardOrigin`
 
 ```ts
@@ -3721,6 +3762,12 @@ export declare function createBroadcastDirector(show: BroadcastShow, clock: () =
     start: () => BroadcastState;
     reduce: (previous: BroadcastState, event: BroadcastEvent) => BroadcastState;
 };
+```
+
+## `.:createChartNotes`
+
+```ts
+export declare function createChartNotes(dashboardToken: string): ChartNotesSource;
 ```
 
 ## `.:createDeviceResolver`
