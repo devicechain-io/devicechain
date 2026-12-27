@@ -15,6 +15,7 @@ type AgentApprovalAccessResolver struct{ access identity.ApprovalAccess }
 
 func (r *AgentApprovalAccessResolver) InstanceEnabled() bool { return r.access.InstanceEnabled }
 func (r *AgentApprovalAccessResolver) CanApprove() bool      { return r.access.CanApprove }
+func (r *AgentApprovalAccessResolver) MayConfirmOwn() bool   { return r.access.MayConfirmOwn }
 
 func (r *AgentApprovalAccessResolver) CanApproveKinds() []string {
 	out := make([]string, 0, len(r.access.Kinds))
