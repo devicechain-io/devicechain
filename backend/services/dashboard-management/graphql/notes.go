@@ -22,12 +22,14 @@ type DashboardNoteResolver struct {
 	scoped bool
 }
 
-func (r *DashboardNoteResolver) ID() gql.ID        { return gql.ID(r.M.ID) }
-func (r *DashboardNoteResolver) Text() string      { return r.M.Body }
-func (r *DashboardNoteResolver) StartsAt() string  { return *util.FormatTime(r.M.StartsAt.UTC()) }
-func (r *DashboardNoteResolver) CreatedAt() string { return *util.FormatTime(r.M.CreatedAt.UTC()) }
-func (r *DashboardNoteResolver) UpdatedAt() string { return *util.FormatTime(r.M.UpdatedAt.UTC()) }
-func (r *DashboardNoteResolver) CanDelete() bool   { return r.rights.CanDelete(&r.M) }
+func (r *DashboardNoteResolver) ID() gql.ID           { return gql.ID(r.M.ID) }
+func (r *DashboardNoteResolver) Text() string         { return r.M.Body }
+func (r *DashboardNoteResolver) StartsAt() string     { return *util.FormatTime(r.M.StartsAt.UTC()) }
+func (r *DashboardNoteResolver) DeviceToken() *string { return r.M.DeviceToken }
+func (r *DashboardNoteResolver) CreatedAt() string    { return *util.FormatTime(r.M.CreatedAt.UTC()) }
+func (r *DashboardNoteResolver) UpdatedAt() string    { return *util.FormatTime(r.M.UpdatedAt.UTC()) }
+func (r *DashboardNoteResolver) CanEdit() bool        { return r.rights.CanEdit(&r.M) }
+func (r *DashboardNoteResolver) CanDelete() bool      { return r.rights.CanDelete(&r.M) }
 func (r *DashboardNoteResolver) EndsAt() *string {
 	if r.M.EndsAt == nil {
 		return nil
@@ -88,12 +90,26 @@ func (r *SchemaResolver) DashboardNotes(ctx context.Context, args struct {
 func (r *SchemaResolver) CreateDashboardNote(ctx context.Context, args struct {
 	Request model.DashboardNoteCreateRequest
 }) (*DashboardNoteResolver, error) {
-	note, err := r.GetApi(ctx).CreateDashboardNote(ctx, &args.Request)
-	if err != nil {
-		return nil, err
+	return written(ctx)(r.GetApi(ctx).CreateDashboardNote(ctx, &args.Request))
+}
+
+// UpdateDashboardNote changes the caller's own note. The model enforces who may.
+func (r *SchemaResolver) UpdateDashboardNote(ctx context.Context, args struct {
+	Id      gql.ID
+	Request model.DashboardNoteUpdateRequest
+}) (*DashboardNoteResolver, error) {
+	return written(ctx)(r.GetApi(ctx).UpdateDashboardNote(ctx, string(args.Id), &args.Request))
+}
+
+// written serves the note a write returned, with the writer's rights on it.
+func written(ctx context.Context) func(*model.DashboardNote, error) (*DashboardNoteResolver, error) {
+	return func(note *model.DashboardNote, err error) (*DashboardNoteResolver, error) {
+		if err != nil {
+			return nil, err
+		}
+		rights, err := model.NoteRightsOf(ctx)
+		return &DashboardNoteResolver{M: *note, rights: rights}, err
 	}
-	rights, err := model.NoteRightsOf(ctx)
-	return &DashboardNoteResolver{M: *note, rights: rights}, err
 }
 
 // DeleteDashboardNote deletes a note. The model enforces who may.

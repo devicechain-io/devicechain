@@ -45,7 +45,7 @@ func realApiOnPostgres(t *testing.T, database string) {
 
 	// Every call is an empty store, as it is for the in-memory one.
 	newRealApi = func(t testing.TB) *model.Api {
-		require.NoError(t, db.Exec("TRUNCATE commands, command_batches, command_shadow_boots, command_dispatch_reservations, device_gates, device_gate_syncs, control_activation_stages CASCADE").Error)
+		require.NoError(t, db.Exec("TRUNCATE commands, command_gateway_dispatches, command_batches, command_shadow_boots, command_dispatch_reservations, device_gates, device_gate_syncs, control_activation_stages CASCADE").Error)
 		api := model.NewApi(mgr)
 		require.NoError(t, api.RegisterShadowBoot(t.Context(), ms, controljournal.NewOwner(ms, controljournal.CommandDelivery)))
 		return api

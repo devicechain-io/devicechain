@@ -6,7 +6,9 @@ package model
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	putest "github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
@@ -78,7 +80,7 @@ func TestPartialUpdate(t *testing.T) {
 // covers, so an update added tomorrow on the full-replace shape fails on the day it is
 // added rather than the day someone notices it erasing a field.
 func partialUpdateFamilies() []putest.Family[*Api] {
-	return []putest.Family[*Api]{dashboardFamily()}
+	return []putest.Family[*Api]{dashboardFamily(), noteFamily()}
 }
 
 // The seeded values, and the replacements the harness sends. They are constants rather
@@ -142,6 +144,52 @@ func dashboardFamily() putest.Family[*Api] {
 			// other way would make the suite demand the fail-open this conversion closes.
 			putest.RequiredStringField("definition", dashboardDefinitionSeed, dashboardDefinitionReplace,
 				func(r *DashboardUpdateRequest) *dcgraphql.OptionalString { return &r.Definition }),
+		},
+	}
+}
+
+// noteFamily is a dashboard note, addressed by its id. Its update needs the author's claims.
+func noteFamily() putest.Family[*Api] {
+	const id = "note-1"
+	author := func(ctx context.Context) context.Context {
+		return auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Email: "ana@a.invalid",
+			Authorities: []string{string(auth.DashboardRead), string(auth.DashboardWrite)}})
+	}
+	const start, end = "2027-01-01T00:00:00Z", "2027-01-01T01:00:00Z"
+	return putest.Family[*Api]{
+		Name:    "dashboard note",
+		Token:   id,
+		Migrate: []any{&DashboardNote{}},
+		Seed: func(t *testing.T, api *Api, ctx context.Context) {
+			ends := time.Date(2027, 1, 1, 1, 0, 0, 0, time.UTC)
+			if err := api.RDB.DB(ctx).Create(&DashboardNote{ID: id, DashboardID: 1, Author: "ana@a.invalid", Body: "pump replaced",
+				StartsAt: ends.Add(-time.Hour), EndsAt: &ends}).Error; err != nil {
+				t.Fatalf("seed note: %v", err)
+			}
+		},
+		Read: func(t *testing.T, api *Api, ctx context.Context) map[string]string {
+			var n DashboardNote
+			if err := api.RDB.DB(ctx).Where("id = ?", id).First(&n).Error; err != nil {
+				t.Fatalf("read note: %v", err)
+			}
+			ends := putest.NullMarker
+			if n.EndsAt != nil {
+				ends = n.EndsAt.UTC().Format(time.RFC3339)
+			}
+			return map[string]string{"text": n.Body, "startsAt": n.StartsAt.UTC().Format(time.RFC3339), "endsAt": ends}
+		},
+		NewRequest: func() any { return new(DashboardNoteUpdateRequest) },
+		Update: func(api *Api, ctx context.Context, id string, req any) error {
+			_, err := api.UpdateDashboardNote(author(ctx), id, req.(*DashboardNoteUpdateRequest))
+			return err
+		},
+		Fields: []putest.Field{
+			putest.RequiredStringField("text", "pump replaced", "valve replaced",
+				func(r *DashboardNoteUpdateRequest) *dcgraphql.OptionalString { return &r.Text }),
+			putest.RequiredStringField("startsAt", start, "2027-01-01T00:30:00Z",
+				func(r *DashboardNoteUpdateRequest) *dcgraphql.OptionalString { return &r.StartsAt }),
+			putest.OptionalStringField("endsAt", end, "2027-01-01T02:00:00Z",
+				func(r *DashboardNoteUpdateRequest) *dcgraphql.OptionalString { return &r.EndsAt }),
 		},
 	}
 }

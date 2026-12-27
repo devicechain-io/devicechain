@@ -381,6 +381,8 @@
   "widgetHintTimeBrush": "Wählen Sie in einem Diagramm für ein einzelnes Gerät einen festen Dashboard-Zeitraum. Das Diagramm muss dem Dashboard-Zeitraum folgen.",
   "widgetTypeEventLog": "Ereignisprotokoll",
   "widgetHintMarkCommands": "Eine Linie dort einzeichnen, wo jeder an dieses Gerät gesendete Befehl gesendet wurde, benannt nach dem Befehl und seinem Ergebnis.",
+  "widgetLabelMarkNotes": "Notizen markieren",
+  "widgetHintMarkNotes": "Die an dieses Dashboard oder an dieses Gerät gehefteten Notizen einzeichnen: eine gestrichelte Linie an einem Zeitpunkt oder ein schwaches Band über einen Zeitraum. Sie erscheinen beim Ansehen des Dashboards, nicht beim Bearbeiten.",
   "widgetHintChartAxisMin": "Das untere Ende der Wertachse. Lassen Sie das Feld leer, und das Diagramm wählt eines. Ein Messwert oder Schwellenwert darunter wird trotzdem angezeigt: Die Achse weitet sich, um ihn aufzunehmen.",
   "widgetHintChartAxisMax": "Das obere Ende der Wertachse, oberhalb von Min. Lassen Sie das Feld leer, und das Diagramm wählt eines. Ein Messwert oder Schwellenwert darüber wird trotzdem angezeigt: Die Achse weitet sich, um ihn aufzunehmen.",
   "widgetLabelStaleAfter": "Veraltet nach (Sekunden)",
