@@ -767,6 +767,20 @@ Finish the platform upgrade first: every `event-sources` and `device-management`
 
 Commands to devices behind a gateway are not routed yet, and the agent forwards events only.
 
+### The agents in the Console {#agent-status}
+
+:::note Preview
+The **Edge agents** page and the `edgeAgents` query are a [Preview](./versioning-policy.md) in this release.
+:::
+
+**Connect → Edge agents** lists every gateway: the agent's version, when it last reported, how many devices are behind it, the events it still holds, the events it lost because its store was full, and the commands that wait on the box. An agent that misses three reports in a row shows **No contact**. A gateway whose agent never reported shows **No report**.
+
+The agent reports on every connect and then every `status.intervalSeconds`, on its gateway device's own reports topic. Nothing has to be turned on. Reports are not stored while the uplink is down; the next one carries the current state.
+
+:::warning Upgrade the platform first
+A platform older than v2.1 does not know this report and records each one as a failed message. Upgrade the platform before the agents, or set `status.disabled` until you have.
+:::
+
 ### Upgrade the agent from the platform {#agent-upgrade}
 
 :::note Preview
@@ -784,13 +798,13 @@ The agent takes a new version as an ordinary signed [over-the-air update](../con
 
 1. Download the release archive for the box, check it, and extract `dc-edge-agent`. The update is that file, not the archive.
 2. Add it as a firmware artifact. The component is `edge-agent/linux-arm64` or `edge-agent/linux-amd64`, the version is the release without the leading `v` (for example `2.1.1`), and the compatible profile is the one your gateway devices use. Upload the file, and [sign it](../guides/signing-updates.md).
-3. Open the gateway device and assign the artifact on its **Updates** tab. For many sites, use a [rollout](../concepts/over-the-air-updates.md#rollouts) over a group of gateways.
+3. Open the gateway from **Connect → Edge agents** and assign the artifact on its **Updates** tab. For many sites, use a [rollout](../concepts/over-the-air-updates.md#rollouts) over a group of gateways.
 
 The site's devices are disconnected for a few seconds while the agent restarts. What they published before stays in the store.
 
 | Situation | What you see |
 | --- | --- |
-| The new version connects to the platform | The update ends `UPDATED`. |
+| The new version connects to the platform | The update ends `UPDATED`, and the agents list shows the new version. |
 | It stops, or does not connect within `update.confirmSeconds` | The previous version starts again, and the update ends `FAILED` with `ROLLED_BACK`. The same happens if the box or the agent restarts before the new version has connected. |
 | The file is damaged, or signed by a key the agent does not hold | It is not run. The update ends `FAILED` with `VERIFICATION_FAILED`, `SIGNATURE_INVALID` or `UNKNOWN_SIGNER`. |
 | The version is the same or older | The update ends `FAILED` with `DOWNGRADE_REFUSED`. |
@@ -921,6 +935,8 @@ impossible. Size the spool for the safety traffic of your longest outage.
 | `uplink.backoffMinSeconds` / `uplink.backoffMaxSeconds` | `1` / `60` | Reconnection backoff bounds while the link is down. |
 | `uplink.retireOn` | `puback` | What removes an event from the spool: `puback` (the broker acknowledged the publish) or `accept` (the platform said it durably holds the event). See [retiring events on the platform's acceptance](#retire-on-accept). |
 | `uplink.acceptTimeoutSeconds` | `120` | With `retireOn: accept`, how long to wait for the platform's answer before offering the event again. Set it above the link's round trip plus the platform's ingest time. |
+| `status.disabled` | `false` | Turns off the agent's [report about itself](#agent-status). |
+| `status.intervalSeconds` | `60` | How often the agent reports, from 10 to 3600. |
 | `update.enabled` | `false` | Lets the platform [upgrade this agent](#agent-upgrade). |
 | `update.trustedKeysFile` | none | PEM file of the public keys whose signatures the agent accepts. Required with `update.enabled`. |
 | `update.downloadOrigin` | none | The platform's `https` origin, the only one the agent downloads from. Required with `update.enabled`. |

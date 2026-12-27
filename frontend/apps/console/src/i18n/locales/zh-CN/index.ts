@@ -32,6 +32,7 @@ import identities from './identities.json';
 import identityProviders from './identityProviders.json';
 import explorer from './explorer.json';
 import ingestFailures from './ingestFailures.json';
+import edgeAgents from './edgeAgents.json';
 import integrations from './integrations.json';
 import locale from './locale.json';
 import login from './login.json';
@@ -40,6 +41,7 @@ import nav from './nav.json';
 import provisioning from './provisioning.json';
 import roles from './roles.json';
 import security from './security.json';
+import solutionSetup from './solutionSetup.json';
 import tenants from './tenants.json';
 import theme from './theme.json';
 import tiers from './tiers.json';
@@ -79,6 +81,7 @@ export default {
   identityProviders,
   explorer,
   ingestFailures,
+  edgeAgents,
   integrations,
   locale,
   login,
@@ -87,6 +90,7 @@ export default {
   provisioning,
   roles,
   security,
+  solutionSetup,
   tenants,
   theme,
   tiers,

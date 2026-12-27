@@ -13,7 +13,7 @@
 
 import { alarmOverlaps, commandInRange } from './event-window';
 import type { HistoryWindow } from './history';
-import type { MemberRef, MemberSeed, MemberSeedPlan, MemberSink, PresenceSink } from './members';
+import type { MemberRef, MemberRoster, MemberSeed, MemberSeedPlan, MemberSink, PresenceSink } from './members';
 import type { MeasurementBucket } from './queries';
 import type {
   AlarmStreamSink,
@@ -151,6 +151,9 @@ const SYNTHETIC_LOCATIONS: ReadonlyArray<
   { deviceToken: 'sp-loader-03', latitude: 33.7468, longitude: -84.3903, elevation: null, accuracy: 9.8, speed: null, heading: null },
   { deviceToken: 'sp-truck-04', latitude: 33.7481, longitude: -84.3841, elevation: 315.9, accuracy: 2.5, speed: 8.3, heading: 12.25 },
 ];
+
+const previewHome = (deviceToken: string) =>
+  SYNTHETIC_LOCATIONS.find((l) => l.deviceToken === deviceToken) ?? SYNTHETIC_LOCATIONS[0]!;
 
 // Deterministic small hash of a name → a stable phase offset, so multiple series on
 // one dashboard are visibly out of phase rather than overlapping identically.
@@ -349,7 +352,8 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
 
   // subscribeLocations emits a synthetic position snapshot for preview so a map shows a
   // populated, representative fleet before any device has reported one. Scope
-  // (datasource) is ignored — preview never resolves a device — but the LOCATION SERIES
+  // (datasource) is ignored — preview never resolves a device — except that one device is one
+  // marker, where readLocationHistory's path ends. The LOCATION SERIES
   // is honored: a selector that names none gets the empty snapshot, exactly as the live
   // hub gives it, so an author who has not bound the map sees preview agree with
   // production rather than paper over the omission with fake markers.
@@ -363,9 +367,12 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
       return () => {};
     }
 
+    const { datasource } = subscription;
+    const shown = datasource.kind === 'device'
+      ? [{ ...previewHome(datasource.deviceToken), deviceToken: datasource.deviceToken }] : SYNTHETIC_LOCATIONS;
     const emit = (): void => {
       const now = Date.now();
-      const locations: LocationSample[] = SYNTHETIC_LOCATIONS.map((l, i) => ({
+      const locations: LocationSample[] = shown.map((l, i) => ({
         id: `syn-location-${i}`,
         deviceToken: l.deviceToken,
         latitude: l.latitude,
@@ -389,6 +396,25 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
     return () => {
       if (this.timers.delete(timer)) clearInterval(timer);
     };
+  }
+
+  // A loop around the previewed device's position over the range, with one stretch of silence in it, so
+  // an author sees what a break in the path looks like.
+  async readLocationHistory(deviceToken: string, bounds: { startTime: string; endTime: string }) {
+    const home = previewHome(deviceToken);
+    const from = Date.parse(bounds.startTime);
+    const step = (Date.parse(bounds.endTime) - from) / 120;
+    const locations: LocationSample[] = [];
+    for (let i = 0; i <= 120; i++) {
+      if (i > 70 && i < 100) continue;
+      const angle = (2 * Math.PI * i) / 120;
+      locations.push({
+        ...home, id: `syn-trip-${i}`, deviceToken, occurredTime: new Date(from + i * step).toISOString(),
+        latitude: home.latitude! + 0.01 * Math.sin(angle), longitude: home.longitude! + 0.015 * (Math.cos(angle) - 1),
+        speed: 9, heading: (360 - (angle * 180) / Math.PI) % 360,
+      });
+    }
+    return { locations, truncated: false };
   }
 
   // isDatasourceAvailable — preview always resolves data (it generates it), so every
@@ -437,13 +463,21 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
   // (a minimum and maximum inside [min, max]).
   async bucketMeasurements(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]> {
     const names = datasource.measurements.length > 0 ? datasource.measurements : [DEFAULT_NAME];
+    // A preview fleet's devices are out of phase with each other, as in subscribeMembers, and draw
+    // three waves over the window: at the live pace every bucket would average to the same value.
+    const member = datasource.kind === 'device' && datasource.deviceToken.startsWith('synthetic-') ? datasource.deviceToken : undefined;
+    const seriesOf = (name: string) => (member ? `${member}/${name}` : name);
     const from = Date.parse(window.startTime);
     const to = Date.parse(window.endTime);
+    const pace = member ? (3 * this.periodMs) / Math.max(1, to - from) : 1;
     // A window asked in buckets narrower than itself (a history table, a trend) gets one bucket per
     // interval, aligned on the epoch as the store's are; one as wide as the window gets the single
     // bucket below.
     const width = window.intervalSeconds * 1000;
     const daily = window.intervalSeconds === 86_400;
+    // Each earlier day sits a little higher or lower, so a comparison with past days has something to show.
+    const daysAgo = Math.max(0, Math.round((Date.now() - to) / 86_400_000));
+    const drift = daysAgo === 0 ? 0 : 12 * Math.sin(daysAgo * 2);
     if (daily || (width > 0 && width < to - from)) {
       // Past the cap the OLDEST buckets go: a table lists newest first and a trend ends at now, so the
       // preview keeps the end of the window, as the screen does.
@@ -458,7 +492,7 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
           // Six instants inside the bucket, never the next bucket's start.
           const sampleStart = daily ? Math.max(start, from) : start;
           const sampleEnd = daily ? Math.min(start + width, to) : start + width;
-          const values = Array.from({ length: 6 }, (_v, j) => this.valueFor(name, sampleStart + (sampleEnd - sampleStart) * j / 6, walk));
+          const values = Array.from({ length: 6 }, (_v, j) => this.valueFor(seriesOf(name), (sampleStart + (sampleEnd - sampleStart) * j / 6) * pace, walk) + drift);
           const sum = values.reduce((a, v) => a + v, 0);
           return { bucketStart: new Date(start).toISOString(), name, avg: sum / values.length, min: Math.min(...values), max: Math.max(...values), sum, count: values.length };
         });
@@ -487,6 +521,24 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
   private previewMembers(datasource: DatasourceSelector): MemberRef[] {
     if (datasource.kind === 'unbound') return [];
     return Array.from({ length: 5 }, (_, i) => ({ token: `synthetic-${i + 1}`, name: `Unit ${i + 1}` }));
+  }
+
+  // Each measurement's reading at the end of the window, or now. A device's names differ by a few
+  // seconds, as they do when a device sends them in separate messages.
+  async latestMeasurements(deviceToken: string, measurements: readonly string[], bounds?: { endTime: string }): Promise<MeasurementSample[]> {
+    const end = bounds ? Date.parse(bounds.endTime) : Date.now();
+    return measurements.map((name, i) => {
+      const at = end - i * 2000;
+      return {
+        id: `syn-l-${deviceToken}-${name}`, deviceToken, eventType: 0, occurredTime: new Date(at).toISOString(),
+        name, value: this.valueFor(`${deviceToken}/${name}`, at, new Map()), classifier: null,
+      };
+    });
+  }
+
+  async readMembers(datasource: DatasourceSelector): Promise<MemberRoster> {
+    const members = this.previewMembers(datasource);
+    return { members, total: members.length, unbound: datasource.kind === 'unbound' };
   }
 
   subscribeMembers(datasource: DatasourceSelector, sink: MemberSink): () => void {

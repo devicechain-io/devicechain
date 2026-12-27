@@ -11,6 +11,7 @@ var purgeCoverageDashboardManagement = purgeCoverageArea{
 	exemptions: map[string]string{
 		"dashboard-management.audit_events":                    sharedJournal,
 		"dashboard-management.dashboard_management_migrations": migrationTable,
+		"dashboard-management.dashboard_notes":                 representedTenantPredicate,
 		"dashboard-management.dashboard_shares":                representedTenantPredicate,
 		"dashboard-management.dashboard_share_budgets":         indirectTable,
 		"dashboard-management.dashboard_share_link_audits":     representedTenantPredicate,

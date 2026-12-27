@@ -19,7 +19,10 @@ import (
 
 // disabledReportsApi answers every call the way the model answers a device an operator has
 // disabled: a refusal, identical on every delivery.
-type disabledReportsApi struct{ calls int }
+type disabledReportsApi struct {
+	ConfigurationReportApi
+	calls int
+}
 
 func (a *disabledReportsApi) ApplyDeviceESIMReport(context.Context, string, model.ESIMInventory) error {
 	a.calls++
