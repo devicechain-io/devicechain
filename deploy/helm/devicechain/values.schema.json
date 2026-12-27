@@ -622,6 +622,17 @@
         }
       }
     },
+    "areas3dPreview": {
+      "type": "object",
+      "description": "Preview opt-in for three-dimensional areas.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Accept geofences with a height range. Turn it on in an upgrade of its own, after every service runs v2.1 or later."
+        }
+      }
+    },
     "fleetSnapshotScalePreview": {
       "type": "object",
       "description": "Preview opt-in for 100,000-target snapshot bulk changes. Runs device-management under a dedicated ServiceAccount that may list the instance namespace's pods.",

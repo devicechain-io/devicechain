@@ -157,7 +157,7 @@ export class ProviderClient {
       if (response.status !== 204) throw new ProviderError('unavailable');
       return undefined as T;
     }
-    return response.json();
+    return (operation === api.exportUsage ? response.text() : response.json()) as Promise<T>;
   }
 
   listInstances(query: api.ListInstancesQuery, signal?: AbortSignal) {
@@ -174,6 +174,22 @@ export class ProviderClient {
 
   getReleaseProfiles(release: string, signal?: AbortSignal) {
     return this.request<api.GetReleaseProfilesResponse>(api.getReleaseProfiles, signal, { release });
+  }
+
+  getUsageMonth(query: api.GetUsageMonthQuery, signal?: AbortSignal) {
+    return this.request<api.GetUsageMonthResponse>(api.getUsageMonth, signal, { query });
+  }
+
+  listUsageTenants(query: api.ListUsageTenantsQuery, signal?: AbortSignal) {
+    return this.request<api.ListUsageTenantsResponse>(api.listUsageTenants, signal, { query });
+  }
+
+  getUsageTenant(query: api.GetUsageTenantQuery, signal?: AbortSignal) {
+    return this.request<api.GetUsageTenantResponse>(api.getUsageTenant, signal, { query });
+  }
+
+  exportUsage(query: api.ExportUsageQuery, signal?: AbortSignal) {
+    return this.request<api.ExportUsageResponse>(api.exportUsage, signal, { query });
   }
 
   acceptAdoption(digest: string, signal?: AbortSignal) {
