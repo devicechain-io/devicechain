@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"net"
 	"strconv"
 	"strings"
 	"testing"
@@ -86,18 +85,13 @@ func TestStartsUnderItsDeclaredCatalog(t *testing.T) {
 	extPort := dctest.MQTTPort(t, ext)
 	mqttPort := broker.MQTTPort(t)
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	httpPort := ln.Addr().(*net.TCPAddr).Port
-	require.NoError(t, ln.Close())
-
 	// The gateway source names the platform broker by the configured NATS hostname; the
 	// external source names the same broker by another spelling, so it takes the paho path.
 	cfgJSON := fmt.Sprintf(`{"eventSources":[
 	  {"id":"mqtt1","type":"mqtt","configuration":{"host":%q,"port":%q},"decoder":{"type":"json"}},
 	  {"id":"ext1","type":"mqtt","configuration":{"host":"localhost","port":%q,"topic":"ext/+/#"},"decoder":{"type":"json"}},
-	  {"id":"http1","type":"http","configuration":{"port":%q},"decoder":{"type":"json"}}
-	]}`, nc.Hostname, strconv.Itoa(mqttPort), strconv.Itoa(extPort), strconv.Itoa(httpPort))
+	  {"id":"http1","type":"http","configuration":{},"decoder":{"type":"json"}}
+	]}`, nc.Hostname, strconv.Itoa(mqttPort), strconv.Itoa(extPort))
 
 	Microservice = &core.Microservice{
 		InstanceId:     instance,
@@ -121,6 +115,16 @@ func TestStartsUnderItsDeclaredCatalog(t *testing.T) {
 	require.NoError(t, afterMicroserviceInitialized(ctx),
 		"initialize under the catalog (the broker manager connects)")
 	dctest.UseFreeTCPPort(t, &Svc.GraphQL.Port)
+	// A port chosen now could be taken before the source binds it, so the system picks it at the bind.
+	// A configuration may not ask for that, and a source in a test may.
+	httpSources := 0
+	for _, source := range EventSources {
+		if h, ok := source.(*processor.HttpEventSource); ok {
+			h.Port = 0
+			httpSources++
+		}
+	}
+	require.Equal(t, 1, httpSources, "the configured HTTP source")
 	t.Cleanup(func() { _ = beforeMicroserviceStopped(context.Background()) })
 	require.NotNil(t, NatsManager)
 
