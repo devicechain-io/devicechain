@@ -6,14 +6,15 @@ import { graphql } from '@/gql/device-management';
 import type { AgentProposalsQuery, AgentProposalSearchCriteria } from '@/gql/device-management/graphql';
 
 import { listCommandProposals, getCommandProposal, approveCommandProposal, rejectCommandProposal, type CommandAgentProposal, type CommandAgentProposalRow } from './command-proposals';
+import { listIntentProposals, getIntentProposal, approveIntentProposal, rejectIntentProposal, type IntentAgentProposal } from './intent-proposals';
 import type { AgentProposalSearchCriteria as CommandProposalSearchCriteria } from '@/gql/command-delivery/graphql';
 
 import { refusedAsUnserved, unservedArgument } from './rolling-upgrade';
 import { PROPOSAL_AREAS, type ProposalArea } from '@/lib/proposal-areas';
-export { COMMAND_PROPOSAL_AREA, PROPOSAL_AREAS, type ProposalArea } from '@/lib/proposal-areas';
-export type AgentProposal = AgentProposalsQuery['agentProposals']['results'][number] | CommandAgentProposal;
-/** An inbox row: an alarm or bulk change proposal row, or a command proposal summary (no payload, no rationale). */
-export type AgentProposalRow = AgentProposalsQuery['agentProposals']['results'][number] | CommandAgentProposalRow;
+export { COMMAND_PROPOSAL_AREA, INTENT_PROPOSAL_AREA, PROPOSAL_AREAS, type ProposalArea } from '@/lib/proposal-areas';
+export type AgentProposal = AgentProposalsQuery['agentProposals']['results'][number] | CommandAgentProposal | IntentAgentProposal;
+/** An inbox row: an alarm or intent proposal row, or a command proposal summary (no payload, no rationale). */
+export type AgentProposalRow = AgentProposalsQuery['agentProposals']['results'][number] | CommandAgentProposalRow | Awaited<ReturnType<typeof listIntentProposals>>['results'][number];
 export type AgentProposalPage = {
   results: AgentProposalRow[];
   pagination: AgentProposalsQuery['agentProposals']['pagination'];
@@ -77,6 +78,7 @@ export async function listAgentProposals(first: AgentProposalSearchCriteria | Pr
     if (kind && kind !== 'COMMAND_SEND') throw new Error('Invalid command proposal kind');
     return listCommandProposals({ ...criteria, kind: kind || undefined });
   }
+  if (first === 'automation') return listIntentProposals(criteria);
   if (kind && kind !== 'ALARM_ACK' && kind !== 'ALARM_CLEAR') throw new Error('Invalid proposal kind');
   return (await gql('device-management', LIST, { criteria: { ...criteria, kind: kind || undefined } })).agentProposals;
 }
@@ -86,11 +88,13 @@ export async function getAgentProposal(first: string, second?: string): Promise<
   const area = second === undefined ? 'device-management' : first;
   const token = second ?? first;
   checkArea(area);
+  if (area === 'automation') return getIntentProposal(token);
   return area === 'command-delivery' ? getCommandProposal(token) : (await gql('device-management', DETAIL, { token })).agentProposal;
 }
 /** The server refuses the approval when what the page showed no longer holds. */
 export async function approveAgentProposal(area: ProposalArea, token: string, digest: string, shown: ProposalShown) {
   checkArea(area);
+  if (area === 'automation') return approveIntentProposal(token, digest, shown);
   return area === 'command-delivery' ? approveCommandProposal(token, digest) : approveDeviceProposal(token, digest, shown);
 }
 export async function rejectAgentProposal(token: string, note?: string): Promise<void>;
@@ -101,5 +105,6 @@ export async function rejectAgentProposal(...args: [string, string?] | [Proposal
   const note = args.length === 3 ? args[2] : args[1];
   checkArea(area);
   if (area === 'command-delivery') await rejectCommandProposal(token, note);
+  else if (area === 'automation') await rejectIntentProposal(token, note);
   else await gql('device-management', REJECT, { token, note });
 }
