@@ -7,7 +7,7 @@ title: Geocercas
 Una **geocerca** es un contorno con nombre sobre la superficie de la Tierra. Los dispositivos reportan dónde están, y las reglas de detección preguntan si una posición reportada está dentro de una geocerca. Las dos mitades cambian con el tiempo — *dónde estaba el dispositivo* y *cuál era la geocerca* —, así que una respuesta honesta depende de comparar la versión correcta de cada una.
 
 :::note Estado
-Disponible: la autoría de geocercas en la consola (dibujar, editar, eliminar) o a través de GraphQL, contornos `POLYGON_2D` con huecos, contención esférica en las reglas de detección, y un archivo congelado de cada conjunto de geocercas con un historial navegable. Vista previa: [geocercas con un rango de altura](#height-range) (`POLYGON_2_5D`) y [cajas en un marco local](#boxes) (`BOX_3D`), que activa un operador. Planeado: `VOXEL_3D`, un nombre reservado que hoy se rechaza en la escritura.
+Disponible: la autoría de geocercas en la consola (dibujar, editar, eliminar) o a través de GraphQL, contornos `POLYGON_2D` con huecos, contención esférica en las reglas de detección, y un archivo congelado de cada conjunto de geocercas con un historial navegable. Vista previa: [geocercas con un rango de altura](#height-range) (`POLYGON_2_5D`) y [cajas en un marco local](#boxes) (`BOX_3D`), que activa un operador. Planeado: `VOXEL_3D` y `PRISM_3D`, nombres reservados que hoy se rechazan en la escritura.
 :::
 
 ## Dibujar una geocerca {#drawing-a-fence}
@@ -113,9 +113,9 @@ Algunos lugares son más fáciles de describir en metros que en grados: una puer
 
 ### Marcos locales {#local-frames}
 
-Un marco local es un origen (latitud, longitud y altura sobre el elipsoide WGS84) y un rumbo. El eje y apunta en la dirección del rumbo, el eje x a su derecha y z hacia arriba. Con rumbo 0, x es el este e y es el norte. Los tres están en metros. Crea uno en la consola en **Organización → Áreas → Marcos locales**, o con `createLocalFrame`.
+Un marco local es un origen (latitud, longitud y altura sobre el elipsoide WGS84) y un rumbo. El eje y apunta en la dirección del rumbo, el eje x a su derecha, y z es la altura en metros sobre el origen del marco. Con rumbo 0, x es el este e y es el norte. Los tres están en metros. Crea uno en la consola en **Organización → Áreas → Marcos locales**, o con `createLocalFrame`.
 
-Cada cambio del origen o del rumbo añade una **revisión**, y las 200 más recientes siguen siendo legibles. Una caja conserva la revisión con la que se guardó, así que mover o eliminar un marco nunca mueve una geocerca en vigor. Para llevar una caja a la posición actual del marco, cambia uno de sus números en la consola o vuelve a enviar su documento a través de GraphQL.
+Cada cambio del origen o del rumbo añade una **revisión**, y las 200 más recientes siguen siendo legibles. Una caja conserva la revisión con la que se guardó, así que mover o eliminar un marco nunca mueve una geocerca en vigor. Eliminar un marco puede rechazarse mientras algo lo use. Para llevar una caja a la posición actual del marco, cambia uno de sus números en la consola o vuelve a enviar su documento a través de GraphQL.
 
 ### Dibujar una caja {#box-fence}
 
@@ -134,7 +134,7 @@ En una geocerca nueva, elige **Caja en un marco local**, selecciona el marco e i
 ```
 
 - La **profundidad** se mide a lo largo del rumbo de la caja, la **anchura** a través de él y la **altura** hacia arriba. El rumbo gira en el sentido de las agujas del reloj desde el eje y del marco.
-- El centro es el punto medio de la caja, así que la puerta anterior va desde el suelo hasta los 6 m.
+- El centro es el punto medio de la caja, así que la puerta anterior va desde la altura del origen del marco hasta 6 m por encima.
 - Cada lado mide entre 0,1 m y 10 000 m, y el centro está a menos de 10 000 m del origen.
 - La plataforma añade al documento guardado la posición del marco y el contorno. Lo que envíes en su lugar se reemplaza.
 

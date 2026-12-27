@@ -98,7 +98,7 @@ func (r *OperationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if err := r.Get(ctx, req.NamespacedName, &operation); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if Terminal(operation.Status.Phase) {
+	if Terminal(operation.Status.Phase) || operation.Status.Phase == api.OperationRunning {
 		return ctrl.Result{}, nil
 	}
 	// Decide rejects future requests before any enrollment or target can influence them.
@@ -119,6 +119,10 @@ func (r *OperationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, err
 	}
 	verification := VerifySelf(ctx, r.Reader, &enrollment, r.Self)
+	// An unread lease is not a missing runner: retry, rather than refuse the request for good.
+	if verification.RunnerErr != nil {
+		return ctrl.Result{}, verification.RunnerErr
+	}
 	var instance *api.Instance
 	if operation.Spec.Action != api.ActionInstall && verification.Ready && enrollment.Status.ObservedGeneration == enrollment.Generation {
 		instance = &api.Instance{}
@@ -129,7 +133,7 @@ func (r *OperationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			instance = nil
 		}
 	}
-	verdict := Decide(DecideInput{Enrollment: &enrollment, Verification: verification, Operation: &operation, Instance: instance, Registry: executable})
+	verdict := Decide(DecideInput{Enrollment: &enrollment, Verification: verification, Operation: &operation, Instance: instance, Registry: verification.Registry})
 	if !verdict.Write {
 		return ctrl.Result{RequeueAfter: reverifyInterval}, nil
 	}
@@ -142,7 +146,7 @@ func (r *OperationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if err := r.Reader.Get(ctx, req.NamespacedName, &live); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if Terminal(live.Status.Phase) {
+	if Terminal(live.Status.Phase) || live.Status.Phase == api.OperationRunning {
 		return ctrl.Result{}, nil
 	}
 	now := metav1.Now()
@@ -165,6 +169,11 @@ func (r *OperationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	result, written, err := writeStatus(ctx, r.Client, &operation)
 	if written {
 		decisions.WithLabelValues(string(verdict.Phase), verdict.Reason).Inc()
+	}
+	// An accepted request is looked at again until a runner takes it: an approval withdrawn, or a
+	// runner gone, in between turns it into a refusal rather than leaving it to wait forever.
+	if err == nil && !result.Requeue && !Terminal(verdict.Phase) {
+		result.RequeueAfter = reverifyInterval
 	}
 	return result, err
 }

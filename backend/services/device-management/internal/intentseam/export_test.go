@@ -58,6 +58,16 @@ func DigestSQL(tenant, key, source string) (string, []any, error) {
 	return DigestSQLBounded(tenant, key, source, implicitDigestBound)
 }
 
+// OversizeSQL is the oversize digest's statement for a selector.
+func OversizeSQL(tenant, key, source string) (string, []any, error) {
+	t, err := lowered(tenant, source)
+	if err != nil {
+		return "", nil, err
+	}
+	q, args := digestSQL(tenant, key, t, implicitDigestBound, true)
+	return q, args, nil
+}
+
 // DigestSQLBounded is the digest statement for a selector source, observing up to maxMembers
 // members (the bound SetMaxMembers sets on a seam).
 func DigestSQLBounded(tenant, key, source string, maxMembers int) (string, []any, error) {
@@ -65,7 +75,7 @@ func DigestSQLBounded(tenant, key, source string, maxMembers int) (string, []any
 	if err != nil {
 		return "", nil, err
 	}
-	q, args := digestSQL(tenant, key, t, maxMembers)
+	q, args := digestSQL(tenant, key, t, maxMembers, false)
 	return q, args, nil
 }
 

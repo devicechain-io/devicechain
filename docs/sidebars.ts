@@ -142,6 +142,7 @@ const sidebars: SidebarsConfig = {
         'user-guide/notification-policies',
         // Devices
         'user-guide/devices',
+        'user-guide/setting-up-a-solution',
         'user-guide/device-types-and-profiles',
         'user-guide/calculated-metrics',
         'user-guide/detection-rules',

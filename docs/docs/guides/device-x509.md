@@ -7,7 +7,7 @@ title: Connecting with a Certificate
 
 A device can authenticate to the platform broker with an X.509 client certificate instead of a token or a password. This guide takes you from a certificate authority (CA) to a device publishing its first event, and shows both ways a certificate can become a device: a **pinned credential** you create for a device that exists, and a **certificate profile** that registers devices the first time they connect.
 
-How the platform decides to trust a certificate, and where that trust stops, is in [Certificate identity](../concepts/device-certificates.md). Read its [limits](../concepts/device-certificates.md#not-supported) before you plan a fleet around this: there is no CRL fetching (lists are uploaded), OCSP is an optional per-anchor check that is off by default, name-constrained CAs are refused.
+How the platform decides to trust a certificate, and where that trust stops, is in [Certificate identity](../concepts/device-certificates.md). Read its [limits](../concepts/device-certificates.md#not-supported) before you plan a fleet around this: a CRL is uploaded or fetched from an address you configure, never from the one inside a certificate, OCSP is an optional per-anchor check that is off by default, name-constrained CAs are refused.
 
 :::note Status
 Available over MQTT on the platform broker. HTTP ingest and LwM2M do not accept client certificates.
@@ -221,9 +221,48 @@ The old pin expires on schedule by default. Pass `retireOnFirstUse: true` in the
 
 If a private key is compromised, revoke its earliest certificate in the renewal history. This revokes every pin in that renewal chain that shares the key, including replacements that have already been used. Issue a certificate with a fresh key and pin it manually.
 
-Use [a manual pin](#pinned) to change keys, change anchors, or manage certificates under an OCSP-enabled anchor. Each device can hold up to three certificate pins. During a rolling upgrade, a v1.11 pod can use an existing pin and will refuse a replacement that is still unpinned.
+To change the key as well, see [renew with a new key](#renewal-new-key). Use [a manual pin](#pinned) to change anchors or manage certificates under an OCSP-enabled anchor. Each device can hold up to three certificate pins. During a rolling upgrade, a v1.11 pod can use an existing pin and will refuse a replacement that is still unpinned.
 
 Use `deviceCredentials` and `deviceCertificateRenewals` in GraphQL, or `dcctl device credentials DEVICE_TOKEN`, to inspect current credentials and renewal history. These reads require `device:write`.
+
+### Renew with a new key {#renewal-new-key}
+
+:::note Status
+Preview.
+:::
+
+A renewal can also move the device to a new private key, so a key does not have to live as long as the device. Turn it on with **Allow a renewal to change the device's key** on the profile, or pass `allowKeyChange: true` in the mutation's `input`. It is off by default, and in-place renewal must be on as well.
+
+The certificate authority's word is not enough for this: the holder of the device's **current** key must sign for the new certificate. The device does it in one connection:
+
+1. Create a new key and have your CA issue a certificate for the same common name, under the same trust anchor, with a later expiry.
+2. Sign the statement below with the **current** private key.
+3. Connect over MQTT with the **new** certificate and key, the same client ID and username, and the signature as the password.
+
+```bash
+fingerprint() { openssl x509 -in "$1" -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1; }
+
+# Five lines, no newline at the end: a fixed first line, the tenant, the common name,
+# and the SHA-256 of the current and the new certificate.
+printf 'devicechain x509 key change v1\n%s\n%s\n%s\n%s' \
+  "acme" "SN-000123" "$(fingerprint device.crt)" "$(fingerprint device-new.crt)" > statement.txt
+
+# Signed by the CURRENT key. For an Ed25519 key use: openssl pkeyutl -sign -rawin -inkey device.key -in statement.txt
+signature=$(openssl dgst -sha256 -sign device.key statement.txt | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+
+mosquitto_pub -h mqtt.example.com -p 8883 --cafile instance-ca.crt \
+  --cert device-new.crt --key device-new.key \
+  -i "devicechain:acme:pv-SN-000123-06e08144e3e8" -u "acme:@x509" -P "dc-key-change-v1.$signature" \
+  -t "devicechain/acme/devices/pv-SN-000123-06e08144e3e8/events" \
+  -m '{"device":"pv-SN-000123-06e08144e3e8","eventType":"Measurement","payload":{"entries":[{"measurements":{"temperature":"21.5"}}]}}'
+```
+
+RSA keys sign with SHA-256 and PKCS #1 v1.5, ECDSA keys with SHA-256, and Ed25519 keys sign the statement itself. The password is `dc-key-change-v1.` followed by the signature in base64url without padding. Later connections need no password; a device that keeps sending the proof is not refused.
+
+- **The old key stops when the new one is first used.** The old certificate is removed in the same step that admits the new one, whatever `retireOnFirstUse` says, and every other pin of the device that holds the old key is removed before that. A session still open on an old certificate is ended by the next session sweep, within about 30 seconds, and the sweep after it checks once more. Until the first use, the device can still connect with the old certificate, so an interrupted change can be retried.
+- **A stolen old key cannot take the device back.** After the change only the new key can sign for another one, and a certificate for the old key is refused even if your CA issues a newer one.
+- **A missing or wrong signature** is refused and counted as `jit_certificate_key_change_refused`. Nothing is written.
+- **Revoking the old certificate afterwards also withdraws the new one**, because whoever held the old key could have asked for the change. The old certificate is already unusable, so revoke it only when you mean to stop the device.
 
 ## Connect from the C# SDK {#csharp-sdk}
 
@@ -263,7 +302,7 @@ The simulator plays certificate devices: `dc-simulator --x509` mints a throwaway
 
 ## What this does not do {#limits}
 
-- **No CRL fetching; OCSP is optional and limited.** Upload a CA's revocation list to the trust anchor, or revoke a certificate by fingerprint; both refuse it from its next connect and also end the open sessions it affects (check `sessionsEnded` in the result). A CA-level revocation reconnects every device under the anchor. To stop one device without revoking a certificate, disable its credential (or the device, or the anchor). An anchor can also ask the certificate's OCSP responder at connect (`ocspMode` of `ENFORCE_KNOWN` or `REQUIRE_CURRENT`; the default is `OFF`, and the instance switch `deviceManagement.callout.ocsp.enabled` is off until an operator turns it on). A revoked answer refuses that connect, but it does not yet end live sessions or update the revocation store, and there is no background refresh. See [Revocation](../concepts/device-certificates.md#revocation).
+- **Revocation lists come from you; OCSP is optional and limited.** Upload a CA's revocation list to the trust anchor, [configure an address to fetch it from](../concepts/device-certificates.md#crl-fetch), or revoke a certificate by fingerprint; each refuses it from its next connect and also ends the open sessions it affects (check `sessionsEnded` in the result). A CA-level revocation reconnects every device under the anchor. To stop one device without revoking a certificate, disable its credential (or the device, or the anchor). An anchor can also ask the certificate's OCSP responder at connect (`ocspMode` of `ENFORCE_KNOWN` or `REQUIRE_CURRENT`; the default is `OFF`, and the instance switch `deviceManagement.callout.ocsp.enabled` is off until an operator turns it on). A revoked answer refuses that connect, but it does not yet end live sessions or update the revocation store, and there is no background refresh. See [Revocation](../concepts/device-certificates.md#revocation).
 - **A name-constrained CA is refused.** The trust anchor is the identity boundary.
 - **Adoption after reset.** Use a pinned certificate to restore certificate access.
 - **No certificates over HTTP or LwM2M.**

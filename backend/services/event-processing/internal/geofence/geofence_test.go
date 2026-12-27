@@ -54,6 +54,7 @@ func TestGeoFenceKindsMatchDeviceManagement(t *testing.T) {
 		{KindPolygon2D, dmmodel.GeoFenceKindPolygon2D},
 		{KindPolygon25D, dmmodel.GeoFenceKindPolygon25D},
 		{KindVoxel3D, dmmodel.GeoFenceKindVoxel3D},
+		{KindPrism3D, dmmodel.GeoFenceKindPrism3D},
 	} {
 		if c.ours != c.theirs {
 			t.Errorf("kind %q does not match device-management's %q", c.ours, c.theirs)
@@ -274,7 +275,7 @@ func TestDispatchIsKindAgnostic(t *testing.T) {
 // "not inside" for a shape nothing can evaluate is the one outcome indistinguishable from a
 // correct negative.
 func TestReservedKindErrorsRatherThanAnsweringFalse(t *testing.T) {
-	for _, kind := range []string{KindVoxel3D, "SOMETHING_FROM_THE_FUTURE"} {
+	for _, kind := range []string{KindVoxel3D, KindPrism3D, "SOMETHING_FROM_THE_FUTURE"} {
 		env, err := json.Marshal(map[string]any{"kind": kind, "geometry": json.RawMessage(`{}`)})
 		if err != nil {
 			t.Fatal(err)
