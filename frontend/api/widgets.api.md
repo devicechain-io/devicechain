@@ -960,6 +960,19 @@ export declare const WIDGET_OPTIONS: {
                 readonly weekAgo: "widgetCompareWeekAgo";
             };
         };
+        readonly pastDaysBand: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelPastDaysBand";
+            readonly helpId: "widgetHintPastDaysBand";
+        };
+        readonly pastDays: {
+            readonly kind: "number";
+            readonly integer: true;
+            readonly min: 2;
+            readonly max: 7;
+            readonly labelId: "widgetLabelPastDays";
+            readonly helpId: "widgetHintPastDays";
+        };
         readonly timeBrush: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelTimeBrush";
@@ -1866,6 +1879,12 @@ export declare const WIDGET_OPTIONS: {
             readonly label: "Geofence tokens";
             readonly labelId: "widgetMapGeofenceTokens";
             readonly helpId: "widgetMapGeofenceTokensHint";
+        };
+        readonly tripPlayback: {
+            readonly kind: "boolean";
+            readonly label: "Trip playback";
+            readonly labelId: "widgetMapTripPlayback";
+            readonly helpId: "widgetMapTripPlaybackHint";
         };
     }>;
     readonly 'linear-gauge': import("./builtin-descriptors").DocumentedSpecs<{
@@ -3929,6 +3948,19 @@ export declare const builtinWidgetDefinitions: readonly [
                 readonly weekAgo: "widgetCompareWeekAgo";
             };
         };
+        readonly pastDaysBand: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelPastDaysBand";
+            readonly helpId: "widgetHintPastDaysBand";
+        };
+        readonly pastDays: {
+            readonly kind: "number";
+            readonly integer: true;
+            readonly min: 2;
+            readonly max: 7;
+            readonly labelId: "widgetLabelPastDays";
+            readonly helpId: "widgetHintPastDays";
+        };
         readonly timeBrush: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelTimeBrush";
@@ -4835,6 +4867,12 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly label: "Geofence tokens";
             readonly labelId: "widgetMapGeofenceTokens";
             readonly helpId: "widgetMapGeofenceTokensHint";
+        };
+        readonly tripPlayback: {
+            readonly kind: "boolean";
+            readonly label: "Trip playback";
+            readonly labelId: "widgetMapTripPlayback";
+            readonly helpId: "widgetMapTripPlaybackHint";
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -6851,6 +6889,19 @@ export declare const builtinWidgetDefinitions: readonly [
                 readonly weekAgo: "widgetCompareWeekAgo";
             };
         };
+        readonly pastDaysBand: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelPastDaysBand";
+            readonly helpId: "widgetHintPastDaysBand";
+        };
+        readonly pastDays: {
+            readonly kind: "number";
+            readonly integer: true;
+            readonly min: 2;
+            readonly max: 7;
+            readonly labelId: "widgetLabelPastDays";
+            readonly helpId: "widgetHintPastDays";
+        };
         readonly timeBrush: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelTimeBrush";
@@ -7757,6 +7808,12 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly label: "Geofence tokens";
             readonly labelId: "widgetMapGeofenceTokens";
             readonly helpId: "widgetMapGeofenceTokensHint";
+        };
+        readonly tripPlayback: {
+            readonly kind: "boolean";
+            readonly label: "Trip playback";
+            readonly labelId: "widgetMapTripPlayback";
+            readonly helpId: "widgetMapTripPlaybackHint";
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -9772,6 +9829,19 @@ export declare const builtinWidgetDescriptors: {
                 readonly weekAgo: "widgetCompareWeekAgo";
             };
         };
+        readonly pastDaysBand: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelPastDaysBand";
+            readonly helpId: "widgetHintPastDaysBand";
+        };
+        readonly pastDays: {
+            readonly kind: "number";
+            readonly integer: true;
+            readonly min: 2;
+            readonly max: 7;
+            readonly labelId: "widgetLabelPastDays";
+            readonly helpId: "widgetHintPastDays";
+        };
         readonly timeBrush: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelTimeBrush";
@@ -10678,6 +10748,12 @@ export declare const builtinWidgetDescriptors: {
             readonly label: "Geofence tokens";
             readonly labelId: "widgetMapGeofenceTokens";
             readonly helpId: "widgetMapGeofenceTokensHint";
+        };
+        readonly tripPlayback: {
+            readonly kind: "boolean";
+            readonly label: "Trip playback";
+            readonly labelId: "widgetMapTripPlayback";
+            readonly helpId: "widgetMapTripPlaybackHint";
         };
     }>>;
     readonly 'linear-gauge': WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -13090,6 +13166,19 @@ export declare const builtinWidgetDescriptors: {
                 readonly weekAgo: "widgetCompareWeekAgo";
             };
         };
+        readonly pastDaysBand: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelPastDaysBand";
+            readonly helpId: "widgetHintPastDaysBand";
+        };
+        readonly pastDays: {
+            readonly kind: "number";
+            readonly integer: true;
+            readonly min: 2;
+            readonly max: 7;
+            readonly labelId: "widgetLabelPastDays";
+            readonly helpId: "widgetHintPastDays";
+        };
         readonly timeBrush: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelTimeBrush";
@@ -13996,6 +14085,12 @@ export declare const builtinWidgetDescriptors: {
             readonly label: "Geofence tokens";
             readonly labelId: "widgetMapGeofenceTokens";
             readonly helpId: "widgetMapGeofenceTokensHint";
+        };
+        readonly tripPlayback: {
+            readonly kind: "boolean";
+            readonly label: "Trip playback";
+            readonly labelId: "widgetMapTripPlayback";
+            readonly helpId: "widgetMapTripPlaybackHint";
         };
     }>>;
     readonly 'linear-gauge': WidgetDescriptor<"measurement", DocumentedSpecs<{
