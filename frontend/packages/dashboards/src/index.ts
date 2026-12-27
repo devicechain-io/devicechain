@@ -356,6 +356,7 @@ export {
 // history seeder the renderer backfills charts with — the runtime's coupling to the
 // platform's GraphQL, kept out of the presentational widget layer.
 export { createDeviceResolver } from './resolver';
+export { createChartNotes, type ChartNote, type ChartNotesPage, type ChartNotesQuery, type ChartNotesSource } from './chart-notes';
 export type { MeasurementBucket } from './queries';
 export { ANCHOR_PAGE_SIZE } from './resolver';
 export type {
