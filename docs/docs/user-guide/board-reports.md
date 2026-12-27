@@ -7,7 +7,7 @@ sidebar_position: 18.5
 
 A **board report** is a published dashboard sent by email on a schedule: every Monday morning, on the first of the month, every day at the end of a shift. This chapter shows how to set one up, how to stop one you no longer want, and how to find out why somebody did not get it. Board reports are a preview and may change in a minor release.
 
-The mail lists each measurement the dashboard shows, with its lowest, average and highest value over the period and the change against the period before. It contains no pictures of the charts, and it names the widgets it could not include.
+The mail lists each measurement the dashboard shows, with its lowest, average and highest value over the period and the change against the period before. It contains no pictures of the charts, and it names the widgets it could not include. A report covers at most 50 measurements; the widgets beyond that are among those named.
 
 ## Before you start {#before}
 
