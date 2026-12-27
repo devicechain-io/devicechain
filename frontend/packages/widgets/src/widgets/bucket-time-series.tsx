@@ -92,7 +92,7 @@ function DevicePeriods({ widget, hub, ds }: {
     band.used < 2 ? words.pastShort(pastDays) : words.pastRange(band.used, pastDays),
     ...(band.failed ? [words.pastFailed(band.failed)] : []),
   ];
-  const ignored = optBoolean(widget.options, 'markAlarms') || optBoolean(widget.options, 'markCommands') ||
+  const ignored = optBoolean(widget.options, 'markAlarms') || optBoolean(widget.options, 'markCommands') || optBoolean(widget.options, 'markNotes') ||
     optBoolean(widget.options, 'timeBrush') || optBoolean(widget.options, 'exactSeed');
   const value = (n: number) => `${formatValue(n, precision)}${unit ? ` ${unit}` : ''}`;
   const bucketValue = (n: number) => {
