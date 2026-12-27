@@ -1106,6 +1106,19 @@ extend type Query {
         """The id of a stored replay job."""
         id: ID!
     ): FailedEventReplay
+    """
+    Preview. Whether this instance accepts failed-event replays now. When false, replayFailedEvents
+    refuses dry runs and submissions. Requires tenant-wide device:write.
+    """
+    failedEventReplayAvailable: Boolean!
+    """
+    Preview. The tenant's most recent replay jobs, newest first. Empty when nothing was replayed.
+    Requires tenant-wide device:write.
+    """
+    failedEventReplays(
+        """How many jobs to return, 1 to 50."""
+        limit: Int! = 10
+    ): [FailedEventReplaySummary!]!
 }
 
 extend type Mutation {
@@ -1176,6 +1189,20 @@ type FailedEventReplay {
     counts: [FailedEventReplayCount!]!
     """The selected events and their outcomes."""
     items: [FailedEventReplayItem!]!
+}
+
+"""Preview. A replay job without its events. Read the events with failedEventReplay."""
+type FailedEventReplaySummary {
+    """The job id."""
+    id: ID!
+    """When the job was submitted, RFC 3339."""
+    createdAt: String!
+    """The subject of the access token that submitted the job."""
+    requestedBy: String!
+    """True once no selected event is still pending."""
+    complete: Boolean!
+    """How many selected events are in each outcome."""
+    counts: [FailedEventReplayCount!]!
 }
 
 """Preview. The number of events in one replay outcome."""
