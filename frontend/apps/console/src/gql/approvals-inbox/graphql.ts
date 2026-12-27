@@ -24,10 +24,55 @@ export type AutomationReviewOutcome =
   /** (Preview: may change in a minor release.) Passed. */
   | 'PASSED';
 
+/** Where an operation is in dispatching its lines. A paused or dispatched operation is a resting state, not a failure. */
+export type BulkChangeDispatch =
+  /** Stopped for good: lines not yet applied were cancelled. */
+  | 'ABORTED'
+  /** Every line has been applied or refused; evidence may still be outstanding. */
+  | 'DISPATCHED'
+  /** Reserved for a later release. */
+  | 'DRAFT'
+  /** No line is applied until it is resumed. */
+  | 'PAUSED'
+  /** The lines are being written. */
+  | 'PLANNING'
+  /** Planned and waiting for a person to start it. */
+  | 'READY'
+  /** Lines are being applied. */
+  | 'RUNNING';
+
+/** Criteria for listing operations. */
+export type BulkChangeSearchCriteria = {
+  /** Only operations in this dispatch state, one of the BulkChangeDispatch values. Any other value is refused. */
+  dispatch?: string | null | undefined;
+  /** Only operations in this evidence state, one of the BulkChangeEvidence values. Any other value is refused. */
+  evidence?: string | null | undefined;
+  /** Only operations of this kind. */
+  kind?: string | null | undefined;
+  /** 1-based page number. */
+  pageNumber: number;
+  /** Rows per page. */
+  pageSize: number;
+};
+
 export type AutomationApprovalsWaitingQueryVariables = Exact<{ [key: string]: never; }>;
 
 
 export type AutomationApprovalsWaitingQuery = { automationApprovalsWaiting: { limited: boolean, reviews: Array<{ token: string, profileToken: string, ruleToken: string | null, kind: AutomationReviewKind, outcome: AutomationReviewOutcome, createdBy: string, createdAt: string, approvals: number, requiredApprovals: number }>, policyChanges: Array<{ token: string, profileToken: string, proposedBy: string, proposedAt: string, effectiveAt: string | null }> } };
+
+export type BulkChangesWaitingQueryVariables = Exact<{
+  criteria: BulkChangeSearchCriteria;
+}>;
+
+
+export type BulkChangesWaitingQuery = { bulkChanges: { results: Array<{ token: string, name: string, kind: string, dispatch: BulkChangeDispatch, targetKind: string, targetCount: number, initiator: string, createdAt: string | null, expiresAt: string | null }>, pagination: { totalRecords: number | null } } };
+
+export type BulkChangeWaitingQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type BulkChangeWaitingQuery = { bulkChange: { token: string, name: string, kind: string, dispatch: BulkChangeDispatch, targetKind: string, targetCount: number, initiator: string, createdAt: string | null, expiresAt: string | null } | null };
 
 export class TypedDocumentString<TResult, TVariables>
   extends String
@@ -73,3 +118,38 @@ export const AutomationApprovalsWaitingDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<AutomationApprovalsWaitingQuery, AutomationApprovalsWaitingQueryVariables>;
+export const BulkChangesWaitingDocument = new TypedDocumentString(`
+    query BulkChangesWaiting($criteria: BulkChangeSearchCriteria!) {
+  bulkChanges(criteria: $criteria) {
+    results {
+      token
+      name
+      kind
+      dispatch
+      targetKind
+      targetCount
+      initiator
+      createdAt
+      expiresAt
+    }
+    pagination {
+      totalRecords
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<BulkChangesWaitingQuery, BulkChangesWaitingQueryVariables>;
+export const BulkChangeWaitingDocument = new TypedDocumentString(`
+    query BulkChangeWaiting($token: String!) {
+  bulkChange(token: $token) {
+    token
+    name
+    kind
+    dispatch
+    targetKind
+    targetCount
+    initiator
+    createdAt
+    expiresAt
+  }
+}
+    `) as unknown as TypedDocumentString<BulkChangeWaitingQuery, BulkChangeWaitingQueryVariables>;

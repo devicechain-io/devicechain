@@ -64,6 +64,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "getAutomationApprovalsWaiting",
 		Why:    "Only the approvals inbox sends it, each area on its own. An older pod's refusal reads there as that area not having answered, never as nothing waiting; the other areas are listed as usual and the next poll asks again.",
 	},
+	"frontend/apps/console/src/gql/automation/graphql.ts#IntentApprovalsWaiting": {
+		Probe:  "frontend/apps/console/src/lib/api/intent-approvals.ts",
+		Symbol: "getIntentApprovalsWaiting",
+		Why:    "Only the approvals inbox sends it, each area on its own. An older pod's refusal reads there as that area not having answered, never as nothing waiting; the other areas are listed as usual and the next poll asks again.",
+	},
 	"frontend/apps/console/src/gql/approval-standing/graphql.ts#ApprovalStanding": {
 		Probe:  "frontend/apps/console/src/lib/api/approval-standing.ts",
 		Symbol: "getApprovalStanding",

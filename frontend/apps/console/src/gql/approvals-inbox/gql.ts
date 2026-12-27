@@ -16,15 +16,27 @@ import * as types from './graphql';
  */
 type Documents = {
     "\n  query AutomationApprovalsWaiting {\n    automationApprovalsWaiting {\n      reviews { token profileToken ruleToken kind outcome createdBy createdAt approvals requiredApprovals }\n      policyChanges { token profileToken proposedBy proposedAt effectiveAt }\n      limited\n    }\n  }\n": typeof types.AutomationApprovalsWaitingDocument,
+    "\n  query BulkChangesWaiting($criteria: BulkChangeSearchCriteria!) {\n    bulkChanges(criteria: $criteria) {\n      results { token name kind dispatch targetKind targetCount initiator createdAt expiresAt }\n      pagination { totalRecords }\n    }\n  }\n": typeof types.BulkChangesWaitingDocument,
+    "\n  query BulkChangeWaiting($token: String!) {\n    bulkChange(token: $token) { token name kind dispatch targetKind targetCount initiator createdAt expiresAt }\n  }\n": typeof types.BulkChangeWaitingDocument,
 };
 const documents: Documents = {
     "\n  query AutomationApprovalsWaiting {\n    automationApprovalsWaiting {\n      reviews { token profileToken ruleToken kind outcome createdBy createdAt approvals requiredApprovals }\n      policyChanges { token profileToken proposedBy proposedAt effectiveAt }\n      limited\n    }\n  }\n": types.AutomationApprovalsWaitingDocument,
+    "\n  query BulkChangesWaiting($criteria: BulkChangeSearchCriteria!) {\n    bulkChanges(criteria: $criteria) {\n      results { token name kind dispatch targetKind targetCount initiator createdAt expiresAt }\n      pagination { totalRecords }\n    }\n  }\n": types.BulkChangesWaitingDocument,
+    "\n  query BulkChangeWaiting($token: String!) {\n    bulkChange(token: $token) { token name kind dispatch targetKind targetCount initiator createdAt expiresAt }\n  }\n": types.BulkChangeWaitingDocument,
 };
 
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
 export function graphql(source: "\n  query AutomationApprovalsWaiting {\n    automationApprovalsWaiting {\n      reviews { token profileToken ruleToken kind outcome createdBy createdAt approvals requiredApprovals }\n      policyChanges { token profileToken proposedBy proposedAt effectiveAt }\n      limited\n    }\n  }\n"): typeof import('./graphql').AutomationApprovalsWaitingDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query BulkChangesWaiting($criteria: BulkChangeSearchCriteria!) {\n    bulkChanges(criteria: $criteria) {\n      results { token name kind dispatch targetKind targetCount initiator createdAt expiresAt }\n      pagination { totalRecords }\n    }\n  }\n"): typeof import('./graphql').BulkChangesWaitingDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query BulkChangeWaiting($token: String!) {\n    bulkChange(token: $token) { token name kind dispatch targetKind targetCount initiator createdAt expiresAt }\n  }\n"): typeof import('./graphql').BulkChangeWaitingDocument;
 
 
 export function graphql(source: string) {
