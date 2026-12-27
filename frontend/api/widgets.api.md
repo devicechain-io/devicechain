@@ -146,6 +146,79 @@ export declare const fleetHeatmapWidget: import("@devicechain/widget-sdk").Widge
 }>;
 ```
 
+## `./distribution:flowDiagramWidget`
+
+```ts
+export declare const flowDiagramWidget: import("@devicechain/widget-sdk").WidgetDefinition<"none", {
+    readonly title: {
+        readonly kind: 'string';
+        readonly labelId: 'widgetLabelTitle';
+        readonly doc: 'Optional title shown above the chart.';
+    };
+    readonly entries: {
+        readonly kind: "list";
+        readonly control: "stacked-list";
+        readonly ordered: true;
+        readonly maxItems: 24;
+        readonly labelId: "widgetLabelFlowEntries";
+        readonly helpId: "widgetHintFlowEntries";
+        readonly doc: "The meters of the diagram, at most 24 in 4 levels. An entry with no parent is a source; every other entry is part of the entry whose name it gives. All entries must measure in, or add up to, the same unit. Each entry costs one history read.";
+        readonly item: {
+            readonly name: {
+                readonly kind: "string";
+                readonly labelId: "widgetFlowName";
+                readonly doc: "What the entry is called. Each name is used once.";
+            };
+            readonly deviceToken: {
+                readonly kind: "string";
+                readonly labelId: "widgetHotspotDeviceToken";
+                readonly doc: "The device that measures this entry.";
+            };
+            readonly measurement: {
+                readonly kind: "string";
+                readonly labelId: "widgetLabelMeasurement";
+                readonly doc: "The numeric measurement of that device.";
+            };
+            readonly parent: {
+                readonly kind: "string";
+                readonly labelId: "widgetFlowParent";
+                readonly doc: "The name of the entry this one is part of. Empty for a source.";
+            };
+            readonly reads: {
+                readonly kind: "enum";
+                readonly values: readonly [
+                    "amount",
+                    "rate",
+                    "total"
+                ];
+                readonly required: true;
+                readonly labelId: "widgetFlowReads";
+                readonly valueLabelIds: {
+                    readonly amount: "widgetFlowReadsAmount";
+                    readonly rate: "widgetFlowReadsRate";
+                    readonly total: "widgetFlowReadsTotal";
+                };
+                readonly doc: "How the readings give an amount: added up (amount), an average rate per hour times the hours it holds (rate), or the last value minus the first (total).";
+            };
+        };
+    };
+    readonly unit: {
+        readonly kind: "string";
+        readonly labelId: "widgetLabelUnit";
+        readonly doc: "Unit of every amount. For a rate per hour this is the unit without the hour: L for L/h, kWh for kW.";
+    };
+    readonly precision: {
+        readonly kind: "number";
+        readonly integer: true;
+        readonly min: 0;
+        readonly max: 100;
+        readonly labelId: "widgetLabelPrecision";
+        readonly helpId: "widgetHintPrecision";
+        readonly doc: "Decimal places of a value.";
+    };
+}>;
+```
+
 ## `./distribution:histogramWidget`
 
 ```ts
@@ -410,6 +483,7 @@ export interface DashboardRendererProps {
     timeRange?: TimeRangeState;
     setAbsoluteTimeRange?: TimeRangeControls['setAbsolute'];
     readEventPage?: EventPageReader;
+    chartNotes?: ChartNotesSource;
     broadcastMotion?: boolean;
     stateNavigation?: StateNavigation;
 }
@@ -823,6 +897,11 @@ export declare const WIDGET_OPTIONS: {
             readonly labelId: 'widgetLabelMarkCommands';
             readonly helpId: 'widgetHintMarkCommands';
         };
+        readonly markNotes: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelMarkNotes';
+            readonly helpId: 'widgetHintMarkNotes';
+        };
         readonly min: {
             readonly kind: 'number';
             readonly labelId: 'widgetLabelMin';
@@ -901,6 +980,7 @@ export declare const WIDGET_OPTIONS: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -908,6 +988,7 @@ export declare const WIDGET_OPTIONS: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -933,6 +1014,7 @@ export declare const WIDGET_OPTIONS: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -940,6 +1022,7 @@ export declare const WIDGET_OPTIONS: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -947,6 +1030,7 @@ export declare const WIDGET_OPTIONS: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -3811,6 +3895,11 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly labelId: 'widgetLabelMarkCommands';
             readonly helpId: 'widgetHintMarkCommands';
         };
+        readonly markNotes: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelMarkNotes';
+            readonly helpId: 'widgetHintMarkNotes';
+        };
         readonly min: {
             readonly kind: 'number';
             readonly labelId: 'widgetLabelMin';
@@ -3889,6 +3978,7 @@ export declare const builtinWidgetDefinitions: readonly [
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -3896,6 +3986,7 @@ export declare const builtinWidgetDefinitions: readonly [
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -3921,6 +4012,7 @@ export declare const builtinWidgetDefinitions: readonly [
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -3928,6 +4020,7 @@ export declare const builtinWidgetDefinitions: readonly [
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -3935,6 +4028,7 @@ export declare const builtinWidgetDefinitions: readonly [
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -6752,6 +6846,11 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly labelId: 'widgetLabelMarkCommands';
             readonly helpId: 'widgetHintMarkCommands';
         };
+        readonly markNotes: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelMarkNotes';
+            readonly helpId: 'widgetHintMarkNotes';
+        };
         readonly min: {
             readonly kind: 'number';
             readonly labelId: 'widgetLabelMin';
@@ -6830,6 +6929,7 @@ export declare const builtinWidgetDefinitions: readonly [
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -6837,6 +6937,7 @@ export declare const builtinWidgetDefinitions: readonly [
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -6862,6 +6963,7 @@ export declare const builtinWidgetDefinitions: readonly [
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -6869,6 +6971,7 @@ export declare const builtinWidgetDefinitions: readonly [
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -6876,6 +6979,7 @@ export declare const builtinWidgetDefinitions: readonly [
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -9692,6 +9796,11 @@ export declare const builtinWidgetDescriptors: {
             readonly labelId: 'widgetLabelMarkCommands';
             readonly helpId: 'widgetHintMarkCommands';
         };
+        readonly markNotes: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelMarkNotes';
+            readonly helpId: 'widgetHintMarkNotes';
+        };
         readonly min: {
             readonly kind: 'number';
             readonly labelId: 'widgetLabelMin';
@@ -9770,6 +9879,7 @@ export declare const builtinWidgetDescriptors: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -9777,6 +9887,7 @@ export declare const builtinWidgetDescriptors: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -9802,6 +9913,7 @@ export declare const builtinWidgetDescriptors: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -9809,6 +9921,7 @@ export declare const builtinWidgetDescriptors: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -9816,6 +9929,7 @@ export declare const builtinWidgetDescriptors: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -13029,6 +13143,11 @@ export declare const builtinWidgetDescriptors: {
             readonly labelId: 'widgetLabelMarkCommands';
             readonly helpId: 'widgetHintMarkCommands';
         };
+        readonly markNotes: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelMarkNotes';
+            readonly helpId: 'widgetHintMarkNotes';
+        };
         readonly min: {
             readonly kind: 'number';
             readonly labelId: 'widgetLabelMin';
@@ -13107,6 +13226,7 @@ export declare const builtinWidgetDescriptors: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -13114,6 +13234,7 @@ export declare const builtinWidgetDescriptors: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -13139,6 +13260,7 @@ export declare const builtinWidgetDescriptors: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -13146,6 +13268,7 @@ export declare const builtinWidgetDescriptors: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];
@@ -13153,6 +13276,7 @@ export declare const builtinWidgetDescriptors: {
                     "markAlarms",
                     "markAlarmsScope",
                     "markCommands",
+                    "markNotes",
                     "timeBrush",
                     "exactSeed"
                 ];

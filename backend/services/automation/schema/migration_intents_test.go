@@ -97,8 +97,8 @@ func TestTheChainAppendsTheIntentsSchemaOnce(t *testing.T) {
 	require.NoError(t, rdb.CheckMigrationIDs(Migrations))
 	require.GreaterOrEqual(t, len(Migrations), 3)
 	require.Equal(t, []string{BaselineID, IntentsSchemaID, IntentReconcileSchemaID}, []string{Migrations[0].ID, Migrations[1].ID, Migrations[2].ID})
-	require.Equal(t, []string{ConfigurationCountsSchemaID, IntentPromotionSchemaID},
-		[]string{Migrations[len(Migrations)-2].ID, Migrations[len(Migrations)-1].ID})
+	require.Equal(t, []string{ConfigurationCountsSchemaID, IntentPromotionSchemaID, AgentProposalsSchemaID},
+		[]string{Migrations[len(Migrations)-3].ID, Migrations[len(Migrations)-2].ID, Migrations[len(Migrations)-1].ID})
 }
 
 func TestTheManifestValidatesForTheArea(t *testing.T) {
@@ -106,7 +106,7 @@ func TestTheManifestValidatesForTheArea(t *testing.T) {
 	require.NoError(t, rdb.ValidateManifest(Area, RuntimeGrants))
 	tables := []string{rdb.MigrationTableName(Area), "audit_events", rdb.FenceTable, "intents", "intent_versions",
 		"intent_events", "intent_runtime", "intent_plans", "intent_evaluation_events", "intent_prune_queue", "intent_configuration_counts",
-		"intent_actuation_policies", "intent_promotions", "intent_authorship"}
+		"intent_actuation_policies", "intent_promotions", "intent_authorship", "agent_proposals"}
 	ungranted, unknown := ManifestCoverage(tables, RuntimeGrants)
 	require.Empty(t, ungranted)
 	require.Empty(t, unknown)

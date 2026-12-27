@@ -580,6 +580,9 @@ var sweepExemptions = map[string]string{
 		"dashboard-management pods, off by default), so on a drill instance it answers with an error by design, not a " +
 		"row; the drill seeds no link for the same reason (see unprobedCreates), and the door is covered by the " +
 		"dashboard-management model and graphql tests",
+	"dashboard-management.dashboardNotes": "its criteria names the dashboard as a required input FIELD, and the " +
+		"planner supplies tokens to top-level arguments only; the dashboard-note entity reads its row back " +
+		"through the SAME door",
 	"device-management.planBulkChange": "it computes what a bulk change WOULD do from a request the caller " +
 		"supplies and writes nothing, so it holds no stored row to read back; the devices and the published " +
 		"configuration declaration it reads are read back through their own entities, and the change the " +
@@ -703,6 +706,9 @@ var sweepExemptions = map[string]string{
 		"whose published pointer was never set; every dashboard seeded by a release that predates " +
 		"the pointer is exactly that, so the refusal is the platform working. dashboardVersion " +
 		"reaches the same stored snapshots",
+	"notification-management.boardReport": "takes a report's token, and the seeded tenant has none: " +
+		"board reports are off unless the deployment lists the tenant in DC_BOARD_REPORT_TENANTS. " +
+		"boardReports reaches the same rows and is swept",
 	"device-management.geoFenceSetManifest": "takes a fence-set VERSION, for the reason " +
 		"geoFenceSetSnapshot is exempt; currentGeoFenceSetManifest covers the same path",
 

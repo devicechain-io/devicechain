@@ -66,6 +66,8 @@ var RuntimeGrants = []rdb.Grant{
 		Columns: map[rdb.Priv][]string{rdb.PrivUpdate: {"draft_authors"}}},
 	{Table: "intent_promotions", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert},
 		Columns: map[rdb.Priv][]string{rdb.PrivUpdate: {"reviews", "revoked_at", "revoked_by"}}},
+	// The ledger of what AI agents asked for. A proposal ends in a terminal state and is not deleted.
+	{Table: "agent_proposals", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivUpdate}, Sequences: true},
 }
 
 // ManifestCoverage compares the area schema's tables with the manifest in both directions: the

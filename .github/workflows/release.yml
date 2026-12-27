@@ -193,6 +193,11 @@ jobs:
       - name: Release highlights match the tag
         run: hack/check-release-highlights.sh "${GITHUB_REF_NAME}"
 
+      # The same script the cli job builds the release body with, so a page that is missing,
+      # unfinished or still the last release's fails here and not after the images are pushed.
+      - name: The release page is written for this tag
+        run: hack/build-release-notes.sh "${GITHUB_REF_NAME}"
+
       # The frontend's operations were validated (in CI's backend/core go leg) against a
       # checked-in copy of the previous release's served schemas: what a rolling upgrade to
       # this release still runs. Refuse a release whose copy is not of ITS baseline, which
@@ -1390,7 +1395,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # goreleaser needs full history (tags + commits) for changelog/version.
+          # goreleaser needs full history (tags + commits) for the version; the release body counts commits.
           fetch-depth: 0
 
       - &cli-go
@@ -1408,51 +1413,6 @@ jobs:
         name: go mod download
         if: env.BUILD_CLI == 'true'
         run: hack/go-mod-download.sh backend/cli
-
-      # goreleaser derives the changelog range by walking back from the tag's
-      # PARENT to the nearest tag, and that rule silently truncates the notes
-      # whenever a release candidate had to be re-cut.
-      #
-      # 🔴 IT ALREADY DID. v0.12.1 published a changelog of ONE commit — the fix
-      # that made the release possible — omitting the two fixes the release
-      # existed for. v0.12.1-rc.1 failed and was re-cut as rc.2 after one more
-      # commit, which left rc.1 sitting on the stable tag's parent, so that is
-      # what goreleaser measured from. v0.12.0's notes were complete only by
-      # luck: its single rc sat on the SAME commit as the stable tag, so the
-      # walk skipped past it to the previous cycle.
-      #
-      # A reader wants "what changed since the last release I could have been
-      # running", which is the previous STABLE tag, and never depends on how
-      # many candidates it took to get here. Computed explicitly below and
-      # passed to goreleaser as GORELEASER_PREVIOUS_TAG; its `changelog.use:
-      # github` compares that tag with this one.
-      #
-      # 🔴 THE BASE IS THE HIGHEST STABLE TAG SEMVER-LOWER THAN THIS ONE, REACHABLE
-      # OR NOT. It used to be the newest stable tag `--merged` into this tag, and
-      # that skips every minor tagged on its release branch, which main never
-      # contains: v1.5.0's changelog started at v1.3.0 (v1.4.0 is on release-1.4),
-      # and v1.7.0's would have started at v1.5.0 (v1.6.0 is on release-1.6). The
-      # compare runs from the two tags' merge base, the previous freeze, so an
-      # unreachable base still gives exactly "main since the previous freeze".
-      # The rule, its first-release case and its refusals are in
-      # hack/changelog-base.sh, whose --self-test runs in CI on every PR.
-      - &cli-base
-        name: Changelog spans from the previous STABLE release
-        if: env.BUILD_CLI == 'true'
-        run: |
-          # A failure here fails the release: a changelog measured from a guessed base
-          # is published under the tag. Only the very first release (no stable tag at
-          # all) prints nothing and leaves goreleaser its own range.
-          if ! prev="$(hack/changelog-base.sh "${GITHUB_REF_NAME}")"; then
-            echo "::error::No changelog base for ${GITHUB_REF_NAME}; see hack/changelog-base.sh."
-            exit 1
-          fi
-          if [ -n "$prev" ]; then
-            echo "GORELEASER_PREVIOUS_TAG=$prev" >> "$GITHUB_ENV"
-            echo "Changelog: $prev..${GITHUB_REF_NAME} ($(git rev-list --count "$prev..${GITHUB_REF_NAME}") commits)"
-          else
-            echo "No earlier stable tag; leaving goreleaser to pick its own range."
-          fi
 
       # The broker image's digest, as the images job pushed it, for goreleaser to stamp into
       # dcctl (bootstrap.DefaultBrokerImageDigest): a dcctl that pins the broker by digest does
@@ -1562,16 +1522,12 @@ jobs:
           "$RUNNER_TEMP/releasemanifest" check-bridge "$APPROVED_BRIDGE"
           printf 'DC_APPROVED_BRIDGE_RELEASE=%s\n' "$APPROVED_BRIDGE" >> "$GITHUB_ENV"
 
-      # THE RELEASE BODY IS THIS HEADER PLUS GORELEASER'S CHANGELOG. goreleaser
-      # generates the changelog from commit subjects, which answers "what changed"
-      # and is no use at all for "should I upgrade" -- a reader gets
-      # `fix(events): give payload rows and anchors identities of their own` and has
-      # to reverse-engineer the release from it. The header carries the part a
-      # machine cannot derive: the hand-written highlights, from the SAME file the
-      # website manifest reads, so the two cannot drift.
+      # THE RELEASE BODY IS EXACTLY THIS FILE: the hand-written .github/release-page.md with
+      # its links filled in, and one generated line that links to the commits.
       #
-      # --release-header, NOT --release-notes: the latter REPLACES the body and would
-      # silently drop the changelog. Both flags exist and one of them is wrong.
+      # --release-notes, NOT --release-header: the latter puts its file above a generated list
+      # of every commit. `changelog.disable` is no way out of that list: it skips the step that
+      # loads either file, and the body would be empty.
       # 🔴 WRITE THIS OUTSIDE THE WORKSPACE. $GITHUB_WORKSPACE *is* the checkout, so a
       # file written there is an untracked file in the repo -- and goreleaser's `validate`
       # refuses to release from a dirty tree ("git is in a dirty state"). That is not a
@@ -1582,13 +1538,13 @@ jobs:
       # image had been pushed, which is the cost of learning it there. It got past local
       # testing because the dry run passed `--skip=publish,validate`, so the one check
       # that would have failed was the one that was skipped.
-      - &release-header
-        name: Build the release-notes header from the highlights
+      - &release-notes
+        name: Build the release body
         if: env.BUILD_CLI == 'true'
         run: |
-          hack/build-release-notes-header.sh "${GITHUB_REF_NAME}" \
-            > "${RUNNER_TEMP}/release-header.md"
-          cat "${RUNNER_TEMP}/release-header.md"
+          hack/build-release-notes.sh "${GITHUB_REF_NAME}" \
+            > "${RUNNER_TEMP}/release-notes.md"
+          cat "${RUNNER_TEMP}/release-notes.md"
           # The tree must be clean here, or goreleaser will refuse below. Fail with a
           # sentence that names the cause rather than letting it surface as "dirty state".
           if [ -n "$(git status --porcelain)" ]; then
@@ -1601,7 +1557,7 @@ jobs:
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         with:
           version: "~> v2"
-          args: release --clean --skip=publish --release-header=${{ runner.temp }}/release-header.md
+          args: release --clean --skip=publish --release-notes=${{ runner.temp }}/release-notes.md
           workdir: backend/cli
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1674,7 +1630,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # goreleaser needs full history (tags + commits) for changelog/version.
+          # goreleaser needs full history (tags + commits) for the version; the release body counts commits.
           fetch-depth: 0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -2102,7 +2058,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # goreleaser needs full history (tags + commits) for changelog/version.
+          # goreleaser needs full history (tags + commits) for the version; the release body counts commits.
           fetch-depth: 0
       - uses: ./.github/actions/stamped-publication
         if: needs.guard.outputs.candidate == 'true' || github.ref_name == 'v2.0.0'
@@ -2125,7 +2081,6 @@ jobs:
       # Ordinary releases keep their source build and pre-publication check.
       - *cli-go
       - *cli-modules
-      - *cli-base
       - *broker-ref
       - *broker-pin
       - *automation-ref
@@ -2133,7 +2088,7 @@ jobs:
       - *release-refs
       - *release-stamp
       - *bridge-stamp
-      - *release-header
+      - *release-notes
 
       # Build ONE target first, with the same ldflags the release will use, so the
       # verification below can gate publication. Verifying after `release` would
@@ -2173,7 +2128,7 @@ jobs:
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         with:
           version: "~> v2"
-          args: release --clean --release-header=${{ runner.temp }}/release-header.md
+          args: release --clean --release-notes=${{ runner.temp }}/release-notes.md
           # The dcctl module is the goreleaser project root; its config and
           # main.go live under backend/cli.
           workdir: backend/cli
