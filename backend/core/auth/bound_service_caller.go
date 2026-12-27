@@ -37,8 +37,9 @@ const BoardReportCaller = "board-report"
 // are still to be built. Until then nothing can mint as it, which is the point of listing it: the
 // shared secret must never be the way.
 //
-// The board-report caller is the same kind of exception. Notification-management will host it, and
-// its credential mount, in that area and in user-management, is still to be built.
+// The OTA peer and the board-report caller belong to an instance too: device-management and
+// notification-management host them. The instance chart mounts each one's credential into its host
+// and user-management alone, once dcctl has written and stamped it.
 //
 // svcclient permits tenant queries for the OTA peer. Other bound callers use explicit tokens.
 var boundServiceCallers = map[string]struct{}{

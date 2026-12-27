@@ -86,7 +86,7 @@ describe('the decorated chart through a real ECharts', () => {
   });
 
   it('draws a note as a dashed line, and its time range as a faint neutral band', () => {
-    const note = { id: 'n', text: 'heat wave {b}', startsAt: at(5), endsAt: at(15), deviceToken: null, author: null };
+    const note = { id: 'n', text: 'heat wave {b}', startsAt: at(5), endsAt: at(15), deviceToken: null, author: null, canEdit: false, canDelete: false };
     const size = { width: 600, height: 240 };
     const svg = draw(planMarkers(noteEvents([note], range, words, String), range, theme).decorate(base, size));
     expect(svg).toMatch(/stroke="#fff"[^>]*stroke-dasharray|stroke-dasharray[^>]*stroke="#fff"/);
