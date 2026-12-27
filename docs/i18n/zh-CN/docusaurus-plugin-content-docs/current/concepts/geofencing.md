@@ -227,6 +227,28 @@ geo.inFence("yard") && m["temp"] > 80    ← refused
 
 检测规则的编写和评估见[事件处理](./event-processing.md)。位置数据本身见[连接设备](../guides/connecting-a-device.md)。
 
+## 读取设备的路径（预览） {#device-path}
+
+event-management 上的 `devicePath` 返回一台设备在一段时间内的位置，从最早的开始。如果提供局部坐标系，每个位置还会以该坐标系的米数返回：
+
+```graphql
+query Path {
+  devicePath(
+    deviceToken: "drone-1"
+    startTime: "2027-05-01T14:00:00Z"
+    endTime: "2027-05-01T14:05:00Z"
+    frame: { latitude: 35.25, longitude: -115.75, elevationMeters: 800, yawDegrees: 0 }
+    pageSize: 1000
+  ) {
+    points { location { occurredTime } x y z }
+    hasMore
+    endCursor
+  }
+}
+```
+
+坐标系的数值可从局部坐标系或其某个修订版本中复制。设备未报告海拔高度时，`z` 为 null。要读取下一页，请将 `endCursor` 作为 `after` 传入。该查询需要 `location:read`。
+
 ## 权限 {#permissions}
 
 读取围栏和历史需要 `device:read`，删除需要 `device:write`，与设备注册表其余内容相同。

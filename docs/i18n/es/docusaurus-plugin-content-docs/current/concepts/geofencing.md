@@ -227,6 +227,28 @@ El motor también vuelve a leer el conjunto de geocercas actual de cada inquilin
 
 Para saber cómo se autoran y evalúan las reglas de detección, consulta [procesamiento de eventos](./event-processing.md). Para los datos de ubicación en sí, consulta [conectar un dispositivo](../guides/connecting-a-device.md).
 
+## Leer la trayectoria de un dispositivo (vista previa) {#device-path}
+
+`devicePath`, en event-management, devuelve dónde estuvo un dispositivo durante un intervalo, empezando por lo más antiguo. Si le das un marco local, cada posición se devuelve también en metros de ese marco:
+
+```graphql
+query Path {
+  devicePath(
+    deviceToken: "drone-1"
+    startTime: "2027-05-01T14:00:00Z"
+    endTime: "2027-05-01T14:05:00Z"
+    frame: { latitude: 35.25, longitude: -115.75, elevationMeters: 800, yawDegrees: 0 }
+    pageSize: 1000
+  ) {
+    points { location { occurredTime } x y z }
+    hasMore
+    endCursor
+  }
+}
+```
+
+Copia los números del marco local o de una de sus revisiones. `z` es null cuando el dispositivo no informó su elevación. Para leer la página siguiente, pasa `endCursor` como `after`. La consulta requiere `location:read`.
+
 ## Permisos {#permissions}
 
 Leer las geocercas y su historial requiere `device:read`, y eliminar una requiere `device:write` — las mismas autoridades que gobiernan el resto del registro de dispositivos.

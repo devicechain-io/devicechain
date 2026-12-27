@@ -227,6 +227,28 @@ The engine also re-reads each tenant's current fence set from stored history eve
 
 For how detection rules are authored and evaluated, see [event processing](./event-processing.md). For the location data itself, see [connecting a device](../guides/connecting-a-device.md).
 
+## Reading a device's path (Preview) {#device-path}
+
+`devicePath` on event-management returns where one device was over a span of time, oldest first. Give it a local frame and each position is also returned in metres of that frame:
+
+```graphql
+query Path {
+  devicePath(
+    deviceToken: "drone-1"
+    startTime: "2027-05-01T14:00:00Z"
+    endTime: "2027-05-01T14:05:00Z"
+    frame: { latitude: 35.25, longitude: -115.75, elevationMeters: 800, yawDegrees: 0 }
+    pageSize: 1000
+  ) {
+    points { location { occurredTime } x y z }
+    hasMore
+    endCursor
+  }
+}
+```
+
+Copy the frame's numbers from the local frame or one of its revisions. `z` is null when the device reported no elevation. To read the next page, pass `endCursor` as `after`. The query requires `location:read`.
+
 ## Permissions {#permissions}
 
 Reading geofences and their history requires `device:read`, and deleting one requires `device:write` — the same authorities that govern the rest of the device registry.
