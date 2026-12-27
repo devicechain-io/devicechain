@@ -75,3 +75,33 @@ func TestNumbers(t *testing.T) {
 		require.Equal(t, want, number(in.v, in.decimals))
 	}
 }
+
+func TestComposeAttachesThePDFOrSaysWhyNot(t *testing.T) {
+	letter := Letter{Report: "Plant week", Owner: "ana@x.io"}
+	got, err := Compose(aReport(t), letter)
+	require.NoError(t, err)
+	require.Equal(t, "board-report-2027-06-07.pdf", got.PDFName)
+	require.Equal(t, "%PDF-", string(got.PDF[:5]))
+	require.NotContains(t, got.Text+got.HTML, "No PDF")
+
+	foreign := aReport(t)
+	foreign.Rows[0].Device = "水泵"
+	got, err = Compose(foreign, letter)
+	require.NoError(t, err)
+	require.Empty(t, got.PDF)
+	for _, form := range []string{got.Text, got.HTML} {
+		require.Contains(t, form, "水泵")
+		require.Contains(t, form, "characters its font cannot draw")
+	}
+
+	got, err = Compose(&Content{Title: "Plant", Window: aWindow(t)}, letter)
+	require.NoError(t, err)
+	require.Empty(t, got.PDF, "there is nothing to draw")
+	require.NotContains(t, got.Text, "No PDF")
+}
+
+// The drawing runs in the service that delivers alarms.
+func TestAPanicWhileDrawingIsAnError(t *testing.T) {
+	_, err := PDF(nil, Letter{})
+	require.ErrorContains(t, err, "panic")
+}
