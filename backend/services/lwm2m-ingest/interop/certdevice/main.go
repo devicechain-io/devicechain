@@ -18,6 +18,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	coapdtls "github.com/plgd-dev/go-coap/v3/dtls"
 	"github.com/plgd-dev/go-coap/v3/message"
 	"github.com/plgd-dev/go-coap/v3/message/codes"
+	"github.com/plgd-dev/go-coap/v3/options"
 	udpclient "github.com/plgd-dev/go-coap/v3/udp/client"
 )
 
@@ -55,13 +57,26 @@ func run(addr, name, ca, cert, key, updateWhen string) error {
 	if err != nil {
 		return err
 	}
-	conn, err := coapdtls.Dial(addr, &piondtls.Config{
+	raddr, err := net.ResolveUDPAddr("udp", addr)
+	if err != nil {
+		return err
+	}
+	session, err := piondtls.Dial("udp", raddr, &piondtls.Config{
 		Certificates: []tls.Certificate{device}, RootCAs: roots, ServerName: name,
 		CipherSuites: []piondtls.CipherSuiteID{piondtls.TLS_ECDHE_ECDSA_WITH_AES_128_CCM_8},
 	})
 	if err != nil {
 		return err
 	}
+	// The handshake is made here and not by the first request, whose error does not say why the
+	// server refused. The rig tells a refusal from a server that is not there by this error.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := session.HandshakeContext(ctx); err != nil {
+		_ = session.Close()
+		return err
+	}
+	conn := coapdtls.Client(session, options.WithCloseSocket())
 	defer func() { _ = conn.Close() }()
 
 	location, err := post(conn, "register", "/rd")
