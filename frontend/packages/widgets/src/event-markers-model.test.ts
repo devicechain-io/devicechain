@@ -241,7 +241,7 @@ describe('commands', () => {
 
 describe('notes', () => {
   const note = (over: Partial<ChartNote> = {}): ChartNote => ({
-    id: 'n1', text: 'pump replaced', startsAt: at(10), endsAt: null, deviceToken: null, author: null, ...over,
+    id: 'n1', text: 'pump replaced', startsAt: at(10), endsAt: null, deviceToken: null, author: null, canEdit: false, canDelete: false, ...over,
   });
   const drawn = (...rows: ChartNote[]) => helper(decorated(noteEvents(rows, range, words, fmt)));
 

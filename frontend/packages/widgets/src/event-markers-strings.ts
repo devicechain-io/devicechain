@@ -23,6 +23,9 @@ export interface EventMarkerStrings {
   note: string;
   // Who wrote a note.
   by: (author: string) => string;
+  addNote: string;
+  edit: string;
+  remove: string;
   // Said of the notes when the server is from before notes.
   notesUnserved: string;
   severity: Record<string, string>;
@@ -49,6 +52,9 @@ export const EVENT_MARKER_STRINGS: Record<'en' | 'es' | 'zh-CN', EventMarkerStri
     command: 'Command',
     note: 'Note',
     by: (a) => `by ${a}`,
+    addNote: 'Add note',
+    edit: 'Edit',
+    remove: 'Delete',
     notesUnserved: 'Notes are not available until the server is updated',
     severity: { CRITICAL: 'Critical', MAJOR: 'Major', MINOR: 'Minor', WARNING: 'Warning', INDETERMINATE: 'Indeterminate' },
     raised: (t) => `raised ${t}`,
@@ -79,6 +85,9 @@ export const EVENT_MARKER_STRINGS: Record<'en' | 'es' | 'zh-CN', EventMarkerStri
     command: 'Comando',
     note: 'Nota',
     by: (a) => `por ${a}`,
+    addNote: 'Añadir nota',
+    edit: 'Editar',
+    remove: 'Eliminar',
     notesUnserved: 'Las notas no están disponibles hasta que se actualice el servidor',
     severity: { CRITICAL: 'Crítica', MAJOR: 'Mayor', MINOR: 'Menor', WARNING: 'Advertencia', INDETERMINATE: 'Indeterminada' },
     raised: (t) => `activada ${t}`,
@@ -103,7 +112,7 @@ export const EVENT_MARKER_STRINGS: Record<'en' | 'es' | 'zh-CN', EventMarkerStri
   'zh-CN': {
     events: (n) => `此范围内的事件（${n}）`, otherAlarms: (n) => `此设备的其他告警（${n}）`,
     noMeasurement: '测量项未知', aboutMeasurement: (m) => `关于 ${m}`, alarm: '告警', command: '命令',
-    note: '备注', by: (a) => `作者：${a}`, notesUnserved: '服务器更新后才能显示备注',
+    note: '备注', by: (a) => `作者：${a}`, addNote: '添加备注', edit: '编辑', remove: '删除', notesUnserved: '服务器更新后才能显示备注',
     severity: { CRITICAL: '危急', MAJOR: '严重', MINOR: '次要', WARNING: '警告', INDETERMINATE: '未确定' },
     raised: (t) => `触发于 ${t}`, cleared: (t) => `清除于 ${t}`, stillActive: '仍处于活动状态', sent: (t) => `发送于 ${t}`,
     outcome: { SUCCESSFUL: '成功', FAILED: '失败', TIMEOUT: '超时', EXPIRED: '已过期', CANCELLED: '已取消', QUEUED: '已排队', SENT: '已发送，等待回复', HELD: '已暂缓', PARKED: '已搁置' },
