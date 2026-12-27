@@ -59,6 +59,11 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/approvals-inbox/graphql.ts#AutomationApprovalsWaiting": {
+		Probe:  "frontend/apps/console/src/lib/api/approvals-inbox.ts",
+		Symbol: "getAutomationApprovalsWaiting",
+		Why:    "Only the approvals inbox sends it, each area on its own. An older pod's refusal reads there as that area not having answered, never as nothing waiting; the other areas are listed as usual and the next poll asks again.",
+	},
 	"frontend/apps/console/src/gql/approval-standing/graphql.ts#ApprovalStanding": {
 		Probe:  "frontend/apps/console/src/lib/api/approval-standing.ts",
 		Symbol: "getApprovalStanding",

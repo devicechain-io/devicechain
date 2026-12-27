@@ -21,5 +21,6 @@ export function eligibleSources(claims: DecodedClaims | null, absent: AreaAbsent
   if (can('alarm:read', 'alarm:write') || can('device:read', 'device:write', 'fleet:operate')) out.push('alarms');
   if (can('command:read', 'command:write') && !absent('command-delivery')) out.push('commands');
   if (can('intent:read', 'intent:write', 'device:read') && !absent('automation')) out.push('intentProposals');
+  if (can('device:read', 'device:write')) out.push('changeReviews');
   return out;
 }

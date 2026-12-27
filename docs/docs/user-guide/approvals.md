@@ -21,6 +21,8 @@ An item appears only when you may decide it now. Something you proposed that ano
 | **Agent's bulk change** | An agent asks to start a bulk change on a list of devices. | `device:read`, `device:write`, `fleet:operate` and approver standing in the agent policy |
 | **Device command** | An agent asks to send a command. | `command:read`, `command:write` and approver standing in the agent policy |
 | **Agent's intent** | An agent asks to publish a new [intent](../guides/intents.md), which then only observes. | `intent:read`, `intent:write`, `device:read` and approver standing in the agent policy |
+| **Automation change** | A [change review](../concepts/automation-change-review.md) of a profile's rules needs a person's approval. | `device:read`, `device:write` and `event:read` |
+| **Publish protection change** | Someone proposed to loosen a profile's protection. | `device:read` and `device:write` |
 
 All of them need a membership for the whole tenant. Sessions of agents see nothing here. Parts of the platform that are not installed are left out.
 
