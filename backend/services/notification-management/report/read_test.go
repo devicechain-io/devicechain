@@ -126,7 +126,7 @@ func aWindow(t *testing.T) Window {
 func TestReadSummarisesTheBoardsSeries(t *testing.T) {
 	p := newPeers(t)
 	p.serve(t, "42", plantBoard)
-	p.series["pump-1/temp"] = `{"data":{"current":[{"min":2,"max":4,"sum":30,"count":10},{"min":null,"max":null,"sum":null,"count":0},{"min":1,"max":3,"sum":20,"count":10}],
+	p.series["pump-1/temp"] = `{"data":{"current":[{"bucketStart":"2027-06-01T04:00:00Z","min":2,"max":4,"sum":30,"count":10},{"bucketStart":"2027-06-01T02:00:00Z","min":null,"max":null,"sum":null,"count":0},{"bucketStart":"2027-06-01T06:00:00Z","min":null,"max":null,"sum":null,"count":7},{"bucketStart":"2027-06-01T00:00:00Z","min":1,"max":3,"sum":20,"count":10}],
 		"previous":[{"min":1,"max":2,"sum":6,"count":4}]}}`
 	p.series["pump-1/mode"] = `{"data":null,"errors":[{"message":"text","extensions":{"code":"NOT_AGGREGATABLE"}}]}`
 
@@ -137,7 +137,10 @@ func TestReadSummarisesTheBoardsSeries(t *testing.T) {
 	require.True(t, got.DetailViews)
 	require.Equal(t, []string{"Wind", "All pumps"}, got.NotIncluded, "named, never silently missing")
 	before := 1.5
-	temp := Figures{Readings: 20, Min: 1, Avg: 2.5, Max: 4, PreviousAvg: &before}
+	temp := Figures{Readings: 20, Min: 1, Avg: 2.5, Max: 4, PreviousAvg: &before, Points: []Point{
+		{At: time.Date(2027, 6, 1, 1, 0, 0, 0, time.UTC), Min: 1, Avg: 2, Max: 3},
+		{At: time.Date(2027, 6, 1, 5, 0, 0, 0, time.UTC), Min: 2, Avg: 3, Max: 4},
+	}}
 	require.Equal(t, []Row{
 		{Widget: "Boiler", Device: "pump-1", Measurement: "temp", Unit: "C", Decimals: 1, Figures: temp},
 		{Device: "pump-1", Measurement: "temp", Decimals: -1, Figures: temp},
@@ -148,6 +151,8 @@ func TestReadSummarisesTheBoardsSeries(t *testing.T) {
 	require.Len(t, p.asked, 3, "a series two widgets show is read once")
 	require.Equal(t, "2027-05-31T05:00:00Z", p.asked[0]["current"]["startTime"])
 	require.Equal(t, "2027-06-07T04:59:59.999Z", p.asked[0]["current"]["endTime"])
+	require.EqualValues(t, 7200, p.asked[0]["current"]["intervalSeconds"])
+	require.EqualValues(t, 86400, p.asked[0]["previous"]["intervalSeconds"])
 	require.Equal(t, "2027-05-24T05:00:00Z", p.asked[0]["previous"]["startTime"])
 	require.Equal(t, "2027-05-31T04:59:59.999Z", p.asked[0]["previous"]["endTime"], "no minute is counted in both periods")
 }
