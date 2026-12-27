@@ -138,7 +138,7 @@ mutation {
 }
 ```
 
-- 编写备注需要 `dashboard:read`，并且还需要 `dashboard:write` 或 `alarm:write`。访问范围仅限租户一部分的成员、智能体和服务令牌都不能编写备注。
+- 编写备注需要 `dashboard:read`，并且还需要 `dashboard:write` 或 `alarm:write`。针对设备的备注还需要 `device:read`。访问范围仅限租户一部分的成员、智能体和服务令牌都不能编写备注。
 - 文字为一行纯文本，最多 500 个字符。一个仪表板最多保存 1000 条备注。
 - `updateDashboardNote` 只能修改自己的备注。`deleteDashboardNote` 可删除自己的备注；持有 `dashboard:write` 时可删除任何备注。
 - `dashboardNotes` 列出仪表板在某个时间范围内的备注。指定 `deviceToken` 时，返回关于整个仪表板的备注和关于该设备的备注。
