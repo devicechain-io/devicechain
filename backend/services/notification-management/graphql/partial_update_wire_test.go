@@ -69,7 +69,7 @@ func newWireCtx(t *testing.T) context.Context {
 	}
 	if err := db.AutoMigrate(&model.NotificationChannel{}, &model.NotificationPolicy{},
 		&model.NotificationRule{}, &model.NotificationState{}, &model.NotificationDeferral{},
-		&model.BoardReport{}, &model.BoardReportRecipient{}); err != nil {
+		&model.BoardReport{}, &model.BoardReportRecipient{}, &model.BoardReportRun{}, &model.BoardReportDelivery{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	if err := secrets.NewSecretStoreSchema().Migrate(db); err != nil {

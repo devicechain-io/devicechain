@@ -41,6 +41,9 @@ func TestReportEmailCarriesBothForms(t *testing.T) {
 	require.Equal(t, "Prüfung", subject)
 	require.Regexp(t, `^<msg_[0-9a-f]{32}@x\.io>$`, msg.Header.Get("Message-ID"))
 	require.Equal(t, "auto-generated", msg.Header.Get("Auto-Submitted"))
+	again, err := buildReportEmail("reports@x.io", "eva@x.io", model.ReportEmail{MessageID: "report-1"})
+	require.NoError(t, err)
+	require.Contains(t, string(again), "Message-ID: <report-1@x.io>\r\n")
 	kind, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
 	require.NoError(t, err)
 	require.Equal(t, "multipart/alternative", kind)
@@ -57,11 +60,13 @@ func TestReportEmailCarriesBothForms(t *testing.T) {
 	require.ErrorIs(t, err, io.EOF)
 }
 
-// One whole conversation: the message arrives as it was built, for the one person it is for.
-func TestTransmitHandsTheMessageOver(t *testing.T) {
+// smtpServer answers one conversation. It says finished to a whole message, or closes the
+// connection when finished is empty, and hands over what it was told.
+func smtpServer(t *testing.T, finished string) (*smtpAdapter, *model.SMTPConfig, <-chan []string) {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	defer listener.Close()
+	t.Cleanup(func() { _ = listener.Close() })
 	got := make(chan []string, 1)
 	go func() {
 		conn, err := listener.Accept()
@@ -72,26 +77,28 @@ func TestTransmitHandsTheMessageOver(t *testing.T) {
 		in := bufio.NewReader(conn)
 		say := func(s string) { _, _ = io.WriteString(conn, s+"\r\n") }
 		var lines []string
+		defer func() { got <- lines }()
 		say("220 test")
 		data := false
 		for {
 			l, err := in.ReadString('\n')
 			if err != nil {
-				break
+				return
 			}
 			l = strings.TrimSuffix(l, "\r\n")
 			lines = append(lines, l)
 			switch {
+			case data && l == "." && finished == "":
+				return
 			case data && l == ".":
 				data = false
-				say("250 ok")
+				say(finished)
 			case data:
 			case l == "DATA":
 				data = true
 				say("354 go")
 			case l == "QUIT":
 				say("221 bye")
-				got <- lines
 				return
 			default:
 				say("250 ok")
@@ -102,14 +109,39 @@ func TestTransmitHandsTheMessageOver(t *testing.T) {
 	require.NoError(t, err)
 	n, err := strconv.Atoi(port)
 	require.NoError(t, err)
-	a := &smtpAdapter{guard: egress.NewGuard([]netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")})}
-	cfg := &model.SMTPConfig{Host: host, Port: n, From: "reports@x.io", Security: smtpSecurityNone}
+	return &smtpAdapter{guard: egress.NewGuard([]netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")})},
+		&model.SMTPConfig{Host: host, Port: n, From: "reports@x.io", Security: smtpSecurityNone}, got
+}
+
+// One whole conversation: the message arrives as it was built, for the one person it is for.
+func TestTransmitHandsTheMessageOver(t *testing.T) {
+	a, cfg, got := smtpServer(t, "250 ok")
 	require.NoError(t, a.transmit(t.Context(), "mail", cfg, "", []string{"eva@x.io"}, []byte("Subject: s\r\n\r\nbody")))
 	lines := <-got
 	require.Contains(t, lines, "RCPT TO:<eva@x.io>")
 	require.Contains(t, lines, "Subject: s")
 	require.Contains(t, lines, "body")
 	require.Equal(t, 1, strings.Count(strings.Join(lines, "\n"), "RCPT TO:"))
+}
+
+// Only a message handed over whole and never answered may have been taken. A server's own no, and
+// anything before the message, are certain.
+func TestTransmitTellsARefusalFromSilence(t *testing.T) {
+	send := func(a *smtpAdapter, cfg *model.SMTPConfig) error {
+		return a.transmit(t.Context(), "mail", cfg, "", []string{"eva@x.io"}, []byte("Subject: s\r\n\r\nbody"))
+	}
+	a, cfg, _ := smtpServer(t, "")
+	err := send(a, cfg)
+	require.ErrorIs(t, err, model.ErrMailUnconfirmed)
+	require.ErrorIs(t, err, io.EOF, "the cause is kept")
+	a, cfg, _ = smtpServer(t, "451 try later")
+	err = send(a, cfg)
+	require.ErrorContains(t, err, "try later")
+	require.NotErrorIs(t, err, model.ErrMailUnconfirmed)
+	cfg.Host = "192.0.2.1" // not allowed by the guard
+	err = send(a, cfg)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, model.ErrMailUnconfirmed)
 }
 
 // The channel is judged as it is when the message leaves, not as it was when the report was saved.

@@ -19,6 +19,7 @@ type Letter struct {
 	Report string // the report's name
 	Owner  string // whose rights it was read with, and who can take a recipient off it
 	Test   bool   // sent to its sender by hand, not on its schedule
+	Late   bool   // sent well after it was due
 }
 
 // Email is a rendered report.
@@ -37,9 +38,9 @@ func Render(content *Content, letter Letter) (Email, error) {
 	view := struct {
 		*Content
 		Letter
-		Period, Included string
-		Lines            []line
-	}{Content: content, Letter: letter, Period: period, Included: strings.Join(content.NotIncluded, ", ")}
+		Period, Due, Included string
+		Lines                 []line
+	}{Content: content, Letter: letter, Period: period, Due: content.Window.To.Format(instant), Included: strings.Join(content.NotIncluded, ", ")}
 	for _, row := range content.Rows {
 		view.Lines = append(view.Lines, lineOf(row))
 	}
@@ -48,6 +49,9 @@ func Render(content *Content, letter Letter) (Email, error) {
 	fmt.Fprintf(&text, "%s\n%s (version %d)\n%s\n\n", letter.Report, content.Title, content.Version, period)
 	if letter.Test {
 		text.WriteString("This is a test, sent only to you.\n\n")
+	}
+	if letter.Late {
+		fmt.Fprintf(&text, "This report is late. It was due at %s.\n\n", content.Window.To.Format(instant))
 	}
 	if len(view.Lines) == 0 {
 		text.WriteString("This dashboard has no figures a report can show.\n\n")
@@ -142,6 +146,7 @@ var page = template.Must(template.New("report").Funcs(template.FuncMap{"footer":
 <h1 style="margin:0;font-size:20px">{{.Report}}</h1>
 <p style="margin:4px 0 16px;color:#566072">{{.Title}} (version {{.Version}})<br>{{.Period}}</p>
 {{if .Test}}<p><strong>This is a test, sent only to you.</strong></p>{{end}}
+{{if .Late}}<p><strong>This report is late. It was due at {{.Due}}.</strong></p>{{end}}
 {{if .Lines}}<table role="table" style="border-collapse:collapse;width:100%;max-width:760px">
 <tr>{{range $i, $h := .Headings}}<th scope="col" style="padding:6px 8px;border-bottom:2px solid #c5ccd6;text-align:{{if $i}}right{{else}}left{{end}}">{{$h}}</th>{{end}}</tr>
 {{range .Lines}}<tr><th scope="row" style="padding:6px 8px;border-bottom:1px solid #e1e5eb;text-align:left;font-weight:normal">{{.Name}}</th>
