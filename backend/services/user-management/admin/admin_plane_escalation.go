@@ -8,6 +8,7 @@ import (
 	"errors"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/emailaddr"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"gorm.io/gorm"
 )
@@ -77,7 +78,7 @@ func (s *Service) CheckAdminIdentity(ctx context.Context, email string) error {
 		return err
 	}
 	target, err := s.iam.IdentityForAdmin(ctx, email)
-	if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, iam.ErrEmailInvalid) {
+	if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, emailaddr.ErrInvalid) {
 		return nil
 	}
 	if err != nil {
@@ -148,7 +149,7 @@ func (s *Service) CheckAdminSystemRoleChange(ctx context.Context, email string, 
 		return err
 	}
 	target, err := s.iam.IdentityForAdmin(ctx, email)
-	if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, iam.ErrEmailInvalid) {
+	if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, emailaddr.ErrInvalid) {
 		return nil
 	}
 	if err != nil {

@@ -18,8 +18,8 @@ import (
 	"strings"
 
 	"github.com/devicechain-io/dc-fleet/provider"
+	"github.com/devicechain-io/dc-microservice/emailaddr"
 	umconfig "github.com/devicechain-io/dc-user-management/config"
-	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dcctl/releasemanifest"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chartutil"
@@ -251,7 +251,7 @@ func (p providerPlan) installProblems(namespace string) (*url.URL, []error) {
 	if p.Namespace != namespace || !validProviderNamespace(p.Namespace) {
 		problems = append(problems, errors.New("namespace: set plan Namespace to the selected --namespace"))
 	}
-	first, err := iam.CanonicalEmail(p.First)
+	first, err := emailaddr.Canonical(p.First)
 	if err != nil || first != p.First || !fleetNamespaceRE.MatchString(p.Project) {
 		problems = append(problems, errors.New("realm: supply a canonical First email and a lowercase Project name"))
 	}

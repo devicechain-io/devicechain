@@ -22,6 +22,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
+	"github.com/devicechain-io/dc-microservice/emailaddr"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/kv"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -1504,14 +1505,14 @@ func stringSlicesEqual(a, b []string) bool {
 }
 
 // ErrEmailInvalid refuses an email that is not a well-formed address (including one whose
-// domain is not valid IDNA). It is iam.ErrEmailInvalid, the error the one canonical form
+// domain is not valid IDNA). It is emailaddr.ErrInvalid, the error the one canonical form
 // returns.
-var ErrEmailInvalid = iam.ErrEmailInvalid
+var ErrEmailInvalid = emailaddr.ErrInvalid
 
-// normalizeEmail returns the canonical form of an email (iam.CanonicalEmail) so lookups,
+// normalizeEmail returns the canonical form of an email (emailaddr.Canonical) so lookups,
 // uniqueness and the per-identity session index all agree across spellings. The auth and
 // admin paths share that one definition.
-func normalizeEmail(e string) (string, error) { return iam.CanonicalEmail(e) }
+func normalizeEmail(e string) (string, error) { return emailaddr.Canonical(e) }
 
 // roleTokens projects roles to their token strings.
 func roleTokens(roles []iam.Role) []string {
