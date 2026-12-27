@@ -169,7 +169,7 @@ The event store is the one volume whose growth is set by traffic, so size it for
   applies to a profile adds one measurement row per reading, not another whole event. Measure the
   incremental bytes per measurement row for your data and add that cost separately; the 756 B
   figure does not establish that increment. The tier ceiling `calculatedMetricsPerProfile` is
-  0 (off) by default and at most 32; actual cost depends on the formulas used.
+  8 by default and at most 32 (0 turns them off); actual cost depends on the formulas used.
 - **Retention.** `lifecycle.retentionDays` is 0 by default, which keeps data forever. Set a
   retention window for indefinite operation and account separately for compressed history and
   the uncompressed window within that retention period.

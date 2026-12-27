@@ -177,12 +177,12 @@ type AiProviderTenantGrant {
 
 """
 A job that a model can be assigned to. The set of functions is fixed by the platform and
-cannot be edited; currently it has one member, rule-drafting.
+cannot be edited; currently it has two members, rule-drafting and solution-drafting.
 """
 # One member of the platform's AI-function vocabulary: a job a model can be assigned to.
 # Platform-declared, never operator-authored — the tokens here are what a
-# tenant's function assignment names. GA declares exactly one (rule-drafting); a second is
-# a code declaration, never a schema change.
+# tenant's function assignment names. Another is a
+# code declaration, never a schema change.
 type AiFunction {
     """The identifier used when assigning a model to the function, such as rule-drafting."""
     # The stable token stored in an assignment and validated at write.
@@ -425,9 +425,9 @@ type Query {
         """Token of the tenant."""
         tenant: String!
     ): [AiProviderTenantGrant!]!
-    """Lists the functions a model can be assigned to. Currently only rule-drafting. Requires ai:admin."""
+    """Lists the functions a model can be assigned to. Currently rule-drafting and solution-drafting. Requires ai:admin."""
     # The platform's AI-function vocabulary, for the per-tenant assignment picker
-    # (requires ai:admin). GA declares exactly one function.
+    # (requires ai:admin).
     aiFunctions: [AiFunction!]!
     """
     Lists the models chosen for one tenant, one per function, ordered by function. A choice

@@ -688,6 +688,7 @@ export type ChannelBindingPolicy<C extends WidgetChannel, S extends WidgetOption
     presence?: ConstBinding<true>;
     history?: ConstBinding<true>;
     distribution?: ConstBinding<'raw' | 'daily'>;
+    memberHistory?: ConstBinding<true>;
     hostRead?: ConstBinding<true>;
     incidentHistory?: ConstBinding<true>;
 } : C extends 'alarm' ? {
@@ -709,6 +710,60 @@ export type ChannelBindingPolicy<C extends WidgetChannel, S extends WidgetOption
 
 ```ts
 export type ChannelSnapshot<C extends WidgetChannel> = C extends 'measurement' ? MeasurementStreamState : C extends 'alarm' ? AlarmStreamState : C extends 'control' ? CommandStreamState : C extends 'location' ? LocationStreamState : C extends 'aggregate' ? AggregateStreamState : null;
+```
+
+## `.:ChartNote`
+
+```ts
+export interface ChartNote {
+    id: string;
+    text: string;
+    startsAt: string;
+    endsAt: string | null;
+    deviceToken: string | null;
+    author: string | null;
+    canEdit: boolean;
+    canDelete: boolean;
+}
+```
+
+## `.:ChartNoteChange`
+
+```ts
+export type ChartNoteChange = Partial<Pick<ChartNote, 'text' | 'startsAt' | 'endsAt'>>;
+```
+
+## `.:ChartNotesPage`
+
+```ts
+export interface ChartNotesPage {
+    notes: readonly ChartNote[];
+    total: number;
+    canCreate: boolean;
+}
+```
+
+## `.:ChartNotesQuery`
+
+```ts
+export interface ChartNotesQuery {
+    deviceToken: string;
+    startTime: string;
+    endTime: string;
+    pageSize: number;
+}
+```
+
+## `.:ChartNotesSource`
+
+```ts
+export interface ChartNotesSource {
+    read: (query: ChartNotesQuery) => Promise<ChartNotesPage | null>;
+    create: (note: NewChartNote) => Promise<void>;
+    update: (id: string, change: ChartNoteChange) => Promise<void>;
+    remove: (id: string) => Promise<void>;
+    subscribe: (changed: () => void) => () => void;
+}
 ```
 
 ## `.:ClipboardOrigin`
@@ -1002,10 +1057,13 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     onConnectionState(listener: () => void): () => void;
     subscribeWidget(datasource: DatasourceSelector, sink: WidgetStreamSink): () => void;
     subscribeMembers(datasource: DatasourceSelector, sink: MemberSink): () => void;
+    readMembers(datasource: DatasourceSelector): Promise<MemberRoster>;
     private resolveRoster;
     private readonly declared;
     declaredMetrics(deviceType: string): Promise<readonly string[] | null>;
     declaredMetricsForDevice(deviceToken: string): Promise<readonly string[] | null>;
+    private readonly metricNames;
+    metricNamesForDevice(deviceToken: string): Promise<ReadonlyMap<string, string>>;
     private readonly seedLimiter;
     private readonly seedReads;
     readMemberSeeds(deviceTokens: readonly string[], plan: MemberSeedPlan, onSeed: (deviceToken: string, seed: MemberSeed | null, failure?: SeedFailure) => void, cancelled?: () => boolean): Promise<void>;
@@ -1017,6 +1075,7 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     };
     private readonly fleetReader;
     fleetLatest(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome>;
+    readLocationHistory(deviceToken: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<LocationHistory>;
     latestMeasurements(deviceToken: string, measurements: readonly string[], bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<MeasurementSample[]>;
     rawMeasurementValues(deviceToken: string, name: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<{
         values: number[];
@@ -1199,7 +1258,12 @@ export interface DeviceResolver {
         members: MemberRef[];
         total: number;
     }>;
+    fleetMembers?(target: FleetTarget): Promise<{
+        members: MemberRef[];
+        total: number;
+    }>;
     declaredMetrics?(deviceType: string): Promise<string[] | null>;
+    metricNames?(deviceType: string): Promise<ReadonlyMap<string, string>>;
     deviceType?(deviceToken: string): Promise<string | null>;
 }
 ```
@@ -1839,6 +1903,15 @@ export interface ListOptionSpec extends OptionSpecBase {
 }
 ```
 
+## `.:LocationHistory`
+
+```ts
+export interface LocationHistory {
+    locations: LocationSample[];
+    truncated: boolean;
+}
+```
+
 ## `.:LocationSample`
 
 ```ts
@@ -2128,6 +2201,17 @@ export interface MemberSink {
 
 ```ts
 export type NamespacedWidgetId = `${string}/${string}`;
+```
+
+## `.:NewChartNote`
+
+```ts
+export interface NewChartNote {
+    text: string;
+    startsAt: string;
+    endsAt?: string;
+    deviceToken?: string;
+}
 ```
 
 ## `.:NotInRecordingError`
@@ -2957,6 +3041,13 @@ export declare class SyntheticDataSource implements WidgetDataSource, WidgetActi
     subscribeAlarms(subscription: AlarmSubscription, sink: AlarmStreamSink): () => void;
     subscribeCommands(subscription: CommandSubscription, sink: CommandStreamSink): () => void;
     subscribeLocations(subscription: LocationSubscription, sink: LocationStreamSink): () => void;
+    readLocationHistory(deviceToken: string, bounds: {
+        startTime: string;
+        endTime: string;
+    }): Promise<{
+        locations: LocationSample[];
+        truncated: boolean;
+    }>;
     isDatasourceAvailable(): Promise<boolean>;
     can(): boolean;
     acknowledgeAlarm(): Promise<void>;
@@ -2968,6 +3059,10 @@ export declare class SyntheticDataSource implements WidgetDataSource, WidgetActi
     }>;
     bucketMeasurements(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]>;
     private previewMembers;
+    latestMeasurements(deviceToken: string, measurements: readonly string[], bounds?: {
+        endTime: string;
+    }): Promise<MeasurementSample[]>;
+    readMembers(datasource: DatasourceSelector): Promise<MemberRoster>;
     subscribeMembers(datasource: DatasourceSelector, sink: MemberSink): () => void;
     subscribePresence(datasource: DatasourceSelector, sink: PresenceSink): () => void;
     readMemberSeeds(deviceTokens: readonly string[], _plan: MemberSeedPlan, onSeed: (deviceToken: string, seed: MemberSeed | null) => void): Promise<void>;
@@ -3288,6 +3383,7 @@ export interface WidgetDataSource {
     now?(): number;
     bucketMeasurements?(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]>;
     latestMeasurements?(deviceToken: string, measurements: readonly string[], bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<MeasurementSample[]>;
+    readLocationHistory?(deviceToken: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<LocationHistory>;
     rawMeasurementValues?(deviceToken: string, name: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<{
         values: number[];
         truncated: boolean;
@@ -3298,9 +3394,11 @@ export interface WidgetDataSource {
         subscribe: (listener: () => void) => () => void;
     };
     subscribeMembers?(datasource: DatasourceSelector, sink: MemberSink): () => void;
+    readMembers?(datasource: DatasourceSelector): Promise<MemberRoster>;
     readMemberSeeds?(deviceTokens: readonly string[], plan: MemberSeedPlan, onSeed: (deviceToken: string, seed: MemberSeed | null, failure?: SeedFailure) => void, cancelled?: () => boolean): Promise<void>;
     declaredMetrics?(deviceType: string): Promise<readonly string[] | null>;
     declaredMetricsForDevice?(deviceToken: string): Promise<readonly string[] | null>;
+    metricNamesForDevice?(deviceToken: string): Promise<ReadonlyMap<string, string>>;
     subscribePresence?(datasource: DatasourceSelector, sink: PresenceSink): () => void;
     subscribeDevicePresence?(tokens: readonly string[], sink: Omit<PresenceSink, 'roster'>): () => void;
     readDeviceInfo?(tokens: readonly string[], includeAnchors?: boolean): Promise<DeviceInfo[]>;
@@ -3688,6 +3786,12 @@ export declare function createBroadcastDirector(show: BroadcastShow, clock: () =
     start: () => BroadcastState;
     reduce: (previous: BroadcastState, event: BroadcastEvent) => BroadcastState;
 };
+```
+
+## `.:createChartNotes`
+
+```ts
+export declare function createChartNotes(dashboardToken: string): ChartNotesSource;
 ```
 
 ## `.:createDeviceResolver`

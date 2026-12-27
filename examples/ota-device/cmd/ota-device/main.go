@@ -226,8 +226,13 @@ func run() int {
 				return
 			}
 			// Subscribed before the sync: nothing is retained, so a reply sent before this point is lost.
-			if err := agent.OnConnect(ctx); err != nil {
-				lg.Printf("on connect: %v", err)
+			for c.IsConnectionOpen() && ctx.Err() == nil {
+				err := agent.OnConnect(ctx)
+				if err == nil {
+					return
+				}
+				lg.Printf("on connect, trying again: %v", err)
+				time.Sleep(5 * time.Second)
 			}
 		}()
 	})

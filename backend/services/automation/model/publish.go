@@ -117,6 +117,8 @@ type Prepared struct {
 	SpecDigest string
 	// MemberCount is the target's size when the seam was asked; 0 when Idempotent.
 	MemberCount int64
+	// StateDigest is device-management's digest of the target's devices and what they hold for the key.
+	StateDigest string
 	// Candidates is the group Phase A decided over.
 	Candidates Snapshot
 }
@@ -206,10 +208,15 @@ func phaseA(ctx context.Context, req Request, seam Seam, r Rulings, policy admis
 	if err != nil {
 		return Prepared{}, err
 	}
+	state := ""
+	if answer.Digest != nil {
+		state = *answer.Digest
+	}
 	return decided(ctx, Prepared{
 		Spec:        spec,
 		SpecDigest:  digest,
 		MemberCount: answer.MemberCount,
+		StateDigest: state,
 		Candidates:  SnapshotOf(req.Candidates, in.IntentID),
 	})
 }
