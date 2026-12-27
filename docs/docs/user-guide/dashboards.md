@@ -496,6 +496,10 @@ The settings depend on the widget. Common ones:
   **Events in this range** under the chart, and notes share its limit of 30 drawn events. The chart
   looks for new notes every minute. Notes show when the board is viewed in the console or in
   `/dash`, not while it is edited, and never on a public link.
+  **Add note** under the chart opens a dialog for the text, the time or time range (in your
+  browser's time zone) and whether the note is about the whole dashboard or only this device. It
+  appears if you may write notes; you need `alarm:write` or `dashboard:write`. Your own notes have
+  **Edit** in the list of events, and everyone who can edit dashboards can delete any note.
 - **Statistic** (stat card): which figure of the span to show: average (the default), minimum,
   maximum, sum, number of readings, or the latest reading. The card prints the statistic and the
   span it covers under the figure, for example "Maximum · 1h". The same **Time span** setting

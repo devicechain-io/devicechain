@@ -75,11 +75,12 @@ func TestAreaMintSecretIsMintedOnceAndNeverReplaced(t *testing.T) {
 		}
 	}
 
-	// Only the two installed mint subjects get a Secret.
+	// Only the installed mint subjects get a Secret.
 	list, _ := c.CoreV1().Secrets("").List(ctx, metav1.ListOptions{})
 	for _, s := range list.Items {
 		if strings.Contains(s.Name, "-mint-") && s.Name != areaMintSecretName(st.Instance, "automation") &&
-			s.Name != areaMintSecretName(st.Instance, auth.FleetOTACaller) {
+			s.Name != areaMintSecretName(st.Instance, auth.FleetOTACaller) &&
+			s.Name != areaMintSecretName(st.Instance, auth.BoardReportCaller) {
 			t.Errorf("a mint Secret was written for an unexpected caller: %s", s.Name)
 		}
 	}
@@ -149,9 +150,10 @@ func TestAreaMintSecretFailsClosed(t *testing.T) {
 func TestMintSecretsFollowInstalledAreas(t *testing.T) {
 	ctx := context.Background()
 	for profile, want := range map[string][]string{
-		"default":   {areaMintSecretName("acme", auth.FleetOTACaller)},
+		"default":   {areaMintSecretName("acme", auth.BoardReportCaller), areaMintSecretName("acme", auth.FleetOTACaller)},
 		"telemetry": nil, "ingest-only": nil,
-		"full": {areaMintSecretName("acme", "automation"), areaMintSecretName("acme", auth.FleetOTACaller)},
+		"full": {areaMintSecretName("acme", "automation"), areaMintSecretName("acme", auth.BoardReportCaller),
+			areaMintSecretName("acme", auth.FleetOTACaller)},
 	} {
 		st := mintState(t)
 		st.Profile = profile
