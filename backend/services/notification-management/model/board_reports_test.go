@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -27,6 +28,58 @@ type fakeReportPeers struct {
 	refusal boardreport.Refusal
 	boards  map[string]int64 // "bearer/dashboard" -> id
 	err     error
+
+	asked   [][]string            // the recipients of each token request
+	refuse  []boardreport.Refusal // the answer to each token request, in order; none left is a token
+	members map[string]bool       // who may receive a report
+	compose func()                // runs while a report is composed
+	readErr error
+	mail    func(to string) error // answers for the mail server, before mailErr
+	mailErr error
+	ids     []string // the message id of each accepted mail
+	late    []bool   // and whether it said that it was late
+	was     ReportOccasion
+	mailed  []string // "channel address subject"
+}
+
+func (f *fakeReportPeers) Token(_ context.Context, _, id string, recipients []string) (boardreport.Token, error) {
+	f.asked = append(f.asked, recipients)
+	if len(f.refuse) > 0 {
+		reason := f.refuse[0]
+		f.refuse = f.refuse[1:]
+		if reason != "" {
+			return boardreport.Token{Refusal: reason}, nil
+		}
+	}
+	if f.live[id] == "" {
+		return boardreport.Token{Refusal: boardreport.RefusalRevoked}, nil
+	}
+	may := slices.DeleteFunc(slices.Clone(recipients), func(who string) bool { return !f.members[who] })
+	return boardreport.Token{Token: "report-token-of-" + f.live[id], Recipients: may}, nil
+}
+
+func (f *fakeReportPeers) Compose(_ context.Context, r *BoardReport, bearer string, occasion ReportOccasion) (ReportEmail, error) {
+	if f.compose != nil {
+		f.compose()
+	}
+	f.was = occasion
+	if f.readErr != nil {
+		return ReportEmail{}, f.readErr
+	}
+	return ReportEmail{Subject: fmt.Sprintf("%s read with %s test=%t", r.Name, bearer, occasion.Test)}, nil
+}
+
+func (f *fakeReportPeers) Mail(_ context.Context, channel *NotificationChannel, to string, email ReportEmail) error {
+	if f.mail != nil {
+		if err := f.mail(to); err != nil {
+			return err
+		}
+	}
+	if f.mailErr == nil {
+		f.ids, f.late = append(f.ids, email.MessageID), append(f.late, f.was.Late)
+		f.mailed = append(f.mailed, channel.Token+" "+to+" "+email.Subject)
+	}
+	return f.mailErr
 }
 
 func (f *fakeReportPeers) Create(_ context.Context, _, ownerToken string) (boardreport.Permission, error) {
@@ -57,7 +110,7 @@ func enableReports(t *testing.T, api *Api, tenants ...string) *fakeReportPeers {
 	for _, who := range []string{"ana@x.io", "ben@x.io", "root@x.io"} {
 		peers.boards[who+"/plant"] = 7
 	}
-	policy := &BoardReportPolicy{Tenants: map[string]bool{}, Permissions: peers, Boards: peers}
+	policy := &BoardReportPolicy{Tenants: map[string]bool{}, Permissions: peers, Boards: peers, Sender: peers}
 	for _, tenant := range tenants {
 		policy.Tenants[tenant] = true
 	}

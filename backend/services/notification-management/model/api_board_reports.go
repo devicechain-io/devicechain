@@ -29,7 +29,28 @@ import (
 type ReportPermissions interface {
 	Create(ctx context.Context, tenant, ownerToken string) (boardreport.Permission, error)
 	Revoke(ctx context.Context, tenant, id string) error
+	// Token asks for a short-lived token carrying what the owner may read now, and which of
+	// recipients may be sent it. A refusal is part of the answer.
+	Token(ctx context.Context, tenant, id string, recipients []string) (boardreport.Token, error)
 }
+
+// ReportSender composes a report and mails it.
+type ReportSender interface {
+	// Compose reads the board with bearer over the period that ends at occasion.End. Nothing is sent.
+	Compose(ctx context.Context, report *BoardReport, bearer string, occasion ReportOccasion) (ReportEmail, error)
+	Mail(ctx context.Context, channel *NotificationChannel, to string, email ReportEmail) error
+}
+
+// ReportOccasion is why a report is composed.
+type ReportOccasion struct {
+	End  time.Time // of the period it covers
+	Test bool      // sent to its owner by hand
+	Late bool      // sent well after it was due
+}
+
+// ReportEmail is a composed report, the same content as text and as HTML. MessageID is the local
+// part of the mail's id; a mail without one is given a new one.
+type ReportEmail struct{ Subject, Text, HTML, MessageID string }
 
 // PublishedBoards reads a dashboard's published version with a member's own token. A dashboard the
 // member may not see, or that is not published, is nil.
@@ -45,6 +66,7 @@ type BoardReportPolicy struct {
 	Tenants     map[string]bool
 	Permissions ReportPermissions
 	Boards      PublishedBoards
+	Sender      ReportSender
 }
 
 // reportCaller is the member acting on a report.
@@ -142,6 +164,12 @@ func (api *Api) SaveBoardReport(ctx context.Context, request *BoardReportSaveReq
 		DashboardID: board.ID, DashboardToken: request.DashboardToken, ChannelID: channel.ID,
 		Owner: caller.email, Permission: permission.ID, PermissionExpiresAt: permission.ExpiresAt,
 		Cron: request.Cron, TimeZone: request.TimeZone, WindowDays: int16(request.WindowDays)}
+	// From now on: a firing between an earlier save, or a pause, and this one is not caught up.
+	next, err := nextFire(report, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	report.NextFireAt = &next
 	var replaced string // the agreement the report had, which this save supersedes
 	if existing != nil {
 		replaced = existing.Permission
@@ -167,7 +195,7 @@ func (api *Api) SaveBoardReport(ctx context.Context, request *BoardReportSaveReq
 					"name": report.Name, "dashboard_id": report.DashboardID, "dashboard_token": report.DashboardToken,
 					"channel_id": report.ChannelID, "owner": report.Owner, "permission": report.Permission,
 					"permission_expires_at": report.PermissionExpiresAt, "cron": report.Cron, "time_zone": report.TimeZone,
-					"window_days": report.WindowDays, "paused_at": nil, "pause_reason": nil,
+					"window_days": report.WindowDays, "next_fire_at": next, "paused_at": nil, "pause_reason": nil,
 				}, ErrBoardReportMoved); err != nil {
 					return err
 				}
@@ -267,17 +295,26 @@ func reportChannel(db *gorm.DB, token string) (*NotificationChannel, error) {
 	if err != nil {
 		return nil, err
 	}
-	if channel.ChannelType != ChannelTypeSMTP || !channel.Enabled {
-		return nil, invalidReport("a report is sent through an enabled smtp channel")
+	if err := ReportChannelUsable(&channel); err != nil {
+		return nil, err
+	}
+	return &channel, nil
+}
+
+// ReportChannelUsable refuses a channel a report may not be sent through. Nil is one that was
+// deleted or switched off.
+func ReportChannelUsable(channel *NotificationChannel) error {
+	if channel == nil || channel.ChannelType != ChannelTypeSMTP || !channel.Enabled {
+		return invalidReport("a report is sent through an enabled smtp channel")
 	}
 	config, err := ParseSMTPConfig(channel.Token, dcgraphql.MetadataStr(channel.Config))
 	if err != nil {
-		return nil, invalidReport("%v", err)
+		return invalidReport("%v", err)
 	}
 	if config.Security == smtpSecurityNone {
-		return nil, invalidReport("a report is not sent over an unencrypted connection: set the channel's security to starttls or tls")
+		return invalidReport("a report is not sent over an unencrypted connection: set the channel's security to starttls or tls")
 	}
-	return &channel, nil
+	return nil
 }
 
 // freeReportSlot returns the lowest slot no report of the tenant holds. Two saves that pick the
@@ -477,6 +514,9 @@ func (api *Api) DeleteBoardReport(ctx context.Context, token string) (bool, erro
 			return err
 		}
 		ended = current.Permission
+		if err := deleteReportRuns(tx, tx.Model(&BoardReportRun{}).Select("id").Where("report_id = ?", current.ID)); err != nil {
+			return err
+		}
 		if err := tx.Where("report_id = ?", current.ID).Delete(&BoardReportRecipient{}).Error; err != nil {
 			return err
 		}

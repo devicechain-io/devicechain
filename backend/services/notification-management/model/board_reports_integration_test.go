@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -161,4 +162,102 @@ func TestChannelDeleteWaitsForASaveInFlight(t *testing.T) {
 	_, err := api.SaveBoardReport(ana, aReport("weekly", "ana@x.io"))
 	require.NoError(t, err)
 	require.ErrorIs(t, <-deleted, ErrChannelInUseByReport)
+}
+
+// Tests asked for at once never pass the hour's limit, and the schema's clock is the one that counts.
+func TestConcurrentTestsStayWithinTheHoursLimit(t *testing.T) {
+	api, _, base, tenant := reportsPostgres(t)
+	ana := person(base, tenant, "ana@x.io")
+	saved, err := api.SaveBoardReport(ana, aReport("weekly", "ana@x.io"))
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	taken := 0
+	for range 4 * MaxBoardReportTests {
+		wg.Go(func() {
+			if api.countReportTest(ana, saved) == nil {
+				mu.Lock()
+				taken++
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	require.Equal(t, MaxBoardReportTests, taken)
+}
+
+// Two runners that work at the same time, as two replicas would if one lost the lock, plan a firing
+// once and send each person one mail.
+func TestTwoRunnersSendEachMailOnce(t *testing.T) {
+	api, peers, base, tenant := reportsPostgres(t)
+	ana := person(base, tenant, "ana@x.io")
+	people := []string{"ana@x.io"}
+	for i := range MaxBoardReportRecipients - 1 {
+		people = append(people, fmt.Sprintf("p%d@x.io", i))
+	}
+	peers.members = map[string]bool{}
+	for _, who := range people {
+		peers.members[who] = true
+	}
+	saved, err := api.SaveBoardReport(ana, aReport("weekly", people...))
+	require.NoError(t, err)
+	sent := map[string]int{}
+	var both sync.WaitGroup
+	both.Add(2)
+	api.BoardReports.Sender = &racingSender{peers: peers, both: &both, sent: sent}
+	due := saved.NextFireAt.Add(time.Second)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			runner := NewBoardReportRunner(api)
+			runner.now = func() time.Time { return due }
+			var run BoardReportRun
+			assert.NoError(t, runner.plan(base))
+			assert.NoError(t, api.RDB.DB(base).Preload("Deliveries").Take(&run).Error)
+			report, err := runner.reportOf(base, &run)
+			assert.NoError(t, err)
+			runner.send(base, tenant, report, &run, false)
+		})
+	}
+	wg.Wait()
+	require.Len(t, sent, len(people))
+	for who, n := range sent {
+		require.Equal(t, 1, n, who)
+	}
+	runner := NewBoardReportRunner(api)
+	runner.now = func() time.Time { return due }
+	require.NoError(t, runner.Run(context.Background()))
+	var runs []BoardReportRun
+	require.NoError(t, api.RDB.DB(base).Find(&runs).Error)
+	require.Len(t, runs, 1)
+	require.Equal(t, ReportSent, runs[0].Status)
+	require.NoError(t, api.PruneBoardReportRuns(base, due.Add(time.Second)))
+	require.NoError(t, api.RDB.DB(base).Find(&runs).Error)
+	require.Empty(t, runs)
+}
+
+// racingSender lets nobody send before both runners have composed.
+type racingSender struct {
+	peers *lockedReportPeers
+	both  *sync.WaitGroup
+	sent  map[string]int
+}
+
+func (s *racingSender) Compose(context.Context, *BoardReport, string, ReportOccasion) (ReportEmail, error) {
+	s.both.Done()
+	s.both.Wait()
+	return ReportEmail{}, nil
+}
+
+func (s *racingSender) Mail(_ context.Context, _ *NotificationChannel, to string, _ ReportEmail) error {
+	s.peers.mu.Lock()
+	defer s.peers.mu.Unlock()
+	s.sent[to]++
+	return nil
+}
+
+func (p *lockedReportPeers) Token(ctx context.Context, tenant, id string, recipients []string) (boardreport.Token, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.fakeReportPeers.Token(ctx, tenant, id, recipients)
 }
