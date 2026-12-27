@@ -88,9 +88,9 @@ func TestBoardReportOnTheWire(t *testing.T) {
 	require.NotNil(t, owner.Report["nextSendAt"])
 	tenants := api.BoardReports.Tenants
 	api.BoardReports.Tenants = nil
-	off := execReport(ana, `{ boardReport(token: "weekly") { nextSendAt } }`, nil)
+	off := execReport(ana, `{ boardReport(token: "weekly") { nextSendAt } boardReports(criteria: {pageNumber: 1, pageSize: 1}) { enabled } }`, nil)
 	requireNoErrors(t, off)
-	require.JSONEq(t, `{"boardReport":{"nextSendAt":null}}`, string(off.Data))
+	require.JSONEq(t, `{"boardReport":{"nextSendAt":null},"boardReports":{"enabled":false}}`, string(off.Data))
 	api.BoardReports.Tenants = tenants
 
 	due := time.Date(2026, 12, 21, 6, 0, 0, 0, time.UTC)
@@ -120,9 +120,10 @@ func TestBoardReportOnTheWire(t *testing.T) {
 	require.Equal(t, false, recipient.Report["canManage"])
 	require.Equal(t, []any{map[string]any{"email": "ben@x.io", "stopped": true}}, recipient.Report["recipients"])
 
-	listed := execReport(ben, `{ boardReports(criteria: {pageNumber: 1, pageSize: 10, dashboardToken: "plant"}) { results `+reportFields+` pagination { totalRecords } } }`, nil)
+	listed := execReport(ben, `{ boardReports(criteria: {pageNumber: 1, pageSize: 10, dashboardToken: "plant"}) { enabled results `+reportFields+` pagination { totalRecords } } }`, nil)
 	requireNoErrors(t, listed)
 	require.Contains(t, string(listed.Data), `"totalRecords":1`)
+	require.Contains(t, string(listed.Data), `"enabled":true`)
 	require.NotContains(t, string(listed.Data), `"mail"`)
 	require.Equal(t, 1, strings.Count(string(listed.Data), `"email"`), "a recipient sees no other address: %s", listed.Data)
 

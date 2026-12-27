@@ -1205,6 +1205,11 @@ input BoardReportSearchCriteria {
 
 """(Preview: may change in a minor release.) A page of board reports."""
 type BoardReportSearchResults {
+    """
+    Whether the operator enabled board reports for the tenant. While false, none is sent and none can
+    be saved; reading, pausing, stopping and deleting still work.
+    """
+    enabled: Boolean!
     """The reports on this page, newest created first."""
     results: [BoardReport!]!
     """Position of this page within the full result set."""

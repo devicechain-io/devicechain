@@ -212,6 +212,11 @@ func (r *BoardReportSearchResultsResolver) Results() []*BoardReportResolver {
 	return out
 }
 
+// Enabled reports whether reports can be saved and are sent in the caller's tenant.
+func (r *BoardReportSearchResultsResolver) Enabled() bool {
+	return r.S.GetApi(r.C).BoardReportsEnabled(r.C)
+}
+
 func (r *BoardReportSearchResultsResolver) Pagination() *SearchResultsPaginationResolver {
 	return &SearchResultsPaginationResolver{M: r.M.Pagination, S: r.S, C: r.C}
 }
