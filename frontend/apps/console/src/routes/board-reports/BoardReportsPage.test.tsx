@@ -172,6 +172,7 @@ it('says that the platform is being upgraded when an older service answers', asy
   h.gql.mockRejectedValue(new GraphQLRequestError(refusal, 200, [{ message: refusal }]));
   show();
   await screen.findByText(/still being upgraded/);
+  expect(screen.queryByRole('button')).toBeNull(); // nothing is offered that such a service refuses
 });
 
 it('deletes only after the question was answered with yes', async () => {
