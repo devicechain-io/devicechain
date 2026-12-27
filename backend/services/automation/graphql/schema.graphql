@@ -749,6 +749,11 @@ input AgentIntentProposalInput {
     rationale: String
     """(Preview: may change in a minor release.) Check and preview without storing anything."""
     dryRun: Boolean
+    """
+    (Preview: may change in a minor release.) The digest a dry run answered. When what this request would store has another
+    digest, it is refused with DEPENDENCY_CHANGED and nothing is stored.
+    """
+    expectedDigest: String
 }
 
 """(Preview: may change in a minor release.) The answer to an AI agent's request for an intent."""

@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"github.com/devicechain-io/dc-microservice/test/writeradmission"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -31,6 +32,17 @@ func routeExclusionApi(t *testing.T, database string) (*Api, context.Context, *g
 	require.NoError(t, sys.Exec(`TRUNCATE control_route_exclusions, control_http_pull_exclusions, control_activation_identities, control_activation_releases,
  control_activation_stages, control_delivery_holds, control_admission_policies, purged_tenants`).Error)
 	return api, ctx, sys
+}
+
+// closeJournalAtCleanup stops a journal with its test. An open one prunes its table every minute, on
+// a connection of its own, for the rest of the binary: enough to refuse a later writer floor raise.
+func closeJournalAtCleanup(t *testing.T, j *controljournal.Journal) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = j.Close(ctx)
+	})
 }
 
 // waitForWaiterUnlessReturned waits until a session waits on a lock, and fails at once if the
@@ -433,6 +445,7 @@ func TestClaimsV20CDRouteFenceUnderActivationPostgres(t *testing.T) {
 func TestReleaseCheckReadsTheCommandClosuresPostgres(t *testing.T) {
 	api, ctx, sys := routeExclusionApi(t, "dcclaimsrelease")
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	closeJournalAtCleanup(t, api.ControlJournal)
 	open := func(ctx context.Context, want string) {
 		t.Helper()
 		err := api.CheckRelease(ctx)
@@ -508,7 +521,9 @@ func TestClaimsV20CDRouteComponentsPostgres(t *testing.T) {
 	require.NoError(t, tx.Exec(`INSERT INTO "command-delivery".control_writer_generations (role_name, principal, protocol)
  SELECT rolname, oid, ? FROM pg_roles WHERE rolname = session_user`, controljournal.WriterProtocol).Error)
 	require.NoError(t, tx.Exec(`LOCK TABLE "command-delivery".control_writer_admission IN ACCESS EXCLUSIVE MODE`).Error)
-	require.NoError(t, tx.Exec(`UPDATE "command-delivery".control_writer_admission SET minimum_protocol = ? WHERE singleton`, controljournal.WriterProtocol).Error)
+	writeradmission.Raise(t, tx, func(sp *gorm.DB) error {
+		return sp.Exec(`UPDATE "command-delivery".control_writer_admission SET minimum_protocol = ? WHERE singleton`, controljournal.WriterProtocol).Error
+	})
 	var admission int64
 	require.NoError(t, tx.Raw(`SELECT generation FROM "command-delivery".control_writer_admission`).Scan(&admission).Error)
 	part := func(route, name string) controljournal.RouteComponentEvidence {

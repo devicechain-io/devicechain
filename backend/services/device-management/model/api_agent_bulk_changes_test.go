@@ -178,11 +178,23 @@ func TestBulkProposalDigestIsTheDryRunDigest(t *testing.T) {
 	hold("west")
 	require.NotEqual(t, first, dry())
 	hold("east")
-	p := r.ask(t, bulkReq("r1", "d1", "d2")).Proposal
+	// Naming the dry run's digest stores exactly what it showed, or nothing.
+	hold("west")
+	named := bulkReq("r1", "d1", "d2")
+	named.ExpectedDigest = &first
+	_, err := r.api.ProposeBulkChange(r.ctx, rigAgent, named)
+	require.True(t, actiongate.IsCode(err, actiongate.ReasonDependencyChanged), "got %v", err)
+	var rows int64
+	require.NoError(t, r.api.RDB.DB(r.ctx).Model(&AgentProposal{}).Count(&rows).Error)
+	require.Zero(t, rows)
+	hold("east")
+	p := r.ask(t, named).Proposal
 	require.Equal(t, first, p.Digest)
+	hold("west")
+	require.Equal(t, ProposalStatusExisting, r.ask(t, named).Status, "a retry returns what was stored")
 	// The agent sees the payload. Without the instance's key it cannot test a guess at a value.
 	r.api.DeviceSecretKey = nil
-	_, err := r.api.ProposeBulkChange(r.ctx, rigAgent, bulkReq("r2", "d1"))
+	_, err = r.api.ProposeBulkChange(r.ctx, rigAgent, bulkReq("r2", "d1"))
 	require.ErrorIs(t, err, errNoDeviceSecretKey)
 }
 

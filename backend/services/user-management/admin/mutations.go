@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/devicechain-io/dc-microservice/conflict"
+	"github.com/devicechain-io/dc-microservice/emailaddr"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"golang.org/x/crypto/bcrypt"
@@ -57,7 +58,7 @@ func (s *Service) CreateIdentity(ctx context.Context, in CreateIdentityInput) (*
 	if strings.TrimSpace(in.Email) == "" {
 		return nil, fmt.Errorf("email is required")
 	}
-	email, err := iam.CanonicalEmail(in.Email)
+	email, err := emailaddr.Canonical(in.Email)
 	if err != nil {
 		return nil, err
 	}

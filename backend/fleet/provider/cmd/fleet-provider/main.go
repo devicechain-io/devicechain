@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-fleet/provider"
+	"github.com/devicechain-io/dc-fleet/usage"
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/jackc/pgx/v5"
@@ -26,7 +27,8 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
-	"k8s.io/apimachinery/pkg/runtime"
+	corev1 "k8s.io/api/core/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/json"
@@ -38,6 +40,9 @@ type clusterReader struct {
 	Project    string `json:"project"`
 	ClusterID  string `json:"clusterId"`
 	Kubeconfig string `json:"kubeconfig"`
+	// Operate also sends this cluster's approved changes. Its kubeconfig then needs the
+	// executor's requester role, not only read access.
+	Operate bool `json:"operate,omitempty"`
 }
 
 func main() {
@@ -106,10 +111,25 @@ func serve(runtime serverRuntime) error {
 		return err
 	}
 
+	deliveries := map[clusterReader]*provider.Delivery{}
+	build := func(target clusterReader, scheme *k8sruntime.Scheme) (client.Reader, error) {
+		if target.Operate {
+			delivery, err := provider.NewDelivery(store, target.Project, target.ClusterID, target.Kubeconfig, scheme, 3*pollInterval)
+			if err != nil {
+				return nil, err
+			}
+			deliveries[target] = delivery
+		}
+		return newReader(target, scheme)
+	}
 	launch := func(target clusterReader, reader client.Reader) {
 		go observeCluster(ctx, store, target, reader)
+		go collectUsage(ctx, usage.NewStore(db), target, reader)
+		if delivery := deliveries[target]; delivery != nil {
+			go deliverChanges(ctx, delivery)
+		}
 	}
-	if err := startReaders(os.Getenv("DC_PROVIDER_CLUSTER_READERS"), newReader, launch); err != nil {
+	if err := startReaders(os.Getenv("DC_PROVIDER_CLUSTER_READERS"), build, launch); err != nil {
 		return err
 	}
 	addr := os.Getenv("DC_PROVIDER_LISTEN")
@@ -191,7 +211,7 @@ func parseAdoptionKeys(raw string) (map[string]string, error) {
 	return keys, nil
 }
 
-func startReaders(path string, build func(clusterReader, *runtime.Scheme) (client.Reader, error), launch func(clusterReader, client.Reader)) error {
+func startReaders(path string, build func(clusterReader, *k8sruntime.Scheme) (client.Reader, error), launch func(clusterReader, client.Reader)) error {
 	if path == "" {
 		return nil
 	}
@@ -203,8 +223,8 @@ func startReaders(path string, build func(clusterReader, *runtime.Scheme) (clien
 	if issues, err := json.UnmarshalStrict(raw, &readers); err != nil || len(issues) != 0 || readers == nil {
 		return errors.New("invalid provider cluster reader configuration")
 	}
-	scheme := runtime.NewScheme()
-	if err := dcv1beta1.AddToScheme(scheme); err != nil {
+	scheme := k8sruntime.NewScheme()
+	if err := errors.Join(dcv1beta1.AddToScheme(scheme), corev1.AddToScheme(scheme)); err != nil {
 		return err
 	}
 	clients := make([]client.Reader, len(readers))
@@ -224,11 +244,14 @@ func startReaders(path string, build func(clusterReader, *runtime.Scheme) (clien
 	return nil
 }
 
-func newReader(target clusterReader, scheme *runtime.Scheme) (client.Reader, error) {
+func newReader(target clusterReader, scheme *k8sruntime.Scheme) (client.Reader, error) {
 	cfg, err := clientcmd.BuildConfigFromFlags("", target.Kubeconfig)
 	if err != nil {
 		return nil, errors.New("loading a provider cluster kubeconfig failed")
 	}
+	// Reading usage takes three small requests per day held. The default of 5 a second would
+	// make the inventory, which shares this client, wait behind them.
+	cfg.QPS, cfg.Burst = 50, 100
 	reader, err := client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		return nil, errors.New("creating a provider cluster reader failed")
@@ -247,6 +270,41 @@ func observeCluster(ctx context.Context, store *provider.PostgresStore, target c
 		writeCtx, cancel := context.WithTimeout(ctx, pollInterval/2)
 		if err := store.Observe(writeCtx, target.Project, target.ClusterID, start, enrollment, instances); err != nil {
 			log.Print("recording a provider cluster observation failed")
+		}
+		cancel()
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// collectUsage reads the usage reports of the cluster's instances. It starts one observation
+// later than observeCluster, which finds the instances.
+func collectUsage(ctx context.Context, store *usage.Store, target clusterReader, reader client.Reader) {
+	wait := pollInterval
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = usage.CollectInterval
+		if err := store.CollectCluster(ctx, target.Project, target.ClusterID, reader, provider.VerifiedRead); err != nil {
+			log.Print("recording provider usage failed")
+		}
+	}
+}
+
+// deliverChanges logs what kept a change from advancing; the change itself records why it ended.
+func deliverChanges(ctx context.Context, delivery *provider.Delivery) {
+	tick := time.NewTicker(pollInterval)
+	defer tick.Stop()
+	for {
+		passCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		if err := delivery.Run(passCtx); err != nil {
+			log.Printf("delivering approved provider changes: %v", err)
 		}
 		cancel()
 		select {

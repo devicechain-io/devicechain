@@ -67,28 +67,32 @@ func register(f Function) Function {
 	return f
 }
 
-// FunctionRuleDrafting is the token of the one function the platform declares at GA:
-// turning an operator's natural-language description into a candidate DETECT rule
+// FunctionRuleDrafting is the token of the function that turns
+// an operator's natural-language description into a candidate DETECT rule
 // (ADR-056's NL authoring door). Exported as a constant so the resolver that decides it
 // server-side names it in code rather than as a string literal.
 const FunctionRuleDrafting = "rule-drafting"
 
+// FunctionSolutionDrafting is the token of the function that turns a description of a device into a
+// solution recipe. Decided server-side by inferSolutionCandidate.
+const FunctionSolutionDrafting = "solution-drafting"
+
 // The AI functions the platform declares.
 //
-// EXACTLY ONE MEMBER IS DELIBERATE, NOT A PLACEHOLDER. The vocabulary exists because the
-// (tenant, function) key is the correct shape for the stored answer, not because a
-// second function is planned — and a single-member vocabulary is what makes the shape
-// cheap to hold: a second function is a registry entry here plus a settings row per
-// tenant that wants it, never a schema change, and never a migration. The alternative
-// (storing one model per tenant now, adding the function column later) is the same table
-// arrived at through a migration, so declaring the key correctly today costs one struct
-// field and saves the migration.
+// A function is a registry entry here plus a settings row per tenant that wants a model other
+// than its tier's default, never a schema change and never a migration.
 var (
 	// RuleDrafting turns natural language into a candidate DETECT rule (ADR-056).
 	RuleDrafting = register(Function{
 		Token:       FunctionRuleDrafting,
 		Name:        "Detection rule drafting",
 		Description: "Drafts a candidate DETECT rule from a natural-language description. The draft is a proposal: the CEL compiler and cost gate decide whether it is admissible.",
+	})
+	// SolutionDrafting turns natural language into a candidate solution recipe.
+	SolutionDrafting = register(Function{
+		Token:       FunctionSolutionDrafting,
+		Name:        "Solution drafting",
+		Description: "Fills in a solution setup (readings, alarms and a dashboard layout) from a natural-language description. The draft is a proposal: the recipe compiler checks it and a person approves it.",
 	})
 )
 
