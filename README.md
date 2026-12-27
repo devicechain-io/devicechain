@@ -36,9 +36,9 @@
 </tr>
 <tr>
 <td width="50%" valign="top">
-<a href="https://youtu.be/nCxsli5rwzI"><img src="https://i.ytimg.com/vi/nCxsli5rwzI/hqdefault.jpg" alt="Video: Build IoT dashboards in DeviceChain: canvas, slots, widgets, /dash" width="100%"></a>
+<a href="https://youtu.be/9wvRsSUYx3s"><img src="https://i.ytimg.com/vi/9wvRsSUYx3s/hqdefault.jpg" alt="Video: a night-desk screen turns to the pool building and shows a possible water leak" width="100%"></a>
 <br>
-<b>Dashboards.</b> <a href="https://youtu.be/nCxsli5rwzI">Build IoT dashboards in DeviceChain: canvas, slots, widgets, /dash</a>. English audio, with English and Spanish captions.
+<b>Dashboards.</b> <a href="https://youtu.be/9wvRsSUYx3s">Where did the water go?</a> A campus used a fifth more water, and its dashboards show which building ran all night. English audio, with English captions.
 </td>
 </tr>
 </table>
