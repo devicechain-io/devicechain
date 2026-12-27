@@ -263,7 +263,7 @@ La puerta es una [caja](#boxes) en vigor. Su rumbo es el sentido directo. En la 
 - **gap** es el tiempo máximo entre dos posiciones que aún se unen, como mucho 10 segundos. Tres veces el intervalo de envío del dispositivo es un buen comienzo, y si lo omites se usan 300 ms. Dos posiciones más separadas no se unen, así que un paso mientras el dispositivo callaba no se adivina ni se registra.
 - Las dos posiciones necesitan una `elevation`, y ambas deben evaluarse con la misma ubicación de la puerta. Una posición sin elevación, o que llega cuando la puerta no existe o no es una caja, termina el trayecto: las posiciones anterior y posterior no se unen. Un trayecto que pasa al lado, por encima o por debajo de la abertura no es un paso.
 
-Las acciones de la regla se ejecutan una vez por cada paso. Una alarma que genere se retira en la siguiente posición del dispositivo, porque un paso es un instante y no un estado. Publicar una regla así requiere el [mismo ajuste](#height-range-turn-on) que guardar una caja.
+Las acciones de la regla se ejecutan una vez por cada paso. Una alarma que genere se retira en la siguiente posición del dispositivo, porque un paso es un instante y no un estado. Publicar una regla así requiere el [mismo ajuste](#height-range-turn-on) que guardar una caja. Al desactivar el ajuste también se detienen las reglas de paso por una puerta ya publicadas, y al volver a activarlo se ponen en marcha de nuevo.
 
 Publicar una nueva versión del perfil descarta los resultados que aún esperan posiciones tardías, como ocurre con todos los tipos de regla: es posible que no se registre un paso de los últimos segundos antes de publicar.
 
