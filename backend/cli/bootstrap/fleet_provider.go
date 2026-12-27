@@ -19,10 +19,10 @@ import (
 	"github.com/devicechain-io/dc-fleet/provider"
 	"github.com/devicechain-io/dc-k8s/imageindex"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/emailaddr"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	umconfig "github.com/devicechain-io/dc-user-management/config"
-	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/identity"
 	"github.com/devicechain-io/dc-user-management/providerdb"
 	authentication "k8s.io/api/authentication/v1"
@@ -52,7 +52,7 @@ type providerPlan struct {
 var errTarget = errors.New("provider plan, management cluster or operator authorization refused")
 
 func (p providerPlan) validate(namespace string) error {
-	canonical, err := iam.CanonicalEmail(p.First)
+	canonical, err := emailaddr.Canonical(p.First)
 	issuer, e1 := url.Parse(p.Issuer)
 	// The built-in issuer is also the chart's public origin. Check it before
 	// binding the realm. External issuers can have a path.

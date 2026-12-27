@@ -16,6 +16,7 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 | call the Kubernetes API from a service with a projected ServiceAccount token | `incluster.Open`, `incluster.Cluster.Do` | `backend/core/incluster` |
 | check the isolation defaults of device attribute writers before upgrading | `controljournal.CheckWriterIsolation` | `backend/core/controljournal` |
 | classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure`, `rdb.IsInvalidPassword` | `backend/core/rdb` |
+| compare or store an email address, or match its domain | `emailaddr.Canonical`, `emailaddr.NormalizeDomain`, `emailaddr.Domain` | `backend/core/emailaddr` |
 | confirm a live dispatch for one transport attempt | `cmddownlink.ConfirmOnce`, `cmddownlink.ConfirmedDispatch.Send`, `cmddownlink.ConfirmedDispatch.Nonce` | `backend/core/cmddownlink` |
 | connect a test MQTT client and report whether the broker resumed its session | `test.ConnectPersistentMQTT` | `backend/core/test` |
 | continue a tenant-scoped page from a saved row position | `rdb.FindKeysetPage`, `rdb.KeysetPage` | `backend/core/rdb` |
@@ -157,6 +158,14 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Example:** backend/services/command-delivery/verify/device_incarnation.go deviceidentity.Lookup(ctx, tokens, fetch, false), which pages with slices.Chunk and calls Lookup once per chunk
 - **Not for:** deciding that a device was deleted; Lookup only reports what the owner answered, and a deletion decision keeps its own local predicate (device-state's orphan repair requires exact equality). Set Answer.OmittedAreAbsent only for a source that omits nonexistent devices authoritatively; left false, an omission fails the lookup
 - **Tags:** device identity, devicesByToken, incarnation, createdAt, token to id
+
+### compare or store an email address, or match its domain
+
+- **Use:** `emailaddr.Canonical`, `emailaddr.NormalizeDomain`, `emailaddr.Domain` (`backend/core/emailaddr`)
+- **Replaces:** strings.ToLower(strings.TrimSpace(email)), which keeps two spellings of one international domain apart
+- **Example:** backend/services/user-management/iam/store.go emailaddr.Canonical before a lookup
+- **Not for:** showing an address to a person as they typed it
+- **Tags:** email, idna, punycode, recipient, domain
 
 ### call the Kubernetes API from a service with a projected ServiceAccount token
 
