@@ -43,7 +43,7 @@ func Compose(content *Content, letter Letter) (Email, error) {
 	pdf, err := PDF(content, letter)
 	switch {
 	case errors.Is(err, ErrNotDrawable):
-		letter.NoPDF = "No PDF with charts is attached, because this report has characters its font cannot draw."
+		letter.NoPDF = "No PDF with charts is attached, because this report has characters its fonts cannot draw."
 	case err != nil || len(pdf) > maxPDFBytes:
 		log.Error().Err(err).Int("bytes", len(pdf)).Msg("The PDF of a board report could not be made; the report is sent without it.")
 		letter.NoPDF = "No PDF with charts is attached, because it could not be made."

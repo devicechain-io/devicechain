@@ -1041,7 +1041,7 @@ const valuesUsage = "a YAML file of operator tuning (replica counts, resources, 
 	"Only tunable values are accepted: a key dcctl owns (images, credentials, endpoints, ingress host and TLS, the area set) is refused, naming it, before anything changes"
 
 // lwm2mIdentitiesUsage is the help text of --lwm2m-identities on both verbs.
-const lwm2mIdentitiesUsage = "path to a JSON file of LwM2M DTLS-PSK credentials to provision: [{identity, psk(base64), tenant, externalId, deviceTypeToken, autoRegister}]. " +
+const lwm2mIdentitiesUsage = "path to a JSON file of LwM2M DTLS credentials to provision: [{identity, psk(base64) or certificateSha256(hex), tenant, externalId, deviceTypeToken, autoRegister}]. " +
 	"The identities bind each credential to lwm2m-ingest; the pre-shared keys are written by dcctl into a Secret of its own, " +
 	"dci-<instance>-lwm2m-identities, OUTSIDE the Helm release: the release records only the Secret's name and a version stamp, never a key. " +
 	"The identities are kept by every later upgrade, and a run given the file again replaces them and rewrites the Secret (a rotation). " +

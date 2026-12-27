@@ -195,6 +195,14 @@ func OptionalFloat64Field[R any](name string, seeded, replace float64,
 	}
 }
 
+// RequiredFloat64Field describes a NOT NULL Float column: settable, never clearable.
+func RequiredFloat64Field[R any](name string, seeded, replace float64,
+	pick func(*R) *dcgraphql.OptionalFloat64) Field {
+	f := OptionalFloat64Field(name, seeded, replace, pick)
+	f.Kind, f.Cleared = RequiredValue, ""
+	return f
+}
+
 // OptionalInt32Field describes a nullable Int column.
 func OptionalInt32Field[R any](name string, seeded, replace int32,
 	pick func(*R) *dcgraphql.OptionalInt32) Field {

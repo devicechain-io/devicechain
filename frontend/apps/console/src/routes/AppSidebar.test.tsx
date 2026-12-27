@@ -598,6 +598,22 @@ describe('the Approvals entry', () => {
 });
 
 describe('approver navigation visibility', () => {
+  it.each([
+    ['change reviews', ['device:read', 'device:write'], 'unknown'],
+  ] as const)('shows the entry to a person who decides %s, without asking about agent approvals', (_what, held, status) => {
+    area.status = status;
+    renderWith([...held], '/');
+    expect(entry('Approvals')).toBeTruthy();
+    expect(access).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['may only read devices', ['device:read'], []],
+    ['is limited to part of the tenant', ['device:read', 'device:write'], ['customer:one']],
+  ] as const)('hides it from a person who %s', (_who, held, anchors) => {
+    area.status = 'absent'; scope.value = [...anchors];
+    renderWith([...held], '/');
+    expect(entry('Approvals')).toBeNull();
+  });
   it('shows command reviews to a command reader without alarm approver standing', async () => {
     access.mockResolvedValue({ instanceEnabled: true, canApprove: false });
     renderWith(['command:read'], '/');

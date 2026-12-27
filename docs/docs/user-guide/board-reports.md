@@ -9,7 +9,7 @@ A **board report** is a published dashboard sent by email on a schedule: every M
 
 The mail lists each measurement the dashboard shows, with its lowest, average and highest value over the period and the change against the period before. A PDF is attached that draws the course of each one over the period, for printing or filing. The mail names the widgets it could not include. A report covers at most 50 measurements; the widgets beyond that are among those named.
 
-The PDF draws Latin, Greek and Cyrillic letters. If a name in the report uses other characters, such as Chinese or Arabic, the report is sent without the PDF and says so.
+The PDF draws Latin, Greek, Cyrillic and Chinese text. If a name in the report uses other characters, such as Arabic or Korean, the report is sent without the PDF and says so. The same happens in the rare case that one report mixes Chinese with letters that the Chinese font lacks, such as the Polish *Ł*.
 
 ## Before you start {#before}
 
