@@ -143,7 +143,11 @@ func (t *Tools) queryIntent(ctx context.Context, req *mcp.CallToolRequest, doc d
 	if err != nil {
 		return err
 	}
-	err = t.gql.Query(ctx, doc, token, variables, out)
+	return t.queryAutomation(ctx, doc, token, variables, out)
+}
+
+func (t *Tools) queryAutomation(ctx context.Context, doc document, token string, variables map[string]any, out any) error {
+	err := t.gql.Query(ctx, doc, token, variables, out)
 	// Only enabled areas have an in-cluster Service. Timeouts and GraphQL errors still
 	// describe their own failure so an outage or a refusal is visible as such.
 	var dnsErr *net.DNSError
