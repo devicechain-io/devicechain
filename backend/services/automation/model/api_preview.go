@@ -35,6 +35,8 @@ type Preview struct {
 	// hold a value. It is nil when the target was not observed (a rejected target, or a refusal
 	// decided before device-management was asked), and no count may be reported then.
 	Observed *DigestAnswer
+	// bound is the member limit Observed was read under.
+	bound int64
 }
 
 // eligibilityCode reports whether code is a decided answer about a spec's target, declarations or
@@ -93,7 +95,7 @@ func (api *Api) Preview(ctx context.Context, spec string, token *string) (*Previ
 		return nil, err
 	}
 	answer, err := observeTarget(ctx, s, selfID, candidates, api.Seam, api.Rulings, policy.ceiling(), api.parseStored)
-	out := &Preview{Eligibility: Eligible, Observed: answer}
+	out := &Preview{Eligibility: Eligible, Observed: answer, bound: policy.ceiling()}
 	if err != nil {
 		var e *Error
 		if !errors.As(err, &e) || !eligibilityCode(e.Code) {

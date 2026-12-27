@@ -633,6 +633,17 @@
         }
       }
     },
+    "usageReports": {
+      "type": "object",
+      "description": "Preview. Publish the instance's sealed daily usage per tenant to ConfigMaps in its namespace, for a provider to collect.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Run event-management under a dedicated ServiceAccount that may get and patch the 62 usage ConfigMaps, and create the reader Role for the provider."
+        }
+      }
+    },
     "serviceAccount": {
       "type": "object",
       "properties": {

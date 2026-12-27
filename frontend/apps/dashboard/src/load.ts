@@ -46,6 +46,8 @@ export interface Loaded {
   // extension widget as an unresolved placeholder, or the reverse.
   registry: WidgetRegistry;
   manifest: Record<string, SlotBinding>;
+  // The published board's token; absent for a pasted definition, which is no board of the tenant's.
+  token?: string;
 }
 
 /**
@@ -164,7 +166,8 @@ export async function loadPublishedDashboard(
   } catch (err) {
     return { error: fetchError(err) };
   }
-  return withWidgetCode(loadDashboard(definition, manifestText, registry));
+  const result = loadDashboard(definition, manifestText, registry);
+  return withWidgetCode('loaded' in result ? { loaded: { ...result.loaded, token: token.trim() } } : result);
 }
 
 // withWidgetCode waits for the code of a loaded board's lazily loaded widgets, so the board's

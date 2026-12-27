@@ -578,8 +578,8 @@ func TestCandidateHandoff(t *testing.T) {
 		}
 	}
 	if !slices.Equal(builds, []string{
-		"cli-package:release --clean --skip=publish --release-header=${{ runner.temp }}/release-header.md",
-		"cli:build --clean --single-target", "cli:release --clean --release-header=${{ runner.temp }}/release-header.md",
+		"cli-package:release --clean --skip=publish --release-notes=${{ runner.temp }}/release-notes.md",
+		"cli:build --clean --single-target", "cli:release --clean --release-notes=${{ runner.temp }}/release-notes.md",
 	}) || jobs["cli"].Env["BUILD_CLI"] != "${{ needs.guard.outputs.candidate == 'false' }}" {
 		t.Errorf("unexpected release builds: %v", builds)
 	}

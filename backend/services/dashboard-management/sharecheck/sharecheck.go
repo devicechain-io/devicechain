@@ -1,8 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package sharecheck confirms the customers and groups a dashboard share names against
-// device-management, which owns both, over a service token scoped to device:read and the
+// Package sharecheck confirms the customers and groups a dashboard share names, and the device a
+// dashboard note names, against device-management, which owns them, over a service token scoped to device:read and the
 // caller's tenant.
 package sharecheck
 
@@ -11,6 +11,7 @@ import (
 	"fmt"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/deviceidentity"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 )
 
@@ -21,7 +22,7 @@ type Querier interface {
 
 var _ Querier = (*svcclient.Client)(nil)
 
-// Checker implements model.ShareChecker.
+// Checker implements model.ShareChecker and model.DeviceIdentifier.
 type Checker struct {
 	client Querier
 	url    string
@@ -136,4 +137,21 @@ func responseTokenValidator(tokens []string) func(string) error {
 		seen[token] = true
 		return nil
 	}
+}
+
+const deviceByToken = `query($tokens: [String!]!) { devicesByToken(tokens: $tokens) { token id } }`
+
+// DeviceID returns the id of the device the token names in the tenant now, and false when it names
+// none. An error means the answer could not be obtained.
+func (c *Checker) DeviceID(ctx context.Context, tenant, token string) (int64, bool, error) {
+	ids, err := deviceidentity.Lookup(ctx, []string{token}, func(ctx context.Context, tokens []string) (deviceidentity.Answer, error) {
+		out := deviceidentity.Answer{OmittedAreAbsent: true}
+		err := c.client.Query(ctx, c.url, tenant, deviceByToken, map[string]any{"tokens": tokens}, &out)
+		return out, err
+	}, false)
+	if err != nil {
+		return 0, false, fmt.Errorf("device-management device lookup: %w", err)
+	}
+	identity, found := ids[token]
+	return int64(identity.ID), found, nil
 }
