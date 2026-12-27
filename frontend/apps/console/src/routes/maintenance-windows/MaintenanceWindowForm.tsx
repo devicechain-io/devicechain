@@ -26,6 +26,7 @@ import {
   type MaintenanceWindowUpdateRequest,
 } from '@/lib/api/maintenance-windows';
 import {
+  browserTimeZone,
   newSlot,
   parseSlots,
   serializeSlots,
@@ -36,15 +37,6 @@ import {
 } from './slots';
 import { SlotEditor } from './SlotEditor';
 import { OpeningPanel } from './OpeningPanel';
-
-function browserTimeZone(): string {
-  try {
-    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    return zone && zone !== 'Local' ? zone : 'UTC';
-  } catch {
-    return 'UTC';
-  }
-}
 
 /**
  * The update request for an edit: ONLY what differs from the stored window. Pure so the

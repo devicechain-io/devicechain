@@ -676,7 +676,7 @@ func TestReservedGeometryKindsAreRefusedAsReserved(t *testing.T) {
 	doc := func(kind string) string {
 		return `{"kind":"` + kind + `","geometry":{"type":"Polygon","coordinates":[` + closed + `]}}`
 	}
-	for _, kind := range []string{GeoFenceKindVoxel3D} {
+	for _, kind := range []string{GeoFenceKindVoxel3D, GeoFenceKindPrism3D} {
 		_, _, err := validateGeoFenceGeometry(doc(kind))
 		if err == nil {
 			t.Errorf("%s: a reserved kind was accepted; a rule could then name a fence whose "+

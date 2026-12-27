@@ -91,7 +91,7 @@ describe('MaintenanceWindowForm', () => {
   it('creates a window with the canonical slots document', async () => {
     render(<MaintenanceWindowForm onDone={vi.fn()} />);
     fireEvent.change(document.getElementById('mw-token')!, { target: { value: 'night' } });
-    // The default row is Saturday 02:00 for 120 minutes; add a second and edit it.
+    // The default row is Saturday 02:00 for 120 minutes; add a second, on the day after, and edit it.
     fireEvent.click(screen.getByRole('button', { name: 'Add slot' }));
     const rows = screen.getAllByTestId('slot-row');
     expect(rows).toHaveLength(2);
@@ -106,7 +106,7 @@ describe('MaintenanceWindowForm', () => {
     expect(typeof request.timezone).toBe('string');
     expect(request.slots).toBe(
       '[{"day":"SATURDAY","start":"02:00","durationMinutes":120},' +
-        '{"day":"SATURDAY","start":"23:30","durationMinutes":150}]',
+        '{"day":"SUNDAY","start":"23:30","durationMinutes":150}]',
     );
   });
 

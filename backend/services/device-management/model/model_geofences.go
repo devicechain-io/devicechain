@@ -89,6 +89,10 @@ const (
 	// GeoJSON MultiPolygon in the same `geometry` member plus an `altitudes` array
 	// parallel to its parts, each {"minMeters", "maxMeters"}. Same additive story.
 	GeoFenceKindVoxel3D = "VOXEL_3D"
+
+	// GeoFenceKindPrism3D is RESERVED, not implemented: a polygon drawn in a local frame, with a
+	// lowest and a highest z.
+	GeoFenceKindPrism3D = "PRISM_3D"
 )
 
 // GeoFenceGeometry is the stored geometry document — a self-describing envelope
@@ -704,7 +708,7 @@ func validateGeoFenceGeometry(raw string) (string, int, error) {
 		}
 	case "":
 		return "", 0, fmt.Errorf("geofence geometry must declare a kind (%q)", GeoFenceKindPolygon2D)
-	case GeoFenceKindVoxel3D:
+	case GeoFenceKindVoxel3D, GeoFenceKindPrism3D:
 		// Named, reserved, and NOT accepted. Storing one would mean a rule could name a
 		// fence whose containment nothing can evaluate — worse than refusing it, because
 		// the rule would silently never fire.

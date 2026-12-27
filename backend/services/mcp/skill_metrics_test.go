@@ -96,6 +96,9 @@ func TestSkillReadMetricsThroughServiceRoutes(t *testing.T) {
 	require.NotEmpty(t, resources.Resources)
 	check()
 	for _, resource := range resources.Resources {
+		if strings.HasPrefix(resource.URI, "ui://") {
+			continue // a view, not a skill
+		}
 		_, err = cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: resource.URI})
 		require.NoError(t, err)
 		// The listed name is <embedded skill>/<relative path>.

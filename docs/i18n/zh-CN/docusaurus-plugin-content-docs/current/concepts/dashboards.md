@@ -119,6 +119,33 @@ DeviceChain 包含可嵌入、支持版本管理的仪表板系统，用于可�
 
 `dashboard:write` 控制创建、更新、发布、回滚和删除，仍需通过角色授予。
 
+### 图表备注 {#chart-notes}
+
+**备注**是用户固定在仪表板图表某个时间上的一小段文字，例如“已更换水泵”或“热浪开始”。备注可以针对一个时刻或一段时间，也可以针对整个仪表板或某一台设备。在 v2.1 中，备注 API 为预览功能：
+
+```graphql
+mutation {
+  createDashboardNote(
+    request: {
+      dashboardToken: "plant-overview"
+      deviceToken: "pump-7"
+      startsAt: "2027-06-01T08:30:00Z"
+      text: "Pump replaced"
+    }
+  ) {
+    id
+  }
+}
+```
+
+- 编写备注需要 `dashboard:read`，并且还需要 `dashboard:write` 或 `alarm:write`。针对设备的备注还需要 `device:read`。访问范围仅限租户一部分的成员、智能体和服务令牌都不能编写备注。
+- 文字为一行纯文本，最多 500 个字符。一个仪表板最多保存 1000 条备注。
+- `updateDashboardNote` 只能修改自己的备注。`deleteDashboardNote` 可删除自己的备注；持有 `dashboard:write` 时可删除任何备注。
+- `dashboardNotes` 列出仪表板在某个时间范围内的备注。指定 `deviceToken` 时，返回关于整个仪表板的备注和关于该设备的备注。
+- 备注属于仪表板，而不属于某个版本。发布和回滚都不会改变备注。删除仪表板时会一并删除其备注。
+- 关于某台设备的备注始终属于该设备。之后以相同令牌创建的设备不会显示它。
+- 仅限于某些客户或组的成员，可以读取与其共享的已发布仪表板的备注，但只能看到关于整个仪表板的备注，且不显示作者姓名。公开分享链接从不显示备注。
+
 ## 数据源 {#datasources}
 
 组件不内嵌查询，而是内嵌由运行时解析的带类型**选择器**：
