@@ -113,7 +113,7 @@ Algunos lugares son más fáciles de describir en metros que en grados: una puer
 
 Un marco local es un origen (latitud, longitud y altura sobre el elipsoide WGS84) y un rumbo. El eje y apunta en la dirección del rumbo, el eje x a su derecha, y z es la altura en metros sobre el origen del marco. Con rumbo 0, x es el este e y es el norte. Los tres están en metros. Crea uno en la consola en **Organización → Áreas → Marcos locales**, o con `createLocalFrame`.
 
-Cada cambio del origen o del rumbo añade una **revisión**, y las 200 más recientes siguen siendo legibles. Eliminar un marco puede rechazarse mientras algo lo use.
+Cada cambio del origen o del rumbo añade una **revisión**, y las 200 más recientes siguen siendo legibles. Al eliminar un marco se eliminan también sus revisiones. Una versión posterior puede rechazarlo mientras algo use el marco.
 
 ## Contención esférica {#the-maths-is-spherical}
 

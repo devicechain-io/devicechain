@@ -113,7 +113,7 @@ Some places are easier to describe in metres than in degrees: a gate on a race c
 
 A local frame is an origin (latitude, longitude and height above the WGS84 ellipsoid) and a heading. The y axis points along the heading, the x axis to its right, and z is the height in metres above the frame's origin. With heading 0, x is east and y is north. All three are in metres. Create one in the console under **Organization → Areas → Local frames**, or with `createLocalFrame`.
 
-Every change to the origin or the heading adds a **revision**, and the newest 200 revisions stay readable. Deleting a frame may be refused while something uses it.
+Every change to the origin or the heading adds a **revision**, and the newest 200 revisions stay readable. Deleting a frame deletes its revisions too. A later release may refuse that while something uses the frame.
 
 ## Spherical containment {#the-maths-is-spherical}
 
