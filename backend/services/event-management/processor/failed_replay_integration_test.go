@@ -45,9 +45,6 @@ func TestIntegrationReplayRacesNormalIngestAndOtherWorkers(t *testing.T) {
 				original.SenderPrincipalKind, retry.SenderPrincipalKind = &kind, &kind
 			}
 			worker := &EventPersistenceWorker{Api: api, replayEnabled: true}
-			// The request that asks for a replay writes the tenant's budget row, long before a
-			// worker takes the item.
-			require.NoError(t, api.PersistInTx(ctx, func(tx *gorm.DB) error { return model.LockReplayWrites(ctx, tx) }))
 			results := make(chan error, 3)
 			var group sync.WaitGroup
 			group.Go(func() {
@@ -79,6 +76,66 @@ func TestIntegrationReplayRacesNormalIngestAndOtherWorkers(t *testing.T) {
 			// The fixture event carries three readings (temperature, humidity, pressure) once.
 			require.EqualValues(t, 3, measurements)
 			require.EqualValues(t, 1, anchors)
+		})
+	}
+}
+
+// The tenant's first replay meets a delivery whose transaction is still open, after a profile
+// change that gave the same reading another event ID. The replay must wait for it. The tenant has
+// no replay row of any kind yet.
+func TestIntegrationFirstReplayWaitsForAnOpenDelivery(t *testing.T) {
+	mgr, _ := newFenceBenchManager(t, "itreplayfirst", true)
+	api := model.NewApi(mgr)
+	for _, path := range []string{"grouped", "one by one"} {
+		t.Run(path, func(t *testing.T) {
+			tenant := fmt.Sprintf("first%d", time.Now().UnixNano())
+			ctx := core.WithTenant(context.Background(), tenant)
+			at := time.Now().UTC().Truncate(time.Microsecond)
+			kind, unit := resolvedevent.PrincipalKind_BROKER_TOPIC_ASSERTED, "kPa"
+			live, replayed := batchEvent(1, false, at), batchEvent(1, false, at)
+			for _, e := range []*resolvedevent.ResolvedEvent{&live, &replayed} {
+				e.ProcessedTime, e.RecoverySource, e.DeviceIncarnation, e.SenderPrincipalKind = at, "inbound-events:1:2:0", 7, &kind
+				// More digits than the column keeps: the stored value is compared as it was rounded.
+				e.Payload.(*resolvedevent.ResolvedMeasurementsPayload).Entries[0].Entries[0].Value = "0.123456789012"
+			}
+			replayed.Payload.(*resolvedevent.ResolvedMeasurementsPayload).Entries[0].Entries[0].Unit = &unit
+			worker := &EventPersistenceWorker{Api: api, replayEnabled: true}
+			batch := []pendingEvent{{ctx: ctx, tenant: tenant, event: &live}}
+			written, commit := make(chan struct{}), make(chan struct{})
+			delivery, replay := make(chan error, 1), make(chan error, 1)
+			go func() {
+				delivery <- api.PersistInTx(ctx, func(tx *gorm.DB) error {
+					write := worker.writeGrouped
+					if path != "grouped" {
+						write = worker.writeEach
+					}
+					_, err := write(tx, batch)
+					close(written)
+					<-commit
+					return err
+				})
+			}()
+			<-written
+			var outcome string
+			go func() {
+				replay <- api.PersistInTx(ctx, func(tx *gorm.DB) (err error) {
+					outcome, err = worker.replayWrite(ctx, tx, replayed)
+					return err
+				})
+			}()
+			// Either the replay is seen waiting for the lock, or it has wrongly finished.
+			waiting := func() bool {
+				var n int64
+				require.NoError(t, mgr.DB(core.WithSystemContext(ctx)).Raw(
+					"SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted").Scan(&n).Error)
+				return n > 0
+			}
+			require.Eventually(t, func() bool { return len(replay) == 1 || waiting() }, 10*time.Second, 10*time.Millisecond)
+			close(commit)
+			require.NoError(t, <-delivery)
+			require.NoError(t, <-replay)
+			require.Equal(t, model.ReplayDuplicate, outcome)
+			require.EqualValues(t, 1, tenantEvents(t, mgr.Database, tenant))
 		})
 	}
 }

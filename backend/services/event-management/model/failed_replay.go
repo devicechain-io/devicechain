@@ -220,28 +220,57 @@ func ReplayReceiptsHeld(ctx context.Context, tx *gorm.DB, receipts []*ReplayRece
 	return held, nil
 }
 
-// ReplayedSources returns which of a live batch's sources a replay has already written, for the
-// tenant in ctx. It holds the tenant's budget row shared until tx ends, and a replay writes
-// under LockReplayWrites, so a live write and a replay of one source are never both undecided.
-// A tenant that never asked for a replay has no such row, and costs this one read.
-func ReplayedSources(ctx context.Context, tx *gorm.DB, receipts []*ReplayReceipt) (map[ReplayReceiptKey]bool, error) {
+// lockReplayWrites holds the tenant's replay lock until tx ends: shared for a live write that is
+// about to look at the receipts, exclusive for a replay that is about to look at the store. An
+// advisory lock exists before the tenant's first replay does, which a row would not. The erasure
+// fence is read first by both, so a deletion waiting for one of them never stands between them.
+//
+// Not a row lock: PostgreSQL lets new FOR SHARE holders join while a FOR UPDATE waits, so live
+// batches that overlap all the time would hold a replay off for ever. An advisory lock queues them
+// behind the waiting replay.
+func lockReplayWrites(ctx context.Context, tx *gorm.DB, exclusive bool) error {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok {
-		return nil, core.ErrNoTenant
+		return core.ErrNoTenant
 	}
-	var row []string
-	if err := tx.WithContext(ctx).Model(&ReplayBudget{}).Clauses(clause.Locking{Strength: "SHARE"}).
-		Where("tenant_id = ?", tenant).Pluck("tenant_id", &row).Error; err != nil || len(row) == 0 {
+	if tx.Dialector.Name() != "postgres" {
+		return nil
+	}
+	if err := rdb.ReadFenceIfEnforced(ctx, tx, tenant); err != nil {
+		return err
+	}
+	key := rdb.AdvisoryLockKey("event-management/failed-replay/tenant/" + tenant)
+	db := tx.WithContext(ctx)
+	if !exclusive {
+		return db.Exec("SELECT pg_advisory_xact_lock_shared(?)", key).Error
+	}
+	// The tenant's later live batches wait behind this one, so its own wait is bounded.
+	if err := db.Exec("SET LOCAL lock_timeout = '" + replayLockWait + "'").Error; err != nil {
+		return err
+	}
+	if err := db.Exec("SELECT pg_advisory_xact_lock(?)", key).Error; err != nil {
+		return err
+	}
+	return db.Exec("SET LOCAL lock_timeout TO DEFAULT").Error
+}
+
+// replayLockWait bounds how long a replay waits for the tenant's open live batches.
+const replayLockWait = "2s"
+
+// ReplayedSources returns which of a live batch's sources a replay has already written, for the
+// tenant in ctx. A replay writes under LockReplayWrites, and this holds the same lock shared until
+// tx ends, so a live write and a replay of one source are never both undecided.
+func ReplayedSources(ctx context.Context, tx *gorm.DB, receipts []*ReplayReceipt) (map[ReplayReceiptKey]bool, error) {
+	if err := lockReplayWrites(ctx, tx, false); err != nil {
 		return nil, err
 	}
 	return ReplayReceiptsHeld(ctx, tx, receipts)
 }
 
 // LockReplayWrites waits for the tenant's live batches that looked at the receipts, and holds
-// back later ones, until tx ends.
+// back later ones, until tx ends. It gives up after replayLockWait (rdb.IsLockNotAvailable).
 func LockReplayWrites(ctx context.Context, tx *gorm.DB) error {
-	_, _, err := lockReplayBudget(ctx, tx)
-	return err
+	return lockReplayWrites(ctx, tx, true)
 }
 
 // ReplayReceiptRetention keeps source receipts through the latest broker retry

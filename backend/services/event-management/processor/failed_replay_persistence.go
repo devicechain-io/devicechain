@@ -222,6 +222,10 @@ func (ep *EventPersistenceWorker) replayWrite(ctx context.Context, tx *gorm.DB, 
 	// From here to the commit no live batch of this tenant is between its look at the receipts
 	// and its own commit, so neither writer can miss the other (model.ReplayedSources).
 	if err := model.LockReplayWrites(ctx, tx); err != nil {
+		if rdb.IsLockNotAvailable(err) {
+			// A live batch stayed open. That says nothing about the event: try it again later.
+			return "", fmt.Errorf("%w: %w", errReplayWait, err)
+		}
 		return "", err
 	}
 	// Claim the source's receipt even when an exact or alternate event key won first. A
