@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -348,6 +349,23 @@ func TestIntentSeamQueriesExecuteForTheAutomationService(t *testing.T) {
 		require.Equal(t, intentseam.CodeGroupNotFound, deref(d.Code))
 		require.NotNil(t, d.Reason)
 		require.Nil(t, d.Digest)
+
+		// The digest of a large value is served to the document that selects it, beside the same
+		// digest an ordinary read answers.
+		note := strings.Repeat("n", 2048)
+		_, err = s.api.SetEntityAttribute(s.ctx, &model.EntityAttributeSetRequest{
+			EntityType: "device", Entity: "lamp-7", Scope: "SHARED", AttrKey: "note", ValueType: "STRING", Value: &note})
+		require.NoError(t, err)
+		var large struct {
+			ConfigurationKeyStateDigest struct{ Digest, OversizeDigest *string }
+		}
+		s.ok(`query($t: IntentSeamTargetInput!) {
+  configurationKeyStateDigest(target: $t, key: "note", observationBound: 10) { digest oversizeDigest }
+}`, map[string]any{"t": target("east", east)}, &large)
+		direct, err = s.api.ConfigurationKeyStateDigest(s.ctx, model.IntentSeamTarget{GroupToken: "east", Version: east}, "note")
+		require.NoError(t, err)
+		require.Equal(t, direct.Digest, deref(large.ConfigurationKeyStateDigest.Digest))
+		require.NotEmpty(t, deref(large.ConfigurationKeyStateDigest.OversizeDigest))
 		require.Empty(t, d.Declarations)
 
 		// A page of a rejected target is rejected the same way, with no rows and no cursor.

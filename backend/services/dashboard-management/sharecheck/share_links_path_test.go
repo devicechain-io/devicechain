@@ -98,7 +98,7 @@ var pathDB = func(t *testing.T) *rdb.RdbManager {
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
 	require.NoError(t, db.AutoMigrate(&model.Dashboard{}, &model.DashboardVersion{}, &model.DashboardShare{},
-		&model.DashboardShareLink{}, &model.DashboardShareLinkAudit{}, &model.DashboardShareBudget{}))
+		&model.DashboardShareLink{}, &model.DashboardShareLinkAudit{}, &model.DashboardNote{}, &model.DashboardShareBudget{}))
 	return &rdb.RdbManager{Database: db}
 }
 

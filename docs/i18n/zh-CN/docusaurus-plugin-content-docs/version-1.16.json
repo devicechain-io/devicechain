@@ -1,7 +1,7 @@
 {
   "version.label": {
-    "message": "开发版",
-    "description": "The label for version current"
+    "message": "1.16",
+    "description": "The label for version 1.16"
   },
   "sidebar.docs.category.Concepts": {
     "message": "概念",
