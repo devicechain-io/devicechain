@@ -29,7 +29,7 @@ An item appears only when you may decide it now. Something you proposed that ano
 
 All of them need a membership for the whole tenant. Sessions of agents see nothing here. Parts of the platform that are not installed are left out.
 
-The item with the soonest deadline comes first. Items without a deadline follow, newest first.
+The item with the soonest deadline comes first. Items without a deadline follow, newest first. The number beside **Approvals** in the sidebar is the number of items on this page. It shows a plus sign when there may be more.
 
 ## Decide an item {#decide}
 

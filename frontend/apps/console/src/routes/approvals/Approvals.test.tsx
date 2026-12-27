@@ -5,7 +5,7 @@ import '@/i18n/config';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { formatTime } from '@/lib/utils';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { GraphQLRequestError } from '@devicechain/client';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
 import { consumeStepUpReturn } from '@/lib/stepUpReturn';
@@ -319,11 +319,15 @@ describe('command proposals in the same approvals inbox', () => {
     expect(h.list.mock.calls[0][0]).toBe('command-delivery');
   });
   it('does not send an approval confirmed after the approval window closed', async () => {
-    h.get.mockResolvedValue({ ...commandProposal, expiresAt: new Date(Date.now() + 1500).toISOString() });
+    // The test owns the clock, so the window closes only when it says so, however long the page takes.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-01-01T12:00:00Z') });
+    onTestFinished(() => { vi.useRealTimers(); });
+    h.get.mockResolvedValue({ ...commandProposal, expiresAt: '2026-01-01T13:00:00Z' });
     show('/approvals/command-delivery/proposal-17');
     fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
     const dialog = await screen.findByRole('dialog');
-    await act(() => new Promise(resolve => setTimeout(resolve, 1700)));
+    expect(screen.queryByText('The approval deadline has passed.')).toBeNull();
+    vi.setSystemTime(Date.parse('2026-01-01T13:00:00Z'));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Approve' }));
     await waitFor(() => expect(screen.getAllByText('The approval deadline has passed.').length).toBeGreaterThan(0));
     expect(h.approve).not.toHaveBeenCalled();
