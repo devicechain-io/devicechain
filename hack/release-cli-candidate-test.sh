@@ -25,8 +25,7 @@ dist=backend/cli/dist
 mkdir -p "$dist" backend/core/config bundle published hack
 echo "$DC_APPROVED_BRIDGE_RELEASE" > hack/approved-bridge-release.txt
 echo schema > backend/core/config/instance-config.schema.json
-echo header > release-header.md
-printf 'header\n\nchanges\n' > "$dist/CHANGELOG.md"
+echo 'the release body' > release-notes.md
 echo provenance > bundle/provenance
 for os in linux darwin windows; do
   ext=tar.gz
@@ -105,7 +104,7 @@ gh() {
     'release create')
       echo invoked >> publisher
       [[ "$*" == "release create $GITHUB_REF_NAME --repo fixture/repo --verify-tag --prerelease --title $GITHUB_REF_NAME --notes-file $RUNNER_TEMP/candidate/meta/CHANGELOG.md "* && $# == 19 ]] || return 1
-      cmp "$dist/CHANGELOG.md" "${11}" || return 1
+      cmp release-notes.md "${11}" || return 1
       shift 11
       for f in "$@"; do
         case "$f" in
@@ -146,7 +145,7 @@ reject publish
 cp "$dist/$target" "$assets/"
 echo modified >> candidate/meta/CHANGELOG.md
 reject publish
-cp "$dist/CHANGELOG.md" candidate/meta/
+cp release-notes.md candidate/meta/CHANGELOG.md
 # An approval that changed after staging is refused by the consistency check...
 echo v1.18.9:YWJj > hack/approved-bridge-release.txt
 reject check

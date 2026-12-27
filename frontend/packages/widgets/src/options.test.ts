@@ -23,7 +23,7 @@ import {
   type WidgetOptions,
 } from './options';
 import { builtinWidgetCatalog, builtinWidgetDescriptors } from './builtin-descriptors';
-import { calendarHeatmapWidget, correlationChartWidget, fleetHeatmapWidget, histogramWidget } from './widgets/distribution-registration';
+import { calendarHeatmapWidget, correlationChartWidget, fleetHeatmapWidget, flowDiagramWidget, histogramWidget } from './widgets/distribution-registration';
 import { markdownWidget } from './widgets/markdown-registration';
 import { entityInfoWidget } from './widgets/entity-info-registration';
 import { eventLogWidget } from './widgets/event-log-registration';
@@ -176,6 +176,7 @@ const SHARED_KEY_TYPES: Record<string, readonly WidgetType[]> = {
   markAlarms: ['timeseries-chart'],
   markAlarmsScope: ['timeseries-chart'],
   markCommands: ['timeseries-chart'],
+  markNotes: ['timeseries-chart'],
   // compare-feed.tsx: the most lines the one-line-per-device chart draws.
   maxSeries: ['timeseries-chart'],
   // compare-feed.tsx draws the same line chart with the same axis and number options.
@@ -290,6 +291,7 @@ describe('the option-read scan', () => {
       ...distributionOptionSources,
       'widgets/fleet-heatmap.tsx',
       'widgets/correlation-chart.tsx',
+      'widgets/flow-diagram.tsx',
       'widgets/event-log.tsx',
       'widgets/incident-widgets.tsx',
     ];
@@ -310,6 +312,11 @@ describe('the option-read scan', () => {
   it('declares the options the fleet heat map reads', () => {
     // The statistic is read by chartHistory, which this heat map shares with the time-series chart.
     expect(sorted([...optionKeysIn('widgets/fleet-heatmap.tsx'), 'bucketStatistic'])).toEqual(sorted(Object.keys(fleetHeatmapWidget.descriptor.options)));
+  });
+
+  it('declares the options the flow diagram reads', () => {
+    // Its list is read whole and checked entry by entry (flow-diagram-model.test.ts).
+    expect(sorted([...new Set([...optionKeysIn('widgets/flow-diagram.tsx'), 'entries'])])).toEqual(sorted(Object.keys(flowDiagramWidget.descriptor.options)));
   });
 
   it('declares the options the correlation chart reads', () => {

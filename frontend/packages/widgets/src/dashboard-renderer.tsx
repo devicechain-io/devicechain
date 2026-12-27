@@ -55,6 +55,7 @@ import {
   type TimeRangeState,
   type WidgetFrameSpec,
   type WidgetInstance,
+  type ChartNotesSource,
 } from '@devicechain/dashboards';
 import { isForbiddenError } from '@devicechain/client';
 import {
@@ -169,6 +170,8 @@ export interface DashboardRendererProps {
   setAbsoluteTimeRange?: TimeRangeControls['setAbsolute'];
   /** Read one page for the event log. Omit when the host has no device event history. */
   readEventPage?: EventPageReader;
+  /** The board's chart notes (createChartNotes), for charts that show them. Omit and they show none. */
+  chartNotes?: ChartNotesSource;
   /** Add motion decoration to the widgets in a visible broadcast scene. */
   broadcastMotion?: boolean;
   stateNavigation?: StateNavigation;
@@ -203,6 +206,7 @@ export function DashboardLayout({
   timeRange,
   setAbsoluteTimeRange,
   readEventPage,
+  chartNotes,
   broadcastMotion = false,
   breadcrumbs,
   pushState,
@@ -241,7 +245,7 @@ export function DashboardLayout({
   // Each fixed window is its own board state: entering, leaving or moving one remounts the widgets,
   // so no live buffer (samples from after the window) and no held snapshot carries across it.
   const windowKey = windowTag(range);
-  const incident = useMemo(() => ({ setAbsolute: setAbsoluteTimeRange, readEventPage }), [setAbsoluteTimeRange, readEventPage]);
+  const incident = useMemo(() => ({ setAbsolute: setAbsoluteTimeRange, readEventPage, chartNotes }), [setAbsoluteTimeRange, readEventPage, chartNotes]);
   const inventoryName = definition.inventorySlot;
   const inventorySlot = inventoryName && definition.slots && Object.prototype.hasOwnProperty.call(definition.slots, inventoryName)
     ? definition.slots[inventoryName] : undefined;

@@ -149,6 +149,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "gqlWithSchedule",
 		Why:    rolloutScheduleSkew,
 	},
+	"frontend/packages/dashboards/src/chart-notes.ts#DashboardChartNotes": {
+		Probe:  "frontend/packages/dashboards/src/chart-notes.ts",
+		Symbol: "NOTES_UNSERVED",
+		Why:    "An older pod refuses the whole document because it does not serve dashboardNotes. createChartNotes recognises that refusal and answers null, and the chart draws everything else and says that notes are not available until the server is updated.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#ProvisioningProfileRenewalKeyChange": {
 		Probe:  "frontend/apps/console/src/lib/api/provisioning.ts",
 		Symbol: "getRenewalKeyChange",
