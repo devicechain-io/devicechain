@@ -426,7 +426,7 @@ func applyPreviewUpgradeRelease(t *testing.T, c *fake.Clientset, st *State) {
 	mintPurgeSecret(t, c, st)
 	_, err = ensureAreaDatabaseSecrets(ctx, c, st, need.Areas)
 	require.NoError(t, err)
-	for _, area := range []string{"user-management", "device-management"} {
+	for _, area := range []string{"user-management", "device-management", "notification-management"} {
 		_, err := c.AppsV1().Deployments(ns).Create(ctx, rolledDeployment(ns, area, 2, rolloutDone), metav1.CreateOptions{})
 		require.NoError(t, err)
 	}

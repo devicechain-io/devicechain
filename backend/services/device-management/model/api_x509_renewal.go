@@ -6,6 +6,7 @@ package model
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"database/sql"
 	"errors"
 	"time"
@@ -42,11 +43,15 @@ func (api *Api) SetProvisioningProfileRenewal(ctx context.Context, token string,
 		if err != nil {
 			return err
 		}
+		locked.X509RenewalKeyChange, err = input.AllowKeyChange.ApplyToRequired("allowKeyChange", locked.X509RenewalKeyChange)
+		if err != nil {
+			return err
+		}
 		if err := validateX509RenewalSettings(locked); err != nil {
 			return err
 		}
 		updated = locked
-		return tx.Select("X509RenewalEnabled", "X509RenewalGraceSeconds", "X509RetireOnFirstUse").Updates(locked).Error
+		return tx.Select("X509RenewalEnabled", "X509RenewalGraceSeconds", "X509RetireOnFirstUse", "X509RenewalKeyChange").Updates(locked).Error
 	})
 	if err != nil {
 		return nil, err
@@ -58,7 +63,7 @@ func validateX509RenewalSettings(p *ProvisioningProfile) error {
 	if p.X509RenewalGraceSeconds < 0 || p.X509RenewalGraceSeconds > maxX509RenewalGraceSeconds {
 		return invalidProvisioning("graceSeconds must be between 0 and %d", maxX509RenewalGraceSeconds)
 	}
-	if p.TrustAnchorId == nil && (p.X509RenewalEnabled || p.X509RetireOnFirstUse || p.X509RenewalGraceSeconds != 0) {
+	if p.TrustAnchorId == nil && (p.X509RenewalEnabled || p.X509RetireOnFirstUse || p.X509RenewalKeyChange || p.X509RenewalGraceSeconds != 0) {
 		return invalidProvisioning("certificate renewal settings require a certificate provisioning profile")
 	}
 	return nil
@@ -83,6 +88,7 @@ type DeviceCertificateRenewal struct {
 	PredecessorSerial       string
 	CreatedAt               time.Time
 	RetireOnFirstUse        bool
+	KeyChanged              bool `gorm:"not null;default:false"`
 	FirstUsedAt             sql.NullTime
 	RetiredAt               sql.NullTime
 	SupersededAt            sql.NullTime
@@ -164,8 +170,20 @@ func (api *Api) decideX509Renewal(tx *gorm.DB, profile *ProvisioningProfile, dev
 	if pending != nil && pending.ExpiresAt.Valid && !reg.NotAfter.After(pending.ExpiresAt.Time) {
 		return nil, ErrProvisioningAlreadyProvisioned
 	}
-	if !renewalIdentityMatches(old, reg, device.ExternalId.String) {
+	current, ok := renewalPredecessor(old, reg, device.ExternalId.String)
+	if !ok {
 		return nil, ErrProvisioningAlreadyProvisioned
+	}
+	keyChanged := !sameKey(current, reg.Leaf)
+	if keyChanged {
+		// The CA's word that this is the same device is not enough to move it to another key:
+		// the holder of the current key has to have signed for this very certificate.
+		if !profile.X509RenewalKeyChange {
+			return nil, ErrProvisioningAlreadyProvisioned
+		}
+		if err := x509trust.VerifyKeyChange(device.TenantId, device.ExternalId.String, current, reg.Leaf, reg.KeyChangeProof); err != nil {
+			return nil, ErrProvisioningKeyChangeRefused
+		}
 	}
 
 	var anchor DeviceTrustAnchor
@@ -194,6 +212,11 @@ func (api *Api) decideX509Renewal(tx *gorm.DB, profile *ProvisioningProfile, dev
 	if err := api.clearExpiredPredecessors(tx, &anchor, device, held, old.ID, now); err != nil {
 		return nil, err
 	}
+	if keyChanged {
+		if err := api.retireFormerKeyPins(tx, device, held, old.ID, current, now); err != nil {
+			return nil, err
+		}
+	}
 	count, err := countX509Credentials(tx, device.ID)
 	if err != nil {
 		return nil, err
@@ -218,7 +241,10 @@ func (api *Api) decideX509Renewal(tx *gorm.DB, profile *ProvisioningProfile, dev
 		PredecessorIssuerKey:    *leafLink.IssuerKey,
 		PredecessorIssuerName:   leafLink.IssuerName,
 		PredecessorSerial:       leafLink.Serial,
-		RetireOnFirstUse:        profile.X509RetireOnFirstUse,
+		// A changed key always retires the old one on first use. The row carries it, so a pod
+		// that knows nothing of key changes retires it too.
+		RetireOnFirstUse: profile.X509RetireOnFirstUse || keyChanged,
+		KeyChanged:       keyChanged,
 	}
 	if err := tx.Create(history).Error; err != nil {
 		return nil, err
@@ -226,20 +252,67 @@ func (api *Api) decideX509Renewal(tx *gorm.DB, profile *ProvisioningProfile, dev
 	return &provisionDone{outcome: ProvisionRenewed, device: device}, nil
 }
 
-func renewalIdentityMatches(old *DeviceCredential, reg *X509Registration, externalId string) bool {
-	if CredentialType(old.CredentialType) != CredentialX509Certificate ||
-		old.TrustAnchorId == nil || *old.TrustAnchorId != reg.AnchorId || !old.CertificatePem.Valid {
-		return false
+// renewalPredecessor is the certificate old pins, when reg can be its successor: the same trust
+// anchor and common name, and a later expiry. Whether the KEY may differ is the caller's question.
+func renewalPredecessor(old *DeviceCredential, reg *X509Registration, externalId string) (*x509.Certificate, bool) {
+	if old.TrustAnchorId == nil || *old.TrustAnchorId != reg.AnchorId {
+		return nil, false
 	}
-	chain, err := x509trust.ParseChainPEM([]string{old.CertificatePem.String})
-	if err != nil {
-		return false
+	leaf, ok := pinnedCertificate(old)
+	return leaf, ok && leaf.Subject.CommonName == externalId && reg.Leaf.Subject.CommonName == externalId &&
+		reg.Leaf.NotAfter.After(leaf.NotAfter)
+}
+
+// pinnedCertificate is the certificate a pin stores, if it stores the one it pins.
+func pinnedCertificate(c *DeviceCredential) (*x509.Certificate, bool) {
+	if CredentialType(c.CredentialType) != CredentialX509Certificate || !c.CertificatePem.Valid {
+		return nil, false
 	}
-	leaf := chain[0]
-	return x509trust.Fingerprint(leaf) == old.CredentialId &&
-		leaf.Subject.CommonName == externalId && reg.Leaf.Subject.CommonName == externalId &&
-		reg.Leaf.NotAfter.After(leaf.NotAfter) &&
-		bytes.Equal(leaf.RawSubjectPublicKeyInfo, reg.Leaf.RawSubjectPublicKeyInfo)
+	chain, err := x509trust.ParseChainPEM([]string{c.CertificatePem.String})
+	if err != nil || x509trust.Fingerprint(chain[0]) != c.CredentialId {
+		return nil, false
+	}
+	return chain[0], true
+}
+
+func sameKey(a, b *x509.Certificate) bool {
+	return bytes.Equal(a.RawSubjectPublicKeyInfo, b.RawSubjectPublicKeyInfo)
+}
+
+// retireFormerKeyPins removes every other live pin of the device that holds the key being
+// replaced: an overlap left by an earlier same-key renewal, or a pin made by hand. Left in place,
+// a stolen old key would keep working through it after the change. The current pin stays, so the
+// device can still connect with the old certificate until the new one is first used; it goes then.
+func (api *Api) retireFormerKeyPins(tx *gorm.DB, device *Device, held []DeviceCredential, current uint,
+	key *x509.Certificate, now time.Time) error {
+	for i := range held {
+		c := &held[i]
+		if c.ID == current || CredentialType(c.CredentialType) != CredentialX509Certificate || !c.Enabled ||
+			c.TrustAnchorId == nil || (c.ExpiresAt.Valid && !c.ExpiresAt.Time.After(now)) {
+			continue
+		}
+		cert, ok := pinnedCertificate(c)
+		if !ok {
+			// Whose key this pin holds cannot be told, so it cannot be shown to be another one.
+			return ErrProvisioningKeyChangeRefused
+		}
+		if !sameKey(cert, key) {
+			continue
+		}
+		// The pin may be under an anchor other than the registering one. Its lock orders this
+		// removal against a revocation there, which would otherwise miss the device's open
+		// session. That revocation holds the anchor while it waits for credential rows held
+		// here, so this never waits: the device is told the registration is busy and retries.
+		anchor := &DeviceTrustAnchor{}
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE", Options: "NOWAIT"}).
+			Where("id = ?", *c.TrustAnchorId).Take(anchor).Error; err != nil {
+			return err
+		}
+		if err := api.retireX509Predecessor(tx, anchor, device, c.ID, now, true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (api *Api) predecessorRevocationClear(tx *gorm.DB, anchor *DeviceTrustAnchor,

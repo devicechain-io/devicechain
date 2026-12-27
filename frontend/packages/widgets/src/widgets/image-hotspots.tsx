@@ -2,19 +2,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Button } from '../controls/base';
-import { useContext, type CSSProperties } from 'react';
+import { useContext, useRef, useState, type CSSProperties } from 'react';
 import { isValidToken } from '@devicechain/client';
-import type { MeasurementSample, WidgetDataSource } from '@devicechain/dashboards';
+import { DEFAULT_TIME_RANGE_SECONDS, type MeasurementSample, type WidgetDataSource } from '@devicechain/dashboards';
 import {
   bandAt,
   css,
   fontVar,
+  formatAge,
   formatValue,
   levelColor,
+  newestSampleTime,
   optNumber,
   optString,
   parseThresholds,
   spaceVar,
+  useFreshness,
   useMeasurementStream,
   useSeverityColors,
   useWidgetTimeRange,
@@ -26,6 +29,7 @@ import {
   DEFAULT_HOTSPOT_HANDLER, DefaultImageHotspotActions, ImageHotspotActions, type ImageHotspotAction,
 } from '../image-hotspot-actions';
 import { hotspotBandName, levelStrings } from '../level-strings';
+import { newestActual, useExactSeed } from '../reading-feeds';
 import { WidgetDataSourceContext } from '../widget-data-source';
 
 export { ImageHotspotActionsProvider, type ImageHotspotAction } from '../image-hotspot-actions';
@@ -140,14 +144,43 @@ function LiveMarker({ hub, deviceToken, measurement, ...props }: MarkerProps & {
   deviceToken: string;
   measurement: string;
 }) {
+  return <Marker {...props} sample={useMarkerReading(hub, deviceToken, measurement)} />;
+}
+
+// The newest reading of one device's measurement: the stored one until a newer one arrives, then the
+// live one. Compared by observation time, so a delayed reading never replaces a newer one. A stored
+// read that fails, or a source without one, leaves the marker to the live feed alone.
+function useMarkerReading(hub: WidgetDataSource, deviceToken: string, measurement: string): MeasurementSample | undefined {
   const range = useWidgetTimeRange();
-  const datasource = range?.absolute ? undefined : { kind: 'device' as const, deviceToken, measurements: [measurement] };
-  const data = useMeasurementStream(hub, datasource, { window: 1, pausedAt: range?.paused ? range.pausedAt : undefined });
-  return <Marker {...props} sample={data.error ? undefined : data.latest[measurement]} />;
+  const pausedAt = range?.paused ? range.pausedAt : undefined;
+  const live = !range?.absolute;
+  const names = [measurement];
+  const [reconnects, setReconnects] = useState(0);
+  const stream = useMeasurementStream(hub, live ? { kind: 'device', deviceToken, measurements: names } : undefined, {
+    window: 1, pausedAt, onReconnect: () => setReconnects((n) => n + 1),
+  });
+  const seed = useExactSeed(hub, live ? deviceToken : undefined, names, range?.spanSeconds ?? DEFAULT_TIME_RANGE_SECONDS, pausedAt, reconnects);
+  // The newest reading seen so far. A pause starts another stored read, and without this a marker that
+  // shows a stored reading would lose it while that read runs.
+  const scope = JSON.stringify([deviceToken, measurement, live]);
+  const seen = useRef<{ hub: WidgetDataSource; scope: string; sample?: MeasurementSample }>({ hub, scope });
+  if (seen.current.hub !== hub || seen.current.scope !== scope) seen.current = { hub, scope };
+  const readings = [
+    seen.current.sample,
+    ...(seed?.status === 'ready' ? seed.samples : []),
+    stream.latest[measurement],
+  ].filter((reading) => reading !== undefined);
+  seen.current.sample = newestActual(undefined, readings)[measurement];
+  if (stream.error) return undefined;
+  const arrived = stream.latest[measurement];
+  // A live reading without a time cannot be compared: it is what the device sent last.
+  if (arrived && !Number.isFinite(Date.parse(arrived.occurredTime ?? ''))) return arrived;
+  return newestActual(pausedAt, readings)[measurement];
 }
 
 function Marker({ hotspot, left, top, visible, activate, caption, sample }: MarkerProps & { sample?: MeasurementSample }) {
   const severity = useSeverityColors();
+  const freshness = useFreshness(visible && sample ? newestSampleTime({ [sample.name]: sample }) : undefined, undefined);
   if (!visible) return null;
   const numeric = typeof sample?.value === 'number' && Number.isFinite(sample.value) ? sample.value : undefined;
   const state = sample?.textValue ?? undefined;
@@ -160,7 +193,8 @@ function Marker({ hotspot, left, top, visible, activate, caption, sample }: Mark
   const name = hotspot.label || hotspot.deviceToken || hotspot.measurement ||
     (hotspot.action?.kind === 'anchor' ? hotspot.action.anchor.targetToken : undefined);
   const value = reading ?? levelStrings().noData;
-  const label = [name, value, band && (band.label?.trim() || hotspotBandName(band.level))].filter(Boolean).join(' · ');
+  const label = [name, value, band && (band.label?.trim() || hotspotBandName(band.level)),
+    reading !== undefined && freshness && formatAge(freshness.age)].filter(Boolean).join(' · ');
   const style: CSSProperties = {
     position: 'absolute',
     left,

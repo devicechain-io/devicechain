@@ -221,6 +221,8 @@ published pointer names, with its definition. Unlike the draft, this is readable
 dashboard:read.
 """
 type PublishedDashboard {
+    """Unique id of the dashboard. A dashboard deleted and created again with the same token has another id. Preview."""
+    id: ID!
     """Token of the dashboard."""
     token: String!
     """Human-readable name of the dashboard, as it is now."""
@@ -330,7 +332,104 @@ input DashboardShareLinkInput {
     expiresInSeconds: Int
 }
 
+"""
+Preview. A short text a person pinned to a time on a dashboard's charts. Everybody who can open
+the dashboard sees it, except that a member whose access is limited to part of the tenant sees
+only notes about the whole dashboard. Publishing or rolling back the dashboard changes no note.
+Public share links never show notes.
+"""
+type DashboardNote {
+    """Preview. Identifier of the note."""
+    id: ID!
+    """Preview. The note's text: one line of plain text. Show it as text, never as markup."""
+    text: String!
+    """Preview. The moment the note is about, or when its time range starts (RFC 3339)."""
+    startsAt: String!
+    """Preview. When the note's time range ends (RFC 3339), or null for a note about a moment."""
+    endsAt: String
+    """Preview. Token of the device the note is about, or null for a note about the whole dashboard."""
+    deviceToken: String
+    """
+    Preview. Sign-in name of the person who wrote the note. Null for a member whose access is
+    limited to part of the tenant.
+    """
+    author: String
+    """Preview. When the note was written (RFC 3339)."""
+    createdAt: String!
+    """Preview. When the note was last changed (RFC 3339)."""
+    updatedAt: String!
+    """Preview. Whether the caller can change this note: it is their own."""
+    canEdit: Boolean!
+    """Preview. Whether the caller can delete this note: it is their own, or they hold dashboard:write."""
+    canDelete: Boolean!
+}
+
+"""Preview. One page of a dashboard's notes, the latest first."""
+type DashboardNoteSearchResults {
+    """Preview. The notes on this page."""
+    results: [DashboardNote!]!
+    """Preview. Where this page sits in the full result set."""
+    pagination: SearchResultsPagination!
+    """Preview. Whether the caller can write notes on this dashboard."""
+    canCreate: Boolean!
+}
+
+"""Preview. Criteria for reading a dashboard's notes."""
+input DashboardNoteSearchCriteria {
+    """Preview. Page to return, starting at 1."""
+    pageNumber: Int!
+    """Preview. Results per page. Below 1 means the default of 100; above 1000 is capped at 1000."""
+    pageSize: Int!
+    """Preview. Token of the dashboard."""
+    dashboardToken: String!
+    """Preview. Start of the time range (RFC 3339). Omit it to leave the range open."""
+    from: String
+    """Preview. End of the time range (RFC 3339). Omit it to leave the range open."""
+    to: String
+    """Preview. Token of the device whose chart is drawn."""
+    deviceToken: String
+}
+
+"""Preview. A new note."""
+input DashboardNoteCreateRequest {
+    """Preview. Token of the dashboard."""
+    dashboardToken: String!
+    """Preview. Token of the device the note is about. Omit it for a note about the whole dashboard. Requires device:read."""
+    deviceToken: String
+    """Preview. The moment the note is about, or when its time range starts (RFC 3339)."""
+    startsAt: String!
+    """Preview. When the time range ends (RFC 3339), later than startsAt. Omit it for a moment."""
+    endsAt: String
+    """Preview. One line of plain text, at most 500 characters."""
+    text: String!
+}
+
+"""
+Preview. A partial update to a note. Omit a field to leave the stored value alone. The dashboard
+and the device of a note cannot change.
+"""
+input DashboardNoteUpdateRequest {
+    """Preview. New start (RFC 3339). An explicit null is refused."""
+    startsAt: String
+    """Preview. New end (RFC 3339), or null to make it a note about a moment."""
+    endsAt: String
+    """Preview. New text. An explicit null is refused."""
+    text: String
+}
+
 type Query {
+    """
+    Preview. Returns a dashboard's notes that touch a time range, the latest first, one page at a time, or
+    null if there is no such dashboard. With deviceToken the result is what a chart of that device
+    shows: the notes about the whole dashboard and those about the device. Without it, every note.
+    A member whose access is limited to part of the tenant reads the notes of a published dashboard
+    shared with a customer or group in its scope, and only those about the whole dashboard.
+    Requires dashboard:read.
+    """
+    dashboardNotes(
+        """Preview. The dashboard, time range and page to return."""
+        criteria: DashboardNoteSearchCriteria!
+    ): DashboardNoteSearchResults
     """
     Lists a dashboard's public share links, newest
     first, 100 at a time, revoked and expired ones included. Fails with SHARE_LINKS_DISABLED
@@ -397,6 +496,34 @@ type Query {
 }
 
 type Mutation {
+    """
+    Preview. Pins a note to a time on a dashboard's charts and returns it. A dashboard holds at
+    most 1000 notes; one more fails with DASHBOARD_NOTE_LIMIT. Requires dashboard:read together
+    with dashboard:write or alarm:write, held by a person whose access is not limited to part of
+    the tenant, not an agent.
+    """
+    createDashboardNote(
+        """Preview. The new note."""
+        request: DashboardNoteCreateRequest!
+    ): DashboardNote!
+    """
+    Preview. Changes a note and returns it. Only its author can. Requires what createDashboardNote
+    requires.
+    """
+    updateDashboardNote(
+        """Preview. Identifier of the note."""
+        id: ID!
+        """Preview. The fields to change."""
+        request: DashboardNoteUpdateRequest!
+    ): DashboardNote!
+    """
+    Preview. Deletes a note: the caller's own, or anybody's for a caller holding dashboard:write.
+    Returns false if there is no such note. Requires what createDashboardNote requires.
+    """
+    deleteDashboardNote(
+        """Preview. Identifier of the note."""
+        id: ID!
+    ): Boolean!
     """Creates a dashboard and returns it. Requires dashboard:write."""
     createDashboard(
         """The new dashboard's fields."""

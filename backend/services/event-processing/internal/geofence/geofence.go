@@ -41,6 +41,8 @@ const (
 	KindPolygon25D = "POLYGON_2_5D"
 	// KindVoxel3D is RESERVED (a set of cuboids) and has no evaluator yet.
 	KindVoxel3D = "VOXEL_3D"
+	// KindPrism3D is RESERVED (a polygon in a local frame with a height range) and has no evaluator yet.
+	KindPrism3D = "PRISM_3D"
 )
 
 // ErrUnknownFence is returned when a rule names a fence the frozen snapshot does not hold —

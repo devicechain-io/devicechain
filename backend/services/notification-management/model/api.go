@@ -42,6 +42,8 @@ type Api struct {
 	// PositionOracle verifies the cache before serving history without location:read.
 	// Nil makes those reads fail closed.
 	PositionOracle PositionOracle
+	// BoardReports enables saving board reports (Preview). Nil is off.
+	BoardReports *BoardReportPolicy
 }
 
 // NewApi wraps an rdb manager and the channel-secret store as the notification

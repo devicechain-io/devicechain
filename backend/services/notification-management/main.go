@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/boardreport"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/egress"
@@ -252,6 +253,10 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				return err
 			}
 			Api = model.NewApi(RdbManager, secretStore)
+			if Api.BoardReports, err = newBoardReportPolicy(os.Getenv(boardreport.TenantsEnv),
+				Microservice.InstanceConfiguration.Infrastructure.UserManagement); err != nil {
+				return err
+			}
 
 			// The policy-driven channel dispatcher (N.C): evaluate each tenant's notification
 			// policies and deliver matching alarms through the configured SMTP/webhook channels,
@@ -273,6 +278,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			egressGuard, err := egress.FromConfig(infra.Egress)
 			if err != nil {
 				return err
+			}
+			if Api.BoardReports != nil {
+				Api.BoardReports.Sender = newReportSender(Api, egressGuard, Configuration.DeliveryTimeout())
 			}
 			// Build every Prometheus instrument this service exports, before the notifier (which
 			// counts refused deliveries) and the NATS manager that consume them. This callback

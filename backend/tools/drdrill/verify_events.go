@@ -512,35 +512,61 @@ func readMeasurementsOverAPI(ctx context.Context, o verifyEventsOptions, receipt
 	return count, sum, nil
 }
 
-// checkHourLevelMarker proves rollup_levels' hour-level row came back unchanged.
+// checkHourLevelMarker proves rollup_levels' hour-level row came back.
 //
 // It is ordinary data, so a restore either brings it back or it does not, and the
 // two failures read differently: with the row gone the read path has no hour to
 // serve the hour level from, and with it moved the read path serves hours the
 // hour level may not hold, or stops serving ones it does.
+//
+// The platform moves the row too. Once the hour it names has begun, event-management's
+// hourly backfill fills older hours and moves it back an hour at a time, on the restored
+// instance as on the old one. So an earlier hour is what a drill that crosses a full hour
+// reads, and it is accepted only from then on; a later hour never is.
 func checkHourLevelMarker(ctx context.Context, db *gorm.DB, seed EventSeed) error {
 	got, ok, err := rollupLevelCompleteFrom(ctx, db, rollupLevel1h)
 	if err != nil {
 		return failWith(exitSetup, "%w", err)
 	}
-	if verdict := judgeHourLevelMarker(got, ok, seed.HourLevelCompleteFrom); verdict != nil {
+	var now time.Time
+	if err := db.WithContext(ctx).Raw("SELECT now()").Row().Scan(&now); err != nil {
+		return failWith(exitSetup, "reading the database's clock: %w", err)
+	}
+	if verdict := judgeHourLevelMarker(got, ok, seed.HourLevelCompleteFrom, now); verdict != nil {
 		return verdict
+	}
+	if got != seed.HourLevelCompleteFrom {
+		fmt.Printf("ok   the hour level's marker came back, and the hourly backfill has since moved it from %s to %s\n",
+			seed.HourLevelCompleteFrom, got)
+		return nil
 	}
 	fmt.Printf("ok   the hour level's marker came back: it serves reads from %s, as seeded\n", got)
 	return nil
 }
 
-// judgeHourLevelMarker is checkHourLevelMarker's verdict on what was read.
-func judgeHourLevelMarker(got string, present bool, want string) error {
+// judgeHourLevelMarker is checkHourLevelMarker's verdict on what was read at now, the
+// database's clock.
+func judgeHourLevelMarker(got string, present bool, want string, now time.Time) error {
 	if !present {
 		return failWith(exitMismatch,
 			"%s.rollup_levels has no %q row after the restore; the seed recorded %s. Without it the read path cannot tell from when the hour level is complete",
 			areaEvent, rollupLevel1h, want)
 	}
-	if got != want {
+	if got != want && !backfilledFrom(got, want, now) {
 		return failWith(exitMismatch,
 			"%s.rollup_levels' %q row says %s after the restore; the seed recorded %s. The read path would serve the hour level over a different range than the one it was complete for",
 			areaEvent, rollupLevel1h, got, want)
 	}
 	return nil
+}
+
+// backfilledFrom reports whether the hourly backfill can have moved the marker from want to
+// got by now: back, by whole hours, and not before the hour want names has begun.
+func backfilledFrom(got, want string, now time.Time) bool {
+	from, err := time.Parse(time.RFC3339, want)
+	if err != nil {
+		return false
+	}
+	to, err := time.Parse(time.RFC3339, got)
+	return err == nil && to.Before(from) && to.Equal(to.Truncate(time.Hour)) && !now.Before(from)
 }

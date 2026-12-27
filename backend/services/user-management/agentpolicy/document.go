@@ -128,8 +128,9 @@ func (d *Duration) D(def time.Duration) time.Duration {
 // Document is the policy as a tenant writes it. Every field is optional; Validate applies the
 // rules and Effective* accessors apply the defaults. Unknown keys are refused at Parse.
 type Document struct {
-	// Version is the document format, "v1alpha1" in this release (the agent policy is in the
-	// preview tier). Absent reads as v1alpha1, and the stored form always carries it. A version
+	// Version is the document format, "v1alpha1", or "v1alpha2" for a document that governs bulk
+	// changes or intents (the agent policy is in the preview tier). Absent reads as v1alpha1, and
+	// the stored form always carries the one its content needs (Canonical). A version
 	// this build does not know is refused (ErrUnknownVersion) before any other key is read, so a
 	// document written by a newer release is never half-understood by an older one.
 	Version string `json:"version,omitempty"`
@@ -202,6 +203,25 @@ type Tools struct {
 	Rules    *RuleTools    `json:"rules,omitempty"`
 	Rollouts *RolloutTools `json:"rollouts,omitempty"`
 	Annotate *Mode         `json:"annotate,omitempty"`
+	// BulkChanges and Intents need DocumentVersion2. Absent means REFUSE for both, unlike the
+	// tools above: no policy published before they existed is widened by an upgrade.
+	BulkChanges *BulkChangeTools `json:"bulkChanges,omitempty"`
+	Intents     *IntentTools     `json:"intents,omitempty"`
+}
+
+// BulkChangeTools governs bulk changes over a device list.
+type BulkChangeTools struct {
+	Mode *Mode `json:"mode,omitempty"`
+	// MaxDevices refuses a larger proposal. Absent: only the platform's own limit applies.
+	MaxDevices *int `json:"maxDevices,omitempty"`
+	// TwoPersonOverDevices asks for two approvers above this size. It can only lower the platform
+	// floor (RolloutTwoPersonOver).
+	TwoPersonOverDevices *int `json:"twoPersonOverDevices,omitempty"`
+}
+
+// IntentTools governs new intents, which are published to observe only.
+type IntentTools struct {
+	Mode *Mode `json:"mode,omitempty"`
 }
 
 // AlarmTools governs alarm acknowledge and clear.
@@ -261,8 +281,16 @@ type RolloutTools struct {
 // ErrInvalid wraps every validation failure.
 var ErrInvalid = errors.New("invalid agent policy")
 
-// DocumentVersion is the one document format this build reads and writes.
-const DocumentVersion = "v1alpha1"
+// The document formats this build reads and writes. DocumentVersion2 only adds
+// tools.bulkChanges and tools.intents.
+//
+// 🔴 IT IS A NEW VERSION SO A v2.0 POD READS IT RIGHT. Under the old name that pod would call the new
+// keys a damaged document and refuse to mint for ordinary service accounts too; an unknown version
+// turns agents off there and keeps the one frozen service-account rule (AgentFlagRequirement).
+const (
+	DocumentVersion  = "v1alpha1"
+	DocumentVersion2 = "v1alpha2"
+)
 
 // ErrUnknownVersion is a document whose format this build does not know: one written by a newer
 // release, read on an older pod during a rolling upgrade. It is NOT ErrInvalid. Every reader that
@@ -304,8 +332,8 @@ func parse(raw []byte, vocabulary bool) (*Document, error) {
 	if err := json.Unmarshal(raw, &head); err != nil {
 		return nil, invalid("%v", err)
 	}
-	if head.Version != "" && head.Version != DocumentVersion {
-		return nil, fmt.Errorf("%w: %q (this release reads %q)", ErrUnknownVersion, head.Version, DocumentVersion)
+	if head.Version != "" && head.Version != DocumentVersion && head.Version != DocumentVersion2 {
+		return nil, fmt.Errorf("%w: %q (this release reads %q and %q)", ErrUnknownVersion, head.Version, DocumentVersion, DocumentVersion2)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -335,6 +363,9 @@ func parse(raw []byte, vocabulary bool) (*Document, error) {
 func (d *Document) Canonical() ([]byte, error) {
 	c := *d
 	c.Version = DocumentVersion
+	if t := c.Tools; t != nil && (t.BulkChanges != nil || t.Intents != nil) {
+		c.Version = DocumentVersion2
+	}
 	return json.Marshal(&c)
 }
 
@@ -483,6 +514,22 @@ func (t *Tools) validate() error {
 			return invalid("tools.rollouts.mode may not be auto: a rollout always needs a person to start it")
 		}
 	}
+	if b := t.BulkChanges; b != nil {
+		if err := validCount("tools.bulkChanges.maxDevices", b.MaxDevices); err != nil {
+			return err
+		}
+		if err := validCount("tools.bulkChanges.twoPersonOverDevices", b.TwoPersonOverDevices); err != nil {
+			return err
+		}
+		if err := validProposalMode("tools.bulkChanges.mode", b.Mode); err != nil {
+			return err
+		}
+	}
+	if i := t.Intents; i != nil {
+		if err := validProposalMode("tools.intents.mode", i.Mode); err != nil {
+			return err
+		}
+	}
 	if err := validMode("tools.annotate", t.Annotate); err != nil {
 		return err
 	}
@@ -497,6 +544,14 @@ func validMode(name string, m *Mode) error {
 		return invalid("%s must be refuse, approve or auto", name)
 	}
 	return nil
+}
+
+// validProposalMode is validMode for a kind that is never automatic.
+func validProposalMode(name string, m *Mode) error {
+	if m != nil && *m == ModeAuto {
+		return invalid("%s may not be auto: it always needs a person", name)
+	}
+	return validMode(name, m)
 }
 
 func validCount(name string, n *int) error {

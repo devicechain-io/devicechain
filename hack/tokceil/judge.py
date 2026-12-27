@@ -55,6 +55,15 @@ SKEW_MODES = {
 }
 
 
+# Clients a pod builds under a second name, whose series exist at zero from its start: the fleet OTA
+# peer mints through the area-bound endpoint and only for a firmware rollout, which no leg here runs, and
+# the readiness reader never mints. A mint under either name still fails.
+SEEDED_CALLERS = {
+    ("device-management", "fleet-ota"),
+    ("user-management", "user-management-control-readiness"),
+}
+
+
 def describe(pair):
     caller, grant = pair
     return f"{caller} {{{grant}}}"
@@ -261,7 +270,8 @@ def judge_leg(leg, required, skew, attribution, fresh, activity):
         gaps.append(f"{name}: no user-management samples")
     for sample in leg["samples"]:
         if sample["area"] != "automation":
-            for caller in sorted({row[0] for row in sample.get("mints", [])} - {sample["area"]}):
+            for caller in sorted({row[0] for row in sample.get("mints", []) if row[0] != sample["area"] and
+                                  (row[-1] > 0 or (sample["area"], row[0]) not in SEEDED_CALLERS)}):
                 fails.append(f"{name}: mint subject {caller} on {sample['area']} pod {sample['uid']}")
 
     plants = sorted(leg.get("plants", []), key=lambda plant: plant["start"])

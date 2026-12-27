@@ -155,7 +155,7 @@ func TestIsolationSweep(t *testing.T) {
 	t.Logf("swept %d operations as acme's member: %v", len(out), counts)
 	// Review evidence and protection have no scope rule. These reads refuse before looking
 	// up the requested profile or token and preserve the explicit actiongate code.
-	for _, op := range []string{"query automationReview", "query automationReviews", "query automationReviewPolicy", "query automationReviewBreakGlass"} {
+	for _, op := range []string{"query automationReview", "query automationReviews", "query automationReviewPolicy", "query automationReviewBreakGlass", "query automationApprovalsWaiting"} {
 		if o, ok := isolationsweep.OutcomeOf(out, op); !ok || o.Data || len(o.Codes) == 0 || o.Codes[0] != "SCOPED_GRANT_NOT_SUPPORTED" {
 			t.Errorf("%s: %+v (reached=%v), want SCOPED_GRANT_NOT_SUPPORTED", op, o, ok)
 		}
