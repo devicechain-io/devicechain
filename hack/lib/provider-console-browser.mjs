@@ -14,7 +14,7 @@ const check = (ok, what) => { if (!ok) throw new Refusal(what); };
 const origin = 'https://fleet.provider.test';
 const dex = 'https://dex.dex.svc.cluster.local:5556';
 const browser = await chromium.launch({ args: ['--no-proxy-server',
-  '--host-resolver-rules=MAP *.provider.test 127.0.0.1, MAP dex.dex.svc.cluster.local 127.0.0.1'] });
+  `--host-resolver-rules=MAP *.provider.test ${process.env.DC_PROVIDER_EDGE || '127.0.0.1'}, MAP dex.dex.svc.cluster.local 127.0.0.1`] });
 const actors = {};
 const reply = obj => process.stdout.write(JSON.stringify(obj) + '\n');
 

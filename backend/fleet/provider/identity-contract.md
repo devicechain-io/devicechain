@@ -39,6 +39,6 @@ Built-in browser standing uses the exact issuer, canonical principal and real UM
 
 The browser callback answers with one generic sign-in failure redirect and creates no session when the flow, issuer, key or required claims fail. Later browser wiring uses the same project-grant refusals after session establishment.
 
-Preview grants authorize inventory, adoption planning and acceptance separately. Acceptance needs `adoption:accept` and records observe-only adoption. Capabilities enumerate zero executable actions. Management activation requires a separate explicit authorization and has no served Preview route.
+Preview grants authorize inventory, collected usage (`usage:read`), adoption planning and acceptance separately. Acceptance needs `adoption:accept` and records observe-only adoption. Capabilities enumerate zero executable actions. Management activation requires a separate explicit authorization and has no served Preview route.
 
 The signed [fixtures](../internal/provideridentitytest/fixtures.go) cover a managed token with a similar issuer path, a managed token with the exact built-in issuer, audience and `kid` signed by another key, a re-created account using the same email, and an external account asserting the built-in email. [Contract tests](identity_contract_test.go) exercise the fixture projections and the existing API refusal boundary.

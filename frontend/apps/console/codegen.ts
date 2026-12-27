@@ -71,6 +71,21 @@ const config: CodegenConfig = {
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },
     },
+    // The approvals inbox reads its waiting lists through documents of its own, for the same reason.
+    './src/gql/approvals-inbox/': {
+      schema: '../../../backend/services/device-management/graphql/schema.graphql',
+      documents: ['src/lib/api/approvals-inbox.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
+    './src/gql/approval-standing/': {
+      schema: '../../../backend/services/user-management/graphql/schema.graphql',
+      documents: ['src/lib/api/approval-standing.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
     './src/gql/dashboard-management/': {
       schema: '../../../backend/services/dashboard-management/graphql/schema.graphql',
       documents: ['src/lib/api/dashboard-list.ts', 'src/lib/api/dashboards.ts', 'src/lib/api/dashboard-share-links.ts'],
@@ -130,6 +145,14 @@ const config: CodegenConfig = {
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },
     },
+    // Only the lazy board-report page reads these.
+    './src/gql/board-reports/': {
+      schema: '../../../backend/services/notification-management/graphql/schema.graphql',
+      documents: ['src/lib/api/board-reports.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
     // The instance-scoped, operator-managed AI inference-provider list (ADR-056),
     // served by the ai-inference service at /admin/graphql. The console lists and
     // authors providers here (create, grant to a tier, write-only API key) and
@@ -158,10 +181,10 @@ const config: CodegenConfig = {
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },
     },
-    // The opt-in automation area: the intents AI agents propose and people decide.
+    // The opt-in automation area: the intents AI agents propose, and the reviews of published ones.
     './src/gql/automation/': {
       schema: '../../../backend/services/automation/graphql/schema.graphql',
-      documents: ['src/lib/api/intent-proposals.ts'],
+      documents: ['src/lib/api/intent-proposals.ts', 'src/lib/api/intent-approvals.ts'],
       preset: 'client',
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },

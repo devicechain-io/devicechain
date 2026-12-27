@@ -55,7 +55,8 @@ func TestAgentApprovalAccess(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			want := ApprovalAccess{InstanceEnabled: tc.name != "disabled", CanApprove: tc.want}
+			want := ApprovalAccess{InstanceEnabled: tc.name != "disabled", CanApprove: tc.want,
+				MayConfirmOwn: tc.name != "disabled" && tc.name != "no policy"}
 			if tc.want {
 				want.Kinds = []agentpolicy.Kind{agentpolicy.KindAlarmAck, agentpolicy.KindAlarmClear}
 			}
@@ -82,6 +83,23 @@ func TestApprovalAccessNeedsEveryAuthorityOfTheKind(t *testing.T) {
 	require.Equal(t, []agentpolicy.Kind{agentpolicy.KindBulkChange}, kinds(auth.FleetOperate, auth.DeviceWrite))
 	require.Empty(t, kinds(auth.IntentWrite))
 	require.Equal(t, []agentpolicy.Kind{agentpolicy.KindIntentPublish}, kinds(auth.IntentWrite, auth.DeviceRead))
+}
+
+// Commands and alarms are separate standing: an approver role with one write authority approves only that
+// area, and a role outside the policy approves neither, whatever it may write.
+func TestAgentApprovalAccessSeparatesCommandsFromAlarms(t *testing.T) {
+	x := newExecEnv(t)
+	c := personClaims("boss@example.invalid", string(auth.CommandWrite))
+	x.role.Authorities = []string{string(auth.CommandWrite)}
+	require.NoError(t, x.m.db.Database.Save(x.role).Error)
+	got, err := x.m.AgentApprovalAccess(context.Background(), c)
+	require.NoError(t, err)
+	require.Equal(t, ApprovalAccess{InstanceEnabled: true, Kinds: []agentpolicy.Kind{agentpolicy.KindCommandSend}, MayConfirmOwn: true}, got)
+
+	x.publish(t, `{"actuation":"enabled","approvers":{"roles":["other"],"allowSelfConfirm":false}}`)
+	got, err = x.m.AgentApprovalAccess(context.Background(), c)
+	require.NoError(t, err)
+	require.Equal(t, ApprovalAccess{InstanceEnabled: true}, got)
 }
 
 func TestAgentApprovalAccessReturnsStoreError(t *testing.T) {
