@@ -65,6 +65,61 @@ func nextFire(report *BoardReport, after time.Time) (time.Time, error) {
 	return cycles[0].At, nil
 }
 
+// NextBoardReport is when report is sent next, or nil if it is paused or not known: its schedule
+// has not been looked at yet, or does not fire for more than a year.
+func NextBoardReport(report *BoardReport) *time.Time {
+	if report.PausedAt != nil || report.NextFireAt == nil {
+		return nil
+	}
+	fires, err := firings(report, *report.NextFireAt, *report.NextFireAt)
+	if err != nil || len(fires) == 0 {
+		return nil
+	}
+	return report.NextFireAt
+}
+
+// BoardReportRuns pages what became of a report's firings, newest first, for whoever may pause and
+// delete it. It names everybody on the list, so a mere recipient is told there is no such report.
+// That somebody is not a member is left out for a caller who may not see who is.
+func (api *Api) BoardReportRuns(ctx context.Context, criteria BoardReportRunSearchCriteria) (*BoardReportRunSearchResults, error) {
+	caller, claims, err := callerOf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	report, err := api.findBoardReport(ctx, criteria.ReportToken)
+	if err != nil {
+		return nil, err
+	}
+	if report == nil || !caller.manages(report) {
+		return nil, gorm.ErrRecordNotFound
+	}
+	var out BoardReportRunSearchResults
+	out.Pagination, err = api.RDB.FindPage(ctx, &BoardReportRun{}, func(db *gorm.DB) *gorm.DB {
+		return db.Where("report_id = ?", report.ID).
+			Preload("Deliveries", func(db *gorm.DB) *gorm.DB { return db.Order("email") })
+	}, criteria.Pagination, &out.Results)
+	if err != nil {
+		return nil, err
+	}
+	if !claims.HasAuthority(auth.MemberRead) {
+		for i := range out.Results {
+			run := &out.Results[i]
+			run.Reason = withoutMembership(run.Reason)
+			for j := range run.Deliveries {
+				run.Deliveries[j].Reason = withoutMembership(run.Deliveries[j].Reason)
+			}
+		}
+	}
+	return &out, nil
+}
+
+func withoutMembership(reason *string) *string {
+	if reason != nil && *reason == ReportReasonMember {
+		return nil
+	}
+	return reason
+}
+
 // BoardReportRunner sends the reports that are due. Two may run at once without a mail being sent
 // twice: a firing is one row, and so is each person's mail of it, claimed before it is sent.
 type BoardReportRunner struct {
@@ -357,7 +412,8 @@ func (r *BoardReportRunner) send(ctx context.Context, tenant string, report *Boa
 			log.Warn().Err(err).Str("report", report.Token).Msg("A board report's mail was not accepted.")
 		}
 		if err := r.mark(ctx, d, ReportSending, status, why); err != nil {
-			// It stays SENDING, which the next attempt reads as not known. It is never sent again.
+			// It stays SENDING, which the next attempt, or settle if there is none, turns into not known.
+			// It is never sent again.
 			log.Error().Err(err).Str("report", report.Token).Msg("The outcome of a board report's mail could not be stored.")
 		}
 	}
@@ -386,7 +442,8 @@ func (r *BoardReportRunner) mark(ctx context.Context, d *BoardReportDelivery, fr
 }
 
 // settle ends an attempt. Mails nobody will try again take the run's outcome, given in otherwise;
-// with ReportPending there they wait for the next attempt.
+// with ReportPending there they wait for the next attempt. A run that ends here has no next attempt
+// to say what became of a mail still marked as being sent, so that is said here.
 func (r *BoardReportRunner) settle(ctx context.Context, run *BoardReportRun, otherwise, reason string) error {
 	return r.api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if otherwise != ReportPending {
@@ -398,6 +455,17 @@ func (r *BoardReportRunner) settle(ctx context.Context, run *BoardReportRun, oth
 		var mails []BoardReportDelivery
 		if err := tx.Where("run_id = ?", run.ID).Find(&mails).Error; err != nil {
 			return err
+		}
+		if !slices.ContainsFunc(mails, func(d BoardReportDelivery) bool { return d.Status == ReportPending }) {
+			if err := tx.Model(&BoardReportDelivery{}).Where("run_id = ? AND status = ?", run.ID, ReportSending).
+				Updates(map[string]any{"status": ReportUnknown, "reason": ReportReasonUnconfirmed}).Error; err != nil {
+				return err
+			}
+			for i := range mails {
+				if mails[i].Status == ReportSending {
+					mails[i].Status, mails[i].Reason = ReportUnknown, reasonOf(ReportReasonUnconfirmed)
+				}
+			}
 		}
 		status, why := runOutcome(mails, reason)
 		changes := map[string]any{"status": status, "reason": reasonOf(why)}
