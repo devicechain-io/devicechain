@@ -6,9 +6,11 @@ package processor
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"mime"
 	"net/smtp"
+	"net/textproto"
 	"strings"
 	"time"
 
@@ -120,6 +122,12 @@ func (a *smtpAdapter) transmit(ctx context.Context, channel string, cfg *model.S
 		return fmt.Errorf("smtp write body: %w", err)
 	}
 	if err := w.Close(); err != nil {
+		// The whole message is with the server now. Its own refusal is an answer; anything else
+		// (a timeout, a dropped connection) leaves open whether it was accepted.
+		var refused *textproto.Error
+		if !errors.As(err, &refused) {
+			err = unconfirmedError{err}
+		}
 		return fmt.Errorf("smtp close body: %w", err)
 	}
 	// The server accepted the message once Close (the final ".") returned nil, so the
@@ -130,6 +138,11 @@ func (a *smtpAdapter) transmit(ctx context.Context, channel string, cfg *model.S
 	}
 	return nil
 }
+
+// unconfirmedError is err, marked as model.ErrMailUnconfirmed.
+type unconfirmedError struct{ error }
+
+func (e unconfirmedError) Unwrap() []error { return []error{e.error, model.ErrMailUnconfirmed} }
 
 // dial opens the SMTP client, applying implicit TLS when configured. It sets the
 // connection deadline from the context so every step of the SMTP conversation —

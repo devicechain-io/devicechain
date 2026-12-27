@@ -83,7 +83,10 @@ func buildReportEmail(from, to string, email model.ReportEmail) ([]byte, error) 
 	if err := parts.Close(); err != nil {
 		return nil, err
 	}
-	id := newMessageID()
+	id := email.MessageID
+	if id == "" {
+		id = newMessageID()
+	}
 	if id == "" {
 		return nil, fmt.Errorf("no message id could be made")
 	}

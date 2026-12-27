@@ -5,6 +5,7 @@ package provider
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/devicechain-io/dc-fleet/schema"
@@ -37,6 +38,17 @@ func grantFixture(t *testing.T) GrantOperator {
 	require.NoError(t, g.Prepare(t.Context(), make([]byte, 32), false))
 	require.NoError(t, g.Prepare(t.Context(), make([]byte, 32), true))
 	return g
+}
+
+func TestFirstAdministratorGetsExactlyFourPermissions(t *testing.T) {
+	all := grantable
+	t.Cleanup(func() { grantable = all })
+	grantable = append(slices.Clone(all), "operations:approve")
+	g := grantFixture(t)
+	require.NoError(t, g.Finalize(t.Context(), "admin@example.org", "inc1.original"))
+	var got []string
+	require.NoError(t, g.DB.Table("provider_project_grants").Pluck("permission", &got).Error)
+	require.ElementsMatch(t, []string{"inventory:read", "adoption:plan", "adoption:accept", "usage:read"}, got)
 }
 
 func TestProviderReceiptAndRecreation(t *testing.T) {
