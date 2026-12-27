@@ -71,6 +71,14 @@ const config: CodegenConfig = {
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },
     },
+    // What the policy lets a person approve, read by the approval pages only, for the same reason.
+    './src/gql/approval-standing/': {
+      schema: '../../../backend/services/user-management/graphql/schema.graphql',
+      documents: ['src/lib/api/approval-standing.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
     './src/gql/dashboard-management/': {
       schema: '../../../backend/services/dashboard-management/graphql/schema.graphql',
       documents: ['src/lib/api/dashboard-list.ts', 'src/lib/api/dashboards.ts', 'src/lib/api/dashboard-share-links.ts'],
@@ -129,6 +137,14 @@ const config: CodegenConfig = {
       preset: 'client',
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },
+    },
+    // Only the lazy board-report page reads these.
+    './src/gql/board-reports/': {
+      schema: '../../../backend/services/notification-management/graphql/schema.graphql',
+      documents: ['src/lib/api/board-reports.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
     },
     // The instance-scoped, operator-managed AI inference-provider list (ADR-056),
     // served by the ai-inference service at /admin/graphql. The console lists and

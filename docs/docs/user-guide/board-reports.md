@@ -1,0 +1,80 @@
+---
+title: Board reports
+sidebar_position: 18.5
+---
+
+# Board reports {#board-reports}
+
+A **board report** is a published dashboard sent by email on a schedule: every Monday morning, on the first of the month, every day at the end of a shift. This chapter shows how to set one up, how to stop one you no longer want, and how to find out why somebody did not get it. Board reports are a preview and may change in a minor release.
+
+The mail lists each measurement the dashboard shows, with its lowest, average and highest value over the period and the change against the period before. A PDF is attached that draws the course of each one over the period, for printing or filing. The mail names the widgets it could not include. A report covers at most 50 measurements; the widgets beyond that are among those named.
+
+The PDF draws Latin, Greek and Cyrillic letters. If a name in the report uses other characters, such as Chinese or Arabic, the report is sent without the PDF and says so.
+
+## Before you start {#before}
+
+- **Your platform operator enables board reports for the tenant.** Until then the page says so, and no report can be created.
+- **The tenant needs an SMTP channel** with an encrypted connection. See [Configuring notification channels](../guides/notification-channels.md#create-an-smtp-channel).
+- **Your role needs `report:write`** to create a report. To pick a channel from a list it also needs `notification:read`, and to send the report to anybody but yourself it needs `member:read`.
+
+A member whose access is limited to some customers or groups cannot create or receive board reports.
+
+## The list {#list}
+
+Choose **Monitor → Board reports**. You see the reports you set up and the ones you receive. A member with both `member:write` and `report:write` sees all of them.
+
+| Column | Meaning |
+| --- | --- |
+| **Owner** | The person whose rights the report is read with. |
+| **Schedule** | When it is sent, in the report's own time zone. |
+| **Next sending** | The next time it is sent, in your own time zone. A dash means that nothing is planned. |
+| **Status** | **Active**, **Paused**, or **Must be saved again** (see [below](#renew)). **Stopped for you** means that you do not receive it. |
+
+## Create a report {#create}
+
+1. Choose **New report** and give it a name and a token.
+2. Pick the dashboard. Only published dashboards are offered, and each sending uses the version published at that time.
+3. Choose how often it repeats: **Daily**, **Weekly**, **Monthly**, or **Custom** for a cron expression. A report is sent at most once a day.
+4. Set the time and the time zone. A monthly report set to the 29th, 30th or 31st is not sent in a month without that day.
+5. Check the period covered. It follows the schedule: 1 day, 7 days or 31 days.
+6. Pick the mail channel and the recipients, at most 20.
+7. Choose **Create report**, then **Send me a test** in the report's menu to see it as it will look. A test goes to you alone, at most five times an hour.
+
+:::warning The recipients see what you may see
+The report is read with **your** rights at the time it is sent, and everybody on the list gets the same mail. Do not add somebody who should not see those readings.
+:::
+
+A recipient gets the report only while they are an enabled member who can see the whole tenant. The test tells you who on the list would get nothing.
+
+## Change, pause or delete a report {#change}
+
+Choose the report's name to change it. Saving makes you its owner, so if you save a colleague's report it then shows what *you* may see.
+
+**Pause for everybody** stops the report until it is saved again, and **Delete** removes it with its history. You can do both to your own reports even after you lost `report:write`. For somebody else's report you need `member:write` and `report:write`.
+
+## Stop receiving a report {#stop}
+
+Choose **Stop sending it to me** in the report's menu. The others still get it. Only you can undo this, with **Send it to me again**: the owner cannot, not even by taking you off the list and adding you again.
+
+## Save it again when asked {#renew}
+
+A report runs on its owner's permission, which lasts 180 days from the last save. In the last 14 days the list shows **Save again by** with the date. Open the report and save it to renew the permission. If it has ended, nothing is sent until you do.
+
+## Why somebody did not get it {#history}
+
+Choose **History** in the report's menu. It shows each time the report was due in the last 90 days, what became of it, and one line for each recipient.
+
+| Status | What happened |
+| --- | --- |
+| **Sent** | The mail server accepted the mail. If it bounces later, the bounce goes to the channel's From address. |
+| **Partly sent** | Some people did not get it because of a fault. The lines say who and why. |
+| **Failed** | Four attempts in about an hour failed. |
+| **Not confirmed** | The connection to the mail server ended before it answered. The mail may have arrived, so it is not sent again. |
+| **Not sent** | It was not to be sent to this person, or to anybody. The reason is given where your role may see it. |
+| **Missed** | The report could not be sent within 12 hours of its time, for example during an outage. |
+
+## Related {#related}
+
+- [Dashboards](./dashboards.md): building a dashboard and publishing it.
+- [Members, roles and customer users](./members-roles-and-customer-users.md): giving a role `report:write`.
+- [Configuring notification channels](../guides/notification-channels.md): the SMTP channel a report is sent through.

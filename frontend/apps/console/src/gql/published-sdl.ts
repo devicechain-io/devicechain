@@ -55,7 +55,7 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
     plane: 'tenant',
   },
   'notification-management': {
-    path: 'published-sdl/notification-management.graphql?v=abee75683a90',
+    path: 'published-sdl/notification-management.graphql?v=edde8a77ec48',
     plane: 'tenant',
   },
   'outbound-connectors': {
@@ -67,7 +67,7 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
     plane: 'identity',
   },
   'user-management': {
-    path: 'published-sdl/user-management.graphql?v=6d353db438da',
+    path: 'published-sdl/user-management.graphql?v=6e98d9209819',
     plane: 'tenant',
   },
   'user-management/admin': {

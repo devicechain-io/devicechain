@@ -77,6 +77,19 @@ func (o *BulkChangeProposalOutcome) submission(in ProposeBulkChangeInput) *Propo
 	if !passedDryRun(o.Status, o.Verdict, o.Digest) || o.Plan == nil || o.Plan.RefusedCount != 0 || o.Plan.AdmittedCount != o.TargetCount {
 		return nil
 	}
+	return repeatedCall("propose_bulk_change", o.Digest, in.Rationale, in)
+}
+
+// The preview answers counts, so the offer repeats the call, bound the same way.
+func (o *IntentProposalOutcome) submission(in ProposeIntentInput) *ProposalSubmit {
+	if !passedDryRun(o.Status, o.Verdict, o.Digest) || o.Preview == nil {
+		return nil
+	}
+	return repeatedCall("propose_intent", o.Digest, in.Rationale, in)
+}
+
+// repeatedCall offers the arguments of in itself.
+func repeatedCall(tool, digest string, rationale *string, in any) *ProposalSubmit {
 	raw, err := json.Marshal(in)
 	if err != nil {
 		return nil
@@ -85,7 +98,7 @@ func (o *BulkChangeProposalOutcome) submission(in ProposeBulkChangeInput) *Propo
 	if json.Unmarshal(raw, &arguments) != nil {
 		return nil
 	}
-	return newProposalSubmit("propose_bulk_change", o.Digest, in.Rationale, arguments)
+	return newProposalSubmit(tool, digest, rationale, arguments)
 }
 
 // olderProposalService explains the one refusal a caller cannot understand: a service from
@@ -106,6 +119,8 @@ func (o *ProposalOutcome) handOff(console string) { o.Proposal.handOff(console) 
 func (o *CommandProposalOutcome) handOff(console string) { o.Proposal.handOff(console) }
 
 func (o *BulkChangeProposalOutcome) handOff(console string) { o.Proposal.handOff(console) }
+
+func (o *IntentProposalOutcome) handOff(console string) { o.Proposal.handOff(console) }
 
 func (o *ListMyProposalsOutput) handOff(console string) {
 	for i := range o.Proposals {

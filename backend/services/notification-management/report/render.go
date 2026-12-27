@@ -5,13 +5,16 @@ package report
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"html/template"
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/devicechain-io/dc-notification-management/model"
+	"github.com/rs/zerolog/log"
 )
 
 // Letter is what surrounds the figures in an email.
@@ -19,12 +22,38 @@ type Letter struct {
 	Report string // the report's name
 	Owner  string // whose rights it was read with, and who can take a recipient off it
 	Test   bool   // sent to its sender by hand, not on its schedule
+	Late   bool   // sent well after it was due
+	NoPDF  string // why no PDF is attached, for a report that should have one
 }
 
 // Email is a rendered report.
 type Email = model.ReportEmail
 
 const instant = "2 Jan 2006 15:04 MST"
+
+// maxPDFBytes is far below what mail servers take, and far above what a report comes to.
+const maxPDFBytes = 5 << 20
+
+// Compose writes the email with the PDF attached. A report whose PDF cannot be made goes out
+// without it, and says so: the figures matter more than the drawing.
+func Compose(content *Content, letter Letter) (Email, error) {
+	if len(content.Rows) == 0 {
+		return Render(content, letter)
+	}
+	pdf, err := PDF(content, letter)
+	switch {
+	case errors.Is(err, ErrNotDrawable):
+		letter.NoPDF = "No PDF with charts is attached, because this report has characters its font cannot draw."
+	case err != nil || len(pdf) > maxPDFBytes:
+		log.Error().Err(err).Int("bytes", len(pdf)).Msg("The PDF of a board report could not be made; the report is sent without it.")
+		letter.NoPDF = "No PDF with charts is attached, because it could not be made."
+	}
+	out, err := Render(content, letter)
+	if err == nil && letter.NoPDF == "" {
+		out.PDF, out.PDFName = pdf, "board-report-"+content.Window.To.Format(time.DateOnly)+".pdf"
+	}
+	return out, err
+}
 
 // Render writes the email. Everything that came from a person or a device is escaped, and no
 // image, script or remote address is included, so opening the mail tells nobody anything.
@@ -37,9 +66,9 @@ func Render(content *Content, letter Letter) (Email, error) {
 	view := struct {
 		*Content
 		Letter
-		Period, Included string
-		Lines            []line
-	}{Content: content, Letter: letter, Period: period, Included: strings.Join(content.NotIncluded, ", ")}
+		Period, Due, Included string
+		Lines                 []line
+	}{Content: content, Letter: letter, Period: period, Due: content.Window.To.Format(instant), Included: strings.Join(content.NotIncluded, ", ")}
 	for _, row := range content.Rows {
 		view.Lines = append(view.Lines, lineOf(row))
 	}
@@ -48,6 +77,9 @@ func Render(content *Content, letter Letter) (Email, error) {
 	fmt.Fprintf(&text, "%s\n%s (version %d)\n%s\n\n", letter.Report, content.Title, content.Version, period)
 	if letter.Test {
 		text.WriteString("This is a test, sent only to you.\n\n")
+	}
+	if letter.Late {
+		fmt.Fprintf(&text, "This report is late. It was due at %s.\n\n", content.Window.To.Format(instant))
 	}
 	if len(view.Lines) == 0 {
 		text.WriteString("This dashboard has no figures a report can show.\n\n")
@@ -66,6 +98,9 @@ func Render(content *Content, letter Letter) (Email, error) {
 	}
 	if content.DetailViews {
 		text.WriteString("The dashboard's detail views are not included.\n")
+	}
+	if letter.NoPDF != "" {
+		text.WriteString(letter.NoPDF + "\n")
 	}
 	fmt.Fprintf(&text, "\n%s", footer(letter))
 	out.Text = text.String()
@@ -142,6 +177,7 @@ var page = template.Must(template.New("report").Funcs(template.FuncMap{"footer":
 <h1 style="margin:0;font-size:20px">{{.Report}}</h1>
 <p style="margin:4px 0 16px;color:#566072">{{.Title}} (version {{.Version}})<br>{{.Period}}</p>
 {{if .Test}}<p><strong>This is a test, sent only to you.</strong></p>{{end}}
+{{if .Late}}<p><strong>This report is late. It was due at {{.Due}}.</strong></p>{{end}}
 {{if .Lines}}<table role="table" style="border-collapse:collapse;width:100%;max-width:760px">
 <tr>{{range $i, $h := .Headings}}<th scope="col" style="padding:6px 8px;border-bottom:2px solid #c5ccd6;text-align:{{if $i}}right{{else}}left{{end}}">{{$h}}</th>{{end}}</tr>
 {{range .Lines}}<tr><th scope="row" style="padding:6px 8px;border-bottom:1px solid #e1e5eb;text-align:left;font-weight:normal">{{.Name}}</th>
@@ -149,6 +185,7 @@ var page = template.Must(template.New("report").Funcs(template.FuncMap{"footer":
 {{end}}</table>{{else}}<p>This dashboard has no figures a report can show.</p>{{end}}
 {{if .Included}}<p>Not included, open the dashboard to see them: {{.Included}}</p>{{end}}
 {{if .DetailViews}}<p>The dashboard's detail views are not included.</p>{{end}}
+{{if .NoPDF}}<p>{{.NoPDF}}</p>{{end}}
 <p style="margin-top:24px;color:#566072;font-size:12px">{{footer .Letter}}</p>
 </body></html>
 `))

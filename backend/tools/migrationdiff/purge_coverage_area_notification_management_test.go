@@ -6,7 +6,9 @@ package main
 var purgeCoverageNotificationManagement = purgeCoverageArea{
 	exemptions: map[string]string{
 		"notification-management.audit_events":                       sharedJournal,
+		"notification-management.board_report_deliveries":            representedTenantPredicate,
 		"notification-management.board_report_recipients":            representedTenantPredicate,
+		"notification-management.board_report_runs":                  representedTenantPredicate,
 		"notification-management.board_reports":                      representedTenantPredicate,
 		"notification-management.notification_attempts":              representedTenantPredicate,
 		"notification-management.notification_channels":              representedTenantPredicate,
