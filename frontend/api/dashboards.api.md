@@ -1021,6 +1021,7 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     };
     private readonly fleetReader;
     fleetLatest(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome>;
+    readLocationHistory(deviceToken: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<LocationHistory>;
     latestMeasurements(deviceToken: string, measurements: readonly string[], bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<MeasurementSample[]>;
     rawMeasurementValues(deviceToken: string, name: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<{
         values: number[];
@@ -1845,6 +1846,15 @@ export interface ListOptionSpec extends OptionSpecBase {
     item: Readonly<Record<string, ListItemFieldSpec>>;
     maxItems?: number;
     ordered?: boolean;
+}
+```
+
+## `.:LocationHistory`
+
+```ts
+export interface LocationHistory {
+    locations: LocationSample[];
+    truncated: boolean;
 }
 ```
 
@@ -2966,6 +2976,13 @@ export declare class SyntheticDataSource implements WidgetDataSource, WidgetActi
     subscribeAlarms(subscription: AlarmSubscription, sink: AlarmStreamSink): () => void;
     subscribeCommands(subscription: CommandSubscription, sink: CommandStreamSink): () => void;
     subscribeLocations(subscription: LocationSubscription, sink: LocationStreamSink): () => void;
+    readLocationHistory(deviceToken: string, bounds: {
+        startTime: string;
+        endTime: string;
+    }): Promise<{
+        locations: LocationSample[];
+        truncated: boolean;
+    }>;
     isDatasourceAvailable(): Promise<boolean>;
     can(): boolean;
     acknowledgeAlarm(): Promise<void>;
@@ -3301,6 +3318,7 @@ export interface WidgetDataSource {
     now?(): number;
     bucketMeasurements?(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]>;
     latestMeasurements?(deviceToken: string, measurements: readonly string[], bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<MeasurementSample[]>;
+    readLocationHistory?(deviceToken: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<LocationHistory>;
     rawMeasurementValues?(deviceToken: string, name: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<{
         values: number[];
         truncated: boolean;
