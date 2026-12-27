@@ -5,13 +5,16 @@ package report
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"html/template"
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/devicechain-io/dc-notification-management/model"
+	"github.com/rs/zerolog/log"
 )
 
 // Letter is what surrounds the figures in an email.
@@ -20,12 +23,37 @@ type Letter struct {
 	Owner  string // whose rights it was read with, and who can take a recipient off it
 	Test   bool   // sent to its sender by hand, not on its schedule
 	Late   bool   // sent well after it was due
+	NoPDF  string // why no PDF is attached, for a report that should have one
 }
 
 // Email is a rendered report.
 type Email = model.ReportEmail
 
 const instant = "2 Jan 2006 15:04 MST"
+
+// maxPDFBytes is far below what mail servers take, and far above what a report comes to.
+const maxPDFBytes = 5 << 20
+
+// Compose writes the email with the PDF attached. A report whose PDF cannot be made goes out
+// without it, and says so: the figures matter more than the drawing.
+func Compose(content *Content, letter Letter) (Email, error) {
+	if len(content.Rows) == 0 {
+		return Render(content, letter)
+	}
+	pdf, err := PDF(content, letter)
+	switch {
+	case errors.Is(err, ErrNotDrawable):
+		letter.NoPDF = "No PDF with charts is attached, because this report has characters its font cannot draw."
+	case err != nil || len(pdf) > maxPDFBytes:
+		log.Error().Err(err).Int("bytes", len(pdf)).Msg("The PDF of a board report could not be made; the report is sent without it.")
+		letter.NoPDF = "No PDF with charts is attached, because it could not be made."
+	}
+	out, err := Render(content, letter)
+	if err == nil && letter.NoPDF == "" {
+		out.PDF, out.PDFName = pdf, "board-report-"+content.Window.To.Format(time.DateOnly)+".pdf"
+	}
+	return out, err
+}
 
 // Render writes the email. Everything that came from a person or a device is escaped, and no
 // image, script or remote address is included, so opening the mail tells nobody anything.
@@ -70,6 +98,9 @@ func Render(content *Content, letter Letter) (Email, error) {
 	}
 	if content.DetailViews {
 		text.WriteString("The dashboard's detail views are not included.\n")
+	}
+	if letter.NoPDF != "" {
+		text.WriteString(letter.NoPDF + "\n")
 	}
 	fmt.Fprintf(&text, "\n%s", footer(letter))
 	out.Text = text.String()
@@ -154,6 +185,7 @@ var page = template.Must(template.New("report").Funcs(template.FuncMap{"footer":
 {{end}}</table>{{else}}<p>This dashboard has no figures a report can show.</p>{{end}}
 {{if .Included}}<p>Not included, open the dashboard to see them: {{.Included}}</p>{{end}}
 {{if .DetailViews}}<p>The dashboard's detail views are not included.</p>{{end}}
+{{if .NoPDF}}<p>{{.NoPDF}}</p>{{end}}
 <p style="margin-top:24px;color:#566072;font-size:12px">{{footer .Letter}}</p>
 </body></html>
 `))

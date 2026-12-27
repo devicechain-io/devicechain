@@ -25,6 +25,8 @@ NS, GW = "dc-fleet", "fleet-login-gateway"
 PROVIDER, IDENTITY = "devicechain-fleet-provider", "devicechain-fleet-identity"
 OBSERVER = "devicechain-fleet-manager"
 CONSOLE, LOGIN = "fleet.provider.test", "login.provider.test"
+# The loopback address the kind node publishes port 443 on. A second cluster on the host needs its own.
+EDGE = os.environ.get("DC_PROVIDER_EDGE", "127.0.0.1")
 PATHS = ["/.well-known/openid-configuration", "/oauth/jwks", "/oauth/authorize",
          "/oauth/token", "/oauth/userinfo"]
 GATEWAY = "gateway.networking.k8s.io/v1"
@@ -188,7 +190,7 @@ def gateway():
     traefik = get("deployment", "traefik", "traefik")
     args = [a for a in traefik["spec"]["template"]["spec"]["containers"][0]["args"]
             if "kubernetesgateway.statusaddress" not in a.lower()]
-    args.append("--providers.kubernetesgateway.statusaddress.ip=127.0.0.1")
+    args.append("--providers.kubernetesgateway.statusaddress.ip="+EDGE)
     patch = dict(spec=dict(template=dict(metadata=dict(labels={label: "true"}),
                  spec=dict(containers=[dict(name="traefik", args=args)]))))
     k("-n", "traefik", "patch", "deployment", "traefik", "-p", json.dumps(patch))
@@ -205,7 +207,7 @@ def gateway():
     create("BackendTLSPolicy", "issuer", dict(targetRefs=[dict(group="", kind="Service", name=IDENTITY)],
         validation=dict(hostname=LOGIN, caCertificateRefs=[dict(group="", kind="ConfigMap", name="provider-rig-ca")])))
     k("-n", NS, "wait", "gateway/"+GW, "--for=condition=Programmed", "--timeout=120s")
-    wait_for(lambda: probe("control.provider.test", "/readyz", "127.0.0.1")["status"] == 200)
+    wait_for(lambda: probe("control.provider.test", "/readyz", EDGE)["status"] == 200)
 
 
 def route(name, host, service, port, section, path=None):
@@ -276,7 +278,7 @@ def resources():
 
 def exposure():
     addresses = [a["value"] for a in get("gateway", GW)["status"]["addresses"]]
-    require(addresses == ["127.0.0.1"])
+    require(addresses == [EDGE])
     return dict(outsideCluster=True, gatewayAddresses=addresses, inventory=inventory(resources()),
         controls=[probe("control.provider.test", "/readyz", a) for a in addresses],
         before=[dict(probe(h, path, a), target=t) for a in addresses
@@ -297,7 +299,7 @@ def early_routes(v):
         kind = "httproute" if path else "tlsroute"
         route(name, host, service, 9443, "fleet-"+target, path)
         try:
-            wait_for(lambda: probe(host, path or "/auth/session", "127.0.0.1")["status"] == status)
+            wait_for(lambda: probe(host, path or "/auth/session", EDGE)["status"] == status)
             if path:
                 wait_for(policy_accepted)
             bad = exposure()
@@ -317,7 +319,7 @@ def early_routes(v):
         # The exposure is then collected and judged ONCE (by the next base, or the last green
         # below): a failed verdict is never collected again until it passes.
         wait_for(lambda: not k("-n", NS, "get", kind, name, "--ignore-not-found", "-o", "name")
-                 and probe(host, path or "/auth/session", "127.0.0.1")["status"] != status)
+                 and probe(host, path or "/auth/session", EDGE)["status"] != status)
     v.green("exposure", exposure())
 
 
@@ -786,6 +788,7 @@ def browser(v):
     npm install --silent --no-audit --no-fund --ignore-scripts playwright@"$1" >&2
     exec node browser.mjs"""
     with sp.Popen(["docker", "run", "--rm", "-i", "--network", "host", "--name", cluster+"-browser",
+                   "-e", "DC_PROVIDER_EDGE="+EDGE,
                    "-v", f"{Path(CA).resolve()}:/provider.crt:ro", "-v", f"{Path('ca.crt').resolve()}:/dex.crt:ro",
                    "-v", f"{LIB}/provider-console-browser.mjs:/tmp/browser.mjs:ro", image, "sh", "-c", cmd,
                    "sh", os.environ["playwright_version"]], stdin=sp.PIPE, stdout=sp.PIPE, text=True) as proc:
