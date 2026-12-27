@@ -60,7 +60,7 @@ func (s *reportSender) Compose(ctx context.Context, r *model.BoardReport, bearer
 	if err != nil {
 		return model.ReportEmail{}, err
 	}
-	return report.Render(content, report.Letter{Report: r.Name, Owner: r.Owner, Test: occasion.Test, Late: occasion.Late})
+	return report.Compose(content, report.Letter{Report: r.Name, Owner: r.Owner, Test: occasion.Test, Late: occasion.Late})
 }
 
 // reportPermissionClient calls user-management's board-report operations as the bound board-report
