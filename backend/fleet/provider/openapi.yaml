@@ -361,6 +361,125 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {description: The project grant was denied or the release catalog is unknown.}
         '503': {description: The grant store or release catalog is unavailable.}
+  /usage:
+    get:
+      operationId: getUsageMonth
+      x-project-permission: usage:read
+      description: Preview. Sealed usage of one UTC month by instance and by day. A total covers sealed days only and is null when there are none.
+      parameters:
+        - name: month
+          in: query
+          required: true
+          schema: {type: string, pattern: '^[0-9]{4}-[0-9]{2}$'}
+      responses:
+        '200':
+          description: The month's totals.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/UsageMonth'}
+        '400': {description: The month is not written YYYY-MM.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /usage/tenants:
+    get:
+      operationId: listUsageTenants
+      x-project-permission: usage:read
+      description: Preview. One instance's month by tenant.
+      parameters:
+        - name: month
+          in: query
+          required: true
+          schema: {type: string, pattern: '^[0-9]{4}-[0-9]{2}$'}
+        - name: cluster
+          in: query
+          required: true
+          schema: {type: string}
+        - name: instance
+          in: query
+          required: true
+          schema: {type: string}
+        - name: after
+          in: query
+          schema: {type: string}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+      responses:
+        '200':
+          description: Tenants in ID order and an optional cursor for the next page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/TenantUsage'}
+                  nextAfter: {type: string}
+        '400': {description: Invalid month or limit.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /usage/tenant:
+    get:
+      operationId: getUsageTenant
+      x-project-permission: usage:read
+      description: Preview. One tenant's closed days in a month and the corrections made to them.
+      parameters:
+        - name: month
+          in: query
+          required: true
+          schema: {type: string, pattern: '^[0-9]{4}-[0-9]{2}$'}
+        - name: cluster
+          in: query
+          required: true
+          schema: {type: string}
+        - name: instance
+          in: query
+          required: true
+          schema: {type: string}
+        - name: tenant
+          in: query
+          required: true
+          schema: {type: string}
+        - name: epoch
+          in: query
+          schema: {type: string}
+      responses:
+        '200':
+          description: The tenant's days.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TenantUsageDetail'}
+        '400': {description: The month is not written YYYY-MM.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /usage/export:
+    get:
+      operationId: exportUsage
+      x-project-permission: usage:read
+      description: Preview. The month as CSV, one line per tenant or per tenant and day. An empty cell is an unknown figure.
+      parameters:
+        - name: month
+          in: query
+          required: true
+          schema: {type: string, pattern: '^[0-9]{4}-[0-9]{2}$'}
+        - name: rows
+          in: query
+          schema: {type: string, enum: [month, day], default: month}
+      responses:
+        '200':
+          description: The CSV file.
+          content:
+            text/csv:
+              schema: {type: string}
+        '400': {description: Invalid month or rows.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /instance-adoptions:
     post:
       operationId: acceptAdoption
@@ -788,3 +907,85 @@ components:
             additional: {type: array, items: {type: string}}
         expiresAt: {type: string, format: date-time}
         digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+    UsageTotal:
+      type: object
+      required: [total, sealedDays, missingDays]
+      properties:
+        total: {oneOf: [{type: integer, format: int64}, {type: 'null'}]}
+        sealedDays: {type: integer}
+        missingDays: {type: integer, description: Closed days without a sealed figure.}
+    UsageTotals:
+      type: object
+      required: [eventsIngested, registeredDeviceDays, commandsAccepted]
+      properties:
+        eventsIngested: {$ref: '#/components/schemas/UsageTotal'}
+        registeredDeviceDays: {$ref: '#/components/schemas/UsageTotal'}
+        commandsAccepted: {$ref: '#/components/schemas/UsageTotal'}
+    UsageProblem:
+      description: Why the figures may be out of date. Empty while the cluster is verified and the last collection was complete.
+      type: string
+      enum: ['', 'off', denied, unreachable, unverified, damaged]
+    InstanceUsage:
+      type: object
+      required: [clusterId, instanceName, problem, collectedAt, ageSeconds, totals, unreportedDays]
+      properties:
+        clusterId: {type: string}
+        instanceName: {type: string}
+        problem: {$ref: '#/components/schemas/UsageProblem'}
+        collectedAt:
+          oneOf:
+            - {type: string, format: date-time}
+            - {type: 'null'}
+        ageSeconds: {oneOf: [{type: integer, format: int64}, {type: 'null'}]}
+        totals: {$ref: '#/components/schemas/UsageTotals'}
+        unreportedDays: {type: array, items: {type: string}}
+    UsageDay:
+      type: object
+      required: [day, eventsIngested, registeredDevices, commandsAccepted, missing]
+      properties:
+        day: {type: string}
+        eventsIngested: {oneOf: [{type: integer, format: int64}, {type: 'null'}]}
+        registeredDevices: {oneOf: [{type: integer, format: int64}, {type: 'null'}]}
+        commandsAccepted: {oneOf: [{type: integer, format: int64}, {type: 'null'}]}
+        missing: {type: array, items: {type: string, enum: [eventsIngested, registeredDevices, commandsAccepted]}, description: Figures of this day that at least one instance has not sealed.}
+    UsageMonth:
+      type: object
+      required: [month, closedDays, notAvailable, instances, days]
+      properties:
+        month: {type: string}
+        closedDays: {type: integer}
+        notAvailable: {type: array, items: {type: string}, description: Figures that instances do not seal.}
+        instances: {type: array, items: {$ref: '#/components/schemas/InstanceUsage'}}
+        days: {type: array, items: {$ref: '#/components/schemas/UsageDay'}}
+    TenantUsage:
+      type: object
+      required: [tenant, epoch, totals, corrections]
+      properties:
+        tenant: {type: string}
+        epoch: {type: string, description: Set when the tenant took over the ID of a deleted one.}
+        totals: {$ref: '#/components/schemas/UsageTotals'}
+        corrections: {type: integer, format: int64}
+    TenantUsageDay:
+      type: object
+      required: [day, state, eventsIngested, registeredDevices, commandsAccepted]
+      properties:
+        day: {type: string}
+        state: {type: string, enum: [reported, missing, absent]}
+        eventsIngested: {oneOf: [{type: integer, format: int64}, {type: 'null'}]}
+        registeredDevices: {oneOf: [{type: integer, format: int64}, {type: 'null'}]}
+        commandsAccepted: {oneOf: [{type: integer, format: int64}, {type: 'null'}]}
+    UsageCorrection:
+      type: object
+      required: [day, figure, oldValue, newValue, recordedAt]
+      properties:
+        day: {type: string}
+        figure: {type: string, enum: [eventsIngested, registeredDevices, commandsAccepted]}
+        oldValue: {type: integer, format: int64}
+        newValue: {type: integer, format: int64}
+        recordedAt: {type: string, format: date-time}
+    TenantUsageDetail:
+      type: object
+      required: [days, corrections]
+      properties:
+        days: {type: array, items: {$ref: '#/components/schemas/TenantUsageDay'}}
+        corrections: {type: array, items: {$ref: '#/components/schemas/UsageCorrection'}}

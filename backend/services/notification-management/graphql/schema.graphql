@@ -859,8 +859,10 @@ type Mutation {
     the owner's permission and ends a pause, also one an administrator set. Replacing somebody
     else's report also needs member:write.
 
-    In this release a saved report is not sent on its schedule yet; testBoardReport sends it to
-    its owner.
+    The report is sent at each time of its schedule from now on, to the people on its list who are
+    then members who can see the whole tenant. A mail server that refuses is tried again for about
+    an hour. After an outage only the newest report that was due is sent, if that was at most 12
+    hours ago.
 
     Fails with extensions.code BOARD_REPORTS_DISABLED if the operator has not enabled board
     reports for the tenant, CONFLICT if the token is taken and expectedUpdatedAt was left out, and

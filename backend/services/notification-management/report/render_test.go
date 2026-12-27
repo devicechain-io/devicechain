@@ -37,6 +37,14 @@ func TestRenderShowsTheSameInBothForms(t *testing.T) {
 	require.Contains(t, test.Text, "This is a test, sent only to you.")
 	require.Contains(t, test.HTML, "This is a test, sent only to you.")
 
+	late, err := Render(content, Letter{Report: "Plant week", Owner: "ana@x.io", Late: true})
+	require.NoError(t, err)
+	require.Equal(t, got.Subject, late.Subject)
+	for _, form := range []string{late.Text, late.HTML} {
+		require.Contains(t, form, "This report is late. It was due at 7 Jun 2027 07:00 CEST.")
+	}
+	require.NotContains(t, got.Text+got.HTML, "is late")
+
 	empty, err := Render(&Content{Title: "Plant", Window: aWindow(t)}, Letter{Report: "r", Owner: "o"})
 	require.NoError(t, err)
 	require.Contains(t, empty.Text, "no figures a report can show")

@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/boardreport"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-user-management/admin"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
@@ -205,6 +206,31 @@ func TestReportRecipientsAreCurrentWholeTenantMembers(t *testing.T) {
 	_, err = e.m.RevokeReportPermission(ctx, "acme", id)
 	require.NoError(t, err)
 	require.Equal(t, boardreport.Token{Refusal: boardreport.RefusalRevoked}, ask("eva@xn--bcher-kva.example"))
+}
+
+// Somebody invited is not a member until they accept, so a report is not sent to them before that.
+func TestReportRecipientsLeaveOutAPendingInvitation(t *testing.T) {
+	const invitee = "invited@example.com"
+	ctx := context.Background()
+	session, boss := inviteEnv(t)
+	e := &reportEnv{sessionEnv: session}
+	e.standingMember(t, reportOwner, reportPw, auth.ReportWrite)
+	e.signIn(t)
+	_, code, err := e.admin.InviteMember(boss, admin.InviteInput{Email: invitee})
+	require.NoError(t, err)
+
+	id := e.permission(t)
+	listed := func() []string {
+		got, err := e.m.IssueReportToken(ctx, "acme", id, []string{reportOwner, invitee})
+		require.NoError(t, err)
+		require.NotEmpty(t, got.Token)
+		return got.Recipients
+	}
+	require.Equal(t, []string{reportOwner}, listed())
+
+	_, err = e.m.AcceptInvitation(ctx, code, ptr("pw-3"), nil)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{reportOwner, invitee}, listed(), "the control: accepting makes the difference")
 }
 
 // Each change happens after a token was issued successfully, so each case carries its control.
