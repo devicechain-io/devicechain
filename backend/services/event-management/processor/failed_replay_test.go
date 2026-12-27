@@ -102,7 +102,7 @@ func TestLiveReplayKeysPreserveUncoveredDeliveries(t *testing.T) {
 func testLiveReplayKeysPreserveUncoveredDeliveries(t *testing.T, useAltID bool) {
 	worker, db, _ := newFencedPersistenceWorker(t)
 	api := worker.Api.(*model.Api)
-	require.NoError(t, db.AutoMigrate(&model.ReplayCutoff{}, &model.ReplayReceipt{}))
+	require.NoError(t, db.AutoMigrate(&model.ReplayCutoff{}, &model.ReplayReceipt{}, &model.ReplayBudget{}))
 	ctx := core.WithTenant(context.Background(), "acme")
 	event := batchEvent(1, useAltID, batchT0)
 	_, err := worker.PersistEvent(ctx, event)
@@ -155,7 +155,7 @@ func TestReplayRejectsIneligibleBeforeDispatch(t *testing.T) {
 		{resolvedevent.PrincipalKind_UNKNOWN, resolvedevent.FailureStage_PERSISTENCE, 12, resolvedevent.ReplayUnknownProvenance},
 		{resolvedevent.PrincipalKind_GATEWAY_DELEGATED, resolvedevent.FailureStage_POST_AUTH_RESOLVE, 12, resolvedevent.ReplayDelegatedNotRevalidated},
 		{resolvedevent.PrincipalKind_INTEGRATION_DELEGATED, resolvedevent.FailureStage_POST_AUTH_DECODE, 12, resolvedevent.ReplayDelegatedNotRevalidated},
-		{resolvedevent.PrincipalKind_BROKER_TOPIC_ASSERTED, resolvedevent.FailureStage_POST_AUTH_RESOLVE, 12, resolvedevent.ReplayBrokerAsserted},
+		{resolvedevent.PrincipalKind_BROKER_TOPIC_ASSERTED, resolvedevent.FailureStage_POST_AUTH_RESOLVE, 0, resolvedevent.ReplayIncarnationMismatch},
 		{resolvedevent.PrincipalKind_PLATFORM, resolvedevent.FailureStage_PERSISTENCE, 12, resolvedevent.ReplayPlatformAuthored},
 		{resolvedevent.PrincipalKind_DEVICE_DIRECT, resolvedevent.FailureStage_PRE_AUTH, 12, resolvedevent.ReplayBeforeAuthentication},
 		{resolvedevent.PrincipalKind_DEVICE_DIRECT, resolvedevent.FailureStage_RESOLVE_WITHOUT_AUTH, 12, resolvedevent.ReplayBeforeAuthentication},
@@ -258,7 +258,7 @@ func TestReplayWriterUsesOriginalSourceAndCanonicalEventKeys(t *testing.T) {
 	worker, db, _ := newFencedPersistenceWorker(t)
 	worker.replayEnabled = true
 	api := worker.Api.(*model.Api)
-	require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}))
+	require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}, &model.ReplayBudget{}))
 	ctx := core.WithTenant(context.Background(), "acme")
 	write := func(event resolvedevent.ResolvedEvent) string {
 		var outcome string
@@ -493,7 +493,7 @@ func TestLiveWritesSkipReplayReceiptsWhenOff(t *testing.T) {
 					// Use a fresh worker and database for both writes so first-use SQL
 					// and duplicate detection cannot skew the comparison.
 					worker, db, statements := newFencedPersistenceWorker(t)
-					require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}))
+					require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}, &model.ReplayBudget{}))
 					ctx := core.WithTenant(t.Context(), "acme")
 					event := batchEvent(1, false, batchT0)
 					direct := resolvedevent.PrincipalKind_DEVICE_DIRECT

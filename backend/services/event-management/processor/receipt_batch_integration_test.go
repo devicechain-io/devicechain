@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// On PostgreSQL the ordinary batch pays exactly one statement for its receipts, and a batch
-// that meets claimed sources stores each source once whoever wins.
+// On PostgreSQL a batch pays one statement for its receipts, or one lock and one read on a route
+// without them, and a batch that meets claimed sources stores each source once whoever wins.
 func TestIntegrationReceiptBatch(t *testing.T) {
 	mgr, statements := newFenceBenchManager(t, "itreceiptbatch", true)
 	worker := func(on bool) *EventPersistenceWorker {
@@ -26,8 +26,8 @@ func TestIntegrationReceiptBatch(t *testing.T) {
 	}
 	name := func(prefix string) string { return fmt.Sprintf("%s%d", prefix, time.Now().UnixNano()) }
 
-	cost := func(on bool) int64 {
-		batch := trackedBatch(name("cost"), 64)
+	cost := func(route string, on bool) int64 {
+		batch := trackedBatchFrom(route, name("cost"), 64)
 		before, _ := statements.Counts()
 		statements.Arm(true)
 		require.NoError(t, writeTracked(t, worker(on), batch))
@@ -35,9 +35,12 @@ func TestIntegrationReceiptBatch(t *testing.T) {
 		after, _ := statements.Counts()
 		return after - before
 	}
-	cost(false) // the first write validates the column tables
-	cost(true)
-	require.Equal(t, cost(false)+1, cost(true), "one INSERT for 64 receipts")
+	const decoded, ordinary = "integration-uplinks", "inbound-events"
+	cost(decoded, false) // the first write validates the column tables
+	cost(decoded, true)
+	require.Equal(t, cost(decoded, false)+1, cost(decoded, true), "one INSERT for 64 receipts")
+	// The read needs a snapshot taken after the lock is held, so the two cannot be one statement.
+	require.Equal(t, cost(ordinary, false)+2, cost(ordinary, true), "one lock and one read for a tenant that never replayed")
 
 	tenant := name("race")
 	require.NoError(t, writeTracked(t, worker(true), trackedBatch(tenant, 8)))
