@@ -1,9 +1,13 @@
+ALTER SEQUENCE automation.agent_proposals_id_seq OWNED BY automation.agent_proposals.id;
 ALTER SEQUENCE automation.audit_events_id_seq OWNED BY automation.audit_events.id;
 ALTER SEQUENCE automation.intent_evaluation_events_id_seq OWNED BY automation.intent_evaluation_events.id;
 ALTER SEQUENCE automation.intent_events_id_seq OWNED BY automation.intent_events.id;
 ALTER SEQUENCE automation.intent_plans_id_seq OWNED BY automation.intent_plans.id;
 ALTER SEQUENCE automation.intent_versions_id_seq OWNED BY automation.intent_versions.id;
 ALTER SEQUENCE automation.intents_id_seq OWNED BY automation.intents.id;
+ALTER TABLE ONLY automation.agent_proposals
+ ADD CONSTRAINT agent_proposals_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY automation.agent_proposals ALTER COLUMN id SET DEFAULT nextval('automation.agent_proposals_id_seq'::regclass);
 ALTER TABLE ONLY automation.audit_events
  ADD CONSTRAINT audit_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY automation.audit_events ALTER COLUMN id SET DEFAULT nextval('automation.audit_events_id_seq'::regclass);
@@ -64,6 +68,13 @@ CREATE FUNCTION automation.mark_intent_epoch_due() RETURNS trigger
  OR OLD.deleted_at IS DISTINCT FROM NEW.deleted_at THEN clock_timestamp()
  ELSE NEW.epoch_due_at
  END; RETURN NEW; END; $$;
+CREATE INDEX idx_agent_proposals_deleted_at ON automation.agent_proposals USING btree (deleted_at);
+CREATE INDEX idx_agent_proposals_expires_at ON automation.agent_proposals USING btree (expires_at);
+CREATE INDEX idx_agent_proposals_proposer_client ON automation.agent_proposals USING btree (proposer_client);
+CREATE INDEX idx_agent_proposals_proposer_sub ON automation.agent_proposals USING btree (proposer_sub);
+CREATE INDEX idx_agent_proposals_state ON automation.agent_proposals USING btree (state);
+CREATE INDEX idx_agent_proposals_tenant_id ON automation.agent_proposals USING btree (tenant_id);
+CREATE INDEX idx_agent_proposals_token ON automation.agent_proposals USING btree (token);
 CREATE INDEX idx_audit_tenant_time ON automation.audit_events USING btree (tenant_id, occurred_time DESC);
 CREATE INDEX idx_eval_checkpoint ON automation.intent_evaluation_events USING btree (tenant_id, intent_id, at, id) WHERE ((kind)::text = 'STATUS'::text);
 CREATE INDEX idx_eval_event_time ON automation.intent_evaluation_events USING btree (tenant_id, intent_id, at, id);
@@ -82,6 +93,12 @@ CREATE INDEX idx_legacy_status_time ON automation.intent_events USING btree (ten
 CREATE INDEX idx_plan_report_time ON automation.intent_plans USING btree (tenant_id, intent_id, evaluated_at, id);
 CREATE INDEX idx_prune_due ON automation.intent_prune_queue USING btree (due_at, intent_id) WHERE (due_at IS NOT NULL);
 CREATE SCHEMA automation;
+CREATE SEQUENCE automation.agent_proposals_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
 CREATE SEQUENCE automation.audit_events_id_seq
  START WITH 1
  INCREMENT BY 1
@@ -118,6 +135,41 @@ CREATE SEQUENCE automation.intents_id_seq
  NO MINVALUE
  NO MAXVALUE
  CACHE 1;
+CREATE TABLE automation.agent_proposals (
+ id bigint NOT NULL,
+ created_at timestamp with time zone,
+ updated_at timestamp with time zone,
+ deleted_at timestamp with time zone,
+ tenant_id character varying(128) NOT NULL,
+ token character varying(64) NOT NULL,
+ request_id character varying(128) NOT NULL,
+ effect_token character varying(64) NOT NULL,
+ kind character varying(32) NOT NULL,
+ state character varying(16) NOT NULL,
+ payload jsonb NOT NULL,
+ target_set jsonb NOT NULL,
+ dependencies jsonb NOT NULL,
+ digest character varying(80) NOT NULL,
+ impact character varying(16) NOT NULL,
+ target_count bigint NOT NULL,
+ proposer_sub character varying(320) NOT NULL,
+ proposer_client character varying(255) NOT NULL,
+ client_attested boolean NOT NULL,
+ proposer_sid character varying(64),
+ provenance jsonb,
+ rationale character varying(2048),
+ policy_version bigint NOT NULL,
+ required_approvals bigint NOT NULL,
+ approvals jsonb NOT NULL,
+ revision bigint NOT NULL,
+ reasons jsonb NOT NULL,
+ expires_at timestamp with time zone NOT NULL,
+ result_ref character varying(128),
+ decided_at timestamp with time zone,
+ decided_by character varying(320),
+ note character varying(512),
+ executed_at timestamp with time zone
+);
 CREATE TABLE automation.audit_events (
  id bigint NOT NULL,
  occurred_time timestamp with time zone NOT NULL,
@@ -308,6 +360,8 @@ CREATE TABLE automation.purged_tenants (
 );
 CREATE TRIGGER intent_draft_authors AFTER UPDATE OF draft_digest, published_version ON automation.intents FOR EACH ROW EXECUTE FUNCTION automation.invalidate_intent_draft_authors();
 CREATE TRIGGER intent_epoch_due BEFORE INSERT OR UPDATE OF epoch, lifecycle, deleted_at ON automation.intents FOR EACH ROW EXECUTE FUNCTION automation.mark_intent_epoch_due();
+CREATE UNIQUE INDEX uix_agent_proposals_request ON automation.agent_proposals USING btree (tenant_id, proposer_client, proposer_sub, request_id) WHERE (deleted_at IS NULL);
+CREATE UNIQUE INDEX uix_agent_proposals_tenant_token ON automation.agent_proposals USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_intent_plans_claim ON automation.intent_plans USING btree (intent_id, claim_gen);
 CREATE UNIQUE INDEX uix_intent_versions_version ON automation.intent_versions USING btree (intent_id, version);
 CREATE UNIQUE INDEX uix_intents_tenant_token ON automation.intents USING btree (tenant_id, token) WHERE (deleted_at IS NULL);

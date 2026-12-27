@@ -31,6 +31,8 @@
 #   Published GraphQL SDL    the schemas served at /schema/  -> NO ADR refs, CHECKED ELSEWHERE
 #   Release highlights       .github/release-highlights.json, .theme + .highlights[]
 #                            -> NO ADR refs, CHECKED ELSEWHERE
+#   GitHub release page      .github/release-page.md -> NO ADR refs, CHECKED ELSEWHERE
+#                            (hack/build-release-notes.sh)
 #   Source and maintainer    everything else, incl. docusaurus.config.ts -> ADR refs fine
 #
 # The distinguishing question is not "is this file public?" — the whole repo is
@@ -53,8 +55,8 @@
 # precisely how a citation gets back in.
 #
 # 🔴 THE SECOND ONE CHECKED ELSEWHERE, for the same reason stated the same way.
-# .github/release-highlights.json publishes `theme` and `highlights[]` verbatim into the
-# GitHub release body and into devicechain.io/releases.json, which makes them a served
+# .github/release-highlights.json publishes `theme` and `highlights[]` verbatim into
+# devicechain.io/releases.json, which makes them a served
 # surface by the test above — but the file's `_comment` block is maintainer prose that is
 # published nowhere and cites ADRs deliberately, so a scan of the FILE would be wrong and a
 # scan of two FIELDS needs jq and the file's own rules. It lives in

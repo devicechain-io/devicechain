@@ -858,9 +858,9 @@ describe('the gate itself', () => {
   it('gives every option of a widget a value no other option of that widget has', () => {
     for (const type of WIDGET_TYPES) {
       // A boolean has ONE reachable value from unchecked, so two of them on a widget (the
-      // timeseries chart's markAlarms and markCommands) cannot differ here. They are excluded,
-      // and the pair is pinned where it can be: WidgetConfigPanel.markers.test.tsx renders each
-      // with only itself set and requires the other to read unchecked.
+      // timeseries chart's markAlarms, markCommands and markNotes) cannot differ here. They are excluded,
+      // and they are pinned where it can be: WidgetConfigPanel.markers.test.tsx renders each
+      // with only itself set and requires the others to read unchecked.
       const keys = schemaOrder(type).filter((k) => specsOf(type)[k].kind !== 'boolean');
       for (const side of ['written', 'shown'] as const) {
         const values = keys.map((k) => JSON.stringify(optionValue(type, k, side)));

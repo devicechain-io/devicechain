@@ -745,6 +745,8 @@ var sweepExemptions = map[string]string{
 		"administrator's included; the claim heads it reads are read back through the control claims they summarise",
 	"user-management.tenantAgentActuationStates": "requires a service token with the system-tier tenant:read; " +
 		"the owner query is exercised over service claims in user-management's GraphQL tests",
+	"user-management.tenantAdmissions": "requires a service token with the system-tier tenant:read, as " +
+		"tenantTokens does; the query is exercised over service claims in user-management's GraphQL tests",
 	"user-management.tenantTokens": "requires the system-tier tenant:read, for the reason tenantGovernance " +
 		"is exempt: a tenant user, even one with every tenant authority, cannot list tenants",
 	"user-management.agentActuationDecision": "answers only an AI agent's token, one that carries a " +
@@ -769,6 +771,9 @@ var sweepExemptions = map[string]string{
 	"user-management.agentExecutionDecision": "takes what a stored agent proposal recorded (its proposer, " +
 		"client and grant session) and is asked by device-management when a person approves one; it holds no " +
 		"row of its own, and the policy rows it reads are swept through agentPolicy",
+	"automation.agentProposal": "addressed by a server-generated proposal token, and only an AI " +
+		"agent's token can propose an intent, so the sweep holds no token it can defend; the ledger is swept " +
+		"through agentProposals",
 	"command-delivery.agentProposal": "addressed by a server-generated proposal token, and only an AI " +
 		"agent's token can create a command proposal (and only while infrastructure.mcp.commandProposals is " +
 		"on), so the sweep holds no token it can defend; the ledger is swept through agentProposals",

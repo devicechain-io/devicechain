@@ -64,9 +64,8 @@ stage_files() {
   local dist=backend/cli/dist
   mkdir -p "$assets" "$stage/meta"
   cp "$dist"/dcctl_*.tar.gz "$dist"/dcctl_*.zip "$dist/checksums.txt" "$schema" "$assets/"
-  # GoReleaser writes the --release-header and its generated changelog together.
-  cp "$dist/CHANGELOG.md" "$stage/meta/"
-  head -c "$(wc -c < "$RUNNER_TEMP/release-header.md")" "$dist/CHANGELOG.md" | cmp - "$RUNNER_TEMP/release-header.md"
+  # The whole release body. GoReleaser writes no dist/CHANGELOG.md when given --release-notes.
+  cp "$RUNNER_TEMP/release-notes.md" "$stage/meta/CHANGELOG.md"
   printf '%s\n' "${DC_BROKER_IMAGE_DIGEST:?}" "${DC_AUTOMATION_IMAGE_DIGEST:?}" \
     "${DC_RELEASE_MANIFEST_DIGEST:?}" "${DC_APPROVED_BRIDGE_RELEASE:?}" > "$stage/meta/stamps"
 }
