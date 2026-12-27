@@ -137,6 +137,14 @@ const config: CodegenConfig = {
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },
     },
+    // Only the lazy board-report page reads these.
+    './src/gql/board-reports/': {
+      schema: '../../../backend/services/notification-management/graphql/schema.graphql',
+      documents: ['src/lib/api/board-reports.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
     // The instance-scoped, operator-managed AI inference-provider list (ADR-056),
     // served by the ai-inference service at /admin/graphql. The console lists and
     // authors providers here (create, grant to a tier, write-only API key) and
