@@ -53,6 +53,8 @@
   "renewalGraceHelp": "Die Erneuerung ist bis zu sieben Tage nach Ablauf des alten Zertifikats möglich.",
   "renewalGraceUnit": "Einheit der Nachfrist",
   "renewalGraceInvalid": "Geben Sie eine Anzahl von Stunden oder Tagen zwischen 0 und 7 Tagen ein.",
+  "renewalKeyChange": "Bei der Erneuerung einen neuen Geräteschlüssel zulassen (Vorschau)",
+  "renewalKeyChangeHelp": "Das Gerät muss nachweisen, dass es den aktuellen Schlüssel noch besitzt. Das alte Zertifikat gilt nicht mehr, sobald das neue sich zum ersten Mal verbindet.",
   "renewalRetire": "Das alte Zertifikat außer Betrieb nehmen, sobald sich das Ersatzzertifikat erstmals erfolgreich verbindet.",
   "renewalSave": "Erneuerungseinstellungen speichern",
   "renewalSaved": "Einstellungen zur Zertifikatserneuerung gespeichert",

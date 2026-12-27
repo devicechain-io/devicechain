@@ -18,7 +18,7 @@ La consola del proveedor, opcional, es un inicio de sesión en el navegador para
 - Ejecuta la simulación de instalación. Comprueba por separado los cuatro roles y cierra las sesiones de prueba.
 - Acuerda un procedimiento para respaldar y restaurar el par de bases de datos.
 
-La consola del proveedor está en vista previa y solo observa las instancias gestionadas.
+La consola del proveedor está en vista previa. Observa las instancias y solo cambia una cuando su propietario y el proveedor lo han acordado.
 Instálala con `dcctl fleet-manager provider install`.
 
 ## Confirmar el plan {#plan}
