@@ -71,6 +71,10 @@ type BoardReport struct {
 	TimeZone   string `gorm:"not null;size:64"`
 	WindowDays int16  `gorm:"not null"`
 
+	// NextFireAt is the first firing nothing has been planned for (BoardReportRunner). Nil is a
+	// report saved before there was a schedule to follow: it starts at the next pass.
+	NextFireAt *time.Time
+
 	PausedAt    *time.Time
 	PauseReason *string `gorm:"size:32"`
 

@@ -123,7 +123,7 @@ func viewProblems(source string, served []string) []string {
 }
 
 func TestViewSourcesHoldNoOriginSinkOrDecidingTool(t *testing.T) {
-	served := append(registeredToolNames(t), laterProposalTools...)
+	served := registeredToolNames(t)
 	for _, name := range served {
 		require.NotRegexp(t, `approve|reject|execute`, name, "a view's calls run without a prompt, so no such tool may exist")
 	}
@@ -137,9 +137,6 @@ func TestViewSourcesHoldNoOriginSinkOrDecidingTool(t *testing.T) {
 		require.NotEmpty(t, viewProblems(planted, served), planted)
 	}
 }
-
-// laterProposalTools are names the review card knows and this server may not serve yet.
-var laterProposalTools = []string{"propose_intent"}
 
 // The policy in a document admits its own script and style only. Changing either after the
 // hashes were made must break it, which is what proves the hashes are of the served text.

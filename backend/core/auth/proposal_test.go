@@ -98,12 +98,13 @@ func TestActCeilingsAreExact(t *testing.T) {
 		"act:updates":      {"rollout:propose"},
 		"act:annotate":     {"annotation:propose"},
 		"act:bulk-changes": {"bulkchange:propose"},
+		"act:intents":      {"intent:propose"},
 	}
 	require.Len(t, actScopeCeilings, len(want))
 	for s, w := range want {
 		require.Equal(t, w, actScopeCeilings[s], s)
 	}
-	require.ElementsMatch(t, []string{"act:alarms", "act:commands", "act:rules", "act:updates", "act:annotate", "act:bulk-changes"}, ActScopes)
+	require.ElementsMatch(t, []string{"act:alarms", "act:commands", "act:rules", "act:updates", "act:annotate", "act:bulk-changes", "act:intents"}, ActScopes)
 }
 
 // Proposal authorities are derived, never granted: no role and no service-token request may name

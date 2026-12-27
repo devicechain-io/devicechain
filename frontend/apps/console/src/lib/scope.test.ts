@@ -21,6 +21,7 @@ describe('the routes a scoped member may open', () => {
       '/provisioning-profiles/acme-sensors',
       '/integrations',
       '/edge-agents',
+      '/board-reports',
       '/trust-anchors',
       '/trust-anchors/acme-ca',
       '/integrations/eu868-gw',
