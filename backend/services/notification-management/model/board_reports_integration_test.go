@@ -162,3 +162,25 @@ func TestChannelDeleteWaitsForASaveInFlight(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorIs(t, <-deleted, ErrChannelInUseByReport)
 }
+
+// Tests asked for at once never pass the hour's limit, and the schema's clock is the one that counts.
+func TestConcurrentTestsStayWithinTheHoursLimit(t *testing.T) {
+	api, _, base, tenant := reportsPostgres(t)
+	ana := person(base, tenant, "ana@x.io")
+	saved, err := api.SaveBoardReport(ana, aReport("weekly", "ana@x.io"))
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	taken := 0
+	for range 4 * MaxBoardReportTests {
+		wg.Go(func() {
+			if api.countReportTest(ana, saved) == nil {
+				mu.Lock()
+				taken++
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	require.Equal(t, MaxBoardReportTests, taken)
+}

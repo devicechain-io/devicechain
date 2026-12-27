@@ -66,6 +66,12 @@ func (a *smtpAdapter) Deliver(ctx context.Context, channel *model.NotificationCh
 	if err := ensureHeaderSafe(cfg.From, recipients, msg); err != nil {
 		return err
 	}
+	return a.transmit(ctx, channel.Token, cfg, secret, recipients, buildEmail(cfg.From, recipients, msg))
+}
+
+// transmit hands one finished message to the channel's server, addressed to recipients.
+func (a *smtpAdapter) transmit(ctx context.Context, channel string, cfg *model.SMTPConfig, secret string,
+	recipients []string, message []byte) error {
 	// Refused BEFORE dialing: a missing credential is a configuration fact, and learning it
 	// after a TCP connect and a STARTTLS handshake to a tenant-chosen host costs a round trip
 	// for nothing. It wraps httpsink's sentinel on purpose — not because this is HTTP, but so
@@ -74,7 +80,7 @@ func (a *smtpAdapter) Deliver(ctx context.Context, channel *model.NotificationCh
 	// would retry.
 	if cfg.Username != "" && secret == "" {
 		return fmt.Errorf("smtp channel %q has a username but no secret configured: %w",
-			channel.Token, httpsink.ErrMissingCredential)
+			channel, httpsink.ErrMissingCredential)
 	}
 
 	client, err := a.dial(ctx, cfg)
@@ -109,7 +115,7 @@ func (a *smtpAdapter) Deliver(ctx context.Context, channel *model.NotificationCh
 	if err != nil {
 		return fmt.Errorf("smtp DATA: %w", err)
 	}
-	if _, err := w.Write(buildEmail(cfg.From, recipients, msg)); err != nil {
+	if _, err := w.Write(message); err != nil {
 		_ = w.Close()
 		return fmt.Errorf("smtp write body: %w", err)
 	}
@@ -120,7 +126,7 @@ func (a *smtpAdapter) Deliver(ctx context.Context, channel *model.NotificationCh
 	// email is delivered. A QUIT error after that must NOT be surfaced: it would make
 	// the dispatcher retry and send a duplicate. Log-and-swallow instead.
 	if err := client.Quit(); err != nil {
-		log.Warn().Err(err).Str("channel", channel.Token).Msg("SMTP QUIT failed after message was accepted")
+		log.Warn().Err(err).Str("channel", channel).Msg("SMTP QUIT failed after message was accepted")
 	}
 	return nil
 }
