@@ -160,3 +160,9 @@ func TestQuotaAuthorityDoesNotGrantLessThanTheNeededTokens(t *testing.T) {
 	require.EqualValues(t, 2, account.Reserved)
 	require.EqualValues(t, 2, account.Free)
 }
+
+func fixedReplayCeiling(version int64, rate float64, burst int) ReplayCeilingSource {
+	return func(context.Context, string) model.ReplayQuotaCeiling {
+		return model.ReplayQuotaCeiling{Version: version, RatePerSecond: rate, Burst: burst}
+	}
+}
