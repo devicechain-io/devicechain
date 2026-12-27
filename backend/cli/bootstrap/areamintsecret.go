@@ -58,8 +58,19 @@ func areaMintAreas(st *State) ([]string, error) {
 	return mintCredentialSubjects(st, false)
 }
 
-// mintCredentialSubjects also includes the OTA peer for credential provisioning.
-func mintCredentialSubjects(st *State, includeOTA bool) ([]string, error) {
+// hostedCallers are the bound callers that run inside an area under a name of their own, and that
+// area. Each has a credential when this run installs the area in needs.
+var hostedCallers = []struct {
+	caller string
+	host   functionalarea.FunctionalArea
+	needs  functionalarea.FunctionalArea
+}{
+	{auth.FleetOTACaller, functionalarea.DeviceManagement, functionalarea.UpdateMgmt},
+	{auth.BoardReportCaller, functionalarea.NotificationMgmt, functionalarea.NotificationMgmt},
+}
+
+// mintCredentialSubjects also includes the hosted callers for credential provisioning.
+func mintCredentialSubjects(st *State, includeHosted bool) ([]string, error) {
 	areas, err := instanceAreas(st)
 	if err != nil {
 		return nil, err
@@ -70,8 +81,10 @@ func mintCredentialSubjects(st *State, includeOTA bool) ([]string, error) {
 			out = append(out, string(a))
 		}
 	}
-	if includeOTA && slices.Contains(areas, functionalarea.UpdateMgmt) {
-		out = append(out, auth.FleetOTACaller)
+	for _, h := range hostedCallers {
+		if includeHosted && slices.Contains(areas, h.needs) {
+			out = append(out, h.caller)
+		}
 	}
 	return out, nil
 }
@@ -276,8 +289,10 @@ func awaitAreaMintRollouts(ctx context.Context, typed kubernetes.Interface, st *
 	}
 	deployments := []string{"user-management"}
 	for _, area := range areas {
-		if area == auth.FleetOTACaller {
-			area = string(functionalarea.DeviceManagement)
+		for _, h := range hostedCallers {
+			if area == h.caller {
+				area = string(h.host)
+			}
 		}
 		deployments = append(deployments, area)
 	}

@@ -39,13 +39,14 @@ func TestClaimsV20OTAAssignmentDormantPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, want, e.desired.sent[0].body)
 
-	// Baseline from 62a85f6bc before issuer wiring. Scan renders its
+	// Baseline from 62a85f6bc before issuer wiring, plus the three nullable window
+	// columns on the two inserts (without them the trace hashes to dd09f15f). Scan renders its
 	// tenant literal even with ParamsFilter. Print the whole trace on drift.
 	sql := strings.ReplaceAll(strings.Join(trace.MarkedSQL(), "\n"), e.tenant, "TENANT")
 	all, recorded := trace.Counts()
 	require.EqualValues(t, 15, all, sql)
 	require.Equal(t, all, recorded)
-	require.Equal(t, "sha256:dd09f15f8f3cafd788e06d4650fd96bb499554dfefc390e95222a9c11e53422f", digestOf([]byte(sql)), sql)
+	require.Equal(t, "sha256:55574f04df1cd3039e9433215fbeea336cd509ed421a0d8fc3f9884ba4dd0e67", digestOf([]byte(sql)), sql)
 
 	// An idempotent retry whose send fails still returns the same decision
 	// and emits only the existing channel error.

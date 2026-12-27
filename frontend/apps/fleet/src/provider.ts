@@ -99,7 +99,8 @@ function errorKey(status: number, code?: string, reason?: string) {
 }
 
 export class ProviderError extends Error {
-  constructor(readonly key: ReturnType<typeof errorKey> | 'invalidId') {
+  // code and problems are the provider's own answer, for a page that explains it.
+  constructor(readonly key: ReturnType<typeof errorKey> | 'invalidId', readonly code?: string, readonly problems: api.Problem[] = []) {
     super(key);
   }
 }
@@ -121,7 +122,7 @@ export class ProviderClient {
   private async request<T>(
     operation: { method: 'GET' | 'POST'; path: string },
     signal?: AbortSignal,
-    options: { id?: string; release?: string; query?: api.ListInstancesQuery; body?: api.PlanAdoptionRequest | api.AcceptAdoptionRequest } = {},
+    options: { id?: string; release?: string; operation?: string; query?: object; body?: object } = {},
   ): Promise<T> {
     const token = this.session.identityToken();
     const { binding, expires } = this.session;
@@ -132,9 +133,12 @@ export class ProviderClient {
     let path = operation.path;
     if (options.id !== undefined) path = path.replace('{id}', segment(options.id));
     if (options.release !== undefined) path = path.replace('{release}', segment(options.release));
+    if (options.operation !== undefined) path = path.replace('{operation}', segment(options.operation));
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(options.query ?? {})) {
-      if (value !== undefined) query.set(key, String(value));
+      for (const item of Array.isArray(value) ? value : [value]) {
+        if (item !== undefined) query.append(key, String(item));
+      }
     }
     const headers = new Headers(binding ? { 'X-Fleet-Session': binding } : { Authorization: 'Bearer ' + token });
     if (options.body) headers.set('Content-Type', 'application/json');
@@ -147,9 +151,9 @@ export class ProviderClient {
       const body = await response.json().catch(() => undefined);
       if (response.status === 401) this.session.refuse?.('unauthorized');
       if (response.status === 503 && body?.code === 'StandingUnavailable') this.session.refuse?.('unavailable');
-      throw new ProviderError(errorKey(response.status, body?.code, body?.reason));
+      throw new ProviderError(errorKey(response.status, body?.code, body?.reason), body?.code, body?.problems);
     }
-    if (operation === api.acceptAdoption) {
+    if (operation === api.acceptAdoption || operation === api.confirmManagement) {
       if (response.status !== 204) throw new ProviderError('unavailable');
       return undefined as T;
     }
@@ -174,6 +178,38 @@ export class ProviderClient {
 
   acceptAdoption(digest: string, signal?: AbortSignal) {
     return this.request<api.AcceptAdoptionResponse>(api.acceptAdoption, signal, { body: { digest } });
+  }
+
+  getManagement(id: string, signal?: AbortSignal) {
+    return this.request<api.GetManagementResponse>(api.getManagement, signal, { id });
+  }
+
+  confirmManagement(id: string, digest: string) {
+    return this.request<api.ConfirmManagementResponse>(api.confirmManagement, undefined, { id, body: { digest } });
+  }
+
+  preflight(id: string, query: api.PreflightOperationQuery, signal?: AbortSignal) {
+    return this.request<api.PreflightOperationResponse>(api.preflightOperation, signal, { id, query });
+  }
+
+  listOperations(id: string, signal?: AbortSignal) {
+    return this.request<api.ListOperationsResponse>(api.listOperations, signal, { id });
+  }
+
+  requestOperation(id: string, body: api.RunInstanceOperationRequest) {
+    return this.request<api.RunInstanceOperationResponse>(api.runInstanceOperation, undefined, { id, body });
+  }
+
+  approveOperation(id: string, operation: string, body: api.ApproveOperationRequest) {
+    return this.request<api.ApproveOperationResponse>(api.approveOperation, undefined, { id, operation, body });
+  }
+
+  cancelOperation(id: string, operation: string) {
+    return this.request<api.CancelOperationResponse>(api.cancelOperation, undefined, { id, operation });
+  }
+
+  closeOperation(id: string, operation: string) {
+    return this.request<api.CloseOperationResponse>(api.closeOperation, undefined, { id, operation });
   }
 
   planAdoption(binding: api.Binding, signal?: AbortSignal) {

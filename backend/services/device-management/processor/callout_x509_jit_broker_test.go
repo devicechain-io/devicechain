@@ -750,7 +750,7 @@ func TestX509JitReplayContinuesIntoThePinnedGrant(t *testing.T) {
 	req := testRequestFromClient(t, r.user(), "", r.clientID("SN-R"))
 	req.TLS = &jwt.ClientTLS{Certs: pemsOf(leaf)}
 	before := r.counts()
-	found, result := r.resp.unknownX509Pin(r.ctx, req, r.tenant, chain)
+	found, result := r.resp.unknownX509Pin(r.ctx, req, r.tenant, chain, nil)
 	require.NotNil(t, found, "a replay must continue into the pinned grant (refused as %s)", result)
 	assert.Equal(t, x509ResultJitReplayed, result)
 	assert.Equal(t, model.DeriveX509DeviceToken("SN-R"), found.Device.Token)

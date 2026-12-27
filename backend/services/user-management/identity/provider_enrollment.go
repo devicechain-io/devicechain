@@ -12,6 +12,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
+	"github.com/devicechain-io/dc-microservice/emailaddr"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/rs/zerolog/log"
@@ -64,7 +65,7 @@ type enrollmentReply struct {
 
 func (m *Manager) providerEnroll(ctx context.Context, email, temp, password, code string) (enrollmentReply, error) {
 	var reply enrollmentReply
-	canonical, err := iam.CanonicalEmail(email)
+	canonical, err := emailaddr.Canonical(email)
 	begin := password == "" && code == ""
 	if err != nil || canonical != email || len(temp) < 24 || len(temp) > 72 || !begin && (len(password) < 12 || len(password) > 72 || password == temp || !credential.IsTOTPCodeShape(code)) {
 		return reply, errRealm
