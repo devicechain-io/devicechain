@@ -39,7 +39,7 @@ type GeoFenceAltitude struct {
 func (api *Api) GeoFenceKinds() []string {
 	kinds := []string{GeoFenceKindPolygon2D}
 	if api.Areas3D {
-		kinds = append(kinds, GeoFenceKindPolygon25D)
+		kinds = append(kinds, GeoFenceKindPolygon25D, GeoFenceKindBox3D)
 	}
 	return kinds
 }

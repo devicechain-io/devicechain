@@ -53,7 +53,7 @@ func TestHeightRangeWritesNeedTheSwitch(t *testing.T) {
 	require.ErrorIs(t, err, ErrAreas3DOff)
 
 	api.Areas3D = true
-	require.Equal(t, []string{GeoFenceKindPolygon2D, GeoFenceKindPolygon25D}, api.GeoFenceKinds())
+	require.Equal(t, []string{GeoFenceKindPolygon2D, GeoFenceKindPolygon25D, GeoFenceKindBox3D}, api.GeoFenceKinds())
 	created, err := api.CreateGeoFence(ctx, request)
 	require.NoError(t, err)
 	require.Equal(t, GeoFenceKindPolygon25D, created.Kind())

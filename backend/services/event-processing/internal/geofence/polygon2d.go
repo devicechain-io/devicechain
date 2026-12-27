@@ -182,7 +182,7 @@ func loopFromRing(ring [][]float64) (*boundedLoop, error) {
 // fence's boundary and the convention is uniform).
 func (p *polygon2D) contains(pos Position) (bool, error) {
 	if !pos.valid() {
-		return false, fmt.Errorf("the reported position is not a finite coordinate")
+		return false, errNotFinite
 	}
 	return p.poly.ContainsPoint(pointOf(pos.Lat, pos.Lon)), nil
 }
