@@ -32,7 +32,7 @@ export function SharedDashboard({ credential }: { credential: string | null }) {
   const { t } = useTranslation('view');
   const rangeId = useId();
   const [state, setState] = useState<ShareState>(null);
-  const [preset, setPreset] = useState<SharePreset>('HOUR');
+  const [preset, setPreset] = useState<SharePreset>();
   const [revision, setRevision] = useState(0);
   const [copy, setCopy] = useState<'copied' | 'failed'>();
   const [search, setSearch] = useState(() => window.location.search);
@@ -101,7 +101,7 @@ export function SharedDashboard({ credential }: { credential: string | null }) {
           {board?.payload.widgets.some((widget) => widget.type === 'timeseries-chart') && (
             <div className="share-range">
               <label htmlFor={rangeId}>{t('timeRange')}</label>
-              <Select id={rangeId} value={preset}
+              <Select id={rangeId} value={board.preset}
                 options={Object.entries(PRESETS).map(([value, label]) => ({ value, label: t(label) }))}
                 onValueChange={(value) => {
                   setState(null);

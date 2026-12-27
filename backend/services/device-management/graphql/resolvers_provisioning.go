@@ -114,6 +114,10 @@ func (r *ProvisioningProfileResolver) X509RetireOnFirstUse() bool {
 	return r.M.X509RetireOnFirstUse
 }
 
+func (r *ProvisioningProfileResolver) X509RenewalKeyChange() bool {
+	return r.M.X509RenewalKeyChange
+}
+
 // TrustAnchor is the anchor a certificate profile authenticates against, or nil.
 func (r *ProvisioningProfileResolver) TrustAnchor(ctx context.Context) (*DeviceTrustAnchorResolver, error) {
 	if r.M.TrustAnchorId == nil {

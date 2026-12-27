@@ -36,6 +36,7 @@ import {
 import { LATEST_LOCATIONS_QUERY } from './internal/location-doc';
 import { readAlarmCycles, readPresenceTransitions, type IncidentPage, type PresenceTransition } from './internal/incident-reads';
 import { readLatestMeasurements, readRawMeasurementValues } from './internal/latest-measurements';
+import { readLocationHistory, type LocationHistory } from './internal/location-history';
 import { FLEET_LATEST_MEASUREMENT_QUERY } from './internal/fleet-latest-doc';
 import { FleetLatestReader, fleetViewerKey, type FleetLatestOutcome, type FleetLatestRequest, type FleetReadOptions } from './fleet-latest';
 import { fetchMapEntityLocations, fetchMapGeofences, type MapEntityLocations, type MapGeofence } from './map-entities';
@@ -63,6 +64,7 @@ import type {
   LocationSample,
   MeasurementSample,
   SlotBinding,
+  FleetTarget,
 } from './types';
 import type { RangeWindow } from './time-range';
 
@@ -143,10 +145,14 @@ export interface DeviceResolver {
   // the resolver reads). Optional: a resolver without it yields tokens only, and a fleet widget then
   // labels rows by token and cannot report a truncated anchor.
   anchorMembers?(anchor: AnchorTarget): Promise<{ members: MemberRef[]; total: number }>;
+  // The same for a device group, a device type or a customer: one page, and the target's true size.
+  fleetMembers?(target: FleetTarget): Promise<{ members: MemberRef[]; total: number }>;
   // The measurement names the ACTIVE profile version of a device type declares (calculated metrics
   // included), or null when it declares nothing to consult. Rejects when the read fails. Optional:
   // a resolver without it leaves every member's declaration unknown.
   declaredMetrics?(deviceType: string): Promise<string[] | null>;
+  /** The display names of a device type's metrics, by key; a metric with no name is left out. Rejects when the read fails. */
+  metricNames?(deviceType: string): Promise<ReadonlyMap<string, string>>;
   // The token of the device type a device belongs to, or null when it has none (or does not exist).
   // Rejects when the read fails. Optional: a resolver without it cannot say what a single device's
   // profile declares.
@@ -453,6 +459,8 @@ export interface WidgetDataSource {
     measurements: readonly string[],
     bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>,
   ): Promise<MeasurementSample[]>;
+  /** One device's stored positions in a time range, oldest first and bounded. Needs `location:read`; rejects when refused. */
+  readLocationHistory?(deviceToken: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<LocationHistory>;
   /** Numeric raw readings for one device and name in a bounded time range. Truncation includes unscanned rows of other names. */
   rawMeasurementValues?(
     deviceToken: string,
@@ -473,6 +481,11 @@ export interface WidgetDataSource {
   // many members; the hub shares each member's upstream stream with every other widget on it.
   // Optional: a source without it leaves a fleet widget with an explained "not supported" state.
   subscribeMembers?(datasource: DatasourceSelector, sink: MemberSink): () => void;
+  // The members a selector resolves to, with their names and the true size, and no live feed: what a
+  // widget that reads stored history per device starts from. It also resolves a device group or a
+  // device type (the `fleet` selector). Optional: a source without it leaves such a widget with an
+  // explained "not supported" state. Rejects when the read fails or is refused.
+  readMembers?(datasource: DatasourceSelector): Promise<MemberRoster>;
   // Each device's seed, made by the widget's plan from the reads it asks for, delivered per device as
   // it settles (`null` when that device's plan failed; `failure` says why). Every read is bounded
   // hub-wide (MEMBER_SEED_CONCURRENCY) and shared with any identical one in flight. `cancelled` is
@@ -492,6 +505,8 @@ export interface WidgetDataSource {
   // empty state of a single-device widget ("this device does not report that"). `null` when it cannot
   // say, with the same rule: unknown is read as declared. Optional like the above.
   declaredMetricsForDevice?(deviceToken: string): Promise<readonly string[] | null>;
+  /** The display names of one device's metrics, by key. Empty when they cannot be read: show the key then. */
+  metricNamesForDevice?(deviceToken: string): Promise<ReadonlyMap<string, string>>;
   // A presence widget's roster and connectivity: the members the selector resolves to (delivered
   // once), then a whole snapshot of their device-state on every poll (online or offline, last active).
   // Optional: a source with no device-state to read (a recorded run) omits it, and the widget then
@@ -646,6 +661,10 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     };
   }
 
+  readMembers(datasource: DatasourceSelector): Promise<MemberRoster> {
+    return this.resolveRoster(datasource).then(({ roster }) => roster);
+  }
+
   // One resolution of a selector into a roster. An anchor goes through the resolver's member read
   // when it has one (names and the true size); everything else is the tokens resolveDevices yields.
   private async resolveRoster(datasource: DatasourceSelector): Promise<{ roster: MemberRoster; names: Set<string> }> {
@@ -654,8 +673,12 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       const { members, total } = await this.resolver.anchorMembers(datasource.anchor);
       return { roster: { members, total, unbound: false }, names };
     }
+    if (datasource.kind === 'fleet' && this.resolver.fleetMembers) {
+      const { members, total } = await this.resolver.fleetMembers(datasource.target);
+      return { roster: { members, total, unbound: false }, names };
+    }
     const groups = await this.resolveDevices(datasource);
-    const members = groups.map((g) => ({ token: g.deviceToken, name: null }));
+    const members = groups.map((g) => ({ token: g.deviceToken, name: this.resolver.loadedDeviceName?.(g.deviceToken) ?? null }));
     return { roster: { members, total: members.length, unbound: datasource.kind === 'unbound' }, names };
   }
 
@@ -686,6 +709,24 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       return type ? await this.declaredMetrics(type) : null;
     } catch {
       return null;
+    }
+  }
+
+  // One read per device type for the session; a failed one is dropped, so a later ask tries again.
+  private readonly metricNames = new Map<string, Promise<ReadonlyMap<string, string>>>();
+
+  async metricNamesForDevice(deviceToken: string): Promise<ReadonlyMap<string, string>> {
+    const { resolver, metricNames } = this;
+    let type: string | null | undefined;
+    try {
+      type = await resolver.deviceType?.(deviceToken);
+      if (!type || !resolver.metricNames) return new Map();
+      const names = metricNames.get(type) ?? resolver.metricNames(type);
+      metricNames.set(type, names);
+      return await names;
+    } catch {
+      if (type) metricNames.delete(type);
+      return new Map();
     }
   }
 
@@ -766,6 +807,10 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
 
   fleetLatest(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome> {
     return this.fleetReader.read(request, options);
+  }
+
+  readLocationHistory(deviceToken: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<LocationHistory> {
+    return this.seedLimiter(() => readLocationHistory(deviceToken, bounds));
   }
 
   latestMeasurements(

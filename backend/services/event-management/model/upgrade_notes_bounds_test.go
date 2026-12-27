@@ -143,8 +143,8 @@ func TestUpgradeNotesLocalesCarryTheSameAnchors(t *testing.T) {
 		}
 	}
 	// The release's notes link to the version's section by an id derived from the version
-	// being released, the same derivation as anchor_for in
-	// hack/build-release-notes-header.sh (v0.19.0 -> v0190-upgrade). That script refuses a
+	// being released, the same derivation as in
+	// hack/build-release-notes.sh (v0.19.0 -> v0190-upgrade). That script refuses a
 	// missing section only when a tag is pushed; holding it here makes a renamed or lost
 	// heading fail on the pull request that renames it.
 	hl, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".github", "release-highlights.json"))

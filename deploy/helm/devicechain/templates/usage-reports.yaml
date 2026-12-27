@@ -1,0 +1,74 @@
+{{/*
+Copyright The DeviceChain Authors
+SPDX-License-Identifier: Apache-2.0
+*/}}
+{{- /* The instance's sealed daily usage, for a provider that holds only a read-only Kubernetes
+credential. event-management fills one ConfigMap per closed UTC day, 62 of them in rotation
+(core/usagereport.Slots). They are rendered empty so that the service needs no right to create
+any, and an upgrade leaves the data it did not render alone. */}}
+{{- if (.Values.usageReports | default dict).enabled }}
+{{- $name := include "devicechain.usageReportsName" . }}
+{{- if and .Values.serviceAccount.create (eq $name (include "devicechain.serviceAccountName" .)) }}
+{{- fail "serviceAccount.name must differ from the dedicated usage report account" }}
+{{- end }}
+{{- $namespace := include "devicechain.instanceNamespace" . }}
+{{- $slots := list }}
+{{- range $i := until 62 }}
+{{- $slots = append $slots (printf "%s-%02d" $name $i) }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+  {{- with .Values.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: {{ toJson $slots }}
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $namespace }}
+---
+{{- /* Bound to nobody here: the instance's owner binds it to the provider's identity. */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-reader
+  namespace: {{ $namespace }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: {{ toJson $slots }}
+    verbs: ["get"]
+{{- range $slots }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ . }}
+  namespace: {{ $namespace }}
+{{- end }}
+{{- end }}

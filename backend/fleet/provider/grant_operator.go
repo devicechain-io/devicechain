@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"gorm.io/gorm"
@@ -200,7 +201,7 @@ func (g GrantOperator) Finalize(ctx context.Context, subject, incarnation string
 		if done {
 			return nil
 		}
-		for _, permission := range []string{PermissionRead, PermissionPlan, PermissionAccept} {
+		for _, permission := range grantable[:3] {
 			if err := g.insert(tx, Actor{Issuer: g.Issuer, Subject: subject, Incarnation: incarnation}, permission); err != nil {
 				return err
 			}
@@ -214,10 +215,14 @@ func (g GrantOperator) insert(tx *gorm.DB, a Actor, permission string) error {
 VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING`, g.Project, a.Issuer, a.Subject, a.Incarnation, permission).Error
 }
 
+// grantable are the permissions an operator may grant. Finalize gives the first administrator
+// only the first three: acting on an instance is always an explicit grant.
+var grantable = []string{PermissionRead, PermissionPlan, PermissionAccept, PermissionManage, PermissionRequest, PermissionApprove}
+
 // Change accepts only a pinned built-in incarnation, or an exact external
 // subject in the configured client namespace. Revoke may name a past epoch.
 func (g GrantOperator) Change(ctx context.Context, request, op, issuer, subject, incarnation, permission string) error {
-	if request == "" || subject == "" || (op != "grant" && op != "regrant" && op != "revoke") || (permission != PermissionRead && permission != PermissionPlan && permission != PermissionAccept) {
+	if request == "" || subject == "" || (op != "grant" && op != "regrant" && op != "revoke") || !slices.Contains(grantable, permission) {
 		return errGrant
 	}
 	switch issuer {

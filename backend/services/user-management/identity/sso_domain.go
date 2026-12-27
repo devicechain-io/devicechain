@@ -10,7 +10,7 @@ import (
 
 	"golang.org/x/net/publicsuffix"
 
-	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/devicechain-io/dc-microservice/emailaddr"
 )
 
 // A superuser asserts that an identity provider speaks for an email domain: every sign-in
@@ -28,7 +28,7 @@ import (
 
 var (
 	// ErrDomainInvalid refuses something that is not a well-formed domain name.
-	ErrDomainInvalid = iam.ErrDomainInvalid
+	ErrDomainInvalid = emailaddr.ErrDomainInvalid
 	// ErrDomainPublicSuffix refuses a domain that is itself a public suffix.
 	ErrDomainPublicSuffix = errors.New("a public suffix cannot be asserted for an identity provider")
 	// ErrDomainFreemail refuses a domain run by a mailbox provider that issues addresses to anyone.
@@ -40,12 +40,12 @@ var (
 // name the same domain return the same string; anything that is not a domain name returns
 // ErrDomainInvalid.
 //
-// It is iam.NormalizeDomain -- the SAME definition an identity's email domain is normalised
-// by (iam.CanonicalEmail), so a verified-domain assertion and an address can never disagree
+// It is emailaddr.NormalizeDomain -- the SAME definition an identity's email domain is normalised
+// by (emailaddr.Canonical), so a verified-domain assertion and an address can never disagree
 // about what a domain is called.
 //
 // It deliberately does NOT judge whether the domain may be asserted — see ValidateDomain.
-func NormalizeDomain(raw string) (string, error) { return iam.NormalizeDomain(raw) }
+func NormalizeDomain(raw string) (string, error) { return emailaddr.NormalizeDomain(raw) }
 
 // ValidateDomain normalises a domain and refuses it unless it is one an identity provider
 // may be asserted for: not a public suffix and not a freemail domain (nor a subdomain of

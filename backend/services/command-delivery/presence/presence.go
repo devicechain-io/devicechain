@@ -51,6 +51,11 @@ type State struct {
 	PullChannel bool
 	// PullUnknown means the command channel could not be resolved.
 	PullUnknown bool
+	// Gateway is the gateway that carries this device's commands, empty when none does. The
+	// presence above is then the gateway's. Set by WithGateways, never by a projection.
+	Gateway string
+	// GatewayUnavailable means the device's gateway could not be resolved, or is disabled.
+	GatewayUnavailable bool
 }
 
 // Reader reads the live presence projection for a set of devices in one tenant.
@@ -225,7 +230,7 @@ func Decide(s State, caps Capabilities) Verdict {
 	if s.PullChannel {
 		return Hold
 	}
-	if s.PullUnknown {
+	if s.PullUnknown || s.GatewayUnavailable {
 		return Defer
 	}
 	if !s.Known {

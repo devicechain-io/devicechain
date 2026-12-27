@@ -118,6 +118,11 @@ type Api struct {
 	// ShareLinks enables public dashboard share links for the tenants it names. Nil
 	// leaves them off for every tenant, which is the default.
 	ShareLinks *ShareLinkPolicy
+	// NoteDevices names the device a note is about. Nil refuses notes about a device
+	// (ErrNoteDevicesUnverifiable); notes about the whole dashboard need no lookup.
+	NoteDevices DeviceIdentifier
+	// noteLimit is a test seam; zero uses the fixed production cap.
+	noteLimit int64
 }
 
 // refuseDeletedTenant is the lifecycle gate every dashboard write passes through.
@@ -799,6 +804,10 @@ func (api *Api) DeleteDashboard(ctx context.Context, token string) (bool, error)
 		// keeps the statement that removes a dashboard the one that says what it removes,
 		// and holds on a database that enforces no foreign keys.
 		if err := tx.Where("dashboard_id = ?", dashboardID).Delete(&DashboardShare{}).Error; err != nil {
+			return err
+		}
+		// So do its notes, for the same reasons.
+		if err := tx.Where("dashboard_id = ?", dashboardID).Delete(&DashboardNote{}).Error; err != nil {
 			return err
 		}
 		// Its public links are revoked with it, in this transaction, so the list says why they

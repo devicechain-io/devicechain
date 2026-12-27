@@ -15,6 +15,8 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionBounded, "No device-deletion hook for planned elements. PruneCampaignHistory removes finished elements of cycles older than 30 days; pending/claimed work is excluded, so that retention is not a bound on live work."},
 	"backend/services/command-delivery/model/model_device_gate.go:DeviceGate": {
 		deletionHistory, "CancelDeletedDeviceCommands retains a monotone DeletedThrough timestamp. Claims compare command creation against that floor; later device facts can update Disabled without erasing the floor."},
+	"backend/services/dashboard-management/model/model_notes.go:DashboardNote": {
+		deletionHistory, "A person's text about a time on a dashboard's charts; it records what happened and stays with the dashboard, which deletes it. DeviceID pins the device incarnation it is about, so a device created later under the token does not show it."},
 	"backend/services/dashboard-management/model/model_shares.go:DashboardShare": {
 		deletionPurge, "share_reconciler calls DeleteSharesOfEntity on entity-deleted. This branch has no share-incarnation fence for a share created concurrently with deletion."},
 	"backend/services/device-management/model/desired_publish_obligations.go:desiredPublishObligation": {

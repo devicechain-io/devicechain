@@ -78,6 +78,7 @@
   "maintenanceWindowSlotCount_one": "{{count}} Zeitfenster (bis zu {{max}})",
   "maintenanceWindowSlotCount_other": "{{count}} Zeitfenster (bis zu {{max}})",
   "maintenanceWindowHintTooFew": "Fügen Sie mindestens ein Zeitfenster hinzu.",
+  "maintenanceWindowHintDuplicate": "Ein anderes Zeitfenster hat denselben Tag, Beginn und dieselbe Dauer.",
   "maintenanceWindowHintTooMany": "Verwenden Sie höchstens {{max}} Zeitfenster.",
   "maintenanceWindowSlotsHelp": "Der Server validiert die wöchentlichen Zeitfenster.",
   "maintenanceWindowDay.MONDAY": "Montag",

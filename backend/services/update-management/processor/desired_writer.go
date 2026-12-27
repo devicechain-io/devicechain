@@ -32,8 +32,8 @@ func NewDesiredWriter(writer messaging.MessageWriter, failures prometheus.Counte
 }
 
 // PublishDesired implements model.DesiredPublisher. A failure says which connection carried it.
-func (w *DesiredWriter) PublishDesired(ctx context.Context, deviceToken string, body []byte) error {
-	barrier, notSent, err := messaging.WriteTracked(ctx, w.writer, deviceToken, messaging.Message{Value: body})
+func (w *DesiredWriter) PublishDesired(ctx context.Context, deviceToken string, body []byte, check func() error) error {
+	barrier, notSent, err := messaging.WriteTracked(ctx, w.writer, deviceToken, messaging.Message{Value: body}.WithSendCheck(check))
 	if err != nil {
 		if w.failures != nil {
 			w.failures.Inc()
