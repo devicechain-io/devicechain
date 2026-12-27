@@ -87,6 +87,30 @@ func (r *SchemaResolver) SetBoardReportDelivery(ctx context.Context, args struct
 	return boardReport(ctx)(r.GetApi(ctx).SetBoardReportDelivery(ctx, args.Token, args.Receive))
 }
 
+// TestBoardReport sends the report now, to its owner alone.
+func (r *SchemaResolver) TestBoardReport(ctx context.Context, args struct{ Token string }) (*BoardReportTestResolver, error) {
+	if err := authorizeReport(ctx, auth.ReportWrite); err != nil {
+		return nil, err
+	}
+	done, err := r.GetApi(ctx).TestBoardReport(ctx, args.Token)
+	if err != nil {
+		return nil, err
+	}
+	return &BoardReportTestResolver{M: *done}, nil
+}
+
+// BoardReportTestResolver resolves what a test did.
+type BoardReportTestResolver struct{ M model.BoardReportTest }
+
+func (r *BoardReportTestResolver) SentTo() string { return r.M.SentTo }
+
+func (r *BoardReportTestResolver) Withheld() *[]string {
+	if r.M.Withheld == nil {
+		return nil
+	}
+	return &r.M.Withheld
+}
+
 func boardReport(ctx context.Context) func(*model.BoardReport, error) (*BoardReportResolver, error) {
 	return func(m *model.BoardReport, err error) (*BoardReportResolver, error) {
 		if err != nil || m == nil {

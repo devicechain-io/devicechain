@@ -24,6 +24,15 @@ func (reportPeers) Create(context.Context, string, string) (boardreport.Permissi
 	return boardreport.Permission{ID: "the-permission-id", ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 func (reportPeers) Revoke(context.Context, string, string) error { return nil }
+func (reportPeers) Token(_ context.Context, _, _ string, recipients []string) (boardreport.Token, error) {
+	return boardreport.Token{Token: "t", Recipients: recipients[:min(1, len(recipients))]}, nil
+}
+func (reportPeers) Compose(context.Context, *model.BoardReport, string, time.Time, bool) (model.ReportEmail, error) {
+	return model.ReportEmail{}, nil
+}
+func (reportPeers) Mail(context.Context, *model.NotificationChannel, string, model.ReportEmail) error {
+	return nil
+}
 func (reportPeers) Published(context.Context, string, string) (*model.PublishedBoard, error) {
 	return &model.PublishedBoard{ID: 7}, nil
 }
@@ -39,7 +48,7 @@ func reportWire(t *testing.T) (context.Context, *model.Api) {
 	_, err := api.CreateNotificationChannel(ctx, &model.NotificationChannelCreateRequest{Token: "mail",
 		ChannelType: model.ChannelTypeSMTP, Config: &config, Enabled: true})
 	require.NoError(t, err)
-	api.BoardReports = &model.BoardReportPolicy{Tenants: map[string]bool{"acme": true}, Permissions: reportPeers{}, Boards: reportPeers{}}
+	api.BoardReports = &model.BoardReportPolicy{Tenants: map[string]bool{"acme": true}, Permissions: reportPeers{}, Boards: reportPeers{}, Sender: reportPeers{}}
 	return ctx, api
 }
 
@@ -91,6 +100,10 @@ func TestBoardReportOnTheWire(t *testing.T) {
 	require.NotContains(t, string(listed.Data), `"mail"`)
 	require.Equal(t, 1, strings.Count(string(listed.Data), `"email"`), "a recipient sees no other address: %s", listed.Data)
 
+	tested := execReport(ana, `mutation { testBoardReport(token: "weekly") { sentTo withheld } }`, nil)
+	requireNoErrors(t, tested)
+	require.JSONEq(t, `{"testBoardReport":{"sentTo":"ana@x.io","withheld":[]}}`, string(tested.Data), "ben stopped the report")
+
 	paused := execReport(ana, `mutation { report: pauseBoardReport(token: "weekly") `+reportFields+` }`, nil)
 	requireNoErrors(t, paused)
 	require.Contains(t, string(paused.Data), `"pauseReason":"OWNER"`)
@@ -138,6 +151,7 @@ func TestBoardReportAuthorities(t *testing.T) {
 		`{ boardReports(criteria: {pageNumber: 1, pageSize: 10}) { results { token } } }`: nil,
 		`mutation { pauseBoardReport(token: "weekly") { token } }`:                        nil,
 		`mutation { deleteBoardReport(token: "weekly") }`:                                 nil,
+		`mutation { testBoardReport(token: "weekly") { sentTo } }`:                        nil,
 		`mutation { setBoardReportDelivery(token: "weekly", receive: false) { token } }`:  nil,
 	} {
 		for name, caller := range map[string]context.Context{
@@ -152,6 +166,10 @@ func TestBoardReportAuthorities(t *testing.T) {
 			}
 		}
 	}
+	// Sending a test takes more than seeing the report.
+	reader := execReport(as(ctx, "ana@x.io", auth.DashboardRead), `mutation { testBoardReport(token: "weekly") { sentTo } }`, nil)
+	require.Len(t, reader.Errors, 1)
+	require.Equal(t, "FORBIDDEN", reader.Errors[0].Extensions["code"])
 	api.BoardReports = nil
 	off := execReport(as(ctx, "ana@x.io", auth.ReportWrite, auth.MemberRead), saveReportDoc, reportVariables())
 	require.Len(t, off.Errors, 1)

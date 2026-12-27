@@ -1140,7 +1140,7 @@
           },
           "boardReports": {
             "type": "object",
-            "description": "notification-management only. Opt-in settings for board reports (Preview): a published dashboard sent by email on a schedule. This release stores reports and does not send them yet.",
+            "description": "notification-management only. Opt-in settings for board reports (Preview): a published dashboard sent by email on a schedule. This release stores reports and sends a test to a report's owner; it does not send them on their schedule yet.",
             "additionalProperties": false,
             "properties": {
               "tenants": {

@@ -27,6 +27,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/boarddef"
 	"github.com/devicechain-io/dc-microservice/httptransport"
+	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-notification-management/model"
 	"github.com/rs/zerolog/log"
 )
@@ -50,9 +51,9 @@ var (
 	ErrUnavailable = errors.New("the dashboard could not be read; try again")
 	// ErrBoardGone means the owner cannot open the board the report was made for: it was deleted,
 	// is no longer published, was replaced by another of the same token, or is not shared with them.
-	ErrBoardGone = errors.New("the dashboard of the report no longer exists, is not published or may not be opened by its owner")
+	ErrBoardGone = integrity.NewRefusal(integrity.ClassInvalid, "the dashboard of the report no longer exists, is not published or may not be opened by its owner")
 	// ErrBoardUnreadable means the stored definition is not a dashboard this release can read.
-	ErrBoardUnreadable = errors.New("the dashboard's definition could not be read")
+	ErrBoardUnreadable = integrity.NewRefusal(integrity.ClassInvalid, "the dashboard's definition could not be read")
 )
 
 // widgetTypes are the widgets whose readings a table of figures states truthfully: they show the

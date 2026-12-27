@@ -674,8 +674,9 @@ spec:
             {{- end }}
             {{- end }}
             {{- end }}
-            {{- /* Both services check the list for themselves, so both get the one value. */}}
-            {{- if has $area (list "notification-management" "user-management") }}
+            {{- /* Both services check the list for themselves, so both get the one value,
+            and neither does in a profile that cannot send a report. */}}
+            {{- if and (has "notification-management" $enabledAreas) (has $area (list "notification-management" "user-management")) }}
             {{- with (((get ($root.Values.functionalAreas | default dict) "notification-management") | default dict).boardReports | default dict).tenants }}
             - name: DC_BOARD_REPORT_TENANTS
               value: {{ join "," . | quote }}

@@ -74,6 +74,11 @@ type BoardReport struct {
 	PausedAt    *time.Time
 	PauseReason *string `gorm:"size:32"`
 
+	// The tests sent in the hour that began at TestWindow (MaxBoardReportTests). Not part of the
+	// report's version: sending a test must not refuse an edit in progress.
+	TestWindow *time.Time
+	TestCount  int16 `gorm:"not null;default:0"`
+
 	Channel    *NotificationChannel   `gorm:"foreignKey:ChannelID"`
 	Recipients []BoardReportRecipient `gorm:"foreignKey:ReportID"`
 }
