@@ -6,6 +6,7 @@ import { useWidgetScale, useWidgetTimeZone, type Threshold } from '@devicechain/
 import { buildLineOption, EChart, useChartTheme } from '@devicechain/widget-sdk/echarts';
 
 import type { ChartPeriod } from '../chart-period-feed';
+import type { PastBand } from '../past-days-feed';
 import { periodChartStrings } from './period-chart-strings';
 
 export function periodSeries(
@@ -57,8 +58,26 @@ function points(series: Series, gaps: boolean): Point[] {
   return result;
 }
 
-export function PeriodPlot({ series, current, type, interval, date, value, unit, precision, thresholds, min, max }: {
+// The band is two stacked lines with no stroke: its low edge, and the height above it. A bucket without a
+// range breaks it.
+function bandSeries(band: PastBand, { first, count, width, period }: Series, color: string) {
+  const edge = (of: (bucket: { low: number; high: number }) => number) => Array.from({ length: count }, (_, i) => {
+    const start = first + i * width;
+    const bucket = band.buckets.get(start);
+    return [(Math.max(start, period.from) + Math.min(start + width, period.to)) / 2, bucket ? of(bucket) : null, start];
+  });
+  const line = {
+    type: 'line', stack: 'past-days', stackStrategy: 'all', symbol: 'none', silent: true, z: 1, encode: { x: 0, y: 1 }, lineStyle: { opacity: 0 },
+  };
+  return [
+    { ...line, name: 'past-days-low', data: edge(({ low }) => low) },
+    { ...line, name: 'past-days-high', data: edge(({ low, high }) => high - low), areaStyle: { color, opacity: 0.22 } },
+  ];
+}
+
+export function PeriodPlot({ series, band, current, type, interval, date, value, unit, precision, thresholds, min, max }: {
   series: Series[];
+  band?: PastBand;
   current: ChartPeriod;
   type: 'line' | 'bar' | 'area';
   interval: number;
@@ -96,7 +115,7 @@ export function PeriodPlot({ series, current, type, interval, date, value, unit,
       ...xAxis, min: current.from, max: current.to,
       axisLabel: { ...xAxis.axisLabel, formatter: (at: number) => ticks.format(at) },
     },
-    series: plotted.map((s, i) => {
+    series: [...plotted.map((s, i) => {
       const color = theme.series[s.color % theme.series.length];
       const earlier = s.period.shift !== 0;
       return {
@@ -113,13 +132,17 @@ export function PeriodPlot({ series, current, type, interval, date, value, unit,
           ...(type === 'area' ? { areaStyle: { color, opacity: earlier ? 0.1 : 0.22 } } : {}),
         }),
       };
-    }),
+    }), ...(band && series[0] ? bandSeries(band, series[0], theme.mutedForeground) : [])],
     tooltip: {
       trigger: 'axis',
       renderMode: 'richText',
       confine: true,
-      formatter: (rows: Array<{ seriesIndex: number; value: Point }>) => rows.map((row) => {
+      formatter: (rows: Array<{ seriesIndex: number; value: Point }>) => rows.flatMap((row) => {
         const s = plotted[row.seriesIndex];
+        if (!s) {
+          const bucket = row.seriesIndex === plotted.length ? band?.buckets.get(row.value[2]) : undefined;
+          return bucket ? `${words.pastDays} · ${value(bucket.low)} – ${value(bucket.high)}` : [];
+        }
         const label = s.displayName ? `${s.label} · ${s.displayName} (${s.metric})` : s.name;
         const name = label.replace(/\{/g, '｛').replace(/\}/g, '｝');
         const [, number, actual, partial] = row.value;
