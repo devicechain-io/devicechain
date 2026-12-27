@@ -548,8 +548,8 @@ Use the same common flags (context, namespace, plan, escrow, passphrase file
 and a unique request ID) for subsequent operations.
 
 - `finalize` requires the finalizer authorization. It grants the first
-  enrolled identity the three Preview permissions once. Repeating it does
-  not repair revoked permissions.
+  enrolled identity `inventory:read`, `usage:read`, `adoption:plan` and
+  `adoption:accept` once. Repeating it does not repair revoked permissions.
 - `create` takes `--subject` and `--temporary-file`. Use `resolve --subject`
   for the current incarnation, including on a disabled account. Pin that
   value with `--incarnation` for `disable`, `revoke-all`, `revoke-session`
