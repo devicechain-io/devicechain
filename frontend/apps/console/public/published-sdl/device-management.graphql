@@ -1323,6 +1323,20 @@ type EdgeAgentStatus {
     waitingCommands: Float!
 }
 
+"""Preview. The gateway a device is behind, and what sending a command through it needs."""
+type CommandGateway {
+    """Token of the device behind the gateway."""
+    deviceToken: String!
+    """Token of the gateway device."""
+    gatewayToken: String!
+    """Identity of the device, in decimal. A device deleted and created again under the same token has another."""
+    deviceId: String!
+    """The command store of the edge agent signed in as the gateway. Null when that agent has not reported that it takes commands: the device is then commanded as if it were behind no gateway."""
+    storeId: String
+    """False while the gateway is disabled: nothing is sent through it."""
+    enabled: Boolean!
+}
+
 """
 The maintenance-window part of an enqueue decision for one or many devices: which commands
 must wait, and which are refused because the window opens only after they expire.
@@ -9230,6 +9244,15 @@ type Query {
         """Paging."""
         criteria: EdgeAgentSearchCriteria!
     ): EdgeAgentSearchResults!
+    """
+    Preview. Which of the named devices are behind a gateway, and which gateway carries their
+    commands. A device that does not exist or is behind no gateway is absent from the answer.
+    Requires device:read.
+    """
+    commandGateways(
+        """Tokens of the devices to ask about, at most 2000."""
+        deviceTokens: [String!]!
+    ): [CommandGateway!]!
     """
     Service plane. Proves a device's access token for the HTTP command endpoints and says which
     device it belongs to. Null when the token is unknown, revoked or expired, or the device is

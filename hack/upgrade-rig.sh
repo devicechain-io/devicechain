@@ -4857,7 +4857,7 @@ $APIPROBE_EXIT_MISMATCH (MISMATCH) was required; a failure for another reason do
 
 # Run after the coverage seed. Only the disposable second tenant is written.
 cmd_claims() {
-  local pod dm_db cd_db um_db admin_pw binding reg tag old_writers=1
+  local pod dm_db cd_db um_db admin_pw binding reg tag
   resolve_baseline_tag
   [[ -s "$target_file" ]] || fail "claims needs a completed upgrade"
   reg="$(sed -n '1p' "$target_file")"
@@ -4871,13 +4871,12 @@ cmd_claims() {
   cd_db="$(rdb_database "$pod" command_control_verdicts)"
   um_db="$(rdb_database "$pod" iam_control_activation_events)"
   admin_pw="$(superuser_password)" || fail "could not read the bootstrap password"
-  if shared_login_baseline "$baseline_tag"; then
-    old_writers=0
-    control_not_run "CLAIMS OLD WRITERS" "a $baseline_tag device-management or command-delivery pod cannot run beside v2.0"
-  fi
+  # The old copies are fixed v1 releases (mixed_kinds in claim-activation-rig.sh), so the baseline does not
+  # matter: a v1 pod of these areas runs neither beside an upgraded v1 instance nor on one installed as v2.
+  control_not_run "CLAIMS OLD WRITERS" "a v1 device-management or command-delivery pod cannot run beside v2.0"
   DC_CLAIMS_MARKER="$work/claims-ran" DC_CLAIMS_BINDING="$binding" \
     DC_CLAIMS_EVIDENCE="${DC_CLAIMS_EVIDENCE:-$work/claims.jsonl}" \
-    DC_CLAIMS_TARGET_REGISTRY="$reg" DC_CLAIMS_TARGET_TAG="$tag" DC_CLAIMS_OLD_WRITERS="$old_writers" \
+    DC_CLAIMS_TARGET_REGISTRY="$reg" DC_CLAIMS_TARGET_TAG="$tag" DC_CLAIMS_OLD_WRITERS=0 \
     bash "$repo_root/hack/claim-activation-rig.sh" shadow "$kube_context" "$(instance_namespace)" \
     "$pod" "$dm_db" "$cd_db" "$um_db" "$sweep_receipt" "$receipt" "$published_registry" <<<"$admin_pw"
 }
