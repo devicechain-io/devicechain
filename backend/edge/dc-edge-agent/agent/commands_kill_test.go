@@ -178,3 +178,45 @@ func TestAnAgentRefusesACommandGivenToAnotherStore(t *testing.T) {
 	r.publish("dev1", []byte(platformEnvelope("cmd-2", "n2", r.storeID(), "5", "")))
 	waitUntil(t, 15*time.Second, func() bool { return fa.count() == 1 })
 }
+
+// GUARD: kills acting again when the platform repeats a dispatch to an agent that was killed after it
+// handed the command over. Only the record on disk can say that it did.
+func TestARepeatAfterAKillDoesNotActAgain(t *testing.T) {
+	r := cloudOnly(t)
+	var id string
+	r.storeDir, id = r.killedAgent("deliver", platformEnvelope("cmd-1", "n1", "STORE", "5", ""))
+	fa := &fakeAdapter{}
+	r.boot(fa, nil)
+	r.publish("dev1", []byte(platformEnvelope("cmd-1", "n1", id, "5", repeated)))
+	waitUntil(t, 15*time.Second, func() bool { return r.a.cmd.duplicates.Load() >= 1 })
+	// A command given after the repeat is handed over, so the repeat had its turn.
+	r.publish("dev1", []byte(platformEnvelope("cmd-2", "n2", id, "5", "")))
+	waitUntil(t, 15*time.Second, func() bool { return fa.count() > 0 })
+	r.waitInboxEmpty()
+	if calls := fa.snapshot(); len(calls) != 1 || !strings.Contains(calls[0], `"cmd-2"`) {
+		t.Fatalf("handed over after the restart: %q, want cmd-2 alone", calls)
+	}
+}
+
+// GUARD: kills forgetting, over a restart, the answer to a command: the repeat gets that answer again
+// and the device is left alone.
+func TestARepeatAfterARestartIsAnsweredFromTheRecord(t *testing.T) {
+	r := newCmdRig(t, nil, nil)
+	child := r.child("dev1")
+	r.send("dev1", cmdEnvelope("cmd-1", "dev1", "n1", ""))
+	<-r.childGot
+	respond(child, t, "dev1", `{"commandToken":"cmd-1","success":true,"dispatchNonce":"n1"}`)
+	r.nextResponse(15 * time.Second)
+	waitUntil(t, 5*time.Second, func() bool { return r.ledger("cmd-1").State == stAnswered })
+
+	fa := &fakeAdapter{}
+	r.restart(fa, nil)
+	r.send("dev1", cmdEnvelope("cmd-1", "dev1", "n1", repeated))
+	if cr, _ := r.nextResponse(15 * time.Second); !cr.Success || cr.CommandToken != "cmd-1" || cr.DispatchNonce != "n1" {
+		t.Errorf("answer to the repeat = %+v, want the first answer again", cr)
+	}
+	r.waitInboxEmpty()
+	if fa.count() != 0 {
+		t.Fatalf("handed over %d times after the restart", fa.count())
+	}
+}

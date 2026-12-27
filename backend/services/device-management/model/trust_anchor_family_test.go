@@ -26,7 +26,7 @@ func trustAnchorFamily() putest.Family[*Api] {
 		Name:  "deviceTrustAnchor",
 		Token: "ta-1",
 		Migrate: []any{&DeviceTrustAnchor{}, &DeviceCredential{}, &DeviceReplacement{}, &UnitReplacement{}, &PendingSessionKick{}, &PendingRevocationKick{}, &PendingCertificateRetirementKick{}, &DeviceCertificateRenewal{}, &PendingRevocationExpansion{}, &PendingRevocationExpansionSerial{},
-			&DeviceRevocationIssuer{}, &DeviceRevocationList{}, &DeviceRevokedCertificate{}, &DevicePastRevokedSerial{}, &DeviceCredentialChainLink{}},
+			&DeviceRevocationIssuer{}, &DeviceRevocationList{}, &DeviceRevocationListSource{}, &DeviceRevokedCertificate{}, &DevicePastRevokedSerial{}, &DeviceCredentialChainLink{}},
 		Seed: func(t *testing.T, api *Api, ctx context.Context) {
 			ca := newRootCA(t, "Seed Root")
 			_, err := api.CreateDeviceTrustAnchor(ctx, &DeviceTrustAnchorCreateRequest{
