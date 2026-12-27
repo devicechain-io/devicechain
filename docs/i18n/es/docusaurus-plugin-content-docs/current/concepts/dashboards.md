@@ -138,7 +138,7 @@ mutation {
 }
 ```
 
-- Para escribir una nota hace falta `dashboard:read` junto con `dashboard:write` o `alarm:write`. No pueden escribir notas los miembros con acceso limitado a una parte del tenant, los agentes ni los tokens de servicio.
+- Para escribir una nota hace falta `dashboard:read` junto con `dashboard:write` o `alarm:write`. Una nota sobre un dispositivo requiere además `device:read`. No pueden escribir notas los miembros con acceso limitado a una parte del tenant, los agentes ni los tokens de servicio.
 - El texto es una sola línea de texto sin formato, de 500 caracteres como máximo. Un panel admite 1000 notas como máximo.
 - `updateDashboardNote` solo cambia una nota propia. `deleteDashboardNote` elimina una nota propia, o cualquier nota si tienes `dashboard:write`.
 - `dashboardNotes` enumera las notas de un panel en un intervalo de tiempo. Con `deviceToken` devuelve las notas sobre el panel completo y las de ese dispositivo.

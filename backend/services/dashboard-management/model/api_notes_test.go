@@ -31,7 +31,7 @@ func (d deviceIDs) DeviceID(_ context.Context, _, token string) (int64, bool, er
 
 func noteCtx(email string) context.Context {
 	return auth.WithClaims(core.WithTenant(context.Background(), "t1"), &auth.Claims{TokenType: auth.TokenTypeAccess,
-		Email: email, Authorities: []string{string(auth.DashboardRead), string(auth.DashboardWrite)}})
+		Email: email, Authorities: []string{string(auth.DashboardRead), string(auth.DashboardWrite), string(auth.DeviceRead)}})
 }
 
 func noteBoard(t *testing.T, api *Api, token string) {

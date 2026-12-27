@@ -40,7 +40,7 @@ func (f *shareFixture) note(t *testing.T, dashboard, text, device string) string
 	if device != "" {
 		req.DeviceToken = &device
 	}
-	n, err := f.api.CreateDashboardNote(f.person("op@acme.invalid", auth.AlarmWrite), req)
+	n, err := f.api.CreateDashboardNote(f.person("op@acme.invalid", auth.AlarmWrite, auth.DeviceRead), req)
 	require.NoError(t, err)
 	return n.ID
 }
@@ -74,6 +74,22 @@ func texts(a *notesAnswer) []string {
 		out = append(out, r.Text)
 	}
 	return out
+}
+
+// A person who cannot read devices cannot write about one, and gets the same answer whether it exists.
+func TestANoteAboutADeviceNeedsDeviceRead(t *testing.T) {
+	f := newShareFixture(t)
+	f.dashboard(t, "acme-tenant", "d1", true)
+	f.api.NoteDevices = noteDevices{"pump-1": 7}
+	about := func(ctx context.Context, device string) error {
+		_, err := f.api.CreateDashboardNote(ctx, &model.DashboardNoteCreateRequest{DashboardToken: "d1",
+			DeviceToken: &device, StartsAt: "2027-01-01T00:00:00Z", Text: "x"})
+		return err
+	}
+	blind := f.person("op@acme.invalid", auth.AlarmWrite, auth.DashboardWrite)
+	require.ErrorIs(t, about(blind, "pump-1"), auth.ErrForbidden)
+	require.ErrorIs(t, about(blind, "ghost"), auth.ErrForbidden)
+	require.NoError(t, about(f.person("op@acme.invalid", auth.AlarmWrite, auth.DeviceRead), "pump-1"))
 }
 
 // Who may write: an operator or a dashboard manager of the whole tenant. Not a viewer, not an

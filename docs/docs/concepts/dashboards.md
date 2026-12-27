@@ -138,7 +138,7 @@ mutation {
 }
 ```
 
-- Writing a note requires `dashboard:read` together with `dashboard:write` or `alarm:write`. Members whose access is limited to part of the tenant, agents and service tokens cannot write notes.
+- Writing a note requires `dashboard:read` together with `dashboard:write` or `alarm:write`. A note about a device also requires `device:read`. Members whose access is limited to part of the tenant, agents and service tokens cannot write notes.
 - The text is one line of plain text, at most 500 characters. A dashboard holds at most 1000 notes.
 - `updateDashboardNote` changes only your own note. `deleteDashboardNote` deletes your own note, or any note if you hold `dashboard:write`.
 - `dashboardNotes` lists a dashboard's notes for a time range. With `deviceToken` it returns the notes about the whole dashboard and those about that device.
