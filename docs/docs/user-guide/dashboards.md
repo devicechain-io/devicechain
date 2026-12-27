@@ -302,6 +302,19 @@ These modes support threshold bands and CSV. They omit alarm and command markers
 
 Latest-value cards, gauges and stat cards can show the active threshold band label. When the editor reports a clipped label, give the widget more room or shorten its text. If you close widget settings with an invalid number, the editor reports that it kept the previous value.
 
+**Compare with past days** shades, behind the line, the range from the lowest to the highest value at the
+same time on the past days: 7 of them unless you set **Past days** (2 to 7). It needs one device, one
+measurement and a chart range of up to 24 hours, and like the other comparisons it draws stored time buckets.
+Each earlier day uses the same bucket width and the same statistic as the line. The text under the chart
+says how many days the range comes from. A bucket for which fewer than two days have a value has no shading,
+and a day that cannot be read is left out and counted. The past days are read again once an hour, one
+history read for each day.
+
+The shading tells where the values were on those days, and nothing more. It is not a forecast and not a
+limit: a value outside it raises no alarm. "The same time" is exactly 24 hours, 48 hours and so on earlier, so on
+the days after a clock change the earlier values come from one hour earlier or later on the clock. A public link shows
+the chart as a plain line without the shading, and so does a viewer on an older release.
+
 ### Downloading a widget's data {#downloading-a-widgets-data}
 
 A widget with data to hand over shows a download button at the right of its title bar. Open it to
@@ -695,6 +708,7 @@ Add an **Image** widget with a floor plan, then add rows under **Hotspots**. Pos
 fractions from 0 at the upper left to 1 at the lower right. Enter the equipment name, device token
 and measurement key for a live reading. **Label beside marker** can show the name, the reading,
 or both. Add a **Unit** for numeric readings. The default keeps the reading in the tooltip.
+A marker starts with the device's last stored reading and changes when a newer one arrives; its tooltip says how old the reading is.
 
 Under **Thresholds**, enter the measurement key, the value where the band starts, and its severity.
 You can give each band a name, such as *Too hot*. The active band's name is available in the tooltip

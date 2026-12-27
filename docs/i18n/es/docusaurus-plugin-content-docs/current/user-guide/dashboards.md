@@ -285,6 +285,20 @@ Estos modos admiten bandas de umbral y CSV. No incluyen marcadores de alarma y c
 
 Las tarjetas de último valor, los indicadores y las tarjetas de estadísticas pueden mostrar la etiqueta de la banda de umbral activa. Si el editor indica que una etiqueta está recortada, amplía el widget o acorta el texto. Si cierras los ajustes de un widget con un número no válido, el editor indica que conservó el valor anterior.
 
+**Comparar con días anteriores** sombrea, detrás de la línea, el rango del valor más bajo al más alto a la
+misma hora en los días anteriores: 7, salvo que indiques otra cantidad en **Días anteriores** (de 2 a 7).
+Requiere un dispositivo, una medición y un rango del gráfico de hasta 24 horas y, como las demás comparaciones,
+dibuja intervalos de tiempo almacenados. Cada día anterior usa la misma duración de intervalo y la misma
+estadística que la línea. El texto bajo el gráfico indica de cuántos días procede el rango. Un intervalo en el
+que menos de dos días tienen un valor queda sin sombrear, y un día que no se puede leer se omite y se cuenta.
+Los días anteriores se vuelven a leer una vez por hora, con una lectura del historial por día.
+
+El sombreado muestra dónde estuvieron los valores esos días, y nada más. No es un pronóstico ni un límite: un
+valor fuera de él no genera ninguna alarma. «La misma hora» es exactamente 24 horas, 48 horas, etc. antes, así
+que en los días posteriores a un cambio de hora los valores anteriores corresponden a una hora antes o después en el
+reloj. Un enlace público muestra el gráfico como una línea sin el sombreado, igual que un visor de una
+versión anterior.
+
 ### Descargar los datos de un widget {#downloading-a-widgets-data}
 
 Un widget con datos que entregar muestra un botón de descarga a la derecha de su barra de título. Ábralo para elegir **Descargar CSV** (la tabla de historial, el gráfico de series temporales y la tabla de flota) o **Descargar imagen (PNG)** (los gráficos dibujados en un lienzo: el gráfico de series temporales, el indicador y la brújula).
@@ -542,6 +556,7 @@ fracciones de la imagen, desde 0 arriba a la izquierda hasta 1 abajo a la derech
 nombre del equipo, el token del dispositivo y la clave de medición para ver una lectura en directo.
 **Etiqueta junto al marcador** puede mostrar el nombre, el valor o ambos. Añade una **Unidad** para
 las lecturas numéricas. De forma predeterminada, la lectura aparece en la información emergente.
+Un marcador empieza con la última lectura guardada del dispositivo y cambia cuando llega una más reciente; la información emergente indica su antigüedad.
 
 En **Umbrales**, indica la clave de medición, el valor donde empieza la banda y su severidad. Puedes
 darle un nombre, como *Demasiado caliente*. El nombre de la banda activa aparece en la información
