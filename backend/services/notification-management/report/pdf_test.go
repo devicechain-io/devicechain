@@ -102,14 +102,14 @@ func TestPDFDrawsTheLargestNumbers(t *testing.T) {
 	}
 }
 
-func TestPDFRefusesWhatItsFontLacks(t *testing.T) {
+func TestPDFRefusesWhatItsFontsLack(t *testing.T) {
 	for name, change := range map[string]func(*Content, *Letter){
-		"chinese report name": func(_ *Content, l *Letter) { l.Report = "每周报告" },
 		"arabic device":       func(c *Content, _ *Letter) { c.Rows[0].Device = "مضخة" },
-		"chinese unit":        func(c *Content, _ *Letter) { c.Rows[0].Unit = "度" },
+		"korean unit":         func(c *Content, _ *Letter) { c.Rows[0].Unit = "도" },
 		"emoji title":         func(c *Content, _ *Letter) { c.Title = "Plant \U0001F525" },
 		"first beyond 16 bit": func(c *Content, _ *Letter) { c.Title = "\U00010000" },
-		"skipped widget":      func(c *Content, _ *Letter) { c.NotIncluded = []string{"地图"} },
+		"skipped widget":      func(c *Content, _ *Letter) { c.NotIncluded = []string{"แผนที่"} },
+		"no font has both":    func(c *Content, l *Letter) { l.Report, c.Title = "每周报告", "Łódź" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			content, letter := aReport(t), Letter{Report: "r", Owner: "o"}
@@ -120,10 +120,38 @@ func TestPDFRefusesWhatItsFontLacks(t *testing.T) {
 	}
 }
 
+// A report with Chinese anywhere in it is drawn in the second font, and any other in the first.
+func TestPDFDrawsChinese(t *testing.T) {
+	box := regexp.MustCompile(`/FontBBox \[[^]]+\]`)
+	for name, change := range map[string]func(*Content, *Letter){
+		"report name":                         func(_ *Content, l *Letter) { l.Report = "每周报告：一号水泵房" },
+		"device":                              func(c *Content, _ *Letter) { c.Rows[0].Device = "水泵" },
+		"unit":                                func(c *Content, _ *Letter) { c.Rows[0].Unit = "度" },
+		"skipped widget":                      func(c *Content, _ *Letter) { c.NotIncluded = []string{"地图"} },
+		"longer than a line, without a space": func(c *Content, _ *Letter) { c.Title = strings.Repeat("一号水泵房温度", 40) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			content, letter := aReport(t), Letter{Report: "r", Owner: "o"}
+			latin, err := PDF(content, letter)
+			require.NoError(t, err)
+			change(content, &letter)
+			chinese, err := PDF(content, letter)
+			require.NoError(t, err)
+			require.Less(t, len(chinese), 200_000, "only the characters used are in the file")
+			again, err := PDF(content, letter)
+			require.NoError(t, err)
+			require.True(t, bytes.Equal(chinese, again))
+			require.NotEqual(t, box.Find(latin), box.Find(chinese), "another font")
+		})
+	}
+}
+
 func TestTheFontDrawsTheLanguagesItIsFor(t *testing.T) {
-	require.True(t, canDraw("Año, größe, Ελληνικά, Привіт, Łódź, m³/h, °C, µg, Ω, – … € “x”"))
-	require.False(t, canDraw("水"))
-	require.Greater(t, len(drawable()), 2500)
+	require.True(t, fonts[0].canDraw("Año, größe, Ελληνικά, Привіт, Łódź, m³/h, °C, µg, Ω, – … € “x”"))
+	require.False(t, fonts[0].canDraw("水"))
+	require.Greater(t, len(fonts[0].drawable()), 2500)
+	require.True(t, fonts[1].canDraw("水泵温度（℃）：正常，压力 3.5 bar。Año größe m³/h µg Ω – …"))
+	require.Greater(t, len(fonts[1].drawable()), 30000)
 }
 
 func TestALineBreaksWhereNoReadingsAre(t *testing.T) {
