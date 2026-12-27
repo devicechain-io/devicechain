@@ -191,6 +191,8 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/services/event-management/model/lifecycle.go":            {"ApplyDataLifecyclePolicies"},
 	"backend/services/event-management/model/usage.go": {"Api.PruneUsageWorkingTables", "Api.RollupUsageHours",
 		"Api.RollupUsagePass"},
+	// The usage report publisher reads the database clock and no table; each tenant's usage and epoch are read under its own core.WithTenant.
+	"backend/services/event-management/usagepublish/publisher.go":    {"New"},
 	"backend/services/event-management/processor/backfill/worker.go": {"Worker.pass"},
 	"backend/services/event-management/processor/backfill/tail.go":   {"TailSweeper.sweep", "TailSweeper.refreshWithLock"},
 	"backend/services/event-management/processor/backfill/hourly.go": {"hourlyDBProgress.scoped"},
