@@ -299,6 +299,21 @@ describe('floor-plan hotspots', () => {
       shows('24');
     });
 
+    it('is there again each time the floor plan comes back on screen, with no live reading in between', async () => {
+      const { hub, streams } = source();
+      let value = 21;
+      hub.latestMeasurements = vi.fn(async () => [stored(value, value)]);
+      for (value of [21, 22, 23]) {
+        const { unmount } = render(<ConnectedWidget widget={plan()} hub={hub} />);
+        load();
+        await settle();
+        shows(String(value));
+        unmount();
+      }
+      expect(hub.latestMeasurements).toHaveBeenCalledTimes(3);
+      expect(streams.map(({ stop }) => stop.mock.calls.length)).toEqual([1, 1, 1]);
+    });
+
     it('says how old the reading is in the tooltip and the label', async () => {
       const { hub, streams } = source();
       hub.latestMeasurements = async () => [{ ...stored(21, 0), occurredTime: new Date(Date.now() - 3 * 3600_000).toISOString() }];

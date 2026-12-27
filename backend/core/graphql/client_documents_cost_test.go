@@ -78,7 +78,8 @@ var clientVariables = map[string]map[string]any{
 
 // unservedDocuments are GraphQL-shaped strings that no GraphQL schema ever executes, keyed by
 // operation name. The public dashboard share-link endpoint (dashboard-management's
-// PublicShareHandler) and the three share peers (core/sharelink.Peer) match the document text
+// PublicShareHandler), the three share peers (core/sharelink.Peer) and user-management's three
+// board-report operations (core/boardreport, served through sharelink.PeerFor) match the document text
 // literally and decode the variables themselves, refusing anything else, so there is no schema
 // for them to be valid against and no cost for a schema to charge. Each still costs a fixed,
 // bounded amount of work: the handlers cap the series per request and the body size.
@@ -89,6 +90,10 @@ var unservedDocuments = map[string]bool{
 	"sharedDashboard":  true,
 	"sharedLatest":     true,
 	"sharedHistory":    true,
+
+	"CreateReportPermission": true,
+	"ReportToken":            true,
+	"RevokeReportPermission": true,
 }
 
 // servedSchemaUnderTest is one served schema file, parsed as a service parses it.
