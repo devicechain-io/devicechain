@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, it } from 'vitest';
-import { clusterMapFixes, fencePolygon, fixAge } from './map-fleet';
+import { clusterMapFixes, fencePolygon, fixAge, heightLabel } from './map-fleet';
 
 it('clusters nearby fixes across a grid boundary regardless of poll order', () => {
   const fixes = [
@@ -36,4 +36,13 @@ it('distinguishes unknown fix time from a stale fix in each console locale', () 
     expect(fixAge(null, now, 1, locale)).not.toBe(stale);
   }
   expect(fixAge('2026-12-20T12:50:00Z', now, 10, 'de')).toContain('Veraltete Position');
+});
+
+it('draws the footprint of a fence with a height range and names the range', () => {
+  const geometry = { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 0]]] };
+  const prism = JSON.stringify({ kind: 'POLYGON_2_5D', geometry, altitude: { minMeters: 0, maxMeters: 120 } });
+  expect(fencePolygon(prism)?.coordinates).toEqual(geometry.coordinates);
+  expect(heightLabel(prism)).toBe(' (0–120 m)');
+  expect(heightLabel(JSON.stringify({ kind: 'POLYGON_2D', geometry }))).toBe('');
+  expect(fencePolygon(JSON.stringify({ kind: 'VOXEL_3D', geometry }))).toBeUndefined();
 });

@@ -50,7 +50,12 @@ type ReportOccasion struct {
 
 // ReportEmail is a composed report, the same content as text and as HTML. MessageID is the local
 // part of the mail's id; a mail without one is given a new one.
-type ReportEmail struct{ Subject, Text, HTML, MessageID string }
+type ReportEmail struct {
+	Subject, Text, HTML, MessageID string
+	// PDF is the report with its charts, to be attached under PDFName. Empty for none.
+	PDF     []byte
+	PDFName string
+}
 
 // PublishedBoards reads a dashboard's published version with a member's own token. A dashboard the
 // member may not see, or that is not published, is nil.

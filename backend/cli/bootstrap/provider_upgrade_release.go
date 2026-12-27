@@ -163,7 +163,40 @@ type providerPair struct {
 }
 type providerPairs map[[2]string]providerPair
 
-var qualifiedProviderPairs = providerPairs{}
+var qualifiedProviderPairs = providerPairs{
+	{"v2.0.0", "v2.1.0"}: {
+		images: providerImages{
+			operator: fleetImage{Registry: "ghcr.io/devicechain-io", Tag: "v2.0.0", Digest: "sha256:0d0e0a67c478c6abab79aeb1a270993bd193e3a1189765bea9dc808851f391fb"},
+			provider: "sha256:e7c8fdd153a073cbed20844320ea5f74bacc2a1a777f29487d5a509f3baa562b",
+			identity: "sha256:da779e06aaabfc84c79ce8e14d3eb395b63be0eba2c592cdd7bde54016d3c77b",
+			broker:   "sha256:5459967a0f78f2aa019c4922e6f42c7fa1ea755be51798646b69fd1244c076a0",
+			ui:       "sha256:bd7fab7c5a596142a917ce6eea9d9965acf6491102e90f9bf72e5847ba0018e3",
+		},
+		schemas: providerSchemasFromV20,
+		running: providerRunningV20,
+	},
+}
+
+// providerRunningV20 holds the linux/amd64 and linux/arm64 images of each v2.0.0 index, from
+// the manifest stamped into the published v2.0.0 dcctl.
+var providerRunningV20 = map[string][]string{
+	"dc-nats-server": {
+		"sha256:28901efb32dcb1fec7fdd974d9593685e34383ac47cbebf5bfd6a515c9c418d0",
+		"sha256:d6530cdf8336b75183152cb016e64f522edfe22817a89c26417d12cf0c9dc9ce",
+	},
+	"fleet-provider": {
+		"sha256:414c49cac4481578ee525fc4abc469b8cc2091f3ce3e8993bad39245d4058e68",
+		"sha256:8411cc9565e886d0964aba3d71a00032537e46a9c806cba80f0a02b9bc16a71e",
+	},
+	"frontend": {
+		"sha256:816c665d74127b643e220f4182394856d7a6654de7d66b9935ae450c1535ed59",
+		"sha256:d69ebd6e9b8740f93ce91ef22a4ee2e0b8514c807b9f7b3be8b0d901a1f82b8b",
+	},
+	"user-management": {
+		"sha256:150d1bcb69c94133fa592f5e04a461813eb5876116b2c98bce01210f70791224",
+		"sha256:cdf188a6768da48a455035d166c9b059a0f80d7e362129a3d0613b0a99da4329",
+	},
+}
 
 func (pairs providerPairs) source(from string, target providerImages) (providerPair, error) {
 	to := target.operator.Tag

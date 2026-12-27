@@ -21,6 +21,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -42,8 +43,6 @@ const (
 	maxBoardBytes = 8 << 20
 	maxBoardID    = 64 << 10
 	maxSeriesRead = 256 << 10
-
-	secondsPerDay = 24 * 60 * 60
 )
 
 var (
@@ -110,6 +109,14 @@ type Figures struct {
 	Readings      int64
 	Min, Avg, Max float64
 	PreviousAvg   *float64 // of the period before; nil when it held no reading
+	// Points are the intervals that hold readings, oldest first.
+	Points []Point
+}
+
+// Point is one interval of a series. At is its middle.
+type Point struct {
+	At            time.Time
+	Min, Avg, Max float64
 }
 
 const publishedBoardQuery = `query BoardReportDashboard($token: String!) { publishedDashboard(token: $token) { id } }`
@@ -196,19 +203,34 @@ func (r *Reader) Read(ctx context.Context, bearer, dashboard string, id int64, w
 }
 
 const reportSeriesQuery = `query BoardReportSeries($current: MeasurementAggregationCriteria!, $previous: MeasurementAggregationCriteria!) {
-	current: bucketedMeasurements(criteria: $current) { min max sum count }
+	current: bucketedMeasurements(criteria: $current) { bucketStart min max sum count }
 	previous: bucketedMeasurements(criteria: $previous) { min max sum count }
 }`
 
 type bucket struct {
+	BucketStart   time.Time
 	Min, Max, Sum *float64
 	Count         int64
 }
 
+// intervalFor divides a window into about a hundred parts, as many as a chart on paper can show.
+// Each is a whole number of minutes, so the readings come from the one-minute summaries.
+func intervalFor(window Window) time.Duration {
+	switch days := window.To.Sub(window.From).Hours() / 24; {
+	case days < 2:
+		return 15 * time.Minute
+	case days < 8:
+		return 2 * time.Hour
+	default:
+		return 6 * time.Hour
+	}
+}
+
 // figures summarises one series over both periods.
 func (r *Reader) figures(ctx context.Context, bearer, device, measurement string, window Window) (Figures, error) {
-	between := func(from, to time.Time) map[string]any {
-		return map[string]any{"deviceToken": device, "name": measurement, "intervalSeconds": secondsPerDay,
+	interval := intervalFor(window)
+	between := func(from, to time.Time, interval time.Duration) map[string]any {
+		return map[string]any{"deviceToken": device, "name": measurement, "intervalSeconds": int(interval.Seconds()),
 			"startTime": from.UTC().Format(time.RFC3339Nano),
 			// The end is inclusive, and served in whole minutes: the instant itself belongs to the
 			// next period, or its minute would be counted in both.
@@ -216,7 +238,7 @@ func (r *Reader) figures(ctx context.Context, bearer, device, measurement string
 	}
 	var answer struct{ Current, Previous []bucket }
 	code, err := r.query(ctx, r.events, bearer, reportSeriesQuery, map[string]any{
-		"current": between(window.From, window.To), "previous": between(window.Previous, window.From)}, maxSeriesRead, &answer)
+		"current": between(window.From, window.To, interval), "previous": between(window.Previous, window.From, 24*time.Hour)}, maxSeriesRead, &answer)
 	if err != nil {
 		return Figures{}, err
 	}
@@ -224,18 +246,33 @@ func (r *Reader) figures(ctx context.Context, bearer, device, measurement string
 		return Figures{Text: true}, nil
 	}
 	out := summarise(answer.Current)
+	out.Points = points(answer.Current, interval)
 	if before := summarise(answer.Previous); before.Readings > 0 {
 		out.PreviousAvg = &before.Avg
 	}
 	return out, nil
 }
 
+// points are the buckets that hold readings.
+func points(buckets []bucket, interval time.Duration) []Point {
+	var out []Point
+	for _, b := range buckets {
+		if b.holds() {
+			out = append(out, Point{At: b.BucketStart.Add(interval / 2), Min: *b.Min, Avg: *b.Sum / float64(b.Count), Max: *b.Max})
+		}
+	}
+	slices.SortFunc(out, func(a, b Point) int { return a.At.Compare(b.At) })
+	return out
+}
+
+func (b bucket) holds() bool { return b.Count > 0 && b.Min != nil && b.Max != nil && b.Sum != nil }
+
 // summarise folds buckets into one. The average weighs every reading alike.
 func summarise(buckets []bucket) Figures {
 	out := Figures{Min: math.Inf(1), Max: math.Inf(-1)}
 	var sum float64
 	for _, b := range buckets {
-		if b.Count == 0 || b.Min == nil || b.Max == nil || b.Sum == nil {
+		if !b.holds() {
 			continue
 		}
 		out.Readings += b.Count

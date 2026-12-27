@@ -3,6 +3,7 @@ module github.com/devicechain-io/dc-notification-management
 go 1.27.0
 
 require (
+	codeberg.org/go-pdf/fpdf v0.12.0
 	github.com/devicechain-io/dc-device-management v0.0.0-00010101000000-000000000000
 	github.com/devicechain-io/dc-microservice v0.0.1
 	github.com/glebarez/sqlite v1.11.0

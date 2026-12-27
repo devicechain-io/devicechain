@@ -126,7 +126,7 @@ func lwm2mLegacyKeysFor(st *State, previous map[string]interface{}) (map[string]
 // from. What shrinks the Secret comes back as the step to run after the release has succeeded.
 func settleLwm2mIdentities(ctx context.Context, typed kubernetes.Interface, st *State,
 	previous map[string]interface{}, legacy map[string]string, vals map[string]interface{}) (postReleaseStep, error) {
-	stamp, post, err := syncLwm2mIdentitiesSecret(ctx, typed, st, legacy, st.Evolving && releaseHoldsLwm2mIdentities(previous))
+	stamp, post, err := syncLwm2mIdentitiesSecret(ctx, typed, st, legacy, st.Evolving && releaseHoldsLwm2mKeys(previous))
 	if err != nil {
 		return postReleaseStep{}, err
 	}
@@ -215,12 +215,28 @@ func withoutLwm2mIdentities(previous map[string]interface{}) map[string]interfac
 
 // releaseHoldsLwm2mIdentities says whether a release's values carry LwM2M identities.
 func releaseHoldsLwm2mIdentities(previous map[string]interface{}) bool {
+	return len(releaseLwm2mIdentities(previous)) > 0
+}
+
+// releaseHoldsLwm2mKeys says whether any of them is a pre-shared key, which needs the Secret. One
+// that names a certificate does not, so an instance with only those has no Secret to miss.
+func releaseHoldsLwm2mKeys(previous map[string]interface{}) bool {
+	for _, e := range releaseLwm2mIdentities(previous) {
+		id, _ := e.(map[string]interface{})
+		if fingerprint, _ := id["certificateSha256"].(string); fingerprint == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func releaseLwm2mIdentities(previous map[string]interface{}) []interface{} {
 	fa, _ := previous["functionalAreas"].(map[string]interface{})
 	area, _ := fa[lwm2mAreaName].(map[string]interface{})
 	cfg, _ := area["config"].(map[string]interface{})
 	sec, _ := cfg["security"].(map[string]interface{})
 	ids, _ := sec["identities"].([]interface{})
-	return len(ids) > 0
+	return ids
 }
 
 // lwm2mLegacyPSKs reads the keys out of an instance built before dcctl wrote the Secret itself:

@@ -55,7 +55,7 @@ pages. Select a section's heading to open or close it, and select a page inside 
 | Entry | What it holds |
 | --- | --- |
 | **Home** | The home page. |
-| **Monitor** | **Approvals** (preview) for everything that waits for your approval, **Dashboards** built by your team, **Alarms** raised by your rules, **Event history** for searching stored events, **Ingest failures** for refused events, **Notification Policies** for alarm routing and quiet hours, and **Notification Channels** for delivery destinations. |
+| **Monitor** | **Approvals** (preview) for everything that waits for your approval, **Dashboards** built by your team, **Board reports** (preview) that send a dashboard by email, **Alarms** raised by your rules, **Event history** for searching stored events, **Ingest failures** for refused events, **Notification Policies** for alarm routing and quiet hours, and **Notification Channels** for delivery destinations. |
 | **Devices** | **Devices**, **Device Types**, **Device Profiles** (which hold the profile's rules, metrics and commands), **Device Groups**, **Command Batches**, **Maintenance Windows** and **Updates** (**Artifacts**, **Rollouts** and **Signers** for over-the-air updates). |
 | **Connect** | How devices and other systems reach the tenant: **Provisioning Profiles**, **Trust Anchors**, **Integrations** and **Connectors** (outbound connections to other systems). |
 | **Organization** | **Assets**, **Customers** and **Areas** (including **Geofences**); **Facets**, the keys you use to describe and filter entities; and **Browse**, a query builder for finding entities by their facets. |

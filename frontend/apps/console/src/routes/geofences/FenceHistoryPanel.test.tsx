@@ -164,6 +164,16 @@ describe('FenceHistoryPanel', () => {
     expect(map.getAttribute('data-ghost')).toBe('3@12.49,41.89');
   });
 
+  it('shows the height range then and now', async () => {
+    const raised = (max: number) =>
+      JSON.stringify({ ...JSON.parse(doc([RING])), kind: 'POLYGON_2_5D', altitude: { minMeters: 0, maxMeters: max } });
+    transport(7, [{ token: 'yard', geometry: raised(50) }]);
+    render(<FenceHistoryPanel entity={fence({ geometry: raised(120) })} />);
+    expect((await screen.findByTestId('fence-history-height')).textContent).toBe(
+      'Height at this version: 0 to 50 m · Now: 0 to 120 m',
+    );
+  });
+
   it('renders the past read-only, because a frozen version cannot be rewritten', async () => {
     transport(7, [{ token: 'yard', geometry: doc([OTHER_RING]) }]);
     render(<FenceHistoryPanel entity={fence()} />);
