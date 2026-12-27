@@ -9,7 +9,7 @@ Un **informe de panel** es un panel publicado que se envía por correo electrón
 
 El correo enumera cada medición que muestra el panel, con su valor mínimo, medio y máximo en el periodo y el cambio respecto al periodo anterior. Lleva adjunto un PDF que dibuja la evolución de cada una en el periodo, para imprimir o archivar. El correo nombra los widgets que no pudo incluir. Un informe abarca como máximo 50 mediciones; los widgets que superan ese límite están entre los nombrados.
 
-El PDF dibuja letras latinas, griegas y cirílicas. Si un nombre del informe usa otros caracteres, como los chinos o los árabes, el informe se envía sin el PDF y lo indica.
+El PDF dibuja texto latino, griego, cirílico y chino. Si un nombre del informe usa otros caracteres, como los árabes o los coreanos, el informe se envía sin el PDF y lo indica. Lo mismo ocurre en el caso poco frecuente de que un informe mezcle chino con letras que la fuente china no tiene, como la *Ł* polaca.
 
 ## Antes de empezar {#before}
 

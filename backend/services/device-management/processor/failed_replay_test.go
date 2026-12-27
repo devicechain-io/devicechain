@@ -51,6 +51,21 @@ func TestReplayInputTakesAuthorityFromRecord(t *testing.T) {
 	require.Equal(t, "ARCHIVE_IDENTITY_MISMATCH", detail)
 }
 
+func TestReplayRefusesPresence(t *testing.T) {
+	at := time.Now().UTC()
+	event := esmodel.UnresolvedEvent{Device: "d", EventType: eventtype.StateChange, ProcessedTime: at, OccurredTime: at,
+		Payload: &esmodel.UnresolvedStateChangePayload{}}
+	wire, err := esproto.MarshalUnresolvedEvent(&event)
+	require.NoError(t, err)
+	for _, validateOnly := range []bool{true, false} {
+		_, detail := prepareReplayInput(resolvedevent.ReplayResolveRequest{
+			Provenance: &resolvedevent.PFailureProvenance{Stage: resolvedevent.FailureStage_POST_AUTH_RESOLVE, TargetDeviceToken: "d"},
+			Payload:    wire, Source: "inbound-events:1:2:0", ValidateOnly: validateOnly,
+		})
+		require.Equal(t, resolvedevent.ReplayPresenceRefused, detail)
+	}
+}
+
 func TestReplayUplinkRequiresTrustedRoute(t *testing.T) {
 	at := time.Now().UTC()
 	p := &resolvedevent.PFailureProvenance{Stage: resolvedevent.FailureStage_POST_AUTH_DECODE, TargetDeviceToken: "d"}

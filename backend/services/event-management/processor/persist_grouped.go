@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/eventtype"
@@ -117,36 +119,27 @@ func (ep *EventPersistenceWorker) writeGrouped(tx *gorm.DB, batch []pendingEvent
 			return ep.writeEach(tx, batch)
 		}
 	}
-	// Receipts begin at replay activation. Accounting for events already
-	// persisted while replay was off is deferred to v1.13.
-	var skipped map[int]bool
-	if ep.replayEnabled {
-		// Claim before the savepoint so a failed group rolls back its receipts.
-		for i, p := range batch {
-			won, err := claimTrackedSource(p.ctx, tx, *p.event)
-			if err != nil {
-				return i, err
-			}
-			if !won {
-				if skipped == nil {
-					skipped = make(map[int]bool)
-				}
-				skipped[i] = true
-			}
-		}
+	// Receipts begin at replay activation: with replay off there are none and no statement.
+	receipts, failedAt, err := ep.batchReceipts(batch)
+	if err != nil {
+		return failedAt, err
 	}
-	groups, seq, failedAt, err := ep.groupBatch(batch, skipped)
+	groups, seq, failedAt, err := ep.groupBatch(batch, nil)
 	if err != nil {
 		return failedAt, err
 	}
 	if tx.Dialector.Name() != "postgres" {
-		return ep.writeGroups(tx, batch, groups, seq, false)
+		return ep.writeArbitrated(tx, batch, receipts, groups, seq)
 	}
 	// The fence is read BEFORE the savepoint, never inside it: the read's share lock on the
 	// fence table is kept to the end of the transaction only if it is taken outside the
 	// savepoint, and the per-transaction memo would otherwise count the tenant as read after
 	// ROLLBACK TO SAVEPOINT released that lock (rdb.ReadFenceIfEnforced).
-	for _, g := range groups {
+	fences := slices.Clone(groups)
+	for _, g := range receipts {
+		fences = append(fences, &g.tenantGroup) // a tenant with only state changes is in no group
+	}
+	for _, g := range fences {
 		tenant, ok := core.TenantFromContext(g.ctx)
 		if !ok {
 			return g.first, core.ErrNoTenant
@@ -159,7 +152,9 @@ func (ep *EventPersistenceWorker) writeGrouped(tx *gorm.DB, batch []pendingEvent
 	if err := tx.SavePoint(optimisticSavepoint).Error; err != nil {
 		return -1, err
 	}
-	failedAt, err = ep.writeGroups(tx, batch, groups, seq, true)
+	if failedAt, err = claimReceipts(tx, receipts); err == nil {
+		failedAt, err = ep.writeGroups(tx, batch, groups, seq, true)
+	}
 	if err == nil || !rdb.IsUniqueViolation(err) {
 		return failedAt, err
 	}
@@ -173,6 +168,24 @@ func (ep *EventPersistenceWorker) writeGrouped(tx *gorm.DB, batch []pendingEvent
 		Msg("A batch met rows that are already stored; writing it again with ON CONFLICT")
 	if err := tx.RollbackTo(optimisticSavepoint).Error; err != nil {
 		return -1, err
+	}
+	return ep.writeArbitrated(tx, batch, receipts, groups, seq)
+}
+
+// writeArbitrated writes a batch that may hold what is already stored: it skips the messages
+// whose recovery source is claimed, then writes the rest with the ON CONFLICT arbiter.
+func (ep *EventPersistenceWorker) writeArbitrated(tx *gorm.DB, batch []pendingEvent, receipts []*receiptGroup,
+	groups []*tenantGroup, seq []sequentialMessage) (int, error) {
+	if len(receipts) > 0 {
+		skipped, failedAt, err := claimFreeReceipts(tx, receipts)
+		if err != nil {
+			return failedAt, err
+		}
+		if len(skipped) > 0 {
+			if groups, seq, failedAt, err = ep.groupBatch(batch, skipped); err != nil {
+				return failedAt, err
+			}
+		}
 	}
 	return ep.writeGroups(tx, batch, groups, seq, false)
 }
