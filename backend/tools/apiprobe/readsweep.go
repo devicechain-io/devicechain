@@ -535,6 +535,7 @@ var sweepTokenArgs = map[string]string{
 	"device-management.entityGroupVersions.token":            "entity-group",
 	"device-management.resolveDeviceGroupTargets.groupToken": "entity-group",
 	"device-management.maintenanceWindowOpening.token":       "maintenance-window",
+	"device-management.localFrameRevisions.token":            "local-frame",
 	"device-management.integration.token":                    "integration",
 	// Query the seeded device to exercise the lookup for a live token.
 	"device-management.deviceTokenQuarantine.token": "device",
