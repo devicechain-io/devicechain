@@ -85,5 +85,7 @@
   "intentOwner": "{{name}}, im Besitz von {{owner}}",
   "intentPublished": "Veröffentlicht von {{name}} am {{when}}",
   "intentRequested": "Prüfung angefordert von {{name}} am {{when}}",
-  "intentDescription": "Beschreibung des Verfassers (nicht von der Plattform geprüft)"
+  "intentDescription": "Beschreibung des Verfassers (nicht von der Plattform geprüft)",
+  "waiting": "{{count}} warten auf Sie",
+  "waitingAtLeast": "mindestens {{count}} warten auf Sie"
 }
