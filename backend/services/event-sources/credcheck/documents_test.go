@@ -103,5 +103,13 @@ func TestEveryCrossServiceDocumentValidates(t *testing.T) {
 	if certs := r.calls[len(r.calls)-1].vars["certificates"].([]any); len(certs) != 2 {
 		t.Fatalf("a chain of two certificates was sent as %d", len(certs))
 	}
+	for typ, want := range map[string]any{AnyDevice: nil, "": ""} {
+		if _, err := NewCertificateDM(r, "device-management").Check(ctx, "tenant", Presented{Type: typ}); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.calls[len(r.calls)-1].vars["device"]; got != want {
+			t.Fatalf("type %q asked about device %v, want %v", typ, got, want)
+		}
+	}
 	validateDocuments(t, r.calls, map[string]int{"device-management": 2})
 }
