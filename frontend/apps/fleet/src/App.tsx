@@ -5,11 +5,12 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ArrowRight, ChevronRight, Globe, LockKeyhole, Moon, Network, Sun } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
-  Link, Outlet, useLocation, useNavigate, useNavigation, useParams, type RouteObject,
+  Link, Outlet, useLocation, useMatches, useNavigate, useNavigation, useParams, type RouteObject,
 } from 'react-router-dom';
 import { locales, setLocale } from './i18n/config';
 import { browserSession, type ProviderSession, segment } from './provider';
 import { inventoryRoutes } from './inventory';
+import type { AdoptionPlan, Instance } from './contract.generated';
 import { Button } from './components/ui/button';
 import { HiddenField, TextField } from './components/ui/fields';
 import { Select } from './components/ui/select';
@@ -53,6 +54,8 @@ const noSubscription = () => () => {};
 function Shell({ session }: { session: ProviderSession }) {
   const { t } = useTranslation();
   const { project, id } = useParams();
+  const loaded = useMatches().at(-1)?.loaderData as { instance?: Instance; plan?: AdoptionPlan } | undefined;
+  const name = (loaded?.instance ?? loaded?.plan)?.binding.instanceName || id;
   const navigation = useNavigation();
   const expiryError: ProviderSession['error'] = 'unauthorized';
   const error = useSyncExternalStore(session.subscribe ?? noSubscription, () => session.error);
@@ -113,7 +116,7 @@ function Shell({ session }: { session: ProviderSession }) {
               <Link className="link" to={`/projects/${encodeURIComponent(project)}/instances`}>{project}</Link>
               <ChevronRight size={14} />
               {t('instances')}
-              {id && <><ChevronRight size={14} />{id}</>}
+              {id && <><ChevronRight size={14} />{name}</>}
             </nav>
           )}
           {expired || error === 'unauthorized' ? <SignedOut external={session.external} error={expiryError} /> :

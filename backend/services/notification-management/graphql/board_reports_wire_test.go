@@ -102,12 +102,36 @@ func TestBoardReportOnTheWire(t *testing.T) {
 	require.JSONEq(t, `{"boardReport":null}`, string(missing.Data))
 }
 
-// Each operation, asked without its authority, and by a member limited to one customer.
+// Saving a report again ends a pause, also one an administrator set.
+func TestSavingEndsAnAdministratorsPause(t *testing.T) {
+	ctx, _ := reportWire(t)
+	ana := as(ctx, "ana@x.io", auth.ReportWrite, auth.DashboardRead, auth.MemberRead)
+	requireNoErrors(t, execReport(ana, saveReportDoc, reportVariables()))
+	paused := execReport(as(ctx, "root@x.io", auth.AuthorityAll), `mutation { report: pauseBoardReport(token: "weekly") `+reportFields+` }`, nil)
+	requireNoErrors(t, paused)
+	var read struct{ Report map[string]any }
+	require.NoError(t, json.Unmarshal(paused.Data, &read))
+	require.Equal(t, "ADMINISTRATOR", read.Report["pauseReason"])
+
+	again := reportVariables()
+	again["request"].(map[string]any)["expectedUpdatedAt"] = read.Report["updatedAt"]
+	saved := execReport(ana, saveReportDoc, again)
+	requireNoErrors(t, saved)
+	require.NoError(t, json.Unmarshal(saved.Data, &read))
+	require.Nil(t, read.Report["pausedAt"])
+	require.Nil(t, read.Report["pauseReason"])
+}
+
+// Each operation, reads included, asked without its authority, and by a member limited to a
+// customer or a group who holds every authority.
 func TestBoardReportAuthorities(t *testing.T) {
 	ctx, api := reportWire(t)
-	limited := as(ctx, "ana@x.io", auth.ReportWrite, auth.DashboardRead, auth.MemberRead)
-	claims, _ := auth.ClaimsFromContext(limited)
-	claims.ScopeAnchors = []string{"customer:acme"}
+	limited := func(anchor string) context.Context {
+		caller := as(ctx, "ana@x.io", auth.AuthorityAll)
+		claims, _ := auth.ClaimsFromContext(caller)
+		claims.ScopeAnchors = []string{anchor}
+		return caller
+	}
 	for document, variables := range map[string]map[string]any{
 		saveReportDoc: reportVariables(),
 		`{ boardReport(token: "weekly") { token } }`:                                      nil,
@@ -116,13 +140,15 @@ func TestBoardReportAuthorities(t *testing.T) {
 		`mutation { deleteBoardReport(token: "weekly") }`:                                 nil,
 		`mutation { setBoardReportDelivery(token: "weekly", receive: false) { token } }`:  nil,
 	} {
-		for name, caller := range map[string]context.Context{"without the authority": as(ctx, "ana@x.io", auth.NotificationWrite), "customer-limited": limited} {
+		for name, caller := range map[string]context.Context{
+			"without the authority": as(ctx, "ana@x.io", auth.NotificationWrite),
+			"customer-limited":      limited("customer:acme"), "group-limited": limited("group:line-1")} {
 			response := execReport(caller, document, variables)
 			require.Len(t, response.Errors, 1, "%s: %s", name, document)
 			require.Equal(t, "FORBIDDEN", response.Errors[0].Extensions["code"], "%s: %s", name, document)
-			if name == "customer-limited" {
+			if name != "without the authority" {
 				require.Equal(t, auth.ReasonScopeUnsupported, response.Errors[0].Extensions["reason"])
-				require.Contains(t, response.Errors[0].Message, "whole tenant", document)
+				require.Contains(t, response.Errors[0].Message, "board reports are only for members who can see the whole tenant", document)
 			}
 		}
 	}
