@@ -198,7 +198,7 @@ function ConnectedWidgetBody({ widget, hub, registry, actions, initialSamples, i
   );
   const content = (
     <DeviceInfoSource.Provider value={hub}>
-      {range?.absolute !== undefined && showsCurrentStateOnly(descriptor) ? <CurrentStateBadge>{body}</CurrentStateBadge> : body}
+      {range?.absolute !== undefined && showsCurrentStateOnly(descriptor, widget) ? <CurrentStateBadge>{body}</CurrentStateBadge> : body}
     </DeviceInfoSource.Provider>
   );
   if (!readsDatasource || !deviceToken) return content;
@@ -211,8 +211,10 @@ function ConnectedWidgetBody({ widget, hub, registry, actions, initialSamples, i
 // rest of the board shows that window, so each of these says, on itself, that it does not --
 // a table of today's active alarms under "Fixed window: yesterday 02:00-04:00" would otherwise
 // read as the alarms that were active then.
-function showsCurrentStateOnly(descriptor: WidgetDescriptor): boolean {
-  return descriptor.channel === 'alarm' || descriptor.channel === 'location' || presenceMode(descriptor) || readsFleetTotal(descriptor);
+function showsCurrentStateOnly(descriptor: WidgetDescriptor, widget: WidgetInstance): boolean {
+  // A map that plays back one device's trip shows the board's window.
+  const trip = widget.options?.tripPlayback === true && widget.datasource?.kind === 'device';
+  return descriptor.channel === 'alarm' || (descriptor.channel === 'location' && !trip) || presenceMode(descriptor) || readsFleetTotal(descriptor);
 }
 
 // A fleet total is the latest reading of each device now: it has no figure for a past window.

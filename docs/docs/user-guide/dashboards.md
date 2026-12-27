@@ -281,6 +281,19 @@ not a reading, and the table says so under the rows (*avg per 5m*); the time is 
 bucket. Use it to read the numbers behind a chart. Its settings are described under
 [Configuring a widget](#configuring-a-widget).
 
+A map can play back the trip of one device. Turn on **Trip playback** for a map that is bound to one
+device, and the map draws the path that device took over the board's time range, up to 31 days. A control
+under the map plays the path from start to end in about 30 seconds, or four times as fast, and the slider
+moves to any moment of it. The marker stands only on positions the device reported, never between two, and
+the text beside the slider gives the time of that position and the speed when the device sent one. The
+line is broken where the device was silent for longer than ten minutes and for much longer than its
+usual interval. The map shows up to 5,000 positions, the newest ones, and says from when the path is shown
+when there are more. On a live board the marker stays at the current position until you move along the path;
+drag the slider or press **Play** to look back. A marker in the past has no status colour and no measurement
+label, because those describe the present. A map bound to several devices says that playback needs one
+device and shows their current positions. A viewer on an older release shows the map without the path, and a
+public link cannot show a map.
+
 ### Time-series styles and comparisons {#time-series-styles}
 
 With dashboard edit access, set the time-series **Chart style** to **Bar** or **Area** to plot stored buckets for one device grouped by measurement. **Compare with** overlays the same bucket statistic from **Previous period**, **24 hours earlier** or **168 hours earlier**. Chart history requires `event:read`. Buckets and CSV use whole-minute boundaries. The earlier values keep their original timestamps in the tooltip and CSV. The chart marks gaps and partial buckets. Overlapping windows or a shift that is not a whole number of buckets show only the current period.
@@ -288,6 +301,19 @@ With dashboard edit access, set the time-series **Chart style** to **Bar** or **
 These modes support threshold bands and CSV. They omit alarm, command and note markers, the time brush, exact readings and PNG export. To issue a public link, publish a board with time-series charts set to Line, no comparison, grouped by measurement, using Average and Automatic bucket resolution.
 
 Latest-value cards, gauges and stat cards can show the active threshold band label. When the editor reports a clipped label, give the widget more room or shorten its text. If you close widget settings with an invalid number, the editor reports that it kept the previous value.
+
+**Compare with past days** shades, behind the line, the range from the lowest to the highest value at the
+same time on the past days: 7 of them unless you set **Past days** (2 to 7). It needs one device, one
+measurement and a chart range of up to 24 hours, and like the other comparisons it draws stored time buckets.
+Each earlier day uses the same bucket width and the same statistic as the line. The text under the chart
+says how many days the range comes from. A bucket for which fewer than two days have a value has no shading,
+and a day that cannot be read is left out and counted. The past days are read again once an hour, one
+history read for each day.
+
+The shading tells where the values were on those days, and nothing more. It is not a forecast and not a
+limit: a value outside it raises no alarm. "The same time" is exactly 24 hours, 48 hours and so on earlier, so on
+the days after a clock change the earlier values come from one hour earlier or later on the clock. A public link shows
+the chart as a plain line without the shading, and so does a viewer on an older release.
 
 ### Downloading a widget's data {#downloading-a-widgets-data}
 
@@ -692,6 +718,7 @@ Add an **Image** widget with a floor plan, then add rows under **Hotspots**. Pos
 fractions from 0 at the upper left to 1 at the lower right. Enter the equipment name, device token
 and measurement key for a live reading. **Label beside marker** can show the name, the reading,
 or both. Add a **Unit** for numeric readings. The default keeps the reading in the tooltip.
+A marker starts with the device's last stored reading and changes when a newer one arrives; its tooltip says how old the reading is.
 
 Under **Thresholds**, enter the measurement key, the value where the band starts, and its severity.
 You can give each band a name, such as *Too hot*. The active band's name is available in the tooltip

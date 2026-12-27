@@ -271,9 +271,10 @@ para ver la cronología completa y qué puede dejar una eliminación abierta.
 ## Ver varias instancias (vista previa) {#looking-across-instances-preview}
 
 Si te ocupas de varias instancias de DeviceChain, la vista previa del proveedor de flota ofrece un
-inventario de solo lectura de ellas y planes de adopción de solo observación. No ejecuta nada en tus
-instancias y no se empaqueta con la versión. Consulta
-[Inventario del proveedor y planificación de adopción](./kubernetes-operator.md#provider-inventory).
+inventario de ellas. Desde su consola también puedes actualizar una instancia o cambiar sus áreas,
+cuando el propietario de la instancia lo permite. Consulta
+[Inventario del proveedor y planificación de adopción](./kubernetes-operator.md#provider-inventory) y
+[Cambiar una instancia desde la consola del proveedor](./kubernetes-operator.md#provider-changes).
 
 ## Lista de comprobación del operador {#operator-checklist}
 
