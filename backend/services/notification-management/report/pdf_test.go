@@ -6,6 +6,8 @@ package report
 import (
 	"bytes"
 	"compress/zlib"
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -144,6 +146,11 @@ func TestPDFDrawsChinese(t *testing.T) {
 			require.NotEqual(t, box.Find(latin), box.Find(chinese), "another font")
 		})
 	}
+}
+
+// The font is a file nobody can read in a review, so what was reviewed is what is embedded.
+func TestTheChineseFontIsTheOneDescribed(t *testing.T) {
+	require.Equal(t, "c7d4a6ac2c365c9111de1396dada6364b8618fb87eb5385bda8830fd48aa7043", fmt.Sprintf("%x", sha256.Sum256(notoSansSC)))
 }
 
 func TestTheFontDrawsTheLanguagesItIsFor(t *testing.T) {
