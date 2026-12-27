@@ -288,7 +288,7 @@ stage_fixtures() {
 
   sed "s|@IMAGE@|$mosquitto_image|" "$root/hack/conformance/mosquitto.yaml" | k apply -f -
   k -n conformance-broker rollout status deployment/mosquitto --timeout=180s ||
-    { k -n conformance-broker describe pods >&2; fail "the Sparkplug broker did not start"; }
+    { k -n conformance-broker describe pods >&2; k -n conformance-broker logs deployment/mosquitto >&2 || true; fail "the Sparkplug broker did not start"; }
   cat >"$state/sparkplug.json" <<'EOF'
 [{"tenant":"tokceil","hostId":"tokceil-host","broker":{"url":"tcp://mosquitto.conformance-broker.svc.cluster.local:1883"},
   "groups":["tokceil"],"deviceTypeToken":"tokceil-type","autoRegister":true,

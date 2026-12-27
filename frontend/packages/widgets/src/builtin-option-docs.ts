@@ -131,6 +131,7 @@ export const OPTION_DOC_OVERRIDES: Readonly<Record<string, Readonly<Record<strin
     clusterLocations: 'Group nearby fixes at the current zoom and show fix age when a device is selected.',
     fixStaleAfterSeconds: 'With clustering enabled, highlight fix age after this many seconds. Defaults to 300 seconds.',
     geofenceTokens: 'Comma-separated tokens of current geofences to overlay. Requires device read access.',
+    tripPlayback: 'For a map bound to one device: draw its path over the dashboard time range (up to 31 days and 5,000 positions), with a control to play it. Off by default.',
   },
   'fleet-table': {
     'thresholds.measurement': 'The measurement or numeric metadata column to colour. Use metadata:<key> for metadata.',

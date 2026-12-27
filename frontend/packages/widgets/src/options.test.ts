@@ -23,7 +23,7 @@ import {
   type WidgetOptions,
 } from './options';
 import { builtinWidgetCatalog, builtinWidgetDescriptors } from './builtin-descriptors';
-import { calendarHeatmapWidget, histogramWidget } from './widgets/distribution-registration';
+import { calendarHeatmapWidget, correlationChartWidget, fleetHeatmapWidget, histogramWidget } from './widgets/distribution-registration';
 import { markdownWidget } from './widgets/markdown-registration';
 import { entityInfoWidget } from './widgets/entity-info-registration';
 import { eventLogWidget } from './widgets/event-log-registration';
@@ -152,6 +152,8 @@ const SHARED_KEY_TYPES: Record<string, readonly WidgetType[]> = {
   measurement: ['latest-card', 'gauge', 'linear-gauge', 'level-gauge', 'battery', 'status-light', 'signal-bars', 'compass', 'progress-ring', 'scada-symbol', 'stat-card', 'bar-chart', 'fleet-count', 'status-grid', 'timeseries-chart'],
   // Device and originator drills and the entity selector can re-point a slot. The slot walker
   // keeps the reference alive and the editor clipboard carries it across a paste.
+  // connected-widget.tsx: a map playing one device's path answers a past range, so it has no badge.
+  tripPlayback: ['map'],
   selectionTarget: [...DEVICE_DRILL_WIDGETS, 'alarm-table', 'entity-selector'],
   // aggregate-feed.tsx asks for the trend's buckets when the stat card is set to draw one.
   sparkline: ['stat-card'],
@@ -284,6 +286,8 @@ describe('the option-read scan', () => {
       'widgets/markdown.tsx',
       ENTITY_INFO_SOURCE,
       ...distributionOptionSources,
+      'widgets/fleet-heatmap.tsx',
+      'widgets/correlation-chart.tsx',
       'widgets/event-log.tsx',
       'widgets/incident-widgets.tsx',
     ];
@@ -299,6 +303,16 @@ describe('the option-read scan', () => {
     for (const { descriptor } of [histogramWidget, calendarHeatmapWidget]) {
       expect(sorted(Object.keys(descriptor.options))).toEqual(keys);
     }
+  });
+
+  it('declares the options the fleet heat map reads', () => {
+    // The statistic is read by chartHistory, which this heat map shares with the time-series chart.
+    expect(sorted([...optionKeysIn('widgets/fleet-heatmap.tsx'), 'bucketStatistic'])).toEqual(sorted(Object.keys(fleetHeatmapWidget.descriptor.options)));
+  });
+
+  it('declares the options the correlation chart reads', () => {
+    // The units are read through one helper that takes the key.
+    expect(sorted([...optionKeysIn('widgets/correlation-chart.tsx'), 'xUnit', 'yUnit'])).toEqual(sorted(Object.keys(correlationChartWidget.descriptor.options)));
   });
 
   it('declares the options the namespaced event log reads', () => {

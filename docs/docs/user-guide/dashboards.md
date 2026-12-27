@@ -218,6 +218,39 @@ release shows it as an unsupported widget, and a board holding one cannot be pub
 
 A viewer needs `state:read` and `device:read` to load a fleet total. See [Fleet latest readings](../reference/graphql-api.md#fleet-latest-readings) for the API fields and refusal codes.
 
+A **fleet heat map** shows how one measurement moved across many devices: one row per device, one
+column per time bucket, and a stronger color for a higher value. Choose a device, an anchor, or a
+device group, device type or customer, then set the measurement and the bucket statistic. The columns
+cover the board's time range, up to 31 days, and the text above the map names the bucket width. The
+colors run from the lowest to the highest value shown, or between the **Min** and **Max** you set, and
+the ends are printed beside the scale. An outlined cell means the device sent no reading in that
+bucket. Point at a cell, tap it, or use the arrow keys to read its device, time and value.
+
+The map shows 20 devices in name order unless you change **Max rows** (at most 50), and says how many
+there are when it leaves some out. Each row is a separate history read, so more rows load more slowly.
+A device whose history cannot be read says so in its own row. If a refresh fails, the map keeps the
+last values and says when they were read. A viewer needs `event:read` and `device:read`. A member
+limited to some customers cannot read a device group, so the map tells them they have no access;
+use an anchor or a customer for them. A public link cannot show a fleet heat map, and a viewer on an older release shows it as an
+unsupported widget.
+
+A **correlation chart** plots one measurement against another, such as flow against pressure. Set the
+two measurements in the widget's settings, or select exactly two on the data source: the first is
+horizontal, the second vertical. The text under the chart always says how the two values of a point
+belong together:
+
+- With one device, each point is a time bucket within the board's time range, and its two values are
+  the averages of both measurements in that bucket. A bucket with only one of the two has no point,
+  and the chart counts them.
+- With an anchor, a device group, a device type or a customer, each point is a device and its values
+  are the latest reading of each measurement within the time range. The chart states the longest time
+  between the two readings of a device, and counts the devices that lack one. It shows 50 devices in name
+  order unless you change **Max devices** (at most 100).
+
+Point at a dot, tap it, or use the arrow keys to read it, or choose **Show as table**. The chart draws
+no trend line and calculates no correlation figure. The access rules, public links and older viewers work
+as for the fleet heat map; for several devices the viewer also needs `state:read`.
+
 <GuideShot id="dashboard-bar-pie" alt="Two bar charts of wl-sensor-01's latest temperature, humidity and battery: Latest readings with vertical bars in the data source's order, and Largest first with horizontal bars sorted largest first. Below them, two pie charts of the same readings." />
 
 Bar and pie charts compare a device's latest readings. A bar chart can instead compare one
@@ -247,6 +280,19 @@ time range, a column per measurement. Every figure is the **average** of the rea
 not a reading, and the table says so under the rows (*avg per 5m*); the time is the start of the
 bucket. Use it to read the numbers behind a chart. Its settings are described under
 [Configuring a widget](#configuring-a-widget).
+
+A map can play back the trip of one device. Turn on **Trip playback** for a map that is bound to one
+device, and the map draws the path that device took over the board's time range, up to 31 days. A control
+under the map plays the path from start to end in about 30 seconds, or four times as fast, and the slider
+moves to any moment of it. The marker stands only on positions the device reported, never between two, and
+the text beside the slider gives the time of that position and the speed when the device sent one. The
+line is broken where the device was silent for longer than ten minutes and for much longer than its
+usual interval. The map shows up to 5,000 positions, the newest ones, and says from when the path is shown
+when there are more. On a live board the marker stays at the current position until you move along the path;
+drag the slider or press **Play** to look back. A marker in the past has no status colour and no measurement
+label, because those describe the present. A map bound to several devices says that playback needs one
+device and shows their current positions. A viewer on an older release shows the map without the path, and a
+public link cannot show a map.
 
 ### Time-series styles and comparisons {#time-series-styles}
 
