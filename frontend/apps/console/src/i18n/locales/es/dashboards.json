@@ -426,6 +426,8 @@
   "widgetMapFixStaleHint": "Se aplica al activar la agrupación. Deja el campo vacío para marcar las posiciones como desactualizadas tras 300 segundos.",
   "widgetMapGeofenceTokens": "Tokens de geocercas",
   "widgetMapGeofenceTokensHint": "Introduce los tokens de las geocercas actuales que quieras dibujar, separados por comas.",
+  "widgetMapTripPlayback": "Reproducción del recorrido",
+  "widgetMapTripPlaybackHint": "Dibuja el recorrido de un dispositivo durante el intervalo de tiempo del panel, con un control para reproducirlo. El recorrido se interrumpe donde el dispositivo no envió datos. Requiere un solo dispositivo.",
   "widgetTileUrlHint": "Plantilla de teselas ráster, por ejemplo https://tiles.example.com/{z}/{x}/{y}.png. Déjala vacía para usar el mapa base del inquilino, que es lo que deberían hacer la mayoría de los paneles. Definir una aquí lo anula solo para este panel, y requiere la línea de crédito que exige la licencia del proveedor.",
   "widgetLabelAttribution": "Atribución",
   "widgetAttributionHint": "La línea de créditos que exige su proveedor de teselas. Se muestra en el mapa.",
